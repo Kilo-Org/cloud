@@ -9,6 +9,7 @@ const {
 } = require('expo/config-plugins');
 
 const IOS_APP_CONTRACT = require('./ios-app-contract.json');
+const ACTIVE_AGENTS_WIDGET_CONTRACT = require('./active-agents-widget-contract.json');
 const TARGET = 'ExpoWidgetsTarget';
 const GROUP = IOS_APP_CONTRACT.appGroupIdentifier;
 const KEYCHAIN = '$(AppIdentifierPrefix)com.kilocode.kiloapp.home-widget-refresh';
@@ -93,7 +94,8 @@ module.exports = function withHomeWidgetRefresh(config) {
     cfg => {
       const root = path.join(cfg.modRequest.platformProjectRoot, TARGET);
       const module = path.join(cfg.modRequest.projectRoot, 'modules/home-widget-refresh/ios');
-      if (!fs.existsSync(path.join(root, 'ActiveAgentsWidget.swift')))
+      const widgetFile = `${ACTIVE_AGENTS_WIDGET_CONTRACT.widgetName}.swift`;
+      if (!fs.existsSync(path.join(root, widgetFile)))
         throw new Error('expo-widgets must generate its target before Home refresh');
       for (const file of MODULE_FILES) {
         fs.copyFileSync(path.join(module, file), path.join(root, file));
@@ -102,7 +104,7 @@ module.exports = function withHomeWidgetRefresh(config) {
         path.join(module, 'WidgetExtension', PROVIDER_FILE),
         path.join(root, PROVIDER_FILE)
       );
-      const widgetPath = path.join(root, 'ActiveAgentsWidget.swift');
+      const widgetPath = path.join(root, widgetFile);
       fs.writeFileSync(widgetPath, integrateProvider(fs.readFileSync(widgetPath, 'utf8')));
       const infoPath = path.join(root, 'Info.plist');
       const info = plist.parse(fs.readFileSync(infoPath, 'utf8'));

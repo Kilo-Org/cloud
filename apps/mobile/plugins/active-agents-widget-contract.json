@@ -1,0 +1,12 @@
+{
+  "widgetName": "ActiveAgentsWidget",
+  "pressMarker": {
+    "ttlMs": 300000,
+    "actions": ["approve", "new-agent"],
+    "keys": {
+      "action": "pendingAction",
+      "approvalKey": "pendingApprovalKey",
+      "at": "pendingActionAt"
+    }
+  }
+}

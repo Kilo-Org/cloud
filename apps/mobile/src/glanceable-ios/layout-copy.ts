@@ -8,6 +8,8 @@ import {
 import { formatPrefixedMoney } from '@/lib/format';
 import { localeOrEnglish, numberFormat } from '@/lib/intl-cache';
 
+import ACTIVE_AGENTS_WIDGET_CONTRACT from '../../plugins/active-agents-widget-contract.json';
+
 /**
  * Translated copy for the stringified `'widget'` layouts.
  *
@@ -118,6 +120,10 @@ export function glanceableLayoutCopy() {
     locale: resolveGlanceableLocale(i18n.language),
     digits: glanceableDigits(),
     sessionUrlPrefix: LAUNCHER_SESSION_URL_PREFIX,
+    // The widget press-marker action values, baked so the stringified layout
+    // writes the same values the app and native refresh read.
+    pressMarkerApproveAction: ACTIVE_AGENTS_WIDGET_CONTRACT.pressMarker.actions[0] ?? 'approve',
+    pressMarkerNewAgentAction: ACTIVE_AGENTS_WIDGET_CONTRACT.pressMarker.actions[1] ?? 'new-agent',
   };
 }
 

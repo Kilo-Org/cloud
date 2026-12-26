@@ -13,6 +13,7 @@ export function getHomeWidgetCopy() {
     empty: i18n.t('home.noLiveSessions'),
     signed_out: i18n.t('glanceable.signedOut'),
     privacy: i18n.t('glanceable.privacy'),
+    stale: i18n.t('glanceable.stale'),
     checked: i18n.t('glanceable.checked'),
     lastKnown: i18n.t('glanceable.lastKnown'),
     awaitingUpdate: i18n.t('glanceable.awaitingUpdate'),

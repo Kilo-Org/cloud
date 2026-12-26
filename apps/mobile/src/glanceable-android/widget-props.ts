@@ -1,5 +1,4 @@
 import {
-  GLANCEABLE_STALE_MS,
   type GlanceableAgentsSnapshot,
   isTerminalGlanceableStatus,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
@@ -9,10 +8,10 @@ import {
   type HomeWidgetData,
   type HomeWidgetPresentation,
 } from '@kilocode/app-shared/home-widget';
-import { parseTimestamp } from '@kilocode/app-shared/utils';
 import { type TOptions } from 'i18next';
 
 import {
+  ageGlanceableSnapshot,
   type GlanceableClockFormat,
   type GlanceableCountFormat,
   glanceableCountLines,
@@ -124,29 +123,8 @@ export function buildCurrentWidgetProps(
   formatClock: GlanceableClockFormat,
   homeData?: HomeWidgetData
 ): AndroidWidgetProps {
-  const expiresAt = parseTimestamp(snapshot.expiresAt).getTime();
-  let activitySnapshot = snapshot;
-  if (snapshot.status === 'happy' || snapshot.status === 'stale') {
-    if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
-      activitySnapshot = {
-        ...snapshot,
-        status: 'expired',
-        running: 0,
-        needsInput: 0,
-        idle: 0,
-        scheduled: 0,
-        needsInputSince: null,
-        scheduledAt: null,
-      };
-    } else if (
-      snapshot.status === 'happy' &&
-      parseTimestamp(snapshot.updatedAt).getTime() + GLANCEABLE_STALE_MS <= Date.now()
-    ) {
-      activitySnapshot = { ...snapshot, status: 'stale' };
-    }
-  }
   return buildAndroidWidgetProps(
-    activitySnapshot,
+    ageGlanceableSnapshot(snapshot, Date.now()),
     {},
     translate,
     formatCount,

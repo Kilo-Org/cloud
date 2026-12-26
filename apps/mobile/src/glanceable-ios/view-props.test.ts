@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- the props builder, timeline frames, and the neutral placeholder contract share one harness */
 import {
   buildGlanceableSnapshot,
+  GLANCEABLE_STALE_MS,
   type GlanceableAgentsSnapshot,
   type GlanceableSessionRow,
   type GlanceableSnapshotStatusOverride,
@@ -8,6 +9,7 @@ import {
 import { emptyHomeWidgetDetails, type HomeWidgetData } from '@kilocode/app-shared/home-widget';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { ageGlanceableSnapshot } from '@/lib/glanceable/presentation';
 import { withStatus } from '@/lib/glanceable/publisher';
 import { setSurfaceExtras } from '@/lib/glanceable/surface-extras';
 
@@ -370,5 +372,61 @@ describe('Home-only presentation and timeline', () => {
       )
     );
     expect(named.home?.waitingAgents).toEqual([{ title: 'Named wait', kind: 'question' }]);
+  });
+});
+
+describe('ageGlanceableSnapshot', () => {
+  it.each(['happy', 'stale'] as const)(
+    'expires a %s snapshot with an unparseable expiresAt and clears its counts',
+    status => {
+      const snapshot = {
+        ...snapshotFor([PERMISSION_ROW]),
+        status,
+        expiresAt: 'not-a-timestamp',
+      };
+      expect(ageGlanceableSnapshot(snapshot, NOW)).toMatchObject({
+        status: 'expired',
+        running: 0,
+        needsInput: 0,
+        needsApproval: 0,
+        idle: 0,
+        scheduled: 0,
+        needsInputSince: null,
+        scheduledAt: null,
+      });
+    }
+  );
+
+  it('leaves non-happy, non-stale statuses unchanged even past expiry', () => {
+    for (const status of ['waiting', 'expired', 'signed_out', 'privacy'] as const) {
+      const snapshot = {
+        ...snapshotFor([PERMISSION_ROW]),
+        status,
+        expiresAt: 'not-a-timestamp',
+        updatedAt: new Date(NOW - GLANCEABLE_STALE_MS - 1).toISOString(),
+      };
+      expect(ageGlanceableSnapshot(snapshot, NOW)).toBe(snapshot);
+    }
+  });
+
+  it('marks happy stale at the stale boundary before expiry', () => {
+    const snapshot = snapshotFor([PERMISSION_ROW]);
+    expect(ageGlanceableSnapshot(snapshot, NOW + GLANCEABLE_STALE_MS - 1).status).toBe('happy');
+    expect(ageGlanceableSnapshot(snapshot, NOW + GLANCEABLE_STALE_MS).status).toBe('stale');
+  });
+
+  it('expires later timeline frames when expiresAt is unusable', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const snapshot = { ...snapshotFor([PERMISSION_ROW]), expiresAt: 'not-a-timestamp' };
+    const data = { snapshot, details: emptyHomeWidgetDetails() };
+    const props = toWidgetProps(buildGlanceableViewProps(snapshot, {}, translate, data, NOW));
+    const frames = widgetTimelineFrames(snapshot, props, translate, data) ?? [];
+    const later = frames.filter(frame => frame.date.getTime() > NOW);
+    expect(later.length).toBeGreaterThan(0);
+    for (const frame of later) {
+      expect(frame.props.statusLine).toBe('glanceable.expired');
+      expect(frame.props.countLines).toEqual([]);
+    }
   });
 });

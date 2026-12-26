@@ -520,8 +520,8 @@ enum HomeWidgetRefreshStore {
   /// How long a pressed marker may be carried forward across timeline rebuilds.
   /// Long enough for a cold launch's JavaScript to boot and read it, short
   /// enough that a press from a previous session can never fire. The app
-  /// mirrors it as `PENDING_ACTION_TTL_MS`.
-  static let pendingActionTTL: Double = 5 * 60 * 1000
+  /// mirrors it as `PENDING_ACTION_TTL_MS` from the shared widget contract.
+  static let pendingActionTTL: Double = 300_000
   static var timelineKey: String { "__expo_widgets_\(widgetName)_timeline" }
 
   /// The press marker the stored timeline still carries, if any.
@@ -644,8 +644,9 @@ enum HomeWidgetRefreshStore {
           props["primaryCount"] = presentation["primaryCount"]
           props["primaryLabel"] = copy[presentation["primaryKind"] as? String ?? ""]
           let status = presentation["status"] as? String ?? "waiting"
+          let expired = expires.map { at >= $0 } ?? false
           props["statusLine"] = status == "content" ? nil : copy[status]
-          if let expires, at >= expires {
+          if expired {
             props["countLines"] = []
             props["primaryKind"] = nil
             props["primaryCount"] = 0
@@ -658,8 +659,21 @@ enum HomeWidgetRefreshStore {
           props["newestTitle"] = nil
           props["actionFeedback"] = nil
           // Built from the final props: the expiry branch above may have cleared the counts.
+          // A stale content card says so to VoiceOver even though its visible status line stays nil;
+          // a stale empty card keeps its empty line and adds the stale warning.
+          let staleContent = status == "content" && !expired &&
+            (presentation["stale"] as? Bool ?? false)
+          let staleEmpty = status == "empty" && !expired &&
+            (presentation["stale"] as? Bool ?? false)
           var labelInput: [String: Any] = [:]
-          labelInput["statusLine"] = props["statusLine"]
+          if staleContent {
+            labelInput["statusLine"] = copy["stale"]
+          } else if staleEmpty {
+            let parts = [copy["empty"], copy["stale"]].compactMap { $0 }.filter { !$0.isEmpty }
+            labelInput["statusLine"] = parts.joined(separator: copy["listJoiner"] ?? ", ")
+          } else {
+            labelInput["statusLine"] = props["statusLine"]
+          }
           labelInput["countLines"] = props["countLines"]
           labelInput["openAgents"] = copy["openAgents"]
           labelInput["listJoiner"] = copy["listJoiner"]

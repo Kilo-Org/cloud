@@ -8,10 +8,14 @@ import { getSurfaceExtras, setSurfaceExtras } from '@/lib/glanceable/surface-ext
 import { runWidgetApprove } from '@/lib/glanceable/widget-actions';
 import { LAUNCHER_NEW_AGENT_URL, LAUNCHER_SESSION_URL_PREFIX } from '@/lib/launcher-surfaces';
 
+import ACTIVE_AGENTS_WIDGET_CONTRACT from '../../plugins/active-agents-widget-contract.json';
+
 import { ActiveAgentsWidget, WIDGET_NAME, type WidgetProps } from './active-agents-widget';
 import {
   buildGlanceableViewProps,
   type GlanceableWidgetAction,
+  PRESS_MARKER_ACTIONS,
+  PRESS_MARKER_KEYS,
   toWidgetProps,
   widgetTimelineFrames,
 } from './view-props';
@@ -57,7 +61,9 @@ import {
  * read refuses one that somehow survived. Either way a press from an earlier
  * session can never fire.
  */
-export const PENDING_ACTION_TTL_MS = 5 * 60 * 1000;
+export const PENDING_ACTION_TTL_MS = ACTIVE_AGENTS_WIDGET_CONTRACT.pressMarker.ttlMs;
+
+const [, NEW_AGENT_ACTION] = PRESS_MARKER_ACTIONS;
 
 /**
  * Read the press marker out of a timeline entry's props, if one is pending and
@@ -69,11 +75,11 @@ export function pendingActionOf(
   props: WidgetProps | null | undefined,
   now = Date.now()
 ): GlanceableWidgetAction | null {
-  const pendingAction = props?.pendingAction;
-  if (pendingAction !== 'approve' && pendingAction !== 'new-agent') {
+  const pendingAction = props?.[PRESS_MARKER_KEYS.action];
+  if (pendingAction === undefined || !PRESS_MARKER_ACTIONS.includes(pendingAction)) {
     return null;
   }
-  const carriedAt = props?.pendingActionAt ?? now;
+  const carriedAt = props?.[PRESS_MARKER_KEYS.at] ?? now;
   return now - carriedAt > PENDING_ACTION_TTL_MS ? null : pendingAction;
 }
 
@@ -122,7 +128,7 @@ function pressedEntryForEvent(
       return {
         date: entry.date?.getTime() ?? 0,
         action,
-        approvalKey: entry.props?.pendingApprovalKey ?? null,
+        approvalKey: entry.props?.[PRESS_MARKER_KEYS.approvalKey] ?? null,
       };
     }
   }
@@ -192,7 +198,7 @@ async function openFromPress(uri: string): Promise<void> {
  */
 async function performWidgetAction(press: PressedEntry): Promise<void> {
   const { action } = press;
-  if (action === 'new-agent') {
+  if (action === NEW_AGENT_ACTION) {
     await openFromPress(LAUNCHER_NEW_AGENT_URL);
     return;
   }
@@ -335,8 +341,8 @@ async function sweepPendingActions(): Promise<void> {
   const pending = new Set<number>();
   const pressed: PressedEntry[] = [];
   for (const [index, entry] of timeline.entries()) {
-    const rawAction = entry.props.pendingAction;
-    if (rawAction === 'approve' || rawAction === 'new-agent') {
+    const rawAction = entry.props[PRESS_MARKER_KEYS.action];
+    if (rawAction !== undefined && PRESS_MARKER_ACTIONS.includes(rawAction)) {
       // Every marker this read sees is cleared by the write below, a stale one
       // included: the extension stops re-attaching a marker past its TTL, but
       // one that outlived it must not sit in storage. Only a fresh marker runs
@@ -347,7 +353,7 @@ async function sweepPendingActions(): Promise<void> {
         pressed.push({
           date: entry.date.getTime(),
           action,
-          approvalKey: entry.props.pendingApprovalKey ?? null,
+          approvalKey: entry.props[PRESS_MARKER_KEYS.approvalKey] ?? null,
         });
       }
     }

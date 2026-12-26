@@ -6,6 +6,7 @@ import {
 } from '@kilocode/db/user-data-export-file';
 import {
   USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
+  USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS,
   type UserDataExportStatus,
 } from '@kilocode/worker-uts-auth';
 import { sql, type SQL } from 'drizzle-orm';
@@ -522,7 +523,7 @@ export function createStateDb(binding: HyperdriveBinding) {
         SELECT id
         FROM user_data_exports
         WHERE status = 'ready' AND expires_at > now()
-          AND email_attempt_count < 4
+          AND email_attempt_count < ${USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS}
           AND (email_status = 'pending'
             OR (email_status = 'sending' AND email_lease_expires_at < now()))
         ORDER BY completed_at, id

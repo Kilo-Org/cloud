@@ -180,6 +180,10 @@ vi.mock('expo-file-system', () => ({
   FileMode: { ReadOnly: 'r' },
   Paths: { cache: 'file:///cache' },
 }));
+vi.mock('expo-crypto', () => ({
+  CryptoDigestAlgorithm: { SHA256: 'SHA256' },
+  digestStringAsync: vi.fn((_algorithm: string, value: string) => Promise.resolve(value)),
+}));
 vi.mock('@/lib/share-remote-file', () => ({
   getSafeCacheFilename: ({ id, filename }: { id: string; filename: string }) => `${id}-${filename}`,
   shareLocalFile: vi.fn(async () => {

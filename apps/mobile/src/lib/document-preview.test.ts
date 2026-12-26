@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- cohesive suite: the materialization, viewer, and account-fence cases share one mock harness */
+import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -10,6 +11,7 @@ import * as ShareRemoteFileModule from '@/lib/share-remote-file';
 
 import {
   __resetDocumentPreviewCacheForTests,
+  clearDocumentPreviewCache,
   DOCUMENT_PREVIEW_CACHE_MAX_ENTRIES,
   DOCUMENT_PREVIEW_CACHE_TTL_MS,
   getDocumentPreviewTarget,
@@ -124,6 +126,11 @@ vi.mock('expo-sharing', () => ({
   shareAsync: vi.fn(),
 }));
 
+vi.mock('expo-crypto', () => ({
+  CryptoDigestAlgorithm: { SHA256: 'SHA256' },
+  digestStringAsync: vi.fn((_algorithm: string, value: string) => Promise.resolve(value)),
+}));
+
 // The share module this suite imports for real now reaches `expo/fetch`, whose
 // runtime is not loadable in the node project; every transfer here is mocked.
 vi.mock('expo/fetch', () => ({ fetch: vi.fn() }));
@@ -189,6 +196,7 @@ beforeEach(() => {
   fileSystem.behavior.exists = true;
   downloadRemoteFile.mockReset();
   registerTempFile.mockReset();
+  vi.mocked(digestStringAsync).mockClear();
   authEpoch.value = 0;
   setSignOutActive(false);
   __resetDocumentPreviewCacheForTests();
@@ -253,7 +261,9 @@ describe('previewRemoteDocument', () => {
       idempotent: true,
       intermediates: true,
     });
-    const [written, presented] = filesFor('file:///cache/session-file-parts/part-1-report.pdf');
+    const [written, presented] = filesFor(
+      'file:///cache/session-file-parts/doc-private-part-1-report.pdf'
+    );
     expect(written?.write).toHaveBeenCalledWith('QUJD', { encoding: 'base64' });
     expect(presented?.canPreview).toHaveBeenCalledWith({ mimeType: 'application/pdf' });
     expect(presented?.preview).toHaveBeenCalledWith({
@@ -261,7 +271,7 @@ describe('previewRemoteDocument', () => {
       title: 'report',
     });
     expect(registerTempFile).toHaveBeenCalledWith(
-      'file:///cache/session-file-parts/part-1-report.pdf'
+      'file:///cache/session-file-parts/doc-private-part-1-report.pdf'
     );
   });
 
@@ -274,9 +284,11 @@ describe('previewRemoteDocument', () => {
     });
 
     expect(
-      filesFor('file:///cache/session-file-parts/part-2-quarterly.pdf').length
+      filesFor('file:///cache/session-file-parts/doc-private-part-2-quarterly.pdf').length
     ).toBeGreaterThan(0);
-    expect(filesFor('file:///cache/session-file-parts/part-2-quarterly.tmp')).toHaveLength(0);
+    expect(
+      filesFor('file:///cache/session-file-parts/doc-private-part-2-quarterly.tmp')
+    ).toHaveLength(0);
   });
 
   it('downloads a signed URL and keeps the copy for the TTL reap', async () => {
@@ -294,7 +306,7 @@ describe('previewRemoteDocument', () => {
     expect(downloadRemoteFile).toHaveBeenCalledWith({
       url: 'https://r2.example.com/report.pdf',
       cacheDirectoryName: 'session-file-parts',
-      cacheFilename: 'part-3-report.pdf',
+      cacheFilename: 'doc-private-part-3-report.pdf',
       isAllowedUrl: expect.any(Function),
     });
     expect(copy.deleteFile).not.toHaveBeenCalled();
@@ -408,13 +420,15 @@ describe('previewRemoteDocument', () => {
 
     expect(outcome).toBe('opened');
     const source = filesFor('file:///cache/session-file-parts/part-13-summary')[0];
-    const presented = filesFor('file:///cache/session-file-parts/part-13-summary.pdf')[0];
+    const presented = filesFor(
+      'file:///cache/session-file-parts/doc-private-part-13-summary.pdf'
+    )[0];
     expect(source?.copy).toHaveBeenCalledWith(presented, { overwrite: true });
     expect(source?.preview).not.toHaveBeenCalled();
     expect(source?.delete).not.toHaveBeenCalled();
     expect(presented?.canPreview).toHaveBeenCalledWith({ mimeType: 'application/pdf' });
     expect(registerTempFile).toHaveBeenCalledWith(
-      'file:///cache/session-file-parts/part-13-summary.pdf'
+      'file:///cache/session-file-parts/doc-private-part-13-summary.pdf'
     );
   });
 
@@ -429,7 +443,9 @@ describe('previewRemoteDocument', () => {
     });
 
     expect(outcome).toBe('unavailable');
-    const presented = filesFor('file:///cache/session-file-parts/part-14-summary.pdf')[0];
+    const presented = filesFor(
+      'file:///cache/session-file-parts/doc-private-part-14-summary.pdf'
+    )[0];
     expect(presented?.delete).toHaveBeenCalledTimes(1);
     expect(presented?.preview).not.toHaveBeenCalled();
     expect(registerTempFile).not.toHaveBeenCalled();
@@ -622,6 +638,14 @@ describe('previewRemoteDocument', () => {
       mimeType: 'application/pdf',
       filename: 'report',
     });
+    await vi.waitFor(() => {
+      expect(
+        fileSystem.instances.some(
+          instance =>
+            instance.uri.includes('part-clear-write') && instance.write.mock.calls.length > 0
+        )
+      ).toBe(true);
+    });
     clearFilePartCache();
     write.resolve(undefined);
 
@@ -670,7 +694,9 @@ describe('previewRemoteDocument', () => {
     copy.resolve(undefined);
 
     expect(await pending).toBe('account-changed');
-    const destination = filesFor('file:///cache/session-file-parts/part-clear-copy-summary.pdf')[0];
+    const destination = filesFor(
+      'file:///cache/session-file-parts/doc-private-part-clear-copy-summary.pdf'
+    )[0];
     expect(destination?.delete).toHaveBeenCalled();
     expect(destination?.preview).not.toHaveBeenCalled();
     expect(sourceDelete).not.toHaveBeenCalled();
@@ -706,6 +732,26 @@ describe('previewRemoteDocument', () => {
     expect(deleteSpy).toHaveBeenCalledTimes(1);
     expect(registerTempFile).not.toHaveBeenCalled();
     expect(fileSystem.directoryDelete).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops a data URL preview when the account changes while the payload is hashing', async () => {
+    const digest = Promise.withResolvers<string>();
+    vi.mocked(digestStringAsync).mockImplementationOnce(() => digest.promise);
+    const pending = previewRemoteDocument({
+      key: 'part-hash-fence',
+      url: 'data:application/pdf;base64,QUJD',
+      mimeType: 'application/pdf',
+      filename: 'report',
+    });
+    await vi.waitFor(() => {
+      expect(digestStringAsync).toHaveBeenCalledTimes(1);
+    });
+    clearFilePartCache();
+    digest.resolve('fingerprint');
+
+    expect(await pending).toBe('account-changed');
+    expect(fileSystem.instances).toHaveLength(0);
+    expect(registerTempFile).not.toHaveBeenCalled();
   });
 
   it('ignores a repeated tap while the first preview is materializing', async () => {
@@ -756,7 +802,7 @@ describe('previewRemoteDocument', () => {
   });
 
   it('reuses a fresh data URL preview without rewriting the cache file', async () => {
-    const uri = 'file:///cache/session-file-parts/part-data-report.pdf';
+    const uri = 'file:///cache/session-file-parts/doc-private-part-data-report.pdf';
     const open = () =>
       previewRemoteDocument({
         key: 'part-data',
@@ -774,7 +820,7 @@ describe('previewRemoteDocument', () => {
   });
 
   it('keys data URL previews by payload fingerprint', async () => {
-    const uri = 'file:///cache/session-file-parts/part-fingerprint-report.pdf';
+    const uri = 'file:///cache/session-file-parts/doc-private-part-fingerprint-report.pdf';
     const open = (payload: string) =>
       previewRemoteDocument({
         key: 'part-fingerprint',
@@ -791,8 +837,52 @@ describe('previewRemoteDocument', () => {
     expect(callsFor(uri, 'preview')).toBe(3);
   });
 
+  it('does not reuse a cached data URL for a colliding same-length payload', async () => {
+    const base = 'Q'.repeat(2052);
+    const colliding = `R${'Q'.repeat(1023)}O${'Q'.repeat(1023)}RQQQ`;
+    expect(colliding).toHaveLength(base.length);
+    const uri = 'file:///cache/session-file-parts/doc-private-part-collision-report.pdf';
+    const open = (payload: string) =>
+      previewRemoteDocument({
+        key: 'part-collision',
+        url: `data:application/pdf;base64,${payload}`,
+        mimeType: 'application/pdf',
+        filename: 'report',
+      });
+
+    expect(await open(base)).toBe('opened');
+    expect(await open(colliding)).toBe('opened');
+
+    expect(callsFor(uri, 'write')).toBe(2);
+    expect(digestStringAsync).toHaveBeenCalledWith(CryptoDigestAlgorithm.SHA256, base);
+    expect(digestStringAsync).toHaveBeenCalledWith(CryptoDigestAlgorithm.SHA256, colliding);
+  });
+
+  it('writes an untrusted data URL preview under the public namespace', async () => {
+    const open = (untrusted: boolean) =>
+      previewRemoteDocument({
+        key: 'part-public-data',
+        url: 'data:application/pdf;base64,QUJD',
+        mimeType: 'application/pdf',
+        filename: 'report',
+        untrusted,
+      });
+    const privateUri = 'file:///cache/session-file-parts/doc-private-part-public-data-report.pdf';
+    const publicUri = 'file:///cache/session-file-parts/doc-public-part-public-data-report.pdf';
+
+    expect(await open(false)).toBe('opened');
+    expect(await open(true)).toBe('opened');
+    expect(await open(true)).toBe('opened');
+
+    expect(callsFor(privateUri, 'write')).toBe(1);
+    expect(callsFor(publicUri, 'write')).toBe(1);
+    expect(callsFor(privateUri, 'preview')).toBe(1);
+    expect(callsFor(publicUri, 'preview')).toBe(2);
+    expect(registerTempFile).toHaveBeenCalledWith(publicUri);
+  });
+
   it('re-materializes a data URL preview after another payload overwrites the same file', async () => {
-    const uri = 'file:///cache/session-file-parts/part-overwrite-report.pdf';
+    const uri = 'file:///cache/session-file-parts/doc-private-part-overwrite-report.pdf';
     const open = (payload: string) =>
       previewRemoteDocument({
         key: 'part-overwrite',
@@ -838,10 +928,10 @@ describe('previewRemoteDocument', () => {
     expect(downloadRemoteFile).toHaveBeenCalledTimes(2);
   });
 
-  it('evicts cached preview copies after the inactivity TTL', async () => {
+  it('refreshes the inactivity TTL on a cache hit and deletes the expired file', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
-    const copy = ownedCopy('file:///cache/session-file-parts/part-ttl-report.pdf');
+    const copy = ownedCopy('file:///cache/session-file-parts/doc-private-part-ttl-report.pdf');
     downloadRemoteFile.mockResolvedValue(copy);
     const open = () =>
       previewRemoteDocument({
@@ -855,9 +945,197 @@ describe('previewRemoteDocument', () => {
     vi.advanceTimersByTime(DOCUMENT_PREVIEW_CACHE_TTL_MS - 1);
     expect(await open()).toBe('opened');
     expect(downloadRemoteFile).toHaveBeenCalledTimes(1);
+    // Past the creation-time TTL but inside the refreshed inactivity window.
+    vi.advanceTimersByTime(1);
+    expect(await open()).toBe('opened');
+    expect(downloadRemoteFile).toHaveBeenCalledTimes(1);
+    expect(callsFor(copy.uri, 'delete')).toBe(0);
     vi.advanceTimersByTime(DOCUMENT_PREVIEW_CACHE_TTL_MS + 1);
     expect(await open()).toBe('opened');
     expect(downloadRemoteFile).toHaveBeenCalledTimes(2);
+    expect(callsFor(copy.uri, 'delete')).toBeGreaterThan(0);
+  });
+
+  it('keeps an earlier presented copy on disk when another document opens', async () => {
+    const firstUri = 'file:///cache/session-file-parts/doc-private-part-first-first.pdf';
+    const secondUri = 'file:///cache/session-file-parts/doc-private-part-second-second.pdf';
+    const firstCopy = ownedCopy(firstUri);
+    const secondCopy = ownedCopy(secondUri);
+    downloadRemoteFile.mockImplementation(({ cacheFilename }: { cacheFilename: string }) =>
+      Promise.resolve(cacheFilename.includes('first') ? firstCopy : secondCopy)
+    );
+    const open = (key: string, path: string) =>
+      previewRemoteDocument({
+        key,
+        url: allowedDocumentUrl(`bucket/${path}`),
+        mimeType: 'application/pdf',
+        filename: path,
+      });
+
+    expect(await open('part-first', 'first.pdf')).toBe('opened');
+    expect(await open('part-second', 'second.pdf')).toBe('opened');
+    fileSystem.behavior.canPreview = false;
+    expect(await open('part-first', 'first.pdf')).toBe('unavailable');
+
+    expect(callsFor(firstUri, 'delete')).toBe(0);
+    expect(callsFor(secondUri, 'delete')).toBe(0);
+  });
+
+  it('keeps a presented copy on disk when a repeat preview fails', async () => {
+    const copy = ownedCopy('file:///cache/session-file-parts/doc-private-part-repeat-report.pdf');
+    downloadRemoteFile.mockResolvedValue(copy);
+    const open = () =>
+      previewRemoteDocument({
+        key: 'part-repeat',
+        url: allowedDocumentUrl('bucket/repeat.pdf'),
+        mimeType: 'application/pdf',
+        filename: 'report.pdf',
+      });
+
+    expect(await open()).toBe('opened');
+    fileSystem.behavior.previewError = new Error('File preview is already in progress');
+    expect(await open()).toBe('failed');
+    expect(callsFor(copy.uri, 'delete')).toBe(0);
+  });
+
+  it('deletes a presented copy on cache clear after a failed repeat preview evicted its entry', async () => {
+    const copy = ownedCopy(
+      'file:///cache/session-file-parts/doc-private-part-repeat-clear-report.pdf'
+    );
+    downloadRemoteFile.mockResolvedValue(copy);
+    const open = () =>
+      previewRemoteDocument({
+        key: 'part-repeat-clear',
+        url: allowedDocumentUrl('bucket/repeat-clear.pdf'),
+        mimeType: 'application/pdf',
+        filename: 'report.pdf',
+      });
+
+    expect(await open()).toBe('opened');
+    fileSystem.behavior.previewError = new Error('File preview is already in progress');
+    expect(await open()).toBe('failed');
+    expect(callsFor(copy.uri, 'delete')).toBe(0);
+    clearDocumentPreviewCache();
+    expect(callsFor(copy.uri, 'delete')).toBeGreaterThan(0);
+  });
+
+  it('deletes an expired presented copy whose cache entry was already evicted', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    const copy = ownedCopy(
+      'file:///cache/session-file-parts/doc-private-part-repeat-expired-report.pdf'
+    );
+    const other = ownedCopy('file:///cache/session-file-parts/doc-private-part-other-other.pdf');
+    downloadRemoteFile.mockResolvedValueOnce(copy).mockResolvedValueOnce(other);
+    const open = (key: string, filename: string) =>
+      previewRemoteDocument({
+        key,
+        url: allowedDocumentUrl(`bucket/${filename}`),
+        mimeType: 'application/pdf',
+        filename,
+      });
+
+    expect(await open('part-repeat-expired', 'report.pdf')).toBe('opened');
+    fileSystem.behavior.previewError = new Error('File preview is already in progress');
+    expect(await open('part-repeat-expired', 'report.pdf')).toBe('failed');
+    expect(callsFor(copy.uri, 'delete')).toBe(0);
+    fileSystem.behavior.previewError = null;
+    vi.advanceTimersByTime(DOCUMENT_PREVIEW_CACHE_TTL_MS + 1);
+    expect(await open('part-other', 'other.pdf')).toBe('opened');
+    expect(callsFor(copy.uri, 'delete')).toBeGreaterThan(0);
+  });
+
+  it('deletes a presented copy whose entry was evicted when the auth fence changes', async () => {
+    const first = ownedCopy('file:///cache/session-file-parts/doc-private-part-fence-first.pdf');
+    const second = ownedCopy('file:///cache/session-file-parts/doc-private-part-fence-second.pdf');
+    downloadRemoteFile.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+    const open = () =>
+      previewRemoteDocument({
+        key: 'part-fence',
+        url: allowedDocumentUrl('bucket/fence.pdf'),
+        mimeType: 'application/pdf',
+        filename: 'fence.pdf',
+      });
+
+    expect(await open()).toBe('opened');
+    fileSystem.behavior.previewError = new Error('File preview is already in progress');
+    expect(await open()).toBe('failed');
+    fileSystem.behavior.previewError = null;
+    expect(callsFor(first.uri, 'delete')).toBe(0);
+    authEpoch.value += 1;
+    expect(await open()).toBe('opened');
+    expect(callsFor(first.uri, 'delete')).toBeGreaterThan(0);
+  });
+
+  it('clears cached copies and their files at an account boundary', async () => {
+    const copy = ownedCopy('file:///cache/session-file-parts/doc-private-part-clear-report.pdf');
+    downloadRemoteFile.mockResolvedValue(copy);
+    const open = () =>
+      previewRemoteDocument({
+        key: 'part-clear',
+        url: allowedDocumentUrl('bucket/clear.pdf'),
+        mimeType: 'application/pdf',
+        filename: 'report.pdf',
+      });
+
+    expect(await open()).toBe('opened');
+    clearDocumentPreviewCache();
+    expect(callsFor(copy.uri, 'delete')).toBeGreaterThan(0);
+    expect(await open()).toBe('opened');
+    expect(downloadRemoteFile).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not delete sibling cache files that share the attachment key', async () => {
+    const docUri = 'file:///cache/session-file-parts/doc-private-part-owned-report.pdf';
+    const siblingUri = 'file:///cache/session-file-parts/part-owned-report.pdf';
+    fileSystem.directory.files.add(docUri);
+    fileSystem.directory.files.add(siblingUri);
+    downloadRemoteFile.mockResolvedValue(ownedCopy(docUri));
+
+    expect(
+      await previewRemoteDocument({
+        key: 'part-owned',
+        url: allowedDocumentUrl('bucket/owned.pdf'),
+        mimeType: 'application/pdf',
+        filename: 'report.pdf',
+      })
+    ).toBe('opened');
+    clearDocumentPreviewCache();
+
+    expect(callsFor(docUri, 'delete')).toBeGreaterThan(0);
+    expect(fileSystem.directory.files.has(docUri)).toBe(false);
+    expect(callsFor(siblingUri, 'delete')).toBe(0);
+    expect(fileSystem.directory.files.has(siblingUri)).toBe(true);
+  });
+
+  it('isolates public transcript previews from trusted preview copies', async () => {
+    downloadRemoteFile.mockImplementation(({ cacheFilename }: { cacheFilename: string }) => {
+      const uri = `file:///cache/session-file-parts/${cacheFilename}`;
+      fileSystem.directory.files.add(uri);
+      return Promise.resolve(ownedCopy(uri));
+    });
+    const open = (untrusted: boolean) =>
+      previewRemoteDocument({
+        key: 'part-shared',
+        url: allowedDocumentUrl('bucket/shared.pdf'),
+        mimeType: 'application/pdf',
+        filename: 'shared.pdf',
+        untrusted,
+      });
+
+    expect(await open(false)).toBe('opened');
+    expect(await open(false)).toBe('opened');
+    expect(downloadRemoteFile).toHaveBeenCalledTimes(1);
+    expect(await open(true)).toBe('opened');
+    expect(downloadRemoteFile).toHaveBeenCalledTimes(2);
+    expect(await open(false)).toBe('opened');
+    expect(downloadRemoteFile).toHaveBeenCalledTimes(2);
+
+    const filenames = downloadRemoteFile.mock.calls.map(
+      call => (call[0] as { cacheFilename: string }).cacheFilename
+    );
+    expect(filenames[0]).toBe('doc-private-part-shared-shared.pdf');
+    expect(filenames[1]).toBe('doc-public-part-shared-shared.pdf');
   });
 
   it('keeps the cache bounded and evicts the least recently used copy', async () => {
@@ -887,7 +1165,9 @@ describe('previewRemoteDocument', () => {
     expect(await open(64)).toBe('opened');
     expect(downloadRemoteFile).toHaveBeenCalledTimes(65);
     expect(
-      fileSystem.directory.files.has('file:///cache/session-file-parts/part-lru-1-file-1.pdf')
+      fileSystem.directory.files.has(
+        'file:///cache/session-file-parts/doc-private-part-lru-1-file-1.pdf'
+      )
     ).toBe(false);
 
     expect(await open(1)).toBe('opened');
@@ -942,7 +1222,7 @@ describe('previewRemoteDocument', () => {
     expect(downloadRemoteFile).toHaveBeenCalledTimes(2);
     expect(downloadRemoteFile).toHaveBeenNthCalledWith(
       2,
-      expect.objectContaining({ cacheFilename: 'part-gen-g1-report.pdf' })
+      expect.objectContaining({ cacheFilename: 'doc-private-part-gen-g1-report.pdf' })
     );
   });
 
@@ -961,7 +1241,7 @@ describe('previewRemoteDocument', () => {
     fileSystem.behavior.canPreview = false;
     expect(await open()).toBe('unavailable');
     expect(downloadRemoteFile).toHaveBeenCalledTimes(1);
-    expect(callsFor(copy.uri, 'delete')).toBeGreaterThan(0);
+    expect(callsFor(copy.uri, 'delete')).toBe(0);
     fileSystem.behavior.canPreview = true;
     expect(await open()).toBe('opened');
     expect(downloadRemoteFile).toHaveBeenCalledTimes(2);
@@ -982,7 +1262,7 @@ describe('previewRemoteDocument', () => {
     fileSystem.behavior.previewError = new Error('viewer busy');
     expect(await open()).toBe('failed');
     expect(downloadRemoteFile).toHaveBeenCalledTimes(1);
-    expect(callsFor(copy.uri, 'delete')).toBeGreaterThan(0);
+    expect(callsFor(copy.uri, 'delete')).toBe(0);
     fileSystem.behavior.previewError = null;
     expect(await open()).toBe('opened');
     expect(downloadRemoteFile).toHaveBeenCalledTimes(2);
@@ -1006,7 +1286,7 @@ describe('previewRemoteDocument', () => {
     expect(downloadRemoteFile).toHaveBeenCalledTimes(2);
   });
 
-  it('evicts and deletes a cached copy when the account changes before handoff', async () => {
+  it('keeps an open viewer copy when the account changes before handoff', async () => {
     const copy = ownedCopy('file:///cache/session-file-parts/part-before-handoff-report.pdf');
     downloadRemoteFile.mockResolvedValue(copy);
     const open = () =>
@@ -1048,7 +1328,7 @@ describe('previewRemoteDocument', () => {
 
     expect(await open()).toBe('account-changed');
     expect(registerTempFile).toHaveBeenCalledTimes(1);
-    expect(callsFor(copy.uri, 'delete')).toBeGreaterThan(0);
+    expect(callsFor(copy.uri, 'delete')).toBe(0);
     expect(await open()).toBe('opened');
     expect(downloadRemoteFile).toHaveBeenCalledTimes(2);
   });

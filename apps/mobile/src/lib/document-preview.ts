@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- document preview ownership keeps remote/local presentation, canonical copies, and stale-copy cleanup under one preview lease */
+import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
 import { File } from 'expo-file-system';
 
 import {
@@ -21,7 +22,7 @@ import {
   getShareFailureKind,
   type MaterializedRemoteFile,
 } from '@/lib/share-remote-file';
-import { registerTempFile } from '@/lib/temp-file-registry';
+import { observeTempFileDeletion, registerTempFile } from '@/lib/temp-file-registry';
 import { isAllowedArtifactUrl } from '@/lib/url-authority';
 
 class CacheWriteStaleError extends Error {
@@ -90,6 +91,16 @@ type DocumentPreviewCacheSlot = {
  *  the on-disk URI and access time, never a data URL payload. */
 const documentPreviewCacheEntries = new Map<string, DocumentPreviewCacheEntry>();
 let documentPreviewCacheFence: DocumentPreviewCacheFence | undefined = undefined;
+/** The most recently handed-off platform viewer URIs. Deleting one while the
+ *  viewer may still be reading it would truncate the presentation; retaining
+ *  both the current and the superseded presentation protects a backgrounded
+ *  viewer. Each mark expires with the cache inactivity window, and the temp
+ *  reaper clears it when it drops the file. */
+const MAX_PRESENTED_DOCUMENT_PREVIEWS = 2;
+const presentedDocumentPreviews = new Map<string, number>();
+observeTempFileDeletion(uri => {
+  presentedDocumentPreviews.delete(uri);
+});
 
 type DocumentPreviewTarget = {
   /** MIME handed to `canPreview` and `preview`; Android matches a viewer by it. */
@@ -127,8 +138,21 @@ export function previewRemoteDocument(input: {
   url: string;
   mimeType: string;
   filename?: string;
+  untrusted?: boolean;
 }): Promise<DocumentPreviewOutcome> {
-  return withPreviewLease(input.key, () => openRemoteDocument(input));
+  const untrusted = input.untrusted === true;
+  // A public transcript may reuse viewer part ids, so its preview lease is a
+  // separate scope from the viewer's own attachment preview.
+  const leaseKey = `${untrusted ? 'public' : 'private'}:${input.key}`;
+  return withPreviewLease(leaseKey, () =>
+    openRemoteDocument({
+      key: input.key,
+      url: input.url,
+      mimeType: input.mimeType,
+      filename: input.filename,
+      untrusted,
+    })
+  );
 }
 
 /**
@@ -158,6 +182,7 @@ export function previewLocalDocument(input: {
           target,
           generation,
           authEpoch: fence.authEpoch,
+          untrusted: false,
         }),
       owned: undefined,
       cache: undefined,
@@ -171,11 +196,13 @@ async function openRemoteDocument({
   url,
   mimeType,
   filename,
+  untrusted,
 }: {
   key: string;
   url: string;
   mimeType: string;
   filename?: string;
+  untrusted: boolean;
 }): Promise<DocumentPreviewOutcome> {
   const target = getDocumentPreviewTarget(mimeType);
   if (target === null) {
@@ -185,7 +212,14 @@ async function openRemoteDocument({
   if (!isFilePartCacheFenceCurrent(fence)) {
     return 'account-changed';
   }
-  const materialized = await materializePreviewCopy({ url, key, filename, target, fence });
+  const materialized = await materializePreviewCopy({
+    url,
+    key,
+    filename,
+    target,
+    fence,
+    untrusted,
+  });
   if (materialized === 'file-unavailable') {
     return 'file-unavailable';
   }
@@ -209,7 +243,14 @@ async function openRemoteDocument({
     target,
     title: filename,
     cacheFilename: generation =>
-      previewCacheFilename({ key, filename, target, generation, authEpoch: fence.authEpoch }),
+      previewCacheFilename({
+        key,
+        filename,
+        target,
+        generation,
+        authEpoch: fence.authEpoch,
+        untrusted,
+      }),
     owned: materialized.owned,
     cache: materialized.cache,
     fence,
@@ -239,12 +280,14 @@ async function materializePreviewCopy({
   filename,
   target,
   fence,
+  untrusted,
 }: {
   url: string;
   key: string;
   filename: string | undefined;
   target: DocumentPreviewTarget;
   fence: FilePartCacheWriteFence;
+  untrusted: boolean;
 }): Promise<
   | {
       uri: string;
@@ -270,19 +313,28 @@ async function materializePreviewCopy({
         target,
         generation: fence.generation,
         authEpoch: fence.authEpoch,
+        untrusted,
       });
+      const identity = await dataPayloadFingerprint(payload);
+      // Hashing is asynchronous, so an account transition can land while it
+      // is pending. Re-check before touching the preview-cache fence so a
+      // cleared account cache is never re-seeded with a stale fence.
+      if (!isFilePartCacheFenceCurrent(fence)) {
+        return 'account-changed';
+      }
       const cacheKey = documentPreviewCacheKey({
         kind: 'data',
         fence,
         cacheFilename,
         target,
-        identity: dataPayloadFingerprint(payload),
+        identity,
+        untrusted,
       });
       const cachedUri = findCachedDocumentPreview(cacheKey, fence);
       if (cachedUri !== undefined) {
         return { uri: cachedUri, owned: undefined, cache: { key: cacheKey, hit: true } };
       }
-      const owned = await writeDataUrlToCache(payload, { key, filename, target }, fence);
+      const owned = await writeDataUrlToCache(payload, { key, filename, target, untrusted }, fence);
       return { uri: owned.uri, owned, cache: { key: cacheKey, hit: false } };
     }
     let cache: DocumentPreviewCacheSlot | undefined = undefined;
@@ -295,6 +347,7 @@ async function materializePreviewCopy({
           target,
           generation: fence.generation,
           authEpoch: fence.authEpoch,
+          untrusted,
         });
         const cacheKey = documentPreviewCacheKey({
           kind: 'http',
@@ -302,6 +355,7 @@ async function materializePreviewCopy({
           cacheFilename,
           target,
           identity: canonicalUrl,
+          untrusted,
         });
         const cachedUri = findCachedDocumentPreview(cacheKey, fence);
         if (cachedUri !== undefined) {
@@ -319,6 +373,7 @@ async function materializePreviewCopy({
           target,
           generation,
           authEpoch: fence.authEpoch,
+          untrusted,
         }),
       download: ({ cacheFilename }) =>
         downloadRemoteFile({
@@ -424,8 +479,10 @@ async function presentDocumentPreview({
   }
   if (ownedCopy !== undefined) {
     registerTempFile(ownedCopy.uri);
+    markDocumentPreviewPresented(ownedCopy.uri);
   } else if (cache?.hit === true) {
     registerTempFile(file.uri);
+    markDocumentPreviewPresented(file.uri);
   }
   if (cache !== undefined) {
     storeDocumentPreview(cache.key, file.uri, fence);
@@ -493,38 +550,35 @@ function previewCacheFilename({
   target,
   generation = 0,
   authEpoch = 0,
+  untrusted = false,
 }: {
   key: string;
   filename: string | undefined;
   target: DocumentPreviewTarget;
   generation?: number;
   authEpoch?: number;
+  untrusted?: boolean;
 }): string {
   const base = filename?.trim() ?? '';
   const stem = base.replace(/\.[^./\\]{1,16}$/, '').trim();
   const scopedId = scopedFilePartCacheId(key, generation);
-  const id = authEpoch === 0 ? scopedId : `${scopedId}-e${authEpoch}`;
+  // Prefix every document preview copy with its own namespace and transcript
+  // scope, so shared-directory deletion never reaches a file-part cache entry
+  // or a public transcript's namesake.
+  const scope = untrusted ? 'public' : 'private';
+  const epochSuffix = authEpoch === 0 ? '' : `-e${authEpoch}`;
+  const id = `doc-${scope}-${scopedId}${epochSuffix}`;
   return getSafeCacheFilename({
     id,
     filename: `${stem === '' ? 'attachment' : stem}.${target.extension}`,
   });
 }
 
-/* oxlint-disable unicorn/number-literal-case -- oxfmt writes lowercase hex */
-function dataPayloadFingerprint(payload: string): string {
-  let first = 0x811c9dc5;
-  let second = 0x9e3779b9;
-  const modulus = 2 ** 32;
-  for (const character of payload) {
-    const code = character.codePointAt(0) ?? 0;
-    first = (first * 65599 + code) % modulus;
-    second = (second * 65537 + code) % modulus;
-  }
-  const high = first.toString(16).padStart(8, '0');
-  const low = second.toString(16).padStart(8, '0');
-  return `${payload.length}:${high}${low}`;
+/** Cryptographic payload identity: distinct same-length base64 bodies must not
+ *  share a cache entry. */
+function dataPayloadFingerprint(payload: string): Promise<string> {
+  return digestStringAsync(CryptoDigestAlgorithm.SHA256, payload);
 }
-/* oxlint-enable unicorn/number-literal-case */
 
 function documentPreviewCacheKey(input: {
   kind: 'data' | 'http';
@@ -532,9 +586,11 @@ function documentPreviewCacheKey(input: {
   cacheFilename: string;
   target: DocumentPreviewTarget;
   identity: string;
+  untrusted: boolean;
 }): string {
   return JSON.stringify([
     input.kind,
+    input.untrusted ? 'public' : 'private',
     input.fence.generation,
     input.fence.authEpoch,
     input.cacheFilename,
@@ -565,21 +621,56 @@ function isDocumentPreviewUriReferenced(uri: string): boolean {
   return false;
 }
 
+function markDocumentPreviewPresented(uri: string, now = Date.now()): void {
+  pruneExpiredDocumentPreviews(now);
+  presentedDocumentPreviews.delete(uri);
+  presentedDocumentPreviews.set(uri, now);
+  while (presentedDocumentPreviews.size > MAX_PRESENTED_DOCUMENT_PREVIEWS) {
+    const oldest = presentedDocumentPreviews.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    presentedDocumentPreviews.delete(oldest);
+    deleteCachedDocumentPreviewIfUnreferenced(oldest);
+  }
+}
+
+function isDocumentPreviewUriProtected(uri: string, now = Date.now()): boolean {
+  const presentedAt = presentedDocumentPreviews.get(uri);
+  if (presentedAt === undefined) {
+    return false;
+  }
+  if (now - presentedAt < DOCUMENT_PREVIEW_CACHE_TTL_MS) {
+    return true;
+  }
+  presentedDocumentPreviews.delete(uri);
+  return false;
+}
+
 function deleteCachedDocumentPreviewIfUnreferenced(uri: string): void {
-  if (!isDocumentPreviewUriReferenced(uri)) {
+  if (!isDocumentPreviewUriReferenced(uri) && !isDocumentPreviewUriProtected(uri)) {
     deleteCachedDocumentPreviewFile(uri);
   }
 }
 
-function clearDocumentPreviewCacheEntries(): void {
-  const uris = new Set<string>();
+function clearDocumentPreviewCacheEntries(presentedUris: Iterable<string> = []): void {
+  const uris = new Set<string>(presentedUris);
   for (const entry of documentPreviewCacheEntries.values()) {
     uris.add(entry.uri);
   }
   documentPreviewCacheEntries.clear();
   for (const uri of uris) {
-    deleteCachedDocumentPreviewFile(uri);
+    deleteCachedDocumentPreviewIfUnreferenced(uri);
   }
+}
+
+/** Delete every cached document preview copy and its in-memory entry at an
+ *  account boundary. */
+export function clearDocumentPreviewCache(): void {
+  const presentedUris = new Set(presentedDocumentPreviews.keys());
+  presentedDocumentPreviews.clear();
+  clearDocumentPreviewCacheEntries(presentedUris);
+  documentPreviewCacheFence = undefined;
 }
 
 function syncDocumentPreviewCacheFence(fence: FilePartCacheWriteFence): void {
@@ -591,12 +682,27 @@ function syncDocumentPreviewCacheFence(fence: FilePartCacheWriteFence): void {
     documentPreviewCacheFence.generation !== fence.generation ||
     documentPreviewCacheFence.authEpoch !== fence.authEpoch
   ) {
-    clearDocumentPreviewCacheEntries();
+    const presentedUris = new Set(presentedDocumentPreviews.keys());
+    presentedDocumentPreviews.clear();
+    clearDocumentPreviewCacheEntries(presentedUris);
     documentPreviewCacheFence = { generation: fence.generation, authEpoch: fence.authEpoch };
   }
 }
 
 function pruneExpiredDocumentPreviews(now = Date.now()): void {
+  const expiredPresentedUris: string[] = [];
+  for (const [uri, presentedAt] of presentedDocumentPreviews) {
+    if (presentedAt <= now - DOCUMENT_PREVIEW_CACHE_TTL_MS) {
+      presentedDocumentPreviews.delete(uri);
+      expiredPresentedUris.push(uri);
+    }
+  }
+  // Expired presentation marks still belong to the cache: a copy whose entry
+  // was already evicted (for example by a failed repeat preview) is deleted
+  // here instead of leaking on disk.
+  for (const uri of expiredPresentedUris) {
+    deleteCachedDocumentPreviewIfUnreferenced(uri);
+  }
   for (const [key, entry] of documentPreviewCacheEntries) {
     if (now - entry.lastAccessAt < DOCUMENT_PREVIEW_CACHE_TTL_MS) {
       break;
@@ -686,11 +792,17 @@ function evictCachedDocumentPreview(key: string): void {
 export function __resetDocumentPreviewCacheForTests(): void {
   documentPreviewCacheEntries.clear();
   documentPreviewCacheFence = undefined;
+  presentedDocumentPreviews.clear();
 }
 
 async function writeDataUrlToCache(
   payload: string,
-  input: { key: string; filename: string | undefined; target: DocumentPreviewTarget },
+  input: {
+    key: string;
+    filename: string | undefined;
+    target: DocumentPreviewTarget;
+    untrusted: boolean;
+  },
   fence: FilePartCacheWriteFence
 ): Promise<MaterializedRemoteFile> {
   const result = await writeFilePartCacheData({
@@ -698,9 +810,12 @@ async function writeDataUrlToCache(
     fence,
     cacheFilename: generation =>
       previewCacheFilename({
-        ...input,
+        key: input.key,
+        filename: input.filename,
+        target: input.target,
         generation,
         authEpoch: fence.authEpoch,
+        untrusted: input.untrusted,
       }),
   });
   if (result.status === 'stale') {

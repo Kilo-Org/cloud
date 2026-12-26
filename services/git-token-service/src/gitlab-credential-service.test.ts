@@ -338,6 +338,73 @@ describe('GitLabCredentialService', () => {
     });
   });
 
+  it.each([null, undefined])(
+    'maps a missing project-exact credential row (%s) to not_connected',
+    async credential => {
+      const store: GitLabCredentialStore = {
+        findCredential: async () => ({
+          parent: {
+            integrationId: 'integration-1',
+            platform: 'gitlab',
+            integrationType: 'oauth',
+            integrationStatus: 'active',
+            ownedByUserId: 'user-1',
+            ownedByOrganizationId: null,
+            providerBaseUrl: 'https://gitlab.example.com',
+            providerSubjectId: '77',
+          },
+          credential,
+        }),
+        hasProjectCredentialCandidates: async () => false,
+        verifyFence: async () => true,
+        markUsed: async () => true,
+      };
+      const service = new GitLabCredentialService(store, {
+        decrypt: async () => ({ status: 'unreadable' }),
+      });
+
+      await expect(
+        service.getCredential(
+          { userId: 'user-1' },
+          { credential: 'project-exact', integrationId: 'integration-1', projectId: '42' }
+        )
+      ).resolves.toEqual({ status: 'not_connected' });
+    }
+  );
+
+  it.each([null, undefined])(
+    'maps a missing integration credential row (%s) to reconnect_required',
+    async credential => {
+      const store: GitLabCredentialStore = {
+        findCredential: async () => ({
+          parent: {
+            integrationId: 'integration-1',
+            platform: 'gitlab',
+            integrationType: 'oauth',
+            integrationStatus: 'active',
+            ownedByUserId: 'user-1',
+            ownedByOrganizationId: null,
+            providerBaseUrl: 'https://gitlab.example.com',
+          },
+          credential,
+        }),
+        hasProjectCredentialCandidates: async () => false,
+        verifyFence: async () => true,
+        markUsed: async () => true,
+      };
+      const service = new GitLabCredentialService(store, {
+        decrypt: async () => ({ status: 'unreadable' }),
+      });
+
+      await expect(
+        service.getCredential(
+          { userId: 'user-1' },
+          { credential: 'integration', integrationId: 'integration-1' }
+        )
+      ).resolves.toEqual({ status: 'reconnect_required' });
+    }
+  );
+
   it.each([
     ['a second account', { authorizedAccountId: '456' }],
     ['an unusable row', { unusableReason: 'account-changed' }],

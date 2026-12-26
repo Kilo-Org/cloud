@@ -174,10 +174,10 @@ import {
 } from '@kilocode/worker-utils/gitlab-url';
 import {
   GitLabCredentialBrokerRequestSchema,
-  createGitLabCredentialBroker,
+  createGitLabCredentialService,
   handleGitLabCredentialBrokerRequest,
 } from './gitlab-credential-broker-handler.js';
-import type { GitLabCredentialBroker } from './gitlab-credential-broker.js';
+import type { GitLabCredentialService } from './gitlab-credential-service.js';
 import {
   GitHubInstallationAccessDeniedError,
   InstallationLookupService,
@@ -653,7 +653,7 @@ export class GitTokenRPCEntrypoint
   private installationLookupService: InstallationLookupService;
   private hostedWorkspaceGitHubRepositories: HostedWorkspaceGitHubRepositories;
   private gitlabLookupService: GitLabLookupService;
-  private gitlabCredentialResolver: GitLabCredentialBroker;
+  private gitlabCredentialService: GitLabCredentialService;
   private githubUserAuthorizationService: GitHubUserAuthorizationService;
   /** One route resolver for every GitHub call this entrypoint makes. */
   private readonly egress: GitHubEgressRoutes;
@@ -672,7 +672,7 @@ export class GitTokenRPCEntrypoint
       this.egress
     );
     this.gitlabLookupService = new GitLabLookupService(env);
-    this.gitlabCredentialResolver = createGitLabCredentialBroker(env, ctx);
+    this.gitlabCredentialService = createGitLabCredentialService(env, ctx);
     this.githubUserAuthorizationService = new GitHubUserAuthorizationService(env, ctx);
   }
 
@@ -1934,7 +1934,7 @@ export class GitTokenRPCEntrypoint
     return guardRpc('getGitLabToken', () =>
       resolveGitLabRuntimeToken(params, {
         lookupService: this.gitlabLookupService,
-        credentialResolver: this.gitlabCredentialResolver,
+        credentialResolver: this.gitlabCredentialService,
       })
     );
   }
@@ -2121,7 +2121,7 @@ export class GitTokenRPCEntrypoint
         { ...params, repositoryUrl: params.gitUrl },
         {
           lookupService: this.gitlabLookupService,
-          credentialResolver: this.gitlabCredentialResolver,
+          credentialResolver: this.gitlabCredentialService,
         }
       );
       if (!runtimeToken.success) return runtimeToken;
@@ -2246,7 +2246,7 @@ export class GitTokenRPCEntrypoint
               integrationId: claims.integrationId,
               projectId: String(claims.source.projectId),
             } as const);
-      const credential = await this.gitlabCredentialResolver.resolveCredential(context, selector);
+      const credential = await this.gitlabCredentialService.getCredential(context, selector);
       if (
         credential.status !== 'available' ||
         credential.source.type !== claims.source.type ||

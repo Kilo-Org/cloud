@@ -106,6 +106,7 @@ import {
   type UtsAuthMethodProof,
 } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
 import { hasPendingWebAuthorityEffectsSql } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
+import { isWebCopySubject } from '@kilocode/web-shared/lib/uts-bff/account-import-marker';
 import { loadWebAccountMirror } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import { createUtsImportContinuityReader } from '@kilocode/web-shared/lib/uts-bff/account-import-provider-registration';
 import {
@@ -163,13 +164,8 @@ function mailboxOwnerRefusal(owner: {
   blocked_reason: string | null;
   account_deletion_requested_at: string | null;
 }) {
-  // `webCopySubject`'s rule: a bot or a UTS/demo subject never takes the mailbox.
-  if (
-    owner.is_bot ||
-    owner.id.startsWith('uts_') ||
-    owner.id.startsWith('sales-demo-member-') ||
-    isGoneOrDeletingBlockedReason(owner.blocked_reason)
-  )
+  // `isWebCopySubject`'s rule: a bot or a UTS/demo subject never takes the mailbox.
+  if (!isWebCopySubject(owner) || isGoneOrDeletingBlockedReason(owner.blocked_reason))
     return 'account_ineligible';
   if (isBlockedAccount(owner)) return 'account_blocked';
   if (hasPendingDeletionRequest(owner)) return 'deletion_requested';
@@ -666,12 +662,7 @@ async function mailboxOwner(email: string): Promise<MailboxOwner> {
  * Why this account must not take the live WorkOS identity, or `null` when it may.
  */
 function workosIdentityRefusal(account: ExistingAccount, input: WorkosSignIn) {
-  if (
-    account.is_bot ||
-    account.id.startsWith('uts_') ||
-    account.id.startsWith('sales-demo-member-')
-  )
-    return 'account_ineligible';
+  if (!isWebCopySubject(account)) return 'account_ineligible';
   if (isGoneOrDeletingBlockedReason(account.blocked_reason)) return 'account_deleted';
   if (isBlockedAccount(account)) return 'account_blocked';
   if (hasPendingDeletionRequest(account)) return 'account_deletion_requested';

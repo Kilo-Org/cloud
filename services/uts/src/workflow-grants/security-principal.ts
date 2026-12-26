@@ -20,6 +20,7 @@ import {
 } from '@kilocode/uts-contracts';
 import type { UtsConfig } from '../env';
 import type { BotRuntime, ValidateBotRuntimeLink } from '../exchange/bot-runtime';
+import { readBoundedText } from '../request-body';
 import { postWeb, type WebBrokerProof } from '../web-internal';
 import type {
   SecurityPrincipalResolver,
@@ -30,6 +31,7 @@ import type {
 export type PrincipalMintBinding = { mintTokens(request: MintRequest): Promise<MintResult> };
 
 const WORK_GRANT_VALIDATION_TIMEOUT_MS = 5_000;
+const WORK_GRANT_RESPONSE_MAX_BYTES = 64 * 1024;
 
 type WorkGrantValidator =
   | 'security_principal'
@@ -179,7 +181,9 @@ export function securityPrincipalResolver(
       }
       let body: unknown;
       try {
-        body = await response.json();
+        const text = await readBoundedText(response.body, WORK_GRANT_RESPONSE_MAX_BYTES);
+        if (text === null) throw new SyntaxError('response body too large');
+        body = JSON.parse(text);
       } catch (error) {
         logWorkGrantValidationFailed('security_principal', {
           stage: 'response',
@@ -280,7 +284,9 @@ export function botRuntimeLinkValidator(
       }
       let body: unknown;
       try {
-        body = await response.json();
+        const text = await readBoundedText(response.body, WORK_GRANT_RESPONSE_MAX_BYTES);
+        if (text === null) throw new SyntaxError('response body too large');
+        body = JSON.parse(text);
       } catch (error) {
         logWorkGrantValidationFailed('bot_runtime_link', {
           stage: 'response',

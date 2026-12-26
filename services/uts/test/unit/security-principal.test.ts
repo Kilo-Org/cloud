@@ -593,6 +593,11 @@ it.each([
     response: () => Response.json({ subject: 123 }, { status: 200 }),
     error: 'invalid_schema',
   },
+  {
+    name: 'an oversized JSON response',
+    response: () => Response.json({ subject: 'x'.repeat(64 * 1024) }, { status: 200 }),
+    error: 'invalid_json',
+  },
 ])('logs a security-principal response with $name', async ({ response, error }) => {
   const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   vi.spyOn(globalThis, 'fetch').mockResolvedValue(response());

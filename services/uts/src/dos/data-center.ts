@@ -1,3 +1,7 @@
+import { readBoundedText } from '../request-body';
+
+const TRACE_MAX_BYTES = 4 * 1024;
+
 /**
  * The Cloudflare data center this object runs in, from the edge trace of an outbound request, or
  * null when the trace does not answer within 2 seconds. A Durable Object never moves, so an object
@@ -15,7 +19,9 @@ export async function dataCenter(): Promise<string | null> {
       await cancelBody(response);
       return null;
     }
-    return /^colo=([A-Z]{3})$/m.exec(await response.text())?.[1] ?? null;
+    const text = await readBoundedText(response.body, TRACE_MAX_BYTES);
+    if (text === null) return null;
+    return /^colo=([A-Z]{3})$/m.exec(text)?.[1] ?? null;
   } catch {
     if (response !== undefined) await cancelBody(response);
     return null;

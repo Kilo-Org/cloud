@@ -1,6 +1,13 @@
 import { defineRule } from '@oxlint/plugins';
 import type { ESTree, Scope, SourceCode, Variable } from '@oxlint/plugins';
 
+type FunctionNode =
+  | ESTree.FunctionDeclaration
+  | ESTree.FunctionExpression
+  | ESTree.ArrowFunctionExpression;
+
+type SeenSet = Set<Variable | ESTree.Node>;
+
 const UNBOUNDED_BODY_READ_METHODS = new Set([
   'json',
   'text',
@@ -199,7 +206,7 @@ function parameterIdentifier(parameter: ESTree.ParamPattern | undefined): ESTree
 function thenCallbackParameterIsFetchResponse(
   sourceCode: SourceCode,
   variable: Variable,
-  seen: Set<Variable>
+  seen: SeenSet
 ): boolean {
   const fn = functionNodeForParameter(variable);
   if (fn === null) return false;
@@ -224,7 +231,7 @@ function thenCallbackParameterIsFetchResponse(
 function callbackReturnsFetchResponse(
   sourceCode: SourceCode,
   callback: ESTree.Expression | ESTree.SpreadElement,
-  seen: Set<Variable>,
+  seen: SeenSet,
   parameterIsResponse: boolean
 ): boolean {
   if (callback.type === 'SpreadElement') return false;
@@ -273,10 +280,181 @@ function isNullishArgument(
   return target.type === 'UnaryExpression' && target.operator === 'void';
 }
 
+function sameFileFunctionForVariable(variable: Variable): FunctionNode | null {
+  for (const definition of variable.defs) {
+    if (
+      definition.type === 'FunctionName' &&
+      isNode(definition.node) &&
+      isFunctionNode(definition.node)
+    ) {
+      const fn = definition.node as FunctionNode;
+      if ((fn as { body?: unknown }).body != null) return fn;
+    }
+    if (
+      definition.type === 'Variable' &&
+      definition.node.type === 'VariableDeclarator' &&
+      definition.node.init !== null
+    ) {
+      const init = unwrap(definition.node.init);
+      if (init.type === 'ArrowFunctionExpression' || init.type === 'FunctionExpression') {
+        return init;
+      }
+    }
+  }
+  return null;
+}
+
+function calleeSameFileFunction(
+  sourceCode: SourceCode,
+  expression: ESTree.Expression
+): FunctionNode | null {
+  const target = unwrap(expression);
+  if (target.type !== 'Identifier') return null;
+  const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
+  if (variable === null || !hasUserDefinition(variable)) return null;
+  return sameFileFunctionForVariable(variable);
+}
+
+function calleeIsExternalNamedFunction(
+  sourceCode: SourceCode,
+  expression: ESTree.Expression,
+  name: string
+): boolean {
+  const target = unwrap(expression);
+  if (target.type !== 'Identifier' || target.name !== name) return false;
+  const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
+  if (variable === null || !hasUserDefinition(variable)) return true;
+  return sameFileFunctionForVariable(variable) === null;
+}
+
+function calleeIsFetchWithTimeout(sourceCode: SourceCode, expression: ESTree.Expression): boolean {
+  return calleeIsExternalNamedFunction(sourceCode, expression, 'fetchWithTimeout');
+}
+
+function calleeIsPostWeb(sourceCode: SourceCode, expression: ESTree.Expression): boolean {
+  return calleeIsExternalNamedFunction(sourceCode, expression, 'postWeb');
+}
+
+function isServiceBindingIdentifier(name: string): boolean {
+  return (
+    name === 'binding' ||
+    name === 'bindings' ||
+    name === 'BINDING' ||
+    /Binding$/.test(name) ||
+    /^binding[A-Z]/.test(name)
+  );
+}
+
+function isServiceBindingObject(expression: ESTree.Expression, seen: Set<ESTree.Node>): boolean {
+  const target = unwrap(expression);
+  if (seen.has(target)) return false;
+  switch (target.type) {
+    case 'Identifier':
+      return isServiceBindingIdentifier(target.name);
+    case 'MemberExpression': {
+      const property = memberPropertyName(target);
+      if (property !== null && isServiceBindingIdentifier(property)) return true;
+      const object = unwrap(target.object as ESTree.Expression);
+      if (object.type === 'Identifier' && (object.name === 'env' || object.name === 'bindings')) {
+        return true;
+      }
+      const nextSeen = new Set(seen);
+      nextSeen.add(target);
+      return isServiceBindingObject(object, nextSeen);
+    }
+    case 'LogicalExpression':
+      return (
+        isServiceBindingObject(target.left, seen) || isServiceBindingObject(target.right, seen)
+      );
+    case 'ConditionalExpression':
+      return (
+        isServiceBindingObject(target.consequent, seen) ||
+        isServiceBindingObject(target.alternate, seen)
+      );
+    default:
+      return false;
+  }
+}
+
+function calleeIsServiceBindingFetch(expression: ESTree.Expression): boolean {
+  const target = unwrap(expression);
+  if (target.type !== 'MemberExpression' || memberPropertyName(target) !== 'fetch') return false;
+  return isServiceBindingObject(target.object as ESTree.Expression, new Set());
+}
+
+function functionReturnsFetchResponse(
+  sourceCode: SourceCode,
+  fn: FunctionNode,
+  seen: SeenSet
+): boolean {
+  if (seen.has(fn)) return false;
+  const nextSeen = new Set(seen);
+  nextSeen.add(fn);
+  if (fn.body.type !== 'BlockStatement') {
+    return isFetchResponse(sourceCode, fn.body as ESTree.Expression, nextSeen);
+  }
+  let tainted = false;
+  const visit = (node: ESTree.Node) => {
+    if (tainted) return;
+    if (node !== fn && isFunctionNode(node)) return;
+    if (node.type === 'ReturnStatement') {
+      if (node.argument !== null && isFetchResponse(sourceCode, node.argument, nextSeen)) {
+        tainted = true;
+      }
+      return;
+    }
+    for (const child of childNodes(node)) visit(child);
+  };
+  visit(fn.body);
+  return tainted;
+}
+
+function isPostWebResult(
+  sourceCode: SourceCode,
+  expression: ESTree.Expression,
+  seen: SeenSet
+): boolean {
+  const target = unwrap(expression);
+  switch (target.type) {
+    case 'Identifier': {
+      const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
+      if (variable === null || !hasUserDefinition(variable) || seen.has(variable)) return false;
+      const nextSeen = new Set(seen);
+      nextSeen.add(variable);
+      return variableWriteExpressions(variable).some(candidate =>
+        isPostWebResult(sourceCode, candidate, nextSeen)
+      );
+    }
+    case 'AwaitExpression':
+      return isPostWebResult(sourceCode, target.argument, seen);
+    case 'CallExpression':
+      return calleeIsPostWeb(sourceCode, target.callee);
+    case 'LogicalExpression':
+      if (target.operator === '&&') return isPostWebResult(sourceCode, target.right, seen);
+      return (
+        isPostWebResult(sourceCode, target.left, seen) ||
+        isPostWebResult(sourceCode, target.right, seen)
+      );
+    case 'ConditionalExpression':
+      return (
+        isPostWebResult(sourceCode, target.consequent, seen) ||
+        isPostWebResult(sourceCode, target.alternate, seen)
+      );
+    case 'SequenceExpression': {
+      const last = target.expressions[target.expressions.length - 1];
+      return last !== undefined && isPostWebResult(sourceCode, last, seen);
+    }
+    case 'AssignmentExpression':
+      return isPostWebResult(sourceCode, target.right, seen);
+    default:
+      return false;
+  }
+}
+
 function isFetchResponse(
   sourceCode: SourceCode,
   expression: ESTree.Expression,
-  seen: Set<Variable> = new Set()
+  seen: SeenSet = new Set()
 ): boolean {
   const target = unwrap(expression);
   switch (target.type) {
@@ -292,8 +470,16 @@ function isFetchResponse(
     }
     case 'AwaitExpression':
       return isFetchResponse(sourceCode, target.argument, seen);
+    case 'MemberExpression': {
+      if (memberPropertyName(target) !== 'response') return false;
+      return isPostWebResult(sourceCode, target.object as ESTree.Expression, seen);
+    }
     case 'CallExpression': {
       if (calleeIsGlobalFetch(sourceCode, target.callee)) return true;
+      if (calleeIsFetchWithTimeout(sourceCode, target.callee)) return true;
+      if (calleeIsServiceBindingFetch(target.callee)) return true;
+      const helper = calleeSameFileFunction(sourceCode, target.callee);
+      if (helper !== null && functionReturnsFetchResponse(sourceCode, helper, seen)) return true;
       const callee = unwrap(target.callee);
       if (callee.type !== 'MemberExpression') return false;
       const method = memberPropertyName(callee);
@@ -353,20 +539,21 @@ function isCalleeOfCall(member: ESTree.MemberExpression): boolean {
 
 /**
  * Forbid unbounded whole-body reads (`json`, `text`, `arrayBuffer`, `blob`,
- * `formData`, `bytes`) on fetch responses; read `response.body` through
- * `readBoundedJsonBody`, `readBoundedBytes`, or `readBoundedStream` instead so a
- * large or slow upstream body cannot buffer unbounded bytes.
+ * `formData`, `bytes`) on outbound fetch and service-binding responses; read
+ * `response.body` through `readBoundedJsonBody`, `readBoundedBytes`,
+ * `readBoundedStream`, or a service's bounded text reader instead so a large or
+ * slow upstream body cannot buffer unbounded bytes.
  */
 export const noUnboundedBodyReadRule = defineRule({
   meta: {
     type: 'problem',
     docs: {
       description:
-        'Forbid unbounded whole-body reads on fetch response objects; read response.body through bounded stream helpers instead.',
+        'Forbid unbounded whole-body reads on outbound fetch and service-binding response objects; read response.body through bounded stream helpers instead.',
     },
     messages: {
       noUnboundedBodyRead:
-        'Reading a fetch response with .{{method}}() buffers an unbounded body; read response.body with readBoundedJsonBody, readBoundedBytes, or readBoundedStream instead.',
+        'Reading an outbound response with .{{method}}() buffers an unbounded body; read response.body with readBoundedJsonBody, readBoundedBytes, or readBoundedStream instead.',
     },
   },
   createOnce(context) {

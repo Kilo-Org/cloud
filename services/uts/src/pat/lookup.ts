@@ -317,6 +317,7 @@ export function identityStorePatLookup(
           orgId: row.org_id,
           ssoOrg: row.sso_organization_id,
           ssoConnectionId: row.sso_connection_id,
+          primaryEmail: row.primary_email,
           expiresAt: row.expires_at,
         };
   });

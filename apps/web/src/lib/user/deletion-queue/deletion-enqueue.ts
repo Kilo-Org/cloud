@@ -1,4 +1,5 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
+import pLimit from 'p-limit';
 import {
   deleted_user_email_tombstones,
   kilocode_users,
@@ -26,12 +27,10 @@ import {
   hmacDeletionEmail,
 } from '@/lib/user/deletion-queue/deletion-hmac';
 import {
+  classifyDeletionEnqueueTarget,
   classifyProtectedIdentity,
   DeletionRefusalCode,
-  isBlockedDeletionTargetEmail,
   normalizeDeletionEmail,
-  parseDeletionEmail,
-  parsePylonTicket,
   type DeletionRefusalCode as RefusalCode,
 } from '@/lib/user/deletion-queue/deletion-intake';
 import { ACTIVE_REQUEST_STATUSES } from '@/lib/user/deletion-queue/deletion-types';
@@ -68,56 +67,150 @@ export type CloudSubjectClassification = {
   proofRef: string | null;
 };
 
+const BULK_ENQUEUE_CONCURRENCY = 5;
+
+type PreparedEnqueueTarget =
+  | {
+      index: number;
+      target: EnqueueTarget;
+      kind: 'email';
+      canonicalKey: string;
+      email: string;
+      ticket: string | null;
+      pastedEmail: string;
+    }
+  | {
+      index: number;
+      target: EnqueueTarget;
+      kind: 'ticket';
+      canonicalKey: string;
+      ticket: string;
+    };
+
 export async function enqueueUserDeletionTargets(params: {
   actor: EnqueueActor;
   targets: EnqueueTarget[];
   catalogVersion?: number;
 }): Promise<EnqueueResult[]> {
   const catalogVersion = resolvedCatalogVersion(params.catalogVersion);
-  const results: EnqueueResult[] = [];
-  for (const target of params.targets) {
-    results.push(
-      await enqueueOneTarget({
-        actor: params.actor,
-        target,
-        catalogVersion,
+  const results = new Array<EnqueueResult>(params.targets.length);
+  const groups = new Map<string, PreparedEnqueueTarget[]>();
+
+  params.targets.forEach((target, index) => {
+    const classified = classifyDeletionEnqueueTarget(target);
+    if (classified.kind === 'invalid' || classified.kind === 'refused') {
+      results[index] = { status: classified.kind, code: classified.code };
+      return;
+    }
+    const prepared: PreparedEnqueueTarget =
+      classified.kind === 'ticket'
+        ? {
+            index,
+            target,
+            kind: 'ticket',
+            canonicalKey: classified.canonicalKey,
+            ticket: classified.ticket,
+          }
+        : {
+            index,
+            target,
+            kind: 'email',
+            canonicalKey: classified.canonicalKey,
+            email: classified.email,
+            ticket: classified.ticket,
+            pastedEmail: classified.pastedEmail,
+          };
+    const group = groups.get(prepared.canonicalKey);
+    if (group) {
+      group.push(prepared);
+    } else {
+      groups.set(prepared.canonicalKey, [prepared]);
+    }
+  });
+
+  let failed = false;
+  let firstError: unknown;
+  const limit = pLimit(BULK_ENQUEUE_CONCURRENCY);
+  await Promise.all(
+    [...groups.values()].map(group =>
+      limit(async () => {
+        if (failed) return;
+        try {
+          let activeRequestId: string | null = null;
+          for (const item of group) {
+            if (failed) return;
+            if (activeRequestId) {
+              results[item.index] = { status: 'already_active', requestId: activeRequestId };
+              continue;
+            }
+            if (item.kind === 'ticket') {
+              const result = await enqueueTicketOnlyTarget({
+                actor: params.actor,
+                ticket: item.ticket,
+                catalogVersion,
+              });
+              results[item.index] = result;
+              if (result.status === 'enqueued' || result.status === 'already_active') {
+                activeRequestId = result.requestId;
+              }
+              continue;
+            }
+            const outcome = await enqueueEmailTarget({
+              actor: params.actor,
+              target: item.target,
+              email: item.email,
+              ticket: item.ticket,
+              pastedEmail: item.pastedEmail,
+              catalogVersion,
+            });
+            results[item.index] = outcome.result;
+            if (outcome.matchesCanonicalTarget) {
+              activeRequestId = outcome.result.requestId;
+            }
+          }
+        } catch (error) {
+          if (!failed) {
+            failed = true;
+            firstError = error;
+          }
+        }
       })
-    );
-  }
+    )
+  );
+  if (failed) throw firstError;
   return results;
 }
 
-async function enqueueOneTarget(params: {
+type EmailTargetEnqueueOutcome =
+  | {
+      result:
+        | { status: 'enqueued'; requestId: string }
+        | { status: 'already_active'; requestId: string };
+      matchesCanonicalTarget: true;
+    }
+  | { result: EnqueueResult; matchesCanonicalTarget: false };
+
+function enqueuedOutcome(requestId: string): EmailTargetEnqueueOutcome {
+  return { result: { status: 'enqueued', requestId }, matchesCanonicalTarget: true };
+}
+
+function canonicalActiveOutcome(requestId: string): EmailTargetEnqueueOutcome {
+  return { result: { status: 'already_active', requestId }, matchesCanonicalTarget: true };
+}
+
+function nonCanonicalOutcome(result: EnqueueResult): EmailTargetEnqueueOutcome {
+  return { result, matchesCanonicalTarget: false };
+}
+
+async function enqueueEmailTarget(params: {
   actor: EnqueueActor;
   target: EnqueueTarget;
+  email: string;
+  ticket: string | null;
+  pastedEmail: string;
   catalogVersion: number;
-}): Promise<EnqueueResult> {
-  const parsedEmail = parseDeletionEmail(params.target.email);
-  if (parsedEmail === DeletionRefusalCode.MalformedEmail) {
-    return { status: 'invalid', code: DeletionRefusalCode.MalformedEmail };
-  }
-
-  const ticket = parsePylonTicket(params.target.pylonTicket);
-  if (ticket === DeletionRefusalCode.MalformedTicket) {
-    return { status: 'invalid', code: DeletionRefusalCode.MalformedTicket };
-  }
-
-  const pastedEmail = params.target.email?.trim() ?? '';
-  const email = parsedEmail ?? '';
-  if (!email && ticket) {
-    return enqueueTicketOnlyTarget({
-      actor: params.actor,
-      ticket,
-      catalogVersion: params.catalogVersion,
-    });
-  }
-  if (!email) {
-    return { status: 'invalid', code: DeletionRefusalCode.MalformedEmail };
-  }
-  if (isBlockedDeletionTargetEmail(email)) {
-    return { status: 'refused', code: DeletionRefusalCode.RelayOrInternalEmail };
-  }
-
+}): Promise<EmailTargetEnqueueOutcome> {
+  const { email, ticket, pastedEmail } = params;
   try {
     return await db.transaction(async tx => {
       await tx.execute(
@@ -127,28 +220,37 @@ async function enqueueOneTarget(params: {
       const writeHmac = await hmacDeletionEmail(email);
       const active = await findActiveRequest(tx, email);
       if (active) {
-        return { status: 'already_active' as const, requestId: active.id };
+        return canonicalActiveOutcome(active.id);
       }
       if (ticket) {
         const byTicket = await findActiveRequestByPylonTicket(tx, ticket);
         if (byTicket) {
-          return { status: 'already_active' as const, requestId: byTicket.id };
+          return nonCanonicalOutcome({ status: 'already_active', requestId: byTicket.id });
         }
       }
 
       const currentUsers = await loadCurrentUsersByEmail(tx, email);
       if (currentUsers.length > 1) {
         await writeRefusalAudit(tx, params, writeHmac, DeletionRefusalCode.AmbiguousCloudIdentity);
-        return { status: 'refused' as const, code: DeletionRefusalCode.AmbiguousCloudIdentity };
+        return nonCanonicalOutcome({
+          status: 'refused',
+          code: DeletionRefusalCode.AmbiguousCloudIdentity,
+        });
       }
 
       const currentUser = currentUsers[0] ?? null;
       if (params.target.trustedUserId) {
         if (!currentUser || currentUser.id !== params.target.trustedUserId) {
-          return { status: 'invalid' as const, code: DeletionRefusalCode.UserHintMismatch };
+          return nonCanonicalOutcome({
+            status: 'invalid',
+            code: DeletionRefusalCode.UserHintMismatch,
+          });
         }
         if (normalizeDeletionEmail(currentUser.google_user_email) !== email) {
-          return { status: 'invalid' as const, code: DeletionRefusalCode.UserHintMismatch };
+          return nonCanonicalOutcome({
+            status: 'invalid',
+            code: DeletionRefusalCode.UserHintMismatch,
+          });
         }
       }
 
@@ -160,13 +262,13 @@ async function enqueueOneTarget(params: {
       });
       if (refusal) {
         await writeRefusalAudit(tx, params, writeHmac, refusal);
-        return { status: 'refused' as const, code: refusal };
+        return nonCanonicalOutcome({ status: 'refused', code: refusal });
       }
 
       if (currentUser) {
         const byUser = await findActiveRequestByUserId(tx, currentUser.id);
         if (byUser) {
-          return { status: 'already_active' as const, requestId: byUser.id };
+          return canonicalActiveOutcome(byUser.id);
         }
       }
 
@@ -205,23 +307,27 @@ async function enqueueOneTarget(params: {
         details: { catalog_version: params.catalogVersion },
       });
 
-      return { status: 'enqueued' as const, requestId: request.id };
+      return enqueuedOutcome(request.id);
     });
   } catch (error) {
     if (isUniqueActiveTargetError(error)) {
       const existing = await db.transaction(async tx => {
         const byEmail = await findActiveRequest(tx, email);
-        if (byEmail) return byEmail;
+        if (byEmail) return { requestId: byEmail.id, matchesCanonicalTarget: true };
         if (ticket) {
           const byTicket = await findActiveRequestByPylonTicket(tx, ticket);
-          if (byTicket) return byTicket;
+          if (byTicket) return { requestId: byTicket.id, matchesCanonicalTarget: false };
         }
         const users = await loadCurrentUsersByEmail(tx, email);
         if (users.length !== 1 || !users[0]) return null;
-        return findActiveRequestByUserId(tx, users[0].id);
+        const byUser = await findActiveRequestByUserId(tx, users[0].id);
+        if (!byUser) return null;
+        return { requestId: byUser.id, matchesCanonicalTarget: true };
       });
       if (existing) {
-        return { status: 'already_active', requestId: existing.id };
+        return existing.matchesCanonicalTarget
+          ? canonicalActiveOutcome(existing.requestId)
+          : nonCanonicalOutcome({ status: 'already_active', requestId: existing.requestId });
       }
     }
     throw error;

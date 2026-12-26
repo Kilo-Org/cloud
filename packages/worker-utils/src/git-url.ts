@@ -280,6 +280,6 @@ export function canonicalGitLabCloneUrl(url: string): string | null {
   const pathname = parsed.pathname.replace(/\/+$/, '');
   if (pathname === '') return null;
 
-  const path = /\.git$/i.test(pathname) ? pathname : `${pathname}.git`;
+  const path = `${pathname.replace(/\.git$/i, '')}.git`;
   return `${parsed.protocol}//${parsed.host.toLowerCase()}${path}`;
 }

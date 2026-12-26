@@ -67,7 +67,7 @@ test('reports case-sensitive git suffixes and unnormalized git host comparisons'
     }))
     .sort((left, right) => left.line - right.line || left.rule.localeCompare(right.rule));
   assert.deepEqual(actual, expected);
-  assert.equal(expected.length, 8);
+  assert.equal(expected.length, 14);
   assert.equal(exitCode, 1);
 });
 

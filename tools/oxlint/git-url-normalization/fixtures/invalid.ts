@@ -14,3 +14,17 @@ export function checkOther(host: string): boolean {
   if (host == 'bitbucket.org') return true; // reported:require-lowercase-git-host
   return false;
 }
+
+export function checkMore(url: string, host: string): boolean {
+  const lowerReceiver = url.toLowerCase();
+  const e = url.toLowerCase().endsWith('.GIT'); // reported:require-case-insensitive-git-suffix
+  const f = /\.git$/.test(lowerReceiver);
+  const literalHost = 'GitHub.com';
+  if (host === literalHost) return e; // reported:require-lowercase-git-host
+  const templateHost = `${host}.github.com`;
+  if (templateHost === 'github.com') return f; // reported:require-lowercase-git-host
+  if (`${host}` === 'github.com') return true; // reported:require-lowercase-git-host
+  if (host === 'GitHub.com') return false; // reported:require-lowercase-git-host
+  if (host.toLowerCase() === 'GitHub.com') return true; // reported:require-lowercase-git-host
+  return false;
+}

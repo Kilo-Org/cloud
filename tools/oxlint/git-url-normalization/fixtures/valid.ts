@@ -31,3 +31,18 @@ export function compareHosts(url: string, host: string): boolean {
   if (host === 'example.com') return true;
   return 'github.com' === 'github.com';
 }
+
+export function regexTestWithLowercasedReceiver(url: string): boolean {
+  const lowered = url.toLowerCase();
+  return /\.git$/.test(lowered);
+}
+
+export function urlObjectInVariable(url: string): boolean {
+  const parsed = new URL(url);
+  return parsed.host === 'github.com';
+}
+
+export function optionalHost(host: string | null): boolean {
+  const normalized = host === null ? null : host.toLowerCase();
+  return normalized === 'github.com';
+}

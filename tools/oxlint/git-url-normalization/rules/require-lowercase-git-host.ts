@@ -69,6 +69,39 @@ function resolveVariable(
   return null;
 }
 
+function resolvedStaticStringValue(
+  sourceCode: SourceCode,
+  expression: ESTree.Expression,
+  seen: Set<Variable>
+): string | null {
+  const direct = staticStringValue(expression);
+  if (direct !== null) return direct;
+  const target = unwrap(expression);
+  if (target.type !== 'Identifier') return null;
+  const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
+  if (variable === null || seen.has(variable) || variable.defs.length === 0) return null;
+  seen.add(variable);
+  try {
+    let resolved: string | null = null;
+    for (const definition of variable.defs) {
+      if (
+        definition.type !== 'Variable' ||
+        definition.node.type !== 'VariableDeclarator' ||
+        definition.node.init === null
+      ) {
+        return null;
+      }
+      const value = resolvedStaticStringValue(sourceCode, definition.node.init, new Set(seen));
+      if (value === null) return null;
+      if (resolved !== null && resolved !== value) return null;
+      resolved = value;
+    }
+    return resolved;
+  } finally {
+    seen.delete(variable);
+  }
+}
+
 function isFunctionNode(node: ESTree.Node): node is FunctionNode {
   return (
     node.type === 'FunctionDeclaration' ||
@@ -145,13 +178,35 @@ function returnsNormalizedHost(
   );
 }
 
-function isUrlExpression(expression: ESTree.Expression): boolean {
+function isUrlExpression(
+  sourceCode: SourceCode,
+  expression: ESTree.Expression,
+  seen: Set<Variable>
+): boolean {
   const target = unwrap(expression);
-  return (
+  if (
     target.type === 'NewExpression' &&
     target.callee.type === 'Identifier' &&
     target.callee.name === 'URL'
-  );
+  ) {
+    return true;
+  }
+  if (target.type !== 'Identifier') return false;
+  const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
+  if (variable === null || seen.has(variable)) return false;
+  seen.add(variable);
+  try {
+    if (variable.defs.length === 0) return false;
+    return variable.defs.every(
+      definition =>
+        definition.type === 'Variable' &&
+        definition.node.type === 'VariableDeclarator' &&
+        definition.node.init !== null &&
+        isUrlExpression(sourceCode, definition.node.init, new Set(seen))
+    );
+  } finally {
+    seen.delete(variable);
+  }
 }
 
 function isNormalizedHostExpression(
@@ -160,7 +215,10 @@ function isNormalizedHostExpression(
   seen: Set<Variable>
 ): boolean {
   const target = unwrap(expression);
-  if (target.type === 'Literal' || target.type === 'TemplateLiteral') return true;
+  const staticValue = staticStringValue(target);
+  if (staticValue !== null) return staticValue === staticValue.toLowerCase();
+  if (target.type === 'Literal') return true;
+  if (target.type === 'TemplateLiteral') return false;
   switch (target.type) {
     case 'CallExpression': {
       const callee = unwrap(target.callee);
@@ -184,7 +242,10 @@ function isNormalizedHostExpression(
     case 'MemberExpression': {
       const property = memberPropertyName(target);
       if (property === 'hostname') return true;
-      if (property === 'host' && isUrlExpression(target.object as ESTree.Expression)) {
+      if (
+        property === 'host' &&
+        isUrlExpression(sourceCode, target.object as ESTree.Expression, new Set())
+      ) {
         return true;
       }
       return false;
@@ -258,15 +319,28 @@ export const requireLowercaseGitHostRule = defineRule({
         if (!COMPARISON_OPERATORS.has(node.operator)) return;
         const left = unwrap(node.left);
         const right = unwrap(node.right);
-        const leftValue = staticStringValue(left);
-        const rightValue = staticStringValue(right);
+        const leftValue = resolvedStaticStringValue(context.sourceCode, left, new Set());
+        const rightValue = resolvedStaticStringValue(context.sourceCode, right, new Set());
         const leftIsHost = leftValue !== null && KNOWN_GIT_HOSTS.has(leftValue.toLowerCase());
         const rightIsHost = rightValue !== null && KNOWN_GIT_HOSTS.has(rightValue.toLowerCase());
-        if (leftIsHost === rightIsHost) return;
-        const hostExpression = leftIsHost ? right : left;
-        if (hostExpression.type === 'Literal' || hostExpression.type === 'TemplateLiteral') {
+        if (leftIsHost && rightIsHost) {
+          if (leftValue !== null && leftValue !== leftValue.toLowerCase()) {
+            context.report({ node: left, messageId: 'requireLowercaseGitHost' });
+          }
+          if (rightValue !== null && rightValue !== rightValue.toLowerCase()) {
+            context.report({ node: right, messageId: 'requireLowercaseGitHost' });
+          }
           return;
         }
+        if (leftIsHost === rightIsHost) return;
+        const hostLiteral = leftIsHost ? left : right;
+        const hostLiteralValue = leftIsHost ? leftValue : rightValue;
+        if (hostLiteralValue === null) return;
+        if (hostLiteralValue !== hostLiteralValue.toLowerCase()) {
+          context.report({ node: hostLiteral, messageId: 'requireLowercaseGitHost' });
+          return;
+        }
+        const hostExpression = leftIsHost ? right : left;
         if (isNormalizedHostExpression(context.sourceCode, hostExpression, new Set())) return;
         context.report({ node: hostExpression, messageId: 'requireLowercaseGitHost' });
       },

@@ -147,9 +147,12 @@ export const requireCaseInsensitiveGitSuffixRule = defineRule({
         if (method === 'endsWith') {
           const [argument] = node.arguments;
           if (argument === undefined || argument.type === 'SpreadElement') return;
-          if (staticStringValue(argument)?.toLowerCase() !== '.git') return;
+          const suffix = staticStringValue(argument);
+          if (suffix === null || suffix.toLowerCase() !== '.git') return;
           const receiver = callee.object as ESTree.Expression;
-          if (isLowercasedReceiver(context.sourceCode, receiver, new Set())) return;
+          if (suffix === '.git' && isLowercasedReceiver(context.sourceCode, receiver, new Set())) {
+            return;
+          }
           context.report({ node, messageId: 'caseSensitiveGitSuffix' });
           return;
         }
@@ -158,6 +161,14 @@ export const requireCaseInsensitiveGitSuffixRule = defineRule({
           const receiver = unwrap(callee.object as ESTree.Expression);
           if (!isRegexLiteral(receiver)) return;
           if (!isCaseSensitiveGitSuffixRegex(receiver.regex)) return;
+          const [argument] = node.arguments;
+          if (
+            argument !== undefined &&
+            argument.type !== 'SpreadElement' &&
+            isLowercasedReceiver(context.sourceCode, argument, new Set())
+          ) {
+            return;
+          }
           context.report({ node, messageId: 'caseSensitiveGitSuffix' });
           return;
         }

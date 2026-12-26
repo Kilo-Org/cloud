@@ -241,7 +241,7 @@ describe('canonicalGitLabCloneUrl', () => {
       'https://gitlab.com/group/project.git'
     );
     expect(canonicalGitLabCloneUrl('https://gitlab.com/group/project.GIT')).toBe(
-      'https://gitlab.com/group/project.GIT'
+      'https://gitlab.com/group/project.git'
     );
   });
 

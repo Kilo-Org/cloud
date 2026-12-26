@@ -1,6 +1,7 @@
 import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
 import { and, asc, desc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
+import pLimit from 'p-limit';
 import * as z from 'zod';
 import {
   user_deletion_activity,
@@ -171,6 +172,7 @@ const ReplaceCredentialInputSchema = z.object({
 });
 
 const COMPLETED_WINDOW_DAYS = 7;
+const HISTORICAL_SUBMIT_CONCURRENCY = 5;
 
 type ListTab = DeletionQueueTab;
 type HistoricalUserResult = { userId: string } & (BackfillResult | { status: 'failed' });
@@ -180,22 +182,26 @@ async function processHistoricalUsers(params: {
   adminUserId: string;
   execute: boolean;
 }): Promise<HistoricalUserResult[]> {
-  // Sequential per-ID transactions keep submission writes isolated; read-only
-  // previews use previewHistoricalUserDeletions instead.
-  const results: HistoricalUserResult[] = [];
-  for (const userId of params.userIds) {
-    try {
-      const result = await enqueueHistoricalUserDeletion({
-        userId,
-        adminUserId: params.adminUserId,
-        execute: params.execute,
-      });
-      results.push({ userId, ...result });
-    } catch {
-      results.push({ userId, status: 'failed' });
-    }
-  }
-  return results;
+  // Each user still gets its own isolated transaction; bounded concurrency
+  // keeps submissions off the serial path while read-only previews continue
+  // to use previewHistoricalUserDeletions.
+  const limit = pLimit(HISTORICAL_SUBMIT_CONCURRENCY);
+  return Promise.all(
+    params.userIds.map(userId =>
+      limit(async (): Promise<HistoricalUserResult> => {
+        try {
+          const result = await enqueueHistoricalUserDeletion({
+            userId,
+            adminUserId: params.adminUserId,
+            execute: params.execute,
+          });
+          return { userId, ...result };
+        } catch {
+          return { userId, status: 'failed' };
+        }
+      })
+    )
+  );
 }
 
 function statusCounts(results: readonly { status: string }[]): Record<string, number> {

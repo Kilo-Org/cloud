@@ -1,8 +1,14 @@
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
-import { MutationCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { createTRPCClient, httpLink } from '@trpc/client';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { useState } from 'react';
 
+import {
+  createReadOnlyInvoicesFixtureClient,
+  createReadOnlyInvoicesFixtureQueryClient,
+  invoicesFixtureResponse,
+  type InvoicesFixtureState,
+  parseInvoicesFixtureState,
+} from '@/components/invoices-fixture-client';
 import { PersonalInvoicesScreen } from '@/components/personal-invoices-screen';
 import { TRPCProvider } from '@/lib/trpc';
 
@@ -23,15 +29,13 @@ import { TRPCProvider } from '@/lib/trpc';
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
 type InvoicesPage = RouterOutputs['user']['invoicesPage'];
 
-export type PersonalInvoicesFixtureState = 'listed' | 'empty' | 'error';
-
-const FIXTURE_STATES: readonly PersonalInvoicesFixtureState[] = ['listed', 'empty', 'error'];
+export type PersonalInvoicesFixtureState = InvoicesFixtureState;
 
 /** The fixture state a `?state=` value names; anything else opens `listed`. */
 export function personalInvoicesFixtureState(
   value: string | undefined
 ): PersonalInvoicesFixtureState {
-  return FIXTURE_STATES.find(state => state === value) ?? 'listed';
+  return parseInvoicesFixtureState(value);
 }
 
 /**
@@ -81,54 +85,30 @@ const INVOICES: InvoicesPage['entries'] = [
 
 const EMPTY_PAGE: InvoicesPage = { entries: [], hasMore: false, nextCursor: null };
 
-function fixtureResponse(data: InvoicesPage): Response {
-  // eslint-disable-next-line unicorn/prefer-response-static-json -- React Native's fetch polyfill has no static Response.json.
-  return new Response(JSON.stringify({ result: { data } }), {
-    status: 200,
-    headers: { 'content-type': 'application/json' },
-  });
-}
-
 function createFixtureClient(state: { readonly value: PersonalInvoicesFixtureState }) {
-  return createTRPCClient<MobileRouter>({
-    links: [
-      httpLink({
-        url: 'http://personal-invoices-fixture.invalid/api/trpc',
-        fetch: async (input, init) => {
-          await Promise.resolve();
-          const url = input instanceof Request ? input.url : input.toString();
-          if (init?.method !== 'GET') {
-            throw new Error('Personal invoices fixture does not allow writes');
-          }
-          if (url.includes('/user.invoicesPage')) {
-            if (state.value === 'error') {
-              // A plain rejection, not an error response, so the screen
-              // classifies the failure by cause and keeps its retryable neutral
-              // variant.
-              throw new Error('Read failed');
-            }
-            return fixtureResponse(
-              state.value === 'listed' ? { ...EMPTY_PAGE, entries: INVOICES } : EMPTY_PAGE
-            );
-          }
-          throw new Error('Read not provided by the personal invoices fixture');
-        },
-      }),
-    ],
+  return createReadOnlyInvoicesFixtureClient({
+    url: 'http://personal-invoices-fixture.invalid/api/trpc',
+    writeError: 'Personal invoices fixture does not allow writes',
+    read: url => {
+      if (url.includes('/user.invoicesPage')) {
+        if (state.value === 'error') {
+          // A plain rejection, not an error response, so the screen
+          // classifies the failure by cause and keeps its retryable neutral
+          // variant.
+          throw new Error('Read failed');
+        }
+        return invoicesFixtureResponse(
+          state.value === 'listed' ? { ...EMPTY_PAGE, entries: INVOICES } : EMPTY_PAGE
+        );
+      }
+      throw new Error('Read not provided by the personal invoices fixture');
+    },
   });
 }
 
 export function PersonalInvoicesFixture({ state }: { state: PersonalInvoicesFixtureState }) {
-  const [queryClient] = useState(
-    () =>
-      new QueryClient({
-        defaultOptions: { queries: { retry: false, staleTime: Infinity } },
-        mutationCache: new MutationCache({
-          onMutate: () => {
-            throw new Error('Personal invoices fixture does not allow writes');
-          },
-        }),
-      })
+  const [queryClient] = useState(() =>
+    createReadOnlyInvoicesFixtureQueryClient('Personal invoices fixture does not allow writes')
   );
   const [client] = useState(() => createFixtureClient({ value: state }));
 

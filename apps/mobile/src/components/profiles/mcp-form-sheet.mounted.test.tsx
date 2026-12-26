@@ -5,18 +5,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { McpFormSheet, type McpSaveFailure } from '@/components/profiles/mcp-form-sheet';
 import {
   booleanHandler,
-  changeText,
   chooseType,
   fieldError,
   fieldText,
-  findAll,
-  findOne,
   layoutField,
   pressCancel,
   pressDone,
 } from '@/components/profiles/mcp-form-sheet.test-helpers';
 import { type McpServerSource } from '@/components/profiles/profile-mcp-model';
 import { i18n } from '@/i18n';
+import { changeText, findAll, findOne } from '@/test/mounted-tree.test-helpers';
 import { act, TestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 import { MAX_PROFILE_MCP_SERVERS } from '@/lib/agent-profile-forms';

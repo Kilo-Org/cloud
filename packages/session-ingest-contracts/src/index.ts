@@ -50,3 +50,4 @@ export const CONNECTION_TICKET_MAX_LENGTH = 256;
 
 export * from './session-snapshot';
 export * from './tenant-roster-selection';
+export * from './worktree-session-manifest';

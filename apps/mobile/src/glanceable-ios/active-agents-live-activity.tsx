@@ -29,6 +29,8 @@ import {
 import { ACTIVE_AGENTS_LIVE_ACTIVITY_NAME } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { type GlanceableLiveActivityContentState } from '@kilocode/notifications/schemas';
 
+import { LAUNCHER_SESSION_URL_PREFIX } from '@/lib/launcher-surfaces';
+
 import { withGlanceableCopy } from './layout-copy';
 import { withWidgetLogo } from './widget-logo';
 
@@ -645,7 +647,7 @@ export const LIVE_ACTIVITY_NAME = ACTIVE_AGENTS_LIVE_ACTIVITY_NAME;
  * push-to-start creates the activity with no JavaScript running, so a URL
  * supplied only at `start` would leave a remotely started card untappable.
  */
-export const OPEN_AGENTS_URL = 'kiloapp:///cloud/sessions';
+export const OPEN_AGENTS_URL = LAUNCHER_SESSION_URL_PREFIX;
 
 export const activeAgentsLiveActivityLayout = layout;
 const registerLayout = () =>

@@ -33,3 +33,20 @@ export function resolveSessionPrTapTarget(
   }
   return { kind: 'browser', url: url ?? '' };
 }
+
+/**
+ * Opens a session's associated PR through the provider-aware route.
+ * The native router and browser imports are lazy: they cannot load under the
+ * mounted row tests' node environment, and only the long-press entry reaches
+ * them.
+ */
+export async function openSessionPr(url: string | null | undefined, label: string): Promise<void> {
+  const target = resolveSessionPrTapTarget({ url });
+  if (target.kind === 'in-app') {
+    const { router } = await import('expo-router');
+    router.push(target.href);
+    return;
+  }
+  const { openExternalUrl } = await import('@/lib/external-link');
+  await openExternalUrl(target.url, { label });
+}

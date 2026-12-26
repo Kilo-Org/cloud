@@ -33,6 +33,8 @@ const setQueryDataMock = vi.fn();
 const cancelQueriesMock = vi.fn();
 const toastErrorMock = vi.fn();
 const toastSuccessMock = vi.fn();
+const rawToastErrorMock = vi.fn();
+const rawToastSuccessMock = vi.fn();
 
 vi.mock('@tanstack/react-query', () => ({
   useMutation: (opts: MutationOptions) => {
@@ -76,8 +78,9 @@ vi.mock('react-i18next', async importOriginal => ({
 
 vi.mock('sonner-native', () => ({
   toast: {
-    error: (msg: string) => toastErrorMock(msg),
-    success: (msg: string) => toastSuccessMock(msg),
+    error: (msg: string, options?: unknown) =>
+      options === undefined ? rawToastErrorMock(msg) : rawToastErrorMock(msg, options),
+    success: (msg: string) => rawToastSuccessMock(msg),
   },
 }));
 
@@ -310,6 +313,8 @@ describe('remediation invalidation targets only the mutated finding', () => {
     invalidateQueriesMock.mockReset();
     toastErrorMock.mockReset();
     toastSuccessMock.mockReset();
+    rawToastErrorMock.mockReset();
+    rawToastSuccessMock.mockReset();
   });
 
   it('start invalidates only the mutated personal finding detail', async () => {
@@ -358,6 +363,76 @@ describe('remediation invalidation targets only the mutated finding', () => {
       queryKey: ['securityAgent', 'getFinding'],
     });
   });
+});
+
+describe('remediation outcomes announce through announcingToast', () => {
+  beforeEach(() => {
+    lastCapturedOptions = null;
+    trialRole.role = undefined;
+    toastErrorMock.mockReset();
+    toastSuccessMock.mockReset();
+    rawToastErrorMock.mockReset();
+    rawToastSuccessMock.mockReset();
+  });
+
+  it.each([
+    {
+      name: 'start queued',
+      useHook: useStartSecurityRemediation,
+      result: { queued: true },
+      key: 'securityAgent.remediation.queued',
+    },
+    {
+      name: 'start unavailable',
+      useHook: useStartSecurityRemediation,
+      result: { queued: false, reason: null },
+      key: 'securityAgent.remediation.unavailable',
+    },
+    {
+      name: 'retry queued',
+      useHook: useRetrySecurityRemediation,
+      result: { queued: true },
+      key: 'securityAgent.remediation.retryQueued',
+    },
+    {
+      name: 'retry unavailable',
+      useHook: useRetrySecurityRemediation,
+      result: { queued: false, reason: null },
+      key: 'securityAgent.remediation.unavailable',
+    },
+  ])(
+    '$name announces via announcingToast and never raw toast',
+    async ({ useHook, result, key }) => {
+      useHook('personal');
+
+      await lastCapturedOptions?.onSuccess?.(result, { findingId: 'finding-a' });
+
+      const expected = i18n.t(key);
+      const announced = result.queued ? toastSuccessMock : toastErrorMock;
+      expect(announced).toHaveBeenCalledWith(expected);
+      expect(rawToastErrorMock).not.toHaveBeenCalled();
+      expect(rawToastSuccessMock).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['cancellation_requested', 'securityAgent.remediation.cancellationRequested'],
+    ['cancelled', 'securityAgent.remediation.cancelled'],
+  ] as const)(
+    'cancel %s announces %s via announcingToast and never raw toast',
+    async (status, key) => {
+      useCancelSecurityRemediation('personal');
+
+      await lastCapturedOptions?.onSuccess?.(
+        { status },
+        { attemptId: 'a1', findingId: 'finding-a' }
+      );
+
+      expect(toastSuccessMock).toHaveBeenCalledWith(i18n.t(key));
+      expect(rawToastErrorMock).not.toHaveBeenCalled();
+      expect(rawToastSuccessMock).not.toHaveBeenCalled();
+    }
+  );
 });
 
 const REMEDIATION_FALLBACK_KEY = 'securityAgent.remediation.unavailable';

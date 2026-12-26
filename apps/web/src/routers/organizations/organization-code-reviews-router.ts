@@ -34,7 +34,6 @@ import {
   type CodeReviewAgentConfig,
   type RepositoryModelOverride,
 } from '@/lib/agent-config/core/types';
-import { agentVariantSchema } from '@/routers/cloud-agent-next-schemas';
 import { fetchAllGitHubRepositoriesForOrganization } from '@/lib/cloud-agent/github-integration-helpers';
 import { fetchGitLabRepositoriesForOrganization } from '@/lib/cloud-agent/gitlab-integration-helpers';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
@@ -51,7 +50,6 @@ import {
 import { isCouncilEntitledForOrganization } from '@/lib/code-reviews/core/council-entitlement';
 import {
   CodeReviewCouncilConfigSchema,
-  ReviewGuidelineSourceRepositoriesSchema,
   type CodeReviewCouncilConfig,
 } from '@kilocode/db/schema-types';
 import { sandboxAllocationSchema } from '@kilocode/worker-utils/sandbox-allocation';
@@ -80,8 +78,6 @@ import {
   repairGitLabForgeGrantEnrollment,
 } from '@/lib/integrations/gitlab-service';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { getCodeReviewActionRequiredState } from '@/lib/code-reviews/action-required';
-import { getReviewMemoryEnabledFromConfig } from '@/lib/code-reviews/review-memory/settings';
 import {
   createManualCodeReviewJob,
   ManualCodeReviewJobInputSchema,
@@ -106,106 +102,41 @@ import {
 import {
   CODE_REVIEW_PLATFORMS,
   CODE_REVIEW_PLATFORM_CAPABILITIES,
-  GATE_THRESHOLDS,
-  REVIEW_STYLES,
   applyCodeReviewConfigPatch,
   type CodeReviewFieldMergePatch,
-  type CodeReviewStoredConfig,
 } from '@kilocode/app-shared/code-review';
+import { storedExclusionFieldsForWrite } from '@/lib/code-reviews/core/branch-exclusion-config';
 import {
-  excludedBaseBranchesInputSchema,
-  refineExclusionRepositoryIdsForPlatform,
-  repositoryExcludedBaseBranchesFromStored,
-  repositoryExcludedBaseBranchesInputSchema,
-  storedExclusionFieldsForWrite,
-} from '@/lib/code-reviews/core/branch-exclusion-config';
-import {
-  customInstructionsField,
-  focusAreasField,
-  manuallyAddedRepositoriesField,
+  buildPatchReviewConfigInputSchema,
+  buildSaveReviewConfigInputSchema,
   MAX_SELECTED_REPOSITORIES,
-  modelSlugField,
   organizationRepositoryIdField,
   organizationRepositoryIdsField,
 } from '@/routers/code-review-input-bounds';
+import {
+  buildDefaultReviewConfig,
+  buildStoredReviewConfigSnapshot,
+  mapStoredReviewConfig,
+} from '@/routers/code-review-config-mapping';
 
 const PlatformSchema = z.enum(CODE_REVIEW_PLATFORMS).default('github');
 
 // Repository IDs are numeric for GitHub/GitLab and UUID strings for Bitbucket, so
 // the override ID is a union here; per-platform validation happens against the
 // validated `selectedRepositoryIds` at save time.
-const RepositoryModelOverrideInputSchema = z.object({
-  repositoryId: organizationRepositoryIdField,
-  repoFullName: z.string().max(511),
-  modelSlug: modelSlugField,
-  thinkingEffort: agentVariantSchema.nullable().optional(),
-});
-
-// Bound the overrides array so a caller cannot grow the JSONB config unbounded, and
-// reject duplicate entries for the same repo (by id or full name) — dispatch resolves
-// via first-match, so duplicates would silently pick one. Mirrors the duplicate
-// rejection already applied to Bitbucket selectedRepositoryIds.
-const MAX_REPOSITORY_MODEL_OVERRIDES = 1000;
-
-function rejectDuplicateRepositoryModelOverrides(
-  overrides: Array<{ repositoryId: number | string; repoFullName: string }>,
-  ctx: z.RefinementCtx
-) {
-  const seenIds = new Set<number | string>();
-  const seenNames = new Set<string>();
-  for (const override of overrides) {
-    if (seenIds.has(override.repositoryId) || seenNames.has(override.repoFullName)) {
-      ctx.addIssue({
-        code: 'custom',
-        message: 'Duplicate repository model override for the same repository',
-      });
-      return;
-    }
-    seenIds.add(override.repositoryId);
-    seenNames.add(override.repoFullName);
-  }
-}
-
-const SaveReviewConfigInputSchema = OrganizationIdInputSchema.extend({
+const SaveReviewConfigInputSchema = buildSaveReviewConfigInputSchema({
   platform: PlatformSchema,
-  reviewStyle: z.enum(REVIEW_STYLES),
-  focusAreas: focusAreasField,
-  customInstructions: customInstructionsField.optional(),
-  modelSlug: modelSlugField,
-  thinkingEffort: agentVariantSchema.nullable().optional(),
-  repositorySelectionMode: z.enum(['all', 'selected']).optional(),
-  selectedRepositoryIds: organizationRepositoryIdsField.optional(),
-  manuallyAddedRepositories: manuallyAddedRepositoriesField.optional(),
-  repositoryModelOverrides: z
-    .array(RepositoryModelOverrideInputSchema)
-    .max(MAX_REPOSITORY_MODEL_OVERRIDES)
-    .superRefine(rejectDuplicateRepositoryModelOverrides)
-    .optional(),
-  excludedBaseBranches: excludedBaseBranchesInputSchema,
-  repositoryExcludedBaseBranches: repositoryExcludedBaseBranchesInputSchema,
-  disableReviewMd: z.boolean().optional(),
-  reviewGuidelineSourceRepositories: ReviewGuidelineSourceRepositoriesSchema.optional(),
-  // Feature-level guardrail: skip automated reviews of bot-authored PRs. Defaults to true.
-  skipBotPullRequests: z.boolean().optional(),
-  // Default off. Offered only on a platform whose adapter can prove ownership.
-  autoResolveFixedThreads: z.boolean().optional(),
-  gateThreshold: z.enum(GATE_THRESHOLDS).optional(),
-  // Org-level council config (specialists + governance), shared by every council-enabled repo.
-  // `null`/absent leaves council unset. Persisted only for entitled orgs (checked in the handler).
-  council: CodeReviewCouncilConfigSchema.nullable().optional(),
-  // Per-repository council opt-in: repos (by platform id) that run council on automated reviews.
-  councilEnabledRepositoryIds: organizationRepositoryIdsField.optional(),
-  // Compute allocation this platform's reviews run on. `null` clears to the
-  // dedicated Kilo review container; omission preserves the stored value.
-  sandboxAllocation: sandboxAllocationSchema.nullable().optional(),
-  // GitLab-specific: auto-configure webhooks
-  autoConfigureWebhooks: z.boolean().optional().default(true),
-}).superRefine((value, ctx) => {
-  refineExclusionRepositoryIdsForPlatform(
-    value.platform,
-    value.repositoryExcludedBaseBranches,
-    ctx
-  );
+  selectedRepositoryIds: organizationRepositoryIdsField,
+  repositoryId: organizationRepositoryIdField,
+  sandboxAllocation: sandboxAllocationSchema,
+  leadingShape: OrganizationIdInputSchema.shape,
+  trailingShape: {
+    // Org-level council config (specialists + governance), shared by every council-enabled repo.
+    // `null`/absent leaves council unset. Persisted only for entitled orgs (checked in the handler).
+    council: CodeReviewCouncilConfigSchema.nullable().optional(),
+    // Per-repository council opt-in: repos (by platform id) that run council on automated reviews.
+    councilEnabledRepositoryIds: organizationRepositoryIdsField.optional(),
+  },
 });
 
 // Field-merge PATCH schema for organization review agent configurations.
@@ -213,54 +144,17 @@ const SaveReviewConfigInputSchema = OrganizationIdInputSchema.extend({
 // (omission = preserve stored value), no defaults, no Bitbucket-cache
 // validation. Reuses the same per-field bounds as the full save so a
 // partial update can't smuggle in values the full save would reject.
-const PatchReviewConfigInputSchema = OrganizationIdInputSchema.extend({
+const PatchReviewConfigInputSchema = buildPatchReviewConfigInputSchema({
   platform: PlatformSchema,
-  reviewStyle: z.enum(REVIEW_STYLES).optional(),
-  focusAreas: focusAreasField.optional(),
-  customInstructions: customInstructionsField.optional(),
-  modelSlug: modelSlugField.optional(),
-  thinkingEffort: agentVariantSchema.nullable().optional(),
-  repositorySelectionMode: z.enum(['all', 'selected']).optional(),
-  selectedRepositoryIds: organizationRepositoryIdsField.optional(),
-  // Compatibility: selectedRepositoryIds full-array input kept for web save and mobile clients before delta support; remove when web and all shipped mobile clients send deltas.
-  selectedRepositoryDelta: z
-    .object({
-      add: z.array(organizationRepositoryIdField).max(500),
-      remove: z.array(organizationRepositoryIdField).max(500),
-    })
-    .optional(),
-  manuallyAddedRepositories: manuallyAddedRepositoriesField.optional(),
-  repositoryModelOverrides: z
-    .array(RepositoryModelOverrideInputSchema)
-    .max(MAX_REPOSITORY_MODEL_OVERRIDES)
-    .superRefine(rejectDuplicateRepositoryModelOverrides)
-    .optional(),
-  excludedBaseBranches: excludedBaseBranchesInputSchema,
-  repositoryExcludedBaseBranches: repositoryExcludedBaseBranchesInputSchema,
-  disableReviewMd: z.boolean().optional(),
-  reviewGuidelineSourceRepositories: ReviewGuidelineSourceRepositoriesSchema.optional(),
-  // GitHub only: skip automated reviews of bot-authored PRs. Omission preserves
-  // the stored value (field-merge); mobile exposes this toggle.
-  skipBotPullRequests: z.boolean().optional(),
-  // Default off. Omission preserves the stored value (field-merge).
-  autoResolveFixedThreads: z.boolean().optional(),
-  gateThreshold: z.enum(GATE_THRESHOLDS).optional(),
-  council: CodeReviewCouncilConfigSchema.nullable().optional(),
-  councilEnabledRepositoryIds: organizationRepositoryIdsField.optional(),
-  // Compute allocation this platform's reviews run on. `null` clears to the
-  // dedicated Kilo review container; omission preserves the stored value.
-  // Every catalog key is accepted so a retired one is refused with the
-  // picker's reason instead of a bare enum error.
-  sandboxAllocation: sandboxAllocationSchema.nullable().optional(),
-  // GitLab-specific: only consulted when `selectedRepositoryIds` or
-  // `selectedRepositoryDelta` is also present in the patch.
-  autoConfigureWebhooks: z.boolean().optional(),
-}).superRefine((value, ctx) => {
-  refineExclusionRepositoryIdsForPlatform(
-    value.platform,
-    value.repositoryExcludedBaseBranches,
-    ctx
-  );
+  selectedRepositoryIds: organizationRepositoryIdsField,
+  selectedRepositoryDeltaId: organizationRepositoryIdField,
+  repositoryId: organizationRepositoryIdField,
+  sandboxAllocation: sandboxAllocationSchema,
+  leadingShape: OrganizationIdInputSchema.shape,
+  trailingShape: {
+    council: CodeReviewCouncilConfigSchema.nullable().optional(),
+    councilEnabledRepositoryIds: organizationRepositoryIdsField.optional(),
+  },
 });
 
 const CreateManualReviewJobInputSchema = OrganizationIdInputSchema.extend(
@@ -667,92 +561,10 @@ export const organizationReviewAgentRouter = createTRPCRouter({
     .query(async ({ input }) => {
       const platform = input.platform ?? 'github';
       const config = await getAgentConfig(input.organizationId, 'code_review', platform);
-      // GitLab has no 'all' repository mode either: the webhook handler reviews
-      // only selected or manually added projects, so neither the stored value
-      // nor the default may report 'all' for it.
-      const capabilities = CODE_REVIEW_PLATFORM_CAPABILITIES[platform];
-      const isBitbucket = platform === PLATFORM.BITBUCKET;
-
       if (!config) {
-        return {
-          isEnabled: false,
-          reviewStyle: 'balanced' as const,
-          focusAreas: [],
-          customInstructions: null,
-          modelSlug: PRIMARY_DEFAULT_MODEL,
-          thinkingEffort: null satisfies string | null,
-          gateThreshold: 'off' as const,
-          repositorySelectionMode: capabilities.selectionModePicker
-            ? ('all' as const)
-            : ('selected' as const),
-          selectedRepositoryIds: [],
-          manuallyAddedRepositories: [],
-          repositoryModelOverrides: [],
-          excludedBaseBranches: [],
-          repositoryExcludedBaseBranches: [],
-          council: null,
-          councilEnabledRepositoryIds: [],
-          disableReviewMd: true,
-          reviewGuidelineSourceRepositories: [],
-          skipBotPullRequests: true,
-          autoResolveFixedThreads: false,
-          reviewMemoryEnabled: false,
-          sandboxAllocation: null,
-          actionRequired: null,
-        };
+        return buildDefaultReviewConfig(platform, 'organization');
       }
-
-      const cfg = config.config as CodeReviewAgentConfig;
-      const selectedRepositoryIds = isBitbucket
-        ? (cfg.selected_repository_ids ?? []).filter(
-            (repositoryId): repositoryId is string => typeof repositoryId === 'string'
-          )
-        : (cfg.selected_repository_ids ?? []).filter(
-            (repositoryId): repositoryId is number => typeof repositoryId === 'number'
-          );
-      return {
-        isEnabled: config.is_enabled,
-        reviewStyle: cfg.review_style || 'balanced',
-        focusAreas: cfg.focus_areas || [],
-        customInstructions: cfg.custom_instructions || null,
-        modelSlug: cfg.model_slug || PRIMARY_DEFAULT_MODEL,
-        thinkingEffort: cfg.thinking_effort ?? null,
-        gateThreshold: capabilities.gateRow ? (cfg.gate_threshold ?? 'off') : ('off' as const),
-        repositorySelectionMode: capabilities.selectionModePicker
-          ? cfg.repository_selection_mode || 'all'
-          : ('selected' as const),
-        selectedRepositoryIds,
-        manuallyAddedRepositories: isBitbucket ? [] : cfg.manually_added_repositories || [],
-        repositoryModelOverrides: (cfg.repository_model_overrides ?? [])
-          .filter(override =>
-            isBitbucket
-              ? typeof override.repository_id === 'string'
-              : typeof override.repository_id === 'number'
-          )
-          .map(override => ({
-            repositoryId: override.repository_id,
-            repoFullName: override.repo_full_name,
-            modelSlug: override.model_slug,
-            thinkingEffort: override.thinking_effort ?? null,
-          })),
-        excludedBaseBranches: cfg.excluded_base_branches ?? [],
-        repositoryExcludedBaseBranches: repositoryExcludedBaseBranchesFromStored(
-          cfg.repository_excluded_base_branches
-        ),
-        disableReviewMd: capabilities.reviewMd ? (cfg.disable_review_md ?? true) : true,
-        reviewGuidelineSourceRepositories: cfg.review_guideline_source_repositories ?? [],
-        skipBotPullRequests: cfg.skip_bot_pull_requests ?? true,
-        autoResolveFixedThreads: isBitbucket
-          ? false
-          : typeof cfg.auto_resolve_fixed_threads === 'boolean'
-            ? cfg.auto_resolve_fixed_threads
-            : false,
-        council: cfg.council ?? null,
-        councilEnabledRepositoryIds: cfg.council_enabled_repository_ids ?? [],
-        reviewMemoryEnabled: isBitbucket ? false : getReviewMemoryEnabledFromConfig(config.config),
-        sandboxAllocation: cfg.sandbox_allocation ?? null,
-        actionRequired: getCodeReviewActionRequiredState(config),
-      };
+      return mapStoredReviewConfig(platform, 'organization', config);
     }),
 
   saveReviewConfig: organizationBillingMutationProcedure
@@ -1155,41 +967,11 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           ].filter(repositoryId => !remove.has(repositoryId));
         }
 
-        const stored: CodeReviewStoredConfig = {
-          reviewStyle: prevCfg.review_style || 'balanced',
-          focusAreas: prevCfg.focus_areas || [],
-          customInstructions: prevCfg.custom_instructions ?? null,
-          modelSlug: prevCfg.model_slug || PRIMARY_DEFAULT_MODEL,
-          thinkingEffort: prevCfg.thinking_effort ?? null,
-          gateThreshold: capabilities.gateRow ? (prevCfg.gate_threshold ?? 'off') : 'off',
-          repositorySelectionMode: capabilities.selectionModePicker
-            ? prevCfg.repository_selection_mode || 'all'
-            : 'selected',
-          selectedRepositoryIds: prevCfg.selected_repository_ids ?? [],
-          repositoryModelOverrides: (prevCfg.repository_model_overrides ?? []).map(o => ({
-            repositoryId: o.repository_id,
-            repoFullName: o.repo_full_name,
-            modelSlug: o.model_slug,
-            thinkingEffort: o.thinking_effort ?? null,
-          })),
-          disableReviewMd: capabilities.reviewMd ? (prevCfg.disable_review_md ?? true) : true,
-          reviewGuidelineSourceRepositories: prevCfg.review_guideline_source_repositories ?? [],
-          skipBotPullRequests: capabilities.skipBotPullRequests
-            ? (prevCfg.skip_bot_pull_requests ?? true)
-            : true,
-          autoResolveFixedThreads: prevCfg.auto_resolve_fixed_threads ?? false,
-          manuallyAddedRepositories: isBitbucket ? [] : prevCfg.manually_added_repositories || [],
-          // Council is org-only and unsupported platforms (Bitbucket) never carry
-          // one; preserve as-is otherwise. The patch input accepts `null` to clear
-          // and an object to replace — both are handled by the merge helper.
-          council: capabilities.council
-            ? ((prevCfg.council ?? null) as CodeReviewCouncilConfig | null)
-            : null,
-          councilEnabledRepositoryIds: capabilities.council
-            ? (prevCfg.council_enabled_repository_ids ?? [])
-            : [],
-          sandboxAllocation: prevCfg.sandbox_allocation ?? null,
-        };
+        const stored = buildStoredReviewConfigSnapshot({
+          platform,
+          scope: 'organization',
+          cfg: prevCfg,
+        });
 
         // Field-merge: every key absent from `input` is preserved from
         // `stored`. `null` is an explicit "clear" (e.g. `council: null`).

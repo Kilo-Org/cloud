@@ -10,6 +10,7 @@ import {
   BOUNCER_AFTER_RESPONSE_WAIT,
   BOUNCER_BREAKER_THRESHOLD,
   BOUNCER_COUNT_LOG_INTERVAL_MS,
+  BOUNCER_CREDIT_EVENT_OUTBOX_WAIT,
   BOUNCER_NO_WAIT,
   BOUNCER_SIGNUP_WAIT,
   BOUNCER_SIGNUP_WAIT_MS,
@@ -97,7 +98,9 @@ function harness(
   };
 }
 
-/** An admission call (`true`: decide's 250 ms wait) or an outbox delivery (`false`: none). */
+/**
+ * An admission call (`true`: decide's 250 ms wait) or a no-wait call (`false`, usage-event outbox).
+ */
 function call(
   scope: BouncerScope,
   wait: boolean | BouncerTokenWait,
@@ -688,11 +691,15 @@ describe('createBouncerAuth', () => {
       await expect(pending).resolves.toEqual({ 'x-kilo-caller': 'kilocode-app' });
     });
 
-    it('waits for a renewal mint after the response, never moving the breaker', async () => {
+    it('waits for the credit-event cron drain mint after the response, never moving the breaker', async () => {
+      expect(BOUNCER_CREDIT_EVENT_OUTBOX_WAIT).toEqual({
+        ms: BOUNCER_TOKEN_WAIT_MS,
+        admission: false,
+      });
       const h = harness('kilocode-app', WEB_SCOPES);
       const renewal = Promise.withResolvers<string>();
       h.read.mockReturnValue(renewal.promise);
-      const pending = h.auth.headers(call('bouncer:usage.write', BOUNCER_AFTER_RESPONSE_WAIT));
+      const pending = h.auth.headers(call('bouncer:usage.write', BOUNCER_CREDIT_EVENT_OUTBOX_WAIT));
       expect(await settledAt(pending, 100)).toBe(false);
       renewal.resolve(TOKEN);
       await expect(pending).resolves.toMatchObject({ authorization: `Bearer ${TOKEN}` });
@@ -700,14 +707,14 @@ describe('createBouncerAuth', () => {
       expect(h.skipJitter).not.toHaveBeenCalled();
       h.read.mockReturnValue(Promise.withResolvers<string>().promise);
       for (let index = 0; index < BOUNCER_BREAKER_THRESHOLD + 1; index += 1) {
-        const late = h.auth.headers(call('bouncer:usage.write', BOUNCER_AFTER_RESPONSE_WAIT));
+        const late = h.auth.headers(call('bouncer:usage.write', BOUNCER_CREDIT_EVENT_OUTBOX_WAIT));
         await jest.advanceTimersByTimeAsync(BOUNCER_TOKEN_WAIT_MS);
         await expect(late).resolves.toEqual({ 'x-kilo-caller': 'kilocode-app' });
       }
       expect(breakerOpened(h)).toBe(0);
     });
 
-    it('never waits on an outbox delivery', async () => {
+    it('never waits on a usage-event outbox delivery', async () => {
       const h = harness('kilocode-app', WEB_SCOPES);
       h.read.mockReturnValue(Promise.withResolvers<string>().promise);
       const pending = h.auth.headers(call('bouncer:usage.write', BOUNCER_NO_WAIT));

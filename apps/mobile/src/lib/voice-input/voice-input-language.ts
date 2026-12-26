@@ -8,21 +8,14 @@ import {
   type SupportedLanguage,
 } from '@/i18n/languages';
 import { languageSearchNames } from '@/i18n/language-search-names';
-import { resolveSupportedLanguageTag } from '@/i18n/resolve-language';
-
-function normalizeLocale(tag: string): string {
-  // Android's speech service names Mandarin with the ISO 639-3 code `cmn`
-  // (`cmn-Hans-CN`), the app ships it as `zh-Hans`/`zh-Hant`. Canonicalizing
-  // the primary subtag here makes the picker's reconciliation treat a stored
-  // `cmn` tag and an app `zh` tag as the same language (p16).
-  return tag
-    .toLowerCase()
-    .replaceAll('_', '-')
-    .replace(/^cmn(?=-|$)/, 'zh');
-}
+import {
+  chineseScriptSubtag,
+  normalizeLocaleTag,
+  resolveSupportedLanguageTag,
+} from '@/i18n/resolve-language';
 
 function scriptSubtag(tag: string): string | undefined {
-  return normalizeLocale(tag)
+  return normalizeLocaleTag(tag)
     .split('-')
     .slice(1)
     .find(part => part.length === 4);
@@ -49,13 +42,10 @@ function scriptOf(tag: string): string | undefined {
   if (script) {
     return script;
   }
-  const parts = normalizeLocale(tag).split('-');
+  const parts = normalizeLocaleTag(tag).split('-');
   const [language] = parts;
   if (language === 'zh') {
-    const traditional = parts
-      .slice(1)
-      .some(subtag => subtag === 'hant' || subtag === 'tw' || subtag === 'hk' || subtag === 'mo');
-    return traditional ? 'hant' : 'hans';
+    return chineseScriptSubtag(tag);
   }
   const region = parts.slice(1).find(part => part.length === 2);
   return region ? REGION_SCRIPTS.get(`${language}-${region}`) : undefined;
@@ -85,11 +75,11 @@ export function pickSupportedVoiceInputLanguageTag(
   deviceTags: readonly string[],
   supportedTags: readonly string[]
 ): string | null {
-  const normalized = supportedTags.map(tag => [normalizeLocale(tag), tag] as const);
+  const normalized = supportedTags.map(tag => [normalizeLocaleTag(tag), tag] as const);
 
   for (const rawDeviceTag of deviceTags) {
     if (rawDeviceTag) {
-      const deviceTag = normalizeLocale(rawDeviceTag);
+      const deviceTag = normalizeLocaleTag(rawDeviceTag);
 
       // (a) Exact normalized match
       const exact = normalized.find(([n]) => n === deviceTag);
@@ -206,9 +196,9 @@ export async function resolveVoiceInputStartLanguageTag(appLanguage: string): Pr
     // module can still hand back a missing/empty value at runtime.
     // oxlint-disable-next-line anti-slop/no-runtime-typeof -- environment probe: guards against a real-device value diverging from expo-localization's static type.
     .filter((t): t is string => typeof t === 'string' && t.length > 0);
-  const language = normalizeLocale(appLanguage).split('-')[0];
+  const language = normalizeLocaleTag(appLanguage).split('-')[0];
   const matchingDeviceTags = deviceTags.filter(
-    tag => normalizeLocale(tag).split('-')[0] === language
+    tag => normalizeLocaleTag(tag).split('-')[0] === language
   );
   const preferredTags = scriptOf(appLanguage)
     ? [appLanguage, ...matchingDeviceTags]

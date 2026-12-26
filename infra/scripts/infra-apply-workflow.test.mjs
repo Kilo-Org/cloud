@@ -98,7 +98,7 @@ function runDriftPlan(tokens) {
       join(bin, 'node'),
       `#!/usr/bin/env bash
 { env; printf '%s\\n' "$@"; } > "$SEEN/\${4//\\//-}"
-printf 'root: %s\\nstate: clean\\ncounts: import=0\\n' "$4"
+printf 'root: %s\\nstate: clean\\ncounts: import=0\\nnot in plan: 1\\nrestapi_object.f: update [etag]\\n' "$4"
 `,
       { mode: 0o755 }
     );
@@ -145,6 +145,12 @@ test('drift plan gives each provider token only to its own root', () => {
     infra: [TOKENS.CLOUDFLARE_API_TOKEN],
   });
   for (const token of Object.values(TOKENS)) assert.equal(run.log.includes(token), false);
+  assert.ok(run.log.includes('not in plan: 1\nrestapi_object.f: update [etag]\n'));
+  assert.deepEqual(run.summary, [
+    'infra/gcp clean import=0',
+    'infra/vercel clean import=0',
+    'infra clean import=0',
+  ]);
 });
 
 test('a missing provider token leaves only its own root unchecked and fails the job', () => {

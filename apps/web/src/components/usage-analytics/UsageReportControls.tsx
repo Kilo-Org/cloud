@@ -9,13 +9,13 @@ import {
 import {
   DIMENSION_LABELS,
   GRANULARITY_LABELS,
-  USAGE_DIMENSIONS,
   metricLabelForCostSource,
   type CostSource,
   type Dimension,
   type Granularity,
   type MetricKey,
 } from './types';
+import { groupByOptionsFor } from './control-derivations';
 
 export const METRIC_OPTIONS: MetricKey[] = [
   'cost',
@@ -30,11 +30,6 @@ export const METRIC_OPTIONS: MetricKey[] = [
   'avgGenerationTimeMs',
   'cacheHitRatio',
   'outputInputRatio',
-];
-
-const GROUP_BY_OPTIONS: (Dimension | 'none')[] = [
-  'none',
-  ...USAGE_DIMENSIONS.filter(dimension => dimension !== 'user'),
 ];
 
 export type UsageReportControlsProps = {
@@ -66,7 +61,7 @@ export function UsageReportControls({
   canGroupByUser,
   showMetric = false,
 }: UsageReportControlsProps & { showMetric?: boolean }) {
-  const groupByOptions = canGroupByUser ? [...GROUP_BY_OPTIONS, 'user' as const] : GROUP_BY_OPTIONS;
+  const groupByOptions = groupByOptionsFor(canGroupByUser);
   return (
     <div className="flex flex-wrap items-center gap-2">
       {showMetric && (

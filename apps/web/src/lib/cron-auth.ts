@@ -4,6 +4,7 @@ import {
   readServerSecret,
   secretUnavailableResponse,
 } from '@kilocode/web-shared/lib/server-secret';
+import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { callerAddressOrNull } from '@/lib/auth/caller-address';
 import {
   consumeDistinctFixedWindowRateLimit,
@@ -86,4 +87,24 @@ export async function cronAuthorizationRefusal(request: Request): Promise<Respon
   );
   if (cronSecret === null) return secretUnavailableResponse();
   return isCronAuthorizationValid(authorization, cronSecret) ? null : cronUnauthorizedResponse();
+}
+
+/**
+ * Warns about a refused cron authorization attempt. Only unauthorized responses are reported;
+ * rate-limited and temporarily unavailable refusals stay silent.
+ */
+export function logCronAuthorizationRefusal(
+  request: Request,
+  refusal: Response,
+  jobName?: string
+): void {
+  if (refusal.status !== 401) return;
+  const authHeader = request.headers.get('authorization');
+  const prefix = jobName
+    ? `SECURITY: Invalid ${jobName} CRON authorization attempt: `
+    : 'SECURITY: Invalid CRON job authorization attempt: ';
+  sentryLogger(
+    'cron',
+    'warning'
+  )(prefix + (authHeader ? 'Invalid authorization header' : 'Missing authorization header'));
 }

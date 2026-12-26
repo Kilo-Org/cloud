@@ -22,6 +22,7 @@ import { getToolDisplay, type ToolDisplay, toolPartHasDetails } from './tool-car
 import { getToolRowIcon } from './tool-row-icon';
 import { buildResultRowsModel, countResultRows } from './tool-list-model';
 import type * as ToolListModel from './tool-list-model';
+import { CANONICAL_TOOL_NAMES, type CanonicalToolName } from './tool-presentation';
 
 // tool-card-display imports the Lucide icon components; the pure project cannot
 // parse the Flow-sourced react-native runtime, so stub the module with distinct
@@ -835,26 +836,25 @@ describe('toolPartHasDetails', () => {
 });
 
 describe('getToolRowIcon mapping', () => {
-  // Every tool named in the ToolPartRenderer switch maps to the exact icon its
-  // card renders.
-  const expectedIcons: [string, unknown][] = [
-    ['read', Eye],
-    ['edit', Pencil],
-    ['write', FilePlus],
-    ['bash', Terminal],
-    ['glob', Search],
-    ['grep', FileSearch],
-    ['list', FolderOpen],
-    ['patch', FileDiff],
-    ['apply_patch', FileDiff],
-    ['todoread', ListTodo],
-    ['todowrite', ListTodo],
-    ['websearch', Globe],
-    ['codesearch', Globe],
-    ['webfetch', Globe],
-    ['task', Cpu],
-    ['suggest', Sparkles],
-  ];
+  // Every canonical tool maps to the exact icon its card renders.
+  const iconByTool: Record<CanonicalToolName, unknown> = {
+    read: Eye,
+    edit: Pencil,
+    write: FilePlus,
+    bash: Terminal,
+    glob: Search,
+    grep: FileSearch,
+    websearch: Globe,
+    list: FolderOpen,
+    patch: FileDiff,
+    todoread: ListTodo,
+    task: Cpu,
+    suggest: Sparkles,
+  };
+  const expectedIcons: [CanonicalToolName, unknown][] = CANONICAL_TOOL_NAMES.map(tool => [
+    tool,
+    iconByTool[tool],
+  ]);
 
   it.each(expectedIcons)('maps %s to its card icon', (tool, icon) => {
     expect(getToolRowIcon(tool)).toBe(icon);

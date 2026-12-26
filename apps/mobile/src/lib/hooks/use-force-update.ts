@@ -16,6 +16,7 @@ export function useForceUpdate() {
   const [isChecking, setIsChecking] = useState(true);
   const lastCheckAtRef = useRef(0);
   const inFlightRef = useRef<AbortController | null>(null);
+  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const check = useCallback(async (force = false) => {
     if (!force && Date.now() - lastCheckAtRef.current < CHECK_SPACING_MS) {
@@ -23,6 +24,10 @@ export function useForceUpdate() {
     }
     // Single-flight: abort any in-flight check before starting a new one.
     inFlightRef.current?.abort();
+    if (timeoutRef.current !== null) {
+      clearTimeout(timeoutRef.current);
+      timeoutRef.current = null;
+    }
 
     const controller = new AbortController();
     inFlightRef.current = controller;
@@ -31,6 +36,7 @@ export function useForceUpdate() {
     const timeout = setTimeout(() => {
       controller.abort();
     }, CHECK_TIMEOUT_MS);
+    timeoutRef.current = timeout;
 
     try {
       const response = await fetch(`${API_BASE_URL}/api/app/min-version`, {
@@ -60,6 +66,9 @@ export function useForceUpdate() {
       setIsChecking(false);
     } finally {
       clearTimeout(timeout);
+      if (timeoutRef.current === timeout) {
+        timeoutRef.current = null;
+      }
       if (inFlightRef.current === controller) {
         inFlightRef.current = null;
       }
@@ -69,6 +78,22 @@ export function useForceUpdate() {
   useEffect(() => {
     void check();
   }, [check]);
+
+  useEffect(
+    () => () => {
+      inFlightRef.current?.abort();
+      inFlightRef.current = null;
+      if (timeoutRef.current !== null) {
+        clearTimeout(timeoutRef.current);
+        timeoutRef.current = null;
+      }
+      // StrictMode's effect replay runs this cleanup before re-running the
+      // mount effect; reset the spacing timestamp so the replayed check
+      // actually launches instead of being skipped.
+      lastCheckAtRef.current = 0;
+    },
+    []
+  );
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', nextState => {

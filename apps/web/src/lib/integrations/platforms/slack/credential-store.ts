@@ -270,9 +270,10 @@ async function persistSealedSlackCredential(
 }
 
 export async function getSlackCredentialByIntegrationId(
-  integrationId: string
+  integrationId: string,
+  database: typeof db | DrizzleTransaction = db
 ): Promise<SlackOAuthCredential | null> {
-  const [row] = await db
+  const [row] = await database
     .select()
     .from(slack_oauth_credentials)
     .where(eq(slack_oauth_credentials.platform_integration_id, integrationId))

@@ -29,6 +29,7 @@ const config: Config = {
     ],
   },
   moduleNameMapper: {
+    '^posthog-js/react$': '<rootDir>/src/lib/posthog-react.tsx',
     '^@/lib/integrations/platforms/github/adapter$':
       '<rootDir>/src/tests/setup/__mocks__/lib/integrations/platforms/github/adapter.ts',
     '^@kilocode/db/(.*)$': '<rootDir>/../../packages/db/src/$1',
@@ -82,9 +83,9 @@ const config: Config = {
     '<rootDir>/../../packages/encryption/',
     '<rootDir>/../../packages/worker-utils/',
     // Script tests are DB-backed and run via `pnpm script`, not jest — except
-    // the mcp-catalog, script-outcome, script-entry-guard, managed-indexing smoke, and stripe trust backfill
-    // tests, which only exercise pure library code.
-    '<rootDir>/src/scripts/(?!mcp-catalog/|lib/script-outcome\\.test\\.ts$|lib/script-entry-guard\\.test\\.ts$|managed-indexing/smoke\\.test\\.ts$|d2026-12-02_backfill-organization-stripe-trust-metadata\\.test\\.ts$)',
+    // the mcp-catalog, script-outcome, script-entry-guard, managed-indexing smoke, stripe trust backfill,
+    // and fix-failed-top-ups tests, which only exercise pure library code.
+    '<rootDir>/src/scripts/(?!mcp-catalog/|lib/script-outcome\\.test\\.ts$|lib/script-entry-guard\\.test\\.ts$|managed-indexing/smoke\\.test\\.ts$|d2025-07-15_fix-failed-top-ups\\.test\\.ts$|d2026-12-02_backfill-organization-stripe-trust-metadata\\.test\\.ts$)',
     '<rootDir>/../../.worktrees/',
   ],
   modulePathIgnorePatterns: ['<rootDir>/../../.worktrees/'],

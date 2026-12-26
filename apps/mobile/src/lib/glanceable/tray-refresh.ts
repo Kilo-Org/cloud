@@ -30,9 +30,13 @@ import { getGlanceableSinks } from './sink-registry';
  */
 export async function publishTrayOnce(ctx: GlanceablePublisherContext): Promise<void> {
   // One publisher per run: this run redraws it itself if a binding lands, and
-  // the publisher's own subscription would outlive the process in the
-  // module-level listener set.
-  const publisher = createGlanceablePublisher({ context: ctx, redrawOnAskBound: false });
+  // the publisher's own subscriptions would outlive the process in the
+  // module-level listener sets.
+  const publisher = createGlanceablePublisher({
+    context: ctx,
+    redrawOnAskBound: false,
+    replayOnSignOutCleared: false,
+  });
   // The settle wait runs beside the read, so the ack store's KV open costs this
   // run nothing when it is the slower of the two. It is bounded by
   // `ACK_HYDRATION_SETTLE_MS`; a store that never settles still derives.

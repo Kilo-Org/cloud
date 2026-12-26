@@ -268,41 +268,12 @@ export enum CliSessionSharedState {
   Organization = 'organization',
 }
 
-export const WorkspaceFolderColor = {
-  Default: 'default',
-  Red: 'red',
-  Orange: 'orange',
-  Yellow: 'yellow',
-  Green: 'green',
-  Teal: 'teal',
-  Blue: 'blue',
-  Purple: 'purple',
-} as const;
-
-export type WorkspaceFolderColor = (typeof WorkspaceFolderColor)[keyof typeof WorkspaceFolderColor];
-
-export const WorkspaceFolderKind = {
-  Manual: 'manual',
-  Smart: 'smart',
-} as const;
-
-export type WorkspaceFolderKind = (typeof WorkspaceFolderKind)[keyof typeof WorkspaceFolderKind];
-
-export const SmartFolderPreset = {
-  NeedsYou: 'needs_you',
-  InReview: 'in_review',
-  Done: 'done',
-} as const;
-
-export type SmartFolderPreset = (typeof SmartFolderPreset)[keyof typeof SmartFolderPreset];
-
-export const WorkspaceSortMode = {
-  Manual: 'manual',
-  Created: 'created',
-  Activity: 'activity',
-} as const;
-
-export type WorkspaceSortMode = (typeof WorkspaceSortMode)[keyof typeof WorkspaceSortMode];
+export {
+  WorkspaceFolderColor,
+  WorkspaceFolderKind,
+  SmartFolderPreset,
+  WorkspaceSortMode,
+} from './workspace-folder-constants';
 
 export const TodoItemSessionOrigin = {
   Started: 'started',
@@ -5627,6 +5598,11 @@ export const CODE_REVIEW_BENIGN_TERMINAL_REASONS = [
 ] as const satisfies readonly CodeReviewTerminalReason[];
 
 export type CodeReviewBenignTerminalReason = (typeof CODE_REVIEW_BENIGN_TERMINAL_REASONS)[number];
+
+export const CONTAINER_USAGE_SUBJECT_TYPES = ['user', 'org'] as const;
+export type ContainerUsageSubjectType = (typeof CONTAINER_USAGE_SUBJECT_TYPES)[number];
+export const CONTAINER_USAGE_INTERVAL_STATUSES = ['open', 'closed'] as const;
+export type ContainerUsageIntervalStatus = (typeof CONTAINER_USAGE_INTERVAL_STATUSES)[number];
 
 /** Terminal reasons for a closed container_usage_interval row. */
 export const CONTAINER_USAGE_CLOSE_REASONS = [

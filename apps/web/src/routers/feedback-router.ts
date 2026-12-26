@@ -26,28 +26,33 @@ export const SubmitFeedbackInputSchema = z.object({
   context_json: boundedJsonObject({ maxBytes: 64 * 1024, maxDepth: 32 }).default({}),
 });
 
+export async function submitUserFeedbackForTrpc(
+  userId: string,
+  input: z.infer<typeof SubmitFeedbackInputSchema>
+) {
+  try {
+    return await submitUserFeedback({
+      userId,
+      feedbackText: input.feedback_text,
+      feedbackFor: input.feedback_for,
+      feedbackBatch: input.feedback_batch,
+      source: input.source,
+      contextJson: input.context_json,
+    });
+  } catch (error) {
+    if (isFeedbackRateLimitError(error)) {
+      throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message: error.message });
+    }
+    if (isFeedbackTooLargeError(error)) {
+      throw new TRPCError({ code: 'PAYLOAD_TOO_LARGE', message: error.message });
+    }
+    throw error;
+  }
+}
+
 export const feedbackRouter = createTRPCRouter({
   submit: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.feedbackWrite })
     .input(SubmitFeedbackInputSchema)
-    .mutation(async ({ ctx, input }) => {
-      try {
-        return await submitUserFeedback({
-          userId: ctx.user.id,
-          feedbackText: input.feedback_text,
-          feedbackFor: input.feedback_for,
-          feedbackBatch: input.feedback_batch,
-          source: input.source,
-          contextJson: input.context_json,
-        });
-      } catch (error) {
-        if (isFeedbackRateLimitError(error)) {
-          throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message: error.message });
-        }
-        if (isFeedbackTooLargeError(error)) {
-          throw new TRPCError({ code: 'PAYLOAD_TOO_LARGE', message: error.message });
-        }
-        throw error;
-      }
-    }),
+    .mutation(({ ctx, input }) => submitUserFeedbackForTrpc(ctx.user.id, input)),
 });

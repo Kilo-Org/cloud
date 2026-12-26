@@ -240,12 +240,23 @@ function createRouteHarness(
   );
   const getRequest = vi.fn(async (_requestId: string): Promise<CapturedRequest | null> => null);
   const deleteTrigger = vi.fn(async () => ({ success: true }));
-  const updateConfig = vi.fn(async (updates: { sandboxAllocation?: SandboxAllocation | null }) => {
-    if (config && updates.sandboxAllocation !== undefined) {
-      if (updates.sandboxAllocation === null) {
-        delete config.sandboxAllocation;
-      } else {
-        config.sandboxAllocation = updates.sandboxAllocation;
+  const updateConfig = vi.fn(async (updates: Record<string, unknown>) => {
+    if (config) {
+      if (updates.sandboxAllocation !== undefined) {
+        if (updates.sandboxAllocation === null) {
+          delete config.sandboxAllocation;
+        } else {
+          config.sandboxAllocation = updates.sandboxAllocation as StoredConfig['sandboxAllocation'];
+        }
+      }
+      if (typeof updates.promptTemplate === 'string') {
+        config.promptTemplate = updates.promptTemplate;
+      }
+      if (typeof updates.model === 'string') {
+        config.model = updates.model;
+      }
+      if (typeof updates.isActive === 'boolean') {
+        config.isActive = updates.isActive;
       }
     }
     return { success: true };
@@ -293,7 +304,7 @@ function createRouteHarness(
   const env = {
     STS_ENVIRONMENT: 'production',
     STS_RESOURCE_ORIGIN: 'https://webhook-agent.test',
-    HYPERDRIVE: { connectionString: 'postgres://test' },
+    HYPERDRIVE: { connectionString: 'test-database-connection' },
     TRIGGER_DO: {
       idFromName,
       get,
@@ -1179,5 +1190,40 @@ describe('canonical trigger configuration source', () => {
     const putResponse = await requestTrigger(harness.env, 'PUT', { promptTemplate: 'Changed' });
     expect(putResponse.status).toBe(404);
     expect(harness.updateConfig).not.toHaveBeenCalled();
+  });
+
+  it('returns each successive update while PostgreSQL is populated', async () => {
+    mockPostgresTriggerRows.rows = [postgresTriggerRow()];
+    const { env } = createRouteHarness(durableConfig());
+
+    const firstResponse = await requestTrigger(env, 'PUT', {
+      promptTemplate: 'First update {{body}}',
+      model: 'first-updated-model',
+    });
+    expect(firstResponse.status).toBe(200);
+    const firstBody = (await firstResponse.json()) as {
+      success: boolean;
+      data: Record<string, unknown>;
+    };
+    expect(firstBody.success).toBe(true);
+    expect(firstBody.data).toMatchObject({
+      promptTemplate: 'First update {{body}}',
+      model: 'first-updated-model',
+    });
+
+    const secondResponse = await requestTrigger(env, 'PUT', {
+      promptTemplate: 'Second update {{body}}',
+      model: 'second-updated-model',
+    });
+    expect(secondResponse.status).toBe(200);
+    const secondBody = (await secondResponse.json()) as {
+      success: boolean;
+      data: Record<string, unknown>;
+    };
+    expect(secondBody.success).toBe(true);
+    expect(secondBody.data).toMatchObject({
+      promptTemplate: 'Second update {{body}}',
+      model: 'second-updated-model',
+    });
   });
 });

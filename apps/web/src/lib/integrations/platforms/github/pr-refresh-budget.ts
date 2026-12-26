@@ -2,6 +2,7 @@ import 'server-only';
 
 import { createHash } from 'node:crypto';
 import { captureException } from '@sentry/nextjs';
+import type { HostedWorkspacePullRequestRefreshFailureReason } from '@kilocode/session-ingest-contracts';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { z } from 'zod';
 import type { GitHubAppType } from './app-selector';
@@ -19,7 +20,10 @@ export type ClaimPrRefreshInput = {
 
 export type ClaimPrRefreshDenied = {
   allowed: false;
-  reason: 'throttled' | 'rate_limited' | 'unavailable';
+  reason: Extract<
+    HostedWorkspacePullRequestRefreshFailureReason,
+    'throttled' | 'rate_limited' | 'unavailable'
+  >;
   retryAt: Date;
 };
 

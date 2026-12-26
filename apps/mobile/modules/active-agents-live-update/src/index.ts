@@ -6,6 +6,8 @@
 // (`src/glanceable-ios/`). Both drive the one shared pipeline under
 // `src/lib/glanceable/`.
 //
+import { Platform } from 'react-native';
+
 // There is no JS API to expose here. The Android sink reaches the native module
 // directly through `requireOptionalNativeModule('ActiveAgentsLiveUpdate')`
 // (`src/glanceable-android/live-update.ts`), so the functions below stay unused
@@ -30,12 +32,10 @@ export function isLiveUpdateCapable(): boolean {
 
 // The Android sink registers itself from the main process through the Android
 // sink's own module, which imports `react-native-android-widget` — an
-// Android-only native package with no iOS implementation. The try/catch is that
-// capability gate, not a build-order placeholder: on iOS the require throws and
-// the iOS sink registered by `@/glanceable-ios/register` stands alone.
-try {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports, unicorn/prefer-module -- the capability gate above needs a CommonJS require so it can catch the iOS load failure
+// Android-only native package with no iOS implementation. Gate the load on the
+// platform instead of relying on a runtime failure: on iOS the iOS sink
+// registered by `@/glanceable-ios/register` stands alone.
+if (Platform.OS === 'android') {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, unicorn/prefer-module -- lazy platform sink load
   require('@/glanceable-android/register');
-} catch {
-  // No Android notification surface on this platform.
 }

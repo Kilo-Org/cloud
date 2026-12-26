@@ -747,6 +747,7 @@ describe('unsettled consent teardown', () => {
     hoisted.storage.purgePostHogPersistence.mockClear();
     hoisted.client.optOut.mockClear();
     signOutState.setSignOutActive(true);
+    signOutState.setSignOutTeardownActive(true);
 
     type GateState = Parameters<typeof mod.useAnalyticsConsentGate>[0];
     function GateWrapper(props: GateState): null {
@@ -778,6 +779,51 @@ describe('unsettled consent teardown', () => {
     expect(hoisted.storage.sealPostHogStorage).not.toHaveBeenCalled();
     expect(hoisted.client.optOut).not.toHaveBeenCalled();
     expect(hoisted.storage.purgePostHogPersistence).not.toHaveBeenCalled();
+
+    signOutState.setSignOutActive(false);
+    rendererRef.current?.unmount();
+  });
+
+  it('tears down AppsFlyer and PostHog on a settled signed-out launch', async () => {
+    const mod = await loadPostHogWithGate();
+    const signOutState = await import('@/lib/auth/sign-out-state');
+    mod.ctrl.setTelemetryDecision('test-account', true);
+    mod.initPostHog();
+    hoisted.storage.sealPostHogStorage.mockClear();
+    hoisted.storage.purgePostHogPersistence.mockClear();
+    hoisted.client.optOut.mockClear();
+    signOutState.setSignOutActive(true);
+
+    type GateState = Parameters<typeof mod.useAnalyticsConsentGate>[0];
+    function GateWrapper(props: GateState): null {
+      mod.useAnalyticsConsentGate(props);
+      return null;
+    }
+
+    const rendererRef: { current: TestRenderer.ReactTestRenderer | undefined } = {
+      current: undefined,
+    };
+    await act(async () => {
+      rendererRef.current = TestRenderer.create(
+        createElement(GateWrapper, {
+          hasToken: false,
+          ...SETTLED,
+          consentChecked: true,
+          needsConsent: false,
+          email: undefined,
+          accountId: undefined,
+          optionalConsent: true,
+        })
+      );
+      await Promise.resolve();
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(mod.ctrl.allowsOptional()).toBe(false);
+    expect(hoisted.storage.sealPostHogStorage).toHaveBeenCalledTimes(1);
+    expect(hoisted.client.optOut).toHaveBeenCalled();
+    expect(hoisted.storage.purgePostHogPersistence).toHaveBeenCalledTimes(1);
 
     signOutState.setSignOutActive(false);
     rendererRef.current?.unmount();

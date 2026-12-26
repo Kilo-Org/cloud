@@ -1,6 +1,6 @@
 'use client';
 
-import { Sidebar, SidebarContent, SidebarHeader, SidebarRail } from '@/components/ui/sidebar';
+import type { Sidebar } from '@/components/ui/sidebar';
 import { useUser } from '@/hooks/useUser';
 import { useKiloClawNavState } from '@/hooks/useKiloClaw';
 import { useState } from 'react';
@@ -11,25 +11,23 @@ import {
   User,
   Building2,
   Cable,
-  Cloud,
-  Bot,
-  List,
-  Shield,
   Key,
-  Webhook,
-  Settings,
   CreditCard,
-  MessageSquare,
-  Sparkles,
-  ChevronLeft,
-  ChevronRight,
   ScrollText,
 } from 'lucide-react';
-import HeaderLogo from '@/components/HeaderLogo';
 import OrganizationSwitcher from './OrganizationSwitcher';
-import SidebarMenuList from './SidebarMenuList';
 import SidebarPromoBanner from './SidebarPromoBanner';
-import SidebarUserFooter from './SidebarUserFooter';
+import AppSidebarShell from './AppSidebarShell';
+import {
+  buildCloudMenuItems,
+  buildKiloClawBackItems,
+  buildKiloClawEntryItems,
+  buildKiloClawMenuItems,
+  buildSidebarAllUrls,
+  getKiloClawNavigationState,
+  type SidebarNavItem,
+  type SidebarMenuMode,
+} from './sidebar-navigation';
 import { usePathname } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -55,12 +53,7 @@ export default function PersonalAppSidebar({
   );
 
   // Dashboard group
-  const dashboardItems: Array<{
-    title: string;
-    icon: React.ElementType;
-    url: string;
-    className?: string;
-  }> = [
+  const dashboardItems: SidebarNavItem[] = [
     {
       title: 'Your Profile',
       icon: User,
@@ -84,87 +77,16 @@ export default function PersonalAppSidebar({
   ];
 
   // KiloClaw group
-  const kiloClawItems: Array<{
-    title: string;
-    icon: React.ElementType;
-    url: string;
-    subtitle?: string;
-    badge?: string;
-    className?: string;
-  }> = [
-    {
-      title: 'Chat',
-      icon: MessageSquare,
-      url: '/claw/chat',
-    },
-    {
-      title: 'Subscription',
-      icon: CreditCard,
-      url: '/claw/subscription',
-    },
-    // Agent management is admin-only for now.
-    ...(user?.is_admin
-      ? [
-          {
-            title: 'Agents',
-            icon: Bot,
-            url: '/claw/agents',
-          },
-        ]
-      : []),
-    {
-      title: 'Settings',
-      icon: Settings,
-      url: '/claw/settings',
-    },
-    {
-      title: "What's New",
-      icon: Sparkles,
-      url: '/claw/changelog',
-    },
-  ];
+  const kiloClawItems = buildKiloClawMenuItems({
+    showAgents: Boolean(user?.is_admin),
+    showSubscription: true,
+  });
 
   // Cloud group
-  const cloudItems: Array<{
-    title: string;
-    icon: React.ElementType;
-    url: string;
-    className?: string;
-  }> = [
-    {
-      title: 'Cloud Agent',
-      icon: Cloud,
-      url: '/cloud',
-    },
-    {
-      title: 'Sessions',
-      icon: List,
-      url: '/cloud/sessions',
-    },
-    {
-      title: 'Webhooks / Triggers',
-      icon: Webhook,
-      url: '/cloud/triggers',
-    },
-    {
-      title: 'Code Reviewer',
-      icon: Bot,
-      url: '/code-reviews',
-    },
-    {
-      title: 'Security Agent',
-      icon: Shield,
-      url: '/security-agent',
-    },
-  ];
+  const cloudItems = buildCloudMenuItems();
 
   // Account group
-  const accountItems: Array<{
-    title: string;
-    icon: React.ElementType;
-    url: string;
-    className?: string;
-  }> = [
+  const accountItems: SidebarNavItem[] = [
     {
       title: 'Subscriptions',
       icon: CreditCard,
@@ -193,112 +115,64 @@ export default function PersonalAppSidebar({
   ];
 
   const kiloClawBaseUrl = '/claw';
-  const kiloClawInstanceState = kiloClawNavStateQuery.isSuccess
-    ? kiloClawNavStateQuery.data.hasActiveInstance
-      ? 'present'
-      : 'absent'
-    : 'unknown';
-  const hasKiloClawInstance = kiloClawInstanceState === 'present';
-  const shouldShowKiloClaw =
-    kiloClawNavStateQuery.isSuccess &&
-    (kiloClawNavStateQuery.data.hasActiveInstance ||
-      kiloClawNavStateQuery.data.hasCurrentPersonalSubscription);
-  const isKiloClawPath = pathname === kiloClawBaseUrl || pathname.startsWith(kiloClawBaseUrl + '/');
+  const {
+    hasActiveInstance: hasKiloClawInstance,
+    hasSubscription: hasKiloClawSubscription,
+    isKiloClawPath,
+  } = getKiloClawNavigationState({
+    pathname,
+    baseUrl: kiloClawBaseUrl,
+    navStateQuery: kiloClawNavStateQuery,
+    hasSubscription: kiloClawNavStateQuery.data?.hasCurrentPersonalSubscription ?? false,
+  });
+  const shouldShowKiloClaw = hasKiloClawInstance || hasKiloClawSubscription;
   const [sidebarMenuOverride, setSidebarMenuOverride] = useState<{
     pathname: string;
-    menu: 'main' | 'kiloClaw';
+    menu: SidebarMenuMode;
   } | null>(null);
-  const sidebarMenu =
+  const sidebarMenu: SidebarMenuMode =
     hasKiloClawInstance && sidebarMenuOverride?.pathname === pathname
       ? sidebarMenuOverride.menu
       : isKiloClawPath && hasKiloClawInstance
         ? 'kiloClaw'
         : 'main';
 
-  const kiloClawEntryItems: Array<{
-    title: string;
-    icon: React.ElementType;
-    url?: string;
-    onClick?: () => void;
-    isActive: boolean;
-    suffixIcon?: React.ElementType;
-  }> = !shouldShowKiloClaw
-    ? []
-    : hasKiloClawInstance
-      ? [
-          {
-            title: 'KiloClaw',
-            icon: MessageSquare,
-            onClick: () => setSidebarMenuOverride({ pathname, menu: 'kiloClaw' }),
-            isActive: isKiloClawPath,
-            suffixIcon: ChevronRight,
-          },
-        ]
-      : [
-          {
-            title: 'KiloClaw',
-            icon: MessageSquare,
-            url: `${kiloClawBaseUrl}/new`,
-            isActive: isKiloClawPath,
-          },
-        ];
+  const kiloClawEntryItems = buildKiloClawEntryItems({
+    shouldShow: shouldShowKiloClaw,
+    hasActiveInstance: hasKiloClawInstance,
+    isActive: isKiloClawPath,
+    onOpenKiloClaw: () => setSidebarMenuOverride({ pathname, menu: 'kiloClaw' }),
+    fallbackUrl: `${kiloClawBaseUrl}/new`,
+  });
 
-  const backItems: Array<{
-    title: string;
-    icon: React.ElementType;
-    onClick: () => void;
-  }> = [
-    {
-      title: 'Back',
-      icon: ChevronLeft,
-      onClick: () => setSidebarMenuOverride({ pathname, menu: 'main' }),
-    },
-  ];
+  const backItems = buildKiloClawBackItems(() =>
+    setSidebarMenuOverride({ pathname, menu: 'main' })
+  );
 
-  const allUrls = [
+  const allUrls = buildSidebarAllUrls(
     kiloClawBaseUrl,
-    ...dashboardItems,
-    ...kiloClawItems,
-    ...cloudItems,
-    ...accountItems,
-  ].map(i => (typeof i === 'string' ? i : i.url));
+    dashboardItems,
+    kiloClawItems,
+    cloudItems,
+    accountItems
+  );
 
   return (
-    <Sidebar {...props}>
-      <SidebarHeader className="p-4">
-        <div className="flex flex-col gap-8">
-          <div className="flex items-center gap-3">
-            <HeaderLogo href="/profile" />
-          </div>
-
-          {/* Organization Switcher */}
-          <OrganizationSwitcher />
-        </div>
-      </SidebarHeader>
-
-      <SidebarContent>
-        {sidebarMenu === 'kiloClaw' ? (
-          <>
-            <SidebarMenuList label={null} items={backItems} />
-            <SidebarMenuList label="KiloClaw" items={kiloClawItems} allUrls={allUrls} />
-          </>
-        ) : (
-          <>
-            <SidebarMenuList label="Dashboard" items={dashboardItems} allUrls={allUrls} />
-            {kiloClawEntryItems.length > 0 && (
-              <SidebarMenuList label={null} items={kiloClawEntryItems} allUrls={allUrls} />
-            )}
-            {cloudItems.length > 0 && (
-              <SidebarMenuList label="Cloud" items={cloudItems} allUrls={allUrls} />
-            )}
-            <SidebarMenuList label="Account" items={accountItems} allUrls={allUrls} />
-          </>
-        )}
-      </SidebarContent>
-
-      {sidebarPromoEligibility?.showPromoBanner && <SidebarPromoBanner />}
-      <SidebarUserFooter user={user} isLoading={isLoading} kfactoryAvailable={kfactoryAvailable} />
-      <SidebarRail />
-    </Sidebar>
+    <AppSidebarShell
+      {...props}
+      organizationSwitcher={<OrganizationSwitcher />}
+      sidebarMenu={sidebarMenu}
+      backItems={backItems}
+      kiloClawItems={kiloClawItems}
+      dashboardItems={dashboardItems}
+      kiloClawEntryItems={kiloClawEntryItems}
+      cloudItems={cloudItems}
+      accountItems={accountItems}
+      allUrls={allUrls}
+      user={user}
+      isLoading={isLoading}
+      kfactoryAvailable={kfactoryAvailable}
+      banner={sidebarPromoEligibility?.showPromoBanner ? <SidebarPromoBanner /> : null}
+    />
   );
 }

@@ -3,32 +3,21 @@ import { toast } from 'sonner-native';
 
 import { agentProfileMutationErrorMessage } from '@/lib/agent-profile-error-copy';
 import {
+  applyOptimisticFilterUpdate,
   invalidateAgentProfileLists,
   invalidateAgentProfileSection,
   invalidateAgentProfileSectionToggle,
   invalidateAgentProfileSummary,
+  rollbackOptimisticMutation,
   withOrganization,
+  withRowEnabled,
 } from '@/lib/hooks/agent-profile-mutation-helpers';
 import { type AgentProfileInstructionRow } from '@/lib/hooks/agent-profile-types';
-import {
-  isLatestMutationGeneration,
-  nextMutationGeneration,
-} from '@/lib/hooks/mutation-generations';
 import { useTRPC } from '@/lib/trpc';
 
 // Optimistic writes on the same cache region are generation-stamped so an older
 // mutation's rollback cannot stomp a newer mutation's optimistic value.
 const INSTRUCTION_MUTATION_KEY = 'agentProfiles:instruction';
-
-function withInstructionEnabled(
-  instructions: AgentProfileInstructionRow[],
-  instructionId: string,
-  enabled: boolean
-): AgentProfileInstructionRow[] {
-  return instructions.map(instruction =>
-    instruction.id === instructionId ? { ...instruction, enabled } : instruction
-  );
-}
 
 /**
  * Every mutation the profile Instructions screen calls. A failed call toasts
@@ -105,25 +94,20 @@ export function useAgentProfileInstructionMutations(organizationId?: string) {
     withOrganization(
       trpc.agentProfiles.setInstructionEnabled.mutationOptions({
         ...callbacks,
-        onMutate: async variables => {
+        onMutate: variables => {
           const sectionFilter = trpc.agentProfiles.instructions.queryFilter({
             profileId: variables.profileId,
             organizationId,
           });
-          await queryClient.cancelQueries(sectionFilter);
-          const generation = nextMutationGeneration(INSTRUCTION_MUTATION_KEY);
-          const previous = queryClient.getQueriesData<AgentProfileInstructionRow[]>(sectionFilter);
-          queryClient.setQueriesData<AgentProfileInstructionRow[]>(sectionFilter, old =>
-            old ? withInstructionEnabled(old, variables.instructionId, variables.enabled) : old
-          );
-          return { generation, previous };
+          return applyOptimisticFilterUpdate<AgentProfileInstructionRow>({
+            queryClient,
+            mutationKey: INSTRUCTION_MUTATION_KEY,
+            filter: sectionFilter,
+            update: old => withRowEnabled(old, variables.instructionId, variables.enabled),
+          });
         },
         onError: (error, _variables, context) => {
-          if (context && isLatestMutationGeneration(INSTRUCTION_MUTATION_KEY, context.generation)) {
-            for (const [key, data] of context.previous) {
-              queryClient.setQueryData(key, data);
-            }
-          }
+          rollbackOptimisticMutation(queryClient, INSTRUCTION_MUTATION_KEY, context);
           toastError(error);
         },
         onSettled: (_data, _error, variables) => {

@@ -1,9 +1,9 @@
-import { KiloPassCadence } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
 
 import { formatIsoDateLabel } from './nextBonusCreditsLabels';
 import type { KiloPassSubscription } from './kiloPassSubscription';
-import { getTierName } from './utils';
+import { getKiloPassTierDisplayName } from '@kilocode/app-shared/commerce';
+import { formatKiloPassCadenceLabel } from '@/components/subscriptions/helpers';
 
 type BadgeVariant = 'default' | 'secondary' | 'destructive';
 
@@ -115,10 +115,6 @@ export type KiloPassSubscriptionInfoView = {
     cancel: { label: 'Cancel subscription' } | null;
   };
 };
-
-function getCadenceLabel(cadence: KiloPassCadence): 'Monthly' | 'Yearly' {
-  return cadence === KiloPassCadence.Monthly ? 'Monthly' : 'Yearly';
-}
 
 export function getKiloPassSubscriptionStatusView(subscription: {
   status: string;
@@ -240,8 +236,8 @@ export function getKiloPassSubscriptionPaymentAlert(
 export function deriveKiloPassSubscriptionInfoView(
   subscription: KiloPassSubscription
 ): KiloPassSubscriptionInfoView {
-  const tierLabel = getTierName(subscription.tier);
-  const cadenceLabel = getCadenceLabel(subscription.cadence);
+  const tierLabel = getKiloPassTierDisplayName(subscription.tier);
+  const cadenceLabel = formatKiloPassCadenceLabel(subscription.cadence);
 
   const status = getKiloPassSubscriptionStatusView(subscription);
   const nextBillingDateLabel = formatIsoDateLabel({ iso: subscription.nextBillingAt });

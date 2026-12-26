@@ -32,12 +32,16 @@ import { waitUntil } from '@vercel/functions';
  * waits for a token it does not hold out of the call's own deadline, at most
  * `BOUNCER_TOKEN_WAIT_MS`, except signup-decide (`BOUNCER_SIGNUP_WAIT_MS`), which fails closed
  * without a token and is not latency-critical. Release and the inline usage event also wait 250 ms
- * (after the response, never counted toward the breaker); outbox deliveries never wait. A call
- * waits on a cold instance too, and a wait that runs out before the deployment's exchanged Vercel
- * token is held counts as `exchange_pending`, not as a timeout. A call without a token fails
- * locally, without sending. While the breaker is closed, admission waits that run out with the
- * exchange held count at most once per budget, so `BOUNCER_BREAKER_THRESHOLD` counts take about
- * 2.5 s of continuous decide timeouts; a token that arrives within a wait resets the count. An
+ * (after the response, never counted toward the breaker). Usage-event outbox deliveries never wait;
+ * the credit-event cron drain is a deliberate exception (`BOUNCER_CREDIT_EVENT_OUTBOX_WAIT`) that
+ * primes its scope and waits 250 ms per row (after the response, never counted toward the breaker),
+ * bounded by its 45 s pass budget, 100-row limit, and payer lanes, so a declined charge reaches
+ * Bouncer before the next verdict. A call waits on a cold instance too, and a wait that runs out
+ * before the deployment's exchanged Vercel token is held counts as `exchange_pending`, not as a
+ * timeout. A call without a token fails locally, without sending. While the breaker is closed,
+ * admission waits that run out with the exchange held count at most once per budget, so
+ * `BOUNCER_BREAKER_THRESHOLD` counts take about 2.5 s of continuous decide timeouts; a token that
+ * arrives within a wait resets the count. An
  * open breaker sets the wait to 0 until any mint succeeds. Every refusal received from Bouncer is
  * counted under its reason; nothing is held back, because the client never sends a call without
  * the token.
@@ -114,7 +118,22 @@ export const BOUNCER_AFTER_RESPONSE_WAIT: BouncerTokenWait = {
   ms: BOUNCER_TOKEN_WAIT_MS,
   admission: false,
 };
-/** Outbox deliveries: a refused row is retried by the drainer, and a per-row wait would starve it. */
+/**
+ * The credit-event cron drain's token wait: the deliberate exception to the outbox no-wait policy
+ * (`BOUNCER_NO_WAIT`). The drain primes `bouncer:usage.write` and waits 250 ms per row after the
+ * response, never counted toward the breaker, so a declined charge reaches Bouncer before the next
+ * verdict instead of the next minute. Its 45 s pass budget, 100-row limit, default five payer
+ * lanes, and bounded concurrency bound the wait.
+ */
+export const BOUNCER_CREDIT_EVENT_OUTBOX_WAIT: BouncerTokenWait = {
+  ms: BOUNCER_TOKEN_WAIT_MS,
+  admission: false,
+};
+/**
+ * Usage-event outbox deliveries (the `BOUNCER_ROUTES` default for event routes): a refused row is
+ * retried by the drainer, and a per-row wait would starve a drain of up to 200 rows. The
+ * credit-event cron drain uses `BOUNCER_CREDIT_EVENT_OUTBOX_WAIT` on purpose.
+ */
 export const BOUNCER_NO_WAIT: BouncerTokenWait = { ms: 0, admission: false };
 /**
  * Design 3.1: counted timeouts before the breaker opens. A count is taken at most once per route

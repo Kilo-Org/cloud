@@ -44,7 +44,7 @@ import { useReviewerScopeTitle } from '@/lib/hooks/use-reviewer-scope-title';
 import { useSideInsetMarginStyle } from '@/lib/screen-insets';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { isTrialExpiredRefusal } from '@/lib/server-error-copy';
-import { readTrpcErrorField } from '@/lib/trpc-error';
+import { isControlPlaneTimeout, readTrpcErrorField } from '@/lib/trpc-error';
 import { cn } from '@/lib/utils';
 
 import { ManualReviewActionFooter } from './manual-review-action-footer';
@@ -79,24 +79,6 @@ const URL_HOST_PATTERN = {
 
 function isValidManualReviewUrl(platform: ManualReviewPlatform, url: string): boolean {
   return URL_HOST_PATTERN[platform].test(url) && matchesCodeReviewUrlSuffix(platform, url);
-}
-
-/**
- * True when the failure is the client control-plane deadline firing, matched
- * by error name down the cause chain: tRPC wraps the fetch rejection in a
- * `TRPCClientError` whose `cause` carries the deadline error, and the
- * deadline class's identity can be lost across module boundaries (its name
- * survives). Same bounded walk as `isStalledTransportError`, name-based.
- */
-function isDeadlineStall(error: unknown): boolean {
-  let current: unknown = error;
-  for (let depth = 0; depth < 5 && current instanceof Error; depth += 1) {
-    if (current.name === 'RequestDeadlineError') {
-      return true;
-    }
-    current = (current as Error & { cause?: unknown }).cause;
-  }
-  return false;
 }
 
 // Breathing room kept above the URL section when the body scrolls back to it, so
@@ -293,14 +275,12 @@ export function ManualReviewScreen({ scope }: Readonly<{ scope: string }>) {
             );
           },
           onError: error => {
-            // A client-deadline rejection is the stall, not a server reason:
+            // A control-plane timeout is the stall, not a server reason:
             // render the localized wait copy instead of the raw timeout text.
-            // Matched by error name, not instanceof: the deadline class can
-            // cross a module boundary where its identity is lost. Anything
-            // else settles with the copy for its tRPC error code — the
-            // server's own message is English and must not reach this
+            // Anything else settles with the copy for its tRPC error code —
+            // the server's own message is English and must not reach this
             // localized screen.
-            if (isDeadlineStall(error)) {
+            if (isControlPlaneTimeout(error)) {
               // A wait that ran out its budget is retryable: the same draft
               // may still start, so the key stays for the retry to replay it.
               settle({ message: t('common.takingLonger'), retryable: true });

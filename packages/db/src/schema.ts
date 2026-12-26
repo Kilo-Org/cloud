@@ -219,8 +219,14 @@ import type {
   DirectByokModel,
   ByokApiKeySettings,
   ContainerUsageCloseReason,
+  ContainerUsageSubjectType,
+  ContainerUsageIntervalStatus,
 } from './schema-types';
-export type { ContainerUsageCloseReason } from './schema-types';
+export type {
+  ContainerUsageCloseReason,
+  ContainerUsageSubjectType,
+  ContainerUsageIntervalStatus,
+} from './schema-types';
 import { KILOCLAW_PRICE_VERSIONS, type KiloClawPriceVersion } from './kiloclaw-pricing-catalog';
 import type {
   OrganizationModeConfig,
@@ -10228,6 +10234,18 @@ export const security_findings = pgTable(
       .on(table.owned_by_user_id, table.status, table.repo_full_name)
       .concurrently()
       .where(sql`${table.status} = 'open' AND ${table.owned_by_user_id} IS NOT NULL`),
+    index('idx_security_findings_org_open_sla_due_at')
+      .on(table.owned_by_organization_id, table.sla_due_at, table.id)
+      .concurrently()
+      .where(
+        sql`${table.status} = 'open' AND ${table.sla_due_at} IS NOT NULL AND ${table.owned_by_organization_id} IS NOT NULL`
+      ),
+    index('idx_security_findings_user_open_sla_due_at')
+      .on(table.owned_by_user_id, table.sla_due_at, table.id)
+      .concurrently()
+      .where(
+        sql`${table.status} = 'open' AND ${table.sla_due_at} IS NOT NULL AND ${table.owned_by_user_id} IS NOT NULL`
+      ),
     // Agent session indexes
     index('idx_security_findings_session_id').on(table.session_id),
     index('idx_security_findings_cli_session_id').on(table.cli_session_id),
@@ -14072,9 +14090,7 @@ export const cloud_billing_sku = pgTable(
 export type CloudBillingSku = typeof cloud_billing_sku.$inferSelect;
 export type NewCloudBillingSku = typeof cloud_billing_sku.$inferInsert;
 
-export type ContainerUsageSubjectType = 'user' | 'org';
 export type ContainerUsageActorType = 'user' | 'bot';
-export type ContainerUsageIntervalStatus = 'open' | 'closed';
 export type ContainerUsageBillingMode = 'shadow' | 'paid';
 
 // One authoritative row per continuous awake period. All boundary timestamps

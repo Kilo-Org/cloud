@@ -152,3 +152,14 @@ export async function readTriggerConfigForResponse(
 ): Promise<TriggerConfigResponse | null> {
   return sanitizeTriggerConfig(await readTriggerConfig(stub, env));
 }
+
+/**
+ * Reads the TriggerDO config directly for mutation responses. Writes land in the DO first and the
+ * caller projects that response into PostgreSQL afterwards, so consulting PostgreSQL here would
+ * return the pre-update row and discard the mutation during projection.
+ */
+export async function readDurableObjectConfigForResponse(
+  stub: DurableObjectStub<TriggerDO>
+): Promise<TriggerConfigResponse | null> {
+  return sanitizeTriggerConfig(await readDurableObjectConfig(stub));
+}

@@ -31,6 +31,7 @@
     "./user-soft-delete": "./src/user-soft-delete.ts",
     "./user-soft-delete-reasons": "./src/user-soft-delete-reasons.ts",
     "./operation-ledger": "./src/operation-ledger.ts",
+    "./workspace-folder-constants": "./src/workspace-folder-constants.ts",
     "./worktree-session-manifest-backfill": "./src/worktree-session-manifest-backfill.ts",
     "./analytics-outbox": "./src/analytics-outbox.ts",
     "./device-session-realtime-outbox": "./src/device-session-realtime-outbox.ts",

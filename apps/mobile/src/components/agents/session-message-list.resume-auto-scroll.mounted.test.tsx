@@ -252,7 +252,6 @@ describe('SessionMessageList resume anchor vs tail auto-follow', () => {
     // initial scroll and to the estimate settle (device: an anchor at message
     // 30 settled on message 34 with message 30 still painted over it).
     expect(scrollCalls).toEqual([]);
-    expect(flashListProps?.initialScrollIndex).toBeUndefined();
     expect(flashListProps?.maintainVisibleContentPosition).toEqual({
       startRenderingFromBottom: true,
     });
@@ -278,14 +277,12 @@ describe('SessionMessageList resume anchor vs tail auto-follow', () => {
     expect(flashListProps?.maintainVisibleContentPosition).toEqual({
       startRenderingFromBottom: true,
     });
-    expect(flashListProps?.initialScrollIndex).toBeUndefined();
 
     // An anchor the session no longer has is the same anchor-less open.
     mountList({ items: [resumeItem('msg-1')], resumeAt: 'msg-gone' });
     expect(flashListProps?.maintainVisibleContentPosition).toEqual({
       startRenderingFromBottom: true,
     });
-    expect(flashListProps?.initialScrollIndex).toBeUndefined();
   });
 
   it('scrolls immediately when an anchor arrives on a mounted list', () => {
@@ -406,36 +403,6 @@ describe('SessionMessageList resume anchor vs tail auto-follow', () => {
       vi.advanceTimersByTime(200);
     });
     expect(scrollCalls).toEqual(['index:1']);
-  });
-
-  it('leaves the bottom start in place when there is no anchor', () => {
-    vi.useFakeTimers();
-
-    mountList({ items: [resumeItem('msg-1'), resumeItem('msg-2')] });
-    expect(flashListProps?.initialScrollIndex).toBeUndefined();
-  });
-
-  it('leaves the bottom start in place when the anchor is gone', () => {
-    vi.useFakeTimers();
-
-    // An anchor the session no longer has is the same anchor-less open.
-    mountList({ items: [resumeItem('msg-1')], resumeAt: 'msg-gone' });
-    expect(flashListProps?.initialScrollIndex).toBeUndefined();
-  });
-
-  it('keeps the bottom start when the anchor waits in an older page', () => {
-    vi.useFakeTimers();
-
-    mountList({
-      items: [resumeItem('msg-new')],
-      resumeAt: 'msg-older',
-      hasOlderMessages: true,
-      onLoadOlderMessages: vi.fn<() => void>(),
-    });
-
-    // The row is not loaded yet: the page has to arrive first, and the resume
-    // scroll runs on the items that land.
-    expect(flashListProps?.initialScrollIndex).toBeUndefined();
   });
 
   it('does not scroll when the anchor arrives while the user is dragging', () => {

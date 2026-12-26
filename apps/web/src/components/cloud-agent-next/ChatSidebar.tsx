@@ -157,7 +157,6 @@ function sidebarWorkspaceRow(
   activity: SidebarWorktreeActivity,
   sortPins: SidebarSortPins
 ): SidebarWorkspaceRow {
-  const prSession = getSidebarWorktreePrSession(group);
   return {
     worktreeId: group.worktreeId,
     createdAt: group.details?.createdAt ?? group.latestSession.createdAt,
@@ -165,13 +164,7 @@ function sidebarWorkspaceRow(
       sortPins.get(group.worktreeId) ?? getStoredSessionActivityTime(group.latestSession)
     ).toISOString(),
     sidebarPosition: group.details?.sidebarPosition ?? null,
-    folderId: group.details?.folderId ?? null,
-    parentWorktreeId: group.details?.parentWorktreeId ?? null,
-    prState: prSession?.associatedPr?.state ?? null,
-    status: activity.status,
     statusUpdatedAt: activity.statusUpdatedAt,
-    hasPendingQuestion: workspaceStatusKind(activity.status) === 'attention',
-    lastTurnFailed: workspaceStatusKind(activity.status) === 'failed',
     destination: group.summary?.destination ?? { kind: 'ungrouped' },
   };
 }

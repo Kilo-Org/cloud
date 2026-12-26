@@ -12,21 +12,10 @@ import {
 import { cn } from '@/lib/utils';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-
-type MenuItem = {
-  title: string;
-  icon: React.ElementType;
-  url?: string;
-  onClick?: () => void;
-  isActive?: boolean;
-  suffixIcon?: React.ElementType;
-  subtitle?: string;
-  badge?: string;
-  className?: string;
-};
+import type { SidebarNavItem } from './sidebar-navigation';
 
 type SidebarMenuListProps = {
-  items: MenuItem[];
+  items: SidebarNavItem[];
   label?: string | null;
   allUrls?: string[];
 };

@@ -109,7 +109,9 @@ function forgetObservations(token: string, sessionId: string | undefined): void 
 /** The token a delete would send now, or null when the delete cannot authorize. */
 export async function readUnregisterAuthToken(): Promise<string | null> {
   try {
-    const token = await kiloApiAccessToken(PROFILE_SCOPE);
+    const token = await kiloApiAccessToken(PROFILE_SCOPE, undefined, {
+      allowSignOutTeardown: true,
+    });
     return token === refusedToken ? null : token;
   } catch {
     // A missing grant or a locked keychain cannot supply a token now; a later cleanup retries.

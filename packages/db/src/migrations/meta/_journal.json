@@ -4045,7 +4045,14 @@
       "idx": 577,
       "version": "7",
       "when": 1798233000000,
-      "tag": "0577_cloud_agent_webhook_triggers_config",
+      "tag": "0577_security_findings_open_sla_due_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 578,
+      "version": "7",
+      "when": 1798234000000,
+      "tag": "0578_cloud_agent_webhook_triggers_config",
       "breakpoints": true
     }
   ]

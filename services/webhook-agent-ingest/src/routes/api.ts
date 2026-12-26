@@ -24,7 +24,11 @@ import {
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { validateCronExpression, enforcesMinimumInterval, isValidTimezone } from '../util/cron';
-import { readTriggerConfig, readTriggerConfigForResponse } from '../util/trigger-config';
+import {
+  readDurableObjectConfigForResponse,
+  readTriggerConfig,
+  readTriggerConfigForResponse,
+} from '../util/trigger-config';
 
 /** A trigger may still read a saved Vercel allocation, but it cannot newly choose one. */
 const writableSandboxAllocationSchema = sandboxAllocationSchema.refine(
@@ -425,7 +429,7 @@ async function readStoredConfigForResponse(
   triggerId: string
 ) {
   try {
-    return await readTriggerConfigForResponse(triggerStub(c, doKey), c.env);
+    return await readDurableObjectConfigForResponse(triggerStub(c, doKey));
   } catch (error) {
     // The mutation already succeeded; failing the response would make the caller
     // roll back its registry row while the Trigger DO stays live.

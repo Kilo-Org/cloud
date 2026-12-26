@@ -140,6 +140,14 @@ describe('backendFailureKey', () => {
     );
   });
 
+  it('says a custom backend no longer serves the model on 405', () => {
+    const failure = new ModelError({ reason: 'status', status: 405, cause: 'method not allowed' });
+
+    expect(backendFailureKey(failure, backendTargetId(first, modelId))).toBe(
+      'modelChat.providerModelMissing'
+    );
+  });
+
   it('keeps a gateway 401 generic, because the account key is not the one at fault', () => {
     const failure = new ModelError({ reason: 'status', status: 401, cause: 'refused' });
 

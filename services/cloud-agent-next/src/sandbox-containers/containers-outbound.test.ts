@@ -329,6 +329,9 @@ describe('isolated repository egress boundary', () => {
             'Content-Type': 'application/json',
             'x-kilocode-taskid': 'task_stable',
             'x-kilo-session': 'session_stable',
+            'x-session-id': 'fallback_session_stable',
+            'x-session-affinity': 'affinity_stable',
+            'x-claude-code-session-id': 'claude_session_stable',
             'x-kilo-request': `request_${prompt.replace(' ', '_')}`,
             'X-Forwarded-Host': 'unapproved.test',
             'X-Kilocode-OrganizationId': 'spoofed',
@@ -363,6 +366,9 @@ describe('isolated repository egress boundary', () => {
     for (const forwarded of forwardedRequests) {
       expect(forwarded.headers.get('x-kilocode-taskid')).toBe('task_stable');
       expect(forwarded.headers.get('x-kilo-session')).toBe('session_stable');
+      expect(forwarded.headers.get('x-session-id')).toBe('fallback_session_stable');
+      expect(forwarded.headers.get('x-session-affinity')).toBe('affinity_stable');
+      expect(forwarded.headers.get('x-claude-code-session-id')).toBe('claude_session_stable');
       for (const name of [
         'x-kilo-request',
         'x-forwarded-host',

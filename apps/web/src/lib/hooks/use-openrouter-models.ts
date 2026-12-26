@@ -85,7 +85,6 @@ export function useCloudAgentModelSelectorList({
 }: {
   organizationId?: string;
   enabled: boolean;
-  chatKey: string | null;
   model?: string;
   cacheTime: number;
 }) {

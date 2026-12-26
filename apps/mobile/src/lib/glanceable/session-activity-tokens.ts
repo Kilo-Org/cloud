@@ -1,4 +1,5 @@
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   attemptLogoutReconciliation,
   awaitLogoutReconciliationSettled,
@@ -53,6 +54,7 @@ function isCurrent(activityId: string, registration: Registration): boolean {
   return (
     registration.epoch === epoch &&
     isCurrentAuthEpoch(registration.authEpoch) &&
+    !isSignOutActive() &&
     registrations.get(activityId) === registration
   );
 }
@@ -122,6 +124,9 @@ export function registerSessionActivityToken(
   activity: GlanceableActivity,
   scope: SessionActivityScope
 ): void {
+  if (isSignOutActive()) {
+    return;
+  }
   const existing = registrations.get(activityId);
   if (existing !== undefined && isCurrent(activityId, existing)) {
     if (existing.token !== null) {

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { BriefingSyncMount } from './briefing-sync-mount';
 import { purgeInaccessibleBriefingCache } from '@/lib/agent-briefing-cache';
+import { briefingDismissalsQueryKey } from '@/lib/agent-briefing-dismissals';
 import { renderWithProviders } from '@/test/render-with-providers';
 
 // The dismissal journal drains bounded batches with bounded concurrency and
@@ -59,6 +60,7 @@ vi.mock('@/lib/agent-briefing', () => ({
 vi.mock('@/lib/agent-briefing-cache', () => ({
   purgeInaccessibleBriefingCache: vi.fn<() => Promise<void>>(),
 }));
+vi.mock('@/lib/persist/encrypted-kv', () => ({}));
 vi.mock('@/lib/auth/auth-context', () => ({
   useAuth: () => ({ authEpoch: state.authEpoch, isSigningOut: false }),
 }));
@@ -133,6 +135,11 @@ function mountedClient(): QueryClient {
 }
 
 describe('BriefingSyncMount dismissal drain', () => {
+  it('keeps the drain journal key aligned with the shared dismissal cache key', () => {
+    expect(briefingDismissalsQueryKey('user-1')).toEqual(DISMISSALS_KEY);
+    expect(briefingDismissalsQueryKey(undefined)).toEqual(['agent-briefing-dismissals', undefined]);
+  });
+
   let unmount: () => void = () => undefined;
 
   beforeEach(async () => {

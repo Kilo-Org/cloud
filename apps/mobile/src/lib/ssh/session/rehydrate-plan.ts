@@ -137,16 +137,6 @@ export function planForwards(
   };
 }
 
-/** App session ids whose native connection is gone, from the manager's own state. */
-export function planStale(
-  entries: readonly { id: string; nativeSessionId: string | null }[],
-  alive: ReadonlySet<string>
-): readonly string[] {
-  return entries
-    .filter(entry => entry.nativeSessionId !== null && !alive.has(entry.nativeSessionId))
-    .map(entry => entry.id);
-}
-
 function jumpSessions(target: SessionInfo, sessions: readonly SessionInfo[]): string[] {
   const ids: string[] = [];
   const seen = new Set([target.sessionId]);

@@ -515,6 +515,10 @@ describe('useWorktreeReview hydration', () => {
       targetSession.session_id,
       otherSession.session_id,
     ]);
+    expect(latest?.destinations.map(destination => destination.cloudAgentSessionId)).toEqual([
+      targetSession.cloud_agent_session_id,
+      otherSession.cloud_agent_session_id,
+    ]);
     act(() => latest?.setOpen(true));
     await flushAsyncWork();
 

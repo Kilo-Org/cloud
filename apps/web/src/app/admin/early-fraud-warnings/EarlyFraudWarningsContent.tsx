@@ -4,11 +4,9 @@ import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { inferRouterOutputs } from '@trpc/server';
 import { ExternalLink } from 'lucide-react';
-import Link from 'next/link';
 
 import type { RootRouter } from '@/routers/root-router';
 import { useTRPC } from '@/lib/trpc/utils';
-import { formatCents } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -20,6 +18,14 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import {
+  formatAmount,
+  formatStatus,
+  formatTimestamp,
+  renderLinkedAccount,
+  stripeCustomerUrl,
+  stripePaymentUrl,
+} from '../components/stripe-case-display';
 
 const PAGE_SIZE = 25;
 type RouterOutputs = inferRouterOutputs<RootRouter>;
@@ -196,61 +202,8 @@ function StripeIdentifiers({ row }: { row: EarlyFraudWarningRow }) {
   );
 }
 
-function renderLinkedAccount(row: EarlyFraudWarningRow) {
-  if (row.user) {
-    return (
-      <Link
-        className="text-blue-400 hover:text-blue-300"
-        href={`/admin/users/${encodeURIComponent(row.user.id)}`}
-      >
-        {row.user.email}
-      </Link>
-    );
-  }
-
-  if (row.organization) {
-    return (
-      <Link
-        className="text-blue-400 hover:text-blue-300"
-        href={`/admin/organizations/${encodeURIComponent(row.organization.id)}`}
-      >
-        {row.organization.name}
-      </Link>
-    );
-  }
-
-  return <span className="text-muted-foreground">No owner linked</span>;
-}
-
-function formatStatus(status: string): string {
-  return status.replaceAll('_', ' ').replace(/^./, value => value.toUpperCase());
-}
-
 function formatOwnerClassification(classification: string): string {
   return classification === 'personal'
     ? 'Personal observation'
     : classification.replace(/^./, value => value.toUpperCase());
-}
-
-function formatTimestamp(value: string | null): string {
-  if (!value) return 'Not available';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? 'Not available' : date.toLocaleString();
-}
-
-function formatAmount(amountMinorUnits: number | null, currency: string | null): string {
-  if (amountMinorUnits === null || !currency) return 'Not available';
-  return formatCents(amountMinorUnits, currency);
-}
-
-function stripeDashboardPrefix(): string {
-  return process.env.NODE_ENV === 'development' ? 'test/' : '';
-}
-
-function stripePaymentUrl(chargeId: string): string {
-  return `https://dashboard.stripe.com/${stripeDashboardPrefix()}payments/${chargeId}`;
-}
-
-function stripeCustomerUrl(customerId: string): string {
-  return `https://dashboard.stripe.com/${stripeDashboardPrefix()}customers/${customerId}`;
 }

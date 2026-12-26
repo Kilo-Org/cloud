@@ -75,7 +75,7 @@ export function ProvidersTab({
 }) {
   const id = useId();
   const providersToEnable = filteredProviderRows
-    .filter(row => !row.unavailableReason && !enabledProviderSlugs.has(row.providerSlug))
+    .filter(row => !enabledProviderSlugs.has(row.providerSlug))
     .map(row => row.providerSlug);
   const providersToDisable = filteredProviderRows
     .filter(row => enabledProviderSlugs.has(row.providerSlug))
@@ -202,7 +202,6 @@ export function ProvidersTab({
                     const checked = enabledProviderSlugs.has(row.providerSlug);
                     const enabledModelCount =
                       enabledModelCountByProviderSlug.get(row.providerSlug) ?? 0;
-                    const unavailable = Boolean(row.unavailableReason);
 
                     return (
                       <TableRow key={row.providerSlug}>
@@ -211,7 +210,7 @@ export function ProvidersTab({
                             id={checkboxId}
                             className="block"
                             checked={checked}
-                            disabled={!canEdit || isSaving || (unavailable && !checked)}
+                            disabled={!canEdit || isSaving}
                             onCheckedChange={nextChecked => {
                               onToggleProviderEnabled(row.providerSlug, Boolean(nextChecked));
                             }}
@@ -251,11 +250,6 @@ export function ProvidersTab({
                               {enabledModelCount} enabled
                             </span>
                           </div>
-                          {row.unavailableReason && (
-                            <div className="type-label text-status-warning mt-1">
-                              {row.unavailableReason}
-                            </div>
-                          )}
                         </TableCell>
                         <TableCell className="hidden truncate @2xl:table-cell">
                           {row.headquarters ? (

@@ -6,7 +6,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   __resetToolCardImageCacheForTests,
   cacheToolAttachment,
-  cacheToolCardImage,
   clearToolCardImageCache,
   extensionForImageMime,
   extensionForMime,
@@ -231,9 +230,9 @@ describe('stripDataUrlBase64Prefix', () => {
   });
 });
 
-describe('cacheToolCardImage', () => {
+describe('cacheToolAttachment image naming and safety', () => {
   it('writes base64 payload under a mime-derived filename and exposes the file URI', async () => {
-    cacheToolCardImage('part-1', 'image/png', 'data:image/png;base64,QUJD');
+    cacheToolAttachment('part-1', { mime: 'image/png', dataUrl: 'data:image/png;base64,QUJD' });
 
     expect(expoFileSystemMock.Directory).not.toHaveBeenCalled();
     await vi.waitFor(() => {
@@ -251,15 +250,15 @@ describe('cacheToolCardImage', () => {
   });
 
   it('derives jpg for image/jpeg', async () => {
-    cacheToolCardImage('part-jpg', 'image/jpeg', 'data:image/jpeg;base64,AAA');
+    cacheToolAttachment('part-jpg', { mime: 'image/jpeg', dataUrl: 'data:image/jpeg;base64,AAA' });
     await vi.waitFor(() => {
       expect(fileInstances[0]?.filename).toBe('part-jpg.jpg');
     });
   });
 
   it('does not rewrite when the same part id is cached twice (Set dedupe)', async () => {
-    cacheToolCardImage('part-1', 'image/png', 'data:image/png;base64,AAA');
-    cacheToolCardImage('part-1', 'image/png', 'data:image/png;base64,BBB');
+    cacheToolAttachment('part-1', { mime: 'image/png', dataUrl: 'data:image/png;base64,AAA' });
+    cacheToolAttachment('part-1', { mime: 'image/png', dataUrl: 'data:image/png;base64,BBB' });
 
     await vi.waitFor(() => {
       expect(getToolCardImageUri('part-1')).toBe('file:///cache/tool-card-images/part-1.png');
@@ -293,7 +292,7 @@ describe('cacheToolCardImage', () => {
       return instance;
     });
 
-    cacheToolCardImage('part-exists', 'image/png', 'data:image/png;base64,AAA');
+    cacheToolAttachment('part-exists', { mime: 'image/png', dataUrl: 'data:image/png;base64,AAA' });
 
     await vi.waitFor(() => {
       expect(getToolCardImageUri('part-exists')).toBe(
@@ -302,7 +301,7 @@ describe('cacheToolCardImage', () => {
     });
     expect(write).not.toHaveBeenCalled();
     // Second call must still be deduped by the Set (no second File).
-    cacheToolCardImage('part-exists', 'image/png', 'data:image/png;base64,BBB');
+    cacheToolAttachment('part-exists', { mime: 'image/png', dataUrl: 'data:image/png;base64,BBB' });
     await drainCacheWrites();
     expect(fileInstances).toHaveLength(1);
   });
@@ -311,7 +310,7 @@ describe('cacheToolCardImage', () => {
     mockTempWrite(() => Promise.reject(new Error('disk full')));
 
     expect(() => {
-      cacheToolCardImage('part-fail', 'image/png', 'data:image/png;base64,AAA');
+      cacheToolAttachment('part-fail', { mime: 'image/png', dataUrl: 'data:image/png;base64,AAA' });
     }).not.toThrow();
 
     await drainCacheWrites();
@@ -319,13 +318,13 @@ describe('cacheToolCardImage', () => {
 
     // The failure latches the part: the next pass performs no file-system work
     // at all — no File construction, no retry — until a clear resets the latch.
-    cacheToolCardImage('part-fail', 'image/png', 'data:image/png;base64,AAA');
+    cacheToolAttachment('part-fail', { mime: 'image/png', dataUrl: 'data:image/png;base64,AAA' });
     await drainCacheWrites();
     expect(finalInstances()).toHaveLength(1);
     expect(getToolCardImageUri('part-fail')).toBeUndefined();
 
     clearToolCardImageCache();
-    cacheToolCardImage('part-fail', 'image/png', 'data:image/png;base64,AAA');
+    cacheToolAttachment('part-fail', { mime: 'image/png', dataUrl: 'data:image/png;base64,AAA' });
     await vi.waitFor(() => {
       expect(getToolCardImageUri('part-fail')).toBe('file:///cache/tool-card-images/part-fail.png');
     });
@@ -338,7 +337,7 @@ describe('cacheToolCardImage', () => {
 
   it('never throws on invalid input', () => {
     expect(() => {
-      cacheToolCardImage('part-x', 'image/png', 'not-a-data-url');
+      cacheToolAttachment('part-x', { mime: 'image/png', dataUrl: 'not-a-data-url' });
     }).not.toThrow();
     expect(fileInstances).toHaveLength(0);
     expect(getToolCardImageUri('part-x')).toBeUndefined();
@@ -464,8 +463,11 @@ describe('cacheToolAttachment', () => {
     expect(file?.filename).toMatch(/^part-long\..*\.tmp-\d+$/);
   });
 
-  it('shares the dedupe set with cacheToolCardImage', async () => {
-    cacheToolCardImage('part-shared', 'image/png', 'data:image/png;base64,AAA');
+  it('shares the dedupe set across filename and extension-based calls', async () => {
+    cacheToolAttachment('part-shared', {
+      mime: 'image/png',
+      dataUrl: 'data:image/png;base64,AAA',
+    });
     cacheToolAttachment('part-shared', {
       mime: 'image/png',
       dataUrl: 'data:image/png;base64,BBB',
@@ -484,7 +486,7 @@ describe('cacheToolAttachment', () => {
 
 describe('clearToolCardImageCache', () => {
   it('deletes the cache directory and resets in-memory state', async () => {
-    cacheToolCardImage('part-1', 'image/png', 'data:image/png;base64,AAA');
+    cacheToolAttachment('part-1', { mime: 'image/png', dataUrl: 'data:image/png;base64,AAA' });
     await vi.waitFor(() => {
       expect(getToolCardImageUri('part-1')).toBe('file:///cache/tool-card-images/part-1.png');
     });
@@ -494,7 +496,7 @@ describe('clearToolCardImageCache', () => {
     expect(expoFileSystemMock.directoryDelete).toHaveBeenCalledTimes(1);
     expect(getToolCardImageUri('part-1')).toBeUndefined();
     // The dedupe set reset, so the same part id can be cached again.
-    cacheToolCardImage('part-1', 'image/png', 'data:image/png;base64,BBB');
+    cacheToolAttachment('part-1', { mime: 'image/png', dataUrl: 'data:image/png;base64,BBB' });
     await vi.waitFor(() => {
       expect(getToolCardImageUri('part-1')).toBe('file:///cache/tool-card-images/part-1.png');
     });
@@ -673,19 +675,19 @@ describe('cacheToolAttachment bounds', () => {
     expect(isToolCardImagePending('part-huge')).toBe(false);
 
     // Nothing is remembered about it, so the part is not locked out.
-    cacheToolCardImage('part-huge', 'image/png', 'data:image/png;base64,AAA');
+    cacheToolAttachment('part-huge', { mime: 'image/png', dataUrl: 'data:image/png;base64,AAA' });
     await vi.waitFor(() => {
       expect(getToolCardImageUri('part-huge')).toBeDefined();
     });
   });
 
   it('keeps the files of this process when a failed write opens the directory again', async () => {
-    cacheToolCardImage('part-live', 'image/png', 'data:image/png;base64,AAA');
+    cacheToolAttachment('part-live', { mime: 'image/png', dataUrl: 'data:image/png;base64,AAA' });
     await vi.waitFor(() => {
       expect(getToolCardImageUri('part-live')).toBeDefined();
     });
     mockTempWrite(() => Promise.reject(new Error('disk full')));
-    cacheToolCardImage('part-bad', 'image/png', 'data:image/png;base64,AAA');
+    cacheToolAttachment('part-bad', { mime: 'image/png', dataUrl: 'data:image/png;base64,AAA' });
     await vi.waitFor(() => {
       expect(isToolCardImagePending('part-bad')).toBe(false);
     });
@@ -693,7 +695,7 @@ describe('cacheToolAttachment bounds', () => {
     Object.defineProperty(crowded, 'size', { value: 201 * 1024 * 1024 });
     expoFileSystemMock.directoryList.mockReturnValueOnce([crowded]);
 
-    cacheToolCardImage('part-next', 'image/png', 'data:image/png;base64,AAA');
+    cacheToolAttachment('part-next', { mime: 'image/png', dataUrl: 'data:image/png;base64,AAA' });
     await vi.waitFor(() => {
       expect(getToolCardImageUri('part-next')).toBeDefined();
     });

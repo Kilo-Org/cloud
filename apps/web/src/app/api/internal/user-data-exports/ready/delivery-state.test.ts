@@ -1,4 +1,5 @@
-import { markDelivery, markRetryableDelivery } from './delivery-state';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { MAX_EMAIL_ATTEMPTS, markDelivery, markRetryableDelivery } from './delivery-state';
 
 describe('export-ready email delivery leases', () => {
   it('reports a lost lease when terminal delivery updates no row', async () => {
@@ -15,5 +16,16 @@ describe('export-ready email delivery leases', () => {
     await expect(
       markRetryableDelivery(execute, crypto.randomUUID(), crypto.randomUUID())
     ).resolves.toBe(true);
+  });
+
+  it('binds the shared retry attempt cap in the retryable delivery threshold', async () => {
+    expect(MAX_EMAIL_ATTEMPTS).toBe(4);
+    const execute = jest.fn().mockResolvedValue({ rows: [{ id: crypto.randomUUID() }] });
+
+    await markRetryableDelivery(execute, crypto.randomUUID(), crypto.randomUUID());
+
+    const { sql: text, params } = new PgDialect().sqlToQuery(execute.mock.calls[0]![0]);
+    expect(text).toContain('email_attempt_count >=');
+    expect(params).toContain(MAX_EMAIL_ATTEMPTS);
   });
 });

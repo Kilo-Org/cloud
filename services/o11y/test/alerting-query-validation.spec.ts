@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { Hono, type Hono as HonoType } from 'hono';
 import {
+  AlertingBaselineResponseSchema,
+  TtfbBaselineResponseSchema,
+} from '@kilocode/app-shared/observability';
+import {
   ModelIdSchema,
   parseModelId,
   queryErrorRateBaseline,
@@ -470,9 +474,36 @@ describe('baseline route validation', () => {
     const response = await get('/alerting/baseline?model=anthropic%2Fclaude-sonnet-4.5');
 
     expect(response.status).toBe(200);
-    const json = (await response.json()) as { baseline: { model: string } | null };
-    expect(json.baseline?.model).toBe('anthropic/claude-sonnet-4.5');
+    const json: unknown = await response.json();
+    const parsed = AlertingBaselineResponseSchema.parse(json);
+    expect(parsed).toEqual(json);
+    expect(parsed.baseline?.model).toBe('anthropic/claude-sonnet-4.5');
     expect(lastSqlBody).toContain("'anthropic/claude-sonnet-4.5'");
+    fetchSpy.mockRestore();
+  });
+
+  it('returns a TTFB baseline conforming to the shared response contract', async () => {
+    const fetchSpy = mockAeResponse([
+      {
+        p50_ttfb: 500,
+        p95_ttfb: 1800,
+        p99_ttfb: 3200,
+        weighted_total: 40,
+      },
+    ]);
+    const response = await get('/alerting/ttfb-baseline?model=anthropic%2Fclaude-sonnet-4.5');
+
+    expect(response.status).toBe(200);
+    const json: unknown = await response.json();
+    const parsed = TtfbBaselineResponseSchema.parse(json);
+    expect(parsed).toEqual(json);
+    expect(parsed.baseline).toMatchObject({
+      model: 'anthropic/claude-sonnet-4.5',
+      p50Ttfb3d: 500,
+      p95Ttfb3d: 1800,
+      p99Ttfb3d: 3200,
+      requests3d: 40,
+    });
     fetchSpy.mockRestore();
   });
 });

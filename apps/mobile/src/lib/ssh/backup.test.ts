@@ -82,6 +82,10 @@ function populatedDatabase() {
   return db;
 }
 
+it('keeps the backup collection order stable', () => {
+  expect(BACKUP_COLLECTIONS).toEqual(['hosts', 'keys', 'knownHosts', 'snippets', 'forwards']);
+});
+
 it('round trips every collection and remaps private keys, jump hosts, snippets and forwards', () => {
   const source = populatedDatabase();
   const backup = parseSshBackup(JSON.stringify(readSshBackup(source)));

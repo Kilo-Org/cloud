@@ -8,7 +8,7 @@ import {
   resumePostHog,
 } from '@/lib/analytics/posthog';
 import { initAppsFlyer, resetAppsFlyerState } from '@/lib/appsflyer';
-import { isSignOutActive } from '@/lib/auth/sign-out-state';
+import { isSignOutTeardownActive } from '@/lib/auth/sign-out-state';
 import {
   allowsOptional,
   clearTelemetryDecision,
@@ -125,9 +125,10 @@ export function useAnalyticsConsentGate({
     }
     if (!hasToken || !consentChecked || !accountId) {
       // Sign-out clears the auth state before its analytics flush finishes;
-      // signOut() owns the flush-then-discard teardown, so the gate must not
-      // discard under that in-flight flush.
-      if (isSignOutActive()) {
+      // the active sign-out/sign-in transition owns the flush-then-discard
+      // teardown, so the gate must not discard under that in-flight flush. A
+      // settled signed-out launch has no such transition and still tears down.
+      if (isSignOutTeardownActive()) {
         return;
       }
       clearTelemetryDecision();

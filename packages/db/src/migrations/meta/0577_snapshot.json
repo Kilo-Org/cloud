@@ -11352,90 +11352,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "execution_user_id": {
-          "name": "execution_user_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "uts_work_grant_id": {
-          "name": "uts_work_grant_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "mode": {
-          "name": "mode",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "model": {
-          "name": "model",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "variant": {
-          "name": "variant",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "sandbox_allocation": {
-          "name": "sandbox_allocation",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "environment_id": {
-          "name": "environment_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "prompt_template": {
-          "name": "prompt_template",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "body_schema": {
-          "name": "body_schema",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "auto_commit": {
-          "name": "auto_commit",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "condense_on_complete": {
-          "name": "condense_on_complete",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "skip_if_running": {
-          "name": "skip_if_running",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "webhook_auth_header": {
-          "name": "webhook_auth_header",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "webhook_auth_secret_hash": {
-          "name": "webhook_auth_secret_hash",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -40810,6 +40726,62 @@
           ],
           "isUnique": false,
           "where": "\"security_findings\".\"status\" = 'open' AND \"security_findings\".\"owned_by_user_id\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_security_findings_org_open_sla_due_at": {
+          "name": "idx_security_findings_org_open_sla_due_at",
+          "columns": [
+            {
+              "expression": "owned_by_organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "sla_due_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"security_findings\".\"status\" = 'open' AND \"security_findings\".\"sla_due_at\" IS NOT NULL AND \"security_findings\".\"owned_by_organization_id\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_security_findings_user_open_sla_due_at": {
+          "name": "idx_security_findings_user_open_sla_due_at",
+          "columns": [
+            {
+              "expression": "owned_by_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "sla_due_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"security_findings\".\"status\" = 'open' AND \"security_findings\".\"sla_due_at\" IS NOT NULL AND \"security_findings\".\"owned_by_user_id\" IS NOT NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}

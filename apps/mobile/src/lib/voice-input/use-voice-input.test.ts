@@ -1044,6 +1044,10 @@ describe('useVoiceInput integration', () => {
         await flushPendingTasks();
 
         expect(toastMock.success).toHaveBeenCalledWith(
+          i18n.t('voiceInput.offlineModelDownloadScheduled'),
+          undefined
+        );
+        expect(accessibilityMock.announceForAccessibility).toHaveBeenCalledWith(
           i18n.t('voiceInput.offlineModelDownloadScheduled')
         );
         expect(mockController.start).not.toHaveBeenCalled();
@@ -1118,7 +1122,13 @@ describe('useVoiceInput integration', () => {
         download?.onPress?.();
         await flushPendingTasks();
 
-        expect(toastMock.error).toHaveBeenCalledWith(i18n.t('voiceInput.unavailableLanguage'));
+        expect(toastMock.error).toHaveBeenCalledWith(
+          i18n.t('voiceInput.unavailableLanguage'),
+          undefined
+        );
+        expect(accessibilityMock.announceForAccessibility).toHaveBeenCalledWith(
+          i18n.t('voiceInput.unavailableLanguage')
+        );
       });
 
       it('keeps on-device recognition when the service exposes no per-language data', async () => {

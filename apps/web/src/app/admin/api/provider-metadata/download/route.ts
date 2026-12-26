@@ -1,5 +1,5 @@
 import { connection, type NextRequest } from 'next/server';
-import { and, asc, eq, gt, gte, inArray, lte, or, type SQL } from 'drizzle-orm';
+import { and, asc, eq, inArray, type SQL } from 'drizzle-orm';
 import * as z from 'zod';
 import { microdollar_usage, microdollar_usage_metadata } from '@kilocode/db/schema';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
@@ -17,9 +17,11 @@ import {
   setAdminAuditActor,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import {
+  buildLogExportFilterConditions,
   formatExportPayload,
   formatTimestamp,
   jsonError,
+  keysetAfterCondition,
   logExportAuditDetails,
   logExportFilename,
   parseLogExportFilters,
@@ -43,21 +45,16 @@ function buildFilter(
   { userId, organizationId, start, end, modelPrefix, sessionId }: LogExportFilters,
   usageId: string | null
 ) {
-  const conditions: SQL[] = [];
+  const conditions: SQL[] = buildLogExportFilterConditions(
+    { userId, organizationId, start, end },
+    {
+      kiloUserId: microdollar_usage.kilo_user_id,
+      organizationId: microdollar_usage.organization_id,
+      createdAt: microdollar_usage.created_at,
+    }
+  );
   if (usageId !== null) {
     conditions.push(eq(microdollar_usage.id, usageId));
-  }
-  if (userId) {
-    conditions.push(eq(microdollar_usage.kilo_user_id, userId));
-  }
-  if (organizationId) {
-    conditions.push(eq(microdollar_usage.organization_id, organizationId));
-  }
-  if (start) {
-    conditions.push(gte(microdollar_usage.created_at, start.toISOString()));
-  }
-  if (end) {
-    conditions.push(lte(microdollar_usage.created_at, end.toISOString()));
   }
   if (modelPrefix) {
     conditions.push(microdollarUsageModelStartsWith(modelPrefix));
@@ -77,13 +74,10 @@ function buildFilter(
   return and(...conditions);
 }
 
-/** Keyset condition for rows after `row` in (created_at, id) order. */
-function after(row: Row) {
-  return and(
-    gte(microdollar_usage.created_at, row.created_at),
-    or(gt(microdollar_usage.created_at, row.created_at), gt(microdollar_usage.id, row.id))
-  );
-}
+const keysetColumns = {
+  id: microdollar_usage.id,
+  createdAt: microdollar_usage.created_at,
+};
 
 function inclusiveCalendarDays(startDate: string, endDate: string): number {
   const toUtcDay = (value: string) => Date.parse(`${value}T00:00:00.000Z`);
@@ -170,7 +164,7 @@ export const GET = auditedAdminRoute(
       readDb
         .select({ id: microdollar_usage.id, created_at: microdollar_usage.created_at })
         .from(microdollar_usage)
-        .where(lastRow ? and(filter, after(lastRow)) : filter)
+        .where(lastRow ? and(filter, keysetAfterCondition(keysetColumns, lastRow)) : filter)
         .orderBy(asc(microdollar_usage.created_at), asc(microdollar_usage.id))
         .limit(BATCH_SIZE);
 
@@ -206,7 +200,7 @@ export const GET = auditedAdminRoute(
         const [next] = await readDb
           .select({ id: microdollar_usage.id })
           .from(microdollar_usage)
-          .where(and(filter, after(lastRow)))
+          .where(and(filter, keysetAfterCondition(keysetColumns, lastRow)))
           .limit(1);
         return next ? 'some' : 0;
       },

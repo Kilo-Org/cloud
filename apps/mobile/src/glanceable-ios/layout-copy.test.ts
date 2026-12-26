@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { i18n } from '@/i18n';
 
 import { formatPrefixedMoney } from '@/lib/format';
+import { LAUNCHER_SESSION_URL_PREFIX } from '@/lib/launcher-surfaces';
 
 import { glanceableLayoutCopy, withGlanceableCopy } from './layout-copy';
 
@@ -140,6 +141,10 @@ describe('withGlanceableCopy', () => {
     expect(copy.planProgress).toContain('{{done}}');
     expect(copy.planProgress).toContain('{{total}}');
     expect(copy.finishedIn).toContain('{{duration}}');
+  });
+
+  it('bakes the session deep-link prefix from the shared launcher contract', () => {
+    expect(glanceableLayoutCopy().sessionUrlPrefix).toBe(LAUNCHER_SESSION_URL_PREFIX);
   });
 
   it('bakes the scheduled row label from the reviewed key', () => {

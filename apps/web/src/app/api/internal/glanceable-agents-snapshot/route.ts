@@ -2,9 +2,9 @@ import { createHmac, timingSafeEqual } from 'crypto';
 import { NextResponse, type NextRequest } from 'next/server';
 import { TRPCError } from '@trpc/server';
 import { eq } from 'drizzle-orm';
-import { z } from 'zod';
 
 import { kilocode_users } from '@kilocode/db/schema';
+import { glanceableScopeSchema } from '@kilocode/notifications/schemas';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { isAnswerBudgetError } from '@kilocode/web-shared/lib/observability/answer-budget-error';
@@ -22,12 +22,7 @@ import {
 
 const SECRET_COMPARE_HMAC_KEY = Buffer.from('glanceable-agents-snapshot-secret-compare');
 
-const BodySchema = z
-  .object({
-    userId: z.string().min(1),
-    organizationId: z.string().min(1).nullable(),
-  })
-  .strict();
+const BodySchema = glanceableScopeSchema.strict();
 
 function secretMatches(provided: string | null, expected: string): boolean {
   if (!provided) return false;

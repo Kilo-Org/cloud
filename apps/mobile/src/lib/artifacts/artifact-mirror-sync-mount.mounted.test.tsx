@@ -9,9 +9,7 @@ import { act, TestRenderer } from '@/test/renderer';
 
 // The mount reads three process-wide inputs: the auth session, the resolved
 // user id, and `AppState`. All three are stand-ins here, so a mounted render
-// drives the real effect without a device. The interval is the engine's value:
-// `artifact-mirror-sync-mount.test.ts` pins the policy against the real
-// constant, and this suite drives the mount's behaviour with the same number.
+// drives the real effect without a device.
 const appState = vi.hoisted(() => {
   const listeners = new Set<(state: string) => void>();
   return {
@@ -189,23 +187,16 @@ describe('ArtifactMirrorSyncMount', () => {
     expect(mocks.registerArtifactsProviderDomain).not.toHaveBeenCalled();
   });
 
-  it('re-runs on a foreground regain only after the interval, past the burst', async () => {
+  it('schedules an unforced foreground run past the burst even right after launch', async () => {
     await mount();
-
-    await act(() => {
-      appState.emit('background');
-      appState.emit('active');
-    });
     expect(mocks.syncArtifactMirror).toHaveBeenCalledTimes(1);
 
-    clock.now = MOUNT_TIME + mocks.MIRROR_SYNC_MIN_INTERVAL_MS - 1;
-    await act(() => {
-      appState.emit('active');
-    });
-    expect(mocks.syncArtifactMirror).toHaveBeenCalledTimes(1);
-
-    clock.now = MOUNT_TIME + mocks.MIRROR_SYNC_MIN_INTERVAL_MS;
+    // The launch's own forced run happened at the mount timestamp; the mount
+    // does not short-circuit the foreground trigger locally, leaving the
+    // engine's persisted `lastRunAt` to decide.
+    clock.now = MOUNT_TIME;
     await act(async () => {
+      appState.emit('background');
       appState.emit('active');
       await Promise.resolve();
     });
@@ -226,7 +217,7 @@ describe('ArtifactMirrorSyncMount', () => {
   it('drops a scheduled foreground run when the app leaves the foreground', async () => {
     await mount();
 
-    clock.now = MOUNT_TIME + mocks.MIRROR_SYNC_MIN_INTERVAL_MS;
+    clock.now = MOUNT_TIME;
     await act(() => {
       appState.emit('active');
       appState.emit('background');

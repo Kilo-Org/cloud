@@ -1,0 +1,5 @@
+{
+  "jsPlugins": [{ "name": "service-response-body", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": { "service-response-body/no-unbounded-body-read": "error" }
+}

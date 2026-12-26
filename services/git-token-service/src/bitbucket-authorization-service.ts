@@ -19,6 +19,7 @@ import {
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { and, eq, exists, isNull, sql } from 'drizzle-orm';
 import { availableAccountCondition } from './account-availability.js';
+import { readBoundedJsonBody } from './lib/bounded-read.js';
 import { decryptGitTokenKmsEnvelope, prepareGitTokenKmsSeals } from './kms-envelope.js';
 import {
   readDevRsaPrivateKey,
@@ -527,9 +528,10 @@ export class BitbucketAuthorizationService {
       return { status: 'temporarily_unavailable' };
     }
 
+    if (!response.body) return { status: 'temporarily_unavailable' };
     let responseBody: unknown;
     try {
-      responseBody = await response.json();
+      responseBody = await readBoundedJsonBody(response.body, 64 * 1024);
     } catch {
       return { status: 'temporarily_unavailable' };
     }

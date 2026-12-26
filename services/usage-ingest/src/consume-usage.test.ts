@@ -9,6 +9,7 @@ import { enkryptMessage, enkryptRecord } from './enkrypt-usage.test-fixture';
 import { exaMessage, exaRecord } from './exa-usage.test-fixture';
 import { USAGE_WRITER_TIMEOUT_MS } from '@kilocode/worker-utils/usage-writer-client';
 import { WRITER_TEST_TOKEN, writerTokenBinding } from './writer-credential.test-fixture';
+import { createWriterCredentials } from './writer-auth';
 import type * as WriterAuth from './writer-auth';
 
 const credentialTest = vi.hoisted(() => ({
@@ -56,6 +57,10 @@ function acknowledgement(status = 'recorded', usageId = usage.core.id) {
     status,
     result: { usageId, createdAt: usage.core.created_at, newMicrodollarsUsed: 1234 },
   });
+}
+async function warmWriterToken() {
+  await createWriterCredentials(env, undefined)();
+  credentialTest.calls = 0;
 }
 function setup() {
   credentialTest.calls = 0;
@@ -577,7 +582,10 @@ describe('usage consumer', () => {
         },
       });
       msg.attempts = 3;
-      if (isTimeout) vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      if (isTimeout) {
+        await warmWriterToken();
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      }
       try {
         const work = Promise.resolve(worker.queue(batch([msg]), env));
         if (isTimeout) {
@@ -1310,7 +1318,10 @@ describe('native retry classification and launch budget', () => {
         { ...message(exaMessage), id: 'queue-2' },
         { ...message(secondEvent), id: 'queue-3' },
       ];
-      if (isTimeout) vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      if (isTimeout) {
+        await warmWriterToken();
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      }
       let result: unknown;
       try {
         const work = Promise.resolve(worker.queue(batch(messages), env)).catch(error => error);

@@ -1,12 +1,6 @@
 import { describe, test, expect } from '@jest/globals';
-import {
-  apiSessionToDbSession,
-  extractRepoFromGitUrl,
-  formatSessionDate,
-  getSessionDisplayTitle,
-} from './db-session-atoms';
+import { apiSessionToDbSession, extractRepoFromGitUrl } from './db-session-atoms';
 import { convertToCloudMessages } from '../legacy-session-types';
-import type { DbSession } from './db-session-atoms';
 import {
   shouldShowSessionStatus,
   getSessionActivityIndicatorKind,
@@ -270,80 +264,6 @@ describe('convertToCloudMessages', () => {
     const result = convertToCloudMessages(dbMessages);
 
     expect(result[0].type).toBe('user');
-  });
-});
-
-describe('formatSessionDate', () => {
-  test('should format recent time as "just now"', () => {
-    const now = new Date();
-    expect(formatSessionDate(now)).toBe('just now');
-  });
-
-  test('should format minutes ago', () => {
-    const fiveMinutesAgo = new Date(Date.now() - 5 * 60 * 1000);
-    expect(formatSessionDate(fiveMinutesAgo)).toBe('5m ago');
-  });
-
-  test('should format hours ago', () => {
-    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
-    expect(formatSessionDate(twoHoursAgo)).toBe('2h ago');
-  });
-
-  test('should format days ago', () => {
-    const threeDaysAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
-    expect(formatSessionDate(threeDaysAgo)).toBe('3d ago');
-  });
-
-  test('should format older dates as month and day', () => {
-    const twoWeeksAgo = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000);
-    const result = formatSessionDate(twoWeeksAgo);
-    // Should be something like "Nov 25" depending on current date
-    expect(result).toMatch(/^[A-Z][a-z]+ \d+$/);
-  });
-
-  test('should accept string input', () => {
-    const dateString = new Date().toISOString();
-    expect(formatSessionDate(dateString)).toBe('just now');
-  });
-});
-
-describe('getSessionDisplayTitle', () => {
-  const baseSession: DbSession = {
-    session_id: '123e4567-e89b-12d3-a456-426614174000',
-    title: null,
-    git_url: null,
-    git_branch: null,
-    cloud_agent_session_id: null,
-    created_on_platform: 'unknown',
-    created_at: new Date(),
-    updated_at: new Date(),
-    last_mode: null,
-    last_model: null,
-    version: 0,
-    organization_id: null,
-    status: null,
-    status_updated_at: null,
-  };
-
-  test('should return title when present', () => {
-    const session = { ...baseSession, title: 'My Test Session' };
-    expect(getSessionDisplayTitle(session)).toBe('My Test Session');
-  });
-
-  test('should return long titles untruncated (CSS handles truncation)', () => {
-    const longTitle = 'A'.repeat(100);
-    const session = { ...baseSession, title: longTitle };
-    const result = getSessionDisplayTitle(session);
-    expect(result).toBe(longTitle);
-  });
-
-  test('should fall back to repository name', () => {
-    const session = { ...baseSession, git_url: 'https://github.com/owner/repo' };
-    expect(getSessionDisplayTitle(session)).toBe('owner/repo');
-  });
-
-  test('should fall back to session ID prefix', () => {
-    expect(getSessionDisplayTitle(baseSession)).toBe('Session 123e4567');
   });
 });
 

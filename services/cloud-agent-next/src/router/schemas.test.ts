@@ -29,6 +29,7 @@ import {
   ResizeTerminalOutput,
   CloseTerminalInput,
   CloseTerminalOutput,
+  githubRepoSchema,
 } from './schemas.js';
 import { RETRYABLE_RESULT_CODES } from '../shared/retryable-result-codes.js';
 import { parseCanonicalBitbucketCloneUrl } from '../types.js';
@@ -1608,6 +1609,23 @@ describe('worktree branch operation additions', () => {
     ).toBe(false);
     expect(AdoptWorktreeBaseInput.safeParse({ ...valid, baseSha: 'abc' }).success).toBe(false);
     expect(AdoptWorktreeBaseInput.safeParse({ ...valid, baseBranch: '' }).success).toBe(false);
+  });
+});
+
+describe('GitHub repository path schema', () => {
+  it('accepts owner/repo and rejects nested or traversal paths', () => {
+    expect(githubRepoSchema.safeParse('owner/repo').success).toBe(true);
+    expect(githubRepoSchema.safeParse('owner/group/repo').success).toBe(false);
+    expect(githubRepoSchema.safeParse('owner/..').success).toBe(false);
+    expect(githubRepoSchema.safeParse('./repo').success).toBe(false);
+  });
+
+  it('preserves the invalid repository message', () => {
+    const result = githubRepoSchema.safeParse('not-a-repo');
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues[0]?.message).toBe('Invalid repository format');
+    }
   });
 });
 

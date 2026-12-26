@@ -44,6 +44,13 @@ import {
   isWorkspaceAnchorSessionId,
   validateCloudAgentAuthorityRequest,
   workspaceAnchorSessionId,
+  GITHUB_REPO_PATH_PATTERN,
+  GITLAB_PROJECT_PATH_PATTERN,
+  githubRepoPathSchema,
+  gitlabProjectPathSchema,
+  bitbucketRepositoryPathSchema,
+  isGitHubRepoPath,
+  isGitLabProjectPath,
   type CloudAgentAuthority,
 } from './cloud-agent-authority';
 import {
@@ -1590,5 +1597,62 @@ describe('canonical scoped procedure names', () => {
       expect(cloudAgentAuthorityProcedures(organizationScope)).toContain(name);
     }
     expect(isCloudAgentFolderProcedure('cloudAgentNext.getSession')).toBe(false);
+  });
+});
+
+describe('canonical repository path validation', () => {
+  it('keeps the platform pattern sources stable for generated JSON Schema', () => {
+    expect(GITHUB_REPO_PATH_PATTERN.source).toBe('^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$');
+    expect(GITLAB_PROJECT_PATH_PATTERN.source).toBe('^[a-zA-Z0-9_.-]+(?:\\/[a-zA-Z0-9_.-]+)+$');
+  });
+
+  it.each(['owner/repo', 'owner/repo.js', 'owner/.hidden', 'owner/repo_name-1'])(
+    'accepts a valid GitHub path: %s',
+    path => {
+      expect(githubRepoPathSchema.safeParse(path).success).toBe(true);
+      expect(isGitHubRepoPath(path)).toBe(true);
+    }
+  );
+
+  it.each(['owner/..', './repo', '../repo'])('rejects GitHub traversal path: %s', path => {
+    expect(githubRepoPathSchema.safeParse(path).success).toBe(false);
+    expect(isGitHubRepoPath(path)).toBe(false);
+  });
+
+  it.each(['group/subgroup/project', 'group/project.js', 'group/.hidden'])(
+    'accepts a valid GitLab path: %s',
+    path => {
+      expect(gitlabProjectPathSchema.safeParse(path).success).toBe(true);
+      expect(isGitLabProjectPath(path)).toBe(true);
+    }
+  );
+
+  it.each(['single', 'group/..', 'group/../project', 'group/./project'])(
+    'rejects invalid or traversal GitLab path: %s',
+    path => {
+      expect(gitlabProjectPathSchema.safeParse(path).success).toBe(false);
+      expect(isGitLabProjectPath(path)).toBe(false);
+    }
+  );
+
+  it('rejects traversal in Bitbucket repository names while preserving its message', () => {
+    const result = bitbucketRepositoryPathSchema.safeParse('workspace/..');
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues[0]?.message).toBe('Invalid Bitbucket repository');
+    }
+  });
+
+  it('preserves GitHub and GitLab schema error messages', () => {
+    const github = githubRepoPathSchema.safeParse('not-a-repo');
+    const gitlab = gitlabProjectPathSchema.safeParse('not-a-project');
+    expect(github.success).toBe(false);
+    expect(gitlab.success).toBe(false);
+    if (!github.success) expect(github.error.issues[0]?.message).toBe('Invalid repository format');
+    if (!gitlab.success) {
+      expect(gitlab.error.issues[0]?.message).toBe(
+        'Invalid project path format. Expected: group/project or group/subgroup/project'
+      );
+    }
   });
 });

@@ -149,7 +149,46 @@ export const requestedEnvironmentSchema = z
   })
   .strict();
 
-const repositoryName = z.string().regex(/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/);
+/**
+ * Canonical repository path patterns shared by every Cloud Agent entrypoint.
+ * The pattern sources must stay identical to the generated JSON Schema regexes.
+ */
+export const GITHUB_REPO_PATH_PATTERN = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/;
+export const GITLAB_PROJECT_PATH_PATTERN = /^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)+$/;
+
+/** Whether a repository path contains a `.` or `..` traversal segment. */
+export function hasRepositoryPathTraversal(path: string): boolean {
+  return path.split('/').some(segment => segment === '.' || segment === '..');
+}
+
+export function createRepositoryPathSchema(pattern: RegExp, message: string) {
+  return z
+    .string()
+    .regex(pattern, message)
+    .refine(path => !hasRepositoryPathTraversal(path), message);
+}
+
+export const githubRepoPathSchema = createRepositoryPathSchema(
+  GITHUB_REPO_PATH_PATTERN,
+  'Invalid repository format'
+);
+export const gitlabProjectPathSchema = createRepositoryPathSchema(
+  GITLAB_PROJECT_PATH_PATTERN,
+  'Invalid project path format. Expected: group/project or group/subgroup/project'
+);
+export const bitbucketRepositoryPathSchema = createRepositoryPathSchema(
+  GITHUB_REPO_PATH_PATTERN,
+  'Invalid Bitbucket repository'
+);
+
+export function isGitHubRepoPath(path: string): boolean {
+  return !hasRepositoryPathTraversal(path) && GITHUB_REPO_PATH_PATTERN.test(path);
+}
+
+export function isGitLabProjectPath(path: string): boolean {
+  return !hasRepositoryPathTraversal(path) && GITLAB_PROJECT_PATH_PATTERN.test(path);
+}
+
 const repositoryPlatform = z.enum(['github', 'gitlab', 'bitbucket']);
 const childTarget = z.object({ cloudAgentSessionId: cloudAgentSessionIdSchema }).strict();
 const childSessionTarget = z.object({ sessionId: cloudAgentSessionIdSchema }).strict();
@@ -180,13 +219,14 @@ export const cloudAgentPromptSchema = z
 
 const scopedPrepareSessionSchema = z
   .object({
-    githubRepo: repositoryName.optional(),
-    gitlabProject: z
-      .string()
-      .regex(/^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)+$/)
-      .optional(),
+    githubRepo: githubRepoPathSchema.optional(),
+    gitlabProject: gitlabProjectPathSchema.optional(),
     bitbucketRepo: z
-      .object({ fullName: repositoryName, workspaceUuid: z.uuid(), repositoryUuid: z.uuid() })
+      .object({
+        fullName: bitbucketRepositoryPathSchema,
+        workspaceUuid: z.uuid(),
+        repositoryUuid: z.uuid(),
+      })
       .strict()
       .optional(),
     publicRepoUrl: z.url({ protocol: /^https$/ }).optional(),

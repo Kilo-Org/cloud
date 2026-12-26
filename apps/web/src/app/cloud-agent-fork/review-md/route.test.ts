@@ -559,6 +559,37 @@ describe('POST /cloud-agent-fork/review-md', () => {
     expectNoMutation();
   });
 
+  it.each([
+    ['github', 'owner/group/repo'],
+    ['github', 'owner/..'],
+    ['github', './repo'],
+    ['gitlab', 'group/../project'],
+    ['gitlab', 'group/./project'],
+  ])('rejects invalid %s repository path %s before authenticating', async (platform, repo) => {
+    const response = await postRoute(makeRequest({ platform, repo }));
+
+    expect(response.status).toBe(303);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expectErrorRedirect(response, 'invalid_conversion_request');
+    expectNoMutation();
+  });
+
+  it('accepts a nested GitLab project path', async () => {
+    mockPersonalListGitLabRepositories.mockResolvedValue({
+      ...repositories,
+      repositories: [
+        { id: 2, name: 'project', fullName: 'group/subgroup/project', private: false },
+      ],
+    });
+
+    const response = await postRoute(
+      makeRequest({ platform: 'gitlab', repo: 'group/subgroup/project' })
+    );
+
+    expect(mockPersonalPrepareSession).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(303);
+  });
+
   it('rejects invalid form fields without authenticating or starting a session', async () => {
     const response = await postRoute(makeRequest({ platform: 'github', repo: 'not-a-repo' }));
 

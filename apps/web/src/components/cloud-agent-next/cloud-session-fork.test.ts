@@ -1,5 +1,6 @@
 import {
   deriveCloudSessionForkFields,
+  parseGitHubRepoFromGitUrl,
   parseGitLabProjectPath,
   cloudForkRejectionMessage,
   continueInNewCloudSession,
@@ -383,8 +384,26 @@ describe('parseGitLabProjectPath', () => {
     ['not a url', 'not a URL'],
     ['https://gitlab.com/', 'empty path'],
     ['', 'empty input'],
+    ['git@gitlab.com:group/../project.git', 'parent traversal segment'],
+    ['git@gitlab.com:group/./project.git', 'current directory segment'],
   ])('returns null for %s (%s)', url => {
     expect(parseGitLabProjectPath(url)).toBeNull();
+  });
+});
+
+describe('parseGitHubRepoFromGitUrl', () => {
+  it.each([
+    ['https://github.com/owner/repo.git', 'owner/repo'],
+    ['git@github.com:owner/repo.git', 'owner/repo'],
+  ])('parses %s into %s', (url, expected) => {
+    expect(parseGitHubRepoFromGitUrl(url)).toBe(expected);
+  });
+
+  it.each([
+    ['git@github.com:owner/group/repo.git', 'nested path'],
+    ['git@github.com:owner/..', 'parent traversal segment'],
+  ])('returns null for %s (%s)', url => {
+    expect(parseGitHubRepoFromGitUrl(url)).toBeNull();
   });
 });
 

@@ -642,7 +642,7 @@ describe('cloudAgentGetAttachmentDownloadUrlSchema', () => {
 });
 
 describe('basePrepareSessionNextSchema cloneFromKiloSessionId union', () => {
-  const OPERATION_KEY = '12345678-1234-4234-9234-123456789abc';
+  const OPERATION_KEY = '00000000-0000-4000-8000-000000000001';
   const cloneOnlyInput = {
     githubRepo: 'acme/repo',
     cloneFromKiloSessionId: KILO_SESSION_ID,
@@ -1636,6 +1636,71 @@ describe('baseGetMessageResultNextOutputSchema', () => {
       ).toBe(false);
     }
   );
+});
+
+describe('repository path validation', () => {
+  const OPERATION_KEY = '00000000-0000-4000-8000-000000000001';
+  const baseInput = {
+    cloneFromKiloSessionId: KILO_SESSION_ID,
+    autoInitiate: true,
+    operationKey: OPERATION_KEY,
+    mode: 'code',
+    model: 'kilo/test-model',
+  };
+
+  it('rejects nested GitHub paths while accepting nested GitLab paths', () => {
+    expect(
+      basePrepareSessionNextSchema.safeParse({ ...baseInput, githubRepo: 'owner/group/repo' })
+        .success
+    ).toBe(false);
+    expect(
+      basePrepareSessionNextSchema.safeParse({
+        ...baseInput,
+        gitlabProject: 'group/subgroup/project',
+      }).success
+    ).toBe(true);
+  });
+
+  it.each(['owner/..', './repo', '../repo'])('rejects GitHub traversal path %s', githubRepo => {
+    const result = basePrepareSessionNextSchema.safeParse({ ...baseInput, githubRepo });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues.find(issue => issue.path[0] === 'githubRepo')?.message).toBe(
+        'Invalid repository format'
+      );
+    }
+  });
+
+  it.each(['group/..', 'group/../project', 'group/./project'])(
+    'rejects GitLab traversal path %s',
+    gitlabProject => {
+      const result = basePrepareSessionNextSchema.safeParse({ ...baseInput, gitlabProject });
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.error.issues.find(issue => issue.path[0] === 'gitlabProject')?.message).toBe(
+          'Invalid project path format. Expected: group/project or group/subgroup/project'
+        );
+      }
+    }
+  );
+
+  it('rejects Bitbucket traversal names while preserving its message', () => {
+    const result = basePrepareSessionNextSchema.safeParse({
+      ...baseInput,
+      bitbucketRepo: {
+        fullName: 'workspace/..',
+        workspaceUuid: '00000000-0000-4000-8000-000000000001',
+        repositoryUuid: '00000000-0000-4000-8000-000000000002',
+      },
+    });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      const issue = result.error.issues.find(
+        issue => issue.path.join('.') === 'bitbucketRepo.fullName'
+      );
+      expect(issue?.message).toBe('Invalid Bitbucket repository');
+    }
+  });
 });
 
 describe('terminal PTY schemas', () => {

@@ -512,6 +512,77 @@ describe('ProfileCommandsScreen Back', () => {
     third.unmount();
   });
 
+  it('keeps a saved list clean across an equal-content refetch and remount', async () => {
+    h.query.data = testCommands(['a']);
+    h.query.isPending = false;
+    h.mutations.setCommands.mutateAsync.mockResolvedValue({ success: true });
+    const { renderer, queryClient, unmount } = await mountScreen();
+
+    changeRowText(renderer.root, 0, 'saved');
+    commitRow(renderer.root, 0);
+    await waitFor(() => h.mutations.setCommands.mutateAsync.mock.calls.length === 1);
+    await waitFor(() => !h.guard.enabled);
+
+    // A refetch returning the pre-save rows in a fresh array is not a server change.
+    h.query.data = testCommands(['a']);
+    act(() => {
+      rerenderScreen(renderer, queryClient);
+    });
+    expect(h.guard.enabled).toBe(false);
+    pressBack(renderer.root);
+    await waitFor(() => h.back.mock.calls.length > 0);
+    expect(h.mutations.setCommands.mutateAsync).toHaveBeenCalledTimes(1);
+    unmount();
+
+    const remount = await mountScreen();
+    expect(findFields(remount.renderer.root)[0]?.props.nativeText).toBe('saved');
+    expect(h.guard.enabled).toBe(false);
+    remount.unmount();
+  });
+
+  it('reseeds a saved list when the server changes', async () => {
+    h.query.data = testCommands(['old']);
+    h.query.isPending = false;
+    h.mutations.setCommands.mutateAsync.mockResolvedValue({ success: true });
+    const { renderer, queryClient, unmount } = await mountScreen();
+
+    changeRowText(renderer.root, 0, 'saved');
+    commitRow(renderer.root, 0);
+    await waitFor(() => h.mutations.setCommands.mutateAsync.mock.calls.length === 1);
+    await waitFor(() => !h.guard.enabled);
+
+    h.query.data = testCommands(['remote edit']);
+    act(() => {
+      rerenderScreen(renderer, queryClient);
+    });
+    expect(findFields(renderer.root)[0]?.props.nativeText).toBe('remote edit');
+    expect(h.guard.enabled).toBe(false);
+    pressBack(renderer.root);
+    await waitFor(() => h.back.mock.calls.length > 0);
+    expect(h.mutations.setCommands.mutateAsync).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
+  it('keeps the persisted baseline while local edits survive a server change', async () => {
+    h.query.data = testCommands(['old']);
+    h.query.isPending = false;
+    const { renderer, queryClient, unmount } = await mountScreen();
+
+    changeRowText(renderer.root, 0, 'local');
+    expect(h.guard.enabled).toBe(true);
+    h.query.data = testCommands(['remote']);
+    act(() => {
+      rerenderScreen(renderer, queryClient);
+    });
+    expect(findFields(renderer.root)[0]?.props.nativeText).toBe('local');
+
+    // Reverting to the last persisted list is clean again, so the remote change
+    // did not replace the baseline beneath the local edit.
+    changeRowText(renderer.root, 0, 'old');
+    expect(h.guard.enabled).toBe(false);
+    unmount();
+  });
+
   it('keeps the screen and retries on the next system back when the save fails', async () => {
     h.query.data = testCommands(['a']);
     h.query.isPending = false;

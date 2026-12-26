@@ -4,7 +4,10 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import { EmptyState, StateAction } from '@/components/empty-state';
-import { clearSavedCommandsDraft } from '@/components/profiles/profile-commands-draft';
+import {
+  clearSavedCommandsDraft,
+  useProfileCommandsDraft,
+} from '@/components/profiles/profile-commands-draft';
 import {
   addCommand,
   MAX_SETUP_COMMANDS,
@@ -30,7 +33,7 @@ import { useAgentProfileCommands } from '@/lib/hooks/use-agent-profiles';
 import { useOrganizationProfilePermission } from '@/lib/hooks/use-can-manage-profiles';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
 import { useProfileCommandsSave } from '@/lib/hooks/use-profile-commands-save';
-import { clearFormDraft, useFormDraftState } from '@/lib/form-draft';
+import { clearFormDraft } from '@/lib/form-draft';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 
 type CommandRow = Readonly<{ sequence: number; command: string }>;
@@ -85,31 +88,25 @@ function ProfileCommandsScreenContent({
   const serverRows: readonly CommandRow[] = commandsQuery.data ?? NO_COMMAND_ROWS;
   const serverCommands = useMemo(() => serverRows.map(row => row.command), [serverRows]);
 
-  // The screen owns the ordered list — `setCommands` replaces the whole list,
-  // so a move/delete/edit works on a local copy. Refetches may replace a clean
-  // list, but must not discard a draft typed after the last submitted payload.
-  // The list itself is a draft (`lib/form-draft`), so the rows a remount would
-  // otherwise drop come back with the text that was typed into them.
+  // The screen owns one draft record per profile scope: the rendered list, the
+  // persisted baseline, the last server snapshot and the field generation.
+  // The record itself is stored as a draft (`lib/form-draft`), so the rows a
+  // remount would otherwise drop come back with the text typed into them.
   const draftScope = `profiles:commands:${organizationId ?? 'personal'}:${profileId}`;
-  // The list the draft was last reconciled with travels with the draft, so a
-  // remount can tell a restored copy of server truth from unsaved edits even
-  // when the query has no cached rows yet.
-  const [draftBase, setDraftBase] = useFormDraftState<string[]>(draftScope, 'base', serverCommands);
-  const [commands, setCommands] = useFormDraftState<string[]>(
-    draftScope,
-    'commands',
-    serverCommands
-  );
-  const [syncedCommands, setSyncedCommands] = useState<string[]>(serverCommands);
-  const { save, persistedRef, isSaving } = useProfileCommandsSave({
+  const {
+    draft,
+    current: currentDraft,
+    update: updateDraft,
+    setBaseline,
+  } = useProfileCommandsDraft(draftScope, serverCommands);
+  const commands = draft.commands;
+  const generation = draft.generation;
+  const { save, isSaving } = useProfileCommandsSave({
     profileId,
     organizationId,
-    initialCommands: draftBase,
+    getBaseline: () => currentDraft().baseline,
+    setBaseline,
   });
-  // The list the screen renders right now. Back reads this, not the state a
-  // handler captured, because the field's last edit may not have re-rendered.
-  const commandsRef = useRef(commands);
-  commandsRef.current = commands;
   const saveRef = useRef(save);
   saveRef.current = save;
   const leavingRef = useRef(false);
@@ -123,90 +120,97 @@ function ProfileCommandsScreenContent({
   // Latched once the newest list is persisted, so the replay of the blocked
   // navigation action is not intercepted again.
   const [leaveAllowed, setLeaveAllowed] = useState(false);
-  // Remount uncontrolled fields for reorders and accepted server changes;
-  // their text belongs to the position, not the input instance.
-  const [generation, setGeneration] = useFormDraftState(draftScope, 'generation', 0);
-  // The list on screen reseeds from the server only while it still holds the
-  // list it was seeded from: a mount then can never replay an older copy over
-  // a newer one. Unsaved edits are never replaced, and neither is a list whose
-  // save has not been refetched yet, so a query with no rows yet — or the list
-  // a just-settled save replaced — is not server truth here.
-  const serverList = commandsQuery.data === undefined ? null : serverCommands;
-  const reseed =
-    !isSaving &&
-    serverList !== null &&
-    sameCommands(commands, draftBase) &&
-    !sameCommands(draftBase, serverCommands);
-  if (reseed || (serverCommands !== syncedCommands && !isSaving)) {
-    setSyncedCommands(serverCommands);
-    if (reseed) {
-      setCommands(serverCommands);
-      setGeneration(current => current + 1);
+  // The rendered list reseeds from the server only while it is clean relative
+  // to the persisted baseline, and never while a write is in flight. A server
+  // snapshot is compared by value, so an equal-content refetch leaves the
+  // draft and baseline untouched. Unsaved edits are never replaced.
+  useEffect(() => {
+    if (commandsQuery.data === undefined || isSaving) {
+      return;
     }
-    if (serverList !== null) {
-      persistedRef.current = serverCommands;
-      setDraftBase(serverCommands);
+    if (sameCommands(currentDraft().server, serverCommands)) {
+      return;
     }
-  }
+    updateDraft(existing => {
+      if (sameCommands(existing.server, serverCommands)) {
+        return existing;
+      }
+      const clean = sameCommands(nonBlankCommands(existing.commands), existing.baseline);
+      if (!clean) {
+        return { ...existing, server: [...serverCommands] };
+      }
+      return {
+        ...existing,
+        commands: [...serverCommands],
+        baseline: [...serverCommands],
+        server: [...serverCommands],
+        generation: existing.generation + 1,
+      };
+    });
+  }, [commandsQuery.data, isSaving, serverCommands, currentDraft, updateDraft]);
 
-  // Row callbacks read the rendered list and the newest save function through
+  // Row callbacks read the newest draft record and save function through
   // refs, so their identities stay stable and memoized rows only reconcile
   // when their own props change.
   const change = useCallback(
     (index: number, value: string) => {
-      setCommands(current => replaceCommand(current, index, value));
+      updateDraft(current => {
+        const next = replaceCommand(current.commands, index, value);
+        return sameCommands(next, current.commands) ? current : { ...current, commands: next };
+      });
     },
-    [setCommands]
+    [updateDraft]
   );
 
   const commit = useCallback(
     (index: number) => {
-      const current = commandsRef.current;
-      const value = current[index]?.trim() ?? '';
+      const current = currentDraft();
+      const value = current.commands[index]?.trim() ?? '';
       if (value.length === 0) {
         // A blank draft row is not a command: leave it local until it has text.
         return;
       }
-      if (sameCommands(nonBlankCommands(current), persistedRef.current)) {
+      if (sameCommands(nonBlankCommands(current.commands), current.baseline)) {
         return;
       }
-      void saveRef.current(current);
+      void saveRef.current(current.commands);
     },
-    [persistedRef]
+    [currentDraft]
   );
 
   const move = useCallback(
     (index: number, delta: number) => {
-      const current = commandsRef.current;
-      const next = moveCommand(current, index, delta);
-      if (sameCommands(next, current)) {
+      const current = currentDraft();
+      const next = moveCommand(current.commands, index, delta);
+      if (sameCommands(next, current.commands)) {
         return;
       }
-      setCommands(next);
-      setGeneration(count => count + 1);
+      updateDraft(record => ({ ...record, commands: next, generation: record.generation + 1 }));
       void saveRef.current(next);
     },
-    [setCommands, setGeneration]
+    [currentDraft, updateDraft]
   );
 
   const remove = useCallback(
     (index: number) => {
-      const current = commandsRef.current;
-      const next = removeCommand(current, index);
-      if (next.length === current.length) {
+      const current = currentDraft();
+      const next = removeCommand(current.commands, index);
+      if (next.length === current.commands.length) {
         return;
       }
-      setCommands(next);
-      setGeneration(count => count + 1);
+      updateDraft(record => ({ ...record, commands: next, generation: record.generation + 1 }));
       void saveRef.current(next);
     },
-    [setCommands, setGeneration]
+    [currentDraft, updateDraft]
   );
 
   const add = useCallback(() => {
-    setCommands(addCommand(commandsRef.current));
-    setGeneration(count => count + 1);
-  }, [setCommands, setGeneration]);
+    updateDraft(record => ({
+      ...record,
+      commands: addCommand(record.commands),
+      generation: record.generation + 1,
+    }));
+  }, [updateDraft]);
 
   /**
    * The screen has no save control, so every leave — the header arrow, the
@@ -221,9 +225,10 @@ function ProfileCommandsScreenContent({
     }
     leavingRef.current = true;
     for (;;) {
-      const requested = nonBlankCommands(commandsRef.current);
+      const list = currentDraft().commands;
+      const requested = nonBlankCommands(list);
       // eslint-disable-next-line no-await-in-loop -- each pass persists the newest list before the next check
-      const saved = await save(commandsRef.current);
+      const saved = await save(list);
       if (!mountedRef.current) {
         // A save that settles after unmount still made the stored list server
         // truth, so drop that draft unless a newer one replaced it.
@@ -234,7 +239,7 @@ function ProfileCommandsScreenContent({
         leavingRef.current = false;
         return;
       }
-      if (sameCommands(nonBlankCommands(commandsRef.current), persistedRef.current)) {
+      if (sameCommands(nonBlankCommands(currentDraft().commands), currentDraft().baseline)) {
         // The list is server truth now, so the draft's job is done: the next
         // mount seeds from the refetched list instead of replaying it.
         clearFormDraft(draftScope);
@@ -252,7 +257,7 @@ function ProfileCommandsScreenContent({
    * any blur commit; a write in flight keeps the guard on so a second back
    * waits for it instead of leaving behind an unreported failure.
    */
-  const unsavedCommands = !sameCommands(nonBlankCommands(commands), persistedRef.current);
+  const unsavedCommands = !sameCommands(nonBlankCommands(commands), draft.baseline);
   usePreventRemove(!leaveAllowed && (unsavedCommands || isSaving), ({ repeat }) => {
     void leave(repeat);
   });

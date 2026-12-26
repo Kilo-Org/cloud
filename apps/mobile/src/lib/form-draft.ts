@@ -54,6 +54,16 @@ export function readFormDraft<T>(scope: string, name: string, fallback: T): T {
 }
 
 /**
+ * Mirror one field's draft now, for callers whose write must land even if the
+ * component unmounts before its state effect runs.
+ */
+export function writeFormDraft(scope: string | undefined, name: string, value: unknown): void {
+  if (scope !== undefined) {
+    writeDraft(scope, name, value);
+  }
+}
+
+/**
  * Drop every draft in the app. The account boundary calls this with the other
  * session-scoped stores, so a form typed under one account cannot reopen under
  * the next one.

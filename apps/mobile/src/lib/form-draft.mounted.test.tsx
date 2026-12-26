@@ -1,7 +1,12 @@
 import { createElement } from 'react';
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import { clearFormDrafts, readFormDraft, useFormDraftState } from '@/lib/form-draft';
+import {
+  clearFormDrafts,
+  readFormDraft,
+  useFormDraftState,
+  writeFormDraft,
+} from '@/lib/form-draft';
 import { act } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
@@ -56,6 +61,15 @@ describe('useFormDraftState', () => {
     const third = await mount(scope);
     expect(field.value).toBe('initial');
     third.unmount();
+  });
+
+  it('keeps a value written directly in the scope for the next mount', async () => {
+    const scope = 'profiles:variables:profile-a';
+    writeFormDraft(scope, 'key', 'written');
+
+    const mounted = await mount(scope);
+    expect(field.value).toBe('written');
+    mounted.unmount();
   });
 
   it('resets synchronously when the scope changes without leaking the old value into the new scope', async () => {

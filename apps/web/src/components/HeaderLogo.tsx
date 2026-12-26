@@ -41,7 +41,7 @@ export default function HeaderLogo({ className, href }: HeaderLogoProps) {
           {hasHovered && (
             <motion.div
               key="animated"
-              initial={{ opacity: isHovered ? 1 : 0 }}
+              initial={{ opacity: 0 }}
               animate={{
                 opacity: isHovered ? 1 : 0,
                 rotate: isHovered ? +270 : 0,

@@ -30,10 +30,15 @@ jest.mock('motion/react', () => {
     for (const key of ['initial', 'animate', 'exit', 'transition', 'whileHover', 'whileTap']) {
       delete rest[key];
     }
+    const motionState: Record<string, string> = {};
+    for (const key of ['initial', 'animate', 'exit'] as const) {
+      if (props[key] !== undefined) motionState[`data-${key}`] = JSON.stringify(props[key]);
+    }
     return createElement(
       'div',
       {
         ...rest,
+        ...motionState,
         onMouseEnter:
           typeof onHoverStart === 'function' ? () => (onHoverStart as () => void)() : undefined,
         onMouseLeave:
@@ -152,7 +157,13 @@ describe('HeaderLogo', () => {
         hoverTarget.dispatchEvent(new Event('mouseover', { bubbles: true }));
       });
 
-      expect(container.querySelector('[data-testid="animated-kilo-logo"]')).not.toBeNull();
+      const animatedLogo = container.querySelector('[data-testid="animated-kilo-logo"]');
+      expect(animatedLogo).not.toBeNull();
+      const animatedLayer = animatedLogo?.parentElement;
+      const initial = JSON.parse(animatedLayer?.getAttribute('data-initial') ?? '{}');
+      const animate = JSON.parse(animatedLayer?.getAttribute('data-animate') ?? '{}');
+      expect(initial).toEqual({ opacity: 0 });
+      expect(animate).toMatchObject({ opacity: 1 });
 
       await act(async () => {
         hoverTarget.dispatchEvent(new Event('mouseout', { bubbles: true }));

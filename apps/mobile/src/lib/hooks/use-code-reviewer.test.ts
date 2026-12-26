@@ -21,6 +21,7 @@ import {
   useGitHubStatus,
   useGitLabStatus,
   useReviewConfig,
+  useReviewConfigQueryKey,
   useSaveReviewConfig,
   useToggleReviewer,
 } from './use-code-reviewer';
@@ -530,7 +531,36 @@ describe('useReviewConfig enabled option', () => {
     const { personal, org } = readConfig(PERSONAL_SCOPE, 'bitbucket', { enabled: false });
 
     expect(personal?.enabled).toBe(false);
+    expect(personal?.queryKey?.at(-1)).toEqual({ platform: 'github' });
     expect(org?.enabled).toBe(false);
+  });
+
+  it('still rejects an enabled personal Bitbucket read through toPersonalPlatform', () => {
+    expect(() => readConfig(PERSONAL_SCOPE, 'bitbucket')).toThrow(
+      'Bitbucket is not available for personal code review'
+    );
+  });
+
+  it('keeps a disabled personal GitLab query on the same cache key as useReviewConfigQueryKey', () => {
+    const { personal, org } = readConfig(PERSONAL_SCOPE, 'gitlab', { enabled: false });
+    // eslint-disable-next-line react-hooks/rules-of-hooks
+    const queryKey = useReviewConfigQueryKey(PERSONAL_SCOPE, 'gitlab');
+
+    expect(personal?.enabled).toBe(false);
+    expect(personal?.queryKey).toEqual(queryKey);
+    expect(personal?.queryKey?.at(-1)).toEqual({ platform: 'gitlab' });
+    expect(org?.enabled).toBe(false);
+  });
+
+  it('keeps disabled organization Bitbucket reads on the same cache key as useReviewConfigQueryKey', () => {
+    const { personal, org } = readConfig('org-1', 'bitbucket', { enabled: false });
+    // eslint-disable-next-line react-hooks/rules-of-hooks
+    const queryKey = useReviewConfigQueryKey('org-1', 'bitbucket');
+
+    expect(personal?.enabled).toBe(false);
+    expect(org?.enabled).toBe(false);
+    expect(org?.queryKey).toEqual(queryKey);
+    expect(org?.queryKey?.at(-1)).toEqual({ organizationId: 'org-1', platform: 'bitbucket' });
   });
 });
 
@@ -1236,9 +1266,13 @@ describe('reviewer writes refresh the organization audit log', () => {
       'organizations.auditLogs.list',
       ORG_ID,
     ]);
-    // The config invalidation this write already made stays exactly as it was.
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
-      queryKey: ['organizations', 'reviewAgent', 'getReviewConfig'],
+      queryKey: [
+        'organizations',
+        'reviewAgent',
+        'getReviewConfig',
+        { organizationId: ORG_ID, platform: 'github' },
+      ],
     });
   });
 
@@ -1252,7 +1286,12 @@ describe('reviewer writes refresh the organization audit log', () => {
       ORG_ID,
     ]);
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
-      queryKey: ['organizations', 'reviewAgent', 'getReviewConfig'],
+      queryKey: [
+        'organizations',
+        'reviewAgent',
+        'getReviewConfig',
+        { organizationId: ORG_ID, platform: 'gitlab' },
+      ],
     });
   });
 
@@ -1264,7 +1303,7 @@ describe('reviewer writes refresh the organization audit log', () => {
     expect(reconcileFirstPageMock).not.toHaveBeenCalled();
     // The personal config read is still invalidated.
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
-      queryKey: ['personalReviewAgent', 'getReviewConfig'],
+      queryKey: ['personalReviewAgent', 'getReviewConfig', { platform: 'github' }],
     });
   });
 
@@ -1275,7 +1314,7 @@ describe('reviewer writes refresh the organization audit log', () => {
 
     expect(reconcileFirstPageMock).not.toHaveBeenCalled();
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
-      queryKey: ['personalReviewAgent', 'getReviewConfig'],
+      queryKey: ['personalReviewAgent', 'getReviewConfig', { platform: 'github' }],
     });
   });
 });

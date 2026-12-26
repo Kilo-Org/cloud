@@ -2275,6 +2275,13 @@ type NormalizedEmailTarget = {
 };
 
 /**
+ * The exact whitespace set stripped by JavaScript `String.prototype.trim`, so
+ * the SQL prefilter trims the same characters as `normalizeEmail`.
+ */
+const normalizeEmailTrimChars =
+  '\u0009\u000a\u000b\u000c\u000d\u0020\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
+
+/**
  * The account's canonical address spellings. `user.normalized_email` can name
  * an address different from the current `google_user_email`, and both are
  * identity spellings for invitations.
@@ -2311,7 +2318,7 @@ function normalizedEmailCandidateCondition(
   address: SQLWrapper,
   targets: readonly NormalizedEmailTarget[]
 ): SQL {
-  const raw = sql`lower(btrim(${address}))`;
+  const raw = sql`lower(btrim(${address}, ${normalizeEmailTrimChars}))`;
   const domain = sql`regexp_replace(${raw}, '^.*@', '')`;
   const local = sql`regexp_replace(${raw}, '@[^@]*$', '')`;
   const conditions = targets.map(target => {

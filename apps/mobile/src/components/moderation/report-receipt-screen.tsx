@@ -1,4 +1,5 @@
 import {
+  isModerationReportAppealable,
   MODERATION_APPEAL_STATUS,
   MODERATION_TRIAGE_STATUS,
 } from '@kilocode/app-shared/moderation';
@@ -176,10 +177,7 @@ export function ReportReceiptScreen() {
     );
   }
 
-  const appealable =
-    receipt.data.appealStatus === MODERATION_APPEAL_STATUS.none &&
-    (receipt.data.triageStatus === MODERATION_TRIAGE_STATUS.actioned ||
-      receipt.data.triageStatus === MODERATION_TRIAGE_STATUS.rejected);
+  const appealable = isModerationReportAppealable(receipt.data);
 
   const nextStep = nextStepKey(receipt.data.triageStatus, receipt.data.appealStatus);
 

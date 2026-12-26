@@ -707,6 +707,48 @@ describe('AgentSessionListContent liveness', () => {
     }
   });
 
+  it('keeps a retrying full-screen error held through a pull and its failure', async () => {
+    const pullResult = Promise.withResolvers<undefined>();
+    vi.useFakeTimers();
+    try {
+      const props = contentProps({
+        isError: false,
+        isRetrying: true,
+        hasFreshHistory: false,
+        sections: [{ title: 'Today', timeZone: 'UTC', data: [session('cached')] }],
+        refetch: () => pullResult.promise,
+      });
+      const renderer = mount(props);
+      expect(hosts(renderer, 'FlashList')).toHaveLength(0);
+      const refreshControl = hosts(renderer, 'CenteredState')[0]?.props.refreshControl as
+        | { props: { onRefresh: () => void } }
+        | undefined;
+      expect(refreshControl).toBeDefined();
+      act(() => {
+        refreshControl?.props.onRefresh();
+        renderer.update(createElement(AgentSessionListContent, { ...props, isRetrying: false }));
+      });
+      expect(hosts(renderer, 'StoredSessionRow')).toHaveLength(0);
+      expect(hosts(renderer, 'CenteredState')).toHaveLength(1);
+      expect(busy(hosts(renderer, 'Button')[0])).toBe(true);
+
+      await act(async () => {
+        pullResult.reject(new Error('Local refresh failure'));
+        await Promise.resolve();
+      });
+      act(() => {
+        vi.advanceTimersByTime(PULL_FEEDBACK_MIN_BEAT_MS);
+      });
+      expect(hosts(renderer, 'StoredSessionRow')).toHaveLength(0);
+      expect(hosts(renderer, 'CenteredState')).toHaveLength(1);
+      expect(hosts(renderer, 'AccessibleStatus').map(node => node.props.message)).toContain(
+        i18n.t('common.couldNotLoadSessions')
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps the true empty-history action during a pull', () => {
     const { promise } = Promise.withResolvers<undefined>();
     const renderer = mount(

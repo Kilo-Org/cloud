@@ -8,7 +8,6 @@ import { type SessionListClearAction } from '@/components/agents/session-list-bo
 import { SessionListTouchGate } from '@/components/session-list-touch-gate';
 import { AgentSessionListContent } from '@/components/agents/session-list-content';
 import { SessionListHeader } from '@/components/agents/session-list-header';
-import { selectSessionListIsLoading } from '@/components/agents/session-list-loading';
 import { selectShowSearchBusy } from '@/components/agents/session-list-search-busy';
 import { SessionListSearchHeader } from '@/components/agents/session-list-search-header';
 import { useAgentSessionListData } from '@/components/agents/use-agent-session-list-data';
@@ -81,8 +80,6 @@ export function SessionHistoryScreen() {
   const {
     storedSessions,
     activeSessionIds,
-    storedIsPending,
-    storedIsPaused,
     storedFetchedSinceMount,
     paging,
     isRetentionLimited,
@@ -93,6 +90,7 @@ export function SessionHistoryScreen() {
     search,
     projectOptions,
     contentIsError,
+    contentIsLoading,
     contentIsPaused,
     sections,
   } = useAgentSessionListData({
@@ -213,16 +211,7 @@ export function SessionHistoryScreen() {
   // hook has applied it, the body cannot know whether a search applies, so it
   // shows the loading body: painting the unfiltered list or "No past sessions"
   // first claims a result the saved search is about to replace.
-  const isLoading =
-    restorePending ||
-    selectSessionListIsLoading({
-      ready,
-      isSearching,
-      searchIsPending: search.isPending,
-      searchIsPaused: search.isPaused,
-      storedIsPending,
-      storedIsPaused,
-    });
+  const isLoading = restorePending || contentIsLoading;
 
   // One permanently mounted body inside one keyboard container: the empty-state
   // subtitle, the rows, the skeletons and the reserved refresh band all lift

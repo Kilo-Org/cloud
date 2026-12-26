@@ -7,6 +7,14 @@ export const TOPUP_CANCELED_QUERY_STRING_KEY = 'topup-canceled';
 export const DEFAULT_MEMBER_DAILY_LIMIT_USD = 25.0;
 export const STRIPE_SUB_QUERY_STRING_KEY = 'subscription_session_id';
 
+export const MIN_ORGANIZATION_SEATS = 1;
+export const MAX_ORGANIZATION_SEATS = 100;
+export const MAX_ORGANIZATION_SEATS_MESSAGE = `If you want to create more than ${MAX_ORGANIZATION_SEATS} seats please contact our enterprise support team.`;
+
+export function clampOrganizationSeatCount(count: number): number {
+  return Math.min(MAX_ORGANIZATION_SEATS, Math.max(MIN_ORGANIZATION_SEATS, count));
+}
+
 import type {
   BillingCycle,
   OrganizationPlan,

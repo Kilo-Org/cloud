@@ -8,7 +8,13 @@ import type {
   BillingCycle,
   OrganizationPlan,
 } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { annualDiscountPercent, seatPrice } from '@kilocode/web-shared/lib/organizations/constants';
+import {
+  MAX_ORGANIZATION_SEATS,
+  MIN_ORGANIZATION_SEATS,
+  annualDiscountPercent,
+  clampOrganizationSeatCount,
+  seatPrice,
+} from '@kilocode/web-shared/lib/organizations/constants';
 import { ENTERPRISE_FEATURES, TEAMS_FEATURES } from './subscription/plan-features';
 import {
   useOrganizationSubscriptionLink,
@@ -65,11 +71,16 @@ export function UpgradeTrialDialog({
     if (resubscribeDefaults && seatUsage) {
       seededFromDefaults.current = true;
       setBillingCycle(resubscribeDefaults.billingCycle);
+      // Keep the seed unclamped: legacy enterprise subscriptions can have more
+      // than the self-serve maximum seats, and resubscribing must not silently
+      // lower their paid quantity.
       setSeatCount(Math.max(resubscribeDefaults.defaultSeatCount, seatUsage.usedSeats));
     }
   }, [resubscribeDefaults, seatUsage]);
-  // Default to current seat usage (excludes billing managers) clamped to 1-100
-  const defaultSeatCount = Math.max(1, Math.min(100, seatUsage?.usedSeats ?? 1));
+  // Default to current seat usage (excludes billing managers) clamped to the shared bounds.
+  const defaultSeatCount = clampOrganizationSeatCount(
+    seatUsage?.usedSeats ?? MIN_ORGANIZATION_SEATS
+  );
   const effectiveSeatCount = seatCount ?? defaultSeatCount;
   const subscriptionLink = useOrganizationSubscriptionLink();
   const hog = usePostHog();
@@ -194,8 +205,10 @@ export function UpgradeTrialDialog({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => userSetSeatCount(Math.max(1, effectiveSeatCount - 1))}
-                disabled={effectiveSeatCount <= 1}
+                onClick={() =>
+                  userSetSeatCount(Math.max(MIN_ORGANIZATION_SEATS, effectiveSeatCount - 1))
+                }
+                disabled={effectiveSeatCount <= MIN_ORGANIZATION_SEATS}
                 className="flex h-8 w-8 items-center justify-center rounded-md border border-gray-600 text-gray-300 hover:bg-gray-700 disabled:opacity-30"
               >
                 −
@@ -203,19 +216,21 @@ export function UpgradeTrialDialog({
               <input
                 id="seat-count"
                 type="number"
-                min={1}
-                max={100}
+                min={MIN_ORGANIZATION_SEATS}
+                max={MAX_ORGANIZATION_SEATS}
                 value={effectiveSeatCount}
                 onChange={e => {
                   const val = parseInt(e.target.value, 10);
-                  if (!isNaN(val)) userSetSeatCount(Math.max(1, Math.min(100, val)));
+                  if (!isNaN(val)) userSetSeatCount(clampOrganizationSeatCount(val));
                 }}
                 className="h-8 w-16 rounded-md border border-gray-600 bg-gray-800 text-center text-sm text-white [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
               />
               <button
                 type="button"
-                onClick={() => userSetSeatCount(Math.min(100, effectiveSeatCount + 1))}
-                disabled={effectiveSeatCount >= 100}
+                onClick={() =>
+                  userSetSeatCount(Math.min(MAX_ORGANIZATION_SEATS, effectiveSeatCount + 1))
+                }
+                disabled={effectiveSeatCount >= MAX_ORGANIZATION_SEATS}
                 className="flex h-8 w-8 items-center justify-center rounded-md border border-gray-600 text-gray-300 hover:bg-gray-700 disabled:opacity-30"
               >
                 +

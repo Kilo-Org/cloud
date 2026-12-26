@@ -41,7 +41,17 @@ export async function boundedRequestReads() {
   const builtResponseJson = await new Response('{}', { status: 200 }).json();
   const honoResponse = c.json({ ok: true });
   const fetched = await fetch('https://example.test').then(result => result.text());
+  const nonRequest = {
+    raw: { text: () => '' },
+    json: () => '',
+  };
+  const rawText = nonRequest.raw.text();
+  const nonRequestJson = nonRequest.json();
+  const requestHeaders = nonRequest.raw;
   return {
+    rawText,
+    nonRequestJson,
+    requestHeaders,
     parsed,
     reqText,
     headers,

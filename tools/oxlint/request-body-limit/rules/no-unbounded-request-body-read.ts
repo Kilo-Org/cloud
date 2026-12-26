@@ -35,9 +35,21 @@ function memberPropertyName(member: ESTree.MemberExpression): string | null {
   if (!member.computed) {
     return member.property.type === 'Identifier' ? member.property.name : null;
   }
-  return member.property.type === 'Literal' && typeof member.property.value === 'string'
-    ? member.property.value
-    : null;
+  const property = unwrap(member.property as ESTree.Expression);
+  if (property.type === 'Literal' && typeof property.value === 'string') {
+    return property.value;
+  }
+  if (
+    property.type === 'TemplateLiteral' &&
+    property.expressions.length === 0 &&
+    property.quasis.length === 1
+  ) {
+    const quasi = property.quasis[0];
+    if (quasi === undefined) return null;
+    const cooked = quasi.value.cooked;
+    return typeof cooked === 'string' ? cooked : null;
+  }
+  return null;
 }
 
 function isCloneCall(expression: ESTree.Expression): expression is ESTree.CallExpression {
@@ -54,10 +66,9 @@ function isRequestRoot(expression: ESTree.Expression): boolean {
   }
   if (target.type !== 'MemberExpression') return false;
   const property = memberPropertyName(target);
-  if (property === 'req') return true;
+  if (property === 'req' || property === 'request') return true;
   if (property === 'raw') {
-    const object = unwrap(target.object as ESTree.Expression);
-    return object.type === 'MemberExpression' && memberPropertyName(object) === 'req';
+    return isRequestRoot(target.object as ESTree.Expression);
   }
   return false;
 }

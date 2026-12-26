@@ -9,6 +9,13 @@ declare const c: {
     clone(): { json(): Promise<unknown> };
   };
 };
+declare const ctx: {
+  request: {
+    json(): Promise<unknown>;
+    text(): Promise<string>;
+    clone(): { json(): Promise<unknown> };
+  };
+};
 
 export async function unboundedRequestReads() {
   await request.json(); // reported
@@ -37,4 +44,15 @@ export async function unboundedRequestReads() {
   await (c.req.raw as Request).clone()['bytes'](); // reported
   await (c as { req: Request }).req.json(); // reported
   await req.clone()?.text(); // reported
+  await request[`json`](); // reported
+  await request['json' as const](); // reported
+  await (request as Request)['text' as const](); // reported
+  await request[`arrayBuffer` as const](); // reported
+  await ctx.request.json(); // reported
+  await ctx.request.text(); // reported
+  await ctx.request.clone().json(); // reported
+  await ctx.request['text'](); // reported
+  await req.raw.text(); // reported
+  await req.raw.clone().json(); // reported
+  await request.raw['arrayBuffer'](); // reported
 }

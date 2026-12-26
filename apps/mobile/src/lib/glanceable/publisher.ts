@@ -105,6 +105,14 @@ export type GlanceablePublisherOptions = {
    * Returns the unsubscribe, run from `dispose()`.
    */
   subscribeAskBound?: (listener: () => void) => () => void;
+  /**
+   * Whether to subscribe to the sign-out fence clearing so a cache event held
+   * by the fence can be replayed. The app mount keeps its publisher for the
+   * signed-in context and wants it; one-shot publishers are discarded when
+   * their run ends, so they skip it instead of leaving a listener in the
+   * module-level set. Defaults to true.
+   */
+  replayOnSignOutCleared?: boolean;
 };
 
 type TimerHandle = ReturnType<typeof setTimeout>;
@@ -215,11 +223,14 @@ export class GlanceablePublisher {
       options.subscribeAskBound?.(() => {
         this.redraw();
       }) ?? null;
-    this.unsubscribeSignOut = subscribeSignOutActive(() => {
-      if (!isSignOutActive()) {
-        this.replayGatedUpdate();
-      }
-    });
+    this.unsubscribeSignOut =
+      options.replayOnSignOutCleared === false
+        ? null
+        : subscribeSignOutActive(() => {
+            if (!isSignOutActive()) {
+              this.replayGatedUpdate();
+            }
+          });
     this.current = options.initial ?? null;
     this.activityStarted = false;
   }

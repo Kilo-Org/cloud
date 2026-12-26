@@ -11,7 +11,7 @@ import {
   isStartableGlanceableWork,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 
-import { setSignOutActive } from '@/lib/auth/sign-out-state';
+import { _signOutActiveListenerCountForTests, setSignOutActive } from '@/lib/auth/sign-out-state';
 
 import { getTerminalBlankEpoch, writeSignedOutSnapshotAndEnd } from './cleanup';
 import { setFollowedSessionsSource } from './followed-sessions';
@@ -1105,6 +1105,30 @@ describe('GlanceablePublisher waiting ask', () => {
     expect(asks.at(-1)).toBeNull();
     expect(calls.length).toBeGreaterThan(writesBeforeReplay);
     expect(lastSnapshot(calls, 'startOrUpdate').status).toBe('stale');
+    publisher.dispose();
+  });
+
+  it('does not subscribe to sign-out clearing when the caller is one-shot', () => {
+    const { sink, calls } = makeSink();
+    const asks: (WaitingAsk | null)[] = [];
+    const before = _signOutActiveListenerCountForTests();
+    const publisher = new GlanceablePublisher({
+      sinks: [sink],
+      now: () => NOW,
+      replayOnSignOutCleared: false,
+      onWaitingAskChange: ask => {
+        asks.push(ask);
+      },
+    });
+    expect(_signOutActiveListenerCountForTests()).toBe(before);
+    setSignOutActive(true);
+    publisher.handleSessions([{ id: 'held', status: 'permission' }], PUB_CTX);
+    expect(calls).toHaveLength(0);
+    expect(asks).toEqual([null]);
+
+    setSignOutActive(false);
+    expect(calls).toHaveLength(0);
+    expect(asks).toEqual([null]);
     publisher.dispose();
   });
 

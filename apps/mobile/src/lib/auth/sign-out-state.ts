@@ -55,3 +55,8 @@ export function subscribeSignOutActive(listener: () => void): () => void {
     listeners.delete(listener);
   };
 }
+
+/** Listener count for tests asserting a one-shot run left no subscription behind. */
+export function _signOutActiveListenerCountForTests(): number {
+  return listeners.size;
+}

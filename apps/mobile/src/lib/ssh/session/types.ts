@@ -12,7 +12,11 @@ export type SshCloseReason =
   | 'unavailable';
 
 export function isRetryableReason(reason: SshCloseReason): boolean {
-  if (reason === 'disconnected') {
+  // A reconnect opens a new connection, so a drop (`disconnected`) or a channel
+  // closed under an established session (`ChannelClosed`) clears it. The core's
+  // per-call contract only answers whether repeating the same call can succeed,
+  // which is false for a channel that is already gone.
+  if (reason === 'disconnected' || reason === 'ChannelClosed') {
     return true;
   }
   return isSshErrorCategory(reason) && isRetryableCode(reason);

@@ -17,7 +17,9 @@ describe('SSH error policy', () => {
       const { key } = SSH_ERROR_POLICY[category];
       expect(i18n.exists(key), category).toBe(true);
       expect(closeReasonMessage(i18n.t, category), category).toBe(i18n.t(key));
-      expect(isRetryableReason(category), category).toBe(['Network', 'Timeout'].includes(category));
+      expect(isRetryableReason(category), category).toBe(
+        ['Network', 'Timeout', 'ChannelClosed'].includes(category)
+      );
     }
   });
 

@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
+import { AwsRequestError } from './aws-client.js';
 import { createErrorHandler } from './error-handler.js';
 
 type LogFields = {
@@ -9,6 +10,7 @@ type LogFields = {
   method: string;
   status: number;
   errorClass: string;
+  errorCode: string;
 };
 
 function createLogger() {
@@ -122,6 +124,78 @@ describe('createErrorHandler', () => {
     expect(fields.errorClass).not.toBe('SensitiveCustomError');
   });
 
+  it.each(['TransportError', 'ResponseReadError'])(
+    'logs the recognized error code %s',
+    async code => {
+      const { logger, error } = createLogger();
+      const app = new Hono();
+      app.get('/coded', () => {
+        throw new AwsRequestError(0, code);
+      });
+      app.onError(createErrorHandler(logger));
+
+      const response = await app.request('/coded');
+
+      expect(response.status).toBe(500);
+      expect(await response.json()).toEqual({ error: 'Internal server error' });
+      expect(loggedFields(error)).toMatchObject({
+        route: '/coded',
+        method: 'GET',
+        status: 500,
+        errorClass: 'UnknownError',
+        errorCode: code,
+      });
+    }
+  );
+
+  it.each([
+    Object.assign(new Error('unrecognized'), { code: 'SensitiveCustomErrorCode' }),
+    Object.assign(new Error('numeric'), { code: 503 }),
+    new Error('absent'),
+  ])('uses the fixed error code fallback (%#)', async thrown => {
+    const { logger, error } = createLogger();
+    const app = new Hono();
+    app.get('/unknown-code', () => {
+      throw thrown;
+    });
+    app.onError(createErrorHandler(logger));
+
+    const response = await app.request('/unknown-code');
+
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: 'Internal server error' });
+    const fields = loggedFields(error);
+    expect(fields).toMatchObject({
+      route: '/unknown-code',
+      method: 'GET',
+      status: 500,
+      errorCode: 'UnknownErrorCode',
+    });
+    expect(fields.errorCode).not.toBe('SensitiveCustomErrorCode');
+  });
+
+  it('uses the fixed error code fallback for a non-Error value with a code', async () => {
+    const { logger, error } = createLogger();
+    const handler = createErrorHandler(logger);
+    const context = {
+      req: { method: 'GET' },
+      json: (body: unknown, status: number) => Response.json(body, { status }),
+    };
+
+    const response = await handler({ code: 'TransportError' } as never, context as never);
+
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: 'Internal server error' });
+    expect(loggedFields(error)).toMatchObject({
+      route: 'unknown',
+      method: 'GET',
+      status: 500,
+      errorClass: 'UnknownError',
+      errorCode: 'UnknownErrorCode',
+    });
+    expect(JSON.stringify(error.mock.calls)).not.toContain('TransportError');
+  });
+
   it('classifies a thrown non-Error value without logging its properties', async () => {
     const { logger, error } = createLogger();
     const handler = createErrorHandler(logger);
@@ -139,6 +213,7 @@ describe('createErrorHandler', () => {
       method: 'GET',
       status: 500,
       errorClass: 'UnknownError',
+      errorCode: 'UnknownErrorCode',
     });
     expect(JSON.stringify(error.mock.calls)).not.toContain('SensitiveThrownObject');
   });
@@ -164,6 +239,7 @@ describe('createErrorHandler', () => {
       method: 'OTHER',
       status: 500,
       errorClass: 'UnknownError',
+      errorCode: 'UnknownErrorCode',
     });
     expect(fields.errorClass).not.toBe('SensitiveCustomError');
   });

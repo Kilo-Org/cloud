@@ -1509,10 +1509,11 @@ describe('sandbox v1 workspace spec', () => {
     if (readResult.ok) expect(Buffer.from(readResult.value).toString('utf8')).toBe('hello');
   });
 
-  it('credits exec output back to the socket that sent it', async () => {
+  it('collects exec output without refunding credit per chunk', async () => {
     const { stub, provider } = await adoptedStub();
     const { wrapper } = await prepareToReady(stub, provider);
     const exec = stub.execWorkspaceCommand({ processId: 'p-credit', argv: ['echo', 'hello'] });
+    // The process start grants the full output window; no credit follows output frames.
     const start = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
     if (start?.type !== 'sandbox.process.start') throw new Error('expected process start');
     wrapper.send({
@@ -1521,6 +1522,11 @@ describe('sandbox v1 workspace spec', () => {
       ok: true,
       result: { processId: 'p-credit' },
     });
+    expect(await wrapper.nextSkipping(['heartbeat_ack'])).toEqual({
+      type: 'sandbox.process.credit',
+      processId: 'p-credit',
+      bytes: 1024 * 1024,
+    });
     wrapper.send({
       type: 'sandbox.process.output',
       processId: 'p-credit',
@@ -1528,13 +1534,9 @@ describe('sandbox v1 workspace spec', () => {
       stream: 'stdout',
       data: Buffer.from('hello\n').toString('base64'),
     });
-    // The start opens a credit window of its own; the output's credit comes after it.
-    let credit = await wrapper.nextSkipping(['heartbeat_ack']);
-    while (credit?.type === 'sandbox.process.credit' && credit.bytes !== 6)
-      credit = await wrapper.nextSkipping(['heartbeat_ack']);
-    expect(credit).toEqual({ type: 'sandbox.process.credit', processId: 'p-credit', bytes: 6 });
     wrapper.send({ type: 'sandbox.process.exit', processId: 'p-credit', exitCode: 0 });
     await expect(exec).resolves.toMatchObject({ ok: true, exitCode: 0, stdout: 'hello\n' });
+    expect(await wrapper.next(100)).toBeNull();
   });
 
   it('ends an upload on a replaced connection and writes on the new one', async () => {

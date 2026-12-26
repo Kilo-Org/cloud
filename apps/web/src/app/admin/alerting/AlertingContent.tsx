@@ -15,6 +15,7 @@ import { AddModelDialog } from '@/app/admin/alerting/AddModelDialog';
 import { AlertingTable } from '@/app/admin/alerting/AlertingTable';
 import { useAlertingModelDrafts } from '@/app/admin/alerting/use-alerting-model-drafts';
 import { useBaselineState } from '@/app/admin/alerting/use-baseline-state';
+import type { AlertingBaseline } from '@/app/admin/alerting/types';
 import { useAddModelSearch } from '@/app/admin/alerting/use-add-model-search';
 import {
   AlertingMinRequestsPerWindowSchema,
@@ -40,7 +41,7 @@ export function AlertingContent() {
   const { drafts, updateDraft, addDraft, removeDraft } = useAlertingModelDrafts({
     configs: configsData?.configs,
   });
-  const { baselines, setLoading, setBaseline, setError } = useBaselineState();
+  const { baselines, setLoading, setBaseline, setError } = useBaselineState<AlertingBaseline>();
   const {
     models: addSearchResults,
     isLoading: addSearchLoading,
@@ -104,12 +105,7 @@ export function AlertingContent() {
 
   const applySuggestedDefaults = async (modelId: string) => {
     const entry = baselines[modelId];
-    const baseline =
-      entry?.status === 'loaded' && entry.baseline !== null
-        ? entry.baseline
-        : entry?.status === 'loaded'
-          ? null
-          : await loadBaseline(modelId);
+    const baseline = entry?.status === 'ready' ? entry.baseline : await loadBaseline(modelId);
     if (!baseline) {
       toast.error('Baseline not available for suggestions');
       return;

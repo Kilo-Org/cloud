@@ -12,6 +12,7 @@ import { Switch } from '@/components/ui/switch';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { formatPercent } from '@/app/admin/alerting/utils';
+import { BaselineCell } from '@/app/admin/alerting/BaselineCell';
 import type { AlertingDraft, AlertingBaseline, BaselineEntry } from '@/app/admin/alerting/types';
 import { Info } from 'lucide-react';
 
@@ -112,30 +113,25 @@ export function AlertingTable({
                     />
                   </TableCell>
                   <TableCell>
-                    {!entry ? (
-                      <div className="text-muted-foreground text-xs">Not loaded</div>
-                    ) : entry.status === 'loading' ? (
-                      <div className="text-muted-foreground text-sm">Loading…</div>
-                    ) : entry.status === 'error' ? (
-                      <div className="text-destructive text-xs">Failed to load</div>
-                    ) : entry.baseline === null ? (
-                      <div className="text-muted-foreground text-xs">No data</div>
-                    ) : (
-                      <div className="text-muted-foreground text-xs">
-                        <div>
-                          1d: {formatPercent(entry.baseline.errorRate1d)} (
-                          {entry.baseline.requests1d.toLocaleString()})
+                    <BaselineCell
+                      entry={entry}
+                      renderBaseline={baseline => (
+                        <div className="text-muted-foreground text-xs">
+                          <div>
+                            1d: {formatPercent(baseline.errorRate1d)} (
+                            {baseline.requests1d.toLocaleString()})
+                          </div>
+                          <div>
+                            3d: {formatPercent(baseline.errorRate3d)} (
+                            {baseline.requests3d.toLocaleString()})
+                          </div>
+                          <div>
+                            7d: {formatPercent(baseline.errorRate7d)} (
+                            {baseline.requests7d.toLocaleString()})
+                          </div>
                         </div>
-                        <div>
-                          3d: {formatPercent(entry.baseline.errorRate3d)} (
-                          {entry.baseline.requests3d.toLocaleString()})
-                        </div>
-                        <div>
-                          7d: {formatPercent(entry.baseline.errorRate7d)} (
-                          {entry.baseline.requests7d.toLocaleString()})
-                        </div>
-                      </div>
-                    )}
+                      )}
+                    />
                   </TableCell>
                   <TableCell>
                     <div className="flex items-center gap-2">

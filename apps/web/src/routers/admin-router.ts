@@ -59,7 +59,13 @@ import {
   manifestContainsSessionValue,
   readWorktreeSessionManifest,
 } from '@/lib/cloud-agent/worktree-session-manifest';
-import { CLI_SESSION_VERSION_BY_RUNTIME_HARNESS } from '@kilocode/session-ingest-contracts';
+import {
+  CLI_SESSION_VERSION_BY_RUNTIME_HARNESS,
+  KILO_SESSION_ID_PREFIX,
+  LOWERCASE_UUID_PATTERN,
+  RETIRED_CLOUD_AGENT_SESSION_PREFIXES,
+  WORKSPACE_SESSION_ID_PREFIX,
+} from '@kilocode/session-ingest-contracts';
 import { readSessionTranscriptForDisplay } from '@/lib/session-transcript';
 import { describeTranscriptFailure } from '@/lib/transcript-read-failure';
 import { isSyncStale, parseIsoTimestamp } from '@/lib/providers/sync-state';
@@ -407,12 +413,16 @@ const DeleteNoteSchema = z.object({
   note_id: z.string(),
 });
 
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_REGEX = new RegExp(`^${LOWERCASE_UUID_PATTERN}$`, 'i');
+const CLOUD_AGENT_SESSION_PREFIXES = [
+  WORKSPACE_SESSION_ID_PREFIX,
+  ...RETIRED_CLOUD_AGENT_SESSION_PREFIXES,
+] as const;
 const sessionIdSchema = z
   .string()
   .min(1)
-  .refine(s => UUID_REGEX.test(s) || s.startsWith('ses_'), {
-    message: 'Must be a UUID or ses_-prefixed session ID',
+  .refine(s => UUID_REGEX.test(s) || s.startsWith(KILO_SESSION_ID_PREFIX), {
+    message: `Must be a UUID or ${KILO_SESSION_ID_PREFIX}-prefixed session ID`,
   });
 
 const ResetAPIKeySchema = z.object({
@@ -3356,7 +3366,10 @@ export const adminRouter = createTRPCRouter({
         z.object({
           cloud_agent_session_id: z
             .string()
-            .regex(/^(agent|workspace)_/, 'Invalid cloud agent session ID'),
+            .refine(
+              s => CLOUD_AGENT_SESSION_PREFIXES.some(prefix => s.startsWith(prefix)),
+              'Invalid cloud agent session ID'
+            ),
         })
       )
       .query(async ({ input }) => {

@@ -11,6 +11,7 @@ import {
   type StripeServiceFeeFlow,
 } from '@kilocode/db/schema';
 import type { db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
+import { SERVICE_FEE_ROLLBACK_MAX_BATCH_SIZE } from '@kilocode/web-shared/lib/service-fees/constants';
 
 import {
   SERVICE_FEE_REFUND_FEE_METADATA_KEY,
@@ -21,8 +22,8 @@ import {
   parseServiceFeeRefundAllocationMetadata,
 } from '@/lib/service-fees/refunds';
 
+export { SERVICE_FEE_ROLLBACK_MAX_BATCH_SIZE };
 export const SERVICE_FEE_ROLLBACK_METADATA_KEY = 'serviceFeeRollback';
-export const SERVICE_FEE_ROLLBACK_MAX_BATCH_SIZE = 50;
 export const SERVICE_FEE_ROLLBACK_STALE_PENDING_MS = 10 * 60 * 1000;
 export const SERVICE_FEE_ROLLBACK_MAX_ATTEMPTS = 3;
 

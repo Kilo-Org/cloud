@@ -1,13 +1,92 @@
 import { afterEach, beforeAll, describe, expect, it } from '@jest/globals';
 import { createRequire } from 'node:module';
-import React, { act, createElement } from 'react';
+import React, { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { AlertingBaseline, BaselineEntry } from './types';
+import {
+  baselineStateReducer,
+  type BaselinesByModel,
+  type BaselineAction,
+} from './use-baseline-state';
 import type { useBaselineState as UseBaselineState } from './use-baseline-state';
+import { BaselineCell } from './BaselineCell';
 import { AlertingTable } from './AlertingTable';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
+
+type TestBaseline = { value: number };
+
+function apply(state: BaselinesByModel<TestBaseline>, ...actions: BaselineAction<TestBaseline>[]) {
+  return actions.reduce(
+    (current, action) => baselineStateReducer<TestBaseline>(current, action),
+    state
+  );
+}
+
+describe('baselineStateReducer', () => {
+  it('stores loading, ready, and error entries atomically per model', () => {
+    const loading = apply({}, { type: 'setLoading', modelId: 'm1' });
+    expect(loading).toEqual({ m1: { status: 'loading' } });
+
+    const ready = apply(loading, { type: 'setBaseline', modelId: 'm1', baseline: { value: 3 } });
+    expect(ready).toEqual({ m1: { status: 'ready', baseline: { value: 3 } } });
+
+    const empty = apply(ready, { type: 'setBaseline', modelId: 'm1', baseline: null });
+    expect(empty).toEqual({ m1: { status: 'ready', baseline: null } });
+  });
+
+  it('replaces a ready baseline when transitioning to error', () => {
+    const state = apply(
+      {},
+      { type: 'setBaseline', modelId: 'm1', baseline: { value: 3 } },
+      { type: 'setError', modelId: 'm1', message: 'boom' }
+    );
+
+    expect(state).toEqual({ m1: { status: 'error', message: 'boom' } });
+    expect(state.m1).not.toHaveProperty('baseline');
+  });
+
+  it('replaces a ready null baseline when transitioning to error', () => {
+    const state = apply(
+      {},
+      { type: 'setBaseline', modelId: 'm1', baseline: null },
+      { type: 'setError', modelId: 'm1', message: 'boom' }
+    );
+
+    expect(state).toEqual({ m1: { status: 'error', message: 'boom' } });
+    expect(state.m1).not.toHaveProperty('baseline');
+  });
+
+  it('replaces a ready baseline when transitioning to loading', () => {
+    const state = apply(
+      {},
+      { type: 'setBaseline', modelId: 'm1', baseline: { value: 3 } },
+      { type: 'setLoading', modelId: 'm1' }
+    );
+
+    expect(state).toEqual({ m1: { status: 'loading' } });
+  });
+});
+
+function renderCell(entry: BaselineEntry<TestBaseline> | undefined): string {
+  return renderToStaticMarkup(
+    createElement(BaselineCell<TestBaseline>, {
+      entry,
+      renderBaseline: (baseline): ReactNode => `value:${baseline.value}`,
+    })
+  );
+}
+
+describe('BaselineCell', () => {
+  it('renders status precedence consistently', () => {
+    expect(renderCell(undefined)).toContain('Not loaded');
+    expect(renderCell({ status: 'loading' })).toContain('Loading…');
+    expect(renderCell({ status: 'error', message: 'boom' })).toContain('Failed to load');
+    expect(renderCell({ status: 'ready', baseline: null })).toContain('No data');
+    expect(renderCell({ status: 'ready', baseline: { value: 7 } })).toContain('value:7');
+  });
+});
 
 type LinkedomModule = {
   parseHTML: (html: string) => { window: Record<string, any>; document: Document };
@@ -112,7 +191,7 @@ beforeAll(async () => {
 });
 
 describe('useBaselineState', () => {
-  it('replaces a loaded baseline when a reload fails', () => {
+  it('replaces a ready baseline when a reload fails', () => {
     const hook = mountHook();
     expect(hook.current().baselines['model-a']).toBeUndefined();
 
@@ -121,7 +200,7 @@ describe('useBaselineState', () => {
 
     act(() => hook.current().setBaseline('model-a', BASELINE));
     expect(hook.current().baselines['model-a']).toEqual({
-      status: 'loaded',
+      status: 'ready',
       baseline: BASELINE,
     });
 
@@ -136,7 +215,7 @@ describe('useBaselineState', () => {
 
     act(() => hook.current().setBaseline('model-a', BASELINE));
     expect(hook.current().baselines['model-a']).toEqual({
-      status: 'loaded',
+      status: 'ready',
       baseline: BASELINE,
     });
   });
@@ -147,7 +226,7 @@ describe('useBaselineState', () => {
     act(() => hook.current().setBaseline('model-b', BASELINE));
 
     expect(hook.current().baselines['model-a']).toEqual({
-      status: 'loaded',
+      status: 'ready',
       baseline: null,
     });
 
@@ -158,7 +237,7 @@ describe('useBaselineState', () => {
       message: 'reload failed',
     });
     expect(hook.current().baselines['model-b']).toEqual({
-      status: 'loaded',
+      status: 'ready',
       baseline: BASELINE,
     });
   });
@@ -191,14 +270,14 @@ describe('AlertingTable baseline rendering', () => {
     expect(renderBaselines({ 'model-a': { status: 'error', message: 'boom' } })).toContain(
       'Failed to load'
     );
-    expect(renderBaselines({ 'model-a': { status: 'loaded', baseline: null } })).toContain(
+    expect(renderBaselines({ 'model-a': { status: 'ready', baseline: null } })).toContain(
       'No data'
     );
-    const loaded = renderBaselines({
-      'model-a': { status: 'loaded', baseline: BASELINE },
+    const rendered = renderBaselines({
+      'model-a': { status: 'ready', baseline: BASELINE },
     });
-    expect(loaded).toContain('3d:');
-    expect(loaded).not.toContain('Failed to load');
+    expect(rendered).toContain('3d:');
+    expect(rendered).not.toContain('Failed to load');
   });
 
   it('disables baseline actions while loading', () => {

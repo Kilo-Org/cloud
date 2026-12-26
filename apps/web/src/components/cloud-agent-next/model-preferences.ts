@@ -1,8 +1,13 @@
+import { CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
 import { safeLocalStorage } from '@/lib/localStorage';
 import type { ModelOption } from '@/components/shared/ModelCombobox';
 import type { RepositoryOption, RepositoryPlatform } from '@/components/shared/RepositoryCombobox';
 
 const REPO_STORAGE_KEY_PREFIX = 'cloud-agent:last-used-repo';
+
+function isRepositoryPlatform(value: unknown): value is RepositoryPlatform {
+  return typeof value === 'string' && (CODE_REVIEW_PLATFORMS as readonly string[]).includes(value);
+}
 
 type LastUsedRepo = {
   fullName: string;
@@ -27,9 +32,7 @@ export function parseLastUsedRepo(rawValue: string | null): LastUsedRepo | null 
       'fullName' in parsed &&
       typeof parsed.fullName === 'string' &&
       'platform' in parsed &&
-      (parsed.platform === 'github' ||
-        parsed.platform === 'gitlab' ||
-        parsed.platform === 'bitbucket')
+      isRepositoryPlatform(parsed.platform)
     ) {
       return {
         fullName: parsed.fullName,
@@ -67,17 +70,13 @@ export function getPreferredInitialRepo({
   recentRepos,
   onlyAvailableRepo,
   lastUsedRepo,
-  isLoadingGitHubRepos,
-  isLoadingGitLabRepos,
-  isLoadingBitbucketRepos,
+  isLoadingByPlatform,
 }: {
   availableRepos: RepositoryOption[];
   recentRepos: RepositoryOption[];
   onlyAvailableRepo?: RepositoryOption;
   lastUsedRepo: LastUsedRepo | null;
-  isLoadingGitHubRepos: boolean;
-  isLoadingGitLabRepos: boolean;
-  isLoadingBitbucketRepos: boolean;
+  isLoadingByPlatform: Record<RepositoryPlatform, boolean>;
 }): RepositoryOption | undefined {
   if (lastUsedRepo) {
     const matches = availableRepos.filter(
@@ -89,16 +88,10 @@ export function getPreferredInitialRepo({
     );
     if (matches.length === 1) return matches[0];
 
-    const isSavedRepoLoading =
-      lastUsedRepo.platform === 'github'
-        ? isLoadingGitHubRepos
-        : lastUsedRepo.platform === 'gitlab'
-          ? isLoadingGitLabRepos
-          : isLoadingBitbucketRepos;
-    if (isSavedRepoLoading) return undefined;
+    if (isLoadingByPlatform[lastUsedRepo.platform]) return undefined;
   }
 
-  if (isLoadingGitHubRepos || isLoadingGitLabRepos || isLoadingBitbucketRepos) return undefined;
+  if (CODE_REVIEW_PLATFORMS.some(platform => isLoadingByPlatform[platform])) return undefined;
 
   return recentRepos[0] ?? onlyAvailableRepo;
 }

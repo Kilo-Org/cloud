@@ -7,6 +7,7 @@ export interface GmailPushQueueMessage {
   pubSubBody: string;
   messageId: string; // Pub/Sub message ID (idempotency key)
   attempt?: number; // retry attempt (0 = first delivery)
+  trace_context?: { traceparent: string; tracestate?: string }; // validated W3C trace context
 }
 
 // Extend `wrangler types` with typed queue messages and runtime bindings.

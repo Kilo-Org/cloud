@@ -5,6 +5,7 @@ import {
   STS_KILOCLAW_PLATFORM_STATUS_READ,
 } from '@kilocode/sts-contracts';
 import { PlatformCredentialError, kiloclawPlatformCredential } from './platform-auth';
+import { parseQueueTraceContext, traceHeaders, type TraceContext } from './trace';
 import type { AppEnv, GmailPushQueueMessage } from './types';
 
 const MAX_RETRIES = 6;
@@ -31,6 +32,7 @@ async function reportHistoryId(
   userId: string,
   pubSubBody: string,
   env: AppEnv,
+  trace?: TraceContext,
   ctx?: ExecutionContext
 ): Promise<void> {
   try {
@@ -51,6 +53,7 @@ async function reportHistoryId(
         headers: {
           'content-type': 'application/json',
           [credential.header]: credential.value,
+          ...traceHeaders(trace),
         },
         body: JSON.stringify({ userId, historyId: decoded.data.historyId }),
       })
@@ -70,12 +73,13 @@ async function reportHistoryId(
 async function lookupPlatformStatus(
   env: AppEnv,
   userId: string,
-  ctx?: ExecutionContext
+  ctx?: ExecutionContext,
+  trace?: TraceContext
 ): Promise<Response> {
   const credential = await kiloclawPlatformCredential(env, STS_KILOCLAW_PLATFORM_STATUS_READ, ctx);
   return env.KILOCLAW.fetch(
     new Request(`https://kiloclaw/api/platform/status?userId=${encodeURIComponent(userId)}`, {
-      headers: { [credential.header]: credential.value },
+      headers: { [credential.header]: credential.value, ...traceHeaders(trace) },
     })
   );
 }
@@ -83,7 +87,8 @@ async function lookupPlatformStatus(
 async function lookupGatewayToken(
   env: AppEnv,
   userId: string,
-  ctx?: ExecutionContext
+  ctx?: ExecutionContext,
+  trace?: TraceContext
 ): Promise<Response> {
   const credential = await kiloclawPlatformCredential(
     env,
@@ -93,7 +98,7 @@ async function lookupGatewayToken(
   return env.KILOCLAW.fetch(
     new Request(
       `https://kiloclaw/api/platform/gateway-token?userId=${encodeURIComponent(userId)}`,
-      { headers: { [credential.header]: credential.value } }
+      { headers: { [credential.header]: credential.value, ...traceHeaders(trace) } }
     )
   );
 }
@@ -155,6 +160,7 @@ async function processMessage(
   const msg = message.body;
   const { userId, pubSubBody } = msg;
   const attempt = msg.attempt ?? 0;
+  const trace = parseQueueTraceContext(msg.trace_context);
 
   // Idempotency check only on first delivery (attempt 0).
   // There are two sources of redelivery:
@@ -183,8 +189,8 @@ async function processMessage(
     // The status and gateway-token lookups depend only on userId and each incurs its own
     // service-binding, Postgres, and Durable Object round trip, so start both concurrently.
     const [statusResult, tokenResult] = await Promise.allSettled([
-      lookupPlatformStatus(env, userId, ctx),
-      lookupGatewayToken(env, userId, ctx),
+      lookupPlatformStatus(env, userId, ctx, trace),
+      lookupGatewayToken(env, userId, ctx, trace),
     ]);
 
     const discardTokenResponse = () => {
@@ -264,6 +270,7 @@ async function processMessage(
           'content-type': 'application/json',
           authorization: `Bearer ${gatewayToken}`,
           'fly-force-instance-id': status.flyMachineId,
+          ...traceHeaders(trace),
         },
         body: pubSubBody,
         redirect: 'manual',
@@ -278,7 +285,7 @@ async function processMessage(
       message.ack();
       // Best-effort: keep the secondary STS lookup and service-binding POST off the
       // queue consumer's critical path when an ExecutionContext is available.
-      const reporting = reportHistoryId(userId, pubSubBody, env, ctx);
+      const reporting = reportHistoryId(userId, pubSubBody, env, trace, ctx);
       if (ctx) {
         ctx.waitUntil(reporting);
       } else {

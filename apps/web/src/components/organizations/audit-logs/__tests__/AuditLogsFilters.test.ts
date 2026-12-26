@@ -286,6 +286,42 @@ describe('AuditLogsFilters text filter debouncing', () => {
     expect(onFilterChange).toHaveBeenCalledWith('fuzzySearch', 'typing');
   });
 
+  it('falls back to the canonical AuditLogAction options when availableActions is omitted', () => {
+    act(() => {
+      root.render(
+        createElement(AuditLogsFilters, {
+          filters: {},
+          onFilterChange,
+          onClearFilters,
+        })
+      );
+    });
+    expandFilters();
+
+    const labels = Array.from(dom.container.querySelectorAll('div')).map(
+      element => element.textContent ?? ''
+    );
+    expect(labels.some(label => label.includes('named policy change'))).toBe(true);
+  });
+
+  it('renders exactly the explicitly supplied availableActions list', () => {
+    act(() => {
+      root.render(
+        createElement(AuditLogsFilters, {
+          filters: {},
+          onFilterChange,
+          onClearFilters,
+          availableActions: ['organization.user.login'],
+        })
+      );
+    });
+    expandFilters();
+
+    const text = dom.container.textContent ?? '';
+    expect(text).toContain('user login');
+    expect(text).not.toContain('named policy change');
+  });
+
   it('applies non-text filter changes immediately', () => {
     renderFilters();
     expandFilters();

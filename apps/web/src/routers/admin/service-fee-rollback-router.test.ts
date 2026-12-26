@@ -9,6 +9,7 @@ import {
 } from '@kilocode/db/schema';
 import type { AdminActionAuditAction } from '@kilocode/db/schema-types';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { SERVICE_FEE_ROLLBACK_MAX_BATCH_SIZE } from '@kilocode/web-shared/lib/service-fees/constants';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createSessionCallerForUser } from '@/routers/test-utils';
@@ -75,6 +76,22 @@ describe('admin.serviceFeeRollback', () => {
     await expect(caller.admin.serviceFeeRollback.reconcileStale()).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
+  });
+
+  test('executeBatch enforces the shared rollback maximum batch size', async () => {
+    const admin = await insertAdmin(true);
+    const caller = await createSessionCallerForUser(admin.id);
+
+    await expect(
+      caller.admin.serviceFeeRollback.executeBatch({
+        limit: SERVICE_FEE_ROLLBACK_MAX_BATCH_SIZE + 1,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.admin.serviceFeeRollback.executeBatch({
+        limit: SERVICE_FEE_ROLLBACK_MAX_BATCH_SIZE,
+      })
+    ).resolves.toEqual([]);
   });
 
   test('superadmins refund a batch and each refund is audit logged', async () => {

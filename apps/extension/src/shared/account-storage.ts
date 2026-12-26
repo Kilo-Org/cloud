@@ -2,6 +2,7 @@ import { ACCOUNT_CLEANUP_KEY, ACCOUNT_MIGRATION_KEY, ACCOUNT_OWNER_KEY } from '.
 import {
   ACCOUNT_SCOPED_STORE_KEYS,
   AGENT_CONVERSATION_ITEM_STORE_KEY,
+  AGENT_WORKFLOW_ITEM_STORE_KEY,
   scopedKeyAccount,
 } from './account-scope';
 import { LOCAL_AGENT_ENDPOINTS_STORAGE_KEY } from './local-agents/endpoints';
@@ -94,24 +95,28 @@ export const migrateAccountStorage = async (
       return [[base as LocalStorageKey, `${base}:${subject}` as LocalStorageKey, snapshot[name]]];
     }
   );
-  const itemPrefix = `${AGENT_CONVERSATION_ITEM_STORE_KEY.slice('local:'.length)}::`;
-  const itemNamePrefix = `${AGENT_CONVERSATION_ITEM_STORE_KEY.slice('local:'.length)}:${encodeURIComponent(subject)}::`;
-  const itemMoves = Object.keys(snapshot).flatMap(
-    (name): [LocalStorageKey, LocalStorageKey, unknown][] => {
-      if (!name.startsWith(itemPrefix)) {
-        return [];
-      }
-      const suffix = name.slice(itemPrefix.length);
-      if (Object.hasOwn(snapshot, `${itemNamePrefix}${suffix}`)) {
-        return [];
-      }
-      return [
-        [
-          `local:${name}` as LocalStorageKey,
-          `local:${itemNamePrefix}${suffix}` as LocalStorageKey,
-          snapshot[name],
-        ],
-      ];
+  const itemMoves = [AGENT_CONVERSATION_ITEM_STORE_KEY, AGENT_WORKFLOW_ITEM_STORE_KEY].flatMap(
+    base => {
+      const itemPrefix = `${base.slice('local:'.length)}::`;
+      const itemNamePrefix = `${base.slice('local:'.length)}:${encodeURIComponent(subject)}::`;
+      return Object.keys(snapshot).flatMap(
+        (name): [LocalStorageKey, LocalStorageKey, unknown][] => {
+          if (!name.startsWith(itemPrefix)) {
+            return [];
+          }
+          const suffix = name.slice(itemPrefix.length);
+          if (Object.hasOwn(snapshot, `${itemNamePrefix}${suffix}`)) {
+            return [];
+          }
+          return [
+            [
+              `local:${name}` as LocalStorageKey,
+              `local:${itemNamePrefix}${suffix}` as LocalStorageKey,
+              snapshot[name],
+            ],
+          ];
+        }
+      );
     }
   );
   const allMoves = [...moves, ...itemMoves];

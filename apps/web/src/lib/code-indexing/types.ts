@@ -1,3 +1,5 @@
+import * as z from 'zod';
+
 export type Logger = (message: string, ...args: unknown[]) => void;
 
 export type ChunkWithMetadata = {
@@ -53,14 +55,16 @@ export type GetManifestParams = {
   gitBranch: string;
 };
 
-export type ManifestResult = {
-  organizationId: string;
-  projectId: string;
-  gitBranch: string;
-  files: Record<string, string>; // Map of fileHash to filePath
-  totalFiles: number;
-  lastUpdated: string;
-  totalLines: number;
-  totalAILines: number;
-  percentageOfAILines: number;
-};
+export const CodebaseIndexingManifestResponseSchema = z.object({
+  organizationId: z.uuid(),
+  projectId: z.string(),
+  gitBranch: z.string(),
+  files: z.record(z.string(), z.string()), // Map of fileHash to filePath
+  totalFiles: z.number(),
+  lastUpdated: z.string(),
+  totalLines: z.number(),
+  totalAILines: z.number(),
+  percentageOfAILines: z.number(),
+});
+
+export type ManifestResult = z.infer<typeof CodebaseIndexingManifestResponseSchema>;

@@ -447,6 +447,20 @@ describe('UTS panel account lifecycle', () => {
     expect(state.migrate).toHaveBeenCalledOnce();
   });
 
+  it('migrates legacy unkeyed workflow items even when the account owner already matches', async () => {
+    state.storageValues.set(
+      'local:kiloAccountOwner',
+      JSON.stringify({ grantId: GRANT_1, subject: SUBJECT })
+    );
+    state.storageValues.set('local:kiloAgentWorkflowItem::workflow-1', { id: 'workflow-1' });
+
+    renderApp();
+
+    expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
+    // eslint-disable-next-line vitest/prefer-called-times -- conflicting rules require the explicit count form
+    expect(state.migrate).toHaveBeenCalledOnce();
+  });
+
   it('skips the local snapshot once migration is complete for the matching account', async () => {
     state.storageValues.set(
       'local:kiloAccountOwner',

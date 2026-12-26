@@ -144,6 +144,7 @@ import {
   persistOpenAiChatGptConnection,
   probeAndMarkOpenAiChatGptEligibility,
   saveOpenAiChatGptConnectionInCallback,
+  type OpenAiChatGptConnectScope,
 } from '@/lib/auth/openai/chatgpt-connection';
 import { openAiChatGptConnectErrorUrl } from '@/lib/auth/openai/connect';
 export { parseOpenAiProfile } from '@/lib/auth/openai/chatgpt-connection';
@@ -1476,7 +1477,11 @@ const baseAuthOptions = {
       ): string => {
         refuse(error);
         if (openAiLink?.kind === 'connect' && browserAttempt?.returnPath) {
-          return openAiChatGptConnectErrorUrl(browserAttempt.returnPath, error);
+          return openAiChatGptConnectErrorUrl(
+            browserAttempt.returnPath,
+            error,
+            linkingSession?.chatGptScope
+          );
         }
         const redirectUrl = new URL(
           authFailureRedirectUrl(error, Boolean(isAccountLinking), stepUpMethods),
@@ -1494,9 +1499,13 @@ const baseAuthOptions = {
       };
       // An organization-scoped OpenAI connect returns its refusal to the card
       // that started it.
-      const openAiConnectRefusal = (organizationId: string, error: AuthErrorType): string => {
+      const openAiConnectRefusal = (
+        organizationId: string,
+        error: AuthErrorType,
+        chatGptScope?: OpenAiChatGptConnectScope
+      ): string => {
         refuse(error);
-        return openAiChatGptConnectFailureUrl(organizationId, error);
+        return openAiChatGptConnectFailureUrl(organizationId, error, chatGptScope);
       };
       try {
         if (!account) {
@@ -1590,7 +1599,11 @@ const baseAuthOptions = {
           }
           if (linkRefusal) {
             if (account.provider === 'openai' && linkingSession.organizationId) {
-              return openAiConnectRefusal(linkingSession.organizationId, linkRefusal);
+              return openAiConnectRefusal(
+                linkingSession.organizationId,
+                linkRefusal,
+                linkingSession.chatGptScope
+              );
             }
             return redirectUrlForCode(linkRefusal);
           }
@@ -1641,9 +1654,13 @@ const baseAuthOptions = {
               extra: { provider: accountInfo.provider },
             });
             // An organization-scoped connect starts on the organization's BYOK
-            // card, which reads `openai_error`.
+            // card, which reads its scoped error parameter.
             if (account.provider === 'openai' && linkingSession.organizationId) {
-              return openAiConnectRefusal(linkingSession.organizationId, LINKING_FAILED);
+              return openAiConnectRefusal(
+                linkingSession.organizationId,
+                LINKING_FAILED,
+                linkingSession.chatGptScope
+              );
             }
             return redirectUrlForCode(LINKING_FAILED);
           }
@@ -1652,7 +1669,11 @@ const baseAuthOptions = {
               extra: { provider: accountInfo.provider },
             });
             if (account.provider === 'openai' && linkingSession.organizationId) {
-              return openAiConnectRefusal(linkingSession.organizationId, LINKING_FAILED);
+              return openAiConnectRefusal(
+                linkingSession.organizationId,
+                LINKING_FAILED,
+                linkingSession.chatGptScope
+              );
             }
             return redirectUrlForCode(LINKING_FAILED);
           }
@@ -1690,7 +1711,9 @@ const baseAuthOptions = {
               organizationId,
               openAiChatGptConnectRequiredRoles(chatGptScope)
             ).catch(() => null);
-            if (allowed === null) return openAiConnectRefusal(organizationId, LINKING_FAILED);
+            if (allowed === null) {
+              return openAiConnectRefusal(organizationId, LINKING_FAILED, chatGptScope);
+            }
           }
         }
         if (account.provider === 'claude' && !isAccountLinking) {
@@ -2130,6 +2153,7 @@ const baseAuthOptions = {
                 userId: linkingSession.existingUserId,
                 organizationId: linkingSession.organizationId,
                 providerAccountId: accountInfo.provider_account_id,
+                chatGptScope: linkingSession.chatGptScope,
                 requiredRoles: openAiChatGptConnectRequiredRoles(linkingSession.chatGptScope),
                 owner: openAiChatGptConnectOwner({
                   kiloUserId: linkingSession.existingUserId,
@@ -2218,7 +2242,11 @@ const baseAuthOptions = {
             }
             return scopedOpenAi
               ? redirectUrlForCode(LINKING_FAILED)
-              : openAiConnectRefusal(orgOpenAiConnect.organizationId, LINKING_FAILED);
+              : openAiConnectRefusal(
+                  orgOpenAiConnect.organizationId,
+                  LINKING_FAILED,
+                  orgOpenAiConnect.chatGptScope
+                );
           }
           throw error;
         }
@@ -2271,7 +2299,11 @@ const baseAuthOptions = {
             );
           }
           if (!scopedOpenAi && orgOpenAiConnect) {
-            return openAiConnectRefusal(orgOpenAiConnect.organizationId, result.error);
+            return openAiConnectRefusal(
+              orgOpenAiConnect.organizationId,
+              result.error,
+              orgOpenAiConnect.chatGptScope
+            );
           }
           return redirectUrlForCode(
             result.error,
@@ -2322,7 +2354,7 @@ const baseAuthOptions = {
                 );
               } catch (error) {
                 if (error instanceof OpenAiChatGptAuthorizationError && organizationId) {
-                  return openAiConnectRefusal(organizationId, LINKING_FAILED);
+                  return openAiConnectRefusal(organizationId, LINKING_FAILED, chatGptScope);
                 }
                 throw error;
               }

@@ -130,7 +130,7 @@ export type SessionAssociatedPrQueryOptions =
   | { workspaceMatch: 'correlated'; tenant: 'mixed'; rawObservations?: boolean }
   | {
       workspaceMatch: 'joined';
-      tenant: 'organization' | 'user';
+      tenant: 'mixed' | 'organization' | 'user';
       rawObservations?: boolean;
     };
 

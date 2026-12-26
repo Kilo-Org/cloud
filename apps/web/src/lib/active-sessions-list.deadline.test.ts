@@ -79,6 +79,7 @@ function cloudCandidateRow(): Record<string, unknown> {
 function fakeQuery(outcome: unknown[] | 'stall' | 'fail', resolveAfterMs = 0): unknown {
   const query: Record<string, unknown> = {
     from: () => query,
+    leftJoin: () => query,
     leftJoinLateral: () => query,
     where: () => query,
     orderBy: () => query,

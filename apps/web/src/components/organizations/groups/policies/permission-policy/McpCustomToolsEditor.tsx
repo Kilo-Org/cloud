@@ -19,16 +19,18 @@ import {
 } from './PermissionPatternRulesTable';
 import { PermissionSectionCard } from './PermissionSectionCard';
 import {
+  getV2PermissionScope,
   permissionScopeLabels,
   permissionScopes,
+  setV2PermissionScope,
   type AgentPermissionsV2Document,
   type PermissionScope,
+  type V2PermissionSet,
 } from './permission-policy-json';
 
-type PermissionSetV2 = Omit<AgentPermissionsV2Document, 'by_os'>;
-type McpToolsPolicy = NonNullable<PermissionSetV2['mcp_tools']>;
+type McpToolsPolicy = NonNullable<V2PermissionSet['mcp_tools']>;
 type McpToolRule = McpToolsPolicy['rules'][number];
-type CustomToolsPolicy = NonNullable<PermissionSetV2['custom_tools']>;
+type CustomToolsPolicy = NonNullable<V2PermissionSet['custom_tools']>;
 type CustomToolRule = CustomToolsPolicy['rules'][number];
 type PermissionAction = McpToolsPolicy['fallback'];
 type CategoryPolicy<Rule extends PatternRule> = { fallback: PermissionAction; rules: Rule[] };
@@ -48,41 +50,41 @@ function getMcpPolicy(
   document: AgentPermissionsV2Document,
   scope: PermissionScope
 ): CategoryPolicy<McpToolRule> | undefined {
-  return permissionSetForScope(document, scope).mcp_tools;
+  return getV2PermissionScope(document, scope).mcp_tools;
 }
 
 function getCustomPolicy(
   document: AgentPermissionsV2Document,
   scope: PermissionScope
 ): CategoryPolicy<CustomToolRule> | undefined {
-  return permissionSetForScope(document, scope).custom_tools;
+  return getV2PermissionScope(document, scope).custom_tools;
 }
 
 const customToolSources = ['plugin', 'project'] as const;
 const sourceLabels = { plugin: 'Plugin', project: 'Tool file' } as const;
 
-export function permissionSetForScope(
-  document: AgentPermissionsV2Document,
-  scope: PermissionScope
-): PermissionSetV2 {
-  if (scope !== 'all') return document.by_os?.[scope] ?? {};
-  const { by_os: _byOs, ...common } = document;
-  return common;
-}
+export { getV2PermissionScope as permissionSetForScope };
 
-function setPermissionSetForScope(
+type CategoryKey = 'mcp_tools' | 'custom_tools';
+
+function setCategoryPolicy(
   document: AgentPermissionsV2Document,
-  scope: Exclude<PermissionScope, 'all'>,
-  permissionSet: PermissionSetV2
+  scope: PermissionScope,
+  key: CategoryKey,
+  policy: V2PermissionSet[CategoryKey]
 ): AgentPermissionsV2Document {
-  const byOs = { ...document.by_os };
-  if (Object.keys(permissionSet).length > 0) byOs[scope] = permissionSet;
-  else delete byOs[scope];
-
-  const next = { ...document };
-  if (Object.keys(byOs).length > 0) next.by_os = byOs;
-  else delete next.by_os;
-  return next;
+  const current = getV2PermissionScope(document, scope);
+  if (current[key] === undefined && policy === undefined) return document;
+  const next = { ...current };
+  if (policy === undefined) {
+    if (key === 'mcp_tools') delete next.mcp_tools;
+    else delete next.custom_tools;
+  } else if (key === 'mcp_tools') {
+    next.mcp_tools = policy as McpToolsPolicy;
+  } else {
+    next.custom_tools = policy as CustomToolsPolicy;
+  }
+  return setV2PermissionScope(document, scope, next);
 }
 
 export function setMcpToolsPolicy(
@@ -90,16 +92,7 @@ export function setMcpToolsPolicy(
   scope: PermissionScope,
   policy: McpToolsPolicy | undefined
 ): AgentPermissionsV2Document {
-  if (scope === 'all') {
-    const next = { ...document };
-    if (policy) next.mcp_tools = policy;
-    else delete next.mcp_tools;
-    return next;
-  }
-  const nextScope = { ...(document.by_os?.[scope] ?? {}) };
-  if (policy) nextScope.mcp_tools = policy;
-  else delete nextScope.mcp_tools;
-  return setPermissionSetForScope(document, scope, nextScope);
+  return setCategoryPolicy(document, scope, 'mcp_tools', policy);
 }
 
 export function setCustomToolsPolicy(
@@ -107,16 +100,7 @@ export function setCustomToolsPolicy(
   scope: PermissionScope,
   policy: CustomToolsPolicy | undefined
 ): AgentPermissionsV2Document {
-  if (scope === 'all') {
-    const next = { ...document };
-    if (policy) next.custom_tools = policy;
-    else delete next.custom_tools;
-    return next;
-  }
-  const nextScope = { ...(document.by_os?.[scope] ?? {}) };
-  if (policy) nextScope.custom_tools = policy;
-  else delete nextScope.custom_tools;
-  return setPermissionSetForScope(document, scope, nextScope);
+  return setCategoryPolicy(document, scope, 'custom_tools', policy);
 }
 
 export function moveCategoryRule<Rule>(rules: readonly Rule[], from: number, to: number): Rule[] {

@@ -43,10 +43,18 @@ import type { CloudMessage, Message } from '@/components/cloud-agent/types';
 import type { StoredMessage } from '@/components/cloud-agent-next/types';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
 import { SessionContainerTelemetryContent } from './SessionContainerTelemetry';
+import {
+  KILO_SESSION_ID_PREFIX,
+  LOWERCASE_UUID_PATTERN,
+  RETIRED_CLOUD_AGENT_SESSION_PREFIXES,
+  WORKSPACE_SESSION_ID_PREFIX,
+} from '@kilocode/session-ingest-contracts';
 
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const SES_PREFIX = 'ses_';
-const CLOUD_AGENT_SESSION_PREFIXES = ['agent_', 'workspace_'] as const;
+const UUID_REGEX = new RegExp(`^${LOWERCASE_UUID_PATTERN}$`, 'i');
+const CLOUD_AGENT_SESSION_PREFIXES = [
+  WORKSPACE_SESSION_ID_PREFIX,
+  ...RETIRED_CLOUD_AGENT_SESSION_PREFIXES,
+] as const;
 
 function isCloudAgentSessionId(value: string): boolean {
   return CLOUD_AGENT_SESSION_PREFIXES.some(prefix => value.startsWith(prefix));
@@ -70,7 +78,7 @@ function parseSessionIdParam(value: string | null): ParsedSessionId {
     return { kind: 'cloud-agent', value };
   }
 
-  if (UUID_REGEX.test(value) || value.startsWith(SES_PREFIX)) {
+  if (UUID_REGEX.test(value) || value.startsWith(KILO_SESSION_ID_PREFIX)) {
     return { kind: 'direct', value };
   }
 

@@ -1040,8 +1040,8 @@ describe('EnvironmentsSection inline detail pane', () => {
       expect(mockUpdate).toHaveBeenCalledTimes(1);
       expect(mockUpdate.mock.calls[0][0]).toMatchObject({
         environmentId: 'env-1',
-        name: 'Kilo Environment',
       });
+      expect(mockUpdate.mock.calls[0][0]).not.toHaveProperty('name');
       expect(mockToastSuccess).toHaveBeenCalledWith('Environment saved');
       expect(selectedLabel(mounted.container)).toBe('Edit environment Kilo Environment');
     } finally {

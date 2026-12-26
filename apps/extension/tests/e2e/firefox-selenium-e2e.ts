@@ -758,6 +758,30 @@ const readFirefoxStorage = async (
   return result;
 };
 
+const readFirefoxWorkflows = async (driver: WebDriver): Promise<unknown[]> => {
+  const subject = 'user-1';
+  const indexKey = `kiloAgentWorkflowsIndex:${subject}`;
+  const indexed = await readFirefoxStorage(driver, [indexKey]);
+  const index = z
+    .object({ metadata: z.array(z.object({ id: z.string() })), revision: z.string() })
+    .safeParse(indexed[indexKey]);
+  if (!index.success) {
+    return [];
+  }
+  const itemPrefix = `kiloAgentWorkflowItem:${encodeURIComponent(subject)}::`;
+  const itemKeys = index.data.metadata.map(
+    metadata => `${itemPrefix}${encodeURIComponent(metadata.id)}`
+  );
+  if (itemKeys.length === 0) {
+    return [];
+  }
+  const items = await readFirefoxStorage(driver, itemKeys);
+  return itemKeys.flatMap(key => {
+    const value = items[key];
+    return value === undefined ? [] : [value];
+  });
+};
+
 const parseFirefoxAccountSubject = (value: unknown): string | undefined => {
   let owner: unknown = value;
   if (typeof value === 'string') {
@@ -3059,12 +3083,9 @@ const scenarios: FirefoxScenario[] = [
             await waitForText(session.driver, 'Workflow saved and ready to run.');
 
             // Read the created workflow from storage to get its assigned ID.
-            const storedWorkflows = await readFirefoxStorage(session.driver, [
-              'kiloAgentWorkflows:user-1',
-            ]);
             const workflowsArray = z
               .array(z.object({ id: z.string() }))
-              .parse(storedWorkflows['kiloAgentWorkflows:user-1']);
+              .parse(await readFirefoxWorkflows(session.driver));
             const createdWorkflowId = workflowsArray[0]?.id;
             assert.ok(
               typeof createdWorkflowId === 'string',
@@ -3204,7 +3225,6 @@ const scenarios: FirefoxScenario[] = [
 
             // The auto-approve path writes no pending draft.
             const stored = await readFirefoxStorage(session.driver, [
-              'kiloAgentWorkflows:user-1',
               'kiloPendingWorkflowSave:user-1',
             ]);
             assert.equal(stored['kiloPendingWorkflowSave:user-1'], undefined);
@@ -3218,7 +3238,7 @@ const scenarios: FirefoxScenario[] = [
                   script: z.string(),
                 })
               )
-              .parse(stored['kiloAgentWorkflows:user-1']);
+              .parse(await readFirefoxWorkflows(session.driver));
             const [storedWorkflow] = storedWorkflows;
             assert.ok(storedWorkflow !== undefined, 'Expected a stored workflow');
             assert.equal(storedWorkflow.script, simpleReadScript);

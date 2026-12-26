@@ -809,9 +809,11 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
       recentRepos,
       onlyAvailableRepo,
       lastUsedRepo: getLastUsedRepo(organizationId),
-      isLoadingGitHubRepos,
-      isLoadingGitLabRepos,
-      isLoadingBitbucketRepos,
+      isLoadingByPlatform: {
+        github: isLoadingGitHubRepos,
+        gitlab: isLoadingGitLabRepos,
+        bitbucket: isLoadingBitbucketRepos,
+      },
     });
     if (!preferredRepo) return;
 

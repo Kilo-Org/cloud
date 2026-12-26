@@ -1,4 +1,5 @@
 import { serveUtsFavicon } from './favicon';
+import { parseTraceContext, runWithTraceContext } from './trace';
 import { handleDiscordStream } from './tickets/discord-stream';
 import {
   DISCORD_RUN_STREAM_PATHS,
@@ -803,7 +804,9 @@ export async function handleRequest(
     }
     return oauthCorsPreflight(cors);
   }
-  const response = await handleMintRequest(request, pathname, config, env, ctx, options);
+  const response = await runWithTraceContext(parseTraceContext(request.headers), () =>
+    handleMintRequest(request, pathname, config, env, ctx, options)
+  );
   return cors === null ? response : withOAuthCorsHeaders(response, cors);
 }
 

@@ -14,15 +14,10 @@ export type AlertingBaseline = {
   requests7d: number;
 };
 
-export type BaselineState = {
-  status: 'idle' | 'loading' | 'error';
-  message?: string;
-};
-
 export type BaselineEntry<T> =
   | { status: 'loading' }
-  | { status: 'loaded'; baseline: T | null }
-  | { status: 'error'; message: string };
+  | { status: 'error'; message: string }
+  | { status: 'ready'; baseline: T | null };
 
 export type ModelOption = {
   openrouterId: string;

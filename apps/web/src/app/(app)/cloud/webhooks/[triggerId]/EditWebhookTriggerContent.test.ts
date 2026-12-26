@@ -19,10 +19,14 @@ const queryCalls: Array<{
   input?: Record<string, unknown>;
   enabled?: boolean;
 }> = [];
-const mockUseModelSelectorList = jest.fn((..._args: unknown[]) => ({
-  data: { data: [] },
-  isLoading: false,
-}));
+const mockUseModelSelectorList = jest.fn(
+  (
+    ..._args: unknown[]
+  ): {
+    data: { data: { id: string; name: string }[] };
+    isLoading: boolean;
+  } => ({ data: { data: [] }, isLoading: false })
+);
 const mockRefetchCapabilities =
   jest.fn<() => Promise<{ data?: Record<string, unknown> } | undefined>>();
 const updateMutation = jest.fn<(input: unknown) => Promise<unknown>>();
@@ -479,6 +483,10 @@ describe('EditWebhookTriggerContent query gating', () => {
         sandboxSelection: { enabled: true, options: [] },
       },
     };
+    mockUseModelSelectorList.mockReturnValueOnce({
+      data: { data: [{ id: 'alpha', name: 'Alpha' }] },
+      isLoading: false,
+    });
     await renderContent();
 
     expect(queryCalls.find(call => call.kind === 'trigger')?.input).toMatchObject({
@@ -491,6 +499,7 @@ describe('EditWebhookTriggerContent query gating', () => {
     expect(formProps?.canSetSandboxAllocation).toBe(true);
     expect(formProps?.sandboxSelection).toEqual({ enabled: true, options: [] });
     expect(formProps?.hasCapabilitiesError).toBe(false);
+    expect(formProps?.models?.[0]).toMatchObject({ id: 'alpha', name: 'Alpha' });
   });
 
   it('keeps the retry query disabled and adopts capabilities after a manual retry', async () => {

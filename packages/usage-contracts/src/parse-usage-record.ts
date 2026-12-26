@@ -10,6 +10,10 @@ import {
   EXECUTION_MODE_CODES,
   REASONING_COMPLEXITY_CODES,
   RISK_LEVEL_CODES,
+  ROUTING_CANDIDATE_ACCURACY_MAX,
+  ROUTING_CANDIDATE_ACCURACY_MIN,
+  ROUTING_CANDIDATE_COUNT_MAX,
+  ROUTING_CANDIDATE_COUNT_MIN,
   ROUTING_CANDIDATE_MODEL_MAX_LENGTH,
   ROUTING_CANDIDATE_VARIANT_MAX_LENGTH,
   ROUTING_CANDIDATES_MAX_LENGTH,
@@ -21,8 +25,8 @@ import {
   SWITCH_REASON_CODES,
   TASK_TYPE_CODES,
   type RoutingCandidate,
-  type RoutingUsageMetadata,
 } from './routing-metadata';
+import type { UsageRecordRequest } from './index';
 
 /** Keys retired from the schema that older receivers still require. */
 export const RETIRED_USAGE_KEYS = {
@@ -41,72 +45,17 @@ export const RETIRED_USAGE_KEYS = {
   },
 } as const;
 
-export type CoreUsageWireBody = {
-  id: string;
-  kilo_user_id: string;
-  cost: number;
-  input_tokens: number;
-  output_tokens: number;
-  cache_write_tokens: number;
-  cache_hit_tokens: number;
-  created_at: string;
-  provider: string | null;
-  model: string | null;
-  requested_model: string | null;
-  has_error: boolean;
-  organization_id: KiloOrganizationId | null;
-  inference_provider: string | null;
-  project_id: string | null;
-  cache_discount: typeof RETIRED_USAGE_KEYS.core.cache_discount;
-  abuse_classification: typeof RETIRED_USAGE_KEYS.core.abuse_classification;
-};
+export type CoreUsageWireBody = UsageRecordRequest['core'] & typeof RETIRED_USAGE_KEYS.core;
 
-export type UsageMetadataWireBody = RoutingUsageMetadata & {
-  id: string;
-  created_at: string;
-  http_x_forwarded_for: string | null;
-  http_x_vercel_ip_city: string | null;
-  http_x_vercel_ip_country: string | null;
-  http_x_vercel_ja4_digest: string | null;
-  http_user_agent: string | null;
-  status_code: number | null;
-  finish_reason: string | null;
-  latency: number | null;
-  generation_time: number | null;
-  is_byok: boolean | null;
-  is_user_byok: boolean;
-  streamed: boolean | null;
-  cancelled: boolean | null;
-  editor_name: string | null;
-  api_kind: GatewayApiKind | null;
-  has_tools: boolean | null;
-  machine_id: string | null;
-  feature: string | null;
-  session_id: string | null;
-  client_request_id: string | null;
-  mode: string | null;
-  auto_model: string | null;
-  reasoning_setting: string | null;
-  inference_region: string | null;
-  market_cost: number | null;
-  non_inference_cost: number | null;
-  is_free: boolean | null;
-  system_prompt_kind: string | null;
-  http_x_vercel_ip_latitude: typeof RETIRED_USAGE_KEYS.metadata.http_x_vercel_ip_latitude;
-  http_x_vercel_ip_longitude: typeof RETIRED_USAGE_KEYS.metadata.http_x_vercel_ip_longitude;
-  has_middle_out_transform: typeof RETIRED_USAGE_KEYS.metadata.has_middle_out_transform;
-  upstream_id: typeof RETIRED_USAGE_KEYS.metadata.upstream_id;
-  moderation_latency: typeof RETIRED_USAGE_KEYS.metadata.moderation_latency;
-  system_prompt_length: typeof RETIRED_USAGE_KEYS.metadata.system_prompt_length;
-  max_tokens: typeof RETIRED_USAGE_KEYS.metadata.max_tokens;
-  message_id: typeof RETIRED_USAGE_KEYS.metadata.message_id;
-};
+export type UsageMetadataWireBody = UsageRecordRequest['metadata'] &
+  typeof RETIRED_USAGE_KEYS.metadata;
 
-export type UsageRecordWireBody = {
+export type UsageRecordWireBody = Omit<
+  UsageRecordRequest,
+  'core' | 'metadata' | 'bouncer_usage_event'
+> & {
   core: CoreUsageWireBody;
   metadata: UsageMetadataWireBody;
-  prior_microdollar_usage: number;
-  posthog_distinct_id: string | null;
   bouncer_usage_event?: null;
 };
 
@@ -275,11 +224,19 @@ function optionalCatchRoutingVariant(value: unknown): string | null {
 }
 
 function optionalCatchCandidateCount(value: unknown): number | null {
-  return isSafeInteger(value) && value >= 0 && value <= 2147483647 ? value : null;
+  return isSafeInteger(value) &&
+    value >= ROUTING_CANDIDATE_COUNT_MIN &&
+    value <= ROUTING_CANDIDATE_COUNT_MAX
+    ? value
+    : null;
 }
 
 function isAccuracy(value: unknown): value is number {
-  return isFiniteNumber(value) && value >= 0 && value <= 1;
+  return (
+    isFiniteNumber(value) &&
+    value >= ROUTING_CANDIDATE_ACCURACY_MIN &&
+    value <= ROUTING_CANDIDATE_ACCURACY_MAX
+  );
 }
 
 function isNonNegativeCost(value: unknown): value is number {

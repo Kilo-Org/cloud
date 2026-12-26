@@ -91,6 +91,10 @@ export const ROUTING_MODE_OVERRIDE_CODES = {
 export const ROUTING_CANDIDATES_MAX_LENGTH = 10;
 export const ROUTING_CANDIDATE_MODEL_MAX_LENGTH = 512;
 export const ROUTING_CANDIDATE_VARIANT_MAX_LENGTH = 128;
+export const ROUTING_CANDIDATE_COUNT_MIN = 0;
+export const ROUTING_CANDIDATE_COUNT_MAX = 2147483647;
+export const ROUTING_CANDIDATE_ACCURACY_MIN = 0;
+export const ROUTING_CANDIDATE_ACCURACY_MAX = 1;
 
 const reportModel = z
   .string()
@@ -108,7 +112,7 @@ const candidateCostUsd = z.number().nonnegative().refine(Number.isFinite, 'Expec
 export const RoutingCandidateSchema = z.object({
   model: reportModel,
   variant: reportVariant.nullable().default(null),
-  accuracy: z.number().min(0).max(1),
+  accuracy: z.number().min(ROUTING_CANDIDATE_ACCURACY_MIN).max(ROUTING_CANDIDATE_ACCURACY_MAX),
   avgCostUsd: candidateCostUsd,
   estimatedRequestCostUsd: candidateCostUsd.nullable().default(null),
 });
@@ -152,8 +156,8 @@ export const RoutingUsageMetadataSchema = z.object({
   routing_candidate_count: z
     .number()
     .int()
-    .min(0)
-    .max(2147483647)
+    .min(ROUTING_CANDIDATE_COUNT_MIN)
+    .max(ROUTING_CANDIDATE_COUNT_MAX)
     .nullable()
     .default(null)
     .catch(null),

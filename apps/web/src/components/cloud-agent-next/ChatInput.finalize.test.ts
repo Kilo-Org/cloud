@@ -1,6 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { createRequire } from 'node:module';
-import { act, createElement } from 'react';
+import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
 import type { CloudAgentAttachments } from '@/lib/cloud-agent/constants';
@@ -32,6 +32,46 @@ jest.mock('./CloudAgentModeCombobox', () => ({
 }));
 jest.mock('@/components/shared/ModelCombobox', () => ({ ModelCombobox: () => null }));
 jest.mock('@/components/shared/VariantCombobox', () => ({ VariantCombobox: () => null }));
+
+jest.mock('@/components/ui/popover', () => {
+  const OpenContext = React.createContext(false);
+  return {
+    Popover: ({ open = false, children }: { open?: boolean; children: React.ReactNode }) =>
+      createElement(OpenContext.Provider, { value: open }, children),
+    PopoverAnchor: ({ children }: { children: React.ReactNode }) => children,
+    PopoverTrigger: ({ children }: { children: React.ReactNode }) => children,
+    PopoverContent: ({ children }: { children: React.ReactNode }) =>
+      React.useContext(OpenContext) ? createElement('div', null, children) : null,
+  };
+});
+
+// The slash-command popover uses cmdk, which observes its list size and
+// schedules frame callbacks.
+if (typeof globalThis.ResizeObserver === 'undefined') {
+  Object.defineProperty(globalThis, 'ResizeObserver', {
+    configurable: true,
+    writable: true,
+    value: class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  });
+}
+if (typeof globalThis.requestAnimationFrame === 'undefined') {
+  Object.defineProperty(globalThis, 'requestAnimationFrame', {
+    configurable: true,
+    writable: true,
+    value: () => 0,
+  });
+}
+if (typeof globalThis.cancelAnimationFrame === 'undefined') {
+  Object.defineProperty(globalThis, 'cancelAnimationFrame', {
+    configurable: true,
+    writable: true,
+    value: () => {},
+  });
+}
 
 type LinkedomParseHtml = (html: string) => {
   document: Document;
@@ -82,6 +122,15 @@ function installLinkedomDom(): {
     Event: window.Event,
     IS_REACT_ACT_ENVIRONMENT: true,
   });
+
+  // Linkedom has no layout, so the slash-command autocomplete's scrollIntoView
+  // call would otherwise throw inside its effect.
+  if (!('scrollIntoView' in window.HTMLElement.prototype)) {
+    Object.defineProperty(window.HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      value: () => {},
+    });
+  }
 
   const container = document.getElementById('root');
   if (!container) throw new Error('linkedom root missing');
@@ -148,6 +197,38 @@ function setTextareaValue(rootContainer: HTMLElement, value: string) {
   });
   if (!onChange) throw new Error('textarea onChange not found on fiber tree');
   onChange({ target: { value }, nativeEvent: {} } as never);
+}
+
+function pressKey(rootContainer: HTMLElement, key: string) {
+  type Fiber = {
+    type: unknown;
+    memoizedProps?: { onKeyDown?: (event: unknown) => void };
+    child?: Fiber | null;
+    sibling?: Fiber | null;
+  };
+  const reactKey = Object.keys(rootContainer).find(key => key.startsWith('__reactContainer'));
+  const host = reactKey
+    ? (rootContainer as unknown as Record<string, { stateNode?: { current?: Fiber } }>)[reactKey]
+    : undefined;
+  const walk = (fiber: Fiber | null | undefined, visit: (f: Fiber) => void) => {
+    if (!fiber) return;
+    visit(fiber);
+    walk(fiber.child, visit);
+    walk(fiber.sibling, visit);
+  };
+  let onKeyDown: ((event: unknown) => void) | undefined;
+  walk(host?.stateNode?.current, fiber => {
+    if (fiber.type === 'textarea' && typeof fiber.memoizedProps?.onKeyDown === 'function') {
+      onKeyDown = fiber.memoizedProps.onKeyDown;
+    }
+  });
+  if (!onKeyDown) throw new Error('textarea onKeyDown not found on fiber tree');
+  onKeyDown({
+    key,
+    shiftKey: false,
+    preventDefault: () => {},
+    nativeEvent: { isComposing: false, keyCode: 0 },
+  });
 }
 
 /** Drive the textarea's own onKeyDown, the path a second Enter takes. */
@@ -243,6 +324,62 @@ beforeAll(async () => {
     uploadModule.useCloudAgentAttachmentUpload as unknown as jest.Mock<
       (options: unknown) => UseCloudAgentAttachmentUploadReturn
     >;
+});
+
+describe('CloudComposer slash-command combobox', () => {
+  it('links the combobox to the active option and clears it on dismiss', () => {
+    mockedUseCloudAgentAttachmentUpload.mockReturnValue(buildMockUpload());
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+    try {
+      act(() => {
+        root.render(
+          createElement(ChatInput, {
+            onSend: jest.fn(async () => true),
+            attachmentUploadOptions: { messageUuid: 'test-message-uuid' },
+            slashCommands: [
+              { trigger: 'help', label: 'Help', description: 'Show help', expansion: '' },
+              { trigger: 'review', label: 'Review', description: 'Review code', expansion: '' },
+            ],
+          })
+        );
+      });
+      act(() => setTextareaValue(dom.container, '/'));
+
+      const textarea = dom.container.querySelector('textarea');
+      if (!textarea) throw new Error('textarea missing');
+      expect(textarea.getAttribute('role')).toBe('combobox');
+      expect(textarea.getAttribute('aria-expanded')).toBe('true');
+      expect(textarea.getAttribute('aria-autocomplete')).toBe('list');
+
+      const listboxId = textarea.getAttribute('aria-controls');
+      expect(listboxId).toBeTruthy();
+      const activeId = textarea.getAttribute('aria-activedescendant');
+      expect(activeId).toBe(`${listboxId}-option-0`);
+
+      const document = dom.container.ownerDocument;
+      const listbox = document.getElementById(listboxId!);
+      expect(listbox?.getAttribute('role')).toBe('listbox');
+      const activeOption = document.getElementById(activeId!);
+      expect(activeOption?.getAttribute('role')).toBe('option');
+      expect(activeOption?.getAttribute('aria-selected')).toBe('true');
+      expect(activeOption?.textContent).toContain('/help');
+
+      act(() => pressKey(dom.container, 'ArrowDown'));
+      expect(textarea.getAttribute('aria-activedescendant')).toBe(`${listboxId}-option-1`);
+      expect(document.getElementById(activeId!)?.getAttribute('aria-selected')).toBe('false');
+      expect(document.getElementById(`${listboxId}-option-1`)?.getAttribute('aria-selected')).toBe(
+        'true'
+      );
+
+      act(() => pressKey(dom.container, 'Escape'));
+      expect(textarea.getAttribute('aria-expanded')).toBe('false');
+      expect(textarea.hasAttribute('aria-activedescendant')).toBe(false);
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+    }
+  });
 });
 
 describe('ChatInput finalize failure', () => {

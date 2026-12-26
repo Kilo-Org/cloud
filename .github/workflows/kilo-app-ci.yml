@@ -287,7 +287,9 @@ jobs:
           # The probe, its inputs and the selector are explicit families: a
           # change there runs the full suite with trpc_only=false, so an edited
           # gate cannot supply its own skip verdict.
-          if grep -Eq '^apps/mobile/|^packages/app-shared/|^packages/event-service/|^packages/notifications/|^packages/cloud-agent-sdk/|^pnpm-lock\.yaml$|^\.github/workflows/kilo-app-ci\.yml$|^\.github/workflows/ci\.yml$|^scripts/stacked-ci\.test\.mjs$|^scripts/ci/trpc-program-probe\.mjs$|^scripts/ci/trpc-program-probe\.test\.mjs$|^scripts/trpc-declaration-key\.mjs$|^scripts/build-key-inputs\.mjs$|^scripts/affected-workspaces\.mjs$|^scripts/ci-wiring-suites\.mjs$|^\.github/actions/trpc-declarations/' <<< "$changed"; then
+          # Install hooks and manifest scripts run before the probe in the same job.
+          if grep -Eq '^apps/mobile/|^packages/app-shared/|^packages/event-service/|^packages/notifications/|^packages/cloud-agent-sdk/|^pnpm-lock\.yaml$|^\.github/workflows/kilo-app-ci\.yml$|^\.github/workflows/ci\.yml$|^scripts/stacked-ci\.test\.mjs$|^scripts/ci/trpc-program-probe\.mjs$|^scripts/ci/trpc-program-probe\.test\.mjs$|^scripts/trpc-declaration-key\.mjs$|^scripts/build-key-inputs\.mjs$|^scripts/affected-workspaces\.mjs$|^scripts/ci-wiring-suites\.mjs$|^scripts/validate\.mjs$|^\.github/actions/trpc-declarations/' <<< "$changed" ||
+             grep -Eq '^scripts/check-pnpm\.mjs$|^scripts/prepare\.sh$|(^|/)package\.json$|^patches/|^\.pnpmfile\.cjs$|^pnpm-workspace\.yaml$|^\.npmrc$' <<< "$changed"; then
             echo "mobile=true" >> "$GITHUB_OUTPUT"
             echo "trpc_only=false" >> "$GITHUB_OUTPUT"
           # The app also reads every workspace it depends on, directly or

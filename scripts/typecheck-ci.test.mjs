@@ -1068,6 +1068,8 @@ test('the required mobile test check passes skips and rejects failures', t => {
   const step = workflows['kilo-app-ci.yml'].jobs['mobile-test-result'].steps.find(
     step => step.name === 'Check test results'
   );
+  assert.equal(step.env.TRPC_ONLY, '${{ needs.mobile-changes.outputs.trpc_only }}');
+  assert.equal(step.env.TYPES_CHANGED, '${{ needs.prepare-trpc.outputs.types_changed }}');
   const aggregate = (results, extra = {}) =>
     spawnSync('bash', ['-c', step.run], {
       encoding: 'utf8',
@@ -1535,6 +1537,16 @@ test('the tRPC declarations action probes first only when a base is provided', (
   assert.ok(probe, 'the probe step exists');
   assert.equal(probe.if, "inputs.probe-base != ''");
   assert.equal(probe.env.TRPC_PROBE_BASE, '${{ inputs.probe-base }}');
+  const fetchBase = steps.find(step => step.name === 'Fetch missing tRPC probe base');
+  assert.ok(fetchBase && steps.indexOf(fetchBase) < steps.indexOf(probe));
+  assert.equal(fetchBase.if, "inputs.probe-base != ''");
+  assert.equal(fetchBase.env.base, '${{ inputs.probe-base }}');
+  assert.ok(!fetchBase.run.includes('${{'));
+  assert.equal(
+    fetchBase.run.trim(),
+    'git cat-file -e "${base}^{commit}" 2>/dev/null ||\n' +
+      '  git fetch --no-tags --filter=blob:none --depth=1 origin "$base" 2>/dev/null || true'
+  );
   assert.equal(probe.run, 'node scripts/ci/trpc-program-probe.mjs >> "$GITHUB_OUTPUT"');
   const key = steps.find(step => step.name === 'Hash tRPC declaration inputs');
   const cache = steps.find(step => step.name === 'Restore tRPC declarations');

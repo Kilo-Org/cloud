@@ -37,6 +37,14 @@ const mobilePathFragments = [
   /scripts\/build-key-inputs\\?\.mjs/,
   /scripts\/affected-workspaces\\?\.mjs/,
   /scripts\/ci-wiring-suites\\?\.mjs/,
+  /scripts\/validate\\?\.mjs/,
+  /scripts\/check-pnpm\\?\.mjs/,
+  /scripts\/prepare\\?\.sh/,
+  /package\\?\.json/,
+  /patches\//,
+  /\.pnpmfile\\?\.cjs/,
+  /pnpm-workspace\\?\.yaml/,
+  /\.npmrc/,
   /\.github\/actions\/trpc-declarations\//,
 ];
 
@@ -614,6 +622,16 @@ test('gate implementation paths force the full mobile suite', () => {
     'scripts/affected-workspaces.mjs',
     'scripts/ci-wiring-suites.mjs',
     '.github/actions/trpc-declarations/action.yml',
+    'scripts/check-pnpm.mjs',
+    'scripts/prepare.sh',
+    'scripts/validate.mjs',
+    'package.json',
+    'apps/web/package.json',
+    'packages/example/nested/package.json',
+    'patches/example.patch',
+    '.pnpmfile.cjs',
+    'pnpm-workspace.yaml',
+    '.npmrc',
   ];
   const selection = JSON.stringify({
     full: false,

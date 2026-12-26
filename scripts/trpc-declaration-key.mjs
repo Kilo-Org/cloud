@@ -11,13 +11,19 @@ import { execFileSync } from 'node:child_process';
 import { relative, resolve } from 'node:path';
 
 import { buildKeyInput } from './build-key-inputs.mjs';
+import { isMainModule } from './validate.mjs';
 
 export function declarationListing(root = process.cwd()) {
   const trpc = resolve(root, 'packages/trpc');
   const listed = execFileSync(
     resolve(root, 'node_modules/.bin/tsgo'),
     ['-p', 'tsconfig.build.json', '--listFilesOnly'],
-    { cwd: trpc, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }
+    {
+      cwd: trpc,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+    }
   )
     .split('\n')
     .map(line => line.trim())
@@ -41,8 +47,14 @@ function main() {
     'scripts/trpc-declaration-key.mjs',
     'scripts/build-key-inputs.mjs',
   ]);
-  for (const path of declarationListing(root)) files.add(path);
+  try {
+    for (const path of declarationListing(root)) files.add(path);
+  } catch {
+    console.error('Failed to list tRPC declaration inputs');
+    process.exitCode = 1;
+    return;
+  }
   console.log(`key=${buildKeyInput(root, 'packages/trpc', files)}`);
 }
 
-if (import.meta.main) main();
+if (isMainModule(import.meta.url, process.argv[1])) main();

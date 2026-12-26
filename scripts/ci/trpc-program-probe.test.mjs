@@ -166,7 +166,30 @@ function runCliFixture(t, change) {
   return spawnSync(process.execPath, [script], {
     cwd: dir,
     encoding: 'utf8',
-    env: { ...process.env, TRPC_PROBE_BASE: base },
+    env: {
+      ...process.env,
+      TRPC_PROBE_BASE: base,
+      PATH: `${dir}/node_modules/.bin:${process.env.PATH}`,
+    },
+  });
+}
+
+for (const [command, reason] of [
+  ['git', 'git_diff_failed'],
+  ['tsgo', 'listing_failed'],
+]) {
+  test(`the CLI suppresses stderr from a failing ${command}`, t => {
+    const result = runCliFixture(t, ({ write }) => {
+      write('apps/web/src/panel.tsx', 'export const panel = 2;\n');
+      write(
+        `node_modules/.bin/${command}`,
+        '#!/bin/sh\necho "::error::child" >&2\nexit 1\n',
+        0o755
+      );
+    });
+    assert.equal(result.status, 0);
+    assert.equal(result.stdout.trim(), 'types_changed=true');
+    assert.equal(result.stderr.trim(), `::warning::trpc program probe: reason=${reason} changed=0`);
   });
 }
 

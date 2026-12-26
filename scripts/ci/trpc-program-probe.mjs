@@ -11,6 +11,7 @@ import { execFileSync } from 'node:child_process';
 
 import { workspaceDirs } from '../affected-workspaces.mjs';
 import { declarationListing } from '../trpc-declaration-key.mjs';
+import { isMainModule } from '../validate.mjs';
 
 const ENTRY_SOURCES = ['packages/trpc/src/index.ts', 'packages/trpc/src/mobile.ts'];
 const SOURCE_SUFFIX = /\.tsx?$/;
@@ -144,6 +145,7 @@ export function runProbe({ base, root = process.cwd() } = {}) {
   try {
     records = execFileSync('git', ['diff', '--name-status', '--no-renames', '-z', base, 'HEAD'], {
       cwd: root,
+      stdio: ['ignore', 'pipe', 'pipe'],
       encoding: 'utf8',
       maxBuffer: 64 * 1024 * 1024,
     });
@@ -186,4 +188,4 @@ function main() {
   console.log(`types_changed=${result.types_changed}`);
 }
 
-if (import.meta.main) main();
+if (isMainModule(import.meta.url, process.argv[1])) main();

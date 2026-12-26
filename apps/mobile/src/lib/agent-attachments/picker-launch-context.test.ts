@@ -1,5 +1,8 @@
+/* eslint-disable max-lines -- one in-memory SecureStore harness covers launch, legacy migration, and restore eligibility interleavings. */
 import * as SecureStore from 'expo-secure-store';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { deleteAccountMetadata } from '@/lib/auth/account-metadata-write';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   clearPickerLaunchContext,
   clearPickerRestoreRecord,
@@ -148,6 +151,37 @@ describe('picker launch context', () => {
     });
     await expect(clearPickerLaunchContext()).resolves.toBeUndefined();
   });
+
+  it('leaves a newer launch pending when a late clear belongs to the older launch', async () => {
+    await writePickerLaunchRecords(context);
+    const fresh = { ...context, sessionId: 'session-2', launchedAt: context.launchedAt + 1 };
+    await writePickerLaunchRecords(fresh);
+
+    await clearPickerRestoreRecord(context);
+
+    expect(store.get(PICKER_LAUNCH_CONTEXT_KEY)).toBe(pending(fresh));
+    expect(await consumePickerRestoreRecord()).toEqual(fresh);
+    await settle();
+  });
+
+  it('orders a concurrent launch write behind an in-flight clear', async () => {
+    store.set(PICKER_LAUNCH_CONTEXT_KEY, pending());
+    const gate = deferred();
+    vi.mocked(SecureStore.setItemAsync).mockImplementationOnce(async (_key, value) => {
+      await gate.promise;
+      store.set(PICKER_LAUNCH_CONTEXT_KEY, value);
+    });
+    const clearing = clearPickerRestoreRecord(context);
+    await settle();
+    const fresh = { ...context, sessionId: 'session-2', launchedAt: context.launchedAt + 1 };
+    const writing = writePickerLaunchRecords(fresh);
+    await settle();
+    expect(vi.mocked(SecureStore.setItemAsync)).toHaveBeenCalledTimes(1);
+    gate.resolve();
+    await Promise.all([clearing, writing]);
+    await settle();
+    expect(store.get(PICKER_LAUNCH_CONTEXT_KEY)).toBe(pending(fresh));
+  });
 });
 describe('legacy fallback', () => {
   it('reads and consumes a legacy restore record when no canonical record exists', async () => {
@@ -182,6 +216,32 @@ describe('legacy fallback', () => {
     expect(await consumePickerRestoreRecord()).toBeNull();
     expect(store.has(PICKER_RESTORE_RECORD_KEY)).toBe(false);
     expect(store.get(PICKER_LAUNCH_CONTEXT_KEY)).toBe(consumed());
+  });
+
+  it('returns the pending legacy context instead of a stale canonical context', async () => {
+    const stale = { ...context, sessionId: 'stale-session', launchedAt: context.launchedAt - 1 };
+    const newer = { ...context, sessionId: 'new-session' };
+    store.set(PICKER_LAUNCH_CONTEXT_KEY, JSON.stringify(stale));
+    store.set(PICKER_RESTORE_RECORD_KEY, JSON.stringify(newer));
+
+    expect(await consumePickerRestoreRecord()).toEqual(newer);
+    await settle();
+    expect(store.has(PICKER_RESTORE_RECORD_KEY)).toBe(false);
+    expect(store.get(PICKER_LAUNCH_CONTEXT_KEY)).toBe(consumed(newer));
+    expect(await consumePickerRestoreRecord()).toBeNull();
+  });
+
+  it('returns the newer canonical context when the legacy copy is stale', async () => {
+    const stale = { ...context, sessionId: 'stale-session', launchedAt: context.launchedAt - 1 };
+    const newer = { ...context, sessionId: 'new-session' };
+    store.set(PICKER_LAUNCH_CONTEXT_KEY, JSON.stringify(newer));
+    store.set(PICKER_RESTORE_RECORD_KEY, JSON.stringify(stale));
+
+    expect(await consumePickerRestoreRecord()).toEqual(newer);
+    await settle();
+    expect(store.has(PICKER_RESTORE_RECORD_KEY)).toBe(false);
+    expect(store.get(PICKER_LAUNCH_CONTEXT_KEY)).toBe(consumed(newer));
+    expect(await consumePickerRestoreRecord()).toBeNull();
   });
 });
 describe('consumePickerRestoreRecord', () => {
@@ -296,5 +356,54 @@ describe('consumePickerRestoreRecord', () => {
     await pendingWrite;
     await settle();
     expect(store.get(PICKER_LAUNCH_CONTEXT_KEY)).toBe(pending(fresh));
+  });
+
+  it('does not resurrect a consumed context after sign-out clears the launch key', async () => {
+    store.set(PICKER_LAUNCH_CONTEXT_KEY, pending());
+    const gate = deferred();
+    vi.mocked(SecureStore.setItemAsync).mockImplementationOnce(async (_key, value) => {
+      await gate.promise;
+      store.set(PICKER_LAUNCH_CONTEXT_KEY, value);
+    });
+    expect(await consumePickerRestoreRecord()).toEqual(context);
+    await settle();
+    bumpAuthEpoch();
+    const deletion = deleteAccountMetadata(PICKER_LAUNCH_CONTEXT_KEY);
+    gate.resolve();
+    await deletion;
+    await settle();
+    expect(store.has(PICKER_LAUNCH_CONTEXT_KEY)).toBe(false);
+  });
+
+  it('fences a queued clear by the auth epoch captured when it was called', async () => {
+    store.set(PICKER_LAUNCH_CONTEXT_KEY, pending());
+    const gate = deferred();
+    vi.mocked(SecureStore.setItemAsync).mockImplementationOnce(async () => {
+      await gate.promise;
+    });
+    expect(await consumePickerRestoreRecord()).toEqual(context);
+    await settle();
+    const clearing = clearPickerRestoreRecord(context);
+    await settle();
+    bumpAuthEpoch();
+    gate.resolve();
+    await clearing;
+    await settle();
+    expect(store.get(PICKER_LAUNCH_CONTEXT_KEY)).toBe(pending());
+  });
+
+  it('fences a queued mark by the auth epoch captured when it was called', async () => {
+    store.set(PICKER_RESTORE_RECORD_KEY, JSON.stringify(context));
+    const gate = deferred();
+    vi.mocked(SecureStore.deleteItemAsync).mockImplementationOnce(async () => {
+      await gate.promise;
+    });
+    expect(await consumePickerRestoreRecord()).toEqual(context);
+    store.set(PICKER_LAUNCH_CONTEXT_KEY, pending());
+    expect(await consumePickerRestoreRecord()).toEqual(context);
+    bumpAuthEpoch();
+    gate.resolve();
+    await settle();
+    expect(store.get(PICKER_LAUNCH_CONTEXT_KEY)).toBe(pending());
   });
 });

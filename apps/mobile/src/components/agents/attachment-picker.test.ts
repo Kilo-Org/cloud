@@ -547,6 +547,8 @@ describe('agent picture picker', () => {
   });
 
   it('records the picture surface so Android recovery can match the result', async () => {
+    vi.mocked(SecureStore.setItemAsync).mockClear();
+    vi.mocked(SecureStore.deleteItemAsync).mockClear();
     vi.mocked(ImagePicker.requestCameraPermissionsAsync).mockResolvedValueOnce(
       grantedCameraPermission()
     );

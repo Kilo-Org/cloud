@@ -1,4 +1,6 @@
 import * as SecureStore from '@/lib/auth/secure-store';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { chainSave } from '@/lib/hooks/save-chain';
 import * as z from 'zod';
 
 import { PICKER_LAUNCH_CONTEXT_KEY, PICKER_RESTORE_RECORD_KEY } from '@/lib/storage-keys';
@@ -74,6 +76,16 @@ function parseStoredRecord(raw: string | null): StoredPickerLaunchRecord | null 
   }
 }
 
+function isSameLaunchContext(a: PickerLaunchContext, b: PickerLaunchContext): boolean {
+  return (
+    a.userId === b.userId &&
+    a.surface === b.surface &&
+    a.sessionId === b.sessionId &&
+    a.organizationId === b.organizationId &&
+    a.launchedAt === b.launchedAt
+  );
+}
+
 async function readLegacyPickerLaunchContext(): Promise<PickerLaunchContext | null> {
   try {
     const raw = await SecureStore.getItemAsync(PICKER_RESTORE_RECORD_KEY);
@@ -87,24 +99,32 @@ async function readLegacyPickerLaunchContext(): Promise<PickerLaunchContext | nu
  * Persist the launching composer + account once under the canonical key before
  * the picker opens. The stale legacy restore copy is cleaned up best-effort and
  * never blocks or duplicates the launch. Any background retirement of an older
- * restore record is awaited first so its write cannot land after this launch.
+ * restore record is awaited first so its write cannot land after this launch,
+ * and the canonical write shares the per-key chain used by sign-out deletes so
+ * it cannot outlive an account clear.
  */
 export async function writePickerLaunchRecords(context: PickerLaunchContext): Promise<void> {
+  const epoch = currentAuthEpoch();
   if (pendingRestoreRecordRetirement !== null) {
     await waitForPendingRestoreRecordRetirement();
   }
-  await SecureStore.setItemAsync(
-    PICKER_LAUNCH_CONTEXT_KEY,
-    JSON.stringify({ ...context, restorePending: true })
-  );
+  await chainSave(PICKER_LAUNCH_CONTEXT_KEY, async () => {
+    if (!isCurrentAuthEpoch(epoch)) {
+      return;
+    }
+    await SecureStore.setItemAsync(
+      PICKER_LAUNCH_CONTEXT_KEY,
+      JSON.stringify({ ...context, restorePending: true })
+    );
+  });
   void clearLegacyPickerRestoreRecord();
 }
 
 async function clearLegacyPickerRestoreRecord(): Promise<void> {
   try {
-    await SecureStore.deleteItemAsync(PICKER_RESTORE_RECORD_KEY);
+    await deleteKey(PICKER_RESTORE_RECORD_KEY);
   } catch {
-    // Best effort: the legacy key is never written again.
+    // Best effort: the legacy key is never written again; the TTL retires it.
   }
 }
 
@@ -127,18 +147,9 @@ export async function readPickerLaunchContext(): Promise<PickerLaunchContext | n
 
 /** Remove the stored context once it has been consumed or discarded. */
 export async function clearPickerLaunchContext(): Promise<void> {
-  if (pendingRestoreRecordRetirement !== null) {
-    await waitForPendingRestoreRecordRetirement();
-  }
-  const results = await Promise.allSettled([
-    SecureStore.deleteItemAsync(PICKER_LAUNCH_CONTEXT_KEY),
-    SecureStore.deleteItemAsync(PICKER_RESTORE_RECORD_KEY),
-  ]);
-  for (const result of results) {
-    if (result.status === 'rejected') {
-      throw result.reason;
-    }
-  }
+  await retireOrThrow(() =>
+    allSettledOrThrow([deleteKey(PICKER_LAUNCH_CONTEXT_KEY), deleteKey(PICKER_RESTORE_RECORD_KEY)])
+  );
 }
 
 /**
@@ -177,13 +188,24 @@ export async function consumePickerRestoreRecord(): Promise<PickerLaunchContext 
       if (legacyRaw === null) {
         return null;
       }
-      if (parseStoredRecord(legacyRaw) === null) {
+      const legacyRecord = parseStoredRecord(legacyRaw);
+      if (legacyRecord === null) {
         startRetireLegacyPickerRestoreRecord();
         return null;
       }
-      startMarkPickerRestoreConsumed(canonicalRaw);
+      // Pre-upgrade writes stored the two keys independently, so a failed
+      // write can leave one key stale beside the other. The legacy record is
+      // what established restore eligibility, but prefer whichever context was
+      // launched more recently (ties keep the legacy record) so an interrupted
+      // pre-upgrade write can never reopen a stale composer.
+      const pendingContext =
+        legacyRecord.context.launchedAt >= record.context.launchedAt
+          ? legacyRecord.context
+          : record.context;
+      const sameContext = isSameLaunchContext(pendingContext, record.context);
+      startMarkPickerRestoreConsumed(canonicalRaw, sameContext ? undefined : pendingContext);
       startRetireLegacyPickerRestoreRecord();
-      return record.context;
+      return pendingContext;
     }
     startMarkPickerRestoreConsumed(canonicalRaw);
     return record.context;
@@ -207,36 +229,55 @@ export async function consumePickerRestoreRecord(): Promise<PickerLaunchContext 
  * can wait for it instead of racing the write and losing or downgrading the
  * fresh launch.
  */
-type PendingRestoreRecordRetirement = { promise: Promise<void> };
+type PendingRestoreRecordRetirement = { promise: Promise<unknown> };
+type RestoreRetirementOutcome = { failed: false } | { failed: true; error: unknown };
 
 let pendingRestoreRecordRetirement: PendingRestoreRecordRetirement | null = null;
 let inFlightCanonicalConsumption: string | null = null;
 
-function scheduleRestoreRetirement(operation: () => Promise<void>): void {
+function scheduleRestoreRetirement(
+  operation: () => Promise<void>
+): Promise<RestoreRetirementOutcome> {
   const previousRetirement = pendingRestoreRecordRetirement?.promise ?? null;
   const pending: PendingRestoreRecordRetirement = { promise: Promise.resolve() };
   pendingRestoreRecordRetirement = pending;
-  const run = async (): Promise<void> => {
+  const outcome = (async (): Promise<RestoreRetirementOutcome> => {
     if (previousRetirement !== null) {
       await previousRetirement;
     }
     try {
       await operation();
-    } catch {
-      // Best effort: the TTL retires a record that could not be updated.
+      return { failed: false };
+    } catch (error) {
+      return { failed: true, error };
+    } finally {
+      if (pendingRestoreRecordRetirement === pending) {
+        pendingRestoreRecordRetirement = null;
+      }
     }
-    if (pendingRestoreRecordRetirement === pending) {
-      pendingRestoreRecordRetirement = null;
-    }
-  };
-  pending.promise = run();
+  })();
+  pending.promise = outcome;
+  return outcome;
 }
 
-function startMarkPickerRestoreConsumed(rawSnapshot: string): void {
+function startMarkPickerRestoreConsumed(
+  rawSnapshot: string,
+  replacementContext?: PickerLaunchContext
+): void {
+  const epoch = currentAuthEpoch();
   inFlightCanonicalConsumption = rawSnapshot;
-  scheduleRestoreRetirement(async () => {
+  void scheduleRestoreRetirement(async () => {
     try {
-      await markPickerRestoreConsumed(rawSnapshot);
+      await updateCanonicalRecord(epoch, (record, raw) => {
+        if (raw !== rawSnapshot) {
+          return null;
+        }
+        const context = replacementContext ?? record.context;
+        if (record.restorePending === false && isSameLaunchContext(record.context, context)) {
+          return null;
+        }
+        return context;
+      });
     } finally {
       if (inFlightCanonicalConsumption === rawSnapshot) {
         inFlightCanonicalConsumption = null;
@@ -246,27 +287,42 @@ function startMarkPickerRestoreConsumed(rawSnapshot: string): void {
 }
 
 function startRetireLegacyPickerRestoreRecord(): void {
-  scheduleRestoreRetirement(async () => {
-    try {
-      await SecureStore.deleteItemAsync(PICKER_RESTORE_RECORD_KEY);
-    } catch {
-      // Best effort: the TTL retires a record that could not be deleted.
-    }
-  });
+  void scheduleRestoreRetirement(clearLegacyPickerRestoreRecord);
 }
 
 function startRetireMalformedCanonicalRecord(rawSnapshot: string): void {
-  scheduleRestoreRetirement(async () => {
+  void scheduleRestoreRetirement(async () => {
     try {
-      const currentRaw = await SecureStore.getItemAsync(PICKER_LAUNCH_CONTEXT_KEY);
-      if (currentRaw !== rawSnapshot) {
-        return;
-      }
-      await SecureStore.deleteItemAsync(PICKER_LAUNCH_CONTEXT_KEY);
+      await chainSave(PICKER_LAUNCH_CONTEXT_KEY, async () => {
+        const currentRaw = await SecureStore.getItemAsync(PICKER_LAUNCH_CONTEXT_KEY);
+        if (currentRaw !== rawSnapshot) {
+          return;
+        }
+        await SecureStore.deleteItemAsync(PICKER_LAUNCH_CONTEXT_KEY);
+      });
     } catch {
       // Best effort: a malformed record stays inert until overwritten or cleared.
     }
   });
+}
+
+function deleteKey(key: string): Promise<void> {
+  return chainSave(key, () => SecureStore.deleteItemAsync(key));
+}
+
+async function allSettledOrThrow(promises: Promise<unknown>[]): Promise<void> {
+  const results = await Promise.allSettled(promises);
+  const failed = results.find(result => result.status === 'rejected');
+  if (failed?.status === 'rejected') {
+    throw failed.reason;
+  }
+}
+
+async function retireOrThrow(operation: () => Promise<void>): Promise<void> {
+  const outcome = await scheduleRestoreRetirement(operation);
+  if (outcome.failed) {
+    throw outcome.error;
+  }
 }
 
 async function waitForPendingRestoreRecordRetirement(): Promise<void> {
@@ -280,47 +336,64 @@ async function waitForPendingRestoreRecordRetirement(): Promise<void> {
 
 /**
  * Clear restore eligibility in place, but only if the record is still the one
- * that was consumed: a newer launch must never be erased or downgraded.
+ * that was consumed: a newer launch must never be erased or downgraded. The
+ * read and write run inside the canonical key's chain slot, fenced by an
+ * epoch captured before scheduling so a sign-out cannot be resurrected.
  */
-async function markPickerRestoreConsumed(rawSnapshot: string): Promise<void> {
-  const currentRaw = await SecureStore.getItemAsync(PICKER_LAUNCH_CONTEXT_KEY);
-  if (currentRaw !== rawSnapshot) {
-    return;
-  }
-  const record = parseStoredRecord(currentRaw);
-  if (record === null || record.restorePending === false) {
-    return;
-  }
-  await SecureStore.setItemAsync(
-    PICKER_LAUNCH_CONTEXT_KEY,
-    JSON.stringify({ ...record.context, restorePending: false })
-  );
+async function updateCanonicalRecord(
+  epoch: number,
+  nextContext: (record: StoredPickerLaunchRecord, raw: string) => PickerLaunchContext | null
+): Promise<void> {
+  await chainSave(PICKER_LAUNCH_CONTEXT_KEY, async () => {
+    if (!isCurrentAuthEpoch(epoch)) {
+      return;
+    }
+    const raw = await SecureStore.getItemAsync(PICKER_LAUNCH_CONTEXT_KEY);
+    const record = parseStoredRecord(raw);
+    if (raw === null || record === null) {
+      return;
+    }
+    const next = nextContext(record, raw);
+    if (next === null) {
+      return;
+    }
+    await SecureStore.setItemAsync(
+      PICKER_LAUNCH_CONTEXT_KEY,
+      JSON.stringify({ ...next, restorePending: false })
+    );
+  });
 }
 
 /**
  * Clear restore eligibility for the composer once the app decided what to do
  * with the launch, leaving the launch context available for pending-result
- * recovery. Any legacy restore record is deleted.
+ * recovery. Any legacy restore record is deleted. When the launching context is
+ * supplied, only that launch's eligibility is cleared so a newer launch that
+ * started while this one was finishing keeps its pending restore.
  */
-export async function clearPickerRestoreRecord(): Promise<void> {
-  if (pendingRestoreRecordRetirement !== null) {
-    await waitForPendingRestoreRecordRetirement();
-  }
-  const results = await Promise.allSettled([
-    clearCanonicalRestoreEligibility(),
-    SecureStore.deleteItemAsync(PICKER_RESTORE_RECORD_KEY),
-  ]);
-  for (const result of results) {
-    if (result.status === 'rejected') {
-      throw result.reason;
-    }
-  }
+export async function clearPickerRestoreRecord(
+  expectedContext?: PickerLaunchContext
+): Promise<void> {
+  const epoch = currentAuthEpoch();
+  await retireOrThrow(() =>
+    allSettledOrThrow([
+      clearCanonicalRestoreEligibility(epoch, expectedContext),
+      deleteKey(PICKER_RESTORE_RECORD_KEY),
+    ])
+  );
 }
 
-async function clearCanonicalRestoreEligibility(): Promise<void> {
-  const raw = await SecureStore.getItemAsync(PICKER_LAUNCH_CONTEXT_KEY);
-  if (raw === null) {
-    return;
-  }
-  await markPickerRestoreConsumed(raw);
+async function clearCanonicalRestoreEligibility(
+  epoch: number,
+  expectedContext?: PickerLaunchContext
+): Promise<void> {
+  await updateCanonicalRecord(epoch, record => {
+    if (record.restorePending === false) {
+      return null;
+    }
+    if (expectedContext !== undefined && !isSameLaunchContext(record.context, expectedContext)) {
+      return null;
+    }
+    return record.context;
+  });
 }

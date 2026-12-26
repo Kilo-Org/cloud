@@ -10936,6 +10936,7 @@
           "anyOf": [
             {
               "type": "string",
+              "minLength": 1,
               "maxLength": 100
             },
             {
@@ -10944,6 +10945,7 @@
               "type": "array",
               "items": {
                 "type": "string",
+                "minLength": 1,
                 "maxLength": 100
               }
             }
@@ -10968,6 +10970,23 @@
               "type": "null"
             }
           ]
+        },
+        "gitUrl": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 2048
+            },
+            {
+              "minItems": 1,
+              "maxItems": 100,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 2048
+              }
+            }
+          ]
         }
       }
     },
@@ -10978,9 +10997,10 @@
       "limit",
       "createdonplatform",
       "orderby",
-      "organizationid"
+      "organizationid",
+      "giturl"
     ],
-    "searchBlob": "cliSessions.list List a user's CLI/kilo sessions with pagination, filtering by creation platform or organization, and sorting by created or updated date. clisessions list cursor limit createdonplatform orderby organizationid cursor limit createdOnPlatform orderBy organizationId"
+    "searchBlob": "cliSessions.list List a user's CLI/kilo sessions with pagination, filtering by creation platform or organization, and sorting by created or updated date. clisessions list cursor limit createdonplatform orderby organizationid giturl cursor limit createdOnPlatform orderBy organizationId gitUrl"
   },
   "cliSessions.search": {
     "path": "cliSessions.search",
@@ -11011,6 +11031,7 @@
           "anyOf": [
             {
               "type": "string",
+              "minLength": 1,
               "maxLength": 100
             },
             {
@@ -11019,6 +11040,7 @@
               "type": "array",
               "items": {
                 "type": "string",
+                "minLength": 1,
                 "maxLength": 100
               }
             }
@@ -11035,6 +11057,23 @@
               "type": "null"
             }
           ]
+        },
+        "gitUrl": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 2048
+            },
+            {
+              "minItems": 1,
+              "maxItems": 100,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 2048
+              }
+            }
+          ]
         }
       },
       "required": [
@@ -11048,9 +11087,10 @@
       "limit",
       "offset",
       "createdonplatform",
-      "organizationid"
+      "organizationid",
+      "giturl"
     ],
-    "searchBlob": "cliSessions.search Search a user's CLI sessions by title or session id with full-text style matching, pagination, and total result count. clisessions search search_string limit offset createdonplatform organizationid search_string limit offset createdOnPlatform organizationId"
+    "searchBlob": "cliSessions.search Search a user's CLI sessions by title or session id with full-text style matching, pagination, and total result count. clisessions search search_string limit offset createdonplatform organizationid giturl search_string limit offset createdOnPlatform organizationId gitUrl"
   },
   "cliSessions.share": {
     "path": "cliSessions.share",
@@ -12414,7 +12454,7 @@
         },
         "offset": {
           "default": 0,
-          "type": "number",
+          "type": "integer",
           "minimum": 0,
           "maximum": 4000
         },

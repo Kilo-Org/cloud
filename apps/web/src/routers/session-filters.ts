@@ -111,11 +111,15 @@ export function createdOnPlatformMatches(
   return platforms.includes('other') && !(KNOWN_PLATFORMS as readonly string[]).includes(platform);
 }
 
-export function gitUrlMatchesFilter(
-  gitUrl: string | null,
+/**
+ * Builds a predicate over hosted candidate URLs, normalizing the filter once so
+ * per-candidate checks stay a single Set lookup. An absent filter matches all
+ * rows; a present filter rejects rows with no URL.
+ */
+export function createGitUrlMatcher(
   filter: string | string[] | undefined
-): boolean {
-  if (!filter) return true;
-  if (gitUrl === null) return false;
-  return gitUrlFilterValues(filter).includes(gitUrl);
+): (gitUrl: string | null) => boolean {
+  if (!filter) return () => true;
+  const urls = new Set(gitUrlFilterValues(filter));
+  return gitUrl => gitUrl !== null && urls.has(gitUrl);
 }

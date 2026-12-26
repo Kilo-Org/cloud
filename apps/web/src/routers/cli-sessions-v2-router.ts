@@ -126,9 +126,9 @@ import {
   createdOnPlatformCondition,
   createdOnPlatformFilter,
   createdOnPlatformMatches,
+  createGitUrlMatcher,
   gitUrlCondition,
   gitUrlFilter,
-  gitUrlMatchesFilter,
   sessionSearchOffsetSchema,
   sessionSearchStringSchema,
 } from './session-filters';
@@ -2798,6 +2798,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       } = input;
 
       const orderColumn = sessionOrderColumn(orderBy);
+      const matchesGitUrl = createGitUrlMatcher(gitUrl);
 
       const tenants = await resolveSessionTenants(ctx, organizationId);
       const whereConditions: SQL[] = [
@@ -2886,7 +2887,7 @@ export const cliSessionsV2Router = createTRPCRouter({
                 if (!createdOnPlatformMatches(summary.createdOnPlatform, createdOnPlatform)) {
                   return false;
                 }
-                if (!gitUrlMatchesFilter(candidate.gitUrl, gitUrl)) return false;
+                if (!matchesGitUrl(candidate.gitUrl)) return false;
                 const orderValue = hostedOrderValue(candidate, orderBy);
                 if (cursor !== undefined && orderValue >= cursor) return false;
                 if (
@@ -2954,6 +2955,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       } = input;
 
       const pageOffset = Math.min(cursor ?? offset, MAX_SEARCH_OFFSET);
+      const matchesGitUrl = createGitUrlMatcher(gitUrl);
 
       const orderColumn = sessionOrderColumn(orderBy);
 
@@ -3071,7 +3073,7 @@ export const cliSessionsV2Router = createTRPCRouter({
                 if (!createdOnPlatformMatches(summary.createdOnPlatform, createdOnPlatform)) {
                   return false;
                 }
-                if (!gitUrlMatchesFilter(candidate.gitUrl, gitUrl)) return false;
+                if (!matchesGitUrl(candidate.gitUrl)) return false;
                 return true;
               })
               .map(hostedSessionRow)

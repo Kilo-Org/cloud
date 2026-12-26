@@ -44,6 +44,7 @@ import {
   readTrpcErrorTopLevelCode,
   TrpcErrorClientDataSchema,
 } from '@kilocode/app-shared/control-plane';
+import { SUPPORT_GRANT_LOOKUP_FAILED_REASON } from '@kilocode/app-shared/organizations';
 import { securitySyncPreconditionForCode } from '@kilocode/app-shared/security-agent';
 import { classifyAuthResponse, isAuthTerminalRoute } from '@/lib/auth/auth-response-class';
 import { addTelemetryBreadcrumb, captureTelemetry } from '@/lib/telemetry/error-sink';
@@ -288,8 +289,6 @@ const HANDLED_FORBIDDEN_PROCEDURES: ReadonlySet<string> = new Set([
  * the caller's access. It stays reported on every procedure, allowlisted or
  * not; the other reasons are answers a caller renders like any refusal.
  */
-const SUPPORT_LOOKUP_FAILED_REASON = 'support_grant_lookup_failed';
-
 const PRECONDITION_FAILED_STATUS = 412;
 
 /**
@@ -355,7 +354,7 @@ function isExpectedStatus(status: number, trpc: TrpcErrorContext): boolean {
   if (status !== FORBIDDEN_STATUS) {
     return false;
   }
-  if (trpc.supportAccessReason === SUPPORT_LOOKUP_FAILED_REASON) {
+  if (trpc.supportAccessReason === SUPPORT_GRANT_LOOKUP_FAILED_REASON) {
     return false;
   }
   if (trpc.accountBlocked === true) {

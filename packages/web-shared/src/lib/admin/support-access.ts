@@ -8,7 +8,18 @@
  */
 
 import type { OrganizationRole } from '@kilocode/app-shared/organizations';
+import {
+  SUPPORT_GRANT_LOOKUP_FAILED_REASON,
+  type SupportAccessReason,
+} from '@kilocode/app-shared/organizations';
 import type { AdminAccessSurface } from '@kilocode/web-shared/lib/admin/privileged-access';
+
+export {
+  SUPPORT_ACCESS_REASONS,
+  SUPPORT_GRANT_LOOKUP_FAILED_REASON,
+  isSupportAccessReason,
+  type SupportAccessReason,
+} from '@kilocode/app-shared/organizations';
 
 export type SupportActionClass = 'support_read' | 'support_write';
 export type SupportSurface = AdminAccessSurface;
@@ -76,27 +87,6 @@ export type SupportDecision =
   | 'deny_never_list'
   | 'deny_actor_permission';
 
-export type SupportAccessReason =
-  | 'support_grant_required'
-  | 'support_grant_expired'
-  | 'support_grant_revoked'
-  | 'support_access_not_allowlisted'
-  | 'support_access_action_class'
-  | 'support_grant_lookup_failed';
-
-const SUPPORT_ACCESS_REASONS: readonly SupportAccessReason[] = [
-  'support_grant_required',
-  'support_grant_expired',
-  'support_grant_revoked',
-  'support_access_not_allowlisted',
-  'support_access_action_class',
-  'support_grant_lookup_failed',
-];
-
-export function isSupportAccessReason(value: unknown): value is SupportAccessReason {
-  return typeof value === 'string' && SUPPORT_ACCESS_REASONS.some(reason => reason === value);
-}
-
 export type SupportAccessDenialAction = 'request' | 'unavailable' | 'retry';
 
 /** What a denied platform admin can do next on the denied surface. */
@@ -108,7 +98,7 @@ export function supportAccessDenialAction(
     case 'support_grant_expired':
     case 'support_grant_revoked':
       return 'request';
-    case 'support_grant_lookup_failed':
+    case SUPPORT_GRANT_LOOKUP_FAILED_REASON:
       return 'retry';
     default:
       return 'unavailable';

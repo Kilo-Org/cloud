@@ -834,6 +834,7 @@ async function repositoryDefaultBranch(
     );
   }
   if (!response.ok) {
+    void response.body?.cancel().catch(() => undefined);
     if (response.status >= 500 || response.status === 429) {
       throw unavailable(
         'repository_default_branch_unavailable',

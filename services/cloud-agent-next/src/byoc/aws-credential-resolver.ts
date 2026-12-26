@@ -88,8 +88,14 @@ export async function fetchAwsByocConnection(
   } catch {
     throw lookupFailure('request');
   }
-  if (response.status === 404) throw new ByocAwsProviderError('byoc_credential_missing');
-  if (!response.ok) throw lookupFailure('response', { httpStatus: response.status });
+  if (response.status === 404) {
+    void response.body?.cancel().catch(() => undefined);
+    throw new ByocAwsProviderError('byoc_credential_missing');
+  }
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => undefined);
+    throw lookupFailure('response', { httpStatus: response.status });
+  }
   let connection: z.infer<typeof connectionSchema>;
   try {
     const parsed = connectionSchema.safeParse(JSON.parse(await readAwsResponse(response)));

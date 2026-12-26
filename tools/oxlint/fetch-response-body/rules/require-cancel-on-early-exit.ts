@@ -1,0 +1,636 @@
+import { defineRule } from '@oxlint/plugins';
+import type { ESTree, Scope, SourceCode, Variable } from '@oxlint/plugins';
+
+type Node = ESTree.Node;
+
+type Frame = {
+  node: Node;
+  records: FetchRecord[];
+  declarations: { name: string; block: Node }[];
+};
+
+type FetchRecord = {
+  name: string;
+  block: Node;
+  frame: Frame;
+  fetchStart: number;
+  catchHandlers: Node[];
+};
+
+type TryEntry = {
+  node: ESTree.TryStatement;
+  frame: Frame;
+};
+
+const BODY_METHODS = new Set(['json', 'text', 'arrayBuffer', 'bytes', 'blob', 'formData', 'clone']);
+
+const BODY_STREAM_METHODS = new Set(['cancel', 'getReader', 'pipeTo', 'pipeThrough', 'values']);
+
+const CONSUMING_HELPER_PATTERN = /(cancel|consume|discard|drain|read)/iu;
+
+const LOCAL_DEFINITION_TYPES = new Set([
+  'Variable',
+  'Parameter',
+  'FunctionName',
+  'ClassName',
+  'CatchClause',
+]);
+
+function isNode(value: unknown): value is Node {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { type?: unknown }).type === 'string'
+  );
+}
+
+function startOf(node: Node): number {
+  return (node as { start?: number }).start ?? 0;
+}
+
+function childNodes(node: Node): Node[] {
+  const children: Node[] = [];
+  for (const [key, value] of Object.entries(node)) {
+    if (key === 'parent' || key === 'range' || key === 'loc') continue;
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (isNode(item)) children.push(item);
+      }
+      continue;
+    }
+    if (isNode(value)) children.push(value);
+  }
+  return children;
+}
+
+function unwrap(expression: ESTree.Expression): ESTree.Expression {
+  let current = expression;
+  for (;;) {
+    switch (current.type) {
+      case 'ParenthesizedExpression':
+      case 'ChainExpression':
+        current = current.expression;
+        continue;
+      case 'TSAsExpression':
+      case 'TSTypeAssertion':
+      case 'TSNonNullExpression':
+      case 'TSSatisfiesExpression':
+        current = (current as { expression: ESTree.Expression }).expression;
+        continue;
+      default:
+        return current;
+    }
+  }
+}
+
+function memberPropertyName(member: ESTree.MemberExpression): string | null {
+  if (!member.computed) {
+    return member.property.type === 'Identifier' ? member.property.name : null;
+  }
+  return member.property.type === 'Literal' && typeof member.property.value === 'string'
+    ? member.property.value
+    : null;
+}
+
+function resolveVariable(
+  sourceCode: SourceCode,
+  identifier: ESTree.IdentifierReference
+): Variable | null {
+  let scope: Scope | null = sourceCode.getScope(identifier);
+  while (scope !== null) {
+    const variable = scope.set.get(identifier.name);
+    if (variable !== undefined) return variable;
+    scope = scope.upper;
+  }
+  return null;
+}
+
+function isLocallyDefined(sourceCode: SourceCode, identifier: ESTree.Identifier): boolean {
+  const variable = resolveVariable(sourceCode, identifier as unknown as ESTree.IdentifierReference);
+  if (variable === null) return false;
+  return variable.defs.some(definition =>
+    LOCAL_DEFINITION_TYPES.has((definition as { type: string }).type)
+  );
+}
+
+function isFetchCallee(sourceCode: SourceCode, expression: ESTree.Expression): boolean {
+  const target = unwrap(expression);
+  if (target.type === 'Identifier') {
+    if (target.name === 'fetch') return !isLocallyDefined(sourceCode, target);
+    if (target.name === 'fetchWithTimeout') return !isLocallyDefined(sourceCode, target);
+    return false;
+  }
+  if (target.type === 'MemberExpression') {
+    if (memberPropertyName(target) !== 'fetch') return false;
+    const object = unwrap(target.object as ESTree.Expression);
+    return object.type === 'Identifier' && object.name === 'globalThis';
+  }
+  return false;
+}
+
+function isFetchAwait(sourceCode: SourceCode, expression: ESTree.Expression): boolean {
+  const target = unwrap(expression);
+  if (target.type !== 'AwaitExpression') return false;
+  let argument = unwrap(target.argument);
+  for (;;) {
+    if (argument.type !== 'CallExpression') return false;
+    const callee = unwrap(argument.callee);
+    if (callee.type === 'MemberExpression') {
+      const property = memberPropertyName(callee);
+      if (property === 'catch' || property === 'then') {
+        argument = unwrap(callee.object as ESTree.Expression);
+        continue;
+      }
+    }
+    return isFetchCallee(sourceCode, argument.callee);
+  }
+}
+
+function isResponseRef(expression: ESTree.Expression, name: string): boolean {
+  const target = unwrap(expression);
+  if (target.type === 'Identifier') return target.name === name;
+  if (target.type === 'MemberExpression') {
+    return (
+      memberPropertyName(target) === 'body' &&
+      isResponseRef(target.object as ESTree.Expression, name)
+    );
+  }
+  return false;
+}
+
+function isResponseBodyRef(expression: ESTree.Expression, name: string): boolean {
+  const target = unwrap(expression);
+  return (
+    target.type === 'MemberExpression' &&
+    memberPropertyName(target) === 'body' &&
+    isResponseRef(target.object as ESTree.Expression, name)
+  );
+}
+
+function argumentConsumesResponse(
+  argument: ESTree.Expression | ESTree.SpreadElement,
+  name: string
+): boolean {
+  const expression = argument.type === 'SpreadElement' ? argument.argument : argument;
+  return isResponseRef(expression, name) || isResponseBodyRef(expression, name);
+}
+
+function isConsumeOrCancelCall(call: ESTree.CallExpression, name: string): boolean {
+  const callee = unwrap(call.callee);
+  if (callee.type === 'MemberExpression') {
+    const method = memberPropertyName(callee);
+    if (method === null) return false;
+    const object = callee.object as ESTree.Expression;
+    if (BODY_METHODS.has(method) && isResponseRef(object, name)) return true;
+    if (BODY_STREAM_METHODS.has(method) && isResponseBodyRef(object, name)) return true;
+    if (
+      CONSUMING_HELPER_PATTERN.test(method) &&
+      (isResponseRef(object, name) ||
+        isResponseBodyRef(object, name) ||
+        call.arguments.some(argument => argumentConsumesResponse(argument, name)))
+    ) {
+      return true;
+    }
+    return false;
+  }
+  if (callee.type === 'Identifier' && CONSUMING_HELPER_PATTERN.test(callee.name)) {
+    return call.arguments.some(argument => argumentConsumesResponse(argument, name));
+  }
+  return false;
+}
+
+function functionBoundary(node: Node): boolean {
+  return (
+    node.type === 'FunctionDeclaration' ||
+    node.type === 'FunctionExpression' ||
+    node.type === 'ArrowFunctionExpression'
+  );
+}
+
+function containsConsumeOrCancel(root: Node, name: string): boolean {
+  let found = false;
+  const visit = (node: Node) => {
+    if (found || !isNode(node)) return;
+    if (node !== root && functionBoundary(node)) return;
+    if (node.type === 'CallExpression' && isConsumeOrCancelCall(node, name)) {
+      found = true;
+      return;
+    }
+    for (const child of childNodes(node)) visit(child);
+  };
+  visit(root);
+  return found;
+}
+
+function guaranteedConsumeOrCancel(node: Node, name: string): boolean {
+  switch (node.type) {
+    case 'CallExpression': {
+      if (isConsumeOrCancelCall(node, name)) return true;
+      const callee = unwrap(node.callee);
+      if (callee.type === 'MemberExpression') {
+        if (guaranteedConsumeOrCancel(callee.object as Node, name)) return true;
+      } else if (guaranteedConsumeOrCancel(callee, name)) {
+        return true;
+      }
+      return node.arguments.some(argument => {
+        if (argument.type === 'SpreadElement') {
+          return guaranteedConsumeOrCancel(argument.argument, name);
+        }
+        return guaranteedConsumeOrCancel(argument, name);
+      });
+    }
+    case 'ChainExpression':
+    case 'ParenthesizedExpression':
+      return guaranteedConsumeOrCancel(node.expression, name);
+    case 'AwaitExpression':
+      return guaranteedConsumeOrCancel(node.argument, name);
+    case 'UnaryExpression':
+      return node.operator === 'void' || node.operator === '!'
+        ? guaranteedConsumeOrCancel(node.argument, name)
+        : false;
+    case 'AssignmentExpression':
+      return guaranteedConsumeOrCancel(node.right, name);
+    case 'SequenceExpression':
+      return node.expressions.some(expression => guaranteedConsumeOrCancel(expression, name));
+    case 'ConditionalExpression':
+      return (
+        guaranteedConsumeOrCancel(node.consequent, name) &&
+        guaranteedConsumeOrCancel(node.alternate, name)
+      );
+    case 'LogicalExpression':
+      if (node.operator === '&&' && isResponseBodyRef(node.left as ESTree.Expression, name)) {
+        return guaranteedConsumeOrCancel(node.right, name);
+      }
+      return guaranteedConsumeOrCancel(node.left, name);
+    case 'TSAsExpression':
+    case 'TSTypeAssertion':
+    case 'TSNonNullExpression':
+    case 'TSSatisfiesExpression':
+      return guaranteedConsumeOrCancel(
+        (node as { expression: ESTree.Expression }).expression,
+        name
+      );
+    case 'ExpressionStatement':
+      return guaranteedConsumeOrCancel(node.expression, name);
+    case 'VariableDeclaration':
+      return node.declarations.some(declaration =>
+        declaration.init === null ? false : guaranteedConsumeOrCancel(declaration.init, name)
+      );
+    case 'BlockStatement':
+    case 'Program':
+    case 'StaticBlock':
+      return node.body.some(statement => guaranteedConsumeOrCancel(statement, name));
+    case 'IfStatement':
+      return (
+        guaranteedConsumeOrCancel(node.consequent, name) &&
+        node.alternate !== null &&
+        guaranteedConsumeOrCancel(node.alternate, name)
+      );
+    case 'TryStatement':
+      return (
+        guaranteedConsumeOrCancel(node.block, name) ||
+        (node.finalizer !== null && guaranteedConsumeOrCancel(node.finalizer, name))
+      );
+    default:
+      return false;
+  }
+}
+
+function returnsResponse(
+  argument: ESTree.Expression | ESTree.SpreadElement | null,
+  name: string
+): boolean {
+  if (argument === null || argument.type === 'SpreadElement') return false;
+  const target = unwrap(argument);
+  if (target.type === 'Identifier' && target.name === name) return true;
+  if (target.type === 'MemberExpression') {
+    return (
+      memberPropertyName(target) === 'body' &&
+      isResponseRef(target.object as ESTree.Expression, name)
+    );
+  }
+  return false;
+}
+
+function isResponseStatusRef(expression: ESTree.Expression, name: string): boolean {
+  const target = unwrap(expression);
+  return (
+    target.type === 'MemberExpression' &&
+    memberPropertyName(target) === 'status' &&
+    isResponseRef(target.object as ESTree.Expression, name)
+  );
+}
+
+function isLiteral204(expression: ESTree.Expression | ESTree.SpreadElement): boolean {
+  if (expression.type === 'SpreadElement') return false;
+  const target = unwrap(expression);
+  return target.type === 'Literal' && target.value === 204;
+}
+
+function isStatus204Check(expression: ESTree.Expression, name: string): boolean {
+  const target = unwrap(expression);
+  if (target.type !== 'BinaryExpression') return false;
+  if (target.operator !== '===' && target.operator !== '==') return false;
+  return (
+    (isResponseStatusRef(target.left, name) && isLiteral204(target.right)) ||
+    (isLiteral204(target.left) && isResponseStatusRef(target.right, name))
+  );
+}
+
+function isNullLiteral(expression: ESTree.Expression | ESTree.SpreadElement): boolean {
+  if (expression.type === 'SpreadElement') return false;
+  const target = unwrap(expression);
+  return target.type === 'Literal' && target.value === null;
+}
+
+function isBodyNullCheck(expression: ESTree.Expression, name: string): boolean {
+  const target = unwrap(expression);
+  if (target.type === 'UnaryExpression' && target.operator === '!') {
+    const argument = target.argument as ESTree.Expression;
+    return isResponseBodyRef(argument, name);
+  }
+  if (target.type !== 'BinaryExpression') return false;
+  if (
+    target.operator !== '===' &&
+    target.operator !== '==' &&
+    target.operator !== '!==' &&
+    target.operator !== '!='
+  ) {
+    return false;
+  }
+  const equality = target.operator === '===' || target.operator === '==';
+  const matches =
+    (isResponseBodyRef(target.left, name) && isNullLiteral(target.right)) ||
+    (isNullLiteral(target.left) && isResponseBodyRef(target.right, name));
+  return equality ? matches : false;
+}
+
+function hasFinalizerGuard(
+  record: FetchRecord,
+  ancestors: readonly Node[],
+  tryStack: readonly TryEntry[]
+): boolean {
+  for (const entry of tryStack) {
+    if (entry.frame !== record.frame) continue;
+    if (entry.node.finalizer === null) continue;
+    const insideTryBody = ancestors.includes(entry.node.block);
+    const handler = entry.node.handler;
+    const insideHandler = handler !== null && ancestors.includes(handler);
+    if (!insideTryBody && !insideHandler) continue;
+    if (containsConsumeOrCancel(entry.node.finalizer, record.name)) return true;
+  }
+  return false;
+}
+
+function is204Exempt(record: FetchRecord, exitNode: Node, ancestors: readonly Node[]): boolean {
+  const chain = [...ancestors, exitNode];
+  for (let index = 0; index < chain.length - 1; index += 1) {
+    const node = chain[index];
+    const child = chain[index + 1];
+    if (node === undefined || child === undefined) continue;
+    if (node.type === 'IfStatement' && child === node.consequent) {
+      if (isStatus204Check(node.test, record.name)) return true;
+      if (isBodyNullCheck(node.test, record.name)) return true;
+    }
+    if (node.type === 'SwitchCase' && node.test !== null && isLiteral204(node.test) && index > 0) {
+      const switchNode = chain[index - 1];
+      if (
+        switchNode !== undefined &&
+        switchNode.type === 'SwitchStatement' &&
+        isResponseStatusRef(switchNode.discriminant, record.name)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function hasDominatingGuard(
+  record: FetchRecord,
+  exitNode: Node,
+  ancestors: readonly Node[]
+): boolean {
+  const chain = [...ancestors, exitNode];
+  for (let index = 1; index < chain.length; index += 1) {
+    const parent = chain[index - 1];
+    const current = chain[index];
+    if (parent === undefined || current === undefined) continue;
+    if (
+      parent.type === 'Program' ||
+      parent.type === 'BlockStatement' ||
+      parent.type === 'StaticBlock'
+    ) {
+      const body = parent.body as readonly Node[];
+      if (!Array.isArray(body)) continue;
+      const position = body.indexOf(current);
+      if (position <= 0) continue;
+      for (let sibling = 0; sibling < position; sibling += 1) {
+        const statement = body[sibling];
+        if (statement !== undefined && guaranteedConsumeOrCancel(statement, record.name)) {
+          return true;
+        }
+      }
+      continue;
+    }
+    if (parent.type === 'SwitchCase') {
+      const consequent = parent.consequent as readonly Node[];
+      const position = consequent.indexOf(current);
+      if (position <= 0) continue;
+      for (let sibling = 0; sibling < position; sibling += 1) {
+        const statement = consequent[sibling];
+        if (statement !== undefined && guaranteedConsumeOrCancel(statement, record.name)) {
+          return true;
+        }
+      }
+      continue;
+    }
+    if (parent.type === 'IfStatement' && current === parent.consequent) {
+      if (guaranteedConsumeOrCancel(parent.test, record.name)) return true;
+    }
+  }
+  return false;
+}
+
+function hasCatchConsumptionGuard(
+  record: FetchRecord,
+  ancestors: readonly Node[],
+  tryStack: readonly TryEntry[]
+): boolean {
+  for (const entry of tryStack) {
+    if (entry.frame !== record.frame) continue;
+    const handler = entry.node.handler;
+    if (handler === null || !ancestors.includes(handler)) continue;
+    const firstStatement = entry.node.block.body[0];
+    if (firstStatement !== undefined && guaranteedConsumeOrCancel(firstStatement, record.name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isExitProtected(
+  record: FetchRecord,
+  exitNode: Node,
+  ancestors: readonly Node[],
+  tryStack: readonly TryEntry[]
+): boolean {
+  if (exitNode.type === 'ReturnStatement') {
+    if (returnsResponse(exitNode.argument, record.name)) return true;
+  }
+  if (exitNode.type === 'ReturnStatement' || exitNode.type === 'ThrowStatement') {
+    if (exitNode.argument !== null && containsConsumeOrCancel(exitNode.argument, record.name)) {
+      return true;
+    }
+  }
+  if (hasDominatingGuard(record, exitNode, ancestors)) return true;
+  if (hasFinalizerGuard(record, ancestors, tryStack)) return true;
+  if (hasCatchConsumptionGuard(record, ancestors, tryStack)) return true;
+  if (is204Exempt(record, exitNode, ancestors)) return true;
+  return false;
+}
+
+function analyzeProgram(
+  program: Node,
+  sourceCode: SourceCode,
+  report: (node: Node, name: string) => void
+): void {
+  const frames: Frame[] = [];
+  const scopes: Node[] = [];
+  const tryStack: TryEntry[] = [];
+  const ancestors: Node[] = [];
+
+  const currentFrame = (): Frame => frames[frames.length - 1]!;
+  const currentScope = (): Node => scopes[scopes.length - 1]!;
+
+  const addRecord = (name: string, node: Node, block: Node): void => {
+    const frame = currentFrame();
+    const catchHandlers: Node[] = [];
+    for (const entry of tryStack) {
+      if (entry.frame !== frame) continue;
+      if (ancestors.includes(entry.node.block) && entry.node.handler !== null) {
+        catchHandlers.push(entry.node.handler);
+      }
+    }
+    frame.records.push({ name, block, frame, fetchStart: startOf(node), catchHandlers });
+  };
+
+  const findDeclaration = (name: string): { name: string; block: Node } | null => {
+    const frame = currentFrame();
+    for (let index = frame.declarations.length - 1; index >= 0; index -= 1) {
+      const declaration = frame.declarations[index];
+      if (
+        declaration !== undefined &&
+        declaration.name === name &&
+        scopes.includes(declaration.block)
+      ) {
+        return declaration;
+      }
+    }
+    return null;
+  };
+
+  const handleExit = (node: ESTree.ReturnStatement | ESTree.ThrowStatement): void => {
+    const frame = currentFrame();
+    for (const record of frame.records) {
+      if (!scopes.includes(record.block)) continue;
+      if (startOf(node) < record.fetchStart) continue;
+      if (record.catchHandlers.some(handler => ancestors.includes(handler))) continue;
+      if (isExitProtected(record, node, ancestors, tryStack)) continue;
+      report(node, record.name);
+      break;
+    }
+  };
+
+  const walk = (node: Node): void => {
+    let pushedFrame = false;
+    let pushedTry = false;
+    let pushedScope = false;
+
+    if (node.type === 'Program') {
+      frames.push({ node, records: [], declarations: [] });
+      scopes.push(node);
+      pushedFrame = true;
+      pushedScope = true;
+    } else if (functionBoundary(node)) {
+      frames.push({ node, records: [], declarations: [] });
+      pushedFrame = true;
+    } else {
+      if (node.type === 'TryStatement') {
+        tryStack.push({ node, frame: currentFrame() });
+        pushedTry = true;
+      }
+      if (
+        node.type === 'BlockStatement' ||
+        node.type === 'SwitchCase' ||
+        node.type === 'StaticBlock'
+      ) {
+        scopes.push(node);
+        pushedScope = true;
+      }
+
+      if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier') {
+        const declaration = { name: node.id.name, block: currentScope() };
+        currentFrame().declarations.push(declaration);
+        if (node.init !== null && isFetchAwait(sourceCode, node.init)) {
+          addRecord(node.id.name, node, declaration.block);
+        }
+      } else if (
+        node.type === 'AssignmentExpression' &&
+        node.operator === '=' &&
+        node.left.type === 'Identifier' &&
+        isFetchAwait(sourceCode, node.right)
+      ) {
+        const declaration = findDeclaration(node.left.name);
+        if (declaration !== null) {
+          addRecord(node.left.name, node, declaration.block);
+        }
+      } else if (node.type === 'ReturnStatement' || node.type === 'ThrowStatement') {
+        handleExit(node);
+      }
+    }
+
+    ancestors.push(node);
+    for (const child of childNodes(node)) {
+      walk(child);
+    }
+    ancestors.pop();
+
+    if (pushedScope) scopes.pop();
+    if (pushedTry) tryStack.pop();
+    if (pushedFrame) frames.pop();
+  };
+
+  walk(program);
+}
+
+/**
+ * Require a fetch response body to be canceled or consumed before an early
+ * return or throw discards the response.
+ */
+export const requireCancelOnEarlyExitRule = defineRule({
+  meta: {
+    type: 'problem',
+    docs: {
+      description:
+        'Require fetch response bodies to be canceled or consumed before an early return or throw discards the response.',
+    },
+    messages: {
+      requireCancelOnEarlyExit:
+        'Cancel or consume the response body from `{{name}}` before this early exit so the unread response stream does not leak.',
+    },
+  },
+  createOnce(context) {
+    return {
+      Program(node) {
+        analyzeProgram(node, context.sourceCode, (exitNode, name) => {
+          context.report({
+            node: exitNode,
+            messageId: 'requireCancelOnEarlyExit',
+            data: { name },
+          });
+        });
+      },
+    };
+  },
+});

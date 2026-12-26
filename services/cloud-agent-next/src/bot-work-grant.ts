@@ -294,7 +294,10 @@ async function post(
   }).catch(() => {
     throw botDependencyUnavailable();
   });
-  if (response.status >= 300 && response.status < 400) throw botDependencyUnavailable();
+  if (response.status >= 300 && response.status < 400) {
+    void response.body?.cancel().catch(() => undefined);
+    throw botDependencyUnavailable();
+  }
   return response;
 }
 

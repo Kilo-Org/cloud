@@ -14,6 +14,10 @@
     {
       "name": "service-fetch-deadline",
       "specifier": "./tools/oxlint/service-fetch-deadline/index.ts"
+    },
+    {
+      "name": "fetch-response-body",
+      "specifier": "./tools/oxlint/fetch-response-body/index.ts"
     }
   ],
   "options": {
@@ -267,6 +271,24 @@
       ],
       "rules": {
         "service-fetch-deadline/require-abort-deadline": "error"
+      }
+    },
+    {
+      // Fetch response bodies in cloud-agent-next must be canceled, consumed, or
+      // returned before an early exit so unread response streams do not leak.
+      "files": ["services/cloud-agent-next/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "fetch-response-body/require-cancel-on-early-exit": "error"
       }
     },
     {

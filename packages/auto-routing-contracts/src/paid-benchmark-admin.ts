@@ -10,7 +10,7 @@ import {
   type PaidBenchmarkRequestStatus,
 } from './paid-benchmark';
 import { VariantSchema } from './reasoning';
-import { AutoRouterSchema } from './router';
+import { AutoRouterSchema, DEFAULT_AUTO_ROUTER } from './router';
 
 /**
  * Admin console contract for both benchmark queues. The user-paid requests live in the
@@ -29,6 +29,24 @@ const count = z.int().nonnegative();
 
 export const PaidBenchmarkAdminRequestStatusSchema = PaidBenchmarkRequestStatusSchema;
 export type PaidBenchmarkAdminRequestStatus = PaidBenchmarkRequestStatus;
+
+/** Console list query. Statuses arrive comma-separated; an unknown value is a 400. */
+export const PaidBenchmarkAdminListQuerySchema = z.object({
+  router: AutoRouterSchema.default(DEFAULT_AUTO_ROUTER),
+  status: z
+    .string()
+    .optional()
+    .transform(value =>
+      (value ?? '')
+        .split(',')
+        .map(entry => entry.trim())
+        .filter(entry => entry.length > 0)
+    )
+    .pipe(z.array(PaidBenchmarkAdminRequestStatusSchema)),
+  cursor: z.string().min(1).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+});
+export type PaidBenchmarkAdminListQuery = z.infer<typeof PaidBenchmarkAdminListQuerySchema>;
 
 /**
  * Payer detail from durable per-model-request assignments and their usage receipts. The

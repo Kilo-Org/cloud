@@ -14,6 +14,7 @@ const fetchFromWindow = (input: string, init?: RequestInit): Promise<Response> =
   fetch(input, init);
 
 interface UseGatewayModelsResult {
+  readonly isLoaded: boolean;
   readonly modelLoadError: string | undefined;
   readonly isLoading: boolean;
   readonly modelOptions: KiloGatewayModelOption[];
@@ -24,14 +25,16 @@ interface UseGatewayModelsResult {
 
 export const useGatewayModels = ({
   auth,
+  enabled = true,
   organizationId,
 }: {
   auth: SignedInAccount;
+  enabled?: boolean;
   organizationId: string | undefined;
 }): UseGatewayModelsResult => {
   const credential = useAccountCredential();
   const query = useQuery({
-    enabled: auth.identity !== '',
+    enabled: enabled && auth.identity !== '',
     gcTime: GATEWAY_MODELS_GC_TIME_MS,
     queryFn: async ({ signal }) =>
       fetchKiloGatewayModels({
@@ -48,6 +51,7 @@ export const useGatewayModels = ({
   });
 
   return {
+    isLoaded: query.isSuccess,
     isLoading: query.isLoading,
     modelLoadError: query.isError ? 'Could not load models.' : undefined,
     modelOptions: query.data ?? emptyModelOptions,

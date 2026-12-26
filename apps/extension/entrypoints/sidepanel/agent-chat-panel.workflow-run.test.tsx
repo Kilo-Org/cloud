@@ -24,13 +24,19 @@ interface CapturedRunOptions {
 
 const fixture = vi.hoisted(() => ({
   conversationStore: undefined as StoredAgentConversationStore | undefined,
+  conversationStoreLoaded: true,
+  conversationStoreSettled: true,
   inspectableTabs: [] as InspectableTab[],
+  modelCatalogLoaded: true,
+  modelLoadError: undefined as string | undefined,
   loadWebMcpSettings: vi.fn(async () => ({ allowWebMcpInSafeMode: false })),
   loadWorkflowSettings: vi.fn(async () => ({
     allowWorkflowsInSafeMode: true,
     autoApproveWorkflowChanges: true,
     autoApproveWorkflowRuns: true,
   })),
+  memoriesLoadError: false,
+  memoriesLoaded: true,
   onCreateConversation: undefined as (() => void) | undefined,
   runAgentOptions: undefined as CapturedRunOptions | undefined,
   snapshotActiveTabId: 2 as number | undefined,
@@ -40,6 +46,8 @@ const fixture = vi.hoisted(() => ({
   workflowToolCallArgs: undefined as readonly unknown[] | undefined,
   workflowToolResult: { ok: true, value: { done: true } } as EvalTabResult,
   workflows: [] as AgentWorkflow[],
+  workflowsLoadError: false,
+  workflowsLoaded: true,
 }));
 
 vi.mock('#imports', () => ({
@@ -88,8 +96,8 @@ vi.mock('./agent-conversation-storage', async importOriginal => {
 
         fixture.conversationStore = update;
       },
-      true,
-      true,
+      fixture.conversationStoreLoaded,
+      fixture.conversationStoreSettled,
       () => {},
       () => {},
     ],
@@ -164,8 +172,8 @@ vi.mock('./remote-mcp-client', () => ({
 
 vi.mock('./use-agent-memories', () => ({
   useAgentMemories: () => ({
-    isLoaded: true,
-    loadError: false,
+    isLoaded: fixture.memoriesLoaded,
+    loadError: fixture.memoriesLoadError,
     memories: [],
     pendingDraft: undefined,
     reload: vi.fn(),
@@ -174,8 +182,8 @@ vi.mock('./use-agent-memories', () => ({
 
 vi.mock('./use-agent-workflows', () => ({
   useAgentWorkflows: () => ({
-    isLoaded: true,
-    loadError: false,
+    isLoaded: fixture.workflowsLoaded,
+    loadError: fixture.workflowsLoadError,
     reload: vi.fn(),
     workflows: fixture.workflows,
   }),
@@ -183,17 +191,20 @@ vi.mock('./use-agent-workflows', () => ({
 
 vi.mock('./use-gateway-models', () => ({
   useGatewayModels: () => ({
+    isLoaded: fixture.modelCatalogLoaded,
     isLoading: false,
-    modelLoadError: undefined,
-    modelOptions: [
-      {
-        contextLength: 128_000,
-        id: 'model-1',
-        isPreferred: true,
-        name: 'Model One',
-        variants: ['low'],
-      },
-    ],
+    modelLoadError: fixture.modelLoadError,
+    modelOptions: fixture.modelCatalogLoaded
+      ? [
+          {
+            contextLength: 128_000,
+            id: 'model-1',
+            isPreferred: true,
+            name: 'Model One',
+            variants: ['low'],
+          },
+        ]
+      : [],
     refetchModels: vi.fn(async () => ({})),
   }),
 }));
@@ -268,11 +279,11 @@ const createConversationStore = (
   openConversationIds: ['conversation-1'],
 });
 
-const renderPanel = () =>
+const renderPanel = (isVisible = true) =>
   render(
     createElement(AgentChatPanel, {
       auth: { email: 'test@example.test', identity: 'identity-1' },
-      isVisible: true,
+      isVisible,
       organizationId: undefined,
     })
   );
@@ -283,9 +294,15 @@ const getConversationEvents = (): readonly AgentConversationEvent[] =>
 describe('panel workflow runs', () => {
   beforeEach(() => {
     fixture.conversationStore = createConversationStore();
+    fixture.conversationStoreLoaded = true;
+    fixture.conversationStoreSettled = true;
     fixture.inspectableTabs = [];
     fixture.loadWebMcpSettings.mockClear();
     fixture.loadWorkflowSettings.mockClear();
+    fixture.memoriesLoadError = false;
+    fixture.memoriesLoaded = true;
+    fixture.modelCatalogLoaded = true;
+    fixture.modelLoadError = undefined;
     fixture.onCreateConversation = undefined;
     fixture.runAgentOptions = undefined;
     fixture.snapshotActiveTabId = 2;
@@ -295,6 +312,8 @@ describe('panel workflow runs', () => {
     fixture.workflowToolCallArgs = undefined;
     fixture.workflowToolResult = { ok: true, value: { done: true } };
     fixture.workflows = [workflow];
+    fixture.workflowsLoadError = false;
+    fixture.workflowsLoaded = true;
 
     const store = getDefaultStore();
     store.set(workflowRunRequestAtom, undefined);
@@ -304,6 +323,66 @@ describe('panel workflow runs', () => {
 
   afterEach(() => {
     getDefaultStore().set(workflowRunRequestAtom, undefined);
+  });
+
+  it('starts a hidden workflow run once memories and workflows settle with a load error', async () => {
+    fixture.memoriesLoadError = true;
+    fixture.memoriesLoaded = false;
+    fixture.workflowsLoadError = true;
+    fixture.workflowsLoaded = false;
+    getDefaultStore().set(workflowRunRequestAtom, { workflowId: 'wf-1' });
+
+    renderPanel(false);
+
+    await waitFor(() => {
+      expect(fixture.runAgentOptions).toBeDefined();
+    });
+    expect({
+      request: getDefaultStore().get(workflowRunRequestAtom),
+      workflowToolCallArgsDefined: fixture.workflowToolCallArgs !== undefined,
+    }).toStrictEqual({ request: undefined, workflowToolCallArgsDefined: true });
+  });
+
+  it('surfaces a model catalog load error on the conversation instead of dropping the run', async () => {
+    fixture.modelCatalogLoaded = false;
+    fixture.modelLoadError = 'Could not load models.';
+    getDefaultStore().set(workflowRunRequestAtom, { workflowId: 'wf-1' });
+
+    renderPanel(false);
+
+    await waitFor(() => {
+      expect(getConversationEvents().some(event => event.type === 'error')).toBe(true);
+    });
+    const errorEvent = getConversationEvents().find(event => event.type === 'error');
+    expect(errorEvent).toMatchObject({
+      detail: 'Could not load models.',
+      title: "Couldn't start the workflow.",
+    });
+    expect({
+      request: getDefaultStore().get(workflowRunRequestAtom),
+      runAgentOptions: fixture.runAgentOptions,
+      workflowToolCallArgs: fixture.workflowToolCallArgs,
+    }).toStrictEqual({
+      request: undefined,
+      runAgentOptions: undefined,
+      workflowToolCallArgs: undefined,
+    });
+  });
+
+  it('clears a pending hidden workflow request when the conversation store load fails', async () => {
+    fixture.conversationStoreLoaded = false;
+    fixture.conversationStoreSettled = true;
+    getDefaultStore().set(workflowRunRequestAtom, { workflowId: 'wf-1' });
+
+    renderPanel(false);
+
+    await waitFor(() => {
+      expect(getDefaultStore().get(workflowRunRequestAtom)).toBeUndefined();
+    });
+    expect({
+      runAgentOptions: fixture.runAgentOptions,
+      workflowToolCallArgs: fixture.workflowToolCallArgs,
+    }).toStrictEqual({ runAgentOptions: undefined, workflowToolCallArgs: undefined });
   });
 
   it('passes the fresh snapshot tab to the started turn', async () => {

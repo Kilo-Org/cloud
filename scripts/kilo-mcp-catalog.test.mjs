@@ -1,5 +1,17 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -1485,3 +1497,73 @@ function dropStep(workflow, jobName, predicate) {
 function addStep(workflow, jobName, step) {
   workflow.jobs[jobName].steps.push(step);
 }
+
+/**
+ * Runs the workflow's own change-detection script in a throwaway repository
+ * whose HEAD is `change` applied on top of a base commit, and returns the
+ * `catalog` output it wrote. `damage` runs after the head commit exists.
+ */
+function detectCatalog(change, damage = () => {}) {
+  const step = readWorkflow().jobs[detectJobName].steps.find(item => item.id === 'catalog_changes');
+  const repo = mkdtempSync(join(tmpdir(), 'catalog-detect-'));
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  try {
+    git('init', '-q');
+    git('config', 'user.email', 'test@example.com');
+    git('config', 'user.name', 'test');
+    git('config', 'commit.gpgsign', 'false');
+    mkdirSync(join(repo, 'services/kilo-mcp'), { recursive: true });
+    mkdirSync(join(repo, 'docs'), { recursive: true });
+    writeFileSync(join(repo, 'services/kilo-mcp/moved.txt'), 'the same content on both sides\n');
+    writeFileSync(join(repo, 'docs/note.md'), 'one\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'base');
+    const base = git('rev-parse', 'HEAD');
+    change({ repo, git });
+    git('add', '-A');
+    git('commit', '-q', '-m', 'head');
+    damage({ repo, git, base });
+    const output = join(repo, 'github-output');
+    writeFileSync(output, '');
+    execFileSync('bash', ['-c', step.run], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: { ...process.env, GITHUB_EVENT_NAME: 'push', BASE_SHA: base, GITHUB_OUTPUT: output },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return /^catalog=(.*)$/m.exec(readFileSync(output, 'utf8'))?.[1];
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+}
+
+test('change detection skips the catalog work for an unrelated change', () => {
+  assert.equal(
+    detectCatalog(({ repo }) => writeFileSync(join(repo, 'docs/note.md'), 'two\n')),
+    'false'
+  );
+});
+
+test('change detection counts a file moved out of a catalog path', () => {
+  assert.equal(
+    detectCatalog(({ repo }) =>
+      renameSync(join(repo, 'services/kilo-mcp/moved.txt'), join(repo, 'docs/moved.txt'))
+    ),
+    'true'
+  );
+});
+
+test('change detection runs the catalog work when the changed paths cannot be listed', () => {
+  assert.equal(
+    detectCatalog(
+      ({ repo }) => writeFileSync(join(repo, 'docs/note.md'), 'two\n'),
+      // Losing the base tree makes the diff fail, as an unreachable object does
+      // in a partial clone.
+      ({ repo, git, base }) => {
+        const tree = git('rev-parse', `${base}^{tree}`);
+        rmSync(join(repo, '.git/objects', tree.slice(0, 2), tree.slice(2)));
+      }
+    ),
+    'true'
+  );
+});

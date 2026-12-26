@@ -111,7 +111,17 @@ jobs:
             echo "catalog=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if git diff --name-only "$base" HEAD \
+          # `--no-renames` lists both sides of a move, so a file moved out of a
+          # catalog path still counts, and it keeps the diff on trees: rename
+          # detection compares file contents, which this blobless checkout
+          # would have to download. A diff that fails runs the catalog work
+          # instead of reporting "no changes".
+          if ! changed=$(git diff --no-renames --name-only "$base" HEAD); then
+            echo "::warning::Could not list the paths changed since $base"
+            echo "catalog=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if printf '%s\n' "$changed" \
             | grep -Eq '^apps/web/src/|^packages/web-shared/src/|^services/kilo-mcp/|^services/cloud-agent-next/src/shared/|^packages/(app-shared|auto-routing-contracts|cloud-agent-profile|cloud-agent-sdk|kiloclaw-instance-tiers|kiloclaw-secret-catalog|organization-entitlement|session-ingest-contracts|sts-contracts|usage-contracts|uts-contracts)/src/|^\.kilo/skills/|^\.github/workflows/kilo-mcp-catalog\.yml$|^\.github/workflows/kilo-mcp-catalog-publish\.yml$|^scripts/kilo-mcp-catalog\.test\.mjs$|^scripts/kilo-mcp-catalog-runtime\.test\.mjs$|^scripts/catalog-pr-publish(_test)?\.py$'; then
             echo "catalog=true" >> "$GITHUB_OUTPUT"
           else

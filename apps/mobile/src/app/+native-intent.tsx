@@ -384,9 +384,8 @@ export function redirectSystemPath({
       return `/(auth)/kilo-pass-fixture?state=${kiloPassFixture[1]}`;
     }
     // Dev-only account handoff rows (`kiloapp:///dev/account-handoff-fixture`).
-    const match = /(?:^|\/)dev\/account-handoff-fixture(?:\/([a-z-]+))?\/?(?:[?#].*)?$/.exec(path);
-    if (match) {
-      return `/(auth)/account-handoff-fixture${match[1] ? `?state=${match[1]}` : ''}`;
+    if (/(?:^|\/)dev\/account-handoff-fixture\/?(?:[?#].*)?$/.test(path)) {
+      return '/(auth)/account-handoff-fixture';
     }
   }
   if (handleAppActionPath({ path, initial })) {

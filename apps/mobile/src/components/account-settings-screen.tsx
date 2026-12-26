@@ -9,7 +9,6 @@ import {
   Globe,
   KeyRound,
   Lock,
-  Monitor,
   Shield,
   Smartphone,
   UserRound,
@@ -19,6 +18,10 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { toast } from 'sonner-native';
 
+import {
+  PersonalAccessTokensRow,
+  SignedInDevicesRow,
+} from '@/components/account/app-shell-handoff-rows';
 import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
 import {
@@ -30,7 +33,6 @@ import { DirectionalLogOut } from '@/components/ui/directional-icons';
 import { useConfirmDialog } from '@/components/ui/dialog';
 import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
-import { openAppShellHandoff } from '@/lib/app-shell-handoff';
 import { attemptPushRegistrationReconciliation } from '@/lib/auth/push-registration-reconciliation';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { getResolvedLanguage, useLanguagePreference } from '@/lib/hooks/use-language-preference';
@@ -205,38 +207,8 @@ export function AccountSettingsScreen({ settingsTarget }: Readonly<{ settingsTar
             }}
           />
         </SettingsTarget>
-        <SettingsTarget item={ACCOUNT_SETTINGS.personalAccessTokens}>
-          <ConfigureRow
-            icon={KeyRound}
-            title={t(ACCOUNT_SETTINGS.personalAccessTokens.label)}
-            subtitle={t('profile.personalAccessTokens.rowSubtitle')}
-            onPress={() => {
-              void openAppShellHandoff(
-                { page: 'personal-access-tokens' },
-                {
-                  label: t(ACCOUNT_SETTINGS.personalAccessTokens.label),
-                  retryOnError: true,
-                }
-              );
-            }}
-          />
-        </SettingsTarget>
-        <SettingsTarget item={ACCOUNT_SETTINGS.signedInDevices}>
-          <ConfigureRow
-            icon={Monitor}
-            title={t(ACCOUNT_SETTINGS.signedInDevices.label)}
-            subtitle={t('profile.signedInDevices.rowSubtitle')}
-            onPress={() => {
-              void openAppShellHandoff(
-                { page: 'signed-in-devices' },
-                {
-                  label: t(ACCOUNT_SETTINGS.signedInDevices.label),
-                  retryOnError: true,
-                }
-              );
-            }}
-          />
-        </SettingsTarget>
+        <PersonalAccessTokensRow />
+        <SignedInDevicesRow />
         <SettingsTarget item={ACCOUNT_SETTINGS.browserSignOut}>
           <ConfigureRow
             icon={DirectionalLogOut}

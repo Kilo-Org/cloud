@@ -79,6 +79,9 @@ import {
   extractStatusFromItem,
   extractStatusOccurredAtFromItem,
   extractStatusTransitionIdFromItem,
+  assignExtractedPrLink,
+  emptyPrLinkIncoming,
+  type PrLinkChangeKey,
 } from './session-ingest-extractors';
 import {
   assistantExcerptIsComplete,
@@ -198,11 +201,7 @@ type ExtractableMetaKey =
   | 'status'
   | 'statusOccurredAt'
   | 'statusTransitionId'
-  | 'prPlatform'
-  | 'prUrl'
-  | 'prNumber'
-  | 'prHeadRef'
-  | 'prHeadSha';
+  | PrLinkChangeKey;
 
 function writeIngestMetaIfChanged(
   db: DrizzleSqliteDODatabase,
@@ -1167,11 +1166,7 @@ export class SessionIngestDO extends DurableObject<Env> {
       status: undefined,
       statusOccurredAt: undefined,
       statusTransitionId: undefined,
-      prPlatform: undefined,
-      prUrl: undefined,
-      prNumber: undefined,
-      prHeadRef: undefined,
-      prHeadSha: undefined,
+      ...emptyPrLinkIncoming(),
     };
 
     const lifecycleEvents: IngestLifecycleEvent[] = [];
@@ -1451,11 +1446,7 @@ export class SessionIngestDO extends DurableObject<Env> {
         // map always receives all five keys together.
         const prLink = extractSessionPrLink(item);
         if (prLink !== undefined) {
-          incomingByKey.prPlatform = prLink.prPlatform;
-          incomingByKey.prUrl = prLink.prUrl;
-          incomingByKey.prNumber = prLink.prNumber;
-          incomingByKey.prHeadRef = prLink.prHeadRef;
-          incomingByKey.prHeadSha = prLink.prHeadSha;
+          assignExtractedPrLink(incomingByKey, prLink);
         }
 
         if (ingestVersion >= 1) {

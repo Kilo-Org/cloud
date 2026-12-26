@@ -88,6 +88,7 @@ import {
 } from './trial-utils';
 import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import { revokeInviteEmail } from '@kilocode/db/external-side-effect-outbox';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { captureOrganizationMemberJoined } from '@kilocode/web-shared/lib/organizations/organization-member-analytics';
 import { failureResult, successResult } from '@kilocode/web-shared/lib/maybe-result';
@@ -1929,22 +1930,9 @@ async function expireOrganizationInvitation(
     .set({ expires_at: sql`NOW()` })
     .where(eq(organization_invitations.id, invitation.id));
   // A delivery already recorded as delivered or failed keeps its own history;
-  // only a delivery still owed for this invitation is stopped.
-  await tx
-    .update(external_side_effect_outbox)
-    .set({
-      status: 'failed',
-      claimed_at: null,
-      next_attempt_at: null,
-      last_error: 'revoked',
-    })
-    .where(
-      and(
-        eq(external_side_effect_outbox.operation, 'send_org_invite_email'),
-        eq(external_side_effect_outbox.invitation_id, invitation.id),
-        inArray(external_side_effect_outbox.status, ['pending', 'sending'])
-      )
-    );
+  // only a delivery still owed for this invitation is stopped (and its stored
+  // fields redacted).
+  await revokeInviteEmail(tx, invitation.id, { onlyActive: true });
 }
 
 async function revokeStaleOrganizationInvitation(

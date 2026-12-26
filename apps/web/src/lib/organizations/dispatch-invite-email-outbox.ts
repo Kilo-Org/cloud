@@ -11,14 +11,18 @@ import 'server-only';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { sendOrganizationInviteEmail } from '@kilocode/web-shared/lib/email';
+import { redactEmailAddressesInAuditText } from '@kilocode/web-shared/lib/redact-email-addresses-in-text';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import {
   claimDueInviteEmails,
+  cleanupInviteEmailOutbox,
   markInviteEmailDelivered,
+  markInviteEmailFailed,
   markInviteEmailRetry,
   reclaimStaleInviteEmails,
 } from '@kilocode/db/external-side-effect-outbox';
 import type { ExternalSideEffectOutboxRow, InviteEmailOutboxPayload } from '@kilocode/db/schema';
+import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 
 const logInfo = sentryLogger('invite-email-outbox', 'info');
 const logWarning = sentryLogger('invite-email-outbox', 'warning');
@@ -52,6 +56,17 @@ export async function dispatchQueuedInviteEmails(params?: {
     logWarning('Reclaimed stale invite email outbox claim', outboxLogFields(row));
   }
 
+  const requestedLimit = params?.limit ?? DEFAULT_CLAIM_LIMIT;
+  const limit = Number.isFinite(requestedLimit)
+    ? Math.max(0, Math.floor(requestedLimit))
+    : DEFAULT_CLAIM_LIMIT;
+
+  // Keep the outbox bounded: delete rows for accepted/expired/deleted
+  // invitations and redact legacy or unclaimable rows before claiming new work.
+  if (limit > 0) {
+    await cleanupInviteEmailOutbox(db, limit);
+  }
+
   const requestedConcurrency = params?.concurrency ?? DEFAULT_DISPATCH_CONCURRENCY;
   const concurrency = Number.isFinite(requestedConcurrency)
     ? Math.max(1, Math.floor(requestedConcurrency))
@@ -60,7 +75,7 @@ export async function dispatchQueuedInviteEmails(params?: {
   // Claim due `pending` rows in bounded batches and send each with bounded concurrency.
   const counts: Record<OutboxDispatchOutcome, number> = { delivered: 0, retried: 0, failed: 0 };
   let claimedTotal = 0;
-  let remaining = params?.limit ?? DEFAULT_CLAIM_LIMIT;
+  let remaining = limit;
   while (remaining > 0) {
     const claimed = await claimDueInviteEmails(db, remaining);
     if (claimed.length === 0) {
@@ -115,7 +130,16 @@ async function dispatchInviteEmail(
     return 'failed';
   }
 
-  const payload = row.payload as InviteEmailOutboxPayload;
+  const payload = row.payload;
+  if (!isCompleteInviteEmailPayload(payload)) {
+    logError('Invite email outbox details incomplete', outboxLogFields(row));
+    await markInviteEmailFailed(db, {
+      id: row.id,
+      claimedAt,
+      error: 'invite_payload_incomplete',
+    });
+    return 'failed';
+  }
 
   let result;
   try {
@@ -126,18 +150,19 @@ async function dispatchInviteEmail(
       acceptInviteUrl: payload.acceptInviteUrl,
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = scrubInviteEmailError(error, payload);
     logError('Invite email outbox send failed', { ...outboxLogFields(row), error: message });
     const retry = await markInviteEmailRetry(db, { id: row.id, claimedAt, error: message });
     return retry?.outcome === 'failed' ? 'failed' : 'retried';
   }
 
   if (!result.sent) {
+    const reason = scrubInviteEmailError(result.reason, payload);
     logError('Invite email outbox send rejected', {
       ...outboxLogFields(row),
-      reason: result.reason,
+      reason,
     });
-    const retry = await markInviteEmailRetry(db, { id: row.id, claimedAt, error: result.reason });
+    const retry = await markInviteEmailRetry(db, { id: row.id, claimedAt, error: reason });
     return retry?.outcome === 'failed' ? 'failed' : 'retried';
   }
 
@@ -153,6 +178,47 @@ async function dispatchInviteEmail(
   }
   logInfo('Delivered invite email', outboxLogFields(delivered));
   return 'delivered';
+}
+
+function isCompleteInviteEmailPayload(payload: unknown): payload is InviteEmailOutboxPayload {
+  if (!payload || typeof payload !== 'object') return false;
+  const candidate = payload as Record<string, unknown>;
+  if (candidate.redacted === true) return false;
+  return (
+    typeof candidate.invitationId === 'string' &&
+    typeof candidate.to === 'string' &&
+    candidate.to.length > 0 &&
+    typeof candidate.organizationName === 'string' &&
+    typeof candidate.inviterName === 'string' &&
+    typeof candidate.acceptInviteUrl === 'string' &&
+    candidate.acceptInviteUrl.length > 0
+  );
+}
+
+function inviteTokenSegment(acceptInviteUrl: string): string | null {
+  const marker = '/users/accept-invite/';
+  const markerIndex = acceptInviteUrl.indexOf(marker);
+  if (markerIndex === -1) return null;
+  const rest = acceptInviteUrl.slice(markerIndex + marker.length);
+  const token = rest.split(/[/?#]/)[0];
+  return token && token.length > 0 ? token : null;
+}
+
+function scrubInviteEmailError(error: unknown, payload: InviteEmailOutboxPayload): string {
+  const tokenSegment = inviteTokenSegment(payload.acceptInviteUrl);
+  const secrets = [
+    payload.to,
+    payload.inviterName,
+    payload.organizationName,
+    payload.acceptInviteUrl,
+    ...(tokenSegment ? [tokenSegment] : []),
+  ].filter(secret => secret.length > 0);
+  secrets.sort((left, right) => right.length - left.length);
+  const sanitized = sanitizeErrorForTelemetry(error, secrets);
+  return redactEmailAddressesInAuditText(sanitized.message).replace(
+    /\/users\/accept-invite\/[^\s"'<>)]*/g,
+    '[redacted-invite-url]'
+  );
 }
 
 function outboxLogFields(row: ExternalSideEffectOutboxRow): Record<string, unknown> {

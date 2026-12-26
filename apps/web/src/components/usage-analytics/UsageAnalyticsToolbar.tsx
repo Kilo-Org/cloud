@@ -26,11 +26,9 @@ import {
 import {
   PERSONAL_VIEW_ALL_USAGE,
   PERSONAL_VIEW_PERSONAL_ONLY,
-  orgScopeLabelFor,
-  personalViewLabelFor,
-  resolvePersonalView,
   type UsageAnalyticsSidebarProps,
 } from './UsageAnalyticsSidebar';
+import { deriveUsageScopeControls } from './control-derivations';
 
 type ActiveFilter = {
   dimension: Dimension;
@@ -79,16 +77,22 @@ export function UsageAnalyticsToolbar({
   onClearAllFilters,
   labelForDimensionValue,
 }: UsageAnalyticsSidebarProps) {
-  const isOrgContext = context === 'organization';
-  const showPersonalViewSelector = context === 'personal' && organizations.length > 0;
-  const showOrgScopeSelector = isOrgContext && canViewAllOrgUsers && !!pageOrganizationId;
-  const resolvedPersonalView = resolvePersonalView(personalView, organizations);
-  const personalViewLabel = personalViewLabelFor(resolvedPersonalView, organizations);
-  const orgScopeLabel = orgScopeLabelFor({
+  const {
+    showPersonalViewSelector,
+    showOrgScopeSelector,
+    resolvedPersonalView,
+    personalViewLabel,
+    orgScopeLabel,
+    pageOrgLabel,
+  } = deriveUsageScopeControls({
+    context,
+    personalView,
+    organizations,
     orgScope,
     pageOrganizationId,
     pageOrganizationName,
     childOrganizations,
+    canViewAllOrgUsers,
   });
 
   return (
@@ -128,9 +132,7 @@ export function UsageAnalyticsToolbar({
                 {isParentOrg && (
                   <SelectItem value={ORG_SCOPE_ALL_ORGS}>All Organizations</SelectItem>
                 )}
-                <SelectItem value={pageOrganizationId}>
-                  {pageOrganizationName ?? 'Organization'}
-                </SelectItem>
+                <SelectItem value={pageOrganizationId}>{pageOrgLabel}</SelectItem>
                 {childOrganizations.map(child => (
                   <SelectItem key={child.organizationId} value={child.organizationId}>
                     {child.organizationName}
@@ -273,23 +275,23 @@ export function UsageAnalyticsMobileFilterBar({
   labelForDimensionValue,
   onOpenFilters,
 }: UsageAnalyticsSidebarProps & { onOpenFilters: () => void }) {
-  const isOrgContext = context === 'organization';
-  const showPersonalViewSelector = context === 'personal' && organizations.length > 0;
-  const showOrgScopeSelector = isOrgContext && canViewAllOrgUsers && !!pageOrganizationId;
-  const resolvedPersonalView = resolvePersonalView(personalView, organizations);
+  const { showPersonalViewSelector, showOrgScopeSelector, personalViewLabel, orgScopeLabel } =
+    deriveUsageScopeControls({
+      context,
+      personalView,
+      organizations,
+      orgScope,
+      pageOrganizationId,
+      pageOrganizationName,
+      childOrganizations,
+      canViewAllOrgUsers,
+    });
 
   const summaryChips: string[] = [];
   if (showPersonalViewSelector) {
-    summaryChips.push(`Scope: ${personalViewLabelFor(resolvedPersonalView, organizations)}`);
+    summaryChips.push(`Scope: ${personalViewLabel}`);
   } else if (showOrgScopeSelector) {
-    summaryChips.push(
-      `Scope: ${orgScopeLabelFor({
-        orgScope,
-        pageOrganizationId,
-        pageOrganizationName,
-        childOrganizations,
-      })}`
-    );
+    summaryChips.push(`Scope: ${orgScopeLabel}`);
   }
   summaryChips.push(`Period: ${PERIOD_LABELS[period]}`);
   if (showUsageControls) {

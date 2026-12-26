@@ -2184,7 +2184,6 @@ export default function CloudChatPage({
                                     key={activeQuestion.requestId}
                                     questions={activeQuestion.questions}
                                     requestId={activeQuestion.requestId}
-                                    status="running"
                                   />
                                 </div>
                               )}

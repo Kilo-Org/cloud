@@ -10,6 +10,7 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { createOAuthState } from '@/lib/integrations/oauth-state';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import { TEST_SLACK_CREDENTIAL_KEYSET_JSON } from '@/lib/integrations/platforms/slack/credential-test-keyset';
+import type * as SlackService from '@/lib/integrations/slack-service';
 
 const mockInstallations = new Map<string, unknown>();
 const mockIdentityLinks = new Map<string, Set<string>>();
@@ -31,6 +32,26 @@ const mockUnlinkTeamKiloUsers = jest.fn(
 const mockLinearOrganizationId = { current: 'linear-workspace' };
 const mockSlackAccess = jest.fn();
 const mockConsumeProviderOAuthAttempt = jest.fn(async (_input: unknown) => true);
+let mockSlackConflictingHook:
+  | ((
+      ...args: Parameters<typeof SlackService.getConflictingSlackInstallation>
+    ) => ReturnType<typeof SlackService.getConflictingSlackInstallation>)
+  | undefined;
+
+jest.mock('@/lib/integrations/slack-service', () => {
+  const actual = jest.requireActual<typeof SlackService>('@/lib/integrations/slack-service');
+  return {
+    ...actual,
+    getConflictingSlackInstallation: async (
+      ...args: Parameters<typeof actual.getConflictingSlackInstallation>
+    ) => {
+      if (mockSlackConflictingHook) {
+        return await mockSlackConflictingHook(...args);
+      }
+      return await actual.getConflictingSlackInstallation(...args);
+    },
+  };
+});
 
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
@@ -192,6 +213,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockConsumeProviderOAuthAttempt.mockResolvedValue(true);
   mockLinearOrganizationId.current = 'linear-workspace';
+  mockSlackConflictingHook = undefined;
 
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
@@ -531,11 +553,24 @@ test.each(['slack', 'linear'] as const)(
     const installationId = platform === 'slack' ? 'T0TEAM' : 'linear-workspace';
     const firstWrite = Promise.withResolvers<void>();
     const releaseFirst = Promise.withResolvers<void>();
-    mockSetInstallation.mockImplementationOnce(async (id, installation) => {
-      mockInstallations.set(id, installation);
-      firstWrite.resolve();
-      await releaseFirst.promise;
-    });
+    if (platform === 'linear') {
+      mockSetInstallation.mockImplementationOnce(async (id, installation) => {
+        mockInstallations.set(id, installation);
+        firstWrite.resolve();
+        await releaseFirst.promise;
+      });
+    } else {
+      let gated = false;
+      mockSlackConflictingHook = async (...args) => {
+        if (!gated) {
+          gated = true;
+          firstWrite.resolve();
+          await releaseFirst.promise;
+        }
+        const actual = jest.requireActual<typeof SlackService>('@/lib/integrations/slack-service');
+        return await actual.getConflictingSlackInstallation(...args);
+      };
+    }
     mockedGetUserFromAuth
       .mockResolvedValueOnce({ user: { id: owner.id }, authFailedResponse: null } as never)
       .mockResolvedValueOnce({ user: { id: otherOwner.id }, authFailedResponse: null } as never);
@@ -580,7 +615,14 @@ test.each(['slack', 'linear'] as const)(
     expect(redirectPath(contenderResponse)).toBe(
       `/integrations/${platform}?error=workspace_already_connected`
     );
-    expect(mockInstallations.get(installationId)).toBe(storedInstallation);
+    if (platform === 'linear') {
+      expect(mockInstallations.get(installationId)).toBe(storedInstallation);
+    } else {
+      expect(mockSetInstallation).toHaveBeenCalledTimes(1);
+      expect(mockInstallations.get(installationId)).toMatchObject({
+        botToken: expect.any(String),
+      });
+    }
     expect(mockDeleteInstallation).not.toHaveBeenCalled();
     expect(await findIntegration(owner.id, platform)).toMatchObject({
       platform_installation_id: installationId,

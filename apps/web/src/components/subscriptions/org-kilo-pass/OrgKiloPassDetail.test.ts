@@ -76,7 +76,7 @@ jest.mock('sonner', () => ({
 }));
 jest.mock('@/components/ui/button', () => ({ Button: () => null }));
 jest.mock('./OrgKiloPassDetailView', () => ({ OrgKiloPassDetailView: () => null }));
-jest.mock('./useOpenBillingPortal', () => ({
+jest.mock('../useOpenBillingPortal', () => ({
   useOpenBillingPortal: () => ({
     openBillingPortal: jest.fn(),
     isOpeningPortal: false,

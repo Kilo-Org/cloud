@@ -40,8 +40,6 @@ describe('KiloPassSubscriptionSettingsUpdatePanel', () => {
         updateSummary: { title: 'Change plan', body: 'Updates next cycle' },
         planChangeBlockedReason: null,
         onOpenSubscriptionDetails: () => {},
-        hasScheduledChange: false,
-        effectiveAtLabel: null,
         onSelectTier: () => {},
         onSelectCadence: () => {},
       })

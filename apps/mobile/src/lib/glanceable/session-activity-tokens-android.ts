@@ -1,4 +1,5 @@
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   attemptLogoutReconciliation,
   awaitLogoutReconciliationSettled,
@@ -120,7 +121,8 @@ function isCurrent(scope: PendingRegistration): boolean {
     registeredScope !== null &&
     registeredScope.userId === scope.userId &&
     registeredScope.organizationId === scope.organizationId &&
-    isCurrentAuthEpoch(scope.authEpoch)
+    isCurrentAuthEpoch(scope.authEpoch) &&
+    !isSignOutActive()
   );
 }
 
@@ -248,6 +250,9 @@ async function runRegistration(sessionId: string, batch?: RetryBatch): Promise<v
  * stays pending until the server accepts it.
  */
 export async function registerAndroidSessionToken(scope: AndroidSessionScope): Promise<void> {
+  if (isSignOutActive()) {
+    return;
+  }
   nextGeneration(scope.sessionId);
   pending.set(scope.sessionId, { ...scope, authEpoch: currentAuthEpoch() });
   await runRegistration(scope.sessionId);

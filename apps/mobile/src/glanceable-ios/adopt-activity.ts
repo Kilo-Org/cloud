@@ -1,8 +1,4 @@
-import * as SecureStore from '@/lib/auth/secure-store';
 import { hasStoredMobileGrant } from '@/lib/auth/uts-session';
-import { organizationIdFromStoredSelection } from '@/lib/organization-selection-value';
-import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
-import { isProtectedDataAvailable } from '@/lib/protected-data';
 
 // The adoption hands an update token straight to the delivery, and it runs from
 // the root layout's import. The route group that would otherwise install the
@@ -14,97 +10,35 @@ import {
   getRestoredSignedInScope,
   restorePersistedGlanceable,
 } from '@/lib/glanceable/persist';
-import { type SignedInScope } from '@/lib/glanceable/scope';
+import {
+  classifySessionRestoreScope,
+  readStoredSessionRestoreScope,
+  type SessionRestoreScope,
+  type SignedInScope,
+} from '@/lib/glanceable/scope';
 
 import { adoptNativeActivity, sweepStrayActivities } from './ios-sink';
-import { restoreFollowedSessionCards, type SessionRestoreScope } from './session-follow-restore';
-
-/**
- * A stored value, `null` when the keychain holds nothing under the key, or
- * `undefined` when it could not answer at all. The two empty answers are not the
- * same: one is a state the app may act on, the other proves nothing.
- *
- * The read goes through the guarded module, which owns the protected-data guard
- * and files one report per failure. Catching here keeps that the only report.
- */
-async function readKey(key: string): Promise<string | null | undefined> {
-  try {
-    return await SecureStore.getItemAsync(key);
-  } catch {
-    // A keychain that cannot answer, like one before first unlock, only costs
-    // this adoption; the publisher retries.
-    return undefined;
-  }
-}
+import { restoreFollowedSessionCards } from './session-follow-restore';
 
 /**
  * The stored account and scope, as the launch and foreground restore reads it.
- * The identity hint is written only after an authoritative `user.getMe`, and it
- * is the only account a UTS grant can be named by: the grant carries no profile.
- *
- * Its absence alone does not prove a sign-out, because a signed-in device writes
- * it after that first confirmed read. A device holding a stored grant that it
- * cannot name, and one whose keychain could not answer at all, leave the cards
- * as they are; only a keychain with neither a hint nor a grant ends them.
+ * Identity hints and the stored grant are classified through the shared reader
+ * so iOS and Android agree on sign-out, locked devices, and unproven absences.
  */
-async function readStoredContext(): Promise<SessionRestoreScope> {
-  const [userId, storedOrganization, grant] = await Promise.all([
-    readKey(ACTIVE_USER_ID_KEY),
-    readKey(ORGANIZATION_STORAGE_KEY),
-    hasStoredMobileGrant(),
-  ]);
-  if (userId === undefined) {
-    return { kind: 'unreadable' };
-  }
-  if (userId === null) {
-    return grant === false ? { kind: 'signedOut' } : { kind: 'unreadable' };
-  }
-  if (storedOrganization === undefined) {
-    // A read that failed proves nothing about the selection, so no card is out
-    // of scope until the next read answers.
-    return { kind: 'unreadable' };
-  }
-  const organizationId = organizationIdFromStoredSelection(storedOrganization);
-  // Only a live grant can name the signed-in account: a `revoking` or removed grant means the
-  // card belongs to a session this device no longer holds, so it is never adopted.
-  if (grant === false) {
-    return { kind: 'signedOut' };
-  }
-  if (grant === undefined && isProtectedDataAvailable()) {
-    return { kind: 'unreadable' };
-  }
-  // A locked device cannot read the WHEN_UNLOCKED grant record, so the grant
-  // read answers nothing while the lock-readable identity hints above did.
-  // A push-started card is adopted under those hints; registration itself
-  // still waits for a credential the unlock can supply.
-  return { kind: 'account', ctx: { userId, organizationId } };
+function readStoredContext(): Promise<SessionRestoreScope> {
+  return readStoredSessionRestoreScope();
 }
 
 /**
  * Turn a restored signed-in scope into the restore's three outcomes, checking
  * the stored grant exactly as the fresh read does. An incomplete identity read
- * stays unreadable without spending a grant read, and an absent scope only
- * signs the device out when the grant is gone too.
+ * stays unreadable without spending a grant read.
  */
 async function scopeToStoredContext(scope: SignedInScope): Promise<SessionRestoreScope> {
   if (scope.status === 'unavailable') {
     return { kind: 'unreadable' };
   }
-  if (scope.status === 'absent') {
-    const grant = await hasStoredMobileGrant();
-    return grant === false ? { kind: 'signedOut' } : { kind: 'unreadable' };
-  }
-  const grant = await hasStoredMobileGrant();
-  if (grant === false) {
-    return { kind: 'signedOut' };
-  }
-  if (grant === undefined && isProtectedDataAvailable()) {
-    return { kind: 'unreadable' };
-  }
-  return {
-    kind: 'account',
-    ctx: { userId: scope.userId, organizationId: scope.organizationId },
-  };
+  return classifySessionRestoreScope(scope, await hasStoredMobileGrant());
 }
 
 function readRestoredOrStoredContext(): Promise<SessionRestoreScope> {

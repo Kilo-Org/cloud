@@ -14,6 +14,7 @@ import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { unlinkTeamKiloUsers } from '@/lib/bot-identity';
+import type { SlackCleanupContext } from '@/lib/integrations/slack-service';
 
 async function getInitializedBot() {
   const { getBot } = await import('@/lib/bot');
@@ -22,14 +23,28 @@ async function getInitializedBot() {
   return bot;
 }
 
-async function deleteChatSdkSlackInstallation(teamId: string): Promise<void> {
+async function deleteChatSdkSlackInstallation(
+  teamId: string,
+  context?: SlackCleanupContext
+): Promise<void> {
+  if (context?.signal.aborted) return;
   const bot = await getInitializedBot();
-  await bot.getAdapter('slack').deleteInstallation(teamId);
+  await slackService.deleteSlackAdapterInstallation(teamId, bot.getAdapter('slack'), context);
 }
 
-async function deleteChatSdkSlackIdentityCache(teamId: string): Promise<void> {
+async function deleteChatSdkSlackIdentityCache(
+  teamId: string,
+  context?: SlackCleanupContext
+): Promise<void> {
+  if (context?.signal.aborted) return;
   const bot = await getInitializedBot();
-  await unlinkTeamKiloUsers(bot.getState(), 'slack', teamId);
+  if (context?.signal.aborted) return;
+  await unlinkTeamKiloUsers(
+    bot.getState(),
+    'slack',
+    teamId,
+    context ? { signal: context.signal, deadlineMs: context.deadlineMs } : {}
+  );
 }
 
 export const slackRouter = createTRPCRouter({
@@ -159,6 +174,8 @@ export const slackRouter = createTRPCRouter({
       await requireActiveSubscriptionOrTrial(input.organizationId);
     }
     const owner = await resolveAuthorizedOwner(ctx, input?.organizationId);
-    return slackService.removeDbRowOnly(owner);
+    return slackService.removeDbRowOnly(owner, {
+      deleteChatSdkInstallation: deleteChatSdkSlackInstallation,
+    });
   }),
 });

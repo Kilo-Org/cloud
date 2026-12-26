@@ -12,6 +12,14 @@ import { MobileUtsError } from './uts-error';
 import { buildClientMetadataHeaders } from '@/lib/client-metadata';
 import { WEB_BASE_URL } from '@/lib/config';
 const operationEpoch = z.number().int();
+/**
+ * Delivery cleanup procedures the leaving grant may still mint a token for while auth teardown
+ * runs. Registration and every other procedure stay fenced once sign-out starts.
+ */
+const SIGN_OUT_TEARDOWN_PROCEDURES: ReadonlySet<string> = new Set([
+  'user.lookupDeliveryRegistrations',
+  'user.unregisterActivityToken',
+]);
 const requestUrl = z.string();
 const requestBody = z.string().optional();
 const url = '/api/trpc';
@@ -33,10 +41,13 @@ async function requestHeaders(
   if (opList.some(op => op.context.mobileAuthEpoch !== epoch)) {
     throw new MobileUtsError('superseded');
   }
+  const allowSignOutTeardown = opList.every(op => SIGN_OUT_TEARDOWN_PROCEDURES.has(op.path));
   // Resolve the native credential store only when a UTS request is sent.
   const { mobileAccessToken } = await import('./uts-session');
-  const token = await mobileAccessToken(scope, kiloApiOrigin(), epoch);
-  if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+  const token = await (allowSignOutTeardown
+    ? mobileAccessToken(scope, kiloApiOrigin(), epoch, { allowSignOutTeardown: true })
+    : mobileAccessToken(scope, kiloApiOrigin(), epoch));
+  if (!isCurrentAuthEpoch(epoch) || (isSignOutActive() && !allowSignOutTeardown)) {
     throw new MobileUtsError('superseded');
   }
   return { ...buildAuthHeaders(token), ...buildClientMetadataHeaders() };

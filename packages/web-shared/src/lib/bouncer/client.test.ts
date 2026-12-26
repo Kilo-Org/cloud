@@ -21,6 +21,7 @@ import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import {
   BOUNCER_ADMISSION_WAIT,
   BOUNCER_AFTER_RESPONSE_WAIT,
+  BOUNCER_CREDIT_EVENT_OUTBOX_WAIT,
   BOUNCER_NO_WAIT,
   BOUNCER_SIGNUP_WAIT,
   BOUNCER_TOKEN_WAIT_MS,
@@ -924,21 +925,21 @@ describe('STS headers from the installed Bouncer auth', () => {
       BOUNCER_AFTER_RESPONSE_WAIT,
     ],
     [
-      'usage-event outbox delivery',
+      'usage-event outbox delivery (uses the no-wait route default)',
       () => deliverUsageEventWireBody({ requestId: 'r' }),
       '/api/v1/usage-event',
       'bouncer:usage.write',
       BOUNCER_NO_WAIT,
     ],
     [
-      'credit-event',
+      'credit-event (uses the no-wait route default)',
       () => deliverCreditEvent({ type: 'charge.failed', eventId: 'evt-sts', userId: 'user-1' }),
       '/api/v2/credit-event',
       'bouncer:usage.write',
       BOUNCER_NO_WAIT,
     ],
     [
-      'credit-event wire body with an explicit wait',
+      'credit-event wire body with an explicit admission wait',
       () =>
         deliverCreditEventWireBody(
           { type: 'charge.failed', eventId: 'evt-sts-wait', userId: 'user-1' },
@@ -948,6 +949,18 @@ describe('STS headers from the installed Bouncer auth', () => {
       '/api/v2/credit-event',
       'bouncer:usage.write',
       BOUNCER_ADMISSION_WAIT,
+    ],
+    [
+      'credit-event wire body with the credit-event cron drain wait',
+      () =>
+        deliverCreditEventWireBody(
+          { type: 'charge.failed', eventId: 'evt-sts-cron-wait', userId: 'user-1' },
+          undefined,
+          BOUNCER_CREDIT_EVENT_OUTBOX_WAIT
+        ),
+      '/api/v2/credit-event',
+      'bouncer:usage.write',
+      BOUNCER_CREDIT_EVENT_OUTBOX_WAIT,
     ],
     [
       'signup-decide',

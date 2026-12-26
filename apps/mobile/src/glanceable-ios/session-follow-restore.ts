@@ -1,4 +1,5 @@
 import { getLiveActivityEnabled } from '@/lib/glanceable/live-activity-switch';
+import { type SessionRestoreScope } from '@/lib/glanceable/scope';
 import {
   registerSessionActivityToken,
   retrySessionActivityTokens,
@@ -12,20 +13,9 @@ import {
   endAllSessionCards,
   endCard,
   isSessionCardDiscoveryReadable,
-  type SessionFollowContext,
 } from './session-follow';
 
-/**
- * What a launch or foreground restore knows about the stored account: the scope
- * it read, a keychain that answered with no account, or a keychain that could
- * not answer at all. Only the first keeps a card, and only the last leaves the
- * cards as they are (`session-stored-context.ts` reads the same three states on
- * Android).
- */
-export type SessionRestoreScope =
-  | { kind: 'account'; ctx: SessionFollowContext }
-  | { kind: 'signedOut' }
-  | { kind: 'unreadable' };
+export type { SessionRestoreScope };
 
 /**
  * The stored-account read. The restore calls it only when a live card needs its

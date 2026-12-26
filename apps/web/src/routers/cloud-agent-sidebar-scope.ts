@@ -5,6 +5,7 @@ import {
   cloudAgentSessionIdSchema,
   cloudAgentWorktreeIdSchema,
 } from '@kilocode/session-ingest-contracts';
+import { cloudAgentScopedProcedureNames } from '@kilocode/worker-utils/cloud-agent-authority';
 import { type SidebarOperation } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import { TRPCError } from '@trpc/server';
 import { and, eq, isNull, type AnyColumn, type SQL } from 'drizzle-orm';
@@ -27,11 +28,6 @@ export const uuidSchema = z.uuid().transform(id => id.toLowerCase());
 export const scopeInputSchema = z.object({ organizationId: uuidSchema.nullable() });
 
 export const workspaceSessionIdSchema = cloudAgentSessionIdSchema;
-
-const SCOPED_FOLDER_PROCEDURES = new Set([
-  'workspaceFolders.list',
-  'workspaceFolders.moveWorktree',
-]);
 
 export type SidebarScope = { userId: string; organizationId: string | null };
 
@@ -63,8 +59,9 @@ async function revalidateScopedFolderAccess(
 ): Promise<void> {
   const authority = ctx.cloudAgentAuthority;
   if (authority === undefined) return;
+  const workspaceFolders = cloudAgentScopedProcedureNames.workspaceFolders;
   if (
-    !SCOPED_FOLDER_PROCEDURES.has(procedure) ||
+    (procedure !== workspaceFolders.list && procedure !== workspaceFolders.moveWorktree) ||
     authority.ownerId !== ctx.user.id ||
     authority.organizationId !== organizationId
   ) {
@@ -79,7 +76,7 @@ async function revalidateScopedFolderAccess(
   const client = createCloudAgentNextClient(token);
 
   let operation: SidebarOperation = { type: 'list' };
-  if (procedure === 'workspaceFolders.moveWorktree') {
+  if (procedure === workspaceFolders.moveWorktree) {
     const target = z
       .object({
         cloudAgentSessionId: workspaceSessionIdSchema,

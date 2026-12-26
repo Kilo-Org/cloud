@@ -394,6 +394,13 @@ type WebhookSyncSummary = {
   errors: Array<{ projectId: number; error: string; operation: string }>;
 };
 
+type SkippedRepository = {
+  projectId: number;
+  repoFullName: string;
+  reason: string;
+  webhookCleanupFailed?: boolean;
+};
+
 export function ReviewConfigForm({
   organizationId,
   platform = 'github',
@@ -565,12 +572,7 @@ export function ReviewConfigForm({
   // Webhook sync result from last save or explicit setup
   const [webhookSyncResult, setWebhookSyncResult] = useState<WebhookSyncSummary | null>(null);
   const [skippedRepositoriesOnEnable, setSkippedRepositoriesOnEnable] = useState<
-    Array<{
-      projectId: number;
-      repoFullName: string;
-      reason: string;
-      webhookCleanupFailed?: boolean;
-    }>
+    SkippedRepository[]
   >([]);
   const [isToggleFlowPending, setIsToggleFlowPending] = useState(false);
   const preserveDraftOnNextHydrationRef = useRef(false);
@@ -1001,137 +1003,95 @@ export function ReviewConfigForm({
     toggleFlowRefetchPendingRef.current = true;
   };
 
+  const handleToggleSuccess = async (data: {
+    isEnabled: boolean;
+    skippedRepositories?: SkippedRepository[];
+  }) => {
+    setMutationError(null);
+    const skipped = data.skippedRepositories ?? [];
+    setSkippedRepositoriesOnEnable(skipped);
+    if (data.isEnabled && skipped.length > 0) {
+      toast.warning('Code Reviewer enabled with skipped repositories', {
+        description: `${skipped.length} ${skipped.length === 1 ? 'repository was' : 'repositories were'} turned off. Review the details below.`,
+      });
+    } else {
+      toast.success(data.isEnabled ? 'Code Reviewer enabled' : 'Code Reviewer disabled');
+    }
+    setIsEnabled(data.isEnabled);
+    if (!data.isEnabled && hasUnsavedChangesRef.current) {
+      preserveDraftOnNextHydrationRef.current = true;
+    }
+    armToggleFlowRefetchHydration();
+    await refetch();
+  };
+
+  const handleToggleError = (error: { message: string }) => {
+    setMutationError(error.message);
+    toast.error('Failed to toggle Code Reviewer', {
+      description: error.message,
+    });
+  };
+
+  const handleSaveSuccess = async (data: { webhookSync?: WebhookSyncSummary | null }) => {
+    setMutationError(null);
+    if (data.webhookSync) {
+      setWebhookSyncResult(data.webhookSync);
+      const { created, updated, deleted, errors } = data.webhookSync;
+      if (errors.length > 0) {
+        toast.warning('Configuration saved with webhook errors', {
+          description: `${errors.length} webhook(s) failed to configure`,
+        });
+      } else if (created > 0 || updated > 0 || deleted > 0) {
+        toast.success('Configuration saved', {
+          description: `Webhooks: ${created} created, ${updated} updated, ${deleted} removed`,
+        });
+      } else {
+        toast.success('Review configuration saved');
+      }
+    } else {
+      toast.success('Review configuration saved');
+    }
+    if (skipNextSaveRefetchRef.current) {
+      skipNextSaveRefetchRef.current = false;
+      return;
+    }
+    const refreshed = await refetch();
+    reconcileSkippedRepositoriesAfterSave(refreshed.data);
+  };
+
+  const handleSaveError = (error: { message: string }) => {
+    skipNextSaveRefetchRef.current = false;
+    setMutationError(error.message);
+    toast.error('Failed to save configuration', {
+      description: error.message,
+    });
+  };
+
   const orgToggleMutation = useMutation(
     trpc.organizations.reviewAgent.toggleReviewAgent.mutationOptions({
-      onSuccess: async data => {
-        setMutationError(null);
-        const skipped = data.skippedRepositories ?? [];
-        setSkippedRepositoriesOnEnable(skipped);
-        if (data.isEnabled && skipped.length > 0) {
-          toast.warning('Code Reviewer enabled with skipped repositories', {
-            description: `${skipped.length} ${skipped.length === 1 ? 'repository was' : 'repositories were'} turned off. Review the details below.`,
-          });
-        } else {
-          toast.success(data.isEnabled ? 'Code Reviewer enabled' : 'Code Reviewer disabled');
-        }
-        setIsEnabled(data.isEnabled);
-        if (!data.isEnabled && hasUnsavedChangesRef.current) {
-          preserveDraftOnNextHydrationRef.current = true;
-        }
-        armToggleFlowRefetchHydration();
-        await refetch();
-      },
-      onError: error => {
-        setMutationError(error.message);
-        toast.error('Failed to toggle Code Reviewer', {
-          description: error.message,
-        });
-      },
+      onSuccess: handleToggleSuccess,
+      onError: handleToggleError,
     })
   );
 
   const orgSaveMutation = useMutation(
     trpc.organizations.reviewAgent.patchReviewConfig.mutationOptions({
-      onSuccess: async data => {
-        setMutationError(null);
-        if (data.webhookSync) {
-          setWebhookSyncResult(data.webhookSync);
-          const { created, updated, deleted, errors } = data.webhookSync;
-          if (errors.length > 0) {
-            toast.warning('Configuration saved with webhook errors', {
-              description: `${errors.length} webhook(s) failed to configure`,
-            });
-          } else if (created > 0 || updated > 0 || deleted > 0) {
-            toast.success('Configuration saved', {
-              description: `Webhooks: ${created} created, ${updated} updated, ${deleted} removed`,
-            });
-          } else {
-            toast.success('Review configuration saved');
-          }
-        } else {
-          toast.success('Review configuration saved');
-        }
-        if (skipNextSaveRefetchRef.current) {
-          skipNextSaveRefetchRef.current = false;
-          return;
-        }
-        const refreshed = await refetch();
-        reconcileSkippedRepositoriesAfterSave(refreshed.data);
-      },
-      onError: error => {
-        skipNextSaveRefetchRef.current = false;
-        setMutationError(error.message);
-        toast.error('Failed to save configuration', {
-          description: error.message,
-        });
-      },
+      onSuccess: handleSaveSuccess,
+      onError: handleSaveError,
     })
   );
 
   const personalToggleMutation = useMutation(
     trpc.personalReviewAgent.toggleReviewAgent.mutationOptions({
-      onSuccess: async data => {
-        setMutationError(null);
-        const skipped = data.skippedRepositories ?? [];
-        setSkippedRepositoriesOnEnable(skipped);
-        if (data.isEnabled && skipped.length > 0) {
-          toast.warning('Code Reviewer enabled with skipped repositories', {
-            description: `${skipped.length} ${skipped.length === 1 ? 'repository was' : 'repositories were'} turned off. Review the details below.`,
-          });
-        } else {
-          toast.success(data.isEnabled ? 'Code Reviewer enabled' : 'Code Reviewer disabled');
-        }
-        setIsEnabled(data.isEnabled);
-        if (!data.isEnabled && hasUnsavedChangesRef.current) {
-          preserveDraftOnNextHydrationRef.current = true;
-        }
-        armToggleFlowRefetchHydration();
-        await refetch();
-      },
-      onError: error => {
-        setMutationError(error.message);
-        toast.error('Failed to toggle Code Reviewer', {
-          description: error.message,
-        });
-      },
+      onSuccess: handleToggleSuccess,
+      onError: handleToggleError,
     })
   );
 
   const personalSaveMutation = useMutation(
     trpc.personalReviewAgent.patchReviewConfig.mutationOptions({
-      onSuccess: async data => {
-        setMutationError(null);
-        if (data.webhookSync) {
-          setWebhookSyncResult(data.webhookSync);
-          const { created, updated, deleted, errors } = data.webhookSync;
-          if (errors.length > 0) {
-            toast.warning('Configuration saved with webhook errors', {
-              description: `${errors.length} webhook(s) failed to configure`,
-            });
-          } else if (created > 0 || updated > 0 || deleted > 0) {
-            toast.success('Configuration saved', {
-              description: `Webhooks: ${created} created, ${updated} updated, ${deleted} removed`,
-            });
-          } else {
-            toast.success('Review configuration saved');
-          }
-        } else {
-          toast.success('Review configuration saved');
-        }
-        if (skipNextSaveRefetchRef.current) {
-          skipNextSaveRefetchRef.current = false;
-          return;
-        }
-        const refreshed = await refetch();
-        reconcileSkippedRepositoriesAfterSave(refreshed.data);
-      },
-      onError: error => {
-        skipNextSaveRefetchRef.current = false;
-        setMutationError(error.message);
-        toast.error('Failed to save configuration', {
-          description: error.message,
-        });
-      },
+      onSuccess: handleSaveSuccess,
+      onError: handleSaveError,
     })
   );
 

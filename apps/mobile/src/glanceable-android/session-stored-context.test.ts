@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
 import { _setScopeStoreForTests } from '@/lib/glanceable/scope';
+import { PERSONAL_ORGANIZATION_SELECTION_MARKER } from '@/lib/organization-selection-value';
 import { setProtectedDataAvailable } from '@/lib/protected-data';
 import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
@@ -16,13 +17,15 @@ vi.mock('@/lib/auth/uts-session', () => ({
   hasStoredMobileGrant: mocks.hasStoredMobileGrant,
 }));
 
-const keychain = { getItemAsync: mocks.getItemAsync };
+const getItemAsync = mocks.getItemAsync;
+const keychain = { getItemAsync };
 
+/** Answer stored hints with the class marker present unless a test models an unproven absence. */
 function answers(
   values: Readonly<Record<string, string | null>> = {},
   { upgraded = true }: { upgraded?: boolean } = {}
 ): void {
-  mocks.getItemAsync.mockImplementation((key: string) => {
+  getItemAsync.mockImplementation(key => {
     if (key === WIDGET_STORE_CLASS_MARKER.key) {
       return Promise.resolve(upgraded ? WIDGET_STORE_CLASS_MARKER.value : null);
     }
@@ -36,7 +39,8 @@ beforeEach(() => {
   mocks.hasStoredMobileGrant.mockReset();
   _setStoredContextReaderForTests(null);
   _setScopeStoreForTests(keychain);
-  mocks.hasStoredMobileGrant.mockResolvedValue(true);
+  mocks.hasStoredMobileGrant.mockResolvedValue(false);
+  setProtectedDataAvailable(true);
 });
 
 afterEach(() => {
@@ -46,104 +50,83 @@ afterEach(() => {
 });
 
 describe('readStoredContext', () => {
-  it('starts the scope and grant reads before any of them settles', async () => {
-    const userId = Promise.withResolvers<string | null>();
+  it('starts the identity and grant reads before any of them settles', async () => {
+    const user = Promise.withResolvers<string | null>();
+    const organization = Promise.withResolvers<string | null>();
+    getItemAsync.mockImplementation(key =>
+      key === ACTIVE_USER_ID_KEY ? user.promise : organization.promise
+    );
     const grant = Promise.withResolvers<boolean | undefined>();
-    mocks.getItemAsync.mockImplementation((key: string) => {
-      if (key === ACTIVE_USER_ID_KEY) {
-        return userId.promise;
-      }
-      if (key === ORGANIZATION_STORAGE_KEY) {
-        return Promise.resolve('org-1');
-      }
-      return Promise.resolve(WIDGET_STORE_CLASS_MARKER.value);
-    });
     mocks.hasStoredMobileGrant.mockReturnValue(grant.promise);
 
     const result = readStoredContext();
+
     await vi.waitFor(() => {
-      expect(mocks.getItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY);
-      expect(mocks.getItemAsync).toHaveBeenCalledWith(ORGANIZATION_STORAGE_KEY);
+      expect(getItemAsync).toHaveBeenCalledTimes(2);
       expect(mocks.hasStoredMobileGrant).toHaveBeenCalledTimes(1);
     });
+    expect(getItemAsync.mock.calls.map(([key]) => key)).toEqual([
+      ACTIVE_USER_ID_KEY,
+      ORGANIZATION_STORAGE_KEY,
+    ]);
 
-    userId.resolve('user-1');
+    user.resolve('user-1');
+    organization.resolve('org-1');
     grant.resolve(true);
 
     await expect(result).resolves.toEqual({ userId: 'user-1', organizationId: 'org-1' });
   });
 
-  it('returns signed out when the user is absent and the grant is gone', async () => {
-    answers();
-    mocks.hasStoredMobileGrant.mockResolvedValue(false);
-
-    await expect(readStoredContext()).resolves.toBeNull();
-  });
-
-  it('returns signed out when the user is absent even if the organization read rejects', async () => {
-    mocks.getItemAsync.mockImplementation((key: string) => {
-      if (key === ACTIVE_USER_ID_KEY) {
-        return Promise.resolve(null);
-      }
+  it('returns signed out when the user is absent and no grant is stored even if the organization read rejects', async () => {
+    getItemAsync.mockImplementation(key => {
       if (key === WIDGET_STORE_CLASS_MARKER.key) {
         return Promise.resolve(WIDGET_STORE_CLASS_MARKER.value);
       }
-      return Promise.reject(new Error('organization read failed'));
+      return key === ACTIVE_USER_ID_KEY
+        ? Promise.resolve(null)
+        : Promise.reject(new Error('organization read failed'));
     });
     mocks.hasStoredMobileGrant.mockResolvedValue(false);
 
     await expect(readStoredContext()).resolves.toBeNull();
   });
 
-  it('keeps the cards when the user is absent but a grant is stored', async () => {
+  it('keeps an unnamed but signed-in keychain as unavailable', async () => {
     answers();
     mocks.hasStoredMobileGrant.mockResolvedValue(true);
 
     await expect(readStoredContext()).resolves.toBe('unavailable');
   });
 
-  it('keeps the cards when the user is absent and the grant read is unknown', async () => {
+  it('keeps an unnamed keychain as unavailable when the grant read is unknown', async () => {
     answers();
     mocks.hasStoredMobileGrant.mockResolvedValue(undefined);
 
     await expect(readStoredContext()).resolves.toBe('unavailable');
   });
 
-  it('returns unavailable when the user read rejects', async () => {
-    mocks.getItemAsync.mockImplementation((key: string) =>
-      key === ACTIVE_USER_ID_KEY
-        ? Promise.reject(new Error('user read failed'))
-        : Promise.resolve('org-1')
-    );
-
-    await expect(readStoredContext()).resolves.toBe('unavailable');
-  });
-
-  it('returns unavailable when a signed-in user organization read rejects', async () => {
-    mocks.getItemAsync.mockImplementation((key: string) =>
-      key === ACTIVE_USER_ID_KEY
-        ? Promise.resolve('user-1')
-        : Promise.reject(new Error('organization read failed'))
-    );
-
-    await expect(readStoredContext()).resolves.toBe('unavailable');
-  });
-
-  it('returns signed out when a stale hint outlived its grant', async () => {
+  it('returns signed out for a readable hint once the stored grant is revoked', async () => {
     answers({ [ACTIVE_USER_ID_KEY]: 'user-1', [ORGANIZATION_STORAGE_KEY]: 'org-1' });
     mocks.hasStoredMobileGrant.mockResolvedValue(false);
 
     await expect(readStoredContext()).resolves.toBeNull();
   });
 
-  it('returns unavailable while protected data is available and the grant cannot be read', async () => {
+  it('returns unavailable for an unknown grant while protected data is available', async () => {
     answers({ [ACTIVE_USER_ID_KEY]: 'user-1', [ORGANIZATION_STORAGE_KEY]: 'org-1' });
     mocks.hasStoredMobileGrant.mockResolvedValue(undefined);
 
     await expect(readStoredContext()).resolves.toBe('unavailable');
   });
 
-  it('keeps a known scope when the device is locked and the grant cannot be read', async () => {
+  it('returns unavailable when the grant read rejects', async () => {
+    answers({ [ACTIVE_USER_ID_KEY]: 'user-1', [ORGANIZATION_STORAGE_KEY]: 'org-1' });
+    mocks.hasStoredMobileGrant.mockRejectedValue(new Error('grant read failed'));
+
+    await expect(readStoredContext()).resolves.toBe('unavailable');
+  });
+
+  it('keeps a locked device with lock-readable hints as an account when the grant is unknown', async () => {
     setProtectedDataAvailable(false);
     answers({ [ACTIVE_USER_ID_KEY]: 'user-1', [ORGANIZATION_STORAGE_KEY]: 'org-1' });
     mocks.hasStoredMobileGrant.mockResolvedValue(undefined);
@@ -154,8 +137,39 @@ describe('readStoredContext', () => {
     });
   });
 
+  it('treats an unproven absent hint as unavailable even when no grant is stored', async () => {
+    answers({}, { upgraded: false });
+    mocks.hasStoredMobileGrant.mockResolvedValue(false);
+
+    await expect(readStoredContext()).resolves.toBe('unavailable');
+  });
+
+  it('returns unavailable when the user read rejects', async () => {
+    getItemAsync.mockImplementation(key =>
+      key === ACTIVE_USER_ID_KEY
+        ? Promise.reject(new Error('user read failed'))
+        : Promise.resolve('org-1')
+    );
+
+    await expect(readStoredContext()).resolves.toBe('unavailable');
+  });
+
+  it('returns unavailable when a signed-in user organization read rejects', async () => {
+    getItemAsync.mockImplementation(key =>
+      key === ACTIVE_USER_ID_KEY
+        ? Promise.resolve('user-1')
+        : Promise.reject(new Error('organization read failed'))
+    );
+
+    await expect(readStoredContext()).resolves.toBe('unavailable');
+  });
+
   it('maps the personal marker and an absent organization to a null organization', async () => {
-    answers({ [ACTIVE_USER_ID_KEY]: 'user-1', [ORGANIZATION_STORAGE_KEY]: 'personal' });
+    mocks.hasStoredMobileGrant.mockResolvedValue(true);
+    answers({
+      [ACTIVE_USER_ID_KEY]: 'user-1',
+      [ORGANIZATION_STORAGE_KEY]: PERSONAL_ORGANIZATION_SELECTION_MARKER,
+    });
 
     await expect(readStoredContext()).resolves.toEqual({
       userId: 'user-1',
@@ -171,19 +185,13 @@ describe('readStoredContext', () => {
   });
 
   it('passes through a stored organization id', async () => {
+    mocks.hasStoredMobileGrant.mockResolvedValue(true);
     answers({ [ACTIVE_USER_ID_KEY]: 'user-1', [ORGANIZATION_STORAGE_KEY]: 'org-1' });
 
     await expect(readStoredContext()).resolves.toEqual({
       userId: 'user-1',
       organizationId: 'org-1',
     });
-  });
-
-  it('does not trust an unwritten class marker for an absent hint', async () => {
-    answers({}, { upgraded: false });
-    mocks.hasStoredMobileGrant.mockResolvedValue(false);
-
-    await expect(readStoredContext()).resolves.toBe('unavailable');
   });
 
   it('uses the injected reader without loading the secure store', async () => {
@@ -193,7 +201,7 @@ describe('readStoredContext', () => {
       userId: 'user-2',
       organizationId: null,
     });
-    expect(mocks.getItemAsync).not.toHaveBeenCalled();
+    expect(getItemAsync).not.toHaveBeenCalled();
     expect(mocks.hasStoredMobileGrant).not.toHaveBeenCalled();
   });
 });

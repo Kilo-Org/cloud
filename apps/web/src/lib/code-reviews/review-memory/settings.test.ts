@@ -3,6 +3,7 @@ import { Client, db } from '@kilocode/web-shared/lib/drizzle';
 import { computeDatabaseUrl } from '@kilocode/db';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { agent_configs, kilocode_users } from '@kilocode/db/schema';
+import { CodeReviewAgentConfigSchema } from '@kilocode/db/schema-types';
 import type { Client as PgClient } from 'pg';
 import { and, eq } from 'drizzle-orm';
 
@@ -78,6 +79,34 @@ describe('review memory settings', () => {
     });
     expect(config?.is_enabled).toBe(false);
     expect(config?.config).toEqual(expect.objectContaining({ review_memory_enabled: true }));
+  });
+
+  it('inserts a complete schema-valid default config when no row exists', async () => {
+    const user = await insertTestUser();
+    const owner = { type: 'user' as const, id: user.id };
+
+    await setReviewMemoryEnabled({ owner, platform: 'github', enabled: true, createdBy: user.id });
+
+    const row = await db.query.agent_configs.findFirst({
+      where: and(
+        eq(agent_configs.agent_type, 'code_review'),
+        eq(agent_configs.platform, 'github'),
+        eq(agent_configs.owned_by_user_id, user.id)
+      ),
+    });
+
+    expect(row?.is_enabled).toBe(false);
+    const parsed = CodeReviewAgentConfigSchema.safeParse(row?.config);
+    expect(parsed.success).toBe(true);
+    if (!parsed.success) {
+      throw parsed.error;
+    }
+    expect(parsed.data).toMatchObject({
+      review_memory_enabled: true,
+      review_style: 'balanced',
+      focus_areas: [],
+      repository_selection_mode: 'all',
+    });
   });
 
   it('keeps a key another writer saved while the toggle waits on the row', async () => {

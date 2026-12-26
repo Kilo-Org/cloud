@@ -88,12 +88,7 @@ describe('useSessionModels', () => {
       expect(renderToStaticMarkup(createElement(Picker))).toBe(
         `<output>${availability}:${savedModel.id}:${displayedId}</output>`
       );
-      expect(useOrganizationModels).toHaveBeenCalledWith(
-        'org-owning',
-        true,
-        savedModel.id,
-        'session-1'
-      );
+      expect(useOrganizationModels).toHaveBeenCalledWith('org-owning', true, savedModel.id);
     }
   );
 
@@ -176,12 +171,7 @@ describe('useSessionModels', () => {
     expect(renderToStaticMarkup(createElement(Picker))).toBe(
       '<output>Claude Sonnet 4:none,high:200000</output>'
     );
-    expect(useOrganizationModels).toHaveBeenCalledWith(
-      'org-owning',
-      true,
-      gatewayModels[0].id,
-      'session-2'
-    );
+    expect(useOrganizationModels).toHaveBeenCalledWith('org-owning', true, gatewayModels[0].id);
   });
 
   it('honors a cached empty catalog instead of restoring a model removed by policy', () => {
@@ -242,12 +232,7 @@ describe('useSessionModels', () => {
       return createElement('output', null, models.modelOptions.length);
     }
     expect(renderToStaticMarkup(createElement(Picker))).toBe('<output>0</output>');
-    expect(useOrganizationModels).toHaveBeenCalledWith(
-      undefined,
-      false,
-      undefined,
-      'session-unresolved'
-    );
+    expect(useOrganizationModels).toHaveBeenCalledWith(undefined, false, undefined);
   });
 });
 

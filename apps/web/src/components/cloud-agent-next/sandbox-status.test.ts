@@ -1,11 +1,10 @@
-import { describe, expect, it, jest } from '@jest/globals';
+import { describe, expect, it } from '@jest/globals';
 import type { CloudAgentSessionId, KiloSessionId } from '@kilocode/cloud-agent-sdk';
 import { SandboxRuntimeMetadataSchema } from '@cloud-agent-shared/sandbox-status';
 import type { SandboxStatusSnapshot } from '@/routers/cloud-agent-next-schemas';
 import { getSandboxAllocationRequest } from '@kilocode/worker-utils/sandbox-allocation';
 import {
   isSandboxStatusEligible,
-  observeSandboxStatus,
   sandboxObservationState,
   sandboxStatusPresentation,
   sandboxTypeCapacity,
@@ -162,42 +161,30 @@ describe('sandbox status observation', () => {
     expect(expiredEstimate.estimatedSleepAt).toBeNull();
     expect(expiredEstimate.nextChangeAt).toBeNull();
   });
-  it('retains request time when a delayed response arrives after activity or resuming', async () => {
-    const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
-    const pending = Promise.withResolvers<SandboxStatusSnapshot>();
-    try {
-      const result = observeSandboxStatus(() => pending.promise);
-      clock.mockReturnValue(now + 10_000);
-      pending.resolve({ ...snapshot, observedAt: now + 10_000 });
-      const received = await result;
-      expect(received.requestedAt).toBe(now);
-      expect(received.receivedAt).toBe(now + 10_000);
-      const input = {
-        ...observation,
-        data: received.snapshot,
-        requestedAt: received.requestedAt,
-        receivedAt: received.receivedAt,
-        now: now + 10_000,
-      };
-      expect(sandboxStatusPresentation(input)).toMatchObject({
-        status: 'active',
-        nextChangeAt: now + 15_000,
-      });
-      expect(sandboxStatusPresentation({ ...input, estimateAfter: now + 1 })).toMatchObject({
-        status: 'active',
-        estimatedSleepAt: null,
-      });
-      expect(sandboxStatusPresentation({ ...input, freshAfter: now + 1 })).toMatchObject({
-        status: 'unknown',
-        estimatedSleepAt: null,
-      });
-      expect(sandboxStatusPresentation({ ...input, now: now + 15_000 })).toMatchObject({
-        status: 'unknown',
-        estimatedSleepAt: null,
-      });
-    } finally {
-      clock.mockRestore();
-    }
+  it('retains request time when a delayed response arrives after activity or resuming', () => {
+    const input = {
+      ...observation,
+      data: { ...snapshot, observedAt: now + 10_000 },
+      requestedAt: now,
+      receivedAt: now + 10_000,
+      now: now + 10_000,
+    };
+    expect(sandboxStatusPresentation(input)).toMatchObject({
+      status: 'active',
+      nextChangeAt: now + 15_000,
+    });
+    expect(sandboxStatusPresentation({ ...input, estimateAfter: now + 1 })).toMatchObject({
+      status: 'active',
+      estimatedSleepAt: null,
+    });
+    expect(sandboxStatusPresentation({ ...input, freshAfter: now + 1 })).toMatchObject({
+      status: 'unknown',
+      estimatedSleepAt: null,
+    });
+    expect(sandboxStatusPresentation({ ...input, now: now + 15_000 })).toMatchObject({
+      status: 'unknown',
+      estimatedSleepAt: null,
+    });
   });
 });
 

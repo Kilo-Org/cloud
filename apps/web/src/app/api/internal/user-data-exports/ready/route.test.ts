@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server';
 import { captureException } from '@sentry/nextjs';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { sendUserDataExportReadyEmail } from '@kilocode/web-shared/lib/email';
 
@@ -13,6 +14,7 @@ jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
 }));
 
+import { USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS } from '@kilocode/uts-contracts';
 import { POST } from './route';
 
 const mockSendEmail = jest.mocked(sendUserDataExportReadyEmail);
@@ -55,6 +57,19 @@ afterEach(() => {
 });
 
 describe('POST /api/internal/user-data-exports/ready', () => {
+  it('binds the shared retry attempt cap in the claim query', async () => {
+    const execute = jest.spyOn(db, 'execute');
+    execute.mockResolvedValueOnce({ rows: [] } as never);
+
+    const response = await POST(createRequest());
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ outcome: 'cancelled' });
+    const { sql: text, params } = new PgDialect().sqlToQuery(execute.mock.calls[0]![0] as never);
+    expect(text).toContain('email_attempt_count <');
+    expect(params).toContain(USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS);
+  });
+
   it('logs and captures a thrown Error while returning a retryable failure for a retained lease', async () => {
     const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
     mockClaimAndLease(true);

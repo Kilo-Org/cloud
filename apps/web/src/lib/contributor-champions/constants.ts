@@ -22,6 +22,12 @@ export function parseContributorTier(value: string | null): ContributorChampionT
   return result.success ? result.data : null;
 }
 
+export const DRILL_IN_WINDOW_VALUES = ['all_time', 'rolling_30_days'] as const;
+
+export type DrillInWindow = (typeof DRILL_IN_WINDOW_VALUES)[number];
+
+export const DRILL_IN_WINDOW_SCHEMA = z.enum(DRILL_IN_WINDOW_VALUES);
+
 /** Monthly credit amount in USD for each contributor tier. */
 export const TIER_CREDIT_USD: Record<ContributorChampionTier, number> = {
   [ContributorChampionTier.Contributor]: 0,

@@ -77,11 +77,11 @@ function ingestResponse(status: number, refusalId?: string, redirected = false):
   return response;
 }
 
-function request(): NextRequest {
+function request(body: unknown = { userId: 'oauth/user-1', organizationId: 'org-1' }): NextRequest {
   return new NextRequest('https://app.example.test/api/internal/glanceable-agents-snapshot', {
     method: 'POST',
     headers: { 'x-internal-secret': 'glanceable-snapshot-secret' },
-    body: JSON.stringify({ userId: 'oauth/user-1', organizationId: 'org-1' }),
+    body: JSON.stringify(body),
   });
 }
 
@@ -124,6 +124,19 @@ describe('POST /api/internal/glanceable-agents-snapshot', () => {
   });
 
   afterEach(() => jest.restoreAllMocks());
+
+  it.each([
+    ['an unknown property', { userId: 'oauth/user-1', organizationId: 'org-1', extra: true }],
+    ['an empty user id', { userId: '', organizationId: 'org-1' }],
+    ['an empty organization id', { userId: 'oauth/user-1', organizationId: '' }],
+  ])('answers 400 for %s', async (_label, body) => {
+    const response = await POST(request(body));
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'Invalid body' });
+    expect(mockedAccess).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
 
   it('publishes a complete snapshot and counts it once', async () => {
     const now = Date.now();

@@ -360,6 +360,33 @@ describe('SandboxTerminals', () => {
     expect(exit.signal).toBe('SIGHUP');
   });
 
+  it.skipIf(Bun.which('setsid') === null || !existsSync('/proc'))(
+    'delivers the hang-up before escalating when session discovery stays unavailable past the grace',
+    async () => {
+      startTerminals({}, 100);
+      const id = crypto.randomUUID();
+      create(id);
+      const connection = await connect(id);
+      type(connection, 'echo "REA""DY"\n');
+      await until(() => connection.output.includes('READY'), 'the shell to start');
+
+      // Session discovery stays unavailable for the whole retry budget, which is longer than
+      // the kill grace. The hang-up must still be delivered first; the escalation timer starts
+      // only after the fallback to the direct child, not before the hang-up was sent.
+      const fault = injectSessionDiscoveryFault(0x5eed, Number.POSITIVE_INFINITY);
+      try {
+        await withDeadline(terminals.closeAll(), 1_500, 'bounded hang-up teardown');
+      } finally {
+        fault.restore();
+      }
+
+      expect(await connection.closed).toBe(1000);
+      const exit = sandboxTerminalExitMessageSchema.parse(JSON.parse(connection.texts[0] ?? '{}'));
+      expect(exit.signal).toBe('SIGHUP');
+      expect(terminals.live).toBe(0);
+    }
+  );
+
   it('kills a SIGHUP-ignoring shell session on closeAll before resolving', async () => {
     startTerminals({}, 200);
     const { connection, marker, shellPid, jobPid } = await startHupIgnoringShell(

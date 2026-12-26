@@ -43,6 +43,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { normalizeSsoDomain } from '@kilocode/web-shared/lib/organizations/company-domain';
+import { UTS_SSO_MAX_VERIFIED_DOMAINS } from '@kilocode/uts-contracts';
 import {
   WorkOsOrganizationLinkError,
   linkWorkOsOrganization,
@@ -1284,7 +1285,7 @@ describe('organization SSO router', () => {
       const target = await createSsoOrganization('Capped Domain Organization', null);
       const suffix = crypto.randomUUID();
       await db.insert(organization_sso_domains).values(
-        Array.from({ length: 100 }, (_, index) => ({
+        Array.from({ length: UTS_SSO_MAX_VERIFIED_DOMAINS }, (_, index) => ({
           organization_id: target.id,
           domain: `domain-${index}-${suffix}.example.com`,
         }))
@@ -1293,9 +1294,12 @@ describe('organization SSO router', () => {
       await expect(
         caller.organizations.sso.addSsoDomain({
           organizationId: target.id,
-          domain: `domain-101-${suffix}.example.com`,
+          domain: `domain-${UTS_SSO_MAX_VERIFIED_DOMAINS}-${suffix}.example.com`,
         })
-      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: `An organization can claim at most ${UTS_SSO_MAX_VERIFIED_DOMAINS} SSO domains`,
+      });
     });
   });
 

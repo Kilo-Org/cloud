@@ -10,7 +10,7 @@ import { OpenInEditorButton } from '@/app/share/[shareId]/open-in-editor-button'
 import { Button } from '@/components/ui/button';
 import { SharedSessionDate } from './shared-session-date';
 import { SharedSessionTranscript } from './shared-session-transcript';
-import { formatRepoFromGitUrl } from './shared-session-meta';
+import { extractRepoFromGitUrl } from '@/components/cloud-agent-next/utils/git-utils';
 
 export const dynamic = 'force-dynamic';
 
@@ -32,7 +32,7 @@ export default async function SharedSessionPage({
   const messages = shared.messages;
   const transcriptUnavailable = shared.transcriptUnavailable;
   const ownerName = session.ownerName ?? 'Someone';
-  const repo = formatRepoFromGitUrl(session.gitUrl);
+  const repo = extractRepoFromGitUrl(session.gitUrl) ?? null;
   const branch = session.gitBranch ? decodePercentEncodedSegments(session.gitBranch) : null;
 
   return (

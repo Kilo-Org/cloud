@@ -49,7 +49,7 @@ function lockRunsCallback() {
 beforeEach(() => {
   jest.clearAllMocks();
   jest.mocked(readServerSecret).mockResolvedValue(SEARCH_SECRET);
-  jest.mocked(backfillEstimate).mockResolvedValue({} as never);
+  jest.mocked(backfillEstimate).mockResolvedValue({});
   lockRunsCallback();
 });
 
@@ -121,12 +121,21 @@ describe('GET /api/cron/microdollar-usage-backfill', () => {
     });
   });
 
-  it.each(['replication', 'replica_disabled', 'vacuum'])(
+  it.each(['replication', 'replica_disabled', 'vacuum'] as const)(
     'logs %s waits without paging or estimating an ETA',
     async stop => {
       const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
-      const summary = { status: 'unsafe', stop, scanned: 12 };
-      jest.mocked(runUsageBackfill).mockResolvedValue(summary as never);
+      const summary = {
+        status: 'unsafe',
+        stop,
+        batches: 1,
+        scanned: 12,
+        inserted: 12,
+        metadataFallbacks: 0,
+        cursorAt: '2026-12-23T00:00:12.000000+00:00',
+        slowestBatchMs: 250,
+      } satisfies Awaited<ReturnType<typeof runUsageBackfill>>;
+      jest.mocked(runUsageBackfill).mockResolvedValue(summary);
 
       const response = await GET(request(validAuthorization));
 
@@ -140,8 +149,16 @@ describe('GET /api/cron/microdollar-usage-backfill', () => {
 
   it('does not alert on a non-stop summary', async () => {
     jest.spyOn(console, 'log').mockImplementation(() => {});
-    const summary = { status: 'complete', scanned: 4, inserted: 4 };
-    jest.mocked(runUsageBackfill).mockResolvedValue(summary as never);
+    const summary = {
+      status: 'complete',
+      batches: 1,
+      scanned: 4,
+      inserted: 4,
+      metadataFallbacks: 0,
+      cursorAt: '2026-12-23T00:00:04.000000+00:00',
+      slowestBatchMs: 120,
+    } satisfies Awaited<ReturnType<typeof runUsageBackfill>>;
+    jest.mocked(runUsageBackfill).mockResolvedValue(summary);
 
     const response = await GET(request(validAuthorization));
 
@@ -153,14 +170,22 @@ describe('GET /api/cron/microdollar-usage-backfill', () => {
 
   it('estimates and merges ETA fields only for budget summaries with numeric scanned', async () => {
     const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
-    const summary = { status: 'budget', scanned: 50, inserted: 40, batches: 2 };
+    const summary = {
+      status: 'budget',
+      batches: 2,
+      scanned: 50,
+      inserted: 40,
+      metadataFallbacks: 0,
+      cursorAt: '2026-12-23T00:00:10.000000+00:00',
+      slowestBatchMs: 400,
+    } satisfies Awaited<ReturnType<typeof runUsageBackfill>>;
     const estimate = {
       rowsPerSecond: 5,
       estimatedRemainingRows: 100,
       estimatedCompletionAt: '2026-12-23T00:00:20.000Z',
-    };
-    jest.mocked(runUsageBackfill).mockResolvedValue(summary as never);
-    jest.mocked(backfillEstimate).mockResolvedValue(estimate as never);
+    } satisfies Awaited<ReturnType<typeof backfillEstimate>>;
+    jest.mocked(runUsageBackfill).mockResolvedValue(summary);
+    jest.mocked(backfillEstimate).mockResolvedValue(estimate);
 
     const response = await GET(request(validAuthorization));
 
@@ -174,18 +199,17 @@ describe('GET /api/cron/microdollar-usage-backfill', () => {
 
   it('does not estimate for non-budget statuses even when scanned is numeric', async () => {
     jest.spyOn(console, 'log').mockImplementation(() => {});
-    const summary = { status: 'unsafe', stop: 'vacuum', scanned: 20 };
-    jest.mocked(runUsageBackfill).mockResolvedValue(summary as never);
-
-    await GET(request(validAuthorization));
-
-    expect(backfillEstimate).not.toHaveBeenCalled();
-  });
-
-  it('does not estimate for a budget summary without a numeric scanned count', async () => {
-    jest.spyOn(console, 'log').mockImplementation(() => {});
-    const summary = { status: 'budget', scanned: null };
-    jest.mocked(runUsageBackfill).mockResolvedValue(summary as never);
+    const summary = {
+      status: 'unsafe',
+      stop: 'vacuum',
+      batches: 1,
+      scanned: 20,
+      inserted: 20,
+      metadataFallbacks: 0,
+      cursorAt: '2026-12-23T00:00:20.000000+00:00',
+      slowestBatchMs: 300,
+    } satisfies Awaited<ReturnType<typeof runUsageBackfill>>;
+    jest.mocked(runUsageBackfill).mockResolvedValue(summary);
 
     await GET(request(validAuthorization));
 

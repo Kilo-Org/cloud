@@ -2,100 +2,16 @@
 
 import { useState, useCallback, type KeyboardEvent } from 'react';
 
-import { Loader2, Check, Send, X, AlertCircle, MessageCircleQuestion } from 'lucide-react';
+import { Loader2, Check, Send, X, AlertCircle } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useRawTRPCClient } from '@/lib/trpc/utils';
 import { useQuestionContext } from './QuestionContext';
-import { ToolCardShell } from './ToolCardShell';
-import type { ToolPart } from './types';
 import type { QuestionInfo } from '@/types/opencode';
 
-type QuestionToolCardProps =
-  | {
-      toolPart: ToolPart;
-    }
-  | {
-      /** Standalone question (no tool part) — provide data directly */
-      questions: QuestionInfo[];
-      requestId: string;
-      status: 'running' | 'completed' | 'error' | 'pending';
-    };
-
-type QuestionInput = {
+type QuestionToolCardProps = {
   questions: QuestionInfo[];
+  requestId: string;
 };
-
-type QuestionMetadata = {
-  answers?: string[][];
-  truncated?: boolean;
-};
-
-/** Read-only view of a completed question's answers */
-function CompletedQuestionContent({
-  question,
-  answers,
-  showHeader = true,
-}: {
-  question: QuestionInfo;
-  answers?: string[];
-  showHeader?: boolean;
-}) {
-  const hasAnswers = answers && answers.length > 0;
-  const customAnswers = hasAnswers
-    ? answers.filter(a => !question.options?.some(opt => opt.label === a))
-    : [];
-
-  return (
-    <div className="space-y-2">
-      {showHeader && question.header && (
-        <div className="text-muted-foreground text-xs font-medium">{question.header}</div>
-      )}
-      <div className="text-sm">{question.question}</div>
-
-      {question.options && question.options.length > 0 && (
-        <div className="space-y-1">
-          {question.options.map((option, idx) => {
-            const isSelected = hasAnswers && answers.includes(option.label);
-            return (
-              <div
-                key={idx}
-                className={cn(
-                  'rounded-md px-2 py-1 text-xs',
-                  isSelected ? 'bg-primary/20 border-primary/50 border' : 'bg-muted/30'
-                )}
-              >
-                <div className="flex items-center gap-1">
-                  {isSelected && <Check className="h-3 w-3 text-green-500" />}
-                  <span className={cn('font-medium', isSelected && 'text-primary')}>
-                    {option.label}
-                  </span>
-                </div>
-                {option.description && (
-                  <div className="text-muted-foreground mt-0.5">{option.description}</div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {customAnswers.length > 0 && (
-        <div className="space-y-1">
-          {customAnswers.map((answer, idx) => (
-            <div
-              key={idx}
-              className="flex items-center gap-1 rounded-md border border-blue-500/50 bg-blue-500/20 px-2 py-1 text-xs"
-            >
-              <Check className="h-3 w-3 text-green-500" />
-              <span className="font-medium">{answer}</span>
-              <span className="text-muted-foreground text-[10px]">(custom)</span>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
 
 /** Interactive view for answering a question */
 function InteractiveQuestionContent({
@@ -257,14 +173,7 @@ function QuestionTab({
   );
 }
 
-export function QuestionToolCard(props: QuestionToolCardProps) {
-  const isStandalone = 'questions' in props;
-  const questions: QuestionInfo[] = isStandalone
-    ? props.questions
-    : (props.toolPart.state.input as QuestionInput).questions || [];
-  const status = isStandalone ? props.status : props.toolPart.state.status;
-  const isRunning = status === 'running';
-
+export function QuestionToolCard({ questions, requestId }: QuestionToolCardProps) {
   const [activeTab, setActiveTab] = useState(0);
   const [selectedAnswers, setSelectedAnswers] = useState<string[][]>(() => questions.map(() => []));
   const [customInputs, setCustomInputs] = useState<string[]>(() => questions.map(() => ''));
@@ -274,37 +183,16 @@ export function QuestionToolCard(props: QuestionToolCardProps) {
 
   const trpcClient = useRawTRPCClient();
   const {
-    questionRequestIds,
     cloudAgentSessionId: sessionId,
     organizationId,
     answerQuestion: ctxAnswerQuestion,
     rejectQuestion: ctxRejectQuestion,
   } = useQuestionContext();
 
-  const requestId = isStandalone
-    ? props.requestId
-    : props.toolPart.callID
-      ? questionRequestIds.get(props.toolPart.callID)
-      : undefined;
-
-  const completedAnswers: string[][] = (() => {
-    if (isStandalone) return [];
-    const { state } = props.toolPart;
-    if (state.status !== 'completed') return [];
-    return (state.metadata as QuestionMetadata | undefined)?.answers ?? [];
-  })();
-
-  const error =
-    !isStandalone && status === 'error' && props.toolPart.state.status === 'error'
-      ? props.toolPart.state.error
-      : undefined;
   const questionCount = questions.length;
-  const answeredCount = completedAnswers.filter(a => a && a.length > 0).length;
 
   const headerText =
-    questionCount === 1
-      ? questions[0]?.header || 'Question'
-      : `${questionCount} questions${answeredCount > 0 ? ` (${answeredCount} answered)` : ''}`;
+    questionCount === 1 ? questions[0]?.header || 'Question' : `${questionCount} questions`;
 
   const handleToggleOption = useCallback(
     (questionIndex: number, label: string) => {
@@ -492,8 +380,8 @@ export function QuestionToolCard(props: QuestionToolCardProps) {
     }
   }, [requestId, sessionId, organizationId, isSubmitting, trpcClient, ctxRejectQuestion]);
 
-  // Running state: always expanded, interactive (only if we have a requestId to submit answers)
-  if (isRunning && requestId) {
+  // Active question: always expanded, interactive (only if we have a requestId to submit answers)
+  if (requestId) {
     return (
       <div className="border-primary/40 bg-muted/30 rounded-md border border-l-4">
         {/* Header */}
@@ -625,50 +513,5 @@ export function QuestionToolCard(props: QuestionToolCardProps) {
     );
   }
 
-  return (
-    <ToolCardShell
-      icon={MessageCircleQuestion}
-      title="Question"
-      subtitle={headerText}
-      status={status}
-    >
-      {/* Tabs for multiple questions */}
-      {questionCount > 1 && (
-        <div className="mb-3 flex gap-1 overflow-x-auto pb-1">
-          {questions.map((q, idx) => (
-            <QuestionTab
-              key={idx}
-              question={q}
-              answers={completedAnswers[idx]}
-              isActive={activeTab === idx}
-              onClick={() => setActiveTab(idx)}
-              index={idx}
-              total={questionCount}
-            />
-          ))}
-        </div>
-      )}
-
-      {questions[activeTab < questionCount ? activeTab : 0] && (
-        <CompletedQuestionContent
-          question={questions[activeTab < questionCount ? activeTab : 0]}
-          answers={completedAnswers[activeTab < questionCount ? activeTab : 0]}
-          showHeader={false}
-        />
-      )}
-
-      {error && (
-        <div className="mt-2">
-          <div className="text-muted-foreground mb-1 text-xs">Error:</div>
-          <pre className="bg-background overflow-auto rounded-md p-2 text-xs text-red-500">
-            <code>{error}</code>
-          </pre>
-        </div>
-      )}
-
-      {status === 'pending' && (
-        <div className="text-muted-foreground mt-2 text-xs italic">Preparing question...</div>
-      )}
-    </ToolCardShell>
-  );
+  return null;
 }

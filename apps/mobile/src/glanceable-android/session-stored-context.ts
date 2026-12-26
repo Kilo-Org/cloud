@@ -1,10 +1,8 @@
-import { readSignedInScope } from '@/lib/glanceable/scope';
-import { isProtectedDataAvailable } from '@/lib/protected-data';
-
 /**
  * The account and scope the Android follow lifecycle reads from the keychain
  * (`session-follow.ts`), split out so a locked keychain reads as unavailable and
- * never as a sign-out.
+ * never as a sign-out. The shared scope reader owns identity, grant, and
+ * protected-data classification for both platforms.
  */
 
 /** One followed session's scope. */
@@ -29,37 +27,25 @@ export function _setStoredContextReaderForTests(reader: StoredContextReader | nu
 }
 
 /**
- * The stored account and scope, as the iOS adoption reads them. The shared
- * gated scope reader resolves the account through the widget scope store, and
- * the stored grant proves whether the device is signed out: a missing identity
- * hint with a stored or unreadable grant, or an unreadable read, keeps the
- * cards until a later pass can answer. The store loads lazily: this module's
- * file is imported by the Home widget register, whose suites never load a
- * native store.
+ * The stored account and scope, read through the shared gated scope reader.
+ * The injected reader remains a test seam for the follow lifecycle suites.
+ * The keychain module loads lazily: this module's file is imported by the Home
+ * widget register, whose suites never load a native store.
  */
 export async function readStoredContext(): Promise<StoredContext> {
   if (storedContextReader !== null) {
     return storedContextReader();
   }
   try {
-    const [scope, grant] = await Promise.all([
-      readSignedInScope(),
-      // Lazy: the grant store loads `expo-secure-store`, which widget suites must not import.
-      import('@/lib/auth/uts-session').then(({ hasStoredMobileGrant }) => hasStoredMobileGrant()),
-    ]);
-    if (scope.status === 'unavailable') {
-      return 'unavailable';
-    }
-    if (scope.status === 'absent') {
-      return grant === false ? null : 'unavailable';
-    }
-    if (grant === false) {
+    const { readStoredSessionRestoreScope } = await import('@/lib/glanceable/scope');
+    const scope = await readStoredSessionRestoreScope();
+    if (scope.kind === 'signedOut') {
       return null;
     }
-    if (grant === undefined && isProtectedDataAvailable()) {
+    if (scope.kind === 'unreadable') {
       return 'unavailable';
     }
-    return { userId: scope.userId, organizationId: scope.organizationId };
+    return scope.ctx;
   } catch {
     // The next foreground or push reads it again.
     return 'unavailable';

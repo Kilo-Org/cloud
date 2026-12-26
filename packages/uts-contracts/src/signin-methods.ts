@@ -217,6 +217,31 @@ export const UTS_MAILBOX_RECOVERY_HEADER = 'x-uts-mailbox-recovery';
 export const UTS_PROVIDER_CLIENT_HEADER = 'x-uts-provider-client';
 export const UTS_PROVIDER_OBSERVED_AT_HEADER = 'x-uts-provider-observed-at';
 
+/** The furthest ahead of Web's clock a provider observation may be. */
+export const UTS_PROVIDER_OBSERVED_AT_MAX_FUTURE_SKEW_MS = 60_000;
+/** The oldest provider observation Web accepts, to order it against receipt windows. */
+export const UTS_PROVIDER_OBSERVED_AT_MAX_PAST_SKEW_MS = 600_000;
+
+/**
+ * Parses a provider observation instant and returns its canonical ISO-8601 form when it lies in
+ * `[nowMs - 10m, nowMs + 60s]`, otherwise `null`.
+ */
+export function parseUtsProviderObservedAt(
+  value: string | null | undefined,
+  nowMs: number = Date.now()
+): string | null {
+  if (value === null || value === undefined || value === '') return null;
+  const parsed = Date.parse(value);
+  if (
+    !Number.isFinite(parsed) ||
+    parsed > nowMs + UTS_PROVIDER_OBSERVED_AT_MAX_FUTURE_SKEW_MS ||
+    parsed < nowMs - UTS_PROVIDER_OBSERVED_AT_MAX_PAST_SKEW_MS
+  ) {
+    return null;
+  }
+  return new Date(parsed).toISOString();
+}
+
 /** The first-time Web account creation a sign-up asks UTS to run before it signs the user in. */
 export const UTS_SIGN_IN_CREATE_SCOPE = STS_WEB_UTS_SIGN_IN_CREATE.scope;
 export const UTS_SIGN_IN_CREATE_PATH = '/api/internal/uts/sign-in/create';

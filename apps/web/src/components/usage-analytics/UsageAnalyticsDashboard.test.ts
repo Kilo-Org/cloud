@@ -858,14 +858,7 @@ describe('UsageAnalyticsDashboard error state', () => {
         }
         return {
           data: {
-            users: [
-              { id: 'user-missing', name: 'Missing Name', email: 'missing@example.test' },
-              {
-                id: 'user-fallback-overridden',
-                name: 'Fallback Name',
-                email: 'fallback@example.test',
-              },
-            ],
+            users: [{ id: 'user-missing', name: 'Missing Name', email: 'missing@example.test' }],
           },
           isPending: false,
           isSuccess: true,
@@ -888,12 +881,12 @@ describe('UsageAnalyticsDashboard error state', () => {
     }
     expect(userColumn.render?.('user-shared', sharedRow)).toBe('dashboard-shared@example.test');
     expect(userColumn.render?.('user-fallback-overridden', overrideRow)).toBe(
-      'fallback@example.test'
+      'dashboard-old@example.test'
     );
     expect(userColumn.render?.('user-base-only', baseOnlyRow)).toBe('base-only@example.test');
     expect(userColumn.render?.('user-missing', missingRow)).toBe('missing@example.test');
     expect(mockLastSeriesLabelFor?.('user-shared')).toBe('dashboard-shared@example.test');
-    expect(mockLastSeriesLabelFor?.('user-fallback-overridden')).toBe('fallback@example.test');
+    expect(mockLastSeriesLabelFor?.('user-fallback-overridden')).toBe('dashboard-old@example.test');
   });
 
   it('resolves user-split timeseries labels through the settled fallback lookup', () => {

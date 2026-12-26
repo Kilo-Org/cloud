@@ -29,6 +29,10 @@
       "specifier": "./tools/oxlint/service-response-body/index.ts"
     },
     {
+      "name": "bounded-body-read",
+      "specifier": "./tools/oxlint/bounded-body-read/index.ts"
+    },
+    {
       "name": "fetch-response-body",
       "specifier": "./tools/oxlint/fetch-response-body/index.ts"
     },
@@ -523,6 +527,25 @@
       ],
       "rules": {
         "service-response-body/no-unbounded-body-read": "error"
+      }
+    },
+    {
+      // HTTP request and response bodies in the git-token-service must be read
+      // through bounded stream helpers so a large or slow body cannot buffer
+      // unbounded bytes.
+      "files": ["services/git-token-service/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "bounded-body-read/no-unbounded-body-read": "error"
       }
     },
     {

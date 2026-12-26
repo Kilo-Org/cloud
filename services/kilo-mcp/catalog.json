@@ -14408,6 +14408,8 @@
             },
             "githubRepo": {
               "type": "string",
+              "minLength": 1,
+              "maxLength": 511,
               "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
             },
             "githubIntegrationId": {
@@ -14418,6 +14420,8 @@
             "gitlabProject": {
               "description": "GitLab project path (e.g., group/project or group/subgroup/project)",
               "type": "string",
+              "minLength": 1,
+              "maxLength": 511,
               "pattern": "^[a-zA-Z0-9_.-]+(?:\\/[a-zA-Z0-9_.-]+)+$"
             },
             "expectedGitLabInstanceUrl": {
@@ -14430,6 +14434,8 @@
               "properties": {
                 "fullName": {
                   "type": "string",
+                  "minLength": 1,
+                  "maxLength": 511,
                   "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
                 },
                 "workspaceUuid": {
@@ -15099,6 +15105,8 @@
             },
             "githubRepo": {
               "type": "string",
+              "minLength": 1,
+              "maxLength": 511,
               "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
             },
             "githubIntegrationId": {
@@ -15109,6 +15117,8 @@
             "gitlabProject": {
               "description": "GitLab project path (e.g., group/project or group/subgroup/project)",
               "type": "string",
+              "minLength": 1,
+              "maxLength": 511,
               "pattern": "^[a-zA-Z0-9_.-]+(?:\\/[a-zA-Z0-9_.-]+)+$"
             },
             "expectedGitLabInstanceUrl": {
@@ -15121,6 +15131,8 @@
               "properties": {
                 "fullName": {
                   "type": "string",
+                  "minLength": 1,
+                  "maxLength": 511,
                   "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
                 },
                 "workspaceUuid": {
@@ -28728,6 +28740,8 @@
                 },
                 "githubRepo": {
                   "type": "string",
+                  "minLength": 1,
+                  "maxLength": 511,
                   "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
                 },
                 "githubIntegrationId": {
@@ -28738,6 +28752,8 @@
                 "gitlabProject": {
                   "description": "GitLab project path (e.g., group/project or group/subgroup/project)",
                   "type": "string",
+                  "minLength": 1,
+                  "maxLength": 511,
                   "pattern": "^[a-zA-Z0-9_.-]+(?:\\/[a-zA-Z0-9_.-]+)+$"
                 },
                 "expectedGitLabInstanceUrl": {
@@ -28750,6 +28766,8 @@
                   "properties": {
                     "fullName": {
                       "type": "string",
+                      "minLength": 1,
+                      "maxLength": 511,
                       "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
                     },
                     "workspaceUuid": {
@@ -29425,6 +29443,8 @@
                 },
                 "githubRepo": {
                   "type": "string",
+                  "minLength": 1,
+                  "maxLength": 511,
                   "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
                 },
                 "githubIntegrationId": {
@@ -29435,6 +29455,8 @@
                 "gitlabProject": {
                   "description": "GitLab project path (e.g., group/project or group/subgroup/project)",
                   "type": "string",
+                  "minLength": 1,
+                  "maxLength": 511,
                   "pattern": "^[a-zA-Z0-9_.-]+(?:\\/[a-zA-Z0-9_.-]+)+$"
                 },
                 "expectedGitLabInstanceUrl": {
@@ -29447,6 +29469,8 @@
                   "properties": {
                     "fullName": {
                       "type": "string",
+                      "minLength": 1,
+                      "maxLength": 511,
                       "pattern": "^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.-]+$"
                     },
                     "workspaceUuid": {

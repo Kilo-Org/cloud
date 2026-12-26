@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  ADMISSION_PLATFORMS,
   ADMISSION_RECOVERY_HINTS,
   ADMISSION_RECOVERY_UNKNOWN_KEY,
+  AdmissionChallengeRequestSchema,
   AdmissionChallengeResponseSchema,
   DEV_SENTINEL_PAYLOAD,
   PENDING_LINK_FAILURE_FALLBACK,
@@ -24,6 +26,23 @@ describe('admission wire contract', () => {
 
   it.each([{}, { challenge: '' }])('rejects %o', body => {
     expect(() => AdmissionChallengeResponseSchema.parse(body)).toThrow();
+  });
+
+  it('keeps the exact admission platform list', () => {
+    expect(ADMISSION_PLATFORMS).toEqual(['ios', 'android']);
+  });
+
+  it.each(ADMISSION_PLATFORMS)('accepts %s platform and strips extra fields', platform => {
+    expect(AdmissionChallengeRequestSchema.parse({ platform, extra: true })).toEqual({ platform });
+  });
+
+  it.each([
+    ['missing', {}],
+    ['empty', { platform: '' }],
+    ['unrecognized', { platform: 'windows' }],
+    ['non-string', { platform: 42 }],
+  ])('rejects %s platform', (_label, body) => {
+    expect(AdmissionChallengeRequestSchema.safeParse(body).success).toBe(false);
   });
 });
 

@@ -390,6 +390,92 @@ describe('isolated repository egress boundary', () => {
     expect(bodies[0]).not.toBe(bodies[1]);
   });
 
+  it('forwards top-level cache_control with byte-identical stable system and tool prefixes', async () => {
+    const forwardedRequests: Request[] = [];
+    const upstream = vi.fn(async (request: Request) => {
+      forwardedRequests.push(request);
+      return new Response('ok');
+    });
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const toolCacheControl = { type: 'ephemeral', ttl: '1h' };
+    const topLevelCacheControl = { type: 'ephemeral', ttl: '1h' };
+    const sendTurn = (prompt: string) =>
+      worker.fetch(
+        new Request(`${workerUrl}/api/openrouter/messages`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${runtimeHandle}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model: 'anthropic/claude-sonnet-4.6',
+            system: [{ type: 'text', text: 'Stable system prefix' }],
+            tools: [
+              {
+                name: 'read_file',
+                description: 'Read a file',
+                input_schema: { type: 'object' },
+                cache_control: toolCacheControl,
+              },
+            ],
+            messages: [{ role: 'user', content: prompt }],
+            cache_control: topLevelCacheControl,
+          }),
+        })
+      );
+    expect((await sendTurn('first turn')).status).toBe(200);
+    expect((await sendTurn('second turn')).status).toBe(200);
+    expect(forwardedRequests).toHaveLength(2);
+    const bodies = await Promise.all(forwardedRequests.map(request => request.text()));
+    const boundary = bodies[0]!.indexOf(',"messages":');
+    expect(boundary).toBeGreaterThan(0);
+    const stablePrefix = (body: string) => body.slice(0, boundary);
+    expect(stablePrefix(bodies[0]!)).toBe(stablePrefix(bodies[1]!));
+    expect(stablePrefix(bodies[0]!)).toContain(
+      '"system":[{"type":"text","text":"Stable system prefix"}]'
+    );
+    expect(stablePrefix(bodies[0]!)).toContain('"cache_control":{"type":"ephemeral","ttl":"1h"}');
+    for (const body of bodies) {
+      const parsed = JSON.parse(body) as Record<string, unknown>;
+      expect(parsed.cache_control).toEqual(topLevelCacheControl);
+      expect(parsed.tools).toEqual([
+        {
+          name: 'read_file',
+          description: 'Read a file',
+          input_schema: { type: 'object' },
+          cache_control: toolCacheControl,
+        },
+      ]);
+    }
+    expect(bodies[0]).not.toBe(bodies[1]);
+  });
+
+  it.each([
+    [{ type: 'persistent' }],
+    [{ type: 'ephemeral', ttl: '2h' }],
+    [{ type: 'ephemeral', unexpected: true }],
+    ['ephemeral'],
+    [null],
+    [[]],
+  ])('rejects malformed isolated top-level cache_control: %j', async cacheControl => {
+    const upstream = vi.fn();
+    vi.stubGlobal('fetch', upstream);
+    const response = await outbound(props, { WORKER_URL: workerUrl }).fetch(
+      new Request(`${workerUrl}/api/openrouter/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${runtimeHandle}` },
+        body: JSON.stringify({
+          model: 'anthropic/claude-sonnet-4.6',
+          messages: [{ role: 'user', content: 'hello' }],
+          cache_control: cacheControl,
+        }),
+      })
+    );
+    expect(response.status).toBe(403);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
   it('propagates caller cancellation to rewritten inference requests without masking it as a 504', async () => {
     vi.useFakeTimers();
     const controller = new AbortController();

@@ -45,3 +45,18 @@ export async function credentialedFetches() {
 export async function parameterCredentialHeaders(authHeaders: Record<string, string>) {
   await fetch(url, { headers: authHeaders }); // reported
 }
+
+export async function wrappedCredentialedFetches(
+  customFetch: typeof fetch,
+  githubFetch: typeof fetch | undefined,
+  deps: { fetch: typeof fetch },
+  cond: boolean
+) {
+  const headers = { authorization: `Bearer ${token}` };
+  await fetch(url, { headers }); // reported
+  await (fetch as typeof fetch)(url, { headers }); // reported
+  await (githubFetch ?? fetch)(url, { headers }); // reported
+  await (deps.fetch ?? globalThis.fetch)(url, { headers }); // reported
+  await (customFetch || fetch)(url, { headers }); // reported
+  await (cond ? customFetch : fetch)(url, { headers }); // reported
+}

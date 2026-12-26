@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "error-narrowing", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "error-narrowing/no-error-only-abort-timeout-check": "error"
+  }
+}

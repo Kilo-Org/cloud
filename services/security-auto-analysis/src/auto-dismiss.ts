@@ -144,6 +144,7 @@ async function writeBackDependabotDismissal(params: {
           'X-GitHub-Api-Version': '2022-11-28',
           'User-Agent': 'cloudflare-security-auto-analysis',
         },
+        redirect: 'manual',
         body: JSON.stringify({
           state: 'dismissed',
           dismissed_reason: 'not_used',

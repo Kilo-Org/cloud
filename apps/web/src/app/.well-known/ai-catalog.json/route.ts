@@ -1,7 +1,11 @@
 import { createHash } from 'node:crypto';
+import {
+  AI_CATALOG_MEDIA_TYPE,
+  KILO_MCP_PUBLIC_ORIGIN,
+  buildAiCatalog,
+} from '@kilocode/uts-contracts';
 import type { NextRequest } from 'next/server';
 
-const AI_CATALOG_MEDIA_TYPE = 'application/ai-catalog+json';
 const CACHE_CONTROL = 'public, max-age=3600';
 
 const CORS_HEADERS: Readonly<Record<string, string>> = {
@@ -11,16 +15,7 @@ const CORS_HEADERS: Readonly<Record<string, string>> = {
   'Access-Control-Expose-Headers': 'ETag',
 };
 
-const AI_CATALOG_BODY = JSON.stringify({
-  specVersion: '1.0',
-  entries: [
-    {
-      identifier: 'urn:air:kilo.ai:mcp:kilo-mcp',
-      type: 'application/mcp-server-card+json',
-      url: 'https://mcp.kiloapps.io/mcp/server-card',
-    },
-  ],
-});
+const AI_CATALOG_BODY = JSON.stringify(buildAiCatalog(KILO_MCP_PUBLIC_ORIGIN));
 
 const AI_CATALOG_ETAG = `"${createHash('sha256').update(AI_CATALOG_BODY).digest('hex').slice(0, 32)}"`;
 

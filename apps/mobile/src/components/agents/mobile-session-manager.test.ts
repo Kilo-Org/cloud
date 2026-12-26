@@ -41,9 +41,6 @@ vi.mock('@kilocode/cloud-agent-sdk', async importOriginal => ({
 }));
 // The stream-ticket read mints its authorization from the grant, which a Node test has none of.
 vi.mock('@/lib/auth/uts-api', () => ({ kiloApiAccessToken: async () => 'test-token' }));
-vi.mock('@/components/agents/mobile-session-transport-payload', () => ({
-  normalizeTransportPayload: vi.fn((x: unknown) => x),
-}));
 vi.mock('@/components/agents/mobile-session-page-adapter', () => ({
   fetchMobileSessionSnapshotPage: vi.fn(),
   readMobileSessionSnapshotPage: vi.fn(),
@@ -1122,6 +1119,39 @@ describe('createMobileAgentSessionManager cold open', () => {
     }
     return { config, manager };
   }
+
+  it('normalizes initial command payloads through the shared SDK normalizer', async () => {
+    prepareSessionMutate.mockResolvedValue({
+      cloudAgentSessionId: 'agent_00000000-0000-4000-8000-000000000001',
+      kiloSessionId: SESSION_ID,
+    });
+    const { config } = setup();
+
+    await config.prepare({
+      prompt: 'compact',
+      mode: 'code',
+      model: 'gpt-4',
+      initialPayload: {
+        type: 'command',
+        command: 'compact',
+        arguments: '--aggressive',
+        mode: 'architect',
+        model: { providerID: 'kilo', modelID: 'gpt-4' },
+        variant: 'high',
+      },
+    });
+
+    expect(prepareSessionMutate.mock.calls[0]?.[0]).toMatchObject({
+      initialPayload: {
+        type: 'command',
+        command: 'compact',
+        arguments: '--aggressive',
+        mode: 'architect',
+        model: 'gpt-4',
+        variant: 'high',
+      },
+    });
+  });
 
   it('requests only the resolved session from activeSessions.list', async () => {
     getSessionQuery.mockResolvedValue(catalogRow({ cloud_agent_session_id: null }));

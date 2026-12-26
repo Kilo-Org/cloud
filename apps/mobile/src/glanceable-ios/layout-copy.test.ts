@@ -4,6 +4,8 @@ import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { SESSION_CARD_QUIET_AFTER_MS } from '@kilocode/notifications/schemas';
+
 import { i18n } from '@/i18n';
 
 import { formatPrefixedMoney } from '@/lib/format';
@@ -150,6 +152,10 @@ describe('withGlanceableCopy', () => {
 
   it('bakes the session deep-link prefix from the shared launcher contract', () => {
     expect(glanceableLayoutCopy().sessionUrlPrefix).toBe(LAUNCHER_SESSION_URL_PREFIX);
+  });
+
+  it('bakes the session card quiet window from the shared constant', () => {
+    expect(glanceableLayoutCopy().quietAfterMs).toBe(SESSION_CARD_QUIET_AFTER_MS);
   });
 
   it('bakes the scheduled row label from the reviewed key', () => {

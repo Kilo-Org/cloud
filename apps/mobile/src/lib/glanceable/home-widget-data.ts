@@ -212,6 +212,11 @@ export function getHomeWidgetDataVersion(): number {
   return version;
 }
 
+/** Canonical in-memory Home widget details, independent of the last snapshot. */
+export function getHomeWidgetDetails(): HomeWidgetDetails {
+  return details;
+}
+
 export function getLastHomeWidgetData(): HomeWidgetData | null {
   return lastData;
 }

@@ -2,9 +2,10 @@
 
 import { File, FileMinus, FilePlus } from '@/components/ui/icons';
 import { i18n } from '@/i18n';
+import { canonicalPrReviewFileStatus } from '@/lib/pr-review/diff/pr-review-file-types';
 
 export function fileStatusLabel(status: string): string {
-  switch (status) {
+  switch (canonicalPrReviewFileStatus(status)) {
     case 'added': {
       return i18n.t('common.added');
     }
@@ -30,7 +31,7 @@ export function fileStatusLabel(status: string): string {
 }
 
 export function fileStatusIcon(status: string) {
-  switch (status) {
+  switch (canonicalPrReviewFileStatus(status)) {
     case 'added': {
       return FilePlus;
     }

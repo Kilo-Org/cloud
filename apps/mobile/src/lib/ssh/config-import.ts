@@ -14,6 +14,7 @@ import { SshForwardConflictError } from './forwards';
 import { hostInputSchema, type SshHost, SshJumpHostCycleError } from './hosts';
 import { newId } from './id';
 import { jumpChainsEnd, MAX_IMPORT_ROWS } from './import-limits';
+import { parsePort } from './ports';
 import {
   forwardsOf,
   isRepeatableDirective,
@@ -74,11 +75,6 @@ type MergedHost = { alias: string; entries: SshConfigEntry[]; keys: Set<string> 
 
 function firstValue(entries: readonly SshConfigEntry[], key: string): string | null {
   return entries.find(entry => entry.key === key)?.value ?? null;
-}
-
-function portOf(text: string): number | null {
-  const value = Number(text.trim());
-  return Number.isInteger(value) && value >= 1 && value <= 65535 ? value : null;
 }
 
 /**
@@ -263,7 +259,7 @@ export function planSshConfigImport(text: string, existing: readonly SshHost[]):
 
   for (const [key, { alias, entries }] of merged) {
     const username = (firstValue(entries, 'user') ?? firstValue(globals, 'user') ?? '').trim();
-    const port = portOf(firstValue(entries, 'port') ?? firstValue(globals, 'port') ?? '22');
+    const port = parsePort(firstValue(entries, 'port') ?? firstValue(globals, 'port') ?? '22');
     if (username.length === 0) {
       skipped.push({ alias, reason: 'noUsername' });
     } else if (port === null) {

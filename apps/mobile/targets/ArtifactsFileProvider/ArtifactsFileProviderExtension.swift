@@ -9,9 +9,9 @@ import UniformTypeIdentifiers
  `modules/artifacts-provider/ios/ArtifactsProviderModule.swift`) and writes the
  mirror (see `src/lib/artifacts/artifact-mirror.ts`): one folder per session
  under `artifacts/sessions/<sessionId>`, indexed by `artifacts/manifest.json` in
- the `group.com.kilocode.kiloapp` app group. This extension only reads that
- container, so the Files app shows what an agent produced with no Kilo app in
- front.
+ the app group named by the extension's Info.plist. This extension only reads
+ that container, so the Files app shows what an agent produced with no Kilo app
+ in front.
 
  `NSFileProviderExtension` is deprecated; `NSFileProviderReplicatedExtension` is
  the shape iOS drives for a non-UI provider.
@@ -475,7 +475,10 @@ enum ArtifactLockState {
   static let visibleLockFileName = "artifacts-provider-visible.lock"
 
   static func isWithheld(now: Date = Date()) -> Bool {
-    guard let defaults = UserDefaults(suiteName: ArtifactMirror.appGroupIdentifier) else {
+    guard
+      let appGroupIdentifier = ArtifactMirror.appGroupIdentifier,
+      let defaults = UserDefaults(suiteName: appGroupIdentifier)
+    else {
       return true
     }
     // An absent switch is unsettled, not disabled: withhold until the app has
@@ -518,8 +521,9 @@ enum ArtifactLockState {
    */
   private static func isVisibleLockHeld() -> Bool {
     guard
+      let appGroupIdentifier = ArtifactMirror.appGroupIdentifier,
       let container = FileManager.default.containerURL(
-        forSecurityApplicationGroupIdentifier: ArtifactMirror.appGroupIdentifier
+        forSecurityApplicationGroupIdentifier: appGroupIdentifier
       )
     else {
       return false
@@ -559,8 +563,17 @@ enum ArtifactLockState {
  platform.
  */
 final class ArtifactMirror: @unchecked Sendable {
-  /** App group shared with the app; must match the entitlement. */
-  static let appGroupIdentifier = "group.com.kilocode.kiloapp"
+  /** App group shared with the app, read from the extension's Info.plist. */
+  static let appGroupIdentifier: String? = {
+    guard
+      let extensionInfo = Bundle.main.infoDictionary?["NSExtension"] as? [String: Any],
+      let identifier = extensionInfo["NSExtensionFileProviderDocumentGroup"] as? String,
+      !identifier.isEmpty
+    else {
+      return nil
+    }
+    return identifier
+  }()
   static let directoryName = "artifacts"
   static let sessionsDirectoryName = "sessions"
   static let manifestFileName = "manifest.json"
@@ -879,6 +892,7 @@ final class ArtifactMirror: @unchecked Sendable {
 
   private static func rootURL() -> URL? {
     guard
+      let appGroupIdentifier = appGroupIdentifier,
       let container = FileManager.default.containerURL(
         forSecurityApplicationGroupIdentifier: appGroupIdentifier
       )

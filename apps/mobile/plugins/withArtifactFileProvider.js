@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const plist = require('@expo/plist').default;
 
 const { withDangerousMod, withXcodeProject } = require('expo/config-plugins');
 const { addBuildPhases } = require('expo-widgets/plugin/build/ios/xcode/addBuildPhases');
@@ -41,9 +42,13 @@ const {
 // here adds a write phase or a write capability.
 const TARGET_NAME = 'ArtifactsFileProvider';
 const BUNDLE_IDENTIFIER = 'com.kilocode.kiloapp.ArtifactsFileProvider';
+const IOS_APP_CONTRACT = require('./ios-app-contract.json');
 // The group the app already carries (expo-widgets' withAppGroupEntitlements) and
 // the one `src/lib/artifacts/artifact-mirror-paths.ts` mirrors into.
-const APP_GROUP_IDENTIFIER = 'group.com.kilocode.kiloapp';
+const APP_GROUP_IDENTIFIER = IOS_APP_CONTRACT.appGroupIdentifier;
+const FILE_PROVIDER_TESTING_MODE_ENTITLEMENT = IOS_APP_CONTRACT.fileProviderTestingModeEntitlement;
+const FILE_PROVIDER_TESTING_INFO_PLIST_KEY = IOS_APP_CONTRACT.fileProviderTestingInfoPlistKey;
+const isProductionBuild = process.env.EAS_BUILD_PROFILE === 'production';
 
 const SOURCE_DIRECTORY = path.join(__dirname, '..', 'targets', TARGET_NAME);
 
@@ -71,23 +76,30 @@ function withFileProviderSourceFiles(config) {
       for (const name of sourceFileNames()) {
         fs.copyFileSync(path.join(SOURCE_DIRECTORY, name), path.join(targetDirectory, name));
       }
-      // The committed entitlements carry the dev-only testing-mode key. Apple
-      // does not grant that capability on distribution profiles, so a
-      // production prebuild strips it from the copied file the target signs
-      // with (the Swift side gates the testing mode the same way).
+      // Apple does not grant the testing-mode capability on distribution
+      // profiles, so production builds never emit it. Both the extension's
+      // entitlements and its Info.plist are regenerated from the shared
+      // contract rather than patched as text.
+      const entitlementsPath = path.join(targetDirectory, `${TARGET_NAME}.entitlements`);
+      const entitlements = plist.parse(fs.readFileSync(entitlementsPath, 'utf8'));
+      entitlements['com.apple.security.application-groups'] = [APP_GROUP_IDENTIFIER];
       if (isProductionBuild) {
-        const entitlementsPath = path.join(targetDirectory, `${TARGET_NAME}.entitlements`);
-        fs.writeFileSync(
-          entitlementsPath,
-          fs
-            .readFileSync(entitlementsPath, 'utf8')
-            .replace(/<!--[\s\S]*?-->/gu, '')
-            .replace(
-              /\s*<key>com\.apple\.developer\.fileprovider\.testing-mode<\/key>\s*<true\/>/u,
-              ''
-            )
-        );
+        delete entitlements[FILE_PROVIDER_TESTING_MODE_ENTITLEMENT];
+      } else {
+        entitlements[FILE_PROVIDER_TESTING_MODE_ENTITLEMENT] = true;
       }
+      fs.writeFileSync(entitlementsPath, plist.build(entitlements));
+
+      const infoPath = path.join(targetDirectory, 'Info.plist');
+      const info = plist.parse(fs.readFileSync(infoPath, 'utf8'));
+      info.NSExtension = {
+        ...(info.NSExtension ?? {}),
+        NSExtensionFileProviderDocumentGroup: APP_GROUP_IDENTIFIER,
+      };
+      if (isProductionBuild) {
+        delete info[FILE_PROVIDER_TESTING_INFO_PLIST_KEY];
+      }
+      fs.writeFileSync(infoPath, plist.build(info));
       return modConfig;
     },
   ]);
@@ -165,12 +177,6 @@ function withFileProviderPodsLinking(config) {
   ]);
 }
 
-// Dev-only: the testing-mode capability is not granted on distribution
-// profiles, so a production build must not request it (paired with the same
-// gate on the app's entitlements in app.config.ts and the testing mode on the
-// registered domain in ArtifactsProviderModule.swift).
-const isProductionBuild = process.env.EAS_BUILD_PROFILE === 'production';
-
 // EAS builds the extension as its own provisioning profile; the entry tells EAS
 // which target to sign and which app group it carries. Same shape as
 // expo-widgets' `withEasConfig`.
@@ -204,7 +210,7 @@ function withFileProviderEasConfig(config) {
                           // Dev-only: pairs with the domain's testingModes so
                           // the Files app opens the location on development
                           // builds.
-                          'com.apple.developer.fileprovider.testing-mode': true,
+                          [FILE_PROVIDER_TESTING_MODE_ENTITLEMENT]: true,
                         }),
                   },
                 },

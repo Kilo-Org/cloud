@@ -16,6 +16,9 @@ import WIDGET_GALLERY_COPY from './plugins/widget-gallery-copy.json';
 // The App Intents' own copy, the twin of the widget gallery's. Native bundle
 // metadata, not app copy — see plugins/withAppIntentLocalizations.js.
 import APP_INTENT_COPY from './plugins/app-intent-copy.json';
+// The iOS app group and File Provider testing-mode contract shared by the app
+// config, prebuild plugins, JS mirror paths and build assertions.
+import IOS_APP_CONTRACT from './plugins/ios-app-contract.json';
 import { SENTRY_NATIVE_OPTIONS } from './src/lib/sentry-dsn';
 import {
   SPLASH_BACKGROUND_COLOR,
@@ -245,7 +248,7 @@ const config: ExpoConfig = {
       // this capability on distribution profiles, so production builds must
       // not carry it (with the paired extension entitlement in
       // plugins/withArtifactFileProvider.js).
-      ...(isProductionBuild ? {} : { 'com.apple.developer.fileprovider.testing-mode': true }),
+      ...(isProductionBuild ? {} : { [IOS_APP_CONTRACT.fileProviderTestingModeEntitlement]: true }),
     },
     infoPlist: {
       // The bundled SSH client (modules/kilo-ssh) ships its own encryption:
@@ -266,13 +269,16 @@ const config: ExpoConfig = {
       // Postback Copy URL"). A nested AdAttributionKit dictionary is silently
       // ignored by iOS, so copies never reached AppsFlyer.
       AttributionCopyEndpoint: 'https://appsflyer-skadnetwork.com/',
+      // Shared with the native iOS readers so the app group comes from one
+      // build-time contract rather than a duplicated Swift string literal.
+      KiloAppGroupIdentifier: IOS_APP_CONTRACT.appGroupIdentifier,
       // Dev-only signal paired with the testing-mode entitlement above: the
       // artifacts provider module reads it from the app bundle's Info.plist
       // to decide whether to register the domain with the automatically-
       // enabled testing mode. `#if DEBUG` is the wrong gate — EAS builds
       // non-production profiles with the Release configuration — so the
       // profile is the signal on both sides.
-      ...(isProductionBuild ? {} : { KiloArtifactsFileProviderTesting: true }),
+      ...(isProductionBuild ? {} : { [IOS_APP_CONTRACT.fileProviderTestingInfoPlistKey]: true }),
     },
   },
   android: {
@@ -484,7 +490,7 @@ const config: ExpoConfig = {
         },
         androidIntentFilters: ['text/*', '*/*'],
         androidMultiIntentFilters: ['*/*'],
-        iosAppGroupIdentifier: 'group.com.kilocode.kiloapp',
+        iosAppGroupIdentifier: IOS_APP_CONTRACT.appGroupIdentifier,
         // Display name "Kilo" is applied by the wrapper; target is ShareExtension
         // because iosShareExtensionName "Kilo" collides with the main app target.
         iosShareExtensionName: 'Kilo',
@@ -554,7 +560,7 @@ const config: ExpoConfig = {
     [
       'expo-widgets',
       {
-        groupIdentifier: 'group.com.kilocode.kiloapp',
+        groupIdentifier: IOS_APP_CONTRACT.appGroupIdentifier,
         bundleIdentifier: 'com.kilocode.kiloapp.ExpoWidgetsTarget',
         enablePushNotifications: true,
         widgets: [
@@ -589,7 +595,10 @@ const config: ExpoConfig = {
     // marks exactly the pushes it may drop with `mutable-content`
     // (iosMutableContentForPushData in @kilocode/notifications). Appears in
     // PlugIns as Kilo's extension, and reads the same app group as the widget.
-    ['./plugins/withNotificationFocusFilter', { appGroupIdentifier: 'group.com.kilocode.kiloapp' }],
+    [
+      './plugins/withNotificationFocusFilter',
+      { appGroupIdentifier: IOS_APP_CONTRACT.appGroupIdentifier },
+    ],
     // Local Expo module for Android Live Updates (no-op until slice `and`).
     './plugins/withActiveAgentsLiveUpdate',
     // Translates the Android widget-picker entry, which the widget library

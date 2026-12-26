@@ -1,6 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { hostFormValuesOf, jumpHostCandidates, toHostInput, validateHostInput } from './host-form';
+import { SSH_AUTH_METHODS } from '@kilocode/app-shared/analytics';
+
+import {
+  hostAuthMethodOptions,
+  hostFormValuesOf,
+  jumpHostCandidates,
+  toHostInput,
+  validateHostInput,
+} from './host-form';
 import { type SshHost } from './hosts';
 
 // The stores reach `expo-crypto` for ids; under Node its runtime setup reads
@@ -91,6 +99,19 @@ describe('tmux session name validation', () => {
     };
 
     expect(validateHostInput(input)).toEqual([{ field: 'label', kind: 'required' }]);
+  });
+});
+
+describe('hostAuthMethodOptions', () => {
+  it('offers every canonical SSH auth method in order with its label', () => {
+    const options = hostAuthMethodOptions(key => key);
+
+    expect(options.map(option => option.value)).toEqual([...SSH_AUTH_METHODS]);
+    expect(options.map(option => option.label)).toEqual([
+      'ssh.editor.password',
+      'ssh.editor.key',
+      'ssh.editor.interactive',
+    ]);
   });
 });
 

@@ -5,7 +5,9 @@ export const ANALYSIS_MODE_LABEL_KEYS = {
   shallow: 'securityAgent.analysisMode.shallow',
   deep: 'securityAgent.analysisMode.deep',
 } as const satisfies Record<AnalysisMode, string>;
-export const ANALYSIS_MODE_OPTIONS = (['auto', 'shallow', 'deep'] as const).map(value => ({
-  value,
-  labelKey: ANALYSIS_MODE_LABEL_KEYS[value],
-}));
+export const ANALYSIS_MODE_OPTIONS = (Object.keys(ANALYSIS_MODE_LABEL_KEYS) as AnalysisMode[]).map(
+  value => ({
+    value,
+    labelKey: ANALYSIS_MODE_LABEL_KEYS[value],
+  })
+);

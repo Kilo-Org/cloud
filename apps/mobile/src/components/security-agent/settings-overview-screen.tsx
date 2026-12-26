@@ -167,6 +167,12 @@ export function SettingsOverviewScreen({
   });
   const { automation: automationEnabledCount, notifications: notificationsEnabledCount } =
     settingsEnabledCounts(data);
+  // `data.analysisMode` comes from the server, so an older build can receive a
+  // mode it does not know yet. Keep the raw value instead of passing an
+  // undefined key to `t()`.
+  const analysisModeLabel = Object.hasOwn(ANALYSIS_MODE_LABEL_KEYS, data.analysisMode)
+    ? t(ANALYSIS_MODE_LABEL_KEYS[data.analysisMode])
+    : data.analysisMode;
 
   // The haptic on toggle belongs to `PreferenceRow`, which owns the press for this
   // row — firing one here too would fire it twice for a single tap.
@@ -306,7 +312,7 @@ export function SettingsOverviewScreen({
               icon={Cpu}
               title={t('securityAgent.analysisSettings.title')}
               subtitle={t('securityAgent.settingsOverview.analysisModeSubtitle', {
-                mode: t(ANALYSIS_MODE_LABEL_KEYS[data.analysisMode]),
+                mode: analysisModeLabel,
               })}
               onPress={() => {
                 pushOnce(getSecurityAgentPath(scope, 'settings/analysis'));

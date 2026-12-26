@@ -476,10 +476,9 @@ const QUERY_UNQUOTED_VALUE_RE = /[^&\s#'"]*/y;
 const CLOSING_QUOTE_LOOKAHEAD_MAX = 256;
 const INTER_FIELD_DELIMITERS_RE = /^[ \t,;}\]){[(]+$/;
 const TRAILING_KEY_ASSIGN_RE = /(?:^|[\s,;}\]){[(])([A-Za-z0-9_.-]+)[ \t]*[=:][ \t]*$/;
-const STANDALONE_AUTH_SCHEME_RE =
-  /(?:Bearer|Basic)[^\S\r\n]+(?:[A-Za-z0-9._~+/=-]+|\[secret\])(?=[ \t]*(?:[,;}\])\r\n]|$))/iy;
+const STANDALONE_AUTH_SCHEME_RE = /(?:Bearer|Basic)[^\S\r\n]+(?:[A-Za-z0-9._~+/=-]+|\[secret\])/iy;
 const AUTH_SCHEME_PREFIX_RE = /(Bearer|Basic)(?:[^\S\r\n]*\r?\n[^\S\r\n]*|[^\S\r\n]+)/iy;
-const STANDALONE_PLACEHOLDER_RE = /\[(?:secret|email|ip)\](?=[ \t]*(?:[,;}\])\r\n]|$))/iy;
+const STANDALONE_PLACEHOLDER_RE = /\[(?:secret|email|ip)\]/iy;
 
 export type QuoteParityTracker = {
   cursor: number;
@@ -796,6 +795,27 @@ export function skipConsumedSpanParity(
   tracker.cursor = valueEnd;
 }
 
+function scanClosingBracketRun(text: string, index: number): { delimiter: boolean; next: number } {
+  let next = index + 1;
+  while (next < text.length) {
+    const ch = text[next];
+    if (ch === ']' || ch === ' ' || ch === '\t') next += 1;
+    else break;
+  }
+  const after = text[next];
+  return {
+    delimiter:
+      after === undefined ||
+      after === '\r' ||
+      after === '\n' ||
+      after === ',' ||
+      after === ';' ||
+      after === '}' ||
+      after === ')',
+    next,
+  };
+}
+
 function isRawFieldDelimiter(text: string, index: number): boolean {
   const ch = text[index];
   if (
@@ -810,23 +830,20 @@ function isRawFieldDelimiter(text: string, index: number): boolean {
     return true;
   }
   if (ch === ']') {
-    // Treat `]` as a structural closer only when nothing non-delimiter follows it on the same line,
-    // keeping tails such as `[part1]]part2` and `[prefix]mid]secret-tail` whole.
-    let next = index + 1;
-    while (next < text.length && (text[next] === ' ' || text[next] === '\t')) next += 1;
-    const after = text[next];
-    return (
-      after === undefined ||
-      after === '\r' ||
-      after === '\n' ||
-      after === ',' ||
-      after === ';' ||
-      after === '}' ||
-      after === ']' ||
-      after === ')'
-    );
+    // Treat a closing-bracket run as structural only when nothing non-delimiter follows it on the
+    // same line, keeping tails such as `[part1]]part2` and `[prefix]mid]secret-tail` whole.
+    return scanClosingBracketRun(text, index).delimiter;
   }
   return false;
+}
+
+function isStandaloneTokenAt(text: string, pattern: RegExp, start: number): boolean {
+  pattern.lastIndex = start;
+  const match = pattern.exec(text);
+  if (match === null) return false;
+  let end = start + match[0].length;
+  while (end < text.length && (text[end] === ' ' || text[end] === '\t')) end += 1;
+  return isRawFieldDelimiter(text, end);
 }
 
 function scanQuotedValue(text: string, start: number, quote: string): number {
@@ -937,7 +954,14 @@ function scanUnquotedScalarEnd(
   quote: '"' | "'" = '"'
 ): number {
   let i = start;
-  while (i < text.length && !isRawFieldDelimiter(text, i)) {
+  while (i < text.length) {
+    if (text[i] === ']') {
+      const run = scanClosingBracketRun(text, i);
+      if (run.delimiter) break;
+      i = run.next;
+      continue;
+    }
+    if (isRawFieldDelimiter(text, i)) break;
     if (escapeDepth > 0 && text[i] === quote) {
       let bs = 0;
       for (let j = i - 1; j >= start && text[j] === '\\'; j -= 1) bs += 1;
@@ -977,7 +1001,13 @@ function scanMaybeQuotedValue(
     return { valueEnd: scanQuotedValue(text, start, ch), openedQuote: true };
   }
   if (ch === '{' || ch === '[') {
-    return { valueEnd: scanContainerValue(text, start, escapeDepth, quote), openedQuote: false };
+    let valueEnd = scanContainerValue(text, start, escapeDepth, quote);
+    let ws = valueEnd;
+    while (ws < text.length && (text[ws] === ' ' || text[ws] === '\t')) ws += 1;
+    if (!isRawFieldDelimiter(text, ws)) {
+      valueEnd = scanUnquotedScalarEnd(text, valueEnd, escapeDepth, quote);
+    }
+    return { valueEnd, openedQuote: false };
   }
   return { valueEnd: scanUnquotedScalarEnd(text, start, escapeDepth, quote), openedQuote: false };
 }
@@ -1062,8 +1092,7 @@ function redactBareSecretFields(text: string): string {
 
     // Preserve dedicated `Bearer` / `Basic` handling when the value is a single standard token
     // or `[secret]`; otherwise preserve the scheme and redact the whole multi-word scalar.
-    STANDALONE_AUTH_SCHEME_RE.lastIndex = valueStart;
-    if (STANDALONE_AUTH_SCHEME_RE.test(text)) {
+    if (isStandaloneTokenAt(text, STANDALONE_AUTH_SCHEME_RE, valueStart)) {
       BARE_FIELD_KEY_RE.lastIndex = valueStart;
       continue;
     }
@@ -1087,27 +1116,12 @@ function redactBareSecretFields(text: string): string {
         }
       }
     }
-    STANDALONE_PLACEHOLDER_RE.lastIndex = valueStart;
-    if (STANDALONE_PLACEHOLDER_RE.test(text)) {
+    if (isStandaloneTokenAt(text, STANDALONE_PLACEHOLDER_RE, valueStart)) {
       BARE_FIELD_KEY_RE.lastIndex = valueStart;
       continue;
     }
 
-    const ch = text[valueStart];
-    const parsed = scanMaybeQuotedValue(text, valueStart, 0);
-    let { valueEnd } = parsed;
-    const { openedQuote } = parsed;
-    if (
-      (ch === '{' || ch === '[') &&
-      valueEnd < text.length &&
-      !isRawFieldDelimiter(text, valueEnd)
-    ) {
-      let ws = valueEnd;
-      while (ws < text.length && (text[ws] === ' ' || text[ws] === '\t')) ws += 1;
-      if (!isRawFieldDelimiter(text, ws)) {
-        valueEnd = scanUnquotedScalarEnd(text, valueEnd);
-      }
-    }
+    const { valueEnd, openedQuote } = scanMaybeQuotedValue(text, valueStart, 0);
 
     if (valueEnd === valueStart) {
       BARE_FIELD_KEY_RE.lastIndex = valueStart;
@@ -1132,7 +1146,14 @@ function scanEqualsUnquotedEnd(
 ): number {
   advanceQuoteParity(text, parity, keyStart);
   let i = start;
-  while (i < text.length && !isRawFieldDelimiter(text, i)) {
+  while (i < text.length) {
+    if (text[i] === ']') {
+      const run = scanClosingBracketRun(text, i);
+      if (run.delimiter) break;
+      i = run.next;
+      continue;
+    }
+    if (isRawFieldDelimiter(text, i)) break;
     const ch = text[i];
     if (ch === '&' || ch === '#') break;
     if (ch === '"' && parity.doubleQuoteOdd) {

@@ -394,6 +394,38 @@ describe('redactSensitive', () => {
     expect(redactSensitive('Authorization:   Bearer abc')).toBe('Authorization:   Bearer [secret]');
   });
 
+  it('preserves standalone placeholders and redacts tails glued after closing brackets', () => {
+    for (const intact of [
+      'token: [secret]',
+      'token: [secret], next',
+      'token: [secret]; next',
+      '{token:[secret]}',
+      '[[token: [secret]]]',
+    ]) {
+      expect(redactSensitive(intact), intact).toBe(intact);
+    }
+    const syntheticKey = ['s', 'k', '-'].join('') + 'a'.repeat(20);
+    for (const raw of [
+      'token: [secret]]tail',
+      'token: [secret]]]tail',
+      'token: [secret]+tail',
+      '"token":[secret]]]tail',
+      '"token":[secret]+tail',
+      'api_key=[secret]]]tail',
+      'Authorization: Bearer [secret]]tail',
+      `token: ${syntheticKey}]]]tail`,
+      `token: ${']'.repeat(5000)}tail`,
+    ]) {
+      const scrubbed = redactSensitive(raw);
+      expect(scrubbed, raw).not.toContain('tail');
+      expect(scrubbed, raw).not.toContain('aaa');
+    }
+    expect(redactSensitive('token: [secret]]]tail, next=ok')).toBe('token:[secret], next=ok');
+    expect(redactSensitive(' {"token":[secret]]]tail,"next":"ok"}')).toBe(
+      ' {"token":"[secret]","next":"ok"}'
+    );
+  });
+
   it('unifies raw field redaction with SENSITIVE_FIELD_KEY_RE across JSON primitives, containers, and multi-word scalars', () => {
     expect(
       redactSensitive(

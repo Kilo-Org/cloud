@@ -375,6 +375,7 @@ export function ModelStatsTable() {
                             <Button
                               size="sm"
                               variant="ghost"
+                              aria-label="Save AA slug"
                               onClick={() =>
                                 void saveEdit(model.id, 'aaSlug', {
                                   aaSlug: editingAaSlug.value || null,
@@ -387,6 +388,7 @@ export function ModelStatsTable() {
                             <Button
                               size="sm"
                               variant="ghost"
+                              aria-label="Cancel AA slug edit"
                               onClick={cancelAaSlugEdit}
                               disabled={isUpdating}
                             >

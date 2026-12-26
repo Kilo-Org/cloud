@@ -84,7 +84,7 @@ const config: Config = {
     // Script tests are DB-backed and run via `pnpm script`, not jest — except
     // the mcp-catalog, script-outcome, script-entry-guard, managed-indexing smoke, and stripe trust backfill
     // tests, which only exercise pure library code.
-    '<rootDir>/src/scripts/(?!mcp-catalog/|lib/script-outcome\\.test\\.ts$|lib/script-entry-guard\\.test\\.ts$|managed-indexing/smoke\\.test\\.ts$|d2026-12-02_backfill-organization-stripe-trust-metadata\\.test\\.ts$)',
+    '<rootDir>/src/scripts/(?!mcp-catalog/|lib/script-outcome\\.test\\.ts$|lib/script-entry-guard\\.test\\.ts$|managed-indexing/smoke\\.test\\.ts$|d2025-07-15_fix-failed-top-ups\\.test\\.ts$|d2026-12-02_backfill-organization-stripe-trust-metadata\\.test\\.ts$)',
     '<rootDir>/../../.worktrees/',
   ],
   modulePathIgnorePatterns: ['<rootDir>/../../.worktrees/'],

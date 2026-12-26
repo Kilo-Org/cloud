@@ -1,5 +1,5 @@
 import { kilocode_users, user_admin_notes } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, closeAllDrizzleConnections } from '@kilocode/web-shared/lib/drizzle';
 import { grantCreditForCategory } from '@kilocode/web-shared/lib/promotionalCredits';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { findUserByStripeCustomerId } from '@/lib/user';
@@ -126,4 +126,15 @@ export async function fixFailedTopUps() {
   console.info(`Processed ${uniqueCustomerIDs.size} unique customers.`);
 }
 
-void fixFailedTopUps();
+async function main() {
+  try {
+    await fixFailedTopUps();
+  } finally {
+    await closeAllDrizzleConnections();
+  }
+}
+
+void main().catch(error => {
+  console.error('Script failed:', error);
+  process.exitCode = 1;
+});

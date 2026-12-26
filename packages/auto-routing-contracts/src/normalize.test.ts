@@ -282,6 +282,34 @@ describe('classifier input normalization', () => {
     });
   });
 
+  it('keeps a single-turn prefix and reads a string Responses input', () => {
+    expect(
+      normalizeClassifierInput('chat_completions', {
+        model: 'anthropic/claude-sonnet-4',
+        messages: [
+          { role: 'user', content: 'Only one prompt.' },
+          { role: 'assistant', content: 'Answer.' },
+        ],
+      })
+    ).toMatchObject({
+      userPromptPrefix: 'Only one prompt.',
+      latestUserPromptPrefix: null,
+    });
+
+    expect(
+      normalizeClassifierInput('responses', {
+        model: 'openai/gpt-5-mini',
+        instructions: 'You are a coding agent.',
+        input: '<task>Explain this diff.</task>',
+      })
+    ).toMatchObject({
+      systemPromptPrefix: 'You are a coding agent.',
+      userPromptPrefix: 'Explain this diff.',
+      latestUserPromptPrefix: null,
+      messageCount: 1,
+    });
+  });
+
   it('ignores trailing Anthropic tool results when selecting the latest user prompt', () => {
     expect(
       normalizeClassifierInput('messages', {

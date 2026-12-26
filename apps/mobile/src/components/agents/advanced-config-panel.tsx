@@ -100,7 +100,6 @@ export function AdvancedConfigPanel({
   // The save's refusal is stated by the open sheet, so the create must not also
   // toast it: one failure surface, one sentence.
   const { create } = useAgentProfileMutations(organizationId, { quietCreateErrorToast: true });
-  const [createdProfile, setCreatedProfile] = useState<ProfileSelectorProfile | null>(null);
   const [saveSheetInstance, setSaveSheetInstance] = useState<number | null>(null);
   // Open-instance ownership: a late settlement from a sheet that has since
   // been closed and reopened must not close the one that replaced it.
@@ -126,31 +125,21 @@ export function AdvancedConfigPanel({
   // it, because only the former appears as an id the panel did not know.
   const lostSaveAttemptRef = useRef<UnknownSaveAttempt | null>(null);
 
-  const orgProfiles = useMemo(() => {
-    const base = (list.orgProfiles as readonly ProfileListRow[]).map(profile =>
-      toSelectorProfile(profile, 'organization')
-    );
-    if (
-      createdProfile?.ownerType === 'organization' &&
-      !base.some(profile => profile.id === createdProfile.id)
-    ) {
-      return [...base, createdProfile];
-    }
-    return base;
-  }, [list.orgProfiles, createdProfile]);
+  const orgProfiles = useMemo(
+    () =>
+      (list.orgProfiles as readonly ProfileListRow[]).map(profile =>
+        toSelectorProfile(profile, 'organization')
+      ),
+    [list.orgProfiles]
+  );
 
-  const personalProfiles = useMemo(() => {
-    const base = (list.personalProfiles as readonly ProfileListRow[]).map(profile =>
-      toSelectorProfile(profile, 'user')
-    );
-    if (
-      createdProfile?.ownerType === 'user' &&
-      !base.some(profile => profile.id === createdProfile.id)
-    ) {
-      return [...base, createdProfile];
-    }
-    return base;
-  }, [list.personalProfiles, createdProfile]);
+  const personalProfiles = useMemo(
+    () =>
+      (list.personalProfiles as readonly ProfileListRow[]).map(profile =>
+        toSelectorProfile(profile, 'user')
+      ),
+    [list.personalProfiles]
+  );
 
   const selectorState = useMemo(
     () =>
@@ -178,15 +167,15 @@ export function AdvancedConfigPanel({
   );
 
   /**
-   * Complete a save for `profile`: record it for the selector, pick it, and
-   * clear the manual draft it now carries. The saved profile is the draft's new
-   * home, so the two must not disagree: the profile's setup commands are
-   * appended to the inline ones, and a draft left behind would run them twice.
+   * Complete a save for `profile`: pick it and clear the manual draft it now
+   * carries. The mutation hook writes the summary into the canonical list cache,
+   * so the selector keeps no local copy that could outlive a deletion, refetch,
+   * or organization switch. The saved profile is the draft's new home, so the
+   * two must not disagree: the profile's setup commands are appended to the
+   * inline ones, and a draft left behind would run them twice.
    */
   const finishSave = (profile: ProfileSelectorProfile) => {
     lostSaveAttemptRef.current = null;
-    // Keep resource counts current before the invalidated list refetch lands.
-    setCreatedProfile(profile);
     onSelectProfile(profile.id);
     onManualVarsChange([]);
     onManualCommandsChange([]);

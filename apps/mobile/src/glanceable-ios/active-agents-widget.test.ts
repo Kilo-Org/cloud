@@ -665,12 +665,17 @@ describe('scheduled', () => {
     expect(postgresDates.length).toBeGreaterThan(0);
     expect(postgresDates.every(value => value === postgresExpected.getTime())).toBe(true);
 
-    const dateOnlyDates = datesIn(
-      withRawDates('2026-09-26'),
-      new Date(2026, 8, 26, 12, 0, 0).getTime()
-    );
-    expect(dateOnlyDates.length).toBeGreaterThan(0);
-    expect(dateOnlyDates.every(value => value === new Date(2026, 8, 26).getTime())).toBe(true);
+    vi.stubEnv('TZ', 'America/Los_Angeles');
+    try {
+      const dateOnlyDates = datesIn(
+        withRawDates('2026-09-26'),
+        new Date(2026, 8, 26, 12, 0, 0).getTime()
+      );
+      expect(dateOnlyDates.length).toBeGreaterThan(0);
+      expect(dateOnlyDates.every(value => value === new Date(2026, 8, 26).getTime())).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('adds a locale date on a later day, with no Today or Tomorrow word', () => {

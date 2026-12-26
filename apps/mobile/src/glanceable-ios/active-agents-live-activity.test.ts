@@ -169,6 +169,7 @@ describe('Live Activity Lock Screen card (round 7)', () => {
         .filter(item => item.kind === 'Text' && item.props.date instanceof Date)
         .map(item => (item.props.date as Date).getTime());
     vi.useFakeTimers();
+    vi.stubEnv('TZ', 'America/Los_Angeles');
     try {
       const postgresExpected = new Date(Date.UTC(2026, 2, 16, 15, 21, 40, 957));
       vi.setSystemTime(
@@ -200,8 +201,22 @@ describe('Live Activity Lock Screen card (round 7)', () => {
       expect(dateOnlyDates).toHaveLength(2);
       expect(dateOnlyDates.every(value => value === new Date(2026, 8, 26).getTime())).toBe(true);
     } finally {
+      vi.unstubAllEnvs();
       vi.useRealTimers();
     }
+  });
+
+  it('drops non-string timestamps from pushed content state', () => {
+    const { banner } = render({
+      status: 'happy',
+      scheduled: 1,
+      scheduledAt: 1_726_000_000_000 as unknown as string,
+      updatedAt: 1_726_000_000_000 as unknown as string,
+    });
+    expect(texts(banner)).not.toContain('Checked');
+    expect(
+      collect(banner).some(item => item.kind === 'Text' && item.props.date instanceof Date)
+    ).toBe(false);
   });
 
   it('keeps the spoken count block apart from the Approve control', () => {

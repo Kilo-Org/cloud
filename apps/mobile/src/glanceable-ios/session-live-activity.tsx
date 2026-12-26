@@ -257,7 +257,8 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
   // whole, so it cannot import the shared normalizer.
   // eslint-disable-next-line unicorn/consistent-function-scoping -- the 'widget' layout is stringified whole; a helper outside it is an undefined global in the widget process
   const parseTimestamp = (value: string | null | undefined): Date => {
-    if (value == null || value.length === 0) {
+    // eslint-disable-next-line anti-slop/no-runtime-typeof -- a pushed content state can carry raw JSON values, not only the typed string fields
+    if (typeof value !== 'string' || value.length === 0) {
       return new Date(Number.NaN);
     }
     if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {

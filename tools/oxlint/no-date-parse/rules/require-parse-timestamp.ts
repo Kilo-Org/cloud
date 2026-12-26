@@ -8,6 +8,26 @@ const SAFE_CALLS = new Set([
   'epochMsToDate',
   'Number',
   'parseFloat',
+  'parseInt',
+]);
+const STRING_PRODUCING_METHODS = new Set([
+  'toString',
+  'toLocaleString',
+  'trim',
+  'trimStart',
+  'trimEnd',
+  'replace',
+  'replaceAll',
+  'slice',
+  'substring',
+  'substr',
+  'concat',
+  'toLowerCase',
+  'toUpperCase',
+  'padStart',
+  'padEnd',
+  'normalize',
+  'repeat',
 ]);
 const ISO_LITERAL = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 const NUMERIC_BINARY_OPERATORS = new Set([
@@ -87,8 +107,124 @@ function isDateConstructor(callee: ESTree.Expression): boolean {
 
 function isTimestampName(name: string): boolean {
   return (
-    (/[a-z]At$/.test(name) && name.length > 2) || /_at$/i.test(name) || /timestamp/i.test(name)
+    name.toLowerCase() === 'at' ||
+    (/[a-z]At$/.test(name) && name.length > 2) ||
+    /_at$/i.test(name) ||
+    /timestamp/i.test(name)
   );
+}
+
+function propertyKeyName(property: ESTree.Property): string | null {
+  const key = property.key;
+  if (!property.computed && key.type === 'Identifier') {
+    return key.name;
+  }
+  if (key.type === 'Literal' && typeof key.value === 'string') {
+    return key.value;
+  }
+  if (key.type === 'TemplateLiteral' && key.expressions.length === 0 && key.quasis.length === 1) {
+    const cooked = key.quasis[0]?.value.cooked;
+    return typeof cooked === 'string' ? cooked : null;
+  }
+  return null;
+}
+
+type DestructuredBinding = {
+  readonly propertyName: string | null;
+  readonly pattern: ESTree.ObjectPattern;
+};
+
+function destructuredBinding(identifier: ESTree.Identifier): DestructuredBinding | null {
+  let current: ESTree.Node = identifier;
+  let property: ESTree.Property | null = null;
+  for (;;) {
+    const parent = current.parent;
+    if (parent === null || parent === undefined) {
+      return null;
+    }
+    if (parent.type === 'AssignmentPattern' && parent.left === current) {
+      current = parent;
+      continue;
+    }
+    if (parent.type === 'Property' && parent.value === current) {
+      property = parent;
+      current = parent;
+      continue;
+    }
+    if (
+      parent.type === 'ObjectPattern' &&
+      property !== null &&
+      parent.properties.some(candidate => candidate === property)
+    ) {
+      return { propertyName: propertyKeyName(property), pattern: parent };
+    }
+    return null;
+  }
+}
+
+function variableDestructuredBinding(variable: Variable): DestructuredBinding | null {
+  for (const identifier of variable.identifiers) {
+    const destructured = destructuredBinding(identifier);
+    if (destructured !== null) {
+      return destructured;
+    }
+  }
+  return null;
+}
+
+function patternMemberAnnotation(
+  pattern: ESTree.ObjectPattern,
+  propertyName: string
+): ESTree.TSTypeAnnotation | null {
+  const annotation = (pattern as { typeAnnotation?: ESTree.TSTypeAnnotation | null })
+    .typeAnnotation;
+  let type = annotation?.typeAnnotation;
+  while (type !== null && type !== undefined && type.type === 'TSParenthesizedType') {
+    type = (type as { typeAnnotation: ESTree.Node }).typeAnnotation;
+  }
+  if (type === null || type === undefined || type.type !== 'TSTypeLiteral') {
+    return null;
+  }
+  for (const member of type.members) {
+    if (member.type !== 'TSPropertySignature') {
+      continue;
+    }
+    const key = member.key;
+    let name: string | null = null;
+    if (!member.computed && key.type === 'Identifier') {
+      name = key.name;
+    } else if (key.type === 'Literal' && typeof key.value === 'string') {
+      name = key.value;
+    }
+    if (name === propertyName) {
+      return (member as { typeAnnotation?: ESTree.TSTypeAnnotation | null }).typeAnnotation ?? null;
+    }
+  }
+  return null;
+}
+
+function objectExpressionPropertyValue(
+  object: ESTree.ObjectExpression,
+  name: string
+): ESTree.Expression | null {
+  for (let index = object.properties.length - 1; index >= 0; index -= 1) {
+    const property = object.properties[index];
+    if (property === undefined) {
+      continue;
+    }
+    if (property.type === 'SpreadElement') {
+      // A later spread may override the named property.
+      return null;
+    }
+    if (propertyKeyName(property) !== name) {
+      continue;
+    }
+    if (property.kind !== 'init' || property.method === true) {
+      return null;
+    }
+    return property.value as ESTree.Expression;
+  }
+  return null;
 }
 
 function typeNodeKind(type: ESTree.Node | null | undefined): TypeKind {
@@ -163,6 +299,10 @@ function variableDeclarator(variable: Variable): ESTree.VariableDeclarator | nul
     : null;
 }
 
+function isStableVariable(variable: Variable): boolean {
+  return variable.references.every(reference => reference.init || !reference.isWrite());
+}
+
 function declaredAnnotationKind(variable: Variable): TypeKind {
   for (const identifier of variable.identifiers) {
     const annotation = (identifier as { typeAnnotation?: ESTree.TSTypeAnnotation | null })
@@ -178,6 +318,15 @@ function declaredAnnotationKind(variable: Variable): TypeKind {
       );
       if (parentKind !== null) {
         return parentKind;
+      }
+    }
+    const destructured = destructuredBinding(identifier);
+    if (destructured !== null && destructured.propertyName !== null) {
+      const memberKind = annotationKind(
+        patternMemberAnnotation(destructured.pattern, destructured.propertyName)
+      );
+      if (memberKind !== null) {
+        return memberKind;
       }
     }
   }
@@ -245,23 +394,265 @@ function isNormalizedTemplate(node: ESTree.TemplateLiteral): boolean {
   return hasTimeSeparator && hasZone;
 }
 
-function isSafeCall(node: ESTree.CallExpression): boolean {
+function callableReturnKindFromAnnotation(
+  annotation: ESTree.TSTypeAnnotation | null | undefined
+): TypeKind {
+  const type = annotation?.typeAnnotation;
+  if (type === null || type === undefined) {
+    return null;
+  }
+  if (type.type !== 'TSFunctionType' && type.type !== 'TSConstructorType') {
+    return null;
+  }
+  return annotationKind((type as { returnType?: ESTree.TSTypeAnnotation | null }).returnType);
+}
+
+const SKIPPED_CHILD_KEYS = new Set(['parent', 'loc', 'range', 'start', 'end', 'type']);
+
+function isNode(value: unknown): value is ESTree.Node {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    typeof (value as { type?: unknown }).type === 'string'
+  );
+}
+
+function returnExpressions(node: ESTree.Node): ESTree.Expression[] {
+  const expressions: ESTree.Expression[] = [];
+  const visit = (current: ESTree.Node) => {
+    if (
+      current.type === 'FunctionDeclaration' ||
+      current.type === 'FunctionExpression' ||
+      current.type === 'ArrowFunctionExpression'
+    ) {
+      return;
+    }
+    if (current.type === 'ReturnStatement') {
+      const argument = (current as { argument?: ESTree.Expression | null }).argument;
+      if (argument !== null && argument !== undefined) {
+        expressions.push(argument);
+      }
+      return;
+    }
+    for (const [key, value] of Object.entries(current as unknown as Record<string, unknown>)) {
+      if (SKIPPED_CHILD_KEYS.has(key)) {
+        continue;
+      }
+      if (Array.isArray(value)) {
+        for (const child of value) {
+          if (isNode(child)) visit(child);
+        }
+      } else if (isNode(value)) {
+        visit(value);
+      }
+    }
+  };
+  visit(node);
+  return expressions;
+}
+
+function expressionKind(sourceCode: SourceCode, expression: ESTree.Expression): TypeKind {
+  const target = unwrap(expression);
+  switch (target.type) {
+    case 'Literal':
+      if (typeof target.value === 'number' || typeof target.value === 'bigint') {
+        return 'number';
+      }
+      if (typeof target.value === 'string') {
+        return 'string';
+      }
+      return null;
+    case 'UnaryExpression':
+      return target.operator === '+' || target.operator === '-' ? 'number' : null;
+    case 'BinaryExpression':
+      return NUMERIC_BINARY_OPERATORS.has(target.operator) ? 'number' : null;
+    case 'NewExpression':
+      return isDateConstructor(target.callee as ESTree.Expression) ? 'date' : null;
+    case 'ConditionalExpression': {
+      const consequent = expressionKind(sourceCode, target.consequent);
+      const alternate = expressionKind(sourceCode, target.alternate);
+      return consequent === alternate ? consequent : null;
+    }
+    case 'LogicalExpression': {
+      const left = expressionKind(sourceCode, target.left);
+      const right = expressionKind(sourceCode, target.right);
+      return left === right ? left : null;
+    }
+    case 'Identifier': {
+      const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
+      return variable === null ? null : declaredAnnotationKind(variable);
+    }
+    case 'MemberExpression': {
+      const property = memberPropertyName(target);
+      return property !== null && isTimestampName(property) ? 'string' : null;
+    }
+    case 'CallExpression': {
+      const callee = unwrap(target.callee);
+      if (callee.type === 'Identifier') {
+        if (callee.name === 'String') return 'string';
+        if (
+          callee.name === 'Number' ||
+          callee.name === 'parseFloat' ||
+          callee.name === 'parseInt' ||
+          callee.name === 'timestampMs'
+        ) {
+          return 'number';
+        }
+        if (callee.name === 'parseTimestamp' || callee.name === 'epochMsToDate') return 'date';
+        return null;
+      }
+      if (callee.type === 'MemberExpression') {
+        const property = memberPropertyName(callee);
+        if (property === null) return null;
+        const object = unwrap(callee.object as ESTree.Expression);
+        if (object.type === 'Identifier' && object.name === 'Date') {
+          if (property === 'now' || property === 'UTC' || property === 'parse') return 'number';
+        }
+        if (property === 'getTime' || property === 'valueOf') return 'number';
+        if (property === 'toString' || property === 'toLocaleString') return 'string';
+        if (STRING_PRODUCING_METHODS.has(property)) return 'string';
+      }
+      return null;
+    }
+    default:
+      return null;
+  }
+}
+
+function inferFunctionReturnKind(sourceCode: SourceCode, node: ESTree.Node): TypeKind {
+  const body = (node as { body?: ESTree.Node | null }).body;
+  if (body === null || body === undefined) {
+    return null;
+  }
+  const expressions =
+    body.type === 'BlockStatement' ? returnExpressions(body) : [body as ESTree.Expression];
+  if (expressions.length === 0) {
+    return null;
+  }
+  const kinds = expressions.map(expression => expressionKind(sourceCode, expression));
+  if (kinds.some(kind => kind === 'string')) return 'string';
+  if (kinds.some(kind => kind === null || kind === 'unknown')) return 'unknown';
+  const first = kinds[0];
+  return kinds.every(kind => kind === first) ? (first ?? null) : null;
+}
+
+function callableReturnKind(sourceCode: SourceCode, identifier: ESTree.Identifier): TypeKind {
+  const variable = resolveVariable(sourceCode, identifier as unknown as ESTree.IdentifierReference);
+  if (variable === null || !isStableVariable(variable)) {
+    return null;
+  }
+  for (const nameIdentifier of variable.identifiers) {
+    const annotation = (nameIdentifier as { typeAnnotation?: ESTree.TSTypeAnnotation | null })
+      .typeAnnotation;
+    const kind = callableReturnKindFromAnnotation(annotation);
+    if (kind !== null) {
+      return kind;
+    }
+    const parent = nameIdentifier.parent;
+    if (parent?.type === 'AssignmentPattern') {
+      const parentKind = callableReturnKindFromAnnotation(
+        (parent as { typeAnnotation?: ESTree.TSTypeAnnotation | null }).typeAnnotation
+      );
+      if (parentKind !== null) {
+        return parentKind;
+      }
+    }
+  }
+  for (const definition of variable.defs) {
+    const node = definition.node as ESTree.Node;
+    if (
+      node.type === 'FunctionDeclaration' ||
+      node.type === 'FunctionExpression' ||
+      node.type === 'ArrowFunctionExpression' ||
+      node.type === 'TSDeclareFunction'
+    ) {
+      const kind = annotationKind(
+        (node as { returnType?: ESTree.TSTypeAnnotation | null }).returnType
+      );
+      if (kind !== null) {
+        return kind;
+      }
+      if (node.type !== 'TSDeclareFunction') {
+        const inferred = inferFunctionReturnKind(sourceCode, node);
+        if (inferred !== null) {
+          return inferred;
+        }
+      }
+    }
+    if (definition.type === 'Variable' && node.type === 'VariableDeclarator') {
+      const init = node.init;
+      if (init?.type === 'ArrowFunctionExpression' || init?.type === 'FunctionExpression') {
+        const kind = annotationKind(
+          (init as { returnType?: ESTree.TSTypeAnnotation | null }).returnType
+        );
+        if (kind !== null) {
+          return kind;
+        }
+        const inferred = inferFunctionReturnKind(sourceCode, init);
+        if (inferred !== null) {
+          return inferred;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function hasUnsafeArgument(
+  sourceCode: SourceCode,
+  args: readonly (ESTree.Expression | ESTree.SpreadElement)[],
+  visited: Set<Variable>
+): boolean {
+  return args.some(argument => {
+    const expression =
+      argument.type === 'SpreadElement' ? (argument.argument as ESTree.Expression) : argument;
+    return isUnsafeTimestampExpression(sourceCode, expression, new Set(visited));
+  });
+}
+
+function isSafeCall(
+  sourceCode: SourceCode,
+  node: ESTree.CallExpression,
+  visited: Set<Variable>
+): boolean {
   const callee = unwrap(node.callee);
   if (callee.type === 'Identifier') {
     if (SAFE_CALLS.has(callee.name)) {
       return true;
     }
-    return !isTimestampName(callee.name);
+    if (callee.name === 'String') {
+      return false;
+    }
+    const variable = resolveVariable(sourceCode, callee as unknown as ESTree.IdentifierReference);
+    if (variable !== null && !isStableVariable(variable)) {
+      return false;
+    }
+    const kind = callableReturnKind(sourceCode, callee as ESTree.Identifier);
+    if (kind === 'number' || kind === 'date') {
+      return true;
+    }
+    if (kind === 'string' || kind === 'unknown') {
+      return false;
+    }
+    if (hasUnsafeArgument(sourceCode, node.arguments, visited)) {
+      return false;
+    }
+    // Unresolved helpers with timestamp-like names may still return a backend
+    // timestamp string; otherwise keep unannotated numeric helpers safe.
+    return !(isTimestampName(callee.name) || /time|date|clock|now/i.test(callee.name));
   }
   if (callee.type !== 'MemberExpression') {
     return true;
   }
   const property = memberPropertyName(callee);
   if (property === null) {
-    return true;
+    return false;
   }
   if (SAFE_CALLS.has(property)) {
     return true;
+  }
+  if (isTimestampName(property)) {
+    return false;
   }
   if (property === 'getTime' || property === 'valueOf') {
     return true;
@@ -273,7 +664,18 @@ function isSafeCall(node: ESTree.CallExpression): boolean {
   if (object.type === 'Identifier' && object.name === 'Math') {
     return true;
   }
-  return !isTimestampName(property);
+  if (STRING_PRODUCING_METHODS.has(property)) {
+    return false;
+  }
+  if (
+    isUnsafeTimestampExpression(sourceCode, callee.object as ESTree.Expression, new Set(visited))
+  ) {
+    return false;
+  }
+  // Unknown methods on a safe receiver still receive backend timestamp values
+  // as arguments (for example format(updatedAt)); only purely numeric projections
+  // stay safe.
+  return !hasUnsafeArgument(sourceCode, node.arguments, visited);
 }
 
 function isUnsafeTimestampExpression(
@@ -301,29 +703,45 @@ function isUnsafeTimestampExpression(
       ) {
         return false;
       }
-      return isUnsafeTimestampExpression(sourceCode, target.argument as ESTree.Expression, visited);
+      return isUnsafeTimestampExpression(
+        sourceCode,
+        target.argument as ESTree.Expression,
+        new Set(visited)
+      );
     }
     case 'BinaryExpression': {
       if (!NUMERIC_BINARY_OPERATORS.has(target.operator)) {
         return false;
       }
       return (
-        isUnsafeTimestampExpression(sourceCode, target.left as ESTree.Expression, visited) ||
-        isUnsafeTimestampExpression(sourceCode, target.right as ESTree.Expression, visited)
+        isUnsafeTimestampExpression(
+          sourceCode,
+          target.left as ESTree.Expression,
+          new Set(visited)
+        ) ||
+        isUnsafeTimestampExpression(sourceCode, target.right as ESTree.Expression, new Set(visited))
       );
     }
     case 'ConditionalExpression':
       return (
-        isUnsafeTimestampExpression(sourceCode, target.consequent, visited) ||
-        isUnsafeTimestampExpression(sourceCode, target.alternate, visited)
+        isUnsafeTimestampExpression(sourceCode, target.consequent, new Set(visited)) ||
+        isUnsafeTimestampExpression(sourceCode, target.alternate, new Set(visited))
       );
     case 'LogicalExpression':
       return (
-        isUnsafeTimestampExpression(sourceCode, target.left, visited) ||
-        isUnsafeTimestampExpression(sourceCode, target.right, visited)
+        isUnsafeTimestampExpression(sourceCode, target.left, new Set(visited)) ||
+        isUnsafeTimestampExpression(sourceCode, target.right, new Set(visited))
       );
+    case 'SequenceExpression': {
+      const last = target.expressions[target.expressions.length - 1];
+      return last !== undefined && isUnsafeTimestampExpression(sourceCode, last, new Set(visited));
+    }
+    case 'AwaitExpression':
+      return isUnsafeTimestampExpression(sourceCode, target.argument, new Set(visited));
+    case 'AssignmentExpression':
+      return isUnsafeTimestampExpression(sourceCode, target.right, new Set(visited));
     case 'CallExpression':
-      return !isSafeCall(target);
+      return !isSafeCall(sourceCode, target, new Set(visited));
     case 'NewExpression':
       return false;
     case 'MemberExpression': {
@@ -335,6 +753,8 @@ function isUnsafeTimestampExpression(
         return false;
       }
       const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
+      const destructured = variable === null ? null : variableDestructuredBinding(variable);
+      const bindingName = destructured?.propertyName ?? target.name;
       if (variable !== null && !visited.has(variable)) {
         const kind = declaredAnnotationKind(variable);
         if (kind === 'number' || kind === 'date') {
@@ -343,17 +763,33 @@ function isUnsafeTimestampExpression(
         if (kind === 'string' || kind === 'unknown') {
           return true;
         }
-        visited.add(variable);
+        const nextVisited = new Set(visited);
+        nextVisited.add(variable);
         const declarator = variableDeclarator(variable);
-        if (declarator !== null && declarator.init !== null) {
-          return isUnsafeTimestampExpression(sourceCode, declarator.init, visited);
+        if (declarator !== null && declarator.init !== null && isStableVariable(variable)) {
+          if (destructured !== null) {
+            const init = unwrap(declarator.init);
+            if (
+              init.type === 'ObjectExpression' &&
+              bindingName !== null &&
+              declarator.id.type === 'ObjectPattern' &&
+              destructured.pattern === declarator.id
+            ) {
+              const value = objectExpressionPropertyValue(init, bindingName);
+              if (value !== null) {
+                return isUnsafeTimestampExpression(sourceCode, value, nextVisited);
+              }
+            }
+          } else if (declarator.id.type === 'Identifier') {
+            return isUnsafeTimestampExpression(sourceCode, declarator.init, nextVisited);
+          }
         }
         const fallback = parameterDefault(variable);
         if (fallback !== null) {
-          return isUnsafeTimestampExpression(sourceCode, fallback, visited);
+          return isUnsafeTimestampExpression(sourceCode, fallback, nextVisited);
         }
       }
-      return isTimestampName(target.name);
+      return isTimestampName(bindingName) || isTimestampName(target.name);
     }
     default:
       return false;

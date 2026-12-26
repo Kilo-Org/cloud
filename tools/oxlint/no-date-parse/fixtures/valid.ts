@@ -1,3 +1,5 @@
+import { importedEpochMs } from './numeric-helpers';
+
 const iso = '2026-01-01T00:00:00Z';
 const parseTimestamp = (value: string) => new Date(value);
 const timestampMs = (value: string) => new Date(value).getTime();
@@ -41,3 +43,39 @@ export const validNewDates = () => [
   new Date('2026-01-01T00:00:00Z'),
   new Date(`${iso.slice(0, 10)}T00:00:00Z`),
 ];
+
+export const destructuredTyped = ({ updatedAt }: { updatedAt: number }) => new Date(updatedAt);
+
+export const conditionalSafe = (flag: boolean) => {
+  const updatedAt = Date.now();
+  return new Date(flag ? updatedAt : updatedAt);
+};
+
+export const logicalSafe = (flag: boolean) => {
+  const updatedAt = Date.now();
+  return new Date(updatedAt || updatedAt);
+};
+
+const { updatedAt: stableUpdatedAt } = { updatedAt: Date.now() };
+export const fromObjectLiteral = () => new Date(stableUpdatedAt);
+
+declare const deps: { now: () => number };
+function numericHelper(): number {
+  return Date.now();
+}
+function nullableNumericHelper(): number | null {
+  return null;
+}
+export const fromNumericCalls = () => [
+  new Date(deps.now()),
+  new Date(numericHelper()),
+  new Date(nullableNumericHelper() ?? 0),
+];
+
+const getEpochMs = () => Date.now();
+function readNowMs() {
+  return Date.now();
+}
+export const fromUnannotatedNumericHelpers = () => [new Date(getEpochMs()), new Date(readNowMs())];
+
+export const fromImportedNumericHelper = () => new Date(importedEpochMs());

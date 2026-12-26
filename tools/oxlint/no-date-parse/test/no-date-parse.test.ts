@@ -94,7 +94,7 @@ test('reports direct Date construction from backend timestamp strings', async ()
     )
   );
   assert.deepEqual(lineNumbers(source, diagnostics), expected);
-  assert.equal(expected.length, 8);
+  assert.equal(expected.length, 28);
   assert.equal(exitCode, 1);
 });
 

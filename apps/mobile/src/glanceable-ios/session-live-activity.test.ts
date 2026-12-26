@@ -180,10 +180,27 @@ describe('session card layout: states', () => {
       }
       return elapsed.props.date as Date;
     };
-    const postgres = elapsedDate({ ...BASE, statusSince: '2026-10-12 09:48:00+00' });
-    expect(postgres.getTime()).toBe(Date.UTC(2026, 9, 12, 9, 48));
-    const dateOnly = elapsedDate({ ...BASE, statusSince: '2026-10-12' });
-    expect(dateOnly.getTime()).toBe(new Date(2026, 9, 12).getTime());
+    vi.stubEnv('TZ', 'America/Los_Angeles');
+    try {
+      const postgres = elapsedDate({ ...BASE, statusSince: '2026-10-12 09:48:00+00' });
+      expect(postgres.getTime()).toBe(Date.UTC(2026, 9, 12, 9, 48));
+      const dateOnly = elapsedDate({ ...BASE, statusSince: '2026-10-12' });
+      expect(dateOnly.getTime()).toBe(new Date(2026, 9, 12).getTime());
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('drops non-string timestamps from pushed content state', () => {
+    const numericTimestamp = 1_726_000_000_000 as unknown as string;
+    const { banner } = render({
+      ...BASE,
+      statusSince: numericTimestamp,
+      updatedAt: numericTimestamp,
+      lastActivityAt: numericTimestamp,
+      startedAt: numericTimestamp,
+    });
+    expect(collect(banner).some(item => item.props.date instanceof Date)).toBe(false);
   });
 
   it('names the state time of a scheduled and a finished card once', () => {

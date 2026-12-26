@@ -27,6 +27,7 @@ import type {
   PolicySettingOverrides,
 } from '@kilocode/auto-routing-contracts';
 import { readyProfileSql } from './profile-readiness';
+import { LIVE_BENCHMARK_CHUNK_STATUS_SQL } from './profile-entry-claims';
 
 export type ClientProfileStatus = 'pending' | 'ready' | 'failed';
 
@@ -352,7 +353,7 @@ export const schedulerChunks = sqliteTable(
     ),
     uniqueIndex('UQ_scheduler_chunks_live_slot')
       .on(table.slot)
-      .where(sql`${table.status} IN ('queued', 'active')`),
+      .where(sql`${table.status} ${sql.raw(LIVE_BENCHMARK_CHUNK_STATUS_SQL)}`),
     // The legacy exhausted-pending sweep starts from `attempts >= 1`, so unstarted backlog
     // rows are never read. The maintenance window upstream keeps it off every dispatch pass.
     index('IX_scheduler_chunks_pending_attempts')
@@ -362,7 +363,7 @@ export const schedulerChunks = sqliteTable(
     // `(model, variant)` and probes the run by primary key only when a live chunk matches.
     index('IX_scheduler_chunks_live_pair')
       .on(table.model, table.variant, table.run_id, table.status)
-      .where(sql`${table.status} IN ('queued', 'active')`),
+      .where(sql`${table.status} ${sql.raw(LIVE_BENCHMARK_CHUNK_STATUS_SQL)}`),
     // Covers the initializer's per-lane aggregation: filters by run, groups by lane, and
     // reads only narrow index entries instead of wide chunk rows.
     index('IX_scheduler_chunks_run_lane').on(

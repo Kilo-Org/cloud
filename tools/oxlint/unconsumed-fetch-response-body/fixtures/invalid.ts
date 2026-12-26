@@ -669,3 +669,26 @@ async function forOfPatternDefaultMissesZeroIteration(
   if (flag) return 'failed'; // reported
   return response;
 }
+
+async function classStaticBlockConditionalCancel(flag: boolean) {
+  const response = await fetch(url);
+  class Cleanup {
+    static {
+      if (flag) {
+        void response.body?.cancel();
+      }
+    }
+  }
+  return 'failed'; // reported
+}
+
+async function classStaticBlockThrowBeforeCancel(flag: boolean) {
+  const response = await fetch(url);
+  class Cleanup {
+    static {
+      if (flag) throw new Error('boom'); // reported
+      void response.body?.cancel();
+    }
+  }
+  return response;
+}

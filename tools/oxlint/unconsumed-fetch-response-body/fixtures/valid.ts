@@ -441,6 +441,18 @@ async function cancelsInClassStaticBlock(flag: boolean) {
   return response;
 }
 
+async function staticBlockReaderConsumesResponse(flag: boolean) {
+  const response = await fetch(url);
+  class Cleanup {
+    static {
+      const reader = response.body!.getReader();
+      void reader.read();
+    }
+  }
+  if (flag) return 'failed';
+  return response;
+}
+
 async function labeledBreakHandledPathPreservesReaderOnFallthrough(
   cond: boolean,
   otherStream: ReadableStream<Uint8Array>

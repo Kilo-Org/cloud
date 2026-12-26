@@ -340,6 +340,36 @@ function evaluateClassNodeFlow(
     state = flow.unhandled;
     currentReaders = flow.readers;
   };
+  const evaluateStaticBlock = (statements: readonly ESTree.Statement[]) => {
+    const previousTracking = {
+      active: context.throwTracking.active,
+      hit: context.throwTracking.hit,
+    };
+    context.throwTracking.active = true;
+    context.throwTracking.hit = false;
+    let result: FlowResult = {
+      unhandled: state,
+      fallsThrough: false,
+      breakUnhandled: null,
+      readers: currentReaders,
+    };
+    try {
+      result = analyzeBlock(statements, state, currentReaders, context);
+    } finally {
+      const localThrow = context.throwTracking.hit;
+      context.throwTracking.active = previousTracking.active;
+      context.throwTracking.hit = previousTracking.hit;
+      threw = threw || localThrow;
+    }
+    if (!result.fallsThrough) {
+      state = false;
+      currentReaders = result.readers;
+      return false;
+    }
+    state = result.unhandled;
+    currentReaders = result.readers;
+    return true;
+  };
   const classRecord = node as unknown as {
     superClass?: unknown;
     decorators?: readonly unknown[];
@@ -365,7 +395,9 @@ function evaluateClassNodeFlow(
       evaluateChild(elementRecord.value);
     }
     if (element.type === 'StaticBlock' && Array.isArray(elementRecord.body)) {
-      for (const statement of elementRecord.body) evaluateChild(statement);
+      if (!evaluateStaticBlock(elementRecord.body as readonly ESTree.Statement[])) {
+        return { unhandled: false, threwUnhandled: threw, readers: currentReaders };
+      }
     }
   }
   return {
@@ -777,6 +809,15 @@ function evaluateNodeFlow(
   }
 }
 
+function withoutReporting<T>(context: AnalysisContext, run: () => T): T {
+  context.suppression.depth++;
+  try {
+    return run();
+  } finally {
+    context.suppression.depth--;
+  }
+}
+
 function expressionHandlesResponse(
   expression: ESTree.Expression,
   context: AnalysisContext,
@@ -786,8 +827,10 @@ function expressionHandlesResponse(
   if (target.type === 'FunctionExpression' || target.type === 'ArrowFunctionExpression') {
     return false;
   }
-  const flow = evaluateNodeFlow(target, true, context, readers);
-  return !flow.unhandled && !flow.threwUnhandled;
+  return withoutReporting(context, () => {
+    const flow = evaluateNodeFlow(target, true, context, readers);
+    return !flow.unhandled && !flow.threwUnhandled;
+  });
 }
 
 function expressionAlwaysHandlesWithoutThrow(
@@ -795,8 +838,10 @@ function expressionAlwaysHandlesWithoutThrow(
   context: AnalysisContext,
   readers: ReaderState
 ): boolean {
-  const flow = evaluateNodeFlow(unwrap(expression), true, context, readers);
-  return !flow.unhandled && !flow.threwUnhandled;
+  return withoutReporting(context, () => {
+    const flow = evaluateNodeFlow(unwrap(expression), true, context, readers);
+    return !flow.unhandled && !flow.threwUnhandled;
+  });
 }
 
 function expressionMayThrowWhileUnhandled(
@@ -804,7 +849,10 @@ function expressionMayThrowWhileUnhandled(
   context: AnalysisContext,
   readers: ReaderState
 ): boolean {
-  return evaluateNodeFlow(unwrap(expression), true, context, readers).threwUnhandled;
+  return withoutReporting(
+    context,
+    () => evaluateNodeFlow(unwrap(expression), true, context, readers).threwUnhandled
+  );
 }
 
 function readersAfterDeclaration(
@@ -1490,7 +1538,9 @@ function statementAlwaysHandles(
       ) {
         return false;
       }
-      const argumentFlow = evaluateNodeFlow(statement.argument, true, context, readers);
+      const argumentFlow = withoutReporting(context, () =>
+        evaluateNodeFlow(statement.argument as ESTree.Expression, true, context, readers)
+      );
       return !argumentFlow.threwUnhandled;
     }
     case 'LabeledStatement':

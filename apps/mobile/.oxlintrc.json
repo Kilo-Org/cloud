@@ -722,6 +722,14 @@
       }
     },
     {
+      // The arming hook suite pins native watch reconciliation, reload restore,
+      // cancellation, and re-arming over one shared native harness.
+      "files": ["src/lib/ssh/session/use-idle-notify-arming.test.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // The remote MCP module owns the discovery, revocation fence and open
       // bridge lifecycle together so a server's active-attempt check cannot
       // drift from the state that fences it.

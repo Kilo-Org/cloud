@@ -5,7 +5,6 @@ export type ModelRow = {
   modelName: string;
   providerSlugs: string[];
   preferredIndex: number | undefined;
-  unavailableReason?: string;
 };
 
 /** What holds for a model across its enabled providers (see `buildModelRoutePolicies`). */
@@ -33,7 +32,6 @@ export type ProviderRow = {
   /** At least one model allows retention for abuse monitoring. */
   safetyRetention?: boolean;
   headquarters?: string;
-  unavailableReason?: string;
   /** Kilo never routes to this provider; it only serves the organization's own keys. */
   byokOnly?: boolean;
   /** Rules make each of the provider's models BYOK only (see `IsKiloByokOnlyOffering`). */

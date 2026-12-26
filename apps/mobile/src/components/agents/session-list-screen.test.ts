@@ -15,6 +15,15 @@ describe('getNewAgentSessionPath', () => {
   it('preserves the organization context', () => {
     expect(getNewAgentSessionPath('org_123')).toBe('/(app)/agent-chat/new?organizationId=org_123');
   });
+
+  it('appends the transient run-on preselection with or without an organization', () => {
+    expect(getNewAgentSessionPath(null, { preselectRunOn: 'cloud' })).toBe(
+      '/(app)/agent-chat/new?preselectRunOn=cloud'
+    );
+    expect(getNewAgentSessionPath('org_123', { preselectRunOn: 'computer' })).toBe(
+      '/(app)/agent-chat/new?organizationId=org_123&preselectRunOn=computer'
+    );
+  });
 });
 
 describe('new-session route constants', () => {

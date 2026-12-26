@@ -1051,7 +1051,12 @@ export class CloudAgentNextClient {
                   url,
                   op.path,
                   options.skipBalanceCheck === true,
-                  options.delegatedAuthority === true
+                  options.delegatedAuthority === true,
+                  op.path === 'prepareSession' &&
+                    typeof op.input === 'object' &&
+                    op.input !== null &&
+                    !Array.isArray(op.input) &&
+                    (op.input as Record<string, unknown>).autoInitiate === true
                 )),
           }),
           fetch: createConnectRetryFetch(

@@ -128,7 +128,10 @@ describe('balanceMiddleware', () => {
         calls.push('start');
         return { ok: true, validatedSessionAccess: ctx.validatedSessionAccess };
       }),
-      prepareSession: internalApiProtectedProcedure.mutation(() => ({ ok: true })),
+      prepareSession: internalApiProtectedProcedure.mutation(() => {
+        calls.push('prepareSession');
+        return { ok: true };
+      }),
       updateSession: internalApiProtectedProcedure.mutation(() => ({ ok: true })),
       cleanupSession: internalApiProtectedProcedure.mutation(() => ({ ok: true })),
       initiateFromKilocodeSessionV2: t.procedure.mutation(() => {
@@ -410,6 +413,199 @@ describe('balanceMiddleware', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('requires balance validation for prepareSession when autoInitiate is true', async () => {
+    vi.mocked(validateBalanceOnly).mockResolvedValue({
+      success: false,
+      status: 402,
+      message: 'Insufficient credits',
+    });
+    const { app, calls } = createTrpcApp();
+
+    const response = await postTrpcApp(app, '/trpc/prepareSession', {
+      prompt: 'fixture',
+      mode: 'code',
+      model: 'test/paid-model',
+      githubRepo: 'owner/repo',
+      autoInitiate: true,
+    });
+
+    expect(response.status).toBe(402);
+    expect(validateBalanceOnly).toHaveBeenCalledOnce();
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    ['omitted autoInitiate', { prompt: 'fixture', mode: 'code', model: 'test/paid-model' }],
+    [
+      'autoInitiate false',
+      { prompt: 'fixture', mode: 'code', model: 'test/paid-model', autoInitiate: false },
+    ],
+    [
+      'workspace continuation',
+      {
+        cloneFromKiloSessionId: 'ses_12345678901234567890123456',
+        workspaceContinuation: true,
+        operationKey: '00000000-0000-4000-8000-000000000001',
+      },
+    ],
+  ] satisfies [string, Record<string, unknown>][])(
+    'keeps split-flow prepareSession without balance validation for %s',
+    async (_label, input) => {
+      vi.mocked(validateBalanceOnly).mockResolvedValue({
+        success: false,
+        status: 402,
+        message: 'Insufficient credits',
+      });
+      const { app, calls } = createTrpcApp();
+
+      const response = await postTrpcApp(app, '/trpc/prepareSession', input, {
+        headers: { 'x-internal-api-key': INTERNAL_API_SECRET },
+        requestEnv: { INTERNAL_API_SECRET } as Env,
+      });
+
+      expect(response.status).toBe(200);
+      expect(validateBalanceOnly).not.toHaveBeenCalled();
+      expect(calls).toEqual(['prepareSession']);
+    }
+  );
+
+  it.each([
+    [
+      'top-level field',
+      { kilocodeOrganizationId: 'org-top', options: { kilocodeOrganizationId: 'org-options' } },
+      'org-top',
+    ],
+    ['options fallback', { options: { kilocodeOrganizationId: 'org-options' } }, undefined],
+  ] satisfies [string, Record<string, unknown>, string | undefined][])(
+    'uses only the top-level organization field for prepareSession balance scope (%s)',
+    async (_label, scopeFields, expectedOrgId) => {
+      const { app } = createTrpcApp();
+
+      const response = await postTrpcApp(
+        app,
+        '/trpc/prepareSession',
+        {
+          prompt: 'fixture',
+          mode: 'code',
+          model: 'test/paid-model',
+          autoInitiate: true,
+          ...scopeFields,
+        },
+        {
+          headers: { 'x-internal-api-key': INTERNAL_API_SECRET },
+          requestEnv: { INTERNAL_API_SECRET } as Env,
+        }
+      );
+
+      expect(response.status).toBe(200);
+      expect(validateBalanceOnly).toHaveBeenCalledWith(
+        'token-123',
+        expectedOrgId,
+        { INTERNAL_API_SECRET },
+        undefined
+      );
+    }
+  );
+
+  it('validates every batch call before executing any prepareSession autoInitiate call', async () => {
+    vi.mocked(validateBalanceOnly).mockResolvedValue({
+      success: false,
+      status: 402,
+      message: 'Insufficient credits',
+    });
+    const { app, calls } = createTrpcApp();
+
+    const response = await postTrpcApp(app, '/trpc/deleteSession,prepareSession?batch=1', {
+      0: {},
+      1: { prompt: 'fixture', mode: 'code', model: 'test/paid-model', autoInitiate: true },
+    });
+
+    expect(response.status).toBe(402);
+    expect(validateBalanceOnly).toHaveBeenCalledOnce();
+    expect(calls).toEqual([]);
+  });
+
+  it('refuses immediate prepareSession for a UTS prepare bearer before checking the skip header', async () => {
+    const handler = vi.fn(() => Response.json({ ok: true }));
+    const app = new Hono<HonoContext>();
+    app.use('/trpc/*', async (c, next) => {
+      c.set('userId', 'user-123');
+      c.set('authToken', 'token-123');
+      c.set('utsPrepareBearer', 'prepare-bearer');
+      await next();
+    });
+    app.use('/trpc/*', balanceMiddleware);
+    app.post('/trpc/:procedure', handler);
+
+    const response = await app.fetch(
+      new Request('https://worker.test/trpc/prepareSession', {
+        method: 'POST',
+        body: JSON.stringify({
+          prompt: 'fixture',
+          mode: 'code',
+          model: 'test/paid-model',
+          autoInitiate: true,
+        }),
+        headers: {
+          'Content-Type': 'application/json',
+          'x-skip-balance-check': 'true',
+          'x-internal-api-key': INTERNAL_API_SECRET,
+        },
+      }),
+      { INTERNAL_API_SECRET } as Env
+    );
+
+    expect(response.status).toBe(403);
+    expect(validateBalanceOnly).not.toHaveBeenCalled();
+    expect(validateUtsWriteAdmissionMock).not.toHaveBeenCalled();
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('keeps split-flow prepareSession allowed for a UTS prepare bearer', async () => {
+    const handler = vi.fn(() => Response.json({ ok: true }));
+    const app = new Hono<HonoContext>();
+    app.use('/trpc/*', async (c, next) => {
+      c.set('userId', 'user-123');
+      c.set('authToken', 'token-123');
+      c.set('utsPrepareBearer', 'prepare-bearer');
+      await next();
+    });
+    app.use('/trpc/*', balanceMiddleware);
+    app.post('/trpc/:procedure', handler);
+
+    const response = await app.fetch(
+      new Request('https://worker.test/trpc/prepareSession', {
+        method: 'POST',
+        body: JSON.stringify({ prompt: 'fixture', mode: 'code', model: 'test/paid-model' }),
+        headers: { 'Content-Type': 'application/json' },
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    expect(validateBalanceOnly).not.toHaveBeenCalled();
+    expect(handler).toHaveBeenCalledOnce();
+  });
+
+  it('defers prepareSession autoInitiate balance to parent preflight under Cloud Agent authority', async () => {
+    const app = createApp(authority());
+
+    const response = await app.fetch(
+      new Request('https://worker.test/trpc/prepareSession', {
+        method: 'POST',
+        body: JSON.stringify({ autoInitiate: true }),
+        headers: {
+          'Content-Type': 'application/json',
+          'x-skip-balance-check': 'true',
+        },
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    expect(validateBalanceOnly).not.toHaveBeenCalled();
   });
 
   it('leaves a user-only mutation on the normal balance path', async () => {

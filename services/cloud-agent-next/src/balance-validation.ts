@@ -386,7 +386,8 @@ export type BalanceRequestScope = {
  *
  * `start` creates a new scope from `options.kilocodeOrganizationId`; a
  * top-level field is not part of that schema and must not select a different
- * payer. Session procedures take the authorized scope from the session itself
+ * payer. `prepareSession` uses its top-level `kilocodeOrganizationId` only.
+ * Session procedures take the authorized scope from the session itself
  * after access validation; a caller-supplied organization can only narrow that
  * check.
  */
@@ -398,6 +399,10 @@ export function extractBalanceRequestScope(procedure: string, input: unknown): B
     const options = input.options;
     if (isRecord(options) && typeof options.kilocodeOrganizationId === 'string') {
       orgId = options.kilocodeOrganizationId;
+    }
+  } else if (procedure === 'prepareSession') {
+    if (typeof input.kilocodeOrganizationId === 'string') {
+      orgId = input.kilocodeOrganizationId;
     }
   } else if (typeof input.kilocodeOrganizationId === 'string') {
     orgId = input.kilocodeOrganizationId;

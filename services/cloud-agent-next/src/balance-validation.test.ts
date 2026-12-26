@@ -1391,6 +1391,21 @@ describe('balance-validation', () => {
       ).toEqual({ orgId: undefined, sessionId: undefined });
     });
 
+    it('uses only the top-level organization for prepareSession', () => {
+      expect(
+        extractBalanceRequestScope('prepareSession', {
+          kilocodeOrganizationId: 'org-top-level',
+          options: { kilocodeOrganizationId: 'org-options' },
+        })
+      ).toEqual({ orgId: 'org-top-level', sessionId: undefined });
+
+      expect(
+        extractBalanceRequestScope('prepareSession', {
+          options: { kilocodeOrganizationId: 'org-options' },
+        })
+      ).toEqual({ orgId: undefined, sessionId: undefined });
+    });
+
     it('reads the session identifier and caller-supplied expected organization', () => {
       expect(
         extractBalanceRequestScope('send', {

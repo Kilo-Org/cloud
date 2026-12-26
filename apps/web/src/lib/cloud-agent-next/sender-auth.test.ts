@@ -93,6 +93,14 @@ describe('Cloud Agent Next Web sender', () => {
       model: 'fixture-model',
       githubRepo: 'owner/repo',
     });
+  const prepareImmediate = (client: TrpcType.CloudAgentNextClient) =>
+    client.prepareSession({
+      prompt: 'fixture',
+      mode: 'code',
+      model: 'fixture-model',
+      githubRepo: 'owner/repo',
+      autoInitiate: true,
+    });
   const send = (client: TrpcType.CloudAgentNextClient) =>
     client.sendMessage({
       cloudAgentSessionId: sessionId,
@@ -154,6 +162,47 @@ describe('Cloud Agent Next Web sender', () => {
         ])
       );
       expect(legacyRead).not.toHaveBeenCalled();
+    }
+  );
+
+  it('mints a balance-skip credential for a non-delegated prepareSession that initiates immediately', async () => {
+    const { mint, fetch, CloudAgentNextClient } = harness();
+    fetch.mockResolvedValue(
+      Response.json({ result: { data: { cloudAgentSessionId: sessionId } } })
+    );
+    await prepareImmediate(new CloudAgentNextClient(userBearer, { skipBalanceCheck: true }));
+    const request = wireRequest(fetch);
+    expect(request.headers.get(actionHeader)).toBe('Bearer cloud-agent-next:session.prepare');
+    expect(request.headers.get(bypassHeader)).toBe('Bearer cloud-agent-next:balance.bypass');
+    expect(request.headers.get(skipHeader)).toBe('true');
+    expect(mint.mock.calls).toEqual([
+      ['production', { audience: 'cloud-agent-next', scope: 'cloud-agent-next:session.prepare' }],
+      ['production', { audience: 'cloud-agent-next', scope: 'cloud-agent-next:balance.bypass' }],
+    ]);
+  });
+
+  it.each([
+    ['omitted', undefined],
+    ['false', false],
+  ] satisfies [string, boolean | undefined][])(
+    'does not mint a balance-skip credential for a non-delegated split-flow prepareSession (%s autoInitiate)',
+    async (_label, autoInitiate) => {
+      const { mint, fetch, CloudAgentNextClient } = harness();
+      fetch.mockResolvedValue(Response.json({ result: { data: {} } }));
+      await new CloudAgentNextClient(userBearer, { skipBalanceCheck: true }).prepareSession({
+        prompt: 'fixture',
+        mode: 'code',
+        model: 'fixture-model',
+        githubRepo: 'owner/repo',
+        ...(autoInitiate === undefined ? {} : { autoInitiate }),
+      });
+      const request = wireRequest(fetch);
+      expect(request.headers.get(actionHeader)).toBe('Bearer cloud-agent-next:session.prepare');
+      expect(request.headers.get(bypassHeader)).toBeNull();
+      expect(request.headers.get(skipHeader)).toBeNull();
+      expect(mint.mock.calls).toEqual([
+        ['production', { audience: 'cloud-agent-next', scope: 'cloud-agent-next:session.prepare' }],
+      ]);
     }
   );
 

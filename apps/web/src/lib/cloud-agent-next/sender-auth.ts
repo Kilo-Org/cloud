@@ -141,7 +141,8 @@ export async function cloudAgentTrpcHeaders(
   url: string,
   procedure: string,
   skipBalanceCheck: boolean,
-  delegatedAuthority: boolean
+  delegatedAuthority: boolean,
+  autoInitiate = false
 ): Promise<Record<string, string>> {
   const resolved = resolveSender(url, 'trpc');
   if (resolved === 'legacy') {
@@ -159,7 +160,9 @@ export async function cloudAgentTrpcHeaders(
     skipBalanceCheck &&
     (delegatedAuthority
       ? procedure === 'prepareSession'
-      : procedure === 'initiateFromKilocodeSessionV2' || procedure === 'sendMessageV2');
+      : procedure === 'initiateFromKilocodeSessionV2' ||
+        procedure === 'sendMessageV2' ||
+        (procedure === 'prepareSession' && autoInitiate));
   const [actionCredential, bypassCredential] = await Promise.all([
     action && mint(action, resolved, procedure),
     bypass ? mint(STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS, resolved, procedure) : undefined,

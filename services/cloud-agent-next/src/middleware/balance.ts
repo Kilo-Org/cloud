@@ -3,6 +3,7 @@ import type { Context, Next } from 'hono';
 import { TRPCError } from '@trpc/server';
 import {
   INTERNAL_CALLER_HEADER,
+  INTERNAL_SERVICE_AUTHORIZATION_HEADER,
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
@@ -33,7 +34,12 @@ import {
   workspaceSpawnContextSchema,
 } from '../cloud-agent-authority.js';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
-import { SKIP_BALANCE_CHECK_HEADER, decideBalanceBypass } from '../internal-service-auth.js';
+import {
+  INTERNAL_PROCEDURES,
+  SKIP_BALANCE_CHECK_HEADER,
+  decideBalanceBypass,
+  verifyServiceToken,
+} from '../internal-service-auth.js';
 import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
 import { validateUtsWriteAdmission } from '../uts-write-admission.js';
 import { SendMessageV2Input } from '../router/schemas.js';
@@ -59,6 +65,15 @@ const MAX_CONCURRENT_CALL_VALIDATIONS = 4;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isImmediatePrepareSessionCall(call: { procedure: string; input: unknown }): boolean {
+  return (
+    call.procedure === 'prepareSession' &&
+    isRecord(call.input) &&
+    call.input.autoInitiate === true &&
+    call.input.workspaceContinuation !== true
+  );
 }
 
 /**
@@ -92,7 +107,9 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
     const utsWriteBearer = c.get('utsWriteBearer');
     if (
       utsWriteBearer === undefined &&
-      !procedures.some(procedure => BALANCE_REQUIRED_MUTATIONS.has(procedure))
+      !procedures.some(
+        procedure => BALANCE_REQUIRED_MUTATIONS.has(procedure) || procedure === 'prepareSession'
+      )
     ) {
       await next();
       return;
@@ -104,6 +121,15 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
         400,
         parsed.message,
         extractProcedureName(url.pathname) ?? undefined
+      );
+    }
+
+    const utsPrepareBearer = c.get('utsPrepareBearer');
+    if (utsPrepareBearer !== undefined && parsed.calls.some(isImmediatePrepareSessionCall)) {
+      return buildTrpcErrorResponse(
+        403,
+        'Balance validation is unavailable for immediate session preparation',
+        'prepareSession'
       );
     }
 
@@ -197,9 +223,16 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
       return;
     }
 
-    const balanceCalls = parsed.calls.filter(call =>
-      BALANCE_REQUIRED_MUTATIONS.has(call.procedure)
+    const cloudAgentAuthority = c.get('cloudAgentAuthority');
+    const balanceCalls = parsed.calls.filter(
+      call =>
+        BALANCE_REQUIRED_MUTATIONS.has(call.procedure) ||
+        (cloudAgentAuthority === undefined && isImmediatePrepareSessionCall(call))
     );
+    if (balanceCalls.length === 0) {
+      await next();
+      return;
+    }
     // Procedures that own their own balance check are excluded from the
     // middleware charge but still count for authorization/classification.
     const billedCalls = balanceCalls.filter(
@@ -209,6 +242,21 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
     const skipBalanceCheck = c.req.header(SKIP_BALANCE_CHECK_HEADER) === 'true';
 
     if (skipBalanceCheck) {
+      const serviceAuthorization = c.req.header(INTERNAL_SERVICE_AUTHORIZATION_HEADER);
+      let actionWorkload: string | undefined;
+      if (
+        serviceAuthorization !== undefined &&
+        parsed.calls.length > 0 &&
+        parsed.calls.every(call => call.procedure === 'prepareSession')
+      ) {
+        const verdict = await verifyServiceToken(
+          c.env,
+          serviceAuthorization,
+          INTERNAL_PROCEDURES.prepareSession,
+          requestContext(c)
+        );
+        if (verdict.ok) actionWorkload = verdict.workload;
+      }
       const bypass = await decideBalanceBypass({
         site: 'balance',
         procedure: parsed.isBatch ? undefined : parsed.calls[0]?.procedure,
@@ -217,7 +265,8 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
         executionCtx: requestContext(c),
         userId: c.get('userId'),
         authToken: c.get('authToken'),
-        delegatedAuthority: c.get('cloudAgentAuthority') !== undefined,
+        delegatedAuthority: cloudAgentAuthority !== undefined,
+        ...(actionWorkload === undefined ? {} : { actionWorkload }),
       });
       if (bypass.kind === 'legacy' && !bypass.admitted) {
         logger
@@ -249,7 +298,6 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
     if (!authToken || !userId) {
       return buildTrpcErrorResponse(401, 'Missing auth token', procedureLabel);
     }
-    const cloudAgentAuthority = c.get('cloudAgentAuthority');
     const hostedTenant = c.get('hostedTenant');
     const tenant = effectiveHostedTenant({
       hostedTenant,

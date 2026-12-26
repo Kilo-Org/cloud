@@ -35,6 +35,7 @@ import {
   useGitHubStatus,
   useGitLabStatus,
 } from '@/lib/hooks/use-code-reviewer';
+import { classifyProviderState } from '@/lib/code-reviewer-status';
 import { classifyOrganizationScopeAccess } from '@/lib/organization-scope-access';
 import { CODE_REVIEWER_HOME_PATH } from '@/lib/profile-agent-navigation';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
@@ -49,21 +50,34 @@ const PLATFORM_ICONS = {
 function connectionSubtitle(status: {
   isLoading: boolean;
   isError: boolean;
+  isFetching: boolean;
   data?: { connected: boolean };
+  error?: unknown;
+  refetch: () => void;
 }) {
-  // Reserve the subtitle line with a placeholder while loading instead of
-  // omitting it — otherwise the row grows by a line once the real status
+  const state = classifyProviderState({
+    isLoading: status.isLoading,
+    isError: status.isError,
+    isFetching: status.isFetching,
+    connected: status.data?.connected,
+    hasData: status.data !== undefined,
+    refetch: status.refetch,
+    errorCode: (status.error as { data?: { code?: string } } | null)?.data?.code,
+  });
+  // Reserve the subtitle line with a placeholder while loading, including a
+  // paused query with no cached data, instead of omitting it or reading as
+  // "Not connected" — otherwise the row grows by a line once the real status
   // arrives, popping the layout.
-  if (status.isLoading) {
+  if (state.status === 'loading') {
     return i18n.t('codeReviewer.platformList.checking');
   }
-  // A failed status query must not read as "Not connected" — that's a false
-  // disconnected signal. Say the state is unavailable; tapping in shows the
-  // full error + retry.
-  if (status.isError) {
+  // A failed status query with no cached data must not read as "Not connected"
+  // — that's a false disconnected signal. Say the state is unavailable;
+  // tapping in shows the full error + retry.
+  if (state.status === 'error') {
     return i18n.t('codeReviewer.platformList.statusUnavailable');
   }
-  return status.data?.connected ? i18n.t('common.connected') : i18n.t('common.notConnected');
+  return state.status === 'connected' ? i18n.t('common.connected') : i18n.t('common.notConnected');
 }
 
 export function PlatformListScreen({ scope }: Readonly<{ scope: string }>) {

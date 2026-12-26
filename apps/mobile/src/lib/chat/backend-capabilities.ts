@@ -10,11 +10,6 @@ import {
 import { localModelProvider } from './local-models';
 
 export { currentGatewayModelCatalog, gatewayModelCapabilities, subscribeGatewayModelCatalog };
-export type {
-  GatewayModelCapabilities,
-  GatewayModelCatalog,
-  GatewayModelInput,
-} from './gateway-model-catalog';
 
 /** Tool definitions are absent, not ignored by a text-only backend. */
 export function targetSupportsTools(targetId: string, organizationId?: string): boolean {

@@ -7,6 +7,7 @@ import {
 } from '@kilocode/app-shared/model-variants';
 import {
   encodeOrganizationPathSegment,
+  ORGANIZATION_MODEL_AUDIENCES,
   type OrganizationDefaultsResponse,
   OrganizationDefaultsResponseSchema,
   type OrganizationModelAudience,
@@ -254,15 +255,22 @@ export function availableModelsQueryKey(
 }
 
 const availableModelsScopeSchema = z.string().nullable().optional();
+const availableModelsAudienceSchema = z.enum(ORGANIZATION_MODEL_AUDIENCES);
 
-function availableModelsScope(
-  key: unknown
-): { readonly organizationId: string | undefined } | undefined {
+type AvailableModelsScope = {
+  readonly organizationId: string | undefined;
+  readonly audience: OrganizationModelAudience;
+};
+
+function availableModelsScope(key: unknown): AvailableModelsScope | undefined {
   if (!Array.isArray(key) || key[0] !== 'available-models') {
     return undefined;
   }
-  const parsed = availableModelsScopeSchema.safeParse(key[1]);
-  return parsed.success ? { organizationId: parsed.data ?? undefined } : undefined;
+  const organizationId = availableModelsScopeSchema.safeParse(key[1]);
+  const audience = availableModelsAudienceSchema.safeParse(key[2]);
+  return organizationId.success && audience.success
+    ? { organizationId: organizationId.data ?? undefined, audience: audience.data }
+    : undefined;
 }
 
 const observedModelCatalogs = new WeakSet<QueryCache>();
@@ -287,7 +295,10 @@ export function observeAvailableModelsCatalog(queryCache: QueryCache): () => voi
     for (const query of queryCache.getAll()) {
       const scope = availableModelsScope(query.queryKey);
       const data = query.state.data as OpenRouterClientModelsResponse | undefined;
-      if (scope !== undefined && data?.data !== undefined) {
+      // Gateway capabilities describe chat runs, which read the `member` catalog.
+      // The `shared_services` catalog tags BYOK models differently and must not
+      // replace the member list for the same organization.
+      if (scope?.audience === 'member' && data?.data !== undefined) {
         modelsByOrganization.set(scope.organizationId, data.data.map(gatewayModelInput));
       }
     }
@@ -297,7 +308,7 @@ export function observeAvailableModelsCatalog(queryCache: QueryCache): () => voi
     if (event.type !== 'added' && event.type !== 'updated' && event.type !== 'removed') {
       return;
     }
-    if (availableModelsScope(event.query.queryKey) === undefined) {
+    if (availableModelsScope(event.query.queryKey)?.audience !== 'member') {
       return;
     }
     sync();

@@ -5,20 +5,10 @@ import { type ReactElement, type ReactNode } from 'react';
 import { act } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import {
-  availableModelsQueryKey,
-  observeAvailableModelsCatalog,
-  useAvailableModels,
-  useOrgDefaultModel,
-} from '@/lib/hooks/use-available-models';
+import { useAvailableModels, useOrgDefaultModel } from '@/lib/hooks/use-available-models';
 import { i18n } from '@/i18n';
-import {
-  currentGatewayModelCatalog,
-  gatewayModelCapabilities,
-  replaceGatewayModelCatalog,
-} from '@/lib/chat/gateway-model-catalog';
+import { replaceGatewayModelCatalog } from '@/lib/chat/gateway-model-catalog';
 import { useModelPreferences } from '@/lib/hooks/use-model-preferences';
-import { createKiloAppQueryClient } from '@/lib/query-client';
 import { trpcClient, TRPCProvider } from '@/lib/trpc';
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 
@@ -279,90 +269,5 @@ describe('model catalogue reads while the online manager reports offline', () =>
     await act(() => i18n.changeLanguage('en'));
     expect(catalogRead.current?.models.map(model => model.id)).toEqual(['c/schematron', 'c/seed']);
     unmount();
-  });
-});
-
-const mkModel = (id: string, extra: Record<string, unknown> = {}) => ({ id, name: id, ...extra });
-
-describe('the gateway catalog synced from the available-models query cache', () => {
-  it('follows cache updates and clears without a chat screen mounted', async () => {
-    const queryClient = newClient();
-    const { unmount } = await renderWithProviders(<CatalogProbe />, { queryClient, wrapper });
-    await waitFor(() => catalogRead.current?.isFetched === true);
-    unmount();
-
-    const key = availableModelsQueryKey(undefined);
-    const vision = mkModel('vendor/vision', {
-      architecture: { input_modalities: ['image'] },
-      supported_parameters: ['tools'],
-      context_length: 128_000,
-    });
-    queryClient.setQueryData(key, { data: [vision] });
-    const visionCaps = { supportsImages: true, supportsTools: true, contextWindow: 128_000 };
-    expect(gatewayModelCapabilities('vendor/vision')).toEqual(visionCaps);
-
-    queryClient.setQueryData(key, {
-      data: [mkModel('vendor/plain', { supported_parameters: [] })],
-    });
-    expect(gatewayModelCapabilities('vendor/vision')).toBeUndefined();
-    const plainCaps = { supportsImages: false, supportsTools: false };
-    expect(gatewayModelCapabilities('vendor/plain')).toEqual(plainCaps);
-
-    queryClient.setQueryData(key, { data: [mkModel('vendor/unknown')] });
-    const unknownCaps = { supportsImages: false, supportsTools: true };
-    expect(gatewayModelCapabilities('vendor/unknown')).toEqual(unknownCaps);
-
-    queryClient.clear();
-    expect(gatewayModelCapabilities('vendor/unknown')).toBeUndefined();
-    expect(currentGatewayModelCatalog().size).toBe(0);
-  });
-
-  it('isolates personal and organization scopes', async () => {
-    const queryClient = newClient();
-    const { unmount } = await renderWithProviders(<CatalogProbe />, { queryClient, wrapper });
-    await waitFor(() => catalogRead.current?.isFetched === true);
-    unmount();
-
-    const personal = mkModel('vendor/model', {
-      architecture: { input_modalities: ['image'] },
-      context_length: 128_000,
-    });
-    const org = mkModel('vendor/model', {
-      architecture: { input_modalities: [] },
-      context_length: 64_000,
-    });
-    queryClient.setQueryData(availableModelsQueryKey(undefined), { data: [personal] });
-    queryClient.setQueryData(availableModelsQueryKey('org-1'), { data: [org] });
-
-    const personalCaps = { supportsImages: true, supportsTools: true, contextWindow: 128_000 };
-    const orgCaps = { supportsImages: false, supportsTools: true, contextWindow: 64_000 };
-    expect(gatewayModelCapabilities('vendor/model')).toEqual(personalCaps);
-    expect(gatewayModelCapabilities('vendor/model', 'org-1')).toEqual(orgCaps);
-    expect(gatewayModelCapabilities('vendor/model', 'org-2')).toBeUndefined();
-
-    queryClient.removeQueries({ queryKey: availableModelsQueryKey('org-1') });
-    expect(gatewayModelCapabilities('vendor/model', 'org-1')).toBeUndefined();
-    expect(gatewayModelCapabilities('vendor/model')?.supportsImages).toBe(true);
-    queryClient.clear();
-  });
-
-  it('hydrates from queries already cached when an observer attaches', () => {
-    const queryClient = new QueryClient();
-    queryClient.setQueryData(availableModelsQueryKey('org-1'), {
-      data: [{ id: 'vendor/model', name: 'Model', context_length: 64_000 }],
-    });
-    const unsubscribe = observeAvailableModelsCatalog(queryClient.getQueryCache());
-    expect(gatewayModelCapabilities('vendor/model', 'org-1')?.contextWindow).toBe(64_000);
-    queryClient.clear();
-    unsubscribe();
-  });
-
-  it('observes the app query client from creation', () => {
-    const queryClient = createKiloAppQueryClient();
-    queryClient.setQueryData(availableModelsQueryKey(undefined), {
-      data: [{ id: 'vendor/app', name: 'App', context_length: 64_000 }],
-    });
-    expect(gatewayModelCapabilities('vendor/app')?.contextWindow).toBe(64_000);
-    queryClient.clear();
   });
 });

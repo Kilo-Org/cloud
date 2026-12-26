@@ -21,13 +21,7 @@ function row(
     createdAt: AT,
     lastActivityAt: AT,
     sidebarPosition: null,
-    folderId: null,
-    parentWorktreeId: null,
-    prState: null,
-    status: null,
     statusUpdatedAt: null,
-    hasPendingQuestion: false,
-    lastTurnFailed: false,
     destination: { kind: 'ungrouped' },
     ...overrides,
   };
@@ -230,10 +224,10 @@ describe('groupWorkspaceGroupsByDestination', () => {
     expect(destinations.unfiled).toEqual([]);
   });
 
-  it('does not recalculate destinations from live status or PR information', () => {
+  it('preserves server-selected destinations without recalculating them', () => {
     const destinations = groupWorkspaceGroupsByDestination([
-      group('ungrouped', { status: 'question', prState: 'open' }),
-      { ...manual, layers: [row('running', { status: 'failed' })] },
+      group('ungrouped'),
+      { ...manual, layers: [row('running')] },
     ]);
     expect(destinations.smart.size).toBe(0);
     expect(destinations.manual.get('manual-folder')?.map(item => item.root.worktreeId)).toEqual([

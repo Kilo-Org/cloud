@@ -578,7 +578,17 @@ describe('useAgentProfileMutations', () => {
       ['agentProfiles', 'listRepoBindings', { organizationId: undefined }],
     ]);
     for (const key of keys) {
-      expect(['get', 'overview', 'agents', 'vars', 'commands', 'skills']).not.toContain(key[1]);
+      expect([
+        'get',
+        'overview',
+        'agents',
+        'vars',
+        'commands',
+        'skills',
+        'instructions',
+        'mcpServers',
+        'kiloCommands',
+      ]).not.toContain(key[1]);
     }
     unmount();
   });
@@ -1006,6 +1016,10 @@ describe('useAgentProfileMutations', () => {
   });
 });
 
+// The refusal `ensureOrganizationAccess` throws for a role that cannot manage
+// the organization's profiles.
+const ROLE_DENIED = 'You do not have the required organizational role to access this feature';
+
 type SectionMutationsResult = ReturnType<typeof useAgentProfileSectionMutations>;
 
 function SectionMutationsProbe({
@@ -1024,6 +1038,30 @@ describe('useAgentProfileSectionMutations', () => {
     for (const mutation of Object.values(mocks.mutations)) {
       mutation.mockReset().mockResolvedValue({ success: true });
     }
+    mocks.toastError.mockReset();
+  });
+
+  it('localizes organization-role denials in section mutation errors', async () => {
+    mocks.mutations.setMcpEnabled.mockRejectedValue(new Error(ROLE_DENIED));
+    const holder: { current: SectionMutationsResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(createElement(SectionMutationsProbe, { holder }));
+
+    await act(async () => {
+      await expect(
+        current(holder).setMcpEnabled.mutateAsync({
+          profileId: 'profile-1',
+          mcpServerId: 'mcp-1',
+          enabled: false,
+        })
+      ).rejects.toThrow(ROLE_DENIED);
+    });
+
+    await waitFor(() => mocks.toastError.mock.calls.length > 0);
+    expect(mocks.toastError).toHaveBeenCalledTimes(1);
+    expect(mocks.toastError).toHaveBeenCalledWith(
+      'Only organization owners and admins can change organization profiles.'
+    );
+    unmount();
   });
 
   it.each([

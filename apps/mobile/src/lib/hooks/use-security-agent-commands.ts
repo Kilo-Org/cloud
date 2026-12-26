@@ -16,7 +16,6 @@ import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { scheduleCacheMaintenance } from '@/lib/query/schedule-cache-maintenance';
 import {
   chunkCommandIds,
-  isMissingBatchProcedureError,
   type OrganizationSecurityCommandStatusesInput,
   reconcileCommandStatuses,
   type SecurityCommand,
@@ -24,6 +23,7 @@ import {
   splitTrackedCommandIds,
 } from '@/lib/security-agent';
 import { useTRPC } from '@/lib/trpc';
+import { isMissingQueryProcedureError } from '@/lib/trpc-error';
 
 const COMMAND_POLL_INTERVAL_MS = 3000;
 const EMPTY_COMMANDS: readonly SecurityCommand[] = [];
@@ -266,8 +266,8 @@ export function useSecurityAgentCommands(scope: string): void {
   });
 
   const hasMissingBatchProcedureError =
-    isMissingBatchProcedureError(batchStatusQuery.error) ||
-    overflowBatchQueries.some(query => isMissingBatchProcedureError(query.error));
+    isMissingQueryProcedureError(batchStatusQuery.error) ||
+    overflowBatchQueries.some(query => isMissingQueryProcedureError(query.error));
   useEffect(() => {
     if (hasMissingBatchProcedureError) {
       batchProcedureUnavailable = true;

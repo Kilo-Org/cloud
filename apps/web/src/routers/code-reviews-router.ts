@@ -13,11 +13,7 @@ import {
   upsertAgentConfigForOwner,
 } from '@/lib/agent-config/db/agent-configs';
 import type { CodeReviewAgentConfig, RepositoryModelOverride } from '@/lib/agent-config/core/types';
-import { agentVariantSchema } from '@/routers/cloud-agent-next-schemas';
-import {
-  StoredCodeReviewSandboxAllocationSchema,
-  ReviewGuidelineSourceRepositoriesSchema,
-} from '@kilocode/db/schema-types';
+import { StoredCodeReviewSandboxAllocationSchema } from '@kilocode/db/schema-types';
 import { fetchGitHubRepositoriesForUser } from '@/lib/cloud-agent/github-integration-helpers';
 import { fetchGitLabRepositoriesForUser } from '@/lib/cloud-agent/gitlab-integration-helpers';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
@@ -26,21 +22,16 @@ import { parseGitLabWebhookMetadata } from '@/lib/integrations/platforms/gitlab/
 import { reconcileStoredGitLabWebhooks } from '@/lib/integrations/platforms/gitlab/reconcile-stored-webhooks';
 import { isGitLabCredentialConnected } from '@/lib/integrations/gitlab-service';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { getCodeReviewActionRequiredState } from '@/lib/code-reviews/action-required';
 import { setCodeReviewEnabled } from '@/lib/code-reviews/enable-code-review';
 import { reviewWorkGrantConsent } from '@/lib/code-reviews/work-grant-consent';
-import { getReviewMemoryEnabledFromConfig } from '@/lib/code-reviews/review-memory/settings';
 import {
   createManualCodeReviewJob,
   ManualCodeReviewJobInputSchema,
 } from '@/lib/code-reviews/manual-code-review-jobs';
 import {
-  GATE_THRESHOLDS,
   PERSONAL_REVIEW_PLATFORMS,
-  REVIEW_STYLES,
   applyCodeReviewConfigPatch,
   type CodeReviewFieldMergePatch,
-  type CodeReviewStoredConfig,
 } from '@kilocode/app-shared/code-review';
 import { repositoryModeForPlatform } from '@/lib/code-reviews/core/repository-mode';
 import {
@@ -51,94 +42,27 @@ import {
   requireGitLabRepositorySelection,
   requireStoredGitLabReviewConfigScope,
 } from '@/lib/code-reviews/gitlab-repository-scope';
+import { storedExclusionFieldsForWrite } from '@/lib/code-reviews/core/branch-exclusion-config';
 import {
-  excludedBaseBranchesInputSchema,
-  refineExclusionRepositoryIdsForPlatform,
-  repositoryExcludedBaseBranchesFromStored,
-  repositoryExcludedBaseBranchesInputSchema,
-  storedExclusionFieldsForWrite,
-} from '@/lib/code-reviews/core/branch-exclusion-config';
-import {
-  customInstructionsField,
-  focusAreasField,
-  manuallyAddedRepositoriesField,
+  buildPatchReviewConfigInputSchema,
+  buildSaveReviewConfigInputSchema,
   MAX_SELECTED_REPOSITORIES,
-  modelSlugField,
 } from '@/routers/code-review-input-bounds';
+import {
+  buildDefaultReviewConfig,
+  buildStoredReviewConfigSnapshot,
+  mapStoredReviewConfig,
+} from '@/routers/code-review-config-mapping';
 
 const PlatformSchema = z.enum(PERSONAL_REVIEW_PLATFORMS).default('github');
 
 // Personal integrations are GitHub/GitLab only, so override repo IDs are numeric.
-const RepositoryModelOverrideInputSchema = z.object({
+const SaveReviewConfigInputSchema = buildSaveReviewConfigInputSchema({
+  platform: PlatformSchema,
+  selectedRepositoryIds: z.array(z.number().int()).max(MAX_SELECTED_REPOSITORIES),
   repositoryId: z.number(),
-  repoFullName: z.string().max(511),
-  modelSlug: modelSlugField,
-  thinkingEffort: agentVariantSchema.nullable().optional(),
+  sandboxAllocation: StoredCodeReviewSandboxAllocationSchema,
 });
-
-// Bound the overrides array so a caller cannot grow the JSONB config unbounded, and
-// reject duplicate entries for the same repo (by id or full name) — dispatch resolves
-// via first-match, so duplicates would silently pick one. Mirrors the duplicate
-// rejection already applied to Bitbucket selectedRepositoryIds.
-const MAX_REPOSITORY_MODEL_OVERRIDES = 1000;
-
-function rejectDuplicateRepositoryModelOverrides(
-  overrides: Array<{ repositoryId: number | string; repoFullName: string }>,
-  ctx: z.RefinementCtx
-) {
-  const seenIds = new Set<number | string>();
-  const seenNames = new Set<string>();
-  for (const override of overrides) {
-    if (seenIds.has(override.repositoryId) || seenNames.has(override.repoFullName)) {
-      ctx.addIssue({
-        code: 'custom',
-        message: 'Duplicate repository model override for the same repository',
-      });
-      return;
-    }
-    seenIds.add(override.repositoryId);
-    seenNames.add(override.repoFullName);
-  }
-}
-
-const SaveReviewConfigInputSchema = z
-  .object({
-    platform: PlatformSchema,
-    reviewStyle: z.enum(REVIEW_STYLES),
-    focusAreas: focusAreasField,
-    customInstructions: customInstructionsField.optional(),
-    modelSlug: modelSlugField,
-    thinkingEffort: agentVariantSchema.nullable().optional(),
-    repositorySelectionMode: z.enum(['all', 'selected']).optional(),
-    selectedRepositoryIds: z.array(z.number().int()).max(MAX_SELECTED_REPOSITORIES).optional(),
-    manuallyAddedRepositories: manuallyAddedRepositoriesField.optional(),
-    repositoryModelOverrides: z
-      .array(RepositoryModelOverrideInputSchema)
-      .max(MAX_REPOSITORY_MODEL_OVERRIDES)
-      .superRefine(rejectDuplicateRepositoryModelOverrides)
-      .optional(),
-    excludedBaseBranches: excludedBaseBranchesInputSchema,
-    repositoryExcludedBaseBranches: repositoryExcludedBaseBranchesInputSchema,
-    disableReviewMd: z.boolean().optional(),
-    reviewGuidelineSourceRepositories: ReviewGuidelineSourceRepositoriesSchema.optional(),
-    skipBotPullRequests: z.boolean().optional(),
-    // Default off. Offered only on a platform whose adapter can prove ownership.
-    autoResolveFixedThreads: z.boolean().optional(),
-    gateThreshold: z.enum(GATE_THRESHOLDS).optional(),
-    // Organization-only field. Accepted so a non-null value is refused with an
-    // explicit reason instead of being silently dropped; personal review
-    // settings never store a compute choice.
-    sandboxAllocation: StoredCodeReviewSandboxAllocationSchema.nullable().optional(),
-    // GitLab-specific: auto-configure webhooks
-    autoConfigureWebhooks: z.boolean().optional().default(true),
-  })
-  .superRefine((value, ctx) => {
-    refineExclusionRepositoryIdsForPlatform(
-      value.platform,
-      value.repositoryExcludedBaseBranches,
-      ctx
-    );
-  });
 
 // Field-merge PATCH schema for personal users. Strict subset of
 // SaveReviewConfigInputSchema: every field is optional (omission = preserve
@@ -146,55 +70,13 @@ const SaveReviewConfigInputSchema = z
 // stay on the full save. Reuses the same per-field bounds as
 // SaveReviewConfigInputSchema so a partial update can't smuggle in values
 // that the full save would reject.
-const PatchReviewConfigInputSchema = z
-  .object({
-    platform: PlatformSchema,
-    reviewStyle: z.enum(REVIEW_STYLES).optional(),
-    focusAreas: focusAreasField.optional(),
-    customInstructions: customInstructionsField.optional(),
-    modelSlug: modelSlugField.optional(),
-    thinkingEffort: agentVariantSchema.nullable().optional(),
-    repositorySelectionMode: z.enum(['all', 'selected']).optional(),
-    selectedRepositoryIds: z.array(z.number().int()).max(MAX_SELECTED_REPOSITORIES).optional(),
-    // Compatibility: selectedRepositoryIds full-array input kept for web save and mobile clients before delta support; remove when web and all shipped mobile clients send deltas.
-    selectedRepositoryDelta: z
-      .object({
-        add: z.array(z.number().int()).max(500),
-        remove: z.array(z.number().int()).max(500),
-      })
-      .optional(),
-    manuallyAddedRepositories: manuallyAddedRepositoriesField.optional(),
-    repositoryModelOverrides: z
-      .array(RepositoryModelOverrideInputSchema)
-      .max(MAX_REPOSITORY_MODEL_OVERRIDES)
-      .superRefine(rejectDuplicateRepositoryModelOverrides)
-      .optional(),
-    excludedBaseBranches: excludedBaseBranchesInputSchema,
-    repositoryExcludedBaseBranches: repositoryExcludedBaseBranchesInputSchema,
-    disableReviewMd: z.boolean().optional(),
-    reviewGuidelineSourceRepositories: ReviewGuidelineSourceRepositoriesSchema.optional(),
-    // GitHub only: skip automated reviews of bot-authored PRs. Omission preserves
-    // the stored value (field-merge); mobile exposes this toggle.
-    skipBotPullRequests: z.boolean().optional(),
-    // Default off. Omission preserves the stored value (field-merge).
-    autoResolveFixedThreads: z.boolean().optional(),
-    gateThreshold: z.enum(GATE_THRESHOLDS).optional(),
-    // Organization-only field. Accepted so a non-null value is refused with an
-    // explicit reason instead of being silently dropped.
-    sandboxAllocation: StoredCodeReviewSandboxAllocationSchema.nullable().optional(),
-    // GitLab-specific: auto-configure webhooks. Only consulted when
-    // `selectedRepositoryIds` or `selectedRepositoryDelta` is also present in
-    // the patch (we only re-sync webhooks in that case, matching the
-    // full-save gating).
-    autoConfigureWebhooks: z.boolean().optional(),
-  })
-  .superRefine((value, ctx) => {
-    refineExclusionRepositoryIdsForPlatform(
-      value.platform,
-      value.repositoryExcludedBaseBranches,
-      ctx
-    );
-  });
+const PatchReviewConfigInputSchema = buildPatchReviewConfigInputSchema({
+  platform: PlatformSchema,
+  selectedRepositoryIds: z.array(z.number().int()).max(MAX_SELECTED_REPOSITORIES),
+  selectedRepositoryDeltaId: z.number().int(),
+  repositoryId: z.number(),
+  sandboxAllocation: StoredCodeReviewSandboxAllocationSchema,
+});
 
 /**
  * Personal Code Reviewer settings keep the dedicated Kilo review container.
@@ -312,86 +194,10 @@ export const personalReviewAgentRouter = createTRPCRouter({
       const owner = { type: 'user' as const, id: ctx.user.id, userId: ctx.user.id };
       const platform = input?.platform ?? 'github';
       const config = await getAgentConfigForOwner(owner, 'code_review', platform);
-      // GitLab code review has no 'all' repository mode: the webhook handler
-      // reviews only selected or manually added projects, so the reported mode
-      // must not promise 'all' for a stored row or for the default config.
-      const isGitLab = platform === PLATFORM.GITLAB;
-
       if (!config) {
-        return {
-          isEnabled: false,
-          reviewStyle: 'balanced' as const,
-          focusAreas: [],
-          customInstructions: null,
-          modelSlug: PRIMARY_DEFAULT_MODEL,
-          thinkingEffort: null satisfies string | null,
-          gateThreshold: 'off' as const,
-          repositorySelectionMode: isGitLab ? ('selected' as const) : ('all' as const),
-          selectedRepositoryIds: [],
-          manuallyAddedRepositories: [],
-          repositoryModelOverrides: [],
-          excludedBaseBranches: [],
-          repositoryExcludedBaseBranches: [],
-          council: null,
-          councilEnabledRepositoryIds: [],
-          disableReviewMd: true,
-          reviewGuidelineSourceRepositories: [],
-          skipBotPullRequests: true,
-          autoResolveFixedThreads: false,
-          reviewMemoryEnabled: false,
-          // Personal settings never carry a compute choice; the key keeps the
-          // query shape equal to the organization query.
-          sandboxAllocation: null,
-          actionRequired: null,
-        };
+        return buildDefaultReviewConfig(platform, 'personal');
       }
-
-      const cfg = config.config as CodeReviewAgentConfig;
-      return {
-        isEnabled: config.is_enabled,
-        reviewStyle: cfg.review_style || 'balanced',
-        focusAreas: cfg.focus_areas || [],
-        customInstructions: cfg.custom_instructions || null,
-        modelSlug: cfg.model_slug || PRIMARY_DEFAULT_MODEL,
-        thinkingEffort: cfg.thinking_effort ?? null,
-        gateThreshold: cfg.gate_threshold ?? 'off',
-        repositorySelectionMode: isGitLab
-          ? ('selected' as const)
-          : cfg.repository_selection_mode || 'all',
-        selectedRepositoryIds: (cfg.selected_repository_ids ?? []).filter(
-          (repositoryId): repositoryId is number => typeof repositoryId === 'number'
-        ),
-        manuallyAddedRepositories: cfg.manually_added_repositories || [],
-        repositoryModelOverrides: (cfg.repository_model_overrides ?? [])
-          .filter(
-            (override): override is typeof override & { repository_id: number } =>
-              typeof override.repository_id === 'number'
-          )
-          .map(override => ({
-            repositoryId: override.repository_id,
-            repoFullName: override.repo_full_name,
-            modelSlug: override.model_slug,
-            thinkingEffort: override.thinking_effort ?? null,
-          })),
-        excludedBaseBranches: cfg.excluded_base_branches ?? [],
-        repositoryExcludedBaseBranches: repositoryExcludedBaseBranchesFromStored(
-          cfg.repository_excluded_base_branches
-        ),
-        disableReviewMd: cfg.disable_review_md ?? true,
-        reviewGuidelineSourceRepositories: cfg.review_guideline_source_repositories ?? [],
-        skipBotPullRequests: cfg.skip_bot_pull_requests ?? true,
-        autoResolveFixedThreads:
-          typeof cfg.auto_resolve_fixed_threads === 'boolean'
-            ? cfg.auto_resolve_fixed_threads
-            : false,
-        // Council is org-only; personal configs never set it, but expose it so the query shape
-        // matches the org query (the form's `configData` is a union of the two).
-        council: cfg.council ?? null,
-        councilEnabledRepositoryIds: cfg.council_enabled_repository_ids ?? [],
-        reviewMemoryEnabled: getReviewMemoryEnabledFromConfig(config.config),
-        sandboxAllocation: null,
-        actionRequired: getCodeReviewActionRequiredState(config),
-      };
+      return mapStoredReviewConfig(platform, 'personal', config);
     }),
 
   saveReviewConfig: personalReviewAgentProcedure
@@ -575,30 +381,13 @@ export const personalReviewAgentRouter = createTRPCRouter({
         }
 
         // Convert the stored snake_case config to a camelCase snapshot for
-        // the merge helper. Mirrors the field mapping used in
-        // `getReviewConfig` so a round-trip PATCH is a no-op on the read
-        // shape.
-        const stored: CodeReviewStoredConfig = {
-          reviewStyle: prevCfg.review_style || 'balanced',
-          focusAreas: prevCfg.focus_areas || [],
-          customInstructions: prevCfg.custom_instructions ?? null,
-          modelSlug: prevCfg.model_slug || PRIMARY_DEFAULT_MODEL,
-          thinkingEffort: prevCfg.thinking_effort ?? null,
-          gateThreshold: prevCfg.gate_threshold ?? 'off',
-          repositorySelectionMode: prevCfg.repository_selection_mode || 'all',
-          selectedRepositoryIds: prevCfg.selected_repository_ids ?? [],
-          repositoryModelOverrides: (prevCfg.repository_model_overrides ?? []).map(o => ({
-            repositoryId: o.repository_id,
-            repoFullName: o.repo_full_name,
-            modelSlug: o.model_slug,
-            thinkingEffort: o.thinking_effort ?? null,
-          })),
-          disableReviewMd: prevCfg.disable_review_md ?? true,
-          reviewGuidelineSourceRepositories: prevCfg.review_guideline_source_repositories ?? [],
-          skipBotPullRequests: prevCfg.skip_bot_pull_requests ?? true,
-          autoResolveFixedThreads: prevCfg.auto_resolve_fixed_threads ?? false,
-          manuallyAddedRepositories: prevCfg.manually_added_repositories || [],
-        };
+        // the merge helper. Kept in lockstep with `getReviewConfig` through
+        // the shared mapping helper.
+        const stored = buildStoredReviewConfigSnapshot({
+          platform,
+          scope: 'personal',
+          cfg: prevCfg,
+        });
 
         // Field-merge: every key absent from `input` is preserved from
         // `stored`. `null` is an explicit "clear" (e.g. customInstructions).

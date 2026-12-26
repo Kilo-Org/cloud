@@ -17,7 +17,7 @@ import { ReviewListFooter, ReviewRow } from '@/components/code-reviewer/review-l
 import { useTabBarBottomPadding } from '@/components/tab-screen';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 
-import { canConnectAnyProvider } from '@/lib/code-reviewer-status';
+import { canConnectAnyProvider, classifyProviderErrorCode } from '@/lib/code-reviewer-status';
 import { isPersonal } from '@/lib/code-reviewer-config';
 import { useReviewerScopeTitle } from '@/lib/hooks/use-reviewer-scope-title';
 import {
@@ -127,8 +127,7 @@ export function ReviewListScreen({ scope }: Readonly<{ scope: string }>) {
   // thrown error (or the resolved success:false shape below) stays transient,
   // and a request that ran out its deadline keeps its own slow-response state.
   const errorCode = isError ? readTrpcErrorField(error, 'code') : undefined;
-  const isPermanentError =
-    errorCode === 'NOT_FOUND' || errorCode === 'FORBIDDEN' || errorCode === 'UNAUTHORIZED';
+  const isPermanentError = classifyProviderErrorCode(errorCode).permanent;
   const errorVariant = trpcErrorVariant(error);
 
   // A paused first read (`fetchStatus: 'paused'`, the online manager holding

@@ -13,10 +13,7 @@ const identity = { id: z.string().min(1) };
 const created = { createdAt: z.number().finite() };
 const updated = { ...created, updatedAt: z.number().finite() };
 
-/** Every collection is bounded before anything reads it. */
-const backupSchema = z.strictObject({
-  format: z.literal('kilo-ssh'),
-  version: z.literal(1),
+const backupCollections = {
   hosts: z.array(hostInputSchema.extend({ ...identity, ...updated }).strict()).max(MAX_IMPORT_ROWS),
   keys: z.array(keyInputSchema.extend({ ...identity, ...created }).strict()).max(MAX_IMPORT_ROWS),
   knownHosts: z
@@ -26,11 +23,13 @@ const backupSchema = z.strictObject({
     .array(snippetInputSchema.extend({ ...identity, ...updated }).strict())
     .max(MAX_IMPORT_ROWS),
   forwards: z.array(forwardInputSchema.extend(identity).strict()).max(MAX_IMPORT_ROWS),
-});
+} as const;
+const backupHeader = { format: z.literal('kilo-ssh'), version: z.literal(1) };
+const backupSchema = z.strictObject({ ...backupHeader, ...backupCollections });
 
 export type SshBackup = z.infer<typeof backupSchema>;
-export type SshBackupCollection = 'hosts' | 'keys' | 'knownHosts' | 'snippets' | 'forwards';
-export const BACKUP_COLLECTIONS = ['hosts', 'keys', 'knownHosts', 'snippets', 'forwards'] as const;
+export type SshBackupCollection = keyof typeof backupCollections;
+export const BACKUP_COLLECTIONS = Object.keys(backupCollections) as readonly SshBackupCollection[];
 
 export class InvalidSshExportError extends Error {
   override readonly name = 'InvalidExport';

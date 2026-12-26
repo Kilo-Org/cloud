@@ -1,6 +1,5 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
@@ -13,13 +12,13 @@ import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
   organizationRestAccessContext,
-  StaffRequestRefusal,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { isForgeableCookieSubmission } from '@/lib/auth/same-origin';
 import { generateSignedUploadUrl, getBlobKey } from '@/lib/r2/cli-sessions';
 import { BLOB_TYPES, CLI_SESSION_BLOB_MAX_BYTES } from '@/lib/cli-sessions/session-copies';
 import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
+import { trpcErrorResponse } from '@/lib/trpc/error-response';
 
 const MAX_UPLOAD_REQUEST_BODY_BYTES = 16 * 1024;
 
@@ -35,23 +34,6 @@ const BodySchema = z.object({
       `Content length must not exceed ${CLI_SESSION_BLOB_MAX_BYTES} bytes (5MB)`
     ),
 });
-
-function organizationErrorResponse(error: unknown): NextResponse | null {
-  if (error instanceof StaffRequestRefusal) return error.response;
-  if (!(error instanceof TRPCError)) return null;
-  if (error.cause instanceof StaffRequestRefusal) return error.cause.response;
-  const status =
-    error.code === 'UNAUTHORIZED'
-      ? 401
-      : error.code === 'FORBIDDEN'
-        ? 403
-        : error.code === 'NOT_FOUND'
-          ? 404
-          : error.code === 'SERVICE_UNAVAILABLE'
-            ? 503
-            : 500;
-  return NextResponse.json({ error: error.message }, { status });
-}
 
 type AuthenticatedRequest = Extract<
   Awaited<ReturnType<typeof getUserFromAuth>>,
@@ -153,7 +135,7 @@ export async function POST(request: NextRequest) {
       );
     }
   } catch (error) {
-    const response = organizationErrorResponse(error);
+    const response = trpcErrorResponse(error);
     if (response) return response;
     throw error;
   }

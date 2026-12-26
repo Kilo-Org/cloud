@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Arrow as PopoverArrow } from '@radix-ui/react-popover';
 import Link from 'next/link';
@@ -176,6 +176,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
   const initialComposerFocusedRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const commandListRef = useRef<HTMLDivElement>(null);
+  const commandListId = useId();
   const creationGuardRef = useRef<FirstChatCreationGuard | null>(null);
   if (creationGuardRef.current === null) {
     creationGuardRef.current = createFirstChatCreationGuard();
@@ -1180,6 +1181,8 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
   });
 
   const isPromptTooLong = prompt.length > CLOUD_AGENT_PROMPT_MAX_LENGTH;
+  const activeCommand = showAutocomplete ? filteredCommands[selectedIndex] : undefined;
+  const activeCommandId = activeCommand ? `${commandListId}-option-${selectedIndex}` : undefined;
 
   // Submit readiness follows the submitted model and the composer's catalog
   // rules, matching what the session creation request sends.
@@ -1588,6 +1591,11 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
                 onKeyDown={handleKeyDown}
                 onPaste={handlePaste}
                 maxLength={CLOUD_AGENT_PROMPT_MAX_LENGTH}
+                role="combobox"
+                aria-expanded={showAutocomplete}
+                aria-autocomplete="list"
+                aria-controls={showAutocomplete ? commandListId : undefined}
+                aria-activedescendant={activeCommandId}
               />
             </PopoverAnchor>
             <PopoverContent
@@ -1601,12 +1609,19 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
                 shouldFilter={false}
                 value={filteredCommands[selectedIndex]?.trigger ?? ''}
               >
-                <CommandList ref={commandListRef} className="max-h-64 overflow-auto">
+                <CommandList
+                  ref={commandListRef}
+                  id={commandListId}
+                  role="listbox"
+                  className="max-h-64 overflow-auto"
+                >
                   <CommandEmpty>No matching commands</CommandEmpty>
                   {filteredCommands.map((cmd, index) => (
                     <CommandItem
                       key={cmd.trigger}
+                      id={`${commandListId}-option-${index}`}
                       value={cmd.trigger}
+                      aria-selected={index === selectedIndex}
                       onSelect={() => handleSelectCommand(cmd, false)}
                       className="flex cursor-pointer flex-col items-start gap-1 px-3 py-2"
                       onMouseEnter={() => setSelectedIndex(index)}

@@ -40,16 +40,38 @@ const CommandInput = React.forwardRef<
 
 CommandInput.displayName = CommandPrimitive.Input.displayName;
 
+// cmdk generates its own DOM ids and ignores ids passed through props. Assign
+// the caller-provided id in a callback ref so combobox controls can reference
+// the rendered listbox and options.
+function useRefWithId<T extends HTMLElement>(
+  ref: React.ForwardedRef<T>,
+  id: string | undefined
+): React.RefCallback<T> {
+  return React.useCallback(
+    node => {
+      let cleanup: void | (() => void) = undefined;
+      if (typeof ref === 'function') cleanup = ref(node);
+      else if (ref) (ref as React.MutableRefObject<T | null>).current = node;
+      if (node && id) node.id = id;
+      return cleanup;
+    },
+    [ref, id]
+  );
+}
+
 const CommandList = React.forwardRef<
   React.ElementRef<typeof CommandPrimitive.List>,
   React.ComponentPropsWithoutRef<typeof CommandPrimitive.List>
->(({ className, ...props }, ref) => (
-  <CommandPrimitive.List
-    ref={ref}
-    className={cn('max-h-[300px] overflow-x-hidden overflow-y-auto', className)}
-    {...props}
-  />
-));
+>(({ className, id, ...props }, ref) => {
+  const setRef = useRefWithId(ref, id);
+  return (
+    <CommandPrimitive.List
+      ref={setRef}
+      className={cn('max-h-[300px] overflow-x-hidden overflow-y-auto', className)}
+      {...props}
+    />
+  );
+});
 
 CommandList.displayName = CommandPrimitive.List.displayName;
 
@@ -93,16 +115,19 @@ CommandSeparator.displayName = CommandPrimitive.Separator.displayName;
 const CommandItem = React.forwardRef<
   React.ElementRef<typeof CommandPrimitive.Item>,
   React.ComponentPropsWithoutRef<typeof CommandPrimitive.Item>
->(({ className, ...props }, ref) => (
-  <CommandPrimitive.Item
-    ref={ref}
-    className={cn(
-      'data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground relative flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none select-none data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0',
-      className
-    )}
-    {...props}
-  />
-));
+>(({ className, id, ...props }, ref) => {
+  const setRef = useRefWithId(ref, id);
+  return (
+    <CommandPrimitive.Item
+      ref={setRef}
+      className={cn(
+        'data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground relative flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none select-none data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0',
+        className
+      )}
+      {...props}
+    />
+  );
+});
 
 CommandItem.displayName = CommandPrimitive.Item.displayName;
 

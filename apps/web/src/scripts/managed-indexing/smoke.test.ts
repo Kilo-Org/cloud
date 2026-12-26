@@ -313,6 +313,20 @@ describe('managed-indexing smoke fixture', () => {
     expect((index.deleteFilePaths[0] ?? []).some(filePath => filePath.endsWith('a.ts'))).toBe(true);
   });
 
+  test('a non-JSON search refusal surfaces its response text and still cleans up', async () => {
+    writeFileSync(join(fixtureDir, 'a.ts'), 'export const fixtureValue = computeFixtureValue();\n');
+    const index = mockIndexServer(
+      () => new Response('search gateway unavailable', { status: 503 })
+    );
+
+    await expect(run(organizationId, 'fixture-project', fixtureDir)).rejects.toThrow(
+      'search gateway unavailable'
+    );
+
+    expect(index.deleteFilePaths).toHaveLength(1);
+    expect((index.deleteFilePaths[0] ?? []).some(filePath => filePath.endsWith('a.ts'))).toBe(true);
+  });
+
   test('a probe that never matches its uploaded file fails the run after cleanup', async () => {
     writeFileSync(join(fixtureDir, 'a.ts'), 'export const fixtureValue = computeFixtureValue();\n');
     const index = mockIndexServer(() => jsonResponse(200, []));

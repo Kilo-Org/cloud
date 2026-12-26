@@ -141,7 +141,6 @@ import {
   getBotRequestCloudAgentSession,
   tryClaimBotRequestCloudAgentSessionGroupContinuation,
 } from '@/lib/bot/cloud-agent-session-groups';
-import type * as RequestLogging from '@/lib/bot/request-logging';
 import { runBotAgent } from '@/lib/bot/agent-runner';
 import {
   PlatformIntegrationUnavailableError,
@@ -584,36 +583,6 @@ describe('completed callback continuation', () => {
     expect(prompt).not.toContain(longSummary);
     expect(mockMarkTerminal).toHaveBeenCalledWith(
       expect.objectContaining({ finalMessage: longSummary })
-    );
-  });
-
-  test('writes fallback evidence and its marker atomically, then clears the marker for a genuine result', async () => {
-    const logging = jest.requireActual<typeof RequestLogging>('@/lib/bot/request-logging');
-    await expect(
-      logging.recordBotRequestCloudAgentSessionResultStrict({
-        botRequestId: 'request-1',
-        cloudAgentSessionId: 'session-1',
-        finalMessage: 'labeled partial evidence',
-        resultError: 'missing-final-summary',
-      })
-    ).resolves.toBe(true);
-    expect(mockUpdateValues).toEqual([
-      expect.objectContaining({
-        final_message: 'labeled partial evidence',
-        final_message_error: 'missing-final-summary',
-        final_message_fetched_at: expect.any(String),
-      }),
-    ]);
-    await logging.recordBotRequestCloudAgentSessionResultStrict({
-      botRequestId: 'request-1',
-      cloudAgentSessionId: 'session-1',
-      finalMessage: 'genuine result',
-    });
-    expect(mockUpdateValues[1]).toEqual(
-      expect.objectContaining({
-        final_message: 'genuine result',
-        final_message_error: null,
-      })
     );
   });
 

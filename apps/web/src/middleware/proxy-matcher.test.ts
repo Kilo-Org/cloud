@@ -372,8 +372,9 @@ describe('proxy matcher', () => {
       'trpc/(?:codingPlans\\.listSubscriptions|usageAnalytics\\.get(?:Summary|Table|BenchmarkCharges|Timeseries|Breakdown|Coverage|Dashboard)|activeSessions\\.(?:createWebTicket|widgetCredential|listInstances)|kiloclaw\\.getStatus|cliSessionsV2\\.(?:getSessionDiff|list|workspaceSummaries|getWithRuntimeState|get)|organizations\\.list|user\\.getMe|workspaceFolders\\.grantStatus|byok\\.list|modelPreferences\\.get|agentBriefing\\.(?:preferences|list)|maintenance\\.active|agentProfiles\\.list|user\\.getMyPushTokens|cloudAgentNext\\.(?:getSessionMessagesPage|getSession)|todos\\.items\\.forSession|userExports\\.uiAccess|computeBilling\\.sessionCharges|openAiChatGpt\\.status|credits\\.getMobileStoreProducts)/?$',
     ]) {
       expect(apiEntry).toContain(fragment);
-      expect(catchAllEntry).toContain(`api/${fragment}`);
+      expect(catchAllEntry).not.toContain(`api/${fragment}`);
     }
+    expect(catchAllEntry).toContain('|api/|');
     expect(apiEntry).not.toContain('discord/webhook');
     expect(catchAllEntry).toContain('discord/webhook/?$');
     expect(apiEntry).not.toContain('site\\.webmanifest');

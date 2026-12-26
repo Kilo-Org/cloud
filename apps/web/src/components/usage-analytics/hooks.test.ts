@@ -1,10 +1,26 @@
 import { createRequire } from 'node:module';
-import { commonFilters, EMPTY_FILTERS, USAGE_TABLE_EXPORT_ROWS } from './usage-query-inputs';
+import { QueryClient } from '@tanstack/react-query';
+import {
+  commonFilters,
+  EMPTY_FILTERS,
+  personalUsageQueryInputs,
+  USAGE_BREAKDOWN_LIMITS,
+  USAGE_TABLE_EXPORT_ROWS,
+  type UsageFilters,
+  type UsageQueryCommonArgs,
+} from './usage-query-inputs';
 import type * as HooksModule from './hooks';
 
 const mockQueryClient = {
   query: jest.fn(),
 };
+const mockUseQuery = jest.fn();
+const mockGetDashboardQueryOptions = jest.fn((input: unknown) => ({
+  queryKey: ['getDashboard', input],
+}));
+const mockGetTimeseriesQueryOptions = jest.fn((input: unknown) => ({
+  queryKey: ['getTimeseries', input],
+}));
 const mockGetTableQueryOptions = jest.fn((input: unknown) => ({
   queryKey: ['getTable', input],
 }));
@@ -25,7 +41,7 @@ jest.mock('@tanstack/react-query', () => {
   const actual = jest.requireActual('@tanstack/react-query');
   return {
     ...actual,
-    useQuery: jest.fn(),
+    useQuery: (...args: unknown[]) => mockUseQuery(...args),
     useQueryClient: () => mockQueryClient,
   };
 });
@@ -33,15 +49,23 @@ jest.mock('@tanstack/react-query', () => {
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     usageAnalytics: {
+      getDashboard: { queryOptions: mockGetDashboardQueryOptions },
+      getTimeseries: { queryOptions: mockGetTimeseriesQueryOptions },
       getTable: { queryOptions: mockGetTableQueryOptions },
       resolveOrgUsers: { queryOptions: mockResolveOrgUsersQueryOptions },
     },
   }),
 }));
 
-const { periodToDateRange, shouldRetryUsageQuery, useLoadUsageExport } = createRequire(__filename)(
-  './hooks'
-) as typeof HooksModule;
+const {
+  periodToDateRange,
+  shouldRetryUsageQuery,
+  USAGE_QUERY_TRPC_OPTIONS,
+  useLoadUsageExport,
+  useUsageDashboard,
+  useUsageTable,
+  useUsageTimeseries,
+} = createRequire(__filename)('./hooks') as typeof HooksModule;
 
 const HOUR_MS = 60 * 60 * 1000;
 const USAGE_STALE_TIME_MS = 5 * 60 * 1000;
@@ -270,6 +294,150 @@ describe('useLoadUsageExport', () => {
     expect(mockResolveOrgUsersQueryOptions).not.toHaveBeenCalled();
     expect(mockQueryClient.query).toHaveBeenCalledTimes(1);
   });
+});
+
+type PersonalPrefetchArgs = Parameters<typeof personalUsageQueryInputs>[0];
+
+const personalDateRange = {
+  startDate: '2026-01-01T00:00:00.000Z',
+  endDate: '2026-01-31T00:00:00.000Z',
+};
+
+function personalFilters(): UsageFilters {
+  return {
+    ...EMPTY_FILTERS,
+    features: ['feature-a'],
+    excludedFeatures: ['feature-b'],
+    models: ['kilo/model'],
+    excludedModels: ['kilo/legacy-model'],
+    inferenceProviders: ['provider-a'],
+    excludedInferenceProviders: ['provider-b'],
+  };
+}
+
+function personalPrefetchArgs(overrides: Partial<PersonalPrefetchArgs> = {}): PersonalPrefetchArgs {
+  return {
+    dateRange: personalDateRange,
+    granularity: 'day',
+    costSource: 'cost',
+    filters: personalFilters(),
+    chartMetric: 'requests',
+    groupBy: 'model',
+    personalScope: 'personal-only',
+    ...overrides,
+  };
+}
+
+function personalHookArgs(overrides: Partial<UsageQueryCommonArgs> = {}): UsageQueryCommonArgs {
+  return {
+    organizationId: null,
+    organizationIds: null,
+    dateRange: personalDateRange,
+    granularity: 'day',
+    costSource: 'cost',
+    filters: personalFilters(),
+    personalScope: 'personal-only',
+    viewAs: 'self',
+    allowPartialHistory: true,
+    accountFilter: 'all',
+    ...overrides,
+  };
+}
+
+function lastUseQueryOptions(): { queryKey: readonly unknown[] } {
+  return mockUseQuery.mock.calls.at(-1)?.[0] as { queryKey: readonly unknown[] };
+}
+
+describe('usage hook query parity with SSR prefetch', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it.each(['personal-only', 'include-orgs'] as const)(
+    'matches the SSR dashboard prefetch input and hydrated query key for %s',
+    personalScope => {
+      const prefetchArgs = personalPrefetchArgs({ personalScope });
+      const inputs = personalUsageQueryInputs(prefetchArgs);
+      const queryClient = new QueryClient();
+      const seededData = { summary: { requestCount: 7 } };
+      const prefetchOptions = mockGetDashboardQueryOptions(inputs.dashboard);
+      queryClient.setQueryData(prefetchOptions.queryKey, seededData);
+
+      for (const limits of [
+        undefined,
+        {
+          featureLimit: USAGE_BREAKDOWN_LIMITS.feature,
+          modelLimit: USAGE_BREAKDOWN_LIMITS.model,
+          projectLimit: USAGE_BREAKDOWN_LIMITS.project,
+          userLimit: USAGE_BREAKDOWN_LIMITS.user,
+        },
+      ]) {
+        mockGetDashboardQueryOptions.mockClear();
+        mockUseQuery.mockClear();
+
+        useUsageDashboard({
+          ...personalHookArgs({ personalScope }),
+          includeUserBreakdown: false,
+          ...(limits ?? {}),
+        });
+
+        expect(mockGetDashboardQueryOptions).toHaveBeenCalledTimes(1);
+        expect(mockGetDashboardQueryOptions).toHaveBeenCalledWith(
+          inputs.dashboard,
+          USAGE_QUERY_TRPC_OPTIONS
+        );
+        expect(mockGetDashboardQueryOptions.mock.calls[0]?.[0]).toStrictEqual(inputs.dashboard);
+        expect(lastUseQueryOptions().queryKey).toEqual(prefetchOptions.queryKey);
+        expect(queryClient.getQueryData(lastUseQueryOptions().queryKey)).toBe(seededData);
+      }
+    }
+  );
+
+  it.each(['none', 'model'] as const)(
+    'matches the SSR timeseries and table prefetch inputs and query keys for groupBy %s',
+    groupBy => {
+      const prefetchArgs = personalPrefetchArgs({ groupBy });
+      const inputs = personalUsageQueryInputs(prefetchArgs);
+      const queryClient = new QueryClient();
+      const seededTimeseries = { timeseries: [{ date: '2026-01-02', requests: 3 }] };
+      const seededTable = { rows: [{ dimensions: { model: 'kilo/model' } }] };
+      const timeseriesPrefetchOptions = mockGetTimeseriesQueryOptions(inputs.timeseries);
+      const tablePrefetchOptions = mockGetTableQueryOptions(inputs.table);
+      queryClient.setQueryData(timeseriesPrefetchOptions.queryKey, seededTimeseries);
+      queryClient.setQueryData(tablePrefetchOptions.queryKey, seededTable);
+
+      mockGetTimeseriesQueryOptions.mockClear();
+      mockUseQuery.mockClear();
+      useUsageTimeseries({
+        ...personalHookArgs(),
+        metric: prefetchArgs.chartMetric,
+        splitBy: groupBy === 'none' ? undefined : groupBy,
+      });
+
+      expect(mockGetTimeseriesQueryOptions).toHaveBeenCalledTimes(1);
+      expect(mockGetTimeseriesQueryOptions).toHaveBeenCalledWith(
+        inputs.timeseries,
+        USAGE_QUERY_TRPC_OPTIONS
+      );
+      expect(mockGetTimeseriesQueryOptions.mock.calls[0]?.[0]).toStrictEqual(inputs.timeseries);
+      expect(lastUseQueryOptions().queryKey).toEqual(timeseriesPrefetchOptions.queryKey);
+      expect(queryClient.getQueryData(lastUseQueryOptions().queryKey)).toBe(seededTimeseries);
+
+      mockGetTableQueryOptions.mockClear();
+      mockUseQuery.mockClear();
+      useUsageTable({
+        ...personalHookArgs(),
+        groupBy: groupBy === 'none' ? [] : [groupBy],
+        limit: USAGE_BREAKDOWN_LIMITS.table,
+      });
+
+      expect(mockGetTableQueryOptions).toHaveBeenCalledTimes(1);
+      expect(mockGetTableQueryOptions).toHaveBeenCalledWith(inputs.table, USAGE_QUERY_TRPC_OPTIONS);
+      expect(mockGetTableQueryOptions.mock.calls[0]?.[0]).toStrictEqual(inputs.table);
+      expect(lastUseQueryOptions().queryKey).toEqual(tablePrefetchOptions.queryKey);
+      expect(queryClient.getQueryData(lastUseQueryOptions().queryKey)).toBe(seededTable);
+    }
+  );
 });
 
 describe('shouldRetryUsageQuery', () => {

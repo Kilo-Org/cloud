@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
-import { refusalMessage, resolveResetTarget } from './reset-target';
+import { refusalMessage, RESET_REFUSAL_REASONS, resolveResetTarget } from './reset-target';
 
 // Assembled from parts so no complete connection string with a credential appears in the source.
 // The shape is what the module parses: scheme, user, password, host, port and database name.
@@ -135,7 +135,7 @@ describe('refusalMessage', () => {
   });
 
   it('has text for every refusal reason', () => {
-    for (const reason of ['both-unset', 'unparseable', 'different-databases']) {
+    for (const reason of RESET_REFUSAL_REASONS) {
       expect(refusalMessage({ kind: 'refuse', reason })).toMatch(/^Refusing to reset: /);
     }
   });

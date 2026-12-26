@@ -285,6 +285,18 @@ function toNumericCredits(value: string | number | null | undefined): number {
   return 0;
 }
 
+function codingPlanDisplayStatusPredicate(
+  status: z.infer<typeof AdminSubscriptionDisplayStatusSchema>,
+  tableAlias?: string
+): SQL {
+  const col = (name: 'status' | 'cancel_at_period_end') =>
+    tableAlias ? sql`${sql.identifier(tableAlias)}.${sql.identifier(name)}` : sql.identifier(name);
+  if (status === 'past_due' || status === 'canceled') {
+    return sql`${col('status')} = ${status}`;
+  }
+  return sql`${col('status')} = 'active' AND ${col('cancel_at_period_end')} = ${status === 'pending_cancellation'}`;
+}
+
 async function getAdminSubscriptionSummary() {
   const { rows } = await db.execute<{
     total: string;
@@ -295,12 +307,14 @@ async function getAdminSubscriptionSummary() {
     SELECT
       COUNT(*)::int AS total,
       COUNT(*) FILTER (
-        WHERE status = 'active' AND cancel_at_period_end = false
+        WHERE ${codingPlanDisplayStatusPredicate('active')}
       )::int AS active,
       COUNT(*) FILTER (
-        WHERE status = 'active' AND cancel_at_period_end = true
+        WHERE ${codingPlanDisplayStatusPredicate('pending_cancellation')}
       )::int AS pending_cancellation,
-      COUNT(*) FILTER (WHERE status = 'past_due')::int AS past_due
+      COUNT(*) FILTER (
+        WHERE ${codingPlanDisplayStatusPredicate('past_due')}
+      )::int AS past_due
     FROM coding_plan_subscriptions
   `);
   const summary = rows[0];
@@ -443,11 +457,10 @@ async function getAdminInsights(rangeDays: InsightsRangeDays) {
           WHERE subscriptions.status IN ('active', 'past_due')
         )::int AS live_subscriptions,
         COUNT(*) FILTER (
-          WHERE subscriptions.status = 'active'
-            AND subscriptions.cancel_at_period_end = true
+          WHERE ${codingPlanDisplayStatusPredicate('pending_cancellation', 'subscriptions')}
         )::int AS pending_cancellation,
         COUNT(*) FILTER (
-          WHERE subscriptions.status = 'past_due'
+          WHERE ${codingPlanDisplayStatusPredicate('past_due', 'subscriptions')}
         )::int AS past_due,
         COALESCE(
           SUM(
@@ -461,11 +474,8 @@ async function getAdminInsights(rangeDays: InsightsRangeDays) {
             (subscriptions.cost_microdollars::numeric / 1000000)
             * (30.0 / NULLIF(subscriptions.billing_period_days, 0))
           ) FILTER (
-            WHERE subscriptions.status = 'past_due'
-               OR (
-                 subscriptions.status = 'active'
-                 AND subscriptions.cancel_at_period_end = true
-               )
+            WHERE ${codingPlanDisplayStatusPredicate('past_due', 'subscriptions')}
+               OR ${codingPlanDisplayStatusPredicate('pending_cancellation', 'subscriptions')}
           ),
           0
         ) AS revenue_at_risk_kilo_credits,
@@ -601,19 +611,7 @@ function adminSubscriptionStatusFilter(
   status: z.infer<typeof AdminSubscriptionDisplayStatusSchema> | undefined
 ): SQL | undefined {
   if (!status) return undefined;
-  if (status === 'active') {
-    return and(
-      eq(coding_plan_subscriptions.status, 'active'),
-      eq(coding_plan_subscriptions.cancel_at_period_end, false)
-    );
-  }
-  if (status === 'pending_cancellation') {
-    return and(
-      eq(coding_plan_subscriptions.status, 'active'),
-      eq(coding_plan_subscriptions.cancel_at_period_end, true)
-    );
-  }
-  return eq(coding_plan_subscriptions.status, status);
+  return codingPlanDisplayStatusPredicate(status, 'coding_plan_subscriptions');
 }
 
 /** Reports an unexpected failure and answers without its text, which can name internal services. */

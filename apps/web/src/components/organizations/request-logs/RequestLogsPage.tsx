@@ -36,9 +36,8 @@ import {
   REQUEST_LOGS_LIMIT,
   REQUEST_LOGS_MODEL_PREFIX_MAX_LENGTH,
   REQUEST_LOGS_PROJECT_ID_MAX_LENGTH,
-  REQUEST_LOGS_START_TIME_MAX_AGE_DAYS,
   RequestLogAutoModelSchema,
-  isRequestLogStartTimeInBounds,
+  getRequestLogStartTimeError,
   type RequestLogAutoModel,
 } from '@/lib/request-logs/filters';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -229,10 +228,7 @@ function RequestsTab({
   const [selectedRowId, setSelectedRowId] = useState<string | null>(null);
   const [mountedAt] = useState(() => Date.now());
   const debouncedProjectId = useDebouncedValue(projectId, FILTER_DEBOUNCE_MS);
-  const startTimeError =
-    filters.startTime && !isRequestLogStartTimeInBounds(Date.parse(filters.startTime), mountedAt)
-      ? `Choose a start time within the past ${REQUEST_LOGS_START_TIME_MAX_AGE_DAYS} days.`
-      : null;
+  const startTimeError = getRequestLogStartTimeError(filters.startTime, mountedAt);
   const listFilters = {
     startTime: filters.startTime ?? undefined,
     modelPrefix: filters.modelPrefix || undefined,

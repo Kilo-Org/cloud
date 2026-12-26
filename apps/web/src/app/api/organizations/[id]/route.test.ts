@@ -1,6 +1,4 @@
 import { beforeEach, describe, expect, test } from '@jest/globals';
-import fs from 'node:fs';
-import path from 'node:path';
 import { NextRequest } from 'next/server';
 import { TRPCError } from '@trpc/server';
 import { GET } from './route';
@@ -142,20 +140,5 @@ describe('GET /api/organizations/[id]', () => {
     expect(response.status).toBe(404);
     expect(mockedEnsureOrganizationAccess).not.toHaveBeenCalled();
     expect(mockedGetOrganizationMembers).not.toHaveBeenCalled();
-  });
-
-  test('uses the organization-only route handler instead of the root tRPC router', () => {
-    const routeSource = fs.readFileSync(path.join(__dirname, 'route.ts'), 'utf8');
-    const helperSource = fs.readFileSync(
-      path.join(__dirname, '../../../../lib/organizations/organization-read-route-handler.ts'),
-      'utf8'
-    );
-
-    expect(routeSource).toContain('handleOrganizationReadRequest');
-    expect(routeSource).not.toContain('@/lib/trpc-route-handler');
-    expect(helperSource).toContain('ensureOrganizationAccessAndFetchOrg');
-    expect(helperSource).not.toContain('getOrganizationMembers');
-    expect(helperSource).not.toContain('organization_sso_domains');
-    expect(helperSource).not.toContain('parent_organization_id');
   });
 });

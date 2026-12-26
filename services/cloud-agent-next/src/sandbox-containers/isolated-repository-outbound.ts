@@ -394,7 +394,15 @@ export async function isolatedRepositoryOutbound(input: {
             WRAPPER_VERSION_HEADER,
           ]
         : []),
-      ...(inference ? ['x-kilocode-taskid', 'x-kilo-session'] : []),
+      ...(inference
+        ? [
+            'x-kilocode-taskid',
+            'x-kilo-session',
+            'x-session-id',
+            'x-session-affinity',
+            'x-claude-code-session-id',
+          ]
+        : []),
       ...(sessionSync ? ['Content-Length'] : []),
     ]);
     let forwarded: Request;

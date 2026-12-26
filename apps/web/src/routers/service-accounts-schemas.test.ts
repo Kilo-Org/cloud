@@ -15,6 +15,7 @@ import {
   MonthlyLimitUsdSchema,
   ServiceAccountDescriptionSchema,
   ServiceAccountNameSchema,
+  ServiceAccountStatusSchema,
 } from './service-accounts-schemas';
 
 describe('service account schemas', () => {
@@ -48,6 +49,8 @@ describe('service account schemas', () => {
     expect(DailyLimitUsdSchema.safeParse(undefined).success).toBe(true);
     expect(DailyLimitUsdSchema.safeParse(null).success).toBe(true);
     expect(DailyLimitUsdSchema.safeParse(-1).success).toBe(false);
+    expect(DailyLimitUsdSchema.safeParse(2000).success).toBe(true);
+    expect(DailyLimitUsdSchema.safeParse(2000.01).success).toBe(false);
     expect(DailyLimitUsdSchema.safeParse(SERVICE_ACCOUNT_DAILY_LIMIT_MAX_USD).success).toBe(true);
     expect(DailyLimitUsdSchema.safeParse(SERVICE_ACCOUNT_DAILY_LIMIT_MAX_USD + 1).success).toBe(
       false
@@ -62,6 +65,12 @@ describe('service account schemas', () => {
     expect(MonthlyLimitUsdSchema.safeParse(SERVICE_ACCOUNT_MONTHLY_LIMIT_MAX_USD + 1).success).toBe(
       false
     );
+  });
+
+  it('validates service account statuses with the canonical enum', () => {
+    expect(ServiceAccountStatusSchema.safeParse('active').success).toBe(true);
+    expect(ServiceAccountStatusSchema.safeParse('suspended').success).toBe(true);
+    expect(ServiceAccountStatusSchema.safeParse('deleted').success).toBe(false);
   });
 
   it('maps service account errors to tRPC errors and rethrows unknown errors', () => {

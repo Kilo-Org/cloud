@@ -78,7 +78,7 @@ jest.mock('@/lib/trpc/utils', () => ({
   }),
 }));
 
-jest.mock('./useOpenBillingPortal', () => ({
+jest.mock('../useOpenBillingPortal', () => ({
   useOpenBillingPortal: () => ({
     openBillingPortal: mockOpenBillingPortal,
     isOpeningPortal: false,

@@ -20,3 +20,16 @@ export const CODING_PLAN_SUBSCRIPTION_DISPLAY_STATUSES = [
 
 export type CodingPlanSubscriptionDisplayStatus =
   (typeof CODING_PLAN_SUBSCRIPTION_DISPLAY_STATUSES)[number];
+
+export const CODING_PLAN_SUBSCRIPTION_DISPLAY_STATUS_LABELS = {
+  active: 'Active',
+  pending_cancellation: 'Cancellation pending',
+  past_due: 'Past due',
+  canceled: 'Canceled',
+} satisfies Record<CodingPlanSubscriptionDisplayStatus, string>;
+
+export const getCodingPlanDisplayStatus = (params: {
+  status: string;
+  cancelAtPeriodEnd: boolean;
+}): string =>
+  params.status === 'active' && params.cancelAtPeriodEnd ? 'pending_cancellation' : params.status;

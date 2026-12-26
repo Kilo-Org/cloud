@@ -1,6 +1,6 @@
 'use client';
 
-import { Sidebar, SidebarContent, SidebarHeader, SidebarRail } from '@/components/ui/sidebar';
+import type { Sidebar } from '@/components/ui/sidebar';
 import { useUser } from '@/hooks/useUser';
 import {
   Bot,
@@ -14,15 +14,7 @@ import {
   Cable,
   Users,
   CreditCard,
-  Cloud,
   Key,
-  List,
-  Shield,
-  Webhook,
-  Settings,
-  MessageSquare,
-  ChevronLeft,
-  ChevronRight,
   UsersRound,
   Network,
   ScrollText,
@@ -31,11 +23,19 @@ import { usePathname } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
 import OrganizationSwitcher from './OrganizationSwitcher';
 import { useEffectiveOrganizationRole } from '@/components/organizations/OrganizationContextWrapper';
-import HeaderLogo from '@/components/HeaderLogo';
 import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { useOrgKiloClawNavState } from '@/hooks/useOrgKiloClaw';
-import SidebarMenuList from './SidebarMenuList';
-import SidebarUserFooter from './SidebarUserFooter';
+import AppSidebarShell from './AppSidebarShell';
+import {
+  buildCloudMenuItems,
+  buildKiloClawBackItems,
+  buildKiloClawEntryItems,
+  buildKiloClawMenuItems,
+  buildSidebarAllUrls,
+  getKiloClawNavigationState,
+  type SidebarNavItem,
+  type SidebarMenuMode,
+} from './sidebar-navigation';
 import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
 
 type OrganizationAppSidebarProps = React.ComponentProps<typeof Sidebar> & {
@@ -76,12 +76,7 @@ export default function OrganizationAppSidebar({
   const hasOwnerLevelAccess = canManageOrganizationBilling(currentRole);
 
   // Dashboard group
-  const dashboardItems: Array<{
-    title: string;
-    icon: React.ElementType;
-    url: string;
-    className?: string;
-  }> = [
+  const dashboardItems: SidebarNavItem[] = [
     ...(showWelcome
       ? [
           {
@@ -122,80 +117,16 @@ export default function OrganizationAppSidebar({
   ];
 
   // KiloClaw group
-  const kiloClawItems: Array<{
-    title: string;
-    icon: React.ElementType;
-    url: string;
-    className?: string;
-  }> = [
-    {
-      title: 'Chat',
-      icon: MessageSquare,
-      url: `/organizations/${organizationId}/claw/chat`,
-    },
-    // Agent management is admin-only for now.
-    ...(isKiloAdmin
-      ? [
-          {
-            title: 'Agents',
-            icon: Bot,
-            url: `/organizations/${organizationId}/claw/agents`,
-          },
-        ]
-      : []),
-    {
-      title: 'Settings',
-      icon: Settings,
-      url: `/organizations/${organizationId}/claw/settings`,
-    },
-    {
-      title: "What's New",
-      icon: Sparkles,
-      url: `/organizations/${organizationId}/claw/changelog`,
-    },
-  ];
+  const kiloClawItems = buildKiloClawMenuItems({
+    basePath: `/organizations/${organizationId}`,
+    showAgents: isKiloAdmin,
+  });
 
   // Cloud group
-  const cloudItems: Array<{
-    title: string;
-    icon: React.ElementType;
-    url: string;
-    className?: string;
-  }> = [
-    {
-      title: 'Cloud Agent',
-      icon: Cloud,
-      url: `/organizations/${organizationId}/cloud`,
-    },
-    {
-      title: 'Sessions',
-      icon: List,
-      url: `/organizations/${organizationId}/cloud/sessions`,
-    },
-    {
-      title: 'Webhooks / Triggers',
-      icon: Webhook,
-      url: `/organizations/${organizationId}/cloud/triggers`,
-    },
-    {
-      title: 'Code Reviewer',
-      icon: Bot,
-      url: `/organizations/${organizationId}/code-reviews`,
-    },
-    {
-      title: 'Security Agent',
-      icon: Shield,
-      url: `/organizations/${organizationId}/security-agent`,
-    },
-  ];
+  const cloudItems = buildCloudMenuItems(`/organizations/${organizationId}`);
 
   // Account group
-  const accountItems: Array<{
-    title: string;
-    icon: React.ElementType;
-    url: string;
-    className?: string;
-  }> = [
+  const accountItems: SidebarNavItem[] = [
     ...(currentOrg?.plan === 'enterprise'
       ? [
           {
@@ -271,16 +202,18 @@ export default function OrganizationAppSidebar({
   ];
 
   const kiloClawBaseUrl = `/organizations/${organizationId}/claw`;
-  const kiloClawInstanceState = kiloClawNavStateQuery.isSuccess
-    ? kiloClawNavStateQuery.data.hasActiveInstance
-      ? 'present'
-      : 'absent'
-    : 'unknown';
-  const hasKiloClawInstance = kiloClawInstanceState === 'present';
-  const shouldShowKiloClaw =
-    kiloClawNavStateQuery.isSuccess && kiloClawNavStateQuery.data.hasCurrentSubscription;
-  const isKiloClawPath = pathname === kiloClawBaseUrl || pathname.startsWith(kiloClawBaseUrl + '/');
-  const [sidebarMenu, setSidebarMenu] = useState<'main' | 'kiloClaw'>(
+  const {
+    hasActiveInstance: hasKiloClawInstance,
+    hasSubscription: hasKiloClawSubscription,
+    isKiloClawPath,
+  } = getKiloClawNavigationState({
+    pathname,
+    baseUrl: kiloClawBaseUrl,
+    navStateQuery: kiloClawNavStateQuery,
+    hasSubscription: kiloClawNavStateQuery.data?.hasCurrentSubscription ?? false,
+  });
+  const shouldShowKiloClaw = hasKiloClawSubscription;
+  const [sidebarMenu, setSidebarMenu] = useState<SidebarMenuMode>(
     isKiloClawPath && hasKiloClawInstance ? 'kiloClaw' : 'main'
   );
 
@@ -288,89 +221,46 @@ export default function OrganizationAppSidebar({
     setSidebarMenu(isKiloClawPath && hasKiloClawInstance ? 'kiloClaw' : 'main');
   }, [hasKiloClawInstance, isKiloClawPath]);
 
-  const kiloClawEntryItems: Array<{
-    title: string;
-    icon: React.ElementType;
-    url?: string;
-    onClick?: () => void;
-    isActive: boolean;
-    suffixIcon?: React.ElementType;
-  }> =
-    shouldShowKiloClaw && hasKiloClawInstance
-      ? [
-          {
-            title: 'KiloClaw',
-            icon: MessageSquare,
-            onClick: () => setSidebarMenu('kiloClaw'),
-            isActive: isKiloClawPath,
-            suffixIcon: ChevronRight,
-          },
-        ]
-      : [];
+  const kiloClawEntryItems = buildKiloClawEntryItems({
+    shouldShow: shouldShowKiloClaw,
+    hasActiveInstance: hasKiloClawInstance,
+    isActive: isKiloClawPath,
+    onOpenKiloClaw: () => setSidebarMenu('kiloClaw'),
+  });
 
-  const backItems: Array<{
-    title: string;
-    icon: React.ElementType;
-    onClick: () => void;
-  }> = [
-    {
-      title: 'Back',
-      icon: ChevronLeft,
-      onClick: () => setSidebarMenu('main'),
-    },
-  ];
+  const backItems = buildKiloClawBackItems(() => setSidebarMenu('main'));
 
-  const allUrls = [
+  const allUrls = buildSidebarAllUrls(
     kiloClawBaseUrl,
-    ...dashboardItems,
-    ...kiloClawItems,
-    ...cloudItems,
-    ...accountItems,
-  ].map(item => (typeof item === 'string' ? item : item.url));
+    dashboardItems,
+    kiloClawItems,
+    cloudItems,
+    accountItems
+  );
 
   // Determine if we should show the OrganizationSwitcher
   // Hide it when an admin user is viewing an organization they're not a member of
   const shouldShowOrganizationSwitcher = !isKiloAdmin || currentOrg;
 
   return (
-    <Sidebar {...props}>
-      <SidebarHeader className="p-4">
-        <div className="flex flex-col gap-8">
-          <div className="flex items-center gap-3">
-            <HeaderLogo href="/profile" />
-          </div>
-
-          {/* Organization Switcher */}
-          {shouldShowOrganizationSwitcher && (
-            <OrganizationSwitcher organizationId={organizationId} />
-          )}
-        </div>
-      </SidebarHeader>
-
-      <SidebarContent>
-        {sidebarMenu === 'kiloClaw' ? (
-          <>
-            <SidebarMenuList label={null} items={backItems} />
-            <SidebarMenuList label="KiloClaw" items={kiloClawItems} allUrls={allUrls} />
-          </>
-        ) : (
-          <>
-            <SidebarMenuList label="Dashboard" items={dashboardItems} allUrls={allUrls} />
-            {kiloClawEntryItems.length > 0 && (
-              <SidebarMenuList label={null} items={kiloClawEntryItems} allUrls={allUrls} />
-            )}
-            {cloudItems.length > 0 && (
-              <SidebarMenuList label="Cloud" items={cloudItems} allUrls={allUrls} />
-            )}
-            {accountItems.length > 0 && (
-              <SidebarMenuList label="Account" items={accountItems} allUrls={allUrls} />
-            )}
-          </>
-        )}
-      </SidebarContent>
-
-      <SidebarUserFooter user={user} isLoading={isLoading} kfactoryAvailable={kfactoryAvailable} />
-      <SidebarRail />
-    </Sidebar>
+    <AppSidebarShell
+      {...props}
+      organizationSwitcher={
+        shouldShowOrganizationSwitcher ? (
+          <OrganizationSwitcher organizationId={organizationId} />
+        ) : null
+      }
+      sidebarMenu={sidebarMenu}
+      backItems={backItems}
+      kiloClawItems={kiloClawItems}
+      dashboardItems={dashboardItems}
+      kiloClawEntryItems={kiloClawEntryItems}
+      cloudItems={cloudItems}
+      accountItems={accountItems}
+      allUrls={allUrls}
+      user={user}
+      isLoading={isLoading}
+      kfactoryAvailable={kfactoryAvailable}
+    />
   );
 }

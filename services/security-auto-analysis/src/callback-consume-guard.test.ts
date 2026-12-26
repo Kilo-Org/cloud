@@ -8,6 +8,7 @@ import { consumeRemediationCallbackBatch } from './remediation.js';
 
 vi.mock('@kilocode/db/client', () => ({ getWorkerDb: vi.fn() }));
 vi.mock('./analysis-start-lifecycle.js', () => ({
+  persistSandboxAnalysisForAttempt: vi.fn(async () => ({ status: 'persisted' })),
   transitionAnalysisCallbackLifecycle: vi.fn(async () => ({ status: 'completed' })),
 }));
 vi.mock('./remediation.js', async importOriginal => {

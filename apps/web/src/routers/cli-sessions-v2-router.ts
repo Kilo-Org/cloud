@@ -108,7 +108,6 @@ import { validatedRootManifestEntries } from './worktree-session-manifest';
 import { projectSessionGoal } from '@kilocode/cloud-agent-sdk';
 import { SESSION_ID_RE } from '@cloud-agent-shared/protocol';
 import { encodePercentEncodedSegments } from '@kilocode/app-shared/percent-encoded-segments';
-import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
 import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
@@ -119,6 +118,20 @@ import {
   personalUtsBearerSsoContext,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { resolveAccessibleOrganizationIds, tenantCondition } from './accessible-organizations';
+import {
+  MAX_SEARCH_OFFSET,
+  PAGE_SIZE,
+  RECENT_DAYS_LIMIT,
+  SESSION_SEARCH_MAX_LIMIT,
+  createdOnPlatformCondition,
+  createdOnPlatformFilter,
+  createdOnPlatformMatches,
+  createGitUrlMatcher,
+  gitUrlCondition,
+  gitUrlFilter,
+  sessionSearchOffsetSchema,
+  sessionSearchStringSchema,
+} from './session-filters';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   fetchPullRequestByNumber,
@@ -330,17 +343,8 @@ function projectGroupedSessionTranscript<T extends object>(
   return projected;
 }
 
-const PAGE_SIZE = 10;
-const RECENT_DAYS_LIMIT = 200;
 /** One Session Sync read budget shared by every tenant of a list or search. */
 const HOSTED_CANDIDATES_READ_BUDGET_MS = 5_000;
-/**
- * The largest row offset a search page may name. With Session Sync answering, the legacy arm
- * reads from the start so the merged page can be sliced, and its `LIMIT` is the requested offset
- * plus one page; an unbounded offset would let one request materialize the caller's whole session
- * set. Twenty maximum-size pages cover any list a client can reach through paging.
- */
-const MAX_SESSION_SEARCH_OFFSET = 20 * RECENT_DAYS_LIMIT;
 /** Upper bound of PostgreSQL `integer`; a larger needle cannot be a `pr_number`. */
 const PG_MAX_INTEGER = 2_147_483_647;
 
@@ -450,8 +454,6 @@ export function getPrLinkVerificationKey(
     )
     .digest('hex');
 }
-
-const createdOnPlatformField = z.string().min(1).max(100);
 
 type LatestRunOutcome = {
   latest_run_status: CloudAgentSessionRunStatus | null;
@@ -1242,13 +1244,6 @@ function sessionOrderColumn(orderBy: 'created_at' | 'updated_at' | 'activity'): 
   return sql<string>`${cli_sessions_v2.updated_at}`;
 }
 
-const createdOnPlatformFilter = z.union([
-  createdOnPlatformField,
-  z.array(createdOnPlatformField).min(1).max(100),
-]);
-const gitUrlFilterField = z.string().max(2048);
-const gitUrlFilter = z.union([gitUrlFilterField, z.array(gitUrlFilterField).min(1).max(100)]);
-
 const WorkspaceListInputSchema = z.object({
   organizationId: z.uuid().nullable(),
   createdOnPlatform: createdOnPlatformFilter.optional(),
@@ -1305,15 +1300,15 @@ const ListSessionsInputSchema = z.object({
 });
 
 const SearchInputSchema = z.object({
-  search_string: z.string().min(1).max(WORKSPACE_LIST_SEARCH_MAX_LENGTH),
-  limit: z.number().min(1).max(50).optional().default(PAGE_SIZE),
-  offset: z.number().min(0).max(MAX_SESSION_SEARCH_OFFSET).optional().default(0),
+  search_string: sessionSearchStringSchema,
+  limit: z.number().min(1).max(SESSION_SEARCH_MAX_LIMIT).optional().default(PAGE_SIZE),
+  offset: sessionSearchOffsetSchema,
   /**
    * Row offset for `useInfiniteQuery`. The tRPC TanStack integration injects
    * the page param under `cursor` and no other key, so offset paging has to
    * name it that. Takes precedence over `offset` when both arrive.
    */
-  cursor: z.number().int().min(0).max(MAX_SESSION_SEARCH_OFFSET).optional(),
+  cursor: z.number().int().min(0).max(MAX_SEARCH_OFFSET).optional(),
   orderBy: z.enum(['created_at', 'updated_at', 'activity']).optional().default('updated_at'),
   createdOnPlatform: createdOnPlatformFilter.optional(),
   organizationId: z.uuid().nullable().optional(),
@@ -1373,57 +1368,16 @@ function addCreatedOnPlatformConditions(
   whereConditions: SQL[],
   createdOnPlatform: string | string[] | undefined
 ): void {
-  if (!createdOnPlatform) {
-    return;
-  }
-
-  const platforms = Array.isArray(createdOnPlatform) ? createdOnPlatform : [createdOnPlatform];
-  const hasOther = platforms.includes('other');
-  const concretePlatforms = platforms.filter(platform => platform !== 'other');
-
-  if (hasOther && concretePlatforms.length > 0) {
-    whereConditions.push(
-      sql`(${inArray(cli_sessions_v2.created_on_platform, concretePlatforms)} OR ${notInArray(
-        cli_sessions_v2.created_on_platform,
-        [...KNOWN_PLATFORMS]
-      )})`
-    );
-    return;
-  }
-
-  if (hasOther) {
-    whereConditions.push(notInArray(cli_sessions_v2.created_on_platform, [...KNOWN_PLATFORMS]));
-    return;
-  }
-
-  if (concretePlatforms.length === 1) {
-    const [platform] = concretePlatforms;
-    if (platform === undefined) {
-      return;
-    }
-    whereConditions.push(eq(cli_sessions_v2.created_on_platform, platform));
-    return;
-  }
-
-  whereConditions.push(inArray(cli_sessions_v2.created_on_platform, concretePlatforms));
+  const condition = createdOnPlatformCondition(
+    cli_sessions_v2.created_on_platform,
+    createdOnPlatform
+  );
+  if (condition) whereConditions.push(condition);
 }
 
 function addGitUrlConditions(whereConditions: SQL[], gitUrl: string | string[] | undefined): void {
-  if (!gitUrl) {
-    return;
-  }
-
-  const urls = (Array.isArray(gitUrl) ? gitUrl : [gitUrl]).map(normalizeGitUrl);
-  if (urls.length === 1) {
-    const [url] = urls;
-    if (url === undefined) {
-      return;
-    }
-    whereConditions.push(eq(cli_sessions_v2.git_url, url));
-    return;
-  }
-
-  whereConditions.push(inArray(cli_sessions_v2.git_url, urls));
+  const condition = gitUrlCondition(cli_sessions_v2.git_url, gitUrl);
+  if (condition) whereConditions.push(condition);
 }
 
 /**
@@ -1625,18 +1579,6 @@ function hostedSessionRow(candidate: HostedSessionCandidate) {
     session_pr_verified_at: null,
     total_cost_microdollars: null as number | null,
   };
-}
-
-function createdOnPlatformMatches(
-  platform: string | null,
-  filter: string | string[] | undefined
-): boolean {
-  if (filter === undefined) return true;
-  const platforms = Array.isArray(filter) ? filter : [filter];
-  if (platform === null) return false;
-  const concrete = platforms.filter(value => value !== 'other');
-  if (concrete.includes(platform)) return true;
-  return platforms.includes('other') && !(KNOWN_PLATFORMS as readonly string[]).includes(platform);
 }
 
 function hostedOrderValue(
@@ -2856,6 +2798,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       } = input;
 
       const orderColumn = sessionOrderColumn(orderBy);
+      const matchesGitUrl = createGitUrlMatcher(gitUrl);
 
       const tenants = await resolveSessionTenants(ctx, organizationId);
       const whereConditions: SQL[] = [
@@ -2944,10 +2887,7 @@ export const cliSessionsV2Router = createTRPCRouter({
                 if (!createdOnPlatformMatches(summary.createdOnPlatform, createdOnPlatform)) {
                   return false;
                 }
-                if (gitUrl !== undefined) {
-                  const urls = (Array.isArray(gitUrl) ? gitUrl : [gitUrl]).map(normalizeGitUrl);
-                  if (candidate.gitUrl === null || !urls.includes(candidate.gitUrl)) return false;
-                }
+                if (!matchesGitUrl(candidate.gitUrl)) return false;
                 const orderValue = hostedOrderValue(candidate, orderBy);
                 if (cursor !== undefined && orderValue >= cursor) return false;
                 if (
@@ -3014,7 +2954,8 @@ export const cliSessionsV2Router = createTRPCRouter({
         gitUrl,
       } = input;
 
-      const pageOffset = Math.min(cursor ?? offset, MAX_SESSION_SEARCH_OFFSET);
+      const pageOffset = Math.min(cursor ?? offset, MAX_SEARCH_OFFSET);
+      const matchesGitUrl = createGitUrlMatcher(gitUrl);
 
       const orderColumn = sessionOrderColumn(orderBy);
 
@@ -3132,10 +3073,7 @@ export const cliSessionsV2Router = createTRPCRouter({
                 if (!createdOnPlatformMatches(summary.createdOnPlatform, createdOnPlatform)) {
                   return false;
                 }
-                if (gitUrl !== undefined) {
-                  const urls = (Array.isArray(gitUrl) ? gitUrl : [gitUrl]).map(normalizeGitUrl);
-                  if (candidate.gitUrl === null || !urls.includes(candidate.gitUrl)) return false;
-                }
+                if (!matchesGitUrl(candidate.gitUrl)) return false;
                 return true;
               })
               .map(hostedSessionRow)

@@ -38,7 +38,7 @@ import {
   listInternalBotUsers,
 } from '@/lib/bot-users/bot-user-service';
 import { CI_BOT_DEFAULT_DAILY_LIMIT_USD, CI_BOTS } from '@/lib/bot-users/types';
-import { SERVICE_ACCOUNT_DAILY_LIMIT_MAX_USD } from '@/lib/service-accounts/service-account-limits';
+import { MAX_DAILY_LIMIT_USD } from '@kilocode/web-shared/lib/organizations/constants';
 import { isEligibleInternalBotAccount } from '@/lib/bot-users/eligibility';
 import {
   createRetiredInternalBotBlockedReason,
@@ -87,7 +87,7 @@ export const ProvisionCiBotsInputSchema = z.strictObject({
     .array(
       z.strictObject({
         bot: z.enum(GATEWAY_CI_BOT_SLUGS as [GatewayCiBot['slug'], ...GatewayCiBot['slug'][]]),
-        dailyLimitUsd: z.number().min(0).max(SERVICE_ACCOUNT_DAILY_LIMIT_MAX_USD),
+        dailyLimitUsd: z.number().min(0).max(MAX_DAILY_LIMIT_USD),
       })
     )
     .max(CI_BOTS.length)

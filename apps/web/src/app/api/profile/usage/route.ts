@@ -19,12 +19,12 @@ import {
   resolveEffectiveOrganizationSsoPolicies,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { TimePeriodSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { timedUsageQuery } from '@/lib/usage-query';
 import { getUsageCoverage } from '@/lib/usage-analytics/coverage';
 import { readProfileUsage, type ProfileUsageScope } from '@/lib/profile-usage';
 import { getDateThreshold, type Period } from '@/routers/user-router';
 
-const VALID_PERIODS = new Set(['week', 'month', 'year', 'all']);
 const refusalHeaders = { 'Cache-Control': 'no-store' };
 
 function refusal(error: string, status: number) {
@@ -35,8 +35,8 @@ export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const groupByModel = searchParams.get('groupByModel') === 'true';
   const rawViewType = searchParams.get('viewType') || 'personal'; // 'personal', 'all', or organization ID
-  const periodParam = searchParams.get('period') || 'week';
-  const period: Period = VALID_PERIODS.has(periodParam) ? (periodParam as Period) : 'week';
+  const parsedPeriod = TimePeriodSchema.safeParse(searchParams.get('period'));
+  const period: Period = parsedPeriod.success ? parsedPeriod.data : 'week';
 
   let viewType: string;
   if (rawViewType === 'personal' || rawViewType === 'all') {

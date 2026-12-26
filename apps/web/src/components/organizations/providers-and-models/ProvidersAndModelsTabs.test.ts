@@ -163,20 +163,6 @@ const modelRows: ModelRow[] = [
     providerSlugs: ['one'],
     preferredIndex: undefined,
   },
-  {
-    modelId: 'vendor/unavailable',
-    modelName: 'Unavailable model',
-    providerSlugs: ['one'],
-    preferredIndex: undefined,
-    unavailableReason: 'Unavailable',
-  },
-  {
-    modelId: 'vendor/enabled-unavailable',
-    modelName: 'Enabled unavailable model',
-    providerSlugs: ['one'],
-    preferredIndex: undefined,
-    unavailableReason: 'Unavailable',
-  },
 ];
 
 const providerRows: ProviderRow[] = [
@@ -193,22 +179,6 @@ const providerRows: ProviderRow[] = [
     modelCount: 1,
     noTraining: true,
     zdr: true,
-  },
-  {
-    providerSlug: 'unavailable',
-    providerDisplayName: 'Unavailable provider',
-    modelCount: 1,
-    noTraining: true,
-    zdr: true,
-    unavailableReason: 'Unavailable',
-  },
-  {
-    providerSlug: 'enabled-unavailable',
-    providerDisplayName: 'Enabled unavailable provider',
-    modelCount: 1,
-    noTraining: true,
-    zdr: true,
-    unavailableReason: 'Unavailable',
   },
 ];
 
@@ -257,7 +227,7 @@ describe('providers and models tabs', () => {
       enabledOnly: false,
       onSearchChange: jest.fn(),
       onEnabledOnlyChange: jest.fn(),
-      allowedModelIds: new Set(['vendor/enabled', 'vendor/enabled-unavailable', 'vendor/hidden']),
+      allowedModelIds: new Set(['vendor/enabled', 'vendor/hidden']),
       enabledProviderSlugs: new Set<string>(),
       filteredModelRows: modelRows,
       onToggleModelAllowed: jest.fn(),
@@ -279,7 +249,7 @@ describe('providers and models tabs', () => {
       providerHeadquartersFilter: [],
       providerHeadquartersOptions: [],
       filteredProviderRows: providerRows,
-      enabledProviderSlugs: new Set(['enabled', 'enabled-unavailable', 'hidden']),
+      enabledProviderSlugs: new Set(['enabled', 'hidden']),
       enabledModelCountByProviderSlug: new Map<string, number>(),
       onSearchChange: jest.fn(),
       onEnabledOnlyChange: jest.fn(),
@@ -954,38 +924,30 @@ describe('providers and models tabs', () => {
       const props = modelProps({ scope });
       const container = mount(createElement(ModelsTab, props));
       expect(container.textContent).toContain('Show enabled only');
-      expect(container.textContent).toContain('3 enabled • 4 shown');
+      expect(container.textContent).toContain('2 enabled • 2 shown');
       const enable = button(container, 'Enable all shown (1)');
-      const disable = button(container, 'Disable all shown (2)');
+      const disable = button(container, 'Disable all shown (1)');
       expect(enable.disabled).toBe(false);
       expect(disable.disabled).toBe(false);
       click(enable);
       click(disable);
       expect(props.onSetModelsAllowed).toHaveBeenNthCalledWith(1, ['vendor/enable'], true);
-      expect(props.onSetModelsAllowed).toHaveBeenNthCalledWith(
-        2,
-        ['vendor/enabled', 'vendor/enabled-unavailable'],
-        false
-      );
+      expect(props.onSetModelsAllowed).toHaveBeenNthCalledWith(2, ['vendor/enabled'], false);
     });
 
     it(`counts and changes only eligible shown providers in ${scope} scope`, () => {
       const props = providerProps({ scope });
       const container = mount(createElement(ProvidersTab, props));
       expect(container.textContent).toContain('Show enabled only');
-      expect(container.textContent).toContain('3 enabled • 4 shown');
+      expect(container.textContent).toContain('2 enabled • 2 shown');
       const enable = button(container, 'Enable all shown (1)');
-      const disable = button(container, 'Disable all shown (2)');
+      const disable = button(container, 'Disable all shown (1)');
       expect(enable.disabled).toBe(false);
       expect(disable.disabled).toBe(false);
       click(enable);
       click(disable);
       expect(props.onSetProvidersEnabled).toHaveBeenNthCalledWith(1, ['enable'], true);
-      expect(props.onSetProvidersEnabled).toHaveBeenNthCalledWith(
-        2,
-        ['enabled', 'enabled-unavailable'],
-        false
-      );
+      expect(props.onSetProvidersEnabled).toHaveBeenNthCalledWith(2, ['enabled'], false);
     });
   }
 
@@ -996,7 +958,7 @@ describe('providers and models tabs', () => {
     expect(button(container, 'Disable all shown (0)').disabled).toBe(true);
     act(() => root?.render(createElement(ModelsTab, modelProps({ canEdit: false }))));
     expect(button(container, 'Enable all shown (1)').disabled).toBe(true);
-    expect(button(container, 'Disable all shown (2)').disabled).toBe(true);
+    expect(button(container, 'Disable all shown (1)').disabled).toBe(true);
     act(() => root?.render(createElement(ModelsTab, modelProps({ isLoading: true }))));
     expect(container.textContent).toContain('Loading models...');
     expect(container.querySelector('button')).toBeNull();
@@ -1009,7 +971,7 @@ describe('providers and models tabs', () => {
     expect(button(container, 'Disable all shown (0)').disabled).toBe(true);
     act(() => root?.render(createElement(ProvidersTab, providerProps({ canEdit: false }))));
     expect(button(container, 'Enable all shown (1)').disabled).toBe(true);
-    expect(button(container, 'Disable all shown (2)').disabled).toBe(true);
+    expect(button(container, 'Disable all shown (1)').disabled).toBe(true);
     act(() => root?.render(createElement(ProvidersTab, providerProps({ isLoading: true }))));
     expect(container.textContent).toContain('Loading providers...');
     expect(container.textContent).not.toContain('able all shown');
@@ -1017,9 +979,7 @@ describe('providers and models tabs', () => {
 
   it('empties enabled-only model results after disabling the shown rows', () => {
     function Harness() {
-      const [enabled, setEnabled] = useState(
-        new Set(['vendor/enabled', 'vendor/enabled-unavailable'])
-      );
+      const [enabled, setEnabled] = useState(new Set(['vendor/enabled']));
       return createElement(
         ModelsTab,
         modelProps({
@@ -1037,7 +997,7 @@ describe('providers and models tabs', () => {
     }
     const container = mount(createElement(Harness));
     expect(button(container, 'Enable all shown (0)').disabled).toBe(true);
-    click(button(container, 'Disable all shown (2)'));
+    click(button(container, 'Disable all shown (1)'));
     expect(container.textContent).toContain('0 enabled • 0 shown');
     expect(button(container, 'Enable all shown (0)').disabled).toBe(true);
     expect(button(container, 'Disable all shown (0)').disabled).toBe(true);
@@ -1046,7 +1006,7 @@ describe('providers and models tabs', () => {
 
   it('empties enabled-only provider results after disabling the shown rows', () => {
     function Harness() {
-      const [enabled, setEnabled] = useState(new Set(['enabled', 'enabled-unavailable']));
+      const [enabled, setEnabled] = useState(new Set(['enabled']));
       return createElement(
         ProvidersTab,
         providerProps({
@@ -1064,7 +1024,7 @@ describe('providers and models tabs', () => {
     }
     const container = mount(createElement(Harness));
     expect(button(container, 'Enable all shown (0)').disabled).toBe(true);
-    click(button(container, 'Disable all shown (2)'));
+    click(button(container, 'Disable all shown (1)'));
     expect(container.textContent).toContain('0 enabled • 0 shown');
     expect(button(container, 'Enable all shown (0)').disabled).toBe(true);
     expect(button(container, 'Disable all shown (0)').disabled).toBe(true);

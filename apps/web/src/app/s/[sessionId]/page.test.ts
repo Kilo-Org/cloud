@@ -236,6 +236,30 @@ describe('SharedSessionPage', () => {
     expect(html).toContain('fix/100%');
   });
 
+  it('renders the full nested repository path for GitLab subgroups', async () => {
+    const shareToken = 'nested.repo.token';
+    mockFetchSharedSession.mockResolvedValue({
+      metadata: {
+        title: 'Nested repository',
+        ownerName: 'Ada Lovelace',
+        gitUrl: 'https://gitlab.com/group/subgroup/repo.git',
+        gitBranch: null,
+        createdAt: null,
+      },
+      messages: [],
+      transcriptUnavailable: false,
+      nextCursor: null,
+      hasMore: false,
+      olderMessageCount: 0,
+    });
+
+    const html = renderToStaticMarkup(
+      await SharedSessionPage({ params: Promise.resolve({ sessionId: shareToken }) })
+    );
+
+    expect(html).toContain('group/subgroup/repo');
+  });
+
   it('uses not-found behavior when the share cannot be resolved', async () => {
     const shareToken = 'rejected.share.token';
     mockFetchSharedSession.mockResolvedValue(null);

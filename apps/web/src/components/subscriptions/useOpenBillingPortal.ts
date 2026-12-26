@@ -8,7 +8,10 @@ import { useRawTRPCClient } from '@/lib/trpc/utils';
  * Opens the organization's Stripe customer portal, returning to the current
  * page. Guards against duplicate opens while the portal URL is being created.
  */
-export function useOpenBillingPortal(organizationId: string) {
+export function useOpenBillingPortal(
+  organizationId: string,
+  fallbackErrorMessage = 'Failed to open billing'
+) {
   const trpcClient = useRawTRPCClient();
   const [isOpeningPortal, setIsOpeningPortal] = useState(false);
 
@@ -23,7 +26,7 @@ export function useOpenBillingPortal(organizationId: string) {
         });
         window.location.href = result.url;
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : 'Failed to open billing');
+        toast.error(error instanceof Error ? error.message : fallbackErrorMessage);
         setIsOpeningPortal(false);
       }
     })();

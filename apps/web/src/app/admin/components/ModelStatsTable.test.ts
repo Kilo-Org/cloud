@@ -578,6 +578,21 @@ it('does not reschedule a duplicate clear before navigation settles', async () =
   expect(mockPush).toHaveBeenCalledTimes(1);
 });
 
+it.each([
+  ['true', 'true'],
+  ['false', 'false'],
+  [null, ''],
+  ['maybe', ''],
+  ['TRUE', ''],
+])('passes isActive=%s to the list query as %j', async (raw, expected) => {
+  const params = new URLSearchParams();
+  if (raw !== null) params.set('isActive', raw);
+  await rerenderWithSearchParams(params);
+
+  const lastCall = mockUseModelStatsList.mock.calls.at(-1)?.[0] as { isActive?: string };
+  expect(lastCall?.isActive).toBe(expected);
+});
+
 it('cancels a pending debounce when unmounted', async () => {
   const input = searchInput();
   await act(async () => {

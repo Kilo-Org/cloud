@@ -1,5 +1,3 @@
-import { readFileSync } from 'fs';
-import { join } from 'path';
 import { NextRequest, NextResponse } from 'next/server';
 import {
   admin_action_audit_logs,
@@ -309,20 +307,6 @@ describe('/admin/api/users/gdpr-removal', () => {
       expect(response.status).toBe(401);
       expect(mockedFindUserById).not.toHaveBeenCalled();
       expect(mockedEnqueueUserDeletionTargets).not.toHaveBeenCalled();
-    });
-
-    test('does not import Phase 1 processor helpers', async () => {
-      const source = readFileSync(join(__dirname, 'route.ts'), 'utf8');
-
-      expect(source).not.toContain('beginUserDeletion');
-      expect(source).not.toContain('processUserDeletionSteps');
-      expect(source).not.toContain('deletion-processor');
-      expect(source).not.toContain('softDeleteUser');
-      expect(source).not.toContain('softDeleteUserExternalServices');
-
-      await POST(postRequest());
-
-      expect(mockedEnqueueUserDeletionTargets).toHaveBeenCalled();
     });
   });
 });

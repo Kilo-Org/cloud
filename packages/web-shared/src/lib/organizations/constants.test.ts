@@ -1,6 +1,8 @@
 import { describe, it, expect } from '@jest/globals';
 import type { OrganizationPlan } from './organization-types';
 import {
+  MAX_DAILY_LIMIT_USD,
+  MAX_MONTHLY_LIMIT_USD,
   MAX_ORGANIZATION_SEATS,
   MAX_ORGANIZATION_SEATS_MESSAGE,
   MIN_ORGANIZATION_SEATS,
@@ -25,6 +27,13 @@ describe('annualDiscountPercent', () => {
     expect(SEAT_PRICING.enterprise).toEqual({ monthly: 72, annual: 60 });
     expect(annualDiscountPercent('teams')).toBe(17);
     expect(annualDiscountPercent('enterprise')).toBe(17);
+  });
+});
+
+describe('organization usage-limit bounds', () => {
+  it('exposes the shared daily and monthly USD caps', () => {
+    expect(MAX_DAILY_LIMIT_USD).toBe(2000);
+    expect(MAX_MONTHLY_LIMIT_USD).toBe(100_000);
   });
 });
 

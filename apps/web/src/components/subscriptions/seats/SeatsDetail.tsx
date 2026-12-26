@@ -28,6 +28,7 @@ import { DetailPageHeader } from '@/components/subscriptions/DetailPageHeader';
 import { BillingHistoryTable } from '@/components/subscriptions/BillingHistoryTable';
 import { formatDateLabel, isSeatsTerminal } from '@/components/subscriptions/helpers';
 import { useCursorPagination } from '@/components/subscriptions/useCursorPagination';
+import { useOpenBillingPortal } from '@/components/subscriptions/useOpenBillingPortal';
 import { formatSeatPrice, getSeatPriceInterval } from './seat-price';
 import {
   CreditExpiryNotice,
@@ -50,11 +51,14 @@ export function SeatsDetail({
   const [seatDialogOpen, setSeatDialogOpen] = useState(false);
   const [billingCycleDialogOpen, setBillingCycleDialogOpen] = useState(false);
   const [seatCount, setSeatCount] = useState('1');
-  const [isOpeningPortal, setIsOpeningPortal] = useState(false);
   const [isUpdatingSeats, setIsUpdatingSeats] = useState(false);
   const [isCancelingSubscription, setIsCancelingSubscription] = useState(false);
   const policyReady = usePaidCreditPolicyReady();
   const [isCancelingCycleChange, setIsCancelingCycleChange] = useState(false);
+  const { openBillingPortal, isOpeningPortal } = useOpenBillingPortal(
+    organizationId,
+    'Failed to open Stripe portal'
+  );
 
   const subscriptionQuery = useQuery(
     trpc.organizations.subscription.get.queryOptions(
@@ -107,23 +111,6 @@ export function SeatsDetail({
       }),
       queryClient.invalidateQueries({ queryKey: trpc.organizations.kiloPass.pathKey() }),
     ]);
-  }
-
-  function openCustomerPortal() {
-    if (isOpeningPortal) return;
-    setIsOpeningPortal(true);
-    void (async () => {
-      try {
-        const result = await trpcClient.organizations.subscription.getCustomerPortalUrl.mutate({
-          organizationId,
-          returnUrl: window.location.href,
-        });
-        window.location.href = result.url;
-      } catch (error) {
-        toast.error(error instanceof Error ? error.message : 'Failed to open Stripe portal');
-        setIsOpeningPortal(false);
-      }
-    })();
   }
 
   async function handleCancelSubscription() {
@@ -332,7 +319,7 @@ export function SeatsDetail({
               {isCancelingSubscription ? 'Canceling...' : 'Cancel Subscription'}
             </Button>
           )}
-          <Button variant="outline" onClick={openCustomerPortal} disabled={isOpeningPortal}>
+          <Button variant="outline" onClick={openBillingPortal} disabled={isOpeningPortal}>
             <ExternalLink className="h-4 w-4" />
             {isOpeningPortal ? 'Opening...' : 'Manage Payment Method'}
           </Button>

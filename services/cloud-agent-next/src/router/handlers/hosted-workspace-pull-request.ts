@@ -3,6 +3,7 @@ import type {
   CloudAgentWorktreeId,
 } from '@kilocode/session-ingest-contracts';
 import { github_branch_pull_requests } from '@kilocode/db/schema';
+import { FILES_MAX_LISTED, FILES_MAX_PAGES, FILES_PAGE_SIZE } from '@kilocode/app-shared/pr-review';
 import { parseGitHubOwnerRepo } from '@kilocode/worker-utils/git-url';
 import { normalizeGitUrl } from '@kilocode/worker-utils/normalize-git-url';
 import { resolveGitHubEgressRouteForOrganization } from '@kilocode/worker-utils/github-egress-route';
@@ -29,9 +30,6 @@ import { getAuthorizedHostedWorkspace } from './hosted-workspace-access.js';
 
 const GITHUB_API = 'https://api.github.com';
 const GITHUB_REQUEST_TIMEOUT_MS = 10_000;
-const FILES_PAGE_SIZE = 50;
-const FILES_MAX_PAGES = 60;
-const MAX_PR_FILES = FILES_PAGE_SIZE * FILES_MAX_PAGES;
 const FILE_INDEX_TTL_MS = 2 * 60_000;
 const FILE_INDEX_MAX_ENTRIES = 4;
 
@@ -222,7 +220,7 @@ async function buildFileIndex(
   for (let page = 1; page <= FILES_MAX_PAGES; page += 1) {
     const pageResult = await readFilePage(target, page);
     for (const file of pageResult.files) {
-      if (summaries.length >= MAX_PR_FILES) {
+      if (summaries.length >= FILES_MAX_LISTED) {
         return { index: { pathToPage, summaries, truncated: true }, match };
       }
       pathToPage.set(file.filename, page);

@@ -2453,7 +2453,6 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     }),
 
   listHostedWorkspaceRepositories: organizationMemberProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.hostedRepositoriesRead })
     .input(baseListHostedWorkspaceRepositoriesNextSchema)
     .output(baseListHostedWorkspaceRepositoriesNextOutputSchema)
     .query(({ ctx, input }) =>

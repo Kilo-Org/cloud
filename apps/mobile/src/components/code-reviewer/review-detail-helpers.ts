@@ -3,6 +3,7 @@
 
 import {
   classifyCodeReviewCancellation,
+  CODE_REVIEW_DISPATCH_SERVICE_UNAVAILABLE_MESSAGE,
   type CodeReviewCancellationCause,
   isCodeReviewActionRequiredReason,
   isInFlightReviewStatus,
@@ -58,11 +59,7 @@ export function reviewFailureCopy(
   if (isCodeReviewActionRequiredReason(terminalReason)) {
     return { message: t(ACTION_REQUIRED_KEYS[terminalReason].description), namesRecovery: true };
   }
-  if (
-    errorMessage ===
-    'Dispatch failed: could not reach the code review service. ' +
-      'It may be offline — retry the review once it is running.'
-  ) {
+  if (errorMessage === CODE_REVIEW_DISPATCH_SERVICE_UNAVAILABLE_MESSAGE) {
     return { message: t('codeReviewer.reviewDetail.serviceUnavailable'), namesRecovery: true };
   }
   return { message: t('codeReviewer.reviewDetail.reviewFailed'), namesRecovery: false };

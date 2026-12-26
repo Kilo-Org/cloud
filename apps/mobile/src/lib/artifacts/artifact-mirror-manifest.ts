@@ -1,7 +1,7 @@
 import * as z from 'zod';
 
 import { extensionForMime } from '@/components/agents/tool-card-image-cache';
-import { truncateUtf8, utf8ByteLength } from '@/lib/utf8-utils';
+import { truncateFilenameUtf8, truncateUtf8, utf8ByteLength } from '@/lib/utf8-utils';
 
 /**
  * The mirror's index.
@@ -326,22 +326,5 @@ function isUnnameableCodePoint(codePoint: number): boolean {
 }
 
 function boundArtifactDisplayName(name: string): string {
-  if (utf8ByteLength(name) <= MAX_ARTIFACT_DISPLAY_NAME_BYTES) {
-    return name;
-  }
-
-  const extensionStart = name.lastIndexOf('.');
-  if (extensionStart > 0 && extensionStart < name.length - 1) {
-    const extension = name.slice(extensionStart);
-    const extensionBytes = utf8ByteLength(extension);
-    if (extensionBytes < MAX_ARTIFACT_DISPLAY_NAME_BYTES) {
-      const stem = name.slice(0, extensionStart);
-      const truncatedStem = truncateUtf8(stem, MAX_ARTIFACT_DISPLAY_NAME_BYTES - extensionBytes);
-      if (truncatedStem.length > 0) {
-        return `${truncatedStem}${extension}`;
-      }
-    }
-  }
-
-  return truncateUtf8(name, MAX_ARTIFACT_DISPLAY_NAME_BYTES);
+  return truncateFilenameUtf8(name, MAX_ARTIFACT_DISPLAY_NAME_BYTES);
 }

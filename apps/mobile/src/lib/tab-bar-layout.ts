@@ -1,6 +1,7 @@
 import { i18n } from '@/i18n';
 import { segmentsBeneathFormSheet } from '@/lib/form-sheet-routes';
 import { formatNumber } from '@/lib/format';
+import { JOINED_SCRIPT, RTL_SCRIPT } from '@/lib/script-ranges';
 
 const TAB_BAR_BASE_HEIGHT = 50;
 const ANDROID_TAB_BAR_EXTRA_PADDING = 4;
@@ -52,26 +53,6 @@ const FULL_WIDTH_ADVANCE_EM = 1;
  * truncation, and never leaves a clipped label on screen.
  */
 const RTL_SCRIPT_ADVANCE_EM = 0.55;
-/**
- * The right-to-left script blocks whose glyphs take the fallback advance: the
- * Hebrew block and its presentation forms, then Arabic, Arabic Supplement,
- * Arabic Extended-B, Arabic Extended-A, and the Arabic Presentation Forms-A and
- * -B. Mirrors `RTL_SCRIPT` in `rtl-text.ts` — the class `hasRtlScript` uses to
- * drop the mono family, so the measure and the renderer agree on which copy is
- * proportional. Inlined because that module imports react-native, which this
- * node-side module must not (`tab-bar-layout.test.ts` runs untransformed).
- */
-const RTL_SCRIPT =
-  /[\u0590-\u05FF\uFB1D-\uFB4F\u0600-\u06FF\u0750-\u077F\u0870-\u089F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
-/**
- * The joined script blocks whose glyphs also take the fallback advance: the
- * Brahmic blocks (Devanagari through Sinhala), Thai and Lao, Myanmar, Khmer.
- * Mirrors `JOINED_SCRIPT` in `rtl-text.ts` — the class `containsJoinedScript`
- * uses to drop the mono family, so the measure and the renderer agree on which
- * copy is proportional. Inlined for the same reason as `RTL_SCRIPT`.
- */
-const JOINED_SCRIPT =
-  /[\u0600-\u06FF\u0750-\u077F\u0870-\u089F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF\u0900-\u0DFF\u0E00-\u0EFF\u1000-\u109F\u1780-\u17FF]/;
 /**
  * react-navigation's vertical tab item (`tabVerticalUiKit: { padding: 5 }` in
  * `BottomTabItem`), so a tab's label box is `tabWidth - 10`.

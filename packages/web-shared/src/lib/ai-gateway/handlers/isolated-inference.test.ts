@@ -196,4 +196,31 @@ describe('readIsolatedInferenceBody top-level cache_control', () => {
     expect(first.tools?.[0]).toHaveProperty('cache_control', expectedToolCacheControl);
     expect(second.tools).toEqual(first.tools);
   });
+
+  test('drops top-level cache_control when system already carries a breakpoint', async () => {
+    const systemBreakpoint = { type: 'ephemeral', ttl: '5m' };
+    const parsed = await readIsolatedInferenceBody(
+      new Request('https://example.test/api/v1/isolated/messages', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: ISOLATED_INFERENCE_MODEL,
+          max_tokens: 1024,
+          system: [{ type: 'text', text: 'Stable system prefix', cache_control: systemBreakpoint }],
+          messages: [{ role: 'user', content: 'hello' }],
+          cache_control: { type: 'ephemeral', ttl: '1h' },
+        }),
+      })
+    );
+
+    expect(parsed).not.toBeNull();
+    const request = asMessagesGatewayRequest(parsed);
+    addCacheBreakpoints(request);
+
+    expect(request.body).not.toHaveProperty('cache_control');
+    expect(request.body.system).toEqual([
+      { type: 'text', text: 'Stable system prefix', cache_control: systemBreakpoint },
+    ]);
+    expect(request.body.messages).toEqual([{ role: 'user', content: 'hello' }]);
+  });
 });

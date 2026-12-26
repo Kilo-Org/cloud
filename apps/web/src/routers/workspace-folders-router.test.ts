@@ -959,16 +959,22 @@ describe('workspaceFolders authorization', () => {
     });
   });
 
-  it('answers a caller abort on folder list as CLIENT_CLOSED_REQUEST', async () => {
+  it('answers a caller abort on folder list before reading authorization rows', async () => {
     await createFolder(null, 'Personal');
     const controller = new AbortController();
     const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
     controller.abort(abort);
-    const rejection = await signalCallerFor(controller.signal)
-      .list({ organizationId: null })
-      .catch(error => error);
-    expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
-    expect((rejection as { cause?: unknown }).cause).toBe(abort);
+    const selectSpy = jest.spyOn(db, 'select');
+    try {
+      const rejection = await signalCallerFor(controller.signal)
+        .list({ organizationId: null })
+        .catch(error => error);
+      expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+      expect((rejection as { cause?: unknown }).cause).toBe(abort);
+      expect(selectSpy).not.toHaveBeenCalled();
+    } finally {
+      selectSpy.mockRestore();
+    }
   });
 
   it.each([createDeletionInProgressBlockedReason(), createSoftDeletedBlockedReason()])(

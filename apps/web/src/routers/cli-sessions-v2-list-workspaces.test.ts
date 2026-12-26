@@ -1390,4 +1390,90 @@ describe('cliSessionsV2 caller cancellation', () => {
     expect((rejection as { cause?: unknown }).cause).toBe(abort);
     expect(triggerBatchReviewDecisionFetchIfNeeded).not.toHaveBeenCalled();
   });
+
+  it('stops an in-flight workspace list when the caller aborts and skips scheduled work', async () => {
+    const worktree = await insertWorkspace([
+      makeSession('ses_aborted_list_midflight', worktreeId()),
+    ]);
+    await insertPr(worktree, 'open');
+    await db
+      .update(github_branch_pull_requests)
+      .set({ review_decision_pending: true })
+      .where(eq(github_branch_pull_requests.git_url, GIT_URL));
+    const controller = new AbortController();
+    const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+    const originalExecute = db.execute.bind(db);
+    const selectSpy = jest.spyOn(db, 'select');
+    let abortedDuringRead = false;
+    let selectsAtAbort = 0;
+    const executeSpy = jest.spyOn(db, 'execute').mockImplementation((async (
+      query: Parameters<typeof db.execute>[0]
+    ) => {
+      const result = await originalExecute(query);
+      if (!abortedDuringRead) {
+        abortedDuringRead = true;
+        selectsAtAbort = selectSpy.mock.calls.length;
+        controller.abort(abort);
+      }
+      return result;
+    }) as typeof db.execute);
+    try {
+      const rejection = await sessionCaller(user, controller.signal)
+        .listWorkspaces({ organizationId: null })
+        .catch(error => error);
+      expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+      expect((rejection as { cause?: unknown }).cause).toBe(abort);
+      expect(abortedDuringRead).toBe(true);
+      expect(executeSpy).toHaveBeenCalledTimes(1);
+      expect(selectSpy.mock.calls.length).toBe(selectsAtAbort);
+      expect(triggerBatchReviewDecisionFetchIfNeeded).not.toHaveBeenCalled();
+    } finally {
+      selectSpy.mockRestore();
+      executeSpy.mockRestore();
+    }
+  });
+
+  it('stops an in-flight session list when the caller aborts and skips scheduled work', async () => {
+    const prUrl = `${GIT_URL}/pull/11`;
+    await db.insert(cli_sessions_v2).values([
+      makeSession('ses_aborted_session_list_midflight', null, {
+        platform: 'github',
+        pr_url: prUrl,
+        pr_number: 11,
+        pr_link_verified_at: RECENT,
+      }),
+    ]);
+    await db.insert(github_branch_pull_requests).values({
+      git_url: GIT_URL,
+      git_branch: 'feature/one',
+      owned_by_user_id: USER_ID,
+      pr_url: prUrl,
+      pr_number: 11,
+      pr_state: 'open',
+      pr_title: 'Pending list PR',
+      pr_head_sha: 'head-sha',
+      review_decision_pending: true,
+    });
+    const controller = new AbortController();
+    const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+    const originalSelect = db.select.bind(db);
+    const selectSpy = jest.spyOn(db, 'select').mockImplementation(((...args: unknown[]) => {
+      const query = (originalSelect as (...input: unknown[]) => unknown)(...args);
+      queueMicrotask(() => {
+        if (!controller.signal.aborted) controller.abort(abort);
+      });
+      return query;
+    }) as unknown as typeof db.select);
+    try {
+      const rejection = await sessionCaller(user, controller.signal)
+        .list({ organizationId: null, fetchReviewDecision: true })
+        .catch(error => error);
+      expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+      expect((rejection as { cause?: unknown }).cause).toBe(abort);
+      expect(selectSpy).toHaveBeenCalledTimes(1);
+      expect(triggerBatchReviewDecisionFetchIfNeeded).not.toHaveBeenCalled();
+    } finally {
+      selectSpy.mockRestore();
+    }
+  });
 });

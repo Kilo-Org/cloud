@@ -43,7 +43,11 @@ export async function PrefetchedCloudSidebar({
    */
   children?: ReactNode;
 }) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // Never schedule GC timers on this per-request client: they would retain query
+  // options and `queryFn` closures that capture the request auth after the response.
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
   const controller = new AbortController();
   const deadlineAt = Date.now() + SIDEBAR_PREFETCH_TIMEOUT_MS;
   const prefetch = prefetchSidebar(queryClient, scope, deadlineAt, controller.signal).catch(
@@ -102,20 +106,27 @@ async function prefetchSidebar(
       trpc: { abortOnUnmount: true },
     }
   );
-  await Promise.all([
-    queryClient.query({
-      ...listOptions,
-      queryKey: sidebarUserQueryKey(listOptions.queryKey, userId),
-    }),
-    queryClient.query({
-      ...foldersOptions,
-      queryKey: workspaceFoldersQueryKey(foldersOptions.queryKey, userId),
-    }),
-    queryClient
-      .fetchInfiniteQuery({
-        ...workspacesOptions,
-        queryKey: sidebarUserQueryKey(workspacesOptions.queryKey, userId),
-      })
-      .catch(() => undefined),
-  ]);
+  try {
+    await Promise.all([
+      queryClient.query({
+        ...listOptions,
+        queryKey: sidebarUserQueryKey(listOptions.queryKey, userId),
+      }),
+      queryClient.query({
+        ...foldersOptions,
+        queryKey: workspaceFoldersQueryKey(foldersOptions.queryKey, userId),
+      }),
+      queryClient
+        .fetchInfiniteQuery({
+          ...workspacesOptions,
+          queryKey: sidebarUserQueryKey(workspacesOptions.queryKey, userId),
+        })
+        .catch(() => undefined),
+    ]);
+  } catch (error) {
+    // A failed query must not leave its siblings running and holding the request
+    // context after the component dehydrates and returns.
+    await queryClient.cancelQueries();
+    throw error;
+  }
 }

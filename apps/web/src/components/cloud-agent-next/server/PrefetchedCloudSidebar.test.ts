@@ -1,5 +1,6 @@
 import React from 'react';
 import { QueryClient, hydrate } from '@tanstack/react-query';
+import type * as ReactQuery from '@tanstack/react-query';
 import { PrefetchedCloudSidebar } from './PrefetchedCloudSidebar';
 
 Object.assign(globalThis, { React });
@@ -33,6 +34,19 @@ const mockFoldersOptions = jest.fn((input: unknown, options?: TrpcQueryOptions) 
   },
 }));
 const mockCaptureException = jest.fn();
+const mockQueryClientOptions: unknown[] = [];
+jest.mock('@tanstack/react-query', () => {
+  const actual = jest.requireActual<typeof ReactQuery>('@tanstack/react-query');
+  return {
+    ...actual,
+    QueryClient: class extends actual.QueryClient {
+      constructor(options?: ConstructorParameters<typeof actual.QueryClient>[0]) {
+        super(options);
+        mockQueryClientOptions.push(options);
+      }
+    },
+  };
+});
 jest.mock('@sentry/nextjs', () => ({
   captureException: (...args: unknown[]) => mockCaptureException(...args),
 }));
@@ -62,6 +76,7 @@ const scope = {
 beforeEach(() => {
   jest.useFakeTimers();
   jest.clearAllMocks();
+  mockQueryClientOptions.length = 0;
   mockCreateTRPCContext.mockImplementation(async () => ({}));
   mockList.mockResolvedValue({ cliSessions: [] });
   mockWorkspaces.mockResolvedValue({
@@ -126,6 +141,13 @@ it('falls back to context auth when no resolved auth is supplied', async () => {
   expect(mockCreateTRPCContext).toHaveBeenCalledWith(undefined);
 });
 
+it('disables query cache GC timers on the per-request client', async () => {
+  await PrefetchedCloudSidebar(scope);
+  expect(mockQueryClientOptions).toContainEqual({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
+});
+
 it('asks the tRPC adapter to forward query abort signals', async () => {
   await PrefetchedCloudSidebar(scope);
   expect(mockFoldersOptions).toHaveBeenCalledWith(
@@ -150,6 +172,32 @@ it('keeps sibling prefetch results when workspace summaries fail', async () => {
   expect(mockDetails).not.toHaveBeenCalled();
   expect(mockCaptureException).not.toHaveBeenCalled();
   client.clear();
+});
+
+it('cancels pending sibling queries when one fails before the deadline', async () => {
+  const listFailure = Promise.withResolvers<unknown>();
+  const pendingWorkspaces = Promise.withResolvers<unknown>();
+  let workspaceSignal: AbortSignal | undefined;
+  mockList.mockImplementation(() => listFailure.promise);
+  mockWorkspaces.mockImplementation(async (_input, signal) => {
+    workspaceSignal = signal;
+    return pendingWorkspaces.promise;
+  });
+  const promise = PrefetchedCloudSidebar(scope);
+  await flushTicks();
+  expect(workspaceSignal).toBeInstanceOf(AbortSignal);
+  const error = new Error('List unavailable');
+  listFailure.reject(error);
+  const page = await promise;
+  expect(workspaceSignal?.aborted).toBe(true);
+  expect(mockCaptureException).toHaveBeenCalledWith(error);
+  const client = new QueryClient();
+  hydrate(client, page.props.state);
+  expect(client.getQueryData(['folders', { userId: scope.userId }])).toEqual({ folders: [] });
+  expect(client.getQueryData(['workspaces', { userId: scope.userId }])).toBeUndefined();
+  client.clear();
+  pendingWorkspaces.resolve({ workspaces: [] });
+  await flushTicks();
 });
 
 it('reports a list failure before the deadline', async () => {

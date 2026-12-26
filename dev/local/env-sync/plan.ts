@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import {
   exportLocalTargetVars,
   loadManifest,
+  readWranglerVars,
   type LocalEnvEntry,
 } from '../../../packages/env-config/src/index';
 import { localWorkers } from '../auth/worker';
@@ -146,18 +147,6 @@ function isJsonObject(value: unknown): value is JsonObject {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function readWranglerConfig(repoRoot: string, workerDir: string): JsonObject | undefined {
-  const wranglerPath = path.join(repoRoot, workerDir, 'wrangler.jsonc');
-  if (!fs.existsSync(wranglerPath)) return undefined;
-
-  try {
-    const config = parseJsonc(fs.readFileSync(wranglerPath, 'utf-8'));
-    return isJsonObject(config) ? config : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 function getWranglerEnvConfig(
   config: JsonObject,
   envName: string | undefined
@@ -207,22 +196,17 @@ function getWranglerSection(config: JsonObject, envName: string | undefined, key
 }
 
 function extractWranglerVars(repoRoot: string, workerDir: string): Map<string, string> {
-  const config = readWranglerConfig(repoRoot, workerDir);
-  if (!config) return new Map();
+  const wranglerPath = path.join(repoRoot, workerDir, 'wrangler.jsonc');
+  if (!fs.existsSync(wranglerPath)) return new Map();
 
-  const envName = detectWranglerEnv(repoRoot, workerDir);
-  const varsSection = getWranglerSection(config, envName, 'vars');
-  if (!isJsonObject(varsSection)) return new Map();
-
-  const vars = new Map<string, string>();
-  for (const [key, value] of Object.entries(varsSection)) {
-    if (typeof value === 'string') {
-      vars.set(key, value);
-    } else if (typeof value === 'number' || typeof value === 'boolean') {
-      vars.set(key, String(value));
-    }
+  try {
+    const envName = detectWranglerEnv(repoRoot, workerDir);
+    return readWranglerVars(fs.readFileSync(wranglerPath, 'utf-8'), envName, {
+      fallbackToTopLevel: true,
+    });
+  } catch {
+    return new Map();
   }
-  return vars;
 }
 
 /**
@@ -406,6 +390,7 @@ function listLocalStoreSecrets(repoRoot: string, workerDir: string, storeId: str
   const result = spawnSync('pnpm', ['wrangler', 'secrets-store', 'secret', 'list', storeId], {
     cwd: path.join(repoRoot, workerDir),
     encoding: 'utf-8',
+    env: process.env,
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   return result.status === 0 ? result.stdout : '';
@@ -423,6 +408,7 @@ async function listLocalStoreSecretsAsync(
       {
         cwd: path.join(repoRoot, workerDir),
         encoding: 'utf-8',
+        env: process.env,
       }
     );
     return stdout;

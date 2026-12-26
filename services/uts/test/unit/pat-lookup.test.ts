@@ -1243,4 +1243,77 @@ describe('the credential hash lookup', () => {
       warn.mockRestore();
     }
   });
+
+  it('reuses primary_email from the PAT lookup row without a second account query', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const queries: Array<{ text: string; values: unknown[] }> = [];
+    const databaseRow = {
+      pat_id: '00000000-0000-4000-8000-000000000002',
+      account_id: 'oauth/pat-lookup',
+      audience: 'kilo-gateway',
+      scope: 'kilo-gateway:inference',
+      scopes: ['kilo-gateway:inference'],
+      org_id: null,
+      sso_organization_id: null,
+      sso_connection_id: null,
+      expires_at: new Date(Date.now() + 86_400_000),
+      primary_email: 'alice@corp.example',
+    };
+    pgMock.state.query = async (_client, input) => {
+      queries.push(input as { text: string; values: unknown[] });
+      return { command: 'SELECT', rowCount: 1, rows: [databaseRow] };
+    };
+    const sso: SsoAuthority = async () => liveSso();
+    try {
+      const observeCollector = waitUntilCollector();
+      const observeEmailLookup = vi.fn(async () => 'fallback@corp.example');
+      const observed = await lookupPatHash(
+        HASH,
+        identityStorePatLookup('unused', observeCollector.context),
+        4,
+        lookupLimiter(),
+        Date.now(),
+        'target',
+        sso,
+        { personalDomainSsoMode: 'observe', primaryEmailLookup: observeEmailLookup }
+      );
+      expect(observed.status).toBe('found');
+      expect(observeEmailLookup).not.toHaveBeenCalled();
+      expect(queries).toEqual([
+        expect.objectContaining({ text: expect.stringContaining('uts.lookup_pat_v4($1)') }),
+      ]);
+      await Promise.all(observeCollector.promises);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_mismatch',
+        flow: 'pat_lookup',
+        mode: 'observe',
+      });
+
+      warn.mockClear();
+      queries.length = 0;
+      const enforceCollector = waitUntilCollector();
+      const enforceEmailLookup = vi.fn(async () => 'alice@corp.example');
+      const enforced = await lookupPatHash(
+        HASH,
+        identityStorePatLookup('unused', enforceCollector.context),
+        4,
+        lookupLimiter(),
+        Date.now(),
+        'target',
+        sso,
+        { personalDomainSsoMode: 'enforce', primaryEmailLookup: enforceEmailLookup }
+      );
+      expect(enforced).toEqual({ status: 'not_found' });
+      expect(enforceEmailLookup).not.toHaveBeenCalled();
+      expect(queries).toHaveLength(1);
+      await Promise.all(enforceCollector.promises);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_mismatch',
+        flow: 'pat_lookup',
+        mode: 'enforce',
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });

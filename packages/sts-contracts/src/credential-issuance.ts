@@ -231,42 +231,38 @@ function credentialIssuanceReceiptFields<A extends z.ZodType, I extends z.ZodTyp
   };
 }
 
-function webCredentialIssuanceReceiptSchema(environment?: CredentialIssuanceEnvironment) {
-  return AuditEventSchema.extend(
-    credentialIssuanceReceiptFields({
-      environment,
-      actorId: z.literal('web'),
-      attributes: WebCredentialIssuanceLabelsSchema,
-    })
-  ).refine(
-    receipt =>
-      receipt.data.activityId === credentialIssuanceActivityId(receipt.data.attributes.change),
-    {
-      message: 'a creation is activity 1 and a validity extension is activity 3',
-    }
+function credentialIssuanceReceiptSchemaFor<
+  A extends z.ZodType<{ change: 'created' | 'validity_extended' }>,
+  I extends z.ZodType,
+>(input: { environment: CredentialIssuanceEnvironment | undefined; actorId: I; attributes: A }) {
+  return AuditEventSchema.extend(credentialIssuanceReceiptFields(input)).refine(
+    receipt => {
+      const data = receipt.data as {
+        activityId: number;
+        attributes: { change: 'created' | 'validity_extended' };
+      };
+      return data.activityId === credentialIssuanceActivityId(data.attributes.change);
+    },
+    { message: 'a creation is activity 1 and a validity extension is activity 3' }
   );
 }
 
-const WebCredentialIssuanceReceiptSchema = webCredentialIssuanceReceiptSchema();
+const WebCredentialIssuanceReceiptSchema = credentialIssuanceReceiptSchemaFor({
+  environment: undefined,
+  actorId: z.literal('web'),
+  attributes: WebCredentialIssuanceLabelsSchema,
+});
 
 /** Builds and validates one UTS receipt against the shared labels and envelope contract. */
 export function utsCredentialIssuanceReceiptSchema(input: {
   isKnownScope: (scope: string) => boolean;
   environment?: CredentialIssuanceEnvironment;
 }) {
-  return AuditEventSchema.extend(
-    credentialIssuanceReceiptFields({
-      environment: input.environment,
-      actorId: z.literal('uts'),
-      attributes: utsCredentialIssuanceLabelsSchema(input.isKnownScope),
-    })
-  ).refine(
-    receipt =>
-      receipt.data.activityId === credentialIssuanceActivityId(receipt.data.attributes.change),
-    {
-      message: 'a creation is activity 1 and a validity extension is activity 3',
-    }
-  );
+  return credentialIssuanceReceiptSchemaFor({
+    environment: input.environment,
+    actorId: z.literal('uts'),
+    attributes: utsCredentialIssuanceLabelsSchema(input.isKnownScope),
+  });
 }
 
 /** Validates either Web or UTS credential-issuance receipts for the audit relay. */
@@ -291,6 +287,27 @@ export function credentialIssuanceReceiptSchema(input: {
   );
 }
 
+function buildCredentialIssuanceReceipt(
+  input: { environment: CredentialIssuanceEnvironment; time: string; id: string },
+  labels: { producer: 'web' | 'uts'; change: 'created' | 'validity_extended' }
+) {
+  return {
+    specversion: '1.0',
+    id: input.id,
+    source: credentialIssuanceSource(input.environment),
+    type: CREDENTIAL_ISSUANCE_TYPE,
+    time: input.time,
+    datacontenttype: 'application/json',
+    data: {
+      classUid: 6003,
+      activityId: credentialIssuanceActivityId(labels.change),
+      outcome: 'success',
+      actor: { kind: 'system', id: labels.producer },
+      attributes: labels,
+    },
+  };
+}
+
 /**
  * Builds one validated Web receipt. The caller supplies the server-owned labels and the response
  * preparation time. The receipt `id` is independent of the credential, so a delivery retry reuses
@@ -303,21 +320,7 @@ export function webCredentialIssuanceReceipt(input: {
   id: string;
 }): AuditEvent {
   const labels = WebCredentialIssuanceLabelsSchema.parse(input.labels);
-  return WebCredentialIssuanceReceiptSchema.parse({
-    specversion: '1.0',
-    id: input.id,
-    source: credentialIssuanceSource(input.environment),
-    type: CREDENTIAL_ISSUANCE_TYPE,
-    time: input.time,
-    datacontenttype: 'application/json',
-    data: {
-      classUid: 6003,
-      activityId: credentialIssuanceActivityId(labels.change),
-      outcome: 'success',
-      actor: { kind: 'system', id: 'web' },
-      attributes: labels,
-    },
-  });
+  return WebCredentialIssuanceReceiptSchema.parse(buildCredentialIssuanceReceipt(input, labels));
 }
 
 /**
@@ -335,21 +338,7 @@ export function utsCredentialIssuanceReceipt(input: {
   const receipt = utsCredentialIssuanceReceiptSchema({
     isKnownScope: input.isKnownScope,
     environment: input.environment,
-  }).parse({
-    specversion: '1.0',
-    id: input.id,
-    source: credentialIssuanceSource(input.environment),
-    type: CREDENTIAL_ISSUANCE_TYPE,
-    time: input.time,
-    datacontenttype: 'application/json',
-    data: {
-      classUid: 6003,
-      activityId: credentialIssuanceActivityId(labels.change),
-      outcome: 'success',
-      actor: { kind: 'system', id: 'uts' },
-      attributes: labels,
-    },
-  });
+  }).parse(buildCredentialIssuanceReceipt(input, labels));
   const attributes: Record<string, string> = Object.fromEntries(
     Object.entries(receipt.data.attributes).filter(
       (entry): entry is [string, string] => entry[1] !== undefined

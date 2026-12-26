@@ -1,4 +1,5 @@
-import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, eq, sql, type SQL } from 'drizzle-orm';
+import { unblockedAccountSql } from '@kilocode/db';
 import { kilocode_users } from '@kilocode/db/schema';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
@@ -22,7 +23,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { evictBotInferenceTokens } from '@/lib/bot/inference-token-cache';
 export const ACCOUNT_BLOCK_BATCH_SIZE = 1000;
-export const unblockedUserCondition = sql`${isNull(kilocode_users.blocked_at)} AND ${isNull(kilocode_users.blocked_reason)}`;
+export const unblockedUserCondition = unblockedAccountSql();
 
 export type BlockUserParams = {
   kiloUserId: string;

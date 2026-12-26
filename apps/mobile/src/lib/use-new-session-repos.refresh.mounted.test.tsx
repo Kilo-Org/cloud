@@ -15,10 +15,14 @@ type QueryOptions = { queryKey: string[] };
 
 const world = vi.hoisted(() => ({
   query: vi.fn<(options: QueryOptions) => Promise<unknown>>(),
+  announceForAccessibility: vi.fn(),
   refresh: null as (() => Promise<void>) | null,
 }));
 
-vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }));
+vi.mock('react-native', () => ({
+  Platform: { OS: 'ios' },
+  AccessibilityInfo: { announceForAccessibility: world.announceForAccessibility },
+}));
 
 vi.mock('expo-router', () => ({
   useRouter: () => ({ push: vi.fn() }),
@@ -108,6 +112,7 @@ async function refreshRepositories(): Promise<void> {
 
 beforeEach(() => {
   vi.mocked(toast.error).mockClear();
+  world.announceForAccessibility.mockClear();
   world.query.mockReset();
 });
 
@@ -117,25 +122,36 @@ describe('useNewSessionRepos refreshReposForceFresh', () => {
     await refreshRepositories();
     expect(toast.error).toHaveBeenCalledTimes(1);
     expect(toast.error).toHaveBeenCalledWith(
+      i18n.t('agentChat.newSession.couldNotRefreshRepositories'),
+      undefined
+    );
+    expect(world.announceForAccessibility).toHaveBeenCalledTimes(1);
+    expect(world.announceForAccessibility).toHaveBeenCalledWith(
       i18n.t('agentChat.newSession.couldNotRefreshRepositories')
     );
   });
 
-  it('shows the toast when only GitHub fails', async () => {
+  it('shows and announces the toast when only GitHub fails', async () => {
     failProviders({ github: new Error('network') });
     await refreshRepositories();
     expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(world.announceForAccessibility).toHaveBeenCalledTimes(1);
+    expect(world.announceForAccessibility).toHaveBeenCalledWith(
+      i18n.t('agentChat.newSession.couldNotRefreshRepositories')
+    );
   });
 
-  it('shows no toast when the refresh failed because the session ended', async () => {
+  it('shows no toast or announcement when the refresh failed because the session ended', async () => {
     failProviders({ github: sessionEnded, gitlab: sessionEnded });
     await refreshRepositories();
     expect(toast.error).not.toHaveBeenCalled();
+    expect(world.announceForAccessibility).not.toHaveBeenCalled();
   });
 
-  it('shows no toast when every provider refreshes', async () => {
+  it('shows no toast or announcement when every provider refreshes', async () => {
     failProviders({});
     await refreshRepositories();
     expect(toast.error).not.toHaveBeenCalled();
+    expect(world.announceForAccessibility).not.toHaveBeenCalled();
   });
 });

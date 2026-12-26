@@ -9,6 +9,9 @@ const PUNYCODE_INITIAL_BIAS = 72;
 const PUNYCODE_INITIAL_N = 128;
 const PUNYCODE_MAX_INT = 2_147_483_647;
 
+const MAX_DNS_LABEL_LENGTH = 63;
+const MAX_DNS_HOSTNAME_LENGTH = 253;
+
 const ASCII_LABEL_PATTERN = /^[a-z0-9_-]+$/;
 const ASCII_LABEL_CHARACTER_PATTERN = /^[a-z0-9_-]$/;
 const DEFAULT_IGNORABLE_CODEPOINT = /\p{Default_Ignorable_Code_Point}/u;
@@ -302,7 +305,7 @@ function parseIpv6Tail(token: string): number[] | null {
   return [high * 256 + low, highLow * 256 + lowLow];
 }
 
-function parseIpv6Segment(segment: string): number[] | null {
+function parseIpv6Segment(segment: string, allowIpv4Tail: boolean): number[] | null {
   if (segment === '') {
     return [];
   }
@@ -314,7 +317,7 @@ function parseIpv6Segment(segment: string): number[] | null {
       return null;
     }
     if (token.includes('.')) {
-      if (index !== tokens.length - 1) {
+      if (!allowIpv4Tail || index !== tokens.length - 1) {
         return null;
       }
       const tail = parseIpv6Tail(token);
@@ -383,8 +386,10 @@ function canonicalizeIpv6Hostname(hostname: string): string | null {
   if (compressed.length > 2) {
     return null;
   }
-  const left = parseIpv6Segment(compressed[0] ?? '');
-  const right = compressed.length === 2 ? parseIpv6Segment(compressed[1] ?? '') : [];
+  // An embedded IPv4 address can only terminate the address, never appear
+  // before `::` or a further IPv6 group.
+  const left = parseIpv6Segment(compressed[0] ?? '', compressed.length === 1);
+  const right = compressed.length === 2 ? parseIpv6Segment(compressed[1] ?? '', true) : [];
   if (left === null || right === null) {
     return null;
   }
@@ -505,9 +510,16 @@ function mapHostname(hostname: string): string | null {
   if (normalized === '') {
     return null;
   }
+  let codePointCount = 0;
   for (const character of normalized) {
     const codePoint = character.codePointAt(0);
     if (codePoint === undefined) {
+      return null;
+    }
+    // One extra code point allows a trailing root dot, which is dropped before
+    // the canonical hostname is checked against the DNS length limit.
+    codePointCount += 1;
+    if (codePointCount > MAX_DNS_HOSTNAME_LENGTH + 1) {
       return null;
     }
     if (codePoint < 0x80) {
@@ -523,6 +535,9 @@ function mapHostname(hostname: string): string | null {
 
 /** Validates and restores the canonical ASCII form of one `xn--` A-label. */
 function validatePunycodeLabel(label: string): string | null {
+  if (label.length > MAX_DNS_LABEL_LENGTH) {
+    return null;
+  }
   const body = label.slice(4);
   const decoded = decodePunycodeLabel(body);
   if (decoded === null || decoded === '' || isAsciiLabel(decoded)) {
@@ -553,7 +568,7 @@ function canonicalizeRegisteredLabel(label: string): string | null {
     return null;
   }
   if (isAsciiLabel(label)) {
-    if (!ASCII_LABEL_PATTERN.test(label)) {
+    if (label.length > MAX_DNS_LABEL_LENGTH || !ASCII_LABEL_PATTERN.test(label)) {
       return null;
     }
     return label.startsWith('xn--') ? validatePunycodeLabel(label) : label;
@@ -561,13 +576,22 @@ function canonicalizeRegisteredLabel(label: string): string | null {
   if (LEADING_COMBINING_MARK_PATTERN.test(label)) {
     return null;
   }
+  let codePointCount = 0;
   for (const character of label) {
+    codePointCount += 1;
+    if (codePointCount > MAX_DNS_LABEL_LENGTH) {
+      return null;
+    }
     if (!isAllowedLabelCharacter(character)) {
       return null;
     }
   }
   const encoded = encodePunycodeLabel(label);
-  return encoded === null ? null : `xn--${encoded}`;
+  if (encoded === null) {
+    return null;
+  }
+  const canonical = `xn--${encoded}`;
+  return canonical.length > MAX_DNS_LABEL_LENGTH ? null : canonical;
 }
 
 function canonicalizeRegisteredHostname(hostname: string): string | null {
@@ -578,7 +602,16 @@ function canonicalizeRegisteredHostname(hostname: string): string | null {
   if (hostnameEndsInNumber(mapped)) {
     return formatIpv4Hostname(mapped);
   }
-  const labels = mapped.split('.');
+  // A trailing root dot is valid FQDN spelling; drop one empty trailing label
+  // so it keys the same endpoint as the dotted-less hostname.
+  let registered = mapped;
+  if (registered.endsWith('.')) {
+    registered = registered.slice(0, -1);
+    if (registered === '') {
+      return null;
+    }
+  }
+  const labels = registered.split('.');
   const canonicalLabels: string[] = [];
   for (const label of labels) {
     const canonical = canonicalizeRegisteredLabel(label);
@@ -587,7 +620,8 @@ function canonicalizeRegisteredHostname(hostname: string): string | null {
     }
     canonicalLabels.push(canonical);
   }
-  return canonicalLabels.join('.');
+  const canonicalHostname = canonicalLabels.join('.');
+  return canonicalHostname.length > MAX_DNS_HOSTNAME_LENGTH ? null : canonicalHostname;
 }
 
 /**

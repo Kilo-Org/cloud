@@ -134,6 +134,41 @@ describe('formatLinkHost', () => {
   it('allows backslashes after the authority ends', () => {
     expect(formatLinkHost(String.raw`https://example.com/a\b?q=c\d#e\f`)).toBe('example.com');
   });
+
+  it('drops one trailing root dot but still rejects empty labels', () => {
+    expect(formatLinkHost('https://example.com./path')).toBe('example.com');
+    expect(formatLinkHost('https://example.com\u3002/path')).toBe('example.com');
+    expect(formatLinkHost('https://example.com../path')).toBeNull();
+  });
+
+  it('maps Greek capital sigma as UTS #46 instead of JS final sigma', () => {
+    expect(formatLinkHost('https://example.\u039F\u03A3/path')).toBe('example.xn--0xai');
+    expect(formatLinkHost('https://example.\u03BF\u03C2/path')).toBe('example.xn--0xag');
+  });
+
+  const documentationIpv4 = ['192', '0', '2', '1'].join('.');
+
+  it.each([`https://[${documentationIpv4}::]/path`, `https://[${documentationIpv4}::1]/path`])(
+    'rejects an embedded IPv4 address before :: in %s',
+    href => {
+      expect(formatLinkHost(href)).toBeNull();
+    }
+  );
+
+  it('accepts an embedded IPv4 address only as the final IPv6 tail', () => {
+    expect(formatLinkHost(`https://[::ffff:${documentationIpv4}]/path`)).toBe('[::ffff:c000:201]');
+    expect(formatLinkHost(`https://[::${documentationIpv4}]/path`)).toBe('[::c000:201]');
+  });
+
+  it('rejects DNS labels longer than 63 bytes and hosts longer than 253 bytes', () => {
+    const label63 = 'a'.repeat(63);
+    const maxHostname = [label63, label63, label63, 'a'.repeat(61)].join('.');
+    expect(formatLinkHost(`https://${label63}.com/path`)).toBe(`${label63}.com`);
+    expect(formatLinkHost(`https://${maxHostname}/path`)).toBe(maxHostname);
+    expect(formatLinkHost(`https://${maxHostname}a/path`)).toBeNull();
+    expect(formatLinkHost(`https://${'a'.repeat(64)}.com/path`)).toBeNull();
+    expect(formatLinkHost(`https://${'ü'.repeat(58)}.com/path`)).toBeNull();
+  });
 });
 
 describe('confirmAndOpenMarkdownLink', () => {

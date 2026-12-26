@@ -509,13 +509,20 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
   /**
    * When a stored terminal review becomes eligible for cleanup. Deriving the deadline from
    * the persisted completion time keeps an alarm retry from deleting the review early when
-   * scheduling the cleanup alarm failed.
+   * scheduling the cleanup alarm failed. A missing or unparseable `completedAt` falls back
+   * to the required `updatedAt`; if neither parses, the review is treated as already due so
+   * credentials are not retained indefinitely.
    */
-  private static cleanupDueAt(state: Pick<CodeReview, 'completedAt'>): number {
-    const completedAtMs = state.completedAt ? Date.parse(state.completedAt) : Number.NaN;
-    return Number.isFinite(completedAtMs)
-      ? completedAtMs + CodeReviewOrchestrator.CLEANUP_DELAY_MS
-      : Date.now() + CodeReviewOrchestrator.CLEANUP_DELAY_MS;
+  private static cleanupDueAt(state: Pick<CodeReview, 'completedAt' | 'updatedAt'>): number {
+    const timestamps = [state.completedAt, state.updatedAt];
+    for (const timestamp of timestamps) {
+      if (!timestamp) continue;
+      const timestampMs = Date.parse(timestamp);
+      if (Number.isFinite(timestampMs)) {
+        return timestampMs + CodeReviewOrchestrator.CLEANUP_DELAY_MS;
+      }
+    }
+    return 0;
   }
 
   /** Default delay before a queued review starts on its durable alarm. */

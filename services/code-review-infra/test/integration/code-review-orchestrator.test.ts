@@ -4414,6 +4414,57 @@ describe('CodeReviewOrchestrator recovery', () => {
     }
   });
 
+  it('terminal cleanup alarm derives the deadline from updatedAt when completedAt is missing', async () => {
+    const stub = getReviewStub();
+    const updatedAt = new Date(Date.now() - 60_000).toISOString();
+
+    await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+      await state.storage.put(
+        'state',
+        codeReview({
+          status: 'failed',
+          updatedAt,
+        })
+      );
+      await state.storage.setAlarm(Date.now() + 60_000);
+    });
+
+    const ran = await runDurableObjectAlarm(stub);
+
+    expect(ran).toBe(true);
+    await expect(storedReview(stub)).resolves.toMatchObject({ status: 'failed' });
+    const alarm = await storedAlarm(stub);
+    expect(alarm).toBe(Date.parse(updatedAt) + 7 * 24 * 60 * 60 * 1000);
+  });
+
+  it('terminal cleanup alarm cleans up immediately when no timestamp parses', async () => {
+    const stub = getReviewStub();
+
+    await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+      await state.storage.put(
+        'state',
+        codeReview({
+          status: 'completed',
+          completedAt: 'not-a-date',
+          updatedAt: 'also-not-a-date',
+        })
+      );
+      await state.storage.setAlarm(Date.now() + 60_000);
+    });
+
+    const ran = await runDurableObjectAlarm(stub);
+
+    expect(ran).toBe(true);
+    const stored = await runInDurableObject(
+      stub,
+      async (_instance: CodeReviewOrchestrator, state) => ({
+        keys: [...(await state.storage.list()).keys()],
+        alarm: await state.storage.getAlarm(),
+      })
+    );
+    expect(stored).toEqual({ keys: [], alarm: null });
+  });
+
   it('terminal cleanup alarm deletes storage and the warm cache', async () => {
     const stub = getReviewStub();
 

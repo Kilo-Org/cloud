@@ -164,6 +164,12 @@ describe('filter state helpers', () => {
     expect(hasActiveUsageFilters(cleared)).toBe(false);
     expect(cleared).not.toBe(EMPTY_USAGE_FILTERS);
   });
+
+  it('reads include and exclude values from their own filter lists', () => {
+    const filters = filledFilters();
+    expect(filterValuesFor(filters, 'inferenceProvider', 'include')).toEqual(['bedrock']);
+    expect(filterValuesFor(filters, 'inferenceProvider', 'exclude')).toEqual(['openai']);
+  });
 });
 
 describe('usageFilterValueLabel', () => {

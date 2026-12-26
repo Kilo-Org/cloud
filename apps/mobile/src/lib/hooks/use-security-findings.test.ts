@@ -16,6 +16,7 @@ import type * as OperationKeyModule from '@/lib/operation-key';
 import type * as OrganizationsModule from '@kilocode/app-shared/organizations';
 import type * as ReactI18nextModule from 'react-i18next';
 import type * as SecurityAgentModule from '@kilocode/app-shared/security-agent';
+import type * as SecurityAgentCommandsModule from './use-security-agent-commands';
 import { INFINITE_QUERY_MAX_PAGES, isLaterInfinitePageError } from '@/lib/query/infinite-retention';
 import { i18n } from '@/i18n';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
@@ -82,9 +83,10 @@ vi.mock('@kilocode/app-shared/security-agent', async importOriginal => {
   };
 });
 
-vi.mock('@/lib/hooks/use-security-agent-commands', () => ({
-  trackSecurityAgentCommand: trackCommandMock,
-}));
+vi.mock('@/lib/hooks/use-security-agent-commands', async importOriginal => {
+  const actual = await importOriginal<typeof SecurityAgentCommandsModule>();
+  return { ...actual, trackSecurityAgentCommand: trackCommandMock };
+});
 
 vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: {

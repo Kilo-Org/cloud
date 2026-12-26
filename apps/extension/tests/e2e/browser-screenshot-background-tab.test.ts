@@ -378,9 +378,10 @@ const runBackgroundTabScreenshot = async ({
     // eslint-disable-next-line no-console -- the numbers are what this test measures
     console.warn(`${label} ${summary}`);
     expect(maskedFramePixel[3]).toBe(255);
-    // The forced screencast-frame path must serve most captures. A capture whose forced frame
-    // misses its bound falls back to the plain capture by design, so one such capture does not
-    // fail the spec; a build that lost the forced path serves none and does.
+    // The forced screencast-frame path must serve at least 80% of the captures.
+    // A build that lost the forced path serves none of them that way and fails here.
+    // This count tolerates a fallback to the plain capture.
+    // The freshness check above still fails when a fallback returns a stale frame.
     const forced = pathsAfter.forced - pathsBefore.forced;
     const plain = pathsAfter.plain - pathsBefore.plain;
     expect(forced + plain, summary).toBe(cycles);

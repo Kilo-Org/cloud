@@ -261,17 +261,13 @@ describe('UTS credential issuance receipts', () => {
     expect(schema.safeParse(web).success).toBe(true);
     expect(schema.safeParse(uts).success).toBe(true);
     expect(utsSchema.safeParse(uts).success).toBe(true);
-    expect(
-      schema.safeParse({
-        ...uts,
-        data: { ...uts.data, actor: { kind: 'system', id: 'web' } },
-      }).success
-    ).toBe(false);
-    expect(
-      schema.safeParse({
-        ...uts,
-        data: { ...uts.data, activityId: 3 },
-      }).success
-    ).toBe(false);
+    for (const data of [
+      { ...uts.data, actor: { kind: 'system', id: 'web' } },
+      { ...uts.data, activityId: 3 },
+    ]) {
+      expect(schema.safeParse({ ...uts, data }).error?.issues[0]?.message).toBe(
+        'a receipt must name its producer and activity for its change'
+      );
+    }
   });
 });

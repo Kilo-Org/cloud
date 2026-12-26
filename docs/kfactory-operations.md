@@ -7,17 +7,21 @@ Browser routes require a browser session; API paths require supported personal a
 check ownership separately from the Cloud permission. Do not record credentials, object URLs, caller
 keys or content.
 
-## Cut over with KFactory off
+## Rollout
 
-1. Leave `FACTORY_ENABLED` unset. If previously enabled, unset it and redeploy the current
-   release first. Verify the menu item is absent and a signed-in request to a known instruction
-   returns 404. Drain old deployments and prevent access through old deployment URLs.
-2. Use **Deploy to Production** for the shared Cloud migration and the new permission gate.
-   Wait for its database gate before promoting code. The admin-only `can_access_factory`
-   column defaults to false, including for Superadmins and former testers. Do not backfill
-   from historical records or promote anyone to enroll them.
-3. Verify the storage configuration below while the switch is still off. Re-authorize only
-   approved existing admins on the new release. Never enable an old grant reader.
+KFactory has no feature switch: on `kilocode-app` Production the viewer and owner-scoped
+personal API are enabled for any active platform admin holding the **KFactory access**
+permission, subject to storage availability. Access is controlled by the permission and
+authentication only. The admin-only `can_access_factory` column defaults to false, including
+for Superadmins and former testers. Do not backfill from historical records or promote anyone
+to enroll them.
+
+1. Apply pending KFactory migrations to the dedicated database before deploying a release that
+   needs them (see Dedicated storage).
+2. Use **Deploy to Production** for shared Cloud migrations and permission-gate changes. Wait
+   for its database gate before promoting code.
+3. Verify the storage configuration below, then authorize only approved admins on the new
+   release. Never enable an old grant reader.
 
 ## Dedicated storage
 
@@ -32,10 +36,11 @@ pnpm --filter web kfactory:migrate --apply
 ```
 
 The migrator uses its own lock and `factory_migrations` ledger. If another migration is running,
-wait for it to finish before retrying. Reapplying a completed migration is safe. Run the migration
-only inside the KFactory-off cutover window while `FACTORY_ENABLED` is unset or false and no KFactory
-runtime is writing: the transactional migrator builds indexes and validates check constraints on
-the existing historical `journal` and `instruction_versions` tables under table locks.
+wait for it to finish before retrying. Reapplying a completed migration is safe. Because KFactory
+is always enabled on confirmed Production, apply pending migrations before deploying a release
+that requires them, during a low-traffic period: the transactional migrator builds indexes and
+validates check constraints on the existing historical `journal` and `instruction_versions`
+tables under table locks.
 
 During provisioning or migration, have the database administrator apply these privileges in
 `factory`. The pin upsert needs column-level `UPDATE (version_id)` even for same-version retries.
@@ -140,14 +145,12 @@ a default store, or expose either store to Preview, Development, or the AI gatew
    **KFactory access**, then **Save permissions** and complete step-up. No database access is
    needed. Check the roster, attributed account note and `admin.permissions.set` audit event.
    The affected user must sign in again. Permission changes work even if KFactory storage is down.
-2. Only after rollout approval, set `FACTORY_ENABLED=true` in `kilocode-app` Production and
-   redeploy. Both `VERCEL_ENV` and `VERCEL_TARGET_ENV` must be `production`. This switch does
-   not launch work or alter GitHub access.
-3. With a permitted active admin, check the account menu and `/kfactory`. For an approved synthetic
-   ready version, check `/api/kfactory/instructions/<version-id>` from a browser session returns a
-   private, no-store attachment. Do not record credentials, object URLs or content. The page does
-   not create versions.
-4. Without permission, including as a Superadmin or former tester, verify the item is hidden and
+2. With a permitted active admin, check the account menu and `/kfactory`. Admission requires a
+   confirmed Production deployment (`VERCEL_ENV` and `VERCEL_TARGET_ENV` both `production`); there
+   is no environment switch. For an approved synthetic ready version, check
+   `/api/kfactory/instructions/<version-id>` from a browser session returns a private, no-store
+   attachment. Do not record credentials, object URLs or content. The page does not create versions.
+3. Without permission, including as a Superadmin or former tester, verify the item is hidden and
    direct page, API and download access is not found. Browser routes require a browser session;
    owner-scoped API paths accept browser sessions and personal bearer tokens bound to a verified
    active device session. Unmarked legacy bearer tokens, including organization KiloClaw runtime
@@ -163,8 +166,8 @@ a default store, or expose either store to Preview, Development, or the AI gatew
 
 `/kfactory` is the owner-scoped Production viewer for persisted KFactory work. It reuses
 `getKFactoryBrowserAccess` and the same owner-authorized reads as the API, and renders no create,
-edit, transition, dispatch or Cloud Agent controls. The account menu item stays hidden for denied,
-disabled or unavailable admission; direct links return a generic 404, unavailable retry state or
+edit, transition, dispatch or Cloud Agent controls. The account menu item stays hidden for denied or
+unavailable admission; direct links return a generic 404, unavailable retry state or
 scoped stale notice without revealing foreign content, object keys or provider URLs.
 
 Select a task or milestone in the explorer. **Documents** groups that scope's logical file paths into
@@ -183,8 +186,8 @@ authorization path.
 
 ## Owner-scoped personal API
 
-The KFactory API prefix is `/api/kfactory`. Every request rechecks the switch, the active unblocked
-platform admin's current `can_access_factory` permission on the primary and the resource owner.
+The KFactory API prefix is `/api/kfactory`. Every request rechecks the active unblocked platform
+admin's current `can_access_factory` permission on the primary and the resource owner.
 Cross-owner, foreign or legacy unowned content returns 404 without revealing metadata. Personal
 bearer admission requires a verified active device session; unmarked legacy bearer tokens are
 rejected because organization KiloClaw provisioning and other workload issuers produce the same
@@ -212,14 +215,14 @@ curl --fail --silent --show-error \
 
 ## Failure, rollback and cleanup
 
-If verification fails, unset `FACTORY_ENABLED` and redeploy before rolling back. Confirm denial
-and ordinary Cloud page health. Changing a Vercel setting alone does not change a deployed build.
-Apply `0011_milestone_documents_factory_api.sql` to the dedicated database before running any release
-with `FACTORY_ENABLED=true` (during the KFactory-off migration window). The migration adds
-`documents.milestone_id`, and document queries select or write it, so an older schema fails KFactory
-document routes with KFactory unavailable even when no milestone file is read or written.
-Once any milestone file exists, keep KFactory disabled on older releases: they interpret
-a null `unit_id` as task scope. Do not drop or rewrite the file scopes when rolling back.
+If verification fails, revoke the test permissions through **Manage** or roll back to the
+previous release, then confirm denial and ordinary Cloud page health. Apply
+`0011_milestone_documents_factory_api.sql` to the dedicated database before deploying any release
+that includes it. The migration adds `documents.milestone_id`, and document queries select or write
+it, so an older schema fails KFactory document routes with KFactory unavailable even when no
+milestone file is read or written. Once any milestone file exists, do not serve older releases
+that interpret a null `unit_id` as task scope. Do not drop or rewrite the file scopes when rolling
+back.
 Keep the additive migrations and stores intact. The workflow-defaults migration only adds the
 nullable `configuration_revisions.workflow` column with its JSON-object check constraint; it never
 rewrites existing revisions, leaves pre-extension rows `NULL`, and old releases ignore the column.
@@ -240,8 +243,8 @@ without changing existing task, document or journal rows; old releases ignore th
 revisions created with workflow defaults then behave as the legacy minimal default until the newer
 release is deployed again. Never drop the column, profile tables or rewrite revision history as part
 of rollback. Clear test permissions via **Manage** on the new release before reverting; an older
-release cannot clear the bit on demotion. Keep KFactory off until the corrected gate is deployed and
-approved accounts are reviewed again.
+release cannot clear the bit on demotion. Revoke test permissions via **Manage** until the
+corrected gate is deployed and approved accounts are reviewed again.
 
 An unavailable primary, missing runtime secret, failed storage probe or missing managed identity
 must not admit a request. Expect a hidden menu, a retry state or a failed download (503 for a
@@ -267,10 +270,9 @@ as part of rollback.
   deletion queue. Idempotency records retain only a canonical request hash and the committed
   response; they contain no raw request body and are never logged.
 - Cloud account deletion runs the `kfactory_data` deletion-queue step, which reads
-  `FACTORY_DATABASE_URL` even when `FACTORY_ENABLED` is off so accounts are still purged during
-  maintenance windows; missing configuration fails closed in production or when KFactory is
-  provisioned. The step deletes the owner's private Blob objects referenced by `content_versions`
-  and `instruction_versions` before calling `factory.erase_owner_data(text)` with the opaque Kilo
+  `FACTORY_DATABASE_URL` so accounts are purged; missing configuration fails closed in production
+  or when KFactory is provisioned. The step deletes the owner's private Blob objects referenced by
+  `content_versions` and `instruction_versions` before calling `factory.erase_owner_data(text)` with the opaque Kilo
   user ID. The `SECURITY DEFINER` function deletes the owner's rows across the `factory` schema in
   one transaction—profile bindings/publications/managed items, planning assertions, messages,
   artifacts, handoffs, context links, tasks/revisions/milestones/units/conditions/checklists,

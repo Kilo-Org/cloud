@@ -441,9 +441,11 @@ test('allowed account shows the KFactory navigation entry and opens the viewer',
   await expectOrdinaryCloudPage(page, kfactoryViewerPrimaryBaseUrl());
   await openAccountMenu(page, localOwner.email);
   await expect(page.getByRole('menuitem', { name: 'KFactory' })).toBeVisible();
+  await page.screenshot({ path: join(screenshotDir, 'desktop-allowed-account-menu.png') });
   await page.getByRole('menuitem', { name: 'KFactory' }).click();
   await expect(page).toHaveURL(/\/kfactory$/);
   await expect(page.getByRole('heading', { name: 'Tasks', exact: true })).toBeVisible();
+  await page.screenshot({ path: join(screenshotDir, 'desktop-viewer-empty-state.png') });
   await context.close();
 });
 
@@ -475,6 +477,7 @@ test('second owner cannot read another owner data through direct links', async (
   const bodyText = await page.locator('body').innerText();
   expect(bodyText).not.toContain(scenario.featureTaskV1.id);
   expect(bodyText).not.toContain(scenario.featureDocumentV1.id);
+  await page.screenshot({ path: join(screenshotDir, 'desktop-second-owner-denied.png') });
   await context.close();
 });
 
@@ -518,12 +521,14 @@ test('revoked permission hides navigation and denies direct links while ordinary
   await expect(page.locator('header')).toContainText('Profile');
   await openAccountMenu(page, localOwner.email);
   await expect(page.getByRole('menuitem', { name: 'KFactory' })).toHaveCount(0);
+  await page.screenshot({ path: join(screenshotDir, 'desktop-revoked-account-menu.png') });
   await page.keyboard.press('Escape');
 
   const denied = await page.goto(`${kfactoryViewerPrimaryBaseUrl()}/kfactory`, {
     waitUntil: 'domcontentloaded',
   });
   expect(denied?.status()).toBe(404);
+  await page.screenshot({ path: join(screenshotDir, 'desktop-revoked-direct-link.png') });
   const deniedTask = await page.goto(
     `${kfactoryViewerPrimaryBaseUrl()}/kfactory?task=${scenario.featureTaskV1.id}`,
     { waitUntil: 'domcontentloaded' }

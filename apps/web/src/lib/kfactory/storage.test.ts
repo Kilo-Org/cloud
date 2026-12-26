@@ -828,7 +828,6 @@ describe('KFactory storage with real PostgreSQL', () => {
   it('checks the Cloud primary on each browser request, never historical grants or session flags', async () => {
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
-      FACTORY_ENABLED: 'true',
       FACTORY_DATABASE_URL: databaseName,
     });
     jest.mocked(openKFactoryDatabase).mockReturnValue({ db, pool: db.$client });
@@ -874,7 +873,6 @@ describe('KFactory storage with real PostgreSQL', () => {
     const { store } = memoryStore();
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
-      FACTORY_ENABLED: 'true',
       FACTORY_DATABASE_URL: databaseName,
     });
     jest.mocked(openKFactoryDatabase).mockReturnValue({ db, pool: db.$client });
@@ -943,7 +941,6 @@ describe('KFactory storage with real PostgreSQL', () => {
     const { store } = memoryStore();
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
-      FACTORY_ENABLED: 'true',
       FACTORY_DATABASE_URL: databaseName,
     });
     jest.mocked(openKFactoryDatabase).mockReturnValue({ db, pool: db.$client });
@@ -993,11 +990,6 @@ describe('KFactory storage with real PostgreSQL', () => {
         .where(eq(kilocode_users.id, owner.id));
       const revoked = await download(ownerToken);
       expect(revoked.status).toBe(404);
-
-      process.env.FACTORY_ENABLED = 'false';
-      const disabled = await download(ownerToken);
-      expect(disabled.status).toBe(404);
-      process.env.FACTORY_ENABLED = 'true';
 
       jest.mocked(kfactoryBlobStore).mockRejectedValueOnce(new Error('missing OIDC'));
       const unavailable = await download(otherToken);
@@ -1748,7 +1740,6 @@ describe('KFactory storage with real PostgreSQL', () => {
     });
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
-      FACTORY_ENABLED: 'true',
       FACTORY_DATABASE_URL: databaseName,
     });
     jest.mocked(openKFactoryDatabase).mockReturnValue({ db, pool: db.$client });
@@ -2171,7 +2162,6 @@ describe('KFactory storage with real PostgreSQL', () => {
     const { store } = memoryStore();
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
-      FACTORY_ENABLED: 'true',
       FACTORY_DATABASE_URL: databaseName,
     });
     jest.mocked(openKFactoryDatabase).mockReturnValue({ db, pool: db.$client });
@@ -2665,7 +2655,6 @@ describe('KFactory storage with real PostgreSQL', () => {
     const { store } = memoryStore();
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
-      FACTORY_ENABLED: 'true',
       FACTORY_DATABASE_URL: databaseName,
     });
     jest.mocked(openKFactoryDatabase).mockReturnValue({ db, pool: db.$client });
@@ -3272,7 +3261,6 @@ describe('KFactory storage with real PostgreSQL', () => {
     const { store } = memoryStore();
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
-      FACTORY_ENABLED: 'true',
       FACTORY_DATABASE_URL: databaseName,
     });
     jest.mocked(openKFactoryDatabase).mockReturnValue({ db, pool: db.$client });
@@ -3442,7 +3430,6 @@ describe('KFactory storage with real PostgreSQL', () => {
     const { store } = memoryStore();
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
-      FACTORY_ENABLED: 'true',
       FACTORY_DATABASE_URL: databaseName,
     });
     jest.mocked(openKFactoryDatabase).mockReturnValue({ db, pool: db.$client });
@@ -3543,7 +3530,6 @@ describe('KFactory storage with real PostgreSQL', () => {
     const { store } = memoryStore();
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
-      FACTORY_ENABLED: 'true',
       FACTORY_DATABASE_URL: databaseName,
     });
     jest.mocked(openKFactoryDatabase).mockReturnValue({ db, pool: db.$client });
@@ -3893,7 +3879,6 @@ describe('KFactory storage with real PostgreSQL', () => {
     const { store } = memoryStore();
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
-      FACTORY_ENABLED: 'true',
       FACTORY_DATABASE_URL: databaseName,
     });
     jest.mocked(openKFactoryDatabase).mockReturnValue({ db, pool: db.$client });
@@ -4211,7 +4196,6 @@ describe('KFactory storage with real PostgreSQL', () => {
     });
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
-      FACTORY_ENABLED: 'true',
       FACTORY_DATABASE_URL: databaseName,
     });
     jest.mocked(openKFactoryDatabase).mockReturnValue({ db, pool: db.$client });
@@ -4646,7 +4630,6 @@ describe('KFactory storage with real PostgreSQL', () => {
     };
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
-      FACTORY_ENABLED: 'true',
       FACTORY_DATABASE_URL: databaseName,
     });
     jest.mocked(openKFactoryDatabase).mockReturnValue({ db, pool: db.$client });
@@ -5466,7 +5449,6 @@ describe('KFactory storage with real PostgreSQL', () => {
     const { store, objects } = memoryStore();
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
-      FACTORY_ENABLED: 'true',
       FACTORY_DATABASE_URL: databaseName,
     });
     jest.mocked(openKFactoryDatabase).mockReturnValue({ db, pool: db.$client });

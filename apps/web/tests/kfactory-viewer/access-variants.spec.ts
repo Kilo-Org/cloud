@@ -1,5 +1,7 @@
 import { test, expect } from '@playwright/test';
+import { mkdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
 import { kfactoryViewerBaseUrl, kfactoryViewerPorts } from './env';
 import {
   createViewerDb,
@@ -11,6 +13,9 @@ import {
   type ViewerOwner,
 } from './fixture';
 
+const screenshotDir =
+  process.env.KFACTORY_VIEWER_SCREENSHOT_DIR ??
+  join('test-results', 'kfactory-viewer', 'screenshots');
 const desktopViewport = { width: 1280, height: 900 };
 
 function viewerBaseUrl(): string {
@@ -26,39 +31,11 @@ async function seededOwner(label: string): Promise<ViewerOwner> {
   }
 }
 
-test('disabled Factory hides navigation and denies direct links while ordinary Cloud pages load', async ({
-  browser,
-}) => {
-  test.skip(process.env.KFACTORY_VIEWER_MODE !== 'disabled', 'requires disabled mode');
-  const owner = await seededOwner('disabled-factory');
-  const context = await browser.newContext({
-    baseURL: viewerBaseUrl(),
-    storageState: storageStateFor(owner),
-    viewport: desktopViewport,
-  });
-  const page = await context.newPage();
-
-  await expectOrdinaryCloudPage(page);
-  await openAccountMenu(page, owner.email);
-  await expect(page.getByRole('menuitem', { name: 'KFactory' })).toHaveCount(0);
-  await page.keyboard.press('Escape');
-
-  const direct = await page.goto('/kfactory', { waitUntil: 'domcontentloaded' });
-  expect(direct?.status()).toBe(404);
-  const directTask = await page.goto(`/kfactory?task=${randomUUID()}`, {
-    waitUntil: 'domcontentloaded',
-  });
-  expect(directTask?.status()).toBe(404);
-  await expect(page.getByText('KFactory is temporarily unavailable.')).toHaveCount(0);
-
-  await expectOrdinaryCloudPage(page);
-  await context.close();
-});
-
 test('missing stores hide navigation and deny direct links while ordinary Cloud pages load', async ({
   browser,
 }) => {
   test.skip(process.env.KFACTORY_VIEWER_MODE !== 'missing-stores', 'requires missing-stores mode');
+  mkdirSync(screenshotDir, { recursive: true });
   const owner = await seededOwner('missing-stores');
   const context = await browser.newContext({
     baseURL: viewerBaseUrl(),
@@ -80,6 +57,7 @@ test('missing stores hide navigation and deny direct links while ordinary Cloud 
   await expect(page.locator('main')).not.toBeEmpty();
   await openAccountMenu(page, owner.email);
   await expect(page.getByRole('menuitem', { name: 'KFactory' })).toHaveCount(0);
+  await page.screenshot({ path: join(screenshotDir, 'missing-stores-account-menu.png') });
   await page.keyboard.press('Escape');
 
   const direct = await page.goto(`/kfactory?task=${randomUUID()}`, {
@@ -88,6 +66,7 @@ test('missing stores hide navigation and deny direct links while ordinary Cloud 
   expect(direct?.status()).toBe(200);
   await expect(page.getByText('KFactory is temporarily unavailable.')).toBeVisible();
   await expect(page.getByText('No KFactory plans yet.')).toHaveCount(0);
+  await page.screenshot({ path: join(screenshotDir, 'missing-stores-unavailable.png') });
 
   await expectOrdinaryCloudPage(page);
   await context.close();

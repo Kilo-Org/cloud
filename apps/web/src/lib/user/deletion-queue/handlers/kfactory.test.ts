@@ -104,10 +104,12 @@ describe('handleKfactoryData', () => {
     expect(openKFactoryDatabaseMock).not.toHaveBeenCalled();
   });
 
-  it('fails closed when configuration is missing and KFactory is enabled', async () => {
+  it('fails closed when configuration is missing in production', async () => {
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
-      FACTORY_ENABLED: 'true',
+      VERCEL: '1',
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
     });
     readServerSecretMock.mockRejectedValue(
       Object.assign(new Error('missing secret'), { reason: 'missing' })
@@ -150,7 +152,6 @@ describe('handleKfactoryData', () => {
 
   it('returns not_applicable when missing configuration is unprovisioned outside production', async () => {
     const env = jest.replaceProperty(process, 'env', { ...process.env });
-    delete process.env.FACTORY_ENABLED;
     delete process.env.FACTORY_BLOB_STORE_ID;
     delete process.env.FACTORY_DATABASE_URL;
     delete process.env.VERCEL_ENV;
@@ -178,7 +179,6 @@ describe('handleKfactoryData', () => {
       VERCEL_ENV: 'preview',
       VERCEL_TARGET_ENV: 'preview',
     });
-    delete process.env.FACTORY_ENABLED;
     delete process.env.FACTORY_BLOB_STORE_ID;
     delete process.env.FACTORY_DATABASE_URL;
     readServerSecretMock.mockResolvedValue('');

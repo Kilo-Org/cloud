@@ -16,7 +16,6 @@ beforeEach(() => {
   jest.resetAllMocks();
   jest.mocked(canCurrentUserAccessKFactory).mockResolvedValue(true);
   jest.replaceProperty(process, 'env', { ...process.env, VERCEL: '1' });
-  delete process.env.FACTORY_ENABLED;
   delete process.env.VERCEL_ENV;
   delete process.env.VERCEL_TARGET_ENV;
 });
@@ -24,7 +23,6 @@ beforeEach(() => {
 afterEach(() => jest.restoreAllMocks());
 
 function enableKFactoryInProduction() {
-  process.env.FACTORY_ENABLED = 'true';
   process.env.VERCEL_ENV = 'production';
   process.env.VERCEL_TARGET_ENV = 'production';
 }
@@ -40,14 +38,12 @@ function mockKFactoryDatabase() {
 }
 
 it.each([
-  ['production', 'production', undefined],
-  ['preview', 'staging', 'true'],
-  ['preview', 'preview', 'true'],
-  ['production', undefined, 'true'],
-])('does not initialize storage in %s/%s with switch %s', async (env, target, enabled) => {
+  ['preview', 'staging'],
+  ['preview', 'preview'],
+  ['production', undefined],
+])('does not initialize storage outside confirmed production in %s/%s', async (env, target) => {
   process.env.VERCEL_ENV = env;
   if (target) process.env.VERCEL_TARGET_ENV = target;
-  if (enabled) process.env.FACTORY_ENABLED = enabled;
   const { getKFactoryAccess } = await import('./runtime');
   await expect(getKFactoryAccess('tester')).resolves.toBe('denied');
   expect(canCurrentUserAccessKFactory).not.toHaveBeenCalled();

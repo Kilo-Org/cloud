@@ -59,10 +59,7 @@ import { manualAssertions } from './transition-schema';
 import type { KFactoryWorkflowDefinition } from './workflows';
 
 export function kfactoryEnabled() {
-  return (
-    process.env.FACTORY_ENABLED === 'true' &&
-    (process.env.VERCEL !== '1' || isConfirmedVercelProduction(process.env))
-  );
+  return process.env.VERCEL !== '1' || isConfirmedVercelProduction(process.env);
 }
 
 type KFactoryDatabasePool = ReturnType<typeof openKFactoryDatabase> & {

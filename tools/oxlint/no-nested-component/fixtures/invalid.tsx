@@ -158,3 +158,15 @@ export function OuterWithNestedReactForwardRef() {
   const Wrapped = React.forwardRef(() => <span>forwarded</span>);
   return <Wrapped />;
 }
+
+export function OuterWithNestedMemoIdentifier() {
+  // reported
+  const Wrapped = memo(Stub);
+  return <Wrapped />;
+}
+
+export function OuterWithNestedForwardRefIdentifier() {
+  // reported
+  const Wrapped = forwardRef(Stub);
+  return <Wrapped />;
+}

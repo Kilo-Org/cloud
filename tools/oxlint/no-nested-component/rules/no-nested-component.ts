@@ -81,7 +81,7 @@ function isComponentInitializer(initializer: ESTree.Expression | null): boolean 
     if (!isComponentWrapperCallee(target.callee as ESTree.Expression)) return false;
     const [argument] = target.arguments;
     if (argument === undefined || argument.type === 'SpreadElement') return false;
-    return isComponentInitializer(argument as ESTree.Expression);
+    return true;
   }
   return false;
 }

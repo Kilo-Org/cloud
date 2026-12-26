@@ -75,6 +75,22 @@ it('stops the previous native listener when adopting a different listener over i
   expect(forwardsSnapshot().get('a')?.get('row')).toEqual({ kind: 'listening', port: 8081 });
 });
 
+it('keeps a locally started listener running when adopting the same listener', async () => {
+  const stop = vi.fn().mockResolvedValue(undefined);
+  native.startLocalForward.mockResolvedValueOnce({
+    forwardId: 'listener-a',
+    port: 8080,
+    stop,
+  });
+  await startForward('a', 'native-a', localForward('row'));
+
+  adoptForwards('a', 'native-a', [{ forwardId: 'row', nativeForwardId: 'listener-a', port: 8080 }]);
+
+  expect(stop).not.toHaveBeenCalled();
+  expect(native.stopForwardById).not.toHaveBeenCalled();
+  expect(forwardsSnapshot().get('a')?.get('row')).toEqual({ kind: 'listening', port: 8080 });
+});
+
 it('keeps an adopted native listener running when the same listener is adopted again', () => {
   adoptForwards('a', 'native-a', [{ forwardId: 'row', nativeForwardId: 'listener-a', port: 8080 }]);
   adoptForwards('a', 'native-a', [{ forwardId: 'row', nativeForwardId: 'listener-a', port: 8080 }]);
@@ -266,7 +282,7 @@ it('stops a directly started listener that resolves after account teardown', asy
   expect(captureEvent).not.toHaveBeenCalled();
 });
 
-it('keeps a reused session forward listening when a pre-clear start resolves late', async () => {
+async function startFreshOverStale() {
   const staleOpening = Promise.withResolvers<{ port: number; stop: () => Promise<void> }>();
   const freshOpening = Promise.withResolvers<{ port: number; stop: () => Promise<void> }>();
   native.startLocalForward
@@ -285,6 +301,12 @@ it('keeps a reused session forward listening when a pre-clear start resolves lat
   const freshStop = vi.fn().mockResolvedValue(undefined);
   freshOpening.resolve({ port: 8081, stop: freshStop });
   await freshStarted;
+
+  return { staleOpening, staleStarted, freshStop };
+}
+
+it('keeps a reused session forward listening when a pre-clear start resolves late', async () => {
+  const { staleOpening, staleStarted, freshStop } = await startFreshOverStale();
 
   const staleStop = vi.fn().mockResolvedValue(undefined);
   staleOpening.resolve({ port: 8080, stop: staleStop });
@@ -299,24 +321,7 @@ it('keeps a reused session forward listening when a pre-clear start resolves lat
 });
 
 it('keeps a reused session forward listening when a pre-clear start rejects late', async () => {
-  const staleOpening = Promise.withResolvers<{ port: number; stop: () => Promise<void> }>();
-  const freshOpening = Promise.withResolvers<{ port: number; stop: () => Promise<void> }>();
-  native.startLocalForward
-    .mockReturnValueOnce(staleOpening.promise)
-    .mockReturnValueOnce(freshOpening.promise);
-  const staleStarted = startForward('a', 'native-a', localForward('row'));
-  await vi.waitFor(() => {
-    expect(native.startLocalForward).toHaveBeenCalledTimes(1);
-  });
-
-  await clearAllSessionForwards();
-  const freshStarted = startForward('a', 'native-a', localForward('row'));
-  await vi.waitFor(() => {
-    expect(native.startLocalForward).toHaveBeenCalledTimes(2);
-  });
-  const freshStop = vi.fn().mockResolvedValue(undefined);
-  freshOpening.resolve({ port: 8081, stop: freshStop });
-  await freshStarted;
+  const { staleOpening, staleStarted, freshStop } = await startFreshOverStale();
 
   staleOpening.reject(new Error('denied'));
   await staleStarted;

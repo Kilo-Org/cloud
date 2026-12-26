@@ -21,8 +21,6 @@ type ForwardRecord =
       readonly kind: 'listening';
       readonly port: number;
       readonly handle: Forward;
-      /** Native listener id when adopted from a previous runtime; null for handles started here. */
-      readonly adoptedNativeForwardId: string | null;
     };
 
 type SessionForwards = {
@@ -143,7 +141,6 @@ export async function startForward(
       kind: 'listening',
       port: handle.port,
       handle,
-      adoptedNativeForwardId: null,
     });
     trackSshForwardStarted(forward.direction);
   } catch (error) {
@@ -240,9 +237,9 @@ export function adoptForwards(
   entry.nativeSessionId = nativeSessionId;
   for (const forward of forwards) {
     const previous = entry.records.get(forward.forwardId);
-    const sameAdopted =
-      previous?.kind === 'listening' && previous.adoptedNativeForwardId === forward.nativeForwardId;
-    if (!sameAdopted) {
+    const sameListener =
+      previous?.kind === 'listening' && previous.handle.forwardId === forward.nativeForwardId;
+    if (!sameListener) {
       if (previous?.kind === 'listening') {
         void stopQuietly(previous.handle);
       }
@@ -250,10 +247,10 @@ export function adoptForwards(
         kind: 'listening',
         port: forward.port,
         handle: {
+          forwardId: forward.nativeForwardId,
           port: forward.port,
           stop: () => stopById(forward.nativeForwardId),
         },
-        adoptedNativeForwardId: forward.nativeForwardId,
       });
     }
   }

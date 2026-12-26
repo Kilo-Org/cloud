@@ -454,9 +454,15 @@ export function ServiceAccountCredentialsPanel({
 
   async function copyMintedToken() {
     if (!mintedToken) return;
-    await navigator.clipboard.writeText(mintedToken);
-    setCopiedToken(true);
-    setTimeout(() => setCopiedToken(false), 2000);
+    try {
+      await navigator.clipboard.writeText(mintedToken);
+      setKeysError(null);
+      setCopiedToken(true);
+      setTimeout(() => setCopiedToken(false), 2000);
+    } catch {
+      setCopiedToken(false);
+      setKeysError('Failed to copy API key to clipboard.');
+    }
   }
 
   return (

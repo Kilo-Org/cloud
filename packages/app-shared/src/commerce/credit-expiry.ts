@@ -12,8 +12,8 @@ export type NextCreditExpiry = {
 };
 
 /**
- * Select the next positive credit expiry at or after `now`, summing the
- * balances of every block that expires at that earliest future timestamp.
+ * Select the next positive credit expiry after `now`, summing the balances
+ * of every block that expires at that earliest future timestamp.
  */
 export function getNextCreditExpiry(
   creditBlocks: readonly CreditExpiryBlock[],

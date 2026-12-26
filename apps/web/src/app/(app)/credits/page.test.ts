@@ -681,22 +681,29 @@ describe('CreditsPage', () => {
   });
 
   it('shows the earliest positive expiring credit group as the next expiry', () => {
-    const html = renderPage(
-      { creditExpiryPolicy: 'one_year' },
-      {
-        creditSummary: {
-          data: {
-            totalBalance_mUsd: 12_000_000,
-            isFirstPurchase: false,
-            expiringCreditGroups: [
-              { expiry_date: '2027-03-01T00:00:00.000Z', balance_mUsd: 4_000_000 },
-              { expiry_date: '2026-12-01T00:00:00.000Z', balance_mUsd: 0 },
-              { expiry_date: '2027-01-15T12:00:00.000Z', balance_mUsd: 8_000_000 },
-            ],
+    const now = Date.parse('2026-12-15T00:00:00.000Z');
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+    let html: string;
+    try {
+      html = renderPage(
+        { creditExpiryPolicy: 'one_year' },
+        {
+          creditSummary: {
+            data: {
+              totalBalance_mUsd: 12_000_000,
+              isFirstPurchase: false,
+              expiringCreditGroups: [
+                { expiry_date: '2027-03-01T00:00:00.000Z', balance_mUsd: 4_000_000 },
+                { expiry_date: '2026-12-01T00:00:00.000Z', balance_mUsd: 0 },
+                { expiry_date: '2027-01-15T12:00:00.000Z', balance_mUsd: 8_000_000 },
+              ],
+            },
           },
-        },
-      }
-    );
+        }
+      );
+    } finally {
+      clock.mockRestore();
+    }
 
     expect(html).toContain('Jan 15, 2027');
     expect(html).not.toContain('Dec 1, 2026');

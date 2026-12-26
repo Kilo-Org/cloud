@@ -1,17 +1,13 @@
 import {
   APPROVER_STEP_UP_MAX_AGE_SECONDS,
   LOCAL_STS_ISSUER,
+  SecretCrudDecisionBindingSchema,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVE,
   STS_UTS_FEED_REVOCATION_READ,
+  type SecretCrudDecisionBinding,
 } from '@kilocode/sts-contracts';
-import {
-  SECRET_CRUD_APPROVAL_ACTIONS,
-  SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH,
-  SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH,
-  SECRET_CRUD_EXECUTE_WRITE_ACTION,
-  SECRET_CRUD_VALUE_SHA256_PATTERN,
-} from '@kilocode/sts-contracts/service-names';
+import { SECRET_CRUD_EXECUTE_WRITE_ACTION } from '@kilocode/sts-contracts/service-names';
 import {
   createVerifier,
   inspectBearerScope,
@@ -23,6 +19,7 @@ import {
   type WaitUntil,
 } from '@kilocode/verify';
 import {
+  KILO_WEB_CLIENT_ID,
   UTS_ENDPOINTS,
   feedReaderSources,
   isFreshPasskeyAuth,
@@ -55,33 +52,18 @@ export const isStaffScope = (v: string): v is StaffScope => STAFF_SCOPES.some(s 
 export const staffScopeRequiresDecisionBinding = (scope: StaffScope): boolean =>
   scope === STS_SECRET_CRUD_APPROVE.scope;
 
-const StaffDecisionBindingSchema = z.discriminatedUnion('action', [
-  z.strictObject({
-    action: z.enum(SECRET_CRUD_APPROVAL_ACTIONS),
-    request_id: z.uuid(),
-    nonce: z
-      .string()
-      .min(SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH)
-      .max(SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH),
-  }),
-  z.strictObject({
-    action: z.literal(SECRET_CRUD_EXECUTE_WRITE_ACTION),
-    request_id: z.uuid(),
-    value_sha256: z.string().regex(SECRET_CRUD_VALUE_SHA256_PATTERN),
-  }),
-]);
-export type StaffDecisionBinding = z.infer<typeof StaffDecisionBindingSchema>;
+export type StaffDecisionBinding = SecretCrudDecisionBinding;
 
 const StaffClaimsSchema = z.looseObject({
   sub: z.string().min(1),
   aud: z.literal(STS_SECRET_CRUD.audience),
   scope: z.enum(STAFF_SCOPES),
-  client_id: z.literal('kilo-web'),
+  client_id: z.literal(KILO_WEB_CLIENT_ID),
   sid: z.string().min(1),
   jti: z.string().min(1),
   auth_time: z.number().int().nonnegative(),
   amr: z.array(z.string().min(1)).min(1).max(8),
-  decision_binding: StaffDecisionBindingSchema.optional(),
+  decision_binding: SecretCrudDecisionBindingSchema.optional(),
 });
 
 export type StaffIdentity = {

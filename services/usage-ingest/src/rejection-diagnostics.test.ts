@@ -186,6 +186,8 @@ describe('authenticated rejection diagnostics at the handler boundary', () => {
       request(
         JSON.stringify({
           ...usage,
+          // Forces the specialized validator to fall back to the schema seam below.
+          core: { ...usage.core, cost: 1.5 },
           metadata: { ...usage.metadata, status_code: null },
           bouncer_usage_event: { request_id: marker, payload: { [marker]: marker } },
         })

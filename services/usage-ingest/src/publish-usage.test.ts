@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { UsageRecordRequestSchema, toUsageRecordWireBody } from '@kilocode/usage-contracts';
 import { readBoundedJsonBody } from './publish-body';
 import { handleFetch, MAX_USAGE_BYTES, type Env } from './publish-usage';
-import { usage } from './usage.test-fixture';
+import { usage, wireUsage } from './usage.test-fixture';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -122,9 +123,11 @@ describe('production ingress timing', () => {
     });
     const stringify = vi.spyOn(JSON, 'stringify');
     const encode = vi.spyOn(TextEncoder.prototype, 'encode');
+    const safeParse = vi.spyOn(UsageRecordRequestSchema, 'safeParse');
     const response = await handleFetch(request, env);
     expect(response.status).toBe(202);
-    expect(send).toHaveBeenCalledTimes(1);
+    expect(safeParse).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledExactlyOnceWith(wireUsage, { contentType: 'json' });
     expect(
       stringify.mock.calls.some(
         ([value]) => value !== null && typeof value === 'object' && 'core' in value
@@ -340,6 +343,209 @@ describe('trace context propagation', () => {
     expect(response.status).toBe(202);
     expect(send.mock.calls[0][0]).not.toHaveProperty('trace_context');
     for (const log of parseLogs(info)) expect(log).not.toHaveProperty('trace_id');
+  });
+});
+
+describe('specialized usage validation and wire construction', () => {
+  function setup() {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const send = vi.fn().mockResolvedValue(undefined);
+    const env = {
+      STS_ENVIRONMENT: 'development',
+      USAGE_INGEST_PUBLISH_SECRET: 'secret',
+      USAGE_INGEST_QUEUE: { send },
+    } as unknown as Env;
+    return { info, warn, send, env };
+  }
+
+  function request(body: BodyInit, headers: Record<string, string> = {}) {
+    return new Request('https://test.invalid/usage', {
+      method: 'POST',
+      headers: { authorization: 'Bearer secret', ...headers },
+      body,
+    });
+  }
+
+  it('matches the schema wire body for routing metadata, legacy keys, and explicit null Bouncer', async () => {
+    const { send, env } = setup();
+    const raw = {
+      ...usage,
+      extra: 'drop',
+      core: { ...usage.core, cache_discount: 12, abuse_classification: 200, extra: 'drop' },
+      metadata: {
+        ...usage.metadata,
+        fresh_pick_mode: 2,
+        routing_mode_setting: 99,
+        routing_candidates: [
+          {
+            model: 'vendor/model',
+            variant: 'effort:high',
+            accuracy: 0.5,
+            avgCostUsd: 0.01,
+            estimatedRequestCostUsd: 0.02,
+            private: 'drop',
+          },
+          { model: 'vendor/other', accuracy: 0, avgCostUsd: 0 },
+        ],
+        routing_candidate_count: 12,
+        task_type: 2,
+        subtask_type: 'future',
+        picked_model: 'vendor/pick',
+        message_id: 'legacy-message',
+        extra: 'drop',
+      },
+      bouncer_usage_event: null,
+    };
+    const expected = {
+      ...toUsageRecordWireBody(UsageRecordRequestSchema.parse(raw)),
+      trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+    };
+    const safeParse = vi.spyOn(UsageRecordRequestSchema, 'safeParse');
+    const response = await handleFetch(
+      request(JSON.stringify(raw), { traceparent: TRACEPARENT, tracestate: TRACESTATE }),
+      env
+    );
+    expect(response.status).toBe(202);
+    expect(safeParse).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledExactlyOnceWith(expected, { contentType: 'json' });
+    expect(send.mock.calls[0][0]).toHaveProperty('bouncer_usage_event', null);
+  });
+
+  it('uses the fast path for explicit null Bouncer fields without serialization or schema fallback', async () => {
+    const payload = { ...usage, bouncer_usage_event: null };
+    const expected = toUsageRecordWireBody(UsageRecordRequestSchema.parse(payload));
+    const body = new TextEncoder().encode(JSON.stringify(payload));
+    const { send, env } = setup();
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const encode = vi.spyOn(TextEncoder.prototype, 'encode');
+    const safeParse = vi.spyOn(UsageRecordRequestSchema, 'safeParse');
+    const response = await handleFetch(request(body), env);
+    expect(response.status).toBe(202);
+    expect(safeParse).not.toHaveBeenCalled();
+    expect(
+      stringify.mock.calls.some(
+        ([value]) => value !== null && typeof value === 'object' && 'core' in value
+      )
+    ).toBe(false);
+    expect(
+      encode.mock.calls.some(([text]) => typeof text === 'string' && text.includes(usage.core.id))
+    ).toBe(false);
+    expect(send).toHaveBeenCalledExactlyOnceWith(expected, { contentType: 'json' });
+  });
+
+  it('fast-paths nullable metadata status with a Bouncer event without schema fallback', async () => {
+    const raw = {
+      ...usage,
+      metadata: { ...usage.metadata, status_code: null },
+      bouncer_usage_event: {
+        request_id: 'synthetic-rejection-fixture',
+        payload: { 'synthetic-marker': 'synthetic-marker' },
+      },
+    };
+    const expected = toUsageRecordWireBody(UsageRecordRequestSchema.parse(raw));
+    const { send, env } = setup();
+    const safeParse = vi.spyOn(UsageRecordRequestSchema, 'safeParse');
+    const response = await handleFetch(request(JSON.stringify(raw)), env);
+    expect(response.status).toBe(202);
+    expect(safeParse).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledExactlyOnceWith(expected, { contentType: 'json' });
+  });
+
+  it('keeps absent and object Bouncer fields distinct and matches schema projection', async () => {
+    const { send, env } = setup();
+    expect((await handleFetch(request(JSON.stringify(usage)), env)).status).toBe(202);
+    expect(send.mock.calls[0][0]).not.toHaveProperty('bouncer_usage_event');
+    send.mockClear();
+
+    const withBouncer = {
+      ...usage,
+      bouncer_usage_event: {
+        request_id: 'synthetic-request',
+        payload: { spend: 1234 },
+        extra: 'drop',
+      },
+    };
+    const expected = toUsageRecordWireBody(UsageRecordRequestSchema.parse(withBouncer));
+    expect((await handleFetch(request(JSON.stringify(withBouncer)), env)).status).toBe(202);
+    expect(send).toHaveBeenCalledExactlyOnceWith(expected, { contentType: 'json' });
+  });
+
+  it('falls back to the schema for an own __proto__ key in Bouncer data', async () => {
+    const { send, env } = setup();
+    const body = JSON.stringify({
+      ...usage,
+      bouncer_usage_event: { request_id: 'synthetic-request', payload: { spend: 1 } },
+    }).replace('"payload":{"spend":1}', '"payload":{"__proto__":{"synthetic":true}}');
+    const direct = UsageRecordRequestSchema.safeParse(JSON.parse(body));
+    const response = await handleFetch(request(body), env);
+    expect(response.status).toBe(direct.success ? 202 : 400);
+    if (direct.success) {
+      expect(send).toHaveBeenCalledExactlyOnceWith(toUsageRecordWireBody(direct.data), {
+        contentType: 'json',
+      });
+    } else {
+      expect(send).not.toHaveBeenCalled();
+    }
+  });
+
+  it('accepts leap-day timestamps and column-shaped organization ids without schema fallback', async () => {
+    const raw = {
+      ...usage,
+      core: {
+        ...usage.core,
+        created_at: '2024-02-29T23:59:59.123Z',
+        organization_id: '00000000-0000-4000-8000-000000000001',
+      },
+    };
+    const expected = toUsageRecordWireBody(UsageRecordRequestSchema.parse(raw));
+    const safeParse = vi.spyOn(UsageRecordRequestSchema, 'safeParse');
+    const { send, env } = setup();
+    expect((await handleFetch(request(JSON.stringify(raw)), env)).status).toBe(202);
+    expect(safeParse).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledExactlyOnceWith(expected, { contentType: 'json' });
+  });
+
+  it.each([
+    {
+      name: 'a non-leap-year February date',
+      patch: { core: { ...usage.core, created_at: '2026-02-29T00:00:00Z' } },
+    },
+    {
+      name: 'an organization id that is not a GUID',
+      patch: { core: { ...usage.core, organization_id: 'org-456' } },
+    },
+    {
+      name: 'a UUID version outside the supported range',
+      patch: {
+        core: {
+          ...usage.core,
+          id: ['00000000', '0000', '9000', '8000', '000000000001'].join('-'),
+        },
+      },
+    },
+    {
+      name: 'a non-string additive metadata field',
+      patch: { metadata: { ...usage.metadata, client_request_id: 123 } },
+    },
+    {
+      name: 'an unsafe integer status code',
+      patch: {
+        metadata: { ...usage.metadata, status_code: Number.MAX_SAFE_INTEGER + 2 },
+      },
+    },
+  ])('rejects $name through schema diagnostics', async ({ patch }) => {
+    const { warn, send, env } = setup();
+    const response = await handleFetch(request(JSON.stringify({ ...usage, ...patch })), env);
+    expect(response.status).toBe(400);
+    expect(send).not.toHaveBeenCalled();
+    const events = warn.mock.calls.map(([line]) => JSON.parse(String(line)));
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      level: 'warn',
+      event: 'usage_ingest_rejected',
+      category: 'schema_failure',
+    });
   });
 });
 

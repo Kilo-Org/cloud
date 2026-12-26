@@ -1,6 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { timingSafeEqual } from '@kilocode/encryption';
 import { scheduleAlarmAt } from '@kilocode/worker-utils';
+import { ssoOrganizationIdSchema } from '@kilocode/worker-utils/kilo-token';
 import { z } from 'zod';
 
 import type { Env } from '../env';
@@ -44,6 +45,9 @@ const ticketStateSchema = z.object({
   // Present when the mint verified a UTS `live.connect` grant; absent on the legacy internal
   // token path, which names only the account.
   session: sessionGrantSchema.optional(),
+  // Present when the mint verified an unbound interactive legacy Kilo user credential.
+  legacyInteractive: z.boolean().optional(),
+  legacySsoOrganizationId: ssoOrganizationIdSchema.optional(),
 });
 
 type TicketState = z.infer<typeof ticketStateSchema>;
@@ -54,6 +58,8 @@ export type ConnectionTicketConsumeResponse = {
   tenant: TicketState['tenant'];
   deviceSessionId?: string;
   session?: z.infer<typeof sessionGrantSchema>;
+  legacyInteractive?: boolean;
+  legacySsoOrganizationId?: string;
 };
 
 export class ConnectionTicketDO extends DurableObject<Env> {
@@ -249,6 +255,10 @@ export class ConnectionTicketDO extends DurableObject<Env> {
       tenant: stored.tenant,
       ...(stored.deviceSessionId ? { deviceSessionId: stored.deviceSessionId } : {}),
       ...(stored.session ? { session: stored.session } : {}),
+      ...(stored.legacyInteractive === true ? { legacyInteractive: true } : {}),
+      ...(stored.legacySsoOrganizationId !== undefined
+        ? { legacySsoOrganizationId: stored.legacySsoOrganizationId }
+        : {}),
     } satisfies ConnectionTicketConsumeResponse;
   }
 

@@ -99,7 +99,7 @@ type PairArgs = {
   repoOwner: string;
   repoName: string;
   owner: WebhookInstallationOwner;
-  token: string;
+  getToken: () => Promise<string>;
   triggerObservedAt: string | null;
   fetchImpl: typeof fetch;
   sleep: (milliseconds: number) => Promise<void>;
@@ -501,10 +501,17 @@ async function attemptPair(args: PairArgs): Promise<PairOutcome> {
     ) {
       return 'skipped';
     }
+  }
+
+  // Only mint after every local eligibility check passes. The caller memoizes
+  // the promise so multiple eligible pairs in one delivery share a token.
+  const token = await args.getToken();
+
+  if (parentStackNumber !== null) {
     const current = await callStackApi({
       fetchImpl: args.fetchImpl,
       sleep: args.sleep,
-      token: args.token,
+      token,
       method: 'GET',
       path: `/repos/${encodeURIComponent(args.repoOwner)}/${encodeURIComponent(
         args.repoName
@@ -540,7 +547,7 @@ async function attemptPair(args: PairArgs): Promise<PairOutcome> {
   const result = await callStackApi({
     fetchImpl: args.fetchImpl,
     sleep: args.sleep,
-    token: args.token,
+    token,
     method: 'POST',
     path,
     body: { pull_requests: pullRequests },
@@ -648,7 +655,13 @@ export async function linkStackedPullRequestsFromWebhook(
     const currentWorktree = await readWorktree(sessionRow.worktreeId, owner);
     if (currentWorktree === null) return;
 
-    const tokenData = await generateGitHubInstallationToken(installationId, appType);
+    let installationTokenPromise: Promise<string> | null = null;
+    const getToken = (): Promise<string> => {
+      installationTokenPromise ??= generateGitHubInstallationToken(installationId, appType).then(
+        tokenData => tokenData.token
+      );
+      return installationTokenPromise;
+    };
     const fetchImpl = params.fetchImpl ?? fetch;
     const sleep = params.sleep ?? defaultSleep;
     const pairBase = {
@@ -656,7 +669,7 @@ export async function linkStackedPullRequestsFromWebhook(
       repoOwner: repo.owner,
       repoName: repo.repo,
       owner,
-      token: tokenData.token,
+      getToken,
       triggerObservedAt: normalizeStackObservedAt(payload.pull_request.updated_at),
       fetchImpl,
       sleep,
@@ -731,7 +744,7 @@ export async function linkStackedPullRequestsFromWebhook(
       if (outcome === 'linked') break;
     }
   } catch (error) {
-    // An installation token is created before any stack request. A GitHub
+    // An installation token is minted when a stack link proceeds. A GitHub
     // organization IP allow list refuses that token creation with a 403, so
     // the link cannot run for that organization. It is a known external
     // condition, not a defect: log it and keep it out of Sentry.

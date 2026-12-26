@@ -36,6 +36,7 @@ import type * as AnnounceModule from '@/lib/a11y/announce';
 import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-review-query-state';
 import { PR_OPERATION_AMBIGUOUS_MESSAGE } from '@/lib/pr-review/merge/pr-operation-ledger';
 import { prIntentFingerprint } from '@kilocode/app-shared/pr-review';
+import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import {
   type BitbucketPrRef,
   type GitHubPrRef,
@@ -999,6 +1000,34 @@ describe('useUpdateBranchMutation (github-only arm)', () => {
     expectTypeOf<GitLabMrRef>().not.toExtend<UpdateBranchRef>();
     expectTypeOf<BitbucketPrRef>().not.toExtend<UpdateBranchRef>();
     expectTypeOf<ProviderPrTriple>().not.toExtend<UpdateBranchRef>();
+  });
+});
+
+describe('provider merge and auto-merge client contract (derived from router)', () => {
+  type RouterOutputs = inferRouterOutputs<MobileRouter>;
+  type ExpectedAutoMergeOutcome =
+    | RouterOutputs['githubPrReview']['enableAutoMerge']
+    | RouterOutputs['githubPrReview']['disableAutoMerge']
+    | RouterOutputs['providerReview']['enableAutoMerge']
+    | RouterOutputs['providerReview']['disableAutoMerge'];
+
+  it('keeps the disable fence optional on providers while enable requires it', () => {
+    type EnableVars = Parameters<ReturnType<typeof useEnableAutoMergeMutation>['mutateAsync']>[0];
+    type DisableVars = Parameters<ReturnType<typeof useDisableAutoMergeMutation>['mutateAsync']>[0];
+    expectTypeOf<{ expectedHeadSha?: string }>().toExtend<DisableVars>();
+    expectTypeOf<{ expectedHeadSha: string }>().toExtend<EnableVars>();
+    expectTypeOf<{ expectedHeadSha?: string }>().not.toExtend<EnableVars>();
+  });
+
+  it('keeps the auto-merge outcome as the concrete union of router outputs', () => {
+    type EnableResult = Awaited<
+      ReturnType<ReturnType<typeof useEnableAutoMergeMutation>['mutateAsync']>
+    >;
+    type DisableResult = Awaited<
+      ReturnType<ReturnType<typeof useDisableAutoMergeMutation>['mutateAsync']>
+    >;
+    expectTypeOf<EnableResult>().toEqualTypeOf<ExpectedAutoMergeOutcome>();
+    expectTypeOf<DisableResult>().toEqualTypeOf<ExpectedAutoMergeOutcome>();
   });
 });
 

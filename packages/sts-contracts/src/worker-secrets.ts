@@ -56,6 +56,27 @@ const UTS_BASE_SECRETS = UTS_SECRET_NAMES.filter(
 );
 
 export const WORKER_SECRET_CONTRACTS = {
+  'auto-routing': {
+    baseSecrets: [
+      'AI_GATEWAY_PROVIDER_API_KEY',
+      'AUTO_ROUTING_DECISION_SECRET',
+      'NEXTAUTH_SECRET',
+      'O11Y_CF_AE_API_TOKEN',
+      'OPENROUTER_API_KEY',
+    ],
+    productionSecrets: [],
+    aliases: {},
+    bindings: {
+      INTERNAL_API_SECRET: 'INTERNAL_API_SECRET_PROD',
+      OPENROUTER_API_KEY: 'OPENROUTER_API_KEY',
+      O11Y_CF_AE_API_TOKEN: 'O11Y_CF_AE_API_TOKEN',
+      NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
+      AUTO_ROUTING_DECISION_SECRET: 'AUTO_ROUTING_DECISION_SECRET',
+      AI_GATEWAY_PROVIDER_API_KEY: 'AI_GATEWAY_PROVIDER_API_KEY',
+    },
+    localOnlySecrets: [],
+    localOnlyReaderNames: ['INTERNAL_API_SECRET'],
+  },
   uts: {
     baseSecrets: UTS_BASE_SECRETS,
     productionSecrets: UTS_PRODUCTION_SECRETS,

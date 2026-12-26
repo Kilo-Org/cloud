@@ -11,6 +11,7 @@ import {
 import { repositoryKeyFromGitUrl } from '@/components/cloud-agent-next/worktree-meta';
 import { formatAssociatedPr } from '@/lib/session-associated-pr';
 import { triggerBatchReviewDecisionFetchIfNeeded } from '@/lib/integrations/platforms/github/batch-review-decisions';
+import { throwIfCallerAborted } from '@/lib/session-trpc-errors';
 import {
   aggregateWorkspaceActivity,
   selectVisibleWorkspaceGroups,
@@ -173,8 +174,10 @@ function workspaceComparator(order: WorkspaceOrder) {
 async function hydrateWorkspaces(
   scope: WorkspaceReadScope,
   rows: ClassifiedWorkspace[],
-  context: WorkspaceReadContext
+  context: WorkspaceReadContext,
+  signal?: AbortSignal
 ) {
+  throwIfCallerAborted(signal);
   const hydration = new Map(
     (
       await hydrateWorkspaceSummaries(
@@ -184,6 +187,7 @@ async function hydrateWorkspaces(
       )
     ).map(row => [row.worktreeId, row])
   );
+  throwIfCallerAborted(signal);
   const workspaces = rows.flatMap(row => {
     const hydrated = hydration.get(row.worktreeId);
     if (!hydrated) return [];
@@ -236,6 +240,7 @@ async function hydrateWorkspaces(
     ];
   });
   if (workspaces.some(workspace => workspace.pr?.reviewDecisionPending)) {
+    throwIfCallerAborted(signal);
     after(() => triggerBatchReviewDecisionFetchIfNeeded(true, scope));
   }
   return workspaces;
@@ -302,8 +307,10 @@ export async function listWorkspaceSummaries(
     limit?: number;
     cursor?: number;
     search?: string;
-  }
+  },
+  signal?: AbortSignal
 ) {
+  throwIfCallerAborted(signal);
   const search = normalizeWorkspaceSearch(input.search);
   const context = createWorkspaceReadContext();
   const [registry, folders, workspaceOrder] = await Promise.all([
@@ -311,6 +318,7 @@ export async function listWorkspaceSummaries(
     readWorkspaceFolders(scope),
     resolveWorkspaceOrder(scope.userId, input.sortMode),
   ]);
+  throwIfCallerAborted(signal);
   const compare = workspaceComparator(workspaceOrder);
   const offset = input.cursor ?? 0;
   const limit = input.limit ?? 100;
@@ -324,6 +332,7 @@ export async function listWorkspaceSummaries(
 
   if (!search || !canComputeDestinationsWithoutHydration || workspaceOrder === 'activity') {
     const rows = await readWorkspaceDirectory(scope, { ...input, search }, context);
+    throwIfCallerAborted(signal);
     const groups = classifyWorkspaces(rows, folders);
     const visible = selectVisibleWorkspaceGroups(groups);
     const matching = search
@@ -337,8 +346,9 @@ export async function listWorkspaceSummaries(
       : [...visible.groups]
           .sort((a, b) => compare(a.root, b.root))
           .flatMap(group => [group.root, ...group.layers]);
+    throwIfCallerAborted(signal);
     return {
-      workspaces: await hydrateWorkspaces(scope, selected, context),
+      workspaces: await hydrateWorkspaces(scope, selected, context, signal),
       workspaceOrder,
       destinationTotals: visible.totals,
       truncated: !search && visible.groups.length < groups.length,
@@ -362,6 +372,7 @@ export async function listWorkspaceSummaries(
         }),
     readRegistryStackRows(scope, manifestRegistry),
   ]);
+  throwIfCallerAborted(signal);
   // The stack query expands repository and PR families, so it can also return a manifest workspace
   // that shares a family with a legacy seed. Manifest workspaces are hydrated by their own path;
   // keeping them in the legacy set would duplicate their stack entries and destination totals.
@@ -414,6 +425,7 @@ export async function listWorkspaceSummaries(
   let matching: ClassifiedWorkspace[] = [];
   let index = 0;
   while (index < units.length) {
+    throwIfCallerAborted(signal);
     const batch: typeof units = [];
     let memberCount = 0;
     while (index < units.length && (batch.length === 0 || memberCount < batchSize)) {
@@ -442,6 +454,7 @@ export async function listWorkspaceSummaries(
         context,
         hydrateIds
       );
+      throwIfCallerAborted(signal);
       for (const row of rows) manifestById.set(row.worktreeId, row);
     }
     for (const unit of batch) {
@@ -466,8 +479,9 @@ export async function listWorkspaceSummaries(
     }
   }
   const selected = matching.slice(offset, offset + limit);
+  throwIfCallerAborted(signal);
   return {
-    workspaces: await hydrateWorkspaces(scope, selected, context),
+    workspaces: await hydrateWorkspaces(scope, selected, context, signal),
     workspaceOrder,
     destinationTotals,
     truncated: false,

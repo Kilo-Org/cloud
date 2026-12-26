@@ -82,6 +82,9 @@ const state = vi.hoisted(() => ({
   entitlementFetching: false,
   /** What the role read answers for the reader of this refusal. */
   canManageBilling: false,
+  /** Platform the status surfaces render on, and the iOS announcement spy. */
+  platformOS: 'android' as 'android' | 'ios',
+  announceForAccessibility: vi.fn(),
 }));
 
 const specialists = vi.hoisted(() => [
@@ -111,10 +114,15 @@ const reviewConfigKey = vi.hoisted(() => (scope: string, platform: string): stri
 ]);
 
 vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility: state.announceForAccessibility },
   View: 'View',
   Text: 'Text',
   Pressable: 'Pressable',
-  Platform: { OS: 'android' },
+  Platform: {
+    get OS() {
+      return state.platformOS;
+    },
+  },
   useColorScheme: () => 'light',
 }));
 // The reviewer permission hook now observes the shared memberships read, whose
@@ -398,6 +406,8 @@ beforeEach(() => {
   state.retryEntitlement.mockReset();
   state.entitlementFetching = false;
   state.canManageBilling = false;
+  state.platformOS = 'android';
+  state.announceForAccessibility.mockClear();
 
   state.config.data = {
     council: {
@@ -688,6 +698,67 @@ describe('council specialist minimum', () => {
     expect(state.patches).toHaveLength(0);
     expect(state.toastErrors).toHaveLength(1);
     expect(state.toastErrors[0]).toContain('Select at least 2 specialists');
+
+    mounted.unmount();
+  });
+
+  it('announces the below-minimum status on iOS', async () => {
+    state.platformOS = 'ios';
+    state.config.data = {
+      council: {
+        enabled: true,
+        aggregation_strategy: 'advisory',
+        specialists: specialists.map(({ id, role, name, required, lens }) => ({
+          id,
+          role,
+          name,
+          enabled: id === 'security',
+          required,
+          lens,
+        })),
+      },
+      selectedRepositoryIds: [1],
+      councilEnabledRepositoryIds: [],
+    };
+
+    const mounted = await renderWithProviders(createElement(CouncilRoute));
+    await act(() => undefined);
+
+    expect(renderedTexts(mounted.renderer)).toContain('Select at least 2 specialists. 1 selected.');
+    expect(state.announceForAccessibility).toHaveBeenCalledTimes(1);
+    expect(state.announceForAccessibility).toHaveBeenCalledWith(
+      'Select at least 2 specialists. 1 selected.'
+    );
+
+    mounted.unmount();
+  });
+
+  it('keeps the below-minimum status as an Android polite live region without an imperative announcement', async () => {
+    state.config.data = {
+      council: {
+        enabled: true,
+        aggregation_strategy: 'advisory',
+        specialists: specialists.map(({ id, role, name, required, lens }) => ({
+          id,
+          role,
+          name,
+          enabled: id === 'security',
+          required,
+          lens,
+        })),
+      },
+      selectedRepositoryIds: [1],
+      councilEnabledRepositoryIds: [],
+    };
+
+    const mounted = await renderWithProviders(createElement(CouncilRoute));
+    await act(() => undefined);
+
+    const status = mounted.renderer.root
+      .findAll(node => String(node.type) === 'Text')
+      .find(node => node.props.children === 'Select at least 2 specialists. 1 selected.');
+    expect(status?.props.accessibilityLiveRegion).toBe('polite');
+    expect(state.announceForAccessibility).not.toHaveBeenCalled();
 
     mounted.unmount();
   });

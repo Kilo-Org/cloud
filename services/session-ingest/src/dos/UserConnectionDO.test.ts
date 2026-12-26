@@ -93,6 +93,15 @@ vi.mock('../services/session-access', () => ({
   resolveAccessibleKiloSession: sessionAccessMocks.resolveAccessibleKiloSession,
 }));
 
+const legacyOrganizationSsoMocks = vi.hoisted(() => ({
+  checkLegacyOrganizationSso: vi.fn(
+    async (_params: { legacyInteractive?: boolean }): Promise<'admitted' | 'sso_required'> =>
+      'admitted'
+  ),
+}));
+
+vi.mock('../services/legacy-organization-sso', () => legacyOrganizationSsoMocks);
+
 import {
   ALARM_ATTENTION_RESET_BATCH_LIMIT,
   ALARM_PENDING_COMMAND_PAGE_LIMIT,
@@ -1628,6 +1637,8 @@ describe('UserConnectionDO', () => {
       organizationId: null,
       cloudAgentSessionScopeId: null,
     });
+    legacyOrganizationSsoMocks.checkLegacyOrganizationSso.mockReset();
+    legacyOrganizationSsoMocks.checkLegacyOrganizationSso.mockResolvedValue('admitted');
   });
 
   afterEach(() => {
@@ -1859,6 +1870,38 @@ describe('UserConnectionDO', () => {
         data: event.data,
       });
       expect(getWorkerDb).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps an organization workspace update away from legacy sockets without SSO admission', async () => {
+      const organizationId = '00000000-0000-4000-8000-000000000001';
+      setupOrganizationMembership(true);
+      legacyOrganizationSsoMocks.checkLegacyOrganizationSso.mockImplementation(async params =>
+        params.legacyInteractive === true ? 'sso_required' : 'admitted'
+      );
+      const { doInstance, mockCtx } = setup();
+      const browser = addWebSocket(mockCtx, 'browser');
+      const legacy = createMockWs(['web'], {
+        role: 'web',
+        connectionId: 'legacy',
+        subscribedSessions: [],
+        kiloUserId: 'usr_1',
+        legacyInteractive: true,
+      });
+      mockCtx.addSocket(legacy);
+      const data = {
+        worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+        organizationId,
+      };
+
+      const result = await doInstance.notifySessionEvent({ type: 'workspace.updated', data });
+
+      expect(result).toEqual({ delivered: 1 });
+      expect(parseSent(browser)).toEqual({
+        type: 'system',
+        event: 'workspace.updated',
+        data,
+      });
+      expect(legacy.send).not.toHaveBeenCalled();
     });
 
     it('does not send session frames after a viewer grant expires', async () => {
@@ -4400,6 +4443,33 @@ describe('UserConnectionDO', () => {
       const web = addWebSocket(mockCtx, 'web');
       expect(await doInstance.notifyWorkspaceUpdates([])).toEqual({ delivered: 0 });
       expect(web.send).not.toHaveBeenCalled();
+    });
+
+    it('keeps organization workspace updates away from legacy sockets without SSO admission', async () => {
+      const organizationId = '00000000-0000-4000-8000-000000000001';
+      legacyOrganizationSsoMocks.checkLegacyOrganizationSso.mockImplementation(async params =>
+        params.legacyInteractive === true ? 'sso_required' : 'admitted'
+      );
+      const { doInstance, mockCtx } = setup();
+      const browser = addWebSocket(mockCtx, 'browser');
+      const legacy = createMockWs(['web'], {
+        role: 'web',
+        connectionId: 'legacy',
+        subscribedSessions: [],
+        kiloUserId: 'usr_1',
+        legacyInteractive: true,
+      });
+      mockCtx.addSocket(legacy);
+
+      expect(await doInstance.notifyWorkspaceUpdates([worktreeIds[0]], organizationId)).toEqual({
+        delivered: 1,
+      });
+      expect(parseSent(browser)).toEqual({
+        type: 'system',
+        event: 'workspace.updated',
+        data: { worktreeId: worktreeIds[0] },
+      });
+      expect(legacy.send).not.toHaveBeenCalled();
     });
   });
 

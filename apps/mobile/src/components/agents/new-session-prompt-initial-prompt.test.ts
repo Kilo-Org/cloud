@@ -635,7 +635,7 @@ describe('NewSessionPrompt initialPrompt seed', () => {
   it('gives the input the three-line floor at a large font scale', async () => {
     const { NewSessionPrompt } = await import('./new-session-prompt');
     // Before the host reports a frame, the floor is the preferred three lines
-    // at the scaled line height: 24 * 2 * 3 + 16 = 160.
+    // at the scaled line height: 24 * 2 * 3 + 14 = 158.
     dimensions.current = { ...dimensions.current, fontScale: 2, height: 500 };
 
     // eslint-disable-next-line new-cap -- plain function call, matching repo test convention
@@ -643,18 +643,18 @@ describe('NewSessionPrompt initialPrompt seed', () => {
     const input = findElementByType(element, 'TextInput');
 
     expect(input?.style).toEqual(
-      expect.arrayContaining([expect.objectContaining({ height: 160 })])
+      expect.arrayContaining([expect.objectContaining({ height: 158 })])
     );
   });
 
   it('interpolates from the compact closed preference to the typing preference', async () => {
     const { NewSessionPrompt: renderPrompt } = await import('./new-session-prompt');
     for (const { progress, height } of [
-      { progress: -0.1, height: 40 },
-      { progress: 0, height: 40 },
-      { progress: 0.5, height: 64 },
-      { progress: 1, height: 88 },
-      { progress: 1.1, height: 88 },
+      { progress: -0.1, height: 38 },
+      { progress: 0, height: 38 },
+      { progress: 0.5, height: 62 },
+      { progress: 1, height: 86 },
+      { progress: 1.1, height: 86 },
     ]) {
       keyboardMotion.value = progress;
       const element = renderPrompt({
@@ -678,6 +678,6 @@ describe('NewSessionPrompt initialPrompt seed', () => {
     }) as Node;
     const input = findElementByType(element, 'TextInput');
 
-    expect(input?.style).toEqual(expect.arrayContaining([expect.objectContaining({ height: 40 })]));
+    expect(input?.style).toEqual(expect.arrayContaining([expect.objectContaining({ height: 38 })]));
   });
 });

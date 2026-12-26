@@ -107,6 +107,42 @@ export function useOrgWithMembers(organizationId: string | null, enabled = true)
 }
 
 /**
+ * Reconciles the parent link reported by `organizations.list` with the one from
+ * `organizations.withMembers`. The two payloads come from separate cache
+ * entries, so the strictly newer `dataUpdatedAt` wins in both directions: a
+ * fresher `null` overrides a stale parent id after the organization is
+ * detached, and a fresher parent id overrides a stale `null` after it is moved
+ * under a parent. Equal timestamps (including `0` when unknown) keep non-null
+ * precedence so an ambiguous child organization never fires the parent-only
+ * summary query. When membership has not reported a link, a `null` list link
+ * stays unknown (`undefined`) so callers wait for confirmation; a non-null list
+ * link still settles on its own.
+ */
+export type OrgParentLinkSnapshot = {
+  parentLink: string | null | undefined;
+  updatedAt: number;
+};
+
+export function resolveOrgParentLink(
+  list: OrgParentLinkSnapshot,
+  membership: OrgParentLinkSnapshot
+): string | null | undefined {
+  if (membership.parentLink === undefined) {
+    return list.parentLink ?? undefined;
+  }
+  if (list.parentLink === undefined) {
+    return membership.parentLink;
+  }
+  if (membership.updatedAt > list.updatedAt) {
+    return membership.parentLink;
+  }
+  if (list.updatedAt > membership.updatedAt) {
+    return list.parentLink;
+  }
+  return list.parentLink ?? membership.parentLink;
+}
+
+/**
  * Whether the organization is a child of another one, from the two payloads
  * that report the link, plus the membership query those callers also read.
  *
@@ -116,11 +152,11 @@ export function useOrgWithMembers(organizationId: string | null, enabled = true)
  * persisted the list before that field existed hydrates an entry without it,
  * and an entry written before an admin moved the organization under a parent
  * still says `null`, so the membership payload fills the gap in both
- * directions: a parent id from either payload makes this a child, because only
- * an admin change moves an organization under a parent after creation and that
- * id is never the stale side. A `null` confirms a top-level organization only
- * from the freshly fetched membership payload; the list's own `null` is a
- * cached value and leaves the link unknown until membership answers.
+ * directions. Each payload's `dataUpdatedAt` decides which link is fresher, so
+ * a detached organization's newer `null` is not overridden by a stale parent id
+ * from the other cache entry. A `null` confirms a top-level organization only
+ * from the fresher payload; when membership has not answered yet, the list's
+ * own `null` leaves the link unknown until membership answers.
  */
 export function useOrgParentLink(
   organizationId: string | null,
@@ -128,10 +164,11 @@ export function useOrgParentLink(
   enabled = true
 ) {
   const membership = useOrgWithMembers(organizationId, enabled);
-  const membershipParentLink = membership.data?.parent_organization_id;
-  const reportedParentLink = listParentLink ?? membershipParentLink;
-  const topLevelConfirmed = membershipParentLink === null;
-  const parentLink = reportedParentLink ?? (topLevelConfirmed ? null : undefined);
+  const list = useOrganizationsList();
+  const parentLink = resolveOrgParentLink(
+    { parentLink: listParentLink, updatedAt: list.dataUpdatedAt },
+    { parentLink: membership.data?.parent_organization_id, updatedAt: membership.dataUpdatedAt }
+  );
   // No membership payload behind a failed fetch: the payload that would settle
   // anything waiting on it will not arrive on its own. The read settles while
   // offline too (`SETTLE_WHILE_OFFLINE`), so `isPaused` is no longer the pause

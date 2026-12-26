@@ -108,6 +108,16 @@ vi.mock('@/lib/trpc', () => ({
 }));
 
 vi.mock('@/lib/hooks/use-agent-profiles', () => ({
+  useAgentProfileList: (organizationId?: string) => ({
+    orgProfiles: [],
+    personalProfiles: organizationId === undefined ? fixture.profiles : [],
+    effectiveDefaultId: fixture.profiles.find(p => p.isDefault)?.id ?? null,
+    isLoading: false,
+    isError: false,
+    error: null,
+    isRefetching: false,
+    refetch: vi.fn(),
+  }),
   useAgentProfileAgents: (profileId: string) => ({
     data: fixture.agentsByProfile[profileId] ?? [],
     isLoading: false,

@@ -136,16 +136,16 @@ describe('installErrorReporting', () => {
     });
   });
 
-  it('reports a >=400 response from a non-tRPC http request', async () => {
+  it('reports >=400 responses from non-tRPC requests, including shared-prefix paths', async () => {
     const install = await loadInstallErrorReporting();
     install();
 
     baseFetch.mockResolvedValue(new Response('bad gateway', { status: 502 }));
 
-    const response = await globalThis.fetch('https://api.example.com/health');
+    await globalThis.fetch('https://api.example.com/health');
+    await globalThis.fetch('https://api.example.com/api/trpc-proxy/health');
 
-    expect(response.status).toBe(502);
-    expect(sentryMock.captureException).toHaveBeenCalledTimes(1);
+    expect(sentryMock.captureException).toHaveBeenCalledTimes(2);
     expect(sentryMock.addBreadcrumb).not.toHaveBeenCalled();
   });
 

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the shared security query invalidation helper and command observer share one hook module */
 import {
   getSecurityCommandInvalidationScopes,
   isActiveSecurityCommand,
@@ -86,54 +87,82 @@ export function invalidateSecurityAgentCommandObserver(
 
 // Invalidates only the query families mapped to `scopes`, branching on personal vs. organization
 // procedures (their input shapes are nominally distinct). Exported so the push consumer reuses it.
-export function invalidateSecurityQueryScopes(
-  deps: { trpc: ReturnType<typeof useTRPC>; queryClient: QueryClient },
+// When `findingId` is supplied, findingDetails and analysis invalidate only that finding.
+// Findings reconciliation is scheduled synchronously unless `deferFindingsReconcile` is set,
+// in which case it runs once all invalidations have settled.
+export async function invalidateSecurityQueryScopes(
+  deps: {
+    trpc: ReturnType<typeof useTRPC>;
+    queryClient: QueryClient;
+    findingId?: string;
+    deferFindingsReconcile?: boolean;
+  },
   scope: string,
   scopes: readonly SecurityQueryScope[]
-): void {
-  const { trpc, queryClient } = deps;
+): Promise<void> {
+  const { trpc, queryClient, findingId, deferFindingsReconcile = false } = deps;
   const scopeSet = new Set(scopes);
-  const invalidateEntries = (entries: [SecurityQueryScope, () => readonly unknown[]][]) => {
-    for (const [name, getKey] of entries) {
-      if (scopeSet.has(name)) {
-        void queryClient.invalidateQueries({ queryKey: getKey() });
-      }
+  const pending: Promise<unknown>[] = [];
+  const invalidate = (name: SecurityQueryScope, getKey: () => readonly unknown[]) => {
+    if (scopeSet.has(name)) {
+      pending.push(queryClient.invalidateQueries({ queryKey: getKey() }));
     }
   };
 
+  let findingsKey: readonly unknown[] | undefined = undefined;
   if (isPersonalSecurityScope(scope)) {
     const agent = trpc.securityAgent;
     if (scopeSet.has('findings')) {
       const key = agent.listFindings.queryKey();
-      scheduleCacheMaintenance(() => void reconcileFirstPage(queryClient, key));
+      findingsKey = key;
+      if (!deferFindingsReconcile) {
+        scheduleCacheMaintenance(() => void reconcileFirstPage(queryClient, key));
+      }
     }
-    invalidateEntries([
-      ['findingDetails', () => agent.getFinding.queryKey()],
-      ['analysis', () => agent.getAnalysis.queryKey()],
-      ['stats', () => agent.getStats.queryKey()],
-      ['dashboardStats', () => agent.getDashboardStats.queryKey()],
-      ['lastSyncTime', () => agent.getLastSyncTime.queryKey()],
-      ['repositories', () => agent.getRepositories.queryKey()],
-      ['permissionStatus', () => agent.getPermissionStatus.queryKey()],
-    ]);
-    return;
+    invalidate('findingDetails', () =>
+      findingId ? agent.getFinding.queryKey({ id: findingId }) : agent.getFinding.queryKey()
+    );
+    invalidate('analysis', () =>
+      findingId ? agent.getAnalysis.queryKey({ findingId }) : agent.getAnalysis.queryKey()
+    );
+    invalidate('stats', () => agent.getStats.queryKey());
+    invalidate('dashboardStats', () => agent.getDashboardStats.queryKey());
+    invalidate('lastSyncTime', () => agent.getLastSyncTime.queryKey());
+    invalidate('repositories', () => agent.getRepositories.queryKey());
+    invalidate('permissionStatus', () => agent.getPermissionStatus.queryKey());
+    invalidate('config', () => agent.getConfig.queryKey());
+  } else {
+    const agent = trpc.organizations.securityAgent;
+    const ownerInput = { organizationId: scope };
+    if (scopeSet.has('findings')) {
+      const key = agent.listFindings.queryKey(ownerInput);
+      findingsKey = key;
+      if (!deferFindingsReconcile) {
+        scheduleCacheMaintenance(() => void reconcileFirstPage(queryClient, key));
+      }
+    }
+    invalidate('findingDetails', () =>
+      findingId
+        ? agent.getFinding.queryKey({ ...ownerInput, id: findingId })
+        : agent.getFinding.queryKey(ownerInput)
+    );
+    invalidate('analysis', () =>
+      findingId
+        ? agent.getAnalysis.queryKey({ ...ownerInput, findingId })
+        : agent.getAnalysis.queryKey(ownerInput)
+    );
+    invalidate('stats', () => agent.getStats.queryKey(ownerInput));
+    invalidate('dashboardStats', () => agent.getDashboardStats.queryKey(ownerInput));
+    invalidate('lastSyncTime', () => agent.getLastSyncTime.queryKey(ownerInput));
+    invalidate('repositories', () => agent.getRepositories.queryKey(ownerInput));
+    invalidate('permissionStatus', () => agent.getPermissionStatus.queryKey(ownerInput));
+    invalidate('config', () => agent.getConfig.queryKey(ownerInput));
   }
 
-  const agent = trpc.organizations.securityAgent;
-  const ownerInput = { organizationId: scope };
-  if (scopeSet.has('findings')) {
-    const key = agent.listFindings.queryKey(ownerInput);
-    scheduleCacheMaintenance(() => void reconcileFirstPage(queryClient, key));
+  await Promise.all(pending);
+  if (deferFindingsReconcile && findingsKey) {
+    scheduleCacheMaintenance(() => void reconcileFirstPage(queryClient, findingsKey));
   }
-  invalidateEntries([
-    ['findingDetails', () => agent.getFinding.queryKey(ownerInput)],
-    ['analysis', () => agent.getAnalysis.queryKey(ownerInput)],
-    ['stats', () => agent.getStats.queryKey(ownerInput)],
-    ['dashboardStats', () => agent.getDashboardStats.queryKey(ownerInput)],
-    ['lastSyncTime', () => agent.getLastSyncTime.queryKey(ownerInput)],
-    ['repositories', () => agent.getRepositories.queryKey(ownerInput)],
-    ['permissionStatus', () => agent.getPermissionStatus.queryKey(ownerInput)],
-  ]);
 }
 
 function successMessageForCommand(command: SecurityCommand): string {
@@ -313,7 +342,7 @@ export function useSecurityAgentCommands(scope: string): void {
       } else {
         announcingToast.success(successMessageForCommand(command));
       }
-      invalidateSecurityQueryScopes(
+      void invalidateSecurityQueryScopes(
         { trpc, queryClient },
         scope,
         getSecurityCommandInvalidationScopes(command.commandType)

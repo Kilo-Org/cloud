@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- The profile screen composes Credits, Agents, Reviews, Organization, Linked accounts, App, Restore Purchases, and Actions; each section is a small rendered surface that mirrors the shared ConfigureRow/Text-header pattern. Splitting would re-encode the same hooks. */
+import { canManageOrganization, type OrganizationRole } from '@kilocode/app-shared/organizations';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { useQuery } from '@tanstack/react-query';
 import * as Application from 'expo-application';
@@ -209,13 +210,13 @@ const PROFILE_SETTINGS = {
 };
 
 /** The organization row's label and destination depend on the active scope. */
-function organizationSetting(organizationId: string | null, role: string | undefined) {
+function organizationSetting(organizationId: string | null, role: OrganizationRole | undefined) {
   if (organizationId == null) {
     return PROFILE_SETTINGS.selectOrganization;
   }
-  return role === 'member'
-    ? PROFILE_SETTINGS.viewOrganization
-    : PROFILE_SETTINGS.manageOrganization;
+  return canManageOrganization(role)
+    ? PROFILE_SETTINGS.manageOrganization
+    : PROFILE_SETTINGS.viewOrganization;
 }
 
 export function ProfileScreen({ settingsTarget: routeTarget }: SettingsTargetProps = {}) {

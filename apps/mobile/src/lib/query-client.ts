@@ -12,6 +12,7 @@ import { z } from 'zod';
 import { handleTrpcQueryError } from '@/lib/auth/trpc-unauthorized';
 import { raiseBlockedAccountFromRefusal } from '@/lib/auth/blocked-account-raise';
 import { reportTrpcError } from '@/lib/force-update-signal';
+import * as availableModels from '@/lib/hooks/use-available-models';
 import { reportAppError } from '@/lib/telemetry/app-error-reporting';
 import { reportMutationCacheError } from '@/lib/query/mutation-error-reporting';
 import {
@@ -323,7 +324,12 @@ export function createKiloAppQueryClient(): QueryClient {
       },
     }),
   });
-  observeActiveSessionsQueryOutcomes(queryClient.getQueryCache());
+  const queryCache = queryClient.getQueryCache();
+  observeActiveSessionsQueryOutcomes(queryCache);
+  // Hook suites may replace the available-models module with a partial mock.
+  if (Object.hasOwn(availableModels, 'ensureAvailableModelsCatalogObserver')) {
+    availableModels.ensureAvailableModelsCatalogObserver(queryCache);
+  }
   return queryClient;
 }
 

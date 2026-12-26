@@ -2,16 +2,13 @@ import { useMemo } from 'react';
 import { View } from 'react-native';
 import { Pencil } from '@/components/ui/icons';
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
-import { z } from 'zod';
 
 import { MonoScrollBlock } from '../mono-scroll-block';
-import { toolPartInput } from '../tool-part-input';
 import { buildToolDiffModel } from '../tool-diff-model';
 import { ToolDiffPreview } from '../tool-diff-preview';
+import { toolInputFields } from '../tool-input-fields';
 import { ToolCardRow } from './tool-card-row';
 import { ToolErrorText } from './tool-error-text';
-
-const optionalStringSchema = z.string().optional();
 
 function EditFallbackBody({
   oldString,
@@ -44,9 +41,9 @@ function EditFallbackBody({
  * pending/running status line live in `ToolPartDetailBody`.
  */
 export function EditToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
-  const input = toolPartInput(part);
-  const oldString = optionalStringSchema.safeParse(input.oldString).data ?? '';
-  const newString = optionalStringSchema.safeParse(input.newString).data ?? '';
+  const fields = toolInputFields(part);
+  const oldString = fields.oldString ?? '';
+  const newString = fields.newString ?? '';
 
   const error = part.state.status === 'error' ? part.state.error : undefined;
 

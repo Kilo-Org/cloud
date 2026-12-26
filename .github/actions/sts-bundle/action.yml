@@ -40,6 +40,9 @@ outputs:
   BOUNCER_INFRA_AXIOM_TOKEN:
     description: 'Read-only Axiom token of the bouncer OpenTofu root infra/axiom (Kilo-Org/bouncer/.github/workflows/infra-apply.yml, ci-infra-bouncer-apply)'
     value: ${{ steps.bundle.outputs.BOUNCER_INFRA_AXIOM_TOKEN }}
+  BOUNCER_INFRA_INFISICAL_TOKEN:
+    description: 'Read-only Infisical token for bouncer OpenTofu apply and drift (infra/infisical)'
+    value: ${{ steps.bundle.outputs.BOUNCER_INFRA_INFISICAL_TOKEN }}
   BOUNCER_INFRA_STRIPE_KEY:
     description: 'Read-only Stripe key of the bouncer OpenTofu root infra/stripe (Kilo-Org/bouncer/.github/workflows/infra-apply.yml, ci-infra-bouncer-apply)'
     value: ${{ steps.bundle.outputs.BOUNCER_INFRA_STRIPE_KEY }}

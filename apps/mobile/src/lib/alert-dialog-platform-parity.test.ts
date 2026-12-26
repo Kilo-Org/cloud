@@ -18,11 +18,13 @@
 // eslint-disable-next-line import/no-nodejs-modules -- vitest-only parity check, runs in node, never bundled into the app
 import { readFileSync } from 'node:fs';
 // eslint-disable-next-line import/no-nodejs-modules -- vitest-only parity check, runs in node, never bundled into the app
+import { createRequire } from 'node:module';
+// eslint-disable-next-line import/no-nodejs-modules -- vitest-only parity check, runs in node, never bundled into the app
 import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
-import plugin from '../../plugins/withAndroidAlertDialogTheme.js';
+import { darkColors, lightColors } from './hooks/theme-colors.generated';
 
 type StyleItem = { $: { name: string }; _: string };
 type Style = { $: { name: string; parent?: string }; item?: StyleItem[] };
@@ -33,8 +35,12 @@ type AlertThemeConfig = {
   mods: { android?: Record<string, AndroidMod>; ios?: unknown };
 };
 type AndroidMod = (config: AlertThemeConfig) => Promise<unknown>;
+type AlertThemePlugin = (config: AlertThemeConfig) => AlertThemeConfig;
 
-const withAlertDialogTheme = plugin as unknown as (config: AlertThemeConfig) => AlertThemeConfig;
+const require = createRequire(import.meta.url);
+const PLUGIN_PATH = require.resolve('../../plugins/withAndroidAlertDialogTheme.js');
+const withAlertDialogTheme =
+  require('../../plugins/withAndroidAlertDialogTheme.js') as AlertThemePlugin;
 
 const DIRECTORY = fileURLToPath(new URL('./', import.meta.url));
 const CONFIG_PATH = `${DIRECTORY}../../app.config.ts`;
@@ -47,8 +53,8 @@ const PROFILE_PATH = `${DIRECTORY}../components/profile-screen.tsx`;
 const PLATFORM_BRANCH =
   /\bPlatform\.(?:OS|select|Version)\b|from '[^']+\.(?:ios|android)'|require\('[^']+\.(?:ios|android)'\)/;
 
-function loadConfig(): AlertThemeConfig {
-  return withAlertDialogTheme({ modResults: { resources: {} }, mods: {} });
+function loadConfig(plugin: AlertThemePlugin = withAlertDialogTheme): AlertThemeConfig {
+  return plugin({ modResults: { resources: {} }, mods: {} });
 }
 
 async function runAndroidMod(
@@ -80,16 +86,54 @@ describe('one implementation for both platforms on the alert dialog path', () =>
     const androidMods = config.mods.android ?? {};
 
     const day = await runAndroidMod(config, androidMods.colors, { resources: { color: [] } });
-    // Mirrors src/global.css `--popover` and `--primary` (light).
-    expect(colorValue(day, 'app_dialog_background')).toBe('#FFFFFF');
-    expect(colorValue(day, 'app_dialog_action')).toBe('#4F5A10');
+    expect(colorValue(day, 'app_dialog_background')).toBe(lightColors.popover);
+    expect(colorValue(day, 'app_dialog_action')).toBe(lightColors.primary);
 
     const night = await runAndroidMod(config, androidMods.colorsNight, {
       resources: { color: [] },
     });
-    // Mirrors src/global.css `--popover` and `--primary` (dark).
-    expect(colorValue(night, 'app_dialog_background')).toBe('#1F1F24');
-    expect(colorValue(night, 'app_dialog_action')).toBe('#FFDD00');
+    expect(colorValue(night, 'app_dialog_background')).toBe(darkColors.popover);
+    expect(colorValue(night, 'app_dialog_action')).toBe(darkColors.primary);
+  });
+
+  it('derives emitted dialog colors from the shared theme tokens', async () => {
+    const themeColors = require('./hooks/theme-colors.generated.ts') as {
+      lightColors: { popover: string; primary: string };
+      darkColors: { popover: string; primary: string };
+    };
+    const original = {
+      lightPopover: themeColors.lightColors.popover,
+      lightPrimary: themeColors.lightColors.primary,
+      darkPopover: themeColors.darkColors.popover,
+      darkPrimary: themeColors.darkColors.primary,
+    };
+    themeColors.lightColors.popover = '#112233';
+    themeColors.lightColors.primary = '#223344';
+    themeColors.darkColors.popover = '#556677';
+    themeColors.darkColors.primary = '#667788';
+    Reflect.deleteProperty(require.cache, PLUGIN_PATH);
+    try {
+      const config = loadConfig(
+        require('../../plugins/withAndroidAlertDialogTheme.js') as AlertThemePlugin
+      );
+      const androidMods = config.mods.android ?? {};
+
+      const day = await runAndroidMod(config, androidMods.colors, { resources: { color: [] } });
+      expect(colorValue(day, 'app_dialog_background')).toBe('#112233');
+      expect(colorValue(day, 'app_dialog_action')).toBe('#223344');
+
+      const night = await runAndroidMod(config, androidMods.colorsNight, {
+        resources: { color: [] },
+      });
+      expect(colorValue(night, 'app_dialog_background')).toBe('#556677');
+      expect(colorValue(night, 'app_dialog_action')).toBe('#667788');
+    } finally {
+      themeColors.lightColors.popover = original.lightPopover;
+      themeColors.lightColors.primary = original.lightPrimary;
+      themeColors.darkColors.popover = original.darkPopover;
+      themeColors.darkColors.primary = original.darkPrimary;
+      Reflect.deleteProperty(require.cache, PLUGIN_PATH);
+    }
   });
 
   it('overlays only the alert dialog theme on the activity theme', async () => {

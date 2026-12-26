@@ -1,10 +1,8 @@
 import { RoutingUsageMetadataSchema } from './routing-metadata';
 export * from './routing-metadata';
-import {
-  ABUSE_CLASSIFICATION,
-  GatewayApiKindSchema,
-  KiloOrganizationIdSchema,
-} from './schema-types';
+import { RETIRED_USAGE_KEYS } from './parse-usage-record';
+import { GatewayApiKindSchema, KiloOrganizationIdSchema } from './schema-types';
+export { parseUsageRecordWireBody } from './parse-usage-record';
 import { z } from 'zod';
 import type { EnkryptUsageBatchQueueMessage, EnkryptUsageQueueMessage } from './enkrypt';
 import type { ExaUsageQueueMessage } from './exa';
@@ -257,23 +255,6 @@ export const UsageRecordBatchRequestSchema = z.strictObject({
 });
 
 export type UsageRecordBatchRequest = z.infer<typeof UsageRecordBatchRequestSchema>;
-
-/** Keys retired from the schema that older receivers still require. */
-const RETIRED_USAGE_KEYS = {
-  core: { cache_discount: null, abuse_classification: ABUSE_CLASSIFICATION.NOT_CLASSIFIED },
-  metadata: {
-    http_x_vercel_ip_latitude: null,
-    http_x_vercel_ip_longitude: null,
-    has_middle_out_transform: null,
-    upstream_id: null,
-    moderation_latency: null,
-    system_prompt_length: null,
-    max_tokens: null,
-    // A string, unlike the null keys above: older receivers declare `message_id: z.string()`, so
-    // null would fail their parse.
-    message_id: '<missing>',
-  },
-} as const;
 
 /**
  * The body to put on the wire for an LLM usage record. Older receivers still require the retired

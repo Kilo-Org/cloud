@@ -75,6 +75,7 @@ export class TerminalConnection {
   private lastResized: { ptyId: string; cols: number; rows: number } | null = null;
   private stoppedBy: 'unmount' | 'sleep' | null = null;
   private socketOpen = false;
+  private generation = 0;
 
   constructor(options: TerminalConnectionOptions) {
     this.options = options;
@@ -143,11 +144,19 @@ export class TerminalConnection {
       return;
     }
 
+    this.generation += 1;
+    const generation = this.generation;
+    const ownsPty = () =>
+      this.stoppedBy === null && this.ptyId === ptyId && this.generation === generation;
+
     if (this.consecutiveHandshakeCloses >= 3 && this.options.operations.verifySession) {
       this.consecutiveHandshakeCloses = 0;
       try {
         await this.options.operations.verifySession();
       } catch (error) {
+        if (!ownsPty()) {
+          return;
+        }
         const failure = classifyTerminalFailure(error);
         if (
           failure.kind === 'final' &&
@@ -157,23 +166,28 @@ export class TerminalConnection {
           return;
         }
       }
-      if (this.stoppedBy !== null) {
+      if (!ownsPty()) {
         return;
       }
     }
 
     try {
       const result = await this.options.operations.refreshTicket({ ptyId });
-      if (this.stoppedBy !== null) {
+      if (!ownsPty()) {
         return;
       }
       this.connectSocket(result.wsUrl);
     } catch (error) {
+      if (!ownsPty()) {
+        return;
+      }
       this.applyFailure(error);
     }
   }
 
   private async createAndConnect(): Promise<void> {
+    this.generation += 1;
+    const generation = this.generation;
     this.publish({ kind: 'connecting' });
     try {
       const result = await this.options.operations.create({ ...this.size });
@@ -181,9 +195,16 @@ export class TerminalConnection {
         this.options.operations.close({ ptyId: result.ptyId });
         return;
       }
+      if (this.generation !== generation) {
+        this.options.operations.close({ ptyId: result.ptyId });
+        return;
+      }
       this.ptyId = result.ptyId;
       this.connectSocket(result.wsUrl);
     } catch (error) {
+      if (this.generation !== generation) {
+        return;
+      }
       this.applyFailure(error);
     }
   }
@@ -256,11 +277,29 @@ export class TerminalConnection {
       return;
     }
 
+    this.clearReconnect();
+
+    if (outcome.kind === 'replaced') {
+      // A newer connection owns the pty now: release our claim without closing
+      // it or reopening a socket that would displace the newer connection.
+      this.attempt = 0;
+      this.releasePty();
+      this.publish({ kind: 'failed', reason: 'disconnected' });
+      this.options.onClosed({ exitStatus: null, error: null });
+      return;
+    }
+
     this.closePty();
 
     if (outcome.kind === 'exited') {
       this.publish({ kind: 'exited' });
       this.options.onClosed({ exitStatus: 0, error: null });
+      return;
+    }
+
+    if (outcome.kind === 'not-found') {
+      this.publish({ kind: 'failed', reason: 'not-found' });
+      this.options.onClosed({ exitStatus: null, error: null });
       return;
     }
 
@@ -299,9 +338,7 @@ export class TerminalConnection {
   private enterSleeping(): void {
     this.clearReconnect();
     this.attempt = 0;
-    this.consecutiveHandshakeCloses = 0;
-    this.ptyId = null;
-    this.resetResizeState();
+    this.releasePty();
     this.closeSocket('Terminal sleeping');
     this.publish({ kind: 'stopped' });
   }
@@ -390,11 +427,16 @@ export class TerminalConnection {
     }
   }
 
-  private closePty(): void {
-    const ptyId = this.ptyId;
+  private releasePty(): void {
+    this.generation += 1;
     this.ptyId = null;
     this.consecutiveHandshakeCloses = 0;
     this.resetResizeState();
+  }
+
+  private closePty(): void {
+    const ptyId = this.ptyId;
+    this.releasePty();
     if (ptyId !== null) {
       this.options.operations.close({ ptyId });
     }

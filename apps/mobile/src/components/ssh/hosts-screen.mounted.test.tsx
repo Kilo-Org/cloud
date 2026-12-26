@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import { rememberUserSessionTitle } from '@/components/agents/session-detail-rename-state';
 import { __resetUserSessionTitlesForTests } from '@/components/agents/session-user-titles';
+import { type SshAuthMethod } from '@/lib/ssh/host-form';
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 
 import { SshHostsScreen } from './hosts-screen';
@@ -16,7 +17,7 @@ type Host = {
   hostname: string;
   port: number;
   username: string;
-  authMethod: 'password' | 'key';
+  authMethod: SshAuthMethod;
   password: string | null;
   keyId: string | null;
   jumpHostId: string | null;

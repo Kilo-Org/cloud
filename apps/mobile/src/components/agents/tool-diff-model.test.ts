@@ -231,3 +231,20 @@ describe('buildToolDiffModel — non-diff tools', () => {
 // Constants from the model, duplicated here for focused assertion.
 const EDIT_CHARACTER_CAP = 10_000;
 const EDIT_LINE_CAP = 500;
+
+describe('buildToolDiffModel — tolerant input projection', () => {
+  it('keeps valid sibling strings when one edit field has the wrong type', () => {
+    const base = makeEditToolPart({ oldString: '', newString: '' });
+    const part: ToolPart = {
+      ...base,
+      state: {
+        ...base.state,
+        input: { filePath: 'src/app.tsx', oldString: 42, newString: 'added' },
+      },
+    };
+    const model = mustBe(buildToolDiffModel(part), 'model');
+    expect(model.lines).toEqual([
+      { type: 'add', newLine: 1, text: 'added', noNewlineAtEndOfFile: false },
+    ]);
+  });
+});

@@ -365,7 +365,26 @@ describe('classifyTerminalSocketClose', () => {
     });
   });
 
-  it('retries abnormal network and upstream failures', () => {
+  it('treats a clean non-exit close as a final disconnect', () => {
+    expect(classifyTerminalSocketClose({ code: 1000, reason: 'Terminal closed' })).toEqual({
+      kind: 'final-error',
+      statusText: 'Terminal disconnected',
+    });
+  });
+
+  it('treats a missing terminal as a final not-found failure', () => {
+    expect(classifyTerminalSocketClose({ code: 4004, reason: 'No such terminal' })).toEqual({
+      kind: 'final-error',
+      statusText: 'Terminal session was not found',
+    });
+  });
+
+  it('retries reauthentication and abnormal network or upstream failures', () => {
+    expect(classifyTerminalSocketClose({ code: 4001, reason: 'Credential expired' })).toEqual({
+      kind: 'retry',
+      statusText: 'Reconnecting',
+    });
+
     expect(classifyTerminalSocketClose({ code: 1006, reason: '' })).toEqual({
       kind: 'retry',
       statusText: 'Reconnecting',

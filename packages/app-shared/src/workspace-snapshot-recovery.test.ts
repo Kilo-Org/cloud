@@ -1,24 +1,28 @@
+import { describe, expect, it } from 'vitest';
+
 import {
   workspaceSnapshotRecoveryHint,
   workspaceSnapshotRecoveryOffered,
 } from './workspace-snapshot-recovery';
 
+const CAPTURED = { capturedAt: 1_700_000_000_000 };
+
 describe('workspaceSnapshotRecoveryOffered', () => {
-  it('offers the capture time only for a failed preparation with a snapshot', () => {
+  it('offers the capture time only for a failed start with a fresh snapshot read', () => {
     expect(
       workspaceSnapshotRecoveryOffered({
-        cloudStatus: { type: 'error' },
-        recovery: { capturedAt: 1_700_000_000_000 },
+        startFailed: true,
+        recovery: CAPTURED,
         recoveryIsFresh: true,
         isReadOnly: false,
       })
-    ).toEqual({ capturedAt: 1_700_000_000_000 });
+    ).toEqual(CAPTURED);
   });
 
   it('offers it for a snapshot whose capture time cannot be trusted', () => {
     expect(
       workspaceSnapshotRecoveryOffered({
-        cloudStatus: { type: 'error' },
+        startFailed: true,
         recovery: { capturedAt: null },
         recoveryIsFresh: true,
         isReadOnly: false,
@@ -26,11 +30,30 @@ describe('workspaceSnapshotRecoveryOffered', () => {
     ).toEqual({ capturedAt: null });
   });
 
+  it('does not offer it when the start did not fail', () => {
+    expect(
+      workspaceSnapshotRecoveryOffered({
+        startFailed: false,
+        recovery: CAPTURED,
+        recoveryIsFresh: true,
+        isReadOnly: false,
+      })
+    ).toBeNull();
+  });
+
   it('does not offer it without a workspace snapshot', () => {
     expect(
       workspaceSnapshotRecoveryOffered({
-        cloudStatus: { type: 'error' },
+        startFailed: true,
         recovery: null,
+        recoveryIsFresh: true,
+        isReadOnly: false,
+      })
+    ).toBeNull();
+    expect(
+      workspaceSnapshotRecoveryOffered({
+        startFailed: true,
+        recovery: undefined,
         recoveryIsFresh: true,
         isReadOnly: false,
       })
@@ -40,32 +63,27 @@ describe('workspaceSnapshotRecoveryOffered', () => {
   it('does not offer retained recovery data that was not freshly read for this failure', () => {
     expect(
       workspaceSnapshotRecoveryOffered({
-        cloudStatus: { type: 'error' },
-        recovery: { capturedAt: 1_700_000_000_000 },
+        startFailed: true,
+        recovery: CAPTURED,
         recoveryIsFresh: false,
         isReadOnly: false,
       })
     ).toBeNull();
   });
 
-  it('does not offer it while preparation is not in the error state', () => {
-    for (const type of ['preparing', 'ready', 'finalizing'] as const) {
-      expect(
-        workspaceSnapshotRecoveryOffered({
-          cloudStatus: { type },
-          recovery: { capturedAt: 1_700_000_000_000 },
-          recoveryIsFresh: true,
-          isReadOnly: false,
-        })
-      ).toBeNull();
-    }
-  });
-
   it('does not offer it to a read-only viewer', () => {
     expect(
       workspaceSnapshotRecoveryOffered({
-        cloudStatus: { type: 'error' },
-        recovery: { capturedAt: 1_700_000_000_000 },
+        startFailed: true,
+        recovery: CAPTURED,
+        recoveryIsFresh: true,
+        isReadOnly: true,
+      })
+    ).toBeNull();
+    expect(
+      workspaceSnapshotRecoveryOffered({
+        startFailed: true,
+        recovery: { capturedAt: null },
         recoveryIsFresh: true,
         isReadOnly: true,
       })
@@ -81,10 +99,10 @@ describe('workspaceSnapshotRecoveryHint', () => {
   });
 
   it('suggests Retry for a snapshot with a trusted capture time', () => {
-    expect(workspaceSnapshotRecoveryHint({ capturedAt: 1_700_000_000_000 }, true)).toBe(
+    expect(workspaceSnapshotRecoveryHint(CAPTURED, true)).toBe(
       'Retry usually fixes this. Start fresh discards the snapshot.'
     );
-    expect(workspaceSnapshotRecoveryHint({ capturedAt: 1_700_000_000_000 }, false)).toBe(
+    expect(workspaceSnapshotRecoveryHint(CAPTURED, false)).toBe(
       'Send your message again to retry. Start fresh discards the snapshot.'
     );
   });

@@ -2955,6 +2955,8 @@ describe('database schema', () => {
         'posthog',
         'substack',
         'iterable',
+        'api_request_logs',
+        'kfactory_data',
         'anonymize',
         'pylon_reply',
         'pylon_finalize',
@@ -4051,6 +4053,28 @@ describe('user deletion queue invariants', () => {
           cloud_subject_resolution: UserDeletionCloudSubjectResolution.Unresolved,
         })
       ).resolves.toBeDefined();
+    });
+  });
+
+  it('allows the api request log and kfactory erasure step keys', async () => {
+    await withDeletionTestUser(async ({ userId, email }) => {
+      const [request] = await schemaTestDb.db
+        .insert(schema.user_deletion_requests)
+        .values(requestValues({ userId, email, hmac: `hmac-${crypto.randomUUID()}` }))
+        .returning({ id: schema.user_deletion_requests.id });
+      if (!request) throw new Error('Failed to insert deletion request');
+
+      for (const stepKey of [
+        UserDeletionStepKey.ApiRequestLogs,
+        UserDeletionStepKey.KfactoryData,
+      ]) {
+        await expect(
+          schemaTestDb.db.insert(schema.user_deletion_steps).values({
+            request_id: request.id,
+            step_key: stepKey,
+          })
+        ).resolves.toBeDefined();
+      }
     });
   });
 

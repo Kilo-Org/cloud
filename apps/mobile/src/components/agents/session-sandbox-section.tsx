@@ -11,7 +11,7 @@ import {
   sandboxStatusLabel,
   sandboxStatusSettled,
 } from '@/lib/cloud-environments/sandbox-status-copy';
-import { workspaceSnapshotRecoveryOffered } from '@/lib/cloud-environments/workspace-snapshot-recovery';
+import { workspaceSnapshotRecoveryOffered } from '@kilocode/app-shared/cloud-agent';
 import { formatDate } from '@/lib/format';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 

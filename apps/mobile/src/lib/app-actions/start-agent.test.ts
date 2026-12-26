@@ -381,6 +381,21 @@ describe('startAgent retry semantics', () => {
     expect(keys[1]).not.toBe(keys[0]);
   });
 
+  it('rotates the in-process key when the intent fingerprint changes', async () => {
+    const runtime = await import('@/lib/app-actions/start-agent-runtime');
+    runtime.rotateKey();
+    prepareSessionMutate.mockRejectedValue(serviceUnavailableError());
+
+    await startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+    await startAgent({ prompt: 'fix the failing test', repository: 'owner/repo' });
+    await startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+
+    const keys = usedOperationKeys();
+    expect(keys[1]).not.toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[1]);
+  });
+
   it('refuses the intent when the stored rows could not be read', async () => {
     listOutboxRows.mockResolvedValue(null);
 
@@ -693,6 +708,23 @@ describe('startAgent auth fencing', () => {
       retryable: false,
     });
     expect(removeOutboxRow).not.toHaveBeenCalled();
+  });
+
+  it('mints a fresh operation key after the auth epoch changes', async () => {
+    const runtime = await import('@/lib/app-actions/start-agent-runtime');
+    runtime.rotateKey();
+    prepareSessionMutate.mockRejectedValueOnce(serviceUnavailableError());
+
+    await startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+    const firstKey = usedOperationKeys()[0];
+
+    bumpAuthEpoch();
+    prepareSessionMutate.mockResolvedValueOnce({ kiloSessionId: SESSION_ID });
+    await startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+
+    const secondKey = usedOperationKeys()[1];
+    expect(secondKey).toBeDefined();
+    expect(secondKey).not.toBe(firstKey);
   });
 });
 

@@ -4,8 +4,17 @@ import {
   replayStoredMessages,
   SESSION_HISTORY_UNAVAILABLE_MESSAGE,
   sessionSnapshotFailureMessage,
+  sessionSnapshotPageOutcomeFromMessagesPage,
+  type SessionMessagesPageResult,
 } from './snapshot-page';
-import type { MessageInfo, Part, SessionSnapshot, SessionSnapshotPage, ToolPart } from './types';
+import type {
+  KiloSessionId,
+  MessageInfo,
+  Part,
+  SessionSnapshot,
+  SessionSnapshotPage,
+  ToolPart,
+} from './types';
 
 function storedMessage(id: string): SessionSnapshot['messages'][number] {
   return {
@@ -130,6 +139,133 @@ describe('replaySnapshotPage', () => {
     );
 
     expect(order).toEqual(['session.created', 'message.updated']);
+  });
+});
+
+type PreparationAttempt = NonNullable<SessionSnapshotPage['preparationAttempts']>[number];
+
+function historyPage(
+  messages: SessionSnapshot['messages'],
+  overrides: { nextCursor?: string | null; omittedItemCount?: number } = {}
+): SessionMessagesPageResult['history'] {
+  return {
+    messages,
+    nextCursor: overrides.nextCursor ?? null,
+    omittedItemCount: overrides.omittedItemCount ?? 0,
+  } as unknown as SessionMessagesPageResult['history'];
+}
+
+function preparationAttempt(): PreparationAttempt {
+  return {
+    id: 'attempt-1',
+    triggerMessageId: 'msg-1',
+    status: 'failed',
+    startedAt: 0,
+    completedAt: 1,
+    safeError: 'invalid_configuration',
+    revision: 2,
+    steps: [],
+  };
+}
+
+describe('sessionSnapshotPageOutcomeFromMessagesPage', () => {
+  it('projects the goal, watermark, and preparation rows on every success page', () => {
+    const attempt = preparationAttempt();
+    const goal = { text: 'Finish the page', status: 'paused' as const };
+    const message = storedMessage('msg-1');
+    const outcome = sessionSnapshotPageOutcomeFromMessagesPage({
+      kiloSessionId: 'ses-1',
+      history: historyPage([message], { nextCursor: 'older', omittedItemCount: 3 }),
+      sessionGoal: goal,
+      watermarkEventId: 0,
+      preparationAttempts: [attempt],
+    });
+
+    expect(outcome).toEqual({
+      kind: 'success',
+      info: { id: 'ses-1', goal },
+      messages: [message],
+      nextCursor: 'older',
+      omittedItemCount: 3,
+      watermarkEventId: 0,
+      preparationAttempts: [attempt],
+    });
+  });
+
+  it('maps a null history to an empty page that still carries the page extras', () => {
+    const attempt = preparationAttempt();
+    expect(
+      sessionSnapshotPageOutcomeFromMessagesPage({
+        kiloSessionId: 'ses-1',
+        history: null,
+        sessionGoal: { text: 'Goal', status: 'active' },
+        watermarkEventId: 4,
+        preparationAttempts: [attempt],
+      })
+    ).toEqual({
+      kind: 'success',
+      info: { id: 'ses-1', goal: { text: 'Goal', status: 'active' } },
+      messages: [],
+      nextCursor: null,
+      omittedItemCount: 0,
+      watermarkEventId: 4,
+      preparationAttempts: [attempt],
+    });
+  });
+
+  it('pins the page and replay rows to the requested session without dropping extras', () => {
+    const message = storedMessage('msg-1');
+    message.parts = [textPart('part-1', 'msg-1')];
+    const goal = { text: 'Goal', status: 'complete' as const };
+    const pinned = 'ses-pinned' as KiloSessionId;
+    const outcome = sessionSnapshotPageOutcomeFromMessagesPage(
+      {
+        kiloSessionId: 'ses-server',
+        history: historyPage([message]),
+        sessionGoal: goal,
+        preparationAttempts: [preparationAttempt()],
+      },
+      { pinSessionId: pinned }
+    );
+
+    expect(outcome).toMatchObject({
+      kind: 'success',
+      info: { id: pinned, goal },
+      preparationAttempts: [preparationAttempt()],
+    });
+    if (outcome.kind !== 'success') throw new Error('Expected a success page');
+    expect(outcome.messages[0]?.info.sessionID).toBe(pinned);
+    expect(outcome.messages[0]?.parts[0]?.sessionID).toBe(pinned);
+  });
+
+  it('passes typed history failures through verbatim', () => {
+    const failure = {
+      kind: 'too_large' as const,
+      maximumBytes: 1024,
+      phase: 'message_scan' as const,
+    };
+    expect(
+      sessionSnapshotPageOutcomeFromMessagesPage({
+        kiloSessionId: 'ses-1',
+        history: failure,
+        sessionGoal: { text: 'Goal', status: 'active' },
+        preparationAttempts: [preparationAttempt()],
+      })
+    ).toBe(failure);
+  });
+
+  it('omits absent optional fields', () => {
+    const outcome = sessionSnapshotPageOutcomeFromMessagesPage({
+      kiloSessionId: 'ses-1',
+      history: null,
+    });
+    expect(outcome).toEqual({
+      kind: 'success',
+      info: { id: 'ses-1' },
+      messages: [],
+      nextCursor: null,
+      omittedItemCount: 0,
+    });
   });
 });
 

@@ -436,3 +436,19 @@ describe('shouldAutoFollowPartDetail', () => {
     expect(shouldAutoFollowPartDetail(runningTool)).toBe(false);
   });
 });
+
+describe('shouldCenterPartDetail tolerant input projection', () => {
+  it('keeps valid sibling fields when one field has the wrong type', () => {
+    const writePart = makeToolPart({
+      tool: 'write',
+      state: { ...completedState, input: { filePath: 42, content: 'body' } },
+    });
+    expect(shouldCenterPartDetail(writePart, false)).toBe(false);
+
+    const editPart = makeToolPart({
+      tool: 'edit',
+      state: { ...errorState, input: { oldString: 42, newString: 'new' } },
+    });
+    expect(shouldCenterPartDetail(editPart, false)).toBe(false);
+  });
+});

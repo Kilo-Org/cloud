@@ -12,12 +12,14 @@ import {
   dedupeCustomModeOptions,
   DIRECT_CLOUD_AGENT_MODES,
   ensureSelectedCustomModeOption,
+  INSTRUCTION_NAME_PATTERN,
   INTERNAL_CLOUD_AGENT_MODES,
   isAgentVisibleInPicker,
   isBuiltinAgentMode,
   isProfileAgentVisibleInPicker,
   isRedundantAgentSlug,
   resolvePinnedAgentModel,
+  resolveProfileLayers,
   isReservedEnvironmentKey,
   LEGACY_AGENT_MODE_ALIASES,
   MAX_AGENT_DESCRIPTION_LENGTH,
@@ -25,6 +27,7 @@ import {
   MAX_AGENT_SLUG_LENGTH,
   MAX_ENVIRONMENT_KEY_LENGTH,
   MAX_IMPORT_ENCODED_LENGTH,
+  MAX_INSTRUCTION_NAME_LENGTH,
   MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
   MAX_KILO_COMMAND_NAME_LENGTH,
   MAX_KILO_COMMAND_TEMPLATE_LENGTH,
@@ -54,6 +57,7 @@ import {
   skillCompanionFileSegments,
   type PermissionTool,
   type ProfileSelectorProfile,
+  validateInstructionName,
 } from './agent-profile';
 
 describe('config import contract', () => {
@@ -287,6 +291,24 @@ describe('mergePermissions', () => {
   it('returns a whole-agent action unchanged instead of rewriting it per tool', () => {
     expect(mergePermissions('deny', new Set<PermissionTool>(['read']))).toBe('deny');
     expect(mergePermissions('ask', new Set<PermissionTool>())).toBe('ask');
+  });
+});
+
+describe('instruction name contract', () => {
+  it('accepts slugs and rejects the reserved Cloud-Agent name last', () => {
+    expect(validateInstructionName('rules-2024')).toBeNull();
+    expect(INSTRUCTION_NAME_PATTERN.test('rules-2024')).toBe(true);
+    expect(validateInstructionName('cloud-agent')).toBe('reserved');
+  });
+
+  it('checks empty, too-long, bad-name, and reserved in order', () => {
+    expect(validateInstructionName('')).toBe('empty');
+    expect(validateInstructionName('a'.repeat(MAX_INSTRUCTION_NAME_LENGTH + 1))).toBe('too-long');
+    expect(validateInstructionName('Cloud Agent')).toBe('bad-name');
+    expect(validateInstructionName('cloud-agent')).toBe('reserved');
+    expect(validateInstructionName(`${'a'.repeat(MAX_INSTRUCTION_NAME_LENGTH)}-!.`)).toBe(
+      'too-long'
+    );
   });
 });
 
@@ -612,5 +634,43 @@ describe('resolvePinnedAgentModel', () => {
         ],
       })
     ).toEqual({ model: 'gpt-5', variant: 'fast', agentName: 'Runtime Bot' });
+  });
+});
+
+describe('resolveProfileLayers', () => {
+  it('fills base from the repo binding and top from the explicit pick over the default', () => {
+    expect(
+      resolveProfileLayers({
+        repoBindingProfileId: 'repo',
+        effectiveDefaultProfileId: 'default',
+        explicitOverrideProfileId: 'picked',
+      })
+    ).toEqual({
+      base: { profileId: 'repo', source: 'repo-binding' },
+      top: { profileId: 'picked', source: 'explicit' },
+    });
+    expect(
+      resolveProfileLayers({
+        repoBindingProfileId: null,
+        effectiveDefaultProfileId: 'default',
+        explicitOverrideProfileId: null,
+      })
+    ).toEqual({
+      base: null,
+      top: { profileId: 'default', source: 'default' },
+    });
+  });
+
+  it('drops a top layer that duplicates the base', () => {
+    expect(
+      resolveProfileLayers({
+        repoBindingProfileId: 'same',
+        effectiveDefaultProfileId: 'same',
+        explicitOverrideProfileId: null,
+      })
+    ).toEqual({
+      base: { profileId: 'same', source: 'repo-binding' },
+      top: null,
+    });
   });
 });

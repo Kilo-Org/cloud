@@ -1,10 +1,15 @@
 /* eslint-disable max-lines -- The new-session screen reads these repository helpers together: provider status, grouping, stored-selection validity, the region-settle signal, and branch state all describe one section, and splitting them would scatter the rules that must agree on `platform:fullName`. */
 import {
+  CODE_REVIEW_PLATFORM_CAPABILITIES,
+  CODE_REVIEW_PLATFORMS,
+} from '@kilocode/app-shared/code-review';
+import {
   isBitbucketRepositoryFailureStatus,
   isBitbucketRepositoryUnlistedStatus,
 } from '@kilocode/app-shared/integrations-errors';
 import { type RepoPlatform } from '@/lib/picker-bridge';
 import { dedupeBy } from '@/lib/query/dedupe-by-id';
+import { parseRepositorySelectionKey, toRepositoryLookupKey } from '@/lib/repo-key';
 
 export type RepositoryPlatform = RepoPlatform;
 
@@ -203,34 +208,35 @@ export function isStoredRepoSelectionGone(input: {
   if (separator === -1) {
     return false;
   }
-  const platform = input.selectedRepo.slice(0, separator);
-  const group = input.groups.find(candidate => candidate.key === platform);
+  const parsed = parseRepositorySelectionKey(input.selectedRepo);
+  if (parsed === null) {
+    // A prefixed key that does not parse cannot name a provider in this scope.
+    return true;
+  }
+  const group = input.groups.find(candidate => candidate.key === parsed.platform);
   if (group !== undefined && !isRepositoryGroupComplete(group)) {
     return false;
   }
   return !input.repositories.some(
-    repository => `${repository.platform}:${repository.fullName}` === input.selectedRepo
+    repository => repository.platform === parsed.platform && repository.fullName === parsed.fullName
   );
 }
 
-const repositoryKey = (repository: NewSessionRepository): string =>
-  `${repository.platform}/${repository.fullName}`;
-
 /**
- * Deduplicate repository rows by `platform + fullName`, so the same
- * `fullName` on two platforms stays two rows.
+ * Deduplicate repository rows by the shared case-normalized platform +
+ * fullName lookup key, so the same `fullName` on two platforms stays two rows.
  */
 export function dedupeRepositoriesByPlatformAndFullName(
   repositories: readonly NewSessionRepository[]
 ): NewSessionRepository[] {
-  return dedupeBy(repositories, repositoryKey);
+  return dedupeBy(repositories, toRepositoryLookupKey);
 }
 
 /**
- * Assemble the ordered provider groups for the section. The Bitbucket group
- * is dropped when no organization is set (Bitbucket is organization-only).
- * Each group keeps its own status, so one provider's error never clears
- * another provider's rows.
+ * Assemble the provider groups for the section in `CODE_REVIEW_PLATFORMS`
+ * order. Organization-scoped providers (Bitbucket) are dropped when no
+ * organization is set. Each group keeps its own status, so one provider's
+ * error never clears another provider's rows.
  */
 export function resolveRepositoryGroups(input: {
   organizationId: string | undefined;
@@ -239,29 +245,30 @@ export function resolveRepositoryGroups(input: {
   bitbucket: RepositoryGroup;
   recents: NewSessionRepository[];
 }): RepositoryGroups {
-  const groups: RepositoryGroup[] = [
-    {
-      key: 'github',
-      status: input.github.status,
-      repositories: input.github.repositories,
-      notice: input.github.notice,
-    },
-    {
-      key: 'gitlab',
-      status: input.gitlab.status,
-      repositories: input.gitlab.repositories,
-      notice: input.gitlab.notice,
-    },
-  ];
-  if (input.organizationId) {
-    groups.push({
-      key: 'bitbucket',
-      status: input.bitbucket.status,
-      repositories: input.bitbucket.repositories,
-      notice: input.bitbucket.notice,
-      rowsUnlisted: input.bitbucket.rowsUnlisted,
-    });
-  }
+  const providerGroups = {
+    github: input.github,
+    gitlab: input.gitlab,
+    bitbucket: input.bitbucket,
+  } satisfies Record<RepositoryPlatform, RepositoryGroup>;
+  const groups = CODE_REVIEW_PLATFORMS.flatMap((platform): RepositoryGroup[] => {
+    if (
+      CODE_REVIEW_PLATFORM_CAPABILITIES[platform].scopes === 'org' &&
+      input.organizationId === undefined
+    ) {
+      return [];
+    }
+    const source = providerGroups[platform];
+    const group: RepositoryGroup = {
+      key: platform,
+      status: source.status,
+      repositories: source.repositories,
+      notice: source.notice,
+    };
+    if (CODE_REVIEW_PLATFORM_CAPABILITIES[platform].scopes === 'org') {
+      group.rowsUnlisted = source.rowsUnlisted;
+    }
+    return [group];
+  });
   return { recents: input.recents, groups };
 }
 

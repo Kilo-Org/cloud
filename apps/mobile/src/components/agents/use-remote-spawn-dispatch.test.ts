@@ -1057,6 +1057,43 @@ describe('useRemoteSpawnDispatch live-instance remap', () => {
     ]);
   });
 
+  it('keeps the selection when the host reconnects before post-spawn refetch', async () => {
+    const REBOOTED_INSTANCE: InstancePickerInstance = {
+      ...INSTANCE,
+      connectionId: 'conn-rebooted',
+    };
+    const setRunOnInstanceMock = vi.fn();
+    const refetchInstancesMock = vi
+      .fn()
+      .mockResolvedValueOnce({ data: { instances: [INSTANCE] } })
+      .mockResolvedValueOnce({ data: { instances: [REBOOTED_INSTANCE] } });
+    spawnMock.mockResolvedValueOnce({
+      status: 'retryable',
+      reason: 'transport failure',
+      cause: new Error('socket gone'),
+    });
+
+    const { onStart } = runHook({
+      organizationId: 'org-xyz',
+      setRunOnInstance: next => {
+        setRunOnInstanceMock(next);
+      },
+      refetchInstances: refetchInstancesMock,
+      instanceList: [INSTANCE],
+    });
+
+    onStart();
+    await vi.waitFor(() => {
+      expect(refetchInstancesMock).toHaveBeenCalledTimes(2);
+    });
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(setRunOnInstanceMock).not.toHaveBeenCalledWith(null);
+    expect(rerenderLastHook().showInstanceDisconnectedNote).toBe(false);
+  });
+
   it('keeps the live selection when a remap is followed by a failing post-spawn refetch', async () => {
     const setRunOnInstanceMock = vi.fn();
     // First (pre-spawn) refetch resolves the live row so the id remaps; the

@@ -1,17 +1,15 @@
 import { View } from 'react-native';
 import { Terminal } from '@/components/ui/icons';
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
-import { z } from 'zod';
 
 import { SelectableText } from '@/components/ui/selectable-text';
 import { codeFieldTextStyle } from '@/lib/rtl-text';
 
 import { MonoScrollBlock } from '../mono-scroll-block';
+import { toolInputFields } from '../tool-input-fields';
 import { ToolCardRow } from './tool-card-row';
 import { TOOL_VALUE_SURFACE_CLASS } from './value-surface';
 import { ToolErrorText } from './tool-error-text';
-
-const bashToolInputSchema = z.object({ command: z.string() });
 
 /**
  * Sheet body for a bash tool part: the `$ command` block, the output block,
@@ -19,8 +17,7 @@ const bashToolInputSchema = z.object({ command: z.string() });
  * pending/running status line live in `ToolPartDetailBody`.
  */
 export function BashToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
-  const input = part.state.input;
-  const command = bashToolInputSchema.safeParse(input).data?.command ?? '';
+  const command = toolInputFields(part).command ?? '';
   const commandText = `$ ${command}`;
 
   const output = part.state.status === 'completed' ? part.state.output : undefined;

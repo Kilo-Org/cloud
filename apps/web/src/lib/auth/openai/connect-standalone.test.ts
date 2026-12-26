@@ -66,6 +66,11 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   OPENAI_CLIENT_ID: 'oaiapp_standalone_test',
 }));
 
+jest.mock('@kilocode/web-shared/lib/constants', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/constants'),
+  APP_URL: 'https://app.kilo.ai',
+}));
+
 jest.mock('@kilocode/web-shared/lib/server-secret', () => ({
   readServerSecret: jest.fn(async (name: string) =>
     name === 'OPENAI_CLIENT_SECRET' ? 'openai-secret-fixture' : 'secret'

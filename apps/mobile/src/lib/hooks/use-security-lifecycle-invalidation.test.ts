@@ -447,6 +447,35 @@ describe('scope-aware refresh coalescing', () => {
     expect(queryClient.invalidateQueries).toHaveBeenCalledWith({
       queryKey: ['organizations', 'securityAgent', 'getFinding', { organizationId: 'org_b' }],
     });
+    expect(queryClient.invalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['organizations', 'securityAgent', 'getConfig', { organizationId: 'org_b' }],
+    });
+    expect(queryClient.invalidateQueries).toHaveBeenCalledWith({
+      queryKey: [
+        'organizations',
+        'securityAgent',
+        'getCommandStatuses',
+        { organizationId: 'org_b' },
+      ],
+    });
+  });
+
+  it('invalidates shared and recovery families for the personal scope', () => {
+    const queryClient = makeQueryClient();
+    const deps = { trpc: makeTrpcStub(), queryClient };
+
+    expect(refreshSecurityScope(deps as never, 'personal')).toBe(true);
+
+    expect(queryClient.invalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['securityAgent', 'getConfig'],
+    });
+    expect(queryClient.invalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['securityAgent', 'getCommandStatuses'],
+    });
+    expect(mocks.reconcileFirstPage).toHaveBeenCalledWith(queryClient, [
+      'securityAgent',
+      'listFindings',
+    ]);
   });
 
   it('skips a scope a route refresh just covered when the app-wide trigger runs', () => {

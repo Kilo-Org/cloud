@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 
+import { type SshAuthMethod } from '@/lib/ssh/host-form';
 import { act, type ReactTestInstance, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 
 import { SshConfigImportScreen } from './ssh-config-import-screen';
@@ -10,7 +11,7 @@ type Host = {
   hostname: string;
   port: number;
   username: string;
-  authMethod: 'password' | 'key';
+  authMethod: SshAuthMethod;
   password: string | null;
   keyId: string | null;
   jumpHostId: string | null;

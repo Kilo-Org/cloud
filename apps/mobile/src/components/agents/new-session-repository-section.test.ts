@@ -621,6 +621,41 @@ describe('NewSessionRepositorySection connect card collapse', () => {
     expect(branchSelectorProps(renderer)?.repository).toBeNull();
   });
 
+  it('synthesizes a canonical provider selection while loading only within its scope', () => {
+    const github = mountSection({
+      settled: false,
+      value: 'github:owner/repo',
+      groups: [group('github', 'loading')],
+      repositories: [],
+    });
+    expect(branchSelectorProps(github)?.repository).toEqual({
+      platform: 'github',
+      fullName: 'owner/repo',
+      isPrivate: false,
+    });
+
+    const bitbucket = mountSection({
+      settled: false,
+      value: 'bitbucket:team/repo',
+      groups: [group('bitbucket', 'loading')],
+      repositories: [],
+      organizationId: 'org-1',
+    });
+    expect(branchSelectorProps(bitbucket)?.repository).toEqual({
+      platform: 'bitbucket',
+      fullName: 'team/repo',
+      isPrivate: false,
+    });
+
+    const unknown = mountSection({
+      settled: false,
+      value: 'gitea:owner/repo',
+      groups: [group('github', 'loading')],
+      repositories: [],
+    });
+    expect(branchSelectorProps(unknown)?.repository).toBeNull();
+  });
+
   it.each([
     { groups: [group('github', 'repos')] },
     { groups: [group('github', 'repos'), group('gitlab', 'repos')] },

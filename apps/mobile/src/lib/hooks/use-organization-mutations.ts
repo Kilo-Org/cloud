@@ -1,4 +1,10 @@
-import { hashKey, useMutation, useQueryClient } from '@tanstack/react-query';
+import {
+  hashKey,
+  type QueryClient,
+  type QueryKey,
+  useMutation,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { type inferRouterInputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
 import {
@@ -64,6 +70,34 @@ function filterMembers<T extends OrgWithMembers>(
   return { ...old, members: old.members.filter(fn) };
 }
 
+/**
+ * Writes an optimistic patch or rollback without advancing `dataUpdatedAt`.
+ *
+ * `setQueryData` stamps the cache entry as if it had just been fetched, but
+ * these mutation writes only change member/settings fields and leave the
+ * organization's parent link untouched. `useOrgParentLink` compares the list
+ * and membership `dataUpdatedAt` to pick the fresher parent link, so stamping
+ * an unrelated write could make a stale cached parent id look newer than a
+ * fresher real fetch in the other cache entry.
+ */
+function setDataPreservingUpdatedAt<T>(
+  queryClient: QueryClient,
+  queryKey: QueryKey,
+  {
+    update,
+    updatedAt,
+  }: {
+    update: (old: T | undefined) => T | undefined;
+    updatedAt: number | undefined;
+  }
+) {
+  if (updatedAt === undefined) {
+    queryClient.setQueryData<T>(queryKey, update);
+    return;
+  }
+  queryClient.setQueryData<T>(queryKey, update, { updatedAt });
+}
+
 type UseOrganizationMutationsOptions = {
   /**
    * member-limit-sheet renders `updateMember` errors inline (Pattern P2) and
@@ -117,21 +151,26 @@ export function useOrganizationMutations(
         await queryClient.cancelQueries({ queryKey: withMembersKey });
         const generation = nextMutationGeneration(hashKey(withMembersKey));
         const previous = queryClient.getQueryData<OrgWithMembers>(withMembersKey);
-        queryClient.setQueryData<OrgWithMembers>(withMembersKey, old =>
-          old ? updater(old, input) : old
-        );
-        return { previous, generation };
+        const previousUpdatedAt = queryClient.getQueryState(withMembersKey)?.dataUpdatedAt;
+        setDataPreservingUpdatedAt<OrgWithMembers>(queryClient, withMembersKey, {
+          update: old => (old ? updater(old, input) : old),
+          updatedAt: previousUpdatedAt,
+        });
+        return { previous, previousUpdatedAt, generation };
       },
       onError: (
         error: unknown,
         _input: TInput,
-        context?: { previous?: OrgWithMembers; generation: number }
+        context?: { previous?: OrgWithMembers; previousUpdatedAt?: number; generation: number }
       ) => {
         if (
           context?.previous &&
           isLatestMutationGeneration(hashKey(withMembersKey), context.generation)
         ) {
-          queryClient.setQueryData(withMembersKey, context.previous);
+          setDataPreservingUpdatedAt<OrgWithMembers>(queryClient, withMembersKey, {
+            update: () => context.previous,
+            updatedAt: context.previousUpdatedAt,
+          });
         }
         if (!silent) {
           onMutationError(error, canManageBilling, billingAction);
@@ -156,19 +195,31 @@ export function useOrganizationMutations(
         const generation = nextMutationGeneration(hashKey(withMembersKey));
         const previousWithMembers = queryClient.getQueryData<OrgWithMembers>(withMembersKey);
         const previousList = queryClient.getQueryData<OrgListEntry[]>(listKey);
-        queryClient.setQueryData<OrgWithMembers>(withMembersKey, old =>
-          old ? { ...old, name: input.name } : old
-        );
-        queryClient.setQueryData<OrgListEntry[]>(listKey, old =>
-          old
-            ? old.map(entry =>
-                entry.organizationId === organizationId
-                  ? { ...entry, organizationName: input.name }
-                  : entry
-              )
-            : old
-        );
-        return { previousWithMembers, previousList, generation };
+        const previousWithMembersUpdatedAt =
+          queryClient.getQueryState(withMembersKey)?.dataUpdatedAt;
+        const previousListUpdatedAt = queryClient.getQueryState(listKey)?.dataUpdatedAt;
+        setDataPreservingUpdatedAt<OrgWithMembers>(queryClient, withMembersKey, {
+          update: old => (old ? { ...old, name: input.name } : old),
+          updatedAt: previousWithMembersUpdatedAt,
+        });
+        setDataPreservingUpdatedAt<OrgListEntry[]>(queryClient, listKey, {
+          update: old =>
+            old
+              ? old.map(entry =>
+                  entry.organizationId === organizationId
+                    ? { ...entry, organizationName: input.name }
+                    : entry
+                )
+              : old,
+          updatedAt: previousListUpdatedAt,
+        });
+        return {
+          previousWithMembers,
+          previousList,
+          previousWithMembersUpdatedAt,
+          previousListUpdatedAt,
+          generation,
+        };
       },
       // No onMutationError toast here: RenameModal (the only caller) shows
       // the error inline while it stays open (see Pattern P2).
@@ -178,6 +229,8 @@ export function useOrganizationMutations(
         context?: {
           previousWithMembers?: OrgWithMembers;
           previousList?: OrgListEntry[];
+          previousWithMembersUpdatedAt?: number;
+          previousListUpdatedAt?: number;
           generation: number;
         }
       ) => {
@@ -185,13 +238,19 @@ export function useOrganizationMutations(
           context?.previousWithMembers &&
           isLatestMutationGeneration(hashKey(withMembersKey), context.generation)
         ) {
-          queryClient.setQueryData(withMembersKey, context.previousWithMembers);
+          setDataPreservingUpdatedAt<OrgWithMembers>(queryClient, withMembersKey, {
+            update: () => context.previousWithMembers,
+            updatedAt: context.previousWithMembersUpdatedAt,
+          });
         }
         if (
           context?.previousList &&
           isLatestMutationGeneration(hashKey(withMembersKey), context.generation)
         ) {
-          queryClient.setQueryData(listKey, context.previousList);
+          setDataPreservingUpdatedAt<OrgListEntry[]>(queryClient, listKey, {
+            update: () => context.previousList,
+            updatedAt: context.previousListUpdatedAt,
+          });
         }
       },
       onSettled: invalidateAll,

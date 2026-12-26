@@ -1,12 +1,11 @@
 import {
-  TERMINAL_ERROR_CODES,
-  classifyTerminalLegacyError,
-  readTerminalErrorSignal,
-  readTerminalErrorTrpcCode,
-  terminalErrorMetadata,
-  type TerminalErrorCode,
+  TERMINAL_SANDBOX_SLEEPING_MESSAGE,
+  classifyTerminalClose,
+  classifyTerminalError,
+  readTerminalErrorMessage,
+  type TerminalCloseOutcome,
+  type TerminalErrorClassification,
 } from '@cloud-agent-shared/terminal-errors';
-import { SANDBOX_STATUS_DETAIL_MESSAGES } from '@/routers/cloud-agent-next-schemas';
 
 export function resolveCloudAgentTerminalWsUrl(wsUrl: string, baseUrl: string): string {
   if (!wsUrl) {
@@ -62,43 +61,31 @@ export type TerminalConnectionDecision =
   | { kind: 'replaced'; statusText: string }
   | { kind: 'exited'; statusText: string };
 
-function readErrorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  if (error && typeof error === 'object' && 'message' in error) {
-    const message = (error as { message?: unknown }).message;
-    return typeof message === 'string' ? message : '';
-  }
-  return '';
-}
-
 function decisionForTerminalError(
-  code: TerminalErrorCode,
+  classification: TerminalErrorClassification,
   message: string
 ): TerminalConnectionDecision {
-  const metadata = terminalErrorMetadata(code);
-
-  if (metadata.connection === 'sleeping') {
+  if (classification.kind === 'sleeping') {
     return {
       kind: 'sleeping',
-      statusText: message || SANDBOX_STATUS_DETAIL_MESSAGES.sandbox_stopped,
+      statusText: message || TERMINAL_SANDBOX_SLEEPING_MESSAGE,
     };
   }
 
-  if (metadata.retryable) {
+  if (classification.kind === 'retry') {
     return {
       kind: 'retry',
-      statusText:
-        code === TERMINAL_ERROR_CODES.WORKSPACE_NOT_READY
-          ? 'Waiting for workspace'
-          : 'Waiting for terminal',
+      statusText: classification.waitingForWorkspace
+        ? 'Waiting for workspace'
+        : 'Waiting for terminal',
     };
   }
 
-  if (code === TERMINAL_ERROR_CODES.SESSION_NOT_FOUND) {
+  if (classification.reason === 'not-found') {
     return { kind: 'final-error', statusText: 'Terminal session was not found' };
   }
 
-  if (code === TERMINAL_ERROR_CODES.ACCESS_DENIED) {
+  if (classification.reason === 'forbidden') {
     return {
       kind: 'final-error',
       statusText: message || 'Terminal is not available for this session',
@@ -109,39 +96,32 @@ function decisionForTerminalError(
 }
 
 export function classifyTerminalCreateError(error: unknown): TerminalConnectionDecision {
-  const message = readErrorMessage(error);
-  const signal = readTerminalErrorSignal(error);
-  if (signal.code !== undefined) {
-    return decisionForTerminalError(signal.code, message);
-  }
+  return decisionForTerminalError(classifyTerminalError(error), readTerminalErrorMessage(error));
+}
 
-  const trpcCode = readTerminalErrorTrpcCode(error);
-  const code = classifyTerminalLegacyError({
-    message,
-    ...(trpcCode === undefined ? {} : { trpcCode }),
-    answeredByServer: trpcCode !== undefined,
-  });
-  if (code === undefined) {
-    return { kind: 'retry', statusText: 'Waiting for terminal' };
+function decisionForTerminalClose(outcome: TerminalCloseOutcome): TerminalConnectionDecision {
+  switch (outcome.kind) {
+    case 'replaced': {
+      return { kind: 'replaced', statusText: 'Terminal is open in another window' };
+    }
+    case 'exited': {
+      return { kind: 'exited', statusText: 'Terminal exited' };
+    }
+    case 'not-found': {
+      return { kind: 'final-error', statusText: 'Terminal session was not found' };
+    }
+    case 'disconnected': {
+      return { kind: 'final-error', statusText: 'Terminal disconnected' };
+    }
+    case 'retry': {
+      return { kind: 'retry', statusText: 'Reconnecting' };
+    }
   }
-  return decisionForTerminalError(code, message);
 }
 
 export function classifyTerminalSocketClose(event: {
   code: number;
   reason: string;
 }): TerminalConnectionDecision {
-  if (event.code === 4000) {
-    return { kind: 'replaced', statusText: 'Terminal is open in another window' };
-  }
-
-  if (event.code === 1000 && event.reason.includes('PTY session ended')) {
-    return { kind: 'exited', statusText: 'Terminal exited' };
-  }
-
-  if (event.code === 1000) {
-    return { kind: 'final-error', statusText: 'Terminal disconnected' };
-  }
-
-  return { kind: 'retry', statusText: 'Reconnecting' };
+  return decisionForTerminalClose(classifyTerminalClose(event));
 }

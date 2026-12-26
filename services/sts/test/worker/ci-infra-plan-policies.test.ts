@@ -206,6 +206,18 @@ describe('shipped infra plan policies', () => {
     );
   });
 
+  it('grants bouncer apply only the read-only keys of its own folder', () => {
+    const policy = policyIndex.get(PRODUCTION, 'ci-infra-bouncer-apply');
+    const keys = [
+      'BOUNCER_INFRA_AXIOM_TOKEN',
+      'BOUNCER_INFRA_INFISICAL_TOKEN',
+      'BOUNCER_INFRA_STRIPE_KEY',
+      'BOUNCER_INFRA_SUPABASE_TOKEN',
+    ];
+    expect(policy?.secrets).toEqual(keys);
+    expect(policy?.localOnlySecrets).toEqual(keys);
+  });
+
   it.each(['ci-infra-bouncer-apply', 'ci-infra-bouncer-drift'])(
     '%s refuses a bouncer key that could fall back to /shared',
     workload => {

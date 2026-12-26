@@ -436,8 +436,9 @@ describe('CodeReviewOrchestrator recovery', () => {
     globalThis.fetch = originalFetch;
   });
 
-  it('start arms a fallback alarm for a queued review', async () => {
+  it('start arms a prompt alarm for a queued review', async () => {
     const stub = getReviewStub();
+    const startedAt = Date.now();
 
     await stub.start({
       reviewId: crypto.randomUUID(),
@@ -445,13 +446,19 @@ describe('CodeReviewOrchestrator recovery', () => {
       sessionInput: sessionInput(),
       owner: { type: 'user', id: 'user-id', userId: 'user-id' },
     });
+    const finishedAt = Date.now();
 
     const alarm = await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) =>
       state.storage.getAlarm()
     );
 
     expect(alarm).toEqual(expect.any(Number));
-    expect(alarm).toBeGreaterThan(Date.now());
+    expect(alarm).toBeGreaterThanOrEqual(startedAt);
+    expect(alarm).toBeLessThanOrEqual(finishedAt);
+
+    await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+      await state.storage.deleteAlarm();
+    });
   });
 
   it('status route returns DO status and 404s when no state exists', async () => {
@@ -481,6 +488,10 @@ describe('CodeReviewOrchestrator recovery', () => {
       reviewId,
       status: expect.stringMatching(/queued|running/),
     });
+
+    await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+      await state.storage.deleteAlarm();
+    });
   });
 
   it('POST /review uses attempt-specific durable object names and ignores obsolete version input', async () => {
@@ -505,6 +516,10 @@ describe('CodeReviewOrchestrator recovery', () => {
 
     expect(response.status).toBe(202);
     await expect(response.json()).resolves.toMatchObject({ reviewId, attemptId, status: 'queued' });
+
+    await expect(runDurableObjectAlarm(getReviewStub(`${reviewId}:${attemptId}`))).resolves.toBe(
+      true
+    );
 
     const statusResponse = await fetchReview(
       'statusRead',
@@ -552,6 +567,78 @@ describe('CodeReviewOrchestrator recovery', () => {
         repositorySizeKnown: true,
       })
     );
+  });
+
+  it('POST /review returns accepted without starting orchestration on the HTTP context', async () => {
+    const start = vi.fn(async () => ({ status: 'queued' }));
+    const runReview = vi.fn(async () => {});
+    const namespace = {
+      idFromName: vi.fn((name: string) => `fake:${name}`),
+      get: vi.fn(() => ({ start, runReview })),
+    } as unknown as Env['CODE_REVIEW_ORCHESTRATOR'];
+
+    const response = await fetchReviewWithOrchestrator(
+      'dispatch',
+      '/review',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reviewId: crypto.randomUUID(),
+          authToken: 'test-auth-token',
+          sessionInput: sessionInput(),
+          owner: personalOwner(),
+        }),
+      },
+      namespace
+    );
+
+    expect(response.status).toBe(202);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(runReview).not.toHaveBeenCalled();
+  });
+
+  it('POST /review duplicate dispatch keeps the existing alarm and starts once', async () => {
+    const fetchMock = mockSuccessfulCloudAgentNextRun();
+    const reviewId = crypto.randomUUID();
+    const attemptId = crypto.randomUUID();
+    const body = JSON.stringify({
+      reviewId,
+      attemptId,
+      authToken: 'test-auth-token',
+      sessionInput: sessionInput(),
+      owner: personalOwner(),
+    });
+    const dispatch = () =>
+      fetchReview('dispatch', '/review', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+      });
+
+    const first = await dispatch();
+    expect(first.status).toBe(202);
+    await expect(first.json()).resolves.toMatchObject({ reviewId, attemptId, status: 'queued' });
+
+    const stub = getReviewStub(`${reviewId}:${attemptId}`);
+    const existingAlarm = Date.now() + 60_000;
+    await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+      await state.storage.setAlarm(existingAlarm);
+    });
+
+    const duplicate = await dispatch();
+    expect(duplicate.status).toBe(202);
+    await expect(duplicate.json()).resolves.toMatchObject({
+      reviewId,
+      attemptId,
+      status: 'queued',
+    });
+    await expect(storedAlarm(stub)).resolves.toBe(existingAlarm);
+    expect(fetchCalls(fetchMock, '/trpc/prepareSession')).toHaveLength(0);
+
+    await expect(runDurableObjectAlarm(stub)).resolves.toBe(true);
+    expect(fetchCalls(fetchMock, '/trpc/prepareSession')).toHaveLength(1);
+    expect(fetchCalls(fetchMock, '/trpc/initiateFromKilocodeSessionV2')).toHaveLength(1);
   });
 
   it('sends scoped STS status writes and gives Cloud Agent Next the attempt proof', async () => {
@@ -670,6 +757,9 @@ describe('CodeReviewOrchestrator recovery', () => {
     });
 
     expect(response.status).toBe(202);
+    await expect(runDurableObjectAlarm(getReviewStub(`${reviewId}:${attemptId}`))).resolves.toBe(
+      true
+    );
     await fetchReview('statusRead', `/reviews/${reviewId}/status?attemptId=${attemptId}`);
 
     const prepareCall = getFetchCall(fetchMock, '/trpc/prepareSession');
@@ -738,13 +828,13 @@ describe('CodeReviewOrchestrator recovery', () => {
 
   it('POST /review accepts valid organization-owned Bitbucket context', async () => {
     const fetchMock = mockSuccessfulCloudAgentNextRun();
+    const reviewId = crypto.randomUUID();
 
-    const response = await postReview(bitbucketSessionInput(), organizationOwner());
+    const response = await postReview(bitbucketSessionInput(), organizationOwner(), reviewId);
 
     expect(response.status).toBe(202);
-    await vi.waitFor(() => {
-      expect(fetchCalls(fetchMock, '/trpc/initiateFromKilocodeSessionV2')).toHaveLength(1);
-    });
+    await expect(runDurableObjectAlarm(getReviewStub(reviewId))).resolves.toBe(true);
+    expect(fetchCalls(fetchMock, '/trpc/initiateFromKilocodeSessionV2')).toHaveLength(1);
   });
 
   it('attaches only the trusted Bitbucket Cloud Review skill and managed review context', async () => {
@@ -771,6 +861,9 @@ describe('CodeReviewOrchestrator recovery', () => {
     });
 
     expect(response.status).toBe(202);
+    await expect(runDurableObjectAlarm(getReviewStub(`${reviewId}:${attemptId}`))).resolves.toBe(
+      true
+    );
     await fetchReview('statusRead', `/reviews/${reviewId}/status?attemptId=${attemptId}`);
 
     const prepareCall = getFetchCall(fetchMock, '/trpc/prepareSession');
@@ -888,6 +981,9 @@ describe('CodeReviewOrchestrator recovery', () => {
     });
 
     expect(response.status).toBe(202);
+    await expect(runDurableObjectAlarm(getReviewStub(`${reviewId}:${attemptId}`))).resolves.toBe(
+      true
+    );
     await fetchReview('statusRead', `/reviews/${reviewId}/status?attemptId=${attemptId}`);
     const prepareCall = getFetchCall(fetchMock, '/trpc/prepareSession');
     const prepareBody = JSON.parse(String(prepareCall?.[1]?.body));
@@ -4131,6 +4227,33 @@ describe('CodeReviewOrchestrator recovery', () => {
       });
 
       expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('propagates a queued alarm failure for the runtime alarm retry', async () => {
+    const stub = getReviewStub();
+    const review = codeReview();
+
+    await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+      await state.storage.put('state', review);
+      await state.storage.setAlarm(Date.now());
+    });
+
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await runInDurableObject(stub, async (instance, state) => {
+        const fault = vi
+          .spyOn(state.storage, 'put')
+          .mockRejectedValue(new Error('state write failed'));
+        try {
+          await expect(instance.alarm()).rejects.toThrow('state write failed');
+          expect(await state.storage.get<CodeReview>('state')).toEqual(review);
+        } finally {
+          fault.mockRestore();
+        }
+      });
     } finally {
       log.mockRestore();
     }

@@ -506,8 +506,8 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
   /** Cleanup delay after review completion (7 days) */
   private static readonly CLEANUP_DELAY_MS = 7 * 24 * 60 * 60 * 1000;
 
-  /** Fallback alarm for queued reviews accepted by the Worker but not run via waitUntil. */
-  private static readonly RUN_REVIEW_FALLBACK_DELAY_MS = 30_000;
+  /** Default delay before a queued review starts on its durable alarm. */
+  private static readonly RUN_REVIEW_DELAY_MS = 0;
 
   /** Jitter range before automatic infra retries start a fresh cloud-agent-next session. */
   private static readonly AUTO_RETRY_MIN_DELAY_MS = 2 * 60_000;
@@ -734,6 +734,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
         errorType: (error as Error)?.constructor?.name,
         errorMessage: error instanceof Error ? error.message : String(error),
       });
+      throw error;
     }
   }
 
@@ -1076,16 +1077,11 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       reviewAgents: params.reviewAgents,
       ...(params.traceContext ? { traceContext: params.traceContext } : {}),
     };
-    // Persist before the cache sees it: a failed write must leave no review behind.
-    await this.ctx.storage.put('state', state);
-    this.reviewState = state;
-
     // Forward plumbing: today execution consumes only the standard reviewer settings
     // (agents[0] / sessionInput). Log the full selection for observability ahead of
     // council (multi-agent) mode, which will consume the rest. This is a pure
-    // observability log sitting between the state write and setAlarm(): a malformed
-    // payload (non-array agents, null entries, etc.) must never throw here, or the
-    // review would be persisted as queued but never scheduled. Keep it total.
+    // observability log before the state and alarm write: a malformed payload
+    // (non-array agents, null entries, etc.) must never throw here. Keep it total.
     if (params.reviewAgents) {
       const agents = params.reviewAgents.agents;
       console.log('[CodeReviewOrchestrator] Review agent selections', {
@@ -1095,9 +1091,16 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
         agentRoles: Array.isArray(agents) ? agents.map(agent => agent?.role) : [],
       });
     }
-    const runReviewDelayMs =
-      params.runReviewDelayMs ?? CodeReviewOrchestrator.RUN_REVIEW_FALLBACK_DELAY_MS;
-    await this.ctx.storage.setAlarm(Date.now() + runReviewDelayMs);
+    const runReviewDelayMs = params.runReviewDelayMs ?? CodeReviewOrchestrator.RUN_REVIEW_DELAY_MS;
+    const alarmAt = Date.now() + runReviewDelayMs;
+
+    // Persist the queued state and its initial alarm together: a failed schedule must not
+    // leave an accepted review that no alarm will ever start.
+    await this.ctx.storage.transaction(async txn => {
+      await txn.put('state', state);
+      await txn.setAlarm(alarmAt);
+    });
+    this.reviewState = state;
 
     console.log('[CodeReviewOrchestrator] Review created and queued', {
       reviewId: params.reviewId,
@@ -1105,9 +1108,9 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       ...traceLogFields(params.traceContext),
     });
 
-    console.log('[CodeReviewOrchestrator] Scheduled queued review fallback alarm', {
+    console.log('[CodeReviewOrchestrator] Scheduled queued review alarm', {
       reviewId: params.reviewId,
-      fallbackInMs: runReviewDelayMs,
+      delayMs: runReviewDelayMs,
       ...traceLogFields(params.traceContext),
     });
 

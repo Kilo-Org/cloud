@@ -718,6 +718,18 @@ describe('Cloud Agent Next internal HTTP sender', () => {
         }),
       { approvalKey: 'a'.repeat(64) },
     ],
+    [
+      'POST',
+      '/internal/widgets/approval-keys',
+      'widget-approval-key.read',
+      internal =>
+        internal.readCloudAgentWidgetApprovalKeys({
+          userId,
+          organizationId,
+          sessions: [{ kiloSessionId: 'kilo-fixture', cloudAgentSessionId: sessionId }],
+        }),
+      { approvals: [{ approvalKey: 'a'.repeat(64) }] },
+    ],
   ] satisfies [string, string, string, RestCall, object][])(
     'sends the one service credential on %s %s',
     async (method, path, scope, send, data) => {

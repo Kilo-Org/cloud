@@ -19,6 +19,8 @@ import { ServiceFetchTimeoutError } from '../bounded-service-fetch';
 import {
   closeCloudAgentOrgStreams,
   readCloudAgentWidgetApprovalKey,
+  readCloudAgentWidgetApprovalKeys,
+  WIDGET_APPROVAL_KEY_BATCH_LIMIT,
 } from './cloud-agent-internal-api';
 
 const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
@@ -260,5 +262,162 @@ describe('readCloudAgentWidgetApprovalKey', () => {
       expect((error as Error).name).toBe('TimeoutError');
       expect(fetchMock).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('readCloudAgentWidgetApprovalKeys', () => {
+  const originalFetch = global.fetch;
+  const key = 'b'.repeat(64);
+  const sessions = [
+    {
+      kiloSessionId: 'ses_0123456789abcdefghijklmnop',
+      cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000001',
+    },
+    {
+      kiloSessionId: 'ses_0123456789abcdefghijklmnoq',
+      cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000002',
+    },
+  ];
+  const input = { userId: 'usr_1', organizationId: null, sessions };
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    jest.useRealTimers();
+  });
+
+  function respond(response: Response) {
+    const fetchMock = jest
+      .fn<Promise<Response>, [RequestInfo | URL, RequestInit?]>()
+      .mockResolvedValue(response);
+    global.fetch = fetchMock as unknown as typeof fetch;
+    return fetchMock;
+  }
+
+  it('returns immediately for empty input without acquiring a credential or calling the Worker', async () => {
+    const fetchMock = jest.fn();
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    await expect(readCloudAgentWidgetApprovalKeys({ ...input, sessions: [] })).resolves.toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('POSTs every target in one batch and preserves order', async () => {
+    const fetchMock = respond(
+      new Response(
+        JSON.stringify({
+          approvals: [{ approvalKey: key, command: 'pnpm test' }, { approvalKey: null }],
+        })
+      )
+    );
+
+    await expect(readCloudAgentWidgetApprovalKeys(input)).resolves.toEqual([
+      { approvalKey: key, command: 'pnpm test' },
+      { approvalKey: null, command: null },
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://cloud-agent-next/internal/widgets/approval-keys',
+      expect.objectContaining({
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-internal-api-key': 'test-secret' },
+        body: JSON.stringify(input),
+      })
+    );
+  });
+
+  it('chunks inputs above the batch limit into sequential requests', async () => {
+    const firstChunk = Array.from({ length: WIDGET_APPROVAL_KEY_BATCH_LIMIT }, (_, index) => ({
+      kiloSessionId: sessions[0]!.kiloSessionId,
+      cloudAgentSessionId: `workspace_00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+    }));
+    const secondChunk = [
+      {
+        kiloSessionId: sessions[1]!.kiloSessionId,
+        cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000003',
+      },
+    ];
+    const fetchMock = jest
+      .fn<Promise<Response>, [RequestInfo | URL, RequestInit?]>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            approvals: firstChunk.map(() => ({ approvalKey: key, command: 'first' })),
+          })
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ approvals: [{ approvalKey: null, command: 'second' }] }))
+      );
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const result = await readCloudAgentWidgetApprovalKeys({
+      ...input,
+      sessions: [...firstChunk, ...secondChunk],
+    });
+
+    expect(result).toHaveLength(WIDGET_APPROVAL_KEY_BATCH_LIMIT + 1);
+    expect(result[0]).toEqual({ approvalKey: key, command: 'first' });
+    expect(result.at(-1)).toEqual({ approvalKey: null, command: 'second' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+      ...input,
+      sessions: firstChunk,
+    });
+    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({
+      ...input,
+      sessions: secondChunk,
+    });
+  });
+
+  it('rejects an approval key that is not a lowercase SHA-256 binding', async () => {
+    respond(
+      new Response(
+        JSON.stringify({ approvals: [{ approvalKey: 'per_raw_permission', command: null }] })
+      )
+    );
+
+    await expect(
+      readCloudAgentWidgetApprovalKeys({ ...input, sessions: sessions.slice(0, 1) })
+    ).rejects.toThrow();
+  });
+
+  it('rejects a response whose approval count does not match the requested batch', async () => {
+    respond(new Response(JSON.stringify({ approvals: [{ approvalKey: key }] })));
+
+    await expect(readCloudAgentWidgetApprovalKeys(input)).rejects.toThrow(
+      'Cloud Agent widget approval keys response mismatch'
+    );
+  });
+
+  it('throws on a refused read without echoing the body and cancels it', async () => {
+    const cancel = jest.fn(async () => undefined);
+    const stream = new ReadableStream<Uint8Array>({
+      pull() {
+        // A denied answer's body is never read, so nothing is enqueued.
+      },
+      cancel,
+    });
+    respond(new Response(stream, { status: 503 }));
+
+    await expect(readCloudAgentWidgetApprovalKeys(input)).rejects.toThrow(
+      /^Cloud Agent widget approval keys failed: 503$/
+    );
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets the caller signal abort before the request is sent', async () => {
+    const fetchMock = respond(
+      new Response(JSON.stringify({ approvals: sessions.map(() => ({ approvalKey: key })) }))
+    );
+    const caller = new AbortController();
+    const callerReason = new Error('request went away');
+    caller.abort(callerReason);
+
+    const outcome = readCloudAgentWidgetApprovalKeys(input, caller.signal).catch(
+      (error: unknown) => error
+    );
+
+    expect(await outcome).toBe(callerReason);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

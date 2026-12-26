@@ -48,14 +48,24 @@ export async function closeCloudAgentOrgStreams(
 // The fetch and the body read share this budget.
 const WIDGET_APPROVAL_KEY_BUDGET_MS = 1_500;
 
+/** The most sessions one batched approval-key request may name. */
+export const WIDGET_APPROVAL_KEY_BATCH_LIMIT = 100;
+
 const widgetApprovalKeyResponseSchema = z.object({
   approvalKey: approvalKeySchema,
   // Absent when an older Worker answers; the session card then shows no command.
   command: z.string().max(60).nullable().optional(),
 });
 
+const widgetApprovalKeysResponseSchema = z.object({
+  approvals: z.array(widgetApprovalKeyResponseSchema),
+});
+
 /** The approval binding and the pending request's command, both null when none waits. */
 export type CloudAgentWidgetApproval = { approvalKey: string | null; command: string | null };
+
+/** One owned session whose pending permission identity is requested. */
+export type CloudAgentWidgetApprovalTarget = { kiloSessionId: string; cloudAgentSessionId: string };
 
 /**
  * The binding of the oldest pending permission on one owned control-plane
@@ -106,4 +116,69 @@ export async function readCloudAgentWidgetApprovalKey(
     )
   );
   return { approvalKey: parsed.approvalKey, command: parsed.command ?? null };
+}
+
+/**
+ * The batched form of {@link readCloudAgentWidgetApprovalKey}: resolve the
+ * approval identities of every owned control-plane session named in one call,
+ * preserving input order. An empty input returns immediately without acquiring
+ * a credential; inputs above the Worker's batch limit are sent as sequential
+ * chunks under the same widget budget. The Worker re-checks user, organization
+ * scope and each Kilo/cloud session pairing per entry; the keys grant no
+ * authority.
+ */
+export async function readCloudAgentWidgetApprovalKeys(
+  input: {
+    userId: string;
+    organizationId: string | null;
+    sessions: readonly CloudAgentWidgetApprovalTarget[];
+  },
+  signal?: AbortSignal
+): Promise<CloudAgentWidgetApproval[]> {
+  if (input.sessions.length === 0) return [];
+  const budget = AbortSignal.timeout(WIDGET_APPROVAL_KEY_BUDGET_MS);
+  const readDeadlineAt = Date.now() + WIDGET_APPROVAL_KEY_BUDGET_MS;
+  const deadline = signal ? AbortSignal.any([budget, signal]) : budget;
+  deadline.throwIfAborted();
+  const apiUrl = cloudAgentNextApiUrl();
+  const auth = await untilAborted(
+    cloudAgentInternalAuth(apiUrl, STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ, true),
+    deadline
+  );
+  deadline.throwIfAborted();
+
+  const approvals: CloudAgentWidgetApproval[] = [];
+  for (let offset = 0; offset < input.sessions.length; offset += WIDGET_APPROVAL_KEY_BATCH_LIMIT) {
+    const sessions = input.sessions.slice(offset, offset + WIDGET_APPROVAL_KEY_BATCH_LIMIT);
+    const response = await fetchWithinBudget(`${apiUrl}/internal/widgets/approval-keys`, {
+      method: 'POST',
+      ...auth,
+      body: JSON.stringify({
+        userId: input.userId,
+        organizationId: input.organizationId,
+        sessions,
+      }),
+      cache: 'no-store',
+      signal: deadline,
+    });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error(`Cloud Agent widget approval keys failed: ${response.status}`);
+    }
+    const parsed = widgetApprovalKeysResponseSchema.parse(
+      await readJsonWithinBudget(
+        response,
+        readDeadlineAt - Date.now(),
+        WIDGET_APPROVAL_KEY_BUDGET_MS,
+        signal
+      )
+    );
+    if (parsed.approvals.length !== sessions.length) {
+      throw new Error('Cloud Agent widget approval keys response mismatch');
+    }
+    for (const approval of parsed.approvals) {
+      approvals.push({ approvalKey: approval.approvalKey, command: approval.command ?? null });
+    }
+  }
+  return approvals;
 }

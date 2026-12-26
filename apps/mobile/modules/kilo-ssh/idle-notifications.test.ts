@@ -2,7 +2,21 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+import { cancelIdleNotify, isIdleNotifyArmed, notifyWhenIdle } from './src/ssh';
+
+const idleBindings = vi.hoisted(() => ({
+  cancelIdleNotify: vi.fn(),
+  isIdleNotifyArmed: vi.fn(),
+  notifyWhenIdle: vi.fn(),
+}));
+
+vi.mock('expo', () => ({
+  // oxlint-disable-next-line typescript/no-extraneous-class -- the expo mock needs a base class for the module's declared native class
+  NativeModule: class {},
+  requireNativeModule: () => idleBindings,
+}));
 
 const IDLE_SOURCE = readFileSync(
   fileURLToPath(
@@ -1152,5 +1166,39 @@ describe('BackgroundSessionMachine foreground service lifecycle', () => {
     harness.drainPosted();
     expect(harness.state.stops).toBe(1);
     expect(harness.state.refreshes).toBe(2);
+  });
+});
+
+describe('idle notification bindings', () => {
+  it('keeps notifyWhenIdle compatible and forwards cancel and query', () => {
+    idleBindings.notifyWhenIdle.mockReturnValue(true);
+    idleBindings.isIdleNotifyArmed.mockReturnValue(true);
+    idleBindings.cancelIdleNotify.mockReturnValue(true);
+
+    expect(notifyWhenIdle('shell-1', 5000, { title: 'Finished' })).toBe(true);
+    expect(idleBindings.notifyWhenIdle).toHaveBeenCalledWith('shell-1', 5000, 'Finished', null);
+    expect(isIdleNotifyArmed('shell-1')).toBe(true);
+    expect(idleBindings.isIdleNotifyArmed).toHaveBeenCalledWith('shell-1');
+    expect(cancelIdleNotify('shell-1')).toBe(true);
+    expect(idleBindings.cancelIdleNotify).toHaveBeenCalledWith('shell-1');
+  });
+
+  it('returns false without throwing when an older native build lacks the bindings', () => {
+    const bindings = idleBindings as {
+      cancelIdleNotify?: unknown;
+      isIdleNotifyArmed?: unknown;
+    };
+    const originals = {
+      cancelIdleNotify: bindings.cancelIdleNotify,
+      isIdleNotifyArmed: bindings.isIdleNotifyArmed,
+    };
+    delete bindings.cancelIdleNotify;
+    delete bindings.isIdleNotifyArmed;
+    try {
+      expect(cancelIdleNotify('shell-1')).toBe(false);
+      expect(isIdleNotifyArmed('shell-1')).toBe(false);
+    } finally {
+      Object.assign(bindings, originals);
+    }
   });
 });

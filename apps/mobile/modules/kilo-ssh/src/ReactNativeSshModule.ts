@@ -36,6 +36,10 @@ declare class ReactNativeSshModule extends NativeModule<SshEvents> {
   updateSessionsBody(body: string): void;
   // oxlint-disable-next-line max-params -- declares the native module method signature verbatim
   notifyWhenIdle(shellId: string, quietMs: number, title: string, body: string | null): boolean;
+  /** Absent on older native builds; feature-detect before calling. */
+  cancelIdleNotify?(shellId: string): boolean;
+  /** Absent on older native builds; feature-detect before calling. */
+  isIdleNotifyArmed?(shellId: string): boolean;
   answerHostKey(requestId: string, accept: boolean): boolean;
   answerPrompts(requestId: string, answers: string[] | null): boolean;
   /** Every session still open in the native registry. */

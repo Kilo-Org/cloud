@@ -91,6 +91,14 @@ public final class ReactNativeSshModule: Module {
       false
     }
 
+    Function("cancelIdleNotify") { (_: String) -> Bool in
+      false
+    }
+
+    Function("isIdleNotifyArmed") { (_: String) -> Bool in
+      false
+    }
+
     Function("answerHostKey") { (requestId: String, accept: Bool) -> Bool in
       self.state.takeHostKeyRequest(requestId)?.resolve(accept) ?? false
     }

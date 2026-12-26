@@ -164,6 +164,14 @@ class ReactNativeSshModule : Module() {
       }
     }
 
+    Function("cancelIdleNotify") { shellId: String ->
+      IdleNotifications.cancel(shellId)
+    }
+
+    Function("isIdleNotifyArmed") { shellId: String ->
+      IdleNotifications.isArmed(shellId)
+    }
+
     Function("answerHostKey") { requestId: String, accept: Boolean ->
       sshRegistry.hostKeyRequest(requestId)?.complete(accept) == true
     }

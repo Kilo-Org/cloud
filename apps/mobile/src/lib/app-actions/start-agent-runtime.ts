@@ -67,7 +67,7 @@ export type StartAgentOutbox = {
     operationKey: string;
     fingerprint: string;
     input: unknown;
-  }) => Promise<void>;
+  }) => Promise<string>;
   removeOutboxRow: (fingerprint: string) => Promise<boolean>;
 };
 
@@ -215,9 +215,10 @@ export function createOutbox(userId: string): StartAgentOutbox {
     getStoredOperationKey(fingerprint: string): string | null {
       return storedKeyFor(rows, fingerprint);
     },
-    async writeSafeRetry(row): Promise<void> {
+    async writeSafeRetry(row): Promise<string> {
       const operationKey = storedKeyFor(rows, row.fingerprint) ?? row.operationKey;
       await writeOutboxRow(userId, { ...row, operationKey, taxonomy: 'safe-retry' });
+      return operationKey;
     },
     removeOutboxRow(fingerprint: string): Promise<boolean> {
       return removeStoredOutboxRow(userId, fingerprint);

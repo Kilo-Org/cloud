@@ -1,4 +1,4 @@
-/* eslint-disable require-await, @typescript-eslint/require-await -- the fake deps settle immediately; the callbacks exist only to be asserted */
+/* eslint-disable require-await, @typescript-eslint/require-await, max-lines -- the fake deps settle immediately; the environment, key-resolution, and auth-fencing suites share one harness */
 import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
@@ -69,7 +69,7 @@ type CleanupSpies = {
   rotateKey: Mock<() => void>;
   getStoredOperationKey: Mock<(fingerprint: string) => string | null>;
   writeSafeRetry: Mock<
-    (row: { operationKey: string; fingerprint: string; input: unknown }) => Promise<void>
+    (row: { operationKey: string; fingerprint: string; input: unknown }) => Promise<string>
   >;
   removeOutboxRow: Mock<(fingerprint: string) => Promise<boolean>>;
   whenLoaded: Mock<() => Promise<boolean>>;
@@ -81,7 +81,7 @@ function createDeps(): PrepareAgentSessionDeps & CleanupSpies {
     getKey: vi.fn(() => 'operation-key-1'),
     rotateKey: vi.fn(),
     getStoredOperationKey: vi.fn(() => null),
-    writeSafeRetry: vi.fn(async () => undefined),
+    writeSafeRetry: vi.fn(async row => row.operationKey),
     removeOutboxRow: vi.fn(async () => true),
     whenLoaded: vi.fn(async () => true),
     invalidate: vi.fn(async () => undefined),
@@ -217,6 +217,35 @@ describe('prepareAgentSession environment', () => {
   });
 });
 
+describe('prepareAgentSession safe-retry key resolution', () => {
+  it('dispatches and re-persists the key resolved by a concurrent writer', async () => {
+    const deps = createDeps();
+    const written: { operationKey: string; fingerprint: string; input: unknown }[] = [];
+    deps.writeSafeRetry.mockImplementation(async row => {
+      written.push(row);
+      return written.length === 1 ? 'winner-key' : row.operationKey;
+    });
+
+    const outcome = await prepareAgentSession(INTENT, deps);
+
+    expect(outcome).toEqual({ ok: true, sessionId: SESSION_ID });
+    expect(written).toHaveLength(2);
+    expect(written[0]?.operationKey).toBe('operation-key-1');
+    expect(written[1]?.operationKey).toBe('winner-key');
+    const persistedBody = written[1]?.input as {
+      operationKey: string;
+      initialMessageId?: string;
+    };
+    expect(persistedBody.operationKey).toBe('winner-key');
+    const sentBody = prepareSessionMutate.mock.calls[0]?.[0] as {
+      operationKey: string;
+      initialMessageId?: string;
+    };
+    expect(sentBody.operationKey).toBe('winner-key');
+    expect(sentBody.initialMessageId).toBe(persistedBody.initialMessageId);
+  });
+});
+
 describe('prepareAgentSession auth fencing', () => {
   const ABORTED = {
     ok: false,
@@ -255,8 +284,9 @@ describe('prepareAgentSession auth fencing', () => {
 
   it('aborts without dispatching when sign-out starts while the safe-retry row is written', async () => {
     const deps = createDeps();
-    deps.writeSafeRetry.mockImplementation(async () => {
+    deps.writeSafeRetry.mockImplementation(async row => {
       setSignOutActive(true);
+      return row.operationKey;
     });
 
     await expect(prepareAgentSession(INTENT, deps)).resolves.toEqual(ABORTED);

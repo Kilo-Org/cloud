@@ -134,11 +134,12 @@ export class MutationOutboxStore {
     return this.findStoredRow(fingerprint, 'safe-retry')?.operationKey ?? null;
   }
 
-  async writeSafeRetry(row: OutboxRowInput): Promise<void> {
+  writeSafeRetry(row: OutboxRowInput): Promise<string> {
     const userId = this.userId;
-    if (userId) {
-      await this.writeRow(userId, row, 'safe-retry');
+    if (!userId) {
+      return Promise.resolve(row.operationKey);
     }
+    return this.writeRow(userId, row, 'safe-retry');
   }
 
   writeReconcileFirst(row: OutboxRowInput & { scope: string }): Promise<string> {

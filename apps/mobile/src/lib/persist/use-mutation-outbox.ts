@@ -17,20 +17,28 @@ const EMPTY_SNAPSHOT: MutationOutboxSnapshot = Object.freeze({
 
 type OutboxStoreBinding = {
   subscribe: (listener: () => void) => () => void;
-  getSnapshot: () => MutationOutboxSnapshot;
+  getSnapshot: (userId: string | undefined) => MutationOutboxSnapshot;
   attach: (store: MutationOutboxStore) => void;
   detach: (store: MutationOutboxStore) => void;
-  current: () => MutationOutboxStore | null;
+  /**
+   * Resolves the store for one identity. An active mismatch (the identity
+   * changed before this callback ran) resolves null so stale work fails instead
+   * of touching the new account. After unmount the last store is retained and
+   * still services durable writes/removes for its own identity.
+   */
+  resolve: (userId: string | undefined) => MutationOutboxStore | null;
 };
 
 /**
  * One hook instance's view of the shared store. The shared store is acquired in
  * an effect, after commit, so a render that never commits leaves nothing in the
  * module map; the binding keeps `useSyncExternalStore` pointed at the attached
- * store and lets an identity change hand this instance to the new one.
+ * store for the rendered identity and retains that store after detach so
+ * in-flight cleanup can still commit durable storage.
  */
 function createOutboxStoreBinding(): OutboxStoreBinding {
   let store: MutationOutboxStore | null = null;
+  let retained: MutationOutboxStore | null = null;
   let unsubscribe: (() => void) | null = null;
   const listeners = new Set<() => void>();
   const notify = (): void => {
@@ -45,18 +53,22 @@ function createOutboxStoreBinding(): OutboxStoreBinding {
         listeners.delete(listener);
       };
     },
-    getSnapshot: () => store?.getSnapshot() ?? EMPTY_SNAPSHOT,
+    getSnapshot: userId => {
+      if (store === null || store.userId !== userId) {
+        return EMPTY_SNAPSHOT;
+      }
+      return store.getSnapshot();
+    },
     attach: next => {
       if (store === next) {
+        retained = next;
         return;
       }
-      const previous = store?.getSnapshot() ?? EMPTY_SNAPSHOT;
       unsubscribe?.();
       store = next;
+      retained = next;
       unsubscribe = next.subscribe(notify);
-      if (next.getSnapshot() !== previous) {
-        notify();
-      }
+      notify();
     },
     detach: current => {
       if (store !== current) {
@@ -65,9 +77,16 @@ function createOutboxStoreBinding(): OutboxStoreBinding {
       const stop = unsubscribe;
       unsubscribe = null;
       store = null;
+      // Keep `retained` so an operation that settles after unmount still
+      // performs its durable write or delete for the account that started it.
       stop?.();
     },
-    current: () => store,
+    resolve: userId => {
+      if (store !== null) {
+        return store.userId === userId ? store : null;
+      }
+      return retained !== null && retained.userId === userId ? retained : null;
+    },
   };
 }
 
@@ -90,10 +109,18 @@ function createOutboxStoreBinding(): OutboxStoreBinding {
  *   a row whose POST the server may already have accepted. A refused attempt
  *   re-reads the store, so the user's retry can succeed.
  * - `writeSafeRetry` / `writeReconcileFirst` persist a row under the forced
- *   taxonomy. `never-replay` has no write helper and is never enqueued.
+ *   taxonomy. `never-replay` has no write helper and is never enqueued. Both
+ *   return the row's resolved `operationKey` (the preserved stored key when one
+ *   exists) so the caller POSTs the same key storage would replay.
  * - Both write helpers preserve an existing stored row's `operationKey` for the
  *   same fingerprint: a fresh in-memory key must never overwrite it, and the
  *   written row is published to every mounted instance.
+ * - Operations are pinned to the identity rendered for the callback. If the
+ *   identity changes while an operation is in flight, the stale operation fails
+ *   (or `whenLoaded` resolves false) instead of following the new account.
+ *   After unmount the retained store still performs durable writes/deletes for
+ *   the account that started the operation; `remove` reports false when no
+ *   durable delete committed.
  * - `writeReconcileFirst` requires a `scope` so a dashboard can filter
  *   `needsReconcile` to its own scope.
  * - `needsReconcile` surfaces the `reconcile-first` rows that must show a card
@@ -126,33 +153,27 @@ export function useMutationOutbox() {
     }
   }, [isLoading, userId]);
 
-  const snapshot = useSyncExternalStore(
-    binding.subscribe,
-    binding.getSnapshot,
-    binding.getSnapshot
+  const getSnapshot = useCallback(
+    (): MutationOutboxSnapshot => binding.getSnapshot(userId),
+    [binding, userId]
   );
+  const snapshot = useSyncExternalStore(binding.subscribe, getSnapshot, getSnapshot);
 
   const whenLoaded = useCallback((): Promise<boolean> => {
-    const waitForCurrent = async (): Promise<boolean> => {
-      const current = binding.current();
-      if (current === null) {
+    const waitForCurrent = async (current: MutationOutboxStore): Promise<boolean> => {
+      if (binding.resolve(userId) !== current || current.isRetired()) {
         return false;
       }
       await current.waitUntilLoaded();
-      if (current.isRetired()) {
-        // An identity switch retires the old store; follow the new one. An
-        // unmounted hook has no identity to switch to, so a waiter settles.
-        const next = binding.current();
-        return next === null ? false : waitForCurrent();
-      }
-      const next = binding.current();
-      if (next !== current) {
-        return next === null ? false : waitForCurrent();
+      if (binding.resolve(userId) !== current || current.isRetired()) {
+        // An identity switch retires the old store; never follow the new
+        // binding. An unmounted hook's waiter also fails instead of passing.
+        return false;
       }
       if (!current.getSnapshot().loaded) {
         // A revival or identity reset cleared the loaded snapshot while this
         // waiter resumed; follow the new load instead of passing as loaded.
-        return waitForCurrent();
+        return waitForCurrent(current);
       }
       // A failed read must never pass as "no stored rows"; re-read so the
       // user's retry can succeed, and report the failure so the caller refuses.
@@ -160,56 +181,65 @@ export function useMutationOutbox() {
         return true;
       }
       const outcome = await current.reload();
-      if (current.isRetired()) {
-        const nextAfterReload = binding.current();
-        return nextAfterReload === null ? false : waitForCurrent();
-      }
-      const nextAfterReload = binding.current();
-      if (nextAfterReload !== current) {
-        return nextAfterReload === null ? false : waitForCurrent();
+      if (binding.resolve(userId) !== current || current.isRetired()) {
+        return false;
       }
       if (!current.getSnapshot().loaded) {
-        return waitForCurrent();
+        return waitForCurrent(current);
       }
       return outcome === 'loaded';
     };
-    return waitForCurrent();
-  }, [binding]);
+    const current = binding.resolve(userId);
+    return current === null ? Promise.resolve(false) : waitForCurrent(current);
+  }, [binding, userId]);
 
   const getStoredOperationKey = useCallback(
     (fingerprint: string): string | null =>
-      binding.current()?.getStoredOperationKey(fingerprint) ?? null,
-    [binding]
+      binding.resolve(userId)?.getStoredOperationKey(fingerprint) ?? null,
+    [binding, userId]
   );
 
   const writeSafeRetry = useCallback(
-    async (row: OutboxRowInput): Promise<void> => {
-      await binding.current()?.writeSafeRetry(row);
+    (row: OutboxRowInput): Promise<string> => {
+      const current = binding.resolve(userId);
+      if (current === null) {
+        return userId === undefined
+          ? Promise.resolve(row.operationKey)
+          : Promise.reject(new Error('Mutation outbox is not available for this account.'));
+      }
+      return current.writeSafeRetry(row);
     },
-    [binding]
+    [binding, userId]
   );
 
   const writeReconcileFirst = useCallback(
     (row: OutboxRowInput & { scope: string }): Promise<string> => {
-      const current = binding.current();
-      return current === null
-        ? Promise.resolve(row.operationKey)
-        : current.writeReconcileFirst(row);
+      const current = binding.resolve(userId);
+      if (current === null) {
+        return userId === undefined
+          ? Promise.resolve(row.operationKey)
+          : Promise.reject(new Error('Mutation outbox is not available for this account.'));
+      }
+      return current.writeReconcileFirst(row);
     },
-    [binding]
+    [binding, userId]
   );
 
   const remove = useCallback(
     (fingerprint: string): Promise<boolean> => {
-      const current = binding.current();
-      return current === null ? Promise.resolve(true) : current.remove(fingerprint);
+      const current = binding.resolve(userId);
+      if (current === null) {
+        // A user-scoped delete that could not resolve its store did not commit.
+        return Promise.resolve(userId === undefined);
+      }
+      return current.remove(fingerprint);
     },
-    [binding]
+    [binding, userId]
   );
 
   const refresh = useCallback(() => {
-    binding.current()?.refresh();
-  }, [binding]);
+    binding.resolve(userId)?.refresh();
+  }, [binding, userId]);
 
   const needsReconcile = snapshot.rows.filter(r => r.taxonomy === 'reconcile-first');
 

@@ -4,6 +4,7 @@ import React, { use, useState, useCallback, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import Link from 'next/link';
+import dynamic from 'next/dynamic';
 import { format, formatDistanceToNow } from 'date-fns';
 import { toast } from 'sonner';
 import { getWebhookRoutes } from '@/lib/webhook-routes';
@@ -13,7 +14,6 @@ import type {
   WebhookRequestSummary,
 } from '@/lib/webhook-agent/request-projection';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
-import { WebhookRequestLogs } from './WebhookRequestLogs';
 
 import { Button } from '@/components/ui/button';
 import { CopyTextButton } from '@/components/admin/CopyEmailButton';
@@ -51,6 +51,19 @@ import {
   ScrollText,
   Webhook,
 } from 'lucide-react';
+
+const WebhookRequestLogs = dynamic(
+  () => import('./WebhookRequestLogs').then(mod => mod.WebhookRequestLogs),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="text-muted-foreground flex items-center gap-2 text-sm">
+        <Loader2 className="h-4 w-4 animate-spin" />
+        Loading execution logs...
+      </div>
+    ),
+  }
+);
 
 type WebhookRequestsContentProps = {
   params: Promise<{ triggerId: string }>;
@@ -690,69 +703,71 @@ export function WebhookRequestsContent({
                             View logs
                           </Button>
                         </DialogTrigger>
-                        <DialogContent
-                          showCloseButton={false}
-                          className="flex h-[min(85dvh,800px)] w-[calc(100vw-2rem)] max-w-4xl flex-col gap-3 overflow-hidden p-4"
-                        >
-                          <div className="flex shrink-0 items-start justify-between gap-3">
-                            <div className="min-w-0">
-                              <DialogTitle className="text-base font-semibold">
-                                Execution logs
-                              </DialogTitle>
-                              <DialogDescription className="sr-only">
-                                Read-only conversation for request {shortId(request.id)}
-                              </DialogDescription>
-                              <div className="text-muted-foreground mt-1 flex flex-wrap items-center gap-2 text-xs">
-                                <span className="font-mono">{shortId(request.id)}</span>
-                                <span>{timestamp.absolute}</span>
-                                {getStatusBadge(request.processStatus)}
+                        {selectedRequestId === request.id && (
+                          <DialogContent
+                            showCloseButton={false}
+                            className="flex h-[min(85dvh,800px)] w-[calc(100vw-2rem)] max-w-4xl flex-col gap-3 overflow-hidden p-4"
+                          >
+                            <div className="flex shrink-0 items-start justify-between gap-3">
+                              <div className="min-w-0">
+                                <DialogTitle className="text-base font-semibold">
+                                  Execution logs
+                                </DialogTitle>
+                                <DialogDescription className="sr-only">
+                                  Read-only conversation for request {shortId(request.id)}
+                                </DialogDescription>
+                                <div className="text-muted-foreground mt-1 flex flex-wrap items-center gap-2 text-xs">
+                                  <span className="font-mono">{shortId(request.id)}</span>
+                                  <span>{timestamp.absolute}</span>
+                                  {getStatusBadge(request.processStatus)}
+                                </div>
                               </div>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                aria-label="Close execution logs"
+                                onClick={closeRequestDialog}
+                              >
+                                <X className="h-4 w-4" />
+                              </Button>
                             </div>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              aria-label="Close execution logs"
-                              onClick={closeRequestDialog}
-                            >
-                              <X className="h-4 w-4" />
-                            </Button>
-                          </div>
-                          {request.errorMessage && (
-                            <p role="alert" className="text-destructive shrink-0 text-sm">
-                              {request.errorMessage}
-                            </p>
-                          )}
-                          {!isAdminView || canViewSessions ? (
-                            <WebhookRequestLogs
-                              triggerId={triggerId}
-                              requestId={request.id}
-                              organizationId={organizationId}
-                              adminScope={adminScope ?? undefined}
-                            />
-                          ) : (
-                            <p className="text-muted-foreground text-sm">
-                              Session viewer access is required to view execution logs.
-                            </p>
-                          )}
-                          <WebhookRequestDetails
-                            request={request}
-                            loadedDetails={
-                              !isAdminView && detailsQuery.data?.id === request.id
-                                ? detailsQuery.data
-                                : null
-                            }
-                            detailsError={
-                              !isAdminView &&
-                              detailsRequestId === request.id &&
-                              detailsQuery.isError
-                            }
-                            onOpenChange={open => {
-                              if (!isAdminView && request.triggerSource !== 'scheduled') {
-                                setDetailsRequestId(open ? request.id : null);
+                            {request.errorMessage && (
+                              <p role="alert" className="text-destructive shrink-0 text-sm">
+                                {request.errorMessage}
+                              </p>
+                            )}
+                            {!isAdminView || canViewSessions ? (
+                              <WebhookRequestLogs
+                                triggerId={triggerId}
+                                requestId={request.id}
+                                organizationId={organizationId}
+                                adminScope={adminScope ?? undefined}
+                              />
+                            ) : (
+                              <p className="text-muted-foreground text-sm">
+                                Session viewer access is required to view execution logs.
+                              </p>
+                            )}
+                            <WebhookRequestDetails
+                              request={request}
+                              loadedDetails={
+                                !isAdminView && detailsQuery.data?.id === request.id
+                                  ? detailsQuery.data
+                                  : null
                               }
-                            }}
-                          />
-                        </DialogContent>
+                              detailsError={
+                                !isAdminView &&
+                                detailsRequestId === request.id &&
+                                detailsQuery.isError
+                              }
+                              onOpenChange={open => {
+                                if (!isAdminView && request.triggerSource !== 'scheduled') {
+                                  setDetailsRequestId(open ? request.id : null);
+                                }
+                              }}
+                            />
+                          </DialogContent>
+                        )}
                       </Dialog>
                     </TableCell>
                   </TableRow>

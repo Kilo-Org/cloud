@@ -1,4 +1,5 @@
 // Learn more https://docs.expo.io/guides/customizing-metro
+const fs = require('node:fs');
 const path = require('node:path');
 const { getSentryExpoConfig } = require('@sentry/react-native/metro');
 const { withNativewind } = require('nativewind/metro');
@@ -48,6 +49,35 @@ config.resolver.blockList = [
 // bytes while leaving the never-rendered code paths harmlessly referencing
 // `undefined`. iOS uses native SF Symbols and never reaches this chain.
 const MATERIAL_SYMBOLS_PKG = '@expo-google-fonts/material-symbols';
+// Drop iOS-only Live Activity and widget modules from Android bundles.
+//
+// Metro does not eliminate imports or require() calls behind runtime
+// `Platform.OS === 'ios'` guards, so the widget layouts, SwiftUI bindings, and
+// ActivityKit sink would otherwise ship in every Android bundle. On Android,
+// resolve them to an empty module. `system-switch.ts` stays resolvable because
+// the notifications and follow UI call `liveActivitiesAllowedBySystem()`, which
+// returns false on Android without touching `expo-widgets`.
+const GLANCEABLE_IOS_DIR = resolveRealPath(path.resolve(__dirname, 'src/glanceable-ios'));
+const IOS_ONLY_WIDGET_PACKAGES = ['expo-widgets', '@expo/ui/swift-ui'];
+function resolveRealPath(filePath) {
+  try {
+    return fs.realpathSync(filePath);
+  } catch {
+    return filePath;
+  }
+}
+function isIosOnlyWidgetPackage(moduleName) {
+  return IOS_ONLY_WIDGET_PACKAGES.some(
+    pkg => moduleName === pkg || moduleName.startsWith(`${pkg}/`)
+  );
+}
+function isIosOnlyGlanceableFile(filePath) {
+  const realPath = resolveRealPath(filePath);
+  if (!realPath.startsWith(`${GLANCEABLE_IOS_DIR}${path.sep}`)) {
+    return false;
+  }
+  return path.relative(GLANCEABLE_IOS_DIR, realPath) !== 'system-switch.ts';
+}
 // The MCP SDK's OAuth client imports `pkce-challenge`, which reads Web Crypto
 // (`crypto.subtle`, `crypto.getRandomValues`) that Hermes does not have. Resolve
 // it to the same API built on expo-crypto instead of installing a global.
@@ -57,11 +87,23 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
   if (moduleName === MATERIAL_SYMBOLS_PKG || moduleName.startsWith(`${MATERIAL_SYMBOLS_PKG}/`)) {
     return { type: 'empty' };
   }
+  if (platform === 'android' && isIosOnlyWidgetPackage(moduleName)) {
+    return { type: 'empty' };
+  }
   if (moduleName === 'pkce-challenge') {
     return { type: 'sourceFile', filePath: PKCE_SHIM };
   }
   const resolve = upstreamResolveRequest || context.resolveRequest;
-  return resolve(context, moduleName, platform);
+  const resolution = resolve(context, moduleName, platform);
+  if (
+    platform === 'android' &&
+    resolution?.type === 'sourceFile' &&
+    typeof resolution.filePath === 'string' &&
+    isIosOnlyGlanceableFile(resolution.filePath)
+  ) {
+    return { type: 'empty' };
+  }
+  return resolution;
 };
 
 module.exports = withNativewind(config, { inlineVariables: false });

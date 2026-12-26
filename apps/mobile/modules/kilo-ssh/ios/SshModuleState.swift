@@ -83,6 +83,12 @@ final class SshModuleState: @unchecked Sendable {
   private var hostKeyRequests: [String: PendingRequest<Bool>] = [:]
   private var promptRequests: [String: PendingRequest<PromptReply>] = [:]
 
+  private init() {
+    TerminalSourceRegistry.shared.installShellLookup { [weak self] sourceId in
+      self?.shell(sourceId)
+    }
+  }
+
   func store(session: SshSession, id: String, target: SessionTarget) {
     lock.lock()
     targets[id] = target
@@ -119,6 +125,10 @@ final class SshModuleState: @unchecked Sendable {
 
     lock.unlock()
 
+    if !ownedShells.isEmpty {
+      TerminalSourceRegistry.shared.shellsChanged()
+    }
+
     return ReleasedSession(
       session: session,
       shells: ownedShells,
@@ -148,16 +158,37 @@ final class SshModuleState: @unchecked Sendable {
     }
   }
 
-  func store(shell: SshShellSource, id: String) {
+  func shell(_ id: String) -> SshShellSource? {
     lock.lock()
+    defer { lock.unlock() }
+    return shells[id]
+  }
+
+  @discardableResult
+  func store(shell: SshShellSource, id: String, sessionId: String) -> Bool {
+    lock.lock()
+    guard sessions[sessionId] != nil else {
+      lock.unlock()
+
+      return false
+    }
     shells[id] = shell
     lock.unlock()
+    TerminalSourceRegistry.shared.shellsChanged()
+
+    return true
   }
 
   func removeShell(_ id: String) -> SshShellSource? {
     lock.lock()
-    defer { lock.unlock() }
-    return shells.removeValue(forKey: id)
+    let source = shells.removeValue(forKey: id)
+    lock.unlock()
+
+    if source != nil {
+      TerminalSourceRegistry.shared.shellsChanged()
+    }
+
+    return source
   }
 
   func store(sftp: SftpClient, id: String, sessionId: String) {

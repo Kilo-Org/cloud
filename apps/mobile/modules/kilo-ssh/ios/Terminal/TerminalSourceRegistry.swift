@@ -8,7 +8,21 @@ final class TerminalSourceRegistry {
 
   private let lock = NSLock()
   private var sources: [String: TerminalByteSource] = [:]
+  private var shellLookup: ((String) -> TerminalByteSource?)?
   private var listeners: [UUID: () -> Void] = [:]
+
+  /// Points shell ids at the single owner of SSH shell sources instead of
+  /// mirroring them here.
+  func installShellLookup(_ lookup: @escaping (String) -> TerminalByteSource?) {
+    lock.lock()
+    shellLookup = lookup
+    lock.unlock()
+  }
+
+  /// Lets bound views rebind after the shell owner adds or removes a source.
+  func shellsChanged() {
+    notifyListeners()
+  }
 
   func register(_ sourceId: String, _ source: TerminalByteSource) {
     lock.lock()
@@ -26,8 +40,15 @@ final class TerminalSourceRegistry {
 
   func find(_ sourceId: String) -> TerminalByteSource? {
     lock.lock()
-    defer { lock.unlock() }
-    return sources[sourceId]
+    let local = sources[sourceId]
+    let lookup = local == nil ? shellLookup : nil
+    lock.unlock()
+
+    if let local {
+      return local
+    }
+
+    return lookup?(sourceId)
   }
 
   @discardableResult

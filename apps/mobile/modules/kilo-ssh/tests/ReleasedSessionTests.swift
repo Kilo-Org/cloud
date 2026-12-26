@@ -2,12 +2,18 @@ import Foundation
 
 final class SshSession {}
 
-final class SshShellSource {
+final class SshShellSource: TerminalByteSource, @unchecked Sendable {
   let sessionId: String
 
   init(sessionId: String) {
     self.sessionId = sessionId
   }
+
+  func write(_ bytes: Data) {}
+
+  func resize(cols: Int, rows: Int) {}
+
+  func setSink(_ sink: TerminalSink?) {}
 }
 
 final class SftpClient: @unchecked Sendable {
@@ -250,6 +256,88 @@ actor AsyncGate {
     precondition(finished.contains("first-finished"), "the stalled local forward finishes after release")
     precondition(finished.contains("second-finished"), "the other local forward finished")
     precondition(teardownDone.snapshot.contains("done"), "teardown completes after both forwards stop")
+
+    // Shell sources have one owner: the session state. The terminal source
+    // registry only resolves shell ids through it, so a shell for a missing or
+    // released session is never published.
+    let state = SshModuleState.shared
+    let liveSessionId = "session-shell-state"
+    state.store(
+      session: SshSession(),
+      id: liveSessionId,
+      target: SessionTarget(
+        host: "example.test",
+        port: 22,
+        username: "user",
+        appSessionId: "app-session",
+        viaSessionId: nil
+      )
+    )
+    let liveShell = SshShellSource(sessionId: liveSessionId)
+    precondition(
+      state.store(shell: liveShell, id: "shell-live", sessionId: liveSessionId),
+      "stores a shell for a live session"
+    )
+    precondition(
+      TerminalSourceRegistry.shared.find("shell-live") === liveShell,
+      "the terminal registry resolves a stored shell"
+    )
+
+    let orphan = SshShellSource(sessionId: "session-missing")
+    precondition(
+      !state.store(shell: orphan, id: "shell-orphan", sessionId: "session-missing"),
+      "rejects a shell whose session does not exist"
+    )
+    precondition(
+      TerminalSourceRegistry.shared.find("shell-orphan") == nil,
+      "a rejected shell is not published to terminal views"
+    )
+
+    let released = state.releaseSession(liveSessionId)
+    precondition(
+      released?.shells.contains { $0.id == "shell-live" } == true,
+      "releasing a session returns its owned shells"
+    )
+    precondition(
+      TerminalSourceRegistry.shared.find("shell-live") == nil,
+      "a released shell is no longer resolvable"
+    )
+    precondition(
+      !state.store(
+        shell: SshShellSource(sessionId: liveSessionId),
+        id: "shell-after-release",
+        sessionId: liveSessionId
+      ),
+      "releasing a session prevents later shells from being stored"
+    )
+    precondition(
+      TerminalSourceRegistry.shared.find("shell-after-release") == nil,
+      "a shell for a released session is not resolvable"
+    )
+
+    let removableSessionId = "session-shell-remove"
+    state.store(
+      session: SshSession(),
+      id: removableSessionId,
+      target: SessionTarget(
+        host: "example.test",
+        port: 22,
+        username: "user",
+        appSessionId: "app-session-remove",
+        viaSessionId: nil
+      )
+    )
+    let removable = SshShellSource(sessionId: removableSessionId)
+    precondition(
+      state.store(shell: removable, id: "shell-remove", sessionId: removableSessionId),
+      "stores a shell before explicit removal"
+    )
+    precondition(state.removeShell("shell-remove") === removable, "removes a shell explicitly")
+    precondition(
+      TerminalSourceRegistry.shared.find("shell-remove") == nil,
+      "an explicitly removed shell is no longer resolvable"
+    )
+    precondition(state.releaseSession(removableSessionId) != nil, "releases the remaining session")
 
     print("ReleasedSession: all checks passed")
   }

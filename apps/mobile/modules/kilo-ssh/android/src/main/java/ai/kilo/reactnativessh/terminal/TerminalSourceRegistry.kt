@@ -16,6 +16,18 @@ object TerminalSourceRegistry {
   private val listeners = CopyOnWriteArrayList<() -> Unit>()
   private val mainHandler = Handler(Looper.getMainLooper())
 
+  @Volatile private var shellLookup: ((String) -> TerminalByteSource?)? = null
+
+  /** Points shell ids at the single owner of SSH shell sources instead of mirroring them here. */
+  fun installShellLookup(lookup: (String) -> TerminalByteSource?) {
+    shellLookup = lookup
+  }
+
+  /** Lets bound views rebind after the shell owner adds or removes a source. */
+  fun notifyChanged() {
+    notifyListeners()
+  }
+
   fun register(sourceId: String, source: TerminalByteSource) {
     sources[sourceId] = source
     notifyListeners()
@@ -26,7 +38,8 @@ object TerminalSourceRegistry {
     notifyListeners()
   }
 
-  fun find(sourceId: String): TerminalByteSource? = sources[sourceId]
+  fun find(sourceId: String): TerminalByteSource? =
+    sources[sourceId] ?: shellLookup?.invoke(sourceId)
 
   fun addListener(listener: () -> Unit) {
     listeners.add(listener)

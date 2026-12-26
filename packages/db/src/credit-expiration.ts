@@ -86,6 +86,19 @@ export const CREDIT_EXPIRATION_CLOSURE_CATEGORIES = [
   'orb_credit_expired',
   'orb_credit_voided',
 ] as const;
+/** Original grant IDs already closed by a closure-category transaction. */
+export function closedCreditGrantIds(
+  transactions: Array<{ original_transaction_id: string | null; credit_category: string | null }>
+): Set<string> {
+  const closedCategories = new Set<string>(CREDIT_EXPIRATION_CLOSURE_CATEGORIES);
+  return new Set(
+    transactions.flatMap(t =>
+      t.original_transaction_id !== null && closedCategories.has(t.credit_category ?? '')
+        ? [t.original_transaction_id]
+        : []
+    )
+  );
+}
 
 type CreditExposureLot = Pick<
   ExpiringTransaction,

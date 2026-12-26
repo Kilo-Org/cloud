@@ -31,7 +31,11 @@ import pLimit from 'p-limit';
 import { db, closeAllDrizzleConnections } from '@kilocode/web-shared/lib/drizzle';
 import { credit_transactions, kilocode_users } from '@kilocode/db/schema';
 import { and, eq, gt, isNull, sql, inArray, or } from 'drizzle-orm';
-import { computeExpiration, type ExpiringTransaction } from '@kilocode/db/credit-expiration';
+import {
+  closedCreditGrantIds,
+  computeExpiration,
+  type ExpiringTransaction,
+} from '@kilocode/db/credit-expiration';
 import { processLocalExpirations } from '@kilocode/web-shared/lib/creditExpiration';
 import { chunkArray } from '@kilocode/worker-utils/chunk-array';
 
@@ -39,8 +43,6 @@ import { chunkArray } from '@kilocode/worker-utils/chunk-array';
 
 /** Email suffixes that mark an internal team account. */
 const INTERNAL_DOMAINS = ['kilocode.ai', 'kilo.ai'];
-
-const EXPIRED_CATEGORIES = ['credits_expired', 'orb_credit_expired', 'orb_credit_voided'] as const;
 
 // ── Arg parsing ──────────────────────────────────────────────────────────────
 
@@ -114,15 +116,7 @@ async function processUser(
     );
 
   // 2. Grants that have already been expired — never re-expire these.
-  const processedOriginalIds = new Set(
-    allTransactions
-      .filter(
-        t =>
-          t.original_transaction_id != null &&
-          (EXPIRED_CATEGORIES as readonly string[]).includes(t.credit_category ?? '')
-      )
-      .map(t => t.original_transaction_id)
-  );
+  const processedOriginalIds = closedCreditGrantIds(allTransactions);
 
   // 3. Affected = every free, positive grant not already expired (with OR without
   //    an existing expiry date). These all get expiry_date = now.

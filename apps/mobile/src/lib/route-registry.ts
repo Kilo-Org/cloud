@@ -8,8 +8,6 @@
 
 import { useEffect } from 'react';
 
-import { providerPrLegacyKey } from '@kilocode/app-shared/provider-review';
-
 import { type DiffSelection } from './pr-review/diff-selection-bridge';
 import {
   type BranchPickerBridge,
@@ -131,14 +129,6 @@ export const folderPickerSlot = createSlot('folderPicker');
 export const profilePickerSlot = createSlot('profilePicker');
 export const prFileNavSlot = createSlot('prFileNav');
 export const prDiffSelectionSlot = createSlot('prDiffSelection');
-
-/**
- * Canonical route key for a PR review flow. Owner and repo are lowercased so
- * a selection or request made for one casing is never lost to another.
- */
-export function prRouteKey(pr: { owner: string; repo: string; number: number }): RouteKey {
-  return providerPrLegacyKey(pr);
-}
 
 /** Drop every route slot, e.g. at an account boundary. */
 export function clearAllRouteSlots(): void {

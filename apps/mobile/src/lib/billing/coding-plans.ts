@@ -1,5 +1,4 @@
 import {
-  type CodingPlanBillingDate,
   type CodingPlanBillingDateKind,
   type CodingPlanSubscriptionDisplayStatus,
   getCodingPlanBillingDate,
@@ -15,8 +14,6 @@ export type CodingPlanSubscription =
   inferRouterOutputs<MobileRouter>['codingPlans']['listSubscriptions'][number];
 
 export type CodingPlanDisplayStatus = CodingPlanSubscriptionDisplayStatus;
-
-export type { CodingPlanBillingDate, CodingPlanBillingDateKind };
 
 /** The badge shown for a subscription: an active plan set to cancel reads as cancelling. */
 export function getCodingPlanDisplayStatus(

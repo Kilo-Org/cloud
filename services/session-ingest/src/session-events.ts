@@ -93,7 +93,13 @@ export function notifyUserSessionEvent(
     // An organization-scoped session must not leak a derived unscoped workspace
     // update when its primary event was refused or reached no socket.
     if (session.organizationId !== null && !(primary && primary.delivered > 0)) return;
-    await send({ type: 'workspace.updated', data: { worktreeId: session.worktreeId } });
+    await send({
+      type: 'workspace.updated',
+      data: {
+        worktreeId: session.worktreeId,
+        ...(session.organizationId !== null && { organizationId: session.organizationId }),
+      },
+    });
   };
 
   const promise = notify();

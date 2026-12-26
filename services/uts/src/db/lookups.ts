@@ -20,6 +20,7 @@ export const PatLookupRowSchema = z.strictObject({
   sso_organization_id: z.string().nullable(),
   sso_connection_id: z.string().nullable(),
   expires_at: z.date(),
+  primary_email: z.string().nullable(),
 });
 
 export const BotKeyLookupRowSchema = z.strictObject({
@@ -71,7 +72,7 @@ export type PatLookupTarget = {
  * re-resolved from the first matched stored scope, and the stored `scopes` are narrowed to the
  * matching ones. Expiry is checked with a one-second rounding guard.
  *
- * Without a target, the stored function `uts.lookup_pat_v3` still filters by active status,
+ * Without a target, the stored function `uts.lookup_pat_v4` still filters by active status,
  * token expiry, and active account, and the row must still satisfy the stored audience filter
  * (`audience = split_part(scope, ':', 1)`). Only the target-derived scope filter and the
  * one-second expiry guard are skipped.
@@ -93,12 +94,12 @@ export async function lookupPat(
   const row = await store.maybeOne(
     allowed === null
       ? {
-          text: `SELECT * FROM uts.lookup_pat_v3($1)
+          text: `SELECT * FROM uts.lookup_pat_v4($1)
                  WHERE audience = split_part(scope, ':', 1)`,
           values: [hash],
         }
       : {
-          text: `SELECT * FROM uts.lookup_pat_v3($1)
+          text: `SELECT * FROM uts.lookup_pat_v4($1)
                  WHERE audience = split_part(scope, ':', 1)
                    AND scopes && $2::text[]
                    AND expires_at >= date_trunc('second', statement_timestamp()) + interval '1 second'`,

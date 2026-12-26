@@ -1698,6 +1698,110 @@ describe('iosSink followed sessions', () => {
     expect(ids).toHaveBeenCalledTimes(1);
   });
 
+  it('does not reuse cached rows when a same-count snapshot carries a different wait time', () => {
+    const cachedRows = [
+      {
+        id: 'followed',
+        status: 'permission',
+        statusUpdatedAt: new Date(NOW - 60 * 60_000).toISOString(),
+      },
+      {
+        id: 'other',
+        status: 'question',
+        statusUpdatedAt: new Date(NOW - 5 * 60_000).toISOString(),
+      },
+    ];
+    const deliveredRows = [
+      {
+        id: 'followed',
+        status: 'permission',
+        statusUpdatedAt: new Date(NOW - 30 * 60_000).toISOString(),
+      },
+      {
+        id: 'other',
+        status: 'question',
+        statusUpdatedAt: new Date(NOW - 5 * 60_000).toISOString(),
+      },
+    ];
+    setFollowedSessionsSource({
+      ids: () => ['followed'],
+      counts: () => ({ running: 0, needsInput: 1, needsApproval: 1, idle: 0, scheduled: 0 }),
+    });
+    const cached = buildGlanceableSnapshot({
+      sessions: cachedRows,
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+    });
+    rememberSnapshotRows(cached.scopeKey, cachedRows);
+    const delivered = buildGlanceableSnapshot({
+      sessions: deliveredRows,
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+      previousRevision: cached.revision,
+    });
+
+    iosSink.startOrUpdate(delivered, CTX);
+
+    expect(mockState.started[0]?.props).toMatchObject({
+      needsInput: 1,
+      needsInputSince: delivered.needsInputSince,
+    });
+  });
+
+  it('does not reuse cached rows when a same-count snapshot carries a different approval count', () => {
+    const cachedRows = [
+      {
+        id: 'followed',
+        status: 'question',
+        statusUpdatedAt: new Date(NOW - 60 * 60_000).toISOString(),
+      },
+      {
+        id: 'other',
+        status: 'question',
+        statusUpdatedAt: new Date(NOW - 5 * 60_000).toISOString(),
+      },
+    ];
+    const deliveredRows = [
+      {
+        id: 'followed',
+        status: 'permission',
+        statusUpdatedAt: new Date(NOW - 60 * 60_000).toISOString(),
+      },
+      {
+        id: 'other',
+        status: 'permission',
+        statusUpdatedAt: new Date(NOW - 5 * 60_000).toISOString(),
+      },
+    ];
+    setFollowedSessionsSource({
+      ids: () => ['followed'],
+      counts: () => ({ running: 0, needsInput: 1, needsApproval: 0, idle: 0, scheduled: 0 }),
+    });
+    const cached = buildGlanceableSnapshot({
+      sessions: cachedRows,
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+    });
+    rememberSnapshotRows(cached.scopeKey, cachedRows);
+    const delivered = buildGlanceableSnapshot({
+      sessions: deliveredRows,
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+      previousRevision: cached.revision,
+    });
+
+    iosSink.startOrUpdate(delivered, CTX);
+
+    expect(mockState.started[0]?.props).toMatchObject({
+      needsInput: 1,
+      needsApproval: 2,
+    });
+  });
+
   it('keeps Home widget action feedback when the followed aggregate card has no needs-input work', () => {
     const rows = [{ id: 'followed', status: 'permission' }];
     setFollowedSessionsSource({

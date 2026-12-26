@@ -64,10 +64,23 @@ const childSessionId = 'ses_abcdefghijklmnopqrstuvwxyz';
 const cloudAgentSessionId = 'cloud-agent-session-1';
 const env = { HYPERDRIVE: { connectionString: 'postgres://test' } } as never;
 
-function makeApp() {
-  const app = new Hono<{ Bindings: Record<string, unknown>; Variables: { user_id: string } }>();
+function makeApp(options: { legacyOrganizationId?: string; legacyInteractive?: boolean } = {}) {
+  const app = new Hono<{
+    Bindings: Record<string, unknown>;
+    Variables: {
+      user_id: string;
+      legacyOrganizationId?: string;
+      legacyInteractive?: boolean;
+    };
+  }>();
   app.use('*', async (c, next) => {
     c.set('user_id', 'usr_test');
+    if (options.legacyOrganizationId !== undefined) {
+      c.set('legacyOrganizationId', options.legacyOrganizationId);
+    }
+    if (options.legacyInteractive !== undefined) {
+      c.set('legacyInteractive', options.legacyInteractive);
+    }
     await next();
   });
   app.route('/', cloudAgentSessionScopeApi);
@@ -389,6 +402,117 @@ describe('Cloud Agent session scope routes', () => {
       );
     }
   );
+
+  it('adopts a null-organization trusted-lineage orphan under an organization-bound legacy token', async () => {
+    const worktreeId = 'worktree_11111111-1111-4111-8111-111111111111';
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const child = persistedRow({
+      organization_id: null,
+      parent_session_id: null,
+      cloud_agent_session_scope_id: null,
+      cloud_agent_worktree_id: null,
+    });
+    const { db, updateSets, selectConditions } = makeDb(
+      [
+        [
+          {
+            sessionId: rootSessionId,
+            organizationId,
+            cloudAgentSessionScopeId: cloudAgentSessionId,
+            worktreeId,
+          },
+        ],
+        [],
+        [child],
+      ],
+      [],
+      [{ ...child, organization_id: organizationId, parent_session_id: rootSessionId }]
+    );
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const putValidated = vi.fn(async () => undefined);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch: vi.fn(async () => 4),
+      putValidated,
+    } as never);
+
+    const response = await makeApp({ legacyOrganizationId: organizationId }).fetch(
+      new Request('http://local/session', {
+        method: 'POST',
+        headers: {
+          ...assertionHeaders(),
+          [cloudAgentSessionScopeHeaders.trustedLineage]: '1',
+        },
+        body: JSON.stringify({ sessionId: childSessionId, parentSessionId: rootSessionId }),
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    const orphanLookup = selectConditions.at(-1);
+    if (!orphanLookup) throw new Error('Expected orphan lookup');
+    const orphanLookupQuery = queryOf(orphanLookup);
+    expect(orphanLookupQuery.sql).toContain('"organization_id" is null');
+    expect(orphanLookupQuery.params).toEqual([childSessionId, 'usr_test', organizationId]);
+    expect(updateSets).toContainEqual(
+      expect.objectContaining({
+        parent_session_id: rootSessionId,
+        organization_id: organizationId,
+      })
+    );
+    expect(putValidated).toHaveBeenCalledWith(
+      {
+        sessionId: childSessionId,
+        organizationId,
+        cloudAgentSessionScopeId: cloudAgentSessionId,
+      },
+      4
+    );
+  });
+
+  it('rejects an untrusted null-organization orphan under an organization-bound legacy token', async () => {
+    const worktreeId = 'worktree_11111111-1111-4111-8111-111111111111';
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const child = persistedRow({
+      organization_id: null,
+      parent_session_id: null,
+      cloud_agent_session_scope_id: null,
+      cloud_agent_worktree_id: null,
+    });
+    const { db, updateSets } = makeDb(
+      [
+        [
+          {
+            sessionId: rootSessionId,
+            organizationId,
+            cloudAgentSessionScopeId: cloudAgentSessionId,
+            worktreeId,
+          },
+        ],
+        [],
+        [child],
+      ],
+      []
+    );
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const putValidated = vi.fn(async () => undefined);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch: vi.fn(async () => 4),
+      putValidated,
+    } as never);
+
+    const response = await makeApp({ legacyOrganizationId: organizationId }).fetch(
+      new Request('http://local/session', {
+        method: 'POST',
+        headers: assertionHeaders(),
+        body: JSON.stringify({ sessionId: childSessionId, parentSessionId: rootSessionId }),
+      }),
+      env
+    );
+
+    expect(response.status).toBe(409);
+    expect(updateSets).toEqual([]);
+    expect(putValidated).not.toHaveBeenCalled();
+  });
 
   it.each([
     { organizationId: null, title: null, status: null },
@@ -783,7 +907,7 @@ describe('Cloud Agent session scope routes', () => {
 
 describe('Cloud Agent session scope v2 routes', () => {
   const v2WorktreeId = 'worktree_11111111-1111-4111-8111-111111111111';
-  const v2OrganizationId = '33333333-3333-4333-8333-333333333333';
+  const v2OrganizationId = '550e8400-e29b-41d4-a716-446655440000';
   const memberRootId = rootSessionId;
 
   function v2Headers(overrides: Record<string, string> = {}) {
@@ -1026,6 +1150,24 @@ describe('Cloud Agent session scope v2 routes', () => {
     expect(exportResponse.status).toBe(400);
     expect(titleResponse.status).toBe(400);
     expect(getWorkerDb).not.toHaveBeenCalled();
+  });
+
+  it('matches the bound organization against a v2 assertion in a different UUID case', async () => {
+    vi.mocked(resolveScopedCreateParent).mockResolvedValue({ kind: 'denied' });
+    const { db } = makeDb([[]], []);
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    const response = await makeApp({ legacyOrganizationId: v2OrganizationId }).fetch(
+      createRequest(
+        v2Headers({
+          [cloudAgentSessionScopeV2Headers.expectedOrganization]: v2OrganizationId.toUpperCase(),
+        })
+      ),
+      env
+    );
+
+    expect(response.status).toBe(409);
+    expect(resolveScopedCreateParent).toHaveBeenCalledTimes(1);
   });
 
   it('accepts a complete protocol v2 assertion and applies the v2 predicate', async () => {

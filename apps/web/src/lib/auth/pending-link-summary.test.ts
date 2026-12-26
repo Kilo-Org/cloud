@@ -94,6 +94,34 @@ describe('loadPendingLinkClientSummary', () => {
     expect(mockSummarize).not.toHaveBeenCalled();
   });
 
+  it('returns null for a missing row even when the overlapped session read rejects', async () => {
+    mockGetPending.mockResolvedValue(null);
+    mockSession.mockRejectedValue(new Error('session backend unavailable'));
+
+    await expect(loadPendingLinkClientSummary()).resolves.toBeNull();
+    expect(mockGetPending).toHaveBeenCalledWith('secret-1');
+    expect(mockSession).toHaveBeenCalledTimes(1);
+    expect(mockSummarize).not.toHaveBeenCalled();
+  });
+
+  it('propagates a session-read rejection when the pending-link row exists', async () => {
+    const sessionError = new Error('session backend unavailable');
+    mockGetPending.mockResolvedValue(row);
+    mockSession.mockRejectedValue(sessionError);
+
+    await expect(loadPendingLinkClientSummary()).rejects.toBe(sessionError);
+    expect(mockSummarize).not.toHaveBeenCalled();
+  });
+
+  it('propagates a pending-link lookup rejection without an unhandled session rejection', async () => {
+    const lookupError = new Error('pending-link lookup unavailable');
+    mockGetPending.mockRejectedValue(lookupError);
+    mockSession.mockRejectedValue(new Error('session backend unavailable'));
+
+    await expect(loadPendingLinkClientSummary()).rejects.toBe(lookupError);
+    expect(mockSummarize).not.toHaveBeenCalled();
+  });
+
   it('overlaps the pending-link and session reads before either resolves', async () => {
     let resolveRow!: (value: unknown) => void;
     let resolveSession!: (value: unknown) => void;

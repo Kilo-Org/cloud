@@ -1,11 +1,12 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect } from 'react';
-import { type AccessibilityActionEvent, Pressable, View } from 'react-native';
+import { useEffect, useRef } from 'react';
+import { type AccessibilityActionEvent, Pressable, View, type ViewInstance } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
 import { glanceableStatusKind } from '@kilocode/app-shared/glanceable-agents-snapshot';
 
 import { SessionRow } from '@/components/ui/session-row';
+import { requestA11yFocus } from '@/lib/a11y/announce';
 import { prefetchSessionTranscript } from '@/lib/agent-session-cache';
 import { type AgentSessionSortBy, getAgentSessionTimestamp } from '@/lib/agent-session-sort';
 import { useRelativeTimeNow } from '@/lib/hooks/use-now-ticker';
@@ -118,6 +119,7 @@ export function StoredSessionRow({
   const colors = useThemeColors();
   const { t } = useTranslation();
   const queryClient = useQueryClient();
+  const rowRef = useRef<ViewInstance>(null);
   // The row's time label is derived from the clock this row reads, not from a
   // `Date.now()` hidden behind the render: React Compiler memoizes the label
   // against its traced inputs, so a mounted row kept the instant it first
@@ -184,6 +186,9 @@ export function StoredSessionRow({
       status: session.status,
       statusUpdatedAt: session.status_updated_at,
       totalCostMicrodollars: session.total_cost_microdollars,
+      restoreFocus: () => {
+        requestA11yFocus(rowRef);
+      },
       onCopySessionId: () => {
         // Load the clipboard/action module at press time: the mounted row test
         // runs in a node environment that cannot load `expo-clipboard`.
@@ -280,6 +285,7 @@ export function StoredSessionRow({
 
   return (
     <Pressable
+      ref={rowRef}
       onPress={onPress}
       onPressIn={handlePressIn}
       onLongPress={canManage ? handleLongPress : undefined}

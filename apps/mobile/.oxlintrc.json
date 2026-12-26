@@ -62,6 +62,10 @@
     {
       "name": "mobile-reduced-motion",
       "specifier": "../../tools/oxlint/mobile-reduced-motion/index.ts"
+    },
+    {
+      "name": "mobile-trpc-error-envelope",
+      "specifier": "../../tools/oxlint/mobile-trpc-error-envelope/index.ts"
     }
   ],
   "options": {
@@ -406,6 +410,7 @@
     "mobile-tap-target/no-subminimum-pressable-height": "error",
     "mobile-selectable-text/no-raw-selectable-text": "error",
     "mobile-reduced-motion/require-reduced-motion-gate": "error",
+    "mobile-trpc-error-envelope/require-envelope-helper": "error",
     // Prose lives in comments; code whitespace is still reported.
     "no-irregular-whitespace": ["error", { "skipComments": true }],
 
@@ -569,6 +574,7 @@
         "no-literal-copy/no-literal-copy": "off",
         "no-restricted-globals": "off",
         "no-restricted-imports": "off",
+        "mobile-trpc-error-envelope/require-envelope-helper": "off",
         "sheet-safe-area/require-bottom-inset": "off",
         "zod-utils/no-inline-zod-schema": "off"
       }
@@ -781,6 +787,35 @@
       "files": ["src/components/agent-briefing/briefing-list-screen.mounted.test.tsx"],
       "rules": {
         "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The canonical tRPC error helper is the one module allowed to inspect
+      // the raw `data` envelope fields directly.
+      "files": ["src/lib/trpc-error.ts"],
+      "rules": {
+        "mobile-trpc-error-envelope/require-envelope-helper": "off"
+      }
+    },
+    {
+      // Existing mobile screens and modules still read flat `error.data.code`,
+      // `error.data.message`, or `error.data.upstreamCode` directly; they are
+      // grandfathered here so new code routes through readTrpcErrorField().
+      "files": [
+        "src/app/(app)/agent-chat/\\[session-id\\].tsx",
+        "src/components/code-reviewer/platform-list-screen.tsx",
+        "src/components/code-reviewer/platform-overview-screen.tsx",
+        "src/components/code-reviewer/review-detail-screen.tsx",
+        "src/components/security-agent/audit-report-screen.tsx",
+        "src/components/security-agent/dismiss-finding-screen.tsx",
+        "src/components/security-agent/finding-detail-screen.tsx",
+        "src/lib/agent-attachments/agent-attachment-types.ts",
+        "src/lib/artifacts/artifact-crawl.ts",
+        "src/lib/security-agent.ts",
+        "src/lib/use-new-session-repos.ts"
+      ],
+      "rules": {
+        "mobile-trpc-error-envelope/require-envelope-helper": "off"
       }
     },
     {

@@ -146,6 +146,7 @@ describe('cli_sessions_v2 live roster active index', () => {
       'IDX_cli_sessions_v2_briefing_activity',
       'IDX_cli_sessions_v2_user_created',
       'IDX_cli_sessions_v2_user_worktree_updated',
+      'IDX_cli_sessions_v2_org_worktree_updated',
       'IDX_cli_sessions_v2_workspace_activity',
       'IDX_cli_sessions_v2_workspace_active',
       'cli_sessions_v2_git_url_branch_idx',

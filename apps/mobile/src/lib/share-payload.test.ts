@@ -19,6 +19,7 @@ import {
   putSharePayload,
   restoreSharePayload,
   restoreSharePayloads,
+  selectBoundedRestoreEntries,
   setSharePersistUserId,
   SHARE_PAYLOAD_MAX_ENTRIES,
   SHARE_TEXT_MAX_CHARS,
@@ -761,6 +762,17 @@ describe('share payload durable persistence', () => {
     expect(staged.filter(id => peekSharePayload(id) !== null).length).toBeLessThanOrEqual(
       SHARE_PAYLOAD_MAX_ENTRIES
     );
+  });
+
+  it('selects the hinted candidate first and skips non-positive room', () => {
+    const items = ['a', 'b', 'c'];
+    const select = (free: number, hint: string | null) =>
+      selectBoundedRestoreEntries(items, item => item === hint, free);
+    expect([select(0, 'a'), select(-2, 'a')]).toEqual([[], []]);
+    expect(select(2, null)).toEqual(['b', 'c']);
+    expect(select(2, 'missing')).toEqual(['b', 'c']);
+    expect(select(2, 'a')).toEqual(['a', 'c']);
+    expect(select(1, 'a')).toEqual(['a']);
   });
 
   it('never restores one capture under a second account', async () => {

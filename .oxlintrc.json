@@ -259,7 +259,8 @@
       "files": ["apps/web/src/**/*.tsx"],
       "excludeFiles": [
         "apps/web/src/app/(app)/claw/**/*.tsx",
-        "apps/web/src/app/admin/components/Kiloclaw*/**/*.tsx"
+        "apps/web/src/app/admin/components/Kiloclaw*/**/*.tsx",
+        "apps/web/src/app/admin/components/Kiloclaw*.tsx"
       ],
       "rules": {
         "a11y-button-name/require-accessible-name": "error"

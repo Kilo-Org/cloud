@@ -59,6 +59,36 @@ export function InvalidIconButtons() {
       <button data-reported>
         <img alt={null} src="icon.png" />
       </button>
+      <button data-reported aria-label={undefined}>
+        <Edit />
+      </button>
+      <button data-reported aria-label={void 0}>
+        <Edit />
+      </button>
+      <Button data-reported aria-labelledby={undefined}>
+        <Check />
+      </Button>
+      <button data-reported aria-label={``}>
+        <Edit />
+      </button>
+      <button data-reported>
+        <img alt={undefined} src="icon.png" />
+      </button>
+      <button data-reported aria-hidden={`false`}>
+        <Edit />
+      </button>
+      <button data-reported>
+        {``}
+        <Edit />
+      </button>
+      <button data-reported>
+        {undefined}
+        <Edit />
+      </button>
+      <button data-reported>
+        {void 0}
+        <Edit />
+      </button>
     </div>
   );
 }

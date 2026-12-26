@@ -115,7 +115,11 @@ function ModesList({
                               ? 'Organization owners must revert a routed mode.'
                               : undefined
                           }
-                          aria-label="Revert overridden mode"
+                          aria-label={
+                            lifecycleRouteLocked
+                              ? 'Revert overridden mode: Organization owners must revert a routed mode.'
+                              : 'Revert overridden mode'
+                          }
                           className="text-amber-600 hover:text-amber-700"
                         >
                           <RotateCcw className="h-4 w-4" />
@@ -132,7 +136,11 @@ function ModesList({
                                 ? 'Organization owners must delete a routed mode.'
                                 : undefined
                             }
-                            aria-label="Delete mode"
+                            aria-label={
+                              lifecycleRouteLocked
+                                ? 'Delete mode: Organization owners must delete a routed mode.'
+                                : 'Delete mode'
+                            }
                             className="text-red-400 hover:text-red-500"
                           >
                             <Trash2 className="h-4 w-4" />

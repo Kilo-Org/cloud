@@ -66,7 +66,7 @@ test('reports icon-only buttons without an accessible name', async () => {
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 15);
+  assert.equal(expected.length, 24);
   assert.equal(exitCode, 1);
 });
 

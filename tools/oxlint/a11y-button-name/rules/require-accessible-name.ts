@@ -45,6 +45,29 @@ function unwrap(expression: AnyNode): AnyNode {
   }
 }
 
+function staticTemplateLiteralValue(expression: AnyNode): string | null {
+  const expressions = expression.expressions;
+  if (!Array.isArray(expressions) || expressions.length > 0) return null;
+  const quasis = expression.quasis;
+  if (!Array.isArray(quasis)) return null;
+  let value = '';
+  for (const quasi of quasis) {
+    if (!isNode(quasi)) return null;
+    const quasiValue = quasi.value;
+    if (typeof quasiValue !== 'object' || quasiValue === null) return null;
+    const { cooked, raw } = quasiValue as { readonly cooked?: unknown; readonly raw?: unknown };
+    if (typeof cooked === 'string') value += cooked;
+    else if (typeof raw === 'string') value += raw;
+    else return null;
+  }
+  return value;
+}
+
+function isUndefinedExpression(expression: AnyNode): boolean {
+  if (expression.type === 'Identifier') return expression.name === 'undefined';
+  return expression.type === 'UnaryExpression' && expression.operator === 'void';
+}
+
 function attributeName(attribute: AnyNode): string | null {
   const name = attribute.name;
   if (!isNode(name)) return null;
@@ -85,21 +108,10 @@ function attributeValue(attribute: AnyNode): AttributeValue {
       : { kind: 'other' };
   }
   if (expression.type === 'TemplateLiteral') {
-    const expressions = expression.expressions;
-    if (!Array.isArray(expressions) || expressions.length > 0) return { kind: 'dynamic' };
-    const quasis = expression.quasis;
-    if (!Array.isArray(quasis)) return { kind: 'dynamic' };
-    const cooked = quasis
-      .map(quasi => {
-        if (!isNode(quasi)) return '';
-        const quasiValue = quasi.value;
-        if (!isNode(quasiValue)) return '';
-        if (typeof quasiValue.cooked === 'string') return quasiValue.cooked;
-        return typeof quasiValue.raw === 'string' ? quasiValue.raw : '';
-      })
-      .join('');
-    return { kind: 'string', value: cooked };
+    const value = staticTemplateLiteralValue(expression);
+    return value === null ? { kind: 'dynamic' } : { kind: 'string', value };
   }
+  if (isUndefinedExpression(expression)) return { kind: 'other' };
   return { kind: 'dynamic' };
 }
 
@@ -113,6 +125,9 @@ function isAriaHiddenTrue(attribute: AnyNode): boolean {
   const rawExpression = rawValue.expression;
   if (!isNode(rawExpression)) return false;
   const expression = unwrap(rawExpression);
+  if (expression.type === 'TemplateLiteral') {
+    return staticTemplateLiteralValue(expression) === 'true';
+  }
   if (expression.type !== 'Literal') return false;
   return expression.value === 'true' || expression.value === true;
 }
@@ -172,6 +187,11 @@ function childProvidesName(child: unknown): boolean {
       const rawExpression = child.expression;
       if (!isNode(rawExpression) || rawExpression.type === 'JSXEmptyExpression') return false;
       const expression = unwrap(rawExpression);
+      if (isUndefinedExpression(expression)) return false;
+      if (expression.type === 'TemplateLiteral') {
+        const value = staticTemplateLiteralValue(expression);
+        return value === null || value.trim().length > 0;
+      }
       if (expression.type === 'Literal') {
         if (typeof expression.value === 'string') {
           return expression.value.trim().length > 0;

@@ -58,11 +58,28 @@ export function ValidIconButtons({
       <button aria-label={label}>
         <Edit />
       </button>
+      <button aria-label={`Close`}>
+        <Edit />
+      </button>
+      <Button aria-labelledby={`plan-heading`}>
+        <Check />
+      </Button>
+      <button aria-label={`Edit ${label}`}>
+        <Edit />
+      </button>
+      <button aria-hidden={`true`}>
+        <Edit />
+      </button>
+      <button>{`Close`}</button>
+      <button>{`${label}`}</button>
       <button>
         <img alt="Open settings" src="icon.png" />
       </button>
       <button>
         <img alt={alt} src="icon.png" />
+      </button>
+      <button>
+        <img alt={`Open settings`} src="icon.png" />
       </button>
       <button>
         <Edit aria-hidden="true" />

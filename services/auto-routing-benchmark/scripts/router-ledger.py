@@ -50,6 +50,15 @@ def financing_tables(db):
             db.execute(f"CREATE TRIGGER IF NOT EXISTS {table}_no_{operation.lower()} BEFORE {operation} ON {table} BEGIN SELECT RAISE(ABORT,'append-only'); END")
 
 
+def accounting_tables(db):
+    db.execute("CREATE TABLE IF NOT EXISTS router_accounting (request_id TEXT PRIMARY KEY,old_row_json TEXT NOT NULL,new_row_json TEXT NOT NULL,evidence_sha256 TEXT NOT NULL,at REAL NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS router_stop_cleared (stop_reason_rowids TEXT NOT NULL,reason TEXT NOT NULL,at REAL NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS router_dispatches (request_id TEXT PRIMARY KEY,run TEXT NOT NULL,request_sha256 TEXT NOT NULL,created REAL NOT NULL)")
+    for table in ("router_accounting", "router_stop_cleared", "router_dispatches"):
+        for operation in ("UPDATE", "DELETE"):
+            db.execute(f"CREATE TRIGGER IF NOT EXISTS {table}_no_{operation.lower()} BEFORE {operation} ON {table} BEGIN SELECT RAISE(ABORT,'append-only'); END")
+
+
 def _table(db, name):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
 
@@ -391,8 +400,6 @@ CREATE TABLE requests (id TEXT PRIMARY KEY,run TEXT NOT NULL,bound TEXT NOT NULL
 CREATE TABLE router_requests (id TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK (kind IN ('solver','classifier')));
 CREATE TABLE router_runs (run TEXT PRIMARY KEY,phase TEXT NOT NULL,state TEXT NOT NULL,created REAL NOT NULL);
 CREATE TABLE router_stop (id TEXT PRIMARY KEY,phase TEXT,reason TEXT NOT NULL,created REAL NOT NULL);
-CREATE TABLE router_accounting (request_id TEXT PRIMARY KEY,old_row_json TEXT NOT NULL,new_row_json TEXT NOT NULL,evidence_sha256 TEXT NOT NULL,at REAL NOT NULL);
-CREATE TABLE router_stop_cleared (stop_reason_rowids TEXT NOT NULL,reason TEXT NOT NULL,at REAL NOT NULL);
 CREATE TABLE campaign_sources (path TEXT PRIMARY KEY,sha256 TEXT NOT NULL,bytes BLOB NOT NULL);
 CREATE TABLE campaign_legacy_rows (request_id TEXT NOT NULL,source TEXT NOT NULL,row_json TEXT NOT NULL,kind TEXT NOT NULL);
 CREATE TABLE campaign_receipt_locations (request_id TEXT NOT NULL,source TEXT NOT NULL,original_path TEXT NOT NULL,evidence_path TEXT NOT NULL,sha256 TEXT NOT NULL);
@@ -401,6 +408,7 @@ CREATE TABLE campaign_candidate_observations (evidence_file TEXT NOT NULL,finger
 CREATE TABLE campaign_manifests (sha256 TEXT PRIMARY KEY,out_root TEXT UNIQUE NOT NULL,manifest_json TEXT NOT NULL);
 CREATE TABLE campaign_admissions (run TEXT PRIMARY KEY,manifest_sha256 TEXT NOT NULL,maximum_usd TEXT NOT NULL,attempt_key TEXT UNIQUE NOT NULL);
 """)
+        accounting_tables(db)
         complete = inventory["historical_candidates_complete"] and not merged and not observations
         values = {"schema": SCHEMA, "campaign_id": inventory["campaign_id"], "inventory_sha256": evidence[str(inventory_path)]["sha256"], "historical_candidates_complete": str(complete).lower(), "total_cap_usd": str(CAP), "study_cap_usd": str(CAP), "candidate_cap": str(CANDIDATE_CAP), "prior_committed_usd": "0", "prior_unknown_bound_usd": "0", "prior_unknown_included": "true"}
         db.executemany("INSERT INTO metadata VALUES (?,?)", values.items())
@@ -412,7 +420,7 @@ CREATE TABLE campaign_admissions (run TEXT PRIMARY KEY,manifest_sha256 TEXT NOT 
         db.executemany("INSERT INTO campaign_candidate_observations VALUES (?,?)", ((str(Path(item["evidence_file"]).resolve()), item["fingerprint"]) for item in observations))
         synthetic_bytes = json.dumps(synthetic, sort_keys=True, separators=(",", ":")).encode()
         db.execute("INSERT INTO campaign_sources VALUES (?,?,?)", ("synthetic-prior-exclusions.json", hashlib.sha256(synthetic_bytes).hexdigest(), synthetic_bytes))
-        for table in ("metadata", "campaign_sources", "campaign_legacy_rows", "campaign_receipt_locations", "campaign_candidates", "campaign_candidate_observations", "campaign_manifests", "campaign_admissions", "router_requests", "router_stop", "router_accounting", "router_stop_cleared"):
+        for table in ("metadata", "campaign_sources", "campaign_legacy_rows", "campaign_receipt_locations", "campaign_candidates", "campaign_candidate_observations", "campaign_manifests", "campaign_admissions", "router_requests", "router_stop"):
             for operation in ("UPDATE", "DELETE"):
                 db.execute(f"CREATE TRIGGER {table}_no_{operation.lower()} BEFORE {operation} ON {table} BEGIN SELECT RAISE(ABORT,'append-only'); END")
         db.execute("CREATE TRIGGER router_runs_no_delete BEFORE DELETE ON router_runs BEGIN SELECT RAISE(ABORT,'attempts are permanent'); END")

@@ -259,6 +259,28 @@ describe('InvoicesPageClient', () => {
     expect(html).not.toContain('No invoices yet');
   });
 
+  it('renders void and uncollectible invoices with destructive semantic badges', () => {
+    const html = renderToStaticMarkup(
+      createElement(InvoicesPageClient, {
+        invoices: [
+          { ...paidInvoice, id: 'in_void', number: 'INV-2043', status: 'Void' },
+          {
+            ...paidInvoice,
+            id: 'in_uncollectible',
+            number: 'INV-2044',
+            status: 'uncollectible',
+          },
+        ],
+        billingEmail: 'owner@example.com',
+      })
+    );
+
+    expect(html).toContain('Void');
+    expect(html).toContain('Uncollectible');
+    expect(html).toContain('text-status-destructive');
+    expect(html).not.toContain('text-status-success');
+  });
+
   it('updates the visible billing email immediately when the dialog reports a save', () => {
     const dom = installDom();
     let root: Root | undefined;

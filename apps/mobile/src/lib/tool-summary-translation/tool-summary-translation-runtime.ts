@@ -123,8 +123,8 @@ type CacheEntry = {
   expiresAt: number;
 };
 
-/** A resolved translation: the cached entry plus the key it belongs to. */
-type ResolvedTranslation = CachedToolSummaryTranslation & { key: string };
+/** A resolved translation: the cached entry plus the key and item it belongs to. */
+type ResolvedTranslation = CachedToolSummaryTranslation & { key: string; item: QueueItem };
 
 const CACHE_CAP = 500;
 /**
@@ -630,10 +630,15 @@ function remember(resolved: ResolvedTranslation[]): void {
     return;
   }
   const expiresAt = Date.now() + TOOL_SUMMARY_TRANSLATION_TTL_MS;
-  for (const { key, text, translation } of resolved) {
+  for (const { key, text, translation, item } of resolved) {
     makeCacheRoom();
     cache.set(key, { translation, text, expiresAt });
-    pending.delete(key);
+    // Only the attempt the pending record still belongs to clears it: a stale
+    // attempt cannot remove a replacement that is already queued for the same
+    // key. The cache write above still satisfies a same-scope remount's item.
+    if (pending.get(key)?.item === item) {
+      pending.delete(key);
+    }
   }
   version += 1;
   emit();
@@ -808,11 +813,12 @@ async function runBatch(batch: FlushBatch): Promise<void> {
     const epoch = currentAuthEpoch();
     for (const item of batch.items) {
       // Results that resolve after the opt-in, model or account changed are
-      // discarded: the summary belongs to a prior scope. The pending record
-      // must still be this batch's item so a stale attempt cannot publish over
-      // a replacement that is already queued or in flight for the same key.
-      const entry = pending.get(item.key);
-      if (item.generation === generation && item.authEpoch === epoch && entry?.item === item) {
+      // discarded: the summary belongs to a prior scope. A same-scope result
+      // is still valid when the row unmounted or remounted while the request
+      // was in flight: the key carries the source text, so the replacement
+      // asks for exactly this translation, and `remember` clears the pending
+      // record only if it is still this batch's item.
+      if (item.generation === generation && item.authEpoch === epoch) {
         const translation = byText.get(item.text);
         if (translation !== null && translation !== undefined) {
           resolved.push({
@@ -823,6 +829,7 @@ async function runBatch(batch: FlushBatch): Promise<void> {
             text: item.text,
             translation,
             storedAt: Date.now(),
+            item,
           });
         }
       }

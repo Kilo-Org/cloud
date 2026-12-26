@@ -1508,6 +1508,40 @@ describe('translation failure exhaustion', () => {
     expect(requestMock).toHaveBeenCalledTimes(2);
   });
 
+  it('publishes a same-scope success to a row that remounted mid-flight', async () => {
+    const mod = await loadRuntime();
+    const resolvers = pendingBatches();
+
+    // The attempt is in flight when the row unmounts and immediately
+    // remounts: the release drops the pending record and the re-ask inserts a
+    // fresh item for the same key while the old attempt is still pending.
+    mod.ensureTranslation({ itemId: 'part-1', text: 'hello', language: 'de', model: MODEL });
+    await vi.waitFor(() => {
+      expect(requestMock).toHaveBeenCalledTimes(1);
+    });
+    mod.releaseTranslationInterest({
+      itemId: 'part-1',
+      text: 'hello',
+      language: 'de',
+      model: MODEL,
+    });
+    mod.ensureTranslation({ itemId: 'part-1', text: 'hello', language: 'de', model: MODEL });
+    // A retry re-queues the remount's replacement while the old attempt still
+    // owns the key; it must wait rather than dispatch a duplicate request.
+    mod.retryUnresolvedTranslations();
+    await flushBatch();
+    expect(requestMock).toHaveBeenCalledTimes(1);
+
+    // The old attempt succeeds under the same scope: its translation belongs
+    // to the remounted row too, and the queued replacement is dropped as
+    // already resolved instead of sending a redundant request.
+    resolvers[0]?.(['de:hello']);
+    await waitForTranslations(mod, [{ itemId: 'part-1', text: 'hello' }]);
+
+    expect(requestMock).toHaveBeenCalledTimes(1);
+    expect(mod.getQueueSize()).toBe(0);
+  });
+
   it('does not charge a stale attempt to the budget of a row that remounted mid-flight', async () => {
     const mod = await loadRuntime();
     // The gateway is unreachable and every attempt stays pending until the

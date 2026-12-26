@@ -75,19 +75,14 @@ export function buildGitHubInstallOutcomeAlert(
             buttons: [back],
           };
         }
-        case 'not_installation_admin':
-        case 'installation_start_refused': {
+        case 'not_installation_admin': {
           return {
             title: i18n.t('agents.githubInstall.cannotCompleteTitle'),
             message: i18n.t('agents.githubInstall.notAdminMessage'),
             buttons: [back],
           };
         }
-        case 'installation_already_claimed':
-        case 'shared_installation_disabled':
-        case 'incompatible_workflow': {
-          // Refusals without dedicated mobile copy reuse the closest
-          // localized refusal wording instead of opening a futile retry.
+        case 'installation_already_claimed': {
           return {
             title: i18n.t('agents.githubInstall.cannotCompleteTitle'),
             message: i18n.t('agents.githubInstall.alreadyClaimedMessage'),
@@ -111,9 +106,19 @@ export function buildGitHubInstallOutcomeAlert(
             buttons: [back],
           };
         }
+        case 'shared_installation_disabled':
+        case 'incompatible_workflow':
+        case 'installation_start_refused': {
+          // Refusals without dedicated mobile copy get the generic
+          // non-retryable fallback instead of opening a futile retry or
+          // naming the wrong refusal cause.
+          return {
+            title: i18n.t('agents.githubInstall.cannotCompleteTitle'),
+            message: i18n.t('agents.githubInstall.didNotCompleteMessage'),
+            buttons: [back],
+          };
+        }
         default: {
-          // Any refusal code added to the shared set gets the generic
-          // non-retryable fallback until dedicated copy exists.
           return {
             title: i18n.t('agents.githubInstall.cannotCompleteTitle'),
             message: i18n.t('agents.githubInstall.didNotCompleteMessage'),

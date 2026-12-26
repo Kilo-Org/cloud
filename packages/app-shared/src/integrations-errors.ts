@@ -115,7 +115,7 @@ export const SLACK_DISCONNECT_NEEDS_SUPPORT_MESSAGE =
  * cannot resolve. Shared so web and mobile offer the same non-retryable Back
  * action instead of reopening an install that will fail again.
  */
-export const GITHUB_APP_INSTALL_NON_RETRYABLE_ERROR_CODES = [
+const GITHUB_APP_INSTALL_NON_RETRYABLE_ERROR_CODES = [
   'install_state_user_mismatch',
   'not_installation_admin',
   'installation_already_claimed',
@@ -126,7 +126,7 @@ export const GITHUB_APP_INSTALL_NON_RETRYABLE_ERROR_CODES = [
   'installation_start_refused',
 ] as const;
 
-export type GitHubAppInstallNonRetryableErrorCode =
+type GitHubAppInstallNonRetryableErrorCode =
   (typeof GITHUB_APP_INSTALL_NON_RETRYABLE_ERROR_CODES)[number];
 
 export function isGitHubAppInstallNonRetryableErrorCode(

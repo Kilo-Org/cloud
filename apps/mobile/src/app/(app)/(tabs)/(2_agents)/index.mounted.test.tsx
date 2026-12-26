@@ -252,39 +252,17 @@ describe('buildGitHubInstallOutcomeAlert (C13 outcome states)', () => {
       expect(alert?.buttons).toEqual([{ text: 'Back' }]);
       expect(alert?.buttons[0]?.onPress).toBeUndefined();
     }
-    expect(
-      buildGitHubInstallOutcomeAlert(
-        { kind: 'error', code: 'shared_installation_disabled' },
-        () => undefined
-      )
-    ).toEqual({
-      title: 'Cannot complete installation',
-      message:
-        'That GitHub installation is already connected to another Kilo account. Disconnect it there first.',
-      buttons: [{ text: 'Back' }],
-    });
-    expect(
-      buildGitHubInstallOutcomeAlert(
-        { kind: 'error', code: 'incompatible_workflow' },
-        () => undefined
-      )
-    ).toEqual({
-      title: 'Cannot complete installation',
-      message:
-        'That GitHub installation is already connected to another Kilo account. Disconnect it there first.',
-      buttons: [{ text: 'Back' }],
-    });
-    expect(
-      buildGitHubInstallOutcomeAlert(
-        { kind: 'error', code: 'installation_start_refused' },
-        () => undefined
-      )
-    ).toEqual({
-      title: 'Cannot complete installation',
-      message:
-        'Only a GitHub admin of that account can connect it. Ask an organization admin to install Kilo.',
-      buttons: [{ text: 'Back' }],
-    });
+    for (const code of [
+      'shared_installation_disabled',
+      'incompatible_workflow',
+      'installation_start_refused',
+    ] as const) {
+      expect(buildGitHubInstallOutcomeAlert({ kind: 'error', code }, () => undefined)).toEqual({
+        title: 'Cannot complete installation',
+        message: 'The GitHub App installation was not completed. Try again from the app.',
+        buttons: [{ text: 'Back' }],
+      });
+    }
     expect(
       buildGitHubInstallOutcomeAlert(
         { kind: 'error', code: 'install_state_user_mismatch' },
@@ -479,7 +457,7 @@ describe('Agents tab return-outcome rendering', () => {
     expect(alertMock).toHaveBeenCalledTimes(1);
     expect(alertMock).toHaveBeenCalledWith(
       'Cannot complete installation',
-      'That GitHub installation is already connected to another Kilo account. Disconnect it there first.',
+      'The GitHub App installation was not completed. Try again from the app.',
       [{ text: 'Back' }],
       { cancelable: true }
     );

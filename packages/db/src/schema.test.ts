@@ -2590,6 +2590,8 @@ describe('database schema', () => {
         'posthog',
         'substack',
         'iterable',
+        'factory_data',
+        'api_request_logs',
         'anonymize',
         'pylon_reply',
         'pylon_finalize',

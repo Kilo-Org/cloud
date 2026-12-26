@@ -29,4 +29,11 @@ describe('deletion handler registry', () => {
     ).resolves.toEqual({ kind: 'not_applicable' });
     expect(fetchSpy).not.toHaveBeenCalled();
   });
+
+  it.each([UserDeletionStepKey.FactoryData, UserDeletionStepKey.ApiRequestLogs])(
+    'registers a handler for %s',
+    stepKey => {
+      expect(getDeletionHandler(stepKey)).toEqual(expect.any(Function));
+    }
+  );
 });

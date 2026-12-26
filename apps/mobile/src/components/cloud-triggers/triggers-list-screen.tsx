@@ -42,6 +42,7 @@ import { triggerCreateHref, triggerDetailHref } from '@/lib/cloud-triggers/trigg
 import { SCREEN_BODY_CLASS, SCREEN_GUTTER_DP } from '@/lib/layout';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { useTRPC } from '@/lib/trpc';
+import { isRetryableTrpcError, trpcErrorVariant } from '@/lib/trpc-error';
 import { cn } from '@/lib/utils';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';
@@ -183,12 +184,22 @@ export function TriggersListScreen({ organizationId }: TriggersListScreenProps) 
   useRouteForegroundRefresh([[['webhookTriggers']]], { onRefresh: refreshFirstPage });
   const list = useCloudTriggers(organizationId, scopeResolved);
   const { setActive } = useTriggerMutations(null, organizationId);
+  const hasCachedPages = list.data !== undefined;
   const rows = list.data ?? [];
   const hasNextPage = list.hasNextPage;
   const isFetchingNextPage = list.isFetchingNextPage;
   const isFetchNextPageError = list.isFetchNextPageError;
   const isRetentionLimited = list.isRetentionLimited;
   const fetchNextPage = list.fetchNextPage;
+
+  // A failed next page keeps the loaded rows and raises a footer retry. A
+  // failed background refresh over cached pages also keeps them — including a
+  // cached empty list — with a stale notice above the surface; only a failure
+  // with no cached pages replaces the whole surface, so a failed reconcile
+  // does not fan out over every retained page when Retry asks for page one
+  // again.
+  const isFirstPageError = list.isError && !isFetchNextPageError && !hasCachedPages;
+  const isStaleRefreshError = list.isError && !isFetchNextPageError && hasCachedPages;
 
   const handleEndReached = useCallback(() => {
     // Once the next page has failed, auto-loading re-fires on every
@@ -221,13 +232,28 @@ export function TriggersListScreen({ organizationId }: TriggersListScreenProps) 
     []
   );
   const getItemType = useCallback(() => 'trigger', []);
+  const staleNotice = useMemo(
+    () =>
+      isStaleRefreshError ? (
+        <QueryError
+          variant={trpcErrorVariant(list.error)}
+          title={t('common.somethingWentWrong')}
+          placement="top"
+          compact
+          onRetry={isRetryableTrpcError(list.error) ? refreshFirstPage : undefined}
+          isRetrying={list.isFetching}
+        />
+      ) : null,
+    [isStaleRefreshError, list.error, list.isFetching, refreshFirstPage, t]
+  );
   const listHeader = useMemo(
     () => (
       <View className="pb-3">
+        {staleNotice}
         <Text variant="muted">{t('cloudAgent.triggers.subtitle')}</Text>
       </View>
     ),
-    [t]
+    [staleNotice, t]
   );
   const mutedForeground = colors.mutedForeground;
   const listFooter = useMemo(
@@ -306,9 +332,6 @@ export function TriggersListScreen({ organizationId }: TriggersListScreenProps) 
     );
   }
 
-  // A failed next page keeps the loaded rows and raises a footer retry; only a
-  // failed first page replaces the whole surface.
-  const isFirstPageError = list.isError && !isFetchNextPageError;
   const isEmpty =
     !list.isPending && !isFirstPageError && !isFetchNextPageError && rows.length === 0;
   // An empty or failed list is the whole surface. While the list is empty the
@@ -337,13 +360,22 @@ export function TriggersListScreen({ organizationId }: TriggersListScreenProps) 
       />
     );
   } else if (isEmpty) {
-    body = (
+    const emptyState = (
       <EmptyState
         icon={Workflow}
         title={t('cloudAgent.triggers.emptyTitle')}
         description={t('cloudAgent.triggers.emptyDescription')}
       />
     );
+    body =
+      staleNotice === null ? (
+        emptyState
+      ) : (
+        <View className="flex-1">
+          <View className="px-4 pt-3">{staleNotice}</View>
+          {emptyState}
+        </View>
+      );
   }
 
   const renderContent = (): ReactNode => {

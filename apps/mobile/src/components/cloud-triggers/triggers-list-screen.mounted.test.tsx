@@ -73,7 +73,9 @@ const setActive = vi.hoisted(() => ({
 }));
 const listState = vi.hoisted(() => ({
   rows: null as unknown[] | null,
+  hasCachedPages: true,
   hasNextPage: false,
+  isError: false,
   isFetchingNextPage: false,
   isFetchNextPageError: false,
   isRetentionLimited: false,
@@ -148,9 +150,10 @@ vi.mock('@/lib/cloud-triggers/copy-webhook-url', () => ({ copyWebhookUrl }));
 vi.mock('@/lib/cloud-triggers/use-cloud-triggers', () => ({
   useCloudTriggers: () => ({
     isPending: false,
-    isError: false,
+    isError: listState.isError,
     isFetching: false,
-    data: listState.rows ?? rows,
+    error: new Error('list read failed'),
+    data: listState.hasCachedPages ? (listState.rows ?? rows) : undefined,
     refetch: listState.refetch,
     hasNextPage: listState.hasNextPage,
     isFetchingNextPage: listState.isFetchingNextPage,
@@ -219,7 +222,9 @@ afterEach(() => {
   act(() => renderer?.unmount());
   renderer = undefined;
   listState.rows = null;
+  listState.hasCachedPages = true;
   listState.hasNextPage = false;
+  listState.isError = false;
   listState.isFetchingNextPage = false;
   listState.isFetchNextPageError = false;
   listState.isRetentionLimited = false;
@@ -432,6 +437,7 @@ describe('TriggersListScreen virtualization and pagination', () => {
 
   it('keeps loaded rows on a failed next page and retries from the footer only', async () => {
     listState.hasNextPage = true;
+    listState.isError = true;
     listState.isFetchNextPageError = true;
     const root = await mount();
     const [list] = root.findAll(node => Object.is(node.type, 'FlashList'));
@@ -461,6 +467,69 @@ describe('TriggersListScreen virtualization and pagination', () => {
       (retry.props.onPress as () => void)();
     });
     expect(listState.fetchNextPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps cached rows on a failed page-one refresh and retries only page one', async () => {
+    listState.isError = true;
+    const root = await mount();
+    const notices = root.findAll(node => Object.is(node.type, 'QueryError'));
+
+    expect(notices).toHaveLength(1);
+    expect(root.findAll(node => Object.is(node.type, 'RowGroupItem'))).toHaveLength(2);
+    expect(listState.refetch).not.toHaveBeenCalled();
+    const [notice] = notices;
+    if (!notice) {
+      throw new Error('missing the stale refresh notice');
+    }
+    act(() => {
+      (notice.props.onRetry as () => void)();
+    });
+    expect(reconcileFirstPageMock).toHaveBeenCalledWith(expect.anything(), [
+      ['webhookTriggers', 'list'],
+    ]);
+    expect(listState.refetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps the cached empty state on a failed page-one refresh and retries only page one', async () => {
+    listState.isError = true;
+    listState.rows = [];
+    const root = await mount();
+
+    expect(root.findAll(node => Object.is(node.type, 'FlashList'))).toEqual([]);
+    expect(root.findAll(node => Object.is(node.type, 'EmptyState'))).toHaveLength(1);
+    const notices = root.findAll(node => Object.is(node.type, 'QueryError'));
+
+    expect(notices).toHaveLength(1);
+    expect(listState.refetch).not.toHaveBeenCalled();
+    const [notice] = notices;
+    if (!notice) {
+      throw new Error('missing the stale refresh notice');
+    }
+    act(() => {
+      (notice.props.onRetry as () => void)();
+    });
+    expect(reconcileFirstPageMock).toHaveBeenCalledWith(expect.anything(), [
+      ['webhookTriggers', 'list'],
+    ]);
+    expect(listState.refetch).not.toHaveBeenCalled();
+  });
+
+  it('replaces the surface when no pages are cached and retries the first page', async () => {
+    listState.isError = true;
+    listState.hasCachedPages = false;
+    const root = await mount();
+    const [error] = root.findAll(node => Object.is(node.type, 'QueryError'));
+
+    expect(error).toBeDefined();
+    expect(root.findAll(node => Object.is(node.type, 'FlashList'))).toEqual([]);
+    expect(root.findAll(node => Object.is(node.type, 'EmptyState'))).toEqual([]);
+    if (!error) {
+      throw new Error('missing the full-surface error');
+    }
+    act(() => {
+      (error.props.onRetry as () => void)();
+    });
+    expect(listState.refetch).toHaveBeenCalledTimes(1);
   });
 
   it('surfaces a capped footer when the retained pages hit the bound', async () => {

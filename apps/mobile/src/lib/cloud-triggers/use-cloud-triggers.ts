@@ -39,8 +39,6 @@ import {
   TRIGGERS_LIST_REQUEST_SIZE,
 } from './trigger-list-pagination';
 
-export { TRIGGERS_LIST_PAGE_SIZE, TRIGGERS_LIST_REQUEST_SIZE };
-
 /** Retained pages bound the cached list and the fan-out of a full refetch. */
 export const TRIGGERS_LIST_MAX_PAGES = 20;
 

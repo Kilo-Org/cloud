@@ -25,7 +25,7 @@ type TriggerListPageRow = {
 };
 
 /** The rows of one raw server page that belong on screen. */
-export function displayedTriggerListRows<T extends TriggerListPageRow>(page: readonly T[]): T[] {
+function displayedTriggerListRows<T extends TriggerListPageRow>(page: readonly T[]): T[] {
   return page.slice(0, TRIGGERS_LIST_PAGE_SIZE);
 }
 

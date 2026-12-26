@@ -3,13 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useTRPC } from '@/lib/trpc';
 
 import { type CloudTriggerListRow } from './trigger-draft';
-import { flattenTriggerListPages } from './trigger-list-pagination';
+import {
+  flattenTriggerListPages,
+  TRIGGERS_LIST_PAGE_SIZE,
+  TRIGGERS_LIST_REQUEST_SIZE,
+} from './trigger-list-pagination';
 import {
   buildTriggerListQueryOptions,
   isTriggerListRetentionLimited,
   TRIGGERS_LIST_MAX_PAGES,
-  TRIGGERS_LIST_PAGE_SIZE,
-  TRIGGERS_LIST_REQUEST_SIZE,
   useTriggerMutations,
 } from './use-cloud-triggers';
 

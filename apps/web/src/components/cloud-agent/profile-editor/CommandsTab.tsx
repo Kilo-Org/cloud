@@ -91,6 +91,7 @@ export function CommandsTab({
               variant="ghost"
               size="icon"
               className="text-destructive hover:text-destructive h-7 w-7 shrink-0"
+              aria-label="Delete setup command"
               onClick={() => handleDelete(i)}
               disabled={saving}
             >

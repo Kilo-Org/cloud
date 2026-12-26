@@ -9,7 +9,8 @@
     {
       "name": "cloned-upstream-response",
       "specifier": "./tools/oxlint/cloned-upstream-response/index.ts"
-    }
+    },
+    { "name": "a11y-button-name", "specifier": "./tools/oxlint/a11y-button-name/index.ts" }
   ],
   "options": {
     "typeAware": true
@@ -228,6 +229,19 @@
       ],
       "rules": {
         "cloned-upstream-response/no-unbounded-body-read": "error"
+      }
+    },
+    {
+      // Icon-only buttons must expose an accessible name so assistive
+      // technology can announce their purpose. End-of-life product trees are
+      // excluded because repository tooling may not edit them.
+      "files": ["apps/web/src/**/*.tsx"],
+      "excludeFiles": [
+        "apps/web/src/app/(app)/claw/**/*.tsx",
+        "apps/web/src/app/admin/components/Kiloclaw*/**/*.tsx"
+      ],
+      "rules": {
+        "a11y-button-name/require-accessible-name": "error"
       }
     },
     {

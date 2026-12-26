@@ -76,6 +76,7 @@ export function FeatureInterestTimeline({ timeline, query }: FeatureInterestTime
               onClick={() => setShowQuery(!showQuery)}
               className="text-muted-foreground hover:text-foreground transition-colors"
               title="Show PostHog query"
+              aria-label="Show PostHog query"
             >
               <HelpCircle className="h-5 w-5" />
             </button>

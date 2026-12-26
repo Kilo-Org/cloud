@@ -217,6 +217,30 @@ describe('GitLab project token validation cache', () => {
     expect(readGitLabProjectTokenValidationCache(cacheKey, now)).toBe(false);
   });
 
+  it('rejects malformed integration metadata before resolving a stored credential', async () => {
+    const malformed = {
+      ...integration,
+      metadata: { gitlab_instance_url: 42 },
+    } as unknown as PlatformIntegration;
+
+    await expect(getOrCreateProjectAccessToken(malformed, 42, actor)).rejects.toThrow(
+      'GitLab metadata gitlab_instance_url must be a string'
+    );
+    expect(mockGetStoredProjectCredential).not.toHaveBeenCalled();
+  });
+
+  it('rejects non-object integration metadata before resolving a stored credential', async () => {
+    const malformed = {
+      ...integration,
+      metadata: 'not-an-object',
+    } as unknown as PlatformIntegration;
+
+    await expect(getOrCreateProjectAccessToken(malformed, 42, actor)).rejects.toThrow(
+      'Invalid GitLab integration metadata'
+    );
+    expect(mockGetStoredProjectCredential).not.toHaveBeenCalled();
+  });
+
   it('invalidates cached outcomes per integration and project', () => {
     const now = 1_000_000;
     const otherProject = { ...cacheKey, projectId: '43' };

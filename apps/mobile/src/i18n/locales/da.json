@@ -263,14 +263,7 @@
     "continueInBrowser": "Fortsæt i browseren",
     "startAgain": "Start forfra",
     "expired": "Denne anmodning om at tilføje {{provider}} er udløbet.",
-    "noMethods": "Denne konto har ingen anden loginmetode, så {{provider}} kan ikke tilføjes.",
-    "linked": "{{provider}} blev føjet til din konto.",
-    "failedExpired": "{{provider}} blev ikke tilføjet, fordi anmodningen udløb.",
-    "failedWrongAccount": "{{provider}} blev ikke tilføjet, fordi du loggede ind på en anden konto.",
-    "failedAccountAlreadyLinked": "{{provider}} blev ikke tilføjet, fordi det allerede er knyttet til en anden konto.",
-    "failedProviderAlreadyLinked": "{{provider}} blev ikke tilføjet, fordi din konto allerede har et andet {{provider}}-login.",
-    "failedLinking": "{{provider}} kunne ikke føjes til din konto.",
-    "notAdded": "Du er logget ind. {{provider}} blev ikke føjet til din konto."
+    "noMethods": "Denne konto har ingen anden loginmetode, så {{provider}} kan ikke tilføjes."
   },
   "profile": {
     "creditHistorySubtitle": "Køb, kvitteringer og kreditaktivitet",

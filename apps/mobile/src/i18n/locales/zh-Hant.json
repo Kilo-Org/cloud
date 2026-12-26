@@ -262,14 +262,7 @@
     "continueInBrowser": "在瀏覽器中繼續",
     "startAgain": "重新開始",
     "expired": "這個新增 {{provider}} 的要求已過期。",
-    "noMethods": "這個帳戶沒有其他登入方式，因此無法新增 {{provider}}。",
-    "linked": "已將 {{provider}} 新增至你的帳戶。",
-    "failedExpired": "要求已過期，因此未新增 {{provider}}。",
-    "failedWrongAccount": "你登入了其他帳戶，因此未新增 {{provider}}。",
-    "failedAccountAlreadyLinked": "{{provider}} 已連結至其他帳戶，因此未新增。",
-    "failedProviderAlreadyLinked": "你的帳戶已有其他 {{provider}} 登入方式，因此未新增 {{provider}}。",
-    "failedLinking": "無法將 {{provider}} 新增至你的帳戶。",
-    "notAdded": "你已登入。{{provider}} 未新增至你的帳戶。"
+    "noMethods": "這個帳戶沒有其他登入方式，因此無法新增 {{provider}}。"
   },
   "profile": {
     "creditHistorySubtitle": "購買、收據與點數活動",

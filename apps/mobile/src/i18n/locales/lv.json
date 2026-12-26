@@ -264,14 +264,7 @@
     "continueInBrowser": "Turpināt pārlūkā",
     "startAgain": "Sākt no jauna",
     "expired": "Šim pieprasījumam pievienot {{provider}} ir beidzies derīguma termiņš.",
-    "noMethods": "Šim kontam nav citas pierakstīšanās metodes, tāpēc {{provider}} nevar pievienot.",
-    "linked": "{{provider}} tika pievienots tavam kontam.",
-    "failedExpired": "{{provider}} netika pievienots, jo pieprasījumam beidzās derīguma termiņš.",
-    "failedWrongAccount": "{{provider}} netika pievienots, jo tu pierakstījies citā kontā.",
-    "failedAccountAlreadyLinked": "{{provider}} netika pievienots, jo tas jau ir saistīts ar citu kontu.",
-    "failedProviderAlreadyLinked": "{{provider}} netika pievienots, jo tavam kontam jau ir cita {{provider}} pierakstīšanās.",
-    "failedLinking": "{{provider}} nevarēja pievienot tavam kontam.",
-    "notAdded": "Tu esi pierakstījies. {{provider}} netika pievienots tavam kontam."
+    "noMethods": "Šim kontam nav citas pierakstīšanās metodes, tāpēc {{provider}} nevar pievienot."
   },
   "profile": {
     "creditHistorySubtitle": "Pirkumi, kvītis un kredītu darbības",

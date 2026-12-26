@@ -263,14 +263,7 @@
     "continueInBrowser": "Браузерде жалғастыру",
     "startAgain": "Қайта бастау",
     "expired": "{{provider}} қосу сұрауының мерзімі өтіп кетті.",
-    "noMethods": "Бұл аккаунтта басқа кіру әдісі жоқ, сондықтан {{provider}} қосу мүмкін емес.",
-    "linked": "{{provider}} аккаунтыңызға қосылды.",
-    "failedExpired": "Сұраудың мерзімі өткендіктен, {{provider}} қосылмады.",
-    "failedWrongAccount": "Басқа аккаунтқа кіргендіктен, {{provider}} қосылмады.",
-    "failedAccountAlreadyLinked": "{{provider}} басқа аккаунтқа әлдеқашан байланыстырылғандықтан, қосылмады.",
-    "failedProviderAlreadyLinked": "Аккаунтыңызда басқа {{provider}} кіру әдісі бар болғандықтан, {{provider}} қосылмады.",
-    "failedLinking": "{{provider}} аккаунтыңызға қосылмады.",
-    "notAdded": "Сіз кірдіңіз. {{provider}} аккаунтыңызға қосылмады."
+    "noMethods": "Бұл аккаунтта басқа кіру әдісі жоқ, сондықтан {{provider}} қосу мүмкін емес."
   },
   "profile": {
     "creditHistorySubtitle": "Сатып алулар, түбіртектер және кредит әрекеттері",

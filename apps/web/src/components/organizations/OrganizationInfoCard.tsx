@@ -333,6 +333,7 @@ function Inner(props: InnerProps) {
                 onClick={handleSave}
                 disabled={updateOrganizationName.isPending || !hasVisibleText(editedName)}
                 className="h-8 w-8 p-0"
+                aria-label="Save organization name"
               >
                 <Check className="h-4 w-4 text-green-400" />
               </Button>
@@ -342,6 +343,7 @@ function Inner(props: InnerProps) {
                 onClick={handleCancel}
                 disabled={updateOrganizationName.isPending}
                 className="h-8 w-8 p-0"
+                aria-label="Cancel organization name edit"
               >
                 <X className="h-4 w-4 text-red-400" />
               </Button>
@@ -354,6 +356,7 @@ function Inner(props: InnerProps) {
                   onClick={handleStartEdit}
                   className="hover:bg-muted inline-flex cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none"
                   title="Edit organization name"
+                  aria-label="Edit organization name"
                 >
                   <Edit className="text-muted-foreground hover:text-foreground h-4 w-4" />
                 </button>
@@ -384,6 +387,7 @@ function Inner(props: InnerProps) {
                   onClick={handleDomainSave}
                   disabled={updateCompanyDomain.isPending}
                   className="h-8 w-8 p-0"
+                  aria-label="Save company domain"
                 >
                   <Check className="h-4 w-4 text-green-400" />
                 </Button>
@@ -393,6 +397,7 @@ function Inner(props: InnerProps) {
                   onClick={handleDomainCancel}
                   disabled={updateCompanyDomain.isPending}
                   className="h-8 w-8 p-0"
+                  aria-label="Cancel company domain edit"
                 >
                   <X className="h-4 w-4 text-red-400" />
                 </Button>
@@ -411,6 +416,7 @@ function Inner(props: InnerProps) {
                   onClick={handleStartDomainEdit}
                   className="hover:bg-muted inline-flex cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none"
                   title="Edit company domain"
+                  aria-label="Edit company domain"
                 >
                   <Edit className="text-muted-foreground hover:text-foreground h-4 w-4" />
                 </button>
@@ -435,6 +441,7 @@ function Inner(props: InnerProps) {
                     <button
                       onClick={() => setIsSpendingAlertsModalOpen(true)}
                       className="hover:bg-muted inline-flex cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none"
+                      aria-label="Configure Low Balance Alert"
                     >
                       <Bell className="text-muted-foreground hover:text-foreground h-4 w-4" />
                     </button>
@@ -496,6 +503,7 @@ function Inner(props: InnerProps) {
                   onClick={handleSeatsRequirementEdit}
                   className="hover:bg-muted inline-flex cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none"
                   title="Edit seats requirement"
+                  aria-label="Edit seats requirement"
                 >
                   <Edit className="text-muted-foreground hover:text-foreground h-4 w-4" />
                 </button>
@@ -515,6 +523,7 @@ function Inner(props: InnerProps) {
                   onClick={handlePlanEdit}
                   className="hover:bg-muted inline-flex cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none"
                   title="Edit plan"
+                  aria-label="Edit plan"
                 >
                   <Edit className="text-muted-foreground hover:text-foreground h-4 w-4" />
                 </button>
@@ -533,6 +542,7 @@ function Inner(props: InnerProps) {
                   disabled={updateSuppressTrialMessaging.isPending}
                   className="hover:bg-muted inline-flex cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
                   title="Toggle trial messaging suppression"
+                  aria-label="Toggle trial messaging suppression"
                 >
                   <Edit className="text-muted-foreground hover:text-foreground h-4 w-4" />
                 </button>
@@ -622,6 +632,7 @@ function Inner(props: InnerProps) {
                       onClick={() => setOssSponsorshipDialogOpen(true)}
                       className="hover:bg-muted inline-flex cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none"
                       title="Enable OSS sponsorship"
+                      aria-label="Enable OSS sponsorship"
                     >
                       <Plus className="text-muted-foreground hover:text-foreground h-4 w-4" />
                     </button>
@@ -647,6 +658,7 @@ function Inner(props: InnerProps) {
                   onClick={handleTrialEndDateEdit}
                   className="hover:bg-muted inline-flex cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none"
                   title="Edit trial end date"
+                  aria-label="Edit trial end date"
                 >
                   <Edit className="text-muted-foreground hover:text-foreground h-4 w-4" />
                 </button>

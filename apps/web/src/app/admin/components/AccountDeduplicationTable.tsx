@@ -33,10 +33,11 @@ export function AccountDeduplicationTable() {
   const router = useRouter();
   const pathname = usePathname();
 
-  const page = Math.max(1, parseInt(searchParams.get('page') ?? '1', 10));
+  const page = Math.max(1, parseInt(searchParams.get('page') ?? '1', 10) || 1);
   const minAccounts = Math.max(
     2,
-    parseInt(searchParams.get('minAccounts') ?? String(DEFAULT_MIN_ACCOUNTS), 10)
+    parseInt(searchParams.get('minAccounts') ?? String(DEFAULT_MIN_ACCOUNTS), 10) ||
+      DEFAULT_MIN_ACCOUNTS
   );
   const hideAllBlocked = searchParams.get('hideAllBlocked') === 'true';
 

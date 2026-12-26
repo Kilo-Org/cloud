@@ -875,6 +875,7 @@ export default function ContributorChampionsAdminPage() {
                               variant="outline"
                               size="icon"
                               className="h-8 w-8"
+                              aria-label="Apply selected tier upgrade"
                               disabled={
                                 !canManageContributorCredits ||
                                 !upgradeSelections[row.contributorId] ||
@@ -1159,6 +1160,7 @@ export default function ContributorChampionsAdminPage() {
                           <Button
                             size="icon"
                             className="bg-green-600 hover:bg-green-700"
+                            aria-label="Enroll contributor"
                             disabled={
                               !canManageContributorCredits ||
                               !effectiveTier ||

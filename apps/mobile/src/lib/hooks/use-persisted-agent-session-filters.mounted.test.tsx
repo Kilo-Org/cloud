@@ -9,6 +9,7 @@ const store = vi.hoisted(() => ({
   write: vi.fn<(key: string, value: string) => Promise<void>>(),
 }));
 const toasts = vi.hoisted(() => ({ error: vi.fn<(message: string) => void>() }));
+const announced = vi.hoisted(() => ({ error: vi.fn<(message: string) => void>() }));
 
 vi.mock('@/lib/auth/secure-store', () => ({ getItemAsync: store.read }));
 vi.mock('@/lib/auth/secure-store-value', () => ({
@@ -21,6 +22,9 @@ vi.mock('@/lib/telemetry/secure-store-events', () => ({
   reportSecureStoreFailure: () => undefined,
 }));
 vi.mock('sonner-native', () => ({ toast: toasts }));
+vi.mock('@/lib/a11y/announcing-toast', () => ({
+  announcingToast: { error: announced.error },
+}));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 
 const STORAGE_KEY = 'agent-session-filters';
@@ -91,6 +95,7 @@ beforeEach(() => {
   store.read.mockReset();
   store.write.mockReset();
   toasts.error.mockReset();
+  announced.error.mockReset();
   pendingWrites.length = 0;
   store.write.mockImplementation(async () => {
     const gate = Promise.withResolvers<undefined>();
@@ -115,7 +120,7 @@ describe('usePersistedAgentSessionFilters persistence', () => {
     await flush();
 
     expect(store.write).not.toHaveBeenCalled();
-    expect(toasts.error).toHaveBeenCalledExactlyOnceWith('common.couldNotLoad');
+    expect(announced.error).toHaveBeenCalledExactlyOnceWith('common.couldNotLoad');
     // The page still works: the defaults are on screen.
     expect(api().hasLoaded).toBe(true);
     expect(api().platformFilter).toEqual([]);
@@ -128,7 +133,7 @@ describe('usePersistedAgentSessionFilters persistence', () => {
     store.read.mockRejectedValue(new Error('the keychain is locked'));
     const api = mount();
     await flush();
-    expect(toasts.error).toHaveBeenCalledExactlyOnceWith('common.couldNotLoad');
+    expect(announced.error).toHaveBeenCalledExactlyOnceWith('common.couldNotLoad');
 
     act(() => {
       api().setFilters({ platformFilter: [], projectFilter: [] });
@@ -150,7 +155,7 @@ describe('usePersistedAgentSessionFilters persistence', () => {
       api().setFilters({ platformFilter: ['cli'], projectFilter: [] });
     });
     await flush();
-    expect(toasts.error).toHaveBeenCalledExactlyOnceWith('common.couldNotSaveSetting');
+    expect(announced.error).toHaveBeenCalledExactlyOnceWith('common.couldNotSaveSetting');
     expect(store.write).toHaveBeenCalledTimes(1);
 
     act(() => {

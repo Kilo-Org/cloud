@@ -263,14 +263,7 @@
     "continueInBrowser": "ادامه در مرورگر",
     "startAgain": "شروع دوباره",
     "expired": "مهلت این درخواست برای افزودن {{provider}} تمام شده است.",
-    "noMethods": "این حساب روش ورود دیگری ندارد، بنابراین {{provider}} را نمی‌توان افزود.",
-    "linked": "{{provider}} به حساب شما افزوده شد.",
-    "failedExpired": "{{provider}} افزوده نشد، چون مهلت درخواست تمام شده بود.",
-    "failedWrongAccount": "{{provider}} افزوده نشد، چون به حساب دیگری وارد شدید.",
-    "failedAccountAlreadyLinked": "{{provider}} افزوده نشد، چون از قبل به حساب دیگری پیوند داده شده است.",
-    "failedProviderAlreadyLinked": "{{provider}} افزوده نشد، چون حساب شما از قبل ورود دیگری با {{provider}} دارد.",
-    "failedLinking": "افزودن {{provider}} به حساب شما ممکن نشد.",
-    "notAdded": "وارد شده‌اید. {{provider}} به حساب شما افزوده نشد."
+    "noMethods": "این حساب روش ورود دیگری ندارد، بنابراین {{provider}} را نمی‌توان افزود."
   },
   "profile": {
     "creditHistorySubtitle": "خریدها، رسیدها و فعالیت اعتبار",

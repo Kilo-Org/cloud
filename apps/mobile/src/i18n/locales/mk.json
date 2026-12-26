@@ -263,14 +263,7 @@
     "continueInBrowser": "Продолжи во прелистувачот",
     "startAgain": "Започни одново",
     "expired": "Ова барање за додавање {{provider}} истече.",
-    "noMethods": "Оваа сметка нема друг начин за најавување, па {{provider}} не може да се додаде.",
-    "linked": "{{provider}} е додаден на твојата сметка.",
-    "failedExpired": "{{provider}} не е додаден бидејќи барањето истече.",
-    "failedWrongAccount": "{{provider}} не е додаден бидејќи се најави на друга сметка.",
-    "failedAccountAlreadyLinked": "{{provider}} не е додаден бидејќи веќе е поврзан со друга сметка.",
-    "failedProviderAlreadyLinked": "{{provider}} не е додаден бидејќи твојата сметка веќе има друго најавување со {{provider}}.",
-    "failedLinking": "{{provider}} не можеше да се додаде на твојата сметка.",
-    "notAdded": "Најавен си. {{provider}} не е додаден на твојата сметка."
+    "noMethods": "Оваа сметка нема друг начин за најавување, па {{provider}} не може да се додаде."
   },
   "profile": {
     "creditHistorySubtitle": "Купувања, сметки и активност на кредити",

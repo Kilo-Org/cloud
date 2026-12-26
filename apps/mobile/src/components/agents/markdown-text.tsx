@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- streaming conversion, segment rendering, and stable handler wiring share one renderer */
-import { memo, useEffect, useMemo, useRef } from 'react';
+import { lazy, memo, Suspense, useEffect, useMemo, useRef } from 'react';
 import { View } from 'react-native';
 
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -21,10 +21,29 @@ import {
   type MarkdownHtmlSegment,
   splitMarkdownHtmlIncremental,
 } from './markdown-html';
-import { MarkdownMermaid } from './markdown-mermaid';
 import { getPalette, type MarkdownPalette, type MarkdownVariant } from './markdown-palette';
 import { type CachedMarkdownHtmlSplit, markdownHtmlSplitCache } from './markdown-parse-cache';
 import { useLatestRef } from './use-latest-ref';
+
+// The diagram renderer carries the WebView and host preparation stack, so it
+// stays out of the eager markdown graph until a closed mermaid fence renders.
+const LazyMarkdownMermaid = lazy(async () => {
+  const { MarkdownMermaid } = await import('./markdown-mermaid');
+  return { default: MarkdownMermaid };
+});
+
+// Matches the diagram card MarkdownMermaid reserves while its page loads.
+const MERMAID_PLACEHOLDER_HEIGHT = 48;
+
+/** The diagram card reserved while the renderer module loads. */
+function MermaidPlaceholder({ palette }: { readonly palette: MarkdownPalette }) {
+  return (
+    <View
+      className="my-1 overflow-hidden rounded-lg"
+      style={{ height: MERMAID_PLACEHOLDER_HEIGHT, backgroundColor: palette.diagramSurface }}
+    />
+  );
+}
 
 /**
  * The tail of the conversion of `value` that starts its open region at `start`.
@@ -486,13 +505,14 @@ const MarkdownRun = memo(function MarkdownRun({
           );
         }
         return run.language === 'mermaid' && run.closed ? (
-          <MarkdownMermaid
-            key={`md-fence-${index}`}
-            source={run.code}
-            palette={palette}
-            selectable={selectable}
-            onCopyCode={onCopyCode}
-          />
+          <Suspense key={`md-fence-${index}`} fallback={<MermaidPlaceholder palette={palette} />}>
+            <LazyMarkdownMermaid
+              source={run.code}
+              palette={palette}
+              selectable={selectable}
+              onCopyCode={onCopyCode}
+            />
+          </Suspense>
         ) : (
           <MarkdownCodeFence
             key={`md-fence-${index}`}

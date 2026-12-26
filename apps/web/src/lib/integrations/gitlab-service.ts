@@ -55,7 +55,6 @@ import {
   fetchGitLabProjects,
   fetchGitLabBranches,
   createProjectAccessToken,
-  findKiloProjectAccessToken,
   getProjectAccessToken,
   revokeProjectAccessToken,
   rotateProjectAccessToken,
@@ -159,19 +158,6 @@ export function isProjectAccessTokenExpired(expiresAt: string): boolean {
   return expiresAt <= new Date().toISOString().slice(0, 10);
 }
 
-/**
- * Returns true if the GitLab instance URL has changed between
- * the existing integration and the new connection.
- */
-export function instanceUrlChanged(existingUrl: string | undefined, newUrl: string): boolean {
-  const normalizedNewUrl = normalizeInstanceUrl(newUrl);
-  try {
-    return normalizeInstanceUrl(existingUrl) !== normalizedNewUrl;
-  } catch {
-    return true;
-  }
-}
-
 function readOptionalMetadataString(
   metadata: Readonly<Record<string, unknown>>,
   key: string
@@ -226,6 +212,34 @@ export async function getGitLabIntegration(owner: Owner): Promise<PlatformIntegr
  * preview. The full list is served by the repository listing endpoint.
  */
 export const GITLAB_INSTALLATION_REPOSITORY_PREVIEW_LIMIT = 10;
+
+async function requireOwnedGitLabIntegration(
+  owner: Owner,
+  options: { integrationId?: string; activeOnly?: boolean } = {}
+): Promise<PlatformIntegration> {
+  const conditions = [ownerCondition(owner), eq(platform_integrations.platform, PLATFORM.GITLAB)];
+  if (options.integrationId !== undefined) {
+    conditions.push(eq(platform_integrations.id, options.integrationId));
+  }
+  if (options.activeOnly) {
+    conditions.push(eq(platform_integrations.integration_status, INTEGRATION_STATUS.ACTIVE));
+  }
+
+  const [integration] = await db
+    .select()
+    .from(platform_integrations)
+    .where(and(...conditions))
+    .limit(1);
+
+  if (!integration) {
+    throw new TRPCError({
+      code: 'NOT_FOUND',
+      message: 'GitLab integration not found',
+    });
+  }
+
+  return integration;
+}
 
 export type GitLabAuthType = 'oauth' | 'pat';
 
@@ -582,26 +596,7 @@ export async function listGitLabRepositories(
   actor: GitLabCredentialActor,
   forceRefresh: boolean = false
 ) {
-  const ownershipCondition = ownerCondition(owner);
-
-  const [integration] = await db
-    .select()
-    .from(platform_integrations)
-    .where(
-      and(
-        eq(platform_integrations.id, integrationId),
-        ownershipCondition,
-        eq(platform_integrations.platform, PLATFORM.GITLAB)
-      )
-    )
-    .limit(1);
-
-  if (!integration) {
-    throw new TRPCError({
-      code: 'NOT_FOUND',
-      message: 'GitLab integration not found',
-    });
-  }
+  const integration = await requireOwnedGitLabIntegration(owner, { integrationId });
 
   const cachedRepositories = requireNumericPlatformRepositories(integration.repositories);
   // Answer from the cached snapshot unless the caller forces a sync or the
@@ -615,8 +610,10 @@ export async function listGitLabRepositories(
     })
   ) {
     const accessToken = await getValidGitLabToken(integration, actor);
-    const metadata = integration.metadata as { gitlab_instance_url?: string } | null;
-    const instanceUrl = normalizeInstanceUrl(metadata?.gitlab_instance_url);
+    const metadata = requireMetadataRecord(integration.metadata);
+    const instanceUrl = normalizeInstanceUrl(
+      readOptionalMetadataString(metadata, 'gitlab_instance_url')
+    );
 
     const repos = await fetchGitLabProjects(accessToken, instanceUrl);
     await updateRepositoriesForIntegration(integrationId, repos);
@@ -643,26 +640,7 @@ export async function listGitLabBranches(
   actor: GitLabCredentialActor,
   projectPath: string // must be a cached full path, e.g. "group/project"
 ) {
-  const ownershipCondition = ownerCondition(owner);
-
-  const [integration] = await db
-    .select()
-    .from(platform_integrations)
-    .where(
-      and(
-        eq(platform_integrations.id, integrationId),
-        ownershipCondition,
-        eq(platform_integrations.platform, PLATFORM.GITLAB)
-      )
-    )
-    .limit(1);
-
-  if (!integration) {
-    throw new TRPCError({
-      code: 'NOT_FOUND',
-      message: 'GitLab integration not found',
-    });
-  }
+  const integration = await requireOwnedGitLabIntegration(owner, { integrationId });
 
   // The connection's cached repository set is the project authorization
   // scope: a caller-supplied path must be one of its full paths, compared
@@ -678,8 +656,10 @@ export async function listGitLabBranches(
   }
 
   const accessToken = await getValidGitLabToken(integration, actor);
-  const metadata = integration.metadata as { gitlab_instance_url?: string } | null;
-  const instanceUrl = normalizeInstanceUrl(metadata?.gitlab_instance_url);
+  const metadata = requireMetadataRecord(integration.metadata);
+  const instanceUrl = normalizeInstanceUrl(
+    readOptionalMetadataString(metadata, 'gitlab_instance_url')
+  );
 
   const branches = await fetchGitLabBranches(accessToken, match.full_name, instanceUrl);
 
@@ -1158,26 +1138,7 @@ export async function ensureStoredProjectTokensSettledBeforeInstanceChange(
  * member of that organization.
  */
 export async function disconnectGitLabIntegration(owner: Owner, actingUserId: string) {
-  const ownershipCondition = ownerCondition(owner);
-
-  const [integration] = await db
-    .select()
-    .from(platform_integrations)
-    .where(
-      and(
-        ownershipCondition,
-        eq(platform_integrations.platform, PLATFORM.GITLAB),
-        eq(platform_integrations.integration_status, INTEGRATION_STATUS.ACTIVE)
-      )
-    )
-    .limit(1);
-
-  if (!integration) {
-    throw new TRPCError({
-      code: 'NOT_FOUND',
-      message: 'GitLab integration not found',
-    });
-  }
+  const integration = await requireOwnedGitLabIntegration(owner, { activeOnly: true });
 
   const actor = gitLabCredentialActor(owner, actingUserId);
   invalidateGitLabProjectTokenValidationCache(integration.id);
@@ -1262,26 +1223,7 @@ export async function disconnectGitLabIntegration(owner: Owner, actingUserId: st
  * lifecycle lock, so a concurrent connect or disconnect keeps its own fields.
  */
 export async function regenerateWebhookSecret(owner: Owner): Promise<{ webhookSecret: string }> {
-  const ownershipCondition = ownerCondition(owner);
-
-  const [integration] = await db
-    .select()
-    .from(platform_integrations)
-    .where(
-      and(
-        ownershipCondition,
-        eq(platform_integrations.platform, PLATFORM.GITLAB),
-        eq(platform_integrations.integration_status, INTEGRATION_STATUS.ACTIVE)
-      )
-    )
-    .limit(1);
-
-  if (!integration) {
-    throw new TRPCError({
-      code: 'NOT_FOUND',
-      message: 'GitLab integration not found',
-    });
-  }
+  const integration = await requireOwnedGitLabIntegration(owner, { activeOnly: true });
 
   const newWebhookSecret = randomBytes(32).toString('hex');
 
@@ -1679,8 +1621,10 @@ async function provisionGitLabProjectAccessToken(
   | { token: string; credentialId: string; credentialVersion: number }
   | { tokenDigest: string; credentialId: string; credentialVersion: number }
 > {
-  const metadata = integration.metadata as GitLabIntegrationMetadata | null;
-  const instanceUrl = normalizeInstanceUrl(metadata?.gitlab_instance_url);
+  const metadata = requireMetadataRecord(integration.metadata);
+  const instanceUrl = normalizeInstanceUrl(
+    readOptionalMetadataString(metadata, 'gitlab_instance_url')
+  );
   const projectIdStr = requireGitLabProjectId(projectId);
 
   // Credential metadata is authoritative; the plaintext project map is migration-only.
@@ -2286,8 +2230,10 @@ async function writeStoredProjectAccessToken(
   }
 
   const owner = getGitLabIntegrationOwner(integration);
-  const metadata = integration.metadata as GitLabIntegrationMetadata | null;
-  const providerBaseUrl = normalizeInstanceUrl(metadata?.gitlab_instance_url);
+  const metadata = requireMetadataRecord(integration.metadata);
+  const providerBaseUrl = normalizeInstanceUrl(
+    readOptionalMetadataString(metadata, 'gitlab_instance_url')
+  );
   const authorizedAccountId = readGitLabAccountId(integration);
   if (authorizedAccountId === null) {
     throw new Error('GitLab integration has no connected account');
@@ -2498,41 +2444,6 @@ async function writeStoredProjectAccessToken(
     });
     return { credentialId, credentialVersion };
   });
-}
-
-/**
- * Finds an existing Kilo bot token on GitLab and imports it into metadata
- * Useful for recovering from lost metadata or migrating existing tokens
- */
-export async function importExistingProjectAccessToken(
-  integration: PlatformIntegration,
-  projectId: string | number,
-  actor: GitLabCredentialActor
-): Promise<GitLabProjectAccessToken | null> {
-  const metadata = integration.metadata as GitLabIntegrationMetadata | null;
-  const instanceUrl = normalizeInstanceUrl(metadata?.gitlab_instance_url);
-  const userToken = await getValidGitLabToken(integration, actor);
-
-  const existingToken = await findKiloProjectAccessToken(
-    userToken,
-    projectId,
-    KILO_BOT_TOKEN_NAME,
-    instanceUrl
-  );
-
-  if (existingToken) {
-    logExceptInTest('[importExistingProjectAccessToken] Found existing token on GitLab', {
-      projectId,
-      tokenId: existingToken.id,
-      expiresAt: existingToken.expires_at,
-    });
-
-    // Note: We can't get the token value from the API, only on creation
-    // So we can only store the metadata, not the actual token
-    // The caller will need to rotate the token to get a new value
-  }
-
-  return existingToken;
 }
 
 // ============================================================================

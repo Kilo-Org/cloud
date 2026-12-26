@@ -47,8 +47,16 @@ export const POST = auditedAdminRoute(
       return NextResponse.json({ error: `User not found: ${userId}` }, { status: 404 });
     }
 
-    const body = (await request.json()) as unknown;
-    const dollarAmount = (body as { dollarAmount?: unknown }).dollarAmount;
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    }
+    const dollarAmount =
+      typeof body === 'object' && body !== null
+        ? (body as { dollarAmount?: unknown }).dollarAmount
+        : undefined;
     if (typeof dollarAmount !== 'number' || !Number.isFinite(dollarAmount) || dollarAmount <= 0) {
       return NextResponse.json({ error: 'Invalid dollarAmount' }, { status: 400 });
     }

@@ -11,6 +11,8 @@ import {
   findCreatorExecutionAuthorization,
   generateBotUserEmail,
   generateBotUserId,
+  isDirectOrgMember,
+  organizationExists,
   type WorkerDb,
 } from './queries.js';
 
@@ -22,15 +24,29 @@ type AuthorizationRow = {
   membershipId: string | null;
 };
 
-function fakeDb(rows: AuthorizationRow[]) {
+function fakeDb<T = AuthorizationRow>(rows: T[]) {
   const chain = {
-    select: vi.fn(() => chain),
-    from: vi.fn(() => chain),
-    leftJoin: vi.fn(() => chain),
-    where: vi.fn(() => chain),
-    limit: vi.fn(async () => rows),
+    select: vi.fn((..._args: unknown[]) => chain),
+    from: vi.fn((..._args: unknown[]) => chain),
+    leftJoin: vi.fn((..._args: unknown[]) => chain),
+    innerJoin: vi.fn((..._args: unknown[]) => chain),
+    where: vi.fn((..._args: unknown[]) => chain),
+    limit: vi.fn(async (..._args: unknown[]) => rows),
   };
   return { db: chain as unknown as WorkerDb, chain };
+}
+
+function renderSql(condition: unknown): string {
+  return new PgDialect().sqlToQuery(condition as SQL).sql;
+}
+
+const LIVE_ORGANIZATION_SQL = '"organizations"."deleted_at" is null';
+
+function expectActiveServiceAccountExclusion(sql: string): void {
+  expect(sql).toContain('NOT EXISTS (');
+  expect(sql).toContain('"organization_service_accounts"."kilo_user_id" =');
+  expect(sql).toContain(`"organization_service_accounts"."status" <> 'active'`);
+  expect(sql).toContain('"organization_service_accounts"."deleted_at" IS NOT NULL');
 }
 
 describe('findCreatorExecutionAuthorization', () => {
@@ -68,6 +84,16 @@ describe('findCreatorExecutionAuthorization', () => {
     await expect(findCreatorExecutionAuthorization(db, 'org-1', 'user-1')).resolves.toBeNull();
   });
 
+  it('filters on live organization and active service account predicates', async () => {
+    const { db, chain } = fakeDb([]);
+
+    await findCreatorExecutionAuthorization(db, 'org-1', 'user-1');
+
+    const joinCondition = renderSql(chain.leftJoin.mock.calls[1]?.[1]);
+    expectActiveServiceAccountExclusion(joinCondition);
+    expect(renderSql(chain.where.mock.calls[0]?.[0])).toContain(LIVE_ORGANIZATION_SQL);
+  });
+
   it('reports a missing user and non-membership from the organization row', async () => {
     const { db } = fakeDb([
       {
@@ -83,6 +109,27 @@ describe('findCreatorExecutionAuthorization', () => {
       user: null,
       isDirectMember: false,
     });
+  });
+});
+
+describe('organizationExists', () => {
+  it('filters out soft-deleted organizations', async () => {
+    const { db, chain } = fakeDb([{ id: 'org-1' }]);
+
+    await expect(organizationExists(db, 'org-1')).resolves.toBe(true);
+    expect(renderSql(chain.where.mock.calls[0]?.[0])).toContain(LIVE_ORGANIZATION_SQL);
+  });
+});
+
+describe('isDirectOrgMember', () => {
+  it('requires a live organization and active service accounts', async () => {
+    const { db, chain } = fakeDb([{ id: 'membership-1' }]);
+
+    await expect(isDirectOrgMember(db, 'org-1', 'user-1')).resolves.toBe(true);
+
+    expect(chain.innerJoin).toHaveBeenCalledTimes(1);
+    expect(renderSql(chain.innerJoin.mock.calls[0]?.[1])).toContain(LIVE_ORGANIZATION_SQL);
+    expectActiveServiceAccountExclusion(renderSql(chain.where.mock.calls[0]?.[0]));
   });
 });
 

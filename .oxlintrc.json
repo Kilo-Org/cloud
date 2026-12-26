@@ -73,12 +73,20 @@
       "specifier": "./tools/oxlint/no-request-origin-redirect/index.ts"
     },
     {
+      "name": "guarded-web-storage",
+      "specifier": "./tools/oxlint/guarded-web-storage/index.ts"
+    },
+    {
       "name": "no-script-process-exit",
       "specifier": "./tools/oxlint/no-script-process-exit/index.ts"
     },
     {
       "name": "pagination-int",
       "specifier": "./tools/oxlint/pagination-int/index.ts"
+    },
+    {
+      "name": "guarded-request-json",
+      "specifier": "./tools/oxlint/guarded-request-json/index.ts"
     }
   ],
   "options": {
@@ -303,6 +311,30 @@
       }
     },
     {
+      // Incoming request bodies are parsed with request.json(), which rejects on
+      // malformed JSON. Every API route handler must handle that rejection via
+      // .catch(...) or await inside try { ... } catch so invalid bodies return a
+      // controlled 4xx response instead of an unhandled error.
+      "files": ["apps/web/src/app/**/route.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "guarded-request-json/require-guarded-request-json": "error"
+      }
+    },
+    {
       // Clipboard writes must handle promise rejections so denied clipboard
       // access surfaces instead of becoming an unhandled rejection.
       "files": [
@@ -472,6 +504,35 @@
       }
     },
     {
+      // Browser localStorage and sessionStorage calls throw when storage is
+      // blocked, restricted, or full. Require a try/catch guard within the same
+      // function so checkout and page flows degrade instead of throwing.
+      // Tests, fixtures, and end-of-life Claw trees stay outside this rule.
+      "files": ["apps/web/src/**/*.{ts,tsx}"],
+      "excludeFiles": [
+        "apps/web/src/app/(app)/claw/**/*.ts",
+        "apps/web/src/app/(app)/claw/**/*.tsx",
+        "apps/web/src/app/admin/components/Kiloclaw*/**/*.tsx",
+        "apps/web/src/app/admin/components/Kiloclaw*.tsx",
+        "apps/web/src/routers/kiloclaw-router.ts",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "guarded-web-storage/require-try-catch": "error"
+      }
+    },
+    {
       // Web query error predicates must inspect both flat `data` and serialized
       // `shape.data` tRPC envelopes, or delegate to getQueryErrorCode().
       // End-of-life product trees are excluded because repository tooling may
@@ -480,6 +541,9 @@
       "excludeFiles": [
         "apps/web/src/app/(app)/claw/**/*.ts",
         "apps/web/src/app/(app)/claw/**/*.tsx",
+        "apps/web/src/app/admin/components/Kiloclaw*/**/*.tsx",
+        "apps/web/src/app/admin/components/Kiloclaw*.tsx",
+        "apps/web/src/routers/kiloclaw-router.ts",
         "**/*.test.ts",
         "**/*.test.tsx",
         "**/__tests__/**/*.ts",

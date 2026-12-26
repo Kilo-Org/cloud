@@ -709,6 +709,23 @@ class StudyAnalyze(unittest.TestCase):
                 self.assertEqual(report["pools"]["frontier"]["status"], "complete")
                 self.assertEqual(sorted(report["pools"]["frontier"]["fixedReferences"]), ["frontier-alpha", "frontier-beta"])
 
+    def test_phase_data_excludes_provider_operational_outcomes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            out, cfg, tasks = self.fixture(temporary)
+            task_id = tasks[0]["instance_id"]
+            operational = {
+                f"{task_id}--frontier-alpha--0": study.STATUS_PROVIDER_REFUSED,
+                f"{task_id}--frontier-alpha--1": study.STATUS_PROVIDER_UNAVAILABLE,
+            }
+            for run, status in operational.items():
+                study.save(out / "rollouts" / run / "result.json", {"status": status, "elapsed_seconds": 1.0})
+            with mock.patch.object(analyze, "config", return_value=cfg):
+                _, _, rows, missing = analyze.phase_data(out, "discovery")
+                report = analyze.analyze(out, "discovery")
+            self.assertNotIn((task_id, "frontier-alpha"), rows)
+            self.assertEqual(sorted(set(missing) & set(operational)), sorted(operational))
+            self.assertEqual(sorted(set(report["missingOrInvalidRuns"]) & set(operational)), sorted(operational))
+
 
 if __name__ == "__main__":
     unittest.main()

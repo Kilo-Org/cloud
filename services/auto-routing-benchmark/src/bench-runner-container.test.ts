@@ -2,6 +2,7 @@ import { Container } from '@cloudflare/containers';
 import {
   BENCHMARK_CASE_PROTOCOL_ENV,
   BENCHMARK_CASE_TTL_MS,
+  BENCHMARK_CONTAINER_DELIVERY_WINDOW_MS,
   benchmarkCaseProtocolConfig,
 } from '@kilocode/auto-routing-contracts';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -25,6 +26,13 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it('derives the idle sleep timeout from the CLI and delivery windows', () => {
+  const container = createContainer();
+  expect(container.sleepAfter).toBe(
+    `${(DECIDER_CLI_TIMEOUT_MS + BENCHMARK_CONTAINER_DELIVERY_WINDOW_MS) / 1000}s`
+  );
 });
 
 it('injects the canonical case TTL and protocol on creation and after a state reset', async () => {

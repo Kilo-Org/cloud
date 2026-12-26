@@ -25,6 +25,7 @@ import {
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { validateCronExpression, enforcesMinimumInterval, isValidTimezone } from '../util/cron';
 import { readTriggerConfig } from '../util/trigger-config';
+import { buildTriggerDOKey, getTriggerDOStub } from '../util/trigger-do';
 
 /** A trigger may still read a saved Vercel allocation, but it cannot newly choose one. */
 const writableSandboxAllocationSchema = sandboxAllocationSchema.refine(
@@ -56,7 +57,7 @@ api.post('/triggers/user/:userId/:triggerId', async c => {
   const { triggerId } = c.req.param();
   const userId = decodeUserIdFromPath(c.req.param('userId'));
   const namespace = `user/${userId}`;
-  const doKey = buildDOKey(namespace, triggerId);
+  const doKey = buildTriggerDOKey(namespace, triggerId);
 
   return handleCreateTrigger(c, namespace, triggerId, doKey);
 });
@@ -110,7 +111,7 @@ api.delete('/triggers/user/:userId/:triggerId', async c => {
 api.post('/triggers/org/:orgId/:triggerId', async c => {
   const { orgId, triggerId } = c.req.param();
   const namespace = `org/${orgId}`;
-  const doKey = buildDOKey(namespace, triggerId);
+  const doKey = buildTriggerDOKey(namespace, triggerId);
 
   return handleCreateTrigger(c, namespace, triggerId, doKey);
 });
@@ -176,9 +177,9 @@ api.post('/org/:orgId/triggers/execution-identities', async c => {
     const chunk = triggerIds.slice(i, i + EXECUTION_IDENTITY_CONCURRENCY);
     const results = await Promise.all(
       chunk.map(async triggerId => {
-        const doKey = buildDOKey(namespace, triggerId);
+        const doKey = buildTriggerDOKey(namespace, triggerId);
         try {
-          const executionUserId = await triggerStub(c, doKey).getExecutionUserId();
+          const executionUserId = await getTriggerDOStub(c.env, doKey).getExecutionUserId();
           return [triggerId, executionUserId ?? null] as const;
         } catch (error) {
           logger.error('Failed to read trigger execution identity', {
@@ -425,7 +426,7 @@ async function readStoredConfigForResponse(
   triggerId: string
 ) {
   try {
-    return await triggerStub(c, doKey).getConfigForResponse();
+    return await getTriggerDOStub(c.env, doKey).getConfigForResponse();
   } catch (error) {
     // The mutation already succeeded; failing the response would make the caller
     // roll back its registry row while the Trigger DO stays live.
@@ -477,7 +478,7 @@ async function handleCreateTrigger(
   }
 
   try {
-    const result = await triggerStub(c, doKey).configure(namespace, triggerId, config);
+    const result = await getTriggerDOStub(c.env, doKey).configure(namespace, triggerId, config);
 
     if (!result.success) {
       return c.json(resError('Failed to configure trigger'), 500);
@@ -527,10 +528,10 @@ async function handleCreateTrigger(
 }
 
 async function handleGetTrigger(c: RouteContext, namespace: string, triggerId: string) {
-  const doKey = buildDOKey(namespace, triggerId);
+  const doKey = buildTriggerDOKey(namespace, triggerId);
 
   try {
-    const config = await triggerStub(c, doKey).getConfigForResponse();
+    const config = await getTriggerDOStub(c.env, doKey).getConfigForResponse();
 
     if (!config) {
       return c.json(resError('Trigger not found'), 404);
@@ -548,9 +549,9 @@ async function handleGetTrigger(c: RouteContext, namespace: string, triggerId: s
 }
 
 async function handleInvokeScheduled(c: RouteContext, namespace: string, triggerId: string) {
-  const doKey = buildDOKey(namespace, triggerId);
+  const doKey = buildTriggerDOKey(namespace, triggerId);
   try {
-    const result = await triggerStub(c, doKey).invokeScheduled();
+    const result = await getTriggerDOStub(c.env, doKey).invokeScheduled();
 
     if (result.success) {
       return c.json(resSuccess({ requestId: result.requestId }), 202);
@@ -573,7 +574,7 @@ async function handleInvokeScheduled(c: RouteContext, namespace: string, trigger
 }
 
 async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId: string) {
-  const doKey = buildDOKey(namespace, triggerId);
+  const doKey = buildTriggerDOKey(namespace, triggerId);
 
   let body: unknown;
   try {
@@ -595,7 +596,7 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
   }
 
   try {
-    const existingConfig = await readTriggerConfig(triggerStub(c, doKey));
+    const existingConfig = await readTriggerConfig(getTriggerDOStub(c.env, doKey));
 
     if (!existingConfig) {
       return c.json(resError('Trigger not found'), 404);
@@ -633,7 +634,7 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
       return c.json(resError('environmentId is not applicable for kiloclaw_chat triggers'), 400);
     }
 
-    const result = await triggerStub(c, doKey).updateConfig(updates);
+    const result = await getTriggerDOStub(c.env, doKey).updateConfig(updates);
 
     if (!result.success) {
       return c.json(resError('Failed to update trigger'), 500);
@@ -668,16 +669,16 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
 async function handleListRequests(c: RouteContext, namespace: string, triggerId: string) {
   const limit = clampRequestLimit(c.req.query('limit'));
   const view = c.req.query('view');
-  const doKey = buildDOKey(namespace, triggerId);
+  const doKey = buildTriggerDOKey(namespace, triggerId);
 
   try {
-    const exists = await triggerStub(c, doKey).exists();
+    const exists = await getTriggerDOStub(c.env, doKey).exists();
 
     if (!exists) {
       return c.json(resError('Trigger not found'), 404);
     }
 
-    const stub = triggerStub(c, doKey);
+    const stub = getTriggerDOStub(c.env, doKey);
     const result =
       view === 'summary'
         ? await stub.listRequestSummaries(limit)
@@ -702,16 +703,16 @@ async function handleGetRequest(
   triggerId: string,
   requestId: string
 ) {
-  const doKey = buildDOKey(namespace, triggerId);
+  const doKey = buildTriggerDOKey(namespace, triggerId);
 
   try {
-    const exists = await triggerStub(c, doKey).exists();
+    const exists = await getTriggerDOStub(c.env, doKey).exists();
 
     if (!exists) {
       return c.json(resError('Trigger not found'), 404);
     }
 
-    const request = await triggerStub(c, doKey).getRequest(requestId);
+    const request = await getTriggerDOStub(c.env, doKey).getRequest(requestId);
 
     if (!request) {
       return c.json(resError('Request not found'), 404);
@@ -730,12 +731,12 @@ async function handleGetRequest(
 }
 
 async function handleDeleteTrigger(c: RouteContext, namespace: string, triggerId: string) {
-  const doKey = buildDOKey(namespace, triggerId);
+  const doKey = buildTriggerDOKey(namespace, triggerId);
 
   try {
     // Always wipe storage, even when the config is already absent: orphaned captured
     // requests or auth state must not survive an erasure.
-    const result = await triggerStub(c, doKey).deleteTrigger();
+    const result = await getTriggerDOStub(c.env, doKey).deleteTrigger();
 
     if (!result.success) {
       return c.json(resError('Failed to delete trigger'), 500);
@@ -759,14 +760,6 @@ async function handleDeleteTrigger(c: RouteContext, namespace: string, triggerId
     });
     return c.json(resError('Internal server error'), 500);
   }
-}
-
-function buildDOKey(namespace: string, triggerId: string): string {
-  return `${namespace}/${triggerId}`;
-}
-
-function triggerStub(c: RouteContext, doKey: string) {
-  return c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey));
 }
 
 export { api };

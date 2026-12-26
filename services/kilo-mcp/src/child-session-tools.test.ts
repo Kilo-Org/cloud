@@ -1219,6 +1219,33 @@ describe('model identifier discovery', () => {
     fetchImpl.mockImplementation(async () => Response.json({ result: { data } }));
   }
 
+  it('publishes an output schema derived from the model catalog contract', () => {
+    const tool = childSessionTools(authority).find(tool => tool.name === 'search_models');
+    const schema = tool && 'outputSchema' in tool ? tool.outputSchema : undefined;
+    expect(schema).toMatchObject({
+      type: 'object',
+      properties: {
+        models: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string', minLength: 1 },
+              name: { type: 'string' },
+              supportsVision: { type: 'boolean' },
+              isPreferred: { type: 'boolean' },
+              variants: { type: 'array', items: { type: 'string' } },
+              alias_target: { type: 'string' },
+            },
+            required: ['id', 'name', 'supportsVision', 'isPreferred', 'variants'],
+          },
+        },
+        hasMore: { type: 'boolean' },
+      },
+      required: ['models', 'hasMore'],
+    });
+  });
+
   it('forwards the bound organization without accepting organization input', async () => {
     models([model]);
     const connection = {

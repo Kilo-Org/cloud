@@ -71,6 +71,9 @@ function readMobileFile(relativePath: string): string {
 }
 
 const extensionSource = readMobileFile(`targets/${TARGET_NAME}/${TARGET_NAME}Extension.swift`);
+const iosAppContract: { appGroupIdentifier: string } = JSON.parse(
+  readMobileFile('plugins/ios-app-contract.json')
+);
 
 /** One `static let <name> = "<value>"` from the extension source. */
 function swiftStringConstant(name: string): string {
@@ -171,7 +174,7 @@ const manifestStructs = new Map(
 
 /** What the extension reads, and the identifier grammar it parses back. */
 const swiftContract = {
-  appGroupIdentifier: swiftStringConstant('appGroupIdentifier'),
+  appGroupIdentifier: iosAppContract.appGroupIdentifier,
   directoryName: swiftStringConstant('directoryName'),
   filePrefix: swiftStringConstant('filePrefix'),
   manifestFileName: swiftStringConstant('manifestFileName'),
@@ -516,11 +519,16 @@ describe('artifacts File Provider browse (iOS)', () => {
     expect(swiftContract.supportedManifestVersion).toBe(ARTIFACT_MIRROR_MANIFEST_VERSION);
 
     // The extension can only reach the container its entitlement names: a group
-    // that differs from the app's own is a location that stays empty.
+    // that differs from the app's own is a location that stays empty. The
+    // prebuild plugin writes the document group into Info.plist from the shared
+    // contract, and the Swift reader takes it from its own bundle.
     const entitlements = readMobileFile(`targets/${TARGET_NAME}/${TARGET_NAME}.entitlements`);
-    const infoPlist = readMobileFile(`targets/${TARGET_NAME}/Info.plist`);
     expect(entitlements).toContain(`<string>${swiftContract.appGroupIdentifier}</string>`);
-    expect(infoPlist).toContain(`<string>${swiftContract.appGroupIdentifier}</string>`);
+    expect(extensionSource).toContain('NSExtensionFileProviderDocumentGroup');
+    expect(extensionSource).toContain('Bundle.main.infoDictionary?["NSExtension"]');
+    expect(readMobileFile('plugins/withArtifactFileProvider.js')).toContain(
+      'NSExtensionFileProviderDocumentGroup: APP_GROUP_IDENTIFIER'
+    );
   });
 
   it('accepts the index the app writes, and reads anything else as absent', () => {

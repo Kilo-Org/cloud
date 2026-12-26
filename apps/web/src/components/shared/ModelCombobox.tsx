@@ -24,7 +24,7 @@ import {
   NO_FAVORITES,
   type ModelOption,
 } from './model-combobox-options';
-import { favoriteToggleAction } from './model-favorites';
+import { favoriteToggleAction } from '@kilocode/app-shared/model-variants';
 import { useModelFavorites } from '@/lib/hooks/use-model-preferences';
 import { usePreferredModels } from './usePreferredModels';
 

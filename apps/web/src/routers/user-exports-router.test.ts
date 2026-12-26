@@ -437,11 +437,10 @@ describe('user exports router guards and serialization', () => {
   // An owner of a parent organization inherits access to its children, so the request
   // path accepts a child the caller has no direct membership in. Offering only direct
   // memberships would let that request succeed and then leave the export invisible.
-  // The listing query and the enforcement predicate are written differently — a UNION
-  // for the list, the shared EXISTS fragment for the check — because the listing is
-  // driven from the caller's memberships for cost. Different shapes can drift, and the
-  // failure that produces is silent: an organization offered but refused, or refused but
-  // offered. This walks the whole role and inheritance matrix and asserts they agree.
+  // Discovery uses the caller's memberships to select candidates and the shared
+  // organizationExportAccess predicate to authorize them, so the list and request paths
+  // reach the same verdict. This walks the whole role and inheritance matrix and asserts
+  // they agree.
   it.each([
     ['owner', true],
     ['admin', true],

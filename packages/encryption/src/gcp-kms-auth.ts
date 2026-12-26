@@ -46,16 +46,18 @@ const JWT_LIFETIME_SECONDS = 3600;
 const JWT_CLOCK_SKEW_SECONDS = 30;
 const FETCH_TIMEOUT_MS = 10_000;
 /** Re-mint this long before expiry so a request never carries a stale token. */
-const EXPIRY_MARGIN_MS = 5 * 60 * 1000;
+export const GCP_TOKEN_EXPIRY_MARGIN_MS = 5 * 60 * 1000;
 
 /**
  * Printable ASCII, so no whitespace, CR, LF, or NUL can reach `Headers.set`.
  * Google access tokens (`ya29...`) match this shape.
  */
-const bearerTokenSchema = z.string().regex(/^[\x21-\x7e]+$/u);
+export const GCP_BEARER_TOKEN_PATTERN = /^[\x21-\x7e]+$/u;
+
+export const gcpBearerTokenSchema = z.string().regex(GCP_BEARER_TOKEN_PATTERN);
 
 const accessTokenSchema = z.object({
-  accessToken: bearerTokenSchema,
+  accessToken: gcpBearerTokenSchema,
   expiresAt: z.number().int().positive(),
 });
 
@@ -78,7 +80,7 @@ export type ServiceAccountJwtTokenSourceOptions = {
 };
 
 const tokenResponseSchema = z.object({
-  access_token: bearerTokenSchema,
+  access_token: gcpBearerTokenSchema,
   expires_in: z.number().positive(),
 });
 
@@ -221,7 +223,7 @@ export function createServiceAccountJwtTokenSource(
   }
 
   return async () => {
-    if (cached && cached.expiresAt - EXPIRY_MARGIN_MS > now()) return cached;
+    if (cached && cached.expiresAt - GCP_TOKEN_EXPIRY_MARGIN_MS > now()) return cached;
     if (inflight) return inflight;
 
     const pending = exchange().then(

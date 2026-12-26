@@ -78,6 +78,15 @@ async function makeFixture(): Promise<Fixture> {
       '  defaultBranch = main',
       '[protocol]',
       '  file = always',
+      // Local clones hardlink the source's objects directory. Automatic maintenance or gc
+      // spawned by a push into the fixture remote writes lock files there while the next
+      // clone walks it, so keep the fixture repositories free of background writers.
+      '[receive]',
+      '  autogc = false',
+      '[maintenance]',
+      '  auto = false',
+      '[gc]',
+      '  auto = 0',
     ].join('\n')
   );
   const env: NodeJS.ProcessEnv = {
@@ -94,6 +103,15 @@ async function makeFixture(): Promise<Fixture> {
 
   const remote = path.join(root, 'remote.git');
   run(root, ['init', '--bare', '-b', 'main', remote], env);
+  // The executor under test runs Git with GIT_CONFIG_GLOBAL=/dev/null, so its pushes do not see
+  // the fixture's global config. The remote's own config applies to every push it receives.
+  for (const [key, value] of [
+    ['receive.autogc', 'false'],
+    ['maintenance.auto', 'false'],
+    ['gc.auto', '0'],
+  ] as const) {
+    run(remote, ['config', key, value], env);
+  }
   const seed = path.join(root, 'seed');
   run(root, ['clone', remote, seed], env);
   await writeFile(path.join(seed, 'README.md'), 'base\n');

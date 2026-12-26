@@ -57,12 +57,12 @@ import {
   CONTRIBUTOR_TIER_VALUES,
   parseContributorTier,
   TIER_CREDIT_USD,
+  type DrillInWindow,
 } from '@/lib/contributor-champions/constants';
 import { partitionContributorLeaderboard } from '@/lib/contributor-champions/leaderboard';
 import { useDebouncedValue } from '@/components/organizations/guardrails/mcp-and-skills/use-debounced-value';
 
 type ContributorTier = ContributorChampionTier;
-type DrillInWindow = 'all_time' | 'rolling_30_days';
 
 const PAGE_SIZE = 10;
 
@@ -585,7 +585,7 @@ export default function ContributorChampionsAdminPage() {
           variant="outline"
           size="sm"
           disabled={syncMutation.isPending}
-          onClick={() => void syncMutation.mutateAsync()}
+          onClick={() => syncMutation.mutate()}
         >
           {syncMutation.isPending ? (
             <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -1118,7 +1118,7 @@ export default function ContributorChampionsAdminPage() {
                               onValueChange={nextValue => {
                                 const parsed = parseContributorTier(nextValue);
                                 if (!parsed) return;
-                                void setSelectedTierMutation.mutateAsync({
+                                setSelectedTierMutation.mutate({
                                   contributorId: row.contributorId,
                                   selectedTier: parsed,
                                 });
@@ -1322,7 +1322,7 @@ export default function ContributorChampionsAdminPage() {
               }
               onClick={() => {
                 if (!enrollmentState) return;
-                void enrollMutation.mutateAsync({
+                enrollMutation.mutate({
                   contributorId: enrollmentState.contributorId,
                   tier: enrollmentState.tier,
                 });
@@ -1404,7 +1404,7 @@ export default function ContributorChampionsAdminPage() {
               }
               onClick={() => {
                 if (!upgradeState) return;
-                void upgradeMutation.mutateAsync({
+                upgradeMutation.mutate({
                   contributorId: upgradeState.contributorId,
                   newTier: upgradeState.newTier,
                 });
@@ -1546,7 +1546,7 @@ export default function ContributorChampionsAdminPage() {
                 !/^[^@]+@[^@]+\.[^@]+$/.test(manualEmail)
               }
               onClick={() => {
-                void manualEnrollMutation.mutateAsync({
+                manualEnrollMutation.mutate({
                   email: manualEmail,
                   githubLogin: manualGithub || null,
                   tier: manualTier,

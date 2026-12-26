@@ -15,14 +15,13 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { RunSessionInput } from '@/lib/cloud-agent-next/run-session';
 import { INSUFFICIENT_CREDITS_RESPONSE } from '@/lib/cloud-agent-next/run-session';
 import {
-  getGitLabTokenForOrganization,
-  getGitLabTokenForUser,
-  getGitLabInstanceUrlForOrganization,
-  getGitLabInstanceUrlForUser,
+  gitLabInstanceUrlFromIntegration,
+  resolveGitLabToken,
   buildGitLabCloneUrl,
-  validateGitLabRepoAccessForOrganization,
-  validateGitLabRepoAccessForUser,
+  validateGitLabRepoAccessForIntegration,
 } from '@/lib/cloud-agent/gitlab-integration-helpers';
+import { GitLabRepositoriesFetchError } from '@/lib/cloud-agent/gitlab-repositories-failure';
+import type { GitLabCredentialActor } from '@/lib/integrations/platforms/gitlab/credential-broker-client';
 import {
   GitLabInstanceUrlError,
   normalizeGitLabInstanceUrl,
@@ -39,9 +38,25 @@ import type { PlatformIntegration } from '@kilocode/db';
 import z from 'zod';
 import { getBotUserId } from '@/lib/bot-users/bot-user-service';
 import { resolveGitHubRepositoryForOwner } from '@/lib/slack-bot/github-repository-context';
-import { getGitHubIntegrationById } from '@/lib/integrations/db/platform-integrations';
+import {
+  getGitHubIntegrationById,
+  getIntegrationForOrganization,
+} from '@/lib/integrations/db/platform-integrations';
+import { getGitLabIntegration } from '@/lib/integrations/gitlab-service';
+import { PLATFORM } from '@/lib/integrations/core/constants';
 import { authorizeGitHubRepository } from '@/lib/bot/github-repository-permission';
 import { authorizeGitLabProject } from '@/lib/bot/gitlab-project-permission';
+
+function isInvalidGitLabInstanceUrlError(error: unknown): boolean {
+  if (error instanceof GitLabInstanceUrlError) {
+    return !error.transient;
+  }
+  return (
+    error instanceof GitLabRepositoriesFetchError &&
+    error.failure.kind === 'other' &&
+    error.failure.reason === 'invalid_instance_url'
+  );
+}
 
 function buildBotCallbackUrl(botRequestId: string, currentStep: number | undefined): string {
   const url = new URL(`/api/internal/bot-session-callback/${botRequestId}`, APP_URL);
@@ -157,18 +172,33 @@ export default async function spawnCloudAgentSession(
   const kilocodeOrganizationId = owner.type === 'org' ? owner.id : undefined;
 
   if (args.gitlabProject) {
-    // Start the instance lookup before awaiting the bot user so the two
-    // independent reads overlap; normalize here so URL errors are captured.
-    const instanceUrlResultPromise = (
+    const gitLabProjectErrorResponse = (error: unknown) => {
+      if (isInvalidGitLabInstanceUrlError(error)) {
+        return {
+          response:
+            "Error: The GitLab connection for this integration has an invalid instance URL. Update the integration's GitLab connection in Kilo Code settings.",
+        };
+      }
+      captureException(error, {
+        tags: { component: 'kilo-bot', op: 'spawn-cloud-agent-session-gitlab-project' },
+        extra: { botRequestId, ownerType: owner.type },
+      });
+      return {
+        response: 'Error: Could not verify access to that GitLab project. Please try again.',
+      };
+    };
+
+    // Start the owner's GitLab integration lookup before awaiting the bot user
+    // so the two independent reads overlap; the loaded row is reused for the
+    // instance URL, project access validation, and token resolution.
+    const integrationResultPromise = (
       owner.type === 'org'
-        ? getGitLabInstanceUrlForOrganization(owner.id).then(url => {
-            normalizeGitLabInstanceUrl(url);
-            return url;
-          })
-        : getGitLabInstanceUrlForUser(owner.id)
-    )
-      .then(url => ({ ok: true as const, url }))
-      .catch(error => ({ ok: false as const, error }));
+        ? getIntegrationForOrganization(owner.id, PLATFORM.GITLAB)
+        : getGitLabIntegration(owner)
+    ).then(
+      integration => ({ ok: true as const, integration }),
+      error => ({ ok: false as const, error })
+    );
 
     let gitLabActorUserId: string;
     if (owner.type === 'org') {
@@ -187,48 +217,51 @@ export default async function spawnCloudAgentSession(
       gitLabActorUserId = owner.id;
     }
 
-    const validationResultPromise = (
+    const integrationResult = await integrationResultPromise;
+    if (!integrationResult.ok) {
+      return gitLabProjectErrorResponse(integrationResult.error);
+    }
+    const integration = integrationResult.integration;
+    if (!integration) {
+      return {
+        response:
+          "Error: That GitLab project is not available through this account's GitLab integration.",
+      };
+    }
+
+    let instanceUrl: string;
+    try {
+      instanceUrl = gitLabInstanceUrlFromIntegration(integration);
+      if (owner.type === 'org') {
+        normalizeGitLabInstanceUrl(instanceUrl);
+      }
+    } catch (error) {
+      return gitLabProjectErrorResponse(error);
+    }
+
+    const actor: GitLabCredentialActor =
       owner.type === 'org'
-        ? validateGitLabRepoAccessForOrganization(owner.id, gitLabActorUserId, args.gitlabProject)
-        : validateGitLabRepoAccessForUser(owner.id, args.gitlabProject)
+        ? { userId: gitLabActorUserId, organizationId: owner.id }
+        : { userId: owner.id };
+
+    const validationResultPromise = validateGitLabRepoAccessForIntegration(
+      integration,
+      actor,
+      args.gitlabProject
     ).then(
       value => ({ ok: true as const, value }),
       error => ({ ok: false as const, error })
     );
-    const tokenResultPromise = (
-      owner.type === 'org'
-        ? getGitLabTokenForOrganization(owner.id, gitLabActorUserId)
-        : getGitLabTokenForUser(owner.id)
-    ).then(
+    const tokenResultPromise = resolveGitLabToken(integration, actor).then(
       value => ({ ok: true as const, value }),
       error => ({ ok: false as const, error })
     );
 
-    const [instanceUrlResult, validationResult, tokenResult] = await Promise.all([
-      instanceUrlResultPromise,
+    const [validationResult, tokenResult] = await Promise.all([
       validationResultPromise,
       tokenResultPromise,
     ]);
 
-    const gitLabProjectErrorResponse = (error: unknown) => {
-      if (error instanceof GitLabInstanceUrlError) {
-        return {
-          response:
-            "Error: The GitLab connection for this integration has an invalid instance URL. Update the integration's GitLab connection in Kilo Code settings.",
-        };
-      }
-      captureException(error, {
-        tags: { component: 'kilo-bot', op: 'spawn-cloud-agent-session-gitlab-project' },
-        extra: { botRequestId, ownerType: owner.type },
-      });
-      return {
-        response: 'Error: Could not verify access to that GitLab project. Please try again.',
-      };
-    };
-
-    if (!instanceUrlResult.ok) {
-      return gitLabProjectErrorResponse(instanceUrlResult.error);
-    }
     if (!validationResult.ok) {
       return gitLabProjectErrorResponse(validationResult.error);
     }
@@ -239,7 +272,6 @@ export default async function spawnCloudAgentSession(
       };
     }
 
-    const instanceUrl = instanceUrlResult.url;
     let projectAuthorization;
     try {
       projectAuthorization = await authorizeGitLabProject({

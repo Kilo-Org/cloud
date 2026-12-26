@@ -16,13 +16,10 @@ import { clearArtifactMirror } from '@/lib/artifacts/artifact-mirror';
 import { resetArtifactMirrorSyncState } from '@/lib/artifacts/artifact-mirror-sync';
 import { notifyArtifactsChanged } from '@/lib/artifacts/artifact-provider-native';
 import { trackDeviceClear } from '@/lib/auth/device-clear-gate';
-import { clearChatBackends, waitForChatBackendsClear } from '@/lib/chat/backend-store';
-import { forgetRemoteMcp } from '@/lib/chat/remote-mcp';
-import { clearRemoteMcpServers, waitForRemoteMcpServersClear } from '@/lib/chat/remote-mcp-store';
-import {
-  clearSettingsToolsEnabled,
-  waitForSettingsToolsClear,
-} from '@/lib/chat/settings-tools-switch';
+import { clearChatBackends } from '@/lib/chat/backend-store';
+import { clearRemoteMcpServers } from '@/lib/chat/remote-mcp-store';
+import { forgetMcpState, waitForMcpStateClears } from '@/lib/chat/sign-out';
+import { clearSettingsToolsEnabled } from '@/lib/chat/settings-tools-switch';
 import { clearScopeNames, waitForScopeNamesClear } from '@/lib/code-reviewer-scope-name';
 import { clearFormDrafts } from '@/lib/form-draft';
 import { clearCouncilSaveSenders } from '@/lib/hooks/council-save-senders';
@@ -261,10 +258,7 @@ export async function clearSessionScopedState(): Promise<void> {
     clearAllRouteSlots,
     clearSessionAutoApprove,
     clearSessionPreviewStore,
-    forgetRemoteMcp,
-    durableClear(clearRemoteMcpServers, waitForRemoteMcpServersClear),
-    durableClear(clearChatBackends, waitForChatBackendsClear),
-    durableClear(clearSettingsToolsEnabled, waitForSettingsToolsClear),
+    durableClear(forgetMcpState, waitForMcpStateClears),
     // The debounced repository selection keeps a pending toggle, its timer, and
     // the server baseline it diffs against, so the account boundary drops them
     // with the other account-scoped members.

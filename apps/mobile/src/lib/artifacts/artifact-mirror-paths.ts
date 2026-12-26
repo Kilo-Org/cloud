@@ -1,6 +1,8 @@
 import { Directory, Paths } from 'expo-file-system';
 import { Platform } from 'react-native';
 
+import IOS_APP_CONTRACT from '../../../plugins/ios-app-contract.json';
+
 /**
  * Where the read-only artifact mirror lives.
  *
@@ -21,7 +23,7 @@ import { Platform } from 'react-native';
  */
 
 /** App group the iOS File Provider extension reads. Must match the entitlement. */
-export const ARTIFACT_APP_GROUP_ID = 'group.com.kilocode.kiloapp';
+export const ARTIFACT_APP_GROUP_ID = IOS_APP_CONTRACT.appGroupIdentifier;
 
 /** Folder inside the browsable container that holds the mirror. */
 export const ARTIFACT_MIRROR_DIR_NAME = 'artifacts';

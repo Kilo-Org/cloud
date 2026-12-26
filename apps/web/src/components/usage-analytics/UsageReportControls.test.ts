@@ -6,6 +6,7 @@ import {
   UsageReportControls,
   type UsageReportControlsProps,
 } from './UsageReportControls';
+import { groupByOptionsFor } from './control-derivations';
 import {
   metricLabelForCostSource,
   type Dimension,
@@ -203,6 +204,16 @@ describe('UsageReportControls', () => {
       'Project',
       'User',
     ]);
+  });
+
+  it('reuses precomputed group-by option lists across renders', () => {
+    const withoutUser = groupByOptionsFor(false);
+    const withUser = groupByOptionsFor(true);
+
+    expect(groupByOptionsFor(false)).toBe(withoutUser);
+    expect(groupByOptionsFor(true)).toBe(withUser);
+    expect(withoutUser).not.toContain('user');
+    expect(withUser).toContain('user');
   });
 
   it('renders only the supplied granularity options', () => {

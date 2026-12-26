@@ -7,7 +7,7 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { consumeGitHubUserAuthorizationState } from '@/lib/integrations/platforms/github/user-authorization-state';
 import { exchangeAndStoreGitHubUserAuthorization } from '@/lib/integrations/platforms/github/user-authorization';
 import { githubForgeGrantConsent } from '@/lib/integrations/platforms/github/forge-grant';
-import { oauthStateHash, validOAuthCode } from '@/lib/integrations/oauth/callback-safety';
+import { safeCallbackContext, validOAuthCode } from '@/lib/integrations/oauth/callback-safety';
 import { signedOrganizationScopeMismatchResponse } from '@/lib/integrations/oauth/common';
 
 function redirectWithStatus(key: 'success' | 'error', value: string): NextResponse {
@@ -15,16 +15,6 @@ function redirectWithStatus(key: 'success' | 'error', value: string): NextRespon
   target.searchParams.set(key, value);
   target.searchParams.set('flow', 'user-connect');
   return NextResponse.redirect(target);
-}
-
-function safeCallbackContext(searchParams: URLSearchParams) {
-  const state = searchParams.get('state');
-  return {
-    hasCode: Boolean(searchParams.get('code')),
-    hasState: Boolean(state),
-    stateHash: oauthStateHash(state),
-    hasProviderError: Boolean(searchParams.get('error')),
-  };
 }
 
 type CallbackStage = 'authenticate_user' | 'consume_state' | 'exchange_and_store_authorization';

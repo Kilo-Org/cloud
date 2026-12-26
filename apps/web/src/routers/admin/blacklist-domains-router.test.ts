@@ -339,6 +339,20 @@ describe('computeBlacklistStats', () => {
     expect(stats.totalBlockedUsers).toBe(16);
   });
 
+  it('skips suffixes longer than the maximum domain length', () => {
+    const overlongHost = `${'a'.repeat(255)}.mailinator.com`;
+    const stats = computeBlacklistStats(
+      [overlongHost, 'mailinator.com'],
+      [{ email_host: overlongHost, has_local_part: true, count: 2 }]
+    );
+
+    expect(stats.domains).toEqual([
+      { domain: 'mailinator.com', blockedCount: 2 },
+      { domain: overlongHost, blockedCount: 0 },
+    ]);
+    expect(stats.totalBlockedUsers).toBe(2);
+  });
+
   it('ignores rows with a null host', () => {
     const stats = computeBlacklistStats(
       ['mailinator.com'],

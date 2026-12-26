@@ -26,10 +26,7 @@ import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/pro
 import { Save, FileText } from 'lucide-react';
 import { useModeTemplates } from './useModeTemplates';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
-import {
-  isOrganizationAutoTargetModel,
-  isOrganizationCustomRouterTarget,
-} from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
+import { isOrganizationAutoRouteEligible } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
 import {
   MODE_TOOL_GROUPS,
   type ModeToolGroup,
@@ -70,7 +67,6 @@ type ModeFormProps = {
   disableSlug?: boolean;
   existingModes?: OrganizationMode[];
   onCancel?: () => void;
-  renderButtons?: (props: { isDirty: boolean; isSubmitting: boolean }) => React.ReactNode;
 };
 
 // Helper to normalize groups from config to internal state
@@ -120,7 +116,6 @@ export function ModeForm({
   disableSlug = false,
   existingModes = [],
   onCancel,
-  renderButtons,
 }: ModeFormProps) {
   const [formData, setFormData] = useState({
     name: mode?.name || '',
@@ -170,18 +165,9 @@ export function ModeForm({
   } = useModelSelectorList(organizationId, isDefaultModelConfigEnabled && canSetDefaultModel);
   const modelOptions = useMemo(
     () =>
-      (modelsData?.data || []).filter(model => {
-        if (model.isCustomLlm) {
-          return false;
-        }
-        if (isOrganizationCustomRouterTarget(model.id)) {
-          return true;
-        }
-        if (model.id.startsWith('kilo-auto/')) {
-          return !hasActiveModelPolicy && isOrganizationAutoTargetModel(model.id);
-        }
-        return true;
-      }),
+      (modelsData?.data || []).filter(model =>
+        isOrganizationAutoRouteEligible(model, hasActiveModelPolicy)
+      ),
     [hasActiveModelPolicy, modelsData?.data]
   );
   const hasCurrentDefaultModelOption =
@@ -681,10 +667,7 @@ export function ModeForm({
         </div>
       </div>
 
-      {/* Render buttons if custom renderer provided, otherwise use default */}
-      {!renderButtons && (
-        <div className="mt-6 flex items-center justify-end gap-4">{defaultButtons}</div>
-      )}
+      <div className="mt-6 flex items-center justify-end gap-4">{defaultButtons}</div>
     </form>
   );
 }

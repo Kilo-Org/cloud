@@ -41,7 +41,9 @@ import {
   organizationMemberBalance,
 } from '@kilocode/worker-utils/account-access';
 import {
+  BRIEFING_MAX_DURATION_SECONDS,
   briefingHasActivity,
+  briefingMaxDurationSecondsSchema,
   briefingSummarySchema,
   briefingSummaryErrorSchema,
   redactBriefingExcerpt,
@@ -688,7 +690,7 @@ export async function reconcileBriefingCharges(
 const briefingAuthorizationSchema = z.object({
   model: z.string(),
   maxSpendMicrodollars: z.number().positive(),
-  maxDurationSeconds: z.number().int().min(1).max(600),
+  maxDurationSeconds: briefingMaxDurationSecondsSchema,
 });
 
 /**
@@ -991,8 +993,10 @@ export async function runBriefingSummary(reportId: string): Promise<void> {
         .set({
           generation_id: generationId,
           generation_started_at: startedAt,
-          generation_deadline_at: new Date(Date.now() + 600_000).toISOString(),
-          job_due_at: new Date(Date.now() + 600_000).toISOString(),
+          generation_deadline_at: new Date(
+            Date.now() + BRIEFING_MAX_DURATION_SECONDS * 1000
+          ).toISOString(),
+          job_due_at: new Date(Date.now() + BRIEFING_MAX_DURATION_SECONDS * 1000).toISOString(),
           summary: sql`${agent_briefing_snapshots.summary} || ${JSON.stringify({ status: 'running', startedAt })}::jsonb`,
         })
         .where(

@@ -5,7 +5,8 @@
     { "name": "drizzle", "specifier": "./oxlint-plugin-drizzle.js" },
     { "name": "credentialed-fetch", "specifier": "./tools/oxlint/credentialed-fetch/index.ts" },
     { "name": "strict-utf8-json", "specifier": "./tools/oxlint/strict-utf8-json/index.ts" },
-    { "name": "icon-button-a11y", "specifier": "./tools/oxlint/icon-button-a11y/index.ts" }
+    { "name": "icon-button-a11y", "specifier": "./tools/oxlint/icon-button-a11y/index.ts" },
+    { "name": "canonical-org-uuid", "specifier": "./tools/oxlint/canonical-org-uuid/index.ts" }
   ],
   "options": {
     "typeAware": true
@@ -222,6 +223,20 @@
       ],
       "rules": {
         "strict-utf8-json/require-fatal-utf8-decoder": "error"
+      }
+    },
+    {
+      // Organization UUID inputs must canonicalize to lowercase at the boundaries
+      // that already uphold the canonical lowercase UUID contract.
+      "files": [
+        "apps/web/src/routers/auto-routing-router.ts",
+        "apps/web/src/routers/custom-router-benchmarks-router.ts",
+        "apps/web/src/app/api/cloud-agent-next/write-admission/route.ts",
+        "apps/web/src/lib/cloud-agent/workspace-tab-state.ts",
+        "packages/web-shared/src/routers/organizations/utils.ts"
+      ],
+      "rules": {
+        "canonical-org-uuid/require-lowercase-org-uuid": "error"
       }
     },
     {

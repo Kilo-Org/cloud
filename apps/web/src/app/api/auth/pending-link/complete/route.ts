@@ -1,6 +1,10 @@
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
-import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
+import {
+  PENDING_LINK_ERROR_CODES,
+  type PendingLinkCompleteResponse,
+  type PendingLinkErrorResponse,
+} from '@kilocode/app-shared/auth';
 import { captureException } from '@sentry/nextjs';
 import type { PendingAuthLink, User } from '@kilocode/db/schema';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
@@ -38,7 +42,10 @@ const codeProofSchema = z.object({
 const MAX_COMPLETE_BODY_BYTES = 16 * 1024;
 
 function refused(refusal: SignInMethodChangeRefusal, status: number): NextResponse {
-  return NextResponse.json({ error: SIGN_IN_METHOD_CHANGE_REFUSAL_CODES[refusal] }, { status });
+  return NextResponse.json<PendingLinkErrorResponse>(
+    { error: SIGN_IN_METHOD_CHANGE_REFUSAL_CODES[refusal] },
+    { status }
+  );
 }
 
 /**
@@ -66,7 +73,10 @@ async function refuseUnprovenExistingAccountLink(
     rawBody = await readBoundedJson(request, MAX_COMPLETE_BODY_BYTES);
   } catch (error) {
     if (error instanceof BoundedJsonTooLargeError) {
-      return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+      return NextResponse.json<PendingLinkErrorResponse>(
+        { error: PENDING_LINK_ERROR_CODES.payloadTooLarge },
+        { status: 413 }
+      );
     }
     throw error;
   }
@@ -120,7 +130,7 @@ export const GET = withRestTiming('/api/auth/pending-link/complete', async () =>
   const row = secret ? await getPendingLinkBySecret(secret) : null;
   if (!secret || !row) {
     await clearPendingLinkCookie();
-    return redirectTo(`${pendingLinkPageUrl}?error=${PENDING_LINK_FAILURES.expired}`);
+    return redirectTo(`${pendingLinkPageUrl}?error=${PENDING_LINK_ERROR_CODES.expired}`);
   }
 
   const session = await getUserFromSessionForCredentialIssuance();
@@ -138,10 +148,10 @@ export const GET = withRestTiming('/api/auth/pending-link/complete', async () =>
   }
   const sessionUser = session.user;
   if (!sessionUser) {
-    return redirectTo(`${pendingLinkPageUrl}?error=SESSION_REQUIRED`);
+    return redirectTo(`${pendingLinkPageUrl}?error=${PENDING_LINK_ERROR_CODES.sessionRequired}`);
   }
   if (sessionUser.id !== row.kilo_user_id) {
-    return redirectTo(`${pendingLinkPageUrl}?error=${PENDING_LINK_FAILURES.wrongAccount}`);
+    return redirectTo(`${pendingLinkPageUrl}?error=${PENDING_LINK_ERROR_CODES.wrongAccount}`);
   }
   return redirectTo(`${pendingLinkPageUrl}?confirm=1`);
 });
@@ -159,14 +169,20 @@ export const POST = withRestTiming('/api/auth/pending-link/complete', async (req
 
 async function attachPendingLink(request: Request, attempt: AuthAuditAttempt): Promise<Response> {
   if (!isSameOriginSubmission(request)) {
-    return NextResponse.json({ error: 'INVALID_ORIGIN' }, { status: 403 });
+    return NextResponse.json<PendingLinkErrorResponse>(
+      { error: PENDING_LINK_ERROR_CODES.invalidOrigin },
+      { status: 403 }
+    );
   }
 
   const secret = await readPendingLinkSecret();
   const row = secret ? await getPendingLinkBySecret(secret) : null;
   if (!secret || !row) {
     await clearPendingLinkCookie();
-    return NextResponse.json({ error: PENDING_LINK_FAILURES.expired }, { status: 404 });
+    return NextResponse.json<PendingLinkErrorResponse>(
+      { error: PENDING_LINK_ERROR_CODES.expired },
+      { status: 404 }
+    );
   }
   attempt.userId = row.kilo_user_id;
   attempt.method = row.provider;
@@ -190,11 +206,17 @@ async function attachPendingLink(request: Request, attempt: AuthAuditAttempt): P
     return session.authFailedResponse;
   }
   if (!sessionUser) {
-    return NextResponse.json({ error: 'SESSION_REQUIRED' }, { status: 401 });
+    return NextResponse.json<PendingLinkErrorResponse>(
+      { error: PENDING_LINK_ERROR_CODES.sessionRequired },
+      { status: 401 }
+    );
   }
 
   if (sessionUser.id !== row.kilo_user_id) {
-    return NextResponse.json({ error: PENDING_LINK_FAILURES.wrongAccount }, { status: 403 });
+    return NextResponse.json<PendingLinkErrorResponse>(
+      { error: PENDING_LINK_ERROR_CODES.wrongAccount },
+      { status: 403 }
+    );
   }
   const { refusal: policyRefusal, ssoAuthority } = await authorizeSignInMethodChange({
     user: sessionUser,
@@ -216,18 +238,21 @@ async function attachPendingLink(request: Request, attempt: AuthAuditAttempt): P
 
   const completed = await completePendingLink(secret, sessionUser.id, ssoAuthority);
   if (completed.status === 'failed') {
-    if (completed.reason === PENDING_LINK_FAILURES.expired && !(await isPendingLinkLive(secret))) {
+    if (
+      completed.reason === PENDING_LINK_ERROR_CODES.expired &&
+      !(await isPendingLinkLive(secret))
+    ) {
       await clearPendingLinkCookie();
     }
-    return NextResponse.json(
+    return NextResponse.json<PendingLinkErrorResponse>(
       { error: completed.reason },
-      { status: completed.reason === PENDING_LINK_FAILURES.expired ? 404 : 403 }
+      { status: completed.reason === PENDING_LINK_ERROR_CODES.expired ? 404 : 403 }
     );
   }
 
   await clearPendingLinkCookie();
   attempt.skipSuccessRow = true;
-  return NextResponse.json({
+  return NextResponse.json<PendingLinkCompleteResponse>({
     redirectTo: redirectTargetFor(row.kind, completed.provider, row.callback_path),
   });
 }

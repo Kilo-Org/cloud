@@ -13,8 +13,8 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
+import { AdminTablePagination } from '../components/AdminTablePagination';
 import { SortableButton } from '../components/SortableButton';
-import { UserTablePagination } from '../components/UserTablePagination';
 import { UserSearchInput } from '../components/UserSearchInput';
 import { UserAvatarLink } from '../components/UserAvatarLink';
 import { sortableFields, type SortConfig, type SortableField } from '@/types/admin';
@@ -409,7 +409,7 @@ export function CreditCategoryUsersTable({ creditCategoryKey }: CreditCategoryUs
         </Table>
       </div>
 
-      <UserTablePagination
+      <AdminTablePagination
         pagination={data.pagination}
         pageSize={currentPageSize}
         onPageChange={handlePageChange}

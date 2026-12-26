@@ -26,7 +26,10 @@ import {
   UtsSignInLinkResponseSchema,
   UtsSignInResolveRequestSchema,
   UtsSignInResolveResponseSchema,
+  UTS_PROVIDER_OBSERVED_AT_MAX_FUTURE_SKEW_MS,
+  UTS_PROVIDER_OBSERVED_AT_MAX_PAST_SKEW_MS,
   googleEmailIsAuthoritative,
+  parseUtsProviderObservedAt,
 } from './signin-methods';
 
 const oauth = {
@@ -307,5 +310,32 @@ describe('UtsSignInLinkRequestSchema & UtsSignInLinkResponseSchema', () => {
     ]) {
       expect(UtsSignInLinkResponseSchema.parse(answer)).toEqual(answer);
     }
+  });
+});
+
+describe('parseUtsProviderObservedAt', () => {
+  const now = Date.UTC(2026, 11, 19, 12, 0, 0);
+
+  it('pins the shared freshness bounds', () => {
+    expect(UTS_PROVIDER_OBSERVED_AT_MAX_FUTURE_SKEW_MS).toBe(60_000);
+    expect(UTS_PROVIDER_OBSERVED_AT_MAX_PAST_SKEW_MS).toBe(600_000);
+  });
+
+  it('accepts both inclusive boundaries and normalizes to canonical ISO', () => {
+    expect(parseUtsProviderObservedAt(new Date(now - 600_000).toISOString(), now)).toBe(
+      '2026-12-19T11:50:00.000Z'
+    );
+    expect(parseUtsProviderObservedAt('2026-12-19T12:01:00Z', now)).toBe(
+      '2026-12-19T12:01:00.000Z'
+    );
+  });
+
+  it('rejects a value just outside either boundary', () => {
+    expect(parseUtsProviderObservedAt(new Date(now - 600_001).toISOString(), now)).toBeNull();
+    expect(parseUtsProviderObservedAt(new Date(now + 60_001).toISOString(), now)).toBeNull();
+  });
+
+  it.each([null, undefined, '', 'not-a-date'])('rejects %p', value => {
+    expect(parseUtsProviderObservedAt(value, now)).toBeNull();
   });
 });

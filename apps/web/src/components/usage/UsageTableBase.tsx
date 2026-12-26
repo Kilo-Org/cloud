@@ -1,10 +1,9 @@
 'use client';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
-import { ChevronDown, ChevronRight, ChevronUp, ChevronsUpDown } from 'lucide-react';
+import { ChevronDown, ChevronUp, ChevronsUpDown } from 'lucide-react';
 
 export type SortDirection = 'asc' | 'desc';
 
@@ -21,8 +20,6 @@ export type UsageTableColumn = {
 
 export type UsageTableRow = {
   [key: string]: unknown;
-  expandable?: boolean;
-  expandedContent?: UsageTableRow[];
 };
 
 type UsageTableBaseProps = {
@@ -54,22 +51,11 @@ export function UsageTableBase({
   sortable = false,
   defaultSort,
 }: UsageTableBaseProps) {
-  const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
   const [sort, setSort] = useState<{ key: string; direction: SortDirection } | null>(
     defaultSort ?? null
   );
   const [scrollRegionElement, setScrollRegionElement] = useState<HTMLDivElement | null>(null);
   const [hasHorizontalOverflow, setHasHorizontalOverflow] = useState(false);
-
-  const toggleRowExpansion = (rowKey: string) => {
-    const newExpanded = new Set(expandedRows);
-    if (newExpanded.has(rowKey)) {
-      newExpanded.delete(rowKey);
-    } else {
-      newExpanded.add(rowKey);
-    }
-    setExpandedRows(newExpanded);
-  };
 
   const getRowKey = (row: UsageTableRow, index: number) => {
     return (row.id as string) || (row.date as string) || `row-${index}`;
@@ -110,8 +96,6 @@ export function UsageTableBase({
       return String(av).localeCompare(String(bv)) * dir;
     });
   }, [data, sortable, sort, columnByKey]);
-
-  const hasExpandableRows = useMemo(() => sortedData.some(row => row.expandable), [sortedData]);
 
   useEffect(() => {
     const region = scrollRegionElement;
@@ -199,9 +183,6 @@ export function UsageTableBase({
           <table className="w-full">
             <thead>
               <tr className="bg-background border-muted border-b">
-                {hasExpandableRows && (
-                  <th className="text-muted-foreground w-12 px-2 py-3 text-left text-xs font-medium tracking-wider uppercase sm:px-6"></th>
-                )}
                 {columns.map(column => {
                   const columnSortable = sortable && column.sortable !== false;
                   return (
@@ -240,112 +221,40 @@ export function UsageTableBase({
               {sortedData.map((row, index) => {
                 const rowKey = getRowKey(row, index);
                 const isLastRow = index === sortedData.length - 1;
-                const isExpanded = expandedRows.has(rowKey);
 
                 return (
-                  <React.Fragment key={rowKey}>
-                    <tr
-                      key={rowKey}
-                      className={`hover:bg-background ${isLastRow && !isExpanded ? 'rounded-b-lg' : ''} ${
-                        row.expandable ? 'cursor-pointer' : ''
-                      }`}
-                      onClick={row.expandable ? () => toggleRowExpansion(rowKey) : undefined}
-                    >
-                      {hasExpandableRows && (
-                        <td className="px-2 py-3 sm:px-6 sm:py-4">
-                          {row.expandable && (
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className="h-6 w-6 p-0"
-                              aria-label={isExpanded ? 'Collapse row' : 'Expand row'}
-                            >
-                              {isExpanded ? (
-                                <ChevronDown className="h-4 w-4" />
-                              ) : (
-                                <ChevronRight className="h-4 w-4" />
-                              )}
-                            </Button>
-                          )}
+                  <tr
+                    key={rowKey}
+                    className={`hover:bg-background ${isLastRow ? 'rounded-b-lg' : ''}`}
+                  >
+                    {columns.map((column, colIndex) => {
+                      const isFirstCol = colIndex === 0;
+                      const isLastCol = colIndex === columns.length - 1;
+                      const cellValue = row[column.key];
+                      const renderedValue = column.render
+                        ? column.render(cellValue, row)
+                        : (cellValue as React.ReactNode);
+
+                      return (
+                        <td
+                          key={column.key}
+                          className={`text-muted-foreground px-2 py-3 text-xs whitespace-nowrap sm:px-6 sm:py-4 sm:text-sm ${
+                            column.align === 'right' ? 'text-right' : 'text-left'
+                          } ${
+                            isLastRow
+                              ? isFirstCol
+                                ? 'rounded-bl-lg'
+                                : isLastCol
+                                  ? 'rounded-br-lg'
+                                  : ''
+                              : ''
+                          }`}
+                        >
+                          {renderedValue}
                         </td>
-                      )}
-                      {columns.map((column, colIndex) => {
-                        const isFirstCol = colIndex === 0;
-                        const isLastCol = colIndex === columns.length - 1;
-                        const cellValue = row[column.key];
-                        const renderedValue = column.render
-                          ? column.render(cellValue, row)
-                          : (cellValue as React.ReactNode);
-
-                        return (
-                          <td
-                            key={column.key}
-                            className={`text-muted-foreground px-2 py-3 text-xs whitespace-nowrap sm:px-6 sm:py-4 sm:text-sm ${
-                              column.align === 'right' ? 'text-right' : 'text-left'
-                            } ${
-                              isLastRow && !isExpanded
-                                ? isFirstCol && !hasExpandableRows
-                                  ? 'rounded-bl-lg'
-                                  : isLastCol
-                                    ? 'rounded-br-lg'
-                                    : ''
-                                : ''
-                            }`}
-                          >
-                            {renderedValue}
-                          </td>
-                        );
-                      })}
-                    </tr>
-                    {row.expandable && isExpanded && row.expandedContent && (
-                      <>
-                        {row.expandedContent.map((expandedRow, expandedIndex) => {
-                          const expandedRowKey = `${rowKey}-expanded-${expandedIndex}`;
-                          const isLastExpandedRow =
-                            expandedIndex === (row.expandedContent?.length || 0) - 1;
-                          const isLastMainRow = index === sortedData.length - 1;
-
-                          return (
-                            <tr
-                              key={expandedRowKey}
-                              className={`bg-background/50 ${
-                                isLastExpandedRow && isLastMainRow ? 'rounded-b-lg' : ''
-                              }`}
-                            >
-                              {hasExpandableRows && <td></td>}
-                              {columns.map((column, colIndex) => {
-                                const isFirstCol = colIndex === 0;
-                                const isLastCol = colIndex === columns.length - 1;
-                                const cellValue = expandedRow[column.key];
-                                const renderedValue = column.render
-                                  ? column.render(cellValue, expandedRow)
-                                  : (cellValue as React.ReactNode);
-
-                                return (
-                                  <td
-                                    key={column.key}
-                                    className={`text-muted-foreground px-2 py-3 text-xs whitespace-nowrap sm:px-6 sm:py-4 sm:text-sm ${
-                                      column.align === 'right' ? 'text-right' : 'text-left'
-                                    } ${isFirstCol ? 'pl-14' : ''} ${
-                                      isLastExpandedRow && isLastMainRow
-                                        ? isFirstCol && !hasExpandableRows
-                                          ? 'rounded-bl-lg'
-                                          : isLastCol
-                                            ? 'rounded-br-lg'
-                                            : ''
-                                        : ''
-                                    }`}
-                                  >
-                                    {renderedValue}
-                                  </td>
-                                );
-                              })}
-                            </tr>
-                          );
-                        })}
-                      </>
-                    )}
-                  </React.Fragment>
+                      );
+                    })}
+                  </tr>
                 );
               })}
             </tbody>

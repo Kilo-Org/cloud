@@ -35,6 +35,7 @@ import {
   CreditExpiryNotice,
   usePaidCreditPolicyReady,
 } from '@/components/payment/CreditExpiryNotice';
+import { useOrganizationAutoTopUpToggleMutation } from './useOrganizationAutoTopUpToggleMutation';
 
 type Props = {
   organizationId: string;
@@ -73,26 +74,7 @@ export function OrganizationAutoTopUpConfigureDialog({
     }
   }, [open, currentAmount, currentThreshold]);
 
-  const toggleMutation = useMutation(
-    trpc.organizations.autoTopUp.toggle.mutationOptions({
-      onSuccess: result => {
-        if ('redirectUrl' in result) {
-          toast.info('Redirecting to set up payment method...');
-          window.location.href = result.redirectUrl;
-          return;
-        }
-
-        toast.success(`Automatic top up ${result.enabled ? 'enabled' : 'disabled'}`);
-
-        void queryClient.invalidateQueries({
-          queryKey: trpc.organizations.autoTopUp.getConfig.queryKey({ organizationId }),
-        });
-      },
-      onError: () => {
-        toast.error('Failed to update settings');
-      },
-    })
-  );
+  const toggleMutation = useOrganizationAutoTopUpToggleMutation(organizationId);
 
   const removePaymentMethodMutation = useMutation(
     trpc.organizations.autoTopUp.removePaymentMethod.mutationOptions({

@@ -1,7 +1,7 @@
 /** Agents tab for the profile editor (modern replacement for "custom modes"). */
 'use client';
 
-import { useId, useMemo, useState } from 'react';
+import { useId, useState } from 'react';
 import { toast } from 'sonner';
 import { Loader2, Plus, Bot, Pencil, ChevronDown, Info } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -19,10 +19,9 @@ import { InlineDeleteConfirmation } from '@/components/ui/inline-delete-confirma
 import { Checkbox } from '@/components/ui/checkbox';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
-import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
-import { catalogModelToOption } from '@/components/shared/model-option';
+import { ModelCombobox } from '@/components/shared/ModelCombobox';
 import { VariantCombobox } from '@/components/shared/VariantCombobox';
-import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
+import { useProfileModelOptions } from './useProfileModelOptions';
 import { cn } from '@/lib/utils';
 import { useProfileMutations, type ProfileAgent } from '@/hooks/useCloudAgentProfiles';
 import {
@@ -280,11 +279,7 @@ function AgentForm({
   const [saving, setSaving] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
-  const { data: modelsData } = useModelSelectorList(organizationId);
-  const modelOptions = useMemo<ModelOption[]>(
-    () => (modelsData?.data ?? []).map(catalogModelToOption),
-    [modelsData]
-  );
+  const { modelsData, modelOptions } = useProfileModelOptions(organizationId);
   const availableVariants =
     (state.model && modelOptions.find(m => m.id === state.model)?.variants) || [];
   // A stored single-rule permission applies to every tool at once, so the

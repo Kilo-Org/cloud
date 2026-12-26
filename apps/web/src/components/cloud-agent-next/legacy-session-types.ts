@@ -8,17 +8,7 @@
 import type { CloudMessage } from '@/components/cloud-agent/types';
 import { isToolAskSubtype } from '@/lib/cloud-agent/message-utils';
 
-export type {
-  CloudMessage,
-  KilocodeEvent,
-  SystemStatusEvent,
-  SystemOutputEvent,
-  SystemErrorEvent,
-  SystemCompleteEvent,
-  SystemKilocodeEvent,
-  SystemInterruptedEvent,
-  StreamEvent,
-} from '@/components/cloud-agent/types';
+export type { CloudMessage } from '@/components/cloud-agent/types';
 
 /**
  * Convert database message format to CloudMessage format.

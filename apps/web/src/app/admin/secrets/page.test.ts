@@ -447,6 +447,7 @@ describe('AdminSecretsPage production creation guidance', () => {
       window.HTMLInputElement.prototype,
       'checked'
     );
+    const originalGlobalUrl = Object.getOwnPropertyDescriptor(globalThis, 'URL');
     if (!window.location) {
       Object.defineProperty(window, 'location', {
         configurable: true,
@@ -472,6 +473,8 @@ describe('AdminSecretsPage production creation guidance', () => {
       if (originalChecked)
         Object.defineProperty(window.HTMLInputElement.prototype, 'checked', originalChecked);
       else Reflect.deleteProperty(window.HTMLInputElement.prototype, 'checked');
+      if (originalGlobalUrl) Object.defineProperty(globalThis, 'URL', originalGlobalUrl);
+      else Reflect.deleteProperty(globalThis, 'URL');
     };
     const globals = {
       React,

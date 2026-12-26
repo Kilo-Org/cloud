@@ -1,20 +1,12 @@
 'use client';
 
-import { useRef, useState, useEffect, useCallback } from 'react';
-import { Button } from '@/components/ui/button';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-} from '@/components/ui/command';
-import { ChevronsUpDown, Check, Loader2, FolderCode, FileCode, GitBranch } from 'lucide-react';
-import { cn } from '@/lib/utils';
+import { useState } from 'react';
+import { CommandEmpty } from '@/components/ui/command';
+import { FolderCode, FileCode, GitBranch } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useQuery } from '@tanstack/react-query';
+import { useDebouncedValue } from '@/components/organizations/guardrails/mcp-and-skills/use-debounced-value';
+import { SearchCombobox } from './SearchCombobox';
 
 type ProjectComboboxProps = {
   organizationId: string;
@@ -32,17 +24,8 @@ export function ProjectCombobox({
   disabled = false,
 }: ProjectComboboxProps) {
   const trpc = useTRPC();
-  const [open, setOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [debouncedSearch, setDebouncedSearch] = useState('');
-  const triggerRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setDebouncedSearch(searchQuery);
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [searchQuery]);
+  const debouncedSearch = useDebouncedValue(searchQuery, 300);
 
   const { data: projects, isLoading } = useQuery({
     ...trpc.admin.aiAttribution.searchProjects.queryOptions({
@@ -53,76 +36,24 @@ export function ProjectCombobox({
     enabled: !!organizationId,
   });
 
-  const handleSelect = useCallback(
-    (projectId: string) => {
-      onValueChange(projectId);
-      setOpen(false);
-    },
-    [onValueChange]
-  );
-
-  const displayValue = value || placeholder;
-
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <Button
-          type="button"
-          variant="outline"
-          role="combobox"
-          aria-expanded={open}
-          className="w-full justify-between font-mono"
-          ref={triggerRef}
-          disabled={disabled || !organizationId}
-        >
-          <span className={cn('truncate', !value && 'text-muted-foreground')}>{displayValue}</span>
-          <ChevronsUpDown className="ml-2 h-4 w-4 opacity-50" />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent
-        className="p-0"
-        align="start"
-        style={{ width: triggerRef.current?.offsetWidth }}
-      >
-        <Command shouldFilter={false}>
-          <CommandInput
-            placeholder="Search projects..."
-            value={searchQuery}
-            onValueChange={setSearchQuery}
-          />
-          <CommandList className="max-h-64 overflow-auto">
-            {isLoading && (
-              <div className="flex items-center justify-center py-6">
-                <Loader2 className="h-4 w-4 animate-spin" />
-                <span className="ml-2 text-sm">Loading...</span>
-              </div>
-            )}
-            {!isLoading && projects?.length === 0 && <CommandEmpty>No projects found</CommandEmpty>}
-            {!isLoading && projects && projects.length > 0 && (
-              <CommandGroup>
-                {projects.map(projectId => (
-                  <CommandItem
-                    key={projectId}
-                    value={projectId}
-                    onSelect={() => handleSelect(projectId)}
-                    className="flex items-center gap-2"
-                  >
-                    <FolderCode className="text-muted-foreground size-3.5" />
-                    <span className="truncate font-mono">{projectId}</span>
-                    <Check
-                      className={cn(
-                        'ml-auto h-4 w-4',
-                        projectId === value ? 'opacity-100' : 'opacity-0'
-                      )}
-                    />
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            )}
-          </CommandList>
-        </Command>
-      </PopoverContent>
-    </Popover>
+    <SearchCombobox
+      value={value}
+      displayValue={value || placeholder}
+      onValueChange={onValueChange}
+      disabled={disabled || !organizationId}
+      searchQuery={searchQuery}
+      onSearchQueryChange={setSearchQuery}
+      searchPlaceholder="Search projects..."
+      isLoading={isLoading}
+      emptyState={
+        !isLoading && projects?.length === 0 ? <CommandEmpty>No projects found</CommandEmpty> : null
+      }
+      items={projects}
+      getItemValue={projectId => projectId}
+      renderItem={projectId => <span className="truncate font-mono">{projectId}</span>}
+      icon={FolderCode}
+    />
   );
 }
 
@@ -144,17 +75,8 @@ export function FilePathCombobox({
   disabled = false,
 }: FilePathComboboxProps) {
   const trpc = useTRPC();
-  const [open, setOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [debouncedSearch, setDebouncedSearch] = useState('');
-  const triggerRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setDebouncedSearch(searchQuery);
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [searchQuery]);
+  const debouncedSearch = useDebouncedValue(searchQuery, 300);
 
   const { data: filePaths, isLoading } = useQuery({
     ...trpc.admin.aiAttribution.searchFilePaths.queryOptions({
@@ -166,78 +88,26 @@ export function FilePathCombobox({
     enabled: !!organizationId && !!projectId,
   });
 
-  const handleSelect = useCallback(
-    (filePath: string) => {
-      onValueChange(filePath);
-      setOpen(false);
-    },
-    [onValueChange]
-  );
-
-  const displayValue = value || placeholder;
-
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <Button
-          type="button"
-          variant="outline"
-          role="combobox"
-          aria-expanded={open}
-          className="w-full justify-between font-mono"
-          ref={triggerRef}
-          disabled={disabled || !organizationId || !projectId}
-        >
-          <span className={cn('truncate', !value && 'text-muted-foreground')}>{displayValue}</span>
-          <ChevronsUpDown className="ml-2 h-4 w-4 opacity-50" />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent
-        className="p-0"
-        align="start"
-        style={{ width: triggerRef.current?.offsetWidth }}
-      >
-        <Command shouldFilter={false}>
-          <CommandInput
-            placeholder="Search file paths..."
-            value={searchQuery}
-            onValueChange={setSearchQuery}
-          />
-          <CommandList className="max-h-64 overflow-auto">
-            {isLoading && (
-              <div className="flex items-center justify-center py-6">
-                <Loader2 className="h-4 w-4 animate-spin" />
-                <span className="ml-2 text-sm">Loading...</span>
-              </div>
-            )}
-            {!isLoading && filePaths?.length === 0 && (
-              <CommandEmpty>No file paths found</CommandEmpty>
-            )}
-            {!isLoading && filePaths && filePaths.length > 0 && (
-              <CommandGroup>
-                {filePaths.map(filePath => (
-                  <CommandItem
-                    key={filePath}
-                    value={filePath}
-                    onSelect={() => handleSelect(filePath)}
-                    className="flex items-center gap-2"
-                  >
-                    <FileCode className="text-muted-foreground size-3.5" />
-                    <span className="truncate font-mono text-sm">{filePath}</span>
-                    <Check
-                      className={cn(
-                        'ml-auto h-4 w-4',
-                        filePath === value ? 'opacity-100' : 'opacity-0'
-                      )}
-                    />
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            )}
-          </CommandList>
-        </Command>
-      </PopoverContent>
-    </Popover>
+    <SearchCombobox
+      value={value}
+      displayValue={value || placeholder}
+      onValueChange={onValueChange}
+      disabled={disabled || !organizationId || !projectId}
+      searchQuery={searchQuery}
+      onSearchQueryChange={setSearchQuery}
+      searchPlaceholder="Search file paths..."
+      isLoading={isLoading}
+      emptyState={
+        !isLoading && filePaths?.length === 0 ? (
+          <CommandEmpty>No file paths found</CommandEmpty>
+        ) : null
+      }
+      items={filePaths}
+      getItemValue={filePath => filePath}
+      renderItem={filePath => <span className="truncate font-mono text-sm">{filePath}</span>}
+      icon={FileCode}
+    />
   );
 }
 
@@ -259,17 +129,8 @@ export function BranchCombobox({
   disabled = false,
 }: BranchComboboxProps) {
   const trpc = useTRPC();
-  const [open, setOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [debouncedSearch, setDebouncedSearch] = useState('');
-  const triggerRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setDebouncedSearch(searchQuery);
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [searchQuery]);
+  const debouncedSearch = useDebouncedValue(searchQuery, 300);
 
   const { data: branches, isLoading } = useQuery({
     ...trpc.admin.aiAttribution.searchBranches.queryOptions({
@@ -281,75 +142,23 @@ export function BranchCombobox({
     enabled: !!organizationId && !!projectId,
   });
 
-  const handleSelect = useCallback(
-    (branch: string) => {
-      onValueChange(branch);
-      setOpen(false);
-    },
-    [onValueChange]
-  );
-
-  const displayValue = value || placeholder;
-
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <Button
-          type="button"
-          variant="outline"
-          role="combobox"
-          aria-expanded={open}
-          className="w-full justify-between font-mono"
-          ref={triggerRef}
-          disabled={disabled || !organizationId || !projectId}
-        >
-          <span className={cn('truncate', !value && 'text-muted-foreground')}>{displayValue}</span>
-          <ChevronsUpDown className="ml-2 h-4 w-4 opacity-50" />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent
-        className="p-0"
-        align="start"
-        style={{ width: triggerRef.current?.offsetWidth }}
-      >
-        <Command shouldFilter={false}>
-          <CommandInput
-            placeholder="Search branches..."
-            value={searchQuery}
-            onValueChange={setSearchQuery}
-          />
-          <CommandList className="max-h-64 overflow-auto">
-            {isLoading && (
-              <div className="flex items-center justify-center py-6">
-                <Loader2 className="h-4 w-4 animate-spin" />
-                <span className="ml-2 text-sm">Loading...</span>
-              </div>
-            )}
-            {!isLoading && branches?.length === 0 && <CommandEmpty>No branches found</CommandEmpty>}
-            {!isLoading && branches && branches.length > 0 && (
-              <CommandGroup>
-                {branches.map(branch => (
-                  <CommandItem
-                    key={branch}
-                    value={branch}
-                    onSelect={() => handleSelect(branch)}
-                    className="flex items-center gap-2"
-                  >
-                    <GitBranch className="text-muted-foreground size-3.5" />
-                    <span className="truncate font-mono">{branch}</span>
-                    <Check
-                      className={cn(
-                        'ml-auto h-4 w-4',
-                        branch === value ? 'opacity-100' : 'opacity-0'
-                      )}
-                    />
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            )}
-          </CommandList>
-        </Command>
-      </PopoverContent>
-    </Popover>
+    <SearchCombobox
+      value={value}
+      displayValue={value || placeholder}
+      onValueChange={onValueChange}
+      disabled={disabled || !organizationId || !projectId}
+      searchQuery={searchQuery}
+      onSearchQueryChange={setSearchQuery}
+      searchPlaceholder="Search branches..."
+      isLoading={isLoading}
+      emptyState={
+        !isLoading && branches?.length === 0 ? <CommandEmpty>No branches found</CommandEmpty> : null
+      }
+      items={branches}
+      getItemValue={branch => branch}
+      renderItem={branch => <span className="truncate font-mono">{branch}</span>}
+      icon={GitBranch}
+    />
   );
 }

@@ -1,7 +1,7 @@
 /** Kilo commands tab for the profile editor. */
 'use client';
 
-import { useId, useState, useMemo } from 'react';
+import { useId, useState } from 'react';
 import { toast } from 'sonner';
 import { Loader2, Plus, Terminal, Pencil } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -12,9 +12,8 @@ import { Switch } from '@/components/ui/switch';
 import { InlineDeleteConfirmation } from '@/components/ui/inline-delete-confirmation';
 import { cn } from '@/lib/utils';
 import { useProfileMutations, type ProfileKiloCommand } from '@/hooks/useCloudAgentProfiles';
-import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
-import { catalogModelToOption } from '@/components/shared/model-option';
-import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
+import { ModelCombobox } from '@/components/shared/ModelCombobox';
+import { useProfileModelOptions } from './useProfileModelOptions';
 import {
   BUILTIN_COMMAND_NAMES,
   COMMAND_NAME_PATTERN,
@@ -200,11 +199,7 @@ function KiloCommandForm(props: KiloCommandFormProps) {
   const formId = useId();
   const { profileId, organizationId, onDone, mode } = props;
   const { createKiloCommand, updateKiloCommand } = useProfileMutations({ organizationId });
-  const { data: modelsData } = useModelSelectorList(organizationId);
-  const modelOptions = useMemo<ModelOption[]>(
-    () => (modelsData?.data ?? []).map(catalogModelToOption),
-    [modelsData]
-  );
+  const { modelsData, modelOptions } = useProfileModelOptions(organizationId);
   const [form, setForm] = useState<FormState>(() =>
     mode === 'edit'
       ? {

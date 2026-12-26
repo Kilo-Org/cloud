@@ -19,6 +19,15 @@ const SHELL_SOURCE = readFileSync(
   ),
   'utf8'
 );
+const BACKGROUND_SOURCE = readFileSync(
+  fileURLToPath(
+    new URL(
+      'android/src/main/java/ai/kilo/reactnativessh/background/BackgroundSessions.kt',
+      import.meta.url
+    )
+  ),
+  'utf8'
+);
 
 type Token = { kind: 'ident' | 'number' | 'string' | 'symbol' | 'nl'; value: string };
 
@@ -785,6 +794,7 @@ class FakeTimer {
 
 const ShellActivity = extractClass(SHELL_SOURCE, 'ShellActivity');
 const IdleWatch = extractClass(IDLE_SOURCE, 'IdleWatch');
+const BackgroundSessionMachine = extractClass(BACKGROUND_SOURCE, 'BackgroundSessionMachine');
 
 function createHarness(quietMs: number) {
   const clock = { nowMs: 0 };
@@ -916,5 +926,231 @@ describe('IdleWatch and ShellActivity Kotlin behavior', () => {
     calls.length = 0;
     callMethod(activity, 'markOutput');
     expect(calls).toEqual(['first']);
+  });
+});
+
+function createBackgroundHarness(initialForeground: boolean) {
+  const context = {};
+  const state = {
+    count: 0,
+    foreground: initialForeground,
+    starts: 0,
+    stops: 0,
+    refreshes: 0,
+    startResult: true,
+    onStart: undefined as (() => void) | undefined,
+  };
+  const posted: (() => void)[] = [];
+  const foregroundCallbacks: (() => void)[] = [];
+  const sessionCount: MethodValue = () => state.count;
+  const appForeground: MethodValue = () => state.foreground;
+  const startService: MethodValue = () => {
+    state.starts += 1;
+    if (state.onStart !== undefined) state.onStart();
+    return state.startResult;
+  };
+  const stopService: MethodValue = () => {
+    state.stops += 1;
+    return undefined;
+  };
+  const post: MethodValue = args => {
+    posted.push(args[0] as () => void);
+    return undefined;
+  };
+  const whenForeground: MethodValue = args => {
+    foregroundCallbacks.push(args[0] as () => void);
+    return undefined;
+  };
+  const refreshNotification: MethodValue = () => {
+    state.refreshes += 1;
+    return undefined;
+  };
+  const machine = instantiate(BackgroundSessionMachine, [
+    sessionCount,
+    appForeground,
+    startService,
+    stopService,
+    post,
+    whenForeground,
+    refreshNotification,
+  ]);
+  const sync = () => {
+    callMethod(machine, 'sync', [context]);
+  };
+  const refresh = () => {
+    callMethod(machine, 'refresh', [context]);
+  };
+  const drainPosted = () => {
+    while (posted.length > 0) posted.shift()!();
+  };
+  const enterForeground = () => {
+    state.foreground = true;
+    const callbacks = foregroundCallbacks.splice(0);
+    // oxlint-disable-next-line promise/prefer-await-to-callbacks -- drives the captured native foreground callback
+    for (const callback of callbacks) callback();
+  };
+  return {
+    state,
+    machine,
+    posted,
+    foregroundCallbacks,
+    sync,
+    refresh,
+    drainPosted,
+    enterForeground,
+  };
+}
+
+describe('BackgroundSessionMachine foreground service lifecycle', () => {
+  it('defers one foreground retry per attempt while backgrounded', () => {
+    const harness = createBackgroundHarness(false);
+    harness.state.count = 1;
+    harness.sync();
+    harness.sync();
+    harness.drainPosted();
+
+    expect(harness.foregroundCallbacks).toHaveLength(1);
+    expect(harness.state.starts).toBe(0);
+    expect(harness.posted).toHaveLength(0);
+
+    harness.sync();
+    expect(harness.foregroundCallbacks).toHaveLength(1);
+    expect(harness.posted).toHaveLength(0);
+
+    harness.enterForeground();
+    expect(harness.state.starts).toBe(1);
+    harness.drainPosted();
+    expect(harness.state.refreshes).toBe(1);
+  });
+
+  it('returns deferred sessions to idle when they close before foreground', () => {
+    const harness = createBackgroundHarness(false);
+    harness.state.count = 1;
+    harness.sync();
+    harness.drainPosted();
+    expect(harness.foregroundCallbacks).toHaveLength(1);
+
+    harness.state.count = 0;
+    harness.sync();
+    harness.drainPosted();
+    harness.enterForeground();
+    expect(harness.state.starts).toBe(0);
+
+    harness.state.foreground = false;
+    harness.state.count = 1;
+    harness.sync();
+    harness.drainPosted();
+    expect(harness.foregroundCallbacks).toHaveLength(1);
+
+    harness.enterForeground();
+    expect(harness.state.starts).toBe(1);
+    harness.drainPosted();
+    expect(harness.state.refreshes).toBe(1);
+  });
+
+  it('ignores stale starts and stops from closed attempts', () => {
+    const harness = createBackgroundHarness(true);
+    harness.state.count = 1;
+    harness.sync();
+    harness.state.count = 0;
+    harness.sync();
+    harness.drainPosted();
+    expect(harness.state.starts).toBe(0);
+
+    harness.state.count = 1;
+    harness.sync();
+    harness.drainPosted();
+    expect(harness.state.starts).toBe(1);
+
+    harness.state.count = 0;
+    harness.sync();
+    harness.state.count = 1;
+    harness.sync();
+    harness.drainPosted();
+    expect(harness.state.stops).toBe(0);
+    expect(harness.state.starts).toBe(2);
+  });
+
+  it('compensates a close that races a successful service start', () => {
+    const harness = createBackgroundHarness(true);
+    harness.state.count = 1;
+    harness.sync();
+    harness.state.onStart = () => {
+      harness.state.count = 0;
+      harness.sync();
+    };
+    harness.drainPosted();
+
+    expect(harness.state.starts).toBe(1);
+    expect(harness.state.stops).toBe(1);
+    expect(harness.state.refreshes).toBe(0);
+  });
+
+  it('stops a running service when a reopen and close race the queued stop', () => {
+    const harness = createBackgroundHarness(true);
+    harness.state.count = 1;
+    harness.sync();
+    harness.drainPosted();
+    expect(harness.state.starts).toBe(1);
+
+    // Close, reopen, and close again before any queued runnable executes.
+    harness.state.count = 0;
+    harness.sync();
+    harness.state.count = 1;
+    harness.sync();
+    harness.state.count = 0;
+    harness.sync();
+    harness.drainPosted();
+
+    expect(harness.state.stops).toBe(1);
+    expect(harness.state.starts).toBe(1);
+    expect(harness.state.refreshes).toBe(1);
+  });
+
+  it('still stops the earlier service when a reopened attempt defers', () => {
+    const harness = createBackgroundHarness(true);
+    harness.state.count = 1;
+    harness.sync();
+    harness.drainPosted();
+    expect(harness.state.starts).toBe(1);
+
+    // A reopen queues a new start while the old stop is still pending; that
+    // start defers because the app moved to the background.
+    harness.state.foreground = false;
+    harness.state.count = 0;
+    harness.sync();
+    harness.state.count = 1;
+    harness.sync();
+    harness.drainPosted();
+    expect(harness.state.stops).toBe(0);
+
+    // Closing before the deferred start ever runs must still stop the old
+    // service rather than assume the new attempt owns it.
+    harness.state.count = 0;
+    harness.sync();
+    harness.drainPosted();
+    expect(harness.state.stops).toBe(1);
+  });
+
+  it('refreshes the ongoing notification only while running', () => {
+    const harness = createBackgroundHarness(true);
+    harness.refresh();
+    harness.drainPosted();
+    expect(harness.state.refreshes).toBe(0);
+
+    harness.state.count = 1;
+    harness.sync();
+    harness.drainPosted();
+    expect(harness.state.refreshes).toBe(1);
+
+    harness.refresh();
+    harness.drainPosted();
+    expect(harness.state.refreshes).toBe(2);
+
+    harness.state.count = 0;
+    harness.sync();
+    harness.drainPosted();
+    expect(harness.state.stops).toBe(1);
+    expect(harness.state.refreshes).toBe(2);
   });
 });

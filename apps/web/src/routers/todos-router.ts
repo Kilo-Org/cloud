@@ -161,6 +161,98 @@ async function lockPositions(tx: DrizzleTransaction, userId: string): Promise<vo
   );
 }
 
+type OrderedMoveRow = { id: string; parent: string | null; position: string };
+
+type OrderedMoveParams = {
+  tx: DrizzleTransaction;
+  userId: string;
+  authorized: { id: string; parent: string | null };
+  beforeId: string | null | undefined;
+  afterId: string | null | undefined;
+  notFoundMessage: string;
+  parentCondition: (parent: string | null) => SQL;
+};
+
+type ListMoveParams = OrderedMoveParams & {
+  table: typeof todo_lists;
+  parentColumn: typeof todo_lists.organization_id;
+};
+
+type ItemMoveParams = OrderedMoveParams & {
+  table: typeof todo_items;
+  parentColumn: typeof todo_items.list_id;
+};
+
+async function moveOrderedRow(params: ListMoveParams): Promise<TodoListRow | null>;
+async function moveOrderedRow(params: ItemMoveParams): Promise<TodoItemRow | null>;
+async function moveOrderedRow(
+  params: ListMoveParams | ItemMoveParams
+): Promise<TodoListRow | TodoItemRow | null> {
+  const { tx, userId, authorized, beforeId, afterId, notFoundMessage, parentCondition } = params;
+  // Both tables expose the same id, owner, parent, and position columns; query
+  // through one concrete table shape and let the overloads narrow the result.
+  const table = params.table as typeof todo_lists;
+  const parentColumn = params.parentColumn as typeof todo_lists.organization_id;
+  await lockPositions(tx, userId);
+  const ids = [authorized.id];
+  if (beforeId != null) ids.push(beforeId);
+  if (afterId != null) ids.push(afterId);
+  const rows = await tx
+    .select({
+      id: table.id,
+      parent: parentColumn,
+      position: table.position,
+    })
+    .from(table)
+    .where(and(eq(table.kilo_user_id, userId), inArray(table.id, ids)));
+  const byId = new Map<string, OrderedMoveRow>(
+    rows.map(row => [row.id, { id: row.id, parent: row.parent, position: row.position }])
+  );
+  const moved = byId.get(authorized.id);
+  if (!moved || moved.parent !== authorized.parent) {
+    throw notFound(notFoundMessage);
+  }
+  const neighbourPosition = (id: string | null | undefined): string | null => {
+    if (id == null) return null;
+    if (id === moved.id) throw notFound(notFoundMessage);
+    const neighbour = byId.get(id);
+    if (!neighbour || neighbour.parent !== moved.parent) {
+      throw notFound(notFoundMessage);
+    }
+    return neighbour.position;
+  };
+  const siblings = and(
+    eq(table.kilo_user_id, userId),
+    parentCondition(moved.parent),
+    ne(table.id, moved.id)
+  );
+  const position = await positionForMove(
+    neighbourPosition(beforeId),
+    neighbourPosition(afterId),
+    async (direction, key) => {
+      const [row] = await tx
+        .select({
+          position: direction === 'next' ? min(table.position) : max(table.position),
+        })
+        .from(table)
+        .where(
+          and(siblings, direction === 'next' ? gt(table.position, key) : lt(table.position, key))
+        );
+      return row?.position ?? null;
+    }
+  );
+  if (position === null) return null;
+  const [row] = await tx
+    .update(table)
+    .set({ position })
+    .where(
+      and(eq(table.id, moved.id), eq(table.kilo_user_id, userId), parentCondition(moved.parent))
+    )
+    .returning();
+  if (!row) throw notFound(notFoundMessage);
+  return row;
+}
+
 /**
  * The key for a row moved between `before` and `after`. The client names the
  * rows it shows around the drop point, but hidden rows (done to-dos,
@@ -589,71 +681,19 @@ const listsRouter = createTRPCRouter({
         const counts = await countListItems(db, ctx.user.id, authorized.id);
         return serializeList(authorized, counts.openCount, counts.totalCount);
       }
-      const updated = await db.transaction(async tx => {
-        await lockPositions(tx, ctx.user.id);
-        const ids = [authorized.id];
-        if (input.beforeId != null) ids.push(input.beforeId);
-        if (input.afterId != null) ids.push(input.afterId);
-        const rows = await tx
-          .select({
-            id: todo_lists.id,
-            organizationId: todo_lists.organization_id,
-            position: todo_lists.position,
-          })
-          .from(todo_lists)
-          .where(and(eq(todo_lists.kilo_user_id, ctx.user.id), inArray(todo_lists.id, ids)));
-        const byId = new Map(rows.map(row => [row.id, row]));
-        const moved = byId.get(authorized.id);
-        if (!moved || moved.organizationId !== authorized.organization_id) {
-          throw notFound('List not found');
-        }
-        const neighbourPosition = (id: string | null | undefined): string | null => {
-          if (id == null) return null;
-          if (id === moved.id) throw notFound('List not found');
-          const neighbour = byId.get(id);
-          if (!neighbour || neighbour.organizationId !== moved.organizationId) {
-            throw notFound('List not found');
-          }
-          return neighbour.position;
-        };
-        const siblings = and(
-          listScopeCondition(ctx.user.id, moved.organizationId),
-          ne(todo_lists.id, moved.id)
-        );
-        const position = await positionForMove(
-          neighbourPosition(input.beforeId),
-          neighbourPosition(input.afterId),
-          async (direction, key) => {
-            const [row] = await tx
-              .select({
-                position:
-                  direction === 'next' ? min(todo_lists.position) : max(todo_lists.position),
-              })
-              .from(todo_lists)
-              .where(
-                and(
-                  siblings,
-                  direction === 'next' ? gt(todo_lists.position, key) : lt(todo_lists.position, key)
-                )
-              );
-            return row?.position ?? null;
-          }
-        );
-        if (position === null) return null;
-        const [row] = await tx
-          .update(todo_lists)
-          .set({ position })
-          .where(
-            and(
-              eq(todo_lists.id, moved.id),
-              eq(todo_lists.kilo_user_id, ctx.user.id),
-              listTenantCondition(moved.organizationId)
-            )
-          )
-          .returning();
-        if (!row) throw notFound('List not found');
-        return row;
-      });
+      const updated = await db.transaction(tx =>
+        moveOrderedRow({
+          tx,
+          userId: ctx.user.id,
+          table: todo_lists,
+          parentColumn: todo_lists.organization_id,
+          authorized: { id: authorized.id, parent: authorized.organization_id },
+          beforeId: input.beforeId,
+          afterId: input.afterId,
+          notFoundMessage: 'List not found',
+          parentCondition: listTenantCondition,
+        })
+      );
       const row = updated ?? authorized;
       const counts = await countListItems(db, ctx.user.id, row.id);
       return serializeList(row, counts.openCount, counts.totalCount);
@@ -826,72 +866,19 @@ const itemsRouter = createTRPCRouter({
         ]);
         return serializeItem(authorized, sessions.get(authorized.id) ?? []);
       }
-      const updated = await db.transaction(async tx => {
-        await lockPositions(tx, ctx.user.id);
-        const ids = [authorized.id];
-        if (input.beforeId != null) ids.push(input.beforeId);
-        if (input.afterId != null) ids.push(input.afterId);
-        const rows = await tx
-          .select({
-            id: todo_items.id,
-            listId: todo_items.list_id,
-            position: todo_items.position,
-          })
-          .from(todo_items)
-          .where(and(eq(todo_items.kilo_user_id, ctx.user.id), inArray(todo_items.id, ids)));
-        const byId = new Map(rows.map(row => [row.id, row]));
-        const moved = byId.get(authorized.id);
-        if (!moved || moved.listId !== authorized.list_id) {
-          throw notFound('To-do not found');
-        }
-        const neighbourPosition = (id: string | null | undefined): string | null => {
-          if (id == null) return null;
-          if (id === moved.id) throw notFound('To-do not found');
-          const neighbour = byId.get(id);
-          if (!neighbour || neighbour.listId !== moved.listId) {
-            throw notFound('To-do not found');
-          }
-          return neighbour.position;
-        };
-        const siblings = and(
-          eq(todo_items.kilo_user_id, ctx.user.id),
-          eq(todo_items.list_id, moved.listId),
-          ne(todo_items.id, moved.id)
-        );
-        const position = await positionForMove(
-          neighbourPosition(input.beforeId),
-          neighbourPosition(input.afterId),
-          async (direction, key) => {
-            const [row] = await tx
-              .select({
-                position:
-                  direction === 'next' ? min(todo_items.position) : max(todo_items.position),
-              })
-              .from(todo_items)
-              .where(
-                and(
-                  siblings,
-                  direction === 'next' ? gt(todo_items.position, key) : lt(todo_items.position, key)
-                )
-              );
-            return row?.position ?? null;
-          }
-        );
-        if (position === null) return null;
-        const [row] = await tx
-          .update(todo_items)
-          .set({ position })
-          .where(
-            and(
-              eq(todo_items.id, moved.id),
-              eq(todo_items.kilo_user_id, ctx.user.id),
-              eq(todo_items.list_id, moved.listId)
-            )
-          )
-          .returning();
-        if (!row) throw notFound('To-do not found');
-        return row;
-      });
+      const updated = await db.transaction(tx =>
+        moveOrderedRow({
+          tx,
+          userId: ctx.user.id,
+          table: todo_items,
+          parentColumn: todo_items.list_id,
+          authorized: { id: authorized.id, parent: authorized.list_id },
+          beforeId: input.beforeId,
+          afterId: input.afterId,
+          notFoundMessage: 'To-do not found',
+          parentCondition: parent => eq(todo_items.list_id, parent as string),
+        })
+      );
       const row = updated ?? authorized;
       const sessions = await loadLinkedSessions(db, ctx.user.id, list.organization_id, [row.id]);
       return serializeItem(row, sessions.get(row.id) ?? []);

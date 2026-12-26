@@ -2,11 +2,16 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, jest } from '@je
 import type { User } from '@kilocode/db/schema';
 import type { ServiceTokenRequest } from '@kilocode/service-token-client';
 import { ServiceTokenError } from '@kilocode/service-token-client';
+import type * as SentryCaptureHelper from '../tests/helpers/sentry-capture.helper';
 import type * as SentryModule from '@sentry/nextjs';
-import type { Event, NodeOptions } from '@sentry/nextjs';
 import { close, flush } from '@sentry/nextjs';
 import type * as MinVersionModule from '@kilocode/web-shared/lib/trpc/min-version';
 import type * as StsTokensModule from '@kilocode/web-shared/lib/sts-service-tokens';
+import {
+  clearCapturedSentryEnvelopes,
+  getCapturedSentryEvents,
+  setupSentryCaptureHarness,
+} from '../tests/helpers/sentry-capture.helper';
 
 const mockCreateControlTokenForRequest = jest.fn(async () => ({ token: 'control-token' }));
 jest.mock('@/lib/auth/resource-delegation', () => ({
@@ -56,29 +61,14 @@ jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => {
   };
 });
 
-type Transport = ReturnType<NonNullable<NodeOptions['transport']>>;
-type Envelope = Parameters<Transport['send']>[0];
-
-const sentEnvelopes: Envelope[] = [];
-
-function memoryTransport(): Transport {
-  return {
-    send: async envelope => {
-      sentEnvelopes.push(envelope);
-      return {};
-    },
-    flush: async () => true,
-  };
-}
-
 // The real SDK keeps its middleware, capture path and beforeSend; only the
 // network transport is replaced, so the test reads exactly what would be sent.
 jest.mock('@sentry/nextjs', () => {
   const actual = jest.requireActual<typeof SentryModule>('@sentry/nextjs');
-  return {
-    ...actual,
-    init: (options: NodeOptions) => actual.init({ ...options, transport: memoryTransport }),
-  };
+  const { mockSentryNextjsWithMemoryTransport } = jest.requireActual<typeof SentryCaptureHelper>(
+    '../tests/helpers/sentry-capture.helper'
+  );
+  return mockSentryNextjsWithMemoryTransport(actual);
 });
 
 const canonicalUrl = 'https://cloud-agent-next.kilosessions.ai';
@@ -96,7 +86,7 @@ let createCaller: (ctx: { user: User; headersList?: Headers }) => {
     }) => Promise<unknown>;
   };
 };
-let silencedConsole: jest.SpiedFunction<typeof console.warn>[];
+let sentryHarness: ReturnType<typeof setupSentryCaptureHarness> | undefined;
 
 function serviceTokenFailure(kind: 'unavailable' | 'denied'): ServiceTokenError {
   const request = { audience: 'cloud-agent-next', scope: 'cloud-agent-next:balance.bypass' };
@@ -105,26 +95,12 @@ function serviceTokenFailure(kind: 'unavailable' | 'denied'): ServiceTokenError 
     : new ServiceTokenError({ reason: 'denied', deniedReason: 'scope_not_allowed' }, request);
 }
 
-async function sentEvents(): Promise<Event[]> {
-  await flush(2000);
-  return sentEnvelopes.flatMap(([, items]) =>
-    items
-      .filter(([header]) => String(header.type) === 'event')
-      .map(([, payload]) => payload as Event)
-  );
-}
-
 beforeAll(async () => {
   process.env.VERCEL_ENV = 'production';
   process.env.VERCEL_TARGET_ENV = 'production';
   process.env.KILO_STS_WORKLOAD = 'web';
   process.env.CLOUD_AGENT_NEXT_API_URL = canonicalUrl;
-  process.env.NEXT_PUBLIC_SENTRY_DSN = 'https://fakepublickey@o0.ingest.example.invalid/0';
-
-  // Silence the sender and router logs before init, as the SDK pipeline test does.
-  silencedConsole = (['warn', 'error'] as const).map(level =>
-    jest.spyOn(console, level).mockImplementation(() => undefined)
-  );
+  sentryHarness = setupSentryCaptureHarness(close);
 
   const { createCallerFactory, createTRPCRouter } =
     await import('@kilocode/web-shared/lib/trpc/init');
@@ -140,17 +116,18 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await close(2000);
-  for (const spy of silencedConsole) spy.mockRestore();
-  delete process.env.VERCEL_ENV;
-  delete process.env.VERCEL_TARGET_ENV;
-  delete process.env.KILO_STS_WORKLOAD;
-  delete process.env.CLOUD_AGENT_NEXT_API_URL;
-  delete process.env.NEXT_PUBLIC_SENTRY_DSN;
+  try {
+    await sentryHarness?.teardown();
+  } finally {
+    delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
+    delete process.env.KILO_STS_WORKLOAD;
+    delete process.env.CLOUD_AGENT_NEXT_API_URL;
+  }
 });
 
 beforeEach(() => {
-  sentEnvelopes.length = 0;
+  clearCapturedSentryEnvelopes();
   mockStsCallerToken.mockReset();
   mockBalanceEligibility.mockResolvedValue({ isFree: true, hasUserByokAvailable: false });
   mockVerifyUserOwnsSession.mockResolvedValue({ kiloSessionId: 'ses_fixture' });
@@ -184,7 +161,7 @@ describe('cloudAgentNextRouter.sendMessage credential failures', () => {
       expect(mockStsCallerToken).toHaveBeenCalledTimes(1);
       // The real tRPC middleware captured the typed error; the real beforeSend
       // dropped it, so no event leaves the process.
-      expect(await sentEvents()).toEqual([]);
+      expect(await getCapturedSentryEvents(flush)).toEqual([]);
     } finally {
       fetch.mockRestore();
     }
@@ -203,7 +180,7 @@ describe('cloudAgentNextRouter.sendMessage credential failures', () => {
       await expect(send(caller)).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
 
       expect(fetch).not.toHaveBeenCalled();
-      const events = await sentEvents();
+      const events = await getCapturedSentryEvents(flush);
       expect(events.length).toBeGreaterThan(0);
       expect(
         events.some(event =>

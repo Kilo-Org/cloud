@@ -1,5 +1,6 @@
 import type { DrizzleClient } from '@kilocode/db/client';
 import { kilocode_users } from '@kilocode/db/schema';
+import { emailDomainSuffixes } from '@kilocode/worker-utils/account-access';
 import { count, sql } from 'drizzle-orm';
 
 // Reports emit one row for every configured domain, including entries with zero
@@ -73,12 +74,12 @@ export function computeBlacklistStats(
   for (const row of emailHostCounts) {
     if (row.email_host === null) continue;
 
-    const labels = row.email_host.toLowerCase().split('.');
     // An address without '@' reads as its own host and matches only through a
-    // dotted suffix, so its whole text is never an exact entry.
-    const firstLabel = row.has_local_part ? 0 : 1;
-    for (let i = firstLabel; i < labels.length; i++) {
-      const candidate = labels.slice(i).join('.');
+    // dotted suffix, so its whole text is never an exact entry. The synthetic
+    // '@' keeps that distinction while reusing the canonical suffix rules,
+    // including the maximum domain length cutoff.
+    const address = row.has_local_part ? `@${row.email_host}` : row.email_host;
+    for (const candidate of emailDomainSuffixes(address)) {
       if (!lookup.has(candidate)) continue;
 
       counts.set(candidate, (counts.get(candidate) ?? 0) + row.count);

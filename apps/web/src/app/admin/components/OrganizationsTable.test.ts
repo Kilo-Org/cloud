@@ -33,7 +33,7 @@ jest.mock('@/app/admin/components/AdminPage', () => {
 
 jest.mock('./OrganizationTableHeader', () => ({ OrganizationTableHeader: () => null }));
 jest.mock('./OrganizationTableBody', () => ({ OrganizationTableBody: () => null }));
-jest.mock('./OrganizationTablePagination', () => ({ OrganizationTablePagination: () => null }));
+jest.mock('./AdminTablePagination', () => ({ AdminTablePagination: () => null }));
 jest.mock('./OrganizationFilters', () => ({ OrganizationFilters: () => null }));
 jest.mock('./CreateOrganizationDialog', () => ({ CreateOrganizationDialog: () => null }));
 jest.mock('./OrganizationMetricCards', () => ({ OrganizationMetricCards: () => null }));

@@ -113,10 +113,6 @@ export type EntryRoutingStatus = {
   kind: RoutingStatusKind;
   label: string;
   detail: string | null;
-  /** The entry serves at least one route in this pool right now. */
-  active: boolean;
-  /** The owner has to run this pool's benchmark again to change this row. */
-  rebenchmarkNeeded: boolean;
   tone: 'default' | 'muted' | 'warning' | 'destructive';
 };
 
@@ -188,8 +184,6 @@ export function entryRoutingStatus(
           ? ' Routing still uses its last usable measurement.'
           : ' It cannot serve this pool; replace it or choose another model.'
       }`,
-      active: serving,
-      rebenchmarkNeeded: false,
       tone: 'destructive',
     };
   }
@@ -218,8 +212,6 @@ export function entryRoutingStatus(
         targetState,
         'Benchmark this pool again to pin the current target.',
       ].join(' '),
-      active: serving,
-      rebenchmarkNeeded: true,
       tone: serving ? 'warning' : 'destructive',
     };
   }
@@ -231,8 +223,6 @@ export function entryRoutingStatus(
       detail: serving
         ? `Measuring ${label}. Routing keeps using its current measurement until this finishes.`
         : `Measuring ${label}. It cannot serve a route until this finishes.`,
-      active: serving,
-      rebenchmarkNeeded: false,
       tone: 'default',
     };
   }
@@ -252,8 +242,6 @@ export function entryRoutingStatus(
         detail:
           inputs.paused.reason ??
           'Benchmarking is paused. Start it again to continue measuring this model.',
-        active: false,
-        rebenchmarkNeeded: true,
         tone: 'warning',
       };
     }
@@ -264,8 +252,6 @@ export function entryRoutingStatus(
       kind: 'unknown',
       label: 'Status unavailable',
       detail: null,
-      active: false,
-      rebenchmarkNeeded: false,
       tone: 'muted',
     };
   }
@@ -280,8 +266,6 @@ export function entryRoutingStatus(
           ? ' Routing keeps its last usable measurement.'
           : ' Benchmark this pool again to retry it.'
       }`,
-      active: serving,
-      rebenchmarkNeeded: !serving,
       tone: serving ? 'warning' : 'destructive',
     };
   }
@@ -291,8 +275,6 @@ export function entryRoutingStatus(
       kind: 'needs-client-eval',
       label: 'Not measured here',
       detail: 'Run the client eval from the CLI to measure this model in this pool.',
-      active: false,
-      rebenchmarkNeeded: false,
       tone: 'muted',
     };
   }
@@ -302,8 +284,6 @@ export function entryRoutingStatus(
       kind: 'not-benchmarked',
       label: 'Not benchmarked yet',
       detail: 'It cannot serve a route until this pool benchmarks it.',
-      active: false,
-      rebenchmarkNeeded: false,
       tone: 'muted',
     };
   }
@@ -318,8 +298,6 @@ export function entryRoutingStatus(
         `the alias now resolves to ${liveTarget}.`,
         'Benchmark this pool again to follow the alias.',
       ].join(' '),
-      active: true,
-      rebenchmarkNeeded: true,
       tone: 'warning',
     };
   }
@@ -332,8 +310,6 @@ export function entryRoutingStatus(
         'Routing uses its measurement from an older benchmark.',
         'It ranks in this pool; benchmark again to refresh it.',
       ].join(' '),
-      active: true,
-      rebenchmarkNeeded: true,
       tone: 'warning',
     };
   }
@@ -342,8 +318,6 @@ export function entryRoutingStatus(
     kind: 'active',
     label: 'Active',
     detail: 'Serving routes from this pool.',
-    active: true,
-    rebenchmarkNeeded: false,
     tone: 'default',
   };
 }

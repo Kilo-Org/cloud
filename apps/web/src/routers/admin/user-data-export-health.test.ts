@@ -1,4 +1,8 @@
-import { classifyExportHealth, type ExportHealthInput } from './user-data-export-health';
+import {
+  classifyExportHealth,
+  hasLegacyGeneratorState,
+  type ExportHealthInput,
+} from './user-data-export-health';
 
 const AS_OF = '2026-08-09T19:00:00.000Z';
 
@@ -157,5 +161,68 @@ describe('classifyExportHealth', () => {
       execution: 'expiry_due',
       automaticWork: { expireReadyObject: true, downloadAvailable: false },
     });
+  });
+
+  it('treats ready exports with a retained object and no expiry as expiry due', () => {
+    const health = classifyExportHealth(
+      input({
+        status: 'ready',
+        hasR2Object: true,
+        expiresAt: null,
+        emailStatus: 'pending',
+      }),
+      AS_OF
+    );
+
+    expect(health).toMatchObject({
+      severity: 'degraded',
+      execution: 'expiry_due',
+      email: 'window_closed',
+      automaticWork: { expireReadyObject: true, downloadAvailable: false },
+    });
+    expect(health.reasons).toContain('expiry_cleanup_due');
+  });
+
+  it('detects legacy generator state from any legacy field', () => {
+    expect(
+      hasLegacyGeneratorState({
+        currentSource: null,
+        hasSourceCursor: false,
+        nextPartNumber: 1,
+        hasPersistedParts: false,
+      })
+    ).toBe(false);
+    expect(
+      hasLegacyGeneratorState({
+        currentSource: 'kilocode_users',
+        hasSourceCursor: false,
+        nextPartNumber: 1,
+        hasPersistedParts: false,
+      })
+    ).toBe(true);
+    expect(
+      hasLegacyGeneratorState({
+        currentSource: null,
+        hasSourceCursor: true,
+        nextPartNumber: 1,
+        hasPersistedParts: false,
+      })
+    ).toBe(true);
+    expect(
+      hasLegacyGeneratorState({
+        currentSource: null,
+        hasSourceCursor: false,
+        nextPartNumber: 2,
+        hasPersistedParts: false,
+      })
+    ).toBe(true);
+    expect(
+      hasLegacyGeneratorState({
+        currentSource: null,
+        hasSourceCursor: false,
+        nextPartNumber: 1,
+        hasPersistedParts: true,
+      })
+    ).toBe(true);
   });
 });

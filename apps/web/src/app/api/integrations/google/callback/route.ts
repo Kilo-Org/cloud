@@ -1,13 +1,13 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-import { TRPCError } from '@trpc/server';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import {
+  assertOAuthOrganizationSso,
   buildInteractiveOrganizationSsoContext,
+  OrganizationSsoRequiredError,
   signedOrganizationScopeMismatchResponse,
 } from '@/lib/integrations/oauth/common';
 import { requireKiloClawAccess } from '@/lib/kiloclaw/access-gate';
@@ -176,12 +176,12 @@ export async function GET(request: NextRequest) {
     if (verifiedState.owner.type === 'org') {
       await ensureMemberOrganizationAccess(user, verifiedState.owner.id);
       try {
-        await assertOrganizationSso(
+        await assertOAuthOrganizationSso(
           buildInteractiveOrganizationSsoContext(auth),
-          verifiedState.owner.id.toLowerCase()
+          verifiedState.owner.id
         );
       } catch (error) {
-        if (error instanceof TRPCError && error.code === 'FORBIDDEN') {
+        if (error instanceof OrganizationSsoRequiredError) {
           return NextResponse.redirect(
             new URL(buildGoogleRedirectPath(verifiedState, 'error=unauthorized'), APP_URL)
           );

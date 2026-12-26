@@ -6,16 +6,6 @@ type SubmissionAttachment = {
   r2Key?: string;
 };
 
-type SubmissionAttachmentsPayload = {
-  files: string[];
-};
-
-export function hasSubmissionAttachmentPayload(
-  attachments: SubmissionAttachmentsPayload | undefined
-): boolean {
-  return Boolean(attachments && attachments.files.length > 0);
-}
-
 export function acceptedSubmissionAttachmentIdsToRemove(
   submittedAttachments: SubmissionAttachment[],
   accepted: boolean

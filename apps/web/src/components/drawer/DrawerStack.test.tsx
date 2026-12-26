@@ -170,6 +170,7 @@ describe('DrawerStack focus trap', () => {
               'div',
               null,
               createElement('button', { type: 'button' }, 'First control'),
+              createElement('h2', { tabIndex: -1 }, 'Drawer heading'),
               createElement('button', { type: 'button' }, `Content ${entry}`),
               createElement('button', { type: 'button' }, 'Last control')
             ),
@@ -213,6 +214,23 @@ describe('DrawerStack focus trap', () => {
 
     expect(event.defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(first);
+  });
+
+  it('leaves Tab to the browser from a tabIndex={-1} descendant inside the drawer', async () => {
+    const { dialog } = await renderAndOpen();
+    const heading = dialog.querySelector<HTMLElement>('h2');
+    if (!heading) throw new Error('Drawer heading missing');
+
+    heading.focus();
+    expect(document.activeElement).toBe(heading);
+
+    const forwards = dispatchTab(heading, domWindow, false);
+    expect(forwards.defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(heading);
+
+    const backwards = dispatchTab(heading, domWindow, true);
+    expect(backwards.defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(heading);
   });
 
   it('keeps wrapping between the first and last drawer controls', async () => {

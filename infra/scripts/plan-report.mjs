@@ -435,10 +435,7 @@ function main() {
     const { command, options } = parseArgs(process.argv.slice(2));
     if (command === 'plan') process.exitCode = planCommand(options);
     else if (command === 'apply') process.exitCode = applyCommand(options);
-    else {
-      process.stderr.write(USAGE);
-      process.exitCode = USAGE_EXIT;
-    }
+    else (process.stderr.write(USAGE), (process.exitCode = USAGE_EXIT));
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n${USAGE}`);
     process.exitCode = USAGE_EXIT;

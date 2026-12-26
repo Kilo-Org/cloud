@@ -1,59 +1,20 @@
 import {
   TERMINAL_ERROR_CODES,
-  classifyTerminalLegacyError,
-  readTerminalErrorSignal,
-  readTerminalErrorTrpcCode,
+  TERMINAL_SANDBOX_SLEEPING_MESSAGE,
+  classifyTerminalFailure,
+  classifyTerminalSocketClose as classifyTerminalSocketCloseOutcome,
+  isPtyControlFrame,
+  resolveTerminalWsUrl,
   terminalErrorMetadata,
+  terminalReconnectDelayMs,
   type TerminalErrorCode,
-} from '@cloud-agent-shared/terminal-errors';
-import { SANDBOX_STATUS_DETAIL_MESSAGES } from '@/routers/cloud-agent-next-schemas';
+} from '@kilocode/cloud-agent-sdk/terminal-protocol';
 
-export function resolveCloudAgentTerminalWsUrl(wsUrl: string, baseUrl: string): string {
-  if (!wsUrl) {
-    throw new Error('Terminal WebSocket URL is missing');
-  }
-
-  const url = /^(wss?|https?):\/\//i.test(wsUrl) ? new URL(wsUrl) : new URL(wsUrl, baseUrl);
-
-  if (url.protocol === 'http:') url.protocol = 'ws:';
-  else if (url.protocol === 'https:') url.protocol = 'wss:';
-
-  return url.toString();
-}
-
-function isPtyCursorControlPayload(value: unknown): boolean {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const keys = Object.keys(value);
-  if (keys.length !== 1 || keys[0] !== 'cursor') return false;
-  const cursor = (value as { cursor: unknown }).cursor;
-  return typeof cursor === 'number' || typeof cursor === 'string';
-}
-
-export function isPtyControlFrame(data: string | ArrayBuffer): boolean {
-  if (data instanceof ArrayBuffer) {
-    const bytes = new Uint8Array(data);
-    return bytes.length > 0 && bytes[0] === 0x00;
-  }
-
-  if (data.length > 0 && data.charCodeAt(0) === 0) return true;
-  if (!data.startsWith('{')) return false;
-
-  try {
-    return isPtyCursorControlPayload(JSON.parse(data));
-  } catch {
-    return false;
-  }
-}
-
-export function getTerminalReconnectDelayMs(
-  attempt: number,
-  options: { baseDelayMs?: number; maxDelayMs?: number } = {}
-): number {
-  const baseDelayMs = options.baseDelayMs ?? 1_000;
-  const maxDelayMs = options.maxDelayMs ?? 5_000;
-  const normalizedAttempt = Math.max(0, Math.floor(attempt));
-  return Math.min(baseDelayMs * Math.pow(2, normalizedAttempt), maxDelayMs);
-}
+export {
+  isPtyControlFrame,
+  resolveTerminalWsUrl as resolveCloudAgentTerminalWsUrl,
+  terminalReconnectDelayMs as getTerminalReconnectDelayMs,
+};
 
 export type TerminalConnectionDecision =
   | { kind: 'retry'; statusText: string }
@@ -62,25 +23,20 @@ export type TerminalConnectionDecision =
   | { kind: 'replaced'; statusText: string }
   | { kind: 'exited'; statusText: string };
 
-function readErrorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  if (error && typeof error === 'object' && 'message' in error) {
-    const message = (error as { message?: unknown }).message;
-    return typeof message === 'string' ? message : '';
-  }
-  return '';
-}
-
 function decisionForTerminalError(
-  code: TerminalErrorCode,
+  code: TerminalErrorCode | undefined,
   message: string
 ): TerminalConnectionDecision {
+  if (code === undefined) {
+    return { kind: 'retry', statusText: 'Waiting for terminal' };
+  }
+
   const metadata = terminalErrorMetadata(code);
 
   if (metadata.connection === 'sleeping') {
     return {
       kind: 'sleeping',
-      statusText: message || SANDBOX_STATUS_DETAIL_MESSAGES.sandbox_stopped,
+      statusText: message || TERMINAL_SANDBOX_SLEEPING_MESSAGE,
     };
   }
 
@@ -109,39 +65,23 @@ function decisionForTerminalError(
 }
 
 export function classifyTerminalCreateError(error: unknown): TerminalConnectionDecision {
-  const message = readErrorMessage(error);
-  const signal = readTerminalErrorSignal(error);
-  if (signal.code !== undefined) {
-    return decisionForTerminalError(signal.code, message);
-  }
-
-  const trpcCode = readTerminalErrorTrpcCode(error);
-  const code = classifyTerminalLegacyError({
-    message,
-    ...(trpcCode === undefined ? {} : { trpcCode }),
-    answeredByServer: trpcCode !== undefined,
-  });
-  if (code === undefined) {
-    return { kind: 'retry', statusText: 'Waiting for terminal' };
-  }
-  return decisionForTerminalError(code, message);
+  const outcome = classifyTerminalFailure(error);
+  return decisionForTerminalError(outcome.code, outcome.message);
 }
 
 export function classifyTerminalSocketClose(event: {
   code: number;
   reason: string;
 }): TerminalConnectionDecision {
-  if (event.code === 4000) {
-    return { kind: 'replaced', statusText: 'Terminal is open in another window' };
+  const outcome = classifyTerminalSocketCloseOutcome(event);
+  switch (outcome.kind) {
+    case 'replaced':
+      return { kind: 'replaced', statusText: 'Terminal is open in another window' };
+    case 'exited':
+      return { kind: 'exited', statusText: 'Terminal exited' };
+    case 'disconnected':
+      return { kind: 'final-error', statusText: 'Terminal disconnected' };
+    case 'retry':
+      return { kind: 'retry', statusText: 'Reconnecting' };
   }
-
-  if (event.code === 1000 && event.reason.includes('PTY session ended')) {
-    return { kind: 'exited', statusText: 'Terminal exited' };
-  }
-
-  if (event.code === 1000) {
-    return { kind: 'final-error', statusText: 'Terminal disconnected' };
-  }
-
-  return { kind: 'retry', statusText: 'Reconnecting' };
 }

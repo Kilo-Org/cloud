@@ -207,6 +207,25 @@ describe('classifyTerminalFailure', () => {
       waitingForWorkspace: false,
     });
   });
+
+  it('lets typed terminal codes take precedence over legacy codes and wording', () => {
+    expect(
+      classifyTerminalFailure(
+        Object.assign(new Error('Session not found'), {
+          data: { code: 'FORBIDDEN', error: 'TERMINAL_WORKSPACE_NOT_READY', retryable: true },
+        })
+      )
+    ).toEqual({ kind: 'retry', waitingForWorkspace: true });
+
+    expect(
+      classifyTerminalFailure({
+        shape: {
+          data: { code: 'SERVICE_UNAVAILABLE', error: 'TERMINAL_SANDBOX_SLEEPING' },
+        },
+        message: 'PTY allocation failed',
+      })
+    ).toEqual({ kind: 'stopped' });
+  });
 });
 
 describe('classifyTerminalClose', () => {
@@ -218,5 +237,11 @@ describe('classifyTerminalClose', () => {
       kind: 'disconnected',
     });
     expect(classifyTerminalClose({ code: 1006, reason: '' })).toEqual({ kind: 'retry' });
+  });
+
+  it('stops when another connection replaces the terminal', () => {
+    expect(classifyTerminalClose({ code: 4000, reason: 'Terminal connection replaced' })).toEqual({
+      kind: 'replaced',
+    });
   });
 });

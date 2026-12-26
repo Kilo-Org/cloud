@@ -242,6 +242,15 @@ export class TerminalConnection {
       return;
     }
 
+    if (outcome.kind === 'replaced') {
+      // Another connection owns this PTY now: stop reconnecting, surface the
+      // final failure, and forget the PTY without closing the shared shell.
+      this.ptyId = null;
+      this.consecutiveHandshakeCloses = 0;
+      this.publish({ kind: 'failed', reason: 'disconnected' });
+      return;
+    }
+
     this.closePty();
 
     if (outcome.kind === 'exited') {

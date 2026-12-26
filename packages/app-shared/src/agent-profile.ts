@@ -43,6 +43,88 @@ export function isReservedAgentSlug(slug: string): boolean {
   return RESERVED_AGENT_SLUG_SET.has(slug);
 }
 
+/** Minimal agent shape whose flags determine picker visibility. */
+export type AgentPickerVisibilityEntry = Readonly<{
+  slug?: string;
+  config: Readonly<{
+    disable?: boolean | null;
+    hidden?: boolean | null;
+    mode?: string | null;
+  }>;
+}>;
+
+/**
+ * Shared picker visibility predicate: disabled, hidden, and subagent-only
+ * agents never surface in the mode picker. Profile agents additionally hide
+ * reserved slugs; runtime agents are already filtered by profile reads.
+ */
+export function isAgentVisibleInPicker(agent: Pick<AgentPickerVisibilityEntry, 'config'>): boolean {
+  return !agent.config.disable && !agent.config.hidden && agent.config.mode !== 'subagent';
+}
+
+/** Profile agent visibility: the shared picker rule plus reserved-slug exclusion. */
+export function isProfileAgentVisibleInPicker(
+  agent: AgentPickerVisibilityEntry & Readonly<{ slug: string }>
+): boolean {
+  return isAgentVisibleInPicker(agent) && !isReservedAgentSlug(agent.slug);
+}
+
+/** Structural profile-agent shape accepted by the shared pin resolver. */
+export type PinnedProfileAgent = Readonly<{
+  slug: string;
+  name?: string | null;
+  config: Readonly<{
+    model?: string | null;
+    variant?: string | null;
+  }>;
+}>;
+
+/** Structural runtime-agent shape accepted by the shared pin resolver. */
+export type PinnedRuntimeAgent = Readonly<{
+  slug: string;
+  name?: string | null;
+  model?: string | null;
+  variant?: string | null;
+}>;
+
+export type PinnedAgentSelection = {
+  model?: string;
+  variant?: string;
+  agentName?: string;
+};
+
+function trimPinnedValue(value: string | null | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+/**
+ * Resolve the model + variant pinned by the agent whose slug matches, plus the
+ * agent's display name. Profile agents win over runtime agents on the same
+ * slug. A variant is only honored when a model is pinned (variants are
+ * model-specific).
+ */
+export function resolvePinnedAgentModel(input: {
+  slug: string;
+  profileAgents?: readonly PinnedProfileAgent[];
+  runtimeAgents?: readonly PinnedRuntimeAgent[];
+}): PinnedAgentSelection {
+  const profileAgent = input.profileAgents?.find(agent => agent.slug === input.slug);
+  const runtimeAgent = input.runtimeAgents?.find(agent => agent.slug === input.slug);
+
+  const rawModel = profileAgent ? profileAgent.config.model : runtimeAgent?.model;
+  const model = trimPinnedValue(rawModel);
+  const rawVariant = profileAgent ? profileAgent.config.variant : runtimeAgent?.variant;
+  const variant = model ? trimPinnedValue(rawVariant) : undefined;
+  const agentName = profileAgent?.name ?? runtimeAgent?.name;
+
+  return {
+    ...(model ? { model } : {}),
+    ...(variant ? { variant } : {}),
+    ...(agentName ? { agentName } : {}),
+  };
+}
+
 /** Built-in agent mode slugs shown in the web and mobile pickers, in picker order. */
 export const BUILTIN_AGENT_MODES = ['code', 'plan', 'debug', 'orchestrator', 'ask'] as const;
 

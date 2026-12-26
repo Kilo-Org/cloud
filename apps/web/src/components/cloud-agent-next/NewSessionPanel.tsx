@@ -42,7 +42,10 @@ import { useSessionProfileLayers } from '@/hooks/useSessionProfileLayers';
 import { useRefreshRepositories } from '@/hooks/useRefreshRepositories';
 import { useSlashCommandAutocomplete } from '@/hooks/useSlashCommandAutocomplete';
 import { commandsOrDefault } from '@cloud-agent-shared';
-import { isReservedAgentSlug } from '@kilocode/app-shared/agent-profile';
+import {
+  isProfileAgentVisibleInPicker,
+  resolvePinnedAgentModel,
+} from '@kilocode/app-shared/agent-profile';
 import { useOrganizationDefaults } from '@/app/api/organizations/hooks';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import {
@@ -654,17 +657,8 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
     for (const agent of topProfileDetails?.agents ?? []) {
       agentsBySlug.set(agent.slug, agent);
     }
-    // Expose only agents that would actually surface in the chat picker:
-    // not disabled, not hidden, not subagent-only, and carrying an id of its own,
-    // because the profile read keeps reserved ids out of a session.
-    // Matches the extension's `session.agents().filter(a => a.mode !== 'subagent' && !a.hidden)`.
-    return Array.from(agentsBySlug.values()).filter(
-      a =>
-        !a.config.disable &&
-        !a.config.hidden &&
-        a.config.mode !== 'subagent' &&
-        !isReservedAgentSlug(a.slug)
-    );
+    // Expose only agents that would actually surface in the chat picker.
+    return Array.from(agentsBySlug.values()).filter(agent => isProfileAgentVisibleInPicker(agent));
   }, [baseProfileDetails?.agents, topProfileDetails?.agents]);
 
   const profileKiloCommands = useMemo(() => {
@@ -689,12 +683,10 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
   // model combobox selection. The agent's `variant` is only meaningful when
   // it also pins a model (variants are model-specific, validated at write
   // time in AgentConfigSchema), so it travels with the locked model.
-  const selectedCustomAgent = visibleCustomAgents.find(a => a.slug === mode);
-  const agentModelOverride = selectedCustomAgent?.config.model?.trim() || undefined;
+  const pinnedAgent = resolvePinnedAgentModel({ slug: mode, profileAgents: visibleCustomAgents });
+  const agentModelOverride = pinnedAgent.model;
   const hasAgentModelOverride = !!agentModelOverride;
-  const agentVariantOverride = hasAgentModelOverride
-    ? selectedCustomAgent?.config.variant?.trim() || undefined
-    : undefined;
+  const agentVariantOverride = pinnedAgent.variant;
   const displayModel = agentModelOverride ?? model;
   // The submitted model drives the label and the start-readiness check, so it
   // resolves in the full catalog.
@@ -1672,11 +1664,11 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
               onVariantChange={handleVariantChange}
               modelPickerDisabled={hasAgentModelOverride}
               modelPickerTooltip={
-                hasAgentModelOverride ? `Locked by agent "${selectedCustomAgent?.name}"` : undefined
+                hasAgentModelOverride ? `Locked by agent "${pinnedAgent.agentName}"` : undefined
               }
               variantPickerDisabled={hasAgentModelOverride}
               variantPickerTooltip={
-                hasAgentModelOverride ? `Locked by agent "${selectedCustomAgent?.name}"` : undefined
+                hasAgentModelOverride ? `Locked by agent "${pinnedAgent.agentName}"` : undefined
               }
               className="md:hidden"
               customModeOptions={customModeOptions}
@@ -1701,7 +1693,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
                     </div>
                   </TooltipTrigger>
                   <TooltipContent side="top" className="text-xs">
-                    Model is locked by agent &ldquo;{selectedCustomAgent?.name}
+                    Model is locked by agent &ldquo;{pinnedAgent.agentName}
                     &rdquo;
                   </TooltipContent>
                 </Tooltip>
@@ -1726,7 +1718,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
                         </div>
                       </TooltipTrigger>
                       <TooltipContent side="top" className="text-xs">
-                        Locked by agent &ldquo;{selectedCustomAgent?.name}
+                        Locked by agent &ldquo;{pinnedAgent.agentName}
                         &rdquo;
                       </TooltipContent>
                     </Tooltip>
@@ -1802,7 +1794,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
         {submittedModelNeedsCredits && (
           <p className="text-muted-foreground px-1 text-xs" role="status">
             {hasAgentModelOverride
-              ? `Agent "${selectedCustomAgent?.name}" uses a model that needs credits. Pick another agent or add credits.`
+              ? `Agent "${pinnedAgent.agentName}" uses a model that needs credits. Pick another agent or add credits.`
               : 'This model needs credits. Pick a free model or add credits.'}
           </p>
         )}

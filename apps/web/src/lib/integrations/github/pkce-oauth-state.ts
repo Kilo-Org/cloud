@@ -21,6 +21,10 @@ export type GitHubPkceOAuthStateFailure =
   | { status: 'storage_error'; reason: 'storage_unavailable' };
 
 type CommonOptions = { prefix: string; userId: string; redisKey: (ref: string) => string };
+type VerifyOptions<TPayload extends { verifierRef: string }> = CommonOptions & {
+  state: string | null;
+  parse: (value: unknown) => TPayload | null;
+};
 
 export async function createGitHubPkceOAuthState<TPayload extends { verifierRef: string }>(
   opts: CommonOptions & { storageMessage: string; payload: (ref: string) => TPayload }
@@ -41,33 +45,39 @@ export async function createGitHubPkceOAuthState<TPayload extends { verifierRef:
   };
 }
 
-export async function consumeGitHubPkceOAuthState<TPayload extends { verifierRef: string }>(
-  opts: CommonOptions & { state: string | null; parse: (value: unknown) => TPayload | null }
-): Promise<
-  { status: 'consumed'; payload: TPayload; codeVerifier: string } | GitHubPkceOAuthStateFailure
-> {
+export async function verifyGitHubPkceOAuthState<TPayload extends { verifierRef: string }>(
+  opts: VerifyOptions<TPayload>
+): Promise<{ status: 'verified'; payload: TPayload } | GitHubPkceOAuthStateFailure> {
   const verified = await verifyOAuthStateDetailed(opts.state);
   if (verified.status === 'invalid') return verified;
   if (verified.state.provider !== 'github') return { status: 'invalid', reason: 'flow_mismatch' };
   if (verified.state.userId !== opts.userId) return { status: 'invalid', reason: 'user_mismatch' };
   if (!verified.state.owner.startsWith(opts.prefix))
     return { status: 'invalid', reason: 'flow_mismatch' };
-  let payload: TPayload;
   try {
     const decoded = JSON.parse(
       Buffer.from(verified.state.owner.slice(opts.prefix.length), 'base64url').toString('utf8')
     );
     const parsed = opts.parse(decoded);
     if (parsed === null) return { status: 'invalid', reason: 'payload_invalid' };
-    payload = parsed;
+    return { status: 'verified', payload: parsed };
   } catch {
     return { status: 'invalid', reason: 'payload_invalid' };
   }
+}
+
+export async function consumeGitHubPkceOAuthState<TPayload extends { verifierRef: string }>(
+  opts: VerifyOptions<TPayload>
+): Promise<
+  { status: 'consumed'; payload: TPayload; codeVerifier: string } | GitHubPkceOAuthStateFailure
+> {
+  const verified = await verifyGitHubPkceOAuthState(opts);
+  if (verified.status !== 'verified') return verified;
   try {
     const redis = await getRedisClient();
-    const codeVerifier = await redis.getdel<string>(opts.redisKey(payload.verifierRef));
+    const codeVerifier = await redis.getdel<string>(opts.redisKey(verified.payload.verifierRef));
     if (!codeVerifier) return { status: 'invalid', reason: 'verifier_missing' };
-    return { status: 'consumed', payload, codeVerifier };
+    return { status: 'consumed', payload: verified.payload, codeVerifier };
   } catch {
     return { status: 'storage_error', reason: 'storage_unavailable' };
   }

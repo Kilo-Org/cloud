@@ -39,6 +39,7 @@ import {
 import { runOrganizationMutationAudit } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import {
   findSupportAllowEntry,
+  SUPPORT_GRANT_LOOKUP_FAILED_REASON,
   supportStandInRole,
   type OrganizationAccess,
   type SupportDecision,
@@ -384,7 +385,7 @@ function supportLookupFailedError(): TRPCError {
   return new TRPCError({
     code: 'FORBIDDEN',
     message: 'Support access could not be verified; retry the request',
-    cause: { supportAccessReason: 'support_grant_lookup_failed' },
+    cause: { supportAccessReason: SUPPORT_GRANT_LOOKUP_FAILED_REASON },
   });
 }
 

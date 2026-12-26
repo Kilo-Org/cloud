@@ -223,7 +223,6 @@ test('serves the external callers keys declared in action.yml', () => {
     ['ci-community-dashboard-cron', 'COMMUNITY_CONTRIBUTIONS_CRON_SECRET'],
     ['ci-infra-bouncer-apply', 'BOUNCER_INFRA_AXIOM_TOKEN'],
     ['ci-infra-bouncer-apply', 'BOUNCER_INFRA_INFISICAL_TOKEN'],
-    ['ci-infra-bouncer-apply', 'BOUNCER_INFRA_SENTRY_TOKEN'],
     ['ci-infra-bouncer-apply', 'BOUNCER_INFRA_STRIPE_KEY'],
     ['ci-infra-bouncer-apply', 'BOUNCER_INFRA_SUPABASE_TOKEN'],
     ['ci-infra-byok-apply', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
@@ -246,12 +245,12 @@ test('serves the external callers keys declared in action.yml', () => {
   }
 });
 
-test('serves existing bouncer keys while new provider keys are missing', () => {
+test('serves existing bouncer keys while the Infisical key is missing', () => {
   const key = 'BOUNCER_INFRA_AXIOM_TOKEN';
   for (const workload of ['ci-infra-bouncer-apply', 'ci-infra-bouncer-drift']) {
     const body = bundle({
       workload,
-      missing: ['BOUNCER_INFRA_INFISICAL_TOKEN', 'BOUNCER_INFRA_SENTRY_TOKEN'],
+      missing: ['BOUNCER_INFRA_INFISICAL_TOKEN'],
       secrets: { [key]: { value: CLIENT_SECRET, version: 1 } },
     });
     const result = run({
@@ -267,7 +266,6 @@ test('outputs only the requested key of a bundle that holds more, and masks them
   const keys = [
     'BOUNCER_INFRA_AXIOM_TOKEN',
     'BOUNCER_INFRA_INFISICAL_TOKEN',
-    'BOUNCER_INFRA_SENTRY_TOKEN',
     'BOUNCER_INFRA_STRIPE_KEY',
     'BOUNCER_INFRA_SUPABASE_TOKEN',
   ];

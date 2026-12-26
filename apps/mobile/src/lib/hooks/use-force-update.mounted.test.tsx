@@ -222,6 +222,32 @@ describe('useForceUpdate mounted', () => {
     expect(firstSignal.signal?.aborted).toBe(true);
   });
 
+  it('aborts the in-flight check and clears its timer on unmount', async () => {
+    const signalRef: { signal?: AbortSignal } = {};
+    fetchMock.mockImplementation((_url: unknown, init?: { signal?: AbortSignal }) => {
+      signalRef.signal = init?.signal;
+      // Never resolves, so the check stays in flight until unmount.
+      return new Promise<never>(() => undefined);
+    });
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+
+    const renderer = await renderProbe();
+    await flush();
+
+    const timerHandle = setTimeoutSpy.mock.results[0]?.value;
+    expect(timerHandle).toBeDefined();
+    expect(signalRef.signal?.aborted).toBe(false);
+
+    mountedRenderers.splice(mountedRenderers.indexOf(renderer), 1);
+    act(() => {
+      renderer.unmount();
+    });
+
+    expect(signalRef.signal?.aborted).toBe(true);
+    expect(clearTimeoutSpy).toHaveBeenCalledWith(timerHandle);
+  });
+
   it('clears the block when the server lowers the minimum', async () => {
     fetchMock.mockImplementation(() => okResponse({ ios: '1.0.5', android: '1.0.5' }));
     const renderer = await renderProbe();

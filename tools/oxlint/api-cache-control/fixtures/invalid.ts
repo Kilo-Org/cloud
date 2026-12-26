@@ -3,8 +3,24 @@ declare const apiToken: string;
 declare const accessToken: string;
 declare const refreshToken: string;
 declare const externalHeaders: Record<string, string>;
-declare function signStreamTicket(input: { userId: string }): Promise<unknown>;
+declare const key: string;
+const noStoreHeaders = { 'Cache-Control': 'no-store' };
+const publicHeaders = { 'Cache-Control': 'public' };
+declare function signStreamTicket(input: { userId: string }): Promise<{ response: unknown }>;
 declare function mintUtsEntryTicket(input: Record<string, unknown>): Promise<unknown>;
+declare function createToken(input: Record<string, unknown>): Promise<unknown>;
+declare function signToken(input: Record<string, unknown>): Promise<unknown>;
+declare function mintTicket(input: Record<string, unknown>): Promise<unknown>;
+declare function createSecret(input: Record<string, unknown>): Promise<unknown>;
+declare function createCredential(input: Record<string, unknown>): Promise<unknown>;
+declare function createCredentials(input: Record<string, unknown>): Promise<unknown>;
+declare function createApiKey(input: Record<string, unknown>): Promise<unknown>;
+declare function generateApiKey(input: Record<string, unknown>): Promise<unknown>;
+declare function generateAccessCode(userId: string): Promise<{ code: string; expiresAt: Date }>;
+declare function createDeviceCode(input: Record<string, unknown>): Promise<unknown>;
+declare function generateSignedUploadUrl(
+  input: Record<string, unknown>
+): Promise<{ signedUrl: string }>;
 
 export async function invalidCases(cond: boolean) {
   const localBody = { token };
@@ -66,4 +82,40 @@ export async function invalidCases(cond: boolean) {
   );
   NextResponse.json({ token }, { headers: new Headers() }); // reported
   NextResponse.json({ token }, { headers: [['Cache-Control']] }); // reported
+
+  const issuance = await signStreamTicket({ userId: 'u' });
+  NextResponse.json(issuance.response); // reported
+  NextResponse.json(await createToken({})); // reported
+  NextResponse.json(await signToken({})); // reported
+  NextResponse.json(await mintTicket({})); // reported
+  NextResponse.json(await createSecret({})); // reported
+  NextResponse.json(await createCredential({})); // reported
+  NextResponse.json(await createCredentials({})); // reported
+  NextResponse.json(await createApiKey({})); // reported
+  NextResponse.json(await generateApiKey({})); // reported
+  NextResponse.json(await generateAccessCode('u')); // reported
+  NextResponse.json(await createDeviceCode({})); // reported
+  NextResponse.json(await generateSignedUploadUrl({})); // reported
+  NextResponse.json({ signed_url: 'https://example.test/upload' }); // reported
+  NextResponse.json({ signedUrl: 'https://example.test/upload' }); // reported
+  NextResponse.json({ code: '123456' }); // reported
+  NextResponse.json({ user_code: 'ABCD', device_code: 'secret' }); // reported
+  NextResponse.json({ payload: await signStreamTicket({ userId: 'u' }) }); // reported
+  NextResponse.json({ ...(await mintUtsEntryTicket({})) }); // reported
+  const issued = await signStreamTicket({ userId: 'u' });
+  NextResponse.json(cond ? { data: issued } : issued); // reported
+  NextResponse.json(token); // reported
+  NextResponse.json(accessToken); // reported
+  const { code } = await generateAccessCode('u');
+  NextResponse.json(code); // reported
+  NextResponse.json(
+    // reported
+    { token },
+    { headers: { 'Cache-Control': 'no-store', [key]: 'public' } }
+  );
+  NextResponse.json(
+    // reported
+    { token },
+    { headers: noStoreHeaders, [key]: publicHeaders }
+  );
 }

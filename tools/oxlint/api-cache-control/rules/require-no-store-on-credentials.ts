@@ -25,10 +25,18 @@ const CREDENTIAL_KEYS = new Set([
   'secret',
   'credential',
   'credentials',
+  'signed_url',
+  'signedUrl',
+  'code',
+  'user_code',
+  'device_code',
 ]);
 
 const CREDENTIAL_ISSUANCE_CALLEE =
-  /^(?:sign|issue|mint|create|generate)[A-Z]\w*(?:Token|Ticket|Credential|Secret|ApiKey)$/;
+  /^(?:sign|issue|mint|create|generate)(?:[A-Z]\w*)?(?:Token|Ticket|Credential|Secret|ApiKey|AccessCode|DeviceCode|UserCode|AuthCode|SignInCode|OneTimeCode|VerificationCode|RecoveryCode|Url)s?$/;
+
+// `code` commonly names a non-secret error/diagnostic field on arbitrary objects.
+const AMBIGUOUS_MEMBER_KEYS = new Set(['code']);
 
 function unwrap(expression: ESTree.Expression): ESTree.Expression {
   let current = expression;
@@ -65,7 +73,10 @@ function resolveVariable(
 
 function hasAnalyzableLocalDefinition(variable: Variable): boolean {
   return variable.defs.some(
-    definition => definition.type === 'Variable' && definition.node.type === 'VariableDeclarator'
+    definition =>
+      definition.type === 'Variable' &&
+      definition.node.type === 'VariableDeclarator' &&
+      definition.node.id.type === 'Identifier'
   );
 }
 
@@ -75,6 +86,7 @@ function variableInitializers(variable: Variable): ESTree.Expression[] {
     if (
       definition.type === 'Variable' &&
       definition.node.type === 'VariableDeclarator' &&
+      definition.node.id.type === 'Identifier' &&
       definition.node.init !== null
     ) {
       initializers.push(definition.node.init);
@@ -83,15 +95,14 @@ function variableInitializers(variable: Variable): ESTree.Expression[] {
   return initializers;
 }
 
-function propertyKeyName(property: ESTree.Property): string | null {
+function propertyKeyName(
+  sourceCode: SourceCode,
+  property: ESTree.Property,
+  seen: Set<object>
+): string | null {
   const key = property.key as ESTree.Node;
   if (property.computed) {
-    if (key.type === 'Literal' && typeof key.value === 'string') return key.value;
-    if (key.type === 'Identifier') return key.name;
-    if (key.type === 'MemberExpression' && !key.computed && key.property.type === 'Identifier') {
-      return key.property.name;
-    }
-    return null;
+    return stringLiteralValue(sourceCode, key as ESTree.Expression, new Set(seen));
   }
   if (key.type === 'Identifier') return key.name;
   if (key.type === 'Literal' && typeof key.value === 'string') return key.value;
@@ -128,18 +139,36 @@ function isCredentialIssuanceCall(expression: ESTree.Expression): boolean {
 function objectHasCredentialKey(
   sourceCode: SourceCode,
   object: ESTree.ObjectExpression,
-  seen: Set<object>
+  seen: Set<object>,
+  allowIssuanceCall: boolean,
+  allowIdentifierName: boolean
 ): boolean {
   for (const property of object.properties) {
     if (property.type === 'SpreadElement') {
-      if (expressionHasCredentialPayload(sourceCode, property.argument, seen, false)) return true;
+      if (
+        expressionHasCredentialPayload(
+          sourceCode,
+          property.argument,
+          new Set(seen),
+          allowIssuanceCall,
+          allowIdentifierName
+        )
+      ) {
+        return true;
+      }
       continue;
     }
     if (property.type !== 'Property') continue;
-    const key = propertyKeyName(property);
+    const key = propertyKeyName(sourceCode, property, seen);
     if (key !== null && CREDENTIAL_KEYS.has(key)) return true;
     if (
-      expressionHasCredentialPayload(sourceCode, property.value as ESTree.Expression, seen, false)
+      expressionHasCredentialPayload(
+        sourceCode,
+        property.value as ESTree.Expression,
+        new Set(seen),
+        allowIssuanceCall,
+        allowIdentifierName
+      )
     ) {
       return true;
     }
@@ -151,14 +180,21 @@ function expressionHasCredentialPayload(
   sourceCode: SourceCode,
   expression: ESTree.Expression,
   seen: Set<object>,
-  allowIssuanceCall: boolean
+  allowIssuanceCall: boolean,
+  allowIdentifierName: boolean
 ): boolean {
   const target = unwrap(expression);
   if (seen.has(target)) return false;
   seen.add(target);
   switch (target.type) {
     case 'ObjectExpression':
-      return objectHasCredentialKey(sourceCode, target, seen);
+      return objectHasCredentialKey(
+        sourceCode,
+        target,
+        seen,
+        allowIssuanceCall,
+        allowIdentifierName
+      );
     case 'ArrayExpression':
       return target.elements.some(element => {
         if (element === null) return false;
@@ -166,31 +202,97 @@ function expressionHasCredentialPayload(
           return expressionHasCredentialPayload(
             sourceCode,
             element.argument,
-            seen,
-            allowIssuanceCall
+            new Set(seen),
+            allowIssuanceCall,
+            allowIdentifierName
           );
         }
-        return expressionHasCredentialPayload(sourceCode, element, seen, allowIssuanceCall);
+        return expressionHasCredentialPayload(
+          sourceCode,
+          element,
+          new Set(seen),
+          allowIssuanceCall,
+          allowIdentifierName
+        );
       });
     case 'Identifier': {
       const variable = resolveVariable(sourceCode, target);
-      if (variable === null || !hasAnalyzableLocalDefinition(variable)) return false;
-      return variableInitializers(variable).some(initializer =>
-        expressionHasCredentialPayload(sourceCode, initializer, seen, allowIssuanceCall)
+      if (variable !== null && hasAnalyzableLocalDefinition(variable)) {
+        if (
+          variableInitializers(variable).some(initializer =>
+            expressionHasCredentialPayload(
+              sourceCode,
+              initializer,
+              new Set(seen),
+              allowIssuanceCall,
+              allowIdentifierName
+            )
+          )
+        ) {
+          return true;
+        }
+      }
+      return allowIdentifierName && CREDENTIAL_KEYS.has(target.name);
+    }
+    case 'MemberExpression': {
+      const propertyName = memberPropertyName(target);
+      if (
+        propertyName !== null &&
+        CREDENTIAL_KEYS.has(propertyName) &&
+        !AMBIGUOUS_MEMBER_KEYS.has(propertyName)
+      ) {
+        return true;
+      }
+      return expressionHasCredentialPayload(
+        sourceCode,
+        target.object as ESTree.Expression,
+        new Set(seen),
+        allowIssuanceCall,
+        false
       );
     }
     case 'ConditionalExpression':
       return (
-        expressionHasCredentialPayload(sourceCode, target.consequent, seen, allowIssuanceCall) ||
-        expressionHasCredentialPayload(sourceCode, target.alternate, seen, allowIssuanceCall)
+        expressionHasCredentialPayload(
+          sourceCode,
+          target.consequent,
+          new Set(seen),
+          allowIssuanceCall,
+          allowIdentifierName
+        ) ||
+        expressionHasCredentialPayload(
+          sourceCode,
+          target.alternate,
+          new Set(seen),
+          allowIssuanceCall,
+          allowIdentifierName
+        )
       );
     case 'LogicalExpression':
       return (
-        expressionHasCredentialPayload(sourceCode, target.left, seen, allowIssuanceCall) ||
-        expressionHasCredentialPayload(sourceCode, target.right, seen, allowIssuanceCall)
+        expressionHasCredentialPayload(
+          sourceCode,
+          target.left,
+          new Set(seen),
+          allowIssuanceCall,
+          allowIdentifierName
+        ) ||
+        expressionHasCredentialPayload(
+          sourceCode,
+          target.right,
+          new Set(seen),
+          allowIssuanceCall,
+          allowIdentifierName
+        )
       );
     case 'AwaitExpression':
-      return expressionHasCredentialPayload(sourceCode, target.argument, seen, allowIssuanceCall);
+      return expressionHasCredentialPayload(
+        sourceCode,
+        target.argument,
+        new Set(seen),
+        allowIssuanceCall,
+        allowIdentifierName
+      );
     case 'CallExpression':
       return allowIssuanceCall && isCredentialIssuanceCall(target);
     default:
@@ -214,10 +316,11 @@ function stringLiteralValue(
       return null;
     }
     seen.add(variable);
-    const values = variableInitializers(variable)
-      .map(initializer => stringLiteralValue(sourceCode, initializer, seen))
+    const initializers = variableInitializers(variable);
+    const values = initializers
+      .map(initializer => stringLiteralValue(sourceCode, initializer, new Set(seen)))
       .filter((value): value is string => value !== null);
-    if (values.length === variableInitializers(variable).length && values.length > 0) {
+    if (values.length === initializers.length && values.length > 0) {
       return values[0] ?? null;
     }
   }
@@ -298,7 +401,11 @@ function headersInitHasNoStore(
           continue;
         }
         if (property.type !== 'Property') continue;
-        const name = propertyKeyName(property);
+        const name = propertyKeyName(sourceCode, property, seen);
+        if (property.computed && name === null) {
+          current = false;
+          continue;
+        }
         if (name === null || !isCacheControlName(name)) continue;
         current = headerValueProvidesNoStore(
           sourceCode,
@@ -402,7 +509,11 @@ function optionsHasNoStoreHeaders(
           continue;
         }
         if (property.type !== 'Property') continue;
-        const name = propertyKeyName(property);
+        const name = propertyKeyName(sourceCode, property, seen);
+        if (property.computed && name === null) {
+          current = false;
+          continue;
+        }
         if (name !== 'headers') continue;
         current = headersInitHasNoStore(
           sourceCode,
@@ -467,7 +578,7 @@ export const requireNoStoreOnCredentialsRule = defineRule({
         const { sourceCode } = context;
         const payload = node.arguments[0];
         if (payload === undefined || payload.type === 'SpreadElement') return;
-        if (!expressionHasCredentialPayload(sourceCode, payload, new Set(), true)) return;
+        if (!expressionHasCredentialPayload(sourceCode, payload, new Set(), true, true)) return;
         const options = node.arguments[1];
         if (
           options !== undefined &&

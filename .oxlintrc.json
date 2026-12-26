@@ -531,9 +531,14 @@
     {
       // Credential-returning JSON API responses must carry Cache-Control: no-store
       // so browsers and intermediaries never cache issued secrets. Tests and
-      // fixtures exercise invalid payload shapes and stay outside this rule.
+      // fixtures exercise invalid payload shapes, and end-of-life product routes
+      // stay outside this rule because repository tooling may not edit them.
       "files": ["apps/web/src/app/api/**/route.ts", "apps/ai-gateway/src/app/api/**/route.ts"],
       "excludeFiles": [
+        "apps/web/src/app/api/kilo-chat/event-token/route.ts",
+        "apps/web/src/app/api/kilo-chat/token/route.ts",
+        "apps/web/src/app/api/kiloclaw/access-code/route.ts",
+        "apps/web/src/app/api/shell-security/analyze/route.ts",
         "**/*.test.ts",
         "**/__tests__/**/*.ts",
         "**/test/**/*.ts",

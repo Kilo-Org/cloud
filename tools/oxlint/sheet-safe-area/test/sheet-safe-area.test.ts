@@ -71,7 +71,7 @@ test('reports scrollables in full-window sheets without bottom inset handling', 
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 6);
+  assert.equal(expected.length, 27);
   assert.equal(exitCode, 1);
 });
 

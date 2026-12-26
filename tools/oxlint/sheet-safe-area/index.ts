@@ -2,9 +2,23 @@ import { defineRule, eslintCompatPlugin } from '@oxlint/plugins';
 import type { ESTree, SourceCode, Variable } from '@oxlint/plugins';
 
 const FULL_WINDOW_SNAP_POINT = '100%';
+const ARITHMETIC_BINARY_OPERATORS = new Set(['+', '-', '*', '/', '%', '**']);
+const RENDER_ARRAY_METHODS = new Set(['flatMap', 'map']);
 const SAFE_AREA_HOOKS = new Set(['useSafeAreaInsets', 'useScreenInsets']);
 const DETAIL_BOTTOM_PADDING_HOOKS = new Set(['useDetailScreenBottomPadding']);
 const SHEET_COMPONENTS = new Set(['Sheet', 'SessionPageSheet']);
+const NON_LAYOUT_ATTRIBUTE_NAMES = new Set([
+  'hitSlop',
+  'id',
+  'key',
+  'nativeID',
+  'ref',
+  'role',
+  'testID',
+]);
+const NON_LAYOUT_ATTRIBUTE_PREFIXES = ['accessibility', 'aria-', 'importantForAccessibility'];
+const LAYOUT_NAME_PATTERN =
+  /(?:style|inset|bottom|padding|margin|height|spacer|clearance|footer|header|content|children|render)/i;
 const SCROLLABLE_COMPONENTS = new Set([
   'FlashList',
   'FlatList',
@@ -19,6 +33,26 @@ type AnyNode = {
   readonly parent?: unknown;
   readonly [key: string]: unknown;
 };
+
+type BottomBindingKind = 'insets' | 'bottom' | null;
+
+type AnalysisContext = {
+  readonly sourceCode: SourceCode;
+  readonly scrollables: AnyNode[];
+  readonly scrollableSet: Set<AnyNode>;
+  readonly visited: Map<AnyNode, boolean>;
+  readonly visitingFunctions: Set<AnyNode>;
+  readonly bindingKinds: Map<Variable, BottomBindingKind>;
+  readonly bindingsInProgress: Set<Variable>;
+  handled: boolean;
+};
+
+function beginVisit(context: AnalysisContext, node: AnyNode, layout: boolean): boolean {
+  const previous = context.visited.get(node);
+  if (previous === true || (previous === false && !layout)) return false;
+  context.visited.set(node, previous === true || layout);
+  return true;
+}
 
 function isAstNode(value: unknown): value is AnyNode {
   return (
@@ -61,23 +95,53 @@ function unwrapExpression(expression: ESTree.Expression): ESTree.Expression {
   }
 }
 
-function resolveVariable(
+function unwrapNode(node: AnyNode): AnyNode {
+  return unwrapExpression(node as unknown as ESTree.Expression) as unknown as AnyNode;
+}
+
+function resolveVariableByName(
   sourceCode: SourceCode,
-  identifier: ESTree.IdentifierReference
+  node: AnyNode,
+  name: string
 ): Variable | null {
-  let scope = sourceCode.getScope(identifier);
+  let scope = sourceCode.getScope(node as unknown as ESTree.Node);
   while (scope !== null) {
-    const variable = scope.set.get(identifier.name);
+    const variable = scope.set.get(name);
     if (variable !== undefined) return variable;
     scope = scope.upper;
   }
   return null;
 }
 
+function resolveIdentifierVariable(sourceCode: SourceCode, node: AnyNode): Variable | null {
+  return typeof node.name === 'string' ? resolveVariableByName(sourceCode, node, node.name) : null;
+}
+
+function variableDeclarator(variable: Variable): AnyNode | null {
+  if (variable.defs.length !== 1) return null;
+  const [definition] = variable.defs;
+  if (definition.type !== 'Variable' || !isAstNode(definition.node)) return null;
+  const declarator = definition.node;
+  if (declarator.type !== 'VariableDeclarator') return null;
+  const id = declarator.id;
+  if (!isAstNode(id) || id.type !== 'Identifier' || id.name !== variable.name) return null;
+  return declarator;
+}
+
+function isStableConstVariable(variable: Variable, declarator: AnyNode): boolean {
+  const parent = declarator.parent;
+  return (
+    isAstNode(parent) &&
+    parent.type === 'VariableDeclaration' &&
+    parent.kind === 'const' &&
+    variable.references.every(reference => reference.init || !reference.isWrite())
+  );
+}
+
 function resolveStaticStringArray(
   expression: ESTree.Expression,
   sourceCode: SourceCode,
-  seen: ReadonlySet<string> = new Set()
+  seenVariables: ReadonlySet<Variable> = new Set()
 ): string[] | null {
   const target = unwrapExpression(expression);
   if (target.type === 'ArrayExpression') {
@@ -91,18 +155,25 @@ function resolveStaticStringArray(
     return values;
   }
   if (target.type !== 'Identifier') return null;
-  if (seen.has(target.name)) return null;
-  const nextSeen = new Set(seen);
-  nextSeen.add(target.name);
-  const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
-  if (variable === null) return null;
-  for (const definition of variable.defs) {
-    const declarator = definition.node;
-    if (declarator.type !== 'VariableDeclarator') continue;
-    if (declarator.id.type !== 'Identifier') continue;
-    if (declarator.init === null) continue;
-    const resolved = resolveStaticStringArray(declarator.init, sourceCode, nextSeen);
-    if (resolved !== null) return resolved;
+  const variable = resolveIdentifierVariable(sourceCode, target as unknown as AnyNode);
+  if (variable === null || seenVariables.has(variable)) return null;
+  const declarator = variableDeclarator(variable);
+  if (declarator === null || !isStableConstVariable(variable, declarator)) return null;
+  const init = declarator.init;
+  if (!isAstNode(init)) return null;
+  const nextSeen = new Set(seenVariables);
+  nextSeen.add(variable);
+  return resolveStaticStringArray(init as unknown as ESTree.Expression, sourceCode, nextSeen);
+}
+
+function jsxNodeName(name: AnyNode): string | null {
+  if (name.type === 'JSXIdentifier') {
+    return typeof name.name === 'string' ? name.name : null;
+  }
+  if (name.type === 'JSXMemberExpression') {
+    const property = name.property;
+    if (!isAstNode(property) || property.type !== 'JSXIdentifier') return null;
+    return typeof property.name === 'string' ? property.name : null;
   }
   return null;
 }
@@ -112,13 +183,37 @@ function jsxElementName(element: AnyNode): string | null {
   if (!isAstNode(opening)) return null;
   const name = opening.name;
   if (!isAstNode(name)) return null;
-  return name.type === 'JSXIdentifier' && typeof name.name === 'string' ? name.name : null;
+  return jsxNodeName(name);
 }
 
 function jsxAttributeName(attribute: AnyNode): string | null {
   const name = attribute.name;
   if (!isAstNode(name)) return null;
   return name.type === 'JSXIdentifier' && typeof name.name === 'string' ? name.name : null;
+}
+
+function isNonLayoutAttributeName(name: string): boolean {
+  if (NON_LAYOUT_ATTRIBUTE_NAMES.has(name)) return true;
+  if (NON_LAYOUT_ATTRIBUTE_PREFIXES.some(prefix => name.startsWith(prefix))) return true;
+  return /^on[A-Z]/.test(name);
+}
+
+function isLayoutAttributeName(name: string): boolean {
+  if (isNonLayoutAttributeName(name)) return false;
+  return LAYOUT_NAME_PATTERN.test(name);
+}
+
+function objectPropertyName(property: AnyNode): string | null {
+  const key = property.key;
+  if (!isAstNode(key)) return null;
+  if (property.computed === true) {
+    return key.type === 'Literal' && typeof key.value === 'string' ? key.value : null;
+  }
+  return key.type === 'Identifier' && typeof key.name === 'string' ? key.name : null;
+}
+
+function isLayoutPropertyName(name: string | null): boolean {
+  return name !== null && LAYOUT_NAME_PATTERN.test(name);
 }
 
 function isFullWindowSheet(element: AnyNode, sourceCode: SourceCode): boolean {
@@ -145,28 +240,6 @@ function isFullWindowSheet(element: AnyNode, sourceCode: SourceCode): boolean {
   return false;
 }
 
-function scrollablesInSheet(sheet: AnyNode): AnyNode[] {
-  const scrollables: AnyNode[] = [];
-  const walk = (node: AnyNode): void => {
-    if (node.type === 'JSXElement') {
-      const name = jsxElementName(node);
-      if (name !== null && SHEET_COMPONENTS.has(name)) return;
-      if (name !== null && SCROLLABLE_COMPONENTS.has(name)) {
-        const opening = node.openingElement;
-        if (isAstNode(opening)) scrollables.push(opening);
-      }
-    }
-    forEachChild(node, walk);
-  };
-  const children = sheet.children;
-  if (Array.isArray(children)) {
-    for (const child of children) {
-      if (isAstNode(child)) walk(child);
-    }
-  }
-  return scrollables;
-}
-
 function isFunctionNode(node: AnyNode): boolean {
   return (
     node.type === 'FunctionDeclaration' ||
@@ -175,39 +248,43 @@ function isFunctionNode(node: AnyNode): boolean {
   );
 }
 
-function componentName(fn: AnyNode): string | null {
-  const id = fn.id;
-  if (isAstNode(id) && id.type === 'Identifier' && typeof id.name === 'string') return id.name;
-  const parent = fn.parent;
-  if (!isAstNode(parent)) return null;
-  if (
-    parent.type === 'VariableDeclarator' &&
-    isAstNode(parent.id) &&
-    parent.id.type === 'Identifier' &&
-    typeof parent.id.name === 'string'
-  ) {
-    return parent.id.name;
-  }
-  if (parent.type === 'Property' && isAstNode(parent.key)) {
-    const key = parent.key;
-    if (key.type === 'Identifier' && typeof key.name === 'string') return key.name;
-    if (key.type === 'Literal' && typeof key.value === 'string') return key.value;
+function localFunctionNode(
+  sourceCode: SourceCode,
+  identifier: AnyNode,
+  name: string
+): AnyNode | null {
+  const variable = resolveVariableByName(sourceCode, identifier, name);
+  if (variable === null) return null;
+  for (const definition of variable.defs) {
+    if (!isAstNode(definition.node)) continue;
+    if (definition.type === 'FunctionName' && isFunctionNode(definition.node)) {
+      return definition.node;
+    }
+    if (
+      definition.type === 'Variable' &&
+      definition.node.type === 'VariableDeclarator' &&
+      isAstNode(definition.node.init)
+    ) {
+      const init = unwrapExpression(definition.node.init as unknown as ESTree.Expression);
+      if (isFunctionNode(init)) return init;
+    }
   }
   return null;
 }
 
-function findEnclosingComponent(node: AnyNode): AnyNode | null {
-  let current = isAstNode(node.parent) ? node.parent : null;
-  let fallback: AnyNode | null = null;
-  while (current !== null) {
-    if (isFunctionNode(current)) {
-      fallback ??= current;
-      const name = componentName(current);
-      if (name !== null && /^[A-Z]/u.test(name)) return current;
+function variableInitializers(variable: Variable): AnyNode[] {
+  const initializers: AnyNode[] = [];
+  for (const definition of variable.defs) {
+    if (
+      definition.type === 'Variable' &&
+      isAstNode(definition.node) &&
+      definition.node.type === 'VariableDeclarator' &&
+      isAstNode(definition.node.init)
+    ) {
+      initializers.push(definition.node.init);
     }
-    current = isAstNode(current.parent) ? current.parent : null;
   }
-  return fallback;
+  return initializers;
 }
 
 function calleeName(call: AnyNode): string | null {
@@ -228,104 +305,657 @@ function propertyName(member: AnyNode): string | null {
   return property.type === 'Identifier' && typeof property.name === 'string' ? property.name : null;
 }
 
-function isBottomMemberOf(node: AnyNode, insetVariables: ReadonlySet<string>): boolean {
-  if (node.type !== 'MemberExpression' || propertyName(node) !== 'bottom') return false;
-  const object = node.object;
-  return (
-    isAstNode(object) &&
-    object.type === 'Identifier' &&
-    typeof object.name === 'string' &&
-    insetVariables.has(object.name)
-  );
+function isSafeAreaHookCall(node: AnyNode): boolean {
+  if (node.type !== 'CallExpression') return false;
+  const name = calleeName(node);
+  return name !== null && SAFE_AREA_HOOKS.has(name);
+}
+
+function isDetailBottomPaddingHookCall(node: AnyNode): boolean {
+  if (node.type !== 'CallExpression') return false;
+  const name = calleeName(node);
+  return name !== null && DETAIL_BOTTOM_PADDING_HOOKS.has(name);
 }
 
 function isBottomOfSafeAreaHook(node: AnyNode): boolean {
   if (node.type !== 'MemberExpression' || propertyName(node) !== 'bottom') return false;
   const object = node.object;
-  if (!isAstNode(object) || object.type !== 'CallExpression') return false;
-  const name = calleeName(object);
-  return name !== null && SAFE_AREA_HOOKS.has(name);
+  return isAstNode(object) && isSafeAreaHookCall(object);
 }
 
-function objectPatternHasBottom(pattern: AnyNode): boolean {
-  if (pattern.type !== 'ObjectPattern' || !Array.isArray(pattern.properties)) return false;
+function objectPatternBindsName(pattern: AnyNode, name: string): boolean {
+  if (!Array.isArray(pattern.properties)) return false;
   return pattern.properties.some(property => {
     if (!isAstNode(property) || property.type !== 'Property') return false;
     const key = property.key;
     if (!isAstNode(key)) return false;
-    return (
+    const isBottomKey =
       (key.type === 'Identifier' && key.name === 'bottom') ||
-      (key.type === 'Literal' && key.value === 'bottom')
-    );
+      (key.type === 'Literal' && key.value === 'bottom');
+    if (!isBottomKey) return false;
+    const value = property.value;
+    if (!isAstNode(value)) return false;
+    if (value.type === 'Identifier') return value.name === name;
+    if (value.type === 'AssignmentPattern') {
+      const left = value.left;
+      return isAstNode(left) && left.type === 'Identifier' && left.name === name;
+    }
+    return false;
   });
 }
 
-function hasBottomSafeAreaHandling(component: AnyNode): boolean {
-  const insetVariables = new Set<string>();
-  let handled = false;
-
-  const visitTopLevel = (node: AnyNode): void => {
-    if (handled) return;
-    if (node !== component && isFunctionNode(node)) return;
-
-    if (node.type === 'VariableDeclarator') {
-      const init = node.init;
-      const id = node.id;
-      if (isAstNode(init) && isAstNode(id)) {
-        if (init.type === 'CallExpression') {
-          const name = calleeName(init);
-          if (name !== null && DETAIL_BOTTOM_PADDING_HOOKS.has(name)) {
-            handled = true;
-          } else if (name !== null && SAFE_AREA_HOOKS.has(name)) {
-            if (id.type === 'Identifier' && typeof id.name === 'string') {
-              insetVariables.add(id.name);
-            } else if (objectPatternHasBottom(id)) {
-              handled = true;
-            }
-          }
-        } else if (
-          init.type === 'Identifier' &&
-          typeof init.name === 'string' &&
-          insetVariables.has(init.name) &&
-          objectPatternHasBottom(id)
-        ) {
-          handled = true;
-        }
-      }
+function isReferenceIdentifier(node: AnyNode): boolean {
+  if (node.type !== 'Identifier') return false;
+  const parent = node.parent;
+  if (!isAstNode(parent)) return true;
+  switch (parent.type) {
+    case 'MemberExpression':
+      return parent.computed === true || parent.property !== node;
+    case 'Property': {
+      if (parent.computed === true || parent.key !== node) return true;
+      if (parent.shorthand !== true) return false;
+      const grandparent = parent.parent;
+      return !(isAstNode(grandparent) && grandparent.type === 'ObjectPattern');
     }
+    case 'JSXAttribute':
+      return parent.name !== node;
+    case 'VariableDeclarator':
+      return parent.id !== node;
+    case 'FunctionDeclaration':
+    case 'FunctionExpression':
+    case 'ClassDeclaration':
+    case 'ClassExpression':
+      return parent.id !== node;
+    case 'LabeledStatement':
+    case 'BreakStatement':
+    case 'ContinueStatement':
+      return false;
+    default:
+      return true;
+  }
+}
 
-    if (node.type === 'CallExpression') {
-      const name = calleeName(node);
-      if (name !== null && DETAIL_BOTTOM_PADDING_HOOKS.has(name)) {
-        handled = true;
+function bindingKind(context: AnalysisContext, variable: Variable): BottomBindingKind {
+  const cached = context.bindingKinds.get(variable);
+  if (cached !== undefined) return cached;
+  if (context.bindingsInProgress.has(variable)) return null;
+  context.bindingsInProgress.add(variable);
+  let insetsKind = false;
+  let bottomKind = false;
+  for (const definition of variable.defs) {
+    if (definition.type !== 'Variable' || !isAstNode(definition.node)) continue;
+    const declarator = definition.node;
+    if (declarator.type !== 'VariableDeclarator' || !isAstNode(declarator.id)) continue;
+    const init = declarator.init;
+    if (!isAstNode(init)) continue;
+    const id = declarator.id;
+    if (id.type === 'Identifier') {
+      if (typeof id.name === 'string' && id.name !== variable.name) continue;
+      const kind = expressionBindingKind(context, init as unknown as ESTree.Expression);
+      if (kind === 'bottom') {
+        bottomKind = true;
+        break;
       }
+      if (kind === 'insets') insetsKind = true;
+      continue;
     }
-
     if (
-      node.type === 'MemberExpression' &&
-      (isBottomMemberOf(node, insetVariables) || isBottomOfSafeAreaHook(node))
+      id.type === 'ObjectPattern' &&
+      typeof variable.name === 'string' &&
+      objectPatternBindsName(id, variable.name) &&
+      expressionBindingKind(context, init as unknown as ESTree.Expression) === 'insets'
     ) {
-      handled = true;
+      bottomKind = true;
+      break;
     }
+  }
+  context.bindingsInProgress.delete(variable);
+  const kind: BottomBindingKind = bottomKind ? 'bottom' : insetsKind ? 'insets' : null;
+  context.bindingKinds.set(variable, kind);
+  return kind;
+}
 
-    forEachChild(node, visitTopLevel);
-  };
+function isMathValueCall(node: AnyNode): boolean {
+  if (node.type !== 'CallExpression') return false;
+  const callee = node.callee;
+  if (!isAstNode(callee) || callee.type !== 'MemberExpression') return false;
+  const object = callee.object;
+  return isAstNode(object) && object.type === 'Identifier' && object.name === 'Math';
+}
 
-  visitTopLevel(component);
-  if (handled) return true;
-  if (insetVariables.size === 0) return false;
+function isBottomDerived(context: AnalysisContext, node: AnyNode): boolean {
+  const target = unwrapNode(node);
+  switch (target.type) {
+    case 'CallExpression': {
+      if (isDetailBottomPaddingHookCall(target)) return true;
+      if (!isMathValueCall(target) || !Array.isArray(target.arguments)) return false;
+      return target.arguments.some(argument => {
+        if (!isAstNode(argument)) return false;
+        const raw = argument.type === 'SpreadElement' ? argument.argument : argument;
+        if (!isAstNode(raw)) return false;
+        return isBottomDerived(context, raw);
+      });
+    }
+    case 'MemberExpression': {
+      if (propertyName(target) !== 'bottom') return false;
+      if (isBottomOfSafeAreaHook(target)) return true;
+      const object = target.object;
+      if (!isAstNode(object)) return false;
+      const unwrapped = unwrapNode(object);
+      if (unwrapped.type !== 'Identifier') return false;
+      const variable = resolveIdentifierVariable(context.sourceCode, unwrapped);
+      return variable !== null && bindingKind(context, variable) === 'insets';
+    }
+    case 'Identifier': {
+      if (!isReferenceIdentifier(target)) return false;
+      const variable = resolveIdentifierVariable(context.sourceCode, target);
+      return variable !== null && bindingKind(context, variable) === 'bottom';
+    }
+    case 'UnaryExpression': {
+      if (target.operator !== '+' && target.operator !== '-') return false;
+      return isAstNode(target.argument) && isBottomDerived(context, target.argument);
+    }
+    case 'BinaryExpression': {
+      if (!ARITHMETIC_BINARY_OPERATORS.has(String(target.operator))) return false;
+      return (
+        (isAstNode(target.left) && isBottomDerived(context, target.left)) ||
+        (isAstNode(target.right) && isBottomDerived(context, target.right))
+      );
+    }
+    case 'ConditionalExpression':
+      return (
+        (isAstNode(target.consequent) && isBottomDerived(context, target.consequent)) ||
+        (isAstNode(target.alternate) && isBottomDerived(context, target.alternate))
+      );
+    case 'LogicalExpression': {
+      if (target.operator === '&&') {
+        return isAstNode(target.right) && isBottomDerived(context, target.right);
+      }
+      return (
+        (isAstNode(target.left) && isBottomDerived(context, target.left)) ||
+        (isAstNode(target.right) && isBottomDerived(context, target.right))
+      );
+    }
+    case 'SequenceExpression': {
+      if (!Array.isArray(target.expressions) || target.expressions.length === 0) return false;
+      const last = target.expressions[target.expressions.length - 1];
+      return isAstNode(last) && isBottomDerived(context, last);
+    }
+    default:
+      return false;
+  }
+}
 
-  let foundBottomAccess = false;
-  const visitAll = (node: AnyNode): void => {
-    if (foundBottomAccess) return;
-    if (isBottomMemberOf(node, insetVariables)) {
-      foundBottomAccess = true;
+function expressionBindingKind(
+  context: AnalysisContext,
+  expression: ESTree.Expression
+): BottomBindingKind {
+  const target = unwrapExpression(expression);
+  if (isSafeAreaHookCall(target as unknown as AnyNode)) return 'insets';
+  if (target.type === 'Identifier') {
+    const variable = resolveIdentifierVariable(context.sourceCode, target as unknown as AnyNode);
+    return variable === null ? null : bindingKind(context, variable);
+  }
+  return isBottomDerived(context, target as unknown as AnyNode) ? 'bottom' : null;
+}
+
+function returnedExpressions(body: AnyNode): AnyNode[] {
+  const returns: AnyNode[] = [];
+  const walk = (node: AnyNode): void => {
+    if (isFunctionNode(node)) return;
+    if (node.type === 'ReturnStatement') {
+      if (isAstNode(node.argument)) returns.push(node.argument);
       return;
     }
-    forEachChild(node, visitAll);
+    forEachChild(node, walk);
   };
-  visitAll(component);
-  return foundBottomAccess;
+  forEachChild(body, walk);
+  return returns;
+}
+
+function functionResultExpressions(fn: AnyNode): AnyNode[] {
+  const body = fn.body;
+  if (!isAstNode(body)) return [];
+  if (body.type !== 'BlockStatement') return [body];
+  return returnedExpressions(body);
+}
+
+function expressionMayRenderJsx(
+  context: AnalysisContext,
+  node: AnyNode,
+  seen: Set<AnyNode> = new Set()
+): boolean {
+  const target = unwrapNode(node);
+  if (seen.has(target)) return false;
+  seen.add(target);
+  switch (target.type) {
+    case 'JSXElement':
+    case 'JSXFragment':
+      return true;
+    case 'FunctionDeclaration':
+    case 'FunctionExpression':
+    case 'ArrowFunctionExpression':
+      return functionResultExpressions(target).some(result =>
+        expressionMayRenderJsx(context, result, seen)
+      );
+    case 'ConditionalExpression':
+      return (
+        (isAstNode(target.consequent) &&
+          expressionMayRenderJsx(context, target.consequent, seen)) ||
+        (isAstNode(target.alternate) && expressionMayRenderJsx(context, target.alternate, seen))
+      );
+    case 'LogicalExpression': {
+      if (target.operator === '&&') {
+        return isAstNode(target.right) && expressionMayRenderJsx(context, target.right, seen);
+      }
+      return (
+        (isAstNode(target.left) && expressionMayRenderJsx(context, target.left, seen)) ||
+        (isAstNode(target.right) && expressionMayRenderJsx(context, target.right, seen))
+      );
+    }
+    case 'ArrayExpression': {
+      if (!Array.isArray(target.elements)) return false;
+      return target.elements.some(element => {
+        if (!isAstNode(element)) return false;
+        const raw = element.type === 'SpreadElement' ? element.argument : element;
+        return isAstNode(raw) && expressionMayRenderJsx(context, raw, seen);
+      });
+    }
+    case 'SequenceExpression': {
+      if (!Array.isArray(target.expressions) || target.expressions.length === 0) return false;
+      const last = target.expressions[target.expressions.length - 1];
+      return isAstNode(last) && expressionMayRenderJsx(context, last, seen);
+    }
+    case 'Identifier': {
+      if (!isReferenceIdentifier(target)) return false;
+      const variable = resolveIdentifierVariable(context.sourceCode, target);
+      if (variable === null) return false;
+      return variableInitializers(variable).some(init =>
+        expressionMayRenderJsx(context, init, seen)
+      );
+    }
+    case 'CallExpression': {
+      const callee = target.callee;
+      if (!isAstNode(callee)) return false;
+      const unwrappedCallee = unwrapNode(callee);
+      if (unwrappedCallee.type === 'Identifier' && typeof unwrappedCallee.name === 'string') {
+        const fn = localFunctionNode(context.sourceCode, unwrappedCallee, unwrappedCallee.name);
+        if (
+          fn !== null &&
+          functionResultExpressions(fn).some(result =>
+            expressionMayRenderJsx(context, result, seen)
+          )
+        ) {
+          return true;
+        }
+      }
+      if (unwrappedCallee.type === 'MemberExpression') {
+        const method = propertyName(unwrappedCallee);
+        const object = unwrappedCallee.object;
+        if (
+          method === 'createElement' &&
+          isAstNode(object) &&
+          object.type === 'Identifier' &&
+          object.name === 'React'
+        ) {
+          return true;
+        }
+        if (method !== null && RENDER_ARRAY_METHODS.has(method)) {
+          return Array.isArray(target.arguments)
+            ? target.arguments.some(argument => {
+                if (!isAstNode(argument)) return false;
+                const raw = argument.type === 'SpreadElement' ? argument.argument : argument;
+                return (
+                  isAstNode(raw) &&
+                  raw.type !== 'Literal' &&
+                  expressionMayRenderJsx(context, raw, seen)
+                );
+              })
+            : false;
+        }
+      }
+      return false;
+    }
+    default:
+      return false;
+  }
+}
+
+function visitFunctionResults(context: AnalysisContext, fn: AnyNode, layout: boolean): void {
+  if (context.visitingFunctions.has(fn)) return;
+  context.visitingFunctions.add(fn);
+  for (const result of functionResultExpressions(fn)) {
+    visitValueExpression(context, result, layout);
+  }
+  context.visitingFunctions.delete(fn);
+}
+
+function visitCallbackFunction(context: AnalysisContext, fn: AnyNode, layout: boolean): void {
+  if (context.visitingFunctions.has(fn)) return;
+  context.visitingFunctions.add(fn);
+  for (const result of functionResultExpressions(fn)) {
+    if (!expressionMayRenderJsx(context, result)) continue;
+    visitValueExpression(context, result, layout);
+  }
+  context.visitingFunctions.delete(fn);
+}
+
+function visitRenderCallArguments(context: AnalysisContext, call: AnyNode, layout: boolean): void {
+  if (!Array.isArray(call.arguments)) return;
+  for (const argument of call.arguments) {
+    if (!isAstNode(argument)) continue;
+    const raw = argument.type === 'SpreadElement' ? argument.argument : argument;
+    if (!isAstNode(raw)) continue;
+    if (isFunctionNode(raw)) {
+      visitCallbackFunction(context, raw, layout);
+      continue;
+    }
+    const value = unwrapNode(raw);
+    if (
+      value.type === 'JSXElement' ||
+      value.type === 'JSXFragment' ||
+      value.type === 'ObjectExpression' ||
+      value.type === 'ArrayExpression' ||
+      value.type === 'Identifier'
+    ) {
+      visitValueExpression(context, raw, layout);
+    }
+  }
+}
+
+function recordScrollable(context: AnalysisContext, opening: AnyNode): void {
+  if (context.scrollableSet.has(opening)) return;
+  context.scrollableSet.add(opening);
+  context.scrollables.push(opening);
+}
+
+function visitFragment(context: AnalysisContext, node: AnyNode): void {
+  if (!Array.isArray(node.children)) return;
+  for (const child of node.children) {
+    if (isAstNode(child)) visitRendered(context, child);
+  }
+}
+
+function visitAttributeValue(context: AnalysisContext, value: AnyNode, layout: boolean): void {
+  if (value.type === 'JSXExpressionContainer') {
+    if (isAstNode(value.expression)) visitValueExpression(context, value.expression, layout);
+    return;
+  }
+  if (value.type === 'JSXElement' || value.type === 'JSXFragment') {
+    visitRendered(context, value);
+  }
+}
+
+function visitJsxElement(context: AnalysisContext, element: AnyNode): void {
+  const opening = element.openingElement;
+  if (!isAstNode(opening)) return;
+  const nameNode = opening.name;
+  const name = isAstNode(nameNode) ? jsxNodeName(nameNode) : null;
+  // A nested sheet owns its own bottom clearance; do not attribute its
+  // scrollables or inset handling to the enclosing sheet.
+  if (name !== null && SHEET_COMPONENTS.has(name)) return;
+  if (name !== null && SCROLLABLE_COMPONENTS.has(name)) {
+    recordScrollable(context, opening);
+  }
+  if (
+    isAstNode(nameNode) &&
+    nameNode.type === 'JSXIdentifier' &&
+    typeof nameNode.name === 'string' &&
+    name !== null &&
+    !SCROLLABLE_COMPONENTS.has(name) &&
+    !SHEET_COMPONENTS.has(name)
+  ) {
+    const fn = localFunctionNode(context.sourceCode, nameNode, nameNode.name);
+    if (fn !== null) visitFunctionResults(context, fn, true);
+  }
+  if (Array.isArray(opening.attributes)) {
+    for (const attribute of opening.attributes) {
+      if (!isAstNode(attribute)) continue;
+      if (attribute.type === 'JSXAttribute') {
+        const attributeName = jsxAttributeName(attribute);
+        // Event handlers, accessibility metadata, test IDs, and other
+        // non-layout props never clear the bottom of the sheet.
+        if (attributeName === null || !isLayoutAttributeName(attributeName)) continue;
+        if (isAstNode(attribute.value)) visitAttributeValue(context, attribute.value, true);
+      } else if (attribute.type === 'JSXSpreadAttribute') {
+        if (isAstNode(attribute.argument)) visitValueExpression(context, attribute.argument, false);
+      }
+    }
+  }
+  if (Array.isArray(element.children)) {
+    for (const child of element.children) {
+      if (isAstNode(child)) visitRendered(context, child);
+    }
+  }
+}
+
+function initializerMayContribute(context: AnalysisContext, node: AnyNode): boolean {
+  const target = unwrapNode(node);
+  switch (target.type) {
+    case 'JSXElement':
+    case 'JSXFragment':
+    case 'ObjectExpression':
+    case 'ArrayExpression':
+    case 'ConditionalExpression':
+    case 'LogicalExpression':
+    case 'SequenceExpression':
+    case 'Identifier':
+    case 'TemplateLiteral':
+      return true;
+    case 'FunctionDeclaration':
+    case 'FunctionExpression':
+    case 'ArrowFunctionExpression':
+      return expressionMayRenderJsx(context, target);
+    case 'CallExpression':
+      return true;
+    default:
+      return false;
+  }
+}
+
+function visitValueExpression(context: AnalysisContext, node: AnyNode, layout = false): void {
+  const effectiveLayout = layout || node.type === 'JSXElement' || node.type === 'JSXFragment';
+  if (!beginVisit(context, node, effectiveLayout)) return;
+
+  if (effectiveLayout && isBottomDerived(context, node)) {
+    context.handled = true;
+    return;
+  }
+
+  switch (node.type) {
+    case 'JSXElement':
+      visitJsxElement(context, node);
+      return;
+    case 'JSXFragment':
+      visitFragment(context, node);
+      return;
+    case 'JSXExpressionContainer':
+      if (isAstNode(node.expression)) visitValueExpression(context, node.expression, layout);
+      return;
+    case 'ParenthesizedExpression':
+    case 'ChainExpression':
+    case 'TSAsExpression':
+    case 'TSTypeAssertion':
+    case 'TSNonNullExpression':
+    case 'TSSatisfiesExpression':
+      if (isAstNode(node.expression)) visitValueExpression(context, node.expression, layout);
+      return;
+    case 'FunctionDeclaration':
+    case 'FunctionExpression':
+    case 'ArrowFunctionExpression':
+      visitCallbackFunction(context, node, layout);
+      return;
+    case 'ConditionalExpression':
+      if (isAstNode(node.consequent)) visitValueExpression(context, node.consequent, layout);
+      if (isAstNode(node.alternate)) visitValueExpression(context, node.alternate, layout);
+      return;
+    case 'LogicalExpression':
+      if (node.operator === '&&') {
+        if (isAstNode(node.right)) visitValueExpression(context, node.right, layout);
+        return;
+      }
+      if (isAstNode(node.left)) visitValueExpression(context, node.left, layout);
+      if (isAstNode(node.right)) visitValueExpression(context, node.right, layout);
+      return;
+    case 'BinaryExpression':
+      if (!ARITHMETIC_BINARY_OPERATORS.has(String(node.operator))) return;
+      if (isAstNode(node.left)) visitValueExpression(context, node.left, layout);
+      if (isAstNode(node.right)) visitValueExpression(context, node.right, layout);
+      return;
+    case 'UnaryExpression':
+      // Non-derived unary expressions (for example `!inset`) are boolean
+      // guards, not bottom clearance.
+      return;
+    case 'SequenceExpression': {
+      if (!Array.isArray(node.expressions) || node.expressions.length === 0) return;
+      const last = node.expressions[node.expressions.length - 1];
+      if (isAstNode(last)) visitValueExpression(context, last, layout);
+      return;
+    }
+    case 'ObjectExpression': {
+      if (!Array.isArray(node.properties)) return;
+      for (const property of node.properties) {
+        if (!isAstNode(property)) continue;
+        if (property.type === 'Property') {
+          const childLayout = layout || isLayoutPropertyName(objectPropertyName(property));
+          if (isAstNode(property.value)) visitValueExpression(context, property.value, childLayout);
+        } else if (property.type === 'SpreadElement') {
+          if (isAstNode(property.argument)) {
+            visitValueExpression(context, property.argument, layout);
+          }
+        }
+      }
+      return;
+    }
+    case 'ArrayExpression': {
+      if (!Array.isArray(node.elements)) return;
+      for (const element of node.elements) {
+        if (!isAstNode(element)) continue;
+        const raw = element.type === 'SpreadElement' ? element.argument : element;
+        if (isAstNode(raw)) visitValueExpression(context, raw, layout);
+      }
+      return;
+    }
+    case 'TemplateLiteral': {
+      if (!Array.isArray(node.expressions)) return;
+      for (const expression of node.expressions) {
+        if (isAstNode(expression)) visitValueExpression(context, expression, layout);
+      }
+      return;
+    }
+    case 'CallExpression': {
+      const callee = node.callee;
+      if (!isAstNode(callee)) return;
+      const unwrappedCallee = unwrapNode(callee);
+      if (unwrappedCallee.type === 'Identifier' && typeof unwrappedCallee.name === 'string') {
+        const fn = localFunctionNode(context.sourceCode, unwrappedCallee, unwrappedCallee.name);
+        if (fn !== null) {
+          visitFunctionResults(context, fn, layout);
+          return;
+        }
+      }
+      if (isFunctionNode(unwrappedCallee)) {
+        visitFunctionResults(context, unwrappedCallee, layout);
+        return;
+      }
+      if (unwrappedCallee.type === 'MemberExpression') {
+        const method = propertyName(unwrappedCallee);
+        const object = unwrappedCallee.object;
+        if (
+          method === 'createElement' &&
+          isAstNode(object) &&
+          object.type === 'Identifier' &&
+          object.name === 'React'
+        ) {
+          visitRenderCallArguments(context, node, layout);
+          return;
+        }
+        if (method !== null && RENDER_ARRAY_METHODS.has(method)) {
+          visitRenderCallArguments(context, node, layout);
+          return;
+        }
+        return;
+      }
+      // Hooks and other calls: only a callback that returns JSX renders into
+      // the sheet. Dependency arrays, event handlers, and formatting calls
+      // such as String(insets.bottom) never clear the bottom edge.
+      // `useMemo` is the exception in a layout position: its callback
+      // produces the style value consumed there, so a bottom inset in its
+      // result is clearance. Other callbacks (useCallback, registration
+      // calls) must return JSX to count, even in a layout position.
+      if (!Array.isArray(node.arguments)) return;
+      const hookName =
+        unwrappedCallee.type === 'Identifier' && typeof unwrappedCallee.name === 'string'
+          ? unwrappedCallee.name
+          : null;
+      for (const argument of node.arguments) {
+        if (!isAstNode(argument)) continue;
+        const raw = argument.type === 'SpreadElement' ? argument.argument : argument;
+        if (!isAstNode(raw) || !isFunctionNode(raw)) continue;
+        if (layout && hookName === 'useMemo') {
+          visitFunctionResults(context, raw, true);
+        } else {
+          visitCallbackFunction(context, raw, layout);
+        }
+      }
+      return;
+    }
+    case 'Identifier': {
+      if (!isReferenceIdentifier(node)) return;
+      const variable = resolveIdentifierVariable(context.sourceCode, node);
+      if (variable === null || bindingKind(context, variable) !== null) return;
+      for (const init of variableInitializers(variable)) {
+        const target = unwrapNode(init);
+        if (!initializerMayContribute(context, target)) continue;
+        visitValueExpression(context, target, layout);
+      }
+      return;
+    }
+    case 'JSXText':
+    case 'JSXEmptyExpression':
+      return;
+    default:
+      return;
+  }
+}
+
+function visitRendered(context: AnalysisContext, node: AnyNode): void {
+  if (node.type === 'JSXElement') {
+    if (!beginVisit(context, node, true)) return;
+    visitJsxElement(context, node);
+    return;
+  }
+  if (node.type === 'JSXFragment') {
+    if (!beginVisit(context, node, true)) return;
+    visitFragment(context, node);
+    return;
+  }
+  if (node.type === 'JSXExpressionContainer') {
+    if (!beginVisit(context, node, false)) return;
+    if (isAstNode(node.expression)) visitValueExpression(context, node.expression, false);
+    return;
+  }
+  if (node.type === 'JSXText' || node.type === 'JSXEmptyExpression') return;
+  visitValueExpression(context, node, false);
+}
+
+function analyzeSheet(element: AnyNode, sourceCode: SourceCode): AnalysisContext {
+  const context: AnalysisContext = {
+    sourceCode,
+    scrollables: [],
+    scrollableSet: new Set(),
+    visited: new Map(),
+    visitingFunctions: new Set(),
+    bindingKinds: new Map(),
+    bindingsInProgress: new Set(),
+    handled: false,
+  };
+  if (Array.isArray(element.children)) {
+    for (const child of element.children) {
+      if (isAstNode(child)) visitRendered(context, child);
+    }
+  }
+  return context;
 }
 
 export const requireBottomInsetRule = defineRule({
@@ -333,11 +963,11 @@ export const requireBottomInsetRule = defineRule({
     type: 'problem',
     docs: {
       description:
-        'Require scrollable full-window sheets to clear the bottom safe-area inset in their component.',
+        'Require scrollable full-window sheets to clear the bottom safe-area inset in their own layout.',
     },
     messages: {
       missingBottomInset:
-        'This scrollable full-window sheet does not clear the bottom safe-area inset. Use useSafeAreaInsets().bottom, useScreenInsets().bottom, or useDetailScreenBottomPadding() in the sheet component and render a trailing spacer or content bottom padding.',
+        'This scrollable full-window sheet does not clear the bottom safe-area inset. Use useSafeAreaInsets().bottom, useScreenInsets().bottom, or useDetailScreenBottomPadding() in the sheet layout and render a trailing spacer or content bottom padding.',
     },
   },
   createOnce(context) {
@@ -347,12 +977,9 @@ export const requireBottomInsetRule = defineRule({
         const element = isAstNode(opening.parent) ? opening.parent : null;
         if (element === null || element.type !== 'JSXElement') return;
         if (!isFullWindowSheet(element, context.sourceCode)) return;
-        const scrollables = scrollablesInSheet(element);
-        if (scrollables.length === 0) return;
-        const component = findEnclosingComponent(element);
-        if (component === null) return;
-        if (hasBottomSafeAreaHandling(component)) return;
-        for (const scrollable of scrollables) {
+        const analysis = analyzeSheet(element, context.sourceCode);
+        if (analysis.scrollables.length === 0 || analysis.handled) return;
+        for (const scrollable of analysis.scrollables) {
           context.report({
             node: scrollable as unknown as ESTree.Node,
             messageId: 'missingBottomInset',

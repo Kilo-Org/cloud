@@ -108,3 +108,227 @@ export function ScrollableOutsideSheetsIsFine() {
     </View>
   );
 }
+
+export const AnonymousMemoSheetWithMap = memo(() => {
+  const insets = useSafeAreaInsets();
+  return (
+    <SessionPageSheet visible onClose={() => {}}>
+      {['a', 'b'].map(item => (
+        <View key={item}>
+          <ScrollView>
+            <Text />
+          </ScrollView>
+        </View>
+      ))}
+      <View style={{ height: insets.bottom }} />
+    </SessionPageSheet>
+  );
+});
+
+export const AnonymousForwardRefSheetWithMap = forwardRef((props, ref) => {
+  const insets = useSafeAreaInsets();
+  return (
+    <SessionPageSheet visible onClose={() => {}}>
+      {['a'].map(item => (
+        <View key={item}>
+          <Animated.ScrollView ref={ref}>
+            <Text />
+          </Animated.ScrollView>
+        </View>
+      ))}
+      <View style={{ height: insets.bottom }} />
+    </SessionPageSheet>
+  );
+});
+
+function LocalContentWithInset() {
+  const insets = useSafeAreaInsets();
+  return (
+    <View>
+      <Animated.ScrollView>
+        <Text />
+      </Animated.ScrollView>
+      <View style={{ height: insets.bottom }} />
+    </View>
+  );
+}
+
+export function SheetWithLocalHelperContent() {
+  return (
+    <SessionPageSheet visible onClose={() => {}}>
+      <LocalContentWithInset />
+    </SessionPageSheet>
+  );
+}
+
+export function SheetWithLocalRenderBody() {
+  const insets = useSafeAreaInsets();
+  const renderBody = () => (
+    <ScrollView>
+      <Text />
+    </ScrollView>
+  );
+  return (
+    <SessionPageSheet visible onClose={() => {}}>
+      {renderBody()}
+      <View style={{ height: insets.bottom }} />
+    </SessionPageSheet>
+  );
+}
+
+export function NestedSheetsEachWithOwnSpacer() {
+  const insets = useSafeAreaInsets();
+  return (
+    <SessionPageSheet visible onClose={() => {}}>
+      <ScrollView>
+        <Text />
+      </ScrollView>
+      <View style={{ height: insets.bottom }} />
+      <SessionPageSheet visible onClose={() => {}}>
+        <ScrollView>
+          <Text />
+        </ScrollView>
+        <View style={{ height: insets.bottom }} />
+      </SessionPageSheet>
+    </SessionPageSheet>
+  );
+}
+
+export function DestructuredBottomThroughDerivedValue() {
+  const { bottom } = useSafeAreaInsets();
+  const clearance = bottom + 0;
+  return (
+    <SessionPageSheet visible onClose={() => {}}>
+      <ScrollView>
+        <Text />
+      </ScrollView>
+      <View style={{ height: clearance }} />
+    </SessionPageSheet>
+  );
+}
+
+export function ReassignedSnapPointsAreNotStatic() {
+  let snapPoints = ['100%'];
+  snapPoints = ['50%'];
+  return (
+    <Sheet visible snapPoints={snapPoints} onClose={() => {}}>
+      <ScrollView>
+        <Text />
+      </ScrollView>
+    </Sheet>
+  );
+}
+
+export function SheetWithConditionalPaddingBottom() {
+  const insets = useSafeAreaInsets();
+  return (
+    <SessionPageSheet visible onClose={() => {}}>
+      <ScrollView style={insets.bottom > 0 ? { paddingBottom: insets.bottom } : undefined}>
+        <Text />
+      </ScrollView>
+    </SessionPageSheet>
+  );
+}
+
+export function SheetWithFlooredBottomInset() {
+  const insets = useSafeAreaInsets();
+  const bottomInset = Math.max(insets.bottom, 16);
+  return (
+    <SessionPageSheet visible onClose={() => {}}>
+      <ScrollView>
+        <Text />
+      </ScrollView>
+      <View style={{ height: bottomInset }} />
+    </SessionPageSheet>
+  );
+}
+
+export function SheetWithRenderPropFooterSpacer() {
+  const insets = useSafeAreaInsets();
+  return (
+    <SessionPageSheet visible onClose={() => {}}>
+      <FlatList
+        data={[]}
+        renderItem={({ item }) => (
+          <View key={item}>
+            <Text />
+          </View>
+        )}
+        ListFooterComponent={() => <View style={{ height: insets.bottom }} />}
+      />
+    </SessionPageSheet>
+  );
+}
+
+export function SheetWithConditionalRealClearance() {
+  const insets = useSafeAreaInsets();
+  const hasInset = insets.bottom > 0;
+  return (
+    <SessionPageSheet visible onClose={() => {}}>
+      <ScrollView>
+        <Text />
+      </ScrollView>
+      {hasInset ? <View style={{ height: insets.bottom }} /> : null}
+    </SessionPageSheet>
+  );
+}
+
+function localBottomInset() {
+  return useSafeAreaInsets().bottom;
+}
+
+export function SheetWithLocalBottomHelper() {
+  return (
+    <SessionPageSheet visible onClose={() => {}}>
+      <ScrollView>
+        <Text />
+      </ScrollView>
+      <View style={{ height: localBottomInset() }} />
+    </SessionPageSheet>
+  );
+}
+
+export function SheetWithMemoizedBottomStyle() {
+  const insets = useSafeAreaInsets();
+  const contentStyle = useMemo(() => ({ paddingBottom: insets.bottom }), [insets.bottom]);
+  return (
+    <SessionPageSheet visible onClose={() => {}}>
+      <ScrollView contentContainerStyle={contentStyle}>
+        <Text />
+      </ScrollView>
+    </SessionPageSheet>
+  );
+}
+
+export function DestructuredArraySnapPointIsNotStatic() {
+  const { foo } = ['100%'];
+  return (
+    <Sheet visible snapPoints={foo} onClose={() => {}}>
+      <ScrollView>
+        <Text />
+      </ScrollView>
+    </Sheet>
+  );
+}
+
+export function DestructuredTupleSnapPointIsNotStatic() {
+  const [foo] = ['100%'];
+  return (
+    <Sheet visible snapPoints={foo} onClose={() => {}}>
+      <ScrollView>
+        <Text />
+      </ScrollView>
+    </Sheet>
+  );
+}
+
+export function DestructuredAliasSnapPointIsNotStatic() {
+  const { foo } = FULL_WINDOW_SNAP_POINTS;
+  return (
+    <Sheet visible snapPoints={foo} onClose={() => {}}>
+      <ScrollView>
+        <Text />
+      </ScrollView>
+    </Sheet>
+  );
+}

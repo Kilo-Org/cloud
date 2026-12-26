@@ -2,6 +2,7 @@ import { useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, ScrollView, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
 import { SheetHeader } from '@/components/sheet-header';
@@ -105,6 +106,7 @@ function BackendSettingsContent({
   ProviderSelection) {
   const { confirm, dialog } = useConfirmDialog();
   const { t } = useTranslation();
+  const insets = useSafeAreaInsets();
   const backends = useChatBackends();
   const router = useRouter();
   const loaded = useSyncExternalStore(
@@ -267,6 +269,7 @@ function BackendSettingsContent({
           )}
         </View>
       </ScrollView>
+      <View style={{ height: insets.bottom }} className="bg-background" />
       {target !== null && (
         <SessionPageSheet visible onClose={discardDraft} onRequestDismiss={requestDismiss}>
           <SheetHeader
@@ -293,6 +296,7 @@ function BackendSettingsContent({
             />
             {formError !== null && <Text accessibilityRole="alert">{t(formError)}</Text>}
           </ScrollView>
+          <View style={{ height: insets.bottom }} className="bg-background" />
           {discardDialog}
         </SessionPageSheet>
       )}

@@ -42,6 +42,10 @@
     {
       "name": "mobile-auth-boundary",
       "specifier": "../../tools/oxlint/mobile-auth-boundary/index.ts"
+    },
+    {
+      "name": "sheet-safe-area",
+      "specifier": "../../tools/oxlint/sheet-safe-area/index.ts"
     }
   ],
   "options": {
@@ -382,6 +386,7 @@
     "validated-route-params/require-parsed-param": "error",
     "hermes-compat/no-es2023-array-methods": "error",
     "no-date-parse/no-date-parse": "error",
+    "sheet-safe-area/require-bottom-inset": "error",
     // Prose lives in comments; code whitespace is still reported.
     "no-irregular-whitespace": ["error", { "skipComments": true }],
 
@@ -545,6 +550,7 @@
         "no-literal-copy/no-literal-copy": "off",
         "no-restricted-globals": "off",
         "no-restricted-imports": "off",
+        "sheet-safe-area/require-bottom-inset": "off",
         "zod-utils/no-inline-zod-schema": "off"
       }
     },

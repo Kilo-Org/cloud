@@ -140,7 +140,7 @@ describe('RedeemPromoCode', () => {
   it('uses the typed error code for guidance before matching message text', () => {
     expect(
       getErrorGuidance({
-        message: 'This reward window has closed',
+        message: 'This promotional code is invalid',
         errorCode: PROMO_REDEMPTION_ERROR_CODES.expired,
       })
     ).toBe(

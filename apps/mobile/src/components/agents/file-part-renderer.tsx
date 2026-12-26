@@ -20,7 +20,7 @@ import { Text } from '@/components/ui/text';
 import { ICON_TARGET_BOX_CLASS, STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
-import { writeBase64DataUrlCacheFile } from '@/lib/base64-data-url';
+import { stripDataUrlBase64Prefix } from '@/lib/base64-data-url';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useThemedActionSheetOptions } from '@/lib/hooks/use-themed-action-sheet';
@@ -31,7 +31,6 @@ import {
   getSafeCacheFilename,
   getShareFailureKind,
   shareLocalFile,
-  shareRemoteFile,
 } from '@/lib/share-remote-file';
 import { assertSurfaceFailureHandled } from '@/lib/surface-feedback';
 import { registerTempFile } from '@/lib/temp-file-registry';
@@ -39,6 +38,17 @@ import { isAllowedArtifactUrl } from '@/lib/url-authority';
 
 import { ChatMarkdownText } from './chat-markdown-text';
 import { getFilePartAccessibilityLabel, getFilePartKind } from './file-part-preview';
+import {
+  captureFilePartCacheFence,
+  deleteFilePartCacheFile,
+  downloadFilePartCacheFile,
+  FILE_PART_CACHE_DIR_NAME,
+  isFilePartCacheFenceCurrent,
+  releaseFilePartCacheFile,
+  runFencedFilePartCacheShare,
+  scopedFilePartCacheId,
+  writeFilePartCacheData,
+} from './file-part-cache-storage';
 import {
   canonicalPreviewUrl,
   evictPreviewCopy,
@@ -50,8 +60,6 @@ import {
 import { SessionPageSheet } from './session-page-sheet';
 import { refreshFilePartUrl, useResolvedFilePartUrl } from './file-part-url-resolver';
 import { useIsUntrustedTranscript } from './untrusted-transcript-context';
-
-const CACHE_DIR_NAME = 'session-file-parts';
 
 function isCurrentAuthFence(epoch: number): boolean {
   return isCurrentAuthEpoch(epoch) && !isSignOutActive();
@@ -67,11 +75,14 @@ class AuthEpochChangedError extends Error {
   }
 }
 
-function deleteQuietly(file: { delete: () => void }): void {
+function deleteQuietly(file: { delete: () => void; uri?: string }): void {
   try {
     file.delete();
   } catch {
     // Best-effort: the copy belongs to an account that is already gone.
+  }
+  if (file.uri !== undefined) {
+    releaseFilePartCacheFile(file.uri);
   }
 }
 
@@ -80,53 +91,73 @@ function deleteQuietly(file: { delete: () => void }): void {
  * account can never delete the replacement a later session wrote for the same
  * part id and filename.
  */
+// eslint-disable-next-line max-params -- part identity, auth epoch, copy scope and storage generation are independent filename inputs
 function cacheFilenameForPart(
   part: Pick<FilePart, 'id' | 'mime' | 'filename'>,
   epoch: number,
-  scope: boolean | PreviewCopyFilenameScope
+  scope: boolean | PreviewCopyFilenameScope,
+  generation = 0
 ): string {
   return getSafeCacheFilename({
-    id: previewCopyFilenameId(part.id, epoch, scope),
+    id: scopedFilePartCacheId(previewCopyFilenameId(part.id, epoch, scope), generation),
+    filename: part.filename ?? 'file',
+  });
+}
+
+let shareTransferToken = 0;
+
+function nextShareTransferToken(): string {
+  shareTransferToken += 1;
+  return `${shareTransferToken.toString(36)}${Date.now().toString(36)}`;
+}
+
+/** Every share attempt gets its own path so a second share of the same part
+ *  never rewrites the copy whose URI the first share handed to a receiving app. */
+function shareCacheFilenameForPart({
+  part,
+  epoch,
+  untrusted,
+  attempt,
+  generation,
+}: {
+  part: Pick<FilePart, 'id' | 'mime' | 'filename'>;
+  epoch: number;
+  untrusted: boolean;
+  attempt: string;
+  generation: number;
+}): string {
+  const id = scopedFilePartCacheId(previewCopyFilenameId(part.id, epoch, untrusted), generation);
+  return getSafeCacheFilename({
+    id: `${id}-s${attempt}`,
     filename: part.filename ?? 'file',
   });
 }
 
 /** Write a base64 `data:` payload to the cache and return the file. */
+// eslint-disable-next-line max-params -- preserves the renderer's existing url/part/untrusted/epoch call shape
 async function writeDataUrlToCache(
   url: string,
   part: Pick<FilePart, 'id' | 'mime' | 'filename'>,
-  untrusted = false
+  untrusted = false,
+  epoch = currentAuthEpoch()
 ): Promise<File> {
-  const epoch = currentAuthEpoch();
   if (!isCurrentAuthFence(epoch)) {
     throw new AuthEpochChangedError();
   }
-  let file: File | undefined = undefined;
-  try {
-    const written = await writeBase64DataUrlCacheFile(url, part.mime, {
-      directoryName: CACHE_DIR_NAME,
-      filename: cacheFilenameForPart(part, epoch, untrusted),
-      onFileCreated: created => {
-        file = created;
-      },
-    });
-    if (written === undefined) {
-      throw new Error('decode-failed');
-    }
-    file = written.file;
-  } catch (error) {
-    if (file !== undefined && !isCurrentAuthFence(epoch)) {
-      deleteQuietly(file);
-      throw new AuthEpochChangedError();
-    }
-    throw error;
+  const payload = stripDataUrlBase64Prefix(url, part.mime);
+  if (payload === undefined) {
+    throw new Error('decode-failed');
   }
-  if (!isCurrentAuthFence(epoch)) {
-    deleteQuietly(file);
+  const result = await writeFilePartCacheData({
+    base64: payload,
+    fence: captureFilePartCacheFence(epoch),
+    registerTemp: true,
+    cacheFilename: generation => cacheFilenameForPart(part, epoch, untrusted, generation),
+  });
+  if (result.status === 'stale') {
     throw new AuthEpochChangedError();
   }
-  registerTempFile(file.uri);
-  return file;
+  return result.file;
 }
 
 /** Resolve the file text for a preview, keeping the file for a later share. */
@@ -150,21 +181,21 @@ async function resolveFileText(
   }
 
   if (url.startsWith('data:')) {
-    const file = await writeDataUrlToCache(url, part, untrusted);
+    const file = await writeDataUrlToCache(url, part, untrusted, epoch);
     if (!isCurrentAuthFence(epoch)) {
-      deleteQuietly(file);
+      deleteFilePartCacheFile(file);
       throw new AuthEpochChangedError();
     }
     try {
       const text = await file.text();
       if (!isCurrentAuthFence(epoch)) {
-        deleteQuietly(file);
+        deleteFilePartCacheFile(file);
         throw new AuthEpochChangedError();
       }
       return text;
     } catch (error) {
       if (!isCurrentAuthFence(epoch)) {
-        deleteQuietly(file);
+        deleteFilePartCacheFile(file);
         if (error instanceof AuthEpochChangedError) {
           throw error;
         }
@@ -200,15 +231,27 @@ async function resolveFileText(
     }
   }
 
-  const local = await downloadRemoteFile({
-    url,
-    cacheDirectoryName: CACHE_DIR_NAME,
-    cacheFilename: cacheFilenameForPart(part, epoch, {
-      untrusted,
-      canonicalUrl: canonicalPreviewUrl(url),
-    }),
-    isAllowedUrl: isAllowedArtifactUrl,
+  const downloaded = await downloadFilePartCacheFile({
+    fence: captureFilePartCacheFence(epoch),
+    cacheFilename: generation =>
+      cacheFilenameForPart(
+        part,
+        epoch,
+        { untrusted, canonicalUrl: canonicalPreviewUrl(url) },
+        generation
+      ),
+    download: ({ cacheFilename }) =>
+      downloadRemoteFile({
+        url,
+        cacheDirectoryName: FILE_PART_CACHE_DIR_NAME,
+        cacheFilename,
+        isAllowedUrl: isAllowedArtifactUrl,
+      }),
   });
+  if (downloaded.status === 'stale') {
+    throw new AuthEpochChangedError();
+  }
+  const local = downloaded.file;
   if (!isCurrentAuthFence(epoch)) {
     deleteQuietly(local);
     throw new AuthEpochChangedError();
@@ -249,14 +292,14 @@ async function shareFilePart(url: string, part: FilePart, untrusted = false): Pr
   if (url.startsWith('data:')) {
     let file: File | undefined = undefined;
     try {
-      file = await writeDataUrlToCache(url, part, untrusted);
+      file = await writeDataUrlToCache(url, part, untrusted, epoch);
       if (!isCurrentAuthFence(epoch)) {
-        deleteQuietly(file);
+        deleteFilePartCacheFile(file);
         throw new AuthEpochChangedError();
       }
       const outcome = await shareLocalFile(file.uri, { mimeType: part.mime });
       if (outcome === 'cancelled') {
-        deleteQuietly(file);
+        deleteFilePartCacheFile(file);
         throw new AuthEpochChangedError();
       }
     } catch (error) {
@@ -265,20 +308,54 @@ async function shareFilePart(url: string, part: FilePart, untrusted = false): Pr
         !isCurrentAuthFence(epoch) &&
         !(error instanceof AuthEpochChangedError)
       ) {
-        deleteQuietly(file);
+        deleteFilePartCacheFile(file);
       }
       throw error;
     }
     return;
   }
-  const outcome = await shareRemoteFile({
-    url,
-    cacheDirectoryName: CACHE_DIR_NAME,
-    cacheKey: part.id,
-    filename: part.filename ?? 'file',
-    isAllowedUrl: isAllowedArtifactUrl,
+  const fence = captureFilePartCacheFence(epoch);
+  const attempt = nextShareTransferToken();
+  const shared = await runFencedFilePartCacheShare({ fence }, async () => {
+    const downloaded = await downloadFilePartCacheFile({
+      fence,
+      cacheFilename: generation =>
+        shareCacheFilenameForPart({ part, epoch, untrusted, attempt, generation }),
+      download: ({ cacheFilename }) =>
+        downloadRemoteFile({
+          url,
+          cacheDirectoryName: FILE_PART_CACHE_DIR_NAME,
+          cacheFilename,
+          isAllowedUrl: isAllowedArtifactUrl,
+        }),
+    });
+    if (downloaded.status === 'stale') {
+      return 'stale' as const;
+    }
+    const file = downloaded.file;
+    try {
+      const outcome = await shareLocalFile(file.uri, { mimeType: part.mime });
+      if (outcome === 'cancelled') {
+        deleteQuietly(file);
+        return 'stale' as const;
+      }
+      // The receiving app reads the URI lazily after the sheet closes, so a
+      // completed share keeps the copy and hands it to the temp reaper even if
+      // the account fence moved while the sheet was open.
+      registerTempFile(file.uri);
+      if (!isFilePartCacheFenceCurrent(fence)) {
+        return 'stale' as const;
+      }
+      return 'shared' as const;
+    } catch (error) {
+      deleteQuietly(file);
+      if (!isFilePartCacheFenceCurrent(fence)) {
+        return 'stale' as const;
+      }
+      throw error;
+    }
   });
-  if (outcome === 'cancelled') {
+  if (shared.status === 'stale' || shared.value === 'stale') {
     throw new AuthEpochChangedError();
   }
 }

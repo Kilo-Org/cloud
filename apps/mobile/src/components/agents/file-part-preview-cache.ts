@@ -2,6 +2,8 @@ import { File } from 'expo-file-system';
 
 import { isAllowedArtifactUrl, parseHttpUrlAuthority } from '@/lib/url-authority';
 
+import { releaseFilePartCacheFile } from './file-part-cache-storage';
+
 /** Maximum number of cached remote preview copies kept on disk. */
 export const FILE_PART_PREVIEW_CACHE_MAX_ENTRIES = 64;
 /** Inactivity window after which a cached remote preview copy is evicted. */
@@ -122,6 +124,8 @@ function deleteDiskFile(uri: string): void {
     }
   } catch {
     // Best-effort cache hygiene; ignore delete failures.
+  } finally {
+    releaseFilePartCacheFile(uri);
   }
 }
 

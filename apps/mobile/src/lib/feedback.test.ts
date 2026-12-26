@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
+
 import { i18n } from '@/i18n';
 
 const secureStoreMock = vi.hoisted(() => ({
@@ -12,6 +14,7 @@ const storeReviewMock = vi.hoisted(() => ({
   requestReview: vi.fn(),
 }));
 const alertMock = vi.hoisted(() => ({ alert: vi.fn() }));
+const accessibilityMock = vi.hoisted(() => ({ announceForAccessibility: vi.fn() }));
 const linkingMock = vi.hoisted(() => ({ openURL: vi.fn() }));
 const posthogMock = vi.hoisted(() => ({ captureEvent: vi.fn() }));
 const toastMock = vi.hoisted(() => ({ error: vi.fn() }));
@@ -23,6 +26,7 @@ vi.mock('expo-application', () => ({
 vi.mock('expo-secure-store', () => secureStoreMock);
 vi.mock('expo-store-review', () => storeReviewMock);
 vi.mock('react-native', () => ({
+  AccessibilityInfo: accessibilityMock,
   Alert: alertMock,
   Linking: linkingMock,
   Platform: { OS: 'ios', select: (variants: Record<string, unknown>) => variants.ios },
@@ -158,9 +162,10 @@ describe('feedback store-review write', () => {
     showFeedbackPrompt('user-1');
     pressRateKilo();
 
-    await vi.waitFor(() => {
-      expect(toastMock.error).toHaveBeenCalledWith(i18n.t('feedback.couldNotOpenStore'));
-    });
+    const message = i18n.t('feedback.couldNotOpenStore');
+    await flushMicrotasks();
+    expect(toastMock.error.mock.calls[0]?.[0]).toBe(message);
+    expect(accessibilityMock.announceForAccessibility).toHaveBeenCalledWith(message);
   });
 
   it('logs negative sentiment and opens the mail app when Send feedback is pressed', async () => {
@@ -184,14 +189,13 @@ describe('feedback store-review write', () => {
     showFeedbackPrompt('user-1');
     pressSendFeedback();
 
-    await vi.waitFor(() => {
-      expect(posthogMock.captureEvent).toHaveBeenCalledWith('feedback_submitted', {
-        sentiment: 'negative',
-      });
-      expect(toastMock.error).toHaveBeenCalledWith(
-        i18n.t('feedback.noEmailApp', { email: 'hi@kilo.ai' })
-      );
+    const message = i18n.t('feedback.noEmailApp', { email: SUPPORT_EMAIL });
+    await flushMicrotasks();
+    expect(posthogMock.captureEvent).toHaveBeenCalledWith('feedback_submitted', {
+      sentiment: 'negative',
     });
+    expect(toastMock.error.mock.calls[0]?.[0]).toBe(message);
+    expect(accessibilityMock.announceForAccessibility).toHaveBeenCalledWith(message);
   });
 
   it('writes the last-asked marker and defers the store review until Rate is pressed', async () => {

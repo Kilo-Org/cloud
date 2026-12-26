@@ -4,7 +4,7 @@
 // the importing suite's module graph loads, which is before any case runs.
 
 import { createElement, type ElementType } from 'react';
-import { vi } from 'vitest';
+import { afterEach, vi } from 'vitest';
 
 import { act, type ReactTestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
@@ -93,6 +93,9 @@ const statusStore = vi.hoisted(() => {
     },
     snapshot(): number {
       return version;
+    },
+    listenerCount(): number {
+      return listeners.size;
     },
   };
 });
@@ -223,8 +226,17 @@ export const PERMISSION_DENIED = 'PermissionDenied' as ElementType;
 export const QUERY_ERROR = 'QueryError' as ElementType;
 export const SKELETON = 'Skeleton' as ElementType;
 
+const mountedViews: (() => void)[] = [];
+
+afterEach(() => {
+  for (const unmount of mountedViews.splice(0)) {
+    unmount();
+  }
+});
+
 export async function mount(): Promise<ReactTestRenderer['root']> {
   const view = await renderWithProviders(createElement(BitbucketConnectSheet, { scope: 'org-1' }));
+  mountedViews.push(view.unmount);
   return view.renderer.root;
 }
 
@@ -256,10 +268,12 @@ export async function leave(type = 'GO_BACK'): Promise<{ repeat: () => void }> {
 }
 
 /** Mount the sheet with no scope, the state that renders the boundary. */
-export function mountWithoutScope(): Promise<ReactTestRenderer['root']> {
-  return renderWithProviders(createElement(BitbucketConnectSheet, { scope: undefined })).then(
-    view => view.renderer.root
+export async function mountWithoutScope(): Promise<ReactTestRenderer['root']> {
+  const view = await renderWithProviders(
+    createElement(BitbucketConnectSheet, { scope: undefined })
   );
+  mountedViews.push(view.unmount);
+  return view.renderer.root;
 }
 
 /** Mount the token form's sheet, which is the state the guard speaks for. */
@@ -277,6 +291,9 @@ export async function reportDirty(root: ReactTestRenderer['root'], dirty: boolea
 
 /** The state every case starts from, plus the mock logs a case reads. */
 export function resetSheetMocks(): void {
+  if (statusStore.listenerCount() > 0) {
+    throw new Error('statusStore listener survived the previous case');
+  }
   state.role = 'owner';
   state.isTrialExpiredForEnforcement = false;
   platformMock.OS = 'ios';

@@ -553,8 +553,16 @@ async function resultTitleFor(args: {
   data: NeedsInputRaiseData;
 }): Promise<string> {
   if (args.previews === NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews) {
-    const { genericPushContentForPushData } = await import('@kilocode/notifications/i18n');
-    return genericPushContentForPushData(args.data, getLanguageSnapshot()).title;
+    try {
+      const { genericPushContentForPushData } = await import('@kilocode/notifications/i18n');
+      return genericPushContentForPushData(args.data, getLanguageSnapshot()).title;
+    } catch (error) {
+      // The generic title must never fall back to the acted-on title: under
+      // generic previews that would expose the session title the user chose
+      // to hide. Use the generic attention copy instead.
+      reportActionFailure('result_title', error);
+      return i18n.t('notifications.category.agentAttentionTitle');
+    }
   }
   return args.actedOnTitle ?? i18n.t('notifications.category.agentAttentionTitle');
 }
@@ -826,7 +834,7 @@ async function replaceNotification(args: {
 }
 
 function reportActionFailure(
-  operation: 'publish' | 'dismiss' | 'run_interaction' | 'glanceable_refresh',
+  operation: 'publish' | 'dismiss' | 'run_interaction' | 'glanceable_refresh' | 'result_title',
   error: unknown
 ): void {
   Sentry.captureException(error, {

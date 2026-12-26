@@ -1651,4 +1651,35 @@ describe('notification locale catalog loading', () => {
       })
     );
   });
+
+  it('reports a failed push catalog load and falls back to generic copy without the title', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/notifications/i18n', () => {
+      throw new Error('catalog missing');
+    });
+    mocks.scheduleNotificationAsync.mockClear();
+    mocks.captureException.mockClear();
+    mocks.runNeedsInputInteraction.mockResolvedValue('ok');
+
+    const actions = await import('./notification-actions');
+    await expect(
+      actions.handleNeedsInputNotificationResponse(raiseResponse({ title: 'Fix the bug' }), {
+        runInteraction: mocks.runNeedsInputInteraction,
+        readPreviews: () => 'generic',
+      })
+    ).resolves.toBe(true);
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.objectContaining({ title: 'Agent needs you' }),
+      })
+    );
+    expect(mocks.captureException).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        tags: expect.objectContaining({
+          'error.operation': 'needs_input_action_result_title',
+        }),
+      })
+    );
+  });
 });

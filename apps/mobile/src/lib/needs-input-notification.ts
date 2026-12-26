@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the plan, apply, and reconcile halves of app-owned needs-input notifications share the posted-row and identifier contracts */
 /**
  * App-owned needs-input notifications.
  *
@@ -385,7 +386,13 @@ async function publishRow(
   replacesPosted: boolean
 ): Promise<boolean> {
   const data = pushDataForRow(row);
-  const content = await notificationContentForRow(row);
+  const content = await notificationContentForRow(row).catch((error: unknown) => {
+    reportFailure('publish', error);
+    return null;
+  });
+  if (content === null) {
+    return false;
+  }
   // A reply's result left under a push's identifier belongs to the raise this
   // post replaces, so it goes before the new raise is shown beside it.
   await retireNeedsInputReplyResult(row.sessionId, reportDismissFailure);

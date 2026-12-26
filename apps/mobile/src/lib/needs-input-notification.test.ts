@@ -1064,4 +1064,29 @@ describe('notification locale catalog loading', () => {
       })
     );
   });
+
+  it('reports and swallows a failed push catalog load so the post is skipped', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/notifications/i18n', () => {
+      throw new Error('catalog missing');
+    });
+    const sink = await import('@/lib/telemetry/error-sink');
+    const events: TelemetryEvent[] = [];
+    sink.setTelemetrySink(event => {
+      events.push(event);
+    });
+    mocks.scheduleNotificationAsync.mockClear();
+
+    const module = await import('./needs-input-notification');
+    await expect(
+      module.applyNeedsInputNotifications({
+        publish: [notifiedRow({ title: 'Fix the bug', previews: 'generic' })],
+        dismiss: [],
+        updates: [],
+      })
+    ).resolves.toEqual({ published: [], dismissed: [] });
+    expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
+    expect(events).toHaveLength(1);
+    expect(events[0]?.tags?.['error.operation']).toBe('needs_input_publish');
+  });
 });

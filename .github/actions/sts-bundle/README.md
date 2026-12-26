@@ -14,9 +14,9 @@ a port of Kilo-Org/kilocode's `.github/actions/kilo-credentials` with this repos
 | `.github/workflows/kilo-app-release.yml` | `annotate-release` | `ci-kilo-app-release` | `AXIOM_ANNOTATION_TOKEN` (best-effort) |
 | `.github/workflows/extension-store-release.yml` | `annotate-release` | `ci-cloud-extension-release` | `AXIOM_ANNOTATION_TOKEN` (best-effort) |
 | `Kilo-Org/community-contributions-dashboard/.github/workflows/cron-sync.yml` | `sync` | `ci-community-dashboard-cron` | `COMMUNITY_CONTRIBUTIONS_APP_KEY`, `COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY`, `COMMUNITY_CONTRIBUTIONS_CRON_SECRET` |
-| `Kilo-Org/bouncer/.github/workflows/infra-apply.yml` | `apply` | `ci-infra-bouncer-apply` | one per run: `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_INFISICAL_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY` or `BOUNCER_INFRA_SUPABASE_TOKEN` |
+| `Kilo-Org/bouncer/.github/workflows/infra-apply.yml` | `apply` | `ci-infra-bouncer-apply` | one per run: `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY` or `BOUNCER_INFRA_SUPABASE_TOKEN` |
 | `Kilo-Org/byok_lambda/.github/workflows/infra-apply.yml` | `notify` | `ci-infra-byok-apply` | `KWF_SLACK_ALERT_WEBHOOK_URL` |
-| `Kilo-Org/bouncer/.github/workflows/infra-drift.yml` | `drift` | `ci-infra-bouncer-drift` | one per step: `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_INFISICAL_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY`, `BOUNCER_INFRA_SUPABASE_TOKEN` |
+| `Kilo-Org/bouncer/.github/workflows/infra-drift.yml` | `drift` | `ci-infra-bouncer-drift` | one per step: `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY`, `BOUNCER_INFRA_SUPABASE_TOKEN` |
 | `Kilo-Org/bouncer/.github/workflows/infra-drift.yml` | `notify` | `ci-infra-bouncer-drift` | `KWF_SLACK_ALERT_WEBHOOK_URL` |
 
 These callers are outside this repository:

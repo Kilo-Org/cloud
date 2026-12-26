@@ -6453,6 +6453,9 @@ export const platform_access_token_credentials = pgTable(
       foreignColumns: [platform_integrations.id],
       name: 'FK_platform_access_token_credentials_parent',
     }).onDelete('cascade'),
+    index('IDX_platform_access_token_credentials_platform_integration_id')
+      .on(table.platform_integration_id)
+      .concurrently(),
     index('IDX_platform_access_token_credentials_authorized_by_user_id').on(
       table.authorized_by_user_id
     ),

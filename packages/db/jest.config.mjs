@@ -18,6 +18,16 @@ const databaseBackedSuites = [
   '<rootDir>/src/device-session-realtime-outbox.test.ts',
 ];
 
+// An explicitly targeted run of the schema suite (for example
+// `jest src/schema.test.ts -t <name>`) is allowed when a database is
+// configured; default `pnpm test` coverage stays DB-free.
+const explicitSchemaSuiteRun =
+  Boolean(process.env.POSTGRES_URL) &&
+  process.argv.slice(2).some(arg => /(?:^|\/)schema\.test\.ts$/.test(arg));
+const ignoredSuites = explicitSchemaSuiteRun
+  ? databaseBackedSuites.filter(suite => !suite.endsWith('/schema.test.ts'))
+  : databaseBackedSuites;
+
 /** @type {import('jest').Config} */
 export default {
   testEnvironment: 'node',
@@ -34,5 +44,5 @@ export default {
     ],
   },
   testMatch: ['<rootDir>/src/**/*.test.ts'],
-  testPathIgnorePatterns: ['/node_modules/', ...databaseBackedSuites],
+  testPathIgnorePatterns: ['/node_modules/', ...ignoredSuites],
 };

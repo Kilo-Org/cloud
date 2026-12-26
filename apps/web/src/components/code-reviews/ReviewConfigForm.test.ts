@@ -185,10 +185,15 @@ jest.mock('@/hooks/useRefreshRepositories', () => ({
   useRefreshRepositories: () => ({ refresh: jest.fn(), isRefreshing: false }),
 }));
 
+let mockModelOptions = [
+  { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', variants: [] as string[] },
+];
+let mockIsLoadingModels = false;
+
 jest.mock('@/components/cloud-agent/hooks/useOrganizationModels', () => ({
   useOrganizationModels: () => ({
-    modelOptions: [{ id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', variants: [] }],
-    isLoadingModels: false,
+    modelOptions: mockModelOptions,
+    isLoadingModels: mockIsLoadingModels,
   }),
 }));
 
@@ -375,6 +380,10 @@ describe('ReviewConfigForm', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockModelOptions = [
+      { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', variants: [] as string[] },
+    ];
+    mockIsLoadingModels = false;
     queryStates.config = { data: organizationConfig, isLoading: false, error: null };
     queryStates.repos = { data: repositories, isLoading: false, error: null };
     queryStates.compute = { data: computeOptions, isLoading: false, error: null };
@@ -1666,7 +1675,7 @@ describe('ReviewConfigForm', () => {
     const normalized: NormalizedSavedReviewConfig = normalizeSavedConfig(source, {
       selectionModePicker: true,
       selectedRepositoryIds: [1],
-      availableVariants: [],
+      savedModelVariants: [],
       isLoadingModels: false,
     });
 
@@ -1695,6 +1704,34 @@ describe('ReviewConfigForm', () => {
     expect(normalized.guidelineSourcesInput).toBe('acme/repo');
     expect(normalized.skipBotPullRequests).toBe(true);
     expect(normalized.autoResolveFixedThreads).toBe(false);
+  });
+
+  it('keeps a valid saved thinking effort for a non-default saved model and starts clean', async () => {
+    mockModelOptions = [
+      { id: '~deepseek/deepseek-flash-latest', name: 'DeepSeek', variants: [] },
+      { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', variants: ['low', 'high'] },
+    ];
+    const savedConfig = {
+      ...organizationConfig,
+      isEnabled: false,
+      modelSlug: 'anthropic/claude-sonnet-4',
+      thinkingEffort: 'high',
+    };
+    queryStates.config = { data: savedConfig, isLoading: false, error: null };
+    mockPatch.mockResolvedValue({ webhookSync: null });
+    mockToggle.mockResolvedValue({ isEnabled: false, skippedRepositories: [] });
+
+    await renderForm({ platform: 'github', integrationConnected: true });
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('#enable-agent')
+        ?.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush();
+
+    expect(mockPatch).not.toHaveBeenCalled();
+    expect(mockToggle).toHaveBeenCalledTimes(1);
   });
 
   it('enables with unsaved edits using a single post-toggle refetch in organization mode', async () => {

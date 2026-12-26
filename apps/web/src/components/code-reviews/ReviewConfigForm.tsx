@@ -271,7 +271,7 @@ export function normalizeSavedReviewConfig(
   options: {
     selectionModePicker: boolean;
     selectedRepositoryIds: readonly number[];
-    availableVariants: readonly string[];
+    savedModelVariants: readonly string[];
     isLoadingModels: boolean;
   }
 ): NormalizedSavedReviewConfig {
@@ -279,7 +279,7 @@ export function normalizeSavedReviewConfig(
   const normalizedThinkingEffort =
     !options.isLoadingModels &&
     savedThinkingEffort &&
-    !options.availableVariants.includes(savedThinkingEffort)
+    !options.savedModelVariants.includes(savedThinkingEffort)
       ? null
       : savedThinkingEffort;
   const loadedCouncil = config.council ?? null;
@@ -597,6 +597,12 @@ export function ReviewConfigForm({
     () => modelOptions.find(model => model.id === selectedModel)?.variants ?? [],
     [modelOptions, selectedModel]
   );
+  // Saved config is normalized against the saved model's variants, not the
+  // pre-hydration `selectedModel` state (which is still the default model).
+  const savedModelVariants = useMemo(
+    () => modelOptions.find(model => model.id === configData?.modelSlug)?.variants ?? [],
+    [configData?.modelSlug, modelOptions]
+  );
 
   // Stored GitLab configs may carry legacy canonical decimal-string project IDs in
   // manually_added_repositories. Normalize them to numbers so the picker, coverage,
@@ -824,16 +830,16 @@ export function ReviewConfigForm({
         ? normalizeSavedReviewConfig(configData, {
             selectionModePicker: capabilities.selectionModePicker,
             selectedRepositoryIds: savedCoverageSelectedRepositoryIds,
-            availableVariants,
+            savedModelVariants,
             isLoadingModels,
           })
         : null,
     [
-      availableVariants,
       capabilities.selectionModePicker,
       configData,
       isLoadingModels,
       savedCoverageSelectedRepositoryIds,
+      savedModelVariants,
     ]
   );
 

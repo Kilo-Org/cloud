@@ -3,7 +3,11 @@ import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
-import { checkSshErrorCodes } from '../../scripts/generate-ssh-error-codes.mjs';
+import {
+  checkSshErrorCodes,
+  generateSwiftSource,
+  validateSshErrorCodes,
+} from '../../scripts/generate-ssh-error-codes.mjs';
 import { SSH_ERROR_CODES } from './src/ReactNativeSsh.types';
 
 const catalog: string[] = JSON.parse(
@@ -94,5 +98,54 @@ describe('SSH error category catalog parity', () => {
 
   it('keeps generated constants and handwritten mappings aligned with ssh-error-codes.json', () => {
     expect(checkSshErrorCodes()).toEqual([]);
+  });
+
+  it('escapes every Swift reserved keyword in generated constants', () => {
+    const keywords = [
+      'Default',
+      'Case',
+      'Switch',
+      'Return',
+      'Throws',
+      'Try',
+      'Catch',
+      'Guard',
+      'Repeat',
+      'Where',
+      'Do',
+      'In',
+      'Is',
+      'As',
+      'Self',
+      'Super',
+      'Nil',
+      'True',
+      'False',
+      'Break',
+      'Continue',
+      'Fallthrough',
+      'Else',
+      'For',
+      'If',
+      'While',
+      'Any',
+      'Async',
+      'Await',
+      'Some',
+    ];
+    const swift = generateSwiftSource(validateSshErrorCodes(keywords));
+    for (const keyword of keywords) {
+      const identifier = keyword.charAt(0).toLowerCase() + keyword.slice(1);
+      expect(swift).toContain(`static let \`${identifier}\` = "${keyword}"`);
+    }
+  });
+
+  it('rejects category names whose generated identifiers collide', () => {
+    expect(() => validateSshErrorCodes(['Ab', 'AB'])).toThrow(
+      /both derive the Rust identifier "AB"/
+    );
+    expect(() => validateSshErrorCodes(['LocalIo', 'LocalIO'])).toThrow(
+      /both derive the Rust identifier "LOCAL_IO"/
+    );
   });
 });

@@ -34,30 +34,74 @@ export const TYPESCRIPT_TYPES_PATH = join(typescriptDir, 'ReactNativeSsh.types.t
 
 const CATEGORY_PATTERN = /^[A-Z][A-Za-z0-9]*$/;
 const SWIFT_KEYWORDS = new Set([
+  'Any',
+  'Self',
+  'actor',
+  'any',
+  'as',
   'associatedtype',
+  'async',
+  'await',
+  'borrowing',
+  'break',
+  'case',
+  'catch',
   'class',
+  'consuming',
+  'continue',
+  'default',
+  'defer',
   'deinit',
+  'distributed',
+  'do',
+  'each',
+  'else',
   'enum',
   'extension',
+  'fallthrough',
+  'false',
   'fileprivate',
+  'for',
   'func',
+  'guard',
+  'if',
   'import',
+  'in',
   'init',
   'inout',
   'internal',
+  'is',
+  'isolated',
   'let',
+  'macro',
+  'nil',
+  'nonisolated',
   'open',
   'operator',
-  'private',
+  'package',
   'precedencegroup',
+  'private',
   'protocol',
   'public',
+  'repeat',
   'rethrows',
+  'return',
+  'self',
+  'sending',
+  'some',
   'static',
   'struct',
   'subscript',
+  'super',
+  'switch',
+  'throw',
+  'throws',
+  'true',
+  'try',
   'typealias',
   'var',
+  'where',
+  'while',
 ]);
 const TYPESCRIPT_IMPORT_PATTERN =
   /import\s*\{[^}]*\bSSH_ERROR_CODES\b[^}]*\}\s*from\s*['"]\.\/ssh-error-codes['"]/;
@@ -81,7 +125,7 @@ function escapeSwiftIdentifier(name) {
   return SWIFT_KEYWORDS.has(name) ? `\`${name}\`` : name;
 }
 
-/** Rejects missing, duplicate, or malformed category names before anything reads them. */
+/** Rejects missing, duplicate, malformed, or identifier-colliding category names before anything reads them. */
 export function validateSshErrorCodes(catalog, source = displayPath(CATALOG_JSON_PATH)) {
   if (!Array.isArray(catalog)) {
     throw new Error(`${source}: expected an array of category names`);
@@ -90,6 +134,20 @@ export function validateSshErrorCodes(catalog, source = displayPath(CATALOG_JSON
     throw new Error(`${source}: expected at least one category name`);
   }
   const seen = new Set();
+  const derivedIdentifiers = {
+    Rust: {
+      derive: toScreamingSnake,
+      names: new Map(),
+    },
+    Kotlin: {
+      derive: toScreamingSnake,
+      names: new Map(),
+    },
+    Swift: {
+      derive: toLowerCamel,
+      names: new Map(),
+    },
+  };
   for (const [index, name] of catalog.entries()) {
     if (typeof name !== 'string' || !CATEGORY_PATTERN.test(name)) {
       throw new Error(
@@ -100,6 +158,16 @@ export function validateSshErrorCodes(catalog, source = displayPath(CATALOG_JSON
       throw new Error(`${source}: duplicate category name ${JSON.stringify(name)}`);
     }
     seen.add(name);
+    for (const [target, { derive, names }] of Object.entries(derivedIdentifiers)) {
+      const identifier = derive(name);
+      const existing = names.get(identifier);
+      if (existing !== undefined) {
+        throw new Error(
+          `${source}: category names ${JSON.stringify(existing)} and ${JSON.stringify(name)} both derive the ${target} identifier ${JSON.stringify(identifier)}`
+        );
+      }
+      names.set(identifier, name);
+    }
   }
   return catalog;
 }

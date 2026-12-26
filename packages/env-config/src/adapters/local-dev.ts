@@ -29,3 +29,91 @@ export function exportLocalTargetVars(manifest: LoadedManifest, targetId: string
       localDerivation: item.localDerivation,
     }));
 }
+
+const ENV_VALUE_NEEDS_QUOTING = /[\s"'#]/;
+
+function decodeDoubleQuoted(value: string): string {
+  let decoded = '';
+  for (let index = 0; index < value.length; index++) {
+    const char = value.charAt(index);
+    if (char !== '\\' || index + 1 >= value.length) {
+      decoded += char;
+      continue;
+    }
+    const next = value.charAt(index + 1);
+    switch (next) {
+      case '"':
+      case '\\':
+        decoded += next;
+        index++;
+        break;
+      case 'n':
+        decoded += '\n';
+        index++;
+        break;
+      case 'r':
+        decoded += '\r';
+        index++;
+        break;
+      default:
+        // Unknown escapes stay literal for backward compatibility with legacy
+        // env files that contain plain backslashes (for example Windows paths).
+        decoded += char;
+        break;
+    }
+  }
+  return decoded;
+}
+
+/**
+ * Decodes the raw value part of a dotenv assignment.
+ *
+ * Double-quoted values decode `\"`, `\\`, `\n`, and `\r`; unknown escapes stay
+ * literal. Single-quoted values are literal. Unquoted values follow dotenv
+ * semantics: a trailing ` # comment` is stripped and a leading `#` produces an
+ * empty value.
+ */
+export function parseEnvValue(rawValue: string): string {
+  const value = rawValue.trim();
+  if (value.startsWith('"') && value.endsWith('"')) {
+    return decodeDoubleQuoted(value.slice(1, -1));
+  }
+  if (value.startsWith("'") && value.endsWith("'")) {
+    return value.slice(1, -1);
+  }
+  if (value.startsWith('#')) return '';
+  return value.replace(/\s+#.*$/, '').trim();
+}
+
+/** Serializes a value as a double-quoted dotenv scalar, escaping line breaks. */
+export function quoteEnvValue(value: string): string {
+  const escaped = value
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\n/g, '\\n')
+    .replace(/\r/g, '\\r');
+  return `"${escaped}"`;
+}
+
+/** Formats a dotenv value, leaving simple tokens and URLs unquoted. */
+export function formatEnvValue(value: string): string {
+  return ENV_VALUE_NEEDS_QUOTING.test(value) ? quoteEnvValue(value) : value;
+}
+
+/** Parses dotenv content into ordered key/value pairs; later assignments win. */
+export function parseEnvFile(content: string): Map<string, string> {
+  const vars = new Map<string, string>();
+
+  for (const rawLine of content.split('\n')) {
+    const line = rawLine.trim();
+    if (line === '' || line.startsWith('#')) continue;
+
+    const eqIdx = line.indexOf('=');
+    if (eqIdx === -1) continue;
+
+    const key = line.slice(0, eqIdx).trim();
+    vars.set(key, parseEnvValue(line.slice(eqIdx + 1)));
+  }
+
+  return vars;
+}

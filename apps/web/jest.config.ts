@@ -6,6 +6,7 @@ import type { Config } from 'jest';
 const useBlacksmithTestSelection =
   process.env.BLACKSMITH_TEST_SELECTION === '1' ||
   (process.env.GITHUB_ACTIONS === 'true' && process.env.BLACKSMITH_TEST_SELECTION !== '0');
+const isDevLocalTestRun = process.argv.some(arg => arg.includes('/dev/local/'));
 
 const config: Config = {
   testEnvironment: 'node',
@@ -58,6 +59,7 @@ const config: Config = {
     '<rootDir>/../../packages/db/src',
     '<rootDir>/../../tools/oxlint/credentialed-fetch/test',
     '<rootDir>/../../dev/seed/lib',
+    ...(isDevLocalTestRun ? ['<rootDir>/../../dev/local'] : []),
   ],
   testMatch: [
     '**/src/**/*.test.ts',
@@ -71,6 +73,7 @@ const config: Config = {
     '<rootDir>/../../packages/db/src/{schema,kiloclaw-commit-switch-qualification-repository,webhook-events-partitioning,device-session-realtime-outbox}.test.ts',
     '<rootDir>/../../tools/oxlint/credentialed-fetch/test/*.test.ts',
     '<rootDir>/../../dev/seed/lib/coding-plan-fingerprint.test.ts',
+    ...(isDevLocalTestRun ? ['<rootDir>/../../dev/local/**/*.test.ts'] : []),
   ],
   testPathIgnorePatterns: [
     '<rootDir>/../../.kilocode/',

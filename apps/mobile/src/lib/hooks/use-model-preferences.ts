@@ -433,7 +433,9 @@ export function useModelPreferences(
   );
 
   useEffect(() => {
-    if (!enabled || !hasLoadedLocalPreference) {
+    // An auth transition clears the local store before the query cache is
+    // cleared; never mirror the leaving account's cached selection back in.
+    if (!enabled || !hasLoadedLocalPreference || isSignOutActive()) {
       return;
     }
     if (localEntry?.pendingSync === true && localEntry.model.length > 0) {

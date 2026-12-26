@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clearAgentModelPreference,
   getStoredModelPreference,
-  setDefaultModelForContext,
+  getStoredModelPreferenceRecord,
+  setPendingModelPreference,
 } from './model-preference-store';
 import { useAutoSelectModel } from './use-auto-select-model';
 import { useModelPreferences } from './use-model-preferences';
@@ -326,7 +327,7 @@ describe('new-session preference resolution', () => {
 
   it('prefers a pending local pick over a stale server selection and syncs it once', async () => {
     client.setQueryData(queryKey, { favorites: ['first'], lastSelected: { model: 'first' } });
-    setDefaultModelForContext(undefined, { model: 'chosen', variant: 'high' });
+    setPendingModelPreference(undefined, { model: 'chosen', variant: 'high' });
     const saved: { model: string; variant?: string }[] = [];
     const pendingSave = Promise.withResolvers<undefined>();
     fixture.save = input => {
@@ -343,15 +344,23 @@ describe('new-session preference resolution', () => {
     });
     expect(getStoredModelPreference()).toEqual({ model: 'chosen', variant: 'high' });
 
-    fixture.read = () =>
-      Promise.resolve({ favorites: ['first'], lastSelected: { model: 'chosen', variant: 'high' } });
+    let readsAfterSave = 0;
+    fixture.read = () => {
+      readsAfterSave += 1;
+      return Promise.resolve({
+        favorites: ['first'],
+        lastSelected: { model: 'chosen', variant: 'high' },
+      });
+    };
     await act(async () => {
       pendingSave.resolve(undefined);
       await pendingSave.promise;
     });
     await vi.waitFor(() => {
-      expect(saved).toHaveLength(1);
+      expect(readsAfterSave).toBeGreaterThan(0);
+      expect(getStoredModelPreferenceRecord()).toEqual({ model: 'chosen', variant: 'high' });
     });
+    expect(saved).toHaveLength(1);
   });
 
   it('selects and mirrors a fetched server preference into the local store', async () => {

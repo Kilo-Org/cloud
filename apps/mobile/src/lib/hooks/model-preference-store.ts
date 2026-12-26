@@ -127,7 +127,8 @@ function sameRecordEntry(
     left !== undefined &&
     left.model === right.model &&
     left.variant === right.variant &&
-    (left.pendingSync === true) === (right.pendingSync === true)
+    (left.pendingSync === true) === (right.pendingSync === true) &&
+    (left.localOnly === true) === (right.localOnly === true)
   );
 }
 
@@ -146,8 +147,8 @@ function writeRecordEntry(
 
 /**
  * Writes a local selection with the pending-sync marker. The explicit picker
- * path and the settings registry both use this, so a change is durable before
- * (or without) a server save.
+ * path and pending selections use this, so a change is durable before (or
+ * without) a server save.
  */
 export function setPendingModelPreference(
   organizationId: string | undefined,
@@ -163,19 +164,21 @@ export function setPendingModelPreference(
   return entry;
 }
 
-/** Persist the per-organization default and mark it for the owning hook to sync. */
+/**
+ * Persist the per-organization default locally. The server `lastSelected`
+ * selection is user-global, so a per-organization settings write must neither
+ * overwrite it nor be overwritten by its reconciliation.
+ */
 export function setDefaultModelForContext(
   organizationId: string | undefined,
   entry: ModelPreferenceEntry
 ): void {
   resetPendingModelPreferenceSyncAttempt(organizationId);
-  if (entry.model.length === 0) {
-    // Clearing the model leaves nothing valid to send to setLastSelected; a
-    // local clear must not queue an unsyncable pick that blocks server reads.
-    writeRecordEntry(organizationId, { model: entry.model, variant: entry.variant }, true);
-    return;
-  }
-  setPendingModelPreference(organizationId, entry, { force: true });
+  writeRecordEntry(
+    organizationId,
+    { model: entry.model, variant: entry.variant, localOnly: true },
+    true
+  );
 }
 
 /**
@@ -189,6 +192,14 @@ export function mirrorServerModelPreference(
   const current = currentRecord();
   const existing = current[contextKey(organizationId)];
   if (existing?.pendingSync === true && existing.model.length > 0) {
+    return;
+  }
+  if (existing?.localOnly === true) {
+    return;
+  }
+  // An explicit local clear (including one persisted before the local-only
+  // marker existed) stays cleared until the user picks a model again.
+  if (existing?.model === '') {
     return;
   }
   const variant = selection.variant ?? '';
@@ -208,6 +219,9 @@ export function confirmServerModelPreference(
 ): void {
   const current = currentRecord();
   const existing = current[contextKey(organizationId)];
+  if (existing?.localOnly === true) {
+    return;
+  }
   const variant = selection.variant ?? '';
   if (existing && (existing.model !== selection.model || existing.variant !== variant)) {
     return;

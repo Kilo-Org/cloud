@@ -72,7 +72,7 @@ describe('persisted agent model store', () => {
 
     const merged = JSON.stringify({
       org_other: { model: 'openai/gpt', variant: '' },
-      org_new: { model: 'anthropic/claude', variant: 'thinking', pendingSync: true },
+      org_new: { model: 'anthropic/claude', variant: 'thinking', localOnly: true },
     });
     await vi.waitFor(() => {
       expect(secureStore.setItemAsync).toHaveBeenCalledWith('agent-model-preference', merged);

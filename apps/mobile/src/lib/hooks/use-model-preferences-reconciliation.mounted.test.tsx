@@ -1,6 +1,8 @@
+/* eslint-disable max-lines -- pending sync, local-only defaults, and server mirror cases share one mounted reconciliation harness */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { AGENT_MODEL_PREFERENCE_KEY } from '@/lib/storage-keys';
 import { act, TestRenderer } from '@/test/renderer';
 
@@ -9,6 +11,7 @@ import {
   getStoredModelPreference,
   getStoredModelPreferenceRecord,
   setDefaultModelForContext,
+  setPendingModelPreference,
 } from './model-preference-store';
 import { useModelPreferences } from './use-model-preferences';
 
@@ -150,6 +153,7 @@ afterEach(() => {
   renderer = undefined;
   client.clear();
   vi.unstubAllGlobals();
+  setSignOutActive(false);
 });
 
 describe('model preference reconciliation', () => {
@@ -176,7 +180,7 @@ describe('model preference reconciliation', () => {
 
   it('prefers and pushes a pending local pick without a stale server read overwriting it', async () => {
     const org = 'org-pending';
-    setDefaultModelForContext(org, { model: 'local/model', variant: 'low' });
+    setPendingModelPreference(org, { model: 'local/model', variant: 'low' });
     const staleRead = Promise.withResolvers<ServerPreferences>();
     fixture.read.mockImplementation(() => staleRead.promise);
     const pendingSave = Promise.withResolvers<{ success: boolean }>();
@@ -216,7 +220,7 @@ describe('model preference reconciliation', () => {
 
   it('keeps a failed pending pick, toasts once, and does not retry on remount', async () => {
     const org = 'org-fail';
-    setDefaultModelForContext(org, { model: 'offline/model', variant: 'high' });
+    setPendingModelPreference(org, { model: 'offline/model', variant: 'high' });
     fixture.read.mockResolvedValue({
       favorites: [],
       lastSelected: { model: 'stale/model', variant: 'low' },
@@ -250,37 +254,99 @@ describe('model preference reconciliation', () => {
     expect(getStoredModelPreference(org)).toEqual({ model: 'offline/model', variant: 'high' });
   });
 
-  it('queues a settings write through the mounted hook and confirms it', async () => {
+  it('keeps a per-organization settings write local', async () => {
     const org = 'org-settings';
-    const pendingSave = Promise.withResolvers<{ success: boolean }>();
-    fixture.save.mockImplementation(() => pendingSave.promise);
+    fixture.read.mockResolvedValue({
+      favorites: [],
+      lastSelected: { model: 'server/model', variant: 'high' },
+    } satisfies ServerPreferences);
 
     act(() => {
       renderProbe(org);
     });
+    await vi.waitFor(() => {
+      expect(getStoredModelPreference(org)).toEqual({ model: 'server/model', variant: 'high' });
+    });
+
     await act(async () => {
       setDefaultModelForContext(org, { model: 'settings/model', variant: 'medium' });
       await Promise.resolve();
     });
 
     expect(getStoredModelPreference(org)).toEqual({ model: 'settings/model', variant: 'medium' });
-    expect(getStoredModelPreferenceRecord(org)?.pendingSync).toBe(true);
-    await vi.waitFor(() => {
-      expect(fixture.save.mock.calls).toEqual([[{ model: 'settings/model', variant: 'medium' }]]);
+    expect(getStoredModelPreferenceRecord(org)).toEqual({
+      model: 'settings/model',
+      variant: 'medium',
+      localOnly: true,
     });
+    expect(fixture.save).not.toHaveBeenCalled();
 
-    fixture.read.mockResolvedValue({
-      favorites: [],
-      lastSelected: { model: 'settings/model', variant: 'medium' },
+    act(() => {
+      renderProbe(org, 'second');
     });
     await act(async () => {
-      pendingSave.resolve({ success: true });
-      await pendingSave.promise;
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getStoredModelPreference(org)).toEqual({ model: 'settings/model', variant: 'medium' });
+    expect(fixture.save).not.toHaveBeenCalled();
+  });
+
+  it('keeps an organization default clear against server reconciliation', async () => {
+    const org = 'org-cleared';
+    fixture.read.mockResolvedValue({
+      favorites: [],
+      lastSelected: { model: 'server/model', variant: 'high' },
+    } satisfies ServerPreferences);
+
+    act(() => {
+      renderProbe(org);
     });
     await vi.waitFor(() => {
-      expect(getStoredModelPreferenceRecord(org)?.pendingSync).toBeUndefined();
+      expect(getStoredModelPreference(org)).toEqual({ model: 'server/model', variant: 'high' });
     });
-    expect(fixture.save).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      setDefaultModelForContext(org, { model: '', variant: 'high' });
+      await Promise.resolve();
+    });
+    expect(getStoredModelPreference(org)).toEqual({ model: '', variant: 'high' });
+
+    act(() => {
+      renderProbe(org, 'second');
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getStoredModelPreference(org)).toEqual({ model: '', variant: 'high' });
+    expect(fixture.save).not.toHaveBeenCalled();
+  });
+
+  it('does not mirror the leaving selection after sign-out clears local preferences', async () => {
+    const org = 'org-switch';
+    fixture.read.mockResolvedValue({
+      favorites: [],
+      lastSelected: { model: 'leaving/model', variant: 'high' },
+    } satisfies ServerPreferences);
+
+    act(() => {
+      renderProbe(org);
+    });
+    await vi.waitFor(() => {
+      expect(getStoredModelPreference(org)).toEqual({ model: 'leaving/model', variant: 'high' });
+    });
+
+    act(() => {
+      setSignOutActive(true);
+      clearAgentModelPreference();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(getStoredModelPreference(org)).toBeUndefined();
+    expect(getStoredModelPreferenceRecord(org)).toBeUndefined();
+    expect(fixture.save).not.toHaveBeenCalled();
   });
 
   it('writes an explicit pick locally before the server save settles', async () => {

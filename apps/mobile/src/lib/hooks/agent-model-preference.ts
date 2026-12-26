@@ -4,8 +4,16 @@ import { type ModelOption } from '@/lib/hooks/use-available-models';
 
 export type ModelPreferenceEntry = { model: string; variant: string };
 export type StoredModelPreference = Record<string, ModelPreferenceEntry>;
-/** The stored entry, with the optional marker that a local change still needs a server save. */
-export type StoredModelPreferenceRecordEntry = ModelPreferenceEntry & { pendingSync?: true };
+/**
+ * The stored entry, with the optional pending-sync marker for a local change
+ * that still needs a server save, and the local-only marker for a
+ * per-organization default that must stay local and out of server
+ * reconciliation.
+ */
+export type StoredModelPreferenceRecordEntry = ModelPreferenceEntry & {
+  pendingSync?: true;
+  localOnly?: true;
+};
 export type StoredModelPreferenceRecord = Record<string, StoredModelPreferenceRecordEntry>;
 export type ModelPreferenceSelection = { model: string; variant?: string };
 
@@ -13,6 +21,7 @@ const modelPreferenceEntrySchema = z.object({
   model: z.string(),
   variant: z.string(),
   pendingSync: z.unknown().optional(),
+  localOnly: z.unknown().optional(),
 });
 const rawStoredModelPreferenceSchema = z.record(z.string(), z.unknown());
 
@@ -39,9 +48,9 @@ export function selectionFromModelPreferenceEntry(
 }
 
 /**
- * Parses the persisted map while keeping the pending-sync marker for the
- * store and the reconciliation path. Readers outside the store use
- * {@link parseStoredModelPreference}, which strips the marker.
+ * Parses the persisted map while keeping the pending-sync and local-only
+ * markers for the store and the reconciliation path. Readers outside the store
+ * use {@link parseStoredModelPreference}, which strips the markers.
  */
 export function parseStoredModelPreferenceRecord(raw: string | null): StoredModelPreferenceRecord {
   if (!raw) {
@@ -64,6 +73,7 @@ export function parseStoredModelPreferenceRecord(raw: string | null): StoredMode
             model: entry.data.model,
             variant: entry.data.variant,
             ...(entry.data.pendingSync === true ? { pendingSync: true as const } : {}),
+            ...(entry.data.localOnly === true ? { localOnly: true as const } : {}),
           };
           return [[key, normalized]];
         }
@@ -77,10 +87,12 @@ export function parseStoredModelPreferenceRecord(raw: string | null): StoredMode
 export function serializeStoredModelPreferenceRecord(record: StoredModelPreferenceRecord): string {
   const serialized: Record<string, StoredModelPreferenceRecordEntry> = {};
   for (const [key, entry] of Object.entries(record)) {
-    serialized[key] =
-      entry.pendingSync === true
-        ? { model: entry.model, variant: entry.variant, pendingSync: true }
-        : { model: entry.model, variant: entry.variant };
+    serialized[key] = {
+      model: entry.model,
+      variant: entry.variant,
+      ...(entry.pendingSync === true ? { pendingSync: true as const } : {}),
+      ...(entry.localOnly === true ? { localOnly: true as const } : {}),
+    };
   }
   return JSON.stringify(serialized);
 }

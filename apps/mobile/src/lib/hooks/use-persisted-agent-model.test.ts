@@ -46,14 +46,17 @@ describe('parseStoredModelPreference', () => {
     const raw = serializeStoredModelPreferenceRecord({
       personal: { model: 'openai/gpt', variant: '', pendingSync: true },
       org_1: { model: 'anthropic/claude', variant: 'thinking' },
+      org_2: { model: 'anthropic/claude', variant: 'low', localOnly: true },
     });
     expect(JSON.parse(raw)).toEqual({
       personal: { model: 'openai/gpt', variant: '', pendingSync: true },
       org_1: { model: 'anthropic/claude', variant: 'thinking' },
+      org_2: { model: 'anthropic/claude', variant: 'low', localOnly: true },
     });
     expect(parseStoredModelPreferenceRecord(raw)).toEqual({
       personal: { model: 'openai/gpt', variant: '', pendingSync: true },
       org_1: { model: 'anthropic/claude', variant: 'thinking' },
+      org_2: { model: 'anthropic/claude', variant: 'low', localOnly: true },
     });
   });
 });

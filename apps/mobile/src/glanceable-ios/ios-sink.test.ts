@@ -1560,6 +1560,50 @@ describe('iosSink followed sessions', () => {
     expect(delivery.registerTokens).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the same-scope context across endImmediate so a follow republish after switch-off can raise the card', async () => {
+    iosSink.startOrUpdate(startableSnapshotForAccount('u1', 'org-a', 0), ACCOUNT_A);
+    iosSink.endImmediate();
+    await iosSink.waitForNativeTerminal?.();
+
+    const sameScope = startableSnapshotForAccount('u1', 'org-a', 1);
+    _setLastGlanceableSnapshotForTests(sameScope);
+    republishAggregateCard();
+    await iosSink.waitForNativeTerminal?.();
+
+    expect(mockState.started).toHaveLength(2);
+    expect(delivery.registerTokens).toHaveBeenLastCalledWith(
+      sameScope,
+      'org-a',
+      'u1',
+      expect.anything()
+    );
+  });
+
+  it('drops the context on a terminal publish even when updateSnapshot throws', async () => {
+    iosSink.startOrUpdate(startableSnapshotForAccount('u1', 'org-a', 0), ACCOUNT_A);
+    // End the card first so a retained context would let the republish raise
+    // a new one.
+    iosSink.publish(snapshotFor([], 1));
+    await iosSink.waitForNativeTerminal?.();
+    const updateSpy = vi.spyOn(ActiveAgentsWidget, 'updateSnapshot').mockImplementationOnce(() => {
+      throw new Error('UpdatedTimelineWithoutLayout');
+    });
+    try {
+      expect(() => {
+        iosSink.publish(snapshotFor([], 2, 'privacy'));
+      }).toThrow('UpdatedTimelineWithoutLayout');
+    } finally {
+      updateSpy.mockRestore();
+    }
+
+    const sameScope = startableSnapshotForAccount('u1', 'org-a', 3);
+    _setLastGlanceableSnapshotForTests(sameScope);
+    republishAggregateCard();
+
+    expect(mockState.started).toHaveLength(1);
+    expect(delivery.registerTokens).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps the current scope context after a non-terminal dismissal for a same-scope republish', async () => {
     iosSink.startOrUpdate(startableSnapshotForAccount('u1', 'org-a', 0), ACCOUNT_A);
     iosSink.publish(snapshotFor([], 1));

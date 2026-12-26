@@ -51,6 +51,10 @@ function resolveVariable(
   return null;
 }
 
+function variableMayBeReassigned(variable: Variable): boolean {
+  return variable.references.some(reference => reference.isWrite() && !reference.init);
+}
+
 function requestLikeName(name: string): boolean {
   return /request/i.test(name) || /^req(?:$|[A-Z0-9_])/.test(name) || /_req(?:$|[0-9])/.test(name);
 }
@@ -91,6 +95,13 @@ function collectTypeNames(type: unknown, names: Set<string>): void {
           names.add(right.name);
         }
       }
+      const typeArguments = node.typeArguments as
+        | { readonly params?: unknown; readonly typeParameters?: unknown }
+        | undefined;
+      const params = typeArguments?.params ?? typeArguments?.typeParameters;
+      if (Array.isArray(params)) {
+        for (const parameter of params) collectTypeNames(parameter, names);
+      }
       break;
     }
     case 'TSParenthesizedType':
@@ -118,7 +129,7 @@ function annotationKind(annotation: unknown): HttpMessageKind | null {
   const names = new Set<string>();
   collectTypeNames(typeNode, names);
   if (names.has('Request')) return 'request';
-  if (names.has('Response')) return 'response';
+  if (names.has('Response') || names.has('NextResponse')) return 'response';
   return null;
 }
 
@@ -139,6 +150,107 @@ function constructedClassName(callee: ESTree.Expression): string | null {
   return null;
 }
 
+function constructedMessageKind(name: string | null): HttpMessageKind | null {
+  if (name === 'Request' || name === 'NextRequest') return 'request';
+  if (name === 'Response' || name === 'NextResponse') return 'response';
+  return null;
+}
+
+type VisitorKeys = Readonly<Record<string, readonly string[]>>;
+
+function isNode(value: unknown): value is ESTree.Node {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'type' in value &&
+    typeof (value as { readonly type?: unknown }).type === 'string'
+  );
+}
+
+function isFunctionNode(node: ESTree.Node): boolean {
+  return (
+    node.type === 'FunctionDeclaration' ||
+    node.type === 'FunctionExpression' ||
+    node.type === 'ArrowFunctionExpression'
+  );
+}
+
+function precedingStatements(node: ESTree.Node): ESTree.Node[] {
+  const statements: ESTree.Node[] = [];
+  let current: ESTree.Node = node;
+  while (current.parent != null) {
+    const parent: ESTree.Node = current.parent;
+    if (parent.type === 'BlockStatement' || parent.type === 'Program') {
+      const index = parent.body.indexOf(current as ESTree.Statement);
+      if (index > 0) statements.unshift(...parent.body.slice(0, index));
+    }
+    current = parent;
+  }
+  return statements;
+}
+
+function collectAssignmentsToVariable(
+  node: ESTree.Node,
+  sourceCode: SourceCode,
+  variable: Variable,
+  assignments: ESTree.Expression[]
+): void {
+  if (isFunctionNode(node)) return;
+  if (node.type === 'AssignmentExpression' && node.operator === '=') {
+    if (node.left.type === 'Identifier' && resolveVariable(sourceCode, node.left) === variable) {
+      assignments.push(node.right);
+    }
+  }
+  const keys = sourceCode.visitorKeys[node.type] ?? [];
+  const record = node as unknown as Record<string, unknown>;
+  for (const key of keys) {
+    const child = record[key];
+    if (Array.isArray(child)) {
+      for (const item of child) {
+        if (isNode(item)) collectAssignmentsToVariable(item, sourceCode, variable, assignments);
+      }
+    } else if (isNode(child)) {
+      collectAssignmentsToVariable(child, sourceCode, variable, assignments);
+    }
+  }
+}
+
+function precedingAssignmentsToVariable(
+  sourceCode: SourceCode,
+  variable: Variable,
+  reference: ESTree.Node
+): ESTree.Expression[] {
+  const assignments: ESTree.Expression[] = [];
+  for (const statement of precedingStatements(reference)) {
+    collectAssignmentsToVariable(statement, sourceCode, variable, assignments);
+  }
+  return assignments;
+}
+
+function collectReturnExpressions(
+  node: ESTree.Node,
+  visitorKeys: VisitorKeys,
+  returns: ESTree.Expression[]
+): void {
+  if (isFunctionNode(node)) return;
+  if (node.type === 'ReturnStatement') {
+    if (node.argument !== null) returns.push(node.argument);
+    return;
+  }
+  const keys = visitorKeys[node.type] ?? [];
+  const record = node as unknown as Record<string, unknown>;
+  for (const key of keys) {
+    const child = record[key];
+    if (Array.isArray(child)) {
+      for (const item of child) {
+        if (isNode(item)) collectReturnExpressions(item, visitorKeys, returns);
+      }
+    } else if (isNode(child)) {
+      collectReturnExpressions(child, visitorKeys, returns);
+    }
+  }
+}
+
 function classifyIdentifier(
   sourceCode: SourceCode,
   identifier: ESTree.IdentifierReference,
@@ -157,11 +269,86 @@ function classifyIdentifier(
     if (definition.node.type !== 'VariableDeclarator') continue;
     const init = definition.node.init;
     if (init === null) continue;
-    const kind = classifyExpression(sourceCode, init, seen);
+    const kind = classifyExpression(sourceCode, init, new Set(seen));
     if (kind !== null) return kind;
   }
 
+  if (variableMayBeReassigned(variable)) {
+    for (const assignment of precedingAssignmentsToVariable(sourceCode, variable, identifier)) {
+      const kind = classifyExpression(sourceCode, assignment, new Set(seen));
+      if (kind !== null) return kind;
+    }
+  }
+
   return nameKind(identifier.name);
+}
+
+function functionReturnKind(
+  sourceCode: SourceCode,
+  node: ESTree.Node,
+  seen: Set<Variable>
+): HttpMessageKind | null {
+  const record = node as unknown as {
+    readonly returnType?: unknown;
+    readonly body?: unknown;
+  };
+  const annotated = annotationKind(record.returnType);
+  if (annotated !== null) return annotated;
+  const rawBody = record.body;
+  if (!isNode(rawBody)) return null;
+  const body = rawBody;
+  if (body.type !== 'BlockStatement') {
+    return classifyExpression(sourceCode, body as ESTree.Expression, new Set(seen));
+  }
+  const returns: ESTree.Expression[] = [];
+  collectReturnExpressions(body, sourceCode.visitorKeys, returns);
+  let inferred: HttpMessageKind | null = null;
+  for (const returned of returns) {
+    const kind = classifyExpression(sourceCode, returned, new Set(seen));
+    if (kind === null) continue;
+    if (inferred !== null && inferred !== kind) return null;
+    inferred = kind;
+  }
+  return inferred;
+}
+
+type HelperCallKind = {
+  readonly analyzed: boolean;
+  readonly kind: HttpMessageKind | null;
+};
+
+function resolveHelperCall(
+  sourceCode: SourceCode,
+  identifier: ESTree.IdentifierReference,
+  seen: Set<Variable>
+): HelperCallKind {
+  const variable = resolveVariable(sourceCode, identifier);
+  if (variable === null) return { analyzed: false, kind: null };
+  if (seen.has(variable)) return { analyzed: true, kind: null };
+  const innerSeen = new Set(seen);
+  innerSeen.add(variable);
+  let analyzed = false;
+  for (const definition of variable.defs) {
+    const definitionNode = isNode(definition.node) ? definition.node : null;
+    if (definition.type === 'FunctionName' || definitionNode?.type === 'TSDeclareFunction') {
+      if (definitionNode === null) continue;
+      analyzed = true;
+      const kind = functionReturnKind(sourceCode, definitionNode, innerSeen);
+      if (kind !== null) return { analyzed: true, kind };
+      continue;
+    }
+    if (definition.type !== 'Variable') continue;
+    const declarator = definition.node;
+    if (declarator.type !== 'VariableDeclarator') continue;
+    const init = declarator.init;
+    if (init === null) continue;
+    const target = unwrap(init);
+    if (!isFunctionNode(target)) continue;
+    analyzed = true;
+    const kind = functionReturnKind(sourceCode, target, innerSeen);
+    if (kind !== null) return { analyzed: true, kind };
+  }
+  return { analyzed, kind: null };
 }
 
 function classifyExpression(
@@ -175,28 +362,51 @@ function classifyExpression(
       return classifyIdentifier(sourceCode, target, seen);
     case 'MemberExpression':
       return nameKind(memberPropertyName(target) ?? '');
-    case 'NewExpression': {
-      const name = constructedClassName(target.callee);
-      if (name === 'Request') return 'request';
-      if (name === 'Response') return 'response';
-      return null;
-    }
+    case 'NewExpression':
+      return constructedMessageKind(constructedClassName(target.callee));
     case 'ConditionalExpression': {
       const consequent = classifyExpression(sourceCode, target.consequent, new Set(seen));
       const alternate = classifyExpression(sourceCode, target.alternate, new Set(seen));
       return consequent !== null && consequent === alternate ? consequent : null;
     }
+    case 'LogicalExpression': {
+      if (target.operator === '&&') {
+        return classifyExpression(sourceCode, target.right, new Set(seen));
+      }
+      const left = classifyExpression(sourceCode, target.left, new Set(seen));
+      const right = classifyExpression(sourceCode, target.right, new Set(seen));
+      return left !== null && left === right ? left : null;
+    }
+    case 'AssignmentExpression':
+      return target.operator === '='
+        ? classifyExpression(sourceCode, target.right, new Set(seen))
+        : null;
     case 'CallExpression': {
       const callee = unwrap(target.callee);
       if (callee.type === 'Identifier') {
-        return callee.name === 'fetch' ? 'response' : null;
+        if (callee.name === 'fetch') return 'response';
+        const helper = resolveHelperCall(sourceCode, callee, seen);
+        if (helper.kind !== null) return helper.kind;
+        if (helper.analyzed) return null;
+        return nameKind(callee.name);
       }
       if (callee.type === 'MemberExpression') {
         const property = memberPropertyName(callee);
         if (property === 'clone') {
-          return classifyExpression(sourceCode, callee.object as ESTree.Expression, seen);
+          return classifyExpression(sourceCode, callee.object as ESTree.Expression, new Set(seen));
         }
         if (property === 'fetch') return 'response';
+        const object = unwrap(callee.object as ESTree.Expression);
+        if (
+          object.type === 'Identifier' &&
+          (object.name === 'Response' || object.name === 'NextResponse')
+        ) {
+          return 'response';
+        }
+        if (property !== null) {
+          const memberKind = nameKind(property);
+          if (memberKind !== null) return memberKind;
+        }
       }
       return null;
     }
@@ -205,19 +415,34 @@ function classifyExpression(
   }
 }
 
+function isDefinitelyNullish(expression: ESTree.Expression): boolean {
+  const target = unwrap(expression);
+  if (target.type === 'Literal') return target.value === null;
+  return target.type === 'Identifier' && target.name === 'undefined';
+}
+
+function isDefinitelyFalsy(expression: ESTree.Expression): boolean {
+  const target = unwrap(expression);
+  if (target.type === 'Literal') return !target.value;
+  return target.type === 'Identifier' && target.name === 'undefined';
+}
+
 function isCloneOfResponse(
   sourceCode: SourceCode,
   expression: ESTree.Expression,
   seen: Set<Variable>
 ): boolean {
   const target = unwrap(expression);
-  if (target.type === 'CallExpression') {
-    const callee = unwrap(target.callee);
-    if (
-      callee.type === 'MemberExpression' &&
-      memberPropertyName(callee) === 'clone' &&
-      target.arguments.length === 0
-    ) {
+  switch (target.type) {
+    case 'CallExpression': {
+      const callee = unwrap(target.callee);
+      if (
+        callee.type !== 'MemberExpression' ||
+        memberPropertyName(callee) !== 'clone' ||
+        target.arguments.length !== 0
+      ) {
+        return false;
+      }
       const objectKind = classifyExpression(
         sourceCode,
         callee.object as ESTree.Expression,
@@ -225,20 +450,48 @@ function isCloneOfResponse(
       );
       return objectKind === 'response';
     }
-    return false;
-  }
-  if (target.type === 'Identifier') {
-    const variable = resolveVariable(sourceCode, target);
-    if (variable === null || seen.has(variable)) return false;
-    seen.add(variable);
-    for (const definition of variable.defs) {
-      if (definition.type !== 'Variable') continue;
-      if (definition.node.type !== 'VariableDeclarator') continue;
-      const init = definition.node.init;
-      if (init !== null && isCloneOfResponse(sourceCode, init, seen)) return true;
+    case 'Identifier': {
+      const variable = resolveVariable(sourceCode, target);
+      if (variable === null || seen.has(variable)) return false;
+      seen.add(variable);
+      for (const definition of variable.defs) {
+        if (definition.type !== 'Variable') continue;
+        if (definition.node.type !== 'VariableDeclarator') continue;
+        const init = definition.node.init;
+        if (init !== null && isCloneOfResponse(sourceCode, init, new Set(seen))) return true;
+      }
+      if (variableMayBeReassigned(variable)) {
+        for (const assignment of precedingAssignmentsToVariable(sourceCode, variable, target)) {
+          if (isCloneOfResponse(sourceCode, assignment, new Set(seen))) return true;
+        }
+      }
+      return false;
     }
+    case 'ConditionalExpression':
+      return (
+        isCloneOfResponse(sourceCode, target.consequent, new Set(seen)) &&
+        isCloneOfResponse(sourceCode, target.alternate, new Set(seen))
+      );
+    case 'LogicalExpression': {
+      if (target.operator === '&&') {
+        return isCloneOfResponse(sourceCode, target.right, new Set(seen));
+      }
+      if (isCloneOfResponse(sourceCode, target.left, new Set(seen))) return true;
+      if (target.operator === '||' && isDefinitelyFalsy(target.left)) {
+        return isCloneOfResponse(sourceCode, target.right, new Set(seen));
+      }
+      if (target.operator === '??' && isDefinitelyNullish(target.left)) {
+        return isCloneOfResponse(sourceCode, target.right, new Set(seen));
+      }
+      return false;
+    }
+    case 'AssignmentExpression':
+      return target.operator === '='
+        ? isCloneOfResponse(sourceCode, target.right, new Set(seen))
+        : false;
+    default:
+      return false;
   }
-  return false;
 }
 
 /**

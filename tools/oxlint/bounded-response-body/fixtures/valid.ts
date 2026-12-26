@@ -4,6 +4,18 @@ declare function readBoundedErrorBody(response: Response): Promise<unknown>;
 declare function inspectClone(clone: Response): Promise<unknown>;
 declare function otherHelper(value: unknown): void;
 
+function requestHelper(): Request {
+  return request;
+}
+
+function responseMetadata() {
+  return {
+    clone() {
+      return { json: async () => ({}) };
+    },
+  };
+}
+
 async function boundedReads(input: Request, httpResponse: Response) {
   await readBoundedErrorBody(response.clone());
   await readBoundedErrorBody(httpResponse.clone());
@@ -37,4 +49,8 @@ async function boundedReads(input: Request, httpResponse: Response) {
   const clonedRequest = request.clone();
   await clonedRequest.text();
   await clonedRequest.formData();
+
+  await requestHelper().clone().text();
+  const metadata = responseMetadata();
+  await metadata.clone().json();
 }

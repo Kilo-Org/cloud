@@ -67,7 +67,7 @@ test('reports unbounded reads on cloned upstream responses and their aliases', a
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 17);
+  assert.equal(expected.length, 25);
   assert.equal(exitCode, 1);
 });
 

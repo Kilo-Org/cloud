@@ -1,18 +1,14 @@
 import type {
   KiloPassCadence,
   KiloPassOrgAgreementState,
+  KiloPassOrgBonusState,
   KiloPassTierValue,
 } from '@kilocode/app-shared/commerce';
 
 export type OrgKiloPassTier = KiloPassTierValue;
 export type OrgKiloPassCadence = `${KiloPassCadence}`;
 export type OrgKiloPassCommercialState = KiloPassOrgAgreementState;
-export type OrgKiloPassBonusState =
-  | 'locked'
-  | 'unlocked'
-  | 'upfront_granted'
-  | 'expired'
-  | 'missed';
+export type OrgKiloPassBonusState = KiloPassOrgBonusState;
 
 /**
  * Versioned display terms for one organization Pass tier. The summary, setup,

@@ -10,10 +10,14 @@
  * cost the rest of its page.
  */
 
-import { PERSONAL_SECURITY_SCOPE } from '@kilocode/app-shared/security-agent';
+import {
+  PERSONAL_SECURITY_SCOPE,
+  SECURITY_FINDING_QUERY_NARROWING_KEYS,
+} from '@kilocode/app-shared/security-agent';
 import { type Query, type QueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
 
+import { AGENT_SESSION_LIST_NARROWING_KEYS } from '@/lib/agent-session-input';
 import { collectUnfilteredPages } from '@/lib/agent-session-pages';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { getRecentPrsForIndex, subscribeRecentPrsChanges } from '@/lib/pr-review/recent-prs';
@@ -462,16 +466,6 @@ const NOT_ENUMERATED: QueryDocuments = {
   observedSource: null,
 };
 
-/** The keys whose presence narrows a source list to a subset of its scope. */
-const SESSION_NARROWING_KEYS = ['createdOnPlatform', 'gitUrl'] as const;
-const FINDING_NARROWING_KEYS = [
-  'status',
-  'severity',
-  'outcomeFilter',
-  'repoFullName',
-  'overdue',
-] as const;
-
 const sessionScopeInputSchema = z.object({ organizationId: z.string().min(1).nullish() });
 const providerInboxInputSchema = z
   .object({
@@ -527,7 +521,7 @@ function documentsFromQuery(query: Query): QueryDocuments {
       // the whole answer the catalog replaces the device's list with.
       sessionsSettled:
         parsed.data.pages.length > 0 &&
-        !hasNarrowingFilter(queryInput(queryKey), SESSION_NARROWING_KEYS),
+        !hasNarrowingFilter(queryInput(queryKey), AGENT_SESSION_LIST_NARROWING_KEYS),
       observedSource: sessionObservedSource(query),
     };
   }
@@ -633,7 +627,10 @@ function findingsFromQuery(query: Query, scope: string): QueryDocuments {
   // The findings list is filtered by status/severity/outcome by default, so a
   // query with any of those keys enumerates only a subset and must not speak
   // for the whole scope. Only the unfiltered list (the "all" status) does.
-  const filtered = hasNarrowingFilter(findingsFilters(query.queryKey), FINDING_NARROWING_KEYS);
+  const filtered = hasNarrowingFilter(
+    findingsFilters(query.queryKey),
+    SECURITY_FINDING_QUERY_NARROWING_KEYS
+  );
   return {
     documents: parsed.data.pages
       .flatMap(page => decodedRows(page.findings, findingRowSchema))
@@ -676,7 +673,7 @@ function sessionListOrganizationId(queryKey: readonly unknown[]): string | null 
  */
 function sessionObservedSource(query: Query): string | null {
   const input = queryInput(query.queryKey);
-  if (hasNarrowingFilter(input, SESSION_NARROWING_KEYS)) {
+  if (hasNarrowingFilter(input, AGENT_SESSION_LIST_NARROWING_KEYS)) {
     return null;
   }
   const scope = sessionScopeInputSchema.safeParse(input);

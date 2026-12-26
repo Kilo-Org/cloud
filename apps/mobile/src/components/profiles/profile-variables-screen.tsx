@@ -1,5 +1,5 @@
 import { type Href } from 'expo-router';
-import { type ReactNode, useCallback, useState } from 'react';
+import { type ReactNode, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { toast } from 'sonner-native';
@@ -9,7 +9,6 @@ import { ProfileManageSlot } from '@/components/profiles/profile-manage-slot';
 import { selectProfileReadErrorView } from '@/components/profiles/profile-read-error-view';
 import { ProfileSectionHeader } from '@/components/profiles/profile-section-header';
 import {
-  applyVariableEdit,
   type ProfileVarSource,
   type VariableEdit,
   type VariableRow,
@@ -78,16 +77,11 @@ export function ProfileVariablesScreen({
   const permission = useOrganizationProfilePermission(organizationId);
   const canManage = permission === 'allowed';
 
-  const serverVars: readonly ProfileVarSource[] = varsQuery.data ?? NO_VARS;
-  // The screen owns the list so a saved edit shows immediately; the sync below
-  // swaps in the server's copy whenever a refetch lands, so the list never
-  // blanks and never drifts from server truth.
-  const [vars, setVars] = useState<readonly ProfileVarSource[]>(serverVars);
-  const [syncedVars, setSyncedVars] = useState<readonly ProfileVarSource[]>(serverVars);
-  if (serverVars !== syncedVars) {
-    setSyncedVars(serverVars);
-    setVars(serverVars);
-  }
+  // The query cache is the one source of the list: mutations invalidate
+  // `agentProfiles.vars`, and the refetch replaces the rows. Keeping a local
+  // copy here would drift on refetches and retain a submitted secret value
+  // instead of the masked one the server returns.
+  const vars: readonly ProfileVarSource[] = varsQuery.data ?? NO_VARS;
 
   // `null` = closed, `''` = the add form, any other value = the key being edited.
   // The form it opens is a draft: it and its fields survive a remount (see
@@ -150,7 +144,6 @@ export function ProfileVariablesScreen({
       }
       return false;
     }
-    setVars(current => applyVariableEdit(current, edit));
     setEditingKey(null);
     clearFormDraft(draftScope);
     return true;
@@ -168,7 +161,6 @@ export function ProfileVariablesScreen({
       }
       return;
     }
-    setVars(current => current.filter(v => v.key !== key));
   };
 
   const confirmDelete = (key: string) => {

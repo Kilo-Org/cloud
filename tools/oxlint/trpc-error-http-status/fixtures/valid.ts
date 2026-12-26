@@ -92,6 +92,52 @@ export function nonTrpcStatusMapping() {
   return outcome.code === 'UNAUTHORIZED' ? 401 : outcome.code === 'FORBIDDEN' ? 403 : 500;
 }
 
+export function nonTrpcAliasStatusMapping() {
+  const aliased = outcome;
+  return aliased.code === 'UNAUTHORIZED' ? 401 : aliased.code === 'FORBIDDEN' ? 403 : 500;
+}
+
+export function nonTrpcMemberAliasStatusMapping() {
+  const holder = { outcome };
+  const aliased = holder.outcome;
+  return aliased.code === 'UNAUTHORIZED' ? 401 : aliased.code === 'FORBIDDEN' ? 403 : 500;
+}
+
+export function conditionalConfigWithoutStatusMapping(error: TRPCError) {
+  const fallback = true;
+  if (error.code === 'BAD_REQUEST') {
+    return NextResponse.json(
+      { error: error.message },
+      fallback ? { headers: { 'x-a': '1' } } : { headers: { 'x-b': '2' } }
+    );
+  }
+  if (error.code === 'CONFLICT') {
+    return NextResponse.json({ error: error.message }, { status: 409 });
+  }
+  return NextResponse.json({ error: error.message }, { status: 500 });
+}
+
+export function logicalConfigWithoutStatusMapping(error: TRPCError) {
+  const override = { headers: { 'x-a': '1' } };
+  if (error.code === 'BAD_REQUEST') {
+    return NextResponse.json({ error: error.message }, override || { headers: { 'x-b': '2' } });
+  }
+  if (error.code === 'CONFLICT') {
+    return NextResponse.json({ error: error.message }, { status: 409 });
+  }
+  return NextResponse.json({ error: error.message }, { status: 500 });
+}
+
+export function responseBodyStatusIsNotStatusMapping(error: TRPCError) {
+  if (error.code === 'BAD_REQUEST') {
+    return NextResponse.json({ status: 400 });
+  }
+  if (error.code === 'CONFLICT') {
+    return NextResponse.json({ status: 409 });
+  }
+  return NextResponse.json({ error: error.message }, { status: 500 });
+}
+
 export function nonTrpcCodeStatusMapping(error: TRPCError) {
   return error.code === 'CUSTOM_REFUSAL' ? 401 : error.code === 'OTHER_REFUSAL' ? 403 : 500;
 }

@@ -114,3 +114,64 @@ export function requiredCodesStatusMapping(error: TRPCError) {
       ? 428
       : 500;
 }
+
+export function aliasedErrorStatusMapping(error: TRPCError) {
+  const cause = error;
+  return cause.code === 'BAD_REQUEST' ? 400 : cause.code === 'CONFLICT' ? 409 : 500; // reported
+}
+
+export function memberAliasedErrorStatusMapping(context: { error: TRPCError }) {
+  const wrapped = context.error;
+  return wrapped.code === 'BAD_REQUEST' ? 400 : wrapped.code === 'CONFLICT' ? 409 : 500; // reported
+}
+
+export function conditionalStatusArgumentMapping(error: TRPCError) {
+  if (
+    error.code === 'BAD_REQUEST' // reported
+  ) {
+    const fallback = false;
+    return NextResponse.json(
+      { error: error.message },
+      fallback ? { status: 400 } : { status: 500 }
+    );
+  }
+  if (error.code === 'CONFLICT') {
+    return NextResponse.json({ error: error.message }, { status: 409 });
+  }
+  return NextResponse.json({ error: error.message }, { status: 500 });
+}
+
+export function logicalStatusArgumentMapping(error: TRPCError) {
+  if (
+    error.code === 'PAYLOAD_TOO_LARGE' // reported
+  ) {
+    const override: { status: number } | undefined = undefined;
+    return NextResponse.json({ error: error.message }, override || { status: 413 });
+  }
+  if (error.code === 'CONFLICT') {
+    return NextResponse.json({ error: error.message }, { status: 409 });
+  }
+  return NextResponse.json({ error: error.message }, { status: 500 });
+}
+
+export function booleanAliasedConditionStatusMapping(error: TRPCError) {
+  const forbidden = error.code === 'FORBIDDEN'; // reported
+  const isUnauthorized = error.code === 'UNAUTHORIZED';
+  if (forbidden || isUnauthorized) {
+    return NextResponse.json({ error: error.message }, { status: 403 });
+  }
+  return NextResponse.json({ error: error.message }, { status: 500 });
+}
+
+export function switchFallthroughStatusMapping(error: TRPCError) {
+  switch (
+    error.code // reported
+  ) {
+    case 'BAD_REQUEST':
+      console.warn(error.code);
+    case 'PAYLOAD_TOO_LARGE':
+      return NextResponse.json({ error: error.message }, { status: 413 });
+    default:
+      return NextResponse.json({ error: error.message }, { status: 500 });
+  }
+}

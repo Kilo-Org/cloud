@@ -174,7 +174,14 @@ function isErrorLikeExpression(
     if (variable === null || seen.has(variable)) return false;
     seen.add(variable);
     if (variableHasTrpcErrorType(variable)) return true;
-    return variableInitializers(variable).some(initializer => isTrpcErrorConstruction(initializer));
+    return variableInitializers(variable).some(initializer => {
+      const unwrapped = unwrap(initializer);
+      if (isTrpcErrorConstruction(unwrapped)) return true;
+      if (unwrapped.type === 'Identifier' || unwrapped.type === 'MemberExpression') {
+        return isErrorLikeExpression(sourceCode, unwrapped, seen);
+      }
+      return false;
+    });
   }
   if (target.type === 'MemberExpression') {
     const property = memberPropertyName(target);
@@ -252,12 +259,22 @@ function matchCodeComparison(
 function collectTestComparisons(
   sourceCode: SourceCode,
   expression: ESTree.Expression,
-  results: CodeComparison[] = []
+  results: CodeComparison[] = [],
+  seen = new Set<Variable>()
 ): CodeComparison[] {
   const target = unwrap(expression);
   if (target.type === 'LogicalExpression') {
-    collectTestComparisons(sourceCode, target.left, results);
-    collectTestComparisons(sourceCode, target.right, results);
+    collectTestComparisons(sourceCode, target.left, results, new Set(seen));
+    collectTestComparisons(sourceCode, target.right, results, new Set(seen));
+    return results;
+  }
+  if (target.type === 'Identifier') {
+    const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
+    if (variable === null || seen.has(variable)) return results;
+    seen.add(variable);
+    for (const initializer of variableInitializers(variable)) {
+      collectTestComparisons(sourceCode, initializer, results, new Set(seen));
+    }
     return results;
   }
   const comparison = matchCodeComparison(sourceCode, target);
@@ -288,6 +305,19 @@ function isResponseConstructionCallee(callee: ESTree.Expression): boolean {
   return false;
 }
 
+function statusArgumentStartIndex(callee: ESTree.Expression): number {
+  const target = unwrap(callee);
+  if (target.type === 'Identifier') {
+    return /^(?:Next)?Response$/.test(target.name) ? 1 : 0;
+  }
+  if (target.type !== 'MemberExpression') return 0;
+  const object = unwrap(target.object as ESTree.Expression);
+  const property = memberPropertyName(target);
+  const isNamedResponse = object.type === 'Identifier' && /^(?:Next)?Response$/.test(object.name);
+  if (isNamedResponse && (property === 'json' || property === 'redirect')) return 1;
+  return 0;
+}
+
 function statusConfigContainsHttpStatus(
   sourceCode: SourceCode,
   expression: ESTree.Expression,
@@ -300,6 +330,18 @@ function statusConfigContainsHttpStatus(
         property.type === 'Property' &&
         propertyKeyName(property) === 'status' &&
         expressionContainsHttpStatus(sourceCode, property.value as ESTree.Expression, seen)
+    );
+  }
+  if (target.type === 'ConditionalExpression') {
+    return (
+      statusConfigContainsHttpStatus(sourceCode, target.consequent, seen) ||
+      statusConfigContainsHttpStatus(sourceCode, target.alternate, seen)
+    );
+  }
+  if (target.type === 'LogicalExpression') {
+    return (
+      statusConfigContainsHttpStatus(sourceCode, target.left, seen) ||
+      statusConfigContainsHttpStatus(sourceCode, target.right, seen)
     );
   }
   if (target.type === 'Identifier') {
@@ -340,7 +382,8 @@ function expressionContainsHttpStatus(
     case 'CallExpression':
     case 'NewExpression': {
       const allowPositionalStatus = isResponseConstructionCallee(target.callee);
-      return target.arguments.some(argument => {
+      const firstStatusArgument = statusArgumentStartIndex(target.callee);
+      return target.arguments.slice(firstStatusArgument).some(argument => {
         const argumentExpression = argument.type === 'SpreadElement' ? argument.argument : argument;
         if (allowPositionalStatus && isHttpStatusLiteral(argumentExpression)) return true;
         return statusConfigContainsHttpStatus(sourceCode, argumentExpression, seen);
@@ -448,6 +491,22 @@ function analyzeConditionalExpression(
   return mapped;
 }
 
+function statementTerminates(statement: ESTree.Statement): boolean {
+  switch (statement.type) {
+    case 'BreakStatement':
+    case 'ContinueStatement':
+    case 'ReturnStatement':
+    case 'ThrowStatement':
+      return true;
+    case 'BlockStatement': {
+      const lastStatement = statement.body[statement.body.length - 1];
+      return lastStatement !== undefined && statementTerminates(lastStatement);
+    }
+    default:
+      return false;
+  }
+}
+
 function switchCaseHasStatus(
   sourceCode: SourceCode,
   node: ESTree.SwitchStatement,
@@ -455,8 +514,12 @@ function switchCaseHasStatus(
 ): boolean {
   for (let index = startIndex; index < node.cases.length; index += 1) {
     const caseNode = node.cases[index];
-    if (caseNode === undefined || caseNode.consequent.length === 0) continue;
-    return caseNode.consequent.some(child => statementContainsHttpStatus(sourceCode, child));
+    if (caseNode === undefined) continue;
+    if (caseNode.consequent.some(child => statementContainsHttpStatus(sourceCode, child))) {
+      return true;
+    }
+    const lastStatement = caseNode.consequent[caseNode.consequent.length - 1];
+    if (lastStatement !== undefined && statementTerminates(lastStatement)) return false;
   }
   return false;
 }

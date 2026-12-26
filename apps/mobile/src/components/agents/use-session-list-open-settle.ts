@@ -1,5 +1,9 @@
-import { type LayoutChangeEvent } from 'react-native';
 import { useCallback, useEffect, useRef, useState } from 'react';
+
+import {
+  getSessionTranscriptItemMessageId,
+  type SessionTranscriptItem,
+} from '@/components/agents/session-transcript';
 
 /**
  * A transcript does not paint in its final position on its first frame. The
@@ -9,11 +13,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
  * by the transcript's whole overflow a beat after the rows were already on
  * screen.
  *
- * This hook answers one question for the list: are the rows final yet? It says
- * no while the content keeps changing height or the viewport keeps changing,
- * and yes once both have been still for a quiet window. The list stays behind
- * the loading skeleton until then, so the first frame the transcript is seen in
- * is the position it keeps.
+ * This state answers one question for the list and the chrome around it: are
+ * the rows final yet? It says no while the content keeps changing height or the
+ * viewport keeps changing, and yes once both have been still for a quiet
+ * window. The gate stays behind the loading skeleton until then, so the first
+ * frame the transcript is seen in is the position it keeps. The host owns this
+ * state for a displayed transcript so the gate and the surrounding chrome read
+ * the same verdict in the same commit.
  *
  * An anchored open (`?at=`) is not following the tail: it lands on its own row
  * through the resume schedule, so it starts settled and reveals at once.
@@ -26,44 +32,86 @@ const OPEN_SETTLE_QUIET_MS = 150;
  */
 const OPEN_SETTLE_LIMIT_MS = 1500;
 
+export type SessionListOpenSettleState = Readonly<{
+  /** False while the transcript's rows are still measuring. */
+  openSettled: boolean;
+  reportContentSizeChange: (height: number) => void;
+  reportListLayout: (height: number) => void;
+}>;
+
+type SessionMessageListOpenMode = Readonly<{
+  /** The trimmed `?at=` anchor the list resumes on, or null when anchored off. */
+  resumeAnchor: string | null;
+  /** Whether this open follows the newest row (the tail) rather than an anchor. */
+  followTailAtMount: boolean;
+}>;
+
+/**
+ * Resolves whether a transcript open follows the tail or resumes on an anchor.
+ * Shared by the host that owns the open-settle state and the list that consumes
+ * it, so both initialize from the same decision.
+ */
+export function resolveSessionMessageListOpenMode(
+  resumeAt: string | null | undefined,
+  items: readonly unknown[],
+  hasOlderMessages: boolean
+): SessionMessageListOpenMode {
+  const resumeAnchor =
+    resumeAt !== undefined && resumeAt !== null && resumeAt.trim().length > 0
+      ? resumeAt.trim()
+      : null;
+  const anchorIsRow =
+    resumeAnchor !== null &&
+    items.some(
+      item => getSessionTranscriptItemMessageId(item as SessionTranscriptItem) === resumeAnchor
+    );
+  return {
+    resumeAnchor,
+    followTailAtMount: !(anchorIsRow || (resumeAnchor !== null && hasOlderMessages)),
+  };
+}
+
 type OpenSettleParams = Readonly<{
   /**
-   * The session this list is showing. A mounted list can switch sessions (the
+   * The session this state describes. A mounted list can switch sessions (the
    * Chat tab follows a conversation that moved onto a new session), and the new
    * one has to measure from its own first frame.
    */
   sessionId: string;
   /** Whether this open follows the newest row (the tail) rather than an anchor. */
   followTailAtMount: boolean;
-  /** The list's own content-size handler. */
-  onContentSizeChange: (width: number, height: number) => void;
-  /** The list's own layout handler. */
-  onLayout: (event: LayoutChangeEvent) => void;
+  /**
+   * Whether the transcript list is currently rendered. While no list is
+   * rendered the state stays settled and its timers are cleared; becoming
+   * visible starts a fresh settle for the list's first frame.
+   */
+  visible?: boolean;
+  /**
+   * False disables the state machine for a list that was handed a host-owned
+   * state instead. Defaults to true.
+   */
+  enabled?: boolean;
 }>;
 
-type OpenSettle = Readonly<{
-  /** False while the transcript's rows are still measuring. */
-  openSettled: boolean;
-  handleContentSizeChange: (width: number, height: number) => void;
-  handleListLayout: (event: LayoutChangeEvent) => void;
-}>;
-
-export function useSessionListOpenSettle({
+export function useSessionListOpenSettleState({
   sessionId,
   followTailAtMount,
-  onContentSizeChange,
-  onLayout,
-}: OpenSettleParams): OpenSettle {
+  visible = true,
+  enabled = true,
+}: OpenSettleParams): SessionListOpenSettleState {
   const [openSettled, setOpenSettled] = useState(!followTailAtMount);
-  // Render-phase reset for a list that switched sessions: the state belongs to
-  // the session whose rows it describes.
-  const [settledForSessionId, setSettledForSessionId] = useState(sessionId);
-  if (settledForSessionId !== sessionId) {
-    setSettledForSessionId(sessionId);
-    setOpenSettled(!followTailAtMount);
+  // Render-phase reset for a list that switched sessions or became visible:
+  // the state belongs to the session and open whose rows it describes.
+  const [tracked, setTracked] = useState({ sessionId, visible });
+  if (tracked.sessionId !== sessionId || tracked.visible !== visible) {
+    if (tracked.sessionId !== sessionId || (!tracked.visible && visible)) {
+      setOpenSettled(!followTailAtMount);
+    }
+    setTracked({ sessionId, visible });
   }
-  const settledRef = useRef(openSettled);
-  settledRef.current = openSettled;
+  const openSettledValue = !enabled || !visible ? true : openSettled;
+  const settledRef = useRef(openSettledValue);
+  settledRef.current = openSettledValue;
   const contentHeightRef = useRef(0);
   const viewportHeightRef = useRef(0);
   const quietTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -77,7 +125,7 @@ export function useSessionListOpenSettle({
   }, []);
 
   const armQuietTimer = useCallback(() => {
-    if (settledRef.current) {
+    if (!enabled || !visible || settledRef.current) {
       return;
     }
     // Nothing measured yet: the quiet window only means something once the list
@@ -98,10 +146,10 @@ export function useSessionListOpenSettle({
       quietTimerRef.current = null;
       setOpenSettled(true);
     }, OPEN_SETTLE_QUIET_MS);
-  }, [clearQuietTimer]);
+  }, [clearQuietTimer, enabled, visible]);
 
   useEffect(() => {
-    if (openSettled) {
+    if (!enabled || !visible || openSettled) {
       clearQuietTimer();
       return undefined;
     }
@@ -118,25 +166,29 @@ export function useSessionListOpenSettle({
       clearTimeout(cap);
       clearQuietTimer();
     };
-  }, [clearQuietTimer, openSettled, sessionId]);
+  }, [clearQuietTimer, enabled, openSettled, sessionId, visible]);
 
-  const handleContentSizeChange = useCallback(
-    (width: number, height: number) => {
+  const reportContentSizeChange = useCallback(
+    (height: number) => {
+      if (!enabled) {
+        return;
+      }
       contentHeightRef.current = height;
       armQuietTimer();
-      onContentSizeChange(width, height);
     },
-    [armQuietTimer, onContentSizeChange]
+    [armQuietTimer, enabled]
   );
 
-  const handleListLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      viewportHeightRef.current = event.nativeEvent.layout.height;
+  const reportListLayout = useCallback(
+    (height: number) => {
+      if (!enabled) {
+        return;
+      }
+      viewportHeightRef.current = height;
       armQuietTimer();
-      onLayout(event);
     },
-    [armQuietTimer, onLayout]
+    [armQuietTimer, enabled]
   );
 
-  return { openSettled, handleContentSizeChange, handleListLayout };
+  return { openSettled: openSettledValue, reportContentSizeChange, reportListLayout };
 }

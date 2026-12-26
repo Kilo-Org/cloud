@@ -4,6 +4,10 @@ import {
   bitbucketReviewInputPath,
   bitbucketReviewScratchDirectory,
 } from '../shared/bitbucket-review-target.js';
+import {
+  GH_API_GLOBAL_FLAG_TOKENS,
+  GH_API_INPUT_FLAG_TOKENS,
+} from '../shared/github-review-bash-rules.js';
 import { matchesKiloPermissionPattern } from '../shared/profile-permission-policy.js';
 
 const DEFAULT_DENIED_COMMAND_PATTERNS = ['rm -rf', 'sudo rm', 'mkfs', 'dd if='];
@@ -366,65 +370,16 @@ const CODE_REVIEW_GH_API_LEGACY_DENIED_PATTERNS = [
   'gh api repos/*/pulls/*/comments --input*',
 ];
 
-const CODE_REVIEW_GH_API_SHORT_WRITE_FLAGS = ['X', 'f', 'F'] as const;
-const CODE_REVIEW_GH_API_SHORT_BUNDLE_PREFIXES = ['i', 's'] as const;
-
 // Installed in `denied` BEFORE the exact `CODE_REVIEW_HEREDOC_PUBLICATION_ALLOWED_COMMANDS`
 // re-allows, so mutating flags anywhere on `gh api *` (including before the
 // endpoint path suffix, or across multi-quote / multi-backslash / tab / bundle
 // spellings) are refused without causing false positives on review heredoc
-// bodies mentioning prose like `rm -f`, `--force`, or `--mode`.
-const CODE_REVIEW_GH_API_GLOBAL_FLAG_TOKENS = [
-  ...CODE_REVIEW_GH_API_SHORT_WRITE_FLAGS.map(flag => `-${flag}*`),
-  ...CODE_REVIEW_GH_API_SHORT_BUNDLE_PREFIXES.flatMap(prefix => [
-    `-${prefix}'*`,
-    `-${prefix}"*`,
-    `-${prefix}/*`,
-    `-${prefix}{*`,
-    ...CODE_REVIEW_GH_API_SHORT_WRITE_FLAGS.map(flag => `-${prefix}${flag}*`),
-  ]),
-  '-ii*',
-  '-ss*',
-  '-is*',
-  '-si*',
-  '--m*',
-  '--f*',
-  '--r*',
-  '--ho*',
-  "--h'*",
-  '--h"*',
-  '--h/*',
-  "'-*",
-  '"-*',
-  '/-*',
-  "''-*",
-  "''/*",
-  "''\"-*",
-  '\'\'""*',
-  "''\"'*",
-  "''\"/*",
-  "'''*",
-  '""-*',
-  '""/*',
-  '""\'-*',
-  '""\'\'*',
-  '""\'"*',
-  '""\'/*',
-  '"""*',
-  "-'*",
-  '-"*',
-  '-/*',
-  "--'*",
-  '--"*',
-  '--/*',
-];
+// bodies mentioning prose like `rm -f`, `--force`, or `--mode`. The flag tokens
+// live with the review publisher rules so both maps share one definition.
 
 const CODE_REVIEW_GH_API_WRITE_FLAG_DENIED_PATTERNS = [
   ...CODE_REVIEW_GH_API_LEGACY_DENIED_PATTERNS,
-  ...CODE_REVIEW_GH_API_GLOBAL_FLAG_TOKENS.flatMap(token => [
-    `gh api * ${token}`,
-    `gh api *\t${token}`,
-  ]),
+  ...GH_API_GLOBAL_FLAG_TOKENS.flatMap(token => [`gh api * ${token}`, `gh api *\t${token}`]),
   // Shell expansions (`$'-X'`, `${a}-X`, `$(...)`, backticks) never appear in
   // legitimate `gh api` read commands; heredoc publications are re-allowed
   // afterward so review bodies containing `$` or backticks keep working.
@@ -438,7 +393,7 @@ const CODE_REVIEW_GH_API_WRITE_FLAG_DENIED_PATTERNS = [
   'glab api *>(*',
   ...braceExpansionFlagDenies('gh api'),
   // `pulls/*/comments` never accepts `--input`.
-  ...['--inp*', "--i'*", '--i"*', '--i/*', "--in'*", '--in"*', '--in/*'].flatMap(token => [
+  ...GH_API_INPUT_FLAG_TOKENS.flatMap(token => [
     `gh api repos/*/pulls/*/comments* ${token}`,
     `gh api repos/*/pulls/*/comments*\t${token}`,
   ]),

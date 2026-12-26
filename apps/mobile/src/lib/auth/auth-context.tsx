@@ -30,6 +30,7 @@ import {
 } from '@/lib/deep-link-launch';
 import { resolveIncomingUrl } from '@kilocode/app-shared/universal-links';
 import { writeSignedOutSnapshotAndEnd } from '@/lib/glanceable/cleanup';
+import { unregisterActivityTokensAndTombstone } from '@/lib/auth/logout-cleanup';
 import { deleteAccountMetadata, setAccountMetadata } from '@/lib/auth/account-metadata-write';
 import { clearOrganizationSelection } from '@/lib/organization-selection-storage';
 import { tombstoneLegacyUpgradePushRegistration } from '@/lib/auth/legacy-upgrade-retire';
@@ -183,6 +184,10 @@ async function clearSessionScopedStateBounded(): Promise<void> {
   } finally {
     clearTimeout(timer);
   }
+}
+
+function isSignInSuperseded(signal: AbortSignal, epoch: number): boolean {
+  return signal.aborted || !isCurrentAuthEpoch(epoch);
 }
 
 /** Runs an optional account-boundary teardown step within the clear budget. */
@@ -409,20 +414,36 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       let restoreUtsFences: (() => void) | undefined = undefined;
       try {
         const epochAtStart = currentAuthEpoch();
-        if (signal.aborted || !isCurrentAuthEpoch(epochAtStart)) {
+        if (isSignInSuperseded(signal, epochAtStart)) {
           throw new MobileUtsError('superseded');
         }
         const previousSignOut = isSignOutActive();
+        if (!previousSignOut) {
+          // A direct account switch still has the leaving grant, auth epoch, cache
+          // user id, and active-user key intact, so unregister the scope's glanceable
+          // tokens before any fence or credential retire makes them unauthorized.
+          await boundAccountBoundary(() => unregisterActivityTokensAndTombstone('scope'));
+          if (isSignInSuperseded(signal, epochAtStart)) {
+            throw new MobileUtsError('superseded');
+          }
+        }
+        // Restore the fence only once this attempt is about to set it, so a
+        // concurrent sign-out that wins during the await above keeps its fence.
         restoreUtsFences = () => {
           setSignOutActive(previousSignOut);
         };
         setSignOutActive(true);
         await utsStore.persistMobileGrant(session, signal, async () => {
           // Blank the prior account's glanceable surface before any credential
-          // persist, so a direct account switch never shows the previous account,
-          // and before the active user id goes: the token cleanup this starts
-          // reads it to name the account whose registrations it retires.
-          writeSignedOutSnapshotAndEnd();
+          // persist, so a direct account switch never shows the previous account.
+          // A direct switch already retired the scope tokens above while the
+          // leaving account could still be named; only a sign-in that began
+          // signed out still runs the terminal token cleanup here.
+          if (previousSignOut) {
+            writeSignedOutSnapshotAndEnd();
+          } else {
+            writeSignedOutSnapshotAndEnd({ skipTokenCleanup: true });
+          }
           // Revoke the leaving account's ownership and clear its account-bound
           // deep link before any credential persist or clear can observe it.
           beginAuthenticatedOwner();
@@ -564,6 +585,10 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         isSignedOutReference.current = true;
         setRestoreFailed(false);
         setIsLoading(false);
+        // Retire the scope's glanceable tokens while the leaving grant, auth epoch,
+        // cache user id, and active-user key still authorize the unregister. The
+        // wait is bounded so an offline network cannot hold sign-out open.
+        await boundAccountBoundary(() => unregisterActivityTokensAndTombstone('scope'));
         setSignOutActive(true);
         try {
           const { retireMobileGrant } = await import('@/lib/auth/uts-session');
@@ -572,7 +597,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
             // grant: the remote revocation that follows can take a network timeout,
             // and widgets, activities and links must not outlive the account.
             beginAuthenticatedOwner();
-            writeSignedOutSnapshotAndEnd();
+            writeSignedOutSnapshotAndEnd({ skipTokenCleanup: true });
             clearAccountBoundPendingDeepLink();
           });
         } catch {

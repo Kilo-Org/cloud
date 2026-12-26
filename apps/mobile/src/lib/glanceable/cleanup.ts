@@ -122,7 +122,7 @@ export function subscribeGlanceableTerminalEnd(end: () => void): () => void {
 
 function writeTerminalAndEnd(
   status: 'signed_out' | 'privacy',
-  options: { preserveNativeWidgetFence?: boolean } = {}
+  options: { preserveNativeWidgetFence?: boolean; skipTokenCleanup?: boolean } = {}
 ): GlanceableAgentsSnapshot {
   // Arm the publisher gate before any sink writes.
   terminalBlankEpoch += 1;
@@ -143,8 +143,12 @@ function writeTerminalAndEnd(
   }
   // The newest session's title belongs to the ending scope too.
   resetSurfaceExtras();
-  // The scope cleanup also deletes the followed session card tokens.
-  getGlanceableDelivery().cleanupTokens('scope');
+  // The scope cleanup also deletes the followed session card tokens. Callers
+  // that already retired the scope before auth teardown skip this duplicate
+  // pass, which would otherwise re-add live native tokens to a later tombstone.
+  if (options.skipTokenCleanup !== true) {
+    getGlanceableDelivery().cleanupTokens('scope');
+  }
   // Write the snapshot first, then end: the surface shows the terminal copy
   // before the native activity ends. The 8 s terminal window is skipped —
   // logout, account switch, org switch, and confirmed lost org must blank at
@@ -162,8 +166,8 @@ function writeTerminalAndEnd(
 }
 
 /** Blank on logout or direct account switch. */
-export function writeSignedOutSnapshotAndEnd(): void {
-  writeTerminalAndEnd('signed_out');
+export function writeSignedOutSnapshotAndEnd(options: { skipTokenCleanup?: boolean } = {}): void {
+  writeTerminalAndEnd('signed_out', options);
 }
 
 /** Blank on an intentional org switch. The next org may publish at once. */

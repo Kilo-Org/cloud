@@ -46,7 +46,9 @@ const hoisted = vi.hoisted(() => {
     persistMobileGrant: vi.fn(),
     publishMobileGrant: vi.fn(),
     retireMobileGrant: vi.fn<(onLocallyRetired?: () => void) => Promise<void>>(),
-    writeSignedOutSnapshotAndEnd: vi.fn<() => void>(),
+    unregisterActivityTokensAndTombstone:
+      vi.fn<(lifetime?: 'scope' | 'activity') => Promise<void>>(),
+    writeSignedOutSnapshotAndEnd: vi.fn<(options?: { skipTokenCleanup?: boolean }) => void>(),
     clearSessionScopedState: vi.fn<() => Promise<void>>(),
     clearToolSummaryTranslationPreference: vi.fn<() => void>(),
     clearGatewayTranscriptionPreference: vi.fn<() => void>(),
@@ -128,6 +130,9 @@ vi.mock('@kilocode/app-shared/universal-links', () => ({
 }));
 vi.mock('@/lib/glanceable/cleanup', () => ({
   writeSignedOutSnapshotAndEnd: hoisted.writeSignedOutSnapshotAndEnd,
+}));
+vi.mock('@/lib/auth/logout-cleanup', () => ({
+  unregisterActivityTokensAndTombstone: hoisted.unregisterActivityTokensAndTombstone,
 }));
 vi.mock('@/lib/auth/legacy-upgrade-retire', () => ({
   tombstoneLegacyUpgradePushRegistration: vi.fn(() => Promise.resolve(undefined)),
@@ -290,6 +295,7 @@ beforeEach(() => {
     onLocallyRetired?.();
     await Promise.resolve();
   });
+  hoisted.unregisterActivityTokensAndTombstone.mockResolvedValue(undefined);
   hoisted.clearSessionScopedState.mockResolvedValue(undefined);
   hoisted.flushLastPostHogEvent.mockResolvedValue(undefined);
   hoisted.readCachedUserId.mockReturnValue(null);
@@ -1081,6 +1087,180 @@ describe('AuthProvider account boundary', () => {
       revocation.resolve(undefined);
       await signingOut;
     });
+  });
+
+  it('unregisters glanceable activity tokens before retiring auth on sign-out', async () => {
+    const auth = await mount();
+    hoisted.metadata.set(ACTIVE_USER_ID_KEY, 'user-leaving');
+    const epochBefore = currentAuthEpoch();
+    const events: string[] = [];
+    let unregisterState:
+      | { readonly signingOut: boolean; readonly epoch: number; readonly activeUserId?: string }
+      | undefined = undefined;
+    hoisted.unregisterActivityTokensAndTombstone.mockImplementationOnce(() => {
+      events.push('unregister');
+      unregisterState = {
+        signingOut: isSignOutActive(),
+        epoch: currentAuthEpoch(),
+        activeUserId: hoisted.metadata.get(ACTIVE_USER_ID_KEY),
+      };
+      return Promise.resolve();
+    });
+    hoisted.retireMobileGrant.mockImplementationOnce(onLocallyRetired => {
+      events.push('retire');
+      onLocallyRetired?.();
+      return Promise.resolve();
+    });
+    hoisted.writeSignedOutSnapshotAndEnd.mockImplementationOnce(options => {
+      events.push('blank');
+      expect(options).toEqual({ skipTokenCleanup: true });
+    });
+
+    await act(async () => {
+      await auth.signOut();
+    });
+
+    expect(hoisted.unregisterActivityTokensAndTombstone).toHaveBeenCalledExactlyOnceWith('scope');
+    expect(unregisterState).toEqual({
+      signingOut: false,
+      epoch: epochBefore,
+      activeUserId: 'user-leaving',
+    });
+    expect(events.slice(0, 3)).toEqual(['unregister', 'retire', 'blank']);
+  });
+
+  it('unregisters glanceable activity tokens before fencing a direct account switch', async () => {
+    const auth = await mount();
+    hoisted.metadata.set(ACTIVE_USER_ID_KEY, 'user-previous');
+    const epochBefore = currentAuthEpoch();
+    const events: string[] = [];
+    let unregisterState:
+      | { readonly signingOut: boolean; readonly epoch: number; readonly activeUserId?: string }
+      | undefined = undefined;
+    hoisted.unregisterActivityTokensAndTombstone.mockImplementationOnce(() => {
+      events.push('unregister');
+      unregisterState = {
+        signingOut: isSignOutActive(),
+        epoch: currentAuthEpoch(),
+        activeUserId: hoisted.metadata.get(ACTIVE_USER_ID_KEY),
+      };
+      return Promise.resolve();
+    });
+    hoisted.persistMobileGrant.mockImplementationOnce(
+      async (_session: unknown, _signal: unknown, prepare?: () => Promise<void>) => {
+        events.push('persist');
+        await prepare?.();
+      }
+    );
+    hoisted.writeSignedOutSnapshotAndEnd.mockImplementationOnce(options => {
+      events.push('blank');
+      expect(options).toEqual({ skipTokenCleanup: true });
+    });
+
+    await act(async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+    });
+
+    expect(hoisted.unregisterActivityTokensAndTombstone).toHaveBeenCalledExactlyOnceWith('scope');
+    expect(unregisterState).toEqual({
+      signingOut: false,
+      epoch: epochBefore,
+      activeUserId: 'user-previous',
+    });
+    expect(events.slice(0, 3)).toEqual(['unregister', 'persist', 'blank']);
+  });
+
+  it('skips pre-fence token cleanup when signing in from signed out', async () => {
+    const auth = await mount();
+    act(() => {
+      setSignOutActive(true);
+    });
+    hoisted.writeSignedOutSnapshotAndEnd.mockClear();
+
+    await act(async () => {
+      await auth.signInWithUtsSession(session, new AbortController().signal);
+    });
+
+    expect(hoisted.unregisterActivityTokensAndTombstone).not.toHaveBeenCalled();
+    expect(hoisted.persistMobileGrant).toHaveBeenCalledTimes(1);
+    expect(hoisted.writeSignedOutSnapshotAndEnd.mock.calls).toEqual([[]]);
+  });
+
+  it('bounds activity-token cleanup so an unanswered unregister cannot block sign-out', async () => {
+    const auth = await mount();
+    const started = Promise.withResolvers<undefined>();
+    const unanswered = Promise.withResolvers<undefined>();
+    hoisted.unregisterActivityTokensAndTombstone.mockImplementationOnce(() => {
+      started.resolve(undefined);
+      return unanswered.promise;
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await act(async () => {
+        const signingOut = auth.signOut();
+        await started.promise;
+        await vi.advanceTimersByTimeAsync(5000);
+        await signingOut;
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(hoisted.retireMobileGrant).toHaveBeenCalledTimes(1);
+    expect(isSignOutActive()).toBe(true);
+  });
+
+  it('bounds activity-token cleanup so an unanswered unregister cannot block a direct switch', async () => {
+    const auth = await mount();
+    hoisted.metadata.set(ACTIVE_USER_ID_KEY, 'user-previous');
+    const started = Promise.withResolvers<undefined>();
+    const unanswered = Promise.withResolvers<undefined>();
+    hoisted.unregisterActivityTokensAndTombstone.mockImplementationOnce(() => {
+      started.resolve(undefined);
+      return unanswered.promise;
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await act(async () => {
+        const signingIn = auth.signInWithUtsSession(session, new AbortController().signal);
+        await started.promise;
+        await vi.advanceTimersByTimeAsync(5000);
+        await signingIn;
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(hoisted.persistMobileGrant).toHaveBeenCalledTimes(1);
+    expect(hoisted.publishMobileGrant).toHaveBeenCalledTimes(1);
+    expect(isSignOutActive()).toBe(false);
+  });
+
+  it('discards an incoming session aborted while waiting for activity-token cleanup', async () => {
+    const auth = await mount();
+    hoisted.metadata.set(ACTIVE_USER_ID_KEY, 'user-previous');
+    hoisted.deleteAccountMetadata.mockClear();
+    const started = Promise.withResolvers<undefined>();
+    const gate = Promise.withResolvers<undefined>();
+    hoisted.unregisterActivityTokensAndTombstone.mockImplementationOnce(() => {
+      started.resolve(undefined);
+      return gate.promise;
+    });
+    const controller = new AbortController();
+
+    await act(async () => {
+      const signingIn = auth.signInWithUtsSession(session, controller.signal);
+      await started.promise;
+      controller.abort();
+      gate.resolve(undefined);
+      await expect(signingIn).rejects.toMatchObject({ code: 'superseded' });
+    });
+
+    expect(hoisted.persistMobileGrant).not.toHaveBeenCalled();
+    expect(hoisted.publishMobileGrant).not.toHaveBeenCalled();
+    expect(hoisted.deleteAccountMetadata).not.toHaveBeenCalledWith(ACTIVE_USER_ID_KEY);
+    expect(hoisted.metadata.get(ACTIVE_USER_ID_KEY)).toBe('user-previous');
+    expect(isSignOutActive()).toBe(false);
   });
 
   it('blanks the glanceable surface again when the app starts signed out', async () => {

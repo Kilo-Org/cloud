@@ -193,7 +193,7 @@ describe('/admin/api/users/gdpr-removal', () => {
         targets: [{ email: USER_EMAIL, trustedUserId: USER_ID }],
         catalogVersion: USER_DELETION_CATALOG_VERSION,
       });
-      expect(USER_DELETION_CATALOG_VERSION).toBe(4);
+      expect(USER_DELETION_CATALOG_VERSION).toBe(5);
       await expect(response.json()).resolves.toEqual({
         requestId: REQUEST_ID,
         status: 'enqueued',

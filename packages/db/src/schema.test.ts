@@ -2596,6 +2596,8 @@ describe('database schema', () => {
         'completion_email',
         'pylon_contact',
         'csa_support_db',
+        'factory_data',
+        'api_request_logs',
       ],
       UserDeletionCloudSubjectResolution: [
         'current_user',

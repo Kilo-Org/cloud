@@ -7,6 +7,11 @@ describe('deletion handler registry', () => {
     jest.restoreAllMocks();
   });
 
+  it('registers the Factory data and API request log teardown handlers', () => {
+    expect(typeof getDeletionHandler(UserDeletionStepKey.FactoryData)).toBe('function');
+    expect(typeof getDeletionHandler(UserDeletionStepKey.ApiRequestLogs)).toBe('function');
+  });
+
   it('treats legacy CSA support DB work as not applicable without fetching', async () => {
     const fetchSpy = jest
       .spyOn(globalThis, 'fetch')

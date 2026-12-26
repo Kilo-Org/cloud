@@ -78,6 +78,14 @@ export const STEP_LABELS: Record<UserDeletionStepKey, { label: string; descripti
     label: 'CSA support DB (retired)',
     description: 'Retired integration. This legacy task does not block deletion completion.',
   },
+  factory_data: {
+    label: 'Factory data',
+    description: 'Delete Factory records and private blob objects',
+  },
+  api_request_logs: {
+    label: 'API request logs',
+    description: 'Delete API request log rows and stored request/response bodies',
+  },
 };
 
 function lookupStepLabels(stepKey: string) {

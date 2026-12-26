@@ -647,6 +647,8 @@ export const UserDeletionStepKey = {
   CompletionEmail: 'completion_email',
   PylonContact: 'pylon_contact',
   CsaSupportDb: 'csa_support_db',
+  FactoryData: 'factory_data',
+  ApiRequestLogs: 'api_request_logs',
 } as const;
 
 export type UserDeletionStepKey = (typeof UserDeletionStepKey)[keyof typeof UserDeletionStepKey];

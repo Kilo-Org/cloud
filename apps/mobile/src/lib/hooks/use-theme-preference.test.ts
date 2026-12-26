@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { isThemePreference, THEME_PREFERENCES } from '@/lib/theme-preference';
+
 import type * as SecureStorePreferenceModule from './secure-store-preference';
 
 const { getItemAsync, setItemAsync, deleteItemAsync } = vi.hoisted(() => ({
@@ -50,6 +52,16 @@ function flushMicrotasks(): Promise<void> {
     setImmediate(resolve);
   });
 }
+
+describe('theme preference contract', () => {
+  it('keeps the supported theme values in canonical order', () => {
+    expect(THEME_PREFERENCES).toEqual(['system', 'light', 'dark']);
+    for (const value of THEME_PREFERENCES) {
+      expect(isThemePreference(value)).toBe(true);
+    }
+    expect(isThemePreference('high-contrast')).toBe(false);
+  });
+});
 
 describe('colorSchemeForPreference', () => {
   it("returns null for 'system' so Appearance falls back to the OS scheme", async () => {

@@ -23,13 +23,10 @@ import {
   getReturnSendsMessage,
   setReturnSendsMessage,
 } from '@/lib/hooks/use-return-sends-message-preference';
-import {
-  getThemePreference,
-  setThemePreference,
-  type ThemePreference,
-} from '@/lib/hooks/use-theme-preference';
+import { getThemePreference, setThemePreference } from '@/lib/hooks/use-theme-preference';
 import { getTrustedHosts, setTrustedHosts } from '@/lib/hooks/use-trusted-hosts';
 import { queryClient } from '@/lib/query-client';
+import { isThemePreference, THEME_PREFERENCES } from '@/lib/theme-preference';
 import { trpcClient } from '@/lib/trpc';
 import {
   isToolSummaryTranslationEnabled,
@@ -72,8 +69,6 @@ import { type AppSettingEntry } from './types';
  * actions — sign out and delete account — because they end the session the tool
  * is running in, and delete account also needs an emailed code.
  */
-
-const THEME_OPTIONS = ['system', 'light', 'dark'] as const;
 
 type BooleanToggle = Readonly<{
   name: string;
@@ -166,14 +161,16 @@ export const ENTRIES: readonly AppSettingEntry[] = [
     name: 'theme',
     description: 'The color theme: follow the system, or force light or dark.',
     kind: 'enum',
-    options: THEME_OPTIONS,
+    options: THEME_PREFERENCES,
     bind: () =>
       enumSetting({
         name: 'theme',
-        options: THEME_OPTIONS,
+        options: THEME_PREFERENCES,
         read: getThemePreference,
         write: value => {
-          setThemePreference(value as ThemePreference);
+          if (isThemePreference(value)) {
+            setThemePreference(value);
+          }
         },
       }),
   },

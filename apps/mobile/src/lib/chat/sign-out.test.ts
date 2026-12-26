@@ -136,7 +136,8 @@ const { clearSettingsToolsEnabled, isSettingsToolsEnabled, setSettingsToolsEnabl
   await import('./settings-tools-switch');
 const { ensureKiloMcp, forgetKiloMcp, kiloMcpState, kiloMcpTools, mcpEnabledFor, setMcpEnabled } =
   await import('./kilo-mcp');
-const { clearChatsForSignOut, releaseChatsForAccountSwitch } = await import('./sign-out');
+const { clearChatsForSignOut, forgetMcpState, releaseChatsForAccountSwitch } =
+  await import('./sign-out');
 const { wipeChats } = await import('./store');
 const { askedIn, rememberAsked } = await import('./pending');
 const { setWebSearchEnabled, webSearchEnabledFor } = await import('./web-search-setting');
@@ -306,6 +307,27 @@ describe('remembered question targets', () => {
     expect(warnings[0]).not.toContain('gone');
     // The questions go with the rows, so a refusal leaves both in place.
     expect(await askedIn('gone')).toEqual({ ...question, failureKey: null });
+  });
+});
+
+describe('the centralized MCP teardown', () => {
+  it('clears every MCP cache and store idempotently', async () => {
+    await ensureKiloMcp(place);
+    await seedSecuredPreferences();
+    expect(kiloMcpState()).toEqual({ status: 'ready', tools: [tool] });
+    expect(listRemoteMcpServers()).toHaveLength(1);
+    expect(isSettingsToolsEnabled()).toBe(true);
+
+    forgetMcpState();
+    forgetMcpState();
+
+    expect(kiloMcpState()).toEqual({ status: 'idle' });
+    expect(kiloMcpTools()).toEqual([]);
+    expect(listRemoteMcpServers()).toEqual([]);
+    expect(remoteMcpState()).toEqual([]);
+    expect(isSettingsToolsEnabled()).toBe(false);
+    await waitForChatBackends();
+    expect(listChatBackends()).toEqual([]);
   });
 });
 

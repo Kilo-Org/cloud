@@ -73,6 +73,16 @@ describe('getSecurityCommandFailureMessage (mobile mirror)', () => {
     ).toBe(i18n.t('securityAgent.commandFailure.generic'));
   });
 
+  it('maps inherited prototype keys to the generic catalog copy', () => {
+    for (const resultCode of ['constructor', 'toString', 'hasOwnProperty', '__proto__']) {
+      expect(
+        getSecurityCommandFailureMessage(
+          command({ resultCode, lastErrorRedacted: 'raw backend text' })
+        )
+      ).toBe(i18n.t('securityAgent.commandFailure.generic'));
+    }
+  });
+
   it('maps every shared curated result code away from the generic catalog copy', () => {
     for (const resultCode of SECURITY_COMMAND_FAILURE_RESULT_CODES) {
       expect(getSecurityCommandFailureMessage(command({ resultCode }))).not.toBe(

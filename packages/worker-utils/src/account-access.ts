@@ -33,6 +33,27 @@ type AccountDb = Pick<WorkerDb, 'select'>;
 export { isBlockedAccount };
 export type { AccountBlockFields };
 
+export {
+  BOT_AVATAR_PLACEHOLDER,
+  buildBotUserInsertValues,
+  ensureBotOrgMembership,
+  findOrCreateBotUser,
+  generateBotUserSafetyIdentifiers,
+  normalizeEmail,
+  PEPPER_WHITESPACE_ESCAPES,
+  provisionBotUserForOrg,
+  selectBotUserById,
+} from './bot-user-provisioning';
+export type {
+  BotUserIdentity,
+  BotUserInsertHooks,
+  BotUserRow,
+  EnsureBotOrgMembershipOptions,
+  FindOrCreateBotUserOptions,
+  ProvisionedBotUser,
+  ProvisionBotUserForOrgOptions,
+} from './bot-user-provisioning';
+
 // A token-bound organization is signed; the request header is mutable. Legacy and personal
 // tokens select their organization context with the header.
 export function requestOrganizationId(

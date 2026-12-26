@@ -103,6 +103,17 @@ function captureWarnings() {
   return { warn, events };
 }
 
+/**
+ * Let the first STS attempt settle before advancing the fake clock across the
+ * first-load window. Advancing immediately can fire the attempt timeout before
+ * the async broker proof and binding answer land, replacing the STS failure
+ * code with a timeout.
+ */
+async function settleFirstAttempt(events: () => unknown[]): Promise<void> {
+  await vi.waitFor(() => expect(events()).toHaveLength(1));
+  await vi.advanceTimersByTimeAsync(25_000);
+}
+
 describe('readOptionalUserDataExportSecret', () => {
   const env = {
     STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
@@ -143,7 +154,7 @@ describe('readOptionalUserDataExportSecret', () => {
         'NEXTAUTH_SECRET'
       );
 
-      await vi.advanceTimersByTimeAsync(25_000);
+      await settleFirstAttempt(events);
       expect(await read).toBeUndefined();
 
       expect(events()).toEqual([
@@ -238,7 +249,7 @@ describe('clientGeoHashKey', () => {
         STS: sts.binding,
       });
 
-      await vi.advanceTimersByTimeAsync(25_000);
+      await settleFirstAttempt(events);
       expect(await read).toBeUndefined();
 
       expect(events()).toEqual([

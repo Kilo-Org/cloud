@@ -2235,6 +2235,60 @@ describe('terminal paid run', () => {
     ).toBe(0);
   });
 
+  it('closes a terminal request whose unavailable-model output only has wrapped provider text', async () => {
+    // The legacy fallback only matches CLI catalog diagnostics anchored to a line start.
+    // Wrapped provider text naming an exact unavailable model must not hold the close open.
+    const { requestId, runId } = await startStagedRequest();
+    const slot = sqlite
+      .prepare(
+        `SELECT model, variant, rep, case_id FROM paid_benchmark_request_cases
+          WHERE request_id = ? AND status = 'queued' ORDER BY case_id LIMIT 1`
+      )
+      .get(requestId) as { model: string; variant: string; rep: number; case_id: string };
+    sqlite
+      .prepare(
+        `UPDATE benchmark_runs SET status = 'failed', error = ?, completed_at = ? WHERE id = ?`
+      )
+      .run('run initialization failed', '2026-01-01T01:00:00.000Z', runId);
+    sqlite
+      .prepare(
+        `INSERT INTO pending_decider_outputs
+            (run_id, model, variant, case_id, rep, payload, prompt_revision, grading_lease_until)
+          VALUES (?, ?, ?, ?, ?, ?, 3, 0)`
+      )
+      .run(
+        runId,
+        slot.model,
+        slot.variant,
+        slot.case_id,
+        slot.rep,
+        JSON.stringify({
+          result: {
+            text: '',
+            costUsd: 0,
+            timedOut: false,
+            unavailableModelId: slot.model,
+            stderrTail: 'Provider error: Failed to load the Kilo model catalog (network).',
+          },
+          retried: false,
+        })
+      );
+
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(db));
+
+    expect(summary.failed).toEqual([requestId]);
+    expect(
+      sqlite.prepare('SELECT status FROM paid_benchmark_requests WHERE id = ?').get(requestId)
+    ).toEqual({ status: 'failed' });
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS count FROM paid_benchmark_request_cases
+          WHERE request_id = ? AND status IN ('queued', 'running')`,
+        requestId
+      )
+    ).toBe(0);
+  });
+
   it('defers the close while a successor run retries initialization with a failed profile', async () => {
     // A case-reuse read fault leaves the successor run `running` while its profile row is
     // `failed` for the retry. That is still live ownership of the shared slot.

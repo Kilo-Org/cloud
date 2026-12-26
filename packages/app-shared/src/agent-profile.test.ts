@@ -23,6 +23,7 @@ import {
   MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
   MAX_KILO_COMMAND_NAME_LENGTH,
   MAX_KILO_COMMAND_TEMPLATE_LENGTH,
+  MAX_MCP_ENV_OR_HEADERS,
   MAX_PROFILE_AGENTS,
   MAX_PROFILE_COMMAND_LENGTH,
   MAX_PROFILE_COMMANDS,
@@ -34,6 +35,8 @@ import {
   MAX_PROFILE_VARS,
   MAX_SESSION_ENV_VAR_VALUE_LENGTH,
   MAX_SKILL_NAME_LENGTH,
+  mcpLocalConfigInputSchema,
+  mcpServerFullInputSchema,
   mergePermissions,
   parseSkillFrontmatter,
   normalizeLegacyAgentMode,
@@ -403,6 +406,40 @@ describe('profile validation contract', () => {
     expect(MAX_KILO_COMMAND_TEMPLATE_LENGTH).toBe(100_000);
     expect(MAX_KILO_COMMAND_DESCRIPTION_LENGTH).toBe(2000);
     expect(MAX_SKILL_NAME_LENGTH).toBe(100);
+  });
+});
+
+describe('MCP server input contract', () => {
+  it('validates local and remote MCP input within the shared bounds', () => {
+    const environment = Object.fromEntries(
+      Array.from({ length: MAX_MCP_ENV_OR_HEADERS }, (_, index) => [`KEY_${index}`, 'value'])
+    );
+    expect(
+      mcpServerFullInputSchema.safeParse({
+        type: 'local',
+        name: 'local-server',
+        config: { command: ['npx', '@example/mcp'], environment },
+      }).success
+    ).toBe(true);
+
+    const tooMany = mcpLocalConfigInputSchema.safeParse({
+      command: ['npx'],
+      environment: { ...environment, EXTRA: 'value' },
+    });
+    expect(tooMany.success).toBe(false);
+    expect(tooMany.error?.issues[0]?.message).toBe(
+      `Maximum ${MAX_MCP_ENV_OR_HEADERS} environment entries per MCP server`
+    );
+
+    const badName = mcpServerFullInputSchema.safeParse({
+      type: 'remote',
+      name: 'bad name',
+      config: { url: 'https://example.com/mcp' },
+    });
+    expect(badName.success).toBe(false);
+    expect(badName.error?.issues[0]?.message).toBe(
+      'Name must contain only letters, numbers, underscores, and dashes'
+    );
   });
 });
 

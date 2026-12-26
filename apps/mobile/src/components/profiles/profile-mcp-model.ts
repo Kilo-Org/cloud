@@ -13,6 +13,18 @@
  * TypeScript checks it against the tRPC input there.
  */
 
+import {
+  MAX_MCP_COMMAND_ARG_LENGTH,
+  MAX_MCP_COMMAND_ARGS,
+  MAX_MCP_ENV_OR_HEADER_KEY_LENGTH,
+  MAX_MCP_ENV_OR_HEADER_VALUE_LENGTH,
+  MAX_MCP_ENV_OR_HEADERS,
+  MAX_MCP_SERVER_NAME_LENGTH,
+  MAX_MCP_TIMEOUT_MS,
+  MAX_MCP_URL_LENGTH,
+  MCP_SERVER_NAME_PATTERN,
+} from '@kilocode/app-shared/agent-profile';
+
 import { formatRecord, parseRecord } from '@/components/profiles/mcp-json';
 
 /** The fields of an MCP server the screen reads. Structural, so tests are easy. */
@@ -116,23 +128,7 @@ export function initialMcpFormState(server?: McpServerSource): McpFormState {
   };
 }
 
-/** Server bounds: name pattern and max, command list, timeout range, url, record. */
-const MCP_NAME_PATTERN = /^[a-zA-Z0-9_-]+$/;
-const MCP_NAME_MAX_LENGTH = 100;
-const MCP_TIMEOUT_MAX = 3_600_000;
 const URL_PATTERN = /^[a-z][a-z0-9+.-]*:\/\/\S+$/i;
-/** Server bound: `mcpRemoteConfigInputSchema`'s `z.string().url().max(2048)`. */
-const MCP_URL_MAX_LENGTH = 2048;
-/** Server bound: `mcpLocalConfigInputSchema`'s `z.array(...).min(1).max(50)`. */
-const MCP_COMMAND_MAX_ARGS = 50;
-/** Server bound: each command argument's `z.string().max(500)`. */
-const MCP_COMMAND_ARG_MAX_LENGTH = 500;
-/** Server bound: `MAX_MCP_ENV_OR_HEADERS` caps the env/headers record. */
-const MCP_RECORD_MAX_ENTRIES = 50;
-/** Server bound: the env/header key's `z.string().max(128)`. */
-const MCP_RECORD_KEY_MAX_LENGTH = 128;
-/** Server bound: the env/header value's `z.string().max(4096)`. */
-const MCP_RECORD_VALUE_MAX_LENGTH = 4096;
 
 export type McpFormError =
   | 'name-required'
@@ -211,7 +207,7 @@ function parseTimeout(raw: string): number | undefined | null {
     return undefined;
   }
   const value = Number(trimmed);
-  if (!Number.isInteger(value) || value < 1 || value > MCP_TIMEOUT_MAX) {
+  if (!Number.isInteger(value) || value < 1 || value > MAX_MCP_TIMEOUT_MS) {
     return null;
   }
   return value;
@@ -239,7 +235,7 @@ export function validateMcpForm(
   if (name.length === 0) {
     return 'name-required';
   }
-  if (name.length > MCP_NAME_MAX_LENGTH || !MCP_NAME_PATTERN.test(name)) {
+  if (name.length > MAX_MCP_SERVER_NAME_LENGTH || !MCP_SERVER_NAME_PATTERN.test(name)) {
     return 'name-invalid';
   }
   if (otherNames.some(other => other === name)) {
@@ -251,8 +247,8 @@ export function validateMcpForm(
       return 'command-required';
     }
     if (
-      args.length > MCP_COMMAND_MAX_ARGS ||
-      args.some(argument => argument.length > MCP_COMMAND_ARG_MAX_LENGTH)
+      args.length > MAX_MCP_COMMAND_ARGS ||
+      args.some(argument => argument.length > MAX_MCP_COMMAND_ARG_LENGTH)
     ) {
       return 'command-too-long';
     }
@@ -264,7 +260,7 @@ export function validateMcpForm(
     if (!URL_PATTERN.test(url)) {
       return 'url-invalid';
     }
-    if (url.length > MCP_URL_MAX_LENGTH) {
+    if (url.length > MAX_MCP_URL_LENGTH) {
       return 'url-too-long';
     }
   }
@@ -278,10 +274,11 @@ export function validateMcpForm(
   if (record.value !== undefined) {
     const entries = Object.entries(record.value);
     if (
-      entries.length > MCP_RECORD_MAX_ENTRIES ||
+      entries.length > MAX_MCP_ENV_OR_HEADERS ||
       entries.some(
         ([key, value]) =>
-          key.length > MCP_RECORD_KEY_MAX_LENGTH || value.length > MCP_RECORD_VALUE_MAX_LENGTH
+          key.length > MAX_MCP_ENV_OR_HEADER_KEY_LENGTH ||
+          value.length > MAX_MCP_ENV_OR_HEADER_VALUE_LENGTH
       )
     ) {
       return 'record-too-large';

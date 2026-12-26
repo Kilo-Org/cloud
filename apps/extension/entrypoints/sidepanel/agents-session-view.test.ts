@@ -812,8 +812,8 @@ vi.mock('jotai', async () => {
   };
 });
 
-// Start loading the view during collection so test timeouts measure its behavior, not its import.
-const agentsSessionView = import('./agents-session-view');
+// Load the view during collection so test timeouts measure its behavior, not its import.
+const agentsSessionView = await import('./agents-session-view');
 
 describe('agents session view integration', () => {
   // eslint-disable-next-line jest/no-hooks -- beforeEach is standard for test setup

@@ -555,10 +555,25 @@ describe('projectPrivateWorktreePaths', () => {
             {
               text: 'Local /Users/alice/workspace/proj/sessions/workspace_420ae020-e3c4-4e67-878b-66672c3d997e/src/a.ts',
             },
+            {
+              text: 'Local /mnt/workspace/proj/sessions/agent_420ae020-e3c4-4e67-878b-66672c3d997e/a.ts',
+            },
+            {
+              text: 'Win C:/Users/alice/workspace/proj/sessions/agent_420ae020-e3c4-4e67-878b-66672c3d997e/a.ts',
+            },
+            {
+              text: 'Space /Users/alice/My Project/workspace/proj/sessions/agent_420ae020-e3c4-4e67-878b-66672c3d997e/a.ts',
+            },
             { text: 'Local /home/bob/workspace/kilo/worktrees/worktree_foo/x' },
             { text: 'URL https://github.com/acme/workspace/blob/sessions/ses_1.ts' },
             {
               text: 'URL https://github.com/acme/workspace/blob/sessions/ses_420ae020-e3c4-4e67-878b-66672c3d997e',
+            },
+            {
+              text: 'URL https://github.com/workspace/acme/sessions/agent_420ae020-e3c4-4e67-878b-66672c3d997e/a.ts',
+            },
+            {
+              text: 'Encoded https://github.com/acme%2Fworkspace%2Foauth-google-1234%2Fsessions%2Fagent_420ae020-e3c4-4e67-878b-66672c3d997e/a.ts',
             },
           ],
         },
@@ -600,7 +615,10 @@ describe('projectPrivateWorktreePaths', () => {
             { text: `+${uuidSessionDir}/a.ts -${uuidSessionDir}/b.ts @${uuidSessionDir}/c.ts` },
             { text: `-isystem${uuidSessionDir}/inc $ROOT${uuidSessionDir}/d.ts` },
             {
-              text: `http://localhost:3000/@fs${uuidSessionDir}/a.ts 日本語${uuidSessionDir}/e.ts`,
+              text: `http://localhost:3000/@fs${uuidSessionDir}/a.ts http://localhost:3000${uuidSessionDir}/f.ts 日本語${uuidSessionDir}/e.ts`,
+            },
+            {
+              text: `\${ROOT}${uuidSessionDir}/a.ts )${uuidSessionDir}/b.ts !${uuidSessionDir}/c.ts cursor://file${uuidSessionDir}/d.ts`,
             },
             { text: `file://${uuidSessionDir.replace('/workspace/', '/workspace//')}/a.ts` },
             { text: encodeURIComponent(`file://${uuidSessionDir}/a.ts`) },
@@ -626,17 +644,36 @@ describe('projectPrivateWorktreePaths', () => {
             { text: `diff --git a${shortSessionDir}/a.ts b${shortSessionDir}/a.ts` },
             { text: `-I${shortSessionDir}/include` },
             { text: `vscode://file${shortSessionDir}/a.ts` },
+            { text: `vscode://file${shortSessionDir.replace('/workspace/', '/workspace//')}/a.ts` },
             { text: `file://localhost${shortSessionDir}/a.ts` },
+            {
+              text: `file://localhost${shortSessionDir.replace('/workspace/', '/workspace/./')}/a.ts`,
+            },
+            {
+              text: `file://localhost${shortSessionDir.replace('/workspace/', '/work%73pace/')}/a.ts`,
+            },
+            {
+              text: `vscode://file${shortSessionDir.replace('/workspace/', '/workspace%2F')}/a.ts`,
+            },
+            { text: `file://sandbox-1${shortSessionDir}/a.ts` },
+            {
+              text: `+${shortSessionDir}/a.ts -${shortSessionDir}/b.ts -isystem${shortSessionDir}/inc`,
+            },
+            { text: `http://localhost:3000/@fs${shortSessionDir}/a.ts` },
             { text: `/${shortSessionDir}/a.ts` },
             { text: `Read ${shortSessionDir}.` },
+            { text: `?path=${encodeURIComponent(`${shortSessionDir}/a.ts`)},next=1` },
           ],
         },
       ],
     };
     const projectedShort = projectPublicSharedSnapshot(shortForms);
     expect(JSON.stringify(projectedShort)).not.toContain('oauth-google-1234');
-    expect(projectedShort.messages[0]?.parts[5]).toEqual({
+    expect(projectedShort.messages[0]?.parts[12]).toEqual({
       text: `Read ${PUBLIC_SHARED_WORKSPACE_DIRECTORY}.`,
+    });
+    expect(projectedShort.messages[0]?.parts[13]).toEqual({
+      text: `?path=${encodeURIComponent(`${PUBLIC_SHARED_WORKSPACE_DIRECTORY}/a.ts`)},next=1`,
     });
     const dollarProjector = createPublicShareTextProjector([], '/public/$&/$1/$$');
     expect(dollarProjector(`Read ${shortSessionDir}/a.ts`)).toBe('Read /public/$&/$1/$$/a.ts');

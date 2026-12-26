@@ -121,38 +121,43 @@ describe('pipeProjectedJsonByteStream', () => {
   it.each([
     ['escaped slash', privateDir.replaceAll('/', '\\/') + '\\/src\\/index.ts'],
     ['unicode-escaped slash', privateDir.replaceAll('/', '\\u002f') + '\\u002fsrc\\u002findex.ts'],
-  ])('redacts JSON %s workspace paths across flush boundaries', async (_label, escapedPath) => {
-    const replace = createPublicShareTextProjector([]);
-    const repeated = `Read ${escapedPath} `.repeat(15);
-    const payload = `{"text":"${repeated}"}`;
-    const encoder = new TextEncoder();
-    const chunks: Uint8Array[] = [];
-    await pipeProjectedJsonByteStream(
-      chunkedStream(encoder.encode(payload), 113),
-      chunk => chunks.push(chunk),
-      encoder,
-      replace,
-      { flushThresholdChars: 600, carryChars: 256 }
-    );
-    expect(chunks.length).toBeGreaterThan(3);
-    const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
-    const merged = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-      merged.set(chunk, offset);
-      offset += chunk.byteLength;
+  ])(
+    'redacts JSON %s workspace paths across delimiter-free flush boundaries',
+    async (_label, escapedPath) => {
+      const replace = createPublicShareTextProjector([privateDir]);
+      const repeated = `xx${escapedPath}`.repeat(15);
+      const payload = `{"text":"${repeated}"}`;
+      const encoder = new TextEncoder();
+      const chunks: Uint8Array[] = [];
+      await pipeProjectedJsonByteStream(
+        chunkedStream(encoder.encode(payload), 113),
+        chunk => chunks.push(chunk),
+        encoder,
+        replace,
+        { flushThresholdChars: 600, carryChars: 256 }
+      );
+      expect(chunks.length).toBeGreaterThan(3);
+      const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+      const merged = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      const output = new TextDecoder().decode(merged);
+      expect(output).not.toContain(orgId);
+      expect(JSON.parse(output)).toEqual({
+        text: 'xx/cloud-agent/workspace/src/index.ts'.repeat(15),
+      });
     }
-    const output = new TextDecoder().decode(merged);
-    expect(output).not.toContain(orgId);
-    expect(JSON.parse(output)).toEqual({
-      text: 'Read /cloud-agent/workspace/src/index.ts '.repeat(15),
-    });
-  });
+  );
 
   it('flushes incrementally on long runs of escaped unpaired high surrogates and protects non-/workspace worktrees', async () => {
-    const nonWorkspaceWorktree =
-      '/Users/alice/repo/worktrees/worktree_420ae020-e3c4-4e67-878b-66672c3d997e';
-    const replace = createPublicShareTextProjector([nonWorkspaceWorktree]);
+    const nonWorkspaceWorktrees = [
+      '/Users/alice/My Project/worktrees/worktree_420ae020-e3c4-4e67-878b-66672c3d997e',
+      '/home/İgor/workspace/worktrees/worktree_420ae020-e3c4-4e67-878b-66672c3d997e',
+    ];
+    const replace = createPublicShareTextProjector(nonWorkspaceWorktrees);
     const encoder = new TextEncoder();
 
     // 1. Repeated escaped unpaired high surrogates must not rewind cut to 0.
@@ -167,17 +172,35 @@ describe('pipeProjectedJsonByteStream', () => {
     );
     expect(surrogateChunks.length).toBeGreaterThan(3);
 
-    // 2. Non-/workspace collected worktree path in delimiter-free run stays intact across flush.
-    const wtRepeated = `xx${nonWorkspaceWorktree}/a.ts`.repeat(15);
-    const wtPayload = JSON.stringify({ text: wtRepeated });
-    const wtOutput = await runStreamProjection(wtPayload, replace, {
-      chunkSize: 113,
-      flushThresholdChars: 600,
-      carryChars: 256,
-      collectedDirectories: [nonWorkspaceWorktree],
-    });
-    expect(wtOutput).not.toContain('worktree_420ae020');
-    expect(JSON.parse(wtOutput)).toEqual({ text: replace(wtRepeated) });
+    // 2. Non-/workspace collected worktrees (with spaces, Unicode prefix, and inner `/workspace/`)
+    // stay intact across incremental flushes even in delimiter-free runs.
+    for (const nonWorkspaceWorktree of nonWorkspaceWorktrees) {
+      const wtRepeated = `xx${nonWorkspaceWorktree}/a.ts`.repeat(15);
+      const wtPayload = JSON.stringify({ text: wtRepeated });
+      const wtChunks: Uint8Array[] = [];
+      await pipeProjectedJsonByteStream(
+        chunkedStream(encoder.encode(wtPayload), 113),
+        chunk => wtChunks.push(chunk),
+        encoder,
+        replace,
+        {
+          flushThresholdChars: 600,
+          carryChars: 256,
+          collectedDirectories: nonWorkspaceWorktrees,
+        }
+      );
+      expect(wtChunks.length).toBeGreaterThan(3);
+      const total = wtChunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+      const merged = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of wtChunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      const wtOutput = new TextDecoder().decode(merged);
+      expect(wtOutput).not.toContain('worktree_420ae020');
+      expect(JSON.parse(wtOutput)).toEqual({ text: replace(wtRepeated) });
+    }
   });
 
   it.each([

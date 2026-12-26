@@ -46,29 +46,31 @@ const WORKTREE_NAME_PATTERN = /worktree_/i;
 const SESSION_NAME_PATTERN = /sessions/i;
 const BOTH_NAMES_PATTERN = /worktree_|sessions/i;
 const WORKSPACE_NAME_PATTERN = /workspace/i;
-// Left boundary allows prose/punctuation delimiters, URI schemes (`file://`,
-// `file://localhost`, `vscode://file`, `//`), git diff `a/`/`b/` prefixes,
-// short compiler flags (`-I`), and ANSI SGR color escapes, while rejecting
-// ordinary parent path segments such as `/Users/alice/workspace/...` or
-// `https://github.com/acme/workspace/...`.
-// For minted prefixed UUID roots (`agent_<uuid>`, `workspace_<uuid>`,
-// `worktree_<uuid>`, `ses_<uuid>`, `sess_<uuid>`), exclude only ordinary local
-// parent paths (`/Users/alice/workspace/...`) and non-`@fs` HTTP(S) URLs
-// (`https://github.com/acme/workspace/...`) so diff markers (`+`/`-`/`a/`),
-// compiler flags (`-isystem`), file mentions (`@`), `$ROOT`, box-drawing chars,
-// URIs (`file://sandbox-1`, `vscode://file`, `/@fs`), and CJK text all redact.
-// Bounded lookbehind (strictly O(1) per candidate) excludes ordinary local parent
-// paths (`/Users/alice/workspace/...`) and non-`@fs` HTTP(S) URLs
-// (`https://github.com/acme/workspace/...`).
-const MINTED_UUID_NEGATIVE_BOUNDARY = String.raw`(?<!(?<![/:])\/[A-Za-z0-9._-]{1,64}\/[A-Za-z0-9._-]{1,64}|(?:https?:)?\/\/[A-Za-z0-9._:-]{1,128}\/(?!@fs(?:\/|$))[A-Za-z0-9._/-]{1,128})`;
-// For short non-UUID ids and bare UUIDs, require a clear root/prose/URI boundary
-// (including `//workspace/...` where one leading `/` precedes `/workspace/`).
+// Unified, strictly O(1)-bounded left boundary for embedded Cloud Agent roots
+// (both UUID and non-UUID). Accepts prose/punctuation/diff/mention delimiters,
+// non-ASCII/box-drawing characters, ANSI SGR escapes, git diff `a/`/`b/` prefixes,
+// compiler flags (`-I`, `-isystem`, `--root`), local URI schemes (`file://`,
+// `file://<host>`, `vscode://file`, Vite `http://localhost:<port>/@fs`), and
+// repeated leading slashes (`//workspace/...`), while preserving local parent
+// paths (`/Users/.../workspace/...`, `/mnt/workspace/...`, `C:/.../workspace/...`)
+// and external URLs (`https://github.com/.../workspace/...`).
+// Strictly O(1)-bounded negative boundary for prefixed minted UUID roots
+// (`agent_<uuid>`, `workspace_<uuid>`, `worktree_<uuid>`, `ses_<uuid>`, `sess_<uuid>`).
+// Excludes local POSIX mount/home parents (`/Users/...`, `/home/...`, `/mnt/...`,
+// including spaces like `My Project`), Windows drive paths (`C:/...`), and external
+// non-localhost HTTP(S) URLs (`https://github.com/...`), while redacting every other
+// wrapper (`${ROOT}`, `)/`, `!/`, `i/`, `w/`, NUL, ANSI, `cursor://`, `vscode-remote://`,
+// `ssh://`, `http://localhost/...`, `/@fs`, etc.).
+const MINTED_UUID_NEGATIVE_BOUNDARY =
+  String.raw`(?<!(?<![/:])\/(?:Users|home|Volumes|mnt|media|opt|var|tmp|srv|etc|private|root)(?:\/[A-Za-z0-9._ -]{1,64}){0,4}|(?<![A-Za-z0-9._+-])[A-Za-z]:[\\/](?!\/)[^\r\n"'` +
+  '`' +
+  String.raw`<>&?#]{0,128}|https?:\/\/(?!localhost(?::\d{1,5})?(?:\/|$)|127\.0\.0\.1(?::\d{1,5})?(?:\/|$))[A-Za-z0-9._:-]{1,128}(?:\/[A-Za-z0-9._/-]{0,128})?)`;
 const EMBEDDED_LEFT_BOUNDARY =
   String.raw`(?<=^|[\s"'` +
   '`' +
-  String.raw`<>&?#=,;:(\[{|*]|(?:^|[\s"'` +
+  String.raw`<>&?#=,;:(\[{|*+\-@$]|[^\x00-\x7f]|(?:^|[\s"'` +
   '`' +
-  String.raw`<>&?#=,;:(\[{|*])\/|(?:^|\s)[ab]|(?:^|\s)-[A-Za-z]|\x1b\[[0-9;]*m|file:\/\/(?:localhost)?|vscode:\/\/file|\/\/)`;
+  String.raw`<>&?#=,;:(\[{|*+\-@])\/|(?:^|[\s"'])[ab]|(?:^|[\s"'])--?[A-Za-z][A-Za-z0-9_-]{0,15}|\$[A-Za-z_][A-Za-z0-9_]{0,31}|\x1b\[[0-9;]*m|file:\/\/[A-Za-z0-9._-]{0,64}|vscode:\/\/file|https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d{1,5})?\/@fs|\/\/)`;
 const EMBEDDED_WORKSPACE_SEGMENTS =
   String.raw`\/workspace\/(?!app\/)(?:(?!\.\.?\/)[^/\s"'` + '`' + String.raw`<>&?#\\]+\/){1,2}`;
 // Match internal dots without consuming trailing sentence punctuation.
@@ -88,6 +90,12 @@ const EMBEDDED_CLOUD_AGENT_ROOT_PATTERN = new RegExp(
 const NON_CANONICAL_SEPARATOR_PATTERN = /\/\.{0,2}\//;
 // Ends at a URI delimiter too, so plain paths never swallow query or fragment suffixes.
 const PATH_TOKEN_PATTERN = /\/[^\s"'`<>&?#]*/g;
+// Keeps `scheme://authority` attached during non-canonical and percent-decoded normalization.
+const SCHEME_OR_PATH_TOKEN_PATTERN =
+  /(?:(?:file|vscode|https?):\/\/[^\s"'`<>&?#]*|\/[^\s"'`<>&?#]*)/gi;
+const SCHEME_OR_ENCODED_PATH_TOKEN_PATTERN =
+  /(?:(?:file|vscode|https?):\/\/[^\s"'`<>&?#]*|(?:\/|%2F)[^\s"'`<>&?#]*)/gi;
+const SCHEME_AUTHORITY_PREFIX_PATTERN = /^(?:file|vscode|https?):\/\/[^/]*/i;
 const ENCODED_PATH_PATTERN = /%[0-9a-f]{2}/i;
 // Ends at a URI delimiter too, so one query parameter is one token.
 const ENCODED_PATH_TOKEN_PATTERN = /(?:\/|%2F)[^\s"'`<>&?#]*/gi;
@@ -562,23 +570,26 @@ function redactEmbeddedCloudAgentSharePaths(text: string, publicDirectory: strin
     return projected;
   }
   if (NON_CANONICAL_SEPARATOR_PATTERN.test(projected)) {
-    projected = projected.replace(PATH_TOKEN_PATTERN, token => {
+    projected = projected.replace(SCHEME_OR_PATH_TOKEN_PATTERN, token => {
       if (
         !hasPrivateMarker(token, WORKSPACE_NAME_PATTERN) ||
         !hasPrivateMarker(token, BOTH_NAMES_PATTERN)
       ) {
         return token;
       }
-      const canonical = canonicalPath(token);
+      const schemeAuthority = SCHEME_AUTHORITY_PREFIX_PATTERN.exec(token)?.[0] ?? '';
+      const pathPart = token.slice(schemeAuthority.length);
+      const canonical = schemeAuthority + canonicalPath(pathPart);
       if (canonical === token) return token;
       const replaced = canonical.replace(EMBEDDED_CLOUD_AGENT_ROOT_PATTERN, literalPublicDirectory);
       return replaced === canonical ? token : replaced;
     });
   }
   if (!ENCODED_PATH_PATTERN.test(projected)) return projected;
-  // Project purely percent-encoded path segments (e.g. `https://host/%2Fworkspace%2F...`)
-  // before mixed tokens so an outer URL's literal `/` does not swallow `%2Fworkspace`.
-  projected = projected.replace(/%2F[^\s"'`<>&?#/]*/gi, token => {
+  // Project standalone percent-encoded path segments (e.g. `?path=%2Fworkspace%2F...`
+  // or `https://host/%2Fworkspace%2F...`) without swallowing surrounding URL/local
+  // parent context (`acme%2Fworkspace`) or trailing unencoded punctuation (`,`, `;`, `=`).
+  projected = projected.replace(/(?<=^|[\s"'`<>&?#=,;:([{|*/])%2F[^\s"'`<>&?#/,;=]*/gi, token => {
     const decoded = safeDecodePercent(token);
     const canonical = canonicalPath(decoded);
     const replaced = canonical.replace(EMBEDDED_CLOUD_AGENT_ROOT_PATTERN, literalPublicDirectory);
@@ -592,16 +603,18 @@ function redactEmbeddedCloudAgentSharePaths(text: string, publicDirectory: strin
   ) {
     return projected;
   }
-  return projected.replace(ENCODED_PATH_TOKEN_PATTERN, token => {
+  return projected.replace(SCHEME_OR_ENCODED_PATH_TOKEN_PATTERN, token => {
     if (!ENCODED_PATH_PATTERN.test(token)) return token;
-    const isMixed = token.includes('/');
-    const decoded = safeDecodePercent(token);
-    const canonical = canonicalPath(decoded);
+    const schemeAuthority = SCHEME_AUTHORITY_PREFIX_PATTERN.exec(token)?.[0] ?? '';
+    const pathPart = token.slice(schemeAuthority.length);
+    const isMixed = schemeAuthority.length > 0 || pathPart.includes('/');
+    const decoded = safeDecodePercent(pathPart);
+    const canonical = schemeAuthority + canonicalPath(decoded);
     const replaced = canonical.replace(EMBEDDED_CLOUD_AGENT_ROOT_PATTERN, literalPublicDirectory);
     if (replaced === canonical) return token;
     if (isMixed) {
       const rawMatch =
-        /(?:worktree_[A-Za-z0-9._-]+|sessions\/[A-Za-z0-9._-]+)((?:\/[^/]*)*)$/i.exec(token);
+        /(?:worktree_[A-Za-z0-9._-]+|sessions\/[A-Za-z0-9._-]+)((?:\/[^/]*)*)$/i.exec(pathPart);
       const rawSuffix = rawMatch?.[1];
       if (rawSuffix && !/(?:^|\/)(?:\.\.?)(?:\/|$)|%2e|%2f/i.test(rawSuffix)) {
         const decodedSuffix = safeDecodePercent(rawSuffix);

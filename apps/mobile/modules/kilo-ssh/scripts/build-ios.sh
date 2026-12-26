@@ -41,9 +41,12 @@ done
 echo "==> Fusing the simulator slices"
 mkdir -p "$LIPO_DIR" "$GENERATED_DIR" "$FRAMEWORKS_DIR"
 SIM_LIPO="$LIPO_DIR/libssh_core.a"
+SIM_LIBS=()
+for target in "${SIM_TARGETS[@]}"; do
+  SIM_LIBS+=("$RUST_DIR/target/$target/release/libssh_core.a")
+done
 lipo -create \
-  "$RUST_DIR/target/aarch64-apple-ios-sim/release/libssh_core.a" \
-  "$RUST_DIR/target/x86_64-apple-ios/release/libssh_core.a" \
+  "${SIM_LIBS[@]}" \
   -output "$SIM_LIPO"
 
 echo "==> Generating Swift bindings into ${GENERATED_DIR#"$ROOT"/}"
@@ -61,8 +64,9 @@ cargo run --quiet \
 
 echo "==> Creating SshCore.xcframework"
 rm -rf "$FRAMEWORKS_DIR/SshCore.xcframework"
+DEVICE_LIB="$RUST_DIR/target/$DEVICE_TARGET/release/libssh_core.a"
 xcodebuild -create-xcframework \
-  -library "$RUST_DIR/target/aarch64-apple-ios/release/libssh_core.a" -headers "$GENERATED_DIR" \
+  -library "$DEVICE_LIB" -headers "$GENERATED_DIR" \
   -library "$SIM_LIPO" -headers "$GENERATED_DIR" \
   -output "$FRAMEWORKS_DIR/SshCore.xcframework"
 

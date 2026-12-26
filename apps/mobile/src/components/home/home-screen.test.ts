@@ -3,6 +3,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { HomeScreen } from '@/components/home/home-screen';
 
 vi.mock('@/../assets/images/logo.png', () => ({ default: 1 }));
+vi.mock('expo-router', () => ({
+  useFocusEffect: () => undefined,
+}));
 vi.mock('@/components/ui/image', () => ({ Image: 'Image' }));
 vi.mock('@/components/ui/refresh-control', () => ({ RefreshControl: 'RefreshControl' }));
 vi.mock('react-native', () => ({

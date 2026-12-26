@@ -119,3 +119,81 @@ export function toJsonRedirect(): Response {
   const target = new URL('/dashboard', request.url);
   return NextResponse.redirect(target.toJSON()); // reported
 }
+
+export function clonesRequestNextUrl(): Response {
+  return NextResponse.redirect(request.nextUrl.clone()); // reported
+}
+
+export function clonedNextUrlAsBase(): Response {
+  return NextResponse.redirect(new URL('/dashboard', request.nextUrl.clone())); // reported
+}
+
+export function requestUrlToStringRedirect(): Response {
+  return NextResponse.redirect(request.url.toString()); // reported
+}
+
+export function originToStringHeader(): void {
+  const origin = request.nextUrl.origin;
+  headers.set('Location', origin.toString()); // reported
+}
+
+export function templateUrlBase(): Response {
+  return NextResponse.redirect(new URL(`${request.nextUrl.origin}/dashboard`)); // reported
+}
+
+export function conditionalOriginBase(): Response {
+  return NextResponse.redirect(
+    new URL('/dashboard', path ? request.nextUrl.origin : APP_URL) // reported
+  );
+}
+
+export function constLocationHeaderSetter(): void {
+  const LOCATION_HEADER = 'Location';
+  headers.set(LOCATION_HEADER, request.url); // reported
+}
+
+export function concatenatedOriginBase(): Response {
+  return NextResponse.redirect(new URL('/dashboard', request.nextUrl.origin + '')); // reported
+}
+
+export function logicalOriginBase(): Response {
+  return NextResponse.redirect(
+    new URL('/dashboard', request.nextUrl.origin || APP_URL) // reported
+  );
+}
+
+export function assignedLocationHeaderObject(): Response {
+  let init: Record<string, string>;
+  init = { Location: request.url }; // reported
+  return new Response(null, { status: 302, headers: init });
+}
+
+export function typeAssertedHeadersObject(): Response {
+  return new Response(null, {
+    status: 302,
+    headers: { Location: request.url } as HeadersInit, // reported
+  });
+}
+
+export function typeAssertedHeadersArgument(): Headers {
+  return new Headers({
+    Location: request.url, // reported
+  } as HeadersInit);
+}
+
+export function satisfiesHeadersObject(): Response {
+  const init = {
+    Location: request.url, // reported
+  } satisfies Record<string, string>;
+  return new Response(null, { status: 302, headers: init });
+}
+
+export function typeAssertedHeaderVariable(): Response {
+  const init = { Location: request.url }; // reported
+  return new Response(null, { status: 302, headers: init as HeadersInit });
+}
+
+export function nonNullHeaderVariable(): Response {
+  const init = { Location: request.url }; // reported
+  return new Response(null, { status: 302, headers: init! as HeadersInit });
+}

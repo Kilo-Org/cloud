@@ -120,8 +120,8 @@ export function useTriggerReviewMemoryAnalysis(scope: string) {
     onError: error => {
       announceRefusal(error, canManageBilling, billingAction);
     },
-    onSettled: async () => {
-      await Promise.all([
+    onSettled: () => {
+      void Promise.all([
         queryClient.invalidateQueries({
           queryKey: trpc.reviewMemory.getDashboardSummary.queryKey(ownerInput),
         }),

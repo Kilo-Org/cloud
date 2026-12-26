@@ -825,7 +825,7 @@ describe('review cache refresh work count (real QueryClient)', () => {
     gate.active = true;
 
     useCreateReviewCommentMutation(REF);
-    const settled = lastCapturedOptions?.onSuccess?.();
+    void lastCapturedOptions?.onSuccess?.();
     await vi.waitFor(() => {
       expect(gate.release).toBeTypeOf('function');
     });
@@ -835,13 +835,14 @@ describe('review cache refresh work count (real QueryClient)', () => {
 
     gate.active = false;
     gate.release?.();
-    await settled;
+    await vi.waitFor(() => {
+      expect(active.observer.getCurrentResult().data).toEqual({
+        pages: [{ items: ['p0'] }],
+        pageParams: [0],
+      });
+    });
 
     expect(calls).toEqual([0]);
-    expect(active.observer.getCurrentResult().data).toEqual({
-      pages: [{ items: ['p0'] }],
-      pageParams: [0],
-    });
     active.unsubscribe();
   });
 

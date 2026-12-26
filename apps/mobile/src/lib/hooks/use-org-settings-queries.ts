@@ -47,7 +47,7 @@ export function useSaveOrgGuardrails(organizationId: string | null, canManageBil
             result
           );
         }
-        await queryClient.invalidateQueries({
+        void queryClient.invalidateQueries({
           queryKey: trpc.organizations.withMembers.queryKey({
             organizationId: organizationId ?? '',
           }),
@@ -120,9 +120,9 @@ export function useSaveOrgModelAccess(organizationId: string | null, canManageBi
   return useMutation(
     trpc.organizations.settings.updateAllowLists.mutationOptions({
       networkMode: 'always',
-      onSuccess: async () => {
+      onSuccess: () => {
         if (organizationId != null) {
-          await Promise.all([
+          void Promise.all([
             queryClient.invalidateQueries({
               queryKey: trpc.organizations.withMembers.queryKey({ organizationId }),
             }),
@@ -154,7 +154,7 @@ export function useSaveOrgGatewaySettings(organizationId: string | null, canMana
       networkMode: 'always',
       onSuccess: async () => {
         if (organizationId != null) {
-          await queryClient.invalidateQueries({
+          void queryClient.invalidateQueries({
             queryKey: trpc.organizations.settings.getGatewaySettings.queryKey({ organizationId }),
           });
           await reconcileFirstPage(queryClient, orgAuditLogQueryKey(organizationId));

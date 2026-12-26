@@ -42,6 +42,10 @@
     {
       "name": "mobile-auth-boundary",
       "specifier": "../../tools/oxlint/mobile-auth-boundary/index.ts"
+    },
+    {
+      "name": "mutation-invalidation",
+      "specifier": "../../tools/oxlint/mutation-invalidation/index.ts"
     }
   ],
   "options": {
@@ -382,6 +386,7 @@
     "validated-route-params/require-parsed-param": "error",
     "hermes-compat/no-es2023-array-methods": "error",
     "no-date-parse/no-date-parse": "error",
+    "mutation-invalidation/no-awaited-invalidation": "error",
     // Prose lives in comments; code whitespace is still reported.
     "no-irregular-whitespace": ["error", { "skipComments": true }],
 

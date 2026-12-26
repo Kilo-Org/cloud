@@ -87,8 +87,8 @@ function SessionTodoCandidatesSheet({
         const message = error.message;
         toast.error(message.length > 0 ? message : t('todos.item.linkFailed'));
       },
-      onSettled: async (data, _error, input) => {
-        await invalidateTodoQueries(queryClient, trpc, {
+      onSettled: (data, _error, input) => {
+        void invalidateTodoQueries(queryClient, trpc, {
           kind: 'items.linkSession',
           listId: data?.listId ?? selectedListIds.current.get(input.id),
           itemId: input.id,

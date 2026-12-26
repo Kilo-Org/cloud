@@ -562,7 +562,7 @@ describe('useSaveSecurityAgentConfig (cache invalidations)', () => {
     },
   ])(
     'starts config and dashboard stats invalidations concurrently for $label before reconciling findings',
-    async ({ scope, configKey, statsKey, findingsKey }) => {
+    ({ scope, configKey, statsKey, findingsKey }) => {
       const configDeferred = deferred();
       const statsDeferred = deferred();
       invalidateQueriesMock.mockImplementation(({ queryKey }: { queryKey: unknown[] }) => {
@@ -578,23 +578,21 @@ describe('useSaveSecurityAgentConfig (cache invalidations)', () => {
       useSaveSecurityAgentConfig(scope);
       const settled = lastCapturedOptions?.onSettled?.();
 
+      // The save settles immediately so pending cache refreshes cannot hold
+      // the mutation open on a blocked network, and both invalidations start
+      // before findings maintenance is scheduled.
+      expect(settled).toBeUndefined();
       expect(invalidateQueriesMock).toHaveBeenCalledTimes(2);
       expect(invalidateQueriesMock).toHaveBeenCalledWith({ queryKey: configKey });
       expect(invalidateQueriesMock).toHaveBeenCalledWith({ queryKey: statsKey });
-      expect(maintenanceMocks.scheduleCacheMaintenance).not.toHaveBeenCalled();
-
-      configDeferred.resolve();
-      await Promise.resolve();
-      expect(maintenanceMocks.scheduleCacheMaintenance).not.toHaveBeenCalled();
-
-      statsDeferred.resolve();
-      await settled;
-
       expect(maintenanceMocks.scheduleCacheMaintenance).toHaveBeenCalledTimes(1);
       expect(maintenanceMocks.reconcileFirstPage).toHaveBeenCalledWith(
         expect.objectContaining({ invalidateQueries: expect.any(Function) }),
         findingsKey
       );
+
+      configDeferred.resolve();
+      statsDeferred.resolve();
     }
   );
 });

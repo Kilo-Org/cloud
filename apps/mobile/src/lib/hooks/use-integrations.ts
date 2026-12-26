@@ -113,13 +113,13 @@ export function useDisconnectIntegration(organizationId: string | undefined) {
   return useMutation({
     mutationFn: (variables: DisconnectVariables) =>
       disconnectIntegration(organizationId, variables),
-    onSuccess: async (_result, variables) => {
+    onSuccess: (_result, variables) => {
       announcingToast.success(
         i18n.t('integrations.disconnected', {
           provider: i18n.t(providerLabelKey(variables.provider)),
         })
       );
-      await Promise.all([
+      void Promise.all([
         queryClient.invalidateQueries({
           queryKey: trpc.platformIntegrations.listSetupStatus.queryKey(input),
         }),

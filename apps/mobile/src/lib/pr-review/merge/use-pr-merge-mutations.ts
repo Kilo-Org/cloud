@@ -309,7 +309,7 @@ export function useMergePullRequestMutation(ref: ReviewWriteRef) {
         throw mapPrOperationError(error, 'merge');
       }
     },
-    onSuccess: async (result: MergePullRequestResult, vars) => {
+    onSuccess: (result: MergePullRequestResult, vars) => {
       // One announcement owner per outcome. `assertMergeResult` gated
       // `merged: true` before this runs, so only clean and partial
       // outcomes reach here. The partial announcement carries the full
@@ -321,7 +321,7 @@ export function useMergePullRequestMutation(ref: ReviewWriteRef) {
           ? i18n.t('prReview.merge.partialSuccessBanner.accessibility', { reason: gate.reason })
           : i18n.t('prReview.overview.stateMerged');
       announceForA11y(message);
-      await invalidatePrCaches(queryClient, buildPrMutationKeys(trpc, scope, vars.expectedHeadSha));
+      void invalidatePrCaches(queryClient, buildPrMutationKeys(trpc, scope, vars.expectedHeadSha));
     },
     onError: (error: { message: string }, vars: MergeVars) => {
       announcingToast.error(prOperationToastMessage(error, 'merge'));
@@ -354,8 +354,8 @@ export function useUpdateBranchMutation(ref: GitHubPrRef) {
           buildPrMutationKeys(trpc, scope, vars.expectedHeadSha)
         );
       },
-      onSuccess: async (_data, vars) => {
-        await invalidatePrCaches(
+      onSuccess: (_data, vars) => {
+        void invalidatePrCaches(
           queryClient,
           buildPrMutationKeys(trpc, scope, vars.expectedHeadSha)
         );
@@ -404,14 +404,14 @@ export function useEnableAutoMergeMutation(ref: ReviewWriteRef) {
         throw mapPrOperationError(error, 'merge');
       }
     },
-    onSuccess: async (result: AutoMergeOutcome) => {
+    onSuccess: (result: AutoMergeOutcome) => {
       // Bare success announcement beside the merge sheet's existing
       // auto-merge success effect (haptic + refetch + dismiss). A
       // `supported: false` answer (Bitbucket) is not a success — the
       // sheet renders the provider reason instead.
       if (result.supported !== false) {
         announceForA11y(i18n.t('prReview.announce.autoMergeEnabled'));
-        await queryClient.invalidateQueries({ queryKey: overviewKey });
+        void queryClient.invalidateQueries({ queryKey: overviewKey });
       }
     },
     onError: (error: { message: string }) => {
@@ -464,8 +464,8 @@ export function useDisableAutoMergeMutation(ref: ReviewWriteRef) {
       // An ambiguous failure may have cancelled auto-merge on the server.
       void queryClient.invalidateQueries({ queryKey: overviewKey });
     },
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: overviewKey });
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: overviewKey });
     },
   });
 }

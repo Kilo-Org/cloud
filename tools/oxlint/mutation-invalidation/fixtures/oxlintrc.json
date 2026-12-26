@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "mutation-invalidation", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "mutation-invalidation/no-awaited-invalidation": "error"
+  }
+}

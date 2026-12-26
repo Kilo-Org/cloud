@@ -281,11 +281,11 @@ export function useModelPreferences(
       }));
       return { generation, hash };
     },
-    onSuccess: async (_data, _selection, context) => {
+    onSuccess: (_data, _selection, context) => {
       if (!isLatestMutationGeneration(context.hash, context.generation)) {
         return;
       }
-      await invalidate();
+      void invalidate();
     },
     onError: error => {
       // Do not refetch here: the server still holds the previous selection,

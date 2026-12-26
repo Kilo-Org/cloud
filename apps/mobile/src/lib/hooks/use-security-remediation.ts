@@ -98,7 +98,7 @@ export function useStartSecurityRemediation(scope: string) {
         isTrialExpiredRefusal(error)
       );
     },
-    onSuccess: async (result, vars) => {
+    onSuccess: (result, vars) => {
       if (!result.queued) {
         toast.error(
           i18n.t(
@@ -108,7 +108,7 @@ export function useStartSecurityRemediation(scope: string) {
       } else {
         toast.success(i18n.t('securityAgent.remediation.queued'));
       }
-      await invalidateRemediationQueries(
+      void invalidateRemediationQueries(
         { trpc, queryClient },
         { scope, findingId: vars.findingId }
       );
@@ -141,7 +141,7 @@ export function useRetrySecurityRemediation(scope: string) {
         isTrialExpiredRefusal(error)
       );
     },
-    onSuccess: async (result, vars) => {
+    onSuccess: (result, vars) => {
       if (!result.queued) {
         toast.error(
           i18n.t(
@@ -151,7 +151,7 @@ export function useRetrySecurityRemediation(scope: string) {
       } else {
         toast.success(i18n.t('securityAgent.remediation.retryQueued'));
       }
-      await invalidateRemediationQueries(
+      void invalidateRemediationQueries(
         { trpc, queryClient },
         { scope, findingId: vars.findingId }
       );
@@ -239,8 +239,8 @@ export function useCancelSecurityRemediation(scope: string) {
           : i18n.t('securityAgent.remediation.cancelled')
       );
     },
-    onSettled: async (_result, _error, vars) => {
-      await invalidateRemediationQueries(
+    onSettled: (_result, _error, vars) => {
+      void invalidateRemediationQueries(
         { trpc, queryClient },
         { scope, findingId: vars.findingId }
       );

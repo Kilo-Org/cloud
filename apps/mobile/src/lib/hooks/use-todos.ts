@@ -403,7 +403,7 @@ export function useTodoListMutations(
         );
       },
       // eslint-disable-next-line max-params -- React Query's onSettled callback signature is (data, error, variables, context)
-      onSettled: async (
+      onSettled: (
         _data: unknown,
         _error: unknown,
         _input: unknown,
@@ -412,7 +412,7 @@ export function useTodoListMutations(
         if (!isMutationSessionCurrent(context?.epoch)) {
           return;
         }
-        await invalidateTodoQueries(queryClient, trpc, {
+        void invalidateTodoQueries(queryClient, trpc, {
           kind: 'lists.create',
           organizationId,
         });

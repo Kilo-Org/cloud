@@ -170,12 +170,12 @@ function useSaveSpendAlerts(onSaved: (posted: SpendAlertSaveInput) => void) {
     trpc.spendAlerts.save.mutationOptions({
       // The posted input travels to `onSaved`, so the form can tell whether the
       // draft it sent is still the one on screen.
-      onSuccess: async (_data, posted) => {
+      onSuccess: (_data, posted) => {
         // The row now holds what the draft held, so the draft is dropped before
         // the refetch settles: a restored copy could otherwise outlive the
         // record it was typed over.
         onSaved(posted);
-        await queryClient.invalidateQueries(settingsFilter);
+        void queryClient.invalidateQueries(settingsFilter);
       },
     })
   );

@@ -76,10 +76,10 @@ export function useDeleteFindingsByRepository(scope: string) {
         isTrialExpiredRefusal(error)
       );
     },
-    onSettled: async () => {
+    onSettled: () => {
       // Both lists change: the deleted repository leaves the orphan list, and
       // the dashboard's counts drop by what was deleted.
-      await Promise.all([
+      void Promise.all([
         queryClient.invalidateQueries({
           queryKey: trpc.securityAgent.getOrphanedRepositories.pathKey(),
         }),

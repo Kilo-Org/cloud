@@ -150,9 +150,9 @@ export function useSaveSecurityAgentConfig(
         trackSecurityAgentCommand(queryClient, scope, result.existingRemediationCommandId);
       }
     },
-    onSettled: async () => {
+    onSettled: () => {
       if (isPersonalSecurityScope(scope)) {
-        await Promise.all([
+        void Promise.all([
           queryClient.invalidateQueries({ queryKey: configQueryKey }),
           queryClient.invalidateQueries({
             queryKey: trpc.securityAgent.getDashboardStats.queryKey(),
@@ -163,7 +163,7 @@ export function useSaveSecurityAgentConfig(
         });
         return;
       }
-      await Promise.all([
+      void Promise.all([
         queryClient.invalidateQueries({ queryKey: configQueryKey }),
         queryClient.invalidateQueries({
           queryKey: trpc.organizations.securityAgent.getDashboardStats.queryKey({
@@ -244,9 +244,9 @@ export function useSetSecurityAgentEnabled(scope: string) {
         trackSecurityAgentCommand(queryClient, scope, result.initialSync.commandId);
       }
     },
-    onSettled: async () => {
+    onSettled: () => {
       if (isPersonalSecurityScope(scope)) {
-        await Promise.all([
+        void Promise.all([
           queryClient.invalidateQueries({
             queryKey: trpc.securityAgent.getPermissionStatus.queryKey(),
           }),
@@ -257,7 +257,7 @@ export function useSetSecurityAgentEnabled(scope: string) {
         ]);
         return;
       }
-      await Promise.all([
+      void Promise.all([
         queryClient.invalidateQueries({
           queryKey: trpc.organizations.securityAgent.getPermissionStatus.queryKey({
             organizationId: scope,

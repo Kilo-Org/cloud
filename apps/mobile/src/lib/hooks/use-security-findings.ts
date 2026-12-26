@@ -269,12 +269,12 @@ export function useStartSecurityAnalysis(scope: string) {
         isTrialExpiredRefusal(error)
       );
     },
-    onSuccess: async (result, vars) => {
+    onSuccess: (result, vars) => {
       if (result.commandId) {
         trackSecurityAgentCommand(queryClient, scope, result.commandId);
       }
       if (isPersonalSecurityScope(scope)) {
-        await Promise.all([
+        void Promise.all([
           queryClient.invalidateQueries({
             queryKey: trpc.securityAgent.getAnalysis.queryKey({ findingId: vars.findingId }),
           }),
@@ -287,7 +287,7 @@ export function useStartSecurityAnalysis(scope: string) {
         });
         return;
       }
-      await Promise.all([
+      void Promise.all([
         queryClient.invalidateQueries({
           queryKey: trpc.organizations.securityAgent.getAnalysis.queryKey({
             organizationId: scope,

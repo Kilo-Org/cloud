@@ -232,9 +232,6 @@ export const ggufDownloadActions = {
   cancel: (fileId: string) => {
     ggufStore().cancel(fileId);
   },
-  dismissFailure: () => {
-    ggufStore().dismissFailure();
-  },
   /** Read the saved list again after `snapshot.loadFailed`; the picker's retry. */
   retryLoad: () => {
     ensureGgufStore({ retry: true });

@@ -8,11 +8,14 @@ import {
 import {
   _resetActionNoticeForTests,
   getActionNotice,
+  getGlanceableActionFeedback,
   isActionApproving,
   pruneActionNotice,
   setGlanceableActionApproving,
+  setGlanceableActionFeedback,
   setGlanceableActionNotice,
 } from './action-notice';
+import { getSurfaceExtras, setSurfaceExtras } from './surface-extras';
 import { _resetWaitingAskForTests, recordWaitingAsk, type WaitingAsk } from './waiting-ask';
 
 const NOW = 1_750_000_000_000;
@@ -105,4 +108,57 @@ describe('glanceable action notice', () => {
 
     expect(getActionNotice()).toBeNull();
   });
+
+  it('drops a notice when the ask identity time changes', () => {
+    setGlanceableActionNotice('Approval failed');
+
+    recordWaitingAsk(ask({ statusUpdatedAt: '2026-01-01T00:01:00.000Z' }));
+    pruneActionNotice(snapshot(1));
+
+    expect(getActionNotice()).toBeNull();
+  });
+
+  it('exposes widget feedback through the canonical store and its surface API', () => {
+    setGlanceableActionFeedback('approving');
+    expect(getGlanceableActionFeedback()).toBe('approving');
+    expect(getSurfaceExtras().actionFeedback).toBe('approving');
+
+    setSurfaceExtras({
+      newestSessionTitle: 'Fix the flaky test',
+      actionFeedback: 'couldNotApprove',
+    });
+    expect(getGlanceableActionFeedback()).toBe('couldNotApprove');
+    expect(getSurfaceExtras()).toEqual({
+      newestSessionTitle: 'Fix the flaky test',
+      actionFeedback: 'couldNotApprove',
+    });
+
+    setSurfaceExtras({ newestSessionTitle: 'Fix the flaky test', actionFeedback: null });
+    expect(getGlanceableActionFeedback()).toBeNull();
+  });
+
+  it.each(['approving', 'couldNotApprove'] as const)(
+    'treats widget %s feedback for a different ask as idle on read',
+    feedback => {
+      setGlanceableActionFeedback(feedback);
+
+      recordWaitingAsk(ask({ kiloSessionId: 'session-2' }));
+
+      expect(getGlanceableActionFeedback()).toBeNull();
+      expect(isActionApproving()).toBe(false);
+      expect(getActionNotice()).toBeNull();
+    }
+  );
+
+  it.each(['approving', 'couldNotApprove'] as const)(
+    'clears widget %s feedback when no work needs input',
+    feedback => {
+      setGlanceableActionFeedback(feedback);
+
+      pruneActionNotice(snapshot(0));
+
+      expect(getGlanceableActionFeedback()).toBeNull();
+      expect(isActionApproving()).toBe(false);
+    }
+  );
 });

@@ -1080,6 +1080,18 @@ describe('listSignedInDevicesForRender', () => {
     expect(mockListDevices).not.toHaveBeenCalled();
   });
 
+  it('returns null without reads when the auth user is null or the web session id is missing', async () => {
+    mockListDevices.mockResolvedValue({ kind: 'ok', value: [DEVICE] });
+    const { webSessionId: _webSessionId, ...withoutWebSession } = fixtureAuth;
+
+    expect(
+      await listDevicesForRender({ ...params(), auth: { ...fixtureAuth, user: null } })
+    ).toBeNull();
+    expect(await listDevicesForRender({ ...params(), auth: withoutWebSession })).toBeNull();
+    expect(mockBrowserAuthority).not.toHaveBeenCalled();
+    expect(mockListDevices).not.toHaveBeenCalled();
+  });
+
   it('returns null when authority is not current before or after listing', async () => {
     mockBrowserAuthority.mockReset();
     mockBrowserAuthority.mockResolvedValueOnce({ kind: 'ended' });

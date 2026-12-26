@@ -33,10 +33,6 @@ export const PICKER_ROUTE_NAMES: readonly string[] = APP_STACK_FORM_SHEET_ROUTE_
   suffix => suffix.join('/')
 );
 
-export function isPickerRoutePath(pathname: string | null | undefined): boolean {
-  return isAppStackFormSheetRouteName(pathname);
-}
-
 type RouteStackState = {
   index?: number;
   routes?: { name?: string }[];

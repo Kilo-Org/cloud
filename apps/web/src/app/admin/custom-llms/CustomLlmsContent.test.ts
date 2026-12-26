@@ -187,6 +187,11 @@ it('renders accessible JSON textareas without invoking the Monaco editor', async
     // Linkedom preserves attribute-name casing set by React, unlike browsers.
     expect(credentials.getAttribute('spellCheck')).toBe('false');
     expect(definition.getAttribute('spellCheck')).toBe('false');
+    expect(credentials.getAttribute('autoComplete')).toBe('off');
+    expect(credentials.getAttribute('autoCapitalize')).toBe('none');
+    expect(credentials.getAttribute('data-1p-ignore')).toBe('true');
+    expect(credentials.getAttribute('data-lpignore')).toBe('true');
+    expect(credentials.getAttribute('data-form-type')).toBe('other');
     expect(credentials.className).toContain('h-40');
     expect(definition.className).toContain('h-[340px]');
     expect(container.querySelector('label[for="custom-llm-credentials"]')?.textContent).toBe(

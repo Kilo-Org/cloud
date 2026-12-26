@@ -622,7 +622,12 @@ export function CustomLlmsContent() {
                   }))
                 }
                 aria-label="Custom LLM credentials JSON"
+                autoComplete="off"
+                autoCapitalize="none"
                 spellCheck={false}
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-form-type="other"
                 className="mt-1 h-40 resize-y font-mono text-sm"
               />
               <details className="group mt-2 text-xs">

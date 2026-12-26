@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as z from 'zod';
 import { describe, expect, it } from 'vitest';
-import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
+import { OpenCodePromptSchema, REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import { readProbeCliVersion } from '../../scripts/probe-cli-version';
 import type { ProbeTranscript } from '../datasets/probe-transcripts';
 import { comparableBody } from './body-compare';
@@ -200,6 +200,20 @@ describe('probe family selection', () => {
     expect(
       probePromptId({ id: 'vendor/unknown', opencode: { prompt: 'anthropic_without_todo' } })
     ).toBe('default');
+  });
+
+  it('maps every canonical catalog prompt to its probe prompt', () => {
+    for (const prompt of OpenCodePromptSchema.options) {
+      expect(probePromptId({ id: 'vendor/unknown', opencode: { prompt } })).toBe(
+        prompt === 'anthropic_without_todo' ? 'default' : prompt
+      );
+    }
+  });
+
+  it('falls through for unknown and prototype-named catalog prompts', () => {
+    for (const prompt of ['future-prompt', 'toString', 'constructor', '__proto__']) {
+      expect(probePromptId({ id: 'vendor/gpt-5-codex', opencode: { prompt } })).toBe('codex');
+    }
   });
 
   it('treats only the anthropic SDK as the Messages API', () => {

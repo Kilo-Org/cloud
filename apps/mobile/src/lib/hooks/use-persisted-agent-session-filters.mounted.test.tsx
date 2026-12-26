@@ -31,30 +31,50 @@ const STORAGE_KEY = 'agent-session-filters';
 
 type HookApi = ReturnType<typeof usePersistedAgentSessionFilters>;
 
+type MountedHook = {
+  readonly api: () => HookApi;
+  readonly switchStorageKey: (storageKey: string) => void;
+};
+
 const renderers: TestRenderer.ReactTestRenderer[] = [];
 
 /** Mounts the hook and hands back a live read of what it returns. */
-function mount(): () => HookApi {
+function mount(initialStorageKey = STORAGE_KEY): MountedHook {
   const probe: { current: HookApi | null } = { current: null };
-  function Probe() {
-    probe.current = usePersistedAgentSessionFilters(STORAGE_KEY);
+  function Probe({ storageKey }: { storageKey: string }) {
+    probe.current = usePersistedAgentSessionFilters(storageKey);
     return createElement('View', null);
   }
   const created: { current?: TestRenderer.ReactTestRenderer } = {};
   act(() => {
-    created.current = TestRenderer.create(createElement(Probe as ComponentType));
+    created.current = TestRenderer.create(
+      createElement(Probe as ComponentType<{ storageKey: string }>, {
+        storageKey: initialStorageKey,
+      })
+    );
   });
   const renderer = created.current;
   if (renderer === undefined) {
     throw new Error('renderer was not created');
   }
   renderers.push(renderer);
-  return () => {
-    const api = probe.current;
-    if (api === null) {
-      throw new Error('the filters hook did not mount');
-    }
-    return api;
+  return {
+    api: () => {
+      const api = probe.current;
+      if (api === null) {
+        throw new Error('the filters hook did not mount');
+      }
+      return api;
+    },
+    switchStorageKey: nextStorageKey => {
+      act(() => {
+        renderer.update(
+          createElement(Probe as ComponentType<{ storageKey: string }>, {
+            storageKey: nextStorageKey,
+          })
+        );
+      });
+    },
   };
 }
 
@@ -115,7 +135,7 @@ afterEach(() => {
 describe('usePersistedAgentSessionFilters persistence', () => {
   it('does not write the defaults back when the read fails, and reports the read', async () => {
     store.read.mockRejectedValue(new Error('the keychain is locked'));
-    const api = mount();
+    const { api } = mount();
 
     await flush();
 
@@ -131,7 +151,7 @@ describe('usePersistedAgentSessionFilters persistence', () => {
     // it without changing a selection wrote the defaults over the record the
     // failed read could not load.
     store.read.mockRejectedValue(new Error('the keychain is locked'));
-    const api = mount();
+    const { api } = mount();
     await flush();
     expect(announced.error).toHaveBeenCalledExactlyOnceWith('common.couldNotLoad');
 
@@ -147,7 +167,7 @@ describe('usePersistedAgentSessionFilters persistence', () => {
     // Regression: the no-op Apply returned before the write, so a save that
     // failed could never be retried without changing a filter first.
     store.read.mockResolvedValue(null);
-    const api = mount();
+    const { api } = mount();
     await flush();
     store.write.mockRejectedValueOnce(new Error('the keychain is locked'));
 
@@ -175,7 +195,7 @@ describe('usePersistedAgentSessionFilters persistence', () => {
 
   it('writes two rapid edits in order, behind one shared save chain', async () => {
     store.read.mockResolvedValue(null);
-    const api = mount();
+    const { api } = mount();
     await flush();
     // Loading the defaults is not a reason to write them back.
     expect(store.write).not.toHaveBeenCalled();
@@ -202,11 +222,199 @@ describe('usePersistedAgentSessionFilters persistence', () => {
     await settleWrites(4);
 
     expect(pendingWrites).toEqual([]);
+    expect(store.write).toHaveBeenCalledTimes(2);
     expect(store.write.mock.lastCall?.[1]).toBe(
       JSON.stringify({
         platformFilter: ['cli'],
         projectFilter: ['https://github.com/kilo/cloud'],
       })
     );
+
+    // The settled state matches the store, so repeating it is a no-op rather
+    // than a write triggered by an older completion.
+    act(() => {
+      api().setFilters({
+        platformFilter: ['cli'],
+        projectFilter: ['https://github.com/kilo/cloud'],
+      });
+    });
+    await flush();
+    expect(store.write).toHaveBeenCalledTimes(2);
+  });
+
+  it('writes the latest desired filters when an edit returns to the stored value', async () => {
+    store.read.mockResolvedValue(null);
+    const { api } = mount();
+    await flush();
+    expect(store.write).not.toHaveBeenCalled();
+
+    act(() => {
+      api().setFilters({ platformFilter: ['cli'], projectFilter: [] });
+    });
+    await flush();
+    expect(store.write).toHaveBeenCalledTimes(1);
+
+    // Return to the value the store already held while the first edit is still
+    // in flight: the earlier write must not remain the last word.
+    act(() => {
+      api().setFilters({ platformFilter: [], projectFilter: [] });
+    });
+    await flush();
+
+    await settleWrites(4);
+
+    expect(pendingWrites).toEqual([]);
+    expect(store.write).toHaveBeenCalledTimes(2);
+    expect(store.write.mock.lastCall?.[1]).toBe(
+      JSON.stringify({ platformFilter: [], projectFilter: [] })
+    );
+  });
+
+  it('starts the next storage key from loading defaults without writing the previous key into it', async () => {
+    const keyA = 'agent-session-filters-live';
+    const keyB = 'agent-session-filters-history';
+    const readB = Promise.withResolvers<string | null>();
+    store.read.mockImplementation(key => {
+      if (key === keyA) {
+        return Promise.resolve(JSON.stringify({ platformFilter: ['cli'], projectFilter: [] }));
+      }
+      if (key === keyB) {
+        return readB.promise;
+      }
+      throw new Error(`unexpected storage key ${key}`);
+    });
+
+    const { api, switchStorageKey } = mount(keyA);
+    await flush();
+    expect(api().platformFilter).toEqual(['cli']);
+
+    act(() => {
+      api().setFilters({
+        platformFilter: ['cli'],
+        projectFilter: ['https://github.com/kilo/cloud'],
+      });
+    });
+    await flush();
+    expect(store.write).toHaveBeenCalledTimes(1);
+    expect(store.write.mock.calls[0]?.[0]).toBe(keyA);
+
+    switchStorageKey(keyB);
+
+    // Switching keys presents the new key as loading with defaults right away;
+    // the old key's filters must not be written under the new key.
+    expect(api().hasLoaded).toBe(false);
+    expect(api().platformFilter).toEqual([]);
+    expect(api().projectFilter).toEqual([]);
+    expect(api().activeFilterCount).toBe(0);
+    expect(store.write).toHaveBeenCalledTimes(1);
+    expect(store.write.mock.calls.some(call => call[0] === keyB)).toBe(false);
+
+    readB.resolve(JSON.stringify({ platformFilter: ['web'], projectFilter: [] }));
+    await flush();
+
+    expect(api().hasLoaded).toBe(true);
+    expect(api().platformFilter).toEqual(['web']);
+    expect(store.write).toHaveBeenCalledTimes(1);
+    expect(store.write.mock.calls.some(call => call[0] === keyB)).toBe(false);
+
+    // The previous key's write settles after the new key loaded: ignore it
+    // instead of publishing its filters into the new key.
+    pendingWrites.shift()?.();
+    await flush();
+
+    expect(api().platformFilter).toEqual(['web']);
+    expect(api().projectFilter).toEqual([]);
+    expect(store.write).toHaveBeenCalledTimes(1);
+
+    // The new key's loaded filters still match its saved snapshot, so Apply
+    // stays a no-op rather than writing in response to the stale completion.
+    act(() => {
+      api().setFilters({ platformFilter: ['web'], projectFilter: [] });
+    });
+    await flush();
+    expect(store.write).toHaveBeenCalledTimes(1);
+  });
+
+  it('reloads an earlier storage key from loading defaults instead of showing its old state', async () => {
+    const keyA = 'agent-session-filters-live';
+    const keyB = 'agent-session-filters-history';
+    let aReads = 0;
+    const readA2 = Promise.withResolvers<string | null>();
+    store.read.mockImplementation(key => {
+      if (key === keyA) {
+        aReads += 1;
+        if (aReads === 1) {
+          return Promise.resolve(JSON.stringify({ platformFilter: ['cli'], projectFilter: [] }));
+        }
+        return readA2.promise;
+      }
+      if (key === keyB) {
+        return Promise.resolve(JSON.stringify({ platformFilter: ['web'], projectFilter: [] }));
+      }
+      throw new Error(`unexpected storage key ${key}`);
+    });
+
+    const { api, switchStorageKey } = mount(keyA);
+    await flush();
+    expect(api().platformFilter).toEqual(['cli']);
+
+    switchStorageKey(keyB);
+    await flush();
+    expect(api().platformFilter).toEqual(['web']);
+
+    switchStorageKey(keyA);
+    expect(api().hasLoaded).toBe(false);
+    expect(api().platformFilter).toEqual([]);
+    expect(store.write).not.toHaveBeenCalled();
+
+    readA2.resolve(JSON.stringify({ platformFilter: ['app'], projectFilter: [] }));
+    await flush();
+
+    expect(api().hasLoaded).toBe(true);
+    expect(api().platformFilter).toEqual(['app']);
+    expect(store.write).not.toHaveBeenCalled();
+  });
+
+  it('ignores a stale previous-key Apply callback while the new key saves', async () => {
+    const keyA = 'agent-session-filters-live';
+    const keyB = 'agent-session-filters-history';
+    store.read.mockImplementation(key => {
+      if (key === keyA) {
+        return Promise.resolve(JSON.stringify({ platformFilter: ['cli'], projectFilter: [] }));
+      }
+      if (key === keyB) {
+        return Promise.resolve(JSON.stringify({ platformFilter: ['web'], projectFilter: [] }));
+      }
+      throw new Error(`unexpected storage key ${key}`);
+    });
+
+    const { api, switchStorageKey } = mount(keyA);
+    await flush();
+    const staleApply = api().setFilters;
+
+    switchStorageKey(keyB);
+    await flush();
+    act(() => {
+      api().setFilters({ platformFilter: ['app'], projectFilter: [] });
+    });
+    await flush();
+    expect(store.write).toHaveBeenCalledTimes(1);
+    expect(store.write.mock.calls[0]?.[0]).toBe(keyB);
+
+    // The old key's Apply callback can still run after the switch; it must not
+    // invalidate the new key's in-flight save completion.
+    act(() => {
+      staleApply({ platformFilter: ['cli'], projectFilter: ['https://github.com/kilo/cloud'] });
+    });
+    await flush();
+    pendingWrites.shift()?.();
+    await flush();
+
+    expect(api().platformFilter).toEqual(['app']);
+    act(() => {
+      api().setFilters({ platformFilter: ['app'], projectFilter: [] });
+    });
+    await flush();
+    expect(store.write).toHaveBeenCalledTimes(1);
   });
 });

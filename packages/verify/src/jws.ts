@@ -7,7 +7,7 @@ import { base64url } from 'jose';
  */
 
 /** One decoder and one encoder for the isolate: both are stateless after construction. */
-const TEXT_DECODER = new TextDecoder();
+const TEXT_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
 const TEXT_ENCODER = new TextEncoder();
 
 type JwsHeader = Record<string, unknown>;

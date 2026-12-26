@@ -78,3 +78,11 @@ test('accepts canceled, consumed, returned, and finally-guarded responses', asyn
   assert.deepEqual(report.diagnostics, []);
   assert.equal(exitCode, 0);
 });
+
+test('accepts a try/catch that consumes on both paths before falling through', async () => {
+  const { exitCode, stdout } = await runOxlint('valid-try-catch-fallthrough.ts');
+  const report = JSON.parse(stdout) as OxlintOutput;
+
+  assert.deepEqual(report.diagnostics, []);
+  assert.equal(exitCode, 0);
+});

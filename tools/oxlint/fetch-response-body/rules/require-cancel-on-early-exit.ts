@@ -360,6 +360,7 @@ function guaranteedConsumeOrCancel(node: Node, name: string): boolean {
       }
       if (!guaranteedConsumeOrCancel(node.block, name)) return false;
       if (node.handler === null) return true;
+      if (guaranteedConsumeOrCancel(node.handler.body, name)) return true;
       return !catchFallsThrough(node.handler);
     }
     default:

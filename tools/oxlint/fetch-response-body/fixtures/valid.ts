@@ -172,3 +172,15 @@ export async function tryRethrowConsumeBeforeReturn() {
   if (flag) return { ok: false };
   return response;
 }
+
+export async function tryCatchConsumeFallsThrough() {
+  const response = await fetch(url);
+  try {
+    await risky();
+    await response.body?.cancel();
+  } catch {
+    await response.body?.cancel();
+  }
+  if (flag) return { ok: false };
+  return response;
+}

@@ -384,42 +384,66 @@ describe('linkWorkos', () => {
     await expect(organizationAuthorityVersion(target.id)).resolves.toBeGreaterThan(targetVersion);
   });
 
-  it('invalidates cached SSO status on a successful move', async () => {
+  it('invalidates cached SSO status for the target and predecessor on a successful move', async () => {
+    const workosOrgId = 'org_workos_cache_success';
     const target = await seedOrganization(`Link cache success ${crypto.randomUUID()}`);
+    const previous = await seedOrganization(`Link cache success previous ${crypto.randomUUID()}`);
+    await db
+      .update(organizations)
+      .set({ external_org_id: workosOrgId })
+      .where(eq(organizations.id, previous.id));
     mockGetOrganizationByExternalId.mockResolvedValue({
       id: 'workos_org_cached_success',
       name: 'Cached Success Organization',
       domains: [],
     });
     await readOrganizationSsoStatus(target.id);
-    expect(mockGetOrganizationByExternalId).toHaveBeenCalledTimes(1);
+    await readOrganizationSsoStatus(previous.id);
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledTimes(2);
 
-    mockGetOrganization.mockResolvedValue({ id: 'org_workos_cache_success', externalId: null });
+    mockGetOrganization.mockResolvedValue({ id: workosOrgId, externalId: previous.id });
     mockUpdateOrganization.mockResolvedValue({});
-    await linkWorkos(target.id, 'org_workos_cache_success');
+    await linkWorkos(target.id, workosOrgId);
 
     await readOrganizationSsoStatus(target.id);
-    expect(mockGetOrganizationByExternalId).toHaveBeenCalledTimes(2);
+    await readOrganizationSsoStatus(previous.id);
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledTimes(4);
+    expect(
+      mockGetOrganizationByExternalId.mock.calls.filter(
+        ([organizationId]) => organizationId === previous.id
+      )
+    ).toHaveLength(2);
   });
 
-  it('invalidates cached SSO status when updating the WorkOS organization fails', async () => {
+  it('invalidates cached SSO status for the target and predecessor when updating the WorkOS organization fails', async () => {
+    const workosOrgId = 'org_workos_cache_failure';
     const target = await seedOrganization(`Link cache failure ${crypto.randomUUID()}`);
+    const previous = await seedOrganization(`Link cache failure previous ${crypto.randomUUID()}`);
+    await db
+      .update(organizations)
+      .set({ external_org_id: workosOrgId })
+      .where(eq(organizations.id, previous.id));
     mockGetOrganizationByExternalId.mockResolvedValue({
       id: 'workos_org_cached_failure',
       name: 'Cached Failure Organization',
       domains: [],
     });
     await readOrganizationSsoStatus(target.id);
-    expect(mockGetOrganizationByExternalId).toHaveBeenCalledTimes(1);
+    await readOrganizationSsoStatus(previous.id);
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledTimes(2);
 
-    mockGetOrganization.mockResolvedValue({ id: 'org_workos_cache_failure', externalId: null });
+    mockGetOrganization.mockResolvedValue({ id: workosOrgId, externalId: previous.id });
     mockUpdateOrganization.mockRejectedValue(new Error('WorkOS write failed'));
-    await expect(linkWorkos(target.id, 'org_workos_cache_failure')).rejects.toThrow(
-      'WorkOS write failed'
-    );
+    await expect(linkWorkos(target.id, workosOrgId)).rejects.toThrow('WorkOS write failed');
 
     await readOrganizationSsoStatus(target.id);
-    expect(mockGetOrganizationByExternalId).toHaveBeenCalledTimes(2);
+    await readOrganizationSsoStatus(previous.id);
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledTimes(4);
+    expect(
+      mockGetOrganizationByExternalId.mock.calls.filter(
+        ([organizationId]) => organizationId === previous.id
+      )
+    ).toHaveLength(2);
   });
 
   it('changes nothing for an organization that no longer exists', async () => {

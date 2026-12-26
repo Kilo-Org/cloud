@@ -93,7 +93,11 @@ export function mergeWorktreeSessionManifest(
   const merged = new Map<string, Entry>();
   for (const member of members) {
     const existing = bySession.get(member.sessionId);
-    merged.set(member.sessionId, { ...member, createdAt: existing?.createdAt ?? member.createdAt });
+    merged.set(member.sessionId, {
+      sessionId: member.sessionId,
+      cloudAgentSessionId: member.cloudAgentSessionId,
+      createdAt: existing?.createdAt ?? member.createdAt,
+    });
   }
   for (const entry of stored) {
     if (!merged.has(entry.sessionId)) merged.set(entry.sessionId, entry);

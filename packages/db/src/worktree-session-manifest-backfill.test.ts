@@ -62,6 +62,20 @@ describe('mergeWorktreeSessionManifest', () => {
     const later = { ...second, createdAt: first.createdAt };
     expect(mergeWorktreeSessionManifest([], [later, first])).toEqual([first, later]);
   });
+
+  it('drops extra member properties so the persisted entry stays strict', () => {
+    const wide: WorktreeSessionManifestEntry & { unexpected: string } = {
+      ...first,
+      unexpected: 'drop-me',
+    };
+    const merged = mergeWorktreeSessionManifest([], [wide]);
+    expect(merged).toEqual([first]);
+    expect(Object.keys(merged[0] ?? {}).sort()).toEqual([
+      'cloudAgentSessionId',
+      'createdAt',
+      'sessionId',
+    ]);
+  });
 });
 
 describe('sameSessionManifest', () => {

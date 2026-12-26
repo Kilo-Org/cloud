@@ -1514,8 +1514,53 @@ describe('the recorded state', () => {
     await flushing;
 
     expect(flushed).toBe(true);
-    expect(storage.writeCount()).toBe(3);
+    expect(storage.writeCount()).toBe(2);
     expect(storage.recordKeys()).toStrictEqual([]);
+  });
+
+  it('coalesces mutations queued during a blocked write into the final snapshot', async () => {
+    const storage = makeStorage({ deferredWrites: true });
+    const downloads = makeDownloads();
+    const hold = startChrome(downloads, storage);
+
+    await vi.advanceTimersByTimeAsync(0);
+
+    hold.tab(agentTab());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(storage.writeCount()).toBe(1);
+
+    // A burst while the first write is still blocked: the final facts land in one write, not one per mutation.
+    hold.tab(agentTab({ tabId: 8 }));
+    hold.arm(armedNeed({ tabId: 8, url: 'https://app.example/reports/q4.pdf' }));
+    hold.tab({ detach: 7 });
+
+    let flushed = false;
+    const flushing = (async (): Promise<void> => {
+      await hold.flush?.();
+      flushed = true;
+    })();
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flushed).toBe(false);
+    expect(storage.writeCount()).toBe(1);
+
+    storage.releaseWrites();
+    await flushing;
+
+    expect(flushed).toBe(true);
+    expect(storage.writeCount()).toBe(2);
+    expect(storage.recordKeys()).toStrictEqual(['session-1']);
+
+    expect(storage.store()).toMatchObject({
+      'session-1': { tabs: [{ tabId: 8 }] },
+    });
+
+    const second = makeDownloads();
+    const secondHold = startChrome(second, storage);
+
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(secondHold.needOf('session-1')?.kind).toBe('armed');
   });
 
   it('lets a detach during the read win over a queued registration', async () => {

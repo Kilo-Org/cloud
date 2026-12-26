@@ -3764,6 +3764,80 @@ describe('agent browser calls', () => {
     expect(store.get(RESPONSE_INTERCEPT_STATE_KEY)).toStrictEqual(stored);
   });
 
+  it('coalesces interceptor writes blocked during a sweep and waits for the final snapshot', async () => {
+    const store = new Map<typeof RESPONSE_INTERCEPT_STATE_KEY, unknown>();
+    const gate = Promise.withResolvers<void>();
+    const reached = Promise.withResolvers<void>();
+    let blocked = false;
+    let writes = 0;
+    const persistence: ResponseInterceptPersistence = {
+      read: async () => ({
+        armed: [
+          { ownerSession: 'session-1', tabId: TAB_ID },
+          { ownerSession: 'session-1', tabId: TAB_ID + 1 },
+        ],
+        late: {},
+      }),
+      write: async state => {
+        writes += 1;
+
+        if (!blocked) {
+          blocked = true;
+          reached.resolve();
+          await gate.promise;
+        }
+
+        store.set(RESPONSE_INTERCEPT_STATE_KEY, structuredClone(state));
+      },
+    };
+    const tabs = [TAB_ID, TAB_ID + 1].map(id => ({
+      id,
+      title: 'Example',
+      url: `${MAIN_ORIGIN}/dashboard`,
+    }));
+    const tabsApi: BrowserTabsApi = {
+      get: async tabId => {
+        const tab = tabs.find(entry => entry.id === tabId);
+
+        if (tab === undefined) {
+          throw new Error(`No tab with id: ${String(tabId)}.`);
+        }
+
+        return tab;
+      },
+      query: async () => tabs,
+    };
+    const { runtime } = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: persistence,
+      share: false,
+      tabsApi,
+    });
+
+    await reached.promise;
+
+    let suspended = false;
+    const suspending = (async (): Promise<void> => {
+      await runtime.suspend();
+      suspended = true;
+    })();
+
+    await Promise.resolve();
+    await runtime.disposeTab(TAB_ID);
+    await Promise.resolve();
+    expect(suspended).toBe(false);
+
+    gate.resolve();
+    await suspending;
+
+    expect(suspended).toBe(true);
+    expect(store.get(RESPONSE_INTERCEPT_STATE_KEY)).toStrictEqual({
+      armed: [{ ownerSession: 'session-1', tabId: TAB_ID + 1 }],
+      late: {},
+    });
+    expect(writes).toBe(2);
+  });
+
   it('restores an armed interceptor after a worker restart and reports its delayed stop', async () => {
     const { persistence, store } = createInterceptPersistence();
     const first = await createHarness({

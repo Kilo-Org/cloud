@@ -64,6 +64,34 @@ test('recognizes guards across groups in the enclosing && chain', () => {
   assert.deepEqual(violations([['scripts/guarded-groups.mjs', source]], []), []);
 });
 
+test('recognizes guards after statement keywords', () => {
+  const source = [
+    'function main() { return process.argv[1] && ' +
+      'import.meta.url === pathToFileURL(process.argv[1]).href; }',
+    'function fail() { throw process.argv[1] && ' +
+      'import.meta.url === pathToFileURL(process.argv[1]).href; }',
+    'if (ready) main(); else process.argv[1] && ' +
+      'import.meta.url === pathToFileURL(process.argv[1]).href;',
+    'switch (mode) { case process.argv[1] && ' + '`file://${process.argv[1]}`: break; }',
+    'export default process.argv[1] && ' +
+      'real(process.argv[1]) === real(fileURLToPath(import.meta.url));',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/keywords.mjs', source]], []), []);
+});
+
+test('rejects guards preceded by negated or unrelated keywords', () => {
+  const source = [
+    'function fail() { return !process.argv[1] && ' +
+      'import.meta.url === pathToFileURL(process.argv[1]).href; }',
+    'function fail() { return await process.argv[1] && ' +
+      'import.meta.url === pathToFileURL(process.argv[1]).href; }',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/keywords-unguarded.mjs', source]], []), [
+    'Unwaived path-to-file-url-argv scripts/keywords-unguarded.mjs:1',
+    'Unwaived path-to-file-url-argv scripts/keywords-unguarded.mjs:2',
+  ]);
+});
+
 test('requires a guard to short-circuit every flagged call', () => {
   const source = [
     'const entry = { invoked: process.argv[1] && resolve(process.argv[1]), ' +

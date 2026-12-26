@@ -299,6 +299,13 @@ function operandStart(code, end) {
     if ((char === '&' && code[index - 2] === '&') || (char === '|' && code[index - 2] === '|')) {
       break;
     }
+    if (/[\w$]/.test(char)) {
+      let start = index;
+      while (start > 0 && /[\w$]/.test(code[start - 1])) start--;
+      if (STOP_KEYWORDS.has(code.slice(start, index))) return index;
+      index = start;
+      continue;
+    }
     if (char === '>') {
       if (code[index - 2] === '=') break;
       index--;

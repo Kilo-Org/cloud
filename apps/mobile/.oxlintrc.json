@@ -739,6 +739,18 @@
       }
     },
     {
+      // Terminal resize dedupe and coalescing live beside the connection's socket
+      // and teardown lifecycle, and the suite pins those mutation-count
+      // invariants in one place rather than splitting the lifecycle.
+      "files": [
+        "src/lib/ssh/cloud-agent/terminal-connection.ts",
+        "src/lib/ssh/cloud-agent/terminal-connection.test.ts"
+      ],
+      "rules": {
+        "max-lines": ["error", { "max": 500, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // The kilo-ssh Expo module files mirror the native module and view names
       // they load (`ReactNativeSsh`, `ReactNativeSshTerminal`), following the
       // Expo module layout the native side and the generated bindings use.

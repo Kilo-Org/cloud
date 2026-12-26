@@ -1,5 +1,7 @@
 /* eslint-disable max-lines -- the collector suites for every source shape share one owned file */
 /* eslint-disable require-await, @typescript-eslint/require-await -- the SecureStore mock and the unused query function settle without await because they resolve immediately */
+import { CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
+import type * as CodeReviewModule from '@kilocode/app-shared/code-review';
 import { SECURITY_FINDING_QUERY_NARROWING_KEYS } from '@kilocode/app-shared/security-agent';
 import { QueryClient } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -15,6 +17,7 @@ import {
   providerInboxSourceScope,
   providerPrSearchDocument,
   recentPrSearchDocument,
+  recentsSourceScope,
   storedSessionSearchDocument,
 } from './system-search-entries';
 
@@ -30,6 +33,20 @@ vi.mock('expo-secure-store', () => ({
   setItemAsync: vi.fn(async () => undefined),
   deleteItemAsync: vi.fn(async () => undefined),
 }));
+
+// Extend the canonical vocabulary with a synthetic provider so a hard-coded
+// provider list cannot pass the drift tests below.
+vi.mock('@kilocode/app-shared/code-review', async importOriginal => {
+  const actual = await importOriginal<typeof CodeReviewModule>();
+  return {
+    ...actual,
+    CODE_REVIEW_PLATFORMS: [...actual.CODE_REVIEW_PLATFORMS, 'forgejo'],
+    CODE_REVIEW_PLATFORM_CAPABILITIES: {
+      ...actual.CODE_REVIEW_PLATFORM_CAPABILITIES,
+      forgejo: { ...actual.CODE_REVIEW_PLATFORM_CAPABILITIES.github, label: 'Forgejo' },
+    },
+  };
+});
 
 vi.mock('@/lib/pr-review/recent-prs', async importOriginal => {
   const actual = await importOriginal<typeof RecentPrsModule>();
@@ -62,11 +79,7 @@ const ORGANIZATIONS_KEY = [['organizations', 'list'], { type: 'query' }];
 
 // The stored recents list is read whole on every collect, so its per-provider
 // scopes are observed alongside whatever the query cache enumerated.
-const RECENTS_SOURCES = [
-  'pullRequests:github:recents',
-  'pullRequests:gitlab:recents',
-  'pullRequests:bitbucket:recents',
-];
+const RECENTS_SOURCES = CODE_REVIEW_PLATFORMS.map(platform => recentsSourceScope(platform));
 
 const sessionRow = {
   session_id: 'sess-1',
@@ -506,6 +519,34 @@ describe('collectSystemSearchDocuments', () => {
     expect(observedSources.has('pullRequests:github')).toBe(true);
     expect(observedSources.has('pullRequests:gitlab:personal')).toBe(true);
     expect(observedSources.has('pullRequests:bitbucket:personal')).toBe(false);
+  });
+
+  it('derives accepted provider inbox platforms from the canonical vocabulary', async () => {
+    const results = await Promise.all(
+      CODE_REVIEW_PLATFORMS.map(async platform => {
+        const client = new QueryClient();
+        client.setQueryData(
+          [['providerReview', 'listInbox'], { type: 'infinite', input: { platform } }],
+          { pages: [{ items: [], nextCursor: null }] }
+        );
+
+        const { observedSources } = await collectSystemSearchDocuments(client);
+
+        return { platform, observedSources };
+      })
+    );
+
+    for (const { platform, observedSources } of results) {
+      expect(observedSources.has(`pullRequests:${platform}:personal`)).toBe(platform !== 'github');
+    }
+
+    const client = new QueryClient();
+    client.setQueryData(
+      [['providerReview', 'listInbox'], { type: 'infinite', input: { platform: 'gitea' } }],
+      { pages: [{ items: [], nextCursor: null }] }
+    );
+    const { observedSources } = await collectSystemSearchDocuments(client);
+    expect(observedSources.has('pullRequests:gitea:personal')).toBe(false);
   });
 
   it('does not claim a provider whose inbox input is not its default', async () => {

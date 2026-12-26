@@ -16,7 +16,7 @@ import type {
   ScoreboardRoutingTable,
 } from './schema';
 import { buildEffortByComplexity } from '../routing-table-builder';
-import { summarizeSweep } from './sweep';
+import { caseSplitForId, summarizeSweep } from './sweep';
 
 type BuildScoreboardInput = {
   label: string;
@@ -66,9 +66,20 @@ export function buildScoreboard({
       candidates.map(candidate => [candidate.model, candidate.pricing ?? null] as const)
     )
   );
+  const sweepPairs =
+    sweep?.pairs.map(pair => ({
+      ...pair,
+      results: pair.results.map(result => ({
+        ...result,
+        split: caseSplitForId(result.caseId),
+      })),
+    })) ?? [];
+  const sweepSummaries = sweepPairs.some(pair => pair.results.length > 0)
+    ? summarizeSweep(sweepPairs)
+    : (sweep?.summaries ?? []);
   const trainingRoutes: Record<string, OfflineSweepSummary[]> = {};
   if (rebuildFromSweep && sweep) {
-    for (const summary of sweep.summaries) {
+    for (const summary of sweepSummaries) {
       if (summary.split !== 'train') continue;
       (trainingRoutes[summary.routeKey] ??= []).push(summary);
     }
@@ -141,7 +152,7 @@ export function buildScoreboard({
     rebuildFromSweep && sweep && complexityLabels
       ? buildEffortByComplexity(
           routes,
-          sweep.pairs,
+          sweepPairs,
           complexityLabels,
           table.minAccuracy,
           profile,
@@ -175,7 +186,7 @@ export function buildScoreboard({
 
   const selectedResults: Record<string, OfflineSweep['pairs'][number]['results']> = {};
   if (sweep && complexityLabels && effortByComplexity) {
-    for (const pair of sweep.pairs) {
+    for (const pair of sweepPairs) {
       for (const result of pair.results) {
         if (result.split !== 'heldOut') continue;
         const pick = routes[result.routeKey]?.[0];
@@ -206,7 +217,7 @@ export function buildScoreboard({
               : [];
           })
         )
-      : (sweep?.summaries ?? []);
+      : sweepSummaries;
   const heldOutByRoute = new Map<string, Map<string, OfflineSweepSummary>>();
   for (const summary of heldOutSummaries) {
     if (summary.split !== 'heldOut') continue;

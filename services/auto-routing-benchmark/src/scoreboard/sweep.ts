@@ -1,9 +1,27 @@
 import { createHash } from 'node:crypto';
 import * as z from 'zod';
 import { DECIDER_CASES, FRONTIER_CASES } from '../datasets/decider-cases';
-import type { OfflineSweep } from './schema';
+import type { OfflineSweepSummary } from './schema';
 
-type SweepResult = OfflineSweep['pairs'][number]['results'][number];
+type SweepResult = {
+  caseId: string;
+  rep: number;
+  routeKey: string;
+  split: 'train' | 'heldOut';
+  score: number | null;
+  costUsd: number | null;
+  graderCostUsd: number;
+  latencyMs: number;
+  ttftMs?: number | null;
+  error: string | null;
+  output?: string | null;
+};
+
+type SweepPair = {
+  model: string;
+  variant: string | null;
+  results: SweepResult[];
+};
 
 /** Canonical sweep result error strings shared by producers, classifiers, and consumers. */
 export const SWEEP_ERRORS = {
@@ -17,7 +35,7 @@ export const SWEEP_ERRORS = {
 } as const;
 
 /** Same deterministic train/held-out split the offline sweep uses. */
-export function caseSplitForId(caseId: string): SweepResult['split'] {
+export function caseSplitForId(caseId: string): 'train' | 'heldOut' {
   return createHash('sha256').update(caseId).digest().readUInt8(0) % 2 === 0 ? 'train' : 'heldOut';
 }
 
@@ -311,7 +329,7 @@ export function summarizeSweepResults(results: readonly SweepResult[]) {
   };
 }
 
-export function summarizeSweep(pairs: OfflineSweep['pairs']): OfflineSweep['summaries'] {
+export function summarizeSweep(pairs: readonly SweepPair[]): OfflineSweepSummary[] {
   return pairs.flatMap(pair => {
     const groups = new Map<string, SweepResult[]>();
     for (const result of pair.results) {

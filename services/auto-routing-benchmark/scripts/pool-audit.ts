@@ -45,10 +45,10 @@ async function main() {
     );
   }
 
-  const aaRaw = JSON.parse(await readFile(values['aa-snapshot'], 'utf8'));
+  const aaRaw: unknown = JSON.parse(await readFile(values['aa-snapshot'], 'utf8'));
   const validatedAa = validateAaSnapshot(aaRaw);
   const { snapshot } = validatedAa;
-  const arenaRaw = values['arena-snapshot']
+  const arenaRaw: unknown = values['arena-snapshot']
     ? JSON.parse(await readFile(values['arena-snapshot'], 'utf8'))
     : undefined;
   const validatedArena = arenaRaw !== undefined ? validateArenaSnapshot(arenaRaw) : null;

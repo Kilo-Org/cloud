@@ -76,7 +76,7 @@ async function decisionLogSampleRate(): Promise<number> {
   try {
     const configUrl = new URL('../../auto-routing/wrangler.jsonc', import.meta.url);
     const errors: ParseError[] = [];
-    const parsed: unknown = parseJsonc(await readFile(configUrl, 'utf8'), errors, {
+    const parsed: unknown = parseJsonc(await readFile(configUrl.pathname, 'utf8'), errors, {
       allowTrailingComma: true,
     });
     if (errors.length > 0) throw new CollectionError('invalid auto-routing Wrangler config');
@@ -206,7 +206,7 @@ async function gatewayMetrics(query: AxiomQuery): Promise<Partial<ProdMetrics>> 
   return { gatewayDecideMs: distribution(rows) };
 }
 
-function postgresEnv(): NodeJS.ProcessEnv {
+function postgresEnv(): Record<string, string | undefined> {
   const connection = process.env.READ_REPLICA_URL;
   if (!connection) throw new CollectionError('missing READ_REPLICA_URL');
   let url: URL;
@@ -223,7 +223,7 @@ function postgresEnv(): NodeJS.ProcessEnv {
     throw new CollectionError('invalid READ_REPLICA_URL');
   }
   try {
-    const env: NodeJS.ProcessEnv = {
+    const env: Record<string, string | undefined> = {
       PATH: process.env.PATH,
       PGHOST: url.hostname.replace(/^\[|\]$/g, ''),
       PGPORT: url.port || '5432',
@@ -248,7 +248,7 @@ async function queryPostgres(sql: string, format: 'csv' | 'json'): Promise<strin
   const outputArgs = format === 'csv' ? ['--csv'] : ['-t', '-A'];
   return new Promise<string>((resolve, reject) => {
     const child = spawn('psql', ['-X', '-v', 'ON_ERROR_STOP=1', ...outputArgs, '-q', '-w'], {
-      env,
+      env: env as NodeJS.ProcessEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
       timeout: 65_000,
     });
@@ -304,7 +304,7 @@ async function postgresMetrics(window: Window): Promise<Partial<ProdMetrics>> {
     .array(nullableNumber)
     .length(7)
     .parse(values);
-  const latency = distributionSchema.parse({ n, p50, p90, p99 });
+  const latency = DistSchema.parse({ n, p50, p90, p99 });
   return {
     modelTtftMs: latency.n ? latency : null,
     prodPerRequestUsd: { mean, p50: median },

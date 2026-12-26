@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
+import { z } from 'zod';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import {
   beginPaidCase,
@@ -68,7 +69,8 @@ try {
 
   async function execute(claim: SchedulerClaim) {
     assert(await startChunk(db, claim.id, claim.token, Date.now()));
-    const caseIds: string[] = JSON.parse(claim.case_ids);
+    const rawCaseIds: unknown = JSON.parse(claim.case_ids);
+    const caseIds = z.array(z.string()).parse(rawCaseIds);
     const caseId = caseIds[0];
     assert(caseId);
     const paid = {

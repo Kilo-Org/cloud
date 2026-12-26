@@ -111,15 +111,42 @@ async function verifyLinkRequest(token: string | null) {
  * platform installation. For org-owned integrations the user must be
  * an org member; for user-owned integrations only the owner may link.
  */
-async function verifyIntegrationAccess(identity: PlatformIdentity, user: User) {
+async function verifyIntegrationAccess(
+  identity: PlatformIdentity,
+  user: User,
+  installation?: { id: string; organizationId: string | null }
+) {
   const integration = await getPlatformIntegration(identity);
 
   if (!integration) {
-    return { ok: false as const, error: 'No matching integration found for this platform.' };
+    return {
+      ok: false as const,
+      title: 'Access Denied',
+      error: 'No matching integration found for this platform.',
+      status: 403,
+    };
   }
 
   if (!(await canKiloUserAccessPlatformIntegration(integration, user.id, user))) {
-    return { ok: false as const, error: 'This integration has invalid ownership data.' };
+    return {
+      ok: false as const,
+      title: 'Access Denied',
+      error: 'This integration has invalid ownership data.',
+      status: 403,
+    };
+  }
+
+  if (
+    identity.platform === 'slack' &&
+    (installation?.id !== integration.id ||
+      installation.organizationId !== integration.owned_by_organization_id)
+  ) {
+    return {
+      ok: false as const,
+      title: 'Link Expired',
+      error: 'Return to the chat to request a new link.',
+      status: 400,
+    };
   }
 
   return { ok: true as const, integration };
@@ -162,16 +189,10 @@ export async function GET(request: Request) {
   }
 
   // Verify the user is allowed to link to this integration
-  const access = await verifyIntegrationAccess(identity, user);
+  const access = await verifyIntegrationAccess(identity, user, linkPayload.installation);
   if (!access.ok) {
-    return errorPage('Access Denied', access.error, 403);
+    return errorPage(access.title, access.error, access.status);
   }
-  if (
-    identity.platform === 'slack' &&
-    (linkPayload.installation?.id !== access.integration.id ||
-      linkPayload.installation.organizationId !== access.integration.owned_by_organization_id)
-  )
-    return errorPage('Link Expired', 'Return to the chat to request a new link.', 400);
 
   return page(
     'Link your Kilo account',
@@ -241,9 +262,9 @@ export async function POST(request: Request) {
     return Response.redirect(signInUrl.toString());
   }
 
-  const access = await verifyIntegrationAccess(identity, user);
+  const access = await verifyIntegrationAccess(identity, user, linkPayload.installation);
   if (!access.ok) {
-    return errorPage('Access Denied', access.error, 403);
+    return errorPage(access.title, access.error, access.status);
   }
 
   const bot = await getBot(identity.platform);
@@ -261,12 +282,6 @@ export async function POST(request: Request) {
   }
 
   if (identity.platform === 'slack') {
-    if (
-      linkPayload.installation?.id !== access.integration.id ||
-      linkPayload.installation.organizationId !== access.integration.owned_by_organization_id
-    ) {
-      return errorPage('Link Expired', 'Return to the chat to request a new link.', 400);
-    }
     const enrolled = await enrollBotGrant(request, {
       platform: 'slack',
       integrationId: access.integration.id,

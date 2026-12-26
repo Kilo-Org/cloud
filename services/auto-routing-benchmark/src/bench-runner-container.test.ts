@@ -7,7 +7,9 @@ import {
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BenchRunnerContainer } from './bench-runner-container';
 import {
+  CONTAINER_DELIVERY_WINDOW_MS,
   CONTAINER_SCOPE_HEADER,
+  DECIDER_CLI_TIMEOUT_MS,
   containerScopeKey,
   decodeContainerScopeHeader,
   encodeContainerScopeHeader,
@@ -24,6 +26,13 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it('derives the idle sleep timeout from the CLI and delivery windows', () => {
+  const container = createContainer();
+  expect(container.sleepAfter).toBe(
+    `${(DECIDER_CLI_TIMEOUT_MS + CONTAINER_DELIVERY_WINDOW_MS) / 1000}s`
+  );
 });
 
 it('injects the canonical case TTL and protocol on creation and after a state reset', async () => {

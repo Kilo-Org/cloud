@@ -129,7 +129,7 @@ function storeCached(key: string, entry: CacheEntry): void {
  * One precedence rule for every cache write for a key: authoritative observations (including
  * revocations) outrank TTL-only reads regardless of start order and are ordered by database clock
  * with start-sequence tie-breaking, while TTL-only reads are ordered by start sequence and never
- * replace or suppress an authoritative observation.
+ * replace or suppress an authoritative observation that is still live.
  */
 function storeObservation(
   key: string,
@@ -142,7 +142,7 @@ function storeObservation(
   const existing = cachedEntry(key);
   if (existing !== undefined) {
     if (observedAtMs === null) {
-      if (existing.observedAtMs !== null) return;
+      if (existing.observedAtMs !== null && existing.expiresAt > startedAt) return;
       if (existing !== started && existing.sequence > sequence) return;
     } else if (existing.observedAtMs !== null) {
       if (existing.observedAtMs > observedAtMs) return;

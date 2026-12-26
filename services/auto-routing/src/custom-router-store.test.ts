@@ -285,7 +285,36 @@ describe('serving definition read', () => {
     expect(await findServingCustomRouter(env, OWNER, 'mine')).toBeNull();
   });
 
-  it('never lets a TTL-only read replace a cached authoritative observation', async () => {
+  it('keeps an authoritative observation whose TTL elapses while a slower TTL-only read is in flight', async () => {
+    let clock = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const authHeld = Promise.withResolvers<void>();
+    const ttlHeld = Promise.withResolvers<void>();
+    state.rows = [storedRow([aliasEntry])];
+    state.holdRead = authHeld.promise;
+    const authoritative = findServingCustomRouter(env, OWNER, 'mine');
+
+    clock = 1_000_001;
+    state.rows = [storedRow([concreteEntry])];
+    state.holdRead = ttlHeld.promise;
+    const ttlRead = findCustomRouter(env, OWNER, 'mine');
+
+    // The authoritative read started first but lands after the TTL-only read started, then its
+    // observation expires before the slow TTL-only read completes.
+    authHeld.resolve();
+    expect((await authoritative)?.router.entries).toEqual([aliasEntry]);
+    clock = 1_030_000;
+    ttlHeld.resolve();
+    expect((await ttlRead)?.entries).toEqual([concreteEntry]);
+
+    // The TTL-only read started while the authoritative observation was live, so it must not
+    // replace it. Inspect at a time that authoritative entry was still live.
+    clock = 1_000_002;
+    expect((await findCustomRouter(env, OWNER, 'mine'))?.entries).toEqual([aliasEntry]);
+    expect(state.reads).toBe(2);
+  });
+
+  it('caches a TTL-only read once the authoritative observation expires', async () => {
     let clock = 1_000_000;
     vi.spyOn(Date, 'now').mockImplementation(() => clock);
     state.rows = [storedRow([aliasEntry])];
@@ -293,18 +322,12 @@ describe('serving definition read', () => {
     expect(state.reads).toBe(1);
 
     clock += 31_000;
-    const held = Promise.withResolvers<void>();
-    state.holdRead = held.promise;
     state.rows = [storedRow([concreteEntry])];
-    const ttlRead = findCustomRouter(env, OWNER, 'mine');
+    expect((await findCustomRouter(env, OWNER, 'mine'))?.entries).toEqual([concreteEntry]);
+    expect(state.reads).toBe(2);
 
-    // The authoritative entry is still within its TTL when the later-started TTL read finishes.
-    clock = 1_000_001;
-    held.resolve();
-    expect((await ttlRead)?.entries).toEqual([concreteEntry]);
-
-    // The TTL read returned its answer but did not replace the authoritative cache entry.
-    expect((await findCustomRouter(env, OWNER, 'mine'))?.entries).toEqual([aliasEntry]);
+    // The expired authoritative entry no longer blocks the TTL-only read from being cached.
+    expect((await findCustomRouter(env, OWNER, 'mine'))?.entries).toEqual([concreteEntry]);
     expect(state.reads).toBe(2);
   });
 

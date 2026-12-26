@@ -11,6 +11,7 @@ import {
   type ImportExpression,
 } from 'oxc-parser';
 import { describe, expect, it } from 'vitest';
+import * as sdk from '../../../../packages/cloud-agent-sdk/src/environment-build-status';
 import * as canonical from '../../../../packages/sandbox-sdk/src/environment-build-status';
 import * as shared from './environment-build-status.js';
 import { environmentBuildRequestResultSchema } from './environment-build-status.js';
@@ -239,6 +240,40 @@ describe('environment build status contracts', () => {
     expect(shared.environmentBuildCancelResultSchema).toBe(
       canonical.environmentBuildCancelResultSchema
     );
+    expect(shared.ENVIRONMENT_BUILD_STAGE_CODES).toBe(canonical.ENVIRONMENT_BUILD_STAGE_CODES);
+    expect(shared.ENVIRONMENT_BUILD_FAILURE_REASONS).toBe(
+      canonical.ENVIRONMENT_BUILD_FAILURE_REASONS
+    );
+    expect(shared.ENVIRONMENT_BUILD_FAILURE_CODES).toBe(canonical.ENVIRONMENT_BUILD_FAILURE_CODES);
+    expect(shared.classifyEnvironmentBuildStage).toBe(canonical.classifyEnvironmentBuildStage);
+    expect(shared.classifyEnvironmentBuildFailure).toBe(canonical.classifyEnvironmentBuildFailure);
+    expect(shared.classifyEnvironmentBuildAction).toBe(canonical.classifyEnvironmentBuildAction);
+    expect(sdk.ENVIRONMENT_BUILD_STAGE_CODES).toBe(canonical.ENVIRONMENT_BUILD_STAGE_CODES);
+    expect(sdk.ENVIRONMENT_BUILD_FAILURE_REASONS).toBe(canonical.ENVIRONMENT_BUILD_FAILURE_REASONS);
+    expect(sdk.ENVIRONMENT_BUILD_FAILURE_CODES).toBe(canonical.ENVIRONMENT_BUILD_FAILURE_CODES);
+    expect(sdk.classifyEnvironmentBuildStage).toBe(canonical.classifyEnvironmentBuildStage);
+    expect(sdk.classifyEnvironmentBuildFailure).toBe(canonical.classifyEnvironmentBuildFailure);
+    expect(sdk.classifyEnvironmentBuildAction).toBe(canonical.classifyEnvironmentBuildAction);
+  });
+
+  it('defines one canonical descriptor partition for stages, failures and actions', () => {
+    expect(new Set(canonical.ENVIRONMENT_BUILD_STAGE_CODES).size).toBe(
+      canonical.ENVIRONMENT_BUILD_STAGE_CODES.length
+    );
+    expect(new Set(canonical.ENVIRONMENT_BUILD_FAILURE_REASONS).size).toBe(
+      canonical.ENVIRONMENT_BUILD_FAILURE_REASONS.length
+    );
+    expect(new Set(canonical.ENVIRONMENT_BUILD_FAILURE_CODES).size).toBe(
+      canonical.ENVIRONMENT_BUILD_FAILURE_CODES.length
+    );
+    expect(canonical.ENVIRONMENT_BUILD_FAILURE_CODES).toEqual([
+      ...canonical.ENVIRONMENT_BUILD_FAILURE_REASONS,
+      'runtime',
+      'unknown',
+    ]);
+    expect(canonical.classifyEnvironmentBuildFailure(null)).toBeNull();
+    expect(canonical.classifyEnvironmentBuildFailure('runtime_cli_probe_failed')).toBe('runtime');
+    expect(canonical.classifyEnvironmentBuildFailure('future_reason')).toBe('unknown');
   });
 
   it('defines one canonical lifecycle partition and predicate behaviour', () => {

@@ -610,9 +610,11 @@ describe('committed web env parity', () => {
   it('does not duplicate variables managed for vercel:kilocode-app', () => {
     const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
     const manifest = loadManifest(path.join(repoRoot, 'config/env'));
-    const managedKeys = new Set(
-      manifest.targets.get('vercel:kilocode-app')?.production.keys() ?? []
-    );
+    const target = manifest.targets.get('vercel:kilocode-app');
+    const managedKeys = new Set([
+      ...(target?.dev.keys() ?? []),
+      ...(target?.production.keys() ?? []),
+    ]);
     expect(managedKeys.size).toBeGreaterThan(0);
 
     const envFile = fs.readFileSync(path.join(repoRoot, 'apps/web/.env'), 'utf8');

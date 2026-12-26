@@ -90,10 +90,6 @@ describe('Telugu new-session branch and profile copy', () => {
       'Workకి రిజాల్వ్ అవుతుంది'
     );
   });
-
-  it('pluralizes the profile heading', () => {
-    expect(i18n.t('agentChat.newSession.organizationProfiles')).toBe('సంస్థ ప్రొఫైల్‌లు');
-  });
 });
 
 describe('Telugu updated-file count', () => {

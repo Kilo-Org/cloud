@@ -2,9 +2,8 @@
 import { act } from 'react';
 import * as React from 'react';
 import type { ReactElement, ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
-import { createRequire } from 'node:module';
 import type { EnvironmentResponse, EnvironmentSummary } from '@kilocode/cloud-agent-profile';
+import { click, clickButton, findButton, mount } from '@/tests/helpers/linkedom-dom.helper';
 import type * as EnvironmentHooks from '@/hooks/useCloudAgentEnvironments';
 import type * as EnvironmentDialogComponents from './EnvironmentDialog';
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
@@ -314,136 +313,8 @@ beforeEach(() => {
   mockUpdatePayload = undefined;
 });
 
-type LinkedomModule = {
-  parseHTML: (html: string) => {
-    window: typeof globalThis & {
-      HTMLElement: typeof HTMLElement;
-      Element: typeof Element;
-      Node: typeof Node;
-      Text: typeof Text;
-      Comment: typeof Comment;
-      DocumentFragment: typeof DocumentFragment;
-      Document: typeof Document;
-      SVGElement: typeof SVGElement;
-      Event: typeof Event;
-      CustomEvent: typeof CustomEvent;
-      navigator: Navigator;
-    };
-    document: Document;
-  };
-};
-
-const requireFromHere = createRequire(__filename);
-
-function loadLinkedom(): LinkedomModule {
-  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
-  return requireFromNext('linkedom') as LinkedomModule;
-}
-
-function installLinkedomDom(): { cleanup: () => void; container: HTMLElement } {
-  const { parseHTML } = loadLinkedom();
-  const { window, document } = parseHTML(
-    '<!doctype html><html><body><div id="root"></div></body></html>'
-  );
-
-  const previous = {
-    window: globalThis.window,
-    document: globalThis.document,
-    HTMLElement: globalThis.HTMLElement,
-    Element: globalThis.Element,
-    Node: globalThis.Node,
-    Text: globalThis.Text,
-    Comment: globalThis.Comment,
-    DocumentFragment: globalThis.DocumentFragment,
-    Document: globalThis.Document,
-    SVGElement: globalThis.SVGElement,
-    Event: globalThis.Event,
-    CustomEvent: globalThis.CustomEvent,
-    navigator: globalThis.navigator,
-    requestAnimationFrame: globalThis.requestAnimationFrame,
-    cancelAnimationFrame: globalThis.cancelAnimationFrame,
-    getComputedStyle: globalThis.getComputedStyle,
-    IS_REACT_ACT_ENVIRONMENT: (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
-      .IS_REACT_ACT_ENVIRONMENT,
-  };
-
-  Object.assign(globalThis, {
-    window,
-    document,
-    HTMLElement: window.HTMLElement,
-    Element: window.Element,
-    Node: window.Node,
-    Text: window.Text,
-    Comment: window.Comment,
-    DocumentFragment: window.DocumentFragment,
-    Document: window.Document,
-    SVGElement: window.SVGElement,
-    Event: window.Event,
-    CustomEvent: window.CustomEvent,
-    navigator: window.navigator,
-    requestAnimationFrame: (callback: FrameRequestCallback) =>
-      setTimeout(() => callback(Date.now()), 0),
-    cancelAnimationFrame: (id: number) => clearTimeout(id),
-    getComputedStyle: (() => ({ animationName: 'none' })) as unknown as typeof getComputedStyle,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  });
-
-  const container = document.getElementById('root');
-  if (!container) throw new Error('linkedom root missing');
-
-  return {
-    container: container as unknown as HTMLElement,
-    cleanup: () => {
-      Object.assign(globalThis, previous);
-    },
-  };
-}
-
-function mount(element: React.ReactElement): {
-  container: HTMLElement;
-  rerender: (element: React.ReactElement) => void;
-  cleanup: () => void;
-} {
-  const dom = installLinkedomDom();
-  let root!: Root;
-  act(() => {
-    root = createRoot(dom.container);
-    root.render(element);
-  });
-
-  return {
-    container: dom.container,
-    rerender: element => act(() => root.render(element)),
-    cleanup: () => {
-      act(() => {
-        root.unmount();
-      });
-      dom.cleanup();
-    },
-  };
-}
-
 function dialogContent(container: HTMLElement): HTMLElement | null {
   return container.querySelector('[data-testid="dialog-content"]');
-}
-
-function findButton(container: ParentNode, text: string): HTMLButtonElement | undefined {
-  return Array.from(container.querySelectorAll('button')).find(button =>
-    button.textContent?.includes(text)
-  ) as HTMLButtonElement | undefined;
-}
-
-function click(element: Element | null | undefined): void {
-  if (!element) throw new Error('element not found');
-  act(() => {
-    (element as HTMLElement).click();
-  });
-}
-
-function clickButton(container: ParentNode, text: string): void {
-  const button = findButton(container, text);
-  if (!button) throw new Error(`button not found: ${text}`);
-  click(button);
 }
 
 function chipElement(): React.ReactElement {

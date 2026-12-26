@@ -7,10 +7,15 @@ import { LIVE_ACTIVITY_RELEVANCE } from './push-presentation';
 import {
   aggregateLiveActivityRelevance,
   buildSessionLiveActivityContentState,
+  sessionCardStaleAtMs,
+  sessionCardStaleAtSeconds,
   sessionLiveActivityRelevance,
   sessionLiveActivityTitle,
 } from './session-live-activity';
-import { sessionLiveActivityContentStateSchema } from './session-live-content';
+import {
+  SESSION_CARD_QUIET_AFTER_MS,
+  sessionLiveActivityContentStateSchema,
+} from './session-live-content';
 
 const options = {
   approvalKey: 'a'.repeat(64),
@@ -477,6 +482,36 @@ describe('buildSessionLiveActivityContentState', () => {
     } finally {
       parse.mockRestore();
     }
+  });
+});
+
+describe('sessionCardStaleAtMs', () => {
+  const lastActivityAt = '2026-10-12T10:00:00.000Z';
+  const lastActivityMs = Date.parse(lastActivityAt);
+  const defaultStaleAtMs = lastActivityMs + 30 * 60_000;
+
+  it('caps a running card at the quiet window after its last activity', () => {
+    expect(sessionCardStaleAtMs({ statusKind: 'running', lastActivityAt }, defaultStaleAtMs)).toBe(
+      lastActivityMs + SESSION_CARD_QUIET_AFTER_MS
+    );
+    expect(
+      sessionCardStaleAtSeconds({ statusKind: 'running', lastActivityAt }, defaultStaleAtMs / 1000)
+    ).toBe(Math.floor(lastActivityMs / 1000) + SESSION_CARD_QUIET_AFTER_MS / 1000);
+  });
+
+  it('keeps the default for non-running and unparseable cards', () => {
+    expect(sessionCardStaleAtMs({ statusKind: 'idle', lastActivityAt }, defaultStaleAtMs)).toBe(
+      defaultStaleAtMs
+    );
+    expect(
+      sessionCardStaleAtMs({ statusKind: 'running', lastActivityAt: null }, defaultStaleAtMs)
+    ).toBe(defaultStaleAtMs);
+    expect(
+      sessionCardStaleAtMs(
+        { statusKind: 'running', lastActivityAt: 'not a date' },
+        defaultStaleAtMs
+      )
+    ).toBe(defaultStaleAtMs);
   });
 });
 

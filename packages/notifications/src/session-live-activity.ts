@@ -198,25 +198,35 @@ export function buildSessionLiveActivityContentState(
 }
 
 /**
- * The moment a card can no longer claim to be current, in Unix seconds.
+ * The moment a card can no longer claim to be current, in epoch milliseconds.
  *
  * A working card goes stale at the end of the quiet window after the last
  * activity the server saw, so a card whose agent stopped reporting activity
  * reaches its stale date and the layout can draw the quiet warning. Every
- * other card keeps the caller's own window (`defaultStaleAtSeconds`), which is
- * the same stale window the aggregate card uses.
+ * other card keeps the caller's own window (`defaultStaleAtMs`), which is the
+ * same stale window the aggregate card uses.
+ */
+export function sessionCardStaleAtMs(
+  content: Partial<Pick<SessionLiveActivityContentState, 'statusKind' | 'lastActivityAt'>>,
+  defaultStaleAtMs: number
+): number {
+  if (content.statusKind !== 'running') return defaultStaleAtMs;
+  const at = timestampMs(content.lastActivityAt);
+  if (at === null) return defaultStaleAtMs;
+  return Math.min(defaultStaleAtMs, at + SESSION_CARD_QUIET_AFTER_MS);
+}
+
+/**
+ * The moment a card can no longer claim to be current, in Unix seconds.
+ *
+ * The caller's own window (`defaultStaleAtSeconds`) is the same stale window
+ * the aggregate card uses.
  */
 export function sessionCardStaleAtSeconds(
-  content: Pick<SessionLiveActivityContentState, 'statusKind' | 'lastActivityAt'>,
+  content: Partial<Pick<SessionLiveActivityContentState, 'statusKind' | 'lastActivityAt'>>,
   defaultStaleAtSeconds: number
 ): number {
-  if (content.statusKind !== 'running') return defaultStaleAtSeconds;
-  const at = timestampMs(content.lastActivityAt);
-  if (at === null) return defaultStaleAtSeconds;
-  return Math.min(
-    defaultStaleAtSeconds,
-    Math.floor(at / 1000) + SESSION_CARD_QUIET_AFTER_MS / 1000
-  );
+  return Math.floor(sessionCardStaleAtMs(content, defaultStaleAtSeconds * 1000) / 1000);
 }
 
 /**

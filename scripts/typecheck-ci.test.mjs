@@ -3023,13 +3023,42 @@ test('kilo-app CI jobs on kwf runners use the ci.yml warm checkout variants', ()
     'ci.yml carries the depth-1 and depth-2 warm checkout variants'
   );
   const depthTwoJobs = new Set(['mobile-changes', 'prepare-trpc']);
-  for (const [name, job] of Object.entries(kiloAppJobs)) {
+  // Named, so a job that loses its fallback or its warm-runner label fails here
+  // instead of dropping out of the loop below.
+  const checkoutJobs = [
+    'mobile-changes',
+    'prepare-harness-sdk',
+    'prepare-trpc',
+    'mobile-typecheck',
+    'mobile-lint',
+    'i18n-leftover',
+    'i18n-catalogs',
+    'check-unused',
+    'mobile-test',
+  ];
+  assert.deepEqual(
+    Object.entries(kiloAppJobs)
+      .filter(([, job]) =>
+        (job.steps ?? []).some(
+          step =>
+            step.name === 'Fast warm checkout' || /(^|\/)checkout@/.test(String(step.uses ?? ''))
+        )
+      )
+      .map(([name]) => name),
+    checkoutJobs,
+    'every kilo-app job that checks out the repository is listed'
+  );
+  for (const name of checkoutJobs) {
+    const job = kiloAppJobs[name];
     const steps = job.steps ?? [];
     const checkouts = steps.filter(step =>
       String(step.uses ?? '').startsWith('useblacksmith/checkout@')
     );
-    if (checkouts.length === 0) continue;
-    if (!/KWF_/.test(String(job['runs-on'] ?? ''))) continue;
+    assert.match(
+      String(job['runs-on'] ?? ''),
+      /KWF_/,
+      `${name}: the job can land on a warm runner`
+    );
     assert.equal(checkouts.length, 1, `${name}: one Blacksmith checkout`);
     const [checkout] = checkouts;
     const warms = steps.filter(step => step.name === 'Fast warm checkout');

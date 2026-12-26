@@ -20,6 +20,7 @@ import {
   SyncWorktreeBranchInput,
   TransientErrorResponse,
   branchNameSchema,
+  commitShaSchema,
   PtyIdSchema,
   TerminalSizeSchema,
   TerminalPtySchema,
@@ -1520,6 +1521,18 @@ describe('stacked workspace inputs', () => {
         baseSha: 'abc123',
       }).success
     ).toBe(false);
+  });
+
+  it('validates commit SHAs with the shared lowercase-only rule and message', () => {
+    expect(commitShaSchema.safeParse('a'.repeat(40)).success).toBe(true);
+    expect(commitShaSchema.safeParse('b'.repeat(64)).success).toBe(true);
+    const uppercase = commitShaSchema.safeParse('A'.repeat(40));
+    expect(uppercase.success).toBe(false);
+    if (!uppercase.success) {
+      expect(uppercase.error.issues[0]?.message).toBe(
+        'Expected a 40 or 64 character hex commit SHA'
+      );
+    }
   });
 });
 

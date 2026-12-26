@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { commitShaSchema } from '@kilocode/session-ingest-contracts';
 
 /**
  * The two branch rewrites a Cloud Agent worktree may run itself (plan Phase 3).
@@ -6,7 +7,6 @@ import { z } from 'zod';
  */
 export const worktreeBranchOperationSchema = z.enum(['sync', 'restack']);
 
-const commitSchema = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
 const branchSchema = z
   .string()
   .min(1)
@@ -29,7 +29,7 @@ export const worktreeBranchOperationRequestSchema = z
     /** The base branch to restack onto, or the base used to report `baseSha` after Sync. */
     baseBranch: branchSchema.optional(),
     /** The fork point to replay from, normally `cloud_agent_worktrees.base_sha`. */
-    upstreamSha: commitSchema.optional(),
+    upstreamSha: commitShaSchema.optional(),
   })
   .strict();
 
@@ -48,10 +48,10 @@ export const worktreeBranchOperationRefusalReasonSchema = z.enum([
 const branchOperationFields = {
   operation: worktreeBranchOperationSchema,
   baseBranch: branchSchema.nullable(),
-  baseSha: commitSchema.nullable(),
-  previousRemoteSha: commitSchema.nullable(),
-  remoteSha: commitSchema.nullable(),
-  headSha: commitSchema,
+  baseSha: commitShaSchema.nullable(),
+  previousRemoteSha: commitShaSchema.nullable(),
+  remoteSha: commitShaSchema.nullable(),
+  headSha: commitShaSchema,
 };
 
 const changedWorktreeBranchOperationSchema = z
@@ -89,7 +89,7 @@ const refusedWorktreeBranchOperationSchema = z
     ...branchOperationFields,
     // A refusal decided before any checkout (for example a sibling owns the
     // branch) has no HEAD to report.
-    headSha: commitSchema.nullable(),
+    headSha: commitShaSchema.nullable(),
     reason: worktreeBranchOperationRefusalReasonSchema,
     message: z.string().min(1).max(4096),
   })

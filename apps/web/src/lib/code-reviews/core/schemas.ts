@@ -7,6 +7,7 @@ import {
   CODE_REVIEW_TERMINAL_REASONS,
 } from '@kilocode/db/schema-types';
 import { CODE_REVIEW_STATUSES } from '@kilocode/app-shared/code-review';
+import { CASE_INSENSITIVE_COMMIT_SHA_PATTERN } from '@kilocode/session-ingest-contracts';
 import { CodeReviewAgentConfigSchema } from '@/lib/agent-config/core/types';
 import { OwnerSchema, type Owner } from '@/lib/agent-config/core/owner';
 import { toSafeHttpUrl } from '@/lib/safe-http-url';
@@ -18,7 +19,7 @@ export const HttpUrlSchema = z
 
 export const CommitShaSchema = z
   .string()
-  .regex(/^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/, { message: 'Invalid commit SHA' });
+  .regex(CASE_INSENSITIVE_COMMIT_SHA_PATTERN, { message: 'Invalid commit SHA' });
 
 export const CodeReviewStatusSchema = z.enum(CODE_REVIEW_STATUSES);
 

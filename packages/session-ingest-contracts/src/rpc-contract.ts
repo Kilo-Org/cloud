@@ -17,6 +17,7 @@ import { needsPartTextRepair } from './part-text';
 import { sessionLiveSummarySchema } from './session-live-summary';
 import { cloudAgentSandboxIdSchema } from './sandbox-id';
 import { tokenUsageSchema } from './token-usage';
+import { caseInsensitiveCommitShaSchema, commitShaSchema } from './commit-sha';
 
 export { cloudAgentSessionIdSchema, cloudAgentWorktreeIdSchema, type CloudAgentWorktreeId };
 
@@ -143,10 +144,7 @@ export const registerCloudAgentWorkspaceSchema = z
     gitUrl: z.string().min(1).max(MAX_GIT_URL_LENGTH).optional(),
     gitBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
     baseBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
-    baseSha: z
-      .string()
-      .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i)
-      .optional(),
+    baseSha: caseInsensitiveCommitShaSchema.optional(),
     parentWorktreeId: cloudAgentWorktreeIdSchema.optional(),
   })
   .strict();
@@ -400,10 +398,7 @@ export const createSessionForCloudAgentSchema = z.object({
    */
   baseBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
   /** The exact commit the working branch starts from, resolved by the web router. */
-  baseSha: z
-    .string()
-    .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
-    .optional(),
+  baseSha: commitShaSchema.optional(),
   /** Must be an organization the acting user is a live member of. */
   organizationId: z.uuid().optional(),
   createdOnPlatform: z.string().min(1),

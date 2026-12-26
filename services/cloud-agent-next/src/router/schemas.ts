@@ -14,6 +14,7 @@ import {
 import {
   clientKiloSessionIdSchema,
   cloudAgentWorktreeIdSchema,
+  COMMIT_SHA_PATTERN,
   sessionIdSchema as kiloSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
 import { containerBillingModeSchema } from '@kilocode/worker-utils/cloud-agent-compute';
@@ -96,7 +97,7 @@ export const MessageIdSchema = z.string().regex(MESSAGE_ID_PATTERN, MESSAGE_ID_F
 /** A resolved git commit: SHA-1 (40) or SHA-256 (64) lowercase hex. */
 export const commitShaSchema = z
   .string()
-  .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/, 'Expected a 40 or 64 character hex commit SHA');
+  .regex(COMMIT_SHA_PATTERN, 'Expected a 40 or 64 character hex commit SHA');
 
 const StackedWorkspaceFields = {
   baseBranch: branchNameSchema

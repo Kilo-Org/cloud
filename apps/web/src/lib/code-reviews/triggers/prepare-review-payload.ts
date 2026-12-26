@@ -38,6 +38,7 @@ import {
   buildGitLabReviewProjectAccessTokenMaintainerRoleMessage,
   type CodeReviewSessionInput,
 } from '@kilocode/app-shared/code-review';
+import { commitShaSchema } from '@kilocode/session-ingest-contracts';
 import {
   enabledSpecialists,
   isCouncilActive,
@@ -124,8 +125,6 @@ import { buildThreadResolutionBinding } from '../thread-resolution/binding';
 
 const BitbucketRepositorySlugSchema = z.string().regex(/^[A-Za-z0-9_.-]+$/);
 const BitbucketHeadShaSchema = z.string().regex(/^[0-9a-f]{40}$/);
-const GitHubHeadShaSchema = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
-
 export type PreparePayloadParams = {
   reviewId: string;
   owner: Owner;
@@ -920,7 +919,7 @@ export async function prepareReviewPayload(
     const standardModel = config.model_slug || DEFAULT_CODE_REVIEW_MODEL;
     const gateThreshold = config.gate_threshold ?? 'off';
     const githubCheckoutRef = getGitHubPullRequestCheckoutRef(review.pr_number);
-    const githubExpectedHeadSha = GitHubHeadShaSchema.safeParse(review.head_sha);
+    const githubExpectedHeadSha = commitShaSchema.safeParse(review.head_sha);
     // GitLab keeps the merge-request ref after the source branch is deleted, so a
     // review still checks out when the branch disappeared before dispatch.
     const gitlabCheckoutRef = getGitLabMergeRequestCheckoutRef(review.pr_number);

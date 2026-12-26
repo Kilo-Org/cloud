@@ -560,6 +560,22 @@ describe('scoped worker preparation', () => {
     ).toThrow();
     expect(() => CloudAgentAuthoritySchema.parse({ ...scope, remainingDepth: 2 })).toThrow();
   });
+  it('accepts uppercase full commit SHAs at the internal boundary', () => {
+    const parentWorktreeId = 'worktree_00000000-0000-4000-8000-000000000001';
+    expect(
+      validateScopedWorkerPreparation(scope, {
+        ...launch,
+        platform: 'github',
+        baseBranch: 'feature/parent',
+        baseSha: 'A'.repeat(64),
+        parentWorktreeId,
+        operationKey: '00000000-0000-4000-8000-000000000002',
+      })
+    ).toMatchObject({
+      stackOnWorktreeId: parentWorktreeId,
+      operationKey: '00000000-0000-4000-8000-000000000002',
+    });
+  });
   it('accepts the web-resolved stacked branch, commit, and connection at the internal boundary', () => {
     const parentWorktreeId = 'worktree_12345678-1234-4234-8234-123456789abc';
     expect(

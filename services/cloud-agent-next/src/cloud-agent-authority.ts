@@ -418,10 +418,7 @@ const workerPreparationMetadataSchema = z
     // These fields are resolved by the web app, not accepted by the scoped MCP tool.
     stackOnWorktreeId: z.never().optional(),
     baseBranch: z.string().min(1).max(256).optional(),
-    baseSha: z
-      .string()
-      .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i)
-      .optional(),
+    baseSha: contracts.caseInsensitiveCommitShaSchema.optional(),
     parentWorktreeId: contracts.cloudAgentWorktreeIdSchema.optional(),
   })
   .passthrough();

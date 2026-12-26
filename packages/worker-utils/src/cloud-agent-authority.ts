@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { DIRECT_CLOUD_AGENT_MODES } from '@kilocode/app-shared/agent-profile';
 import {
   CLOUD_AGENT_SESSION_ID_PATTERN,
+  caseInsensitiveCommitShaSchema,
   cloudAgentSessionIdSchema,
   cloudAgentWorktreeIdSchema,
   isWorkspaceAnchorSessionId,
@@ -157,10 +158,7 @@ const discoveryInput = z.object({ forceRefresh: z.boolean().optional() }).strict
 const nativeId = z.string().min(1).max(256);
 const branchOperationInput = childTarget.extend({
   baseBranch: z.string().min(1).max(256).optional(),
-  upstreamSha: z
-    .string()
-    .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i)
-    .optional(),
+  upstreamSha: caseInsensitiveCommitShaSchema.optional(),
 });
 
 /**

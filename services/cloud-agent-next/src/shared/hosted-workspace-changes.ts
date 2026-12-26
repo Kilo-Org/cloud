@@ -1,4 +1,4 @@
-import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
+import { cloudAgentWorktreeIdSchema, commitShaSchema } from '@kilocode/session-ingest-contracts';
 import {
   MAX_WORKTREE_CHANGES_FILES,
   worktreeChangesCapturedAtSchema,
@@ -179,8 +179,6 @@ export const getHostedWorkspaceChangeFileOutput = z
     'Only a stale or delisted result names the current revision'
   );
 
-const pullRequestHeadShaSchema = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
-
 export const getHostedWorkspacePullRequestInput = z.object(workspaceScopedInputFields).strict();
 
 export const hostedWorkspacePullRequestFileEntrySchema = z
@@ -200,7 +198,7 @@ export const hostedWorkspacePullRequestSchema = z
     url: z.string().url().max(2048),
     state: z.enum(['open', 'closed']),
     draft: z.boolean(),
-    headSha: pullRequestHeadShaSchema,
+    headSha: commitShaSchema,
     baseRef: z.string().min(1).max(1024),
     repository: hostedWorkspaceChangeRepositoryIdentitySchema,
     cacheStale: z.boolean(),
@@ -238,7 +236,7 @@ export const getHostedWorkspacePullRequestFileInput = z
   .object({
     ...workspaceScopedInputFields,
     path: workspacePathSchema,
-    expectedHeadSha: pullRequestHeadShaSchema,
+    expectedHeadSha: commitShaSchema,
   })
   .strict();
 
@@ -258,7 +256,7 @@ export const getHostedWorkspacePullRequestFileOutput = z
     path: workspacePathSchema,
     reason: hostedWorkspacePullRequestReasonSchema.nullable(),
     omissionReason: hostedWorkspacePullRequestFileOmissionReasonSchema.nullable(),
-    headSha: pullRequestHeadShaSchema.nullable(),
+    headSha: commitShaSchema.nullable(),
     patch: z.string().min(1).nullable(),
   })
   .strict()

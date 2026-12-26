@@ -4,6 +4,7 @@
 // same captures, paths, and refs.
 
 import { z } from 'zod';
+import { commitShaSchema } from '@kilocode/session-ingest-contracts';
 
 export const WORKTREE_CHANGES_SCHEMA_VERSION = 2;
 export const MAX_WORKTREE_CHANGES_FILES = 1_000;
@@ -150,7 +151,7 @@ export const worktreeChangesRevisionSchema = z
 
 export const worktreeChangesCapturedAtSchema = z.string().datetime({ offset: true });
 
-export const worktreeChangesCommitSchema = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
+export const worktreeChangesCommitSchema = commitShaSchema;
 
 export const worktreeChangesBaseRefSchema = z
   .string()

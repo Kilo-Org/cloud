@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CASE_INSENSITIVE_COMMIT_SHA_PATTERN,
+  COMMIT_SHA_PATTERN,
+  caseInsensitiveCommitShaSchema,
+  commitShaSchema,
+} from '@kilocode/session-ingest-contracts';
+import {
   autoCommitRecordSchema,
   commitHashSchema,
   MAX_AUTO_COMMIT_MESSAGE_BYTES,
@@ -20,6 +26,20 @@ describe('auto-commit metadata contracts', () => {
       expect(commitHashSchema.safeParse(hash).success).toBe(true);
     for (const hash of ['abcd123', 'HEAD', '-x', 'a'.repeat(41), 'A'.repeat(40)])
       expect(commitHashSchema.safeParse(hash).success).toBe(false);
+  });
+
+  it('shares the canonical commit SHA contract for both case-sensitivity rules', () => {
+    expect(commitHashSchema).toBe(commitShaSchema);
+    for (const hash of ['a'.repeat(40), 'b'.repeat(64)]) {
+      expect(COMMIT_SHA_PATTERN.test(hash)).toBe(true);
+      expect(CASE_INSENSITIVE_COMMIT_SHA_PATTERN.test(hash)).toBe(true);
+    }
+    for (const hash of ['A'.repeat(40), 'B'.repeat(64)]) {
+      expect(COMMIT_SHA_PATTERN.test(hash)).toBe(false);
+      expect(CASE_INSENSITIVE_COMMIT_SHA_PATTERN.test(hash)).toBe(true);
+      expect(commitShaSchema.safeParse(hash).success).toBe(false);
+      expect(caseInsensitiveCommitShaSchema.safeParse(hash).success).toBe(true);
+    }
   });
 
   it('keeps status data outside the bounded commit record', () => {

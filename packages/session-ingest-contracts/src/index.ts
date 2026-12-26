@@ -1,4 +1,5 @@
 export * from './rpc-contract';
+export * from './commit-sha';
 export {
   CLOUD_AGENT_PATH_ID_PREFIX_PATTERN,
   CLOUD_AGENT_SESSION_ID_PATTERN,

@@ -28,14 +28,32 @@ type FeedbackDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCloseAutoFocus?: ComponentProps<typeof DialogContent>['onCloseAutoFocus'];
+  currentUserId: string;
   organizationId?: string;
   kiloSessionId?: string;
 };
+
+type FeedbackQueryKey = readonly [string[], { input?: unknown; type?: 'query' | 'infinite' }?];
+
+export function feedbackHistoryQueryKey(
+  baseKey: FeedbackQueryKey,
+  scope: { userId: string; organizationId?: string | null }
+): [string[], { input?: unknown; type?: 'query' | 'infinite'; feedbackScope: object }] {
+  const [path, queryOptions] = baseKey;
+  return [
+    path,
+    {
+      ...queryOptions,
+      feedbackScope: { userId: scope.userId, organizationId: scope.organizationId ?? null },
+    },
+  ];
+}
 
 export function FeedbackDialog({
   open,
   onOpenChange,
   onCloseAutoFocus,
+  currentUserId,
   organizationId,
   kiloSessionId,
 }: FeedbackDialogProps) {
@@ -56,8 +74,16 @@ export function FeedbackDialog({
   // Prior submissions from this account, so the dialog can show that feedback
   // was already sent instead of starting blank every time. Only fetched while
   // the dialog is open.
+  const historyQueryOptions = trpc.cloudAgentNextFeedback.list.queryOptions({
+    limit: FEEDBACK_HISTORY_LIMIT,
+  });
+  const historyQueryKey = feedbackHistoryQueryKey(historyQueryOptions.queryKey, {
+    userId: currentUserId,
+    organizationId,
+  });
   const historyQuery = useQuery({
-    ...trpc.cloudAgentNextFeedback.list.queryOptions({ limit: FEEDBACK_HISTORY_LIMIT }),
+    queryKey: historyQueryKey,
+    queryFn: historyQueryOptions.queryFn,
     enabled: open,
   });
   const history = historyQuery.data ?? [];
@@ -75,7 +101,7 @@ export function FeedbackDialog({
       onSuccess: () => {
         setShowSuccess(true);
         setFeedbackText('');
-        void queryClient.invalidateQueries(trpc.cloudAgentNextFeedback.list.queryFilter());
+        void queryClient.invalidateQueries({ queryKey: historyQueryKey, exact: true });
       },
     })
   );

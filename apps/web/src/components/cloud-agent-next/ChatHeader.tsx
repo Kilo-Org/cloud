@@ -220,6 +220,7 @@ export function ChatHeader({
         open={showFeedback}
         onOpenChange={setShowFeedback}
         onCloseAutoFocus={restoreMoreOptionsFocus}
+        currentUserId={currentUserId}
         organizationId={organizationId}
         kiloSessionId={kiloSessionId}
       />

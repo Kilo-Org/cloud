@@ -296,7 +296,11 @@ function readTrpcErrorData(error: unknown) {
  * True when the error is a permission loss: a `FORBIDDEN`, or a procedure-level
  * `UNAUTHORIZED` without the context-level `authRequired` flag (which the
  * unauthorized handler signs the user out on). Permission loss must drop the
- * affected cache, not the session.
+ * affected cache, not the session. A blocked-account refusal is a `FORBIDDEN`
+ * and therefore also a permission loss here, so it follows the same cache
+ * cleanup; `isAccountBlockedTrpcError` separately identifies it for surfaces
+ * that explain the block. An organization-scoped denial only refreshes the
+ * shared organizations list; a denial outside an organization does not.
  */
 export function isPermissionDeniedError(error: unknown): boolean {
   const data = readTrpcErrorData(error);
@@ -308,11 +312,13 @@ export function isPermissionDeniedError(error: unknown): boolean {
 
 /**
  * True when the server refused the call because this account is blocked. A
- * blocked account's context-level refusal is a `FORBIDDEN` that is not a
- * permission loss: it stays a refusal while the person is signed in, so the
- * surface that explains it must be told apart from both an ordinary permission
- * denial and the unauthorized handler's sign-out (which keeps
- * `authRequired`). The formatter publishes `accountBlocked: true` and keeps
+ * blocked account's context-level refusal is a `FORBIDDEN` while the person
+ * stays signed in, so the surface that explains it must check this flag before
+ * generic permission-loss handling to tell it apart from an ordinary permission
+ * denial and from the unauthorized handler's sign-out (which keeps
+ * `authRequired`). Because its code is still `FORBIDDEN`,
+ * `isPermissionDeniedError` also returns true and the query client applies the
+ * same cache cleanup. The formatter publishes `accountBlocked: true` and keeps
  * `authRequired` unset; the wire carries no `cause`, so this flag is the one
  * client-readable signal.
  */

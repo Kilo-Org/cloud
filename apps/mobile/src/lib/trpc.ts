@@ -106,20 +106,13 @@ const e2eFetch =
   E2E_LATENCY_SESSION_MS > 0 || E2E_LATENCY_MESSAGES_MS > 0 ? e2eLatencyFetch : fetch;
 
 /**
- * The instant a request's control-plane budget started, carried from the auth
- * header build to the fetch and removed there before the request reaches the
- * wire.
- *
- * The unlock wait is the only part of a tRPC call that spends this budget
- * before the request itself starts (see `waitForProtectedData`), so only a
- * build that waited carries the stamp. The header build also runs a proactive
- * refresh and a cold expiry read, but each of those has its own deadline: a
- * slow refresh must not eat the budget of the request that follows it. tRPC
- * resolves the headers and only then calls the link's fetch, handing the two no
- * shared per-request object, so the wait's start travels in the headers. The
- * deadline then covers the wait and the request together instead of the wait
- * buying the request a second full deadline — a locked background run stays
- * inside one `CONTROL_PLANE_DEADLINE_MS` rather than roughly twice it.
+ * Optional caller-supplied header carrying the instant a request's
+ * control-plane budget started. `deadlineFetch` charges the elapsed time since
+ * that stamp against the deadline and removes the header before the request
+ * reaches the wire when headers arrive as a `Headers` instance (matched
+ * case-insensitively) or as a record with this exact lowercase key; entry
+ * arrays are passed through untouched. No current caller sets it; without it
+ * the full `CONTROL_PLANE_DEADLINE_MS` is used.
  */
 const REQUEST_BUDGET_START_HEADER = 'x-kilo-request-budget-start';
 
@@ -141,9 +134,10 @@ function remainingBudgetMs(startedAt: string | null | undefined): number {
 }
 
 /**
- * The budget a request has left once its header build is done, plus the headers
- * to send — the same headers without the bookkeeping stamp. A request whose
- * caller built its own headers carries no stamp and keeps the full deadline.
+ * The budget a request has left once its timing stamp is consumed, plus the
+ * headers to send — a `Headers` instance or record without the bookkeeping
+ * stamp, while entry arrays pass through untouched. Headers carrying no
+ * recognized stamp keep the full deadline.
  */
 function takeRequestBudget(headers: RequestInit['headers']) {
   if (headers === undefined || Array.isArray(headers)) {
@@ -162,10 +156,12 @@ function takeRequestBudget(headers: RequestInit['headers']) {
 }
 
 /**
- * Fetch wrapper that adds a control-plane deadline (15 s), less whatever the
- * auth header build already spent of it. When E2E latency values are set the
- * deadline is extended by the applicable delay so the synthetic latency does
- * not eat into the real request budget.
+ * Fetch wrapper that adds a control-plane deadline (15 s), less whatever
+ * elapsed time an optional `x-kilo-request-budget-start` header reports; that
+ * header is stripped before sending when headers are a `Headers` instance or a
+ * record with that exact key, and without it the full deadline applies.
+ * When E2E latency values are set the deadline is extended by the applicable
+ * delay so the synthetic latency does not eat into the real request budget.
  */
 export const deadlineFetch: typeof fetch = async (url, init) => {
   const delayMs = e2eLatencyForUrl(requestUrlString(url));

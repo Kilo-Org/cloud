@@ -65,6 +65,28 @@ function fileMap(count: number, content = 'x'): Record<string, string> {
 
 describe('runtime contract mirror parity', () => {
   it('matches RuntimeAgentSchema across boundary probes', () => {
+    const tools = (count: number) =>
+      Object.fromEntries(Array.from({ length: count }, (_, index) => [`tool_${index}`, 'allow']));
+    const patterns = (count: number) =>
+      Object.fromEntries(Array.from({ length: count }, (_, index) => [`cmd/${index}`, 'allow']));
+    const longKey = 'k'.repeat(256);
+    const deepOptions = (() => {
+      let value: unknown = 'leaf';
+      for (let index = 0; index < 34; index += 1) value = { nested: value };
+      return { deep: value };
+    })();
+    const manyNodes = Object.fromEntries(
+      Array.from({ length: 64 }, (_, index) => [
+        `key_${index}`,
+        Array.from({ length: 40 }, () => 1),
+      ])
+    );
+    const oversizedRule = Object.fromEntries(
+      Array.from({ length: 80 }, (_, index) => [`${'k'.repeat(253)}${index}`, 'allow'])
+    );
+    const smallerRule = Object.fromEntries(
+      Array.from({ length: 25 }, (_, index) => [`${'k'.repeat(253)}${index}`, 'allow'])
+    );
     const probes: unknown[] = [
       agent(),
       agent({ slug: 'code' }),
@@ -105,7 +127,38 @@ describe('runtime contract mirror parity', () => {
       agent({ config: { permission: 'allow' } }),
       agent({ config: { permission: { edit: 'deny', bash: { 'git *': 'allow' } } } }),
       agent({ config: { permission: { edit: null } } }),
-      agent({ config: { options: { foo: 'bar' } } }),
+      agent({ config: { permission: tools(64) } }),
+      agent({ config: { permission: tools(65) } }),
+      agent({ config: { permission: { bash: patterns(128) } } }),
+      agent({ config: { permission: { bash: patterns(129) } } }),
+      agent({ config: { permission: { [longKey]: 'allow' } } }),
+      agent({ config: { permission: { [`${longKey}k`]: 'allow' } } }),
+      agent({ config: { permission: { bash: { [longKey]: 'allow' } } } }),
+      agent({ config: { permission: { bash: { [`${longKey}k`]: 'allow' } } } }),
+      agent({ config: { permission: null } }),
+      agent({ config: { permission: [] } }),
+      agent({ config: { permission: { edit: 42 } } }),
+      agent({ config: { permission: { bash: [] } } }),
+      agent({ config: { permission: { bash: { '*': 'maybe' } } } }),
+      agent({ config: { permission: { bash: oversizedRule } } }),
+      agent({
+        config: {
+          permission: Object.fromEntries(
+            Array.from({ length: 10 }, (_, index) => [`tool_${index}`, smallerRule])
+          ),
+        },
+      }),
+      agent({ config: { options: { foo: 'bar', nested: [1, true, null] } } }),
+      agent({ config: { options: tools(64) } }),
+      agent({ config: { options: tools(65) } }),
+      agent({ config: { options: { [longKey]: 'value' } } }),
+      agent({ config: { options: { [`${longKey}k`]: 'value' } } }),
+      agent({ config: { options: deepOptions } }),
+      agent({ config: { options: manyNodes } }),
+      agent({ config: { options: { bad: Number.NaN } } }),
+      agent({ config: { options: { bad: () => 1 } } }),
+      agent({ config: { options: { big: 'x'.repeat(64 * 1024) } } }),
+      agent({ config: { options: {} } }),
       agent({ config: { extra: 'field' } }),
       agent({ config: { timeout: undefined } }),
       { ...agent(), extra: 'field' },

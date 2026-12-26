@@ -631,6 +631,25 @@ describe('migrated origin permissions', () => {
     expect(permission ?? {}).not.toHaveProperty('suggest');
   });
 
+  it('registers a profile agent with a flat ask against the expanded command guard', () => {
+    const input = metadata({
+      profile: {
+        runtimeAgents: [{ slug: 'reviewer', name: 'Reviewer', config: { permission: 'ask' } }],
+      },
+    });
+    input.identity.createdOnPlatform = 'code-review';
+    const { spec } = buildControlPlaneSessionRegistration(input, selection);
+    const permission = spec.runtimeAgents?.[0]?.config.permission as
+      | Record<string, unknown>
+      | undefined;
+    const agentBash = permission?.['bash'] as Record<string, string> | undefined;
+    expect(agentBash).toBeDefined();
+    expect(Object.keys(agentBash ?? {}).length).toBeGreaterThan(128);
+    expect(resolveBashPermission({}, agentBash ?? {}, 'git push')).toBe('deny');
+    expect(resolveBashPermission({}, agentBash ?? {}, 'git log --oneline')).toBe('ask');
+    expect(controlPlaneRouteSpecSchema.safeParse(spec).success).toBe(true);
+  });
+
   it('keeps a profile agent permission map unchanged without a command guard', () => {
     const input = metadata({ profile: { runtimeAgents: [unrestrictedAgent] } });
     input.identity.createdOnPlatform = 'cloud-agent-web';

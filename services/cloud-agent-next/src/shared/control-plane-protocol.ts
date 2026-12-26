@@ -1,7 +1,7 @@
 import { environmentSetupCommandCountSchema, setupCommandsSchema } from './setup-script.js';
 import {
   RuntimeSkillsSchema,
-  RuntimeAgentsSchema,
+  StoredRuntimeAgentsSchema,
   RuntimeBuiltinAgentsSchema,
   RuntimeModelContextLimitsSchema,
   RuntimeKiloCommandsSchema,
@@ -717,7 +717,7 @@ const routeSpecObjectSchema = z
     environmentSetupCommandCount: environmentSetupCommandCountSchema.optional(),
     runtimeSkills: RuntimeSkillsSchema.optional(),
     runtimeInstructions: RuntimeInstructionsSchema.optional(),
-    runtimeAgents: RuntimeAgentsSchema.optional(),
+    runtimeAgents: StoredRuntimeAgentsSchema.optional(),
     builtinAgents: RuntimeBuiltinAgentsSchema.optional(),
     modelContextLimits: RuntimeModelContextLimitsSchema.optional(),
     webSearchDisabled: z.literal(true).optional(),

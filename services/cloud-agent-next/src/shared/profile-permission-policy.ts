@@ -106,12 +106,21 @@ function isWildcardAll(tokens: readonly GlobToken[]): boolean {
   return tokens.length === 1 && tokens[0]?.kind === 'run';
 }
 
-function globsOverlap(left: readonly GlobToken[], right: readonly GlobToken[]): boolean {
+function globsOverlap(
+  left: readonly GlobToken[],
+  right: readonly GlobToken[],
+  contextBudget: NfaWorkBudget
+): boolean {
   const leftLength = left.length;
   const rightLength = right.length;
   if (leftLength === 0) return rightLength === 0 || isWildcardAll(right);
   if (rightLength === 0) return isWildcardAll(left);
   if (isWildcardAll(left) || isWildcardAll(right)) return true;
+  // A pattern beyond the token cap is treated as possibly overlapping
+  // (fail-closed) so the grid allocation and DFS stay bounded.
+  if (leftLength > MAX_NFA_TRIMMED_TOKENS || rightLength > MAX_NFA_TRIMMED_TOKENS) {
+    return true;
+  }
   const leftFirst = left[0];
   const rightFirst = right[0];
   if (
@@ -131,6 +140,14 @@ function globsOverlap(left: readonly GlobToken[], right: readonly GlobToken[]): 
     return false;
   }
 
+  let callRemaining = MAX_NFA_WORK_PER_CALL;
+  const spendWork = (): boolean => {
+    if (callRemaining <= 0 || contextBudget.remaining <= 0) return false;
+    callRemaining -= 1;
+    contextBudget.remaining -= 1;
+    return true;
+  };
+
   const width = rightLength + 1;
   const visited = new Uint8Array((leftLength + 1) * width);
   const stack: number[] = [0];
@@ -142,6 +159,7 @@ function globsOverlap(left: readonly GlobToken[], right: readonly GlobToken[]): 
     stack.push(state);
   };
   while (stack.length > 0) {
+    if (!spendWork()) return true;
     const state = stack.pop() as number;
     const i = Math.floor(state / width);
     const j = state - i * width;
@@ -171,9 +189,10 @@ function globsOverlap(left: readonly GlobToken[], right: readonly GlobToken[]): 
 /** Two anchored patterns describe a common command only when their globs overlap. */
 function patternsMayCover(
   leftTokens: readonly GlobToken[][],
-  rightTokens: readonly GlobToken[][]
+  rightTokens: readonly GlobToken[][],
+  budget: NfaWorkBudget
 ): boolean {
-  return leftTokens.some(left => rightTokens.some(right => globsOverlap(left, right)));
+  return leftTokens.some(left => rightTokens.some(right => globsOverlap(left, right, budget)));
 }
 
 /** Caps that keep the NFA-by-DFA subset search bounded for adversarial patterns. */
@@ -475,6 +494,7 @@ function createPolicyContext(session: PermissionMap): PolicyContext {
   };
   const coveredCache = new Map<string, Map<string, CoverageResult>>();
   const nfaBudget: NfaWorkBudget = { remaining: MAX_NFA_WORK_PER_CONTEXT };
+  const overlapBudget: NfaWorkBudget = { remaining: MAX_NFA_WORK_PER_CONTEXT };
   const coveredBy = (left: string, right: string): CoverageResult => {
     let row = coveredCache.get(left);
     if (row === undefined) {
@@ -497,7 +517,7 @@ function createPolicyContext(session: PermissionMap): PolicyContext {
     }
     let result = row.get(right);
     if (result === undefined) {
-      result = patternsMayCover(tokens(left), tokens(right));
+      result = patternsMayCover(tokens(left), tokens(right), overlapBudget);
       row.set(right, result);
     }
     return result;

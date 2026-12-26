@@ -1589,6 +1589,45 @@ describe('glob coverage edge cases', () => {
     expect(resolve(session, narrowed, 'bash', command)).toBe('deny');
   });
 
+  it('fails closed on overlap patterns beyond the token cap without allocating a grid', () => {
+    const tail = '?'.repeat(300);
+    const refusal = `a?b${tail}`;
+    const coveringAllow = `a*b${tail}`;
+    const session: PermissionMap = { bash: { [coveringAllow]: 'allow' } };
+    const popSpy = vi.spyOn(Array.prototype, 'pop');
+    let narrowed: ReturnType<typeof narrowProfilePermission> | undefined;
+    let popCalls = 0;
+    try {
+      narrowed = narrowProfilePermission(session, {
+        bash: { [refusal]: 'deny', [coveringAllow]: 'allow' },
+      });
+      popCalls = popSpy.mock.calls.length;
+    } finally {
+      popSpy.mockRestore();
+    }
+    const bashRules = (narrowed as PermissionMap)['bash'] as Record<string, string>;
+    expect(bashRules[refusal]).toBe('deny');
+    expect(popCalls).toBeLessThan(10);
+  });
+
+  it('bounds overlap work per call and keeps the session denial', () => {
+    const refusal = `a*${'x*'.repeat(100)}z`;
+    const pattern = `a*${'y'.repeat(100)}z`;
+    const session: PermissionMap = { bash: { [pattern]: 'allow', [refusal]: 'deny' } };
+    const popSpy = vi.spyOn(Array.prototype, 'pop');
+    let narrowed: ReturnType<typeof narrowProfilePermission> | undefined;
+    let popCalls = 0;
+    try {
+      narrowed = narrowProfilePermission(session, { bash: { [pattern]: 'allow' } });
+      popCalls = popSpy.mock.calls.length;
+    } finally {
+      popSpy.mockRestore();
+    }
+    const bashRules = narrowed && (narrowed as PermissionMap)['bash'];
+    expect(bashRules).toEqual({ [pattern]: 'allow', [refusal]: 'deny' });
+    expect(popCalls).toBeLessThan(10_100);
+  });
+
   it('keeps a narrow deny last when coverage exceeds the token cap', () => {
     const tail = '?'.repeat(260);
     const refusal = `a?b${tail}`;

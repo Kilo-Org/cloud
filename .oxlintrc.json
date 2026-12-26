@@ -4,7 +4,11 @@
   "jsPlugins": [
     { "name": "drizzle", "specifier": "./oxlint-plugin-drizzle.js" },
     { "name": "credentialed-fetch", "specifier": "./tools/oxlint/credentialed-fetch/index.ts" },
-    { "name": "strict-utf8-json", "specifier": "./tools/oxlint/strict-utf8-json/index.ts" }
+    { "name": "strict-utf8-json", "specifier": "./tools/oxlint/strict-utf8-json/index.ts" },
+    {
+      "name": "outbound-fetch-deadline",
+      "specifier": "./tools/oxlint/outbound-fetch-deadline/index.ts"
+    }
   ],
   "options": {
     "typeAware": true
@@ -190,6 +194,25 @@
       ],
       "rules": {
         "strict-utf8-json/require-fatal-utf8-decoder": "error"
+      }
+    },
+    {
+      // Outbound service fetches need an unconditional abort deadline so a stalled
+      // upstream cannot hold a Worker request open. Tests and fixtures use fake
+      // transports without deadlines, so the rule stays off for those trees.
+      "files": ["services/git-token-service/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "outbound-fetch-deadline/require-abort-deadline": "error"
       }
     },
     {

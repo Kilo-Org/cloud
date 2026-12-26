@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "outbound-fetch-deadline", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "outbound-fetch-deadline/require-abort-deadline": "error"
+  }
+}

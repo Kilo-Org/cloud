@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { i18n } from '@/i18n';
-import { buildDiffLineAccessibilityLabel } from '@/lib/pr-review/diff/parse-patch';
+import { buildDiffLineAccessibilityLabel } from '@/lib/pr-review/diff/parse-patch-accessibility';
 
 /**
  * Marathi marks agreement on the verb, not on the counted noun, so a bucket

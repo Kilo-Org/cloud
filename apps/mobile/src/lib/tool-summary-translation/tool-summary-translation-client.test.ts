@@ -235,6 +235,16 @@ describe('requestToolSummaryTranslations', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('returns one null per text without calling the gateway when the organization read fails', async () => {
+    getItemAsync.mockRejectedValue(new Error('protected data unavailable'));
+
+    expect(await requestToolSummaryTranslations({ ...INPUT, texts: ['a', 'b'] })).toEqual([
+      null,
+      null,
+    ]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('returns one null per text on non-2xx responses', async () => {
     fetchMock.mockImplementation(async () => new Response('nope', { status: 500 }));
 

@@ -234,9 +234,16 @@ export async function requestToolSummaryTranslations({
     return nullResults(texts.length);
   }
   // The organization scope the translation is attributed to; null is personal.
-  const organizationId = organizationIdFromStoredSelection(
-    await readStoredValue(ORGANIZATION_STORAGE_KEY)
-  );
+  // A storage read failure fails closed rather than attributing the batch to
+  // personal scope or rejecting past the batch fallback contract.
+  let organizationId: string | null = null;
+  try {
+    organizationId = organizationIdFromStoredSelection(
+      await readStoredValue(ORGANIZATION_STORAGE_KEY)
+    );
+  } catch {
+    return nullResults(texts.length);
+  }
   // Both reads await a secure store, long enough for a sign-out, a profile
   // switch or an opt-out to land. The fence was captured when the batch was
   // taken, so a moved epoch or generation means the token and the organization

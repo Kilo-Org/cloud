@@ -18,9 +18,9 @@ export type FilePartCacheWriteFence = {
   authEpoch: number;
 };
 
-export type FilePartCacheWriteResult = { status: 'written'; file: File } | { status: 'stale' };
+type FilePartCacheWriteResult = { status: 'written'; file: File } | { status: 'stale' };
 
-export type FilePartCacheDownloadResult =
+type FilePartCacheDownloadResult =
   | { status: 'written'; file: MaterializedRemoteFile }
   | { status: 'stale' };
 

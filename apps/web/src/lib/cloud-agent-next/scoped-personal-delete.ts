@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
+import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
 import {
   createScopedCloudAgentClient,
   staleBrowserSession,
@@ -37,7 +38,7 @@ const deletionErrorCode = z.enum([
 
 function mapDeletionError(error: unknown): never {
   if (error instanceof TRPCClientError) {
-    const code = deletionErrorCode.safeParse(error.data?.code);
+    const code = deletionErrorCode.safeParse(readCloudAgentErrorFields(error).code);
     if (code.success)
       throw new TRPCError({ code: code.data, message: error.message, cause: error });
   }

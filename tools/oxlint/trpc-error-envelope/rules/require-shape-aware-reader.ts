@@ -1,0 +1,236 @@
+import { defineRule } from '@oxlint/plugins';
+import type { ESTree, Scope, SourceCode, Variable } from '@oxlint/plugins';
+
+function unwrap(expression: ESTree.Expression): ESTree.Expression {
+  let current = expression;
+  for (;;) {
+    switch (current.type) {
+      case 'ParenthesizedExpression':
+      case 'ChainExpression':
+        current = current.expression;
+        continue;
+      case 'TSAsExpression':
+      case 'TSTypeAssertion':
+      case 'TSNonNullExpression':
+      case 'TSSatisfiesExpression':
+        current = (current as { expression: ESTree.Expression }).expression;
+        continue;
+      default:
+        return current;
+    }
+  }
+}
+
+function memberPropertyName(member: ESTree.MemberExpression): string | null {
+  if (!member.computed) {
+    return member.property.type === 'Identifier' ? member.property.name : null;
+  }
+  return member.property.type === 'Literal' && typeof member.property.value === 'string'
+    ? member.property.value
+    : null;
+}
+
+function isErrorName(name: string): boolean {
+  const lower = name.toLowerCase();
+  return lower === 'err' || lower === 'cause' || lower.includes('error');
+}
+
+function isErrorExpression(expression: ESTree.Expression): boolean {
+  const target = unwrap(expression);
+  if (target.type === 'Identifier') {
+    return isErrorName(target.name);
+  }
+  if (target.type === 'MemberExpression') {
+    const property = memberPropertyName(target);
+    return property !== null && isErrorName(property);
+  }
+  return false;
+}
+
+/** Whether the receiver is the server-shaped `error.shape` of an error expression. */
+function isErrorShape(expression: ESTree.Expression): boolean {
+  const target = unwrap(expression);
+  return (
+    target.type === 'MemberExpression' &&
+    memberPropertyName(target) === 'shape' &&
+    isErrorExpression(target.object as ESTree.Expression)
+  );
+}
+
+function resolveVariable(
+  sourceCode: SourceCode,
+  identifier: ESTree.IdentifierReference
+): Variable | null {
+  let scope: Scope | null = sourceCode.getScope(identifier);
+  while (scope !== null) {
+    const variable = scope.set.get(identifier.name);
+    if (variable !== undefined) {
+      return variable;
+    }
+    scope = scope.upper;
+  }
+  return null;
+}
+
+function variableDeclarator(variable: Variable): ESTree.VariableDeclarator | null {
+  if (variable.defs.length !== 1) {
+    return null;
+  }
+  const [definition] = variable.defs;
+  return definition?.type === 'Variable' && definition.node.type === 'VariableDeclarator'
+    ? definition.node
+    : null;
+}
+
+function isStableVariable(variable: Variable, declarator: ESTree.VariableDeclarator): boolean {
+  return (
+    declarator.parent.type === 'VariableDeclaration' &&
+    variable.references.every(reference => reference.init || !reference.isWrite())
+  );
+}
+
+function isSafeParseResult(
+  sourceCode: SourceCode,
+  expression: ESTree.Expression,
+  visitedVariables = new Set<Variable>()
+): boolean {
+  const target = unwrap(expression);
+  if (target.type === 'CallExpression') {
+    const callee = unwrap(target.callee);
+    return callee.type === 'MemberExpression' && memberPropertyName(callee) === 'safeParse';
+  }
+  if (target.type !== 'Identifier') {
+    return false;
+  }
+  const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
+  if (variable === null || visitedVariables.has(variable)) {
+    return false;
+  }
+  const declarator = variableDeclarator(variable);
+  if (declarator === null || declarator.init === null || !isStableVariable(variable, declarator)) {
+    return false;
+  }
+  visitedVariables.add(variable);
+  return isSafeParseResult(sourceCode, declarator.init, visitedVariables);
+}
+
+function transparentExpression(node: ESTree.Node): ESTree.Expression | null {
+  switch (node.type) {
+    case 'ParenthesizedExpression':
+    case 'ChainExpression':
+      return node.expression;
+    case 'TSAsExpression':
+    case 'TSTypeAssertion':
+    case 'TSNonNullExpression':
+    case 'TSSatisfiesExpression':
+      return (node as { expression: ESTree.Expression }).expression;
+    default:
+      return null;
+  }
+}
+
+function isWriteTarget(node: ESTree.MemberExpression): boolean {
+  let current: ESTree.Node = node;
+  for (;;) {
+    const parent = current.parent;
+    if (parent == null) {
+      return false;
+    }
+    if (transparentExpression(parent) === current) {
+      current = parent;
+      continue;
+    }
+    if (parent.type === 'MemberExpression' && parent.object === current) {
+      current = parent;
+      continue;
+    }
+    if (parent.type === 'Property' && parent.value === current) {
+      if (parent.parent?.type === 'ObjectPattern') {
+        current = parent;
+        continue;
+      }
+    }
+    if (
+      parent.type === 'ObjectPattern' &&
+      parent.properties.some(property => property === current)
+    ) {
+      current = parent;
+      continue;
+    }
+    if (parent.type === 'ArrayPattern' && parent.elements.some(element => element === current)) {
+      current = parent;
+      continue;
+    }
+    if (parent.type === 'RestElement' && parent.argument === current) {
+      current = parent;
+      continue;
+    }
+    if (parent.type === 'AssignmentPattern' && parent.left === current) {
+      current = parent;
+      continue;
+    }
+    if (parent.type === 'AssignmentExpression' && parent.left === current) {
+      return true;
+    }
+    if (parent.type === 'UpdateExpression' && parent.argument === current) {
+      return true;
+    }
+    if (
+      parent.type === 'UnaryExpression' &&
+      parent.operator === 'delete' &&
+      parent.argument === current
+    ) {
+      return true;
+    }
+    if (
+      (parent.type === 'ForOfStatement' || parent.type === 'ForInStatement') &&
+      parent.left === current
+    ) {
+      return true;
+    }
+    return false;
+  }
+}
+
+/**
+ * Require shared observability and cloud-agent-next production code to read
+ * tRPC error envelopes through readCloudAgentErrorFields() or
+ * readTrpcErrorEnvelopeData() so both direct `data` and server-shaped
+ * `shape.data` envelopes are handled consistently.
+ */
+export const requireShapeAwareReaderRule = defineRule({
+  meta: {
+    type: 'problem',
+    docs: {
+      description:
+        'Disallow direct .data and .shape.data reads on error expressions in shared observability and cloud-agent-next production code; use readCloudAgentErrorFields() or readTrpcErrorEnvelopeData() instead.',
+    },
+    messages: {
+      requireShapeAwareReader:
+        'Read tRPC error data through readCloudAgentErrorFields() or readTrpcErrorEnvelopeData() instead of reading `data` directly; the helper handles both `data` and shaped `shape.data` envelopes.',
+    },
+  },
+  createOnce(context) {
+    return {
+      MemberExpression(node) {
+        if (memberPropertyName(node) !== 'data') {
+          return;
+        }
+        const receiver = node.object as ESTree.Expression;
+        if (isSafeParseResult(context.sourceCode, receiver)) {
+          return;
+        }
+        if (!isErrorExpression(receiver) && !isErrorShape(receiver)) {
+          return;
+        }
+        if (isWriteTarget(node)) {
+          return;
+        }
+        context.report({
+          node,
+          messageId: 'requireShapeAwareReader',
+        });
+      },
+    };
+  },
+});

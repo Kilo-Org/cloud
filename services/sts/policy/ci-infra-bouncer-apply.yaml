@@ -1,7 +1,5 @@
 # Kilo-Org/bouncer OpenTofu read-only plan & state-import token (infra-apply.yml on main).
-# Three read-only keys, one for each root: Axiom (infra/axiom), Stripe webhook endpoints
-# (infra/stripe) and Supabase settings (infra/supabase). They live only in
-# /ci/ci-infra-bouncer-apply and never fall back to /shared.
+# Each root reads its own key from /ci/ci-infra-bouncer-apply, never from /shared.
 workload: ci-infra-bouncer-apply
 environments: [production]
 identity:
@@ -17,6 +15,7 @@ identity:
   events: [workflow_dispatch]
 localOnlySecrets:
   - BOUNCER_INFRA_AXIOM_TOKEN
+  - BOUNCER_INFRA_INFISICAL_TOKEN
   - BOUNCER_INFRA_STRIPE_KEY
   - BOUNCER_INFRA_SUPABASE_TOKEN
 dynamic:

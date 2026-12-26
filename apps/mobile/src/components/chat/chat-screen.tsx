@@ -2,7 +2,7 @@
 import { type ListRenderItem } from '@shopify/flash-list';
 import { type RemoteModelState, type StoredMessage } from '@kilocode/cloud-agent-sdk';
 import { type Href, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { Alert, Pressable, View } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useTranslation } from 'react-i18next';
@@ -27,7 +27,6 @@ import { CHAT_UNAVAILABLE_KEY } from '@/lib/chat/state';
 import { asMessages } from '@/lib/chat/turns';
 import { getChatBackendsHasLoaded, useChatBackends } from '@/lib/chat/backend-store';
 import { useTargetSupportsImages } from '@/lib/chat/backend-capabilities';
-import { rememberModelFacts } from '@/lib/chat/layers';
 import { CREDITS_FAILURE_KEY, resolveChatTarget } from '@/lib/chat/backend-target';
 import { useLocalModels } from '@/lib/chat/local-models';
 import { switchChatModel } from '@/lib/chat/model-switch';
@@ -181,13 +180,7 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
   // than dropping it for a model the screen cannot see yet.
   const effort = pickedOption === undefined ? state.effort : effortOfVariant(choices, variant);
   const webSearch = useWebSearchSetting(place, state.sessionId, model);
-  const imagesSupported = useTargetSupportsImages(model);
-
-  // The attach control and the send path read image support from the gateway
-  // list this screen loads, not only from the one the chat list loaded.
-  useEffect(() => {
-    rememberModelFacts(models);
-  }, [models]);
+  const imagesSupported = useTargetSupportsImages(model, organizationId ?? undefined);
 
   const selectModel = (modelId: string, variantId: string | null) => {
     switchChatModel({
@@ -452,7 +445,7 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
         webSearch={webSearch}
       />
       <MessageDetailsSheet {...actions.details} modelOptions={modelOptions.options} />
-      <ChatDetailsSheet {...details.sheet} />
+      <ChatDetailsSheet {...details.sheet} organizationId={organizationId ?? undefined} />
     </View>
   );
 }

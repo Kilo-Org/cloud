@@ -10,6 +10,7 @@ import type {
 import { cloudMessagePartSchema } from './cloud-conversation-schemas';
 import {
   getStepFinishRoutedModel,
+  isSnapshotProgressPart,
   normalizeMissingPartText,
   normalizeMissingPatchFiles,
   normalizeToolPartState,
@@ -734,5 +735,55 @@ describe('shouldEmitToolAttachment', () => {
     expect(shouldEmitToolAttachment('send_file', 'application/pdf')).toBe(true);
     expect(shouldEmitToolAttachment('read', 'application/pdf')).toBe(false);
     expect(shouldEmitToolAttachment('bash', 'text/csv')).toBe(false);
+  });
+});
+
+describe('isSnapshotProgressPart', () => {
+  const textPart = (text: string, synthetic?: boolean): TextPart => ({
+    id: 'p-text',
+    sessionID: 'ses-1',
+    messageID: 'msg-1',
+    type: 'text',
+    text,
+    ...(synthetic === undefined ? {} : { synthetic }),
+  });
+
+  it('is true for a synthetic text part whose text includes Initializing snapshot', () => {
+    expect(isSnapshotProgressPart(textPart('⠋ Initializing snapshot…', true))).toBe(true);
+  });
+
+  it('is false for non-synthetic text that mentions Initializing snapshot', () => {
+    expect(isSnapshotProgressPart(textPart('Note: Initializing snapshot can take a while'))).toBe(
+      false
+    );
+  });
+
+  it('is false for a synthetic text part with other content', () => {
+    expect(isSnapshotProgressPart(textPart('Hello from the agent', true))).toBe(false);
+  });
+
+  it('is false for non-text parts', () => {
+    const part: ReasoningPart = {
+      id: 'p-reasoning',
+      sessionID: 'ses-1',
+      messageID: 'msg-1',
+      type: 'reasoning',
+      text: 'Initializing snapshot',
+      time: { start: 1, end: 2 },
+    };
+    expect(isSnapshotProgressPart(part)).toBe(false);
+  });
+
+  it('is false for synthetic non-text parts', () => {
+    const part = {
+      id: 'p-reasoning',
+      sessionID: 'ses-1',
+      messageID: 'msg-1',
+      type: 'reasoning',
+      text: 'Initializing snapshot',
+      time: { start: 1, end: 2 },
+      synthetic: true,
+    } as ReasoningPart;
+    expect(isSnapshotProgressPart(part)).toBe(false);
   });
 });

@@ -14,6 +14,16 @@ function isToolPart(part: Part): part is ToolPart {
 }
 
 /**
+ * CLI snapshot-init progress injected as a synthetic text part. The single
+ * source of truth for web, mobile and extension transcript paths.
+ */
+export function isSnapshotProgressPart(part: Part): boolean {
+  return (
+    part.type === 'text' && part.synthetic === true && part.text.includes('Initializing snapshot')
+  );
+}
+
+/**
  * A tool part's `state`, validated well enough to read. The live part-event
  * and snapshot schemas require a `state` object with a non-empty string
  * `status`, but a stored-page replay hands parts straight to the sink with no

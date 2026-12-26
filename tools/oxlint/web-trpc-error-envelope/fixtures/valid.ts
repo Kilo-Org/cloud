@@ -1,5 +1,14 @@
 import { isTRPCClientError, TRPCClientError } from '@trpc/client';
-import { getQueryErrorCode } from '@/lib/trpc/query-error';
+import { getQueryErrorCode, isRetryableQueryError } from '@/lib/trpc/query-error';
+import {
+  isTerminalCloudAgentAccessError,
+  readCloudAgentErrorFields,
+} from '@kilocode/app-shared/cloud-agent-error';
+import {
+  readTrpcErrorEnvelopeData,
+  readTrpcErrorEnvelopeField,
+} from '@kilocode/app-shared/control-plane';
+import { readCloudAgentErrorCode } from '@/lib/cloud-agent-next/cloud-agent-error';
 
 declare const query: {
   state: { error?: { data?: { code?: string }; shape?: { data?: { code?: string } } } };
@@ -123,3 +132,47 @@ export {
   safeParseCode,
   shapedRead,
 };
+
+function isShapedHttpStatusError(error: unknown): boolean {
+  return error.data?.httpStatus === 401 || error.shape?.data?.httpStatus === 401;
+}
+
+function isHelperStatusError(error: unknown): boolean {
+  return readCloudAgentErrorFields(error).httpStatus === 401;
+}
+
+function isRetryableHelperError(error: unknown): boolean {
+  return isRetryableQueryError(error);
+}
+
+function isTerminalHelperError(error: unknown): boolean {
+  return isTerminalCloudAgentAccessError(error);
+}
+
+function isEnvelopeDataError(error: unknown): boolean {
+  return readTrpcErrorEnvelopeData(error)?.code === 'CONFLICT';
+}
+
+function isEnvelopeFieldError(error: unknown): boolean {
+  return readTrpcErrorEnvelopeField(error, 'httpStatus') === 401;
+}
+
+function isCloudAgentCodeError(error: unknown): boolean {
+  return readCloudAgentErrorCode(error, new Set(['CONFLICT'])) === 'CONFLICT';
+}
+
+function isExtractedEnvelopeError(error: unknown): boolean {
+  const flat = error.data;
+  const shaped = error.shape?.data;
+  return flat !== undefined || shaped !== undefined;
+}
+
+function isPlainObjectStatusError(error: { data?: { httpStatus?: number } }): boolean {
+  return error.data?.httpStatus === 500;
+}
+
+type SlackMissingScopeError = { data: { error: 'missing_scope' } };
+
+function isSlackMissingScopeError(error: unknown): error is SlackMissingScopeError {
+  return (error as SlackMissingScopeError).data.error === 'missing_scope';
+}

@@ -3,6 +3,11 @@ import { formatGitUrlProject } from '@kilocode/app-shared/git-url-project';
 import { type AgentMode, normalizeAgentMode } from '@/components/agents/mode-normalize';
 import { NEW_SESSION_PATH } from '@/components/agents/session-list-routes';
 import { i18n } from '@/i18n';
+import {
+  parseRepositorySelectionKey,
+  toRepositoryLookupKey,
+  toRepositorySelectionKey,
+} from '@/lib/repo-key';
 
 export type NewSessionPrefillParams = {
   repo?: string;
@@ -359,11 +364,12 @@ export function resolvePrefillRepoSelection(
     return null;
   }
 
-  const lower = prefill.repo.toLowerCase();
+  const targetKey = toRepositoryLookupKey({ platform: 'github', fullName: prefill.repo });
   const match = repositories.find(
-    repository => repository.platform === 'github' && repository.fullName.toLowerCase() === lower
+    repository =>
+      repository.platform === 'github' && toRepositoryLookupKey(repository) === targetKey
   );
-  return match ? `github:${match.fullName}` : null;
+  return match ? toRepositorySelectionKey({ platform: 'github', fullName: match.fullName }) : null;
 }
 
 /**
@@ -384,7 +390,8 @@ export function resolveStoredRepoSelection(input: {
   if (input.prefill.repo || input.selectedRepo || !input.storedRepo) {
     return null;
   }
-  return input.storedRepo;
+  const parsed = parseRepositorySelectionKey(input.storedRepo);
+  return parsed === null ? null : toRepositorySelectionKey(parsed);
 }
 
 /**

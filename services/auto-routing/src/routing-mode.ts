@@ -137,6 +137,16 @@ function readCachedAutoRoutingMode(
   return { hit: false, mode: null };
 }
 
+/** Synchronous cache peek so a warm organization mode can short-circuit before any DO RPC. */
+function readFreshCachedAutoRoutingMode(
+  env: AutoRoutingModeEnv,
+  owner: { ownerType: OwnerType; ownerId: string }
+): AutoRoutingMode | null {
+  const cache = modeCaches.get(env.AUTO_ROUTING_MODE_CONFIG);
+  if (cache === undefined) return null;
+  return readCachedAutoRoutingMode(cache, modeKey(owner.ownerType, owner.ownerId)).mode;
+}
+
 /** Hot-path read for /decide: a short isolate cache around the authoritative owner object. */
 async function readHotAutoRoutingMode(
   env: AutoRoutingModeEnv,
@@ -179,17 +189,24 @@ export async function resolveAutoRoutingMode(
   env: AutoRoutingModeEnv,
   owner: { userId: string; organizationId: string | null }
 ): Promise<{ mode: AutoRoutingMode; source: AutoRoutingModeSource }> {
-  if (owner.organizationId) {
-    const orgMode = await getConfiguredAutoRoutingMode(env, {
-      ownerType: 'org',
-      ownerId: owner.organizationId,
-    });
-    if (orgMode) return { mode: orgMode, source: 'org' };
+  const orgOwner = owner.organizationId
+    ? { ownerType: 'org' as const, ownerId: owner.organizationId }
+    : null;
+  if (orgOwner) {
+    const cachedOrgMode = readFreshCachedAutoRoutingMode(env, orgOwner);
+    if (cachedOrgMode) return { mode: cachedOrgMode, source: 'org' };
   }
-  const userMode = await getConfiguredAutoRoutingMode(env, {
-    ownerType: 'user',
-    ownerId: owner.userId,
-  });
+  const userOwner = { ownerType: 'user' as const, ownerId: owner.userId };
+  if (orgOwner === null) {
+    const userMode = await getConfiguredAutoRoutingMode(env, userOwner);
+    if (userMode) return { mode: userMode, source: 'user' };
+    return { mode: DEFAULT_AUTO_ROUTING_MODE, source: 'default' };
+  }
+  const [orgMode, userMode] = await Promise.all([
+    getConfiguredAutoRoutingMode(env, orgOwner),
+    getConfiguredAutoRoutingMode(env, userOwner),
+  ]);
+  if (orgMode) return { mode: orgMode, source: 'org' };
   if (userMode) return { mode: userMode, source: 'user' };
   return { mode: DEFAULT_AUTO_ROUTING_MODE, source: 'default' };
 }

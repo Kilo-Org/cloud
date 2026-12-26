@@ -42,7 +42,8 @@ export default defineProject({
     execArgv: ['--disable-warning=ExperimentalWarning'],
     include: [
       'plugins/**/*.test.ts',
-      // Node-environment contract tests for the app scripts.
+      // Node-environment contract tests for the app scripts and E2E stubs.
+      'e2e/**/*.test.ts',
       'scripts/**/*.test.ts',
       'src/i18n/**/*.test.ts',
       'src/lib/*.test.ts',

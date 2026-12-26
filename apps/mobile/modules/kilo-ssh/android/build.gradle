@@ -13,6 +13,11 @@ android {
     versionName project.version
     consumerProguardFiles 'consumer-rules.pro'
   }
+  sourceSets {
+    main {
+      java.srcDirs += 'src/generated/java'
+    }
+  }
 }
 
 dependencies {
@@ -44,7 +49,7 @@ def rustCore = tasks.register('buildRustCore', Exec) {
   inputs.file('../rust-toolchain.toml')
   outputs.files(
       fileTree('../android/src/main/jniLibs'),
-      fileTree('../android/src/main/java/ai/kilo/reactnativessh/uniffi'))
+      fileTree('../android/src/generated/java'))
   standardOutput = System.out
   errorOutput = System.err
 }

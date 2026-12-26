@@ -1,9 +1,13 @@
-import { classifyToolActivity, type Part, type ToolActivityKey } from '@kilocode/cloud-agent-sdk';
+import {
+  classifyToolActivity,
+  isSnapshotProgressPart,
+  type Part,
+  type ToolActivityKey,
+} from '@kilocode/cloud-agent-sdk';
 
 import { i18n } from '@/i18n';
 
 import { type BlockingInteraction } from './agent-interaction-policy';
-import { isSnapshotProgressPart } from './part-types';
 
 const toolActivityCopyKeys = {
   exploring: 'agentChat.computeStatus.exploring',

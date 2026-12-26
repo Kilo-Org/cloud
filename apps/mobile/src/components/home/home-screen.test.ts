@@ -76,6 +76,7 @@ vi.mock('@/components/tab-screen', () => ({
 vi.mock('@/lib/hooks/use-agent-sessions', () => ({
   useLiveAgentSessions: () => ({ activeSessions: [], hasAcceptedSuccess: false }),
 }));
+vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: { error: vi.fn() } }));
 
 describe('HomeScreen copy', () => {
   it('does not show the first-time welcome headline on the main page', () => {

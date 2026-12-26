@@ -1,4 +1,4 @@
-import { type SshAuthMethod } from '@kilocode/app-shared/analytics';
+import { SSH_AUTH_METHODS, type SshAuthMethod } from '@kilocode/app-shared/analytics';
 import { hostInputSchema, type SshHost, type SshHostInput } from './hosts';
 
 export type { SshAuthMethod };
@@ -17,6 +17,22 @@ export type HostFormField =
 export type HostFormErrorKind = 'required' | 'invalidPort' | 'invalidCharacters';
 
 export type HostFormIssue = Readonly<{ field: HostFormField; kind: HostFormErrorKind }>;
+
+export type HostAuthMethodOption = Readonly<{ value: SshAuthMethod; label: string }>;
+
+const AUTH_METHOD_LABEL_KEYS = {
+  password: 'ssh.editor.password',
+  key: 'ssh.editor.key',
+  keyboard_interactive: 'ssh.editor.interactive',
+} satisfies Record<SshAuthMethod, string>;
+
+/** The auth method choices, in the canonical order, each with its label. */
+export function hostAuthMethodOptions(t: (key: string) => string): HostAuthMethodOption[] {
+  return SSH_AUTH_METHODS.map(value => ({
+    value,
+    label: t(AUTH_METHOD_LABEL_KEYS[value]),
+  }));
+}
 
 const FORM_FIELDS: readonly HostFormField[] = [
   'label',

@@ -1579,11 +1579,7 @@ describe('auto routing worker', () => {
         await expect(response.json()).resolves.toMatchObject({
           decision: { model: expected, tableVersion: `platform-${router}` },
         });
-        if (orgMode) {
-          expect(modeConfigIdFromName).not.toHaveBeenCalledWith('user:user-1');
-        } else {
-          expect(modeConfigIdFromName).toHaveBeenCalledWith('user:user-1');
-        }
+        expect(modeConfigIdFromName).toHaveBeenCalledWith('user:user-1');
         expect(modeConfigIdFromName).toHaveBeenCalledWith(
           'org:00000000-0000-4000-8000-000000000001'
         );

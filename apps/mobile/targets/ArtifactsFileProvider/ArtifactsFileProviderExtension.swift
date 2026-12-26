@@ -135,11 +135,11 @@ final class ArtifactsFileProviderExtension: NSObject, NSFileProviderReplicatedEx
 
   /**
    The safe, single-component filename this extension hands out for a manifest
-   entry: sanitized, then deduplicated against the rest of the session's
-   entries in the manifest's own order, exactly as enumeration resolves them,
-   so the item's filename and the staged URL agree. The mirror resolves the
-   whole session once per manifest stamp and serves both enumeration and
-   per-item lookups from that cache.
+   entry: the canonical manifest name validated as a single component, or a
+   deterministic fallback when a stale index carries an unsafe name, exactly as
+   enumeration resolves them, so the item's filename and the staged URL agree.
+   The mirror resolves the whole session once per manifest stamp and serves both
+   enumeration and per-item lookups from that cache.
    */
   private func resolvedFilename(file: ArtifactManifest.File, sessionId: String) -> String {
     mirror.resolvedFilename(for: file, inSession: sessionId)
@@ -221,9 +221,7 @@ final class ArtifactsFileProviderExtension: NSObject, NSFileProviderReplicatedEx
     // guard, resolve outside the per-fetch directory). The caller resolves
     // names through `ArtifactFileName`, so this is a last-resort fallback
     // that keeps the copy inside the staging directory.
-    let stagedName = ArtifactPath.isSafeComponent(filename)
-      ? filename
-      : ArtifactFileName.sanitize(id: UUID().uuidString, name: "", mime: "")
+    let stagedName = ArtifactFileName.resolve(filename)
     let root = Self.stagingRoot
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     reapStagedCopies(in: root)
@@ -729,7 +727,7 @@ final class ArtifactMirror: @unchecked Sendable {
     var byId: [String: String] = [:]
     for file in files {
       let name = ArtifactFileName.unique(
-        ArtifactFileName.sanitize(id: file.id, name: file.name, mime: file.mime),
+        ArtifactFileName.resolve(file.name),
         taken: &taken
       )
       ordered.append(name)
@@ -739,8 +737,8 @@ final class ArtifactMirror: @unchecked Sendable {
   }
 
   /**
-   One session's sanitized, deduplicated filenames in manifest order, cached
-   against the manifest stamp that produced them.
+   One session's resolved filenames in manifest order, cached against the
+   manifest stamp that produced them.
 
    Both the cache hit and the store validate against the stamp the session was
    read under, so a session from one rewrite can never be paired with names
@@ -795,15 +793,14 @@ final class ArtifactMirror: @unchecked Sendable {
    */
   func resolvedFilename(for file: ArtifactManifest.File, inSession sessionId: String) -> String {
     guard let snapshot = sessionWithStamp(id: sessionId) else {
-      return ArtifactFileName.sanitize(id: file.id, name: file.name, mime: file.mime)
+      return ArtifactFileName.resolve(file.name)
     }
     let filenames = resolvedFilenames(
       for: snapshot.session,
       sessionId: sessionId,
       stamp: snapshot.stamp
     )
-    return filenames.byId[file.id]
-      ?? ArtifactFileName.sanitize(id: file.id, name: file.name, mime: file.mime)
+    return filenames.byId[file.id] ?? ArtifactFileName.resolve(file.name)
   }
 
   /**
@@ -1016,176 +1013,111 @@ enum ArtifactPath {
 }
 
 /**
- Manifest file names become item filenames and staging path components, so
- they are sanitized and disambiguated before either use — the same contract
- `safeArtifactDisplayName` and `uniqueArtifactDisplayNames` give the manifest
- the mirror writer writes, mirrored here so the extension cannot be undone by
- a stale or older index.
+ Manifest file names become item filenames and staging path components. The
+ manifest writer (`safeArtifactDisplayName` + `uniqueArtifactDisplayNames`)
+ already produces the canonical, sanitized, unique display name that Android
+ shows, so a valid single-component name is used verbatim here instead of
+ duplicating the writer's sanitizer. A stale or malformed index entry still
+ resolves to a deterministic safe component, and stale duplicates in one
+ session still get a bounded counter suffix so no two items share a filename.
  */
 enum ArtifactFileName {
   /** The longest display name this extension hands out, in UTF-8 bytes. */
   static let maxBytes = 200
-  /** Stem used when a name has nothing usable in it at all. */
-  static let fallbackStem = "artifact"
-  /** Extension used when the MIME type yields no usable extension. */
-  static let fallbackExtension = "bin"
+  /** Safe single-component name used when a manifest name is unusable. */
+  static let fallbackName = "artifact.bin"
 
   /**
-   One safe, single-component filename for a manifest entry: the basename
-   without directory components, control characters or Unicode bidi formatting
-   characters, `.` and `..` rejected, falling back to the file id and then a
-   fixed stem, and bounded to `maxBytes`. Mirrors the mirror writer's
-   `sanitizeArtifactName` + `boundArtifactDisplayName`.
+   Whether a manifest-provided name is already a valid single filename
+   component: non-empty, not `.` or `..`, one name that is not only whitespace,
+   contains no path separators or NUL, carries none of the unnameable scalars a
+   browser cannot paint, and fits within `maxBytes`.
    */
-  static func sanitize(id: String, name: String, mime: String) -> String {
-    let fromName = sanitizeName(name)
-    if !fromName.isEmpty {
-      return fromName
-    }
-    let fromId = sanitizeName("\(id).\(extensionForMime(mime))")
-    if !fromId.isEmpty {
-      return fromId
-    }
-    let extension_ = sanitizeName(extensionForMime(mime))
-    return extension_.isEmpty
-      ? "\(fallbackStem).\(fallbackExtension)"
-      : "\(fallbackStem).\(extension_)"
+  static func isValid(_ name: String) -> Bool {
+    !name.isEmpty && name != "." && name != ".."
+      && !name.unicodeScalars.contains("/")
+      && !name.unicodeScalars.contains("\\")
+      && !name.unicodeScalars.contains("\0")
+      && !name.unicodeScalars.contains(where: { Self.isUnnameable($0) })
+      && name.unicodeScalars.contains(where: { !$0.properties.isWhitespace })
+      && name.utf8.count <= maxBytes
+  }
+
+  /** The manifest name when valid, otherwise the safe fallback component. */
+  static func resolve(_ name: String) -> String {
+    isValid(name) ? name : fallbackName
   }
 
   /**
-   The first of `candidates` that is not taken yet, or the input when it is
-   free. A collision takes a counter suffix before the extension, mirroring
-   `uniqueArtifactDisplayNames`, so two entries that share a name never
-   produce two items with the same filename in one parent.
+   The first of `name` or a counter-suffixed variant that is not in `taken`
+   yet, inserting the winner. A stale manifest can carry duplicate names, and
+   every unusable name resolves to the same fallback, so the resolver runs this
+   over one session's entries to keep `NSFileProviderItem` filenames distinct in
+   a parent. A suffix goes before the extension and is budgeted against
+   `maxBytes` so a colliding name never grows past the bound.
    */
   static func unique(_ name: String, taken: inout Set<String>) -> String {
-    guard taken.contains(name) else {
-      taken.insert(name)
+    if taken.insert(name).inserted {
       return name
     }
-    let (stem, extension_) = splitExtension(name)
-    // The extension is capped at half the bound, mirroring the mirror
-    // writer's budget, so a very long extension cannot push the collision
-    // name past `maxBytes` or starve the stem entirely.
-    let boundedExtension = truncateUtf8(extension_, maxBytes / 2)
-    for index in 2...taken.count + 2 {
+    let parts: (stem: String, extension_: String)
+    if let start = name.lastIndex(of: "."), start != name.startIndex,
+      start < name.index(before: name.endIndex)
+    {
+      parts = (String(name[..<start]), String(name[start...]))
+    } else {
+      parts = (name, "")
+    }
+    let boundedExtension = truncated(parts.extension_, toBytes: maxBytes / 2)
+    for index in 2...(taken.count + 2) {
       let suffix = " (\(index))"
-      // The suffix's bytes are budgeted against the same bound the base name
-      // holds, so a colliding name never grows past `maxBytes`.
-      let stemBudget = maxBytes - boundedExtension.utf8.count - suffix.utf8.count
-      let candidate = "\(truncateUtf8(stem, stemBudget))\(suffix)\(boundedExtension)"
-      if !taken.contains(candidate) {
-        taken.insert(candidate)
+      let stemBudget = max(
+        0,
+        maxBytes - boundedExtension.utf8.count - suffix.utf8.count
+      )
+      let candidate = "\(truncated(parts.stem, toBytes: stemBudget))\(suffix)\(boundedExtension)"
+      if taken.insert(candidate).inserted {
         return candidate
       }
     }
     return name
   }
 
-  /** One sanitized basename, or an empty string when nothing survives. */
-  private static func sanitizeName(_ raw: String) -> String {
-    // Split by scalar, not by `Character`: a slash fused with an extending
-    // scalar is one grapheme that `lastIndex(of: "/")` never matches, so the
-    // basename split must run over scalars and drop every slash wherever it
-    // appears.
-    var scalars = raw.unicodeScalars
-    if let lastSlash = scalars.lastIndex(where: { $0 == "/" }) {
-      scalars.removeSubrange(...lastSlash)
-    }
-    var withoutUnnameable = String.UnicodeScalarView()
-    for scalar in scalars {
-      if scalar == "/" || isUnnameableScalar(scalar.value) {
-        continue
-      }
-      withoutUnnameable.append(scalar)
-    }
-    let collapsed = String(withoutUnnameable)
-      .split(whereSeparator: { $0.isWhitespace })
-      .joined(separator: " ")
-    if collapsed.isEmpty || collapsed == "." || collapsed == ".." {
-      return ""
-    }
-    return bound(collapsed)
-  }
-
-  /// The scalars this extension never puts in a filename: C0, DEL and C1
-  /// controls, and the Unicode bidi formatting characters a file browser would
-  /// otherwise use to reorder the painted name. Soft hyphen and zero width
-  /// space are dropped as well, because they paint nothing. Joiners stay,
-  /// because they shape the letters of a name written in an RTL script. Mirrors
-  /// the mirror writer's `isUnnameableCodePoint`.
-  private static func isUnnameableScalar(_ value: UInt32) -> Bool {
-    value <= 31
+  /**
+   The scalars a file browser cannot paint safely or at all: C0, DEL and C1
+   controls, soft hyphen, zero width space, and the Unicode bidi formatting
+   characters. Mirrors the mirror writer's `isUnnameableCodePoint`; joiners stay
+   because they shape the letters of a name written in an RTL script.
+   */
+  private static func isUnnameable(_ scalar: Unicode.Scalar) -> Bool {
+    let value = scalar.value
+    return value <= 31
       || value == 127
       || (128...159).contains(value)
-      || value == 173  // SOFT HYPHEN
-      || value == 1564  // ARABIC LETTER MARK
-      || value == 8203  // ZERO WIDTH SPACE
-      || value == 8206  // LEFT-TO-RIGHT MARK
-      || value == 8207  // RIGHT-TO-LEFT MARK
-      || (8234...8238).contains(value)  // LEFT-TO-RIGHT EMBEDDING .. RIGHT-TO-LEFT OVERRIDE
-      || (8294...8297).contains(value)  // LEFT-TO-RIGHT ISOLATE .. POP DIRECTIONAL ISOLATE
+      || value == 173
+      || value == 1564
+      || value == 8203
+      || value == 8206
+      || value == 8207
+      || (8234...8238).contains(value)
+      || (8294...8297).contains(value)
   }
 
-  private static func splitExtension(_ name: String) -> (stem: String, extension_: String) {
-    guard let start = name.lastIndex(of: "."), start != name.startIndex,
-      start < name.index(before: name.endIndex)
-    else {
-      return (name, "")
-    }
-    return (String(name[..<start]), String(name[start...]))
-  }
-
-  private static func bound(_ name: String) -> String {
-    guard name.utf8.count > maxBytes else {
+  /** Trim a string to at most `limit` UTF-8 bytes without splitting a character. */
+  private static func truncated(_ name: String, toBytes limit: Int) -> String {
+    guard name.utf8.count > limit else {
       return name
-    }
-    if let start = name.lastIndex(of: "."), start != name.startIndex,
-      start < name.index(before: name.endIndex)
-    {
-      let extension_ = String(name[start...])
-      if extension_.utf8.count < maxBytes {
-        let stemBudget = maxBytes - extension_.utf8.count
-        let stem = truncateUtf8(String(name[..<start]), stemBudget)
-        if !stem.isEmpty {
-          return stem + extension_
-        }
-      }
-    }
-    return truncateUtf8(name, maxBytes)
-  }
-
-  /**
-   Trim a string to at most `maxBytes` UTF-8 bytes without splitting a
-   character, mirroring `truncateUtf8` in the mirror writer.
-   */
-  private static func truncateUtf8(_ raw: String, _ maxBytes: Int) -> String {
-    guard raw.utf8.count > maxBytes else {
-      return raw
     }
     var result = ""
     var used = 0
-    for character in raw {
+    for character in name {
       let bytes = character.utf8.count
-      if used + bytes > maxBytes {
+      if used + bytes > limit {
         break
       }
       result.append(character)
       used += bytes
     }
     return result
-  }
-
-  private static func extensionForMime(_ mime: String) -> String {
-    // Mirrors `extensionForMime` in `src/components/agents/tool-card-image-cache.ts`
-    // so a fallback filename matches the manifest/Android name.
-    guard let slash = mime.firstIndex(of: "/") else {
-      return fallbackExtension
-    }
-    let subtype = mime[mime.index(after: slash)...].lowercased()
-    if subtype == "jpeg" {
-      return "jpg"
-    }
-    return subtype.isEmpty ? fallbackExtension : subtype
   }
 }

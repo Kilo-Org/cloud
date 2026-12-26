@@ -930,9 +930,10 @@ describe('api routes', () => {
     );
     try {
       await probeStarted.promise;
-      await Promise.resolve();
       // The admission query runs while the first tombstone probe is still pending.
-      expect(fns.selectTables).toContain(kilocode_users);
+      await vi.waitFor(() => {
+        expect(fns.selectTables).toContain(kilocode_users);
+      });
       expect(fns.insert).not.toHaveBeenCalled();
     } finally {
       firstProbe.resolve(true);
@@ -1456,6 +1457,207 @@ describe('api routes', () => {
     });
     expect(second.res.status).toBe(200);
     expect(skippedPut).not.toHaveBeenCalled();
+  });
+
+  it('POST /session completes the invalidation epoch read before the transaction starts', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
+    fns.insertResult.mockResolvedValueOnce([
+      {
+        session_id: sessionId,
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-01T00:00:00.000Z',
+        title: null,
+        created_on_platform: null,
+        organization_id: null,
+        git_url: null,
+        git_branch: null,
+        parent_session_id: null,
+        status: null,
+        status_updated_at: null,
+      },
+    ]);
+    const epochDeferred = Promise.withResolvers<number>();
+    const epochStarted = Promise.withResolvers<void>();
+    const getInvalidationEpoch = vi.fn(() => {
+      epochStarted.resolve();
+      return epochDeferred.promise;
+    });
+    const putValidated = vi.fn(async () => undefined);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch,
+      putValidated,
+    } as never);
+
+    const pending: Promise<unknown>[] = [];
+    const resPromise = makeApiApp().fetch(
+      new Request('http://local/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId }),
+      }),
+      makeTestEnv(),
+      { waitUntil: (promise: Promise<unknown>) => pending.push(promise) } as never
+    );
+    await epochStarted.promise;
+    await Promise.resolve();
+
+    // The transaction must not begin until the epoch snapshot has completed.
+    expect(fns.transaction).not.toHaveBeenCalled();
+    expect(fns.insert).not.toHaveBeenCalled();
+
+    epochDeferred.resolve(7);
+    const res = await resPromise;
+    expect(res.status).toBe(200);
+    expect(getInvalidationEpoch).toHaveBeenCalledTimes(1);
+    expect(getInvalidationEpoch.mock.invocationCallOrder[0]).toBeLessThan(
+      fns.transaction.mock.invocationCallOrder[0]
+    );
+    expect(fns.insert).toHaveBeenCalledTimes(1);
+
+    await Promise.all(pending);
+    expect(putValidated).toHaveBeenCalledWith(
+      { sessionId, organizationId: null, cloudAgentSessionScopeId: null },
+      7
+    );
+  });
+
+  it('POST /session bounds the invalidation epoch read by its deadline and skips cache warm', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const sessionId = 'ses_12345678901234567890123456';
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
+    fns.insertResult.mockResolvedValueOnce([
+      {
+        session_id: sessionId,
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-01T00:00:00.000Z',
+        title: null,
+        created_on_platform: null,
+        organization_id: null,
+        git_url: null,
+        git_branch: null,
+        parent_session_id: null,
+        status: null,
+        status_updated_at: null,
+      },
+    ]);
+    const epochStarted = Promise.withResolvers<void>();
+    const getInvalidationEpoch = vi.fn(() => {
+      epochStarted.resolve();
+      return new Promise<number>(() => undefined);
+    });
+    const putValidated = vi.fn(async () => undefined);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch,
+      putValidated,
+    } as never);
+
+    const pending: Promise<unknown>[] = [];
+    const resPromise = makeApiApp().fetch(
+      new Request('http://local/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId }),
+      }),
+      makeTestEnv(),
+      { waitUntil: (promise: Promise<unknown>) => pending.push(promise) } as never
+    );
+    await epochStarted.promise;
+    await Promise.resolve();
+    expect(fns.transaction).not.toHaveBeenCalled();
+    const cacheCall = vi.mocked(getSessionAccessCacheDO).mock.calls[0];
+    const retry = cacheCall?.[2]?.retry;
+    if (retry === undefined || !('timeoutMs' in retry)) {
+      throw new Error('Expected a deadline-bounded retry window');
+    }
+    expect(retry.timeoutMs).toBeGreaterThan(0);
+    expect(retry.timeoutMs).toBeLessThanOrEqual(2_000);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    const res = await resPromise;
+    expect(res.status).toBe(200);
+    expect(fns.insert).toHaveBeenCalledTimes(1);
+    expect(putValidated).not.toHaveBeenCalled();
+    await Promise.all(pending);
+    expect(putValidated).not.toHaveBeenCalled();
+  });
+
+  it('POST /session starts the preflight tombstone probe before the transaction and overlaps setup', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
+    fns.insertResult.mockResolvedValueOnce([
+      {
+        session_id: sessionId,
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-01T00:00:00.000Z',
+        title: null,
+        created_on_platform: null,
+        organization_id: null,
+        git_url: null,
+        git_branch: null,
+        parent_session_id: null,
+        status: null,
+        status_updated_at: null,
+      },
+    ]);
+    const preflightProbe = Promise.withResolvers<boolean>();
+    const probeStarted = Promise.withResolvers<void>();
+    const epochDeferred = Promise.withResolvers<number>();
+    const epochStarted = Promise.withResolvers<void>();
+    const isDeleted = vi
+      .fn<() => Promise<boolean>>()
+      .mockImplementationOnce(() => {
+        probeStarted.resolve();
+        return preflightProbe.promise;
+      })
+      .mockResolvedValueOnce(false);
+    vi.mocked(getSessionIngestDO).mockReturnValue({ isDeleted } as never);
+    const getInvalidationEpoch = vi.fn(() => {
+      epochStarted.resolve();
+      return epochDeferred.promise;
+    });
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch,
+      putValidated: vi.fn(async () => undefined),
+    } as never);
+
+    const resPromise = makeApiApp().fetch(
+      new Request('http://local/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId }),
+      }),
+      makeTestEnv()
+    );
+    await Promise.all([probeStarted.promise, epochStarted.promise]);
+
+    // The preflight probe overlaps both the epoch read and the transaction wait.
+    expect(isDeleted).toHaveBeenCalledTimes(1);
+    expect(fns.transaction).not.toHaveBeenCalled();
+    expect(fns.selectTables).not.toContain(kilocode_users);
+
+    epochDeferred.resolve(5);
+    await vi.waitFor(() => {
+      expect(fns.selectTables).toContain(kilocode_users);
+    });
+    expect(isDeleted.mock.invocationCallOrder[0]).toBeLessThan(
+      getInvalidationEpoch.mock.invocationCallOrder[0]
+    );
+    expect(getInvalidationEpoch.mock.invocationCallOrder[0]).toBeLessThan(
+      fns.transaction.mock.invocationCallOrder[0]
+    );
+    expect(fns.insert).not.toHaveBeenCalled();
+
+    preflightProbe.resolve(false);
+    const res = await resPromise;
+    expect(res.status).toBe(200);
+    expect(isDeleted).toHaveBeenCalledTimes(2);
   });
 
   it('POST /session fences personal cache warm-up against a remove() between create and waitUntil warm-up', async () => {

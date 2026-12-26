@@ -50,6 +50,40 @@ const pollingOptions = {
     current.state.error?.data?.code === 'FORBIDDEN' ? false : 3000, // expect diagnostic
 };
 
+function isTypedServerError(error: TRPCClientError): boolean {
+  return error.data?.httpStatus === 500; // expect diagnostic
+}
+
+function isPreviewRetryable(error: unknown): boolean {
+  const data = error.data; // expect diagnostic
+  return data?.code === 'SERVICE_UNAVAILABLE';
+}
+
+function isTicketUnauthorized(error: unknown): boolean {
+  return error.data?.httpStatus === 401; // expect diagnostic
+}
+
+function isTicketRefused(error: unknown): boolean {
+  return error['data']?.httpStatus === 403; // expect diagnostic
+}
+
+function isShapeMutatingError(error: TRPCClientError): boolean {
+  error.shape!.data!.code = 'CONFLICT';
+  return error.data?.code === 'CONFLICT'; // expect diagnostic
+}
+
+function isShapeDeletingError(error: TRPCClientError): boolean {
+  delete error.shape?.data?.code;
+  return error.data?.code === 'CONFLICT'; // expect diagnostic
+}
+
+const queryRetryWithStatus = {
+  retry: (failureCount: number, error: unknown) => {
+    const data = 'data' in error ? error.data : undefined; // expect diagnostic
+    return failureCount < 3 && (data as { httpStatus?: number } | undefined)?.httpStatus === 503;
+  },
+};
+
 function isReflectError(error: unknown): boolean {
   if (!(error instanceof TRPCClientError)) return false;
   const data: unknown = Reflect.get(error, 'data'); // expect diagnostic

@@ -2,6 +2,7 @@
 
 import { createContext, use, useCallback, useEffect, useMemo, useReducer, useRef } from 'react';
 import { useTRPC } from '@/lib/trpc/utils';
+import { getQueryErrorCode } from '@/lib/trpc/query-error';
 import {
   useQuery,
   useMutation,
@@ -232,10 +233,7 @@ export function refetchConfigOnConflictError(
   error: unknown,
   refetchConfig: () => Promise<unknown>
 ): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const data = (error as { data?: unknown }).data;
-  if (!data || typeof data !== 'object') return false;
-  if ((data as { code?: unknown }).code !== 'CONFLICT') return false;
+  if (getQueryErrorCode(error) !== 'CONFLICT') return false;
   void refetchConfig();
   return true;
 }

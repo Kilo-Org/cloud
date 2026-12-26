@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { UsageRecordRequestSchema } from '@kilocode/usage-contracts';
 import { readBoundedJsonBody } from './publish-body';
 import { handleFetch, MAX_USAGE_BYTES, type Env } from './publish-usage';
-import { usage } from './usage.test-fixture';
+import { usage, wireUsage } from './usage.test-fixture';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -135,6 +136,59 @@ describe('production ingress timing', () => {
     ).toBe(false);
   });
 
+  it('builds the exact wire body without schema parsing on the small fast path', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const send = vi.fn().mockResolvedValue(undefined);
+    const safeParse = vi.spyOn(UsageRecordRequestSchema, 'safeParse');
+    const env = {
+      STS_ENVIRONMENT: 'development',
+      USAGE_INGEST_PUBLISH_SECRET: 'secret',
+      USAGE_INGEST_QUEUE: { send },
+    } as unknown as Env;
+    const response = await handleFetch(
+      new Request('https://test.invalid/usage', {
+        method: 'POST',
+        headers: { authorization: 'Bearer secret' },
+        body: JSON.stringify(usage),
+      }),
+      env
+    );
+    expect(response.status).toBe(202);
+    expect(safeParse).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0]).toEqual(wireUsage);
+  });
+
+  it('falls back to schema parsing when the raw body exceeds the fast-path threshold', async () => {
+    const posthogDistinctId = 'x'.repeat(70_000);
+    const body = new TextEncoder().encode(
+      JSON.stringify({ ...usage, posthog_distinct_id: posthogDistinctId })
+    );
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const send = vi.fn().mockResolvedValue(undefined);
+    const safeParse = vi.spyOn(UsageRecordRequestSchema, 'safeParse');
+    const env = {
+      STS_ENVIRONMENT: 'development',
+      USAGE_INGEST_PUBLISH_SECRET: 'secret',
+      USAGE_INGEST_QUEUE: { send },
+    } as unknown as Env;
+    const response = await handleFetch(
+      new Request('https://test.invalid/usage', {
+        method: 'POST',
+        headers: { authorization: 'Bearer secret' },
+        body,
+      }),
+      env
+    );
+    expect(response.status).toBe(202);
+    expect(safeParse).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0]).toMatchObject({
+      posthog_distinct_id: posthogDistinctId,
+      core: wireUsage.core,
+    });
+  });
+
   it('still serializes small payloads that carry a Bouncer event', async () => {
     const body = JSON.stringify({
       ...usage,
@@ -142,6 +196,7 @@ describe('production ingress timing', () => {
     });
     vi.spyOn(console, 'info').mockImplementation(() => {});
     const send = vi.fn().mockResolvedValue(undefined);
+    const safeParse = vi.spyOn(UsageRecordRequestSchema, 'safeParse');
     const env = {
       STS_ENVIRONMENT: 'development',
       USAGE_INGEST_PUBLISH_SECRET: 'secret',
@@ -157,6 +212,7 @@ describe('production ingress timing', () => {
       env
     );
     expect(response.status).toBe(202);
+    expect(safeParse).toHaveBeenCalledTimes(1);
     expect(
       stringify.mock.calls.some(
         ([value]) =>
@@ -210,6 +266,30 @@ describe('trace context propagation', () => {
   function parseLogs(info: { mock: { calls: unknown[][] } }) {
     return info.mock.calls.map(([line]) => JSON.parse(String(line)) as Record<string, unknown>);
   }
+
+  it('keeps the fast wire-body path without schema parsing when trace headers are valid', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const send = vi.fn().mockResolvedValue(undefined);
+    const safeParse = vi.spyOn(UsageRecordRequestSchema, 'safeParse');
+    const env = {
+      STS_ENVIRONMENT: 'development',
+      USAGE_INGEST_PUBLISH_SECRET: 'secret',
+      USAGE_INGEST_QUEUE: { send },
+    } as unknown as Env;
+
+    const response = await handleFetch(
+      requestWithHeaders({ traceparent: TRACEPARENT, tracestate: TRACESTATE }),
+      env
+    );
+
+    expect(response.status).toBe(202);
+    expect(safeParse).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0]).toEqual({
+      ...wireUsage,
+      trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+    });
+  });
 
   it('attaches a valid trace context to the queued message and logs trace_id', async () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => {});

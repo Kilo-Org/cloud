@@ -1,14 +1,20 @@
+/* eslint-disable max-lines -- the bounded batch observer suite and shared scope invalidation suite share one harness. */
 // P1-G-51b unit tests for the bounded batch observer's pure helpers: the
 // 100-id slice, the procedure-missing fallback signature, the active-only
 // poll interval, the terminal reconciliation (omission-equals-NOT_FOUND), and
 // the push invalidation target. The hook wiring (enabled gating, no
 // conditional hook call, reconnect defaults) is asserted in the mounted test.
+import {
+  getSecurityCommandInvalidationScopes,
+  SECURITY_COMMAND_TYPES,
+} from '@kilocode/app-shared/security-agent';
 import { QueryClient } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
   activeCommandPollInterval,
   invalidateSecurityAgentCommandObserver,
+  invalidateSecurityQueryScopes,
 } from './use-security-agent-commands';
 import {
   makeCommand,
@@ -18,6 +24,7 @@ import {
   trpcError,
 } from './use-security-agent-commands.test-helpers';
 import { BATCH_COMMAND_LIMIT, chunkCommandIds, splitTrackedCommandIds } from '@/lib/security-agent';
+import { type useTRPC } from '@/lib/trpc';
 import { isMissingQueryProcedureError } from '@/lib/trpc-error';
 
 vi.mock('@/lib/trpc', () => ({
@@ -29,6 +36,156 @@ vi.mock('@/lib/a11y/announcing-toast', () => ({
 }));
 
 vi.mock('@/lib/query/schedule-cache-maintenance', () => ({ scheduleCacheMaintenance: vi.fn() }));
+
+function asTrpcStub(stub: unknown): ReturnType<typeof useTRPC> {
+  return stub as ReturnType<typeof useTRPC>;
+}
+
+function asQueryClient(stub: { invalidateQueries: unknown }): QueryClient {
+  return stub as unknown as QueryClient;
+}
+
+describe('invalidateSecurityQueryScopes (shared scope invalidation)', () => {
+  const makeKeyer = (prefix: string) => (input?: unknown) =>
+    input === undefined ? [prefix] : [prefix, input];
+
+  function makeScopeTrpcStub() {
+    const personal = {
+      listFindings: { queryKey: makeKeyer('personal:listFindings') },
+      getFinding: { queryKey: makeKeyer('personal:getFinding') },
+      getAnalysis: { queryKey: makeKeyer('personal:getAnalysis') },
+      getStats: { queryKey: makeKeyer('personal:getStats') },
+      getDashboardStats: { queryKey: makeKeyer('personal:getDashboardStats') },
+      getLastSyncTime: { queryKey: makeKeyer('personal:getLastSyncTime') },
+      getRepositories: { queryKey: makeKeyer('personal:getRepositories') },
+      getPermissionStatus: { queryKey: makeKeyer('personal:getPermissionStatus') },
+      getConfig: { queryKey: makeKeyer('personal:getConfig') },
+    };
+    const organization = {
+      listFindings: { queryKey: makeKeyer('org:listFindings') },
+      getFinding: { queryKey: makeKeyer('org:getFinding') },
+      getAnalysis: { queryKey: makeKeyer('org:getAnalysis') },
+      getStats: { queryKey: makeKeyer('org:getStats') },
+      getDashboardStats: { queryKey: makeKeyer('org:getDashboardStats') },
+      getLastSyncTime: { queryKey: makeKeyer('org:getLastSyncTime') },
+      getRepositories: { queryKey: makeKeyer('org:getRepositories') },
+      getPermissionStatus: { queryKey: makeKeyer('org:getPermissionStatus') },
+      getConfig: { queryKey: makeKeyer('org:getConfig') },
+    };
+    return {
+      securityAgent: personal,
+      organizations: { securityAgent: organization },
+    };
+  }
+
+  it.each([
+    { scope: 'personal', prefix: 'personal', expectedInput: undefined },
+    { scope: 'org_1', prefix: 'org', expectedInput: { organizationId: 'org_1' } },
+  ])(
+    'invalidates config when the config scope is requested for $scope',
+    async ({ scope, prefix, expectedInput }) => {
+      const invalidateQueries = vi.fn(() => Promise.resolve(undefined));
+      await invalidateSecurityQueryScopes(
+        {
+          trpc: asTrpcStub(makeScopeTrpcStub()),
+          queryClient: asQueryClient({ invalidateQueries }),
+        },
+        scope,
+        ['config']
+      );
+
+      expect(invalidateQueries).toHaveBeenCalledTimes(1);
+      expect(invalidateQueries).toHaveBeenCalledWith({
+        queryKey:
+          expectedInput === undefined
+            ? [`${prefix}:getConfig`]
+            : [`${prefix}:getConfig`, expectedInput],
+      });
+    }
+  );
+
+  it('targets only the supplied finding for personal findingDetails and analysis', async () => {
+    const invalidateQueries = vi.fn(() => Promise.resolve(undefined));
+    await invalidateSecurityQueryScopes(
+      {
+        trpc: asTrpcStub(makeScopeTrpcStub()),
+        queryClient: asQueryClient({ invalidateQueries }),
+        findingId: 'finding-1',
+      },
+      'personal',
+      ['findingDetails', 'analysis']
+    );
+
+    expect(invalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['personal:getFinding', { id: 'finding-1' }],
+    });
+    expect(invalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['personal:getAnalysis', { findingId: 'finding-1' }],
+    });
+    expect(invalidateQueries).not.toHaveBeenCalledWith({
+      queryKey: ['personal:getFinding'],
+    });
+    expect(invalidateQueries).not.toHaveBeenCalledWith({
+      queryKey: ['personal:getAnalysis'],
+    });
+  });
+
+  it('targets only the supplied finding for organization findingDetails and analysis', async () => {
+    const invalidateQueries = vi.fn(() => Promise.resolve(undefined));
+    await invalidateSecurityQueryScopes(
+      {
+        trpc: asTrpcStub(makeScopeTrpcStub()),
+        queryClient: asQueryClient({ invalidateQueries }),
+        findingId: 'finding-2',
+      },
+      'org_1',
+      ['findingDetails', 'analysis']
+    );
+
+    expect(invalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['org:getFinding', { organizationId: 'org_1', id: 'finding-2' }],
+    });
+    expect(invalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['org:getAnalysis', { organizationId: 'org_1', findingId: 'finding-2' }],
+    });
+    expect(invalidateQueries).not.toHaveBeenCalledWith({
+      queryKey: ['org:getFinding', { organizationId: 'org_1' }],
+    });
+  });
+
+  it('resolves only after every invalidation settles', async () => {
+    let settle = (): void => undefined;
+    const pending = new Promise<void>(resolve => {
+      settle = resolve;
+    });
+    const invalidateQueries = vi.fn(() => pending);
+    let settled = false;
+    const result = invalidateSecurityQueryScopes(
+      { trpc: asTrpcStub(makeScopeTrpcStub()), queryClient: asQueryClient({ invalidateQueries }) },
+      'personal',
+      ['config', 'dashboardStats']
+    );
+    const observeSettlement = (async () => {
+      await result;
+      settled = true;
+    })();
+
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    settle();
+    await result;
+    await observeSettlement;
+    expect(settled).toBe(true);
+  });
+
+  it.each(SECURITY_COMMAND_TYPES)(
+    'keeps %s command invalidation from widening to config',
+    commandType => {
+      const scopes = getSecurityCommandInvalidationScopes(commandType);
+      expect(scopes).not.toContain('config');
+    }
+  );
+});
 
 describe('splitTrackedCommandIds (100-id slice)', () => {
   it('slices the first 100 ids into the batch and the rest into overflow', () => {

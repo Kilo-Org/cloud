@@ -983,6 +983,53 @@ describe('useMutationOutbox identity switching', () => {
     expect(removeOutboxRowMock).not.toHaveBeenCalled();
   });
 
+  it('fails callbacks captured before an identity round trip back to the same user', async () => {
+    listOutboxRowsMock.mockResolvedValueOnce([
+      safeRetryRow({ fingerprint: 'fp-first', operationKey: 'first-key' }),
+    ]);
+    const { resultRef, rerender } = mountOutbox();
+    await flushMicrotasks();
+    const firstResult = requireResult(resultRef);
+    expect(firstResult.getStoredOperationKey('fp-first')).toBe('first-key');
+
+    listOutboxRowsMock.mockResolvedValueOnce([]);
+    identityMock.value = { userId: 'u2', isLoading: false };
+    rerender();
+    await flushMicrotasks();
+
+    listOutboxRowsMock.mockResolvedValueOnce([
+      safeRetryRow({ fingerprint: 'fp-second', operationKey: 'second-key' }),
+    ]);
+    identityMock.value = { userId: 'u1', isLoading: false };
+    rerender();
+    await flushMicrotasks();
+    const secondResult = requireResult(resultRef);
+    expect(secondResult.getStoredOperationKey('fp-second')).toBe('second-key');
+    expect(secondResult.getStoredOperationKey('fp-first')).toBeNull();
+    writeOutboxRowMock.mockClear();
+    removeOutboxRowMock.mockClear();
+    listOutboxRowsMock.mockClear();
+
+    expect(firstResult.getStoredOperationKey('fp-second')).toBeNull();
+    await expect(firstResult.whenLoaded()).resolves.toBe(false);
+    await expect(
+      firstResult.writeSafeRetry({ operationKey: 'stale', fingerprint: 'fp-stale', input: null })
+    ).rejects.toThrow();
+    await expect(
+      firstResult.writeReconcileFirst({
+        operationKey: 'stale',
+        fingerprint: 'fp-stale',
+        scope: 'personal',
+        input: null,
+      })
+    ).rejects.toThrow();
+    await expect(firstResult.remove('fp-second')).resolves.toBe(false);
+    firstResult.refresh();
+    expect(writeOutboxRowMock).not.toHaveBeenCalled();
+    expect(removeOutboxRowMock).not.toHaveBeenCalled();
+    expect(listOutboxRowsMock).not.toHaveBeenCalled();
+  });
+
   it('does not resume an in-flight whenLoaded against the new account', async () => {
     const firstLoad = deferred<OutboxRow[]>();
     listOutboxRowsMock.mockImplementationOnce(async () => firstLoad.promise);

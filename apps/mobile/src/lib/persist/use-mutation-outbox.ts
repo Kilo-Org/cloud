@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import {
@@ -17,16 +17,18 @@ const EMPTY_SNAPSHOT: MutationOutboxSnapshot = Object.freeze({
 
 type OutboxStoreBinding = {
   subscribe: (listener: () => void) => () => void;
-  getSnapshot: (userId: string | undefined) => MutationOutboxSnapshot;
-  attach: (store: MutationOutboxStore) => void;
+  getSnapshot: (userId: string | undefined, generation: number) => MutationOutboxSnapshot;
+  attach: (store: MutationOutboxStore, generation: number) => void;
   detach: (store: MutationOutboxStore) => void;
   /**
-   * Resolves the store for one identity. An active mismatch (the identity
-   * changed before this callback ran) resolves null so stale work fails instead
-   * of touching the new account. After unmount the last store is retained and
-   * still services durable writes/removes for its own identity.
+   * Resolves the store for one identity session. Comparing the hook's
+   * transition generation as well as the user id means a stale callback stays
+   * stale even after an identity round trip (for example u1 -> u2 -> u1). An
+   * active mismatch resolves null so stale work fails instead of touching the
+   * new session's outbox. After unmount the last store is retained and still
+   * services durable writes/removes for the session that started them.
    */
-  resolve: (userId: string | undefined) => MutationOutboxStore | null;
+  resolve: (userId: string | undefined, generation: number) => MutationOutboxStore | null;
 };
 
 /**
@@ -38,7 +40,8 @@ type OutboxStoreBinding = {
  */
 function createOutboxStoreBinding(): OutboxStoreBinding {
   let store: MutationOutboxStore | null = null;
-  let retained: MutationOutboxStore | null = null;
+  let storeGeneration: number | null = null;
+  let retained: { store: MutationOutboxStore; generation: number } | null = null;
   let unsubscribe: (() => void) | null = null;
   const listeners = new Set<() => void>();
   const notify = (): void => {
@@ -53,20 +56,22 @@ function createOutboxStoreBinding(): OutboxStoreBinding {
         listeners.delete(listener);
       };
     },
-    getSnapshot: userId => {
-      if (store === null || store.userId !== userId) {
+    getSnapshot: (userId, generation) => {
+      if (store === null || store.userId !== userId || storeGeneration !== generation) {
         return EMPTY_SNAPSHOT;
       }
       return store.getSnapshot();
     },
-    attach: next => {
+    attach: (next, generation) => {
       if (store === next) {
-        retained = next;
+        storeGeneration = generation;
+        retained = { store: next, generation };
         return;
       }
       unsubscribe?.();
       store = next;
-      retained = next;
+      storeGeneration = generation;
+      retained = { store: next, generation };
       unsubscribe = next.subscribe(notify);
       notify();
     },
@@ -77,15 +82,23 @@ function createOutboxStoreBinding(): OutboxStoreBinding {
       const stop = unsubscribe;
       unsubscribe = null;
       store = null;
+      storeGeneration = null;
       // Keep `retained` so an operation that settles after unmount still
       // performs its durable write or delete for the account that started it.
       stop?.();
     },
-    resolve: userId => {
+    resolve: (userId, generation) => {
       if (store !== null) {
-        return store.userId === userId ? store : null;
+        return store.userId === userId && storeGeneration === generation ? store : null;
       }
-      return retained !== null && retained.userId === userId ? retained : null;
+      if (
+        retained === null ||
+        retained.store.userId !== userId ||
+        retained.generation !== generation
+      ) {
+        return null;
+      }
+      return retained.store;
     },
   };
 }
@@ -115,12 +128,13 @@ function createOutboxStoreBinding(): OutboxStoreBinding {
  * - Both write helpers preserve an existing stored row's `operationKey` for the
  *   same fingerprint: a fresh in-memory key must never overwrite it, and the
  *   written row is published to every mounted instance.
- * - Operations are pinned to the identity rendered for the callback. If the
- *   identity changes while an operation is in flight, the stale operation fails
- *   (or `whenLoaded` resolves false) instead of following the new account.
- *   After unmount the retained store still performs durable writes/deletes for
- *   the account that started the operation; `remove` reports false when no
- *   durable delete committed.
+ * - Operations are pinned to the identity session rendered for the callback.
+ *   Any identity transition, including a round trip back to the same user,
+ *   invalidates earlier callbacks so an in-flight operation fails (or
+ *   `whenLoaded` resolves false) instead of following the new session. After
+ *   unmount the retained store still performs durable writes/deletes for the
+ *   session that started the operation; `remove` reports false when no durable
+ *   delete committed.
  * - `writeReconcileFirst` requires a `scope` so a dashboard can filter
  *   `needsReconcile` to its own scope.
  * - `needsReconcile` surfaces the `reconcile-first` rows that must show a card
@@ -132,40 +146,44 @@ function createOutboxStoreBinding(): OutboxStoreBinding {
 export function useMutationOutbox() {
   const { userId, isLoading } = useCurrentUserId();
   const [binding] = useState(createOutboxStoreBinding);
-  const storeRef = useRef<MutationOutboxStore | null>(null);
+  // Bump the generation whenever the rendered identity changes, so callbacks
+  // from an earlier session stay invalid even if the user id comes back.
+  const [identity, setIdentity] = useState(() => ({ userId, generation: 0 }));
+  const session =
+    identity.userId === userId ? identity : { userId, generation: identity.generation + 1 };
+  if (session !== identity) {
+    setIdentity(session);
+  }
+  const generation = session.generation;
 
   useEffect(() => {
     const store = getMutationOutboxStore(userId);
-    storeRef.current = store;
-    binding.attach(store);
+    binding.attach(store, generation);
     return () => {
-      if (storeRef.current === store) {
-        storeRef.current = null;
-      }
       binding.detach(store);
     };
-  }, [binding, userId]);
+  }, [binding, generation, userId]);
 
   useEffect(() => {
-    const store = storeRef.current;
-    if (store !== null && store.userId === userId) {
+    const store = binding.resolve(userId, generation);
+    if (store !== null) {
       store.syncIdentity(isLoading);
     }
-  }, [isLoading, userId]);
+  }, [binding, generation, isLoading, userId]);
 
   const getSnapshot = useCallback(
-    (): MutationOutboxSnapshot => binding.getSnapshot(userId),
-    [binding, userId]
+    (): MutationOutboxSnapshot => binding.getSnapshot(userId, generation),
+    [binding, generation, userId]
   );
   const snapshot = useSyncExternalStore(binding.subscribe, getSnapshot, getSnapshot);
 
   const whenLoaded = useCallback((): Promise<boolean> => {
     const waitForCurrent = async (current: MutationOutboxStore): Promise<boolean> => {
-      if (binding.resolve(userId) !== current || current.isRetired()) {
+      if (binding.resolve(userId, generation) !== current || current.isRetired()) {
         return false;
       }
       await current.waitUntilLoaded();
-      if (binding.resolve(userId) !== current || current.isRetired()) {
+      if (binding.resolve(userId, generation) !== current || current.isRetired()) {
         // An identity switch retires the old store; never follow the new
         // binding. An unmounted hook's waiter also fails instead of passing.
         return false;
@@ -181,7 +199,7 @@ export function useMutationOutbox() {
         return true;
       }
       const outcome = await current.reload();
-      if (binding.resolve(userId) !== current || current.isRetired()) {
+      if (binding.resolve(userId, generation) !== current || current.isRetired()) {
         return false;
       }
       if (!current.getSnapshot().loaded) {
@@ -189,19 +207,19 @@ export function useMutationOutbox() {
       }
       return outcome === 'loaded';
     };
-    const current = binding.resolve(userId);
+    const current = binding.resolve(userId, generation);
     return current === null ? Promise.resolve(false) : waitForCurrent(current);
-  }, [binding, userId]);
+  }, [binding, generation, userId]);
 
   const getStoredOperationKey = useCallback(
     (fingerprint: string): string | null =>
-      binding.resolve(userId)?.getStoredOperationKey(fingerprint) ?? null,
-    [binding, userId]
+      binding.resolve(userId, generation)?.getStoredOperationKey(fingerprint) ?? null,
+    [binding, generation, userId]
   );
 
   const writeSafeRetry = useCallback(
     (row: OutboxRowInput): Promise<string> => {
-      const current = binding.resolve(userId);
+      const current = binding.resolve(userId, generation);
       if (current === null) {
         return userId === undefined
           ? Promise.resolve(row.operationKey)
@@ -209,12 +227,12 @@ export function useMutationOutbox() {
       }
       return current.writeSafeRetry(row);
     },
-    [binding, userId]
+    [binding, generation, userId]
   );
 
   const writeReconcileFirst = useCallback(
     (row: OutboxRowInput & { scope: string }): Promise<string> => {
-      const current = binding.resolve(userId);
+      const current = binding.resolve(userId, generation);
       if (current === null) {
         return userId === undefined
           ? Promise.resolve(row.operationKey)
@@ -222,24 +240,24 @@ export function useMutationOutbox() {
       }
       return current.writeReconcileFirst(row);
     },
-    [binding, userId]
+    [binding, generation, userId]
   );
 
   const remove = useCallback(
     (fingerprint: string): Promise<boolean> => {
-      const current = binding.resolve(userId);
+      const current = binding.resolve(userId, generation);
       if (current === null) {
         // A user-scoped delete that could not resolve its store did not commit.
         return Promise.resolve(userId === undefined);
       }
       return current.remove(fingerprint);
     },
-    [binding, userId]
+    [binding, generation, userId]
   );
 
   const refresh = useCallback(() => {
-    binding.resolve(userId)?.refresh();
-  }, [binding, userId]);
+    binding.resolve(userId, generation)?.refresh();
+  }, [binding, generation, userId]);
 
   const needsReconcile = snapshot.rows.filter(r => r.taxonomy === 'reconcile-first');
 

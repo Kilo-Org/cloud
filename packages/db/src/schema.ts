@@ -219,8 +219,14 @@ import type {
   DirectByokModel,
   ByokApiKeySettings,
   ContainerUsageCloseReason,
+  ContainerUsageSubjectType,
+  ContainerUsageIntervalStatus,
 } from './schema-types';
-export type { ContainerUsageCloseReason } from './schema-types';
+export type {
+  ContainerUsageCloseReason,
+  ContainerUsageSubjectType,
+  ContainerUsageIntervalStatus,
+} from './schema-types';
 import { KILOCLAW_PRICE_VERSIONS, type KiloClawPriceVersion } from './kiloclaw-pricing-catalog';
 import type {
   OrganizationModeConfig,
@@ -14056,9 +14062,7 @@ export const cloud_billing_sku = pgTable(
 export type CloudBillingSku = typeof cloud_billing_sku.$inferSelect;
 export type NewCloudBillingSku = typeof cloud_billing_sku.$inferInsert;
 
-export type ContainerUsageSubjectType = 'user' | 'org';
 export type ContainerUsageActorType = 'user' | 'bot';
-export type ContainerUsageIntervalStatus = 'open' | 'closed';
 export type ContainerUsageBillingMode = 'shadow' | 'paid';
 
 // One authoritative row per continuous awake period. All boundary timestamps

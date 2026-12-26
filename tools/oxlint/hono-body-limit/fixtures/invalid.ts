@@ -1,0 +1,161 @@
+import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
+import { bodyLimit as enforceBodyLimit } from 'hono/body-limit';
+import * as honoBodyLimit from 'hono/body-limit';
+import { bodyLimit as unrelatedLimit } from './unrelated-middleware';
+
+const app = new Hono();
+
+app.post('/post', async c => {
+  const body = await c.req.json().catch(() => null); // reported
+  return c.json(body);
+});
+
+app.put('/put', async c => {
+  const body = await c.req.json(); // reported
+  return c.json(body);
+});
+
+app.patch('/patch', async c => {
+  const body = await c.req.json(); // reported
+  return c.json(body);
+});
+
+app.delete('/delete', async c => {
+  const body = await c.req.json(); // reported
+  return c.json(body);
+});
+
+app.all('/all', async c => {
+  const body = await c.req.json(); // reported
+  return c.json(body);
+});
+
+app.on('POST', '/on', async c => {
+  const body = await c.req.json(); // reported
+  return c.json(body);
+});
+
+app.post(
+  '/unrelated-middleware',
+  async (_c, next) => next(),
+  async c => {
+    const body = await c.req.json(); // reported
+    return c.json(body);
+  }
+);
+
+app.post('/wrong-import', unrelatedLimit({ maxSize: 1024 }), async c => {
+  const body = await c.req.json(); // reported
+  return c.json(body);
+});
+
+const notBodyLimit = (options: { maxSize: number }) => {
+  void options;
+  return async (_c: unknown, next: () => Promise<void>) => next();
+};
+
+app.post('/wrong-local', notBodyLimit({ maxSize: 1024 }), async c => {
+  const body = await c.req.json(); // reported
+  return c.json(body);
+});
+
+function localBodyLimit(options: { maxSize: number }) {
+  void options;
+  return async (_c: unknown, next: () => Promise<void>) => next();
+}
+
+app.post('/local-function', localBodyLimit({ maxSize: 1024 }), async c => {
+  const body = await c.req.json(); // reported
+  return c.json(body);
+});
+
+const sharedLimit = enforceBodyLimit({ maxSize: 1024 });
+const namespaceLimit = honoBodyLimit.bodyLimit({ maxSize: 1024 });
+const inlineLimit = bodyLimit({ maxSize: 1024 });
+void sharedLimit;
+void namespaceLimit;
+void inlineLimit;
+
+app.post('/reused-limit-not-applied', async c => {
+  const body = await c.req.json(); // reported
+  return c.json(body);
+});
+
+app.post('/context-parameter', async ctx => {
+  const body = await ctx.req.json(); // reported
+  return ctx.json(body);
+});
+
+new Hono().post('/chained', async c => {
+  const body = await c.req.json(); // reported
+  return c.json(body);
+});
+
+let reassignedLimit = bodyLimit({ maxSize: 1024 });
+reassignedLimit = notBodyLimit({ maxSize: 1024 });
+
+app.post('/reassigned-local', reassignedLimit, async c => {
+  const body = await c.req.json(); // reported
+  return c.json(body);
+});
+
+app.post('/array-unrelated', [async (_c, next) => next()], async c => {
+  const body = await c.req.json(); // reported
+  return c.json(body);
+});
+
+app.post('/array-with-limit', [bodyLimit({ maxSize: 1024 })], async c => {
+  const body = await c.req.json(); // reported
+  return c.json(body);
+});
+
+app.post(
+  '/limit-after-handler',
+  async c => {
+    const body = await c.req.json(); // reported
+    return c.json(body);
+  },
+  bodyLimit({ maxSize: 1024 })
+);
+
+app.post(
+  '/limit-after-middleware',
+  async (_c, next) => next(),
+  async c => {
+    const body = await c.req.json(); // reported
+    return c.json(body);
+  },
+  bodyLimit({ maxSize: 1024 })
+);
+
+const customMiddleware = async (_c: unknown, next: () => Promise<void>) => next();
+const flag = true;
+
+app.post('/logical-and-flag', flag && bodyLimit({ maxSize: 1024 }), async c => {
+  const body = await c.req.json(); // reported
+  return c.json(body);
+});
+
+app.post('/logical-and-other', bodyLimit({ maxSize: 1024 }) && customMiddleware, async c => {
+  const body = await c.req.json(); // reported
+  return c.json(body);
+});
+
+app.post('/logical-or', customMiddleware || bodyLimit({ maxSize: 1024 }), async c => {
+  const body = await c.req.json(); // reported
+  return c.json(body);
+});
+
+app.post('/logical-nullish', customMiddleware ?? bodyLimit({ maxSize: 1024 }), async c => {
+  const body = await c.req.json(); // reported
+  return c.json(body);
+});
+
+var redeclaredLimit = bodyLimit({ maxSize: 1024 });
+var redeclaredLimit = notBodyLimit({ maxSize: 1024 });
+
+app.post('/redeclared-var', redeclaredLimit, async c => {
+  const body = await c.req.json(); // reported
+  return c.json(body);
+});

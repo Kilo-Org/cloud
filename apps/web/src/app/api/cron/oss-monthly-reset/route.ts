@@ -88,21 +88,34 @@ function ossMonthlyResetEligibility(cutoff: Date) {
   );
 }
 
+type BalanceColumns = {
+  total_microdollars_acquired: number;
+  microdollars_used: number;
+};
+
 /**
  * Records the reset window without touching any other settings key: the merge
- * happens in Postgres against the row's current value.
+ * happens in Postgres against the row's current value. Returns the updated
+ * balance columns so callers can observe the post-update balance without a
+ * follow-up query.
  */
 async function markResetTimestamp(
   tx: DrizzleTransaction,
   organizationId: string,
   resetAt: string
-): Promise<void> {
-  await tx
+): Promise<BalanceColumns | undefined> {
+  const [updatedOrg] = await tx
     .update(organizations)
     .set({
       settings: sql`jsonb_set(coalesce(${organizations.settings}, '{}'::jsonb), '{oss_credits_last_reset_at}', to_jsonb(${resetAt}::text))`,
     })
-    .where(eq(organizations.id, organizationId));
+    .where(eq(organizations.id, organizationId))
+    .returning({
+      total_microdollars_acquired: organizations.total_microdollars_acquired,
+      microdollars_used: organizations.microdollars_used,
+    });
+
+  return updatedOrg;
 }
 
 async function processOrganizationReset(
@@ -209,18 +222,9 @@ async function processOrganizationReset(
           throw new Error(`Failed to grant credits: ${creditResult.message}`);
         }
 
-        await markResetTimestamp(tx, lockedOrg.id, now);
-
-        // Re-read after the grant because granting reconciles expired credit
-        // lots, which can lower the persisted balance before the new credits
-        // are added.
-        const [updatedOrg] = await tx
-          .select({
-            total_microdollars_acquired: organizations.total_microdollars_acquired,
-            microdollars_used: organizations.microdollars_used,
-          })
-          .from(organizations)
-          .where(eq(organizations.id, lockedOrg.id));
+        // The update returns the balance after the grant, which already reflects
+        // the expired-lot reconciliation performed while granting credits.
+        const updatedOrg = await markResetTimestamp(tx, lockedOrg.id, now);
 
         const newBalance = updatedOrg
           ? updatedOrg.total_microdollars_acquired - updatedOrg.microdollars_used

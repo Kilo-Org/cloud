@@ -423,6 +423,14 @@ describe('refetchConfigOnConflictError', () => {
     expect(refetch).toHaveBeenCalledTimes(1);
   });
 
+  it('refetches config on a serialized shape.data CONFLICT save error', () => {
+    const refetch = jest.fn();
+    const conflict = { shape: { data: { code: 'CONFLICT' } } };
+
+    expect(refetchConfigOnConflictError(conflict, refetch)).toBe(true);
+    expect(refetch).toHaveBeenCalledTimes(1);
+  });
+
   it('does not refetch on a non-CONFLICT save error', () => {
     const refetch = jest.fn();
 

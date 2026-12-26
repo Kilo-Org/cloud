@@ -1,24 +1,19 @@
-import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
+import { type MobileRouter } from '@kilocode/trpc/mobile';
 import { onlineManager, QueryClient } from '@tanstack/react-query';
-import { type ReactNode } from 'react';
+import { type ReactElement, type ReactNode } from 'react';
 
 import { act } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import {
-  type ModelOption,
-  useAvailableModels,
-  useOrgDefaultModel,
-} from '@/lib/hooks/use-available-models';
+import { useAvailableModels, useOrgDefaultModel } from '@/lib/hooks/use-available-models';
 import { i18n } from '@/i18n';
+import { replaceGatewayModelCatalog } from '@/lib/chat/gateway-model-catalog';
 import { useModelPreferences } from '@/lib/hooks/use-model-preferences';
 import { trpcClient, TRPCProvider } from '@/lib/trpc';
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 
-type ModelPreferences = inferRouterOutputs<MobileRouter>['modelPreferences']['get'];
-
 const world = vi.hoisted(() => ({
-  catalog: 'ok' as 'ok' | 'unreachable' | 'server-error',
+  catalog: 'ok' as 'ok' | 'unreachable',
   requests: [] as string[],
   procedures: [] as string[],
 }));
@@ -52,9 +47,7 @@ vi.mock('@/lib/config', () => ({
 }));
 // The catalogue is read through the UTS grant, which a Node test has none of: the mocked token and
 // origin are what both reads below put on the wire.
-vi.mock('@/lib/auth/uts-api', () => ({
-  kiloApiAccessToken: () => Promise.resolve('token'),
-}));
+vi.mock('@/lib/auth/uts-api', () => ({ kiloApiAccessToken: () => Promise.resolve('token') }));
 vi.mock('@/lib/auth/uts-gateway', () => ({
   fetchPersonalGatewayModels: () => fetch('https://api.example.com/api/v1/models'),
 }));
@@ -73,9 +66,7 @@ vi.mock('@/lib/auth/uts-config', () => ({
   GATEWAY_SCOPE: 'kilo-gateway:inference',
 }));
 vi.mock('@/lib/auth/uts-session', () => ({ mobileAccessToken: () => Promise.resolve('token') }));
-vi.mock('react-native', () => ({
-  AccessibilityInfo: { announceForAccessibility: vi.fn() },
-}));
+vi.mock('react-native', () => ({ AccessibilityInfo: { announceForAccessibility: vi.fn() } }));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
 /** How many requests the stubbed transport saw for a URL fragment. */
@@ -83,93 +74,64 @@ function matching(fragment: string): number {
   return world.requests.filter(url => url.includes(fragment)).length;
 }
 
-type CatalogSnapshot = {
-  models: ModelOption[];
-  isLoading: boolean;
-  isError: boolean;
-  isFetched: boolean;
-  refetch: () => unknown;
-};
-
-type OrgDefaultSnapshot = {
-  defaultModel: string | undefined;
-  isPending: boolean;
-  isError: boolean;
-  isFetching: boolean;
-  refetch: () => unknown;
-};
-
-type PreferencesSnapshot = {
-  favorites: string[];
-  lastSelected: ModelPreferences['lastSelected'];
-  isLoading: boolean;
-};
+type CatalogSnapshot = ReturnType<typeof useAvailableModels>;
+type OrgDefaultSnapshot = ReturnType<typeof useOrgDefaultModel>;
+type PreferencesSnapshot = ReturnType<typeof useModelPreferences>;
 
 const catalogRead: { current: CatalogSnapshot | null } = { current: null };
 const orgDefaultRead: { current: OrgDefaultSnapshot | null } = { current: null };
 const preferencesRead: { current: PreferencesSnapshot | null } = { current: null };
 
 function CatalogProbe() {
-  const { models, isLoading, isError, isFetched, refetch } = useAvailableModels(undefined);
-  catalogRead.current = { models, isLoading, isError, isFetched, refetch };
+  catalogRead.current = useAvailableModels(undefined);
   return null;
 }
 
 function OrgDefaultProbe() {
-  const { defaultModel, isPending, isError, isFetching, refetch } = useOrgDefaultModel('org_1');
-  orgDefaultRead.current = { defaultModel, isPending, isError, isFetching, refetch };
+  orgDefaultRead.current = useOrgDefaultModel('org_1');
   return null;
 }
 
 function PreferencesProbe() {
-  const { favorites, lastSelected, isLoading } = useModelPreferences(undefined);
-  preferencesRead.current = { favorites, lastSelected, isLoading };
+  preferencesRead.current = useModelPreferences(undefined);
   return null;
 }
 
-const queryClientRef: { current: QueryClient | null } = { current: null };
+const clientRef: { current: QueryClient } = { current: new QueryClient() };
+const P = TRPCProvider;
 
 function wrapper({ children }: { children: ReactNode }) {
-  const queryClient = queryClientRef.current;
-  if (!queryClient) {
-    throw new Error('wrapper rendered before the test client was installed');
-  }
   return (
-    <TRPCProvider trpcClient={trpcClient} queryClient={queryClient}>
+    <P trpcClient={trpcClient} queryClient={clientRef.current}>
       {children}
-    </TRPCProvider>
+    </P>
   );
 }
 
 function newClient(): QueryClient {
-  const queryClient = new QueryClient({
-    // Each hook's own `staleTime` is what a reconnect must not wait out, so the
-    // client default mirrors the app's freshness window instead of Infinity.
-    defaultOptions: { queries: { retry: false, gcTime: Infinity, staleTime: 60_000 } },
-  });
-  queryClientRef.current = queryClient;
-  return queryClient;
+  // Mirrors the app's freshness window instead of Infinity, so each hook's own
+  // `staleTime` is what a reconnect must not wait out.
+  const queries = { retry: false, gcTime: Infinity, staleTime: 60_000 };
+  clientRef.current = new QueryClient({ defaultOptions: { queries } });
+  return clientRef.current;
+}
+
+function renderOffline(probe: ReactElement) {
+  const queryClient = newClient();
+  onlineManager.setOnline(false);
+  return renderWithProviders(probe, { queryClient, wrapper });
 }
 
 describe('model catalogue reads while the online manager reports offline', () => {
   beforeEach(() => {
-    world.catalog = 'ok';
-    world.requests.length = 0;
-    world.procedures.length = 0;
-    catalogRead.current = null;
-    orgDefaultRead.current = null;
-    preferencesRead.current = null;
-    queryClientRef.current = null;
+    Object.assign(world, { catalog: 'ok', requests: [], procedures: [] });
+    catalogRead.current = orgDefaultRead.current = preferencesRead.current = null;
+    replaceGatewayModelCatalog(new Map());
     vi.stubGlobal('fetch', (input: RequestInfo | URL) => {
       const url = input instanceof Request ? input.url : input.toString();
       world.requests.push(url);
       if (world.catalog === 'unreachable') {
         return Promise.reject(new TypeError('Network request failed'));
-      }
-      if (world.catalog === 'server-error') {
-        return Promise.resolve(
-          new Response('unavailable', { status: 503, statusText: 'Service Unavailable' })
-        );
       }
       if (url.includes('/api/organizations/')) {
         return Promise.resolve(Response.json({ defaultModel: 'org/default' }));
@@ -194,29 +156,21 @@ describe('model catalogue reads while the online manager reports offline', () =>
     // NetInfo can hold the device offline while the backend is reachable. A read
     // that keeps the default online-only mode pauses before its first byte: the
     // request never starts, `isLoading` is false and no failure ever surfaces.
-    const queryClient = newClient();
-    onlineManager.setOnline(false);
-
-    const { unmount } = await renderWithProviders(<CatalogProbe />, { queryClient, wrapper });
+    const { unmount } = await renderOffline(<CatalogProbe />);
 
     await waitFor(() => catalogRead.current?.isFetched === true);
     expect(matching('/api/v1/models')).toBe(1);
-    expect(catalogRead.current?.isLoading).toBe(false);
-    expect(catalogRead.current?.isError).toBe(false);
+    expect(catalogRead.current).toMatchObject({ isLoading: false, isError: false });
     expect(catalogRead.current?.models.map(model => model.id)).toEqual(['a/model']);
     unmount();
   });
 
   it('settles a failed catalogue read into its error state and lets the retry issue a request', async () => {
     world.catalog = 'unreachable';
-    const queryClient = newClient();
-    onlineManager.setOnline(false);
-
-    const { unmount } = await renderWithProviders(<CatalogProbe />, { queryClient, wrapper });
+    const { unmount } = await renderOffline(<CatalogProbe />);
 
     await waitFor(() => catalogRead.current?.isError === true);
-    expect(catalogRead.current?.isLoading).toBe(false);
-    expect(catalogRead.current?.models).toEqual([]);
+    expect(catalogRead.current).toMatchObject({ isLoading: false, models: [] });
     expect(matching('/api/v1/models')).toBe(1);
 
     // The composer's "couldn't load models" Retry calls `refetch`; a paused read
@@ -230,10 +184,7 @@ describe('model catalogue reads while the online manager reports offline', () =>
 
   it('retries an offline failure when connectivity returns', async () => {
     world.catalog = 'unreachable';
-    const queryClient = newClient();
-    onlineManager.setOnline(false);
-
-    const { unmount } = await renderWithProviders(<CatalogProbe />, { queryClient, wrapper });
+    const { unmount } = await renderOffline(<CatalogProbe />);
     await waitFor(() => catalogRead.current?.isFetched === true);
     expect(catalogRead.current?.isError).toBe(true);
     expect(matching('/api/v1/models')).toBe(1);
@@ -250,28 +201,20 @@ describe('model catalogue reads while the online manager reports offline', () =>
   });
 
   it('requests and settles the org default while the manager reports offline', async () => {
-    const queryClient = newClient();
-    onlineManager.setOnline(false);
-
-    const { unmount } = await renderWithProviders(<OrgDefaultProbe />, { queryClient, wrapper });
+    const { unmount } = await renderOffline(<OrgDefaultProbe />);
 
     await waitFor(() => orgDefaultRead.current?.defaultModel === 'org/default');
     expect(matching('/api/organizations/org_1/defaults')).toBe(1);
-    expect(orgDefaultRead.current?.isPending).toBe(false);
-    expect(orgDefaultRead.current?.isError).toBe(false);
+    expect(orgDefaultRead.current).toMatchObject({ isPending: false, isError: false });
     unmount();
   });
 
   it('settles a failed org-default read into its error state and lets the retry issue a request', async () => {
     world.catalog = 'unreachable';
-    const queryClient = newClient();
-    onlineManager.setOnline(false);
-
-    const { unmount } = await renderWithProviders(<OrgDefaultProbe />, { queryClient, wrapper });
+    const { unmount } = await renderOffline(<OrgDefaultProbe />);
 
     await waitFor(() => orgDefaultRead.current?.isError === true);
-    expect(orgDefaultRead.current?.defaultModel).toBeUndefined();
-    expect(orgDefaultRead.current?.isPending).toBe(false);
+    expect(orgDefaultRead.current).toMatchObject({ defaultModel: undefined, isPending: false });
     expect(matching('/api/organizations/org_1/defaults')).toBe(1);
 
     // The model row's Retry calls this hook's own `refetch`, so a paused read
@@ -288,10 +231,7 @@ describe('model catalogue reads while the online manager reports offline', () =>
   });
 
   it('requests and settles the server model preference while the manager reports offline', async () => {
-    const queryClient = newClient();
-    onlineManager.setOnline(false);
-
-    const { unmount } = await renderWithProviders(<PreferencesProbe />, { queryClient, wrapper });
+    const { unmount } = await renderOffline(<PreferencesProbe />);
 
     await waitFor(() => preferencesRead.current?.favorites.length === 1);
     expect(world.procedures).toEqual(['modelPreferences.get']);
@@ -316,24 +256,17 @@ describe('model catalogue reads while the online manager reports offline', () =>
         })
       );
     });
-    const queryClient = newClient();
-    onlineManager.setOnline(false);
-
-    const { unmount } = await renderWithProviders(<CatalogProbe />, { queryClient, wrapper });
+    const { unmount } = await renderOffline(<CatalogProbe />);
 
     await waitFor(() => catalogRead.current?.isFetched === true);
     expect(catalogRead.current?.models.map(model => model.id)).toEqual(['c/schematron', 'c/seed']);
     expect(matching('/api/v1/models')).toBe(1);
 
-    await act(async () => {
-      await i18n.changeLanguage('cs');
-    });
+    await act(() => i18n.changeLanguage('cs'));
     expect(matching('/api/v1/models')).toBe(1);
     expect(catalogRead.current?.models.map(model => model.id)).toEqual(['c/seed', 'c/schematron']);
 
-    await act(async () => {
-      await i18n.changeLanguage('en');
-    });
+    await act(() => i18n.changeLanguage('en'));
     expect(catalogRead.current?.models.map(model => model.id)).toEqual(['c/schematron', 'c/seed']);
     unmount();
   });

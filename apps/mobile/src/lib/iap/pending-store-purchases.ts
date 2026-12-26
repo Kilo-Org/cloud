@@ -1,7 +1,9 @@
 import { getAvailablePurchases, getPendingTransactionsIOS, type Purchase } from 'expo-iap';
 
+import { type CreditStorefront } from '@/lib/credits/storefront';
+
 /** The store a device buys from. Both in-app purchase flows use the same two. */
-export type StorePurchaseStorefront = 'app_store' | 'play';
+export type StorePurchaseStorefront = CreditStorefront;
 
 /**
  * The transactions the store still holds for this device: the ones a charged

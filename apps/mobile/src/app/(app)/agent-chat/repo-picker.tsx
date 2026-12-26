@@ -17,6 +17,7 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { REPO_PLATFORM_LABEL_KEYS, type RepoOption } from '@/lib/picker-bridge';
 import { dismissSearchPickerKeyboard, SEARCHABLE_PICKER_LIST_PROPS } from '@/lib/picker-list';
 import { connectedServicesHref } from '@/lib/profile-navigation';
+import { toRepositorySelectionKey } from '@/lib/repo-key';
 import { repoPickerSlot, UNFENCED_ROUTE_KEY, useRouteRegistry } from '@/lib/route-registry';
 import { filterRepoPickerOptions } from '@/lib/repo-picker-filter';
 import { useDetailScreenBottomPadding, useSideInsetMarginStyle } from '@/lib/screen-insets';
@@ -96,9 +97,14 @@ export default function RepoPickerScreen() {
     }, [])
   );
 
+  // Search flattens the same canonical sections the grouped view renders, so a
+  // row visible in the grouped list is searchable once and vice versa.
   const filtered = useMemo(
     () =>
-      filterRepoPickerOptions({ repositories: bridge?.repositories ?? [], search: deferredSearch }),
+      filterRepoPickerOptions({
+        repositories: bridge?.sections.flatMap(section => section.repos) ?? [],
+        search: deferredSearch,
+      }),
     [bridge, deferredSearch]
   );
 
@@ -108,7 +114,7 @@ export default function RepoPickerScreen() {
   const listItems = useMemo<PickerListItem[]>(() => {
     if (deferredSearch.trim()) {
       return filtered.map(repo => ({
-        key: `${repo.platform}:${repo.fullName}`,
+        key: toRepositorySelectionKey(repo),
         kind: 'repo',
         repo,
         // A flat search result has no section header, so the row names its
@@ -123,7 +129,7 @@ export default function RepoPickerScreen() {
         items.push({ key: `header:${section.key}`, kind: 'header', titleKey: section.titleKey });
         for (const repo of section.repos) {
           items.push({
-            key: `${repo.platform}:${repo.fullName}`,
+            key: toRepositorySelectionKey(repo),
             kind: 'repo',
             repo,
             // A provider section header already carries the provider, so
@@ -177,14 +183,15 @@ export default function RepoPickerScreen() {
       const repo = item.repo;
       const platformName = t(REPO_PLATFORM_LABEL_KEYS[repo.platform]);
       const rowLabel = `${platformName} ${repo.fullName}`;
-      const isSelected = bridge.currentValue === `${repo.platform}:${repo.fullName}`;
+      const selectionKey = toRepositorySelectionKey(repo);
+      const isSelected = bridge.currentValue === selectionKey;
       return (
         <ChoiceRow
           className="border-b-[0.5px] border-hair-soft"
           selected={isSelected}
           accessibleName={rowLabel}
           onPress={() => {
-            handleSelect(`${repo.platform}:${repo.fullName}`);
+            handleSelect(selectionKey);
           }}
         >
           <View className="min-w-0 flex-1 flex-row items-center gap-3">

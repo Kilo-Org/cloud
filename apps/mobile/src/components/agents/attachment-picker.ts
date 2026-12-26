@@ -264,14 +264,17 @@ function showAttachmentSourceSheet(
       // the launch when a real user id is present; an empty id would store a
       // context the recovery hook can never match.
       const launchUserId = source === 'camera' || source === 'library' ? context.userId : undefined;
-      if (launchUserId !== undefined) {
-        const launchContext = {
-          userId: launchUserId,
-          surface: context.surface,
-          sessionId: context.sessionId,
-          organizationId: context.organizationId ?? null,
-          launchedAt: Date.now(),
-        };
+      const launchContext =
+        launchUserId === undefined
+          ? undefined
+          : {
+              userId: launchUserId,
+              surface: context.surface,
+              sessionId: context.sessionId,
+              organizationId: context.organizationId ?? null,
+              launchedAt: Date.now(),
+            };
+      if (launchContext !== undefined) {
         try {
           await writePickerLaunchRecords(launchContext);
         } catch (error) {
@@ -304,11 +307,11 @@ function showAttachmentSourceSheet(
         });
         settle([]);
       } finally {
-        if (launchUserId !== undefined) {
+        if (launchContext !== undefined) {
           // The picker came back to this composer, so no start needs to
           // reopen it. A clear that fails leaves a record the TTL retires.
           try {
-            await clearPickerRestoreRecord();
+            await clearPickerRestoreRecord(launchContext);
           } catch {
             // Best effort: the record only reopens a composer at a start.
           }

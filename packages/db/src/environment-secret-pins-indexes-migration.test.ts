@@ -202,6 +202,7 @@ describe('environment secret pin partial indexes migration', () => {
       'UQ_cli_sessions_v2_public_id',
       'UQ_cli_sessions_v2_cloud_agent_session_id',
       'IDX_cli_sessions_v2_organization_id',
+      'IDX_cli_sessions_v2_org_cloud_agent',
       'IDX_cli_sessions_v2_user_updated',
       'IDX_cli_sessions_v2_user_session',
       'IDX_cli_sessions_v2_user_activity',

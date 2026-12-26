@@ -42,11 +42,15 @@ describe('one implementation for both platforms', () => {
     }
   });
 
-  it('reads stored preferences through the one cross-platform SecureStore entry point', () => {
+  it('reads stored preferences through the canonical preference store', () => {
     const runtime = sharedSources().find(({ file }) => file === 'start-agent-runtime.ts');
     expect(runtime).toBeDefined();
-    expect(runtime?.source).toContain(
-      "import { readStoredValue } from '@/lib/auth/secure-store-value';"
+    expect(runtime?.source).toContain("from '@/lib/hooks/use-persisted-agent-model';");
+    expect(runtime?.source, 'no direct raw SecureStore preference read').not.toContain(
+      'readStoredValue'
+    );
+    expect(runtime?.source, 'no direct preference key reference').not.toContain(
+      'AGENT_MODEL_PREFERENCE_KEY'
     );
     expect(runtime?.source, 'no direct expo-secure-store import').not.toMatch(
       /^import .*from 'expo-secure-store';$/m

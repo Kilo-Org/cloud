@@ -1,16 +1,16 @@
 import type { CloudSessionMessagesWirePage } from '@kilocode/cloud-agent-sdk/schemas';
 import {
   type KiloSdkMessageHistory,
-  type KiloSdkMessageHistoryPage,
   type KiloSessionId,
   type CloudAgentSessionId,
   type PreparationAttempt,
-  type SessionSnapshotPage,
+  type SessionGoal,
   type SessionSnapshotPageOutcome,
 } from '@kilocode/cloud-agent-sdk';
 import { cloudSessionMessagesPageWireSchema } from '@kilocode/cloud-agent-sdk/schemas';
 import {
   sessionSnapshotFailureMessage,
+  sessionSnapshotPageOutcomeFromMessagesPage,
   type SessionSnapshotFailure,
 } from '@kilocode/cloud-agent-sdk/snapshot-page';
 
@@ -26,6 +26,7 @@ const INITIAL_CLI_HISTORY_PAGE_SIZE = 20;
 type SessionMessagesPageResult = {
   kiloSessionId: string;
   history: KiloSdkMessageHistory | null;
+  sessionGoal?: SessionGoal | null;
   watermarkEventId?: number | null;
   preparationAttempts?: PreparationAttempt[];
 };
@@ -108,10 +109,6 @@ export async function fetchWebCloudSessionSnapshotPage(
   return read(input);
 }
 
-function isHistoryPage(history: KiloSdkMessageHistory): history is KiloSdkMessageHistoryPage {
-  return 'messages' in history && Array.isArray(history.messages);
-}
-
 export async function fetchWebSessionSnapshotPage(
   trpcClient: SessionPageTrpcClient,
   kiloSessionId: KiloSessionId,
@@ -133,34 +130,5 @@ async function readWebSessionSnapshotPage(
     sessionReadOptions(options.signal)
   );
 
-  const history = result.history;
-  const pageState = {
-    ...(result.watermarkEventId != null ? { watermarkEventId: result.watermarkEventId } : {}),
-    ...(result.preparationAttempts?.length
-      ? { preparationAttempts: result.preparationAttempts }
-      : {}),
-  };
-  if (history === null) {
-    return {
-      kind: 'success',
-      info: { id: result.kiloSessionId },
-      messages: [],
-      nextCursor: null,
-      omittedItemCount: 0,
-      ...pageState,
-    };
-  }
-
-  if (isHistoryPage(history)) {
-    return {
-      kind: 'success',
-      info: { id: result.kiloSessionId },
-      messages: history.messages as SessionSnapshotPage['messages'],
-      nextCursor: history.nextCursor,
-      omittedItemCount: history.omittedItemCount,
-      ...pageState,
-    };
-  }
-
-  return history;
+  return sessionSnapshotPageOutcomeFromMessagesPage(result);
 }

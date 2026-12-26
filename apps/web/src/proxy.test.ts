@@ -255,7 +255,6 @@ describe('baseProxy RSC admission', () => {
     const response = baseProxy(
       request('/users/sign_in', {
         referer: 'https://kilo.ai/',
-        'next-router-state-tree': 'not-json',
       })
     );
 
@@ -264,17 +263,41 @@ describe('baseProxy RSC admission', () => {
     expect(response.headers.get('referrer-policy')).toBe('strict-origin-when-cross-origin');
   });
 
-  test('ignores a non-RSC request even with a foreign Referer and malformed router state', () => {
-    const cases: Record<string, string>[] = [
+  test.each([
+    ['rsc 0', { rsc: '0', 'next-router-state-tree': 'not-json' }],
+    ['absent rsc', { 'next-router-state-tree': 'not-json' }],
+    [
+      'rsc 0 with a foreign Referer',
       { rsc: '0', referer: 'https://kilo.ai/', 'next-router-state-tree': 'not-json' },
+    ],
+    [
+      'absent rsc with a foreign Referer',
       { referer: 'https://kilo.ai/', 'next-router-state-tree': 'not-json' },
-    ];
-    for (const headers of cases) {
+    ],
+  ])('rejects a malformed router state header with %s', (_name, headers) => {
+    const response = baseProxy(request('/users/sign_in', headers));
+
+    expectRejected(response);
+  });
+
+  test.each([
+    ['no router state header', { referer: 'https://kilo.ai/', 'sec-fetch-site': 'cross-site' }],
+    [
+      'a valid router state header',
+      {
+        referer: 'https://kilo.ai/',
+        'sec-fetch-site': 'cross-site',
+        'next-router-state-tree': encodeState(['', { children: ['', {}] }]),
+      },
+    ],
+  ])(
+    'passes through a non-RSC request with %s even with a foreign Referer and Sec-Fetch-Site cross-site',
+    (_name, headers) => {
       const response = baseProxy(request('/users/sign_in', headers));
 
       expectPassedThrough(response);
     }
-  });
+  );
 });
 
 describe('proxy admin guard order', () => {
@@ -285,6 +308,20 @@ describe('proxy admin guard order', () => {
           rsc: '1',
           'sec-fetch-site': 'cross-site',
           referer: 'https://kilo.ai/',
+          'next-router-state-tree': 'not-json',
+        },
+      }),
+      event
+    );
+    if (!(response instanceof Response)) throw new Error('Expected a response');
+
+    expect(response.status).toBe(403);
+  });
+
+  test('rejects a malformed router state header on an encoded admin path before the RSC check', async () => {
+    const response = await proxy(
+      new NextRequest('https://app.kilo.ai/%61dmin/users', {
+        headers: {
           'next-router-state-tree': 'not-json',
         },
       }),

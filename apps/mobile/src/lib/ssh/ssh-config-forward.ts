@@ -1,7 +1,9 @@
+import { type SshForwardDirection } from '@kilocode/app-shared/analytics';
+import { parsePort } from './ports';
 import { type SshConfigEntry } from './ssh-config-parse';
 
 export type SshConfigForwardDraft = Readonly<{
-  direction: 'local' | 'remote';
+  direction: SshForwardDirection;
   bindHost: string;
   bindPort: number;
   destinationHost: string;
@@ -14,23 +16,18 @@ export type SshConfigForwardWarnings = Readonly<{
   failed: string[];
 }>;
 
-function portOf(text: string): number | null {
-  const value = Number(text.trim());
-  return Number.isInteger(value) && value >= 1 && value <= 65535 ? value : null;
-}
-
 type HostAndPort = Readonly<{ host: string | null; port: number | null }>;
 
 function splitHostAndPort(token: string): HostAndPort {
   const bracketed = /^\[([^\]]+)]:(\d+)$/.exec(token);
   if (bracketed) {
-    return { host: bracketed[1] ?? null, port: portOf(bracketed[2] ?? '') };
+    return { host: bracketed[1] ?? null, port: parsePort(bracketed[2] ?? '') };
   }
   const colon = token.lastIndexOf(':');
   if (colon === -1) {
-    return { host: null, port: portOf(token) };
+    return { host: null, port: parsePort(token) };
   }
-  return { host: token.slice(0, colon), port: portOf(token.slice(colon + 1)) };
+  return { host: token.slice(0, colon), port: parsePort(token.slice(colon + 1)) };
 }
 
 /**

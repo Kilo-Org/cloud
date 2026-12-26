@@ -1,4 +1,5 @@
 import { hashKey, useMutation, useQueryClient } from '@tanstack/react-query';
+import { type inferRouterInputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
 import {
   isLatestMutationGeneration,
@@ -19,6 +20,14 @@ import {
   useCanManageBilling,
 } from '@/lib/trial-refusal';
 import { trpcClient, useTRPC } from '@/lib/trpc';
+
+/** The payload the low-balance alert form posts, derived from the server procedure. */
+export type UpdateMinimumBalanceAlertInput = Readonly<
+  Omit<
+    inferRouterInputs<MobileRouter>['organizations']['settings']['updateMinimumBalanceAlert'],
+    'organizationId'
+  >
+>;
 
 /**
  * The toast a failed mutation paints: the reader's own copy for a rejection the
@@ -260,20 +269,12 @@ export function useOrganizationMutations(
     // the caller renders the error inline (no toast).
     updateMinimumBalanceAlert: useMutation({
       // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
-      mutationFn: (input: {
-        enabled: boolean;
-        minimum_balance?: number;
-        minimum_balance_alert_email?: string[];
-      }) =>
+      mutationFn: (input: UpdateMinimumBalanceAlertInput) =>
         trpcClient.organizations.settings.updateMinimumBalanceAlert.mutate({
           organizationId,
           ...input,
         }),
-      ...optimistic<{
-        enabled: boolean;
-        minimum_balance?: number;
-        minimum_balance_alert_email?: string[];
-      }>(
+      ...optimistic<UpdateMinimumBalanceAlertInput>(
         (old, input) => {
           if (input.enabled) {
             return {

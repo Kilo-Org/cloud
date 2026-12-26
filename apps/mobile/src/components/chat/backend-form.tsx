@@ -1,5 +1,5 @@
 import { type ApiKind } from '@kilocode/harness-sdk';
-import { useRef, useState } from 'react';
+import { useReducer, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -30,11 +30,6 @@ export function BackendForm({
   onDirtyChange?: (dirty: boolean) => void;
 }>) {
   const { t } = useTranslation();
-  const [apiKind, setApiKind] = useState<ApiKind>(backend?.apiKind ?? 'chat_completions');
-  const [completionTokenField, setCompletionTokenField] = useState<
-    BackendFormFields['completionTokenField']
-  >(backend?.completionTokenField ?? 'max_completion_tokens');
-  const [models, setModels] = useState(() => backend?.models.map(modelFields) ?? []);
   const [discovered, setDiscovered] = useState<BackendModel[]>([]);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
@@ -43,10 +38,13 @@ export function BackendForm({
     baseUrl: backend?.baseUrl ?? '',
     apiKey: backend?.apiKey ?? '',
     headers: JSON.stringify(backend?.headers ?? {}, null, 2),
-    apiKind,
-    completionTokenField,
-    models,
+    apiKind: backend?.apiKind ?? 'chat_completions',
+    completionTokenField: backend?.completionTokenField ?? 'max_completion_tokens',
+    models: backend?.models.map(modelFields) ?? [],
   });
+  // The draft lives in `fields`; this only schedules a render after edits that
+  // change rendered controls, so the display never drifts from the draft.
+  const [, rerender] = useReducer((count: number) => count + 1, 0);
   const approvedUrl = useRef(backend?.allowLocalHttp ? backend.baseUrl : null);
   const reportDirty = useBackendFormDirty(fields, onDirtyChange);
   const { run } = useBackendFormActions({
@@ -64,7 +62,7 @@ export function BackendForm({
     }
     const next = modelFields(model);
     fields.current.models = [...fields.current.models, next];
-    setModels(current => [...current, next]);
+    rerender();
     setStatus(null);
     reportDirty();
   };
@@ -73,16 +71,19 @@ export function BackendForm({
     fields.current.models = fields.current.models.map(item =>
       item.key === key ? { ...item, ...patch } : item
     );
+    rerender();
     setStatus(null);
     reportDirty();
   };
 
   const removeModel = (key: string) => {
     fields.current.models = fields.current.models.filter(item => item.key !== key);
-    setModels(current => current.filter(item => item.key !== key));
+    rerender();
     setStatus(null);
     reportDirty();
   };
+
+  const { apiKind, completionTokenField, models } = fields.current;
 
   return (
     <View className="gap-4">
@@ -121,7 +122,7 @@ export function BackendForm({
             disabled={busy}
             onPress={() => {
               fields.current.apiKind = kind;
-              setApiKind(kind);
+              rerender();
               setStatus(null);
               setDiscovered([]);
               reportDirty();
@@ -140,7 +141,7 @@ export function BackendForm({
               disabled={busy}
               onPress={() => {
                 fields.current.completionTokenField = field;
-                setCompletionTokenField(field);
+                rerender();
                 setStatus(null);
                 reportDirty();
               }}

@@ -1,3 +1,4 @@
+import { readTrpcErrorEnvelopeField } from '@kilocode/app-shared/control-plane';
 import {
   awsAccessPortalLink,
   awsAccessPortalRoleName,
@@ -61,9 +62,7 @@ export function draftStep(input: {
  * stops the poll and shows its message.
  */
 export function isRetryableCheckFailure(error: unknown): boolean {
-  const upstreamCode = (error as { data?: { upstreamCode?: unknown } } | null | undefined)?.data
-    ?.upstreamCode;
-  return upstreamCode === 'byoc_aws_setup_unavailable';
+  return readTrpcErrorEnvelopeField(error, 'upstreamCode') === 'byoc_aws_setup_unavailable';
 }
 
 /** Portal sign-in needs the portal URL and role name that build the console shortcut. */

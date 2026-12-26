@@ -1,9 +1,35 @@
-import { describe, expect, it } from 'vitest';
+import {
+  type OpenRouterCatalogPricing,
+  OpenRouterCatalogPricingSchema,
+} from '@kilocode/app-shared/model-variants';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import { formatModelCostPer1M, modelPickerCostLabel } from './model-cost';
+
+// The formatter consumes the shared catalog pricing contract directly, so a
+// field change there fails typecheck instead of silently hiding picker costs.
+expectTypeOf<Parameters<typeof formatModelCostPer1M>[0]>().toEqualTypeOf<
+  OpenRouterCatalogPricing | undefined
+>();
+expectTypeOf<Parameters<typeof modelPickerCostLabel>[0]>().toEqualTypeOf<{
+  isFree?: boolean;
+  hasUserByokAvailable?: boolean;
+  pricing?: OpenRouterCatalogPricing;
+}>();
 
 describe('formatModelCostPer1M', () => {
   it('returns null for undefined pricing', () => {
     expect(formatModelCostPer1M(undefined)).toBeNull();
+  });
+
+  it('formats pricing parsed from the shared catalog schema', () => {
+    const pricing = OpenRouterCatalogPricingSchema.parse({
+      prompt: '0.00000175',
+      completion: '0.000014',
+      input_cache_read: '0.000000175',
+      input_cache_write: '0.000002',
+    });
+    expect(formatModelCostPer1M(pricing)).toBe('Input $1.75 · Output $14.00 / 1M tokens');
+    expect(modelPickerCostLabel({ pricing })).toBe('Input $1.75 · Output $14.00 / 1M tokens');
   });
 
   it('returns null when one side is missing', () => {

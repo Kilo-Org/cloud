@@ -35,7 +35,7 @@ import { useOrganization } from '@/lib/organization-context';
 import { normalizeOrgQueryParam } from '@/lib/org-deep-link';
 import { ORGANIZATION_HUB_PATH } from '@/lib/organization-navigation';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
-import { trpcErrorVariant } from '@/lib/trpc-error';
+import { isTerminalTrpcCode, readTrpcErrorField, trpcErrorVariant } from '@/lib/trpc-error';
 import { cn, firstNonEmpty, lookup, parseTimestamp } from '@/lib/utils';
 
 // The cards carry the page gutter themselves. FlashList v2 positions every
@@ -209,14 +209,14 @@ export function OrganizationCreditActivityScreen() {
 
   // NOT_FOUND maps to the not-found state; FORBIDDEN/UNAUTHORIZED map to the
   // permission state, and a request that ran out its deadline keeps the
-  // retryable slow-response state. Any other error stays the retryable neutral
-  // state.
+  // retryable slow-response state. Any other error stays the neutral state.
   const classified = trpcErrorVariant(query.error);
-  // A thrown NOT_FOUND/FORBIDDEN/UNAUTHORIZED can't be fixed by retrying — show
-  // a permanent state with no Retry, even when pages were loaded before access
-  // was revoked. Any other first-page error stays retryable.
+  // A terminal failure can't be fixed by retrying — show a permanent state with
+  // no Retry, even when pages were loaded before a background refetch or a
+  // later page failed. Use the shared terminal-code policy so every surface
+  // agrees on which failures are unrecoverable.
   const isPermanentError =
-    query.isError && (classified === 'not-found' || classified === 'permission');
+    query.isError && isTerminalTrpcCode(readTrpcErrorField(query.error, 'code'));
   const isFullScreenError = query.isError && (!hasLoadedPages || isPermanentError);
 
   const errorVariant: QueryErrorVariant =

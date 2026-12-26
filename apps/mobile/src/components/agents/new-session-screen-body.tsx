@@ -6,6 +6,7 @@ import { type Href, useLocalSearchParams, usePreventRemove, useRouter } from 'ex
 import { useActionSheet } from '@expo/react-native-action-sheet';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type KiloSessionId, type RemoteModelOverride } from '@kilocode/cloud-agent-sdk';
+import { createRemoteModelOverride } from '@kilocode/cloud-agent-sdk/session-model-options';
 
 import { EnvironmentSheet } from '@/components/agents/environment-sheet';
 import { NewSessionCloudEnvironmentRow } from '@/components/agents/new-session-cloud-environment-row';
@@ -14,6 +15,7 @@ import {
   isStoredRepoSelectionGone,
   resetSelectedBranchOverrides,
 } from '@/components/agents/new-session-repository-state';
+import { findRepositoryBySelectionKey } from '@/lib/repo-key';
 import { isRepositoryRegionSettled } from '@/components/agents/new-session-repository-settle';
 import { resolveNewSessionModelView } from '@/components/agents/new-session-model-view';
 import {
@@ -88,7 +90,6 @@ import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { usePersistedAgentModel } from '@/lib/hooks/use-persisted-agent-model';
 import { usePersistedRunOnDestination } from '@/lib/hooks/use-persisted-run-on-destination';
 import { useThemedActionSheetOptions } from '@/lib/hooks/use-themed-action-sheet';
-import { createRemoteModelOverride } from '@/lib/hooks/use-session-model-options';
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import {
   FORK_CUT_NOT_SYNCED_KEY,
@@ -535,11 +536,7 @@ export function NewSessionScreenBody() {
     if (!selectedRepo) {
       return null;
     }
-    return (
-      repositories.find(
-        repository => `${repository.platform}:${repository.fullName}` === selectedRepo
-      ) ?? null
-    );
+    return findRepositoryBySelectionKey(repositories, selectedRepo) ?? null;
   }, [repositories, selectedRepo]);
 
   // The cloud environment of this repository: the environments that contain

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ADMISSION_REQUIRED } from '@kilocode/app-shared/auth';
 
 import { API_BASE_URL } from '@/lib/config';
 import { clearAttestKeyOnRefusal, getAdmission, persistAttestKey } from '@/lib/auth/admission';
@@ -16,8 +17,6 @@ import {
 } from '@/lib/auth/native-auth-contract';
 import { buildClientMetadataHeaders } from '@/lib/client-metadata';
 import { reportAppAttestPostFailure } from '@/lib/telemetry/app-attest-events';
-
-const stringCodeErrorSchema = z.object({ code: z.string() });
 
 /**
  * Routes whose 403 `IOS_ASSERTION_UNKNOWN_KEY` refusal is repaired once with a
@@ -182,7 +181,7 @@ async function sendAuthAttempt(
         // Only the 403 the route writes for a refused device proof may name a
         // recovery; any other status carrying the field is not repairable here.
         unknownKeyHint:
-          response.status === 403 && parsed?.code === 'ADMISSION_REQUIRED'
+          response.status === 403 && parsed?.code === ADMISSION_REQUIRED
             ? parsed.recovery
             : undefined,
       };
@@ -295,8 +294,4 @@ export async function postAuth(
     return retried.failure;
   }
   return retried;
-}
-
-export function hasStringCode(error: unknown): error is { code: string } {
-  return stringCodeErrorSchema.safeParse(error).success;
 }

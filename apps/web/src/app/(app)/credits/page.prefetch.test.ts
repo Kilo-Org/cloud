@@ -18,10 +18,17 @@ function makeProxy(options: { reject?: unknown; hang?: boolean } = {}) {
   };
   return {
     user: {
-      getCreditBlocks: {
-        queryOptions: () => ({
-          queryKey: ['creditBlocks'],
-          queryFn: () => run({ totalBalance_mUsd: 0 }),
+      getCreditSummary: {
+        queryOptions: (_input: unknown) => ({
+          queryKey: ['creditSummary'],
+          queryFn: () =>
+            run({ totalBalance_mUsd: 0, expiringCreditGroups: [], isFirstPurchase: false }),
+        }),
+      },
+      getCreditDeductionHistory: {
+        queryOptions: (_input: unknown) => ({
+          queryKey: ['creditDeductions'],
+          queryFn: () => run({ deductions: [], hasMore: false, nextCursor: null }),
         }),
       },
       getCreditPurchaseHistory: {
@@ -93,7 +100,7 @@ describe('CreditsPage prefetch', () => {
     mockCreateTRPCContext.mockResolvedValue({ user: { id: 'user-1' } });
   });
 
-  it('seeds balance, history, grant history, and paid-credit policy so the loaded screen paints first', async () => {
+  it('seeds balance summary, deduction history, purchase history, grant history, and paid-credit policy so the loaded screen paints first', async () => {
     const CreditsPage = await loadPage();
     const page = await CreditsPage();
 
@@ -104,7 +111,16 @@ describe('CreditsPage prefetch', () => {
     expect(mockCreateTRPCOptionsProxy).toHaveBeenCalledWith(
       expect.objectContaining({ ctx: { user: { id: 'user-1' } } })
     );
-    expect(hydratedQueryData(page, ['creditBlocks'])).toEqual({ totalBalance_mUsd: 0 });
+    expect(hydratedQueryData(page, ['creditSummary'])).toEqual({
+      totalBalance_mUsd: 0,
+      expiringCreditGroups: [],
+      isFirstPurchase: false,
+    });
+    expect(hydratedQueryData(page, ['creditDeductions'])).toEqual({
+      deductions: [],
+      hasMore: false,
+      nextCursor: null,
+    });
     expect(hydratedQueryData(page, ['purchaseHistory', 0])).toEqual({
       entries: [],
       nextCursor: null,
@@ -137,7 +153,8 @@ describe('CreditsPage prefetch', () => {
     expect(collectElements(page).some(element => element.type === mockCreditsPageClient)).toBe(
       true
     );
-    expect(hydratedQueryData(page, ['creditBlocks'])).toBeUndefined();
+    expect(hydratedQueryData(page, ['creditSummary'])).toBeUndefined();
+    expect(hydratedQueryData(page, ['creditDeductions'])).toBeUndefined();
   });
 
   it.each(['UNAUTHORIZED', 'FORBIDDEN'] as const)(
@@ -153,7 +170,8 @@ describe('CreditsPage prefetch', () => {
       expect(collectElements(page).some(element => element.type === mockCreditsPageClient)).toBe(
         true
       );
-      expect(hydratedQueryData(page, ['creditBlocks'])).toBeUndefined();
+      expect(hydratedQueryData(page, ['creditSummary'])).toBeUndefined();
+      expect(hydratedQueryData(page, ['creditDeductions'])).toBeUndefined();
     }
   );
 
@@ -167,7 +185,8 @@ describe('CreditsPage prefetch', () => {
     expect(collectElements(page).some(element => element.type === mockCreditsPageClient)).toBe(
       true
     );
-    expect(hydratedQueryData(page, ['creditBlocks'])).toBeUndefined();
+    expect(hydratedQueryData(page, ['creditSummary'])).toBeUndefined();
+    expect(hydratedQueryData(page, ['creditDeductions'])).toBeUndefined();
   });
 
   it('returns the page when the timeout elapses before prefetch queries resolve', async () => {
@@ -184,7 +203,8 @@ describe('CreditsPage prefetch', () => {
       const page = await pagePromise;
 
       expect(mockCaptureException).not.toHaveBeenCalled();
-      expect(hydratedQueryData(page, ['creditBlocks'])).toBeUndefined();
+      expect(hydratedQueryData(page, ['creditSummary'])).toBeUndefined();
+      expect(hydratedQueryData(page, ['creditDeductions'])).toBeUndefined();
       expect(hydratedQueryData(page, ['purchaseHistory', 0])).toBeUndefined();
       expect(hydratedQueryData(page, ['creditGrants'])).toBeUndefined();
       expect(hydratedQueryData(page, ['policy'])).toBeUndefined();

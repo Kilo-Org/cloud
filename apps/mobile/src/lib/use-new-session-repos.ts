@@ -30,6 +30,7 @@ import {
   openAuthorizationAndWaitForReturn,
   reportLateLaunchFailure,
 } from '@/lib/pr-review/connect-gate-platform';
+import { toRepositoryLookupKey } from '@/lib/repo-key';
 import { classifyProviderErrorCode } from '@/lib/code-reviewer-status';
 import { useGitHubReposRefresh } from '@/lib/use-github-repos-refresh';
 import { shouldToastRepositoryRefreshFailure } from '@/lib/use-github-repos-refresh-helpers';
@@ -211,16 +212,16 @@ export function useNewSessionRepos({
       return [];
     }
     const unified = [...githubRepositories, ...gitlabRepositories, ...bitbucketRepositories];
-    const byKey = new Map(unified.map(repo => [repoKey(repo), repo]));
+    const byKey = new Map(unified.map(repo => [toRepositoryLookupKey(repo), repo]));
     const seen = new Set<string>();
     const result: NewSessionRepository[] = [];
     for (const recent of recentList) {
       const platform = detectRepositoryPlatform(recent.gitUrl);
       const fullName = formatGitUrlProject(recent.gitUrl);
       const match =
-        platform && fullName ? byKey.get(`${platform}/${fullName.toLowerCase()}`) : undefined;
+        platform && fullName ? byKey.get(toRepositoryLookupKey({ platform, fullName })) : undefined;
       if (match) {
-        const key = repoKey(match);
+        const key = toRepositoryLookupKey(match);
         if (!seen.has(key)) {
           seen.add(key);
           result.push(match);
@@ -506,10 +507,6 @@ export function useNewSessionRepos({
     connectingProvider,
     refreshReposForceFresh,
   };
-}
-
-function repoKey(repository: NewSessionRepository): string {
-  return `${repository.platform}/${repository.fullName.toLowerCase()}`;
 }
 
 // ── Branches of the selected repository ──────────────────────────────

@@ -7,11 +7,12 @@ import {
   isLatestMutationGeneration,
   nextMutationGeneration,
 } from '@/lib/hooks/mutation-generations';
-import { trackSecurityAgentCommand } from '@/lib/hooks/use-security-agent-commands';
+import {
+  invalidateSecurityQueryScopes,
+  trackSecurityAgentCommand,
+} from '@/lib/hooks/use-security-agent-commands';
 import { useHoistedOperationKey } from '@/lib/operation-key';
 import { useMutationOutbox } from '@/lib/persist/use-mutation-outbox';
-import { reconcileFirstPage } from '@/lib/query/infinite-retention';
-import { scheduleCacheMaintenance } from '@/lib/query/schedule-cache-maintenance';
 import {
   type FlattenedSecurityAgentConfig,
   type SecurityAgentConfig,
@@ -151,32 +152,11 @@ export function useSaveSecurityAgentConfig(
       }
     },
     onSettled: async () => {
-      if (isPersonalSecurityScope(scope)) {
-        await Promise.all([
-          queryClient.invalidateQueries({ queryKey: configQueryKey }),
-          queryClient.invalidateQueries({
-            queryKey: trpc.securityAgent.getDashboardStats.queryKey(),
-          }),
-        ]);
-        scheduleCacheMaintenance(() => {
-          void reconcileFirstPage(queryClient, trpc.securityAgent.listFindings.queryKey());
-        });
-        return;
-      }
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: configQueryKey }),
-        queryClient.invalidateQueries({
-          queryKey: trpc.organizations.securityAgent.getDashboardStats.queryKey({
-            organizationId: scope,
-          }),
-        }),
-      ]);
-      scheduleCacheMaintenance(() => {
-        void reconcileFirstPage(
-          queryClient,
-          trpc.organizations.securityAgent.listFindings.queryKey({ organizationId: scope })
-        );
-      });
+      await invalidateSecurityQueryScopes(
+        { trpc, queryClient, deferFindingsReconcile: true },
+        scope,
+        ['config', 'dashboardStats', 'findings']
+      );
     },
     // Serialize a save against a toggle on the same config so the network
     // calls land in order; the generation guard above orders the rollbacks.
@@ -245,30 +225,10 @@ export function useSetSecurityAgentEnabled(scope: string) {
       }
     },
     onSettled: async () => {
-      if (isPersonalSecurityScope(scope)) {
-        await Promise.all([
-          queryClient.invalidateQueries({
-            queryKey: trpc.securityAgent.getPermissionStatus.queryKey(),
-          }),
-          queryClient.invalidateQueries({ queryKey: configQueryKey }),
-          queryClient.invalidateQueries({
-            queryKey: trpc.securityAgent.getRepositories.queryKey(),
-          }),
-        ]);
-        return;
-      }
-      await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: trpc.organizations.securityAgent.getPermissionStatus.queryKey({
-            organizationId: scope,
-          }),
-        }),
-        queryClient.invalidateQueries({ queryKey: configQueryKey }),
-        queryClient.invalidateQueries({
-          queryKey: trpc.organizations.securityAgent.getRepositories.queryKey({
-            organizationId: scope,
-          }),
-        }),
+      await invalidateSecurityQueryScopes({ trpc, queryClient }, scope, [
+        'permissionStatus',
+        'config',
+        'repositories',
       ]);
     },
     // Serialize a toggle against a save on the same config so the network

@@ -94,7 +94,7 @@ export function PrConversationCommentComposer({
   // restored while the user id is unknown.
   const { userId, isLoading: isIdentityLoading } = useCurrentUserId();
   const baseDraftKey = prConversationCommentDraftKey(owner, repo, number);
-  const commentDraftKey = prRef ? providerPrScopedKey(prRef, baseDraftKey) : baseDraftKey;
+  const commentDraftKey = providerPrScopedKey(prRef, baseDraftKey);
   const draft = useFencedDraftLoad({ userId, isIdentityLoading, entityKey: commentDraftKey });
   useDraftFlushOnBackground(userId, commentDraftKey, true);
 

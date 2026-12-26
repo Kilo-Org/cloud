@@ -9,6 +9,7 @@ import { SshPromptSheet } from './ssh-prompt-sheet';
 const state = vi.hoisted(() => ({
   session: null as SshSession | null,
   submitPrompts: vi.fn(),
+  isStackRoot: false,
 }));
 
 vi.mock('expo-router', () => ({
@@ -28,7 +29,10 @@ vi.mock('@/lib/navigation/navigation-context', async () => {
   const { createContext } = await import('react');
   return { NavigationContext: createContext(undefined) };
 });
-vi.mock('@/lib/navigation/route-focus', () => ({ useRouteFocused: () => true }));
+vi.mock('@/lib/navigation/route-focus', () => ({
+  useRouteFocused: () => true,
+  useRouteIsStackRoot: () => state.isStackRoot,
+}));
 vi.mock('@/lib/navigation/stack-safe-replace', () => ({
   useStackSafeReplace: () => ({ replace: vi.fn() }),
 }));
@@ -107,6 +111,7 @@ function textOf(node: ReactTestRenderer['root']): string {
 beforeEach(() => {
   vi.clearAllMocks();
   state.session = promptSession({});
+  state.isStackRoot = false;
   mounted = undefined;
 });
 
@@ -158,5 +163,20 @@ describe('SshPromptSheet keyboard-interactive rounds', () => {
     });
 
     expect(state.submitPrompts).toHaveBeenCalledWith('session', ['correct-answer']);
+  });
+
+  it('settles a pushed prompt sheet at the bottom form-sheet inset', () => {
+    const screen = mount();
+
+    const header = screen.root.findByType('SheetHeader' as never);
+    expect(header.props.topInset).toBe('bottom-form-sheet');
+  });
+
+  it('reserves the Android window-top inset when the prompt sheet is the stack root', () => {
+    state.isStackRoot = true;
+    const screen = mount();
+
+    const header = screen.root.findByType('SheetHeader' as never);
+    expect(header.props.topInset).toBe('android-window-top');
   });
 });

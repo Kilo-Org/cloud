@@ -1,3 +1,4 @@
+import { getInvoiceStatusTone, type InvoiceStatusTone } from '@kilocode/app-shared/commerce';
 import type { BillingHistoryEntry } from '@/lib/subscriptions/subscription-center';
 import {
   Table,
@@ -148,18 +149,16 @@ export function BillingHistoryTable({
   );
 }
 
+const STATUS_TONE_CLASSES = {
+  success: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400',
+  warning: 'border-amber-500/30 bg-amber-500/10 text-amber-400',
+  danger: 'border-destructive/30 bg-destructive/10 text-destructive',
+  neutral: 'border-muted-foreground/30 bg-muted/20 text-muted-foreground',
+} satisfies Record<InvoiceStatusTone, string>;
+
 function InvoiceStatusBadge({ status }: { status: string }) {
   const label = status.replace(/_/g, ' ');
-  const colorClass =
-    status === 'paid'
-      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'
-      : status === 'open'
-        ? 'border-amber-500/30 bg-amber-500/10 text-amber-400'
-        : status === 'draft'
-          ? 'border-muted-foreground/30 bg-muted/20 text-muted-foreground'
-          : status === 'void' || status === 'uncollectible'
-            ? 'border-destructive/30 bg-destructive/10 text-destructive'
-            : 'border-muted-foreground/30 bg-muted/20 text-muted-foreground';
+  const colorClass = STATUS_TONE_CLASSES[getInvoiceStatusTone(status)];
 
   return (
     <Badge variant="outline" className={cn('capitalize', colorClass)}>

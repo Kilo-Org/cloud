@@ -58,6 +58,7 @@ import {
 } from '@/lib/pr-review/diff/pr-review-file-list-state';
 import { usePrDiffListScroll } from '@/lib/pr-review/diff/use-pr-diff-list-scroll';
 import { usePrDiffListContentPadding } from '@/lib/pr-review/diff/use-pr-diff-list-content-padding';
+import { isPrReviewFileListTruncated } from '@/lib/pr-review/diff/pr-review-truncation';
 import { usePrDiffPageGate } from '@/lib/pr-review/diff/use-pr-diff-page-gate';
 import { useIsTablet } from '@/lib/hooks/use-is-tablet';
 
@@ -282,7 +283,12 @@ export function PrReviewFileList({
     );
   }
 
-  const isTruncated = query.hasNextPage || fetchToCompletion.failure !== null;
+  const isTruncated = isPrReviewFileListTruncated({
+    hasNextPage: query.hasNextPage,
+    fetchAllFailed: fetchToCompletion.failure !== null,
+    changedFiles,
+    listedCount: files.length,
+  });
   // First page still in flight: keep FlashList unmounted. A list that first
   // lays out a single loading pagination-row and later receives the real file
   // rows can measure full content height without mounting cells until scroll.

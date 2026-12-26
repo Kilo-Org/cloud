@@ -1,7 +1,7 @@
 import { Platform } from 'react-native';
 
 /** The store a device buys credit packs from. */
-type CreditStorefront = 'app_store' | 'play';
+export type CreditStorefront = 'app_store' | 'play';
 
 /**
  * The storefront this device buys from — the credit-pack flow's one platform

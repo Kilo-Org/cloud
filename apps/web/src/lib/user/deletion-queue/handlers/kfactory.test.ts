@@ -1,0 +1,430 @@
+import type { UserDeletionRequest, UserDeletionStep } from '@kilocode/db/schema';
+import {
+  UserDeletionCloudSubjectResolution,
+  UserDeletionStepKey,
+  UserDeletionStepStatus,
+  type UserDeletionTaskProgress,
+} from '@kilocode/db/schema-types';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { USER_DELETION_RESOURCE_BATCH_SIZE } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
+import { kfactoryBlobStore } from '@/lib/kfactory/blob';
+import type { KFactoryBlobStore } from '@/lib/kfactory/blob-store';
+import { openKFactoryDatabase, type KFactoryDatabase } from '@/lib/kfactory/database';
+import {
+  countKFactoryOwnerBlobRows,
+  decodeKFactoryErasureCursor,
+  encodeKFactoryErasureCursor,
+  eraseKFactoryOwnerData,
+  listKFactoryOwnerBlobBatch,
+  type KFactoryErasureBlobRow,
+  type KFactoryErasureCursor,
+} from '@/lib/kfactory/erasure';
+import type { DeletionHandlerContext } from '@/lib/user/deletion-queue/deletion-types';
+import { handleKfactoryData } from '@/lib/user/deletion-queue/handlers/kfactory';
+
+jest.mock('@kilocode/web-shared/lib/server-secret', () => ({ readServerSecret: jest.fn() }));
+jest.mock('@/lib/kfactory/blob', () => ({ kfactoryBlobStore: jest.fn() }));
+jest.mock('@/lib/kfactory/database', () => ({ openKFactoryDatabase: jest.fn() }));
+jest.mock('@/lib/kfactory/erasure', () => {
+  const actual = jest.requireActual('@/lib/kfactory/erasure');
+  return {
+    ...actual,
+    listKFactoryOwnerBlobBatch: jest.fn(),
+    countKFactoryOwnerBlobRows: jest.fn(),
+    eraseKFactoryOwnerData: jest.fn(),
+  };
+});
+
+const readServerSecretMock = jest.mocked(readServerSecret);
+const kfactoryBlobStoreMock = jest.mocked(kfactoryBlobStore);
+const openKFactoryDatabaseMock = jest.mocked(openKFactoryDatabase);
+const listBatchMock = jest.mocked(listKFactoryOwnerBlobBatch);
+const countRowsMock = jest.mocked(countKFactoryOwnerBlobRows);
+const eraseOwnerMock = jest.mocked(eraseKFactoryOwnerData);
+
+const fakeDb = {} as KFactoryDatabase;
+const poolEnd = jest.fn().mockResolvedValue(undefined);
+
+function testRow(
+  kind: KFactoryErasureBlobRow['kind'],
+  id: string,
+  createdAt: string
+): KFactoryErasureBlobRow {
+  return {
+    kind,
+    id,
+    objectKey: `${kind === 'content' ? 'content' : 'instructions'}/${id}`,
+    createdAt,
+  };
+}
+
+function testCursor(row: KFactoryErasureBlobRow): KFactoryErasureCursor {
+  return { kind: row.kind, createdAt: row.createdAt, id: row.id };
+}
+
+function createStore() {
+  const calls: string[] = [];
+  const deleteMock = jest.fn(async (key: string) => {
+    calls.push(`delete:${key}`);
+  });
+  const store: KFactoryBlobStore = {
+    put: jest.fn(async () => undefined),
+    get: jest.fn(async () => null),
+    delete: deleteMock,
+  };
+  return { store, calls, deleteMock };
+}
+
+describe('handleKfactoryData', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    readServerSecretMock.mockResolvedValue('factory');
+    openKFactoryDatabaseMock.mockReturnValue({
+      db: fakeDb as unknown as ReturnType<typeof openKFactoryDatabase>['db'],
+      pool: { end: poolEnd } as unknown as ReturnType<typeof openKFactoryDatabase>['pool'],
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('returns not_applicable for an authoritative absence without reading secrets', async () => {
+    const outcome = await handleKfactoryData({
+      request: {
+        user_id: null,
+        cloud_subject_resolution: UserDeletionCloudSubjectResolution.AuthoritativeAbsence,
+      } as UserDeletionRequest,
+      step: step({}),
+      context: handlerContext(),
+    });
+
+    expect(outcome).toEqual({ kind: 'not_applicable', errorCode: 'authoritative_absence' });
+    expect(readServerSecretMock).not.toHaveBeenCalled();
+    expect(openKFactoryDatabaseMock).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when configuration is missing and KFactory is enabled', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      FACTORY_ENABLED: 'true',
+    });
+    readServerSecretMock.mockRejectedValue(
+      Object.assign(new Error('missing secret'), { reason: 'missing' })
+    );
+    try {
+      const outcome = await handleKfactoryData({
+        request: { user_id: 'synthetic-owner' } as UserDeletionRequest,
+        step: step({}),
+        context: handlerContext(),
+      });
+
+      expect(outcome).toEqual({
+        kind: 'needs_attention',
+        errorCode: 'configuration_missing',
+        progress: {},
+      });
+      expect(openKFactoryDatabaseMock).not.toHaveBeenCalled();
+    } finally {
+      env.restore();
+    }
+  });
+
+  it('retries a transient STS secret read failure', async () => {
+    readServerSecretMock.mockRejectedValue(new Error('sts transport down'));
+
+    const outcome = await handleKfactoryData({
+      request: { user_id: 'synthetic-owner' } as UserDeletionRequest,
+      step: step({}),
+      context: handlerContext(),
+    });
+
+    expect(outcome).toEqual({
+      kind: 'retry',
+      errorCode: 'secret_read_failed',
+      httpStatusClass: 'error',
+      progress: {},
+    });
+    expect(openKFactoryDatabaseMock).not.toHaveBeenCalled();
+  });
+
+  it('returns not_applicable when missing configuration is unprovisioned outside production', async () => {
+    const env = jest.replaceProperty(process, 'env', { ...process.env });
+    delete process.env.FACTORY_ENABLED;
+    delete process.env.FACTORY_BLOB_STORE_ID;
+    delete process.env.FACTORY_DATABASE_URL;
+    delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
+    readServerSecretMock.mockResolvedValue('');
+    try {
+      const outcome = await handleKfactoryData({
+        request: { user_id: 'synthetic-owner' } as UserDeletionRequest,
+        step: step({}),
+        context: handlerContext(),
+      });
+
+      expect(outcome).toEqual({ kind: 'not_applicable' });
+      expect(openKFactoryDatabaseMock).not.toHaveBeenCalled();
+    } finally {
+      env.restore();
+    }
+  });
+
+  it('treats an unprovisioned Vercel preview as not_applicable despite NODE_ENV production', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      NODE_ENV: 'production',
+      VERCEL: '1',
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
+    });
+    delete process.env.FACTORY_ENABLED;
+    delete process.env.FACTORY_BLOB_STORE_ID;
+    delete process.env.FACTORY_DATABASE_URL;
+    readServerSecretMock.mockResolvedValue('');
+    try {
+      const outcome = await handleKfactoryData({
+        request: { user_id: 'synthetic-owner' } as UserDeletionRequest,
+        step: step({}),
+        context: handlerContext(),
+      });
+
+      expect(outcome).toEqual({ kind: 'not_applicable' });
+      expect(openKFactoryDatabaseMock).not.toHaveBeenCalled();
+    } finally {
+      env.restore();
+    }
+  });
+
+  it('deletes private blob objects before erasing owner database rows', async () => {
+    const content = testRow(
+      'content',
+      '00000000-0000-4000-8000-000000000011',
+      '2026-01-01T00:00:00.000000Z'
+    );
+    const instruction = testRow(
+      'instructions',
+      '00000000-0000-4000-8000-000000000012',
+      '2026-01-02T00:00:00.000000Z'
+    );
+    const { store, calls } = createStore();
+    kfactoryBlobStoreMock.mockResolvedValue(store);
+    listBatchMock.mockResolvedValueOnce({
+      rows: [content, instruction],
+      lastCursor: testCursor(instruction),
+    });
+    listBatchMock.mockResolvedValueOnce({ rows: [] });
+    countRowsMock.mockResolvedValue(2);
+    eraseOwnerMock.mockImplementation(async () => {
+      calls.push('erase');
+      return 2;
+    });
+
+    const outcome = await handleKfactoryData({
+      request: { user_id: 'synthetic-owner' } as UserDeletionRequest,
+      step: step({}),
+      context: handlerContext(),
+    });
+
+    expect(calls).toEqual([
+      `delete:${content.objectKey}`,
+      `delete:${instruction.objectKey}`,
+      'erase',
+    ]);
+    expect(outcome).toEqual({
+      kind: 'succeeded',
+      progress: {
+        processed_count: 2,
+        cursor: encodeKFactoryErasureCursor(testCursor(instruction)),
+      },
+    });
+    expect(poolEnd).toHaveBeenCalled();
+  });
+
+  it('retries on blob deletion failure without erasing rows or emitting synthetic canary text', async () => {
+    const canary = 'SYNTHETIC_CANARY_KFACTORY_CONTENT_DO_NOT_EMIT';
+    const row = testRow(
+      'content',
+      '00000000-0000-4000-8000-000000000021',
+      '1970-01-01T00:00:00.000000Z'
+    );
+    row.objectKey = `content/${canary}`;
+    const deleteMock = jest.fn().mockRejectedValue(new Error(`blob delete failed ${canary}`));
+    kfactoryBlobStoreMock.mockResolvedValue({
+      put: async () => undefined,
+      get: async () => null,
+      delete: deleteMock,
+    });
+    listBatchMock.mockResolvedValueOnce({ rows: [row], lastCursor: testCursor(row) });
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const consoleWarn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const consoleLog = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    const outcome = await handleKfactoryData({
+      request: { user_id: 'synthetic-owner' } as UserDeletionRequest,
+      step: step({}),
+      context: handlerContext(),
+    });
+
+    expect(outcome).toEqual({
+      kind: 'retry',
+      errorCode: 'blob_delete_failed',
+      httpStatusClass: 'error',
+      progress: {},
+    });
+    expect(eraseOwnerMock).not.toHaveBeenCalled();
+    expect(JSON.stringify(outcome)).not.toContain(canary);
+    expect(consoleError).not.toHaveBeenCalled();
+    expect(consoleWarn).not.toHaveBeenCalled();
+    expect(consoleLog).not.toHaveBeenCalled();
+    expect(poolEnd).toHaveBeenCalled();
+  });
+
+  it('stops deleting blobs between rows when the handler deadline is exhausted', async () => {
+    const first = testRow(
+      'content',
+      '00000000-0000-4000-8000-000000000032',
+      '1970-01-01T00:00:00.000000Z'
+    );
+    const second = testRow(
+      'content',
+      '00000000-0000-4000-8000-000000000033',
+      '1970-01-01T00:00:00.000000Z'
+    );
+    const { store, deleteMock } = createStore();
+    kfactoryBlobStoreMock.mockResolvedValue(store);
+    listBatchMock.mockResolvedValueOnce({
+      rows: [first, second],
+      lastCursor: testCursor(second),
+    });
+
+    let remainingCalls = 0;
+    const outcome = await handleKfactoryData({
+      request: { user_id: 'synthetic-owner' } as UserDeletionRequest,
+      step: step({}),
+      context: handlerContext(() => {
+        remainingCalls += 1;
+        return remainingCalls <= 3 ? 60_000 : 0;
+      }),
+    });
+
+    expect(deleteMock).toHaveBeenCalledTimes(1);
+    expect(deleteMock).toHaveBeenCalledWith(first.objectKey);
+    expect(eraseOwnerMock).not.toHaveBeenCalled();
+    expect(outcome).toEqual({ kind: 'continue', progress: {} });
+    expect(poolEnd).toHaveBeenCalled();
+  });
+
+  it('tracks the cursor across continue ticks and resumes blob deletion', async () => {
+    const row = testRow(
+      'content',
+      '00000000-0000-4000-8000-000000000031',
+      '1970-01-01T00:00:00.000000Z'
+    );
+    const { store } = createStore();
+    kfactoryBlobStoreMock.mockResolvedValue(store);
+    listBatchMock.mockResolvedValueOnce({ rows: [row], lastCursor: testCursor(row) });
+    listBatchMock.mockResolvedValueOnce({ rows: [] });
+    countRowsMock.mockResolvedValue(1);
+    eraseOwnerMock.mockResolvedValue(1);
+
+    let remainingCalls = 0;
+    const first = await handleKfactoryData({
+      request: { user_id: 'synthetic-owner' } as UserDeletionRequest,
+      step: step({}),
+      context: handlerContext(() => {
+        remainingCalls += 1;
+        return remainingCalls <= 3 ? 60_000 : 0;
+      }),
+    });
+
+    expect(first).toEqual({
+      kind: 'continue',
+      progress: {
+        processed_count: 1,
+        cursor: encodeKFactoryErasureCursor(testCursor(row)),
+      },
+    });
+    expect(eraseOwnerMock).not.toHaveBeenCalled();
+
+    const savedProgress = first.kind === 'continue' ? first.progress : undefined;
+    const second = await handleKfactoryData({
+      request: { user_id: 'synthetic-owner' } as UserDeletionRequest,
+      step: step(savedProgress ?? {}),
+      context: handlerContext(),
+    });
+
+    expect(listBatchMock).toHaveBeenNthCalledWith(
+      2,
+      fakeDb,
+      'synthetic-owner',
+      decodeKFactoryErasureCursor(encodeKFactoryErasureCursor(testCursor(row))),
+      USER_DELETION_RESOURCE_BATCH_SIZE
+    );
+    expect(eraseOwnerMock).toHaveBeenCalledTimes(1);
+    expect(second).toEqual({
+      kind: 'succeeded',
+      progress: {
+        processed_count: 1,
+        cursor: encodeKFactoryErasureCursor(testCursor(row)),
+      },
+    });
+  });
+
+  it('returns not_applicable when no content rows or blobs exist and erase deletes nothing', async () => {
+    listBatchMock.mockResolvedValue({ rows: [] });
+    countRowsMock.mockResolvedValue(0);
+    eraseOwnerMock.mockResolvedValue(0);
+
+    const outcome = await handleKfactoryData({
+      request: { user_id: 'synthetic-owner' } as UserDeletionRequest,
+      step: step({}),
+      context: handlerContext(),
+    });
+
+    expect(outcome).toEqual({ kind: 'not_applicable' });
+    expect(kfactoryBlobStoreMock).not.toHaveBeenCalled();
+    expect(eraseOwnerMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-scans when the final uncursored count finds an owner row missed by the cursor', async () => {
+    const row = testRow(
+      'content',
+      '00000000-0000-4000-8000-000000000041',
+      '1970-01-01T00:00:00.000000Z'
+    );
+    const { store } = createStore();
+    kfactoryBlobStoreMock.mockResolvedValue(store);
+    listBatchMock.mockResolvedValueOnce({ rows: [row], lastCursor: testCursor(row) });
+    listBatchMock.mockResolvedValue({ rows: [] });
+    countRowsMock.mockResolvedValue(2);
+
+    const outcome = await handleKfactoryData({
+      request: { user_id: 'synthetic-owner' } as UserDeletionRequest,
+      step: step({}),
+      context: handlerContext(),
+    });
+
+    expect(outcome).toEqual({ kind: 'continue', progress: { processed_count: 0 } });
+    expect(eraseOwnerMock).not.toHaveBeenCalled();
+  });
+});
+
+function step(progress_json: UserDeletionTaskProgress): UserDeletionStep {
+  return {
+    step_key: UserDeletionStepKey.KfactoryData,
+    status: UserDeletionStepStatus.Running,
+    progress_json,
+  } as UserDeletionStep;
+}
+
+function handlerContext(remainingMs: () => number = () => 60_000): DeletionHandlerContext {
+  return {
+    requestId: 'req-kfactory-data',
+    stepKey: UserDeletionStepKey.KfactoryData,
+    claimToken: 'claim',
+    deadlineAt: Date.now() + 60_000,
+    remainingMs,
+    signal: new AbortController().signal,
+  };
+}

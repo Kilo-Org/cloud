@@ -33,20 +33,27 @@ export const REVIEW_SIDES = ['LEFT', 'RIGHT'] as const;
 export const ReviewSideSchema = z.enum(REVIEW_SIDES);
 export type ReviewSide = z.infer<typeof ReviewSideSchema>;
 
-// Diff position shared by immediate comments and submitReview batches.
-export const CommentPositionSchema = z
+// Diff anchor shared by comment positions, provider inline comments, and the
+// mobile composer route parser.
+export const CommentAnchorSchema = z
   .object({
     path: z.string().min(1).max(1024),
     line: z.number().int().positive(),
     side: ReviewSideSchema,
     startLine: z.number().int().positive().optional(),
-    startSide: ReviewSideSchema.optional(),
   })
   .strict()
   .refine(value => value.startLine === undefined || value.startLine <= value.line, {
     message: 'startLine must be <= line',
     path: ['startLine'],
-  })
+  });
+export type CommentAnchor = z.infer<typeof CommentAnchorSchema>;
+
+// Diff position shared by immediate comments and submitReview batches.
+export const CommentPositionSchema = CommentAnchorSchema.extend({
+  startSide: ReviewSideSchema.optional(),
+})
+  .strict()
   // A multi-line range requires both startLine and startSide, or neither.
   .refine(value => (value.startLine === undefined) === (value.startSide === undefined), {
     message: 'startLine and startSide must be provided together',

@@ -9,6 +9,7 @@ import { renderProfileRowBody } from './new-session-profile-row';
 import { useEffectiveAgentProfile } from './use-effective-agent-profile';
 
 vi.mock('react-native', () => ({ View: 'View' }));
+vi.mock('sonner-native', () => ({ toast: {} }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/lib/trpc', () => ({

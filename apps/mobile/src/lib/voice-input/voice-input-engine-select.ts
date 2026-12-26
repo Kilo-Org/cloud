@@ -29,60 +29,69 @@ export function createSelectingVoiceInputNative(
     }
   };
 
-  /** The engine owning the current session, or null between sessions. */
-  let active: VoiceInputEngineName | null = null;
-  let engineSubscriptions: { remove(): void }[] = [];
+  /** The engine owning the current session and its listeners, or null between sessions. */
+  type EngineSession = {
+    engine: VoiceInputEngineName;
+    subscriptions: { remove(): void }[];
+  };
+  let session: EngineSession | null = null;
 
-  const closeSession = (): void => {
-    active = null;
-    for (const subscription of engineSubscriptions) {
+  const closeSession = (target?: EngineSession): void => {
+    if (!session || (target && session !== target)) {
+      return;
+    }
+    const closing = session;
+    session = null;
+    for (const subscription of closing.subscriptions) {
       subscription.remove();
     }
-    engineSubscriptions = [];
   };
 
   /** Attach to one engine for the session; events from the idle engine are dropped. */
-  const subscribeEngine = (name: VoiceInputEngineName): void => {
+  const subscribeEngine = (name: VoiceInputEngineName): EngineSession => {
     const engine = engines[name];
-    engineSubscriptions.push(
+    const next: EngineSession = { engine: name, subscriptions: [] };
+    const isActive = (): boolean => session === next;
+    next.subscriptions.push(
       engine.addListener('start', () => {
-        if (active === name) {
+        if (isActive()) {
           forward('start', null);
         }
       }),
       engine.addListener('transcribing', () => {
-        if (active === name) {
+        if (isActive()) {
           forward('transcribing', null);
         }
       }),
       engine.addListener('progress', () => {
-        if (active === name) {
+        if (isActive()) {
           forward('progress', null);
         }
       }),
       engine.addListener('result', event => {
-        if (active === name) {
+        if (isActive()) {
           forward('result', event);
         }
       }),
       engine.addListener('nomatch', () => {
-        if (active === name) {
+        if (isActive()) {
           forward('nomatch', null);
         }
       }),
       engine.addListener('error', event => {
-        if (active === name) {
+        if (isActive()) {
           forward('error', event);
         }
       }),
       engine.addListener('end', () => {
-        if (active !== name) {
+        if (!isActive()) {
           return;
         }
         forward('end', null);
-        closeSession();
+        closeSession(next);
       })
     );
+    return next;
   };
 
   return {
@@ -114,8 +123,7 @@ export function createSelectingVoiceInputNative(
     start: options => {
       closeSession();
       const name = getEngine();
-      active = name;
-      subscribeEngine(name);
+      session = subscribeEngine(name);
       try {
         engines[name].start(options);
       } catch (error) {
@@ -124,16 +132,16 @@ export function createSelectingVoiceInputNative(
       }
     },
     stop: () => {
-      if (active === null) {
+      if (!session) {
         return;
       }
-      engines[active].stop();
+      engines[session.engine].stop();
     },
     abort: () => {
-      if (active === null) {
+      if (!session) {
         return;
       }
-      engines[active].abort();
+      engines[session.engine].abort();
     },
   };
 }

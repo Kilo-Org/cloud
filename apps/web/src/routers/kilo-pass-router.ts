@@ -64,7 +64,6 @@ import {
   kilocode_users,
   kiloclaw_instances,
   kiloclaw_subscriptions,
-  microdollar_usage,
 } from '@kilocode/db/schema';
 import {
   KiloPassCadence,
@@ -104,6 +103,7 @@ import { getMonthlyPriceUsd } from '@kilocode/web-shared/lib/kilo-pass/bonus';
 import { computeKiloPassBonusCreditsUsd } from '@kilocode/web-shared/lib/kilo-pass/bonus-decision';
 import { KiloPassError } from '@/lib/kilo-pass/errors';
 import { getKiloPassPlanChangeBlockedReason } from '@/lib/kilo-pass/plan-change-eligibility';
+import { readKiloPassPeriodInferenceMicrodollars } from '@/lib/kilo-pass/admin-period-usage';
 import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
 import { computeIssueMonth } from '@kilocode/web-shared/lib/kilo-pass/issue-month';
 import { getStripeReportedEndedAtIso } from '@kilocode/web-shared/lib/kilo-pass/stripe-handlers-utils';
@@ -140,6 +140,8 @@ import { closePauseEvent } from '@kilocode/web-shared/lib/kilo-pass/pause-events
 import { abandonCollectibleInvoicesForStripeSubscription } from '@/lib/kilo-pass/abandon-collectible-invoices';
 import { getPurchasePresentationForUser } from '@/lib/kilo-pass/purchase-presentation';
 import {
+  canCancelKiloPassSubscription,
+  canResumePausedKiloPassSubscription,
   PURCHASE_CTA_ACTIONS,
   PURCHASE_PLATFORMS,
   PURCHASE_PRESENTATION_KINDS,
@@ -842,31 +844,22 @@ async function getCurrentPeriodInferenceMicrodollars(params: {
 }): Promise<number> {
   // Use primary (db) not replica: this drives the subscription-state response
   // shown immediately after usage writes, so staleness would misstate billing.
-  const result = await timedUsageQuery(
+  return timedUsageQuery(
     {
       db,
       route: 'kiloPass.getState',
       queryLabel: 'kilo_pass_period_usage',
       scope: 'user',
       period: `${params.startInclusiveIso}/${params.endExclusiveIso}`,
+      snapshot: true,
     },
     tx =>
-      tx
-        .select({
-          totalCost_mUsd: sql<unknown>`COALESCE(${sum(microdollar_usage.cost)}, 0)`,
-        })
-        .from(microdollar_usage)
-        .where(
-          and(
-            eq(microdollar_usage.kilo_user_id, params.kiloUserId),
-            isNull(microdollar_usage.organization_id),
-            sql`${microdollar_usage.created_at} >= ${params.startInclusiveIso}`,
-            sql`${microdollar_usage.created_at} < ${params.endExclusiveIso}`
-          )
-        )
+      readKiloPassPeriodInferenceMicrodollars(tx, {
+        userId: params.kiloUserId,
+        startInclusiveIso: params.startInclusiveIso,
+        endExclusiveIso: params.endExclusiveIso,
+      })
   );
-
-  return Number(result[0]?.totalCost_mUsd ?? 0);
 }
 
 /**
@@ -2604,11 +2597,7 @@ export const kiloPassRouter = createTRPCRouter({
       }
       assertStripeManagedSubscription(subscription);
 
-      const isCancellableStatus =
-        subscription.status === 'active' ||
-        subscription.status === 'paused' ||
-        subscription.status === 'past_due';
-      if (!isCancellableStatus || subscription.cancelAtPeriodEnd) {
+      if (!canCancelKiloPassSubscription(subscription)) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: 'Kilo Pass subscription is not currently active.',
@@ -2773,7 +2762,7 @@ export const kiloPassRouter = createTRPCRouter({
       }
       assertStripeManagedSubscription(subscription);
 
-      if (subscription.status !== 'paused') {
+      if (!canResumePausedKiloPassSubscription(subscription)) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: 'Subscription is not paused.',

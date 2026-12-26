@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { z } from 'zod';
 
 import { displaySafeText } from '@kilocode/app-shared/display-text';
+import { type PermissionResponse } from '@kilocode/cloud-agent-sdk';
 
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -16,7 +17,6 @@ import {
   type BlockingCardSubmissionError,
   formatBlockingCardTitle,
   getBlockingCardPresentationForKind,
-  type PermissionResponse,
 } from '@/components/agents/blocking-card-state';
 import { permissionToolLabel } from '@/components/agents/permission-tool-label';
 import { announceForA11y, requestA11yFocus } from '@/lib/a11y/announce';
@@ -34,7 +34,7 @@ type PermissionCardProps = {
   permission: string;
   patterns: string[];
   metadata?: Record<string, unknown>;
-  onRespond: (response: 'once' | 'always' | 'reject') => void;
+  onRespond: (response: PermissionResponse) => void;
   isSubmitting?: boolean;
   /**
    * Identifier for the current blocking request. Drives the on-mount
@@ -74,7 +74,7 @@ export function PermissionCard({
   const colors = useThemeColors();
   const mutedDisabledInk = useMutedDisabledInk();
   const { t } = useTranslation();
-  const [activeResponse, setActiveResponse] = useState<'once' | 'always' | 'reject' | null>(null);
+  const [activeResponse, setActiveResponse] = useState<PermissionResponse | null>(null);
 
   // Accessibility presentation is derived from the shared FSM so the
   // selection logic and CTA flags stay covered by pure-logic tests.
@@ -107,7 +107,7 @@ export function PermissionCard({
   // never offer Always Allow for them.
   const allowAlways = !isSkillShell && !isSandboxEscalation;
 
-  function handleRespond(response: 'once' | 'always' | 'reject') {
+  function handleRespond(response: PermissionResponse) {
     if (response === 'always' && !allowAlways) {
       return;
     }

@@ -11,7 +11,7 @@ const { getItemAsync, setItemAsync, deleteItemAsync } = vi.hoisted(() => ({
 }));
 vi.mock('expo-secure-store', () => ({ getItemAsync, setItemAsync, deleteItemAsync }));
 vi.mock('@sentry/react-native', () => ({ captureException: vi.fn() }));
-vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
+vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: { error: vi.fn() } }));
 
 const SERVER = { id: 'demo', url: 'https://demo.example/mcp' };
 const TOKENS = { access_token: 'access', token_type: 'Bearer' };

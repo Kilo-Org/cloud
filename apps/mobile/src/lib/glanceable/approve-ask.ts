@@ -3,7 +3,7 @@ import {
   buildOpaqueScopeKey,
   type GlanceableSessionRow,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
-import { type KiloSessionId } from '@kilocode/cloud-agent-sdk';
+import { type KiloSessionId, type PermissionResponse } from '@kilocode/cloud-agent-sdk';
 import { isNeedsInputAttentionKind } from '@kilocode/notifications';
 
 import { buildActiveSessionsTrayInput } from '@/lib/active-sessions-live';
@@ -45,9 +45,6 @@ import { readWaitingAsk, recordWaitingAsk } from './waiting-ask';
  * and has no ActivityKit. The answer body, the failure classification, and the
  * republish stay here so the two surfaces cannot disagree.
  */
-
-/** The three answers the in-app permission card sends. */
-type PermissionResponse = 'once' | 'always' | 'reject';
 
 /** What an activity surface does with the outcome of an approve attempt. */
 export type GlanceableApproveResult =

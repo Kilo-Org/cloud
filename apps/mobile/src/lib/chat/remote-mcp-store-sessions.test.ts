@@ -20,7 +20,7 @@ vi.mock('expo-secure-store', () => ({
   deleteItemAsync: vi.fn(() => Promise.resolve()),
 }));
 vi.mock('@sentry/react-native', () => ({ captureException: vi.fn() }));
-vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
+vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: { error: vi.fn() } }));
 
 const addServer = (url = 'https://alpha.example/mcp') =>
   addRemoteMcpServer({

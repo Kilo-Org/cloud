@@ -55,6 +55,7 @@ type ChatRoutingDependencies = {
   readonly fetch: FetchLike;
   readonly headers: (backend: StoredChatBackend) => Record<string, string>;
   readonly validateTransport: (baseUrl: string) => void;
+  readonly organizationId?: string;
 };
 
 /** Routing is per request, never a mutable global choice shared by open chats. */
@@ -65,6 +66,7 @@ export function routedModelClient({
   fetch,
   headers,
   validateTransport,
+  organizationId,
 }: ChatRoutingDependencies): ModelClientService {
   const clients = new Map<string, ModelClientService>();
   let knownProfiles: readonly StoredChatBackend[] | undefined = undefined;
@@ -87,7 +89,9 @@ export function routedModelClient({
           catch: cause => new ModelError({ reason: 'unsupported', cause }),
         }).pipe(
           Effect.map(target => {
-            const sent = resolvedTargetSupportsImages(target) ? request : withoutImages(request);
+            const sent = resolvedTargetSupportsImages(target, organizationId)
+              ? request
+              : withoutImages(request);
             if (target.kind === 'kilo') {
               return kilo.stream(sent);
             }

@@ -1,5 +1,6 @@
 const url = 'https://example.test/resource';
 const token = 'test-token';
+const CONTROL_TOKEN_HEADER = 'x-kilo-benchmark-control-token';
 const apiKey = 'test-key';
 const init: RequestInit = {};
 
@@ -8,6 +9,7 @@ const authorizationHeaders = (value: string) => ({ authorization: `Bearer ${valu
 export async function credentialedFetches() {
   await fetch(url, { headers: { authorization: `Bearer ${token}` } }); // reported
   await fetch(url, { headers: { 'x-api-key': apiKey } }); // reported
+  await fetch(url, { headers: { [CONTROL_TOKEN_HEADER]: token } }); // reported
   const directHeaders = { authorization: `Bearer ${token}` };
   await fetch(url, { headers: directHeaders }); // reported
   const instanceHeaders = new Headers({ authorization: `Bearer ${token}` });
@@ -44,4 +46,19 @@ export async function credentialedFetches() {
 
 export async function parameterCredentialHeaders(authHeaders: Record<string, string>) {
   await fetch(url, { headers: authHeaders }); // reported
+}
+
+export async function wrappedCredentialedFetches(
+  customFetch: typeof fetch,
+  githubFetch: typeof fetch | undefined,
+  deps: { fetch: typeof fetch },
+  cond: boolean
+) {
+  const headers = { authorization: `Bearer ${token}` };
+  await fetch(url, { headers }); // reported
+  await (fetch as typeof fetch)(url, { headers }); // reported
+  await (githubFetch ?? fetch)(url, { headers }); // reported
+  await (deps.fetch ?? globalThis.fetch)(url, { headers }); // reported
+  await (customFetch || fetch)(url, { headers }); // reported
+  await (cond ? customFetch : fetch)(url, { headers }); // reported
 }

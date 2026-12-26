@@ -40,6 +40,7 @@ import {
   UTS_SERVICE_NAME_PATTERN,
 } from '@kilocode/sts-contracts/service-names';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { z } from 'zod';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from './work-grants';
 import {
   UTS_ENDPOINTS,
@@ -3525,6 +3526,46 @@ describe('client vs server UTS access-token claim schemas', () => {
         },
       }).success
     ).toBe(false);
+  });
+
+  it('derives the secret-CRUD decision binding branches from sts-contracts', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/sts-contracts', async importOriginal => {
+      const actual = await importOriginal<typeof StsContracts>();
+      return {
+        ...actual,
+        SecretCrudDecisionBindingSchema: z.discriminatedUnion('action', [
+          z.strictObject({
+            action: z.enum(['secret_crud_approve', 'secret_crud_reject']),
+            request_id: z.string().min(1),
+            nonce: z.string().min(1),
+          }),
+          z.strictObject({
+            action: z.literal('secret_crud_execute_write'),
+            request_id: z.string().min(1),
+            value_sha256: z.string().min(1),
+          }),
+        ]),
+      };
+    });
+    try {
+      const { UtsAccessTokenClaimsSchema: tokenSchema } = await import('./token');
+      const approve = {
+        ...baseClaims,
+        aud: 'sts',
+        client_id: 'kilo-web',
+        scope: 'sts:secret-crud.approve',
+        decision_binding: {
+          action: 'secret_crud_approve',
+          request_id: 'relaxed-request-id',
+          nonce: 'n',
+        },
+      };
+      expect(tokenSchema.safeParse(approve).success).toBe(true);
+    } finally {
+      vi.doUnmock('@kilocode/sts-contracts');
+      vi.resetModules();
+    }
   });
 
   it('validates the secret_crud_write browser-mint target schema and confines its binding to sts:secret-crud', () => {

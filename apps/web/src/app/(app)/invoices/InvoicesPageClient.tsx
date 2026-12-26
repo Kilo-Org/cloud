@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { AlertCircle, Download, ExternalLink, FileText, Mail, RefreshCw } from 'lucide-react';
+import { getInvoiceStatusTone, type InvoiceStatusTone } from '@kilocode/app-shared/commerce';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import type { BadgeVariantProps } from '@/components/ui/badge-variants';
@@ -14,18 +15,15 @@ import { PageLayout } from '@/components/PageLayout';
 
 type InvoiceStatusVariant = NonNullable<BadgeVariantProps['variant']>;
 
+const STATUS_VARIANTS = {
+  success: 'new',
+  warning: 'warning',
+  danger: 'destructive',
+  neutral: 'secondary',
+} satisfies Record<InvoiceStatusTone, InvoiceStatusVariant>;
+
 function getStatusVariant(status: string): InvoiceStatusVariant {
-  switch (status.toLowerCase()) {
-    case 'paid':
-      return 'new';
-    case 'open':
-      return 'warning';
-    case 'void':
-    case 'uncollectible':
-      return 'destructive';
-    default:
-      return 'secondary';
-  }
+  return STATUS_VARIANTS[getInvoiceStatusTone(status)];
 }
 
 function formatStatusLabel(status: string): string {

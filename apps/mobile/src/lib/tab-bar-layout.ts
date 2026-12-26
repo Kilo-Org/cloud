@@ -1,7 +1,12 @@
 import { i18n } from '@/i18n';
 import { segmentsBeneathFormSheet } from '@/lib/form-sheet-routes';
 import { formatNumber } from '@/lib/format';
-import { JOINED_SCRIPT, RTL_SCRIPT } from '@/lib/script-ranges';
+import {
+  TAB_LABEL_FONT_SIZE_DP,
+  TAB_LABEL_LETTER_SPACING_PX,
+  TAB_LABEL_LINE_HEIGHT_DP,
+} from '@/lib/layout';
+import { isFallbackScriptCharacter, isFullWidthCharacter } from '@/lib/script-ranges';
 
 const TAB_BAR_BASE_HEIGHT = 50;
 const ANDROID_TAB_BAR_EXTRA_PADDING = 4;
@@ -29,19 +34,14 @@ export const TAB_LABEL_MINIMUM_FONT_SCALE = 0.75;
 const TAB_ICON_BASE_SIZE = 22;
 const TAB_ICON_MAX_SIZE = 26;
 
-// Label metrics mirrored from `TabBarLabel`
-// (`apps/mobile/src/components/ui/tab-bar-label.tsx`): `font-mono-medium text-[11px]
-// leading-[1rem] uppercase tracking-[0.2px]`. Keep these in step with that style.
-const TAB_LABEL_FONT_SIZE = 11;
-const TAB_LABEL_LETTER_SPACING = 0.2;
 /** JetBrains Mono (the `font-mono-medium` label) advances 0.6em per glyph. */
 const MONO_ADVANCE_EM = 0.6;
 /** CJK/Kana/Hangul/fullwidth glyphs render one em wide in the same stack. */
 const FULL_WIDTH_ADVANCE_EM = 1;
 /**
- * Glyphs of the scripts whose glyphs render in the system fallback font — the
- * right-to-left blocks (`RTL_SCRIPT`: Arabic and Hebrew) and the joined scripts
- * (`JOINED_SCRIPT`: the Brahmic blocks, Thai, Lao, Myanmar, Khmer) — are not
+ * Glyphs of the scripts whose glyphs render in the system fallback font
+ * (`FALLBACK_SCRIPT`: the right-to-left blocks, Arabic and Hebrew, and the
+ * joined scripts, the Brahmic blocks, Thai, Lao, Myanmar, Khmer) are not
  * drawn by the mono family (`Text` drops `font-mono*` for that copy —
  * `withoutMonoFamily`), and a proportional glyph of those scripts averages
  * roughly half an em at this size. Counting them at the mono advance inflated
@@ -52,7 +52,7 @@ const FULL_WIDTH_ADVANCE_EM = 1;
  * stray over-estimate only reserves a second line or leans on the label's tail
  * truncation, and never leaves a clipped label on screen.
  */
-const RTL_SCRIPT_ADVANCE_EM = 0.55;
+const FALLBACK_SCRIPT_ADVANCE_EM = 0.55;
 /**
  * react-navigation's vertical tab item (`tabVerticalUiKit: { padding: 5 }` in
  * `BottomTabItem`), so a tab's label box is `tabWidth - 10`.
@@ -101,7 +101,7 @@ export function getTabBarOverlayHeight({
   fontScale?: number;
   lines?: 1 | 2;
 }): number {
-  const tabContentHeight = 34 + 16 * fontScale * lines;
+  const tabContentHeight = 34 + TAB_LABEL_LINE_HEIGHT_DP * fontScale * lines;
   return (
     Math.max(TAB_BAR_BASE_HEIGHT, tabContentHeight) +
     Math.max(bottomInset, 0) +
@@ -192,34 +192,17 @@ export function shouldShowTabLabel(fontScale = 1): boolean {
 }
 
 /**
- * Characters the tab label's monospace stack draws one em wide: CJK
- * ideographs, Kana, Hangul and fullwidth forms/punctuation. A conservative
- * class — it only bounds the glyph advance, so a stray match over-estimates
- * the width and reserves a second line or leans on tail truncation rather than
- * leaving a mid-word break on screen. Ranges mirror the
- * `is-fullwidth-code-point` class.
- */
-const FULL_WIDTH_CHARACTER =
-  /[\u1100-\u115F\u2329\u232A\u2E80-\u3247\u3250-\u4DBF\u4E00-\uA4C6\uA960-\uA97C\uAC00-\uD7A3\uF900-\uFAFF\uFE10-\uFE19\uFE30-\uFE6B\uFF01-\uFF60\uFFE0-\uFFE6\u{1F200}-\u{1F251}\u{20000}-\u{3FFFD}]/u;
-
-function isFullWidthCharacter(character: string): boolean {
-  return FULL_WIDTH_CHARACTER.test(character);
-}
-
-/**
  * Advance in em of one glyph of a tab label. Full-width glyphs take one em;
  * glyphs of the scripts that render in the system fallback font (the RTL
  * scripts, Arabic and Hebrew, and the joined scripts — see
- * `RTL_SCRIPT_ADVANCE_EM`) about half an em; every other glyph the mono
+ * `FALLBACK_SCRIPT_ADVANCE_EM`) about half an em; every other glyph the mono
  * advance.
  */
 function glyphAdvanceEm(character: string): number {
   if (isFullWidthCharacter(character)) {
     return FULL_WIDTH_ADVANCE_EM;
   }
-  return RTL_SCRIPT.test(character) || JOINED_SCRIPT.test(character)
-    ? RTL_SCRIPT_ADVANCE_EM
-    : MONO_ADVANCE_EM;
+  return isFallbackScriptCharacter(character) ? FALLBACK_SCRIPT_ADVANCE_EM : MONO_ADVANCE_EM;
 }
 
 /**
@@ -238,7 +221,7 @@ export function tabLabelWidth(label: string, fontScale = 1): number {
     let lineWidth = 0;
     for (const character of line) {
       const advanceEm = glyphAdvanceEm(character);
-      lineWidth += advanceEm * TAB_LABEL_FONT_SIZE * fontScale + TAB_LABEL_LETTER_SPACING;
+      lineWidth += advanceEm * TAB_LABEL_FONT_SIZE_DP * fontScale + TAB_LABEL_LETTER_SPACING_PX;
     }
     widest = Math.max(widest, lineWidth);
   }

@@ -108,6 +108,16 @@ vi.mock('@/lib/trpc', () => ({
 }));
 
 vi.mock('@/lib/hooks/use-agent-profiles', () => ({
+  useAgentProfileList: (organizationId?: string) => ({
+    orgProfiles: [],
+    personalProfiles: organizationId === undefined ? fixture.profiles : [],
+    effectiveDefaultId: fixture.profiles.find(p => p.isDefault)?.id ?? null,
+    isLoading: false,
+    isError: false,
+    error: null,
+    isRefetching: false,
+    refetch: vi.fn(),
+  }),
   useAgentProfileAgents: (profileId: string) => ({
     data: fixture.agentsByProfile[profileId] ?? [],
     isLoading: false,
@@ -304,7 +314,7 @@ vi.mock('@/lib/hooks/use-single-push-route', () => ({
   useSinglePushRoute: () => vi.fn(),
 }));
 
-vi.mock('@/lib/hooks/use-session-model-options', () => ({
+vi.mock('@kilocode/cloud-agent-sdk/session-model-options', () => ({
   createRemoteModelOverride: () => null,
 }));
 

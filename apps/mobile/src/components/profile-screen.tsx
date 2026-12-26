@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- The profile screen composes Credits, Agents, Reviews, Organization, Linked accounts, App, Restore Purchases, and Actions; each section is a small rendered surface that mirrors the shared ConfigureRow/Text-header pattern. Splitting would re-encode the same hooks. */
+import { canManageOrganization, type OrganizationRole } from '@kilocode/app-shared/organizations';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { useQuery } from '@tanstack/react-query';
 import * as Application from 'expo-application';
@@ -62,6 +63,7 @@ import { useAuth } from '@/lib/auth/auth-context';
 import { providerLabel } from '@/lib/auth/provider-label';
 import { SESSION_SYNC_URL } from '@/lib/config';
 import { triggersListHref } from '@/lib/cloud-triggers/trigger-routes';
+import { CONSENT_ROUTE_HREF, TOUR_ROUTE_HREF } from '@/lib/gate-routes';
 import { useAfterIdle } from '@/lib/hooks/use-after-idle';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
@@ -208,13 +210,13 @@ const PROFILE_SETTINGS = {
 };
 
 /** The organization row's label and destination depend on the active scope. */
-function organizationSetting(organizationId: string | null, role: string | undefined) {
+function organizationSetting(organizationId: string | null, role: OrganizationRole | undefined) {
   if (organizationId == null) {
     return PROFILE_SETTINGS.selectOrganization;
   }
-  return role === 'member'
-    ? PROFILE_SETTINGS.viewOrganization
-    : PROFILE_SETTINGS.manageOrganization;
+  return canManageOrganization(role)
+    ? PROFILE_SETTINGS.manageOrganization
+    : PROFILE_SETTINGS.viewOrganization;
 }
 
 export function ProfileScreen({ settingsTarget: routeTarget }: SettingsTargetProps = {}) {
@@ -486,7 +488,7 @@ export function ProfileScreen({ settingsTarget: routeTarget }: SettingsTargetPro
   };
 
   const showPrivacyChoices = () => {
-    router.push('/(app)/consent?mode=review' as Href);
+    router.push(`${CONSENT_ROUTE_HREF}?mode=review` as Href);
   };
 
   // One answer per render: the section exists only where it has content, rows
@@ -705,7 +707,7 @@ export function ProfileScreen({ settingsTarget: routeTarget }: SettingsTargetPro
                     title={t(PROFILE_SETTINGS.tutorial.label)}
                     hue="sage"
                     onPress={() => {
-                      router.push('/(app)/tour' as Href);
+                      router.push(TOUR_ROUTE_HREF as Href);
                     }}
                   />
                 </SettingsTarget>

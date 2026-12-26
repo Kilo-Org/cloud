@@ -8,21 +8,29 @@ import {
   buildProfileSelectorModel,
   CLOUD_AGENT_MODES,
   COMMAND_NAME_PATTERN,
+  CONFIG_ARCHIVE_FILE_NAME,
   dedupeCustomModeOptions,
   DIRECT_CLOUD_AGENT_MODES,
   ensureSelectedCustomModeOption,
+  INSTRUCTION_NAME_PATTERN,
   INTERNAL_CLOUD_AGENT_MODES,
+  isAgentVisibleInPicker,
   isBuiltinAgentMode,
+  isProfileAgentVisibleInPicker,
   isRedundantAgentSlug,
+  resolvePinnedAgentModel,
   isReservedEnvironmentKey,
   LEGACY_AGENT_MODE_ALIASES,
   MAX_AGENT_DESCRIPTION_LENGTH,
   MAX_AGENT_NAME_LENGTH,
   MAX_AGENT_SLUG_LENGTH,
   MAX_ENVIRONMENT_KEY_LENGTH,
+  MAX_IMPORT_ENCODED_LENGTH,
+  MAX_INSTRUCTION_NAME_LENGTH,
   MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
   MAX_KILO_COMMAND_NAME_LENGTH,
   MAX_KILO_COMMAND_TEMPLATE_LENGTH,
+  MAX_MCP_ENV_OR_HEADERS,
   MAX_PROFILE_AGENTS,
   MAX_PROFILE_COMMAND_LENGTH,
   MAX_PROFILE_COMMANDS,
@@ -34,6 +42,8 @@ import {
   MAX_PROFILE_VARS,
   MAX_SESSION_ENV_VAR_VALUE_LENGTH,
   MAX_SKILL_NAME_LENGTH,
+  mcpLocalConfigInputSchema,
+  mcpServerFullInputSchema,
   mergePermissions,
   parseSkillFrontmatter,
   normalizeLegacyAgentMode,
@@ -46,7 +56,15 @@ import {
   skillCompanionFileSegments,
   type PermissionTool,
   type ProfileSelectorProfile,
+  validateInstructionName,
 } from './agent-profile';
+
+describe('config import contract', () => {
+  it('exposes the shared root config filename and encoded import budget', () => {
+    expect(CONFIG_ARCHIVE_FILE_NAME).toBe('kilo.json');
+    expect(MAX_IMPORT_ENCODED_LENGTH).toBe(8 * 1024 * 1024);
+  });
+});
 
 describe('reserved environment keys', () => {
   it('rejects every canonical runtime-owned name and prefix case-sensitively', () => {
@@ -275,6 +293,24 @@ describe('mergePermissions', () => {
   });
 });
 
+describe('instruction name contract', () => {
+  it('accepts slugs and rejects the reserved Cloud-Agent name last', () => {
+    expect(validateInstructionName('rules-2024')).toBeNull();
+    expect(INSTRUCTION_NAME_PATTERN.test('rules-2024')).toBe(true);
+    expect(validateInstructionName('cloud-agent')).toBe('reserved');
+  });
+
+  it('checks empty, too-long, bad-name, and reserved in order', () => {
+    expect(validateInstructionName('')).toBe('empty');
+    expect(validateInstructionName('a'.repeat(MAX_INSTRUCTION_NAME_LENGTH + 1))).toBe('too-long');
+    expect(validateInstructionName('Cloud Agent')).toBe('bad-name');
+    expect(validateInstructionName('cloud-agent')).toBe('reserved');
+    expect(validateInstructionName(`${'a'.repeat(MAX_INSTRUCTION_NAME_LENGTH)}-!.`)).toBe(
+      'too-long'
+    );
+  });
+});
+
 describe('agent validation bounds', () => {
   it('shares the slug pattern and server length caps', () => {
     expect(AGENT_SLUG_PATTERN.test('reviewer')).toBe(true);
@@ -406,6 +442,40 @@ describe('profile validation contract', () => {
   });
 });
 
+describe('MCP server input contract', () => {
+  it('validates local and remote MCP input within the shared bounds', () => {
+    const environment = Object.fromEntries(
+      Array.from({ length: MAX_MCP_ENV_OR_HEADERS }, (_, index) => [`KEY_${index}`, 'value'])
+    );
+    expect(
+      mcpServerFullInputSchema.safeParse({
+        type: 'local',
+        name: 'local-server',
+        config: { command: ['npx', '@example/mcp'], environment },
+      }).success
+    ).toBe(true);
+
+    const tooMany = mcpLocalConfigInputSchema.safeParse({
+      command: ['npx'],
+      environment: { ...environment, EXTRA: 'value' },
+    });
+    expect(tooMany.success).toBe(false);
+    expect(tooMany.error?.issues[0]?.message).toBe(
+      `Maximum ${MAX_MCP_ENV_OR_HEADERS} environment entries per MCP server`
+    );
+
+    const badName = mcpServerFullInputSchema.safeParse({
+      type: 'remote',
+      name: 'bad name',
+      config: { url: 'https://example.com/mcp' },
+    });
+    expect(badName.success).toBe(false);
+    expect(badName.error?.issues[0]?.message).toBe(
+      'Name must contain only letters, numbers, underscores, and dashes'
+    );
+  });
+});
+
 describe('skill frontmatter and companion contract', () => {
   it('parses +++ delimiters, trailing whitespace, and a closing delimiter at EOF', () => {
     expect(parseSkillFrontmatter('+++\nname: deploy\ndescription: Deploys\n+++')).toEqual({
@@ -507,5 +577,61 @@ describe('buildProfileSelectorModel', () => {
 
     expect(model.selectedProfile?.id).toBe('user-2');
     expect(model.selectedIsEffectiveDefault).toBe(true);
+  });
+});
+
+describe('agent picker visibility', () => {
+  const config = { disable: false, hidden: false, mode: 'primary' };
+
+  it('excludes disabled, hidden, and subagent-only agents from pickers', () => {
+    expect(isAgentVisibleInPicker({ config })).toBe(true);
+    expect(isAgentVisibleInPicker({ config: { ...config, disable: true } })).toBe(false);
+    expect(isAgentVisibleInPicker({ config: { ...config, hidden: true } })).toBe(false);
+    expect(isAgentVisibleInPicker({ config: { ...config, mode: 'subagent' } })).toBe(false);
+  });
+
+  it('additionally excludes reserved slugs only for profile agents', () => {
+    const reserved = { slug: 'code', config };
+    const custom = { slug: 'reviewer', config };
+    expect(isProfileAgentVisibleInPicker(custom)).toBe(true);
+    expect(isProfileAgentVisibleInPicker(reserved)).toBe(false);
+    expect(isAgentVisibleInPicker(reserved)).toBe(true);
+  });
+});
+
+describe('resolvePinnedAgentModel', () => {
+  it('prefers profile pins over runtime pins and trims model and variant', () => {
+    expect(
+      resolvePinnedAgentModel({
+        slug: 'locked-bot',
+        profileAgents: [
+          {
+            slug: 'locked-bot',
+            name: 'Profile Bot',
+            config: { model: '  gpt-5  ', variant: '  fast  ' },
+          },
+        ],
+        runtimeAgents: [
+          { slug: 'locked-bot', name: 'Runtime Bot', model: 'runtime-model', variant: 'slow' },
+        ],
+      })
+    ).toEqual({ model: 'gpt-5', variant: 'fast', agentName: 'Profile Bot' });
+  });
+
+  it('honors a runtime variant only when a model is pinned', () => {
+    expect(
+      resolvePinnedAgentModel({
+        slug: 'plain',
+        runtimeAgents: [{ slug: 'plain', name: 'Plain', model: '  ', variant: 'fast' }],
+      })
+    ).toEqual({ agentName: 'Plain' });
+    expect(
+      resolvePinnedAgentModel({
+        slug: 'locked-bot',
+        runtimeAgents: [
+          { slug: 'locked-bot', name: 'Runtime Bot', model: 'gpt-5', variant: ' fast ' },
+        ],
+      })
+    ).toEqual({ model: 'gpt-5', variant: 'fast', agentName: 'Runtime Bot' });
   });
 });

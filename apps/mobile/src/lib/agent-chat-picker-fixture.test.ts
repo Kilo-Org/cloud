@@ -60,7 +60,6 @@ describe('agentChatPickerFixtureRoute', () => {
       '/(app)/agent-chat/repo-picker'
     );
     const listed = slots.repo.mock.calls[0]?.[1];
-    expect(listed?.repositories).toHaveLength(6);
     expect(listed?.sections.map(section => section.key)).toEqual(['recents', 'github', 'gitlab']);
     // Each row appears once, recents included, as the composer's assembly lists them.
     const shown = listed?.sections.flatMap(section =>
@@ -74,13 +73,14 @@ describe('agentChatPickerFixtureRoute', () => {
 
     agentChatPickerFixtureRoute('/dev/repo-picker-fixture/empty');
     expect(slots.repo.mock.calls[1]?.[1]).toMatchObject({
-      repositories: [],
       sections: [],
       currentValue: '',
     });
 
     agentChatPickerFixtureRoute('/dev/repo-picker-fixture/long');
-    expect(slots.repo.mock.calls[2]?.[1].repositories).toHaveLength(40);
+    expect(slots.repo.mock.calls[2]?.[1].sections.flatMap(section => section.repos)).toHaveLength(
+      40
+    );
   });
 
   it('opens the folder sheet on the connection the link names', () => {

@@ -128,7 +128,6 @@ beforeEach(() => {
     onSelect: vi.fn<() => void>(),
   });
   repoPickerSlot.set(UNFENCED_ROUTE_KEY, {
-    repositories: [repo],
     sections: [{ key: 'github', titleKey: 'common.github', repos: [repo] }],
     // The picker keys its Bitbucket note on the scope the ROWS were loaded
     // under, not on the app's global organization selection.
@@ -166,7 +165,6 @@ describe('repository picker Bitbucket scope note', () => {
             ]
           : [{ key: 'github' as const, titleKey: 'common.github', repos: repositories }];
       repoPickerSlot.set(UNFENCED_ROUTE_KEY, {
-        repositories,
         sections,
         organizationId: 'org-1',
         currentValue: '',
@@ -416,7 +414,7 @@ describe.each([
       throw new Error('Picker bridge is missing');
     }
     modelPickerSlot.set(UNFENCED_ROUTE_KEY, { ...modelBridge, options: [] });
-    repoPickerSlot.set(UNFENCED_ROUTE_KEY, { ...repoBridge, repositories: [], sections: [] });
+    repoPickerSlot.set(UNFENCED_ROUTE_KEY, { ...repoBridge, sections: [] });
     const renderer = await mount(Component);
     expect(hosts(renderer, 'CenteredState')).toHaveLength(1);
     expect(hosts(renderer, 'FlashList')).toHaveLength(0);

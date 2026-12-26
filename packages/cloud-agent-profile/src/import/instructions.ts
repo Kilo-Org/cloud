@@ -1,8 +1,10 @@
 import {
+  INSTRUCTION_NAME_PATTERN,
   MAX_INSTRUCTION_CONTENT_LENGTH,
   MAX_INSTRUCTION_COUNT,
   MAX_INSTRUCTION_NAME_LENGTH,
   RESERVED_INSTRUCTION_NAMES,
+  validateInstructionName,
 } from '@kilocode/app-shared/agent-profile';
 import * as z from 'zod';
 import { overLimitMessage } from '../contracts/limit-copy';
@@ -28,8 +30,8 @@ export const instructionNameSchema = z
   .string()
   .min(1)
   .max(MAX_IMPORT_INSTRUCTION_NAME_LENGTH)
-  .regex(/^[a-z0-9][a-z0-9-]*$/, 'Instruction name must be a lowercase slug')
-  .refine(name => !RESERVED_INSTRUCTION_NAMES.has(name), {
+  .regex(INSTRUCTION_NAME_PATTERN, 'Instruction name must be a lowercase slug')
+  .refine(name => validateInstructionName(name) !== 'reserved', {
     message:
       'Instruction name conflicts with the Cloud-Agent-owned rules file; choose another name',
   });

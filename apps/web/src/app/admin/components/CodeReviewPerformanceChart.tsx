@@ -37,6 +37,31 @@ type CustomTooltipProps = {
   label?: string;
 };
 
+function CustomTooltip({ active, payload, label }: CustomTooltipProps) {
+  if (!active || !payload || payload.length === 0) return null;
+  const d = payload[0]?.payload;
+  if (!d) return null;
+
+  return (
+    <div className="bg-background rounded-lg border p-3 shadow-sm">
+      <p className="text-sm font-medium">{label}</p>
+      <div className="mt-2 space-y-1 text-xs">
+        <p>
+          <span className="text-muted-foreground">Avg:</span>{' '}
+          {formatCodeReviewSeconds(d.avgSeconds, { dashForZero: true })}
+          {' / '}
+          <span className="text-muted-foreground">P50:</span>{' '}
+          {formatCodeReviewSeconds(d.p50Seconds, { dashForZero: true })}
+          {' / '}
+          <span className="text-muted-foreground">P90:</span>{' '}
+          {formatCodeReviewSeconds(d.p90Seconds, { dashForZero: true })}
+        </p>
+        <p className="text-muted-foreground">Count: {d.count.toLocaleString()}</p>
+      </div>
+    </div>
+  );
+}
+
 export function CodeReviewPerformanceChart({
   data,
   retryAccountingMode = 'final_outcome',
@@ -50,31 +75,6 @@ export function CodeReviewPerformanceChart({
       label: format(parseISO(row.day), 'MM/dd'),
     }))
     .sort((a, b) => a.day.localeCompare(b.day));
-
-  const CustomTooltip = ({ active, payload, label }: CustomTooltipProps) => {
-    if (!active || !payload || payload.length === 0) return null;
-    const d = payload[0]?.payload;
-    if (!d) return null;
-
-    return (
-      <div className="bg-background rounded-lg border p-3 shadow-sm">
-        <p className="text-sm font-medium">{label}</p>
-        <div className="mt-2 space-y-1 text-xs">
-          <p>
-            <span className="text-muted-foreground">Avg:</span>{' '}
-            {formatCodeReviewSeconds(d.avgSeconds, { dashForZero: true })}
-            {' / '}
-            <span className="text-muted-foreground">P50:</span>{' '}
-            {formatCodeReviewSeconds(d.p50Seconds, { dashForZero: true })}
-            {' / '}
-            <span className="text-muted-foreground">P90:</span>{' '}
-            {formatCodeReviewSeconds(d.p90Seconds, { dashForZero: true })}
-          </p>
-          <p className="text-muted-foreground">Count: {d.count.toLocaleString()}</p>
-        </div>
-      </div>
-    );
-  };
 
   const unitLabel = getRetryAccountingUnitLabel(retryAccountingMode);
 

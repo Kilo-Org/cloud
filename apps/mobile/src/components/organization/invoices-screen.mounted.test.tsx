@@ -337,8 +337,8 @@ describe('OrganizationInvoicesScreen foreground refresh', () => {
 });
 
 describe('OrganizationInvoicesScreen status badges', () => {
-  it('gives the void status a band the row card does not already paint', async () => {
-    pageHook.entries = [{ ...INVOICE, id: 'inv-void', status: 'void' }];
+  it('gives a neutral status a band the row card does not already paint', async () => {
+    pageHook.entries = [{ ...INVOICE, id: 'inv-draft', status: 'draft' }];
 
     const { renderer } = await renderWithProviders(createElement(OrganizationInvoicesScreen));
 

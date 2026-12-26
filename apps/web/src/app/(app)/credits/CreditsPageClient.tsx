@@ -65,11 +65,17 @@ const CREDIT_GRANT_KIND_LABELS: Readonly<Record<CreditGrantReason, string>> = {
   adjustment: 'Adjustment',
 };
 
+type DeductionCursor = { createdAt: string; id: string };
+
 function CreditsPageContent() {
   const router = useRouter();
   const trpc = useTRPC();
   const searchParams = useSearchParams();
   const [historyCursor, setHistoryCursor] = useState(0);
+  const [deductionCursor, setDeductionCursor] = useState<DeductionCursor | undefined>();
+  const [deductionCursorStack, setDeductionCursorStack] = useState<
+    Array<DeductionCursor | undefined>
+  >([]);
   const [paymentPendingDismissed, setPaymentPendingDismissed] = useState(false);
 
   const transactionIdParam = searchParams.get(TOPUP_TRANSACTION_QUERY_STRING_KEY);
@@ -83,7 +89,7 @@ function CreditsPageContent() {
     error,
     refetch,
   } = useQuery(
-    trpc.user.getCreditBlocks.queryOptions(
+    trpc.user.getCreditSummary.queryOptions(
       {},
       {
         refetchInterval: shouldPollPendingPayment ? 5000 : false,
@@ -91,6 +97,19 @@ function CreditsPageContent() {
       }
     )
   );
+  const {
+    data: deductionData,
+    isLoading: isDeductionLoadingResult,
+    isPending: isDeductionPending,
+    isError: isDeductionError,
+    error: deductionError,
+    refetch: refetchDeductions,
+  } = useQuery(
+    trpc.user.getCreditDeductionHistory.queryOptions(
+      deductionCursor ? { cursor: deductionCursor } : {}
+    )
+  );
+  const isDeductionLoading = isDeductionLoadingResult || isDeductionPending;
   const {
     data: purchaseHistoryData,
     isLoading: isPurchaseHistoryLoading,
@@ -132,6 +151,20 @@ function CreditsPageContent() {
       router.push('/users/sign_in?callbackPath=/credits');
     }
   }, [error, router]);
+
+  const goToNextDeductionPage = () => {
+    const nextCursor = deductionData?.nextCursor;
+    if (!nextCursor) return;
+    setDeductionCursorStack(stack => [...stack, deductionCursor]);
+    setDeductionCursor(nextCursor);
+  };
+
+  const goToPreviousDeductionPage = () => {
+    if (deductionCursorStack.length === 0) return;
+    const previousCursor = deductionCursorStack[deductionCursorStack.length - 1];
+    setDeductionCursorStack(stack => stack.slice(0, -1));
+    setDeductionCursor(previousCursor);
+  };
 
   const dismissTopUpStatus = () => {
     setPaymentPendingDismissed(true);
@@ -280,12 +313,12 @@ function CreditsPageContent() {
   }
 
   const currentBalance = creditData.totalBalance_mUsd;
-  const nextCreditExpiry = creditData.creditBlocks.reduce<string | null>(
-    (earliestExpiry, block) => {
-      if (block.balance_mUsd <= 0 || !block.expiry_date) return earliestExpiry;
-      if (!earliestExpiry) return block.expiry_date;
-      return new Date(block.expiry_date) < new Date(earliestExpiry)
-        ? block.expiry_date
+  const nextCreditExpiry = creditData.expiringCreditGroups.reduce<string | null>(
+    (earliestExpiry, group) => {
+      if (group.balance_mUsd <= 0) return earliestExpiry;
+      if (!earliestExpiry) return group.expiry_date;
+      return new Date(group.expiry_date) < new Date(earliestExpiry)
+        ? group.expiry_date
         : earliestExpiry;
     },
     null
@@ -295,7 +328,10 @@ function CreditsPageContent() {
   // New paid credits follow the live policy; a claim shown before the policy
   // loads, or after it fails, would repeat the old non-expiration promise.
   const purchasedCreditTerms = purchasedCreditTermsText(paidCreditPolicy, isPaidCreditPolicyError);
-  const deductionGroups = buildDeductionGroups(creditData.deductions);
+  const deductionGroups = buildDeductionGroups(deductionData?.deductions ?? []);
+  const showDeductionTable =
+    !isDeductionError && (isDeductionLoading || deductionGroups.length > 0);
+  const deductionErrorRetryable = isRetryableQueryError(deductionError);
   const showPurchaseHistoryTable =
     !isPurchaseHistoryError &&
     (isPurchaseHistoryLoading || (purchaseHistoryData?.entries.length ?? 0) > 0);
@@ -715,7 +751,7 @@ function CreditsPageContent() {
             </CardDescription>
           </CardHeader>
           <CardContent className="p-0">
-            {deductionGroups.length > 0 ? (
+            {showDeductionTable && (
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[36rem]">
                   <thead>
@@ -726,14 +762,72 @@ function CreditsPageContent() {
                       <TableHeaderCell align="right">Amount</TableHeaderCell>
                     </tr>
                   </thead>
-                  <CreditsDeductionRows groups={deductionGroups} />
+                  {isDeductionLoading ? (
+                    <tbody className="divide-border divide-y">
+                      <tr>
+                        <TableCell>
+                          <Skeleton className="h-4 w-20" />
+                        </TableCell>
+                        <TableCell>
+                          <Skeleton className="h-4 w-32" />
+                        </TableCell>
+                        <TableCell>
+                          <Skeleton className="h-4 w-16" />
+                        </TableCell>
+                        <TableCell>
+                          <Skeleton className="h-4 w-16" />
+                        </TableCell>
+                      </tr>
+                    </tbody>
+                  ) : (
+                    <CreditsDeductionRows groups={deductionGroups} />
+                  )}
                 </table>
               </div>
-            ) : (
+            )}
+            {isDeductionError && (
+              <div className="flex flex-col items-center gap-3 px-6 py-8 text-center" role="alert">
+                <p className="type-body text-destructive">Could not load credit deductions.</p>
+                {deductionErrorRetryable && (
+                  <Button
+                    variant="outline"
+                    className="min-h-control-touch"
+                    onClick={() => refetchDeductions()}
+                  >
+                    Try again
+                  </Button>
+                )}
+              </div>
+            )}
+            {!isDeductionError && !isDeductionLoading && deductionGroups.length === 0 && (
               <div className="type-body text-muted-foreground px-6 py-12 text-center">
                 No credit deductions or adjustments yet.
               </div>
             )}
+            {showDeductionTable &&
+              deductionData &&
+              (deductionCursorStack.length > 0 || deductionData.nextCursor !== null) && (
+                <div className="border-border flex items-center justify-end gap-2 border-t px-6 py-3">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="min-h-control-touch sm:min-h-0"
+                    disabled={deductionCursorStack.length === 0}
+                    onClick={goToPreviousDeductionPage}
+                  >
+                    Previous
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="min-h-control-touch sm:min-h-0"
+                    disabled={deductionData.nextCursor === null}
+                    onClick={goToNextDeductionPage}
+                  >
+                    Next
+                  </Button>
+                </div>
+              )}
           </CardContent>
         </Card>
 

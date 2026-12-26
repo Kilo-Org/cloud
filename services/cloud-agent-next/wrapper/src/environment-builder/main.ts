@@ -4,10 +4,8 @@ import {
   ENVIRONMENT_BUILD_LOG_PATH,
   type EnvironmentBuildResult,
 } from '../../../src/shared/environment-build-protocol.js';
-import {
-  SETUP_COMMAND_INACTIVITY_TIMEOUT_MS,
-  createRepositoryPreparation,
-} from '../control-plane/repository-preparation.js';
+import { SETUP_COMMAND_INACTIVITY_TIMEOUT_MS } from '../../../src/shared/setup-script.js';
+import { createRepositoryPreparation } from '../control-plane/repository-preparation.js';
 import { createOwnedProcessScope } from '../control/owned-processes.js';
 import { writeWorkspaceStamp } from '../control-plane/workspace-stamp.js';
 import { git, type ProcessSpawn } from '../utils.js';

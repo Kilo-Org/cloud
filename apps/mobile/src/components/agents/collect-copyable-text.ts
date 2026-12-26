@@ -1,14 +1,8 @@
-import { type Part, type ToolPart } from '@kilocode/cloud-agent-sdk';
+import { isSnapshotProgressPart, type Part, type ToolPart } from '@kilocode/cloud-agent-sdk';
 
 import { i18n } from '@/i18n';
 
-import {
-  humanTextParts,
-  isReasoningPart,
-  isSnapshotProgressPart,
-  isTextPart,
-  isToolPart,
-} from './part-types';
+import { humanTextParts, isReasoningPart, isTextPart, isToolPart } from './part-types';
 import { toolPartInput } from './tool-part-input';
 
 type CopyableMessage = {

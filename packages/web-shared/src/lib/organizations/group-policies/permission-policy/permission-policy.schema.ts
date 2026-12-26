@@ -1,3 +1,4 @@
+import { agentPermissionActionSchema } from '@kilocode/app-shared/cloud-agent';
 import type { OrganizationGroupAgentPermissionsPolicy } from '@kilocode/db/schema-types';
 import { MAX_ORGANIZATION_GROUPS } from '@kilocode/db/schema-types';
 import * as z from 'zod';
@@ -14,7 +15,7 @@ const utf8 = new TextEncoder();
 export const utf8ByteLength = (value: string) => utf8.encode(value).length;
 export const compactJsonByteLength = (value: unknown) => utf8ByteLength(JSON.stringify(value));
 
-export const PermissionPolicyActionSchema = z.enum(['allow', 'ask', 'deny']);
+export const PermissionPolicyActionSchema = agentPermissionActionSchema;
 export const PermissionPolicyPatternSchema = z
   .string()
   .refine(

@@ -283,6 +283,8 @@ describe('draft scope and entity keys', () => {
     expect(resolvePrefillOverDraft(undefined, 'draft text')).toBe('draft text');
     expect(resolvePrefillOverDraft(null, 'draft text')).toBe('draft text');
     expect(resolvePrefillOverDraft('  ', 'draft text')).toBe('draft text');
+    expect(resolvePrefillOverDraft('\u200B', 'draft text')).toBe('draft text');
+    expect(resolvePrefillOverDraft('\u0001\u200B', 'draft text')).toBe('draft text');
     expect(resolvePrefillOverDraft(null, null)).toBeUndefined();
     expect(resolvePrefillOverDraft('', '')).toBeUndefined();
   });
@@ -292,6 +294,8 @@ describe('draft scope and entity keys', () => {
     expect(resolvePrefillOverDraft(undefined, '   ')).toBeUndefined();
     expect(resolvePrefillOverDraft(null, '\n')).toBeUndefined();
     expect(resolvePrefillOverDraft(null, ' \t\n ')).toBeUndefined();
+    expect(resolvePrefillOverDraft(null, '\u200B')).toBeUndefined();
+    expect(resolvePrefillOverDraft(undefined, '\u200B\u0001')).toBeUndefined();
     // Visible content keeps its surrounding whitespace untouched.
     expect(resolvePrefillOverDraft('  ', ' hi there \n')).toBe(' hi there \n');
   });

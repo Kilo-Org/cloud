@@ -183,9 +183,11 @@ async function fetchBoundedJson(
       signal: controller.signal,
     });
     if (response.status >= 300 && response.status < 400) {
+      void response.body?.cancel().catch(() => undefined);
       throw new Error(`OIDC fetch refused redirect HTTP ${response.status}`);
     }
     if (!response.ok) {
+      void response.body?.cancel().catch(() => undefined);
       throw new Error(`OIDC fetch failed with HTTP ${response.status}`);
     }
     const reader = response.body?.getReader() as
@@ -206,7 +208,8 @@ async function fetchBoundedJson(
       const chunk = step.value;
       total += chunk.byteLength;
       if (total > JWKS_MAX_BODY_BYTES) {
-        await reader.cancel();
+        reader.releaseLock();
+        void response.body?.cancel().catch(() => undefined);
         throw new Error('OIDC response too large');
       }
       chunks.push(chunk);
@@ -217,6 +220,8 @@ async function fetchBoundedJson(
       merged.set(chunk, offset);
       offset += chunk.byteLength;
     }
+    reader.releaseLock();
+    void response.body?.cancel().catch(() => undefined);
     return JSON.parse(new TextDecoder().decode(merged));
   } finally {
     clearTimeout(timer);

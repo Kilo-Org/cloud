@@ -4,7 +4,12 @@ import { ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
-import { skillErrorKey } from '@/components/profiles/skill-markdown';
+import {
+  skillContentErrorKey,
+  skillErrorField,
+  skillErrorKey,
+  skillNameErrorShown,
+} from '@/components/profiles/skill-markdown';
 import { SheetHeader } from '@/components/sheet-header';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { FormField } from '@/components/ui/form-field';
@@ -89,12 +94,11 @@ export function SkillFormSheet({
     'status' | 'name' | 'content'
   >();
 
-  /** The codes that belong under the name field; `no-content` is the content one. */
-  const nameErrorShown = error === 'empty' || error === 'too-long' || error === 'bad-name';
-  const nameError = nameErrorShown
-    ? t(skillErrorKey(error), { max: SKILL_NAME_MAX_LENGTH })
+  const nameError = skillNameErrorShown(error)
+    ? t(skillErrorKey(error as SkillInputError), { max: SKILL_NAME_MAX_LENGTH })
     : undefined;
-  const contentError = error === 'no-content' ? t(skillErrorKey(error)) : undefined;
+  const contentErrorKey = skillContentErrorKey(error);
+  const contentError = contentErrorKey === null ? undefined : t(contentErrorKey);
 
   // One save per Save press burst; see `instruction-form-sheet.tsx`. Its
   // pending admission closes the burst window the lagging `isSaving` leaves
@@ -121,7 +125,7 @@ export function SkillFormSheet({
     if (result.error !== null) {
       attempt.abandon();
       setError(result.error);
-      scrollToField(result.error === 'no-content' ? 'content' : 'name');
+      scrollToField(skillErrorField(result.error));
       return;
     }
     setError(null);
@@ -183,7 +187,7 @@ export function SkillFormSheet({
           onChangeText={value => {
             nameEditedRef.current = true;
             nameRef.current = value;
-            if (error !== 'no-content') {
+            if (skillNameErrorShown(error)) {
               setError(null);
             }
           }}
@@ -202,7 +206,7 @@ export function SkillFormSheet({
           containerOnLayout={fieldLayout('content')}
           onChangeText={value => {
             contentRef.current = value;
-            if (error === 'no-content' && value.trim().length > 0) {
+            if (contentErrorKey !== null && value.trim().length > 0) {
               setError(null);
             }
             if (nameEditedRef.current) {
@@ -216,7 +220,7 @@ export function SkillFormSheet({
             setPrefill(derived);
             // The field now holds a name the validator accepts, so an error the
             // last save left on the empty field no longer describes it.
-            if (error !== 'no-content') {
+            if (skillNameErrorShown(error)) {
               setError(null);
             }
           }}

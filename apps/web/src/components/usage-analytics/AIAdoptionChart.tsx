@@ -69,6 +69,67 @@ type CustomTooltipProps = {
   payload?: TooltipPayload[];
 };
 
+function CustomTooltip({ active, payload }: CustomTooltipProps) {
+  if (!active || !payload || !payload.length) return null;
+
+  const dataPoint = payload[0]?.payload;
+  const total = dataPoint?.total;
+
+  return (
+    <div
+      className="rounded-lg border border-gray-700 p-3 shadow-lg backdrop-blur-sm"
+      style={{
+        backgroundColor: 'rgba(17, 24, 39, 0.95)',
+        backdropFilter: 'blur(8px)',
+      }}
+    >
+      <p className="mb-2 text-xs font-medium text-gray-400">{dataPoint?.date}</p>
+      {total === null || total === undefined ? (
+        <p className="text-sm text-gray-100">No AI activity</p>
+      ) : (
+        <div className="space-y-1">
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-2">
+              <div
+                className="h-2 w-2 rounded-full"
+                style={{ backgroundColor: SERIES_COLORS.coverage }}
+              />
+              <span className="text-sm text-gray-100">Coverage:</span>
+            </div>
+            <span className="text-sm font-medium text-gray-100">{dataPoint?.Coverage}</span>
+          </div>
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-2">
+              <div
+                className="h-2 w-2 rounded-full"
+                style={{ backgroundColor: SERIES_COLORS.depth }}
+              />
+              <span className="text-sm text-gray-100">Depth:</span>
+            </div>
+            <span className="text-sm font-medium text-gray-100">{dataPoint?.Depth}</span>
+          </div>
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-2">
+              <div
+                className="h-2 w-2 rounded-full"
+                style={{ backgroundColor: SERIES_COLORS.frequency }}
+              />
+              <span className="text-sm text-gray-100">Frequency:</span>
+            </div>
+            <span className="text-sm font-medium text-gray-100">{dataPoint?.Frequency}</span>
+          </div>
+          <div className="mt-2 border-t border-gray-700 pt-2">
+            <div className="flex items-center justify-between gap-4">
+              <span className="text-sm font-medium text-gray-100">Total Score:</span>
+              <span className="text-sm font-bold text-gray-100">{total}%</span>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function AIAdoptionChart({
   adoption: { timeseries, weeklyTrends, userScores, isNewOrganization, isLoading, unavailable },
   organizationId,
@@ -148,68 +209,6 @@ export function AIAdoptionChart({
       total: [timestamps, last7ScoredDays.map(d => d.total)] as [number[], number[]],
     };
   }, [chartData, last7ScoredDays]);
-
-  // Custom tooltip
-  const CustomTooltip = ({ active, payload }: CustomTooltipProps) => {
-    if (!active || !payload || !payload.length) return null;
-
-    const dataPoint = payload[0]?.payload;
-    const total = dataPoint?.total;
-
-    return (
-      <div
-        className="rounded-lg border border-gray-700 p-3 shadow-lg backdrop-blur-sm"
-        style={{
-          backgroundColor: 'rgba(17, 24, 39, 0.95)',
-          backdropFilter: 'blur(8px)',
-        }}
-      >
-        <p className="mb-2 text-xs font-medium text-gray-400">{dataPoint?.date}</p>
-        {total === null || total === undefined ? (
-          <p className="text-sm text-gray-100">No AI activity</p>
-        ) : (
-          <div className="space-y-1">
-            <div className="flex items-center justify-between gap-4">
-              <div className="flex items-center gap-2">
-                <div
-                  className="h-2 w-2 rounded-full"
-                  style={{ backgroundColor: SERIES_COLORS.coverage }}
-                />
-                <span className="text-sm text-gray-100">Coverage:</span>
-              </div>
-              <span className="text-sm font-medium text-gray-100">{dataPoint?.Coverage}</span>
-            </div>
-            <div className="flex items-center justify-between gap-4">
-              <div className="flex items-center gap-2">
-                <div
-                  className="h-2 w-2 rounded-full"
-                  style={{ backgroundColor: SERIES_COLORS.depth }}
-                />
-                <span className="text-sm text-gray-100">Depth:</span>
-              </div>
-              <span className="text-sm font-medium text-gray-100">{dataPoint?.Depth}</span>
-            </div>
-            <div className="flex items-center justify-between gap-4">
-              <div className="flex items-center gap-2">
-                <div
-                  className="h-2 w-2 rounded-full"
-                  style={{ backgroundColor: SERIES_COLORS.frequency }}
-                />
-                <span className="text-sm text-gray-100">Frequency:</span>
-              </div>
-              <span className="text-sm font-medium text-gray-100">{dataPoint?.Frequency}</span>
-            </div>
-            <div className="mt-2 border-t border-gray-700 pt-2">
-              <div className="flex items-center justify-between gap-4">
-                <span className="text-sm font-medium text-gray-100">Total Score:</span>
-                <span className="text-sm font-bold text-gray-100">{total}%</span>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-    );
-  };
 
   const drawerCardProps = (metric: 'frequency' | 'depth' | 'coverage') => ({
     role: 'button',

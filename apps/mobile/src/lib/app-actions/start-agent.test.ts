@@ -20,15 +20,22 @@ const removeOutboxRow = vi.hoisted(() => vi.fn());
 const recentRepositoriesQuery = vi.hoisted(() => vi.fn());
 const getMeQuery = vi.hoisted(() => vi.fn());
 const getItemAsync = vi.hoisted(() => vi.fn());
+const setItemAsync = vi.hoisted(() => vi.fn());
+const deleteItemAsync = vi.hoisted(() => vi.fn());
 const fetchMock = vi.hoisted(() => vi.fn());
 const cryptoMock = vi.hoisted(() => ({ next: 0 }));
 
 vi.mock('@/lib/config', () => ({
   API_BASE_URL: 'https://api.example.com',
+  E2E_SECURE_STORE_FAULT_MS: 0,
   WEB_BASE_URL: 'https://api.example.com',
 }));
 
-vi.mock('expo-secure-store', () => ({ getItemAsync }));
+vi.mock('expo-secure-store', () => ({ getItemAsync, setItemAsync, deleteItemAsync }));
+
+vi.mock('@/lib/a11y/announcing-toast', () => ({
+  announcingToast: { error: vi.fn() },
+}));
 
 // One deterministic UUID per intent, so a retained key and a rotated key are
 // distinct values the assertions can name without reaching into the module.
@@ -153,6 +160,8 @@ beforeEach(() => {
   recentRepositoriesQuery.mockResolvedValue({ repositories: [] });
   getMeQuery.mockResolvedValue({ id: 'user-1' });
   getItemAsync.mockResolvedValue(null);
+  setItemAsync.mockResolvedValue(undefined);
+  deleteItemAsync.mockResolvedValue(undefined);
   listOutboxRows.mockResolvedValue([]);
   writeOutboxRow.mockResolvedValue(undefined);
   removeOutboxRow.mockResolvedValue(undefined);
@@ -275,22 +284,6 @@ describe('startAgent happy path', () => {
     expect(prepareSessionMutate).toHaveBeenCalledWith(
       expect.objectContaining({ githubRepo: 'owner/recent' })
     );
-  });
-
-  it('restores the persisted model preference', async () => {
-    getItemAsync.mockResolvedValue(
-      JSON.stringify({ personal: { model: 'anthropic/claude', variant: 'high' } })
-    );
-
-    await startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
-
-    expect(prepareSessionMutate).toHaveBeenCalledWith(
-      expect.objectContaining({ model: 'anthropic/claude', variant: 'high' })
-    );
-    // One cross-platform read: the preference key goes through the shared
-    // SecureStore entry point, which is what `expo-secure-store` backs on both
-    // iOS and Android.
-    expect(getItemAsync.mock.calls[0]?.[0]).toBe(AGENT_MODEL_PREFERENCE_KEY);
   });
 
   it('starts the user lookup while the model catalogue fetch is still pending', async () => {
@@ -700,5 +693,56 @@ describe('startAgent auth fencing', () => {
       retryable: false,
     });
     expect(removeOutboxRow).not.toHaveBeenCalled();
+  });
+});
+
+describe('startAgent canonical model preference', () => {
+  /** Fresh canonical store: the module reads disk at evaluation, so reset first. */
+  function diskPreference(raw: string): void {
+    getItemAsync.mockImplementation(async (key: string) =>
+      key === AGENT_MODEL_PREFERENCE_KEY ? raw : null
+    );
+  }
+
+  it('restores the persisted model preference through the canonical store', async () => {
+    diskPreference(JSON.stringify({ personal: { model: 'anthropic/claude', variant: 'high' } }));
+    vi.resetModules();
+    const { startAgent: freshStartAgent } = await import('./start-agent');
+
+    await freshStartAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+
+    expect(prepareSessionMutate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ model: 'anthropic/claude', variant: 'high' })
+    );
+    expect(getItemAsync.mock.calls[0]?.[0]).toBe(AGENT_MODEL_PREFERENCE_KEY);
+  });
+
+  it('uses a pending preference while disk still holds the old value', async () => {
+    diskPreference(JSON.stringify({ personal: { model: 'anthropic/claude', variant: 'low' } }));
+    vi.resetModules();
+    const { setDefaultModelForContext } = await import('@/lib/hooks/use-persisted-agent-model');
+    setDefaultModelForContext(undefined, { model: 'anthropic/claude', variant: 'high' });
+    const { startAgent: freshStartAgent } = await import('./start-agent');
+
+    await freshStartAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+
+    expect(prepareSessionMutate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ model: 'anthropic/claude', variant: 'high' })
+    );
+  });
+
+  it('ignores stale disk bytes after the canonical preference is cleared', async () => {
+    diskPreference(JSON.stringify({ personal: { model: 'anthropic/claude', variant: 'high' } }));
+    vi.resetModules();
+    const { clearAgentModelPreference } = await import('@/lib/hooks/use-persisted-agent-model');
+    clearAgentModelPreference();
+    const { startAgent: freshStartAgent } = await import('./start-agent');
+
+    await freshStartAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+
+    // Cleared preference falls back to the catalogue's auto-selected variant.
+    expect(prepareSessionMutate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ model: 'anthropic/claude', variant: 'low' })
+    );
   });
 });

@@ -1641,6 +1641,67 @@ describe('UTS staff token verification', () => {
     ).resolves.toEqual({ ok: false, kind: 'rejected' });
   });
 
+  it('rejects staff tokens with a non-canonical client id or malformed decision bindings', async () => {
+    const sources = await staffSources();
+    const approveScope = STS_SECRET_CRUD_APPROVE.scope;
+    const requestId = '00000000-0000-4000-8000-000000000000';
+
+    const wrongClient = await signToken(
+      sources.tokenSigner,
+      staffClaims({ client_id: 'kilo-cli' })
+    );
+    await expect(verify(wrongClient, sources)).resolves.toEqual({
+      ok: false,
+      kind: 'rejected',
+    });
+
+    for (const decision_binding of [
+      { action: 'secret_crud_approve', request_id: 'not-a-uuid', nonce: 'n'.repeat(43) },
+      { action: 'secret_crud_approve', request_id: requestId, nonce: 'n'.repeat(31) },
+      { action: 'secret_crud_approve', request_id: requestId, nonce: 'n'.repeat(129) },
+      { action: 'secret_crud_approve', request_id: requestId, nonce: 'n'.repeat(43), extra: true },
+    ]) {
+      const token = await signToken(
+        sources.tokenSigner,
+        staffClaims({ scope: approveScope, decision_binding })
+      );
+      await expect(verify(token, sources, approveScope)).resolves.toEqual({
+        ok: false,
+        kind: 'rejected',
+      });
+    }
+
+    for (const decision_binding of [
+      {
+        action: SECRET_CRUD_EXECUTE_WRITE_ACTION,
+        request_id: 'not-a-uuid',
+        value_sha256: 'a'.repeat(64),
+      },
+      {
+        action: SECRET_CRUD_EXECUTE_WRITE_ACTION,
+        request_id: requestId,
+        value_sha256: 'a'.repeat(63),
+      },
+      {
+        action: SECRET_CRUD_EXECUTE_WRITE_ACTION,
+        request_id: requestId,
+        value_sha256: 'A'.repeat(64),
+      },
+      {
+        action: SECRET_CRUD_EXECUTE_WRITE_ACTION,
+        request_id: requestId,
+        value_sha256: 'a'.repeat(64),
+        extra: true,
+      },
+    ]) {
+      const token = await signToken(sources.tokenSigner, staffClaims({ decision_binding }));
+      await expect(verify(token, sources)).resolves.toEqual({
+        ok: false,
+        kind: 'rejected',
+      });
+    }
+  });
+
   it.each<[string, (sources: Sources, iat: number) => void]>([
     ['a revoked session', sources => sources.feed.list.revokedSids.add('session-1')],
     [

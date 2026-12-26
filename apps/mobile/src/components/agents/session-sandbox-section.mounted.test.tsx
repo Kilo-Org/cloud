@@ -77,6 +77,7 @@ function renderSection(organizationId: string | undefined) {
       cloudAgentSessionId="workspace_session"
       organizationId={organizationId}
       startFailed={false}
+      isReadOnly={false}
     />
   );
   TestRenderer.act(() => {

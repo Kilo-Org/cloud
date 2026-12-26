@@ -1,11 +1,13 @@
+/* eslint-disable max-lines -- the routing cases share one fake Kilo client, backend fixture, and image conversation */
 import { type FetchLike, type ModelClientService, type ModelRequest } from '@kilocode/harness-sdk';
 import { Effect, Result, Schedule, Stream } from 'effect';
 import { beforeEach, expect, it, vi } from 'vitest';
 
-import { rememberModelFacts, targetSupportsTools } from './backend-capabilities';
+import { targetSupportsTools } from './backend-capabilities';
 import { IMAGE_OMITTED, routedModelClient, targetModelFacts } from './backend-routing';
 import { type StoredChatBackend } from './backend-store';
 import { backendFailureKey, backendTargetId } from './backend-target';
+import { replaceGatewayModelCatalog } from './gateway-model-catalog';
 import { type NativeAvailability, type NativeModelEvent } from './native-model-client';
 
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
@@ -71,9 +73,10 @@ vi.mock('./gguf-models', () => ({
 beforeEach(() => {
   apple.availability.mockReset().mockResolvedValue(apple.available);
   apple.generate.mockClear();
+  replaceGatewayModelCatalog(new Map());
 });
 
-function localRouter() {
+function localRouter(organizationId?: string) {
   const kilo = vi.fn<ModelClientService['stream']>(() => Stream.empty);
   const fetch = vi.fn<FetchLike>();
   const client = routedModelClient({
@@ -83,6 +86,7 @@ function localRouter() {
     fetch,
     headers: () => ({}),
     validateTransport: () => undefined,
+    organizationId,
   });
   return { client, kilo, fetch };
 }
@@ -246,14 +250,31 @@ const afterImage = (model: string): ModelRequest => ({
 });
 
 it('sends the image to a Kilo model the catalog lists as reading images', async () => {
-  rememberModelFacts([{ id: 'vendor/vision', supportsImages: true }]);
+  replaceGatewayModelCatalog(
+    new Map([
+      [undefined, [{ id: 'vendor/vision', supportsImages: true }]],
+      ['org-1', [{ id: 'vendor/vision', supportsImages: false }]],
+    ])
+  );
   const { client, kilo } = localRouter();
   await Effect.runPromise(Stream.runCollect(client.stream(afterImage('vendor/vision'))));
   expect(kilo.mock.calls[0]?.[0]).toEqual(afterImage('vendor/vision'));
+
+  const organization = localRouter('org-1');
+  await Effect.runPromise(
+    Stream.runCollect(organization.client.stream(afterImage('vendor/vision')))
+  );
+  const sent = organization.kilo.mock.calls[0]?.[0];
+  expect(sent?.prompt.messages[0]?.parts).toEqual([
+    { kind: 'text', text: IMAGE_OMITTED },
+    { kind: 'text', text: 'What is this?' },
+  ]);
 });
 
 it('tells a text-only Kilo model an image was there instead of sending it', async () => {
-  rememberModelFacts([{ id: 'vendor/vision', supportsImages: true }]);
+  replaceGatewayModelCatalog(
+    new Map([[undefined, [{ id: 'vendor/vision', supportsImages: true }]]])
+  );
   const { client, kilo } = localRouter();
   await Effect.runPromise(Stream.runCollect(client.stream(afterImage('vendor/text'))));
   const sent = kilo.mock.calls[0]?.[0];

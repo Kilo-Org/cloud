@@ -77,14 +77,13 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
 
   // The literal, not an imported constant: see the note at the top of the file.
   // eslint-disable-next-line typescript-eslint/no-inferrable-types -- replaced source literal
-  // The quiet window is a literal, because the stringified layout cannot
-  // import it; `session-live-activity.test.ts` holds it to the shared
-  // `SESSION_CARD_QUIET_AFTER_MS` export of `@kilocode/notifications`.
-  // eslint-disable-next-line typescript-eslint/no-inferrable-types -- replaced source literal alongside the copy
-  const QUIET_AFTER_MS: number = 5 * 60 * 1000;
-  // eslint-disable-next-line typescript-eslint/no-inferrable-types -- replaced source literal
   const copySource: string = '__KILO_GLANCEABLE_COPY__';
-  const COPY = JSON.parse(copySource.startsWith('{') ? copySource : '{}') as Record<string, string>;
+  type Copy = Record<string, string> & { quietAfterMs?: number };
+  const COPY = JSON.parse(copySource.startsWith('{') ? copySource : '{}') as Copy;
+  // The quiet window arrives through the baked copy, which `layout-copy.ts`
+  // sources from the shared `SESSION_CARD_QUIET_AFTER_MS`; the fallback matches
+  // it when no copy is baked.
+  const QUIET_AFTER_MS = COPY.quietAfterMs ?? 5 * 60 * 1000;
   const locale = COPY.locale ?? 'en';
   const approveTarget = COPY.approveTarget ?? 'approve';
   const digits = COPY.digits ?? '';

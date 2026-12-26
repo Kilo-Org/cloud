@@ -14,12 +14,6 @@ import {
  * reading may clear the person's draft.
  */
 
-/**
- * The sentence `agentProfiles.create` answers with when the owner already holds
- * a profile of that name. Every other create refusal names a different fault.
- */
-export const PROFILE_NAME_TAKEN_MESSAGE = 'A profile with this name already exists';
-
 /** One environment variable a save submits, as the create sends it. */
 type SaveContentVar = Readonly<{
   key: string;
@@ -146,18 +140,17 @@ export type LostSaveQuery = Readonly<{
  * panel already knew is a real clash, not a recovered write, so the caller keeps
  * the draft.
  *
- * Identity is not enough on its own: the row itself must still hold what this
- * flow submitted. `retried` is the content this save is sending now, and a
- * mismatch there leaves the collision unrecovered, because a profile the lost
- * attempt created can have been edited since and confirming the save would
- * credit the person with content the stored profile does not hold. The same
- * holds after the retry agrees with the attempt: a row edited between the lost
- * write and the refetch reports the edited counts, so the row's own var count,
- * command count and default flag must match the attempt's content too. The
- * counts come from the refetched row, because the response that would have
- * carried them is the one that was lost, and the create stores the submitted
- * list as one unit, so a count that disagrees with the attempt is that row's own
- * evidence of a change made outside this flow.
+ * Identity is not enough on its own. `retried` is the content this save is
+ * sending now; a mismatch with the lost attempt leaves the collision
+ * unrecovered, because a profile the lost attempt created can have been edited
+ * since and confirming the save would credit the person with content the stored
+ * profile does not hold. Full var values and command strings are compared only
+ * between the lost attempt and `retried`. The refetched row exposes only its
+ * description, var count, command count and default flag, so the row check
+ * covers those fields alone: any of them disagreeing with the attempt is that
+ * row's own evidence of a change made outside this flow. The counts come from
+ * the refetched row, because the response that would have carried them is the
+ * one that was lost, and the create stores the submitted list as one unit.
  */
 export function lostSaveProfile({
   data,
@@ -175,10 +168,12 @@ export function lostSaveProfile({
   if (matches.length !== 1 || only === undefined) {
     return null;
   }
-  // The row must still hold what the attempt submitted: the create stores the
-  // submitted description, counts and default flag, so any of them disagreeing
-  // with the submission is that row's own evidence of an edit made after the
-  // lost write.
+  // The row exposes only its description, counts and default flag, so those are
+  // the only submitted fields this check can compare. Full var values and
+  // command strings were already compared between the lost attempt and the
+  // retry by sameSaveContent. The create stores the submitted description,
+  // counts and default flag, so any of them disagreeing with the submission is
+  // that row's own evidence of an edit made after the lost write.
   if (
     (only.description ?? undefined) !== attempt.content.description ||
     only.varCount !== attempt.content.vars.length ||

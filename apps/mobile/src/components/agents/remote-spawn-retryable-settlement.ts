@@ -34,7 +34,7 @@ export type RetryableSettlement = {
 
 /**
  * Settle a `retryable` outcome: refetch, then ask the pure outcome mapping
- * whether the previously-selected `connectionId` survived. The spawn remaps
+ * whether the previously-selected instance survived. The spawn remaps
  * the selection to a live row, so this seeds from the fresh pre-spawn list
  * rather than the press-time one: a post-spawn refetch throw would otherwise
  * make the live id look missing and reset the selection to Cloud Agent even
@@ -43,19 +43,19 @@ export type RetryableSettlement = {
 export async function resolveRetryableSettlement({
   outcome,
   refreshFrom,
-  selectedConnectionId,
+  selectedInstance,
   refetchInstances,
 }: {
   outcome: CreateSessionOutcome;
   refreshFrom: InstancePickerInstance[];
-  selectedConnectionId: string;
+  selectedInstance: InstancePickerInstance;
   refetchInstances: UseRemoteSpawnDispatchArgs['refetchInstances'];
 }): Promise<RetryableSettlement | null> {
   const refetchedInstances = await refetchInstanceList(refetchInstances, refreshFrom);
   const action = resolveRemoteSubmitOutcome({
     outcome,
     refetchedInstances,
-    selectedConnectionId,
+    selectedInstance,
   });
   if (action.kind !== 'retryable') {
     // Defensive: a retryable outcome must produce a retryable action. If this

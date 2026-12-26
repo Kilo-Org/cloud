@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { type CatalogModel, GGUF_CATALOG } from './gguf-catalog';
-import { bytesPerParameterOf } from './hf-quant-size';
+import { bytesPerParameterOf, QUANTIZATION_TOKEN } from './hf-quant-size';
 
 const HF_ORIGIN = 'https://huggingface.co';
 const HF_LIST = `${HF_ORIGIN}/api/models`;
@@ -13,11 +13,12 @@ const SHA256 = /^[0-9a-f]{64}$/;
 /** llama.rn loads one file; a model split across files cannot run. */
 const SPLIT_FILE = /-\d{5}-of-\d{5}\.gguf$/i;
 const PROJECTOR_FILE = /mmproj/i;
-const QUANT =
-  /(?:^|[-_.])((?:UD-)?(?:I?Q\d(?:_[A-Z0-9]+)*|TQ\d_\d|MXFP4(?:_MOE)?|BF16|FP16|F16|F32))(?=[-_.]|$)/i;
+const QUANT = new RegExp(`(?:^|[-_.])(${QUANTIZATION_TOKEN})(?=[-_.]|$)`, 'i');
 /** Auxiliary weights: not a quantization of the repository's model. */
-const AUXILIARY_FILE =
-  /(?:^|\/)(?:mtp|dflash|draft|adapter|imatrix|lilicorr)[-_.]|\.imatrix\.|[-_.](?:fast)?mtp[-_.]|(?:^|[-_.])embeddings?[-_.](?:UD-)?(?:I?Q\d|TQ\d_\d|MXFP4(?:_MOE)?|BF16|F16|FP16|F32)[^/]*\.gguf$|(?:^|[-_.])embeddings?\.gguf$/i;
+const AUXILIARY_FILE = new RegExp(
+  `(?:^|\\/)(?:mtp|dflash|draft|adapter|imatrix|lilicorr)[-_.]|\\.imatrix\\.|[-_.](?:fast)?mtp[-_.]|(?:^|[-_.])embeddings?[-_.]${QUANTIZATION_TOKEN}[^/]*\\.gguf$|(?:^|[-_.])embeddings?\\.gguf$`,
+  'i'
+);
 
 const count = z.number().nonnegative().default(0);
 const entries = z.array(z.unknown());

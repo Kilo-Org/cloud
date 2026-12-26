@@ -118,6 +118,7 @@ import {
   READ_CACHE_MAX_BYTES,
   readCachedUserId,
   readCacheScope,
+  readCacheUserScopePrefix,
   recordActiveReadCacheUser,
   resetReadCacheForTests,
   restorePersistedCacheOnColdStart,
@@ -236,7 +237,9 @@ beforeEach(() => {
 
 describe('scope derivation', () => {
   it('derives one scope per user per schema version', () => {
+    expect(readCacheUserScopePrefix('u1')).toBe('cache:u1:');
     expect(readCacheScope('u1')).toBe(`cache:u1:${SCHEMA_VERSION}`);
+    expect(readCacheScope('u1')).toBe(`${readCacheUserScopePrefix('u1')}${SCHEMA_VERSION}`);
     expect(readCacheScope('u2')).not.toBe(readCacheScope('u1'));
   });
 });

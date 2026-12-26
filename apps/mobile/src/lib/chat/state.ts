@@ -139,6 +139,13 @@ const states = new Map<string, ChatState>();
 const watchers = new Map<string, Set<() => void>>();
 
 /**
+ * Which watched ids currently resolve to each session, so a change notifies
+ * only the watchers of that session rather than scanning every watcher. Moves
+ * are rare, so the index is rebuilt on a move and read on every change.
+ */
+const watchersByTarget = new Map<string, Set<string>>();
+
+/**
  * Where a chat that moved points, so a screen watching the one it left follows
  * to the one it became.
  *
@@ -155,11 +162,18 @@ const movedTo = new Map<string, string>();
  * that carried on rather than by the id the caller still holds.
  */
 export function resolveSessionId(sessionId: string): string {
-  const seen = new Set<string>();
   let current = sessionId;
+  let next = movedTo.get(current);
+  if (next === undefined) {
+    return current;
+  }
+  // Only a moved id pays for cycle detection: nearly every call reads a chat
+  // that never moved, and answer deltas make those calls frequent.
+  const seen = new Set<string>([current]);
+  current = next;
   while (!seen.has(current)) {
     seen.add(current);
-    const next = movedTo.get(current);
+    next = movedTo.get(current);
     if (next === undefined) {
       return current;
     }
@@ -168,6 +182,32 @@ export function resolveSessionId(sessionId: string): string {
   // A cycle cannot happen — a chat only ever moves onto a new session — but a
   // malformed one must not spin, so the id it came back to is the answer.
   return current;
+}
+
+function indexWatcher(sessionId: string): void {
+  const target = resolveSessionId(sessionId);
+  const watched = watchersByTarget.get(target) ?? new Set<string>();
+  watched.add(sessionId);
+  watchersByTarget.set(target, watched);
+}
+
+function unindexWatcher(sessionId: string): void {
+  const target = resolveSessionId(sessionId);
+  const watched = watchersByTarget.get(target);
+  if (watched === undefined) {
+    return;
+  }
+  watched.delete(sessionId);
+  if (watched.size === 0) {
+    watchersByTarget.delete(target);
+  }
+}
+
+function reindexWatchers(): void {
+  watchersByTarget.clear();
+  for (const sessionId of watchers.keys()) {
+    indexWatcher(sessionId);
+  }
 }
 
 /**
@@ -240,8 +280,17 @@ export const NOTHING = {
 } satisfies Omit<ChatState, 'sessionId' | 'model' | 'effort' | 'status'>;
 
 function publish(sessionId: string): void {
-  for (const watcher of watchers.get(sessionId) ?? []) {
-    watcher();
+  const target = resolveSessionId(sessionId);
+  const watched = watchersByTarget.get(target);
+  if (watched === undefined) {
+    return;
+  }
+  /* A watcher stays registered under the id it first watched, so the index
+     has to follow any chain of moves onto the chat the id resolves to now. */
+  for (const watchedId of watched) {
+    for (const watcher of watchers.get(watchedId) ?? []) {
+      watcher();
+    }
   }
 }
 
@@ -252,11 +301,6 @@ export function change(sessionId: string, into: Partial<ChatState>): void {
   const next = { ...previous, ...into };
   states.set(target, next);
   publish(target);
-  if (target !== sessionId) {
-    // A screen still watching the id the chat moved off reads the state above,
-    // so it is told even though the state now lives under the new id.
-    publish(sessionId);
-  }
   // Only when a chat starts or stops working: every word of an answer is a
   // change too, and a list that read the database once per word would read it
   // hundreds of times for one answer. Opening a chat settles to idle without
@@ -277,6 +321,9 @@ export function change(sessionId: string, into: Partial<ChatState>): void {
 export function moveState(from: string, to: string): void {
   movedTo.set(from, to);
   states.delete(from);
+  // Rebuild before publishing: the index is what tells publish which watched
+  // ids now follow the moved chat.
+  reindexWatchers();
   publish(from);
   scheduleListNotification();
 }
@@ -300,15 +347,20 @@ export function snapshotOf(sessionId: string): ChatState {
 }
 
 export function watch(sessionId: string, watcher: () => void): () => void {
-  const held = watchers.get(sessionId) ?? new Set<() => void>();
+  let held = watchers.get(sessionId);
+  if (held === undefined) {
+    held = new Set<() => void>();
+    watchers.set(sessionId, held);
+    indexWatcher(sessionId);
+  }
   held.add(watcher);
-  watchers.set(sessionId, held);
   return () => {
     held.delete(watcher);
     /* A chat that nothing watches any more holds nothing here. Without this the
        map keeps one empty set for every session a screen ever visited. */
     if (held.size === 0) {
       watchers.delete(sessionId);
+      unindexWatcher(sessionId);
     }
   };
 }
@@ -328,4 +380,7 @@ export function forgetState(sessionId: string): void {
     movedTo.delete(from);
   }
   states.delete(sessionId);
+  if (stale.length > 0) {
+    reindexWatchers();
+  }
 }

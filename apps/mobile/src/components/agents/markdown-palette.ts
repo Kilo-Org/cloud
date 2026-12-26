@@ -42,6 +42,15 @@ function withAlpha(color: string, alpha: number): string {
   return color;
 }
 
+/**
+ * The opaque page a diagram paints: the app background composited onto the
+ * card. Shared by the markdown palette and the Mermaid pie theme so their
+ * surfaces cannot drift apart.
+ */
+export function diagramSurfaceFor(colors: Pick<ThemeColors, 'background' | 'card'>): string {
+  return compositeOver(colors.background, colors.card);
+}
+
 export function getPalette(variant: MarkdownVariant, colors: ThemeColors): MarkdownPalette {
   // A diagram paints the app's page color instead of whatever bubble it sits
   // in, so its theme follows the app scheme in both variants and its nodes keep
@@ -50,7 +59,7 @@ export function getPalette(variant: MarkdownVariant, colors: ThemeColors): Markd
   // each Mermaid theme is drawn on, so node fills, edges and labels stay legible
   // in both schemes. Compositing keeps it paintable if a token ever becomes
   // translucent.
-  const diagramSurface = compositeOver(colors.background, colors.card);
+  const diagramSurface = diagramSurfaceFor(colors);
   if (variant === 'user') {
     // Agent chat user bubbles sit on accent-soft (lime); use ink-on-lime.
     const ink = colors.accentSoftForeground;

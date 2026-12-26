@@ -132,7 +132,7 @@ export function jumpOrderOf<T extends JumpNode>(nodes: readonly T[]): T[] {
 export type PreparedForward = Readonly<{
   id: string;
   hostId: string;
-  direction: 'local' | 'remote';
+  direction: SshConfigForwardDraft['direction'];
   bindHost: string;
   bindPort: number;
   destinationHost: string;

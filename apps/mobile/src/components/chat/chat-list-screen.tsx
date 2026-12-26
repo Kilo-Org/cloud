@@ -1,6 +1,6 @@
 import { FlashList } from '@shopify/flash-list';
 import { type Href, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { View } from 'react-native';
 import { toast } from 'sonner-native';
 import { useTranslation } from 'react-i18next';
@@ -16,13 +16,13 @@ import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { useAuth } from '@/lib/auth/auth-context';
 import { autoModelLabel } from '@/lib/auto-model-name';
 import { defaultChatModel } from '@/lib/chat/backend-model-options';
-import { rememberModelFacts } from '@/lib/chat/layers';
 import { type ChatSummary } from '@/lib/chat/store';
 import { newChat, useChatList, useChatPlace } from '@/lib/chat/use-chat';
 import { useChatBackends } from '@/lib/chat/backend-store';
 import { useLocalModels } from '@/lib/chat/local-models';
 import { useChatModelOptions } from '@/lib/chat/use-chat-model-options';
 import { useAvailableModels } from '@/lib/hooks/use-available-models';
+import { createGatewayOption } from '@/lib/hooks/use-session-model-options';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
 import { useEffectiveTabBarHeight } from '@/lib/tab-bar-clearance';
 import { useOrganization } from '@/lib/organization-context';
@@ -72,17 +72,8 @@ function ScopedChatListScreen() {
   } = useAvailableModels(organizationId ?? undefined);
   const backends = useChatBackends();
   const localModels = useLocalModels();
-  const gatewayOptions = useMemo(
-    () => models.map(model => ({ ...model, displayId: model.id, showGatewayMetadata: true })),
-    [models]
-  );
+  const gatewayOptions = useMemo(() => models.map(model => createGatewayOption(model)), [models]);
   const options = useChatModelOptions(gatewayOptions, backends, localModels);
-
-  // The catalog is what tells a session its context window, and a session with
-  // no window never compacts. It is handed over as it arrives.
-  useEffect(() => {
-    rememberModelFacts(models);
-  }, [models]);
 
   const {
     chats,

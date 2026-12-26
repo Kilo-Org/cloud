@@ -118,6 +118,7 @@ export const instructionVersions = kfactory.table(
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   table => [
+    index('factory_instruction_versions_owner_idx').on(table.ownerId, table.createdAt, table.id),
     check(
       'factory_instruction_key',
       sql`${table.objectKey} = 'instructions/' || ${table.id}::text`
@@ -139,6 +140,7 @@ export const contentVersions = kfactory.table(
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   table => [
+    index('factory_content_versions_owner_idx').on(table.ownerId, table.createdAt, table.id),
     check('factory_content_key', sql`${table.objectKey} = 'content/' || ${table.id}::text`),
     check('factory_content_owner', sql`length(${table.ownerId}) > 0`),
     index('factory_content_cleanup_idx')
@@ -504,6 +506,7 @@ export const documents = kfactory.table(
       .notNull()
       .references(() => tasks.id),
     unitId: text('unit_id'),
+    milestoneId: text('milestone_id'),
     name: text('name').notNull(),
     version: integer().notNull().default(1),
     currentRevisionId: uuid('current_revision_id').notNull(),
@@ -515,7 +518,10 @@ export const documents = kfactory.table(
     unique('factory_documents_identity_unique').on(table.taskId, table.id),
     uniqueIndex('factory_documents_task_name_unique')
       .on(table.taskId, table.name)
-      .where(sql`${table.unitId} is null`),
+      .where(sql`${table.unitId} is null and ${table.milestoneId} is null`),
+    uniqueIndex('factory_documents_milestone_name_unique')
+      .on(table.taskId, table.milestoneId, table.name)
+      .where(sql`${table.milestoneId} is not null`),
     uniqueIndex('factory_documents_unit_name_unique')
       .on(table.taskId, table.unitId, table.name)
       .where(sql`${table.unitId} is not null`),
@@ -531,6 +537,10 @@ export const documents = kfactory.table(
     check(
       'factory_document_unit',
       sql`${table.unitId} is null or length(${table.unitId}) between 1 and 100`
+    ),
+    check(
+      'factory_document_milestone',
+      sql`${table.milestoneId} is null or (${table.unitId} is null and length(${table.milestoneId}) between 1 and 100)`
     ),
   ]
 );

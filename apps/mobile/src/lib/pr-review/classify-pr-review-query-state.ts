@@ -9,6 +9,7 @@
 // the same decision tree. No React, no react-query, no expo modules —
 // that keeps it testable in plain Node.
 
+import { TERMS_REQUIRED_MESSAGE } from '@kilocode/app-shared/pr-review';
 import { i18n } from '@/i18n';
 import { servedAnswer } from '@/lib/query/read-failure-variant';
 import { isControlPlaneTimeout, readTrpcErrorField } from '@/lib/trpc-error';
@@ -105,6 +106,46 @@ export function classifyPrReviewQueryState(error: unknown): PrReviewQueryState {
   return { kind: 'retryable' };
 }
 
+/**
+ * Error kinds that may keep previously loaded PR data on screen when a
+ * background refetch fails. Every other kind is terminal for the current
+ * query state, even if an earlier read left data behind.
+ */
+const CACHED_DATA_RETAINED_KINDS: ReadonlySet<PrReviewQueryState['kind']> = new Set([
+  'retryable',
+  'service-unavailable',
+  'offline',
+]);
+
+export type PrReviewQueryFailure = {
+  readonly state: PrReviewQueryState;
+  /** Whether the failure may keep cached data rendered instead of an error body. */
+  readonly keepsCachedData: boolean;
+  /**
+   * Whether the failure replaces the loaded body and disables request-dependent
+   * controls (header actions, Files/Discussion tabs).
+   */
+  readonly loadFailed: boolean;
+};
+
+/**
+ * Single decision for a failed PR overview query, shared by the screen shell
+ * and the overview body so header actions, tabs, and error rendering always
+ * agree on whether cached data is retained and whether the load failed.
+ */
+export function resolvePrReviewQueryFailure(
+  error: unknown,
+  hasCachedData: boolean
+): PrReviewQueryFailure {
+  const state = classifyPrReviewQueryState(error);
+  const keepsCachedData = CACHED_DATA_RETAINED_KINDS.has(state.kind);
+  return {
+    state,
+    keepsCachedData,
+    loadFailed: !hasCachedData || !keepsCachedData,
+  };
+}
+
 type PrReviewMutationErrorState =
   | {
       /**
@@ -167,8 +208,11 @@ export function classifyPrReviewMutationError(error: unknown): PrReviewMutationE
       message: error instanceof Error ? error.message : i18n.t('prReview.operation.forbidden'),
     };
   }
-  if (code === 'PRECONDITION_FAILED' && readTrpcErrorField(error, 'message') === 'terms_required') {
-    return { kind: 'terms-required', message: 'terms_required' };
+  if (
+    code === 'PRECONDITION_FAILED' &&
+    readTrpcErrorField(error, 'message') === TERMS_REQUIRED_MESSAGE
+  ) {
+    return { kind: 'terms-required', message: TERMS_REQUIRED_MESSAGE };
   }
   if (code === 'PRECONDITION_FAILED' || code === 'UNAUTHORIZED') {
     return {

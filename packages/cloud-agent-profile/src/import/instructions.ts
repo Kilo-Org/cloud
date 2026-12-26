@@ -1,4 +1,5 @@
 import {
+  INSTRUCTION_NAME_PATTERN,
   MAX_INSTRUCTION_CONTENT_LENGTH,
   MAX_INSTRUCTION_COUNT,
   MAX_INSTRUCTION_NAME_LENGTH,
@@ -25,32 +26,15 @@ const EMPTY_NAME_PREFIX = 'instruction';
 /** Characters of a FNV-1a 32-bit digest appended to a name that lost characters. */
 const NAME_HASH_LENGTH = 8;
 
-export const instructionNameSchema = z.string().superRefine((name, ctx) => {
-  const error = validateInstructionName(name);
-  if (error === null) {
-    return;
-  }
-  if (error === 'empty') {
-    ctx.addIssue({ code: 'too_small', origin: 'string', minimum: 1, inclusive: true });
-    return;
-  }
-  if (error === 'too-long') {
-    ctx.addIssue({
-      code: 'too_big',
-      origin: 'string',
-      maximum: MAX_IMPORT_INSTRUCTION_NAME_LENGTH,
-      inclusive: true,
-    });
-    return;
-  }
-  ctx.addIssue({
-    code: 'custom',
+export const instructionNameSchema = z
+  .string()
+  .min(1)
+  .max(MAX_IMPORT_INSTRUCTION_NAME_LENGTH)
+  .regex(INSTRUCTION_NAME_PATTERN, 'Instruction name must be a lowercase slug')
+  .refine(name => validateInstructionName(name) !== 'reserved', {
     message:
-      error === 'bad-name'
-        ? 'Instruction name must be a lowercase slug'
-        : 'Instruction name conflicts with the Cloud-Agent-owned rules file; choose another name',
+      'Instruction name conflicts with the Cloud-Agent-owned rules file; choose another name',
   });
-});
 
 export const instructionImportSchema = z.object({
   name: instructionNameSchema,

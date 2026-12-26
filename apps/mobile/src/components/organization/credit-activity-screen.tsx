@@ -36,7 +36,7 @@ import { normalizeOrgQueryParam } from '@/lib/org-deep-link';
 import { ORGANIZATION_HUB_PATH } from '@/lib/organization-navigation';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { trpcErrorVariant } from '@/lib/trpc-error';
-import { cn, firstNonEmpty, parseTimestamp } from '@/lib/utils';
+import { cn, firstNonEmpty, lookup, parseTimestamp } from '@/lib/utils';
 
 // The cards carry the page gutter themselves. FlashList v2 positions every
 // cell absolutely and has no `gap` handling (2.3.2 ships zero `gap`
@@ -64,11 +64,6 @@ const CREDIT_CATEGORY_KEYS = {
   accounting_adjustment: 'organization.creditActivity.category.accounting_adjustment',
   credits_expired: 'organization.creditActivity.category.credits_expired',
 } satisfies Record<string, string>;
-
-/** Looks up a possibly-unknown key in a literal dictionary without widening its type. */
-function lookup<V>(dictionary: Readonly<Record<string, V>>, key: string): V | undefined {
-  return (dictionary as Readonly<Record<string, V | undefined>>)[key];
-}
 
 function categoryLabel(category: string): string {
   const key = lookup(CREDIT_CATEGORY_KEYS, category);

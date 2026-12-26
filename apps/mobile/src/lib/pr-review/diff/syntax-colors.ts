@@ -1,3 +1,5 @@
+import { lookup } from '@/lib/utils';
+
 // Shared runtime palette for diff syntax highlighting and markdown code
 // fences. These colors are applied as inline `style={{ color }}` values
 // because the token class (e.g. 'keyword', 'string') is only known at runtime
@@ -63,11 +65,6 @@ export type TokenScheme = 'onLight' | 'onDark';
  * No code-card surface lies near 0.5, keeping the classifier unambiguous.
  */
 const LIGHT_SURFACE_LUMINANCE = 0.5;
-
-/** Looks up a possibly-unknown key in a literal dictionary without widening its type. */
-function lookup<V>(dictionary: Readonly<Record<string, V>>, key: string): V | undefined {
-  return (dictionary as Readonly<Record<string, V | undefined>>)[key];
-}
 
 /** WCAG 2.x linearised sRGB channel. */
 function lineariseChannel(channel: number): number {

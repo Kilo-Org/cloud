@@ -31,28 +31,11 @@ class TerminalTheme : Record {
   }
 
   companion object {
-    const val DEFAULT_FOREGROUND = 0xFFD8DEE9.toInt()
-    const val DEFAULT_BACKGROUND = 0xFF101418.toInt()
-    const val DEFAULT_CURSOR = 0xFFD8DEE9.toInt()
-    const val DEFAULT_SELECTION = 0x553B82C4
+    const val DEFAULT_FOREGROUND = DefaultTerminalTheme.FOREGROUND
+    const val DEFAULT_BACKGROUND = DefaultTerminalTheme.BACKGROUND
+    const val DEFAULT_CURSOR = DefaultTerminalTheme.CURSOR
+    const val DEFAULT_SELECTION = DefaultTerminalTheme.SELECTION
 
-    val DEFAULT_ANSI = listOf(
-      0xFF1B2027.toInt(),
-      0xFFD06A6A.toInt(),
-      0xFF8FBF7F.toInt(),
-      0xFFD6B36A.toInt(),
-      0xFF6C9FD8.toInt(),
-      0xFFB48EAD.toInt(),
-      0xFF6FB6BF.toInt(),
-      0xFFC3C9D4.toInt(),
-      0xFF5A6472.toInt(),
-      0xFFE08A8A.toInt(),
-      0xFFA8D49A.toInt(),
-      0xFFE7CB88.toInt(),
-      0xFF8AB8E8.toInt(),
-      0xFFC9A6CD.toInt(),
-      0xFF8FD0D8.toInt(),
-      0xFFF0F3F7.toInt(),
-    )
+    val DEFAULT_ANSI = DefaultTerminalTheme.ANSI
   }
 }

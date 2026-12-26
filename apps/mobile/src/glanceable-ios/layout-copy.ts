@@ -8,6 +8,8 @@ import {
 import { formatPrefixedMoney } from '@/lib/format';
 import { localeOrEnglish, numberFormat } from '@/lib/intl-cache';
 
+import { GLANCEABLE_APPROVE_TARGET } from './approve-target';
+
 /**
  * Translated copy for the stringified `'widget'` layouts.
  *
@@ -72,6 +74,7 @@ export function glanceableLayoutCopy() {
     // same copy. The action copy is baked, not pushed through props: a card
     // started by a server push carries no copy at all.
     approve: i18n.t('common.approve'),
+    approveTarget: GLANCEABLE_APPROVE_TARGET,
     newAgent: i18n.t('glanceable.newAgent'),
     checked: i18n.t('glanceable.checked'),
     lastKnown: i18n.t('glanceable.lastKnown'),

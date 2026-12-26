@@ -240,6 +240,46 @@ describe('trace context propagation', () => {
     });
   });
 
+  it.each([
+    {
+      name: 'rejects asynchronously',
+      createSend: () => vi.fn().mockRejectedValue(new Error('queue')),
+    },
+    {
+      name: 'throws synchronously',
+      createSend: () =>
+        vi.fn(() => {
+          throw new Error('queue');
+        }),
+    },
+  ])('logs trace_id when the queue send $name', async ({ createSend }) => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const send = createSend();
+    const env = {
+      STS_ENVIRONMENT: 'development',
+      USAGE_INGEST_PUBLISH_SECRET: 'secret',
+      USAGE_INGEST_QUEUE: { send },
+    } as unknown as Env;
+
+    const response = await handleFetch(
+      requestWithHeaders({ traceparent: TRACEPARENT, tracestate: TRACESTATE }),
+      env
+    );
+
+    expect(response.status).toBe(503);
+    expect(send).toHaveBeenCalledTimes(1);
+    const infoLogs = parseLogs(info);
+    const warnLogs = parseLogs(warn);
+    expect(infoLogs.find(log => log.event === 'usage_ingest_enqueue_start')).toMatchObject({
+      trace_id: TRACE_ID,
+    });
+    expect(warnLogs.find(log => log.event === 'usage_ingest_enqueue')).toMatchObject({
+      outcome: 'unavailable',
+      trace_id: TRACE_ID,
+    });
+  });
+
   it('drops the whole context for a malformed traceparent', async () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => {});
     const send = vi.fn().mockResolvedValue(undefined);

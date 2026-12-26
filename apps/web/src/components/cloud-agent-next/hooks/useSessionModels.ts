@@ -131,8 +131,7 @@ export function useSessionModels(input: UseSessionModelsInput): UseSessionModels
   const gatewayModels = useOrganizationModels(
     gatewayOrganization.organizationId,
     usesGateway && gatewayOrganization.resolved,
-    selectedModel,
-    sessionIdFromParams
+    selectedModel
   );
   const catalogLoaded = gatewayOrganization.resolved && gatewayModels.hasLoadedModels;
   const gatewaySelectionAvailability = !selectedModel

@@ -213,13 +213,14 @@ function mutationLike(state: Partial<Mutation['state']>): Mutation {
 }
 
 describe('CachePersistenceMount', () => {
-  it('resolves identity, writes the hint, and subscribes one scoped persister', async () => {
+  it('resolves identity and subscribes one scoped persister without writing the hint', async () => {
     identityMock.value = { userId: 'u1', isLoading: false, isError: false };
     const renderer = mount();
     await flushMicrotasks();
 
-    // The identity hint for the next cold start was written via the fenced helper.
-    expect(secureStoreMock.setItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, 'u1');
+    // `auth-context.tsx` is the sole writer of the active user id hint from
+    // the authenticated session, so the mount never writes it from query state.
+    expect(secureStoreMock.setItemAsync).not.toHaveBeenCalled();
 
     // One mounted subscription with the allowlist-only dehydrate filters. The
     // root layout already performed the only cold-start restore, so the mount
@@ -245,36 +246,6 @@ describe('CachePersistenceMount', () => {
     act(() => {
       renderer.unmount();
     });
-  });
-
-  it('regression: a failed identity-hint write never escapes as an unhandled rejection', async () => {
-    const unhandled: unknown[] = [];
-    const onUnhandledRejection = (reason: unknown) => {
-      unhandled.push(reason);
-    };
-    process.on('unhandledRejection', onUnhandledRejection);
-
-    try {
-      identityMock.value = { userId: 'u1', isLoading: false, isError: false };
-      secureStoreMock.setItemAsync.mockRejectedValueOnce(new Error('keychain unavailable'));
-      const renderer = mount();
-      await flushMicrotasks();
-
-      // The hint write was still attempted even though SecureStore rejects.
-      expect(secureStoreMock.setItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, 'u1');
-      // Give the runtime a turn to flag an unhandled rejection if the mount
-      // ever fires the write without containing it.
-      await new Promise(resolve => {
-        setImmediate(resolve);
-      });
-      expect(unhandled).toEqual([]);
-
-      act(() => {
-        renderer.unmount();
-      });
-    } finally {
-      process.off('unhandledRejection', onUnhandledRejection);
-    }
   });
 
   it('does nothing while identity is loading', () => {
@@ -456,7 +427,6 @@ describe('CachePersistenceMount', () => {
     identityMock.value = { userId: 'u1', isLoading: false, isError: false };
     const renderer = mount();
     await flushMicrotasks();
-    secureStoreMock.setItemAsync.mockClear();
     persistQueryClientSubscribeMock.mockClear();
 
     const firstMemoryGate = Promise.withResolvers<undefined>();
@@ -470,17 +440,18 @@ describe('CachePersistenceMount', () => {
       .mockReturnValueOnce(secondDiskClearGate.promise);
 
     // First direct switch: cleanup for u1 is held open on its memory drain, so
-    // u2 must not write its identity hint or subscribe its persister yet.
+    // u2 must not subscribe its persister yet, and the mount never writes the
+    // identity hint from query state.
     identityMock.value = { userId: 'u2', isLoading: false, isError: false };
     act(() => {
       renderer.update(createElement(CachePersistenceMount));
     });
     await flushMicrotasks();
-    expect(secureStoreMock.setItemAsync).not.toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, 'u2');
+    expect(secureStoreMock.setItemAsync).not.toHaveBeenCalled();
     expect(persistQueryClientSubscribeMock).not.toHaveBeenCalled();
 
     // Switch again before cleanup settles: u2 is cancelled and must never
-    // publish its hint or persister, while the active u1 waits for both queued
+    // publish its persister, while the active u1 waits for both queued
     // cleanups. The second switch resets translation memory synchronously even
     // though its disk cleanup queues behind the held first cleanup.
     identityMock.value = { userId: 'u1', isLoading: false, isError: false };
@@ -488,7 +459,7 @@ describe('CachePersistenceMount', () => {
       renderer.update(createElement(CachePersistenceMount));
     });
     await flushMicrotasks();
-    expect(secureStoreMock.setItemAsync).not.toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, 'u2');
+    expect(secureStoreMock.setItemAsync).not.toHaveBeenCalled();
     expect(persistQueryClientSubscribeMock).not.toHaveBeenCalled();
     expect(
       toolSummaryTranslationRuntimeMock.clearToolSummaryTranslationMemoryForSignOut
@@ -518,8 +489,7 @@ describe('CachePersistenceMount', () => {
     await flushMicrotasks();
     await flushMicrotasks();
 
-    expect(secureStoreMock.setItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, 'u1');
-    expect(secureStoreMock.setItemAsync).not.toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, 'u2');
+    expect(secureStoreMock.setItemAsync).not.toHaveBeenCalled();
     expect(persistQueryClientSubscribeMock).toHaveBeenCalledTimes(1);
     expect(
       toolSummaryTranslationRuntimeMock.clearToolSummaryTranslationMemoryForSignOut
@@ -533,7 +503,6 @@ describe('CachePersistenceMount', () => {
     identityMock.value = { userId: 'u1', isLoading: false, isError: false };
     const renderer = mount();
     await flushMicrotasks();
-    secureStoreMock.setItemAsync.mockClear();
     persistQueryClientSubscribeMock.mockClear();
 
     const memoryGate = Promise.withResolvers<undefined>();
@@ -602,69 +571,11 @@ describe('CachePersistenceMount', () => {
       ],
       expect.any(Number)
     );
-    expect(secureStoreMock.setItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, 'u2');
+    expect(secureStoreMock.setItemAsync).not.toHaveBeenCalled();
     expect(persistQueryClientSubscribeMock).toHaveBeenCalledTimes(1);
     act(() => {
       renderer.unmount();
     });
-  });
-
-  it('regression: a held metadata write does not block persister subscription on mount or after cleanup', async () => {
-    const firstWriteGate = Promise.withResolvers<undefined>();
-    const cleanupGate = Promise.withResolvers<undefined>();
-    const secondWriteGate = Promise.withResolvers<undefined>();
-    let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
-    try {
-      secureStoreMock.setItemAsync.mockReturnValueOnce(firstWriteGate.promise);
-
-      // Ordinary mount: a slow or hung SecureStore hint write must not delay
-      // subscribing the read-cache persister.
-      identityMock.value = { userId: 'u1', isLoading: false, isError: false };
-      renderer = mount();
-      await flushMicrotasks();
-
-      expect(secureStoreMock.setItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, 'u1');
-      expect(persistQueryClientSubscribeMock).toHaveBeenCalledTimes(1);
-
-      // Release the first write so the per-key metadata save chain is ready for
-      // the next account's write.
-      firstWriteGate.resolve(undefined);
-      await flushMicrotasks();
-
-      // Direct switch: subscription still waits for cleanup, then subscribes
-      // immediately once cleanup settles even when the new hint write is held
-      // open.
-      toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut.mockReturnValueOnce(
-        cleanupGate.promise
-      );
-      secureStoreMock.setItemAsync.mockReturnValueOnce(secondWriteGate.promise);
-
-      identityMock.value = { userId: 'u2', isLoading: false, isError: false };
-      act(() => {
-        renderer?.update(createElement(CachePersistenceMount));
-      });
-      await flushMicrotasks();
-      expect(secureStoreMock.setItemAsync).not.toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, 'u2');
-      expect(persistQueryClientSubscribeMock).toHaveBeenCalledTimes(1);
-
-      cleanupGate.resolve(undefined);
-      await flushMicrotasks();
-      await flushMicrotasks();
-
-      expect(secureStoreMock.setItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, 'u2');
-      expect(persistQueryClientSubscribeMock).toHaveBeenCalledTimes(2);
-    } finally {
-      firstWriteGate.resolve(undefined);
-      cleanupGate.resolve(undefined);
-      secondWriteGate.resolve(undefined);
-      await flushMicrotasks();
-      if (renderer) {
-        const mounted = renderer;
-        act(() => {
-          mounted.unmount();
-        });
-      }
-    }
   });
 
   it('regression: remounting as another user clears the previous account scope and translations', async () => {
@@ -733,7 +644,6 @@ describe('CachePersistenceMount', () => {
     await restorePersistedCacheOnColdStart(queryClient);
 
     await clearCacheScopeForSignOut('user-a');
-    secureStoreMock.setItemAsync.mockClear();
     persistQueryClientSubscribeMock.mockClear();
     kvMock.clearScopePrefix.mockClear();
     kvMock.clearScope.mockClear();
@@ -759,7 +669,7 @@ describe('CachePersistenceMount', () => {
     expect(
       toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut
     ).not.toHaveBeenCalled();
-    expect(secureStoreMock.setItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, 'user-b');
+    expect(secureStoreMock.setItemAsync).not.toHaveBeenCalled();
     expect(persistQueryClientSubscribeMock).toHaveBeenCalledTimes(1);
 
     clearSpy.mockRestore();
@@ -816,7 +726,6 @@ describe('CachePersistenceMount', () => {
   it('regression: cold-start mismatch clears translations before publishing the authoritative account', async () => {
     secureStoreMock.getItemAsync.mockResolvedValue('user-a');
     await restorePersistedCacheOnColdStart(queryClient);
-    secureStoreMock.setItemAsync.mockClear();
     persistQueryClientSubscribeMock.mockClear();
 
     const gate = Promise.withResolvers<undefined>();
@@ -835,7 +744,7 @@ describe('CachePersistenceMount', () => {
     expect(
       toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut
     ).not.toHaveBeenCalled();
-    expect(secureStoreMock.setItemAsync).not.toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, 'user-b');
+    expect(secureStoreMock.setItemAsync).not.toHaveBeenCalled();
     expect(persistQueryClientSubscribeMock).not.toHaveBeenCalled();
 
     gate.resolve(undefined);
@@ -845,7 +754,7 @@ describe('CachePersistenceMount', () => {
     expect(
       toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut
     ).toHaveBeenCalledTimes(1);
-    expect(secureStoreMock.setItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, 'user-b');
+    expect(secureStoreMock.setItemAsync).not.toHaveBeenCalled();
     expect(persistQueryClientSubscribeMock).toHaveBeenCalledTimes(1);
     act(() => {
       renderer.unmount();
@@ -970,7 +879,7 @@ describe('CachePersistenceMount', () => {
     expect(
       getTranslation('part-a', 'Account A summary', 'de', TRANSLATION_MODEL.id)
     ).toBeUndefined();
-    expect(secureStoreMock.setItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, accountB);
+    expect(secureStoreMock.setItemAsync).not.toHaveBeenCalled();
     expect(persistQueryClientSubscribeMock).toHaveBeenCalledTimes(1);
     act(() => {
       renderer.unmount();
@@ -1021,7 +930,7 @@ describe('CachePersistenceMount', () => {
     expect(
       toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut
     ).not.toHaveBeenCalled();
-    expect(secureStoreMock.setItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, accountB);
+    expect(secureStoreMock.setItemAsync).not.toHaveBeenCalled();
     expect(persistQueryClientSubscribeMock).toHaveBeenCalledTimes(1);
     act(() => {
       renderer.unmount();
@@ -1047,7 +956,7 @@ describe('CachePersistenceMount', () => {
       // Ownership is still unresolved: the cleanup chain holds publication and
       // the barrier holds translation hydration.
       expect(persistQueryClientSubscribeMock).not.toHaveBeenCalled();
-      expect(secureStoreMock.setItemAsync).not.toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, 'user-b');
+      expect(secureStoreMock.setItemAsync).not.toHaveBeenCalled();
       expect(toolSummaryTranslationCacheMock.readToolSummaryTranslations).not.toHaveBeenCalled();
 
       await act(async () => {
@@ -1067,7 +976,7 @@ describe('CachePersistenceMount', () => {
         toolSummaryTranslationCacheMock.clearToolSummaryTranslationsForSignOut
       ).toHaveBeenCalledTimes(1);
       expect(toolSummaryTranslationCacheMock.readToolSummaryTranslations).toHaveBeenCalledTimes(1);
-      expect(secureStoreMock.setItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY, 'user-b');
+      expect(secureStoreMock.setItemAsync).not.toHaveBeenCalled();
       expect(persistQueryClientSubscribeMock).toHaveBeenCalledTimes(1);
       await restore;
 

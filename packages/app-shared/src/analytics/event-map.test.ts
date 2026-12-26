@@ -5,6 +5,11 @@ import { SECURITY_COMMAND_TYPES } from '@kilocode/app-shared/security-agent';
 import { ORGANIZATION_ROLES } from '@kilocode/app-shared/organizations';
 
 import {
+  KILO_PASS_CADENCES,
+  KILO_PASS_PURCHASE_KINDS,
+  KILO_PASS_TIERS,
+} from '../commerce/kilo-pass-literals';
+import {
   ANALYTICS_DENY_LIST_CARVE_OUTS,
   ANALYTICS_EVENT_SCHEMAS,
   APP_STARTUP_EVENT,
@@ -186,8 +191,15 @@ function sampleValue(schema: z.ZodType): unknown {
       return true;
     case 'number':
       return 0;
-    case 'string':
+    case 'string': {
+      // Prefer the simplest sample that satisfies constraints such as regexes.
+      for (const candidate of ['x', 'usd', 'abc', '']) {
+        if (schema.safeParse(candidate).success) {
+          return candidate;
+        }
+      }
       return 'x';
+    }
     case 'optional': {
       const inner = (schema as unknown as { _def: { innerType: z.ZodType } })._def.innerType;
       return sampleValue(inner);
@@ -663,6 +675,71 @@ describe('ux_failure and enriched purchase failure schemas', () => {
       false
     );
     expect(schema.safeParse({ duration_ms: -1 }).success).toBe(false);
+  });
+});
+
+describe('kilo_pass_purchase_completed dual-client payload contract', () => {
+  const schema = ANALYTICS_EVENT_SCHEMAS[KILO_PASS_PURCHASE_COMPLETED_EVENT];
+  const stripePayload = {
+    channel: 'stripe',
+    tier: 'tier_19',
+    cadence: 'monthly',
+    purchase_kind: 'initial',
+    amount_paid_usd: 19,
+    currency: 'usd',
+    livemode: true,
+  } as const;
+
+  it('accepts the empty mobile payload and the Stripe web payload', () => {
+    expect(schema.safeParse({}).success).toBe(true);
+    expect(schema.safeParse(stripePayload).success).toBe(true);
+    for (const tier of KILO_PASS_TIERS) {
+      expect(schema.safeParse({ ...stripePayload, tier }).success, `tier=${tier}`).toBe(true);
+    }
+    for (const cadence of KILO_PASS_CADENCES) {
+      expect(schema.safeParse({ ...stripePayload, cadence }).success, `cadence=${cadence}`).toBe(
+        true
+      );
+    }
+    for (const purchaseKind of KILO_PASS_PURCHASE_KINDS) {
+      expect(
+        schema.safeParse({ ...stripePayload, purchase_kind: purchaseKind }).success,
+        `purchase_kind=${purchaseKind}`
+      ).toBe(true);
+    }
+    expect(schema.safeParse({ ...stripePayload, amount_paid_usd: 0 }).success).toBe(true);
+  });
+
+  it('rejects mixed, partial, unknown-key, negative, non-finite, and invalid-currency payloads', () => {
+    expect(schema.safeParse({ ...stripePayload, source: 'browser' }).success).toBe(false);
+    expect(schema.safeParse({ channel: 'stripe' }).success).toBe(false);
+    expect(schema.safeParse({ ...stripePayload, unexpected_key: 'x' }).success).toBe(false);
+    expect(schema.safeParse({ ...stripePayload, amount_paid_usd: -1 }).success).toBe(false);
+    expect(schema.safeParse({ ...stripePayload, amount_paid_usd: Number.NaN }).success).toBe(false);
+    expect(
+      schema.safeParse({ ...stripePayload, amount_paid_usd: Number.POSITIVE_INFINITY }).success
+    ).toBe(false);
+    for (const currency of ['USD', 'us', 'usd1', 'us dollars']) {
+      expect(schema.safeParse({ ...stripePayload, currency }).success, currency).toBe(false);
+    }
+  });
+
+  it('models both client payloads at the type level', () => {
+    const mobilePayload: AnalyticsEventMap['kilo_pass_purchase_completed'] = {};
+    const webPayload: AnalyticsEventMap['kilo_pass_purchase_completed'] = stripePayload;
+    expect([mobilePayload, webPayload]).toHaveLength(2);
+  });
+});
+
+describe('claw_weather_location_selected payload contract', () => {
+  const schema = ANALYTICS_EVENT_SCHEMAS[CLAW_WEATHER_LOCATION_SELECTED_EVENT];
+
+  it('accepts the browser and text source values and rejects drift', () => {
+    expect(schema.safeParse({ source: 'browser' }).success).toBe(true);
+    expect(schema.safeParse({ source: 'text' }).success).toBe(true);
+    expect(schema.safeParse({}).success).toBe(false);
+    expect(schema.safeParse({ source: 'gps' }).success).toBe(false);
+    expect(schema.safeParse({ source: 'browser', location: 'Berlin' }).success).toBe(false);
   });
 });
 

@@ -115,7 +115,7 @@ helper, such as `apps/web/src/lib/kilo-pass/posthog-tracking.ts`.
 | `feedback_submitted` | Mobile app | What is the feedback sentiment mix? | Client: feedback submitted | Enum only (`sentiment`) | Best-effort (SDK) |
 | `organization_member_invited` | Mobile app | How often are members invited, and to which role? | Client: invite succeeded | Enum only (`role`) | Best-effort (SDK) |
 | `kilo_pass_purchase_started` | Mobile app | How often do purchase flows start? | Client: purchase request issued | None (`{}`) | Best-effort (SDK) |
-| `kilo_pass_purchase_completed` | Web + mobile | Purchase completion precedent (see Exclusions) | Post-commit acceptance boundary, untouched | None (`{}`) | Best-effort (server, existing call sites) |
+| `kilo_pass_purchase_completed` | Web + mobile | Purchase completion precedent (see Exclusions) | Post-commit acceptance boundary, untouched | One-of: mobile `{}`; Stripe web arm with `channel`, `tier`, `cadence`, `purchase_kind`, `amount_paid_usd`, `currency`, `livemode` (validated before capture) | Best-effort (server, existing call sites) |
 | `kilo_pass_purchase_failed` | Mobile app | How often do purchase flows fail? | Client: purchase error | Optional enums + metric (`reason`, `step`, `duration_ms`); empty payload stays valid; no current producer passes the optional fields yet | Best-effort (SDK) |
 | `app_startup` | Mobile app | How long does cold start take per gate? | Client: first launch drain | Typed by the strict catalog schema (`outcome` enum + numeric marks); keys runtime-checked against the deny-list | Best-effort (SDK) |
 
@@ -124,7 +124,7 @@ helper, such as `apps/web/src/lib/kilo-pass/posthog-tracking.ts`.
 | Event | Owner | Business question | Source boundary | Privacy class | Delivery |
 |---|---|---|---|---|---|
 | `ux_failure` | Web app | Which user-facing error toasts/dead ends occur, by bounded code? | Client: `showErrorToast` shown (`apps/web/src/lib/observability/error-toast.ts`) | Enums only (`surface`, `code`, optional `flow`/`step` enums) — no message text or PII | Best-effort (`posthog-js` via `showErrorToast`) |
-| `claw_weather_location_selected` | KiloClaw onboarding (web) | Which weather location source is chosen in onboarding? | Client: identity step continued with a weather location (`apps/web/src/app/(app)/claw/components/ClawOnboardingFlow.tsx`) | Catalog schema is `{}`; the producer also sends `source` (`browser`, `text`), which is not validated against the schema; the location itself is not sent | Best-effort (direct `posthog-js`), no AppsFlyer mirror |
+| `claw_weather_location_selected` | KiloClaw onboarding (web) | Which weather location source is chosen in onboarding? | Client: identity step continued with a weather location (`apps/web/src/app/(app)/claw/components/ClawOnboardingFlow.tsx`) | Enum only (`source`: `browser`, `text`); the location itself is not sent | Best-effort (direct `posthog-js`), no AppsFlyer mirror |
 | `claw_weather_location_skipped` | KiloClaw onboarding (web) | How often do users continue onboarding without a weather location? | Client: identity step continued without a weather location (`apps/web/src/app/(app)/claw/components/ClawOnboardingFlow.tsx`) | None (`{}`) — no properties sent | Best-effort (direct `posthog-js`), no AppsFlyer mirror |
 
 ### Browser extension events
@@ -211,8 +211,10 @@ receipt.
   AppsFlyer mirror path only. The app sends only `login` through `trackEvent`,
   deferred until the consent decision.
 - The web KiloClaw components call `posthog.capture` directly, not the typed
-  helper. Apart from the two weather names, their `claw_*` names have no map
-  entry and get no schema validation.
+  helper. The two weather names are cataloged with strict schemas; their other
+  `claw_*` names have no map entry and get no schema validation. The
+  `claw_weather_location_selected` call site is a recorded exclusion and sends
+  the cataloged `source` enum.
 - `login` is a raw string at the auth call site (AppsFlyer-mirrored); it is
   cataloged with an empty schema because the mirror values are dynamic and
   runtime-redacted.

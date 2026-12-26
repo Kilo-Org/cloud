@@ -15,6 +15,11 @@ import { z } from 'zod';
 
 import type { SecurityCommandType } from '@kilocode/app-shared/security-agent';
 
+import {
+  KILO_PASS_CADENCES,
+  KILO_PASS_PURCHASE_KINDS,
+  KILO_PASS_TIERS,
+} from '../commerce/kilo-pass-literals';
 import { ORGANIZATION_ROLES } from '../organizations/roles';
 import { PR_INTENTS } from '../pr-review/intent-fingerprint';
 import { isProhibitedPropertyKey, normalizePropertyKey } from './privacy';
@@ -341,7 +346,23 @@ export const ANALYTICS_EVENT_SCHEMAS = {
     })
     .strict(),
   [KILO_PASS_PURCHASE_STARTED_EVENT]: z.object({}).strict(),
-  [KILO_PASS_PURCHASE_COMPLETED_EVENT]: z.object({}).strict(),
+  // Mobile emits no properties; the Stripe web path carries the purchase
+  // summary. Each shape is its own strict arm so mixed or partial payloads
+  // are rejected.
+  [KILO_PASS_PURCHASE_COMPLETED_EVENT]: z.union([
+    z.object({}).strict(),
+    z
+      .object({
+        channel: z.literal('stripe'),
+        tier: z.enum(KILO_PASS_TIERS),
+        cadence: z.enum(KILO_PASS_CADENCES),
+        purchase_kind: z.enum(KILO_PASS_PURCHASE_KINDS),
+        amount_paid_usd: z.number().finite().nonnegative(),
+        currency: z.string().regex(/^[a-z]{3}$/),
+        livemode: z.boolean(),
+      })
+      .strict(),
+  ]),
   [KILO_PASS_PURCHASE_FAILED_EVENT]: z
     .object({
       reason: z.enum(PURCHASE_FAILURE_REASONS).optional(),
@@ -361,7 +382,11 @@ export const ANALYTICS_EVENT_SCHEMAS = {
     })
     .strict(),
 
-  [CLAW_WEATHER_LOCATION_SELECTED_EVENT]: z.object({}).strict(),
+  [CLAW_WEATHER_LOCATION_SELECTED_EVENT]: z
+    .object({
+      source: z.enum(['browser', 'text']),
+    })
+    .strict(),
   [CLAW_WEATHER_LOCATION_SKIPPED_EVENT]: z.object({}).strict(),
 
   // --- browser extension events ---

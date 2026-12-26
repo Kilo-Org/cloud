@@ -38,18 +38,22 @@ export type DiffSelection = PrIdentity & {
   selectedText: string;
 };
 
-/** The legacy bytes, plus `@<providerPrRefKey>` for a non-GitHub ref. */
-function bridgeRouteKey(pr: PrIdentity): RouteKey {
+/**
+ * The bridge slot key for one PR identity: the legacy bytes, plus
+ * `@<providerPrRefKey>` for a non-GitHub ref, so every slot resolves under
+ * the full provider identity (rule 17).
+ */
+export function prBridgeRouteKey(pr: PrIdentity): RouteKey {
   const legacy = prRouteKey(pr);
   return pr.ref ? providerPrScopedKey(pr.ref, legacy) : legacy;
 }
 
 export function setDiffSelection(next: DiffSelection) {
-  prDiffSelectionSlot.set(bridgeRouteKey(next), next);
+  prDiffSelectionSlot.set(prBridgeRouteKey(next), next);
 }
 
 export function getDiffSelection(pr: PrIdentity): DiffSelection | null {
-  return prDiffSelectionSlot.get(bridgeRouteKey(pr)) ?? null;
+  return prDiffSelectionSlot.get(prBridgeRouteKey(pr)) ?? null;
 }
 
 /**
@@ -58,5 +62,5 @@ export function getDiffSelection(pr: PrIdentity): DiffSelection | null {
  * not discard the selection the entry underneath is still holding.
  */
 export function clearDiffSelection(pr: PrIdentity) {
-  prDiffSelectionSlot.clear(bridgeRouteKey(pr));
+  prDiffSelectionSlot.clear(prBridgeRouteKey(pr));
 }

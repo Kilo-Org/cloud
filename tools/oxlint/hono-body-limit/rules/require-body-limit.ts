@@ -3,6 +3,8 @@ import type { ESTree, Scope, SourceCode, Variable } from '@oxlint/plugins';
 
 const BODY_LIMIT_MODULE = 'hono/body-limit';
 const HONO_MODULE = 'hono';
+const HONO_VALIDATOR_MODULE = 'hono/validator';
+const WORKER_UTILS_MODULE = '@kilocode/worker-utils';
 
 type FunctionNode =
   | ESTree.FunctionDeclaration
@@ -78,6 +80,10 @@ function memberPropertyName(member: ESTree.MemberExpression): string | null {
     : null;
 }
 
+function nodeStart(node: ESTree.Node): number {
+  return (node as { readonly start?: number }).start ?? 0;
+}
+
 function resolveVariable(
   sourceCode: SourceCode,
   identifier: ESTree.IdentifierReference
@@ -123,16 +129,22 @@ function importBindingInfos(variable: Variable): ImportBindingInfo[] {
   return infos;
 }
 
-function isBodyLimitImport(variable: Variable): boolean {
+function isNamedImportFrom(variable: Variable, source: string, imported: string): boolean {
   return importBindingInfos(variable).some(
-    info => info.source === BODY_LIMIT_MODULE && !info.namespace && info.imported === 'bodyLimit'
+    info => info.source === source && !info.namespace && info.imported === imported
   );
 }
 
+function isNamespaceImportFrom(variable: Variable, source: string): boolean {
+  return importBindingInfos(variable).some(info => info.source === source && info.namespace);
+}
+
+function isBodyLimitImport(variable: Variable): boolean {
+  return isNamedImportFrom(variable, BODY_LIMIT_MODULE, 'bodyLimit');
+}
+
 function isBodyLimitNamespaceImport(variable: Variable): boolean {
-  return importBindingInfos(variable).some(
-    info => info.source === BODY_LIMIT_MODULE && info.namespace
-  );
+  return isNamespaceImportFrom(variable, BODY_LIMIT_MODULE);
 }
 
 function isHonoImport(variable: Variable): boolean {
@@ -144,7 +156,7 @@ function isHonoImport(variable: Variable): boolean {
 }
 
 function isHonoNamespaceImport(variable: Variable): boolean {
-  return importBindingInfos(variable).some(info => info.source === HONO_MODULE && info.namespace);
+  return isNamespaceImportFrom(variable, HONO_MODULE);
 }
 
 function isBodyLimitCallee(sourceCode: SourceCode, expression: ESTree.Expression): boolean {
@@ -163,22 +175,100 @@ function isBodyLimitCallee(sourceCode: SourceCode, expression: ESTree.Expression
   return false;
 }
 
-function variableDeclarators(variable: Variable): ESTree.VariableDeclarator[] {
-  const declarators: ESTree.VariableDeclarator[] = [];
-  for (const definition of variable.defs) {
-    if (definition.type === 'Variable' && definition.node.type === 'VariableDeclarator') {
-      declarators.push(definition.node);
-    }
+function patternBindingName(pattern: ESTree.Pattern): string | null {
+  switch (pattern.type) {
+    case 'Identifier':
+      return pattern.name;
+    case 'AssignmentPattern':
+      return patternBindingName(pattern.left);
+    case 'RestElement':
+      return patternBindingName(pattern.argument);
+    default:
+      return null;
   }
-  return declarators;
 }
 
-function isStableVariable(variable: Variable, declarator: ESTree.VariableDeclarator): boolean {
-  return (
-    variable.defs.length === 1 &&
-    declarator.parent.type === 'VariableDeclaration' &&
-    variable.references.every(reference => reference.init || !reference.isWrite())
+function patternElementInitializer(
+  pattern: ESTree.Pattern,
+  initializer: ESTree.Expression,
+  variableName: string
+): ESTree.Expression | null {
+  if (pattern.type !== 'ArrayPattern') return null;
+  const index = pattern.elements.findIndex(
+    element => element !== null && patternBindingName(element) === variableName
   );
+  if (index === -1) return null;
+  const target = unwrap(initializer);
+  if (target.type !== 'ArrayExpression') return null;
+  const element = target.elements[index];
+  if (element === undefined || element === null || element.type === 'SpreadElement') return null;
+  return element;
+}
+
+function declaratorInitializerExpression(
+  declarator: ESTree.VariableDeclarator,
+  variableName: string
+): ESTree.Expression | null {
+  if (declarator.id.type === 'Identifier') {
+    if (declarator.id.name !== variableName) return null;
+    return declarator.init;
+  }
+  if (declarator.init === null) return null;
+  return patternElementInitializer(declarator.id, declarator.init, variableName);
+}
+
+type VariableReference = Variable['references'][number];
+
+function assignedExpressionForWrite(reference: VariableReference): ESTree.Expression | null {
+  if (!reference.isWrite() || reference.init) return null;
+  const identifier = reference.identifier as ESTree.Node;
+  const parent = identifier.parent;
+  if (
+    parent?.type !== 'AssignmentExpression' ||
+    parent.operator !== '=' ||
+    parent.left !== identifier
+  ) {
+    return null;
+  }
+  return parent.right;
+}
+
+function writesBeforeUse(variable: Variable, usageStart: number): VariableReference[] {
+  const writes: VariableReference[] = [];
+  for (const reference of variable.references) {
+    if (!reference.isWrite() || reference.init) continue;
+    if (nodeStart(reference.identifier as ESTree.Node) >= usageStart) continue;
+    writes.push(reference);
+  }
+  return writes;
+}
+
+function stableVariableInitializer(variable: Variable): ESTree.Expression | null {
+  if (variable.defs.length !== 1) return null;
+  const [definition] = variable.defs;
+  if (definition?.type !== 'Variable' || definition.node.type !== 'VariableDeclarator') return null;
+  const declarator = definition.node;
+  if (
+    declarator.parent.type !== 'VariableDeclaration' ||
+    variable.references.some(reference => reference.isWrite() && !reference.init)
+  ) {
+    return null;
+  }
+  return declaratorInitializerExpression(declarator, variable.name);
+}
+
+function variableValueAtUse(variable: Variable, usageStart: number): ESTree.Expression | null {
+  if (variable.defs.length !== 1) return null;
+  const [definition] = variable.defs;
+  if (definition?.type !== 'Variable' || definition.node.type !== 'VariableDeclarator') return null;
+  const declarator = definition.node;
+  if (declarator.parent.type !== 'VariableDeclaration') return null;
+  const initializer = declaratorInitializerExpression(declarator, variable.name);
+  const writes = writesBeforeUse(variable, usageStart);
+  if (writes.length === 0) return initializer;
+  if (writes.length > 1) return null;
+  const write = writes[0];
+  return write === undefined ? null : assignedExpressionForWrite(write);
 }
 
 function arrayElementsProvideBodyLimit(
@@ -207,19 +297,11 @@ function spreadArrayProvidesBodyLimit(
   if (target.type !== 'Identifier') return false;
   const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
   if (variable === null || seen.has(variable)) return false;
-  const declarators = variableDeclarators(variable);
-  if (declarators.length !== 1) return false;
-  const declarator = declarators[0];
-  if (
-    declarator === undefined ||
-    declarator.init === null ||
-    !isStableVariable(variable, declarator)
-  ) {
-    return false;
-  }
+  const initializer = stableVariableInitializer(variable);
+  if (initializer === null) return false;
   const nextSeen = new Set(seen);
   nextSeen.add(variable);
-  return spreadArrayProvidesBodyLimit(sourceCode, declarator.init, nextSeen);
+  return spreadArrayProvidesBodyLimit(sourceCode, initializer, nextSeen);
 }
 
 function expressionProvidesBodyLimit(
@@ -236,17 +318,9 @@ function expressionProvidesBodyLimit(
     if (variable === null || seen.has(variable)) return false;
     const nextSeen = new Set(seen);
     nextSeen.add(variable);
-    const declarators = variableDeclarators(variable);
-    if (declarators.length !== 1) return false;
-    const declarator = declarators[0];
-    if (
-      declarator === undefined ||
-      declarator.init === null ||
-      !isStableVariable(variable, declarator)
-    ) {
-      return false;
-    }
-    return expressionProvidesBodyLimit(sourceCode, declarator.init, nextSeen);
+    const initializer = stableVariableInitializer(variable);
+    if (initializer === null) return false;
+    return expressionProvidesBodyLimit(sourceCode, initializer, nextSeen);
   }
   if (target.type === 'ConditionalExpression') {
     return (
@@ -289,20 +363,24 @@ function functionForRouteArgument(
   if (variable === null || seen.has(variable)) return null;
   const nextSeen = new Set(seen);
   nextSeen.add(variable);
-  for (const definition of variable.defs) {
-    if (definition.type === 'FunctionName' && isNode(definition.node)) {
-      if (isFunctionNode(definition.node)) return definition.node;
-    }
+  if (variable.defs.length === 1) {
+    const [definition] = variable.defs;
     if (
-      definition.type === 'Variable' &&
-      definition.node.type === 'VariableDeclarator' &&
-      definition.node.init !== null
+      definition?.type === 'FunctionName' &&
+      isNode(definition.node) &&
+      isFunctionNode(definition.node)
     ) {
-      const resolved = functionForRouteArgument(sourceCode, definition.node.init, nextSeen);
-      if (resolved !== null) return resolved;
+      const writes = writesBeforeUse(variable, nodeStart(target));
+      if (writes.length === 0) return definition.node;
+      if (writes.length > 1) return null;
+      const write = writes[0];
+      const assigned = write === undefined ? null : assignedExpressionForWrite(write);
+      return assigned === null ? null : functionForRouteArgument(sourceCode, assigned, nextSeen);
     }
   }
-  return null;
+  const initializer = variableValueAtUse(variable, nodeStart(target));
+  if (initializer === null) return null;
+  return functionForRouteArgument(sourceCode, initializer, nextSeen);
 }
 
 function contextParameter(fn: FunctionNode): ESTree.Identifier | null {
@@ -319,7 +397,11 @@ function isContextReqJsonCall(
   parameter: ESTree.Identifier
 ): boolean {
   const callee = unwrap(call.callee);
-  if (callee.type !== 'MemberExpression' || memberPropertyName(callee) !== 'json') return false;
+  if (callee.type !== 'MemberExpression') return false;
+  const property = memberPropertyName(callee);
+  const isJsonRead =
+    property === 'json' || (property === 'valid' && isJsonLiteralArgument(call.arguments[0]));
+  if (!isJsonRead) return false;
   const reqMember = unwrap(callee.object as ESTree.Expression);
   if (reqMember.type !== 'MemberExpression' || memberPropertyName(reqMember) !== 'req') {
     return false;
@@ -370,6 +452,72 @@ function isHonoConstructor(sourceCode: SourceCode, expression: ESTree.Expression
   return false;
 }
 
+function isJsonLiteralArgument(
+  argument: ESTree.Expression | ESTree.SpreadElement | undefined
+): boolean {
+  if (argument === undefined || argument.type === 'SpreadElement') return false;
+  const target = unwrap(argument);
+  if (target.type === 'Literal') return target.value === 'json';
+  if (target.type === 'TemplateLiteral') {
+    return (
+      target.expressions.length === 0 &&
+      target.quasis.length === 1 &&
+      target.quasis[0]?.value.cooked === 'json'
+    );
+  }
+  return false;
+}
+
+function isJsonBodyValidatorCall(sourceCode: SourceCode, call: ESTree.CallExpression): boolean {
+  const callee = unwrap(call.callee);
+  if (callee.type === 'Identifier') {
+    const variable = resolveVariable(sourceCode, callee as unknown as ESTree.IdentifierReference);
+    if (variable === null) return false;
+    if (isNamedImportFrom(variable, WORKER_UTILS_MODULE, 'zodJsonValidator')) return true;
+    return (
+      isNamedImportFrom(variable, HONO_VALIDATOR_MODULE, 'validator') &&
+      isJsonLiteralArgument(call.arguments[0])
+    );
+  }
+  if (callee.type === 'MemberExpression') {
+    const property = memberPropertyName(callee);
+    const object = unwrap(callee.object as ESTree.Expression);
+    if (object.type !== 'Identifier') return false;
+    const variable = resolveVariable(sourceCode, object as unknown as ESTree.IdentifierReference);
+    if (variable === null) return false;
+    if (property === 'zodJsonValidator') {
+      return isNamespaceImportFrom(variable, WORKER_UTILS_MODULE);
+    }
+    if (property === 'validator') {
+      return (
+        isNamespaceImportFrom(variable, HONO_VALIDATOR_MODULE) &&
+        isJsonLiteralArgument(call.arguments[0])
+      );
+    }
+  }
+  return false;
+}
+
+function jsonValidatorCallForArgument(
+  sourceCode: SourceCode,
+  argument: ESTree.Expression | ESTree.SpreadElement,
+  seen: Set<Variable>
+): ESTree.CallExpression | null {
+  if (argument.type === 'SpreadElement') return null;
+  const target = unwrap(argument);
+  if (target.type === 'CallExpression') {
+    return isJsonBodyValidatorCall(sourceCode, target) ? target : null;
+  }
+  if (target.type !== 'Identifier') return null;
+  const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
+  if (variable === null || seen.has(variable)) return null;
+  const nextSeen = new Set(seen);
+  nextSeen.add(variable);
+  const initializer = variableValueAtUse(variable, nodeStart(target));
+  if (initializer === null) return null;
+  return jsonValidatorCallForArgument(sourceCode, initializer, nextSeen);
+}
+
 function isHonoExpression(
   sourceCode: SourceCode,
   expression: ESTree.Expression,
@@ -384,11 +532,8 @@ function isHonoExpression(
     if (variable === null || seen.has(variable)) return false;
     const nextSeen = new Set(seen);
     nextSeen.add(variable);
-    for (const declarator of variableDeclarators(variable)) {
-      if (declarator.init === null) continue;
-      if (isHonoExpression(sourceCode, declarator.init, nextSeen)) return true;
-    }
-    return false;
+    const initializer = variableValueAtUse(variable, nodeStart(target));
+    return initializer === null ? false : isHonoExpression(sourceCode, initializer, nextSeen);
   }
   if (target.type === 'CallExpression') {
     const callee = unwrap(target.callee);
@@ -426,16 +571,19 @@ export const requireBodyLimitRule = defineRule({
     type: 'problem',
     docs: {
       description:
-        'Require bodyLimit middleware from hono/body-limit on Hono route handlers that parse JSON request bodies with c.req.json().',
+        "Require bodyLimit middleware from hono/body-limit on Hono route handlers that parse JSON request bodies with c.req.json(), c.req.valid('json'), zodJsonValidator(...), or validator('json', ...).",
     },
     messages: {
       requireBodyLimit:
-        'Register hono/body-limit bodyLimit(...) middleware on this route before parsing its JSON request body with c.req.json().',
+        'Register hono/body-limit bodyLimit(...) middleware on this route before parsing its JSON request body.',
     },
   },
   createOnce(context) {
     const reported = new Set<ESTree.CallExpression>();
     return {
+      Program() {
+        reported.clear();
+      },
       CallExpression(node) {
         const info = routeCallInfo(context.sourceCode, node);
         if (info === null) return;
@@ -451,6 +599,18 @@ export const requireBodyLimitRule = defineRule({
             continue;
           }
           if (bodyLimitRegistered) continue;
+          const validatorCall = jsonValidatorCallForArgument(
+            context.sourceCode,
+            argument,
+            new Set()
+          );
+          if (validatorCall !== null) {
+            if (!reported.has(validatorCall)) {
+              reported.add(validatorCall);
+              matches.push(validatorCall);
+            }
+            continue;
+          }
           const handler = functionForRouteArgument(context.sourceCode, argument, new Set());
           if (handler === null) continue;
           const parameter = contextParameter(handler);

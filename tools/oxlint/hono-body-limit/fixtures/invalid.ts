@@ -2,6 +2,8 @@ import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { bodyLimit as enforceBodyLimit } from 'hono/body-limit';
 import * as honoBodyLimit from 'hono/body-limit';
+import { validator } from 'hono/validator';
+import { zodJsonValidator } from '@kilocode/worker-utils';
 import { bodyLimit as unrelatedLimit } from './unrelated-middleware';
 
 const app = new Hono();
@@ -130,7 +132,7 @@ app.post(
 );
 
 const customMiddleware = async (_c: unknown, next: () => Promise<void>) => next();
-const flag = true;
+declare const flag: boolean;
 
 app.post('/logical-and-flag', flag && bodyLimit({ maxSize: 1024 }), async c => {
   const body = await c.req.json(); // reported
@@ -156,6 +158,55 @@ var redeclaredLimit = bodyLimit({ maxSize: 1024 });
 var redeclaredLimit = notBodyLimit({ maxSize: 1024 });
 
 app.post('/redeclared-var', redeclaredLimit, async c => {
+  const body = await c.req.json(); // reported
+  return c.json(body);
+});
+
+const { anything } = bodyLimit({ maxSize: 1024 });
+
+app.post('/destructured-object', anything, async c => {
+  const body = await c.req.json(); // reported
+  return c.json(body);
+});
+
+const jsonSchema = { parse: (value: unknown) => value };
+
+app.post(
+  '/json-validator',
+  zodJsonValidator(jsonSchema), // reported
+  async c => {
+    const body = c.req.valid('json'); // reported
+    return c.json(body);
+  }
+);
+
+app.post(
+  '/validator-json',
+  validator('json', (value: unknown) => value), // reported
+  async c => {
+    const body = c.req.valid('json'); // reported
+    return c.json(body);
+  }
+);
+
+app.post('/handler-valid-json', async c => {
+  const body = c.req.valid('json'); // reported
+  return c.json(body);
+});
+
+let reassignedHandler = async (c: {
+  req: { json: () => Promise<unknown> };
+  json: (body: unknown) => unknown;
+}) => c.json({ ok: true });
+reassignedHandler = async c => {
+  const body = await c.req.json(); // reported
+  return c.json(body);
+};
+app.post('/reassigned-handler-unsafe', reassignedHandler);
+
+let assignedApp: typeof app;
+assignedApp = new Hono();
+assignedApp.post('/assigned-app', async c => {
   const body = await c.req.json(); // reported
   return c.json(body);
 });

@@ -2,6 +2,8 @@ import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { bodyLimit as enforceBodyLimit } from 'hono/body-limit';
 import * as honoBodyLimit from 'hono/body-limit';
+import { validator } from 'hono/validator';
+import { zodJsonValidator } from '@kilocode/worker-utils';
 
 const app = new Hono();
 
@@ -10,6 +12,8 @@ const aliasedLimit = enforceBodyLimit({ maxSize: 2048 });
 const namespaceLimit = honoBodyLimit.bodyLimit({ maxSize: 2048 });
 const chainedAlias = localLimit;
 const middlewareList = [localLimit, async (_c: unknown, next: () => Promise<void>) => next()];
+const [destructuredLimit] = [bodyLimit({ maxSize: 2048 })];
+const jsonSchema = { parse: (value: unknown) => value };
 const unrelatedLimit = (options: { maxSize: number }) => {
   void options;
   return async (_c: unknown, next: () => Promise<void>) => next();
@@ -59,6 +63,22 @@ app.post('/spread-inline', ...[bodyLimit({ maxSize: 1024 })], async c => {
   const body = await c.req.json();
   return c.json(body);
 });
+
+app.post('/destructured-limit', destructuredLimit, async c => {
+  const body = await c.req.json();
+  return c.json(body);
+});
+
+app.post(
+  '/bounded-json-validator',
+  bodyLimit({ maxSize: 2048 }),
+  zodJsonValidator(jsonSchema),
+  validator('json', (value: unknown) => value),
+  async c => {
+    const body = c.req.valid('json');
+    return c.json(body);
+  }
+);
 
 app.post(
   '/auth-then-limit',
@@ -118,5 +138,30 @@ fakeRouter.post('/fake', async (c: { req: { json: () => Promise<unknown> } }) =>
 });
 
 app.post('/unrelated-no-json', unrelatedLimit({ maxSize: 1024 }), async c => {
+  return c.json({ ok: true });
+});
+
+let reassignedSafeHandler = async (c: {
+  req: { json: () => Promise<unknown> };
+  json: (body: unknown) => unknown;
+}) => {
+  const body = await c.req.json();
+  return c.json(body);
+};
+reassignedSafeHandler = async c => c.json({ ok: true });
+app.post('/reassigned-handler-safe', reassignedSafeHandler, async c => {
+  return c.json({ ok: true });
+});
+
+const notHonoApp = {
+  post(_path: string, ..._handlers: unknown[]) {
+    void _path;
+    void _handlers;
+  },
+};
+let reassignedApp = new Hono();
+reassignedApp = notHonoApp as unknown as typeof reassignedApp;
+reassignedApp.post('/reassigned-app', async c => {
+  await c.req.json();
   return c.json({ ok: true });
 });

@@ -67,7 +67,7 @@ test('reports Hono route handlers that parse JSON bodies without bodyLimit middl
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 23);
+  assert.equal(expected.length, 31);
   assert.equal(exitCode, 1);
 });
 

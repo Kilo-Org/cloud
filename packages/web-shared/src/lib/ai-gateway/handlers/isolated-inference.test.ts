@@ -1,5 +1,7 @@
 import { describe, expect, test } from '@jest/globals';
 import { ReasoningDetailType } from '../custom-llm/reasoning-details';
+import { addCacheBreakpoints } from '../providers/openrouter/request-helpers';
+import type { GatewayRequest } from '../providers/openrouter/types';
 import { ISOLATED_INFERENCE_MODEL, readIsolatedInferenceBody } from './isolated-inference';
 
 function isolatedRequest(reasoningDetails: unknown[]) {
@@ -84,5 +86,114 @@ describe('readIsolatedInferenceBody reasoning details', () => {
     );
 
     expect(parsed).toBeNull();
+  });
+});
+
+function messagesRequestWithCacheControl(prompt: string, cacheControl: unknown) {
+  return new Request('https://example.test/api/v1/isolated/messages', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: ISOLATED_INFERENCE_MODEL,
+      max_tokens: 1024,
+      system: [{ type: 'text', text: 'Stable system prefix' }],
+      tools: [
+        {
+          name: 'read_file',
+          description: 'Read a file',
+          input_schema: { type: 'object' },
+          cache_control: { type: 'ephemeral', ttl: '1h' },
+        },
+      ],
+      messages: [{ role: 'user', content: prompt }],
+      cache_control: cacheControl,
+    }),
+  });
+}
+
+function asMessagesGatewayRequest(body: unknown) {
+  return {
+    kind: 'messages',
+    body,
+  } as unknown as Extract<GatewayRequest, { kind: 'messages' }>;
+}
+
+describe('readIsolatedInferenceBody top-level cache_control', () => {
+  test.each([
+    { type: 'ephemeral' },
+    { type: 'ephemeral', ttl: '5m' },
+    { type: 'ephemeral', ttl: '1h' },
+  ])('accepts the standard ephemeral shape %j', async cacheControl => {
+    const parsed = await readIsolatedInferenceBody(
+      messagesRequestWithCacheControl('hello', cacheControl)
+    );
+
+    expect(parsed).not.toBeNull();
+    expect(parsed?.cache_control).toEqual(cacheControl);
+  });
+
+  test.each([
+    [{ type: 'persistent' }],
+    [{ type: 'ephemeral', ttl: '2h' }],
+    [{ type: 'ephemeral', ttl: 3600 }],
+    [{ type: 'ephemeral', unexpected: true }],
+    [{}],
+    [null],
+    ['ephemeral'],
+    [['ephemeral']],
+  ])('rejects malformed values %j', async cacheControl => {
+    const parsed = await readIsolatedInferenceBody(
+      messagesRequestWithCacheControl('hello', cacheControl)
+    );
+
+    expect(parsed).toBeNull();
+  });
+
+  test('moves top-level cache_control to stable system and last-message breakpoints', async () => {
+    const cacheControl = { type: 'ephemeral', ttl: '1h' };
+    const outgoing = async (prompt: string) => {
+      const parsed = await readIsolatedInferenceBody(
+        messagesRequestWithCacheControl(prompt, cacheControl)
+      );
+      expect(parsed).not.toBeNull();
+      const request = asMessagesGatewayRequest(parsed);
+      addCacheBreakpoints(request);
+      return request.body;
+    };
+
+    const first = await outgoing('first turn');
+    const second = await outgoing('second turn');
+
+    expect(first).not.toHaveProperty('cache_control');
+    expect(second).not.toHaveProperty('cache_control');
+
+    const stablePrefix = (body: typeof first) => {
+      const serialized = JSON.stringify(body);
+      const boundary = serialized.indexOf(',"messages":');
+      expect(boundary).toBeGreaterThan(0);
+      return serialized.slice(0, boundary);
+    };
+    expect(stablePrefix(first)).toBe(stablePrefix(second));
+    expect(stablePrefix(first)).toContain('"text":"Stable system prefix"');
+    expect(stablePrefix(first)).toContain('"cache_control":{"type":"ephemeral","ttl":"1h"}');
+    expect(JSON.stringify(first)).not.toBe(JSON.stringify(second));
+
+    const expectedSystem = [
+      { type: 'text', text: 'Stable system prefix', cache_control: cacheControl },
+    ];
+    expect(first.system).toEqual(expectedSystem);
+    expect(second.system).toEqual(expectedSystem);
+
+    expect(first.messages.at(-1)?.content).toEqual([
+      { type: 'text', text: 'first turn', cache_control: cacheControl },
+    ]);
+    expect(second.messages.at(-1)?.content).toEqual([
+      { type: 'text', text: 'second turn', cache_control: cacheControl },
+    ]);
+
+    const expectedToolCacheControl = { type: 'ephemeral', ttl: '1h' };
+    expect(first.tools).toHaveLength(1);
+    expect(first.tools?.[0]).toHaveProperty('cache_control', expectedToolCacheControl);
+    expect(second.tools).toEqual(first.tools);
   });
 });

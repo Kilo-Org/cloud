@@ -1918,12 +1918,19 @@ test('the affected detector reads the resolved base SHA from the base step', () 
   assert.equal(baseStep.env.PR_BASE_SHA, '${{ github.event.pull_request.base.sha }}');
   assert.equal(baseStep.env.PR_HEAD_SHA, '${{ github.event.pull_request.head.sha }}');
   assert.equal(baseStep.env.MERGE_GROUP_BASE_SHA, '${{ github.event.merge_group.base_sha }}');
+  assert.equal(baseStep.env.MERGE_GROUP_BASE_REF, '${{ github.event.merge_group.base_ref }}');
   assert.equal(baseStep.env.PUSH_BEFORE_SHA, '${{ github.event.before }}');
   const step = ciJobs.changes.steps.find(candidate => candidate.id === 'affected');
   assert.equal(
     step.env.BASE_SHA,
     '${{ steps.base.outputs.base_sha }}',
     'the affected detector reads the resolved base SHA'
+  );
+  const workspaces = ciJobs.changes.steps.find(candidate => candidate.id === 'workspaces');
+  assert.equal(
+    workspaces.env.BASE_SHA,
+    '${{ steps.base.outputs.base_sha }}',
+    'the workspace matrix reads the resolved base SHA on merge groups'
   );
 });
 

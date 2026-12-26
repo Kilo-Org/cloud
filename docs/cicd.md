@@ -61,6 +61,24 @@ publisher, asserts every `mobile-`-prefixed required context belongs to
 `kilo-app-ci.yml`, and asserts the mobile workflow has no bare `test`,
 `typecheck` or `lint` job.
 
+## Merge group diff base
+
+`merge_group` change detection is cumulative over the queue. The diff base is
+the merge base of the group head and the current tip of the target branch
+taken from `github.event.merge_group.base_ref`; `scripts/ci/resolve-base-sha.mjs`
+fetches both and returns it. `github.event.merge_group.base_sha` is only the
+previous queue entry's group commit, so diffing from it would skip the paths
+selected by earlier entries, and under a HEADGREEN queue a later entry could
+merge without re-running those checks.
+
+The resolved base is never newer than the event base. When the base cannot be
+resolved (invalid ref, failed fetch, HEAD already on the target, or an event
+base that is not a descendant of the candidate), the resolver returns empty and
+every consumer treats empty as "run the full set": path filters select
+everything, `scripts/changed-workspaces.sh` selects every workspace with tests
+from the `BASE_SHA` the step passes, mobile and extension detection run their
+full suites, and secret scanning falls back to the full-history scan.
+
 ## Aggregators
 
 `test` in `ci.yml` is the main CI fan-in. It needs every job whose failure would

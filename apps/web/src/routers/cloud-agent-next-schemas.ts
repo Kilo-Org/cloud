@@ -1,5 +1,6 @@
 import { setupCommandsSchema } from '@kilocode/cloud-agent-profile/setup-script';
 import * as z from 'zod';
+import { permissionResponseSchema } from '@kilocode/app-shared/cloud-agent';
 import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
 import { createEncryptedEnvelopeSchema } from '@kilocode/encryption/gcp-kms';
 import { MAX_SESSION_ENV_VAR_VALUE_LENGTH } from '@kilocode/app-shared/agent-profile';
@@ -884,7 +885,7 @@ export const baseRejectQuestionNextSchema = z.object({
 export const baseAnswerPermissionNextSchema = z.object({
   sessionId: z.string(),
   permissionId: z.string().min(1),
-  response: z.enum(['once', 'always', 'reject']),
+  response: permissionResponseSchema,
 });
 
 // Output schema for V2 initiation/message procedures

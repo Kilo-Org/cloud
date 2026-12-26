@@ -38,6 +38,7 @@ export * from './kilo2-conversation';
 export * from './background-activity';
 export * from './agent-board';
 export * from './sandbox-id';
+export * from './agent-permissions';
 export * from './cloud-agent-task-contracts';
 
 export const ACTIVE_SESSIONS_REFUSAL_ID_HEADER = 'x-kilo-active-sessions-refusal-id';

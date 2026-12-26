@@ -12,6 +12,7 @@ import {
   deriveWorktreeReviewRange,
   getWorktreeReviewAnchorError,
   getWorktreeReviewCaptureError,
+  getWorktreeReviewCommentsError,
   isValidWorktreeReviewPath,
   removeWorktreeReviewComment,
   sameWorktreeReviewCapture,
@@ -22,9 +23,11 @@ import {
   type WorktreeReviewAnchor,
   type WorktreeReviewCapture,
   type WorktreeReviewComment,
+  worktreeReviewCommentSchema,
   type WorktreeReviewQuoteLine,
 } from '@kilocode/app-shared/worktree-review';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
+import * as z from 'zod';
 
 import { type ParsedDiffLine, type ParsedPatch } from './pr-review/diff/parse-patch';
 
@@ -36,6 +39,10 @@ export type SessionChangesFileResult =
   inferRouterOutputs<MobileRouter>['cloudAgentNext']['getWorktreeFile'];
 
 export type SessionChangesDraft = { comments: WorktreeReviewComment[] };
+
+const sessionChangesDraftSchema = z
+  .object({ comments: z.array(worktreeReviewCommentSchema) })
+  .strict();
 
 /**
  * A quote line resolved from a specific saved patch. The patch is carried so a
@@ -54,6 +61,43 @@ export type SessionChangesReviewLine = {
 };
 
 export const EMPTY_SESSION_CHANGES_DRAFT: SessionChangesDraft = { comments: [] };
+
+/** The workspace scope a review draft's comments are captured and stored under. */
+export function sessionChangesReviewWorkspaceScope({
+  cloudAgentSessionId,
+  worktreeId,
+}: {
+  cloudAgentSessionId: string;
+  worktreeId: string | null | undefined;
+}): string {
+  return worktreeId ? `worktree:${worktreeId}` : `session:${cloudAgentSessionId}`;
+}
+
+/**
+ * Shape and scope guard for a stored Session Changes review draft. Comments
+ * must match the shared review schema and validation rules, and every comment
+ * must belong to the account, organization and workspace being restored.
+ */
+export function isSessionChangesDraftForScope(
+  value: unknown,
+  scope: {
+    userId: string;
+    organizationId?: string | undefined;
+    workspaceScope: string;
+  }
+): value is SessionChangesDraft {
+  const parsed = sessionChangesDraftSchema.safeParse(value);
+  if (!parsed.success) {
+    return false;
+  }
+  const comments = parsed.data.comments as WorktreeReviewComment[];
+  for (const comment of comments) {
+    if (!sameWorktreeReviewScope(comment.anchor.capture, scope)) {
+      return false;
+    }
+  }
+  return getWorktreeReviewCommentsError(comments) === undefined;
+}
 
 /** A file's identity inside one snapshot: the same path may be listed twice, once per scope. */
 export function sessionChangesFileKey(file: { path: string; scope?: string }): string {
@@ -113,7 +157,7 @@ export function sessionChangesCaptureForFile({
   return {
     userId,
     organizationId,
-    workspaceScope: worktreeId ? `worktree:${worktreeId}` : `session:${cloudAgentSessionId}`,
+    workspaceScope: sessionChangesReviewWorkspaceScope({ cloudAgentSessionId, worktreeId }),
     sourceCloudAgentSessionId: cloudAgentSessionId,
     revision: listed.revision,
     ...(listed.scope === undefined ? {} : { scope: listed.scope }),

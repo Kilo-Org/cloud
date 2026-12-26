@@ -128,6 +128,17 @@ export function prConversationCommentDraftKey(owner: string, repo: string, numbe
   return `pr-conversation-comment:${owner}/${repo}#${number}`;
 }
 
+/**
+ * Session Changes review draft entity key, scoped to the account, active
+ * organization (or `personal`) and worktree/session workspace.
+ */
+export function sessionChangesReviewDraftKey(
+  organizationId: string | null | undefined,
+  workspaceScope: string
+): string {
+  return `session-changes-review:${organizationId ?? 'personal'}:${workspaceScope}`;
+}
+
 /** Inline review-comment draft entity key, unique per diff position. */
 // eslint-disable-next-line eslint/max-params -- the key encodes the full diff position
 export function prCommentDraftKey(

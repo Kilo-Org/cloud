@@ -13,12 +13,37 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ScreenHeader } from '@/components/screen-header';
 import { SessionChangesScreen } from '@/components/session-changes/session-changes-screen';
+import {
+  EMPTY_SESSION_CHANGES_DRAFT,
+  removeSessionChangesComment,
+  sessionChangesAnchorForLine,
+  sessionChangesCaptureForFile,
+  type SessionChangesDraft,
+  type SessionChangesSnapshot,
+} from '@/lib/session-changes-review';
 
 const state = vi.hoisted(() => ({
   data: {} satisfies Record<string, unknown>,
   file: {} satisfies Record<string, unknown>,
   review: {} satisfies Record<string, unknown>,
   dataCalls: [] as unknown[][],
+  reviewCalls: [] as { setDraft?: (draft: unknown) => void; draft?: unknown }[],
+}));
+
+const draftMocks = vi.hoisted(() => ({
+  load: {
+    settled: true,
+    value: null as unknown,
+  },
+  loadCalls: [] as {
+    userId?: string;
+    isIdentityLoading: boolean;
+    entityKey: string;
+    validate?: (value: unknown) => boolean;
+  }[],
+  save: vi.fn(),
+  clear: vi.fn(() => Promise.resolve(true)),
+  flushCalls: [] as unknown[][],
 }));
 
 vi.mock('@/components/session-changes/use-session-changes-data', () => ({
@@ -31,7 +56,39 @@ vi.mock('@/components/session-changes/use-session-changes-file', () => ({
   useSessionChangesFile: () => state.file,
 }));
 vi.mock('@/components/session-changes/use-session-changes-review', () => ({
-  useSessionChangesReview: () => state.review,
+  useSessionChangesReview: (input: { setDraft?: (draft: unknown) => void; draft?: unknown }) => {
+    state.reviewCalls.push(input);
+    return state.review;
+  },
+}));
+vi.mock('@/lib/persist/drafts', () => ({
+  sessionChangesReviewDraftKey: (organizationId: string | undefined, workspaceScope: string) =>
+    `session-changes-review:${organizationId ?? 'personal'}:${workspaceScope}`,
+  saveDraft: draftMocks.save,
+  clearDraft: draftMocks.clear,
+}));
+vi.mock('@/lib/persist/use-draft-flush', () => ({
+  useDraftFlushOnBackground: (...args: unknown[]) => {
+    draftMocks.flushCalls.push(args);
+  },
+}));
+vi.mock('@/lib/persist/use-draft-load', () => ({
+  useFencedDraftLoad: (input: {
+    userId?: string;
+    isIdentityLoading: boolean;
+    entityKey: string;
+    validate?: (value: unknown) => boolean;
+  }) => {
+    draftMocks.loadCalls.push(input);
+    const valid =
+      draftMocks.load.value === null ||
+      input.validate === undefined ||
+      input.validate(draftMocks.load.value);
+    return {
+      settled: draftMocks.load.settled,
+      value: valid ? draftMocks.load.value : null,
+    };
+  },
 }));
 vi.mock('@/components/session-changes/session-changes-body', () => ({
   SessionChangesBody: 'SessionChangesBody',
@@ -106,6 +163,8 @@ function changesData({
   legacy = {},
   legacyReauthorizationRequired = false,
   personalDiffAvailable = legacy.isError === true || legacy.isSuccess === true,
+  cloudSession,
+  organizationId,
 }: {
   sessionPending?: boolean;
   sessionError?: boolean;
@@ -122,6 +181,8 @@ function changesData({
     isError?: boolean;
     data?: { kind: 'unavailable' };
   };
+  cloudSession?: { userId: string; worktreeId?: string | null } | undefined;
+  organizationId?: string;
 }): Record<string, unknown> {
   return {
     sessionQuery: { isPending: sessionPending, isError: sessionError, refetch: vi.fn() },
@@ -147,14 +208,104 @@ function changesData({
     failure: null,
     refresh: vi.fn(),
     cloudSessionQuery: { isError: false, refetch: vi.fn() },
-    cloudSession: undefined,
-    organizationId: undefined,
+    cloudSession,
+    organizationId,
     changesKey: [],
+  };
+}
+
+const REVIEW_SESSION = 'workspace_00000000-0000-4000-8000-000000000010';
+const REVIEW_WORKTREE = 'worktree_11111111-1111-4111-8111-111111111111';
+const REVIEW_PATCH = ['@@ -1,2 +1,3 @@', ' one', '-two', '+three', ' four', ''].join('\n');
+const REVIEW_SNAPSHOT: SessionChangesSnapshot = {
+  schemaVersion: 2,
+  capturedAt: '2026-11-12T10:00:00.000Z',
+  revision: 4,
+  comparison: { baseRef: 'main', mergeBase: 'a'.repeat(40), head: 'b'.repeat(40) },
+  truncated: false,
+  files: [
+    {
+      path: 'src/app.ts',
+      status: 'modified',
+      additions: 1,
+      deletions: 1,
+      tracked: true,
+      binary: false,
+      countsComplete: true,
+      revision: 4,
+    },
+  ],
+};
+const REVIEW_DRAFT_KEY = `session-changes-review:personal:worktree:${REVIEW_WORKTREE}`;
+const REVIEW_ORG_DRAFT_KEY = `session-changes-review:org-one:worktree:${REVIEW_WORKTREE}`;
+
+function reviewDraft({
+  id = 'comment-one',
+  text = 'keep this guarded',
+  userId = 'user-one',
+  organizationId,
+  worktreeId = REVIEW_WORKTREE,
+}: {
+  id?: string;
+  text?: string;
+  userId?: string;
+  organizationId?: string;
+  worktreeId?: string | null;
+} = {}): SessionChangesDraft {
+  const capture = sessionChangesCaptureForFile({
+    userId,
+    organizationId,
+    cloudAgentSessionId: REVIEW_SESSION,
+    worktreeId,
+    snapshot: REVIEW_SNAPSHOT,
+    file: { path: 'src/app.ts' },
+  });
+  if (capture === null) {
+    throw new Error('expected a review capture');
+  }
+  const anchored = sessionChangesAnchorForLine({
+    capture,
+    path: 'src/app.ts',
+    patch: REVIEW_PATCH,
+    line: { side: 'additions', lineNumber: 2 },
+  });
+  if (!anchored.ok) {
+    throw new Error(anchored.error);
+  }
+  return { comments: [{ id, anchor: anchored.anchor, text }] };
+}
+
+function reviewData(overrides: Parameters<typeof changesData>[0] = {}): Record<string, unknown> {
+  return changesData({
+    cloudAgentSessionId: REVIEW_SESSION,
+    cloudSession: { userId: 'user-one', worktreeId: REVIEW_WORKTREE },
+    ...overrides,
+  });
+}
+
+function latestReviewInput(): {
+  draft: SessionChangesDraft;
+  setDraft: (draft: SessionChangesDraft) => void;
+} {
+  const input = state.reviewCalls.at(-1);
+  if (input === undefined || typeof input.setDraft !== 'function') {
+    throw new Error('review hook did not render');
+  }
+  return input as {
+    draft: SessionChangesDraft;
+    setDraft: (draft: SessionChangesDraft) => void;
   };
 }
 
 beforeEach(() => {
   state.dataCalls.length = 0;
+  state.reviewCalls.length = 0;
+  draftMocks.load.settled = true;
+  draftMocks.load.value = null;
+  draftMocks.loadCalls.length = 0;
+  draftMocks.flushCalls.length = 0;
+  draftMocks.save.mockClear();
+  draftMocks.clear.mockClear();
   state.data = changesData({});
   state.file = {
     capture: null,
@@ -400,6 +551,111 @@ describe('session changes review verification wiring', () => {
       expect(typeof props.onRetryVerification).toBe('function');
       props.onRetryVerification();
       expect(retry).toHaveBeenCalledTimes(1);
+    } finally {
+      renderer.unmount();
+    }
+  });
+});
+
+describe('session changes review draft persistence', () => {
+  it('restores a scoped draft and wires background and unmount flushing', () => {
+    const restored = reviewDraft();
+    state.data = reviewData();
+    draftMocks.load.value = restored;
+    const renderer = renderScreen();
+    try {
+      expect(latestReviewInput().draft).toEqual(restored);
+      expect(draftMocks.loadCalls.at(-1)).toMatchObject({
+        userId: 'user-one',
+        isIdentityLoading: false,
+        entityKey: REVIEW_DRAFT_KEY,
+      });
+      expect(draftMocks.flushCalls.at(-1)).toEqual(['user-one', REVIEW_DRAFT_KEY, true]);
+      expect(draftMocks.save).not.toHaveBeenCalled();
+      expect(draftMocks.clear).not.toHaveBeenCalled();
+    } finally {
+      renderer.unmount();
+    }
+  });
+
+  it('saves non-empty draft edits under the account and workspace key', () => {
+    state.data = reviewData();
+    const renderer = renderScreen();
+    try {
+      const next = reviewDraft({ id: 'next-comment', text: 'save this review' });
+      act(() => {
+        latestReviewInput().setDraft(next);
+      });
+      expect(draftMocks.save).toHaveBeenCalledWith('user-one', REVIEW_DRAFT_KEY, next);
+      expect(draftMocks.clear).not.toHaveBeenCalled();
+    } finally {
+      renderer.unmount();
+    }
+  });
+
+  it('clears the stored draft after sending, discarding, or removing the last comment', () => {
+    const restored = reviewDraft();
+    state.data = reviewData();
+    draftMocks.load.value = restored;
+    const renderer = renderScreen();
+    try {
+      expect(latestReviewInput().draft).toEqual(restored);
+      act(() => {
+        latestReviewInput().setDraft(removeSessionChangesComment(restored, 'comment-one'));
+      });
+      expect(draftMocks.clear).toHaveBeenCalledWith('user-one', REVIEW_DRAFT_KEY);
+      draftMocks.clear.mockClear();
+      act(() => {
+        latestReviewInput().setDraft(EMPTY_SESSION_CHANGES_DRAFT);
+      });
+      expect(draftMocks.clear).toHaveBeenCalledWith('user-one', REVIEW_DRAFT_KEY);
+    } finally {
+      renderer.unmount();
+    }
+  });
+
+  it('keys drafts per organization and ignores stored drafts from another scope', () => {
+    state.data = reviewData({ organizationId: 'org-one' });
+    const scoped = reviewDraft({ organizationId: 'org-one' });
+    draftMocks.load.value = scoped;
+    const scopedRenderer = renderScreen();
+    try {
+      expect(latestReviewInput().draft).toEqual(scoped);
+      expect(draftMocks.loadCalls.at(-1)).toMatchObject({
+        entityKey: REVIEW_ORG_DRAFT_KEY,
+      });
+    } finally {
+      scopedRenderer.unmount();
+    }
+
+    state.reviewCalls.length = 0;
+    state.data = reviewData({ organizationId: 'org-one' });
+    draftMocks.load.value = reviewDraft();
+    const crossScopeRenderer = renderScreen();
+    try {
+      expect(latestReviewInput().draft).toEqual(EMPTY_SESSION_CHANGES_DRAFT);
+    } finally {
+      crossScopeRenderer.unmount();
+    }
+  });
+
+  it('keeps writes made before a stored draft load settles', () => {
+    const stored = reviewDraft({ id: 'stored-comment', text: 'stored review' });
+    const local = reviewDraft({ id: 'local-comment', text: 'local edit' });
+    state.data = reviewData();
+    draftMocks.load.settled = false;
+    draftMocks.load.value = stored;
+    const renderer = renderScreen();
+    try {
+      act(() => {
+        latestReviewInput().setDraft(local);
+      });
+      expect(draftMocks.save).toHaveBeenCalledWith('user-one', REVIEW_DRAFT_KEY, local);
+      draftMocks.load.settled = true;
+      act(() => {
+        renderer.update(createElement(SessionChangesScreen, { sessionId: 'ses-1' }));
+      });
+      expect(latestReviewInput().draft).toEqual(local);
     } finally {
       renderer.unmount();
     }

@@ -7,7 +7,7 @@
 // opened. A session with no Cloud Agent (a remote or finished CLI session) has
 // no capture to refresh and keeps the read-only session diff.
 
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 
@@ -28,10 +28,15 @@ import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
 import { formatDate } from '@/lib/format';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
+import { clearDraft, saveDraft, sessionChangesReviewDraftKey } from '@/lib/persist/drafts';
+import { useDraftFlushOnBackground } from '@/lib/persist/use-draft-flush';
+import { useFencedDraftLoad } from '@/lib/persist/use-draft-load';
 import {
   EMPTY_SESSION_CHANGES_DRAFT,
+  isSessionChangesDraftForScope,
   type SessionChangesDraft,
   type SessionChangesFile,
+  sessionChangesReviewWorkspaceScope,
 } from '@/lib/session-changes-review';
 
 export function SessionChangesScreen({
@@ -70,7 +75,77 @@ function SessionChangesScreenContent({
     initialOrganizationId,
   });
   const [openFile, setOpenFile] = useState<SessionChangesFile | null>(null);
-  const [draft, setDraft] = useState<SessionChangesDraft>(EMPTY_SESSION_CHANGES_DRAFT);
+
+  // The review draft lives in the encrypted account draft store once the
+  // session's account and workspace resolve, matching the capture scope the
+  // comments themselves carry. Edits made while the stored draft is still
+  // loading are kept and persisted; an older stored draft never overwrites them.
+  const draftUserId = data.cloudSession?.userId;
+  const workspaceScope =
+    data.cloudAgentSessionId === null
+      ? undefined
+      : sessionChangesReviewWorkspaceScope({
+          cloudAgentSessionId: data.cloudAgentSessionId,
+          worktreeId: data.cloudSession?.worktreeId,
+        });
+  const reviewDraftKey =
+    workspaceScope === undefined
+      ? undefined
+      : sessionChangesReviewDraftKey(data.organizationId, workspaceScope);
+  const draftOwnerId = reviewDraftKey === undefined ? undefined : draftUserId;
+  const validateDraft = useCallback(
+    (value: unknown): value is SessionChangesDraft =>
+      draftUserId !== undefined &&
+      workspaceScope !== undefined &&
+      isSessionChangesDraftForScope(value, {
+        userId: draftUserId,
+        organizationId: data.organizationId,
+        workspaceScope,
+      }),
+    [draftUserId, workspaceScope, data.organizationId]
+  );
+  const reviewDraftLoad = useFencedDraftLoad<SessionChangesDraft>({
+    userId: draftOwnerId,
+    isIdentityLoading: data.sessionQuery.isPending,
+    entityKey: reviewDraftKey ?? '',
+    validate: validateDraft,
+  });
+  useDraftFlushOnBackground(draftOwnerId, reviewDraftKey, true);
+
+  const [draft, setDraftState] = useState<SessionChangesDraft>(EMPTY_SESSION_CHANGES_DRAFT);
+  const editedDraftIdentityRef = useRef<string | null>(null);
+  const hydratedDraftIdentityRef = useRef<string | null>(null);
+  const setDraft = useCallback(
+    (nextDraft: SessionChangesDraft) => {
+      if (draftOwnerId !== undefined && reviewDraftKey !== undefined) {
+        editedDraftIdentityRef.current = `${draftOwnerId}\u0000${reviewDraftKey}`;
+        if (nextDraft.comments.length === 0) {
+          void clearDraft(draftOwnerId, reviewDraftKey);
+        } else {
+          saveDraft(draftOwnerId, reviewDraftKey, nextDraft);
+        }
+      }
+      setDraftState(nextDraft);
+    },
+    [draftOwnerId, reviewDraftKey]
+  );
+  useEffect(() => {
+    if (draftOwnerId === undefined || reviewDraftKey === undefined || !reviewDraftLoad.settled) {
+      return;
+    }
+    const identity = `${draftOwnerId}\u0000${reviewDraftKey}`;
+    if (hydratedDraftIdentityRef.current === identity) {
+      return;
+    }
+    hydratedDraftIdentityRef.current = identity;
+    if (editedDraftIdentityRef.current === identity) {
+      return;
+    }
+    if (reviewDraftLoad.value !== null) {
+      setDraftState(reviewDraftLoad.value);
+    }
+  }, [draftOwnerId, reviewDraftKey, reviewDraftLoad.settled, reviewDraftLoad.value]);
+
   const file = useSessionChangesFile({
     openFile,
     snapshot: data.snapshot,

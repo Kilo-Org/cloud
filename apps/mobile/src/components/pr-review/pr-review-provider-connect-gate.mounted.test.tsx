@@ -309,23 +309,34 @@ describe('organization GitLab reconnect state', () => {
     expect(renderer.root.findAllByType('ActivityIndicator')).toHaveLength(0);
   });
 
-  it('keeps the resolved scope when the selection is restored again', () => {
-    // A restore re-runs on a token change and briefly reports the selection as
-    // unrestored; the reader's review subtree must not become a spinner.
+  it('returns to loading while a new account selection is restored', () => {
+    // An account switch clears the previous selection and reports the new one
+    // as unrestored; the gate must wait for it instead of keeping the previous
+    // account's resolved scope on screen.
     queryState.status = { connected: false, reconnectRequired: true };
     const renderer = mount('gitlab', 'org-1');
     expect(renderer.root.findByType('EmptyState').props.title).toBe('GitLab connection expired');
 
-    organizationState.value = { organizationId: 'org-1', isLoaded: false, error: null };
+    organizationState.value = { organizationId: null, isLoaded: false, error: null };
     act(() => {
       renderer.update(
-        <PrReviewConnectGate platform="gitlab" organizationId="org-1">
+        <PrReviewConnectGate platform="gitlab" organizationId={null}>
+          {React.createElement('ReviewContent')}
+        </PrReviewConnectGate>
+      );
+    });
+    expect(renderer.root.findAllByType(PrReviewOverviewSkeleton)).toHaveLength(1);
+    expect(renderer.root.findAllByType('EmptyState')).toHaveLength(0);
+
+    organizationState.value = { organizationId: 'org-2', isLoaded: true, error: null };
+    act(() => {
+      renderer.update(
+        <PrReviewConnectGate platform="gitlab" organizationId="org-2">
           {React.createElement('ReviewContent')}
         </PrReviewConnectGate>
       );
     });
     expect(renderer.root.findByType('EmptyState').props.title).toBe('GitLab connection expired');
-    expect(renderer.root.findAllByType('ActivityIndicator')).toHaveLength(0);
   });
 
   it.each<[string, MockPermission]>([

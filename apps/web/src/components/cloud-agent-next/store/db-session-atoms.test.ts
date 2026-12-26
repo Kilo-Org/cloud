@@ -348,68 +348,57 @@ describe('getSessionDisplayTitle', () => {
 });
 
 describe('shouldShowSessionStatus', () => {
-  test.each(['failed', 'system_interrupted'])('shows %s without an activity timestamp', status => {
-    expect(shouldShowSessionStatus(status, null)).toBe(true);
+  test.each(['failed', 'system_interrupted'])('shows %s', status => {
+    expect(shouldShowSessionStatus(status)).toBe(true);
   });
 
   test('does not warn for a normal interruption', () => {
-    expect(shouldShowSessionStatus('interrupted', null)).toBe(false);
+    expect(shouldShowSessionStatus('interrupted')).toBe(false);
   });
 
   test('returns true for a visible status', () => {
-    expect(shouldShowSessionStatus('busy', new Date().toISOString())).toBe(true);
+    expect(shouldShowSessionStatus('busy')).toBe(true);
   });
 
   test('returns false for idle status', () => {
-    expect(shouldShowSessionStatus('idle', new Date().toISOString())).toBe(false);
+    expect(shouldShowSessionStatus('idle')).toBe(false);
   });
 
-  test('returns true when timestamp is missing for a visible status', () => {
-    expect(shouldShowSessionStatus('permission', null)).toBe(true);
+  test('returns true for permission status', () => {
+    expect(shouldShowSessionStatus('permission')).toBe(true);
   });
 });
 
 describe('getSessionActivityIndicatorKind', () => {
   test.each(['failed', 'system_interrupted'])('returns failure for %s', status => {
-    expect(getSessionActivityIndicatorKind(status, null)).toBe('failure');
-    expect(getSessionActivityIndicatorKind(status, '2020-01-01T00:00:00.000Z')).toBe('failure');
+    expect(getSessionActivityIndicatorKind(status)).toBe('failure');
   });
 
   test('returns null for a normal interruption', () => {
-    expect(getSessionActivityIndicatorKind('interrupted', null)).toBeNull();
+    expect(getSessionActivityIndicatorKind('interrupted')).toBeNull();
   });
 
   test('returns working for busy status', () => {
-    expect(getSessionActivityIndicatorKind('busy', new Date().toISOString())).toBe('working');
+    expect(getSessionActivityIndicatorKind('busy')).toBe('working');
   });
 
   test('returns working for retry status', () => {
-    expect(getSessionActivityIndicatorKind('retry', new Date().toISOString())).toBe('working');
+    expect(getSessionActivityIndicatorKind('retry')).toBe('working');
   });
 
   test('returns attention for question status', () => {
-    expect(getSessionActivityIndicatorKind('question', new Date().toISOString())).toBe('attention');
+    expect(getSessionActivityIndicatorKind('question')).toBe('attention');
   });
 
   test('returns attention for permission status', () => {
-    expect(getSessionActivityIndicatorKind('permission', new Date().toISOString())).toBe(
-      'attention'
-    );
+    expect(getSessionActivityIndicatorKind('permission')).toBe('attention');
   });
 
   test('returns null for idle status', () => {
-    expect(getSessionActivityIndicatorKind('idle', new Date().toISOString())).toBeNull();
+    expect(getSessionActivityIndicatorKind('idle')).toBeNull();
   });
 
   test('returns null for null status', () => {
-    expect(getSessionActivityIndicatorKind(null, null)).toBeNull();
-  });
-
-  test('returns working when timestamp is missing for busy', () => {
-    expect(getSessionActivityIndicatorKind('busy', null)).toBe('working');
-  });
-
-  test('returns attention when timestamp is missing for permission', () => {
-    expect(getSessionActivityIndicatorKind('permission', null)).toBe('attention');
+    expect(getSessionActivityIndicatorKind(null)).toBeNull();
   });
 });

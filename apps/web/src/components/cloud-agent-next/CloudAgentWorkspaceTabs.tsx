@@ -294,10 +294,7 @@ export function CloudAgentWorkspaceTabs({
               currentChatProgress?.sessionId === session.sessionId ? currentChatProgress : null;
             const activityKind = isEditing
               ? null
-              : getSessionActivityIndicatorKind(
-                  session.sessionStatus ?? null,
-                  session.sessionStatusUpdatedAt ?? null
-                );
+              : getSessionActivityIndicatorKind(session.sessionStatus ?? null);
 
             return (
               <div
@@ -402,10 +399,7 @@ export function CloudAgentWorkspaceTabs({
                         ) : selected && !isEditing && loadingIndicator ? (
                           loadingIndicator
                         ) : activityKind ? (
-                          <SessionStatusIndicator
-                            status={session.sessionStatus ?? null}
-                            statusUpdatedAt={session.sessionStatusUpdatedAt ?? null}
-                          />
+                          <SessionStatusIndicator status={session.sessionStatus ?? null} />
                         ) : progress && !isEditing ? (
                           <StatusSpinner
                             className="text-muted-foreground h-4 w-4 shrink-0"
@@ -635,10 +629,7 @@ export function CloudAgentWorkspaceTabs({
                   >
                     <MessageSquare className="size-4" aria-hidden="true" />
                     <span className="min-w-0 flex-1 truncate">{session.prompt}</span>
-                    <SessionStatusIndicator
-                      status={session.sessionStatus ?? null}
-                      statusUpdatedAt={session.sessionStatusUpdatedAt ?? null}
-                    />
+                    <SessionStatusIndicator status={session.sessionStatus ?? null} />
                   </DropdownMenuItem>
                 ))}
                 <ChatTabPageAction pages={openChatPages} />
@@ -741,10 +732,7 @@ export function CloudAgentWorkspaceTabs({
                                 className="h-4 w-4 animate-spin"
                               />
                             ) : (
-                              <SessionStatusIndicator
-                                status={session.sessionStatus ?? null}
-                                statusUpdatedAt={session.sessionStatusUpdatedAt ?? null}
-                              />
+                              <SessionStatusIndicator status={session.sessionStatus ?? null} />
                             )}
                           </span>
                         </span>

@@ -79,7 +79,7 @@ export function WorkspaceStackGroup({
               {status && (
                 // Touch screens hide the row status behind its actions button.
                 <span className="hidden [@media(any-pointer:coarse)]:flex [@media(hover:none)]:flex">
-                  <SessionStatusIndicator status={status} statusUpdatedAt={null} />
+                  <SessionStatusIndicator status={status} />
                 </span>
               )}
               <span

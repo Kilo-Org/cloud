@@ -616,6 +616,35 @@ describe('FindingAnalysisPanel capacity read activation', () => {
     expect(useSecurityAnalysisCapacity.mock.lastCall?.[1]).toBe(false);
   });
 
+  it('skips the capacity read and start action while a remediation PR is open', () => {
+    const tree = renderPanel(
+      analysisFixture({
+        status: null,
+        remediationSummary: {
+          status: 'pr_opened',
+          prUrl: 'https://github.com/kilo/demo/pull/1',
+        },
+      })
+    );
+
+    expect(useSecurityAnalysisCapacity.mock.lastCall?.[1]).toBe(false);
+    expect(tree.root.findAllByType(Button)).toHaveLength(0);
+  });
+
+  it('offers no restart while a remediation PR is open', () => {
+    const tree = renderPanel(
+      analysisFixture({
+        status: 'running',
+        remediationSummary: {
+          status: 'pr_opened',
+          prUrl: 'https://github.com/kilo/demo/pull/1',
+        },
+      })
+    );
+
+    expect(tree.root.findAllByType(Button)).toHaveLength(0);
+  });
+
   it.each([
     ['while the analysis loads', { isLoading: true }],
     ['after a failed analysis read', { isError: true }],

@@ -143,6 +143,111 @@ export function getSecurityFindingAnalysisState(
   return 'not-analyzed';
 }
 
+export type SecurityFindingRemediationSummarySignal = {
+  status?: string | null;
+  prUrl?: string | null;
+};
+
+export type SecurityFindingNextActionSignal = Pick<
+  SecurityFinding,
+  'status' | 'analysis_status' | 'analysis'
+> & {
+  remediationSummary?: SecurityFindingRemediationSummarySignal | null;
+  remediationCapability?: {
+    canStart?: boolean | null;
+    canRetry?: boolean | null;
+    canCancel?: boolean | null;
+  } | null;
+};
+
+export type SecurityFindingAnalysisEligibilitySignal = Pick<
+  SecurityFinding,
+  'status' | 'analysis_status'
+> & {
+  remediationSummary?: SecurityFindingRemediationSummarySignal | null;
+};
+
+export type SecurityFindingNextActionKind =
+  | 'view_pr'
+  | 'cancel_remediation'
+  | 'retry_remediation'
+  | 'start_remediation'
+  | 'retry_analysis'
+  | 'start_analysis'
+  | 'manual_review'
+  | 'view_details';
+
+/** The open remediation PR URL, if a remediation PR is already open. */
+export function getSecurityFindingOpenRemediationPrUrl(finding: {
+  remediationSummary?: SecurityFindingRemediationSummarySignal | null;
+}): string | null {
+  const summary = finding.remediationSummary;
+  return summary?.status === 'pr_opened' && summary.prUrl ? summary.prUrl : null;
+}
+
+/**
+ * The single precedence order for a finding's next action across mobile and web.
+ * App-specific render gates (in-flight state, handler availability, capacity and
+ * admission) are applied by each surface around this domain result.
+ */
+export function getSecurityFindingNextActionKind(
+  finding: SecurityFindingNextActionSignal
+): SecurityFindingNextActionKind | null {
+  if (getSecurityFindingOpenRemediationPrUrl(finding)) {
+    return 'view_pr';
+  }
+  const capability = finding.remediationCapability;
+  if (capability?.canCancel) {
+    return 'cancel_remediation';
+  }
+  if (capability?.canRetry) {
+    return 'retry_remediation';
+  }
+  if (capability?.canStart) {
+    return 'start_remediation';
+  }
+  if (finding.status === 'open') {
+    if (!finding.analysis_status) {
+      return 'start_analysis';
+    }
+    if (finding.analysis_status === 'failed') {
+      return 'retry_analysis';
+    }
+  }
+  if (finding.analysis?.triage?.suggestedAction === 'manual_review' && finding.status === 'open') {
+    return 'manual_review';
+  }
+  if (finding.status === 'fixed' || finding.status === 'ignored') {
+    return 'view_details';
+  }
+  return null;
+}
+
+/**
+ * Whether a finding offers a start/retry analysis action: open, not analyzed or
+ * failed, and no remediation PR already open. Capacity is a separate gate.
+ */
+export function canStartSecurityFindingAnalysis(
+  finding: SecurityFindingAnalysisEligibilitySignal
+): boolean {
+  return (
+    !getSecurityFindingOpenRemediationPrUrl(finding) &&
+    finding.status === 'open' &&
+    (!finding.analysis_status || finding.analysis_status === 'failed')
+  );
+}
+
+/** Whether a running analysis may be restarted: open and no remediation PR open. */
+export function canRestartSecurityFindingAnalysis(
+  finding: SecurityFindingAnalysisEligibilitySignal
+): boolean {
+  return (
+    !getSecurityFindingOpenRemediationPrUrl(finding) &&
+    finding.status === 'open' &&
+    finding.analysis_status === 'running'
+  );
+}
+
 type AnalysisStateVisual = { icon: FindingIconKey; tone: FindingTone; spinning?: boolean };
 
 // The twelve closed analysis states map to one visual. Each surface adds only

@@ -78,6 +78,8 @@ import {
 import { getFindingAnalysisState, toWebTone } from './security-finding-list-presentation';
 import type { SecurityFindingWithRemediation } from '@/lib/security-agent/db/security-remediation';
 import {
+  canRestartSecurityFindingAnalysis,
+  canStartSecurityFindingAnalysis,
   formatRemediationOrigin,
   formatValidationEvidenceEntry,
   getDismissalReasonLabel,
@@ -85,6 +87,7 @@ import {
   getFindingSeverityPresentation,
   getFindingSourceLabel,
   getRemediationStatusPresentation,
+  getSecurityFindingOpenRemediationPrUrl,
   getSupersedingFindingId as getSharedSupersedingFindingId,
   hasRegisteredRemediationAttempt as hasRegisteredRemediationAttemptShared,
   isActiveRemediationStatus,
@@ -525,7 +528,7 @@ type FindingDetailsPresentation = {
 };
 
 function getFindingDetailsPresentation(
-  finding: SecurityFinding,
+  finding: SecurityFindingWithRemediation,
   analysis: FindingAnalysis,
   showSla: boolean
 ): FindingDetailsPresentation {
@@ -607,11 +610,11 @@ function getFindingDetailsPresentation(
       label: 'View source record',
       kind: finding.dependabot_html_url ? 'source' : 'none',
     };
-  } else if (sandbox) {
+  } else if (sandbox || getSecurityFindingOpenRemediationPrUrl(finding)) {
     action = {
       title: 'Review remediation options',
       description:
-        sandbox.isExploitable === false
+        sandbox?.isExploitable === false
           ? 'No reachable path was found. Review routine update options and the supporting evidence.'
           : 'Review the current capability, fix path, and any existing remediation attempts.',
       label: 'View remediation',
@@ -804,7 +807,7 @@ function FindingDetailActions({
 }
 
 type FindingDetailsProps = {
-  finding: SecurityFinding;
+  finding: SecurityFindingWithRemediation;
   analysis: FindingAnalysis;
   showSla: boolean;
   canDismiss: boolean;
@@ -942,7 +945,7 @@ type AnalysisInteractionState = {
 };
 
 type FindingAnalysisProps = {
-  finding: SecurityFinding;
+  finding: SecurityFindingWithRemediation;
   analysis: FindingAnalysis;
   analysisStatus: string | null;
   analysisError: string | null;
@@ -965,7 +968,7 @@ function getAnalysisPresentation({
   isAwaitingAnalysisAdmission,
   canStartRemediation,
 }: {
-  finding: SecurityFinding;
+  finding: SecurityFindingWithRemediation;
   analysis: FindingAnalysis;
   analysisStatus: string | null;
   analysisError: string | null;
@@ -974,6 +977,15 @@ function getAnalysisPresentation({
 }): AnalysisPresentation {
   const sandbox = analysis?.sandboxAnalysis;
   const triage = analysis?.triage;
+  // Detail actions preserve the forceSandbox flow for triage-only findings, but
+  // never offer an analysis start/retry for a closed finding or an open PR.
+  const canStartCodebaseAnalysis =
+    finding.status === 'open' && !getSecurityFindingOpenRemediationPrUrl(finding);
+  const canRetryAnalysis = canStartSecurityFindingAnalysis({
+    status: finding.status,
+    analysis_status: analysisStatus,
+    remediationSummary: finding.remediationSummary,
+  });
 
   if (isAwaitingAnalysisAdmission || analysisStatus === 'pending' || analysisStatus === 'running') {
     const queued = isAwaitingAnalysisAdmission || analysisStatus === 'pending';
@@ -1069,7 +1081,7 @@ function getAnalysisPresentation({
           'Retry the analysis. If it fails again, verify repository access before requesting manual review.',
         buttonLabel: 'Retry analysis',
         buttonIcon: RefreshCw,
-        kind: 'retry-analysis',
+        kind: canRetryAnalysis ? 'retry-analysis' : 'none',
         primary: true,
       },
       disclosureTitle: 'Error details',
@@ -1360,7 +1372,7 @@ function getAnalysisPresentation({
           'Run codebase analysis to check affected feature usage and identify a safe response.',
         buttonLabel: 'Analyze repository',
         buttonIcon: Brain,
-        kind: 'start-analysis',
+        kind: canStartCodebaseAnalysis ? 'start-analysis' : 'none',
         primary: true,
       },
       disclosureTitle: 'What initial review found',
@@ -1407,7 +1419,7 @@ function getAnalysisPresentation({
         'Analyze the repository to check whether application code can reach the affected feature.',
       buttonLabel: 'Analyze repository',
       buttonIcon: Brain,
-      kind: 'start-analysis',
+      kind: canStartCodebaseAnalysis ? 'start-analysis' : 'none',
       primary: true,
     },
     disclosureTitle: 'What analysis will check',
@@ -1521,7 +1533,11 @@ function FindingAnalysisPanel({
   onDismiss,
   onSelectTab,
 }: FindingAnalysisProps) {
-  const canRestartAnalysis = analysisStatus === 'running' && finding.status === 'open';
+  const canRestartAnalysis = canRestartSecurityFindingAnalysis({
+    status: finding.status,
+    analysis_status: analysisStatus,
+    remediationSummary: finding.remediationSummary,
+  });
   const presentation = getAnalysisPresentation({
     finding,
     analysis,

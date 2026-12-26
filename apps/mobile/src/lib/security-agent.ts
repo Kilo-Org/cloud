@@ -1,4 +1,5 @@
 import {
+  canStartSecurityFindingAnalysis,
   isActiveSecurityCommand,
   isPersonalSecurityScope,
 } from '@kilocode/app-shared/security-agent';
@@ -174,11 +175,5 @@ export function reconcileCommandStatuses(args: {
  * can run right now is the separate capacity state.
  */
 export function isSecurityFindingAnalyzable(finding: SecurityFinding): boolean {
-  const remediationPrUrl =
-    finding.remediationSummary?.status === 'pr_opened' ? finding.remediationSummary.prUrl : null;
-  return (
-    !remediationPrUrl &&
-    finding.status === 'open' &&
-    (!finding.analysis_status || finding.analysis_status === 'failed')
-  );
+  return canStartSecurityFindingAnalysis(finding);
 }

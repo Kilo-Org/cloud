@@ -4,6 +4,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  canRestartSecurityFindingAnalysis,
+  canStartSecurityFindingAnalysis,
   formatRemediationOrigin,
   formatValidationEvidenceEntry,
   getDismissalReasonLabel,
@@ -17,6 +19,8 @@ import {
   getSecurityAnalysisPresentation,
   getSecurityDeadlinePresentation,
   getSecurityFindingAnalysisState,
+  getSecurityFindingNextActionKind,
+  getSecurityFindingOpenRemediationPrUrl,
   getSupersedingFindingId,
   hasRegisteredRemediationAttempt,
   isActiveRemediationStatus,
@@ -26,6 +30,7 @@ import {
   SECURITY_REMEDIATION_ORIGINS,
   type SecurityFinding,
   type SecurityFindingAnalysis,
+  type SecurityFindingNextActionSignal,
   type SecurityRemediationSignal,
 } from './presentation';
 import {
@@ -125,6 +130,215 @@ describe('getSecurityFindingAnalysisState', () => {
     ['not-analyzed', null, null],
   ])('reports %s as the analysis state', (expected, analysisStatus, analysis) => {
     expect(getSecurityFindingAnalysisState(analysisStatus, analysis)).toBe(expected);
+  });
+});
+
+function makeNextActionSignal(
+  overrides: Partial<SecurityFindingNextActionSignal> = {}
+): SecurityFindingNextActionSignal {
+  return {
+    status: 'open',
+    analysis_status: null,
+    analysis: null,
+    remediationSummary: null,
+    remediationCapability: { canStart: false, canRetry: false, canCancel: false },
+    ...overrides,
+  };
+}
+
+describe('getSecurityFindingOpenRemediationPrUrl', () => {
+  it('returns a non-empty URL only for pr_opened remediation summaries', () => {
+    expect(
+      getSecurityFindingOpenRemediationPrUrl({
+        remediationSummary: { status: 'pr_opened', prUrl: 'https://github.com/kilo/demo/pull/1' },
+      })
+    ).toBe('https://github.com/kilo/demo/pull/1');
+    expect(
+      getSecurityFindingOpenRemediationPrUrl({
+        remediationSummary: { status: 'pr_opened', prUrl: '' },
+      })
+    ).toBeNull();
+    expect(
+      getSecurityFindingOpenRemediationPrUrl({
+        remediationSummary: { status: 'running', prUrl: 'https://github.com/kilo/demo/pull/1' },
+      })
+    ).toBeNull();
+  });
+});
+
+describe('canStartSecurityFindingAnalysis', () => {
+  it('offers analysis for an open finding that was never analyzed or failed', () => {
+    expect(canStartSecurityFindingAnalysis({ status: 'open', analysis_status: null })).toBe(true);
+    expect(canStartSecurityFindingAnalysis({ status: 'open', analysis_status: 'failed' })).toBe(
+      true
+    );
+  });
+
+  it.each(['pending', 'running', 'completed'])(
+    'suppresses analysis while analysis_status is %s',
+    analysisStatus => {
+      expect(
+        canStartSecurityFindingAnalysis({ status: 'open', analysis_status: analysisStatus })
+      ).toBe(false);
+    }
+  );
+
+  it('requires the finding to be open', () => {
+    expect(canStartSecurityFindingAnalysis({ status: 'fixed', analysis_status: null })).toBe(false);
+    expect(canStartSecurityFindingAnalysis({ status: 'ignored', analysis_status: 'failed' })).toBe(
+      false
+    );
+  });
+
+  it('suppresses start and retry analysis while a remediation PR is open', () => {
+    const remediationSummary = {
+      status: 'pr_opened',
+      prUrl: 'https://github.com/kilo/demo/pull/1',
+    };
+    expect(
+      canStartSecurityFindingAnalysis({ status: 'open', analysis_status: null, remediationSummary })
+    ).toBe(false);
+    expect(
+      canStartSecurityFindingAnalysis({
+        status: 'open',
+        analysis_status: 'failed',
+        remediationSummary,
+      })
+    ).toBe(false);
+  });
+
+  it('keeps analysis available when a pr_opened summary has no URL', () => {
+    expect(
+      canStartSecurityFindingAnalysis({
+        status: 'open',
+        analysis_status: null,
+        remediationSummary: { status: 'pr_opened', prUrl: null },
+      })
+    ).toBe(true);
+  });
+});
+
+describe('canRestartSecurityFindingAnalysis', () => {
+  it('allows restart only for an open finding with a running analysis', () => {
+    expect(canRestartSecurityFindingAnalysis({ status: 'open', analysis_status: 'running' })).toBe(
+      true
+    );
+    expect(
+      canRestartSecurityFindingAnalysis({ status: 'open', analysis_status: 'completed' })
+    ).toBe(false);
+    expect(canRestartSecurityFindingAnalysis({ status: 'fixed', analysis_status: 'running' })).toBe(
+      false
+    );
+  });
+
+  it('suppresses restart while a remediation PR is open', () => {
+    expect(
+      canRestartSecurityFindingAnalysis({
+        status: 'open',
+        analysis_status: 'running',
+        remediationSummary: {
+          status: 'pr_opened',
+          prUrl: 'https://github.com/kilo/demo/pull/1',
+        },
+      })
+    ).toBe(false);
+  });
+});
+
+describe('getSecurityFindingNextActionKind', () => {
+  it('prefers an open remediation PR over every other action', () => {
+    expect(
+      getSecurityFindingNextActionKind(
+        makeNextActionSignal({
+          status: 'fixed',
+          analysis_status: 'failed',
+          remediationSummary: {
+            status: 'pr_opened',
+            prUrl: 'https://github.com/kilo/demo/pull/1',
+          },
+          remediationCapability: { canStart: true, canRetry: true, canCancel: true },
+        })
+      )
+    ).toBe('view_pr');
+  });
+
+  it('orders remediation actions cancel > retry > start', () => {
+    expect(
+      getSecurityFindingNextActionKind(
+        makeNextActionSignal({
+          remediationCapability: { canStart: true, canRetry: true, canCancel: true },
+        })
+      )
+    ).toBe('cancel_remediation');
+    expect(
+      getSecurityFindingNextActionKind(
+        makeNextActionSignal({
+          remediationCapability: { canStart: true, canRetry: true, canCancel: false },
+        })
+      )
+    ).toBe('retry_remediation');
+    expect(
+      getSecurityFindingNextActionKind(
+        makeNextActionSignal({
+          remediationCapability: { canStart: true, canRetry: false, canCancel: false },
+        })
+      )
+    ).toBe('start_remediation');
+  });
+
+  it('precedes analysis actions with remediation actions', () => {
+    expect(
+      getSecurityFindingNextActionKind(
+        makeNextActionSignal({
+          analysis_status: 'failed',
+          remediationCapability: { canStart: true, canRetry: false, canCancel: false },
+        })
+      )
+    ).toBe('start_remediation');
+  });
+
+  it('distinguishes retry analysis from start analysis', () => {
+    expect(
+      getSecurityFindingNextActionKind(makeNextActionSignal({ analysis_status: 'failed' }))
+    ).toBe('retry_analysis');
+    expect(getSecurityFindingNextActionKind(makeNextActionSignal())).toBe('start_analysis');
+    expect(
+      getSecurityFindingNextActionKind(makeNextActionSignal({ analysis_status: 'completed' }))
+    ).toBeNull();
+  });
+
+  it('offers manual review for an open finding with manual-review triage', () => {
+    expect(
+      getSecurityFindingNextActionKind(
+        makeNextActionSignal({
+          analysis_status: 'completed',
+          analysis: { triage: { suggestedAction: 'manual_review', needsSandboxReasoning: '' } },
+        })
+      )
+    ).toBe('manual_review');
+    expect(
+      getSecurityFindingNextActionKind(
+        makeNextActionSignal({
+          status: 'fixed',
+          analysis_status: 'completed',
+          analysis: { triage: { suggestedAction: 'manual_review', needsSandboxReasoning: '' } },
+        })
+      )
+    ).toBe('view_details');
+  });
+
+  it('offers view details for closed findings and null otherwise', () => {
+    expect(getSecurityFindingNextActionKind(makeNextActionSignal({ status: 'fixed' }))).toBe(
+      'view_details'
+    );
+    expect(
+      getSecurityFindingNextActionKind(
+        makeNextActionSignal({ status: 'ignored', analysis_status: 'failed' })
+      )
+    ).toBe('view_details');
+    expect(
+      getSecurityFindingNextActionKind(makeNextActionSignal({ analysis_status: 'running' }))
+    ).toBeNull();
   });
 });
 

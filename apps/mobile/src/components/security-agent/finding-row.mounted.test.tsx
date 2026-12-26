@@ -10,6 +10,8 @@ import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type * as SecurityAgentModule from '@kilocode/app-shared/security-agent';
+
 import { Button } from '@/components/ui/button';
 import { FindingRow } from './finding-row';
 import { type SecurityFinding } from '@/lib/security-agent';
@@ -58,11 +60,15 @@ vi.mock('@/lib/utils', () => ({
   lookup: (dictionary: Readonly<Record<string, unknown>>, key: string) =>
     Object.hasOwn(dictionary, key) ? dictionary[key] : undefined,
 }));
-vi.mock('@kilocode/app-shared/security-agent', () => ({
-  getSecurityAnalysisPresentation: () => ({ icon: 'scan', tone: 'muted', spinning: false }),
-  getSecurityDeadlinePresentation: () => null,
-  getSecurityFindingAnalysisState: () => 'not-analyzed',
-}));
+vi.mock('@kilocode/app-shared/security-agent', async importOriginal => {
+  const actual = await importOriginal<typeof SecurityAgentModule>();
+  return {
+    ...actual,
+    getSecurityAnalysisPresentation: () => ({ icon: 'scan', tone: 'muted', spinning: false }),
+    getSecurityDeadlinePresentation: () => null,
+    getSecurityFindingAnalysisState: () => 'not-analyzed',
+  };
+});
 
 type R = TestRenderer.ReactTestRenderer;
 
@@ -171,6 +177,15 @@ describe('FindingRow quick Analyze action', () => {
     const button = tree.root.findByType(Button);
     expect(button.props.disabled).toBeUndefined();
     expect(button.props.accessibilityHint).toBeUndefined();
+  });
+
+  it('keeps Analyze when a pr_opened summary has no PR URL', () => {
+    const tree = renderRow(
+      'available',
+      findingFixture({ remediationSummary: { ...PR_OPENED, prUrl: null } })
+    );
+    const button = tree.root.findByType(Button);
+    expect(button.props.disabled).toBe(false);
   });
 });
 

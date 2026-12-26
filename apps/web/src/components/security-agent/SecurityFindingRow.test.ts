@@ -1,4 +1,9 @@
 import { describe, expect, it } from '@jest/globals';
+import {
+  canRestartSecurityFindingAnalysis,
+  canStartSecurityFindingAnalysis,
+  getSecurityFindingNextActionKind,
+} from '@kilocode/app-shared/security-agent';
 import type {
   SecurityFindingWithRemediation,
   SecurityRemediationCapability,
@@ -39,6 +44,52 @@ function findingWith(
 ): SecurityFindingWithRemediation {
   return { ...baseFinding, ...overrides };
 }
+
+function remediationSummaryWithPr(prUrl: string | null) {
+  return {
+    id: 'remediation-1',
+    status: 'pr_opened',
+    latestAttemptId: null,
+    prUrl,
+    prNumber: prUrl ? 1 : null,
+    prDraft: false,
+    prHeadBranch: null,
+    prBaseBranch: null,
+    failureCode: null,
+    blockedReason: null,
+    outcomeSummary: null,
+    completedAt: null,
+    updatedAt: '2026-06-17T12:00:00.000Z',
+    latestAttempt: null,
+  };
+}
+
+describe('Security Finding row action eligibility', () => {
+  it('suppresses analysis eligibility while a remediation PR is open', () => {
+    const finding = findingWith({
+      remediationSummary: remediationSummaryWithPr('https://github.com/kilo/demo/pull/1'),
+    });
+
+    expect(canStartSecurityFindingAnalysis(finding)).toBe(false);
+    expect(canRestartSecurityFindingAnalysis(finding)).toBe(false);
+    expect(
+      getSecurityFindingNextActionKind({
+        ...finding,
+        analysis_status: null,
+      })
+    ).toBe('view_pr');
+  });
+
+  it('keeps analysis eligibility when a pr_opened summary has no PR URL', () => {
+    const finding = findingWith({
+      remediationSummary: remediationSummaryWithPr(null),
+      analysis_status: null,
+    });
+
+    expect(canStartSecurityFindingAnalysis(finding)).toBe(true);
+    expect(getSecurityFindingNextActionKind(finding)).toBe('start_analysis');
+  });
+});
 
 describe('Security Finding list presentation', () => {
   it('preserves analysis outcome for a closed finding', () => {

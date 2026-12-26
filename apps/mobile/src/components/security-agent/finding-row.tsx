@@ -2,6 +2,8 @@ import {
   getSecurityAnalysisPresentation,
   getSecurityDeadlinePresentation,
   getSecurityFindingAnalysisState,
+  getSecurityFindingNextActionKind,
+  getSecurityFindingOpenRemediationPrUrl,
   type SecuritySeverity,
 } from '@kilocode/app-shared/security-agent';
 import { useRouter } from 'expo-router';
@@ -56,40 +58,42 @@ const SEVERITY_TEXT_CLASS = {
   low: 'text-muted-foreground',
 } satisfies Record<SecuritySeverity, string>;
 
-// Clearest next action for this finding, mirroring the priority order in
-// apps/web/src/components/security-agent/SecurityFindingRow.tsx — but as a
-// read-only summary label (the list row only navigates; mutations live on
+// Clearest next action for this finding, from the shared precedence order — as
+// a read-only summary label (the list row only navigates; mutations live on
 // the detail screen).
 function getNextActionLabel(finding: SecurityFinding): string | null {
-  const remediation = finding.remediationSummary;
-  const capability = finding.remediationCapability;
-
-  if (remediation?.status === 'pr_opened' && remediation.prUrl) {
-    return i18n.t('securityAgent.findingRow.nextRemediationPrOpen');
+  switch (getSecurityFindingNextActionKind(finding)) {
+    case 'view_pr': {
+      return i18n.t('securityAgent.findingRow.nextRemediationPrOpen');
+    }
+    case 'cancel_remediation': {
+      return i18n.t('securityAgent.findingRow.nextRemediationInProgress');
+    }
+    case 'retry_remediation': {
+      return i18n.t('securityAgent.findingRow.nextRetryRemediation');
+    }
+    case 'start_remediation': {
+      return i18n.t('securityAgent.findingRow.nextRemediationAvailable');
+    }
+    case 'retry_analysis': {
+      return i18n.t('securityAgent.analysis.retryAnalysis');
+    }
+    case 'start_analysis': {
+      return i18n.t('securityAgent.findingRow.runAnalysis');
+    }
+    case 'manual_review': {
+      return i18n.t('securityAgent.analysisState.manualReviewTitle');
+    }
+    case 'view_details': {
+      return i18n.t('securityAgent.findingRow.nextViewDetails');
+    }
+    case null: {
+      return null;
+    }
+    default: {
+      return null;
+    }
   }
-  if (capability.canCancel) {
-    return i18n.t('securityAgent.findingRow.nextRemediationInProgress');
-  }
-  if (capability.canRetry) {
-    return i18n.t('securityAgent.findingRow.nextRetryRemediation');
-  }
-  if (capability.canStart) {
-    return i18n.t('securityAgent.findingRow.nextRemediationAvailable');
-  }
-  const needsAnalysis =
-    finding.status === 'open' && (!finding.analysis_status || finding.analysis_status === 'failed');
-  if (needsAnalysis) {
-    return finding.analysis_status === 'failed'
-      ? i18n.t('securityAgent.analysis.retryAnalysis')
-      : i18n.t('securityAgent.findingRow.runAnalysis');
-  }
-  if (finding.analysis?.triage?.suggestedAction === 'manual_review' && finding.status === 'open') {
-    return i18n.t('securityAgent.analysisState.manualReviewTitle');
-  }
-  if (finding.status === 'fixed' || finding.status === 'ignored') {
-    return i18n.t('securityAgent.findingRow.nextViewDetails');
-  }
-  return null;
 }
 
 type FindingRowQuickActionProps = {
@@ -217,8 +221,7 @@ export function FindingRow({
   const AnalysisIcon = FINDING_ICONS[analysis.icon];
   const DeadlineIcon = deadline ? FINDING_ICONS[deadline.icon] : null;
 
-  const prUrl =
-    finding.remediationSummary?.status === 'pr_opened' ? finding.remediationSummary.prUrl : null;
+  const prUrl = getSecurityFindingOpenRemediationPrUrl(finding);
   // Eligibility is independent of capacity — the button stays visible
   // (disabled via capacityState) instead of swapping for the nextAction text
   // once capacity resolves.

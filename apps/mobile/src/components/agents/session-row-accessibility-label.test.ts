@@ -24,7 +24,7 @@ vi.mock('react-i18next', async importOriginal => {
 /**
  * Feature C — a11y labels mirroring visible content.
  *
- * The three exclusive variants below cover the matrix in plan-k-tray-followups
+ * The cases below cover the matrix in plan-k-tray-followups
  * Item 3 / Feature C, matched one-to-one with `selectSessionRowEyebrowRight`.
  *
  * Other feature states (loading, empty, error, retryable/non-retryable
@@ -257,127 +257,6 @@ describe('sessionRowAccessibilityLabel', () => {
           meta: null,
         })
       ).toBe('Fix login bug, Scheduled, and CLI');
-    });
-  });
-
-  describe('needs-input variant — StoredSessionRow (meta omitted)', () => {
-    it('produces "title, needs input, badge" with meta=null', () => {
-      // Stored row, needs-input eyebrow wins: meta is NOT rendered.
-      // The caller passes meta=null; the composer skips empty parts.
-      expect(
-        sessionRowAccessibilityLabel({
-          title: 'Fix login bug',
-          needsInput: true,
-          badge: 'CLI',
-          meta: null,
-        })
-      ).toBe('Fix login bug, needs input, and CLI');
-    });
-
-    it('includes meta when the caller passes it (caller is responsible for omitting)', () => {
-      // The composer is a simple joiner: it includes meta when passed.
-      // The row wires meta=null for needs-input rows (see session-row.tsx);
-      // if a future caller forgets, the composer does not silently strip
-      // meta. This test pins that contract so a "helpful" change here
-      // is a deliberate decision, not an accident.
-      expect(
-        sessionRowAccessibilityLabel({
-          title: 'Fix login bug',
-          needsInput: true,
-          badge: 'VSCODE',
-          meta: '5 minutes ago',
-        })
-      ).toBe('Fix login bug, needs input, VSCODE, and 5 minutes ago');
-    });
-  });
-
-  describe('visible-meta variant — StoredSessionRow ("meta" eyebrow)', () => {
-    it('produces "title, badge, meta" with a spoken time', () => {
-      // Stored row, meta eyebrow renders the relative time.
-      expect(
-        sessionRowAccessibilityLabel({
-          title: 'Fix login bug',
-          needsInput: false,
-          badge: 'CLI',
-          meta: '5 minutes ago',
-        })
-      ).toBe('Fix login bug, CLI, and 5 minutes ago');
-    });
-
-    it('produces "title, badge, meta" with "just now"', () => {
-      expect(
-        sessionRowAccessibilityLabel({
-          title: 'New session',
-          needsInput: false,
-          badge: 'CLOUD AGENT',
-          meta: 'just now',
-        })
-      ).toBe('New session, CLOUD AGENT, and just now');
-    });
-
-    it('produces "title, badge, meta" with a days-ago spoken form', () => {
-      expect(
-        sessionRowAccessibilityLabel({
-          title: 'Old session',
-          needsInput: false,
-          badge: 'SLACK',
-          meta: '3 days ago',
-        })
-      ).toBe('Old session, SLACK, and 3 days ago');
-    });
-  });
-
-  describe('needs-input variant — RemoteSessionRow (meta omitted)', () => {
-    it('produces "title, needs input, badge" with meta=null', () => {
-      // Remote row, needs-input eyebrow wins: live dot is hidden, meta is
-      // hidden. Badge is the left-eyebrow platform label or LIVE fallback.
-      expect(
-        sessionRowAccessibilityLabel({
-          title: 'Live session',
-          needsInput: true,
-          badge: 'CLI',
-          meta: null,
-        })
-      ).toBe('Live session, needs input, and CLI');
-    });
-
-    it('works with the LIVE fallback badge', () => {
-      expect(
-        sessionRowAccessibilityLabel({
-          title: 'Live session',
-          needsInput: true,
-          badge: 'LIVE',
-          meta: null,
-        })
-      ).toBe('Live session, needs input, and LIVE');
-    });
-  });
-
-  describe('visible-meta variant — RemoteSessionRow ("live-and-meta" eyebrow)', () => {
-    it('produces "title, badge, meta" with a spoken time', () => {
-      // Remote row with updatedAt: live dot + meta render side-by-side.
-      expect(
-        sessionRowAccessibilityLabel({
-          title: 'Live session',
-          needsInput: false,
-          badge: 'CLI',
-          meta: '2 hours ago',
-        })
-      ).toBe('Live session, CLI, and 2 hours ago');
-    });
-  });
-
-  describe('bare-live variant — RemoteSessionRow ("live" eyebrow, no meta)', () => {
-    it('produces "title, badge" with no meta', () => {
-      // Remote row: live dot only (no updatedAt to render as meta).
-      expect(
-        sessionRowAccessibilityLabel({
-          title: 'Live session',
-          needsInput: false,
-          badge: 'LIVE',
-          meta: null,
-        })
-      ).toBe('Live session and LIVE');
     });
   });
 

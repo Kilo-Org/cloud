@@ -14,6 +14,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { ENKRYPT_GUARDRAIL_DIRECTIONS } from '@kilocode/usage-contracts';
 import {
   ENKRYPT_USAGE_OUTCOMES,
   ENKRYPT_USAGE_WINDOW_HOURS,
@@ -54,7 +55,7 @@ const OUTCOME_OPTIONS = ENKRYPT_USAGE_OUTCOMES.map(outcome => ({
   label: OUTCOMES[outcome].label,
 }));
 
-const GUARDRAIL_OPTIONS = (['input', 'output'] as const).map(guardrail => ({
+const GUARDRAIL_OPTIONS = ENKRYPT_GUARDRAIL_DIRECTIONS.map(guardrail => ({
   value: guardrail,
   label: GUARDRAIL_LABELS[guardrail],
 }));
@@ -80,7 +81,7 @@ export function parseEnkryptFilters(params: {
     startTime: parseStartParam(params.get('start')),
     userId: params.get('user') || null,
     outcome: ENKRYPT_USAGE_OUTCOMES.find(value => value === outcome) ?? null,
-    guardrail: guardrail === 'input' || guardrail === 'output' ? guardrail : null,
+    guardrail: ENKRYPT_GUARDRAIL_DIRECTIONS.find(value => value === guardrail) ?? null,
   };
 }
 

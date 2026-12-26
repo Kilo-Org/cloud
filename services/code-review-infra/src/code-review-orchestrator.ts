@@ -715,7 +715,28 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
           reviewId: this.state.reviewId,
           ...traceLogFields(this.state.traceContext),
         });
-        await this.runReview();
+        try {
+          await this.runReview();
+        } catch (error) {
+          // Only a review that is still queued can make progress on a runtime alarm retry.
+          // If runReview persisted a terminal state before throwing (for example, a failed
+          // DB status callback), a retried alarm would take the cleanup branch and delete
+          // the review well before CLEANUP_DELAY_MS instead of retrying that write.
+          const failedState = this.reviewState;
+          if (failedState && failedState.status !== 'queued') {
+            console.error(
+              '[CodeReviewOrchestrator] Queued review alarm failed after leaving queued state',
+              {
+                reviewId: failedState.reviewId,
+                status: failedState.status,
+                errorType: (error as Error)?.constructor?.name,
+                errorMessage: error instanceof Error ? error.message : String(error),
+              }
+            );
+            return;
+          }
+          throw error;
+        }
       } else if (this.state.status === 'running') {
         console.log('[CodeReviewOrchestrator] Fallback alarm no-op for running review', {
           reviewId: this.state.reviewId,

@@ -4259,6 +4259,52 @@ describe('CodeReviewOrchestrator recovery', () => {
     }
   });
 
+  it('does not propagate a terminal status callback failure from alarm', async () => {
+    const stub = getReviewStub();
+    const fetchMock = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(request);
+      if (url.includes('/api/internal/code-review-status/')) {
+        const body = JSON.parse(String(init?.body)) as { status?: string };
+        if (body.status === 'failed') {
+          return new Response('status unavailable', { status: 500 });
+        }
+        return Response.json({ success: true });
+      }
+      if (url.includes('/trpc/prepareSession')) {
+        return trpcError(400, 'Branch not found: main', 'BAD_REQUEST');
+      }
+      return new Response('unexpected fetch', { status: 500 });
+    });
+    globalThis.fetch = fetchMock;
+
+    await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+      await state.storage.put('state', codeReview());
+      await state.storage.setAlarm(Date.now());
+    });
+
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(
+        runInDurableObject(stub, async instance => {
+          await instance.alarm();
+        })
+      ).resolves.toBeUndefined();
+
+      await expect(storedReview(stub)).resolves.toMatchObject({
+        status: 'failed',
+        errorMessage: expect.stringContaining('Branch not found: main'),
+      });
+      const alarm = await storedAlarm(stub);
+      expect(alarm).toEqual(expect.any(Number));
+      if (alarm === null) {
+        throw new Error('Expected the cleanup alarm to stay scheduled');
+      }
+      expect(alarm).toBeGreaterThanOrEqual(Date.now() + 6 * 24 * 60 * 60 * 1000);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('terminal cleanup alarm deletes storage and the warm cache', async () => {
     const stub = getReviewStub();
 

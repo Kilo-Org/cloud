@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import { CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE } from '@kilocode/uts-contracts';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { mintFromRequestSession } from '@kilocode/web-shared/lib/uts-bff/browser-session';
@@ -91,7 +92,7 @@ async function postUtsTokenHandler(request: Request) {
     return errorResponse(400, 'organizationId does not match the organization header');
   }
   const org = input.data.organizationId ?? headerOrg?.data;
-  const scope = 'cloud-agent-next:sessions.read';
+  const scope = CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE;
   const minted = await mintFromRequestSession({
     session: utsBrowserSession,
     userId: user.id,

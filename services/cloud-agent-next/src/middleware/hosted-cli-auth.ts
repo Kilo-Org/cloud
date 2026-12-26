@@ -2,7 +2,10 @@ import type { Context } from 'hono';
 import { decodeJwt, decodeProtectedHeader } from 'jose';
 import { z } from 'zod';
 import { FEED_REFRESH_AFTER_MS, MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
-import { isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
+import {
+  CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE,
+  isInteractiveUserUtsGrant,
+} from '@kilocode/uts-contracts';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { readInteractiveOrganizationAccess } from '@kilocode/worker-utils/organization-sso';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
@@ -57,7 +60,7 @@ const personalOnlyOperations: ReadonlySet<string> = new Set([
 ]);
 
 const scopes = {
-  read: 'cloud-agent-next:sessions.read',
+  read: CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE,
   write: 'cloud-agent-next:sessions.write',
   delete: 'cloud-agent-next:sessions.delete',
 } as const;

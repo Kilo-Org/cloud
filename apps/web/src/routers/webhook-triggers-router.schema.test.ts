@@ -1823,6 +1823,7 @@ describe('webhook trigger variant inputs', () => {
       profileId: null,
       cronExpression: null,
       cronTimezone: 'UTC',
+      canonicalConfigSynced: true,
     };
     const expectedProjection = {
       target_type: 'cloud_agent',
@@ -1834,6 +1835,18 @@ describe('webhook trigger variant inputs', () => {
       github_repo: 'worker/repo',
       is_active: false,
       profile_id: null,
+      execution_user_id: null,
+      mode: 'code',
+      model: 'model',
+      variant: null,
+      sandbox_allocation: null,
+      environment_id: null,
+      prompt_template: 'Run task',
+      body_schema: null,
+      auto_commit: null,
+      condense_on_complete: null,
+      skip_if_running: false,
+      webhook_auth_header: null,
       updated_at: expect.any(String),
     };
     mockCreateWorkerTrigger.mockResolvedValueOnce({
@@ -1843,11 +1856,105 @@ describe('webhook trigger variant inputs', () => {
     });
     await createCaller({ user }).create(createInput);
     expect(mockDbUpdateSet).toHaveBeenLastCalledWith(expect.objectContaining(expectedProjection));
+    expect(mockDbUpdateSet.mock.calls.at(-1)?.[0]).not.toHaveProperty('webhook_auth_secret_hash');
+    expect(mockDbUpdateSet.mock.calls.at(-1)?.[0]).not.toHaveProperty('uts_work_grant_id');
 
     mockGetWorkerTrigger.mockResolvedValueOnce({ found: true, config: triggerConfig });
     mockUpdateWorkerTrigger.mockResolvedValueOnce({ success: true, config: projected });
     await createCaller({ user }).update({ triggerId: 'trigger-id', promptTemplate: 'Updated' });
     expect(mockDbUpdateSet).toHaveBeenLastCalledWith(expect.objectContaining(expectedProjection));
+    expect(mockDbUpdateSet.mock.calls.at(-1)?.[0]).not.toHaveProperty('webhook_auth_secret_hash');
+    expect(mockDbUpdateSet.mock.calls.at(-1)?.[0]).not.toHaveProperty('uts_work_grant_id');
+  });
+
+  it('does not promote canonical config columns when the worker did not confirm PostgreSQL persistence', async () => {
+    mockCreateWorkerTrigger.mockResolvedValueOnce({
+      success: true,
+      inboundUrl: 'https://inbound',
+      config: {
+        ...triggerConfig,
+        model: 'worker-model',
+        promptTemplate: 'Worker prompt',
+        webhookAuthHeader: 'x-secret',
+        webhookAuthConfigured: true,
+      },
+    });
+
+    await createCaller({ user }).create(createInput);
+
+    const projection = mockDbUpdateSet.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+    expect(projection).toMatchObject({
+      target_type: 'cloud_agent',
+      github_repo: 'owner/repo',
+      is_active: true,
+    });
+    expect(projection).not.toHaveProperty('prompt_template');
+    expect(projection).not.toHaveProperty('mode');
+    expect(projection).not.toHaveProperty('model');
+    expect(projection).not.toHaveProperty('webhook_auth_header');
+    expect(projection).not.toHaveProperty('webhook_auth_secret_hash');
+    expect(projection).not.toHaveProperty('uts_work_grant_id');
+  });
+
+  it('serves canonical PostgreSQL config and merges TriggerDO scheduler timestamps', async () => {
+    const canonicalRow = {
+      id: '00000000-0000-4000-8000-000000000002',
+      trigger_id: 'trigger-id',
+      user_id: user.id,
+      organization_id: null,
+      target_type: 'cloud_agent',
+      cloud_agent_session_id: null,
+      kiloclaw_instance_id: null,
+      activation_mode: 'scheduled',
+      cron_expression: '0 9 * * *',
+      cron_timezone: 'UTC',
+      github_repo: 'owner/repo',
+      is_active: true,
+      profile_id: null,
+      created_at: '2026-01-01T00:00:00.000Z',
+      updated_at: '2026-01-01T00:00:00.000Z',
+      execution_user_id: null,
+      uts_work_grant_id: null,
+      mode: 'code',
+      model: 'pg-model',
+      variant: null,
+      sandbox_allocation: null,
+      environment_id: null,
+      prompt_template: 'Canonical prompt',
+      body_schema: null,
+      auto_commit: null,
+      condense_on_complete: null,
+      skip_if_running: false,
+      webhook_auth_header: 'x-secret',
+      webhook_auth_secret_hash: 'secret-hash',
+    };
+    mockSelectWhere.mockResolvedValueOnce([canonicalRow]);
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: true,
+      config: {
+        ...triggerConfig,
+        model: 'do-model',
+        promptTemplate: 'DO prompt',
+        webhookAuthConfigured: false,
+        lastScheduledAt: '2026-02-01T00:00:00.000Z',
+        nextScheduledAt: '2026-02-02T00:00:00.000Z',
+      },
+    });
+
+    const result = await createCaller({ user }).get({ triggerId: 'trigger-id' });
+
+    expect(result).toMatchObject({
+      model: 'pg-model',
+      promptTemplate: 'Canonical prompt',
+      webhookAuthHeader: 'x-secret',
+      webhookAuthConfigured: true,
+      lastScheduledAt: '2026-02-01T00:00:00.000Z',
+      nextScheduledAt: '2026-02-02T00:00:00.000Z',
+      canEdit: true,
+      canRun: true,
+    });
+    expect(result).not.toHaveProperty('webhookAuthSecretHash');
+    expect(result).not.toHaveProperty('utsWorkGrantId');
   });
 
   it('cleans up and returns NOT_FOUND when a create fallback read confirms the worker trigger is missing', async () => {

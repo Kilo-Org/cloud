@@ -1,10 +1,12 @@
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import {
+  cloud_agent_webhook_triggers,
   kilocode_users,
   kiloclaw_instances,
   organizations,
   organization_memberships,
 } from '@kilocode/db/schema';
+import type { WebhookBodySchema } from '@kilocode/worker-utils/webhook-body-validation';
 import {
   BOT_EMAIL_DOMAIN,
   WEBHOOK_BOT_TYPE,
@@ -16,6 +18,82 @@ import { provisionBotUserForOrg } from '@kilocode/worker-utils/account-access';
 import { eq, and, isNull } from 'drizzle-orm';
 
 export { getWorkerDb, type WorkerDb };
+
+export type WebhookTriggerConfigRow = typeof cloud_agent_webhook_triggers.$inferSelect;
+
+export type WebhookTriggerConfigWrite = {
+  target_type: string;
+  cloud_agent_session_id: string | null;
+  kiloclaw_instance_id: string | null;
+  activation_mode: string;
+  cron_expression: string | null;
+  cron_timezone: string | null;
+  github_repo: string | null;
+  is_active: boolean;
+  profile_id: string | null;
+  execution_user_id: string | null;
+  uts_work_grant_id: string | null;
+  mode: string | null;
+  model: string | null;
+  variant: string | null;
+  sandbox_allocation: string | null;
+  environment_id: string | null;
+  prompt_template: string;
+  body_schema: WebhookBodySchema | null;
+  auto_commit: boolean | null;
+  condense_on_complete: boolean | null;
+  skip_if_running: boolean;
+  webhook_auth_header: string | null;
+  webhook_auth_secret_hash: string | null;
+};
+
+function webhookTriggerOwnerFilter(namespace: string) {
+  if (namespace.startsWith('org/')) {
+    return eq(cloud_agent_webhook_triggers.organization_id, namespace.slice(4));
+  }
+  const userId = namespace.startsWith('user/') ? namespace.slice(5) : namespace;
+  return and(
+    eq(cloud_agent_webhook_triggers.user_id, userId),
+    isNull(cloud_agent_webhook_triggers.organization_id)
+  );
+}
+
+export async function findWebhookTriggerConfigRow(
+  db: WorkerDb,
+  namespace: string,
+  triggerId: string
+): Promise<WebhookTriggerConfigRow | null> {
+  const rows = await db
+    .select()
+    .from(cloud_agent_webhook_triggers)
+    .where(
+      and(
+        eq(cloud_agent_webhook_triggers.trigger_id, triggerId),
+        webhookTriggerOwnerFilter(namespace)
+      )
+    )
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+export async function writeWebhookTriggerConfig(
+  db: WorkerDb,
+  namespace: string,
+  triggerId: string,
+  values: WebhookTriggerConfigWrite
+): Promise<boolean> {
+  const updated = await db
+    .update(cloud_agent_webhook_triggers)
+    .set({ ...values, updated_at: new Date().toISOString() })
+    .where(
+      and(
+        eq(cloud_agent_webhook_triggers.trigger_id, triggerId),
+        webhookTriggerOwnerFilter(namespace)
+      )
+    )
+    .returning({ id: cloud_agent_webhook_triggers.id });
+  return updated.length > 0;
+}
 
 export type UserForToken = Pick<
   typeof kilocode_users.$inferSelect,

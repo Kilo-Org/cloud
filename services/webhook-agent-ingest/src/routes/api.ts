@@ -24,7 +24,15 @@ import {
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { validateCronExpression, enforcesMinimumInterval, isValidTimezone } from '../util/cron';
-import { readTriggerConfig } from '../util/trigger-config';
+import type { TriggerConfigResponse } from '../dos/TriggerDO';
+import {
+  readTriggerConfig,
+  readTriggerConfigForResponse,
+  readTriggerConfigWithState,
+  syncTriggerConfigToPostgres,
+  toTriggerConfigResponse,
+  type TriggerConfigLookup,
+} from '../util/trigger-config';
 
 /** A trigger may still read a saved Vercel allocation, but it cannot newly choose one. */
 const writableSandboxAllocationSchema = sandboxAllocationSchema.refine(
@@ -418,17 +426,66 @@ export const TriggerConfigUpdateInput = z
     }
   });
 
+function triggerConfigLookup(
+  c: RouteContext,
+  namespace: string,
+  triggerId: string
+): TriggerConfigLookup {
+  return {
+    namespace,
+    triggerId,
+    connectionString: c.env.HYPERDRIVE?.connectionString,
+  };
+}
+
+type StoredConfigResponse = TriggerConfigResponse & {
+  canonicalConfigSynced: boolean;
+};
+
 async function readStoredConfigForResponse(
   c: RouteContext,
   doKey: string,
   namespace: string,
-  triggerId: string
-) {
+  triggerId: string,
+  options: { requireCanonicalSync?: boolean } = {}
+): Promise<StoredConfigResponse | null> {
   try {
-    return await triggerStub(c, doKey).getConfigForResponse();
+    // The Trigger DO just performed the mutation, so its full config (including secrets) is the
+    // source to persist into PostgreSQL before returning the sanitized response.
+    const config = await readTriggerConfig(triggerStub(c, doKey));
+    if (!config) {
+      if (options.requireCanonicalSync) {
+        throw new Error('Trigger configuration was not found after mutation');
+      }
+      return null;
+    }
+    const lookup = triggerConfigLookup(c, namespace, triggerId);
+    let synced = false;
+    try {
+      synced = await syncTriggerConfigToPostgres(lookup, config);
+      if (!synced) {
+        logger.warn('Trigger config was not persisted to PostgreSQL', {
+          namespace,
+          triggerId,
+          reason: lookup.connectionString ? 'registry row missing' : 'no database binding',
+        });
+      }
+    } catch (error) {
+      logger.error('Failed to persist trigger config to PostgreSQL', {
+        namespace,
+        triggerId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      if (options.requireCanonicalSync) throw error;
+    }
+    if (options.requireCanonicalSync && !synced) {
+      throw new Error('Trigger config could not be persisted to PostgreSQL');
+    }
+    return { ...toTriggerConfigResponse(config), canonicalConfigSynced: synced };
   } catch (error) {
-    // The mutation already succeeded; failing the response would make the caller
-    // roll back its registry row while the Trigger DO stays live.
+    if (options.requireCanonicalSync) throw error;
+    // The mutation already succeeded and PostgreSQL has no canonical row to keep in sync;
+    // failing the response would make the caller roll back its registry row while the DO is live.
     logger.error('Failed to read trigger config for response', {
       namespace,
       triggerId,
@@ -530,7 +587,10 @@ async function handleGetTrigger(c: RouteContext, namespace: string, triggerId: s
   const doKey = buildDOKey(namespace, triggerId);
 
   try {
-    const config = await triggerStub(c, doKey).getConfigForResponse();
+    const config = await readTriggerConfigForResponse(
+      triggerStub(c, doKey),
+      triggerConfigLookup(c, namespace, triggerId)
+    );
 
     if (!config) {
       return c.json(resError('Trigger not found'), 404);
@@ -595,11 +655,17 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
   }
 
   try {
-    const existingConfig = await readTriggerConfig(triggerStub(c, doKey));
+    const existing = await readTriggerConfigWithState(
+      triggerStub(c, doKey),
+      triggerConfigLookup(c, namespace, triggerId)
+    );
 
-    if (!existingConfig) {
+    if (!existing) {
       return c.json(resError('Trigger not found'), 404);
     }
+
+    const existingConfig = existing.config;
+    const requireCanonicalSync = existing.canonicalState !== 'legacy';
 
     if (updates.skipIfRunning && !supportsSkipIfRunning(existingConfig.targetType)) {
       logger.warn(skipIfRunningUnsupported, {
@@ -644,7 +710,9 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
       triggerId,
     });
 
-    const updatedConfig = await readStoredConfigForResponse(c, doKey, namespace, triggerId);
+    const updatedConfig = await readStoredConfigForResponse(c, doKey, namespace, triggerId, {
+      requireCanonicalSync,
+    });
 
     return c.json(resSuccess(updatedConfig));
   } catch (error) {

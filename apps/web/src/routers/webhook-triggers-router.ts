@@ -96,6 +96,7 @@ import {
   summarizeRequest,
   type WebhookRequestSummary,
 } from '@/lib/webhook-agent/request-projection';
+import { webhookTriggerConfigFromRow } from '@/lib/webhook-trigger-config';
 
 const TRIGGER_WRITE_ROLES: readonly OrganizationRole[] = ORGANIZATION_SESSION_ACCESS_ROLES;
 
@@ -378,10 +379,18 @@ async function cleanupOrphanDbRecord(dbTriggerId: string, triggerId: string): Pr
 }
 
 /**
- * The PostgreSQL row is an ownership/listing index. Its configuration columns are
- * projections written only from an authoritative worker trigger config response.
+ * Projects a worker trigger config response into the PostgreSQL registry row.
+ *
+ * Legacy registry columns are always updated. Canonical execution configuration columns
+ * (including the `prompt_template` sentinel and webhook auth header) are only written when the
+ * worker confirms it persisted the full config, including redacted secret material, to
+ * PostgreSQL. Secret/hash and work-grant columns stay owned by the worker so a sanitized
+ * response can never clear or stale them.
  */
 function triggerRegistryProjection(config: TriggerConfigResponse) {
+  const canonicalConfirmed =
+    (config as TriggerConfigResponse & { canonicalConfigSynced?: boolean })
+      .canonicalConfigSynced === true;
   return {
     target_type: config.targetType,
     cloud_agent_session_id: config.cloudAgentSessionId ?? null,
@@ -392,6 +401,22 @@ function triggerRegistryProjection(config: TriggerConfigResponse) {
     github_repo: config.githubRepo,
     is_active: config.isActive,
     profile_id: config.profileId ?? null,
+    ...(canonicalConfirmed
+      ? {
+          execution_user_id: config.executionUserId ?? null,
+          mode: config.mode,
+          model: config.model,
+          variant: config.variant ?? null,
+          sandbox_allocation: config.sandboxAllocation ?? null,
+          environment_id: config.environmentId ?? null,
+          prompt_template: config.promptTemplate,
+          body_schema: config.bodySchema ?? null,
+          auto_commit: config.autoCommit ?? null,
+          condense_on_complete: config.condenseOnComplete ?? null,
+          skip_if_running: config.skipIfRunning ?? false,
+          webhook_auth_header: config.webhookAuthHeader ?? null,
+        }
+      : {}),
   };
 }
 
@@ -1040,7 +1065,8 @@ export const webhookTriggersRouter = createTRPCRouter({
 
   /**
    * Get a single trigger's configuration.
-   * Worker is authoritative - PostgreSQL is used for ownership verification only.
+   * PostgreSQL is canonical when backfilled; legacy rows fall back to the Trigger DO response,
+   * which also supplies the runtime scheduler timestamps.
    */
   get: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.webhooksRead })
@@ -1125,7 +1151,18 @@ export const webhookTriggersRouter = createTRPCRouter({
         input.triggerId
       );
 
-      const executionUserId = workerResult.config.executionUserId ?? null;
+      const config =
+        dbTrigger.prompt_template != null
+          ? webhookTriggerConfigFromRow(
+              { ...dbTrigger, prompt_template: dbTrigger.prompt_template },
+              {
+                lastScheduledAt: workerResult.config.lastScheduledAt,
+                nextScheduledAt: workerResult.config.nextScheduledAt,
+              }
+            )
+          : workerResult.config;
+
+      const executionUserId = config.executionUserId ?? null;
       // A trigger of the viewer's own is always theirs to change.
       const { canEdit, canEditReason } = input.organizationId
         ? triggerEditability(actorRole, executionUserId, userId)
@@ -1136,7 +1173,7 @@ export const webhookTriggersRouter = createTRPCRouter({
           TRIGGER_WRITE_ROLES.includes(actorRole) &&
           (!executionUserId || executionUserId === userId);
 
-      const result: typeof workerResult.config & {
+      const result: typeof config & {
         inboundUrl: string;
         canEdit: boolean;
         canEditReason: WebhookTriggerEditRestriction | null;
@@ -1145,7 +1182,7 @@ export const webhookTriggersRouter = createTRPCRouter({
         sandboxSelection?: SandboxSelectionCapabilities;
         capabilitiesError?: boolean;
       } = {
-        ...workerResult.config,
+        ...config,
         inboundUrl,
         canEdit,
         canEditReason,

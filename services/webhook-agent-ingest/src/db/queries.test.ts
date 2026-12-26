@@ -1,4 +1,8 @@
-import { kilocode_users, organization_memberships } from '@kilocode/db/schema';
+import {
+  cloud_agent_webhook_triggers,
+  kilocode_users,
+  organization_memberships,
+} from '@kilocode/db/schema';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import {
@@ -9,8 +13,10 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   ensureBotUserForOrg,
   findCreatorExecutionAuthorization,
+  findWebhookTriggerConfigRow,
   generateBotUserEmail,
   generateBotUserId,
+  writeWebhookTriggerConfig,
   type WorkerDb,
 } from './queries.js';
 
@@ -173,6 +179,137 @@ function fakeProvisioningDb(handlers: {
 }
 
 const ORG_ID = '00000000-0000-4000-8000-000000000001';
+
+function fakeWebhookTriggerDb(
+  rows: Record<string, unknown>[],
+  updatedRows: Record<string, unknown>[] = [{ id: 'updated' }]
+) {
+  const chain = {
+    table: undefined as unknown,
+    whereCondition: undefined as unknown,
+    updateValues: undefined as Record<string, unknown> | undefined,
+    select: vi.fn(() => chain),
+    from: vi.fn((table: unknown) => {
+      chain.table = table;
+      return chain;
+    }),
+    where: vi.fn((condition: unknown) => {
+      chain.whereCondition = condition;
+      return chain;
+    }),
+    limit: vi.fn(async () => rows),
+    update: vi.fn((table: unknown) => {
+      chain.table = table;
+      return chain;
+    }),
+    set: vi.fn((values: Record<string, unknown>) => {
+      chain.updateValues = values;
+      return chain;
+    }),
+    returning: vi.fn(async () => updatedRows),
+  };
+  return { db: chain as unknown as WorkerDb, chain };
+}
+
+describe('webhook trigger config persistence', () => {
+  it('looks up organization triggers by trigger id and organization owner', async () => {
+    const { db, chain } = fakeWebhookTriggerDb([{ trigger_id: 'trigger-1' }]);
+
+    await expect(findWebhookTriggerConfigRow(db, `org/${ORG_ID}`, 'trigger-1')).resolves.toEqual({
+      trigger_id: 'trigger-1',
+    });
+    expect(chain.table).toBe(cloud_agent_webhook_triggers);
+    const query = new PgDialect().sqlToQuery(chain.whereCondition as SQL);
+    expect(query.sql).toContain('"cloud_agent_webhook_triggers"."trigger_id" = $1');
+    expect(query.sql).toContain('"cloud_agent_webhook_triggers"."organization_id" = $2');
+    expect(query.params).toEqual(['trigger-1', ORG_ID]);
+  });
+
+  it('scopes personal trigger lookups to the user and excludes organization rows', async () => {
+    const { db, chain } = fakeWebhookTriggerDb([]);
+
+    await expect(findWebhookTriggerConfigRow(db, 'user/user-1', 'trigger-1')).resolves.toBeNull();
+    const query = new PgDialect().sqlToQuery(chain.whereCondition as SQL);
+    expect(query.sql).toContain('"cloud_agent_webhook_triggers"."user_id" = $2');
+    expect(query.sql).toContain('"cloud_agent_webhook_triggers"."organization_id" is null');
+    expect(query.params).toEqual(['trigger-1', 'user-1']);
+  });
+
+  it('writes canonical configuration columns through the same owner scope', async () => {
+    const { db, chain } = fakeWebhookTriggerDb([]);
+    const values = {
+      target_type: 'cloud_agent',
+      cloud_agent_session_id: null,
+      kiloclaw_instance_id: null,
+      activation_mode: 'webhook',
+      cron_expression: null,
+      cron_timezone: 'UTC',
+      github_repo: 'owner/repo',
+      is_active: true,
+      profile_id: null,
+      execution_user_id: null,
+      uts_work_grant_id: null,
+      mode: 'code',
+      model: 'pg-model',
+      variant: null,
+      sandbox_allocation: null,
+      environment_id: null,
+      prompt_template: 'Canonical prompt',
+      body_schema: null,
+      auto_commit: null,
+      condense_on_complete: null,
+      skip_if_running: false,
+      webhook_auth_header: 'x-secret',
+      webhook_auth_secret_hash: 'secret-hash',
+    };
+
+    await expect(writeWebhookTriggerConfig(db, 'user/user-1', 'trigger-1', values)).resolves.toBe(
+      true
+    );
+
+    expect(chain.updateValues).toMatchObject({
+      ...values,
+      updated_at: expect.any(String),
+    });
+    const query = new PgDialect().sqlToQuery(chain.whereCondition as SQL);
+    expect(query.sql).toContain('"cloud_agent_webhook_triggers"."trigger_id" = $1');
+    expect(query.sql).toContain('"cloud_agent_webhook_triggers"."user_id" = $2');
+    expect(query.params).toEqual(['trigger-1', 'user-1']);
+  });
+
+  it('reports false when no registry row matches the write scope', async () => {
+    const { db } = fakeWebhookTriggerDb([], []);
+    const values = {
+      target_type: 'cloud_agent',
+      cloud_agent_session_id: null,
+      kiloclaw_instance_id: null,
+      activation_mode: 'webhook',
+      cron_expression: null,
+      cron_timezone: 'UTC',
+      github_repo: 'owner/repo',
+      is_active: true,
+      profile_id: null,
+      execution_user_id: null,
+      uts_work_grant_id: null,
+      mode: 'code',
+      model: 'pg-model',
+      variant: null,
+      sandbox_allocation: null,
+      environment_id: null,
+      prompt_template: 'Canonical prompt',
+      body_schema: null,
+      auto_commit: null,
+      condense_on_complete: null,
+      skip_if_running: false,
+      webhook_auth_header: 'x-secret',
+      webhook_auth_secret_hash: 'secret-hash',
+    };
+
+    await expect(writeWebhookTriggerConfig(db, 'user/user-1', 'trigger-1', values)).resolves.toBe(
+      false
+    );
+  });
+});
 
 function persistedBot(values: Record<string, unknown>, overrides: Record<string, unknown> = {}) {
   return {

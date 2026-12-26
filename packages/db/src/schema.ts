@@ -6867,8 +6867,9 @@ export const webhook_event_signatures = pgTable(
 );
 
 // ============ WEBHOOK TRIGGERS ============
-// Registry for webhook triggers - PostgreSQL is listing/ownership index only
-// Authoritative config data lives in the worker's TriggerDO
+// PostgreSQL is the canonical trigger configuration store. TriggerDO keeps
+// runtime scheduler timestamps and serves legacy rows whose prompt_template is
+// still null until they are rewritten.
 
 export const cloud_agent_webhook_triggers = pgTable(
   'cloud_agent_webhook_triggers',
@@ -6906,6 +6907,22 @@ export const cloud_agent_webhook_triggers = pgTable(
       .defaultNow()
       .notNull()
       .$onUpdateFn(() => sql`now()`),
+    // Canonical trigger configuration (nullable expand-phase columns; legacy
+    // rows with a null prompt_template continue to read from TriggerDO).
+    execution_user_id: text('execution_user_id'),
+    uts_work_grant_id: text('uts_work_grant_id'),
+    mode: text('mode'),
+    model: text('model'),
+    variant: text('variant'),
+    sandbox_allocation: text('sandbox_allocation'),
+    environment_id: uuid('environment_id'),
+    prompt_template: text('prompt_template'),
+    body_schema: jsonb('body_schema'),
+    auto_commit: boolean('auto_commit'),
+    condense_on_complete: boolean('condense_on_complete'),
+    skip_if_running: boolean('skip_if_running'),
+    webhook_auth_header: text('webhook_auth_header'),
+    webhook_auth_secret_hash: text('webhook_auth_secret_hash'),
   },
   table => [
     // Unique indexes (partial) - trigger_id must be unique per user or per org

@@ -31,7 +31,12 @@ const mockFindActiveSandboxIdForInstance =
   vi.fn<(db: unknown, instanceId: string, userId: string) => Promise<string | null>>();
 const mockPostMessageAsUser =
   vi.fn<(params: PostMessageAsUserParams, auth?: string) => Promise<PostMessageAsUserResult>>();
-const { mockMintToken } = vi.hoisted(() => ({ mockMintToken: vi.fn() }));
+const { mockMintToken, mockFindWebhookTriggerConfigRow, mockWriteWebhookTriggerConfig } =
+  vi.hoisted(() => ({
+    mockMintToken: vi.fn(),
+    mockFindWebhookTriggerConfigRow: vi.fn(async (..._args: unknown[]): Promise<unknown> => null),
+    mockWriteWebhookTriggerConfig: vi.fn(async (..._args: unknown[]): Promise<boolean> => true),
+  }));
 
 vi.mock('./services/token-minting-service.js', async importOriginal => {
   const original = await importOriginal<typeof TokenMintingModule>();
@@ -41,6 +46,8 @@ vi.mock('./services/token-minting-service.js', async importOriginal => {
 vi.mock('./db/queries', () => ({
   findActiveSandboxIdForInstance: (db: unknown, instanceId: string, userId: string) =>
     mockFindActiveSandboxIdForInstance(db, instanceId, userId),
+  findWebhookTriggerConfigRow: (...args: unknown[]) => mockFindWebhookTriggerConfigRow(...args),
+  writeWebhookTriggerConfig: (...args: unknown[]) => mockWriteWebhookTriggerConfig(...args),
   getWorkerDb: () => ({}),
 }));
 
@@ -1840,6 +1847,93 @@ describe('queue consumer secrets source', () => {
       },
     });
     expect(h.getBundle).not.toHaveBeenCalled();
+    expect(h.ack).toHaveBeenCalledOnce();
+  });
+
+  it('prefers canonical PostgreSQL config over TriggerDO config', async () => {
+    const h = harness('cloud_agent', 'development');
+    mockFindWebhookTriggerConfigRow.mockResolvedValueOnce({
+      trigger_id: 'trigger-1',
+      user_id: 'user-1',
+      organization_id: null,
+      target_type: 'cloud_agent',
+      cloud_agent_session_id: null,
+      kiloclaw_instance_id: null,
+      activation_mode: 'webhook',
+      cron_expression: null,
+      cron_timezone: 'UTC',
+      github_repo: 'owner/repo',
+      is_active: true,
+      profile_id: null,
+      created_at: '2026-01-01T00:00:00.000Z',
+      updated_at: '2026-01-01T00:00:00.000Z',
+      execution_user_id: null,
+      uts_work_grant_id: null,
+      mode: 'code',
+      model: 'pg-model',
+      variant: null,
+      sandbox_allocation: null,
+      environment_id: null,
+      prompt_template: 'Canonical {{body}}',
+      body_schema: null,
+      auto_commit: null,
+      condense_on_complete: null,
+      skip_if_running: false,
+      webhook_auth_header: null,
+      webhook_auth_secret_hash: null,
+    });
+
+    await h.deliver();
+
+    const prepare = h.calls[0];
+    const prepareBody = (await prepare?.json()) as { model?: string; prompt?: string };
+    expect(prepareBody.model).toBe('pg-model');
+    expect(prepareBody.prompt).toContain('Canonical');
+    expect(prepareBody.prompt).not.toContain('Webhook says');
+    expect(h.stub.getConfig).toHaveBeenCalledTimes(1);
+    expect(h.ack).toHaveBeenCalledOnce();
+  });
+
+  it('falls back to TriggerDO config when the PostgreSQL row is legacy and un-backfilled', async () => {
+    const h = harness('cloud_agent', 'development');
+    mockFindWebhookTriggerConfigRow.mockResolvedValueOnce({
+      trigger_id: 'trigger-1',
+      user_id: 'user-1',
+      organization_id: null,
+      target_type: 'cloud_agent',
+      cloud_agent_session_id: null,
+      kiloclaw_instance_id: null,
+      activation_mode: 'webhook',
+      cron_expression: null,
+      cron_timezone: 'UTC',
+      github_repo: 'owner/repo',
+      is_active: true,
+      profile_id: null,
+      created_at: '2026-01-01T00:00:00.000Z',
+      updated_at: '2026-01-01T00:00:00.000Z',
+      execution_user_id: null,
+      uts_work_grant_id: null,
+      mode: 'code',
+      model: 'stale-pg-model',
+      variant: null,
+      sandbox_allocation: null,
+      environment_id: null,
+      prompt_template: null,
+      body_schema: null,
+      auto_commit: null,
+      condense_on_complete: null,
+      skip_if_running: false,
+      webhook_auth_header: null,
+      webhook_auth_secret_hash: null,
+    });
+
+    await h.deliver();
+
+    const prepare = h.calls[0];
+    const prepareBody = (await prepare?.json()) as { model?: string; prompt?: string };
+    expect(prepareBody.model).toBe('model-1');
+    expect(prepareBody.prompt).toContain('Webhook says');
+    expect(prepareBody.prompt).not.toContain('Canonical');
     expect(h.ack).toHaveBeenCalledOnce();
   });
 

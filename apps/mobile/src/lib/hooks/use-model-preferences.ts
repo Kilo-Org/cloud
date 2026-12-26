@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one hook owns favorites and reconciled last-selected optimistic writes, rollback, and pending-sync settlement */
 import {
   hashKey,
   type QueryKey,
@@ -6,7 +7,7 @@ import {
   useQueryClient,
 } from '@tanstack/react-query';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 
 import { i18n } from '@/i18n';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
@@ -18,6 +19,21 @@ import {
   nextMutationGeneration,
 } from '@/lib/hooks/mutation-generations';
 import { AccountChangedError, chainAccountSave } from '@/lib/hooks/account-save-chain';
+import {
+  contextKey,
+  type ModelPreferenceSelection,
+  selectionFromModelPreferenceEntry,
+} from '@/lib/hooks/agent-model-preference';
+import {
+  confirmServerModelPreference,
+  getHasLoadedStoredModelPreferenceSnapshot,
+  getStoredModelPreferenceRecordSnapshot,
+  markPendingModelPreferenceSyncAttempted,
+  mirrorServerModelPreference,
+  setPendingModelPreference,
+  subscribeToModelPreferenceStore,
+  wasPendingModelPreferenceSyncAttempted,
+} from '@/lib/hooks/model-preference-store';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 
@@ -41,9 +57,9 @@ const FAVORITES_GENERATION_KEY = 'model-preferences-favorites-generation';
 // The epoch ties the marker to the account that recorded it.
 let favoritesDirtyEpoch: number | null = null;
 
-type LastSelectedSelection = { model: string; variant?: string };
+type LastSelectedSelection = ModelPreferenceSelection;
 /** The cache write this save owns, so an older save's refetch cannot replace it. */
-type LastSelectedContext = { generation: number; hash: string };
+type LastSelectedContext = { generation: number; hash: string; epoch: number };
 type FavoritesScopeSnapshot = { queryKey: QueryKey; favorites: string[] };
 type FavoritesContext = {
   generation: number;
@@ -63,10 +79,11 @@ function sameFavorites(left: string[], right: string[]): boolean {
  */
 export function useModelPreferences(
   organizationId: string | undefined,
-  options: { enabled?: boolean } = {}
+  hookOptions: { enabled?: boolean } = {}
 ) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
+  const enabled = hookOptions.enabled ?? true;
   // Favorite-toggle failures are surfaced inline in the model picker sheet
   // (the toast layer sits behind it), not via the shared toast `onError`.
   const [favoritesError, setFavoritesError] = useState<string | null>(null);
@@ -75,11 +92,26 @@ export function useModelPreferences(
 
   const query = useQuery({
     ...trpc.modelPreferences.get.queryOptions(input),
-    enabled: options.enabled ?? true,
+    enabled,
     // A paused read keeps the saved model and favorites out of the picker until
     // a connectivity edge that may never come.
     ...SETTLE_WHILE_OFFLINE,
   });
+
+  const localRecord = useSyncExternalStore(
+    subscribeToModelPreferenceStore,
+    getStoredModelPreferenceRecordSnapshot
+  );
+  const hasLoadedLocalPreference = useSyncExternalStore(
+    subscribeToModelPreferenceStore,
+    getHasLoadedStoredModelPreferenceSnapshot
+  );
+  const localEntry = localRecord[contextKey(organizationId)];
+  const pendingLocalSelection =
+    localEntry?.pendingSync === true && localEntry.model.length > 0
+      ? selectionFromModelPreferenceEntry(localEntry)
+      : null;
+  const serverLastSelected = query.data?.lastSelected ?? null;
 
   // Partial key (no input) so org-scoped and org-less caches both refresh.
   const invalidate = useCallback(async () => {
@@ -251,12 +283,12 @@ export function useModelPreferences(
     [queryClient, trpc.modelPreferences.get]
   );
 
-  // Reopened forms resolve the server preference before the local saved pick,
-  // so an explicit pick is published to this scope's cache immediately. Saves
-  // are serialized and the settle-time refetch is generation-fenced: two rapid
-  // picks must not let the older save's refetch restore the older model, and
-  // must not reach the server out of order.
-  const setLastSelected = useMutation({
+  // Reopened forms resolve the reconciled preference before the local saved
+  // pick, so an explicit pick is published to this scope's cache and local
+  // store immediately. Saves are serialized and the settle-time refetch is
+  // generation-fenced: two rapid picks must not let the older save's refetch
+  // restore the older model, and must not reach the server out of order.
+  const setLastSelectedMutation = useMutation({
     ...trpc.modelPreferences.setLastSelected.mutationOptions(),
     // The base settle hook is typed for an absent optimistic context; this
     // mutation owns a generation, and its fenced onSuccess/onError below
@@ -267,9 +299,12 @@ export function useModelPreferences(
         trpcClient.modelPreferences.setLastSelected.mutate(selection)
       ),
     onMutate: async (selection: LastSelectedSelection): Promise<LastSelectedContext> => {
+      const pendingEntry = setPendingModelPreference(organizationId, selection);
+      markPendingModelPreferenceSyncAttempted(organizationId, pendingEntry);
       const queryKey = trpc.modelPreferences.get.queryKey(input);
       const hash = hashKey(queryKey);
       const generation = nextMutationGeneration(hash);
+      const epoch = currentAuthEpoch();
       await queryClient.cancelQueries({ queryKey });
       // Publish even before the first read settles. A scope with no entry has
       // shown no favorites yet, so seeding the list empty invents nothing the
@@ -279,11 +314,14 @@ export function useModelPreferences(
         favorites: previous?.favorites ?? [],
         lastSelected: selection,
       }));
-      return { generation, hash };
+      return { generation, hash, epoch };
     },
-    onSuccess: async (_data, _selection, context) => {
+    onSuccess: async (_data, selection, context) => {
       if (!isLatestMutationGeneration(context.hash, context.generation)) {
         return;
+      }
+      if (isCurrentAuthEpoch(context.epoch) && !isSignOutActive()) {
+        confirmServerModelPreference(organizationId, selection);
       }
       await invalidate();
     },
@@ -384,12 +422,48 @@ export function useModelPreferences(
     })
   );
 
+  const mutateLastSelected = setLastSelectedMutation.mutate;
+  const setLastSelected = useCallback(
+    (selection: LastSelectedSelection, options?: Parameters<typeof mutateLastSelected>[1]) => {
+      const pendingEntry = setPendingModelPreference(organizationId, selection);
+      markPendingModelPreferenceSyncAttempted(organizationId, pendingEntry);
+      mutateLastSelected(selection, options);
+    },
+    [organizationId, mutateLastSelected]
+  );
+
+  useEffect(() => {
+    if (!enabled || !hasLoadedLocalPreference) {
+      return;
+    }
+    if (localEntry?.pendingSync === true && localEntry.model.length > 0) {
+      if (wasPendingModelPreferenceSyncAttempted(organizationId, localEntry)) {
+        return;
+      }
+      markPendingModelPreferenceSyncAttempted(organizationId, localEntry);
+      mutateLastSelected(selectionFromModelPreferenceEntry(localEntry));
+      return;
+    }
+    if (serverLastSelected) {
+      mirrorServerModelPreference(organizationId, serverLastSelected);
+    }
+  }, [
+    enabled,
+    hasLoadedLocalPreference,
+    localEntry,
+    organizationId,
+    serverLastSelected,
+    mutateLastSelected,
+  ]);
+
   return {
     favorites: query.data?.favorites ?? [],
     favoritesError,
-    lastSelected: query.data?.lastSelected ?? null,
+    // A pending local selection is the user's newest reconciled choice; it
+    // wins over a stale server read until the server confirms it.
+    lastSelected: pendingLocalSelection ?? serverLastSelected,
     isLoading: query.isLoading,
-    setLastSelected: setLastSelected.mutate,
+    setLastSelected,
     clearLastSelected: clearLastSelected.mutate,
     addFavorite: addFavorite.mutate,
     removeFavorite: removeFavorite.mutate,

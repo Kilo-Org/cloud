@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 
 import {
   parseStoredModelPreference,
+  parseStoredModelPreferenceRecord,
   resolveModelForContext,
+  serializeStoredModelPreferenceRecord,
   type StoredModelPreference,
 } from './agent-model-preference';
 
@@ -26,6 +28,33 @@ describe('parseStoredModelPreference', () => {
   it('drops entries with non-string model', () => {
     const raw = JSON.stringify({ personal: { model: 42, variant: '' } });
     expect(parseStoredModelPreference(raw)).toEqual({});
+  });
+
+  it('strips the pending-sync marker from public readers', () => {
+    const raw = JSON.stringify({
+      personal: { model: 'openai/gpt', variant: '', pendingSync: true },
+    });
+    expect(parseStoredModelPreference(raw)).toEqual({
+      personal: { model: 'openai/gpt', variant: '' },
+    });
+    expect(parseStoredModelPreferenceRecord(raw)).toEqual({
+      personal: { model: 'openai/gpt', variant: '', pendingSync: true },
+    });
+  });
+
+  it('round-trips pending entries without adding a marker to confirmed ones', () => {
+    const raw = serializeStoredModelPreferenceRecord({
+      personal: { model: 'openai/gpt', variant: '', pendingSync: true },
+      org_1: { model: 'anthropic/claude', variant: 'thinking' },
+    });
+    expect(JSON.parse(raw)).toEqual({
+      personal: { model: 'openai/gpt', variant: '', pendingSync: true },
+      org_1: { model: 'anthropic/claude', variant: 'thinking' },
+    });
+    expect(parseStoredModelPreferenceRecord(raw)).toEqual({
+      personal: { model: 'openai/gpt', variant: '', pendingSync: true },
+      org_1: { model: 'anthropic/claude', variant: 'thinking' },
+    });
   });
 });
 

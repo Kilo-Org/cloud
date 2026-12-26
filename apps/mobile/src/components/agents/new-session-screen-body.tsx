@@ -85,7 +85,6 @@ import { useInstanceModelCatalog } from '@/lib/hooks/use-instance-model-catalog'
 import { useLaunchFolder } from '@/lib/hooks/use-launch-folder';
 import { useModelPreferences } from '@/lib/hooks/use-model-preferences';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
-import { usePersistedAgentModel } from '@/lib/hooks/use-persisted-agent-model';
 import { usePersistedRunOnDestination } from '@/lib/hooks/use-persisted-run-on-destination';
 import { useThemedActionSheetOptions } from '@/lib/hooks/use-themed-action-sheet';
 import { createRemoteModelOverride } from '@/lib/hooks/use-session-model-options';
@@ -384,8 +383,7 @@ export function NewSessionScreenBody() {
       remoteOverride,
     ]
   );
-  const { setLastSelected: persistServerLastSelected } = useModelPreferences(organizationId);
-  const { saveModel } = usePersistedAgentModel();
+  const { setLastSelected: persistLastSelected } = useModelPreferences(organizationId);
   const {
     storedConnectionId,
     hasLoaded: hasLoadedRunOn,
@@ -949,10 +947,9 @@ export function NewSessionScreenBody() {
       }
       setModel(modelId);
       setVariant(newVariant);
-      saveModel(organizationId, { model: modelId, variant: newVariant });
-      persistServerLastSelected({ model: modelId, ...(newVariant ? { variant: newVariant } : {}) });
+      persistLastSelected({ model: modelId, ...(newVariant ? { variant: newVariant } : {}) });
     },
-    [organizationId, saveModel, persistServerLastSelected, setModel, setVariant]
+    [persistLastSelected, setModel, setVariant]
   );
 
   // The tour's computer target with no connected computer yet: bind the first

@@ -226,7 +226,6 @@ import { useThemedActionSheetOptions } from '@/lib/hooks/use-themed-action-sheet
 import { useUserWebConnectionHealth } from '@/lib/hooks/use-user-web-connection-state';
 import { useCliAgents } from '@/lib/hooks/use-cli-agents';
 import { useModelPreferences } from '@/lib/hooks/use-model-preferences';
-import { usePersistedAgentModel } from '@/lib/hooks/use-persisted-agent-model';
 import { agentComposerDraftKey } from '@/lib/persist/drafts';
 import { useFencedDraftLoad } from '@/lib/persist/use-draft-load';
 import { useKeepScreenOnPreference } from '@/lib/hooks/use-keep-screen-on-preference';
@@ -803,8 +802,7 @@ export function SessionDetailContent({
   );
   useCliSessionPresence(presenceSessionId);
 
-  const { saveModel: savePersistedModel } = usePersistedAgentModel();
-  const { setLastSelected: persistServerLastSelected } = useModelPreferences(organizationId, {
+  const { setLastSelected: persistLastSelected } = useModelPreferences(organizationId, {
     enabled: sessionDataLoaded,
   });
   const { defaultExpanded: reasoningDefaultExpanded } = useReasoningPreference();
@@ -2047,17 +2045,9 @@ export function SessionDetailContent({
         model: value,
         ...(variant ? { variant } : {}),
       });
-      savePersistedModel(organizationId, { model: value, variant });
-      persistServerLastSelected({ model: value, ...(variant ? { variant } : {}) });
+      persistLastSelected({ model: value, ...(variant ? { variant } : {}) });
     },
-    [
-      activeSessionType,
-      manager,
-      modelOptions,
-      organizationId,
-      persistServerLastSelected,
-      savePersistedModel,
-    ]
+    [activeSessionType, manager, modelOptions, persistLastSelected]
   );
 
   const shouldShowLoading =

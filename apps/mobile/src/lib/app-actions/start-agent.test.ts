@@ -19,6 +19,7 @@ const writeOutboxRow = vi.hoisted(() => vi.fn());
 const removeOutboxRow = vi.hoisted(() => vi.fn());
 const recentRepositoriesQuery = vi.hoisted(() => vi.fn());
 const getMeQuery = vi.hoisted(() => vi.fn());
+const getModelPreferencesQuery = vi.hoisted(() => vi.fn());
 const getItemAsync = vi.hoisted(() => vi.fn());
 const fetchMock = vi.hoisted(() => vi.fn());
 const cryptoMock = vi.hoisted(() => ({ next: 0 }));
@@ -60,6 +61,7 @@ vi.mock('@/lib/trpc', () => ({
     organizations: { cloudAgentNext: { prepareSession: { mutate: prepareSessionMutate } } },
     cliSessionsV2: { recentRepositories: { query: recentRepositoriesQuery } },
     user: { getMe: { query: getMeQuery } },
+    modelPreferences: { get: { query: getModelPreferencesQuery } },
   },
   useTRPC: () => ({}),
 }));
@@ -152,6 +154,7 @@ beforeEach(() => {
   prepareSessionMutate.mockResolvedValue({ kiloSessionId: SESSION_ID });
   recentRepositoriesQuery.mockResolvedValue({ repositories: [] });
   getMeQuery.mockResolvedValue({ id: 'user-1' });
+  getModelPreferencesQuery.mockResolvedValue({ favorites: [], lastSelected: null });
   getItemAsync.mockResolvedValue(null);
   listOutboxRows.mockResolvedValue([]);
   writeOutboxRow.mockResolvedValue(undefined);
@@ -291,6 +294,53 @@ describe('startAgent happy path', () => {
     // SecureStore entry point, which is what `expo-secure-store` backs on both
     // iOS and Android.
     expect(getItemAsync.mock.calls[0]?.[0]).toBe(AGENT_MODEL_PREFERENCE_KEY);
+  });
+
+  it('uses the server last-selected preference ahead of the local cache', async () => {
+    getItemAsync.mockResolvedValue(
+      JSON.stringify({ personal: { model: 'anthropic/claude', variant: 'low' } })
+    );
+    getModelPreferencesQuery.mockResolvedValue({
+      favorites: [],
+      lastSelected: { model: 'anthropic/claude', variant: 'high' },
+    });
+
+    await startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+
+    expect(prepareSessionMutate).toHaveBeenCalledWith(
+      expect.objectContaining({ model: 'anthropic/claude', variant: 'high' })
+    );
+  });
+
+  it('falls back to the local cache when the server preference read fails', async () => {
+    getItemAsync.mockResolvedValue(
+      JSON.stringify({ personal: { model: 'anthropic/claude', variant: 'low' } })
+    );
+    getModelPreferencesQuery.mockRejectedValue(new Error('offline'));
+
+    await startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+
+    expect(prepareSessionMutate).toHaveBeenCalledWith(
+      expect.objectContaining({ model: 'anthropic/claude', variant: 'low' })
+    );
+  });
+
+  it('prefers an unsynced local pick over a stale server preference', async () => {
+    getItemAsync.mockResolvedValue(
+      JSON.stringify({
+        personal: { model: 'anthropic/claude', variant: 'high', pendingSync: true },
+      })
+    );
+    getModelPreferencesQuery.mockResolvedValue({
+      favorites: [],
+      lastSelected: { model: 'anthropic/claude', variant: 'low' },
+    });
+
+    await startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+
+    expect(prepareSessionMutate).toHaveBeenCalledWith(
+      expect.objectContaining({ model: 'anthropic/claude', variant: 'high' })
+    );
   });
 
   it('starts the user lookup while the model catalogue fetch is still pending', async () => {

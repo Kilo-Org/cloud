@@ -82,6 +82,8 @@ vi.mock('react', async () => {
   const actual = await vi.importActual<typeof React>('react');
   return {
     ...actual,
+    useEffect: vi.fn(),
+    useSyncExternalStore: (_subscribe: unknown, getSnapshot: () => unknown) => getSnapshot(),
     useState: vi.fn((initial: unknown) => [initial, setFavoritesErrorMock] as const),
     useCallback: vi.fn(<T extends (...args: never[]) => unknown>(fn: T) => fn),
     useMemo: vi.fn(<T>(fn: () => T) => fn()),

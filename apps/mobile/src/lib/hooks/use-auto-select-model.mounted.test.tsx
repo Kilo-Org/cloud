@@ -1,10 +1,21 @@
+/* eslint-disable max-lines -- explicit pick, pending sync, server mirror, and fallback cases share one mounted form harness */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import {
+  clearAgentModelPreference,
+  getStoredModelPreference,
+  setDefaultModelForContext,
+} from './model-preference-store';
 import { useAutoSelectModel } from './use-auto-select-model';
 import { useModelPreferences } from './use-model-preferences';
 import { act, TestRenderer } from '@/test/renderer';
+
+type FixtureReadResult = {
+  favorites: string[];
+  lastSelected: { model: string; variant?: string } | null;
+};
 
 const fixture = vi.hoisted(() => {
   const stored: Record<string, { model: string; variant: string }> = {};
@@ -20,8 +31,9 @@ const fixture = vi.hoisted(() => {
       isFetching: false,
     },
     refetch: () => undefined,
-    save: (_input: { model: string; variant?: string }) => Promise.resolve(),
-    read: () => Promise.resolve({ favorites: ['first'], lastSelected: { model: 'first' } }),
+    save: (_input: { model: string; variant?: string }): Promise<void> => Promise.resolve(),
+    read: (): Promise<FixtureReadResult> =>
+      Promise.resolve({ favorites: ['first'], lastSelected: { model: 'first' } }),
   };
 });
 const queryKey = [['modelPreferences', 'get'], { type: 'query' }] as const;
@@ -133,6 +145,7 @@ function renderForm(key: string) {
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('__DEV__', false);
+  clearAgentModelPreference();
   fixture.stored = {};
   fixture.hasLoaded = true;
   fixture.orgDefault = {
@@ -141,6 +154,8 @@ beforeEach(() => {
     isError: false,
     isFetching: false,
   };
+  fixture.save = () => Promise.resolve();
+  fixture.read = () => Promise.resolve({ favorites: ['first'], lastSelected: { model: 'first' } });
   selected = { model: '', variant: '' };
   resultKind = 'waiting';
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -307,5 +322,53 @@ describe('new-session preference resolution', () => {
     });
     expect(resultKind).toBe('selected');
     expect(selected).toEqual({ model: 'chosen', variant: 'high' });
+  });
+
+  it('prefers a pending local pick over a stale server selection and syncs it once', async () => {
+    client.setQueryData(queryKey, { favorites: ['first'], lastSelected: { model: 'first' } });
+    setDefaultModelForContext(undefined, { model: 'chosen', variant: 'high' });
+    const saved: { model: string; variant?: string }[] = [];
+    const pendingSave = Promise.withResolvers<undefined>();
+    fixture.save = input => {
+      saved.push(input);
+      return pendingSave.promise;
+    };
+
+    act(() => {
+      renderForm('pending-local');
+    });
+    expect(selected).toEqual({ model: 'chosen', variant: 'high' });
+    await vi.waitFor(() => {
+      expect(saved).toEqual([{ model: 'chosen', variant: 'high' }]);
+    });
+    expect(getStoredModelPreference()).toEqual({ model: 'chosen', variant: 'high' });
+
+    fixture.read = () =>
+      Promise.resolve({ favorites: ['first'], lastSelected: { model: 'chosen', variant: 'high' } });
+    await act(async () => {
+      pendingSave.resolve(undefined);
+      await pendingSave.promise;
+    });
+    await vi.waitFor(() => {
+      expect(saved).toHaveLength(1);
+    });
+  });
+
+  it('selects and mirrors a fetched server preference into the local store', async () => {
+    fixture.stored = {};
+    fixture.read = () =>
+      Promise.resolve({ favorites: [], lastSelected: { model: 'chosen', variant: 'high' } });
+    client.setQueryData(queryKey, {
+      favorites: [],
+      lastSelected: { model: 'chosen', variant: 'high' },
+    });
+
+    act(() => {
+      renderForm('server-mirror');
+    });
+    expect(selected).toEqual({ model: 'chosen', variant: 'high' });
+    await vi.waitFor(() => {
+      expect(getStoredModelPreference()).toEqual({ model: 'chosen', variant: 'high' });
+    });
   });
 });

@@ -72,10 +72,28 @@ describe('persisted agent model store', () => {
 
     const merged = JSON.stringify({
       org_other: { model: 'openai/gpt', variant: '' },
-      org_new: { model: 'anthropic/claude', variant: 'thinking' },
+      org_new: { model: 'anthropic/claude', variant: 'thinking', pendingSync: true },
     });
     await vi.waitFor(() => {
       expect(secureStore.setItemAsync).toHaveBeenCalledWith('agent-model-preference', merged);
+    });
+  });
+
+  it('loads a pending marker for reconciliation and strips it from public readers', async () => {
+    secureStore.getItemAsync.mockResolvedValue(
+      JSON.stringify({ personal: { model: 'openai/gpt', variant: '', pendingSync: true } })
+    );
+
+    const { getStoredModelPreference } = await import('./use-persisted-agent-model');
+    const { getStoredModelPreferenceRecordSnapshot } = await import('./model-preference-store');
+
+    await vi.waitFor(() => {
+      expect(getStoredModelPreference()).toEqual({ model: 'openai/gpt', variant: '' });
+    });
+    expect(getStoredModelPreferenceRecordSnapshot().personal).toEqual({
+      model: 'openai/gpt',
+      variant: '',
+      pendingSync: true,
     });
   });
 });

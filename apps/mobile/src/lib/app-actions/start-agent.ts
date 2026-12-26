@@ -30,7 +30,12 @@ import {
   unsupportedRepositoryFailure,
 } from '@/lib/app-actions/start-agent-preflight';
 import { type StartAgentRuntime } from '@/lib/app-actions/start-agent-runtime';
-import { parseStoredModelPreference } from '@/lib/hooks/agent-model-preference';
+import {
+  contextKey,
+  parseStoredModelPreferenceRecord,
+  selectionFromModelPreferenceEntry,
+  toPublicStoredModelPreference,
+} from '@/lib/hooks/agent-model-preference';
 import { pickAutoSelectedModel } from '@/lib/hooks/auto-select-model';
 
 /** The mode the new-session form starts on when nothing else is stored. */
@@ -305,26 +310,33 @@ async function resolveActionRepository(
 }
 
 /**
- * The model/variant the in-app form would preselect: the persisted preference
- * against the personal catalogue. Null when the catalogue is unusable, which
- * no retry can fix.
+ * The model/variant the in-app form would preselect: the server preference
+ * first, with the persisted local cache as fallback, against the personal
+ * catalogue. An unsynced local pick still wins over a stale server read, just
+ * as it does in the app. Null when the catalogue is unusable, which no retry
+ * can fix.
  */
 async function resolveAutoModel(
   runtime: StartAgentRuntime
 ): Promise<{ model: string; variant: string } | null> {
-  const [stored, models] = await Promise.all([
+  const [stored, models, serverLastSelected] = await Promise.all([
     runtime.storedModelPreferenceRaw(),
     runtime.modelCatalog(),
+    runtime.serverModelPreference(),
   ]);
   if (models === null) {
     return null;
   }
+  const record = parseStoredModelPreferenceRecord(stored);
+  const localEntry = record[contextKey(undefined)];
+  const pendingLocalSelection =
+    localEntry?.pendingSync === true && localEntry.model.length > 0
+      ? selectionFromModelPreferenceEntry(localEntry)
+      : null;
   return pickAutoSelectedModel({
     models,
-    // The action path runs without the server preference query; the persisted
-    // local preference is the same choice the picker restores first.
-    lastSelected: null,
-    stored: parseStoredModelPreference(stored),
+    lastSelected: pendingLocalSelection ?? serverLastSelected,
+    stored: toPublicStoredModelPreference(record),
     organizationId: undefined,
     orgDefaultModel: undefined,
     isDev: __DEV__,

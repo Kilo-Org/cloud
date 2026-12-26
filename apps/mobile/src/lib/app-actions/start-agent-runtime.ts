@@ -17,6 +17,7 @@ import { detectRepositoryPlatform } from '@/components/agents/new-session-reposi
 import { type ParsedActionRepository } from '@/lib/app-actions/app-action-contract';
 import { i18n } from '@/i18n';
 import { readStoredValue } from '@/lib/auth/secure-store-value';
+import { type ModelPreferenceSelection } from '@/lib/hooks/agent-model-preference';
 import {
   type ModelOption,
   OpenRouterModelsResponseSchema,
@@ -43,6 +44,7 @@ const RECENT_REPOSITORY_DAYS = 30;
 export type StartAgentRuntime = {
   mostRecentRepository: () => Promise<ParsedActionRepository | null>;
   storedModelPreferenceRaw: () => Promise<string | null>;
+  serverModelPreference: () => Promise<ModelPreferenceSelection | null>;
   modelCatalog: () => Promise<ModelOption[] | null>;
   currentUserId: () => Promise<string | null>;
   getKey: (fingerprint: string) => string;
@@ -120,6 +122,20 @@ export async function currentUserId(): Promise<string | null> {
 export async function storedModelPreferenceRaw(): Promise<string | null> {
   try {
     return await readStoredValue(AGENT_MODEL_PREFERENCE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The signed-in user's server preference, or null when it could not be read.
+ * A failed read leaves the local cache as the fallback, matching the in-app
+ * precedence on an offline start.
+ */
+export async function serverModelPreference(): Promise<ModelPreferenceSelection | null> {
+  try {
+    const preferences = await trpcClient.modelPreferences.get.query(undefined);
+    return preferences.lastSelected;
   } catch {
     return null;
   }

@@ -24,6 +24,7 @@ import {
   OrganizationSsoRequiredError,
   assertOAuthOrganizationSso,
   buildInteractiveOrganizationSsoContext,
+  signedOrganizationScopeMismatchResponse,
 } from '@/lib/integrations/oauth/common';
 
 type CallbackStage =
@@ -104,6 +105,11 @@ export async function GET(request: NextRequest) {
     attempt.owner_type === 'org'
       ? `/organizations/${attempt.owner_id}/integrations/github`
       : '/integrations/github';
+  const scopeMismatch = signedOrganizationScopeMismatchResponse(
+    auth,
+    attempt.owner_type === 'org' ? attempt.owner_id : undefined
+  );
+  if (scopeMismatch) return scopeMismatch;
   if (request.nextUrl.searchParams.get('error')) return redirect(path, 'access_denied');
   const code = request.nextUrl.searchParams.get('code');
   if (!code || !/^[A-Za-z0-9._~+/-]{1,2048}$/.test(code)) return redirect(path, 'missing_code');

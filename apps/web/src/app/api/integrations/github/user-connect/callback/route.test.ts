@@ -20,7 +20,11 @@ const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
 jest.mock('@/lib/integrations/platforms/github/user-authorization', () => ({
   exchangeAndStoreGitHubUserAuthorization: jest.fn(),
 }));
-jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn(), captureMessage: jest.fn() }));
+jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual<object>('@sentry/nextjs'),
+  captureException: jest.fn(),
+  captureMessage: jest.fn(),
+}));
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedExchange = jest.mocked(exchangeAndStoreGitHubUserAuthorization);
@@ -94,6 +98,33 @@ describe('GET /api/integrations/github/user-connect/callback', () => {
     expect(mockedRedisGetDel).not.toHaveBeenCalled();
     expect(mockedExchange).not.toHaveBeenCalled();
     expect(mockedCaptureMessage).not.toHaveBeenCalled();
+  });
+
+  test('refuses an organization-scoped credential before consuming personal-flow state', async () => {
+    const { state } = await createGitHubUserAuthorizationState(userId, expected);
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: userId },
+      authFailedResponse: null,
+      signedOrganizationId: '00000000-0000-4000-8000-000000000001',
+    } as Awaited<ReturnType<typeof getUserFromAuth>>);
+    const response = await GET(makeRequest({ code, state }));
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedRedisGetDel).not.toHaveBeenCalled();
+    expect(mockedExchange).not.toHaveBeenCalled();
+  });
+
+  test('admits a personal-scope-only credential for the personal user connection', async () => {
+    const { state } = await createGitHubUserAuthorizationState(userId, expected);
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: userId },
+      authFailedResponse: null,
+      utsPersonalScopeOnly: true,
+    } as Awaited<ReturnType<typeof getUserFromAuth>>);
+    expectRedirect(await GET(makeRequest({ code, state })), 'success', 'user_connected');
+    expect(mockedExchange).toHaveBeenCalledTimes(1);
   });
 
   test('handles provider cancellation without consuming or logging provider data', async () => {

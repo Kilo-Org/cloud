@@ -24,13 +24,17 @@ import {
   buildInteractiveOrganizationSsoContext,
 } from '@/lib/integrations/oauth/common';
 
-jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
+jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual<object>('@sentry/nextjs'),
+  captureException: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@/lib/integrations/github/connection-state');
 jest.mock('@/lib/integrations/github/connection-service');
 jest.mock('@/lib/integrations/platforms/github/adapter');
 jest.mock('@/lib/integrations/github/installation-authorization');
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
+  ...jest.requireActual('@kilocode/web-shared/routers/organizations/utils'),
   ensureMemberOrganizationAccess: jest.fn(),
 }));
 jest.mock('@/lib/integrations/oauth/common', () => ({
@@ -138,6 +142,58 @@ test('records only server-authorized discovery candidates', async () => {
     'verifier',
     new URL('/api/integrations/github/connection/callback', APP_URL).toString()
   );
+});
+
+test('refuses an organization attempt when the credential is bound to another tenant', async () => {
+  mockedGetUser.mockResolvedValue({
+    user: { id: 'oauth/user' },
+    authFailedResponse: null,
+    signedOrganizationId: '00000000-0000-4000-8000-000000000099',
+  } as never);
+  mockedConsumeState.mockResolvedValue({
+    attemptId,
+    stage: 'discover',
+    verifierRef: 'ref',
+    codeVerifier: 'verifier',
+  });
+  const { GET } = await import('./route');
+  const response = await GET(
+    new NextRequest('https://example.test/callback?state=state&code=code') as never
+  );
+
+  expect(response.status).toBe(403);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+  expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+  expect(mockedAssertOAuthOrganizationSso).not.toHaveBeenCalled();
+  expect(mockedExchange).not.toHaveBeenCalled();
+  expect(mockedRecordDiscovery).not.toHaveBeenCalled();
+  expect(mockedComplete).not.toHaveBeenCalled();
+});
+
+test('refuses an organization attempt when the credential is personal-scope-only', async () => {
+  mockedGetUser.mockResolvedValue({
+    user: { id: 'oauth/user' },
+    authFailedResponse: null,
+    utsPersonalScopeOnly: true,
+  } as never);
+  mockedConsumeState.mockResolvedValue({
+    attemptId,
+    stage: 'discover',
+    verifierRef: 'ref',
+    codeVerifier: 'verifier',
+  });
+  const { GET } = await import('./route');
+  const response = await GET(
+    new NextRequest('https://example.test/callback?state=state&code=code') as never
+  );
+
+  expect(response.status).toBe(403);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+  expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+  expect(mockedAssertOAuthOrganizationSso).not.toHaveBeenCalled();
+  expect(mockedExchange).not.toHaveBeenCalled();
 });
 
 test('rechecks GitHub and Kilo authority before completing confirmation', async () => {

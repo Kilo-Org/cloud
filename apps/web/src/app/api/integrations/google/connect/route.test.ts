@@ -16,6 +16,7 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
 }));
 const mockedEnsureMemberOrganizationAccess = jest.fn();
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
+  ...jest.requireActual('@kilocode/web-shared/routers/organizations/utils'),
   ensureMemberOrganizationAccess: mockedEnsureMemberOrganizationAccess,
 }));
 const mockedRequireKiloClawAccess = jest.fn();
@@ -43,6 +44,7 @@ jest.mock('@/lib/integrations/google/oauth-state', () => {
   };
 });
 jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual<object>('@sentry/nextjs'),
   captureException: jest.fn(),
   captureMessage: jest.fn(),
 }));
@@ -404,6 +406,48 @@ describe('GET /api/integrations/google/connect', () => {
     await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
     expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
     expect(mockedRequireOrganizationKiloClawComputeEntitlement).not.toHaveBeenCalled();
+    expect(mockedCreateGoogleOAuthState).not.toHaveBeenCalled();
+  });
+
+  test('refuses personal-scope-only credential starting an organization flow', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      utsPersonalScopeOnly: true,
+    } as never);
+
+    const { GET } = await import('./route');
+    const response = await GET(
+      makeRequest(`/api/integrations/google/connect?organizationId=${ORG_ID}`) as never
+    );
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockedAssertOrganizationSso).not.toHaveBeenCalled();
+    expect(mockedRequireOrganizationKiloClawComputeEntitlement).not.toHaveBeenCalled();
+    expect(mockedGetActiveOrgInstance).not.toHaveBeenCalled();
+    expect(mockedCreateGoogleOAuthState).not.toHaveBeenCalled();
+  });
+
+  test('refuses uts-signed organization credential targeting another organization', async () => {
+    const otherOrgId = '00000000-0000-0000-0000-000000000001';
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      utsSignedOrganizationId: ORG_ID,
+    } as never);
+
+    const { GET } = await import('./route');
+    const response = await GET(
+      makeRequest(`/api/integrations/google/connect?organizationId=${otherOrgId}`) as never
+    );
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
     expect(mockedCreateGoogleOAuthState).not.toHaveBeenCalled();
   });
 

@@ -368,6 +368,9 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         if (!isRestoreCurrent()) {
           return;
         }
+        // Keep the same fence the sign-out teardown leaves behind, so a grant
+        // left by an interrupted sign-out cannot be restored behind it.
+        setSignOutActive(true);
         await clearSshRowsForSignOut(null).catch(() => undefined);
       }
     } catch (error) {
@@ -418,21 +421,21 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           throw new MobileUtsError('superseded');
         }
         const previousSignOut = isSignOutActive();
+        // Set the app-wide auth-transition fence synchronously before any wait,
+        // including the leaving account's token cleanup.
+        restoreUtsFences = () => {
+          setSignOutActive(previousSignOut);
+        };
+        setSignOutActive(true);
         if (!previousSignOut) {
           // A direct account switch still has the leaving grant, auth epoch, cache
           // user id, and active-user key intact, so unregister the scope's glanceable
-          // tokens before any fence or credential retire makes them unauthorized.
+          // tokens before any credential retire makes them unavailable.
           await boundAccountBoundary(() => unregisterActivityTokensAndTombstone('scope'));
           if (isSignInSuperseded(signal, epochAtStart)) {
             throw new MobileUtsError('superseded');
           }
         }
-        // Restore the fence only once this attempt is about to set it, so a
-        // concurrent sign-out that wins during the await above keeps its fence.
-        restoreUtsFences = () => {
-          setSignOutActive(previousSignOut);
-        };
-        setSignOutActive(true);
         await utsStore.persistMobileGrant(session, signal, async () => {
           // Blank the prior account's glanceable surface before any credential
           // persist, so a direct account switch never shows the previous account.
@@ -585,21 +588,29 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         isSignedOutReference.current = true;
         setRestoreFailed(false);
         setIsLoading(false);
-        // Retire the scope's glanceable tokens while the leaving grant, auth epoch,
-        // cache user id, and active-user key still authorize the unregister. The
-        // wait is bounded so an offline network cannot hold sign-out open.
-        await boundAccountBoundary(() => unregisterActivityTokensAndTombstone('scope'));
+        // Fence the account synchronously before any teardown await.
         setSignOutActive(true);
         try {
           const { retireMobileGrant } = await import('@/lib/auth/uts-session');
-          await retireMobileGrant(() => {
-            // Blank the glanceable surface as soon as this device cannot use the
-            // grant: the remote revocation that follows can take a network timeout,
-            // and widgets, activities and links must not outlive the account.
-            beginAuthenticatedOwner();
-            writeSignedOutSnapshotAndEnd({ skipTokenCleanup: true });
-            clearAccountBoundPendingDeepLink();
-          });
+          await retireMobileGrant(
+            () => {
+              // Blank the glanceable surface as soon as this device cannot use the
+              // grant: the remote revocation that follows can take a network timeout,
+              // and widgets, activities and links must not outlive the account.
+              beginAuthenticatedOwner();
+              writeSignedOutSnapshotAndEnd({ skipTokenCleanup: true });
+              clearAccountBoundPendingDeepLink();
+            },
+            {
+              onLocalRetireReady: async () => {
+                // Local retirement is staged and the held grant still has the auth
+                // epoch, cache user id, and active-user key: retire the scope's
+                // glanceable tokens before the grant is dropped. The wait is bounded
+                // so an offline network cannot hold sign-out open.
+                await boundAccountBoundary(() => unregisterActivityTokensAndTombstone('scope'));
+              },
+            }
+          );
         } catch {
           isSignedOutReference.current = false;
           setSignOutActive(false);

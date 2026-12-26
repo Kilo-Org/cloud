@@ -278,6 +278,27 @@ describe('delivery registerTokens', () => {
     vi.useRealTimers();
   });
 
+  it('does not register activity tokens once sign-out has started', async () => {
+    const rows = trackRemoteTokens();
+    activityMock.getPushToken.mockResolvedValue('leaving-activity');
+    getGlanceableDelivery().registerTokens(snapshot(), 'org-1', 'u1');
+    await vi.waitFor(() => {
+      expect(rows.has('leaving-activity')).toBe(true);
+    });
+    setSignOutActive(true);
+    try {
+      expoWidgetsMock.pushToStartListener?.({ activityPushToStartToken: 'late-start' });
+      emitActivityToken('late-activity');
+      getGlanceableDelivery().registerTokens(snapshot(), 'org-2', 'u2');
+      await flushRegistration();
+
+      expect(rows).toEqual(new Map([['leaving-activity', 'org-1']]));
+      expect(trpcMock.registerActivityToken.mutate).toHaveBeenCalledTimes(1);
+    } finally {
+      setSignOutActive(false);
+    }
+  });
+
   it('does not register the activity token while logout reconciliation for this sign-in is still running', async () => {
     const gate = { release: null as (() => void) | null };
     const settledGate = new Promise<void>(resolve => {

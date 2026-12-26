@@ -763,6 +763,71 @@ describe('mobile UTS grant ownership', () => {
     expect(order).toEqual(['retired', 'revoke']);
   });
 
+  it('runs the teardown cleanup after staging retirement and before dropping the grant', async () => {
+    const epoch = currentAuthEpoch();
+    const session = startupSession();
+    await persistMobileGrant(session, new AbortController().signal);
+    publishMobileGrant(session, epoch);
+    const order: string[] = [];
+    setSignOutActive(true);
+    try {
+      await retireMobileGrant(
+        () => {
+          order.push('retired');
+        },
+        {
+          onLocalRetireReady: async () => {
+            order.push('cleanup');
+            expect(JSON.parse(deps.store.get(grantKey) ?? '')).toMatchObject({
+              kind: 'revoking',
+              refreshToken,
+            });
+            await expect(
+              mobileAccessToken(PROFILE_SCOPE, origin, epoch, { allowSignOutTeardown: true })
+            ).resolves.toBe(`cached:${PROFILE_SCOPE}`);
+            await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
+              code: 'resource_not_available',
+            });
+          },
+        }
+      );
+    } finally {
+      setSignOutActive(false);
+    }
+
+    expect(order).toEqual(['cleanup', 'retired']);
+  });
+
+  it('skips the teardown cleanup when local retirement staging rejects', async () => {
+    const epoch = currentAuthEpoch();
+    const session = startupSession();
+    await persistMobileGrant(session, new AbortController().signal);
+    publishMobileGrant(session, epoch);
+    deps.writeStoredValue.mockRejectedValueOnce(new ProtectedDataUnavailableError());
+    const cleanup = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+
+    await expect(
+      retireMobileGrant(undefined, { onLocalRetireReady: cleanup })
+    ).rejects.toBeInstanceOf(ProtectedDataUnavailableError);
+
+    expect(cleanup).not.toHaveBeenCalled();
+    expect(await mobileAccessToken(PROFILE_SCOPE, origin, epoch)).toBe(`cached:${PROFILE_SCOPE}`);
+  });
+
+  it('does not restore a grant when minting a teardown token while signed out', async () => {
+    const epoch = currentAuthEpoch();
+    setSignOutActive(true);
+    try {
+      await expect(
+        mobileAccessToken(PROFILE_SCOPE, origin, epoch, { allowSignOutTeardown: true })
+      ).rejects.toMatchObject({ code: 'resource_not_available' });
+    } finally {
+      setSignOutActive(false);
+    }
+
+    expect(deps.requestUtsTokens).not.toHaveBeenCalled();
+  });
+
   it('returns from retirement while the remote revocation is still pending', async () => {
     const epoch = currentAuthEpoch();
     publishMobileGrant(newSession(), epoch);

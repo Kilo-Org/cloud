@@ -92,6 +92,12 @@ export type MobileUtsSession = {
   tokens: Map<string, ScopedToken>;
 };
 
+/** Options for one access-token read; the default refuses once sign-out starts. */
+export type MobileAccessTokenOptions = {
+  /** Lets the leaving grant mint a token for its own activity-token retirement during teardown. */
+  readonly allowSignOutTeardown?: boolean;
+};
+
 type Active = {
   session: MobileUtsSession;
   epoch: number;
@@ -673,11 +679,31 @@ export function clearActiveMobileGrant(): void {
   dropActiveMobileGrant();
 }
 
+export type RetireMobileGrantOptions = {
+  /**
+   * Runs after local retirement is staged, while the held grant can still mint its cleanup
+   * token, and before the grant is dropped and `onLocallyRetired` blanks the surfaces.
+   */
+  readonly onLocalRetireReady?: () => Promise<void>;
+};
+
+async function awaitLocalRetireReady(options: RetireMobileGrantOptions | undefined): Promise<void> {
+  try {
+    await options?.onLocalRetireReady?.();
+  } catch {
+    // Local retirement is already staged; optional teardown must not undo it.
+  }
+}
+
 /**
  * Stages a durable `revoking` record for a grant still held in memory and attempts its
  * revocation. A failed revocation keeps the record so a later launch or sign-in retries it.
  */
-async function retireHeldGrant(held: Active, onLocallyRetired?: () => void): Promise<void> {
+async function retireHeldGrant(
+  held: Active,
+  onLocallyRetired?: () => void,
+  options?: RetireMobileGrantOptions
+): Promise<void> {
   const { refreshToken, key } = held.session;
   const nativeKey = nativeWidgetKeySchema.safeParse(key).data;
   let staged = false;
@@ -723,9 +749,9 @@ async function retireHeldGrant(held: Active, onLocallyRetired?: () => void): Pro
   } catch {
     // Staging can fail (for example the keychain locks during the write). The held grant may be
     // the only copy of the refresh token, so still drop it and attempt the revocation below.
-  } finally {
-    dropActiveMobileGrant();
   }
+  await awaitLocalRetireReady(options);
+  dropActiveMobileGrant();
   onLocallyRetired?.();
   if (staged || superseded) {
     scheduleRetiredCredentialCleanup(refreshToken, key);
@@ -792,7 +818,10 @@ async function retireHeldGrant(held: Active, onLocallyRetired?: () => void): Pro
  * longer use the grant and before the remote revocation starts: everything the leaving account
  * shows outside the app goes blank there, so a slow network or a killed process cannot keep it.
  */
-export async function retireMobileGrant(onLocallyRetired?: () => void): Promise<void> {
+export async function retireMobileGrant(
+  onLocallyRetired?: () => void,
+  options?: RetireMobileGrantOptions
+): Promise<void> {
   await purgeRetiredStagingGrant();
   let record: z.infer<typeof recordSchema> | null = null;
   try {
@@ -816,9 +845,10 @@ export async function retireMobileGrant(onLocallyRetired?: () => void): Promise<
     }
     const held = active;
     if (held !== undefined) {
-      await retireHeldGrant(held, onLocallyRetired);
+      await retireHeldGrant(held, onLocallyRetired, options);
     } else {
       await deleteStoredValue(storeKey(), storageOptions());
+      await awaitLocalRetireReady(options);
       clearActiveMobileGrant();
       onLocallyRetired?.();
     }
@@ -828,8 +858,9 @@ export async function retireMobileGrant(onLocallyRetired?: () => void): Promise<
   if (!refreshToken) {
     const held = active;
     if (held !== undefined) {
-      await retireHeldGrant(held, onLocallyRetired);
+      await retireHeldGrant(held, onLocallyRetired, options);
     } else {
+      await awaitLocalRetireReady(options);
       clearActiveMobileGrant();
       onLocallyRetired?.();
     }
@@ -844,6 +875,7 @@ export async function retireMobileGrant(onLocallyRetired?: () => void): Promise<
     }),
     storageOptions()
   );
+  await awaitLocalRetireReady(options);
   clearActiveMobileGrant();
   onLocallyRetired?.();
   // If the network is down, the durable retirement cannot restore the account.
@@ -925,8 +957,9 @@ async function renewOwner(input: {
   owner: Active;
   scope: string;
   scopes: readonly string[];
+  allowSignOutTeardown: boolean;
 }): Promise<Map<string, ScopedToken> | null> {
-  const { owner, scope, scopes } = input;
+  const { owner, scope, scopes, allowSignOutTeardown } = input;
   const { session, epoch } = owner;
   const lockEpoch = lockGeneration;
   try {
@@ -938,7 +971,11 @@ async function renewOwner(input: {
     if (lockedSince(lockEpoch)) {
       throw new ProtectedDataUnavailableError();
     }
-    if (active !== owner || !isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+    if (
+      active !== owner ||
+      !isCurrentAuthEpoch(epoch) ||
+      (isSignOutActive() && !allowSignOutTeardown)
+    ) {
       throw new MobileUtsError('superseded');
     }
     const token = tokens.get(scope);
@@ -953,12 +990,14 @@ async function renewOwner(input: {
       throw new MobileUtsError('invalid_response');
     }
     if (adopting) {
-      await rememberGrantId(session.refreshToken, subject.grantId);
-      if (lockedSince(lockEpoch)) {
-        throw new ProtectedDataUnavailableError();
-      }
-      if (active !== owner || !isCurrentAuthEpoch(epoch) || isSignOutActive()) {
-        throw new MobileUtsError('superseded');
+      if (!allowSignOutTeardown) {
+        await rememberGrantId(session.refreshToken, subject.grantId);
+        if (lockedSince(lockEpoch)) {
+          throw new ProtectedDataUnavailableError();
+        }
+        if (active !== owner || !isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+          throw new MobileUtsError('superseded');
+        }
       }
       session.subject = subject;
     }
@@ -1001,10 +1040,11 @@ async function retireOnGrantRefusal(owner: Active, error: unknown): Promise<void
 async function renewAccess(input: {
   owner: Active;
   scope: string;
+  allowSignOutTeardown: boolean;
 }): Promise<Map<string, ScopedToken> | null> {
-  const { owner, scope } = input;
+  const { owner, scope, allowSignOutTeardown } = input;
   const scopes = renewalScopes(owner, scope);
-  const renewal = renewOwner({ owner, scope, scopes });
+  const renewal = renewOwner({ owner, scope, scopes, allowSignOutTeardown });
   /* Registered before the first await: a concurrent read of any scope in the batch — the
      requested one included — joins this exchange instead of starting a second one. Every waiter
      holds the same promise. */
@@ -1024,17 +1064,26 @@ async function renewAccess(input: {
   }
 }
 
-async function awaitScopeToken(owner: Active, scope: string, lockEpoch: number): Promise<string> {
+async function awaitScopeToken(
+  owner: Active,
+  scope: string,
+  options: { readonly lockEpoch: number; readonly allowSignOutTeardown: boolean }
+): Promise<string> {
+  const { lockEpoch, allowSignOutTeardown } = options;
   const cached = owner.session.tokens.get(scope);
   if (isTokenFresh(cached)) {
     return cached.value;
   }
   const existing = owner.renewals.get(scope);
-  const tokens = await (existing ?? renewAccess({ owner, scope }));
+  const tokens = await (existing ?? renewAccess({ owner, scope, allowSignOutTeardown }));
   if (lockedSince(lockEpoch)) {
     throw new ProtectedDataUnavailableError();
   }
-  if (active !== owner || !isCurrentAuthEpoch(owner.epoch) || isSignOutActive()) {
+  if (
+    active !== owner ||
+    !isCurrentAuthEpoch(owner.epoch) ||
+    (isSignOutActive() && !allowSignOutTeardown)
+  ) {
     throw new MobileUtsError('resource_not_available');
   }
   if (tokens !== null) {
@@ -1047,7 +1096,7 @@ async function awaitScopeToken(owner: Active, scope: string, lockEpoch: number):
   if (existing !== undefined && owner.renewals.get(scope) === existing) {
     owner.renewals.delete(scope);
   }
-  return awaitScopeToken(owner, scope, lockEpoch);
+  return awaitScopeToken(owner, scope, options);
 }
 
 /**
@@ -1107,16 +1156,19 @@ export async function mobileUtsTicket(input: {
 }
 
 /** A token for one scope from the personal grant. */
+// eslint-disable-next-line max-params -- keeps the existing (scope, origin, epoch) signature and extends it with options
 export async function mobileAccessToken(
   scope: string,
   origin: string,
-  epoch: number
+  epoch: number,
+  options?: MobileAccessTokenOptions
 ): Promise<string> {
   const { environment } = mobileUtsConfig();
   if (!isProtectedDataAvailable()) {
     throw new ProtectedDataUnavailableError();
   }
   const lockEpoch = lockGeneration;
+  const allowSignOutTeardown = options?.allowSignOutTeardown === true;
   if (active === undefined && !isSignOutActive()) {
     // A headless caller (widget, push, approval action) has no provider to adopt the stored grant.
     await ensureMobileGrantRestored();
@@ -1129,7 +1181,7 @@ export async function mobileAccessToken(
     !owner ||
     owner.epoch !== epoch ||
     !isCurrentAuthEpoch(epoch) ||
-    isSignOutActive() ||
+    (isSignOutActive() && !allowSignOutTeardown) ||
     mobileScopeOrigins(environment).get(scope) !== origin
   ) {
     throw new MobileUtsError('resource_not_available');
@@ -1138,5 +1190,5 @@ export async function mobileAccessToken(
   if (isTokenFresh(cached)) {
     return cached.value;
   }
-  return awaitScopeToken(owner, scope, lockEpoch);
+  return awaitScopeToken(owner, scope, { lockEpoch, allowSignOutTeardown });
 }

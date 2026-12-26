@@ -18,6 +18,8 @@ import {
 } from '@kilocode/app-shared/home-widget';
 import { parseTimestamp } from '@kilocode/app-shared/utils';
 
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
+
 import { isGlanceableFixtureHeld } from './fixture-hold';
 import { getFollowedSessionIds, rememberSnapshotRows } from './followed-sessions';
 import {
@@ -469,6 +471,7 @@ export class GlanceablePublisher {
     return (
       this.terminalBlankEpoch() !== this.blankEpochAtStart ||
       this.orgLost() ||
+      isSignOutActive() ||
       isGlanceableFixtureHeld()
     );
   }

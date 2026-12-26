@@ -13,7 +13,7 @@ import {
 import { currentAuthEpoch } from './auth-epoch';
 import { GATEWAY_SCOPE, LATENCY_INGEST_SCOPE, mobileUtsConfig } from './uts-config';
 import { MobileUtsError } from './uts-error';
-import { mobileAccessToken, mobileUtsTicket } from './uts-session';
+import { mobileAccessToken, type MobileAccessTokenOptions, mobileUtsTicket } from './uts-session';
 
 /** The origin the selected environment registers for `audience`, or null when it names none. */
 function originOf(audience: string): string {
@@ -34,8 +34,14 @@ export function kiloApiOrigin(): string {
  * API. Every REST route the app calls on that origin takes the same bearer family the tRPC link
  * uses, so a request and its scope stay together.
  */
-export function kiloApiAccessToken(scope: string, epoch = currentAuthEpoch()): Promise<string> {
-  return mobileAccessToken(scope, originOf(KILO_API_AUDIENCE), epoch);
+export function kiloApiAccessToken(
+  scope: string,
+  epoch = currentAuthEpoch(),
+  options?: MobileAccessTokenOptions
+): Promise<string> {
+  return options === undefined
+    ? mobileAccessToken(scope, originOf(KILO_API_AUDIENCE), epoch)
+    : mobileAccessToken(scope, originOf(KILO_API_AUDIENCE), epoch, options);
 }
 
 /** The Kilo tools server's resource identifier in the selected environment. */

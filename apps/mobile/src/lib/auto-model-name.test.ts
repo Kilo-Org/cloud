@@ -1,8 +1,45 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import type * as ModelAccess from '@kilocode/app-shared/organizations/model-access';
 import { i18n } from '@/i18n';
 
 import { autoModelLabel, modelLabelFromCatalogue } from './auto-model-name';
+import { stripModelPrefix } from './model-id';
+
+describe('stripModelPrefix', () => {
+  it('returns an empty string for missing input', () => {
+    expect(stripModelPrefix(null)).toBe('');
+    expect(stripModelPrefix(undefined)).toBe('');
+    expect(stripModelPrefix('')).toBe('');
+  });
+
+  it('strips exactly one KiloClaw provider prefix', () => {
+    expect(stripModelPrefix('kilocode/kilo-auto/balanced')).toBe('kilo-auto/balanced');
+    expect(stripModelPrefix('kilocode/kilocode/model')).toBe('kilocode/model');
+  });
+
+  it('leaves other provider prefixes and bare ids unchanged', () => {
+    expect(stripModelPrefix('kilo/kilo-auto/balanced')).toBe('kilo/kilo-auto/balanced');
+    expect(stripModelPrefix('anthropic/claude-sonnet-4')).toBe('anthropic/claude-sonnet-4');
+    expect(stripModelPrefix('kilo-auto/free')).toBe('kilo-auto/free');
+  });
+
+  it('strips the canonical shared prefix instead of a hardcoded literal', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/app-shared/organizations/model-access', async importOriginal => {
+      const actual = await importOriginal<typeof ModelAccess>();
+      return { ...actual, KILOCLAW_KILO_PROVIDER_PREFIX: 'kiloclaw/' };
+    });
+    try {
+      const { stripModelPrefix: freshStrip } = await import('./model-id');
+      expect(freshStrip('kiloclaw/kilo-auto/balanced')).toBe('kilo-auto/balanced');
+      expect(freshStrip('kilocode/kilo-auto/balanced')).toBe('kilocode/kilo-auto/balanced');
+    } finally {
+      vi.doUnmock('@kilocode/app-shared/organizations/model-access');
+      vi.resetModules();
+    }
+  });
+});
 
 describe('autoModelLabel', () => {
   it('names a Kilo Auto model from the catalog, not the backend name', () => {

@@ -66,7 +66,6 @@ const viewRenders = vi.hoisted(() => ({
 }));
 const nativePlatform = vi.hoisted(() => ({ OS: 'ios' }));
 const sessionListRenders = vi.hoisted(() => ({ list: [] as Record<string, unknown>[] }));
-const composerRenders = vi.hoisted(() => ({ list: [] as Record<string, unknown>[] }));
 const spectatorQueries = vi.hoisted(() => ({
   streamInfo: {
     isLoading: false,
@@ -379,12 +378,6 @@ vi.mock('@/components/agents/session-message-list', () => ({
 vi.mock('@/components/agents/session-detail-skeleton', () => ({
   SessionSkeletonMessages: () => null,
 }));
-vi.mock('@/components/agents/chat-composer', () => ({
-  ChatComposer: (props: Record<string, unknown>) => {
-    composerRenders.list.push(props);
-    return null;
-  },
-}));
 
 function collectText(node: unknown): string[] {
   if (node == null) {
@@ -491,7 +484,6 @@ beforeEach(() => {
   nativePlatform.OS = 'ios';
   appState.listeners.clear();
   sessionListRenders.list = [];
-  composerRenders.list = [];
   statusHelpers.cancellable = false;
   statusHelpers.retriggerable = false;
   retrigger.isPending = false;
@@ -1484,7 +1476,6 @@ describe('ReviewDetailScreen transcript sheet', () => {
       expect(sheet?.props.snapPoints).toEqual(['100%']);
       expect(collectText(renderer.toJSON())).toContain('Done');
       expect(connection.connect).toHaveBeenCalledTimes(1);
-      expect(composerRenders.list).toHaveLength(0);
 
       // Android expands the sheet over the status bar, so the surface pads the
       // top inset; iOS presents below it and pads nothing.
@@ -1569,18 +1560,6 @@ describe('ReviewDetailScreen transcript sheet', () => {
 });
 
 describe('ReviewDetailScreen spectator transcript', () => {
-  it('renders no composer (no reply controls) beside the transcript', () => {
-    detail.data = {
-      success: true,
-      review: makeReview({ status: 'running' }),
-      tokenUsage: { input: 0, output: 0 },
-    };
-
-    renderScreen(true);
-
-    expect(composerRenders.list).toHaveLength(0);
-  });
-
   it('keeps cancel and retry mounted when the status helpers allow them', () => {
     statusHelpers.cancellable = true;
     statusHelpers.retriggerable = true;

@@ -90,6 +90,9 @@ export type { NormalizedEvent, ChatEvent, ChatEventVersion, ServiceEvent } from 
 export { createChatProcessor } from './chat-processor';
 export type { ChatProcessor, ChatProcessorOptions } from './chat-processor';
 
+export { TOOL_ACTIVITY_KEYS, classifyToolActivity } from './tool-activity';
+export type { ToolActivityKey } from './tool-activity';
+
 export { configureCloudAgentSdkRuntime } from './runtime';
 export type { CloudAgentSdkRuntimeOverrides } from './runtime';
 

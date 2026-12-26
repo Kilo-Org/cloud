@@ -762,21 +762,21 @@ describe('ReportReceiptsScreen', () => {
   });
 
   it('says the list holds the most recent reports when the page bound ends it', async () => {
-    state.pages = [
-      {
-        items: [
-          {
-            receiptId: 'receipt-newest',
-            targetKind: 'message',
-            reason: 'spam',
-            triageStatus: 'received',
-            appealStatus: 'none',
-            createdAt: '2026-11-15T11:00:00.000Z',
-          },
-        ],
-        nextCursor: 'page-two',
-      },
-    ];
+    state.pages = Array.from({ length: 10 }, (_, index) => ({
+      items: [
+        {
+          receiptId: `receipt-${index + 1}`,
+          targetKind: 'message',
+          reason: 'spam',
+          triageStatus: 'received',
+          appealStatus: 'none',
+          createdAt: new Date(
+            Date.parse('2026-11-15T11:00:00.000Z') - index * 60_000
+          ).toISOString(),
+        },
+      ],
+      nextCursor: index === 9 ? 'page-eleven' : `page-${index + 2}`,
+    }));
     state.hasNextPage = false;
     const root = await mount();
 

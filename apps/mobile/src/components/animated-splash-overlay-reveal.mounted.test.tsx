@@ -1,3 +1,4 @@
+import * as SplashScreen from 'expo-splash-screen';
 import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -103,6 +104,8 @@ describe('AnimatedSplashOverlay reveal start', () => {
     reanimated.sequences = 0;
     reanimated.frame = undefined;
     reanimated.active = false;
+    vi.mocked(SplashScreen.hideAsync).mockReset();
+    vi.mocked(SplashScreen.hideAsync).mockResolvedValue(undefined);
     vi.useFakeTimers();
   });
 
@@ -177,6 +180,62 @@ describe('AnimatedSplashOverlay reveal start', () => {
     act(() => {
       renderer.unmount();
     });
+    vi.useRealTimers();
+  });
+
+  it('clears the reveal-safety timer and frame callback on unmount', async () => {
+    const renderer = await mountAndReachHandover();
+    expect(reanimated.active).toBe(true);
+
+    act(() => {
+      renderer.unmount();
+    });
+    expect(reanimated.active).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    vi.useRealTimers();
+  });
+
+  it('clears the pending hide-safety timer on unmount before the reveal arms', async () => {
+    vi.mocked(SplashScreen.hideAsync).mockImplementationOnce(() => new Promise(() => undefined));
+    const renderer = await mountAndReachHandover();
+    expect(reanimated.active).toBe(false);
+
+    act(() => {
+      renderer.unmount();
+    });
+    expect(vi.getTimerCount()).toBe(0);
+
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(reanimated.active).toBe(false);
+    expect(reanimated.sequences).toBe(0);
+    vi.useRealTimers();
+  });
+
+  it('does not arm the reveal when hideAsync resolves after unmount', async () => {
+    let resolveHide: (() => void) | undefined = undefined;
+    vi.mocked(SplashScreen.hideAsync).mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          resolveHide = resolve;
+        })
+    );
+    const renderer = await mountAndReachHandover();
+
+    act(() => {
+      renderer.unmount();
+    });
+    await act(async () => {
+      resolveHide?.();
+      await Promise.resolve();
+    });
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(reanimated.active).toBe(false);
+    expect(reanimated.sequences).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
     vi.useRealTimers();
   });
 });

@@ -1,4 +1,5 @@
 import { i18n } from '@/i18n';
+import { activateLanguage } from '@/i18n/activate-language';
 import {
   getResolvedLanguage,
   whenLanguagePreferenceLoaded,
@@ -32,8 +33,12 @@ import { prewarmIntl } from '@/lib/intl-cache';
 export async function applyStoredLanguage(): Promise<void> {
   await whenLanguagePreferenceLoaded();
   const language = getResolvedLanguage();
-  prewarmIntl(language);
-  if (i18n.language !== language) {
-    await i18n.changeLanguage(language);
+  if (i18n.language === language && i18n.hasResourceBundle(language, 'translation')) {
+    prewarmIntl(language);
+    return;
   }
+  // Route through the same activation helper as the foreground app so a
+  // failed lazy catalog read, which i18next memoises for the process, is
+  // recovered instead of leaving headless surfaces in English.
+  await activateLanguage(language);
 }

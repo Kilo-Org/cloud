@@ -13,6 +13,7 @@ import { parseTimestamp } from '@kilocode/app-shared/utils';
 import { type TOptions } from 'i18next';
 
 import {
+  type GlanceableClockFormat,
   type GlanceableCountFormat,
   glanceableCountLines,
   glanceableScheduledAt,
@@ -29,7 +30,6 @@ import {
   type AndroidWidgetCount,
   type AndroidWidgetHomeCopy,
   buildAndroidHomeCopy,
-  type GlanceableClockFormat,
 } from './home-copy';
 
 /** Home-only titles never enter the counts-only ongoing notification snapshot. */

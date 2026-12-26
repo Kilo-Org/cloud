@@ -9,11 +9,9 @@ import { i18n } from '@/i18n';
 import { captureEvent, FEEDBACK_SUBMITTED_EVENT } from '@/lib/analytics/posthog';
 import { writeAccountMetadata } from '@/lib/auth/account-metadata-write';
 import { FEEDBACK_LAST_ASKED_AT_KEY, REVIEW_REQUESTED_AT_KEY } from '@/lib/storage-keys';
+import { reviewUrlForPlatform } from '@/lib/store-links';
 
-const STORE_REVIEW_URL = Platform.select({
-  ios: 'https://apps.apple.com/app/id6761193135?action=write-review',
-  default: 'https://play.google.com/store/apps/details?id=com.kilocode.kiloapp',
-});
+const STORE_REVIEW_URL = reviewUrlForPlatform(Platform.OS);
 
 async function openSupportEmail(userId: string | undefined) {
   const envDetails = [

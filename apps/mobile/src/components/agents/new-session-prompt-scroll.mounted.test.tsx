@@ -1,17 +1,20 @@
 /* eslint-disable max-lines -- The scroll gate and both clip-edge fade bands share one native-mock harness and the same mount helpers, so a second file would duplicate that harness. */
-import { createElement, useRef } from 'react';
+import { useRef } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
-
-import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits';
+import { act, type ReactTestRenderer } from '@/test/renderer';
 
 import {
   NEW_SESSION_PROMPT_DEFAULT_LINES,
   NEW_SESSION_PROMPT_LINE_HEIGHT,
   resolveNewSessionPromptHeight,
 } from '@/components/agents/chat-composer-input-height';
-import { NewSessionPrompt } from '@/components/agents/new-session-prompt';
+import {
+  findPromptInput,
+  makeProps,
+  mountPrompt,
+  type PromptProps,
+} from './new-session-prompt.mounted.test-helpers';
 
 /**
  * The platform the component reads at render. The input's scroll gate is the
@@ -142,60 +145,6 @@ const PROMPT_HEIGHT = resolveNewSessionPromptHeight(
   NEW_SESSION_PROMPT_LINE_HEIGHT,
   NEW_SESSION_PROMPT_DEFAULT_LINES
 );
-
-type PromptProps = Parameters<typeof NewSessionPrompt>[0];
-
-function noop() {
-  return undefined;
-}
-
-function makeProps(overrides: Partial<PromptProps> = {}): PromptProps {
-  return {
-    attachmentMax: 5,
-    attachments: [],
-    isCreating: false,
-    isLoadingModels: false,
-    isModelsError: false,
-    mode: 'code',
-    model: 'anthropic/claude-sonnet-4',
-    modelOptions: [],
-    onChangeText: noop,
-    onAddAttachment: noop,
-    onModeChange: noop,
-    onModelSelect: noop,
-    onMoveAttachment: noop,
-    onPrefillAttachments: () => Promise.resolve(),
-    onRefetchModels: noop,
-    onRemoveAttachment: noop,
-    onReorderAttachments: noop,
-    onRetryAttachment: noop,
-    variant: 'medium',
-    voiceInputSettlerRef: { current: null },
-    ...overrides,
-  };
-}
-
-/** The prompt surface's one editable field, found by its own character cap. */
-function findPromptInput(renderer: ReactTestRenderer) {
-  return renderer.root.find(
-    node =>
-      typeof node.type === 'string' &&
-      (node.type as string) === 'TextInput' &&
-      node.props.maxLength === CLOUD_AGENT_PROMPT_MAX_LENGTH
-  );
-}
-
-async function mountPrompt(overrides: Partial<PromptProps> = {}): Promise<ReactTestRenderer> {
-  const holder: { current?: ReactTestRenderer } = {};
-  await act(async () => {
-    await Promise.resolve();
-    holder.current = TestRenderer.create(createElement(NewSessionPrompt, makeProps(overrides)));
-  });
-  if (!holder.current) {
-    throw new Error('prompt did not mount');
-  }
-  return holder.current;
-}
 
 /**
  * Mount the prompt again after the platform flips. The band offsets and the

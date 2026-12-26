@@ -10,6 +10,7 @@
  */
 
 import { foldForSearch } from '@/i18n/fold-for-search';
+import { filterRepoPickerOptions } from '@/lib/repo-picker-filter';
 
 /** The two providers a binding can name; Bitbucket has no profile bindings. */
 export type RepoBindingPlatform = 'github' | 'gitlab';
@@ -68,13 +69,7 @@ export function filterRepositoryOptions(
   repositories: readonly RepoOption[],
   query: string
 ): RepoOption[] {
-  const needle = foldForSearch(query.trim());
-  if (needle === '') {
-    return [...repositories];
-  }
-  return repositories.filter(repo =>
-    (repo.foldedFullName ?? foldForSearch(repo.fullName)).includes(needle)
-  );
+  return filterRepoPickerOptions({ repositories: [...repositories], search: query });
 }
 
 /**

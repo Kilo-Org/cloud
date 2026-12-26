@@ -1,3 +1,8 @@
+// eslint-disable-next-line import/no-nodejs-modules -- vitest-only contract check, runs in node, never bundled into the app
+import { readFileSync } from 'node:fs';
+// eslint-disable-next-line import/no-nodejs-modules -- vitest-only contract check, runs in node, never bundled into the app
+import { fileURLToPath } from 'node:url';
+
 import { describe, expect, it } from 'vitest';
 
 import copy from '../../plugins/permission-prompt-copy.json';
@@ -51,6 +56,24 @@ describe('buildPermissionPromptLocales', () => {
     };
     expect(() => buildPermissionPromptLocales(incomplete)).toThrow(
       `Missing or empty permission prompt copy for de.${key}`
+    );
+  });
+});
+
+describe('app.config.ts permission prompts', () => {
+  const appConfigSource = readFileSync(
+    fileURLToPath(new URL('../../app.config.ts', import.meta.url)),
+    'utf8'
+  );
+
+  it.each([
+    ['microphonePermission', 'NSMicrophoneUsageDescription'],
+    ['speechRecognitionPermission', 'NSSpeechRecognitionUsageDescription'],
+    ['faceIDPermission', 'NSFaceIDUsageDescription'],
+    ['userTrackingPermission', 'NSUserTrackingUsageDescription'],
+  ] as const)('derives %s from PERMISSION_PROMPT_COPY.en.%s', (option, key) => {
+    expect(appConfigSource).toMatch(
+      new RegExp(`${option}:\\s*PERMISSION_PROMPT_COPY\\.en\\.${key}\\b`)
     );
   });
 });

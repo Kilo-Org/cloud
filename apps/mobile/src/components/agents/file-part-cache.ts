@@ -1,7 +1,12 @@
 /* eslint-disable max-lines -- cache capture, eviction, renewal indexing, and subscription hooks share this module's private invariants */
-import { Directory, File, Paths } from 'expo-file-system';
+import { Directory, type File, Paths } from 'expo-file-system';
 import { useCallback, useSyncExternalStore } from 'react';
 
+import {
+  base64DecodedByteLength,
+  stripDataUrlBase64Prefix,
+  writeBase64DataUrlCacheFile,
+} from '@/lib/base64-data-url';
 import { getSafeCacheFilename } from '@/lib/share-remote-file';
 import { isAllowedArtifactUrl } from '@/lib/url-authority';
 
@@ -9,7 +14,6 @@ import { type CloudAgentAttachmentRef, parseCloudAgentAttachmentUrl } from './fi
 import { __resetPreviewCopyCacheForTests, clearPreviewCopyCache } from './file-part-preview-cache';
 import { createPartSubscriptions } from './part-subscriptions';
 import { RenewableDeadlineQueue } from './renewable-deadline-queue';
-import { base64DecodedByteLength, stripDataUrlBase64Prefix } from './tool-card-image-cache';
 
 const CACHE_DIR_NAME = 'session-file-parts';
 /** Maximum number of settled (non-pending) file-part entries kept in memory. */
@@ -266,23 +270,22 @@ async function persistDataUrl(
   payload: Readonly<{ url: string; mime: string; filename?: string }>,
   diskGeneration: number
 ): Promise<PersistedDataUrl> {
-  const stripped = stripDataUrlBase64Prefix(payload.url, payload.mime);
-  if (stripped === undefined) {
-    return { url: payload.url, bytes: payload.url.length };
-  }
   let file: File | undefined = undefined;
   try {
-    const directory = new Directory(Paths.cache, CACHE_DIR_NAME);
-    directory.create({ idempotent: true, intermediates: true });
-    file = new File(
-      directory,
-      getSafeCacheFilename({
+    const written = await writeBase64DataUrlCacheFile(payload.url, payload.mime, {
+      directoryName: CACHE_DIR_NAME,
+      filename: getSafeCacheFilename({
         id: diskGeneration === 0 ? partId : `${partId}-g${diskGeneration}`,
         filename: payload.filename ?? 'file',
-      })
-    );
-    await file.write(stripped, { encoding: 'base64' });
-    return { url: file.uri, diskFile: file, bytes: base64DecodedByteLength(stripped) };
+      }),
+      onFileCreated: created => {
+        file = created;
+      },
+    });
+    if (written === undefined) {
+      return { url: payload.url, bytes: payload.url.length };
+    }
+    return { url: written.file.uri, diskFile: written.file, bytes: written.bytes };
   } catch {
     if (!isDiskFileReferenced(file)) {
       deleteDiskFile(file);

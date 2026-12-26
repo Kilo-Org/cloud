@@ -113,6 +113,9 @@ describe('shared Home presentation localization', () => {
       { kind: 'idle', count: '1', label: 'Idle', text: '1 Idle' },
     ]);
     expect(propsFor(dataFor([{ status: 'busy' }])).homeCopy?.secondaryCounts).toEqual([]);
+    const invalid = dataFor([{ status: 'busy' }]);
+    invalid.snapshot.updatedAt = 'not-a-timestamp';
+    expect(propsFor(invalid).homeCopy?.footer).toBeNull();
   });
 
   it('localizes numbers for the hero, supporting rows and accessibility together', () => {

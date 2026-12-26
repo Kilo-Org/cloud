@@ -19,6 +19,8 @@ import {
   sessionChangesQuoteLineIndexFromPatch,
   sessionChangesQuoteLinesForParsedPatch,
   sessionChangesReviewDraftScope,
+  sessionChangesReviewLineForParsedLine,
+  sessionChangesReviewLineKey,
   sessionChangesReviewSend,
   sessionChangesReviewWorkspaceScope,
   type SessionChangesSnapshot,
@@ -738,13 +740,10 @@ describe('sessionChangesAnchorForLine', () => {
           if (quoteLine === null) {
             throw new Error('expected a quote line');
           }
-          const line =
-            parsedLine.type === 'del'
-              ? { side: 'deletions' as const, lineNumber: parsedLine.oldLine ?? 0 }
-              : {
-                  side: 'additions' as const,
-                  lineNumber: parsedLine.newLine ?? parsedLine.oldLine ?? 0,
-                };
+          const line = sessionChangesReviewLineForParsedLine(parsedLine);
+          if (line === null) {
+            throw new Error('expected a review line');
+          }
           const actual = sessionChangesAnchorForLine({
             capture: capture(),
             path: file.path,
@@ -762,6 +761,37 @@ describe('sessionChangesAnchorForLine', () => {
         }
       }
     }
+  });
+
+  it('maps parsed rows to their review side and canonical lookup key', () => {
+    expect(
+      sessionChangesReviewLineForParsedLine({
+        type: 'del',
+        oldLine: 4,
+        newLine: 9,
+        text: 'old',
+        noNewlineAtEndOfFile: false,
+      })
+    ).toEqual({ side: 'deletions', lineNumber: 4 });
+    expect(
+      sessionChangesReviewLineForParsedLine({
+        type: 'add',
+        newLine: 7,
+        text: 'new',
+        noNewlineAtEndOfFile: false,
+      })
+    ).toEqual({ side: 'additions', lineNumber: 7 });
+    expect(
+      sessionChangesReviewLineForParsedLine({
+        type: 'context',
+        oldLine: 3,
+        newLine: 8,
+        text: 'same',
+        noNewlineAtEndOfFile: false,
+      })
+    ).toEqual({ side: 'additions', lineNumber: 8 });
+    expect(sessionChangesReviewLineKey('deletions', 4)).toBe('deletions:4');
+    expect(sessionChangesReviewLineKey('additions', 8)).toBe('additions:8');
   });
 
   it('builds the same quote lines as the raw patch index and skips CRLF parsed rows', () => {

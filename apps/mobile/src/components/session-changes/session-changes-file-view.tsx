@@ -20,7 +20,6 @@ import { FileDiff } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
 import { languageForPath } from '@/lib/pr-review/diff/highlight';
 import {
-  diffLineNumber,
   type ParsedDiffLine,
   type ParsedPatch,
   parsePatch,
@@ -31,6 +30,9 @@ import {
   sessionChangesQuoteLinesForParsedPatch,
   type SessionChangesResolvedQuoteLine,
   type SessionChangesReviewLine,
+  sessionChangesReviewLineForParsedLine,
+  sessionChangesReviewLineKey,
+  type SessionChangesReviewSide,
 } from '@/lib/session-changes-review';
 import { type WorktreeReviewComment } from '@kilocode/app-shared/worktree-review';
 
@@ -40,29 +42,16 @@ type FileRow =
       kind: 'line';
       key: string;
       line: ParsedDiffLine;
-      reviewSide: 'deletions' | 'additions';
+      reviewSide: SessionChangesReviewSide;
       reviewLine: number;
     };
-
-function reviewLineFor(
-  line: ParsedDiffLine
-): { side: 'deletions' | 'additions'; lineNumber: number } | null {
-  const lineNumber = diffLineNumber(line);
-  return lineNumber === undefined
-    ? null
-    : { side: line.type === 'del' ? 'deletions' : 'additions', lineNumber };
-}
-
-function reviewLineKey(side: 'deletions' | 'additions', lineNumber: number): string {
-  return `${side}:${lineNumber}`;
-}
 
 function buildFileRows(parsed: ParsedPatch): FileRow[] {
   const rows: FileRow[] = [];
   for (const [hunkIndex, hunk] of parsed.hunks.entries()) {
     rows.push({ kind: 'hunk', key: `hunk:${hunkIndex}`, header: hunk.header });
     for (const [lineIndex, line] of hunk.lines.entries()) {
-      const review = reviewLineFor(line);
+      const review = sessionChangesReviewLineForParsedLine(line);
       if (review !== null) {
         rows.push({
           kind: 'line',
@@ -174,7 +163,7 @@ export function SessionChangesFileView({
     () =>
       new Set(
         comments.map(comment =>
-          reviewLineKey(comment.anchor.range.side, comment.anchor.range.startLine)
+          sessionChangesReviewLineKey(comment.anchor.range.side, comment.anchor.range.startLine)
         )
       ),
     [comments]
@@ -187,8 +176,8 @@ export function SessionChangesFileView({
   const quoteLinesRef = useRef(parsedView.quoteLines);
   quoteLinesRef.current = parsedView.quoteLines;
   const tapHandlers = useRef(new Map<string, () => void>());
-  const tapHandlerFor = (side: 'deletions' | 'additions', lineNumber: number): (() => void) => {
-    const key = `${side}:${lineNumber}`;
+  const tapHandlerFor = (side: SessionChangesReviewSide, lineNumber: number): (() => void) => {
+    const key = sessionChangesReviewLineKey(side, lineNumber);
     const existing = tapHandlers.current.get(key);
     if (existing) {
       return existing;
@@ -286,7 +275,9 @@ export function SessionChangesFileView({
                 line={item.line}
                 language={language}
                 keyId={item.key}
-                isSelected={commentedLines.has(reviewLineKey(item.reviewSide, item.reviewLine))}
+                isSelected={commentedLines.has(
+                  sessionChangesReviewLineKey(item.reviewSide, item.reviewLine)
+                )}
                 onTap={disabled ? undefined : tapHandlerFor(item.reviewSide, item.reviewLine)}
               />
             );

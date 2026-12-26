@@ -29,7 +29,11 @@ import {
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import * as z from 'zod';
 
-import { type ParsedDiffLine, type ParsedPatch } from './pr-review/diff/parse-patch';
+import {
+  diffLineNumber,
+  type ParsedDiffLine,
+  type ParsedPatch,
+} from './pr-review/diff/parse-patch';
 
 type WorktreeChangesOutput =
   inferRouterOutputs<MobileRouter>['cloudAgentNext']['getWorktreeChanges'];
@@ -53,12 +57,40 @@ export type SessionChangesResolvedQuoteLine = {
   line: WorktreeReviewQuoteLine;
 };
 
-/** A tapped diff line, optionally carrying the quote resolved from already-parsed rows. */
-export type SessionChangesReviewLine = {
-  side: 'deletions' | 'additions';
+/** The review side a diff row or anchor points at. */
+export type SessionChangesReviewSide = 'deletions' | 'additions';
+
+/** The side and line number one parsed diff row maps to in the review. */
+export type SessionChangesReviewLinePosition = {
+  side: SessionChangesReviewSide;
   lineNumber: number;
+};
+
+/** A tapped diff line, optionally carrying the quote resolved from already-parsed rows. */
+export type SessionChangesReviewLine = SessionChangesReviewLinePosition & {
   quoteLine?: SessionChangesResolvedQuoteLine;
 };
+
+/**
+ * The review position of a parsed diff row, using `diffLineNumber` as the one
+ * line-number rule and putting deleted rows on the deletions side.
+ */
+export function sessionChangesReviewLineForParsedLine(
+  line: ParsedDiffLine
+): SessionChangesReviewLinePosition | null {
+  const lineNumber = diffLineNumber(line);
+  return lineNumber === undefined
+    ? null
+    : { side: line.type === 'del' ? 'deletions' : 'additions', lineNumber };
+}
+
+/** The canonical lookup key for a review side and line number. */
+export function sessionChangesReviewLineKey(
+  side: SessionChangesReviewSide,
+  lineNumber: number
+): string {
+  return `${side}:${lineNumber}`;
+}
 
 export const EMPTY_SESSION_CHANGES_DRAFT: SessionChangesDraft = { comments: [] };
 
@@ -370,10 +402,11 @@ function collectSessionChangesPatchRows(patch: string): SessionChangesPatchRow[]
 export function sessionChangesQuoteLineFromParsedLine(
   line: ParsedDiffLine
 ): WorktreeReviewQuoteLine | null {
-  const lineNumber = line.type === 'del' ? line.oldLine : (line.newLine ?? line.oldLine);
-  if (lineNumber === undefined || !Number.isSafeInteger(lineNumber) || lineNumber <= 0) {
+  const position = sessionChangesReviewLineForParsedLine(line);
+  if (position === null || !Number.isSafeInteger(position.lineNumber) || position.lineNumber <= 0) {
     return null;
   }
+  const lineNumber = position.lineNumber;
   let kind: WorktreeReviewQuoteLine['kind'] = 'context';
   if (line.type === 'add') {
     kind = 'addition';
@@ -403,10 +436,10 @@ export function sessionChangesQuoteLinesForParsedPatch(
   }
   for (const hunk of parsed.hunks) {
     for (const line of hunk.lines) {
+      const position = sessionChangesReviewLineForParsedLine(line);
       const quoteLine = sessionChangesQuoteLineFromParsedLine(line);
-      if (quoteLine !== null) {
-        const side = quoteLine.kind === 'deletion' ? 'deletions' : 'additions';
-        const key = `${side}:${quoteLine.lineNumber}`;
+      if (position !== null && quoteLine !== null) {
+        const key = sessionChangesReviewLineKey(position.side, position.lineNumber);
         if (!index.has(key)) {
           index.set(key, { patch, line: quoteLine });
         }
@@ -423,7 +456,7 @@ export function sessionChangesQuoteLineIndexFromPatch(
   const index = new Map<string, WorktreeReviewQuoteLine>();
   for (const row of collectSessionChangesPatchRows(patch)) {
     const side = row.kind === 'deletion' ? 'deletions' : 'additions';
-    const key = `${side}:${row.lineNumber}`;
+    const key = sessionChangesReviewLineKey(side, row.lineNumber);
     if (!index.has(key)) {
       index.set(key, { lineNumber: row.lineNumber, kind: row.kind, text: row.text });
     }
@@ -772,7 +805,7 @@ export function sessionChangesAnchorForLine({
   capture: WorktreeReviewCapture;
   path: string;
   patch: string;
-  line: { side: 'deletions' | 'additions'; lineNumber: number };
+  line: SessionChangesReviewLinePosition;
   quoteLine?: SessionChangesResolvedQuoteLine;
 }): { ok: true; anchor: WorktreeReviewAnchor } | { ok: false; error: string } {
   // CRLF patches are never quoted from parsed rows (the parser strips `\r`);

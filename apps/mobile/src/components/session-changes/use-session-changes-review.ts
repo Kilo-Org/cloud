@@ -25,6 +25,7 @@ import {
   sessionChangesQuoteLineIndexFromPatch,
   type SessionChangesResolvedQuoteLine,
   type SessionChangesReviewLine,
+  sessionChangesReviewLineKey,
   type SessionChangesReviewSend,
   sessionChangesReviewSend,
   type SessionChangesSnapshot,
@@ -526,7 +527,7 @@ export function useSessionChangesReview({
         cached = { patch, index: sessionChangesQuoteLineIndexFromPatch(patch) };
         patchLineIndexRef.current = cached;
       }
-      const resolved = cached.index.get(`${line.side}:${line.lineNumber}`);
+      const resolved = cached.index.get(sessionChangesReviewLineKey(line.side, line.lineNumber));
       quoteLine = resolved === undefined ? undefined : { patch, line: resolved };
     }
     const anchored = sessionChangesAnchorForLine({

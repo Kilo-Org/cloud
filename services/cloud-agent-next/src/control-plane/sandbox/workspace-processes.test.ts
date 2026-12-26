@@ -1132,6 +1132,45 @@ describe('WorkspaceProcesses.exec fault-injection resilience', () => {
     expect(execCollectorCount(h.processes)).toBe(0);
   });
 
+  it('reports an exitless inventory settlement after one byte of stderr as truncated', async () => {
+    const { db } = await sqliteFixture();
+    const h = createExecHarness({ db });
+    const processId = 'p-exitless-stderr-byte';
+    const execution = observeExec(
+      h.processes.exec({ processId, argv: ['echo'], timeoutMs: 60_000 })
+    );
+    await waitFor(
+      () =>
+        readSandboxProcess(db, processId)?.status === 'running' &&
+        creditFrames(h.sent).length === 1,
+      'exec did not start'
+    );
+
+    h.processes.acceptOutput({
+      type: 'sandbox.process.output',
+      processId,
+      seq: 0,
+      stream: 'stderr',
+      data: Buffer.from('x').toString('base64'),
+    });
+
+    await deliverHeartbeat(db, h.processes, h.state, [{ processId, status: 'exited' }]);
+    await waitFor(
+      () => execution.isSettled(),
+      'exitless inventory settlement left the exec waiter hanging'
+    );
+    const result = await execution.promise;
+    expect(result).toMatchObject({
+      ok: true,
+      processId,
+      exitCode: null,
+      stdout: '',
+      stderr: 'x',
+      truncated: true,
+    });
+    expect(execCollectorCount(h.processes)).toBe(0);
+  });
+
   it('does not report an exitless inventory settlement without output as truncated', async () => {
     const { db } = await sqliteFixture();
     const h = createExecHarness({ db });
@@ -1864,6 +1903,51 @@ describe('WorkspaceProcesses.exec fault-injection resilience', () => {
     });
     expect(result.stdout.length).toBe(2 * SANDBOX_PROCESS_OUTPUT_CHUNK_BYTES);
     expect(creditFrames(h.sent)).toHaveLength(1);
+  });
+
+  it('reports an exit frame with output gaps and no output as incomplete', async () => {
+    const { db } = await sqliteFixture();
+    const h = createExecHarness({ db });
+    const processId = 'p-gap-no-output';
+    const execution = observeExec(
+      h.processes.exec({ processId, argv: ['echo'], timeoutMs: 60_000 })
+    );
+    await waitFor(
+      () =>
+        readSandboxProcess(db, processId)?.status === 'running' &&
+        creditFrames(h.sent).length === 1,
+      'exec did not start'
+    );
+
+    const outputGaps = [{ fromSeq: 2, toSeq: 3, reason: 'ring_trim' as const }];
+    recordSandboxProcessExit(db, {
+      pid: processId,
+      exitCode: 0,
+      signal: null,
+      timedOut: false,
+      error: null,
+      endedAt: Date.now(),
+    });
+    h.processes.acceptExit({
+      type: 'sandbox.process.exit',
+      processId,
+      exitCode: 0,
+      outputGaps,
+    });
+
+    await waitFor(() => execution.isSettled(), 'exec did not settle');
+    const result = await execution.promise;
+    expect(result).toMatchObject({
+      ok: true,
+      processId,
+      exitCode: 0,
+      stdout: '',
+      stderr: '',
+      truncated: true,
+      droppedBytes: 0,
+      outputGaps,
+    });
+    expect(execCollectorCount(h.processes)).toBe(0);
   });
 
   it('reports an output drain failure as incomplete', async () => {

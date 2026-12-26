@@ -364,7 +364,7 @@ describe('IdleAuth provider chrome parity', () => {
       expect(button.props.size).toBe('lg');
       expect(String(button.props.className)).toContain('border-neutral-300');
       expect(String(button.props.className)).toContain('dark:border-neutral-700');
-      expect(String(button.props.className)).toContain('dark:bg-secondary-fill');
+      expect(String(button.props.className)).not.toContain('dark:bg-secondary-fill');
       expect(String(button.props.className)).not.toContain('border-input');
     }
     expect(apple.props.className).toBe(google.props.className);
@@ -390,13 +390,13 @@ describe('IdleAuth provider chrome parity', () => {
     const more = findButton(renderer.root, 'More sign-in options');
 
     // The outline Button paints bg-card in light mode and dark:bg-secondary in
-    // dark mode; the provider class steps the dark resting fill up to
-    // secondary-fill without changing the light surface.
+    // dark mode; the provider class keeps that inherited fill so the outlined
+    // rows match light/dark hierarchy without overriding the surface.
     expect(apple.props.variant).toBe('outline');
     const providerClasses = String(apple.props.className).split(/\s+/);
-    expect(providerClasses).toEqual(expect.arrayContaining(['dark:bg-secondary-fill']));
-    for (const lightFill of ['bg-card', 'bg-secondary', 'bg-muted', 'bg-transparent']) {
-      expect(providerClasses).not.toContain(lightFill);
+    expect(providerClasses).not.toContain('dark:bg-secondary-fill');
+    for (const fill of ['bg-card', 'bg-secondary', 'bg-muted', 'bg-transparent']) {
+      expect(providerClasses).not.toContain(fill);
     }
     const fieldClasses = String(field.props.className).split(/\s+/);
     expect(fieldClasses).toEqual(expect.arrayContaining(['bg-card', 'dark:bg-card']));
@@ -502,7 +502,13 @@ describe('IdleAuth text action affordance', () => {
     // default size supplies the 44px minimum height.
     expect(more.props.variant).toBe('ghost');
     expect(String(more.props.className).split(/\s+/)).toEqual(
-      expect.arrayContaining(['border', 'border-border', 'bg-transparent', 'active:opacity-80'])
+      expect.arrayContaining([
+        'border',
+        'border-neutral-300',
+        'dark:border-neutral-700',
+        'bg-transparent',
+        'active:opacity-80',
+      ])
     );
     expect(String(more.props.className).split(/\s+/)).not.toContain('bg-secondary');
     const label = more.findAll(n => typeof n.type === 'string' && (n.type as string) === 'Text')[0];
@@ -1719,7 +1725,12 @@ describe('IdleAuth sign-in hierarchy', () => {
 
     const more = findButton(renderer.root, 'More sign-in options');
     expect(String(more.props.className).split(/\s+/)).toEqual(
-      expect.arrayContaining(['border', 'border-border', 'bg-transparent'])
+      expect.arrayContaining([
+        'border',
+        'border-neutral-300',
+        'dark:border-neutral-700',
+        'bg-transparent',
+      ])
     );
     expect(more.findAll(n => Object.is(n.type, 'ChevronLeft'))).toHaveLength(1);
     expect(more.findAll(n => Object.is(n.type, 'ChevronRight'))).toHaveLength(0);

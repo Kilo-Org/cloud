@@ -704,8 +704,19 @@ async function restoreDeletedGitLabWebhooks(input: {
     let shouldDelete = false;
     await mutateGitLabMetadata(input.integration.id, currentMetadata => {
       const currentWebhooks = parseConfiguredGitLabWebhooks(currentMetadata.configured_webhooks);
-      shouldDelete = currentWebhooks[projectKey]?.hook_id !== discarded.hookId;
-      return null;
+      const existing = currentWebhooks[projectKey];
+      shouldDelete = existing?.hook_id !== discarded.hookId;
+      if (shouldDelete || !existing || existing.signing_key_version === undefined) return null;
+      // Preserve a concurrently recorded entry, but clear its signing-key
+      // version so a later reconcile refreshes its token.
+      return {
+        set: {
+          configured_webhooks: {
+            ...currentWebhooks,
+            [projectKey]: { ...existing, signing_key_version: undefined },
+          },
+        },
+      };
     });
     if (!shouldDelete) {
       logExceptInTest('[restoreDeletedGitLabWebhooks] Skipped discarded hook cleanup', {
@@ -727,9 +738,11 @@ async function restoreDeletedGitLabWebhooks(input: {
       await mutateGitLabMetadata(input.integration.id, currentMetadata => {
         const currentWebhooks = parseConfiguredGitLabWebhooks(currentMetadata.configured_webhooks);
         const existing = currentWebhooks[projectKey];
-        if (!existing || existing.hook_id !== discarded.hookId) return null;
-        adoptedDuringDelete = true;
+        if (!existing) return null;
+        if (existing.hook_id === discarded.hookId) adoptedDuringDelete = true;
         if (existing.signing_key_version === undefined) return null;
+        // Clear the signing-key version whether this entry was adopted during
+        // the delete or installed concurrently, so a later reconcile refreshes it.
         return {
           set: {
             configured_webhooks: {
@@ -777,7 +790,20 @@ async function restoreDeletedGitLabWebhooks(input: {
           const currentWebhooks = parseConfiguredGitLabWebhooks(
             currentMetadata.configured_webhooks
           );
-          if (currentWebhooks[projectKey]) return null;
+          const existing = currentWebhooks[projectKey];
+          if (existing) {
+            // Preserve a concurrently recorded entry, but clear its
+            // signing-key version so a later reconcile refreshes its token.
+            if (existing.signing_key_version === undefined) return null;
+            return {
+              set: {
+                configured_webhooks: {
+                  ...currentWebhooks,
+                  [projectKey]: { ...existing, signing_key_version: undefined },
+                },
+              },
+            };
+          }
           // Keep the orphan entry recorded so a later sync retries cleanup.
           return {
             set: {

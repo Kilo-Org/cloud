@@ -7,7 +7,7 @@ import sqlite3
 from decimal import Decimal
 from pathlib import Path
 
-from study import active_candidates, config, digest, load, save, scope_digest
+from study import NON_RESOLVING_STATUSES, STATUS_BUDGET_LIMITED, active_candidates, config, digest, is_excluded_outcome_status, load, save, scope_digest
 
 
 def phase_data(out, phase):
@@ -36,18 +36,18 @@ def _phase_data(out, phase, cfg, active):
                     missing.append(run)
                     continue
                 result = load(result_path)
-                if result.get("status") == "infra_invalid":
+                if is_excluded_outcome_status(result.get("status")):
                     missing.append(run)
                     continue
                 evaluation_record = load(evaluation_path)
                 evaluation = evaluation_record.get("result")
                 grade = evaluation[1].get(task["instance_id"], {}) if isinstance(evaluation, list) and len(evaluation) > 1 and isinstance(evaluation[1], dict) else {}
-                resolved = False if result.get("status") in {"budget_limited", "transport_unknown"} and evaluation_record.get("grade_valid") is False else grade.get("resolved")
+                resolved = False if result.get("status") in NON_RESOLVING_STATUSES and evaluation_record.get("grade_valid") is False else grade.get("resolved")
                 if type(resolved) is not bool:
                     missing.append(run)
                     continue
                 billed = [row for row in receipts if row[0] == run]
-                if not billed and result.get("status") != "budget_limited":
+                if not billed and result.get("status") != STATUS_BUDGET_LIMITED:
                     missing.append(run)
                     continue
                 unknown = any(row[3] != "settled" or row[2] is None for row in billed)
@@ -200,7 +200,7 @@ def analyze(out, phase):
     panel, tasks, rows, missing = _phase_data(out, phase, cfg, candidates)
     scope = scope_digest(out, cfg)
     report = {"version": 1, "phase": phase, "panel_sha256": digest(panel), "missingOrInvalidRuns": missing, "pools": {}, "limitations": ["Small historical public repository panel; possible pretraining exposure.", "Policy predictions use issue text only, never hidden tests or task IDs.", "Paired intervals use repository families; few families do not establish broad superiority.", "Selection results replay independent fixed-model runs, not production classifier-inclusive routing.", "Costs exclude VM infrastructure and predictor CPU."]}
-    report["outcomeDefinition"] = "Resolved within preregistered bounds. Budget/time exhaustion or an accounting-aborted rollout without a usable patch is completion failure, not an executed hidden-test semantic grade. Infrastructure-invalid or missing results are excluded from every arm; statuses remain separate."
+    report["outcomeDefinition"] = "Resolved within preregistered bounds. Budget/time exhaustion or an accounting-aborted rollout without a usable patch is completion failure, not an executed hidden-test semantic grade. Infrastructure-invalid, provider-operational (provider_unavailable or provider_refused), or missing results are excluded from every arm; statuses remain separate."
     report["billingDefinition"] = "Unresolved bills are not zero. Monetary intervals use settled known charges as lower bounds and all retained request maxima as upper bounds. Cost-efficiency gates compare candidate upper bounds with baseline lower bounds."
     report["exclusion_manifest_sha256"] = scope
     report["excludedOutcomes"] = _excluded_outcomes(out, phase, panel, cfg, candidates)

@@ -26,6 +26,10 @@ import {
 import { exportCodeReviewsToCSV } from './utils/csvExport';
 import { useRawTRPCClient } from '@/lib/trpc/utils';
 import {
+  isAllAttemptsMode,
+  type RetryAccountingMode,
+} from '@/app/admin/api/code-reviews/contracts';
+import {
   ScopeFilters,
   type OwnershipType,
   type SelectedUser,
@@ -40,7 +44,6 @@ const breadcrumbs = (
 
 type PresetRangeType = '30m' | '1h' | '2h' | '7d';
 type RangeType = PresetRangeType | 'interval';
-type RetryAccountingModeType = 'final_outcome' | 'all_attempts';
 
 type ActiveDateInterval = {
   startDate: string;
@@ -153,7 +156,7 @@ export default function CodeReviewsPage() {
 
   const [ownershipType, setOwnershipType] = useState<OwnershipType>('all');
   const [retryAccountingMode, setRetryAccountingMode] =
-    useState<RetryAccountingModeType>('final_outcome');
+    useState<RetryAccountingMode>('final_outcome');
   const [selectedUser, setSelectedUser] = useState<SelectedUser | null>(null);
   const [selectedOrg, setSelectedOrg] = useState<SelectedOrg | null>(null);
 
@@ -481,7 +484,7 @@ export default function CodeReviewsPage() {
               <div className="flex items-center gap-2">
                 <Switch
                   id="retry-aware-metrics"
-                  checked={retryAccountingMode === 'final_outcome'}
+                  checked={!isAllAttemptsMode(retryAccountingMode)}
                   onCheckedChange={checked =>
                     setRetryAccountingMode(checked ? 'final_outcome' : 'all_attempts')
                   }
@@ -491,7 +494,7 @@ export default function CodeReviewsPage() {
                 </label>
               </div>
               <span className="text-muted-foreground text-xs">
-                {retryAccountingMode === 'final_outcome'
+                {!isAllAttemptsMode(retryAccountingMode)
                   ? 'Recovered infra retries count as the final review outcome.'
                   : 'Every session attempt is counted separately.'}
               </span>

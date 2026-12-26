@@ -1,17 +1,16 @@
 import { type Href, useRouter } from 'expo-router';
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { type ScrollViewProps, View } from 'react-native';
 
 import { CenteredState } from '@/components/centered-state';
 import { SessionListRefreshStatus } from '@/components/agents/session-list-refresh-status';
-import { useUserWebConnection } from '@/components/agents/user-web-connection-provider';
 import { StateAction } from '@/components/empty-state';
 import {
-  liveSessionContent,
-  type LiveSessionContext,
-  type LiveSessions,
-} from '@/components/home/live-session-state';
+  type LiveSessionFeedbackState,
+  useLiveSessionFeedbackState,
+} from '@/components/home/live-session-feedback-state';
+import { type LiveSessionContext, type LiveSessions } from '@/components/home/live-session-state';
 import { QueryError, type QueryErrorVariant } from '@/components/query-error';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Button } from '@/components/ui/button';
@@ -19,17 +18,14 @@ import { DirectionalArrowLeft } from '@/components/ui/directional-icons';
 import { Text } from '@/components/ui/text';
 import { useStatusAnnouncement } from '@/lib/a11y/status-announcement';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
-import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
-import { useUserWebConnectionHealth } from '@/lib/hooks/use-user-web-connection-state';
 import { SCREEN_GUTTER_CLASS } from '@/lib/layout';
-import { createSubmitLock } from '@/lib/submit-lock';
 import { readTrpcErrorField } from '@/lib/trpc-error';
 import { cn } from '@/lib/utils';
 
 type LiveSessionProps = Readonly<{ context: LiveSessionContext; sessions: LiveSessions }>;
 
 /** Pull/retry feedback for the live Agents tab's reserved status line. */
-export type LiveSessionRefreshState = Readonly<{
+type LiveSessionRefreshState = Readonly<{
   /** A pull or retry is in flight. */
   busy: boolean;
   /** The last pull/retry failed or ran past the feedback budget. */
@@ -44,17 +40,7 @@ export type LiveSessionRefreshState = Readonly<{
   progressInBody?: boolean;
 }>;
 
-/** Notices stay outside the rows so refresh and connection changes cannot remount them. */
-export function LiveSessionFeedback({
-  context,
-  sessions,
-  failureLabel,
-  centered = false,
-  refreshControl,
-  refresh,
-  inlineNotices = true,
-  compact: compactSpacing = false,
-}: LiveSessionProps & {
+type LiveSessionFeedbackProps = LiveSessionProps & {
   failureLabel: string;
   centered?: boolean;
   refreshControl?: ScrollViewProps['refreshControl'];
@@ -67,46 +53,62 @@ export function LiveSessionFeedback({
    */
   inlineNotices?: boolean;
   compact?: boolean;
-}) {
+  /**
+   * Shared section state when the caller already owns one for its header
+   * notice. Standalone callers let the feedback body own it.
+   */
+  state?: LiveSessionFeedbackState;
+};
+
+type LiveSessionFeedbackViewProps = Omit<LiveSessionFeedbackProps, 'state'> & {
+  state: LiveSessionFeedbackState;
+};
+
+/** Notices stay outside the rows so refresh and connection changes cannot remount them. */
+export function LiveSessionFeedback(props: LiveSessionFeedbackProps) {
+  if (props.state) {
+    return <LiveSessionFeedbackView {...props} state={props.state} />;
+  }
+  return <StandaloneLiveSessionFeedback {...props} />;
+}
+
+function StandaloneLiveSessionFeedback(props: Omit<LiveSessionFeedbackProps, 'state'>) {
+  const state = useLiveSessionFeedbackState(props.context, props.sessions);
+  return <LiveSessionFeedbackView {...props} state={state} />;
+}
+
+function LiveSessionFeedbackView({
+  context,
+  sessions,
+  failureLabel,
+  centered = false,
+  refreshControl,
+  refresh,
+  inlineNotices = true,
+  compact: compactSpacing = false,
+  state,
+}: LiveSessionFeedbackViewProps) {
   const { t } = useTranslation();
   // The recovery hand-off switches tabs: the profile route belongs to the Tabs
   // navigator above this screen's own stack, so the action resolves there and
   // this stack neither grows nor swaps a screen. A navigate is the whole move —
   // there is no source route to retire, and no native-stack commit to break.
   const router = useRouter();
-  const internet = useCommittedConnectivityStatus();
-  const { isConnected, reconnectExhausted } = useUserWebConnectionHealth();
-  const connection = useUserWebConnection();
+  const {
+    internet,
+    isConnected,
+    reconnectExhausted,
+    content,
+    retrying,
+    handleRetry,
+    retryConnection,
+  } = state;
   const wasConnected = useRef(false);
   useEffect(() => {
     wasConnected.current ||= isConnected;
   }, [isConnected]);
-  const retryLock = useMemo(createSubmitLock, []);
-  const [retrying, setRetrying] = useState(false);
-  const content = liveSessionContent(context, sessions, internet);
   const handleRefreshRetry = () => {
     refresh?.onRetry();
-  };
-  const handleRetry = () => {
-    if (!retryLock.acquire()) {
-      return;
-    }
-    setRetrying(true);
-    void (async () => {
-      try {
-        // A context failure is the boundary's own read. The offline card stands
-        // for everything the surface is still waiting on, so its Retry asks the
-        // boundary: that read runs on `networkMode: 'always'`, so it settles by
-        // failing and the attempt ends. The live-sessions read runs on the
-        // default mode and pauses while offline, so awaiting it would hold the
-        // lock (and `isRetrying`) for the whole outage; it resumes by itself on
-        // reconnect, which is what clears the card.
-        await (context.isError || content === 'offline' ? context.refetch() : sessions.refetch());
-      } finally {
-        retryLock.release();
-        setRetrying(false);
-      }
-    })();
   };
   // One message speaks while the refresh-status line owns the rows-state
   // failure: the line announces its own copy instead of a second label.
@@ -300,7 +302,7 @@ export function LiveSessionFeedback({
               className={STATE_ACTION_CLASS}
               accessibilityLabel={t('agentChat.sessionConnection.retryConnection')}
               onPress={() => {
-                connection.retryConnection();
+                retryConnection();
               }}
             >
               <Text>{t('common.retry')}</Text>

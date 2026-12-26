@@ -2497,6 +2497,28 @@ describe('organization credential binding', () => {
     proofSpy.mockClear();
   });
 
+  test('admits credentials without interactive or browser SSO provenance on an SSO-required organization in a batch', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+    const interactiveProofSpy = mockedSsoPolicy.interactiveSsoProof;
+    const browserProofSpy = mockedSsoPolicy.browserSsoProof;
+    interactiveProofSpy.mockClear();
+    browserProofSpy.mockClear();
+
+    // A non-interactive UTS credential without interactive SSO provenance.
+    await expect(
+      ensureOrganizationsAccess(utsCtx(user), [organization.id])
+    ).resolves.toBeUndefined();
+    // A legacy credential without browser session SSO provenance.
+    await expect(
+      ensureOrganizationsAccess({ ...utsCtx(user), userBearerFamily: undefined }, [organization.id])
+    ).resolves.toBeUndefined();
+
+    expect(interactiveProofSpy).not.toHaveBeenCalled();
+    expect(browserProofSpy).not.toHaveBeenCalled();
+  });
+
   test('refuses a personal bearer on an SSO-required organization in a batch', async () => {
     const user = await insertTestUser({ is_admin: false });
     const organization = await ownedOrganization(user.id);

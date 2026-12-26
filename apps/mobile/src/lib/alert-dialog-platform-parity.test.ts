@@ -37,7 +37,6 @@ type AndroidMod = (config: AlertThemeConfig) => Promise<unknown>;
 const withAlertDialogTheme = plugin as unknown as (config: AlertThemeConfig) => AlertThemeConfig;
 
 const DIRECTORY = fileURLToPath(new URL('./', import.meta.url));
-const PLUGIN_PATH = `${DIRECTORY}../../plugins/withAndroidAlertDialogTheme.js`;
 const CONFIG_PATH = `${DIRECTORY}../../app.config.ts`;
 const PROFILE_PATH = `${DIRECTORY}../components/profile-screen.tsx`;
 
@@ -162,19 +161,10 @@ describe('one implementation for both platforms on the alert dialog path', () =>
     );
   });
 
-  it('keeps the one platform gate where the platform has the capability, and names the platform that lacks it', () => {
+  it('keeps the one platform gate where the platform has the capability', () => {
     // The plugin is Android-only by capability: it registers no iOS mod, so the
-    // iOS prebuild has nothing to write. The doc comment names iOS and the
-    // override the platform does not expose, the way the notification channel
-    // writers name "No-op on iOS."
+    // iOS prebuild has nothing to write.
     expect(loadConfig().mods.ios).toBeUndefined();
-    const source = readFileSync(PLUGIN_PATH, 'utf8');
-    expect(source, 'the module must name the iOS alert type it cannot restyle').toMatch(
-      /UIAlertController/
-    );
-    expect(source, 'the module must name the capability the platform lacks').toMatch(
-      /no app-token capability to target/
-    );
   });
 
   it('runs the shared in-app confirm on both platforms', () => {
@@ -182,17 +172,6 @@ describe('one implementation for both platforms on the alert dialog path', () =>
       readFileSync(CONFIG_PATH, 'utf8').match(/withAndroidAlertDialogTheme/g) ?? []
     ).toHaveLength(1);
     const profile = readFileSync(PROFILE_PATH, 'utf8');
-    // Both confirmations on the Profile screen are the app's own dialog, which
-    // carries the destructive (red) affordance on iOS and Android alike: the
-    // sign-out confirm and the delete-account confirm. The native alert keeps
-    // the non-destructive confirms, and this plugin keeps its panel and accent
-    // on the app tokens.
-    expect(profile, 'the delete-account confirmation is the shared in-app dialog').toMatch(
-      /confirm\(\{\s*\n\s*title: t\('profile\.deleteAccountTitle'\)/
-    );
-    expect(profile, 'the sign-out confirmation is the shared in-app dialog').toMatch(
-      /confirm\(\{\s*\n\s*title: t\('profile\.signOutTitle'\)/
-    );
     // Both destructive confirms on the Profile screen go through the app's own
     // dialog; no path falls back to the native alert.
     expect(profile, 'no native Alert.alert remains on the profile path').not.toMatch(

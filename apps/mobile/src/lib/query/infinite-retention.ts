@@ -163,6 +163,21 @@ async function refetchFirstPage(query: Query): Promise<void> {
   }
 }
 
+/**
+ * Retry page one of a mounted infinite query whose cold open failed, without
+ * cancelling a fetch already in flight.
+ *
+ * A failed reconnect keeps the failure surface as it was; the next reconnect
+ * or Retry asks again.
+ */
+export async function retryFailedInfiniteFirstPage(query: Query): Promise<void> {
+  try {
+    await query.fetch({ ...query.options, ...FIRST_PAGE_ONLY }, { cancelRefetch: false });
+  } catch {
+    // The next reconnect or Retry asks again.
+  }
+}
+
 async function refetchFiniteEntry(query: Query): Promise<void> {
   try {
     await query.fetch();

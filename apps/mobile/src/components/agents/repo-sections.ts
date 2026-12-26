@@ -1,3 +1,5 @@
+import { CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
+
 import {
   type RepoOption as BridgeRepoOption,
   REPO_PLATFORM_LABEL_KEYS,
@@ -14,9 +16,6 @@ export type RepoOption = {
   repositoryUuid?: string;
 };
 
-/** Constant order for provider sections (Bitbucket only when its rows exist, i.e. an org is set). */
-const PROVIDER_SECTION_ORDER: readonly RepoPlatform[] = ['github', 'gitlab', 'bitbucket'];
-
 export function toBridgeRepo(repo: RepoOption): BridgeRepoOption {
   return {
     platform: repo.platform ?? 'github',
@@ -29,7 +28,7 @@ export function toBridgeRepo(repo: RepoOption): BridgeRepoOption {
 
 /**
  * Assemble the picker's grouped sections: a "Recently used" section over the
- * recents, then one provider section per platform (in PROVIDER_SECTION_ORDER)
+ * recents, then one provider section per platform (in CODE_REVIEW_PLATFORMS order)
  * over the provider's non-recent rows. Each recent row appears once (under
  * recents), and Bitbucket only appears when it has rows.
  */
@@ -51,7 +50,7 @@ export function buildRepoSections({
       repos: recents.map(repo => toBridgeRepo(repo)),
     });
   }
-  for (const platform of PROVIDER_SECTION_ORDER) {
+  for (const platform of CODE_REVIEW_PLATFORMS) {
     const repos = repositories.filter(repo => {
       const repoPlatform = repo.platform ?? 'github';
       return (

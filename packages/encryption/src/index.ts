@@ -55,6 +55,7 @@ export {
   isGcpKmsEnvelope,
   classifyEnvelope,
   decryptDualEnvelope,
+  createEncryptedEnvelopeSchema,
   encryptedEnvelopeSchema,
   anyEncryptedEnvelopeSchema,
   aadBoundGcpKmsEnvelopeSchema,
@@ -71,6 +72,7 @@ export {
 export type {
   KiloKmsKeyName,
   AnyEncryptedEnvelope,
+  EncryptedEnvelopeSchemaOptions,
   AadBoundGcpKmsEnvelope,
   AadBoundEnvelope,
   AgentProfileMcpSection,

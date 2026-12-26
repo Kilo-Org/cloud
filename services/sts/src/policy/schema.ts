@@ -982,12 +982,9 @@ export const KWF_PUBLISHER_PERMISSION_CAPS: Readonly<Record<string, 'read' | 'wr
   checks: 'read',
   statuses: 'read',
 };
-export const KWF_PUBLISHER_WRITE_PERMISSIONS: readonly string[] = [
-  'contents',
-  'pull_requests',
-  'issues',
-  'workflows',
-];
+export const KWF_PUBLISHER_WRITE_PERMISSIONS: readonly string[] = Object.keys(
+  KWF_PUBLISHER_PERMISSION_CAPS
+).filter(name => KWF_PUBLISHER_PERMISSION_CAPS[name] === 'write');
 export const KWF_PUBLISHER_WORKFLOWS_WRITE_REPOS: readonly string[] = [
   'Kilo-Org/cloud',
   'Kilo-Org/bouncer',

@@ -1,11 +1,10 @@
 import { MODERATION_APPEAL_STATUS } from '@kilocode/app-shared/moderation';
 import { FlashList } from '@shopify/flash-list';
-import { onlineManager, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View, type ViewStyle } from 'react-native';
-import { toast } from 'sonner-native';
 
 import { EmptyState } from '@/components/empty-state';
 import { QueryError } from '@/components/query-error';
@@ -18,12 +17,13 @@ import { RowFrame } from '@/components/ui/row-frame';
 import { RowGroup, RowGroupItem, rowGroupPosition } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { Text } from '@/components/ui/text';
+import { useInfiniteRetentionRefresh } from '@/lib/hooks/use-infinite-retention-refresh';
 import { useRelativeTimeNow } from '@/lib/hooks/use-now-ticker';
 import { SCREEN_GUTTER_DP } from '@/lib/layout';
 import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
 import {
   hasRetentionBudget,
-  reconcileFirstPage,
+  stoppedAtRetentionBound,
   withInfiniteRetention,
 } from '@/lib/query/infinite-retention';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
@@ -44,13 +44,6 @@ const PAGE_SIZE = 30;
 
 /** Retained pages; the bound refuses the next page rather than dropping the newest. */
 const MAX_PAGES = 10;
-
-/**
- * A reconnect retry of a cold open asks for page one only. The option is only
- * typed on `queryClient.infiniteQuery`, so it joins the fetch options by spread
- * rather than as a written property.
- */
-const FIRST_PAGE_ONLY = { pages: 1 };
 
 /**
  * The row's parts are described in one line, so a list of reports reads as a
@@ -83,12 +76,19 @@ const listContentContainerStyle = {
  */
 export function ReportReceiptsScreen() {
   const trpc = useTRPC();
-  const queryClient = useQueryClient();
   const router = useRouter();
   const { t } = useTranslation();
   const now = useRelativeTimeNow();
   const paddingBottom = useTabBarBottomPadding();
-  const [refreshing, setRefreshing] = useState(false);
+  const pathKey = useMemo(() => trpc.moderation.listReportReceipts.pathKey(), [trpc]);
+  const pathFilterKey = useMemo(
+    () => trpc.moderation.listReportReceipts.pathFilter().queryKey,
+    [trpc]
+  );
+  const queryKey = useMemo(
+    () => trpc.moderation.listReportReceipts.infiniteQueryKey({ limit: PAGE_SIZE }),
+    [trpc]
+  );
 
   const query = useInfiniteQuery(
     withInfiniteRetention(
@@ -120,44 +120,11 @@ export function ReportReceiptsScreen() {
     )
   );
 
-  // Opening the screen reads the server, and reads one page of it. The helper
-  // keeps the retained rows until that page arrives, so a paused or failed
-  // refresh never blanks the list into its empty or full-screen error state; a
-  // cold open has nothing cached, so its own page-one fetch is left alone.
-  useEffect(() => {
-    const path = trpc.moderation.listReportReceipts.pathFilter().queryKey;
-    const key = trpc.moderation.listReportReceipts.infiniteQueryKey({ limit: PAGE_SIZE });
-    void reconcileFirstPage(queryClient, path);
-    return onlineManager.subscribe(online => {
-      if (!online) {
-        return;
-      }
-      const entry = queryClient.getQueryCache().find({ queryKey: key, exact: true });
-      if (entry === undefined) {
-        return;
-      }
-      if (entry.state.data !== undefined) {
-        // A reconnect over retained pages is the same refresh as a reopen: page
-        // one replaces the pages only when it arrives, so the rows stay put.
-        void reconcileFirstPage(queryClient, path);
-        return;
-      }
-      if (entry.state.status !== 'error') {
-        // A first load still in flight is left to finish; retrying here would
-        // cancel or duplicate the request the screen is already waiting on.
-        return;
-      }
-      const retryFirstPage = async () => {
-        try {
-          await entry.fetch({ ...entry.options, ...FIRST_PAGE_ONLY }, { cancelRefetch: false });
-        } catch {
-          // A failed reconnect keeps the failure surface as it was; the next
-          // reconnect or Retry asks again.
-        }
-      };
-      void retryFirstPage();
-    });
-  }, [queryClient, trpc]);
+  const [refreshing, handleRefresh] = useInfiniteRetentionRefresh({
+    queryKey,
+    reconcileKey: pathFilterKey,
+    refreshKey: pathKey,
+  });
 
   const items = useMemo(
     () => query.data?.pages.flatMap(page => page.items) ?? [],
@@ -171,32 +138,11 @@ export function ReportReceiptsScreen() {
   // One answer for every screen: a terminal code (including a stale or malformed
   // cursor) cannot be fixed by asking again, so it offers no Retry.
   const retryable = query.isError && isRetryableTrpcError(query.error);
-  const capped = !query.hasNextPage && (query.data?.pages.at(-1)?.nextCursor ?? null) !== null;
+  const pages = query.data?.pages;
+  const capped =
+    pages !== undefined &&
+    stoppedAtRetentionBound(pages.length, pages.at(-1)?.nextCursor != null, MAX_PAGES);
 
-  const handleRefresh = () => {
-    void (async () => {
-      setRefreshing(true);
-      try {
-        // A retained page is a keyset window that only stays contiguous with
-        // the page above it while page one's newest row is unchanged. A report
-        // the reader filed since would move page one's tail past the older
-        // pages' cursors, so a refresh collapses the list and reloads from the
-        // newest row instead of re-requesting every retained window.
-        //
-        // Three different keys: the path resets every variant of this read, the
-        // infinite key is the entry the list observes, and `getQueryState` only
-        // answers an exact key.
-        const path = trpc.moderation.listReportReceipts.pathKey();
-        const key = trpc.moderation.listReportReceipts.infiniteQueryKey({ limit: PAGE_SIZE });
-        await reconcileFirstPage(queryClient, path);
-        if (queryClient.getQueryState(key)?.status === 'error') {
-          toast.error(t('common.couldNotRefresh'));
-        }
-      } finally {
-        setRefreshing(false);
-      }
-    })();
-  };
   const refreshControl = <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />;
 
   return (

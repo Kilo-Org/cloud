@@ -94,7 +94,7 @@ export type MergeVars = MergePullRequestInput | ProviderMergeVars;
 /** The auto-merge vars for a provider MR (GitLab; Bitbucket answers unsupported). */
 type ProviderAutoMergeVars = { expectedHeadSha: string };
 export type EnableAutoMergeVars = GithubAutoMergeInput | ProviderAutoMergeVars;
-export type DisableAutoMergeVars = GithubDisableAutoMergeInput | ProviderAutoMergeVars;
+type DisableAutoMergeVars = GithubDisableAutoMergeInput | ProviderAutoMergeVars;
 
 /**
  * The resolved auto-merge answer across arms: GitHub reports
@@ -103,7 +103,7 @@ export type DisableAutoMergeVars = GithubDisableAutoMergeInput | ProviderAutoMer
  * same `TData`; only `supported: false` (Bitbucket has no auto-merge API)
  * is read back, to keep the success announcement off an unsupported answer.
  */
-export type AutoMergeOutcome = {
+type AutoMergeOutcome = {
   enabled?: boolean;
   prNodeId?: string;
   supported?: boolean;
@@ -374,109 +374,105 @@ export function useUpdateBranchMutation(ref: GitHubPrRef) {
 }
 
 /**
- * Arm auto-merge. GitHub keeps its exact pre-s6 path; GitLab arms
- * merge-when-pipeline-succeeds fenced on the head; Bitbucket Cloud has no
- * auto-merge API, so the server answers `{supported: false, reason}` —
- * the sheet shows the reason instead of celebrating.
+ * The provider auto-merge arm shared by enable and disable. The intent selects
+ * both the procedure and the operation-key fingerprint so key rotation and
+ * error mapping stay aligned across both hooks.
  */
-export function useEnableAutoMergeMutation(ref: ReviewWriteRef) {
+async function providerAutoMerge(
+  scope: ProviderPrScope & { readonly ref: Exclude<ProviderPrScope['ref'], GitHubPrRef> },
+  vars: ProviderAutoMergeVars,
+  {
+    intent,
+    getKey,
+    rotateKey,
+  }: {
+    intent: 'enable_auto_merge' | 'disable_auto_merge';
+    getKey: (fingerprint: string) => string;
+    rotateKey: () => void;
+  }
+) {
+  const input = {
+    ...providerWriteIdentity(scope),
+    expectedHeadSha: vars.expectedHeadSha,
+    operationKey: getKey(
+      prIntentFingerprint(
+        intent,
+        providerFingerprintInput(scope.ref, { expectedHeadSha: vars.expectedHeadSha })
+      )
+    ),
+  };
+  try {
+    const result =
+      intent === 'enable_auto_merge'
+        ? await trpcClient.providerReview.enableAutoMerge.mutate(input)
+        : await trpcClient.providerReview.disableAutoMerge.mutate(input);
+    rotateKey();
+    return result;
+  } catch (error) {
+    if (!isPrMutationRetryable(error)) {
+      rotateKey();
+    }
+    throw mapPrOperationError(error, 'merge');
+  }
+}
+
+function useAutoMergeMutation(
+  ref: ReviewWriteRef,
+  intent: 'enable_auto_merge' | 'disable_auto_merge'
+) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const scope = useReviewWriteScope(ref);
   const overviewKey = prOverviewKey(trpc, scope);
   const { getKey, rotateKey } = useHoistedOperationKey();
+  const isEnable = intent === 'enable_auto_merge';
 
-  return useMutation<AutoMergeOutcome, Error, EnableAutoMergeVars>({
+  return useMutation<AutoMergeOutcome, Error, EnableAutoMergeVars | DisableAutoMergeVars>({
     ...MUTATE_WHILE_OFFLINE,
-    mutationFn: async (vars: EnableAutoMergeVars) => {
+    mutationFn: (vars: EnableAutoMergeVars | DisableAutoMergeVars) => {
       if (scope.ref.platform === 'github') {
-        return trpcClient.githubPrReview.enableAutoMerge.mutate(vars as GithubAutoMergeInput);
+        return isEnable
+          ? trpcClient.githubPrReview.enableAutoMerge.mutate(vars as GithubAutoMergeInput)
+          : trpcClient.githubPrReview.disableAutoMerge.mutate(vars as GithubDisableAutoMergeInput);
       }
-      try {
-        const result = await trpcClient.providerReview.enableAutoMerge.mutate({
-          ...providerWriteIdentity(scope),
-          expectedHeadSha: (vars as ProviderAutoMergeVars).expectedHeadSha,
-          operationKey: getKey(
-            prIntentFingerprint(
-              'enable_auto_merge',
-              providerFingerprintInput(scope.ref, {
-                expectedHeadSha: (vars as ProviderAutoMergeVars).expectedHeadSha,
-              })
-            )
-          ),
-        });
-        rotateKey();
-        return result;
-      } catch (error) {
-        if (!isPrMutationRetryable(error)) {
-          rotateKey();
-        }
-        throw mapPrOperationError(error, 'merge');
-      }
+      return providerAutoMerge({ ...scope, ref: scope.ref }, vars as ProviderAutoMergeVars, {
+        intent,
+        getKey,
+        rotateKey,
+      });
     },
     onSuccess: (result: AutoMergeOutcome) => {
       // Bare success announcement beside the merge sheet's existing
       // auto-merge success effect (haptic + refetch + dismiss). A
       // `supported: false` answer (Bitbucket) is not a success — the
       // sheet renders the provider reason instead.
-      if (result.supported !== false) {
+      if (isEnable) {
+        if (result.supported === false) {
+          return;
+        }
         announceForA11y(i18n.t('prReview.announce.autoMergeEnabled'));
-        void queryClient.invalidateQueries({ queryKey: overviewKey });
       }
+      void queryClient.invalidateQueries({ queryKey: overviewKey });
     },
     onError: (error: { message: string }) => {
       announcingToast.error(error.message);
-      // An ambiguous failure may have armed auto-merge on the server.
+      // An ambiguous failure may have armed or cancelled auto-merge on the server.
       void queryClient.invalidateQueries({ queryKey: overviewKey });
     },
   });
 }
 
+/**
+ * Arm auto-merge. GitHub keeps its exact pre-s6 path; GitLab arms
+ * merge-when-pipeline-succeeds fenced on the head; Bitbucket Cloud has no
+ * auto-merge API, so the server answers `{supported: false, reason}` —
+ * the sheet shows the reason instead of celebrating.
+ */
+export function useEnableAutoMergeMutation(ref: ReviewWriteRef) {
+  return useAutoMergeMutation(ref, 'enable_auto_merge');
+}
+
 /** Cancel auto-merge. Same arms as `useEnableAutoMergeMutation`. */
 export function useDisableAutoMergeMutation(ref: ReviewWriteRef) {
-  const trpc = useTRPC();
-  const queryClient = useQueryClient();
-  const scope = useReviewWriteScope(ref);
-  const overviewKey = prOverviewKey(trpc, scope);
-  const { getKey, rotateKey } = useHoistedOperationKey();
-
-  return useMutation({
-    ...MUTATE_WHILE_OFFLINE,
-    mutationFn: async (vars: DisableAutoMergeVars) => {
-      if (scope.ref.platform === 'github') {
-        return trpcClient.githubPrReview.disableAutoMerge.mutate(
-          vars as GithubDisableAutoMergeInput
-        );
-      }
-      try {
-        const result = await trpcClient.providerReview.disableAutoMerge.mutate({
-          ...providerWriteIdentity(scope),
-          expectedHeadSha: (vars as ProviderAutoMergeVars).expectedHeadSha,
-          operationKey: getKey(
-            prIntentFingerprint(
-              'disable_auto_merge',
-              providerFingerprintInput(scope.ref, {
-                expectedHeadSha: (vars as ProviderAutoMergeVars).expectedHeadSha,
-              })
-            )
-          ),
-        });
-        rotateKey();
-        return result;
-      } catch (error) {
-        if (!isPrMutationRetryable(error)) {
-          rotateKey();
-        }
-        throw mapPrOperationError(error, 'merge');
-      }
-    },
-    onError: (error: { message: string }) => {
-      announcingToast.error(error.message);
-      // An ambiguous failure may have cancelled auto-merge on the server.
-      void queryClient.invalidateQueries({ queryKey: overviewKey });
-    },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: overviewKey });
-    },
-  });
+  return useAutoMergeMutation(ref, 'disable_auto_merge');
 }

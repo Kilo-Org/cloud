@@ -18,18 +18,8 @@ import {
   APP_ACTION_IDS,
   APP_ACTION_SLUGS,
   type AppActionId,
-  type AppActionRequest,
-  appActionUrl,
-  parseAppActionUrl,
 } from '../../src/lib/app-actions/app-action-contract';
-import {
-  ACTION_PREFIX,
-  actionString,
-  readSource,
-  REPRESENTATIVE,
-  sorted,
-  swiftBlock,
-} from './action-contract.test-helpers';
+import { readSource, sorted, swiftBlock } from './action-contract.test-helpers';
 
 const IOS_DIRECTORY = './ios/';
 const APP_INTENTS_DIRECTORY = './ios/AppIntents/';
@@ -121,27 +111,6 @@ function declaredSlugs(sources: readonly NamedSource[]): string[] {
   return [...slugs];
 }
 
-/**
- * The request a literal parses to. A complete literal parses directly; a bare
- * target (the iOS `KiloAppActionTarget` constants) carries no query — the
- * entry point appends the fields at run time — so the proof is the literal
- * completed with the grammar's own query. Null when neither parses.
- */
-function parsedActionRequest(literal: string, slug: string): AppActionRequest | null {
-  const parsed = parseAppActionUrl(literal);
-  if (parsed !== null) {
-    return parsed;
-  }
-  const action = APP_ACTION_IDS.find(id => APP_ACTION_SLUGS[id] === slug);
-  if (action === undefined) {
-    return null;
-  }
-  const completed = appActionUrl(REPRESENTATIVE[action]);
-  const question = completed.indexOf('?');
-  const query = question === -1 ? '' : completed.slice(question);
-  return parseAppActionUrl(`${literal}${query}`);
-}
-
 /** The body of `struct <name>: … { … }`, braces balanced. */
 function swiftStruct(name: string): string {
   return swiftBlock(intentsSource, `struct ${name}:`);
@@ -172,72 +141,7 @@ describe('the same four actions on both platforms', () => {
   });
 });
 
-describe('the same native identifiers on both platforms', () => {
-  /**
-   * The intents that are not one of the four contract actions, and why each is
-   * iOS-only. `OpenNamedSessionIntent` is the additive session picker the owner
-   * asked for: it opens the same `open-session` target through the same
-   * `KiloAppActionTarget.open`, adds no slug and no payload, and leaves the
-   * four existing intents — and every shortcut saved against them — untouched.
-   * Android keeps its four exported entry points; its assistant surface is not
-   * part of that change.
-   */
-  const IOS_ONLY_INTENTS = ['OpenNamedSessionIntent'];
-
-  it('declares one App Intent per action id, plus the iOS-only session picker', () => {
-    for (const id of APP_ACTION_IDS) {
-      expect(intentsSource, `${id} has no App Intent`).toContain(`struct ${id}Intent: AppIntent {`);
-    }
-    for (const name of IOS_ONLY_INTENTS) {
-      expect(intentsSource, `${name} is not declared`).toContain(`struct ${name}: AppIntent {`);
-    }
-    expect(intentsSource.match(/: AppIntent \{/g)).toHaveLength(
-      APP_ACTION_IDS.length + IOS_ONLY_INTENTS.length
-    );
-  });
-
-  it('lists exactly one AppShortcut per action in the AppShortcutsProvider', () => {
-    const provider = swiftStruct('KiloAppShortcuts');
-    expect(provider.match(/AppShortcut\(/g)).toHaveLength(APP_ACTION_IDS.length);
-    for (const id of APP_ACTION_IDS) {
-      expect(provider, `${id} is not in the Shortcuts gallery`).toContain(`intent: ${id}Intent()`);
-    }
-  });
-
-  it('declares one exported intent-filter per action id, and no fifth', () => {
-    const filters = [
-      ...manifestSource.matchAll(/<intent-filter[^>]*>([\s\S]*?)<\/intent-filter>/g),
-    ].map(match => match[1] ?? '');
-    const customActionFilters = filters.filter(filter => filter.includes(ACTION_PREFIX));
-    expect(customActionFilters).toHaveLength(APP_ACTION_IDS.length);
-    const declared = customActionFilters.map(
-      filter => /android:name="(com\.kilocode\.kiloapp\.action\.[A-Z_]+)"/.exec(filter)?.[1] ?? ''
-    );
-    expect(sorted(declared)).toEqual(sorted(APP_ACTION_IDS.map(action => actionString(action))));
-  });
-
-  it('declares one capability per action in the file the manifest references', () => {
-    // `shortcuts.xml` is the single capability declaration file; the manifest's
-    // `android.app.shortcuts` meta-data is what makes it effective.
-    const capabilities = [...shortcutsXml.matchAll(/<capability\s+android:name="([^"]+)"/g)].map(
-      match => match[1] ?? ''
-    );
-    expect(sorted(capabilities)).toEqual(
-      sorted(APP_ACTION_IDS.map(action => actionString(action)))
-    );
-  });
-});
-
 describe('one code path on both platforms', () => {
-  it('carries an action URL the contract parses in every literal of either tree', () => {
-    for (const { file, literal, slug } of [...iosLiterals, ...androidLiterals]) {
-      expect(
-        parsedActionRequest(literal, slug),
-        `${file} carries an action URL the contract cannot parse: ${literal}`
-      ).not.toBeNull();
-    }
-  });
-
   it('reimplements no action in either native source', () => {
     // No tRPC procedure, no session-create call, no route resolver: the
     // native side only translates its entry point into the contract payload

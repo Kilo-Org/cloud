@@ -501,6 +501,9 @@ function RootLayoutNav({
       needsConsent,
       onConsentRoute,
       onConsentReviewRoute,
+      onLegalRoute,
+      languageReloadFailed,
+      restoreFailed,
     }),
     [
       hasSession,
@@ -515,6 +518,9 @@ function RootLayoutNav({
       needsConsent,
       onConsentRoute,
       onConsentReviewRoute,
+      onLegalRoute,
+      languageReloadFailed,
+      restoreFailed,
     ]
   );
   const accountBlocked = blockedAccountExplanation !== null;
@@ -555,16 +561,7 @@ function RootLayoutNav({
 
   // Memoized because the repair effect below keys on it: a plain call would
   // hand the effect a new object identity every render and re-run it each time.
-  const decision = useMemo(
-    () =>
-      resolveBootstrapDecision({
-        ...bootstrapGate,
-        onLegalRoute,
-        languageReloadFailed,
-        restoreFailed,
-      }),
-    [bootstrapGate, onLegalRoute, languageReloadFailed, restoreFailed]
-  );
+  const decision = useMemo(() => resolveBootstrapDecision(bootstrapGate), [bootstrapGate]);
 
   // The one-dispatch latch for the sign-out login redirect. The decision comes
   // from `useSegments()`, which only updates after the router commits, so a

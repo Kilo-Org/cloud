@@ -6,6 +6,7 @@ import { NativeRemoteEntryScreen } from './native-remote-entry-screen';
 const mocks = vi.hoisted(() => ({
   token: 'native-token' as string | undefined,
   utsUserId: undefined as string | undefined,
+  hasSessionOverride: undefined as boolean | undefined,
   authEpoch: 1,
   isSigningOut: false,
   organizationId: null as string | null,
@@ -44,7 +45,7 @@ vi.mock('@/lib/auth/auth-context', () => ({
   useAuth: () => ({
     authEpoch: mocks.authEpoch,
     isSigningOut: mocks.isSigningOut,
-    hasSession: mocks.token != null || mocks.utsUserId != null,
+    hasSession: mocks.hasSessionOverride ?? (mocks.token != null || mocks.utsUserId != null),
   }),
 }));
 vi.mock('@/lib/organization-context', () => ({ useOrganization: () => mocks }));
@@ -72,6 +73,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.stubGlobal('__DEV__', true);
   mocks.token = 'native-token';
+  mocks.hasSessionOverride = undefined;
   mocks.authEpoch = 1;
   mocks.isSigningOut = false;
   mocks.organizationId = null;
@@ -171,6 +173,28 @@ describe('native remote entry', () => {
       renderer.unmount();
     });
     mocks.utsUserId = undefined;
+  });
+
+  it('gates entry on hasSession rather than raw credentials', () => {
+    mocks.token = undefined;
+    mocks.utsUserId = undefined;
+    mocks.hasSessionOverride = true;
+    const admitted = mount();
+    expect(mocks.client).toHaveBeenCalledTimes(1);
+    expect(mocks.redirect).not.toHaveBeenCalled();
+    act(() => {
+      admitted.unmount();
+    });
+
+    vi.clearAllMocks();
+    mocks.token = 'native-token';
+    mocks.hasSessionOverride = false;
+    const refused = mount();
+    expect(mocks.client).not.toHaveBeenCalled();
+    expect(mocks.redirect).toHaveBeenCalled();
+    act(() => {
+      refused.unmount();
+    });
   });
 
   it('keeps refreshes on one client and replaces it for a new account epoch', () => {

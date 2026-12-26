@@ -9,15 +9,7 @@ import { parseEmailCodeResponse } from '@/lib/auth/native-auth-contract';
 import { resolveAdmission } from '@/lib/auth/resolve-admission';
 import { kiloApiAccessToken } from '@/lib/auth/uts-api';
 import { ACCOUNT_SECURITY_WRITE_SCOPE } from '@/lib/auth/uts-config';
-
-/** The route that exchanges fresh primary proof for a management authorization. */
-const AUTHORIZE_ROUTE = '/api/auth/passkey/management/authorize';
-/** The authenticated route that emails a purpose-bound passkey-management code. */
-const EMAIL_CODE_ROUTE = '/api/auth/passkey/management/email-code';
-/** Leg 1: bind a pending SSO approval request to this native session. */
-const SSO_START_ROUTE = '/api/auth/passkey/management/sso/start';
-/** Leg 2: collect the grant once the browser leg has approved. */
-const SSO_COLLECT_ROUTE = '/api/auth/passkey/management/sso/collect';
+import { PASSKEY_ROUTES } from '@/lib/auth/passkey-routes';
 
 /**
  * What a management authorization is minted for. The server binds each
@@ -190,7 +182,7 @@ async function mintAuthorization(
   }
 
   const result = await postAuth(
-    AUTHORIZE_ROUTE,
+    PASSKEY_ROUTES.managementAuthorize,
     { ...body, ...prepared.admissionBody },
     prepared.headers
   );
@@ -227,7 +219,7 @@ export async function requestManagementCode(_email: string): Promise<ManagementC
     return { status: 'error', failure: 'admission-required' };
   }
   const result = await postAuth(
-    EMAIL_CODE_ROUTE,
+    PASSKEY_ROUTES.managementEmailCode,
     {
       admission: prepared.admissionBody.admission,
     },
@@ -385,7 +377,7 @@ export async function startPasskeyManagementSso(params: {
     return { status: 'error', failure: 'reported' };
   }
   const result = await postAuth(
-    SSO_START_ROUTE,
+    PASSKEY_ROUTES.managementSsoStart,
     { operation: params.operation, ...prepared.admissionBody },
     prepared.headers
   );
@@ -414,7 +406,11 @@ export async function collectPasskeyManagementSso(params: {
   requestId: string;
 }): Promise<SsoApprovalCollect> {
   const headers = buildAuthHeaders(await kiloApiAccessToken(ACCOUNT_SECURITY_WRITE_SCOPE));
-  const result = await postAuth(SSO_COLLECT_ROUTE, { requestId: params.requestId }, headers);
+  const result = await postAuth(
+    PASSKEY_ROUTES.managementSsoCollect,
+    { requestId: params.requestId },
+    headers
+  );
   if (!result.ok) {
     if (result.errorCode === 'SSO_APPROVAL_PENDING' || result.httpStatus === 425) {
       return { status: 'pending' };

@@ -63,23 +63,6 @@ export function MenuSheet({
 }: MenuSheetProps) {
   // The sheet stays mounted through its dismiss animation, so it keeps
   // rendering after `visible` turns false and a caller can act on `onDismiss`.
-  return (
-    <MenuSheetBody
-      {...{ visible, title, options, cancelLabel, onSelect, onClose, onDismiss, onRequestDismiss }}
-    />
-  );
-}
-
-function MenuSheetBody({
-  visible,
-  title,
-  options,
-  cancelLabel,
-  onSelect,
-  onClose,
-  onDismiss,
-  onRequestDismiss,
-}: MenuSheetProps) {
   const { bottom } = useSafeAreaInsets();
   const colors = useThemeColors();
   // A menu whose options name a current choice is a radio group, so a screen

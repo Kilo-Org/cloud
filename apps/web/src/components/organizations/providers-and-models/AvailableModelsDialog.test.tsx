@@ -37,7 +37,10 @@ let mockModelsState: {
   data?: { data: Model[] };
   isLoading: boolean;
   error?: Error | null;
+  refetch?: () => void;
 };
+
+let mockErrorCardRetry: (() => void) | undefined;
 
 let mockProviderModelsState: { providers: Array<{ models: ProviderModel[] }> };
 
@@ -68,7 +71,12 @@ jest.mock('@/components/ui/button', () => ({
 }));
 
 jest.mock('@/components/LoadingCard', () => ({ LoadingCard: () => null }));
-jest.mock('@/components/ErrorCard', () => ({ ErrorCard: () => null }));
+jest.mock('@/components/ErrorCard', () => ({
+  ErrorCard: ({ onRetry }: { onRetry: () => void }) => {
+    mockErrorCardRetry = onRetry;
+    return null;
+  },
+}));
 
 beforeAll(async () => {
   Object.defineProperty(globalThis, 'React', { configurable: true, writable: true, value: React });
@@ -94,6 +102,7 @@ describe('AvailableModelsDialog pricing', () => {
   beforeEach(() => {
     mockModelsState = { data: { data: [] }, isLoading: false, error: null };
     mockProviderModelsState = { providers: [] };
+    mockErrorCardRetry = undefined;
   });
 
   it('formats catalog token prices per million tokens', () => {
@@ -280,5 +289,22 @@ describe('AvailableModelsDialog pricing', () => {
     const html = renderDialog();
     expect(html).toContain('No models available');
     expect(html).toContain('Close');
+  });
+
+  it('retries the available models query from the error state', () => {
+    const refetch = jest.fn();
+    mockModelsState = {
+      isLoading: false,
+      error: new Error('Failed to load'),
+      refetch,
+    };
+
+    const html = renderDialog();
+    expect(html).toContain('Available Models');
+    expect(mockErrorCardRetry).toBeDefined();
+
+    mockErrorCardRetry?.();
+
+    expect(refetch).toHaveBeenCalledTimes(1);
   });
 });

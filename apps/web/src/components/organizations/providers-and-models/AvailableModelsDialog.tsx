@@ -35,6 +35,7 @@ export function AvailableModelsDialog({
     data: modelsData,
     isLoading,
     error,
+    refetch,
   } = useOrganizationAvailableModels(organizationId, { enabled: open });
   const { providers: providerGroups } = useOpenRouterModelsAndProviders(open);
 
@@ -84,7 +85,7 @@ export function AvailableModelsDialog({
               title="Error loading models"
               description="Failed to load available models"
               error={error instanceof Error ? error : new Error('Unknown error')}
-              onRetry={() => {}}
+              onRetry={() => refetch()}
             />
           )}
 

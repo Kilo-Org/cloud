@@ -204,3 +204,64 @@ const CyclicShape = {
 };
 
 export const cyclicShapeHelper = procedure.input(cyclicShapeOuter(CyclicShape));
+
+function rawDefaultParam(id = z.uuid()) {
+  return z.object({ organizationId: id }); // reported
+}
+
+export const defaultParameterHelper = procedure.input(rawDefaultParam());
+
+function rawDestructuredParam({ organizationId }: { organizationId: any }) {
+  return z.object({ organizationId }); // reported
+}
+
+export const destructuredParameterHelper = procedure.input(
+  rawDestructuredParam({ organizationId: z.uuid() })
+);
+
+export const nestedCallbackUppercase = procedure.input(
+  z.object({
+    organizationIds: z // reported
+      .array(z.uuid())
+      .transform(ids => ids.map(id => id.toUpperCase())),
+  })
+);
+
+const upper = (value: string) => value.toUpperCase();
+
+export const helperCallbackUppercase = procedure.input(
+  z.object({
+    organizationId: z.uuid().transform(value => upper(value)), // reported
+  })
+);
+
+export const pipeUppercaseDestination = procedure.input(
+  z.object({
+    organizationId: z // reported
+      .uuid()
+      .toLowerCase()
+      .pipe(z.uuid().transform(v => v.toUpperCase())),
+  })
+);
+
+function makeRawShape() {
+  return { organizationId: z.uuid() }; // reported
+}
+
+export const shapeReturningHelper = procedure.input(z.object(makeRawShape()));
+
+function makeRawSpreadShape() {
+  return { organizationId: z.uuid() }; // reported
+}
+
+export const spreadShapeReturningHelper = procedure.input(
+  z.object({ ...makeRawSpreadShape(), environmentId: z.uuid() })
+);
+
+function rawIdentityShape<T extends object>(shape: T) {
+  return shape;
+}
+
+export const identityShapeHelper = procedure.input(
+  z.object(rawIdentityShape({ organizationId: z.string().uuid() })) // reported
+);

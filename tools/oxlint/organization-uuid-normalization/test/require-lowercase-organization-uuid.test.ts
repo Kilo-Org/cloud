@@ -68,7 +68,7 @@ test('reports unnormalized organization UUID schemas at input boundaries', async
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 26);
+  assert.equal(expected.length, 34);
   assert.equal(exitCode, 1);
 });
 

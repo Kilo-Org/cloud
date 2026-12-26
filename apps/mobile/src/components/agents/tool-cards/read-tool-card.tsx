@@ -2,7 +2,6 @@ import { type ReactNode } from 'react';
 import { View } from 'react-native';
 import { Eye } from '@/components/ui/icons';
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
-import { z } from 'zod';
 
 import { i18n } from '@/i18n';
 import { Text } from '@/components/ui/text';
@@ -16,16 +15,15 @@ import {
   resolveMarkdownBody,
   resolveReadCodeBody,
 } from '../read-tool-markdown';
-import { getToolImageAttachments } from '../tool-card-attachments';
 import { READ_CODE_CHARACTER_CAP } from '../mono-scroll-block-model';
+import { getToolImageAttachments } from '../tool-card-attachments';
+import { toolInputFields } from '../tool-input-fields';
 import { ToolCardRow } from './tool-card-row';
 import { ToolErrorText } from './tool-error-text';
 
 // A completed code read can exceed what a detail sheet renders comfortably;
 // the cap keeps highlighting and layout bounded, and the hit shows the shared
 // Truncated marker.
-
-const readToolInputSchema = z.object({ filePath: z.string() });
 
 /**
  * The code body per the read precedence chain: a parseable display (empty
@@ -78,8 +76,7 @@ function renderReadCodeBody(
  * `ToolPartDetailBody`.
  */
 export function ReadToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
-  const input = part.state.input;
-  const filePath = readToolInputSchema.safeParse(input).data?.filePath ?? '';
+  const filePath = toolInputFields(part).filePath ?? '';
 
   const output = part.state.status === 'completed' ? part.state.output : undefined;
   const error = part.state.status === 'error' ? part.state.error : undefined;

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import React, { act, createElement } from 'react';
+import { dirname, join, resolve } from 'node:path';
+import React, { act, createElement, StrictMode, useEffect, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import posthog from 'posthog-js';
 import { usePostHog } from 'posthog-js/react';
@@ -44,6 +46,8 @@ jest.mock('posthog-js/react', () => {
 
 let mockPathname = '/pricing';
 let mockSearchParams = '';
+let mockSearchParamsSnapshot = '';
+let mockSearchParamsObject = new URLSearchParams();
 let mockBrowserViewer: {
   status: string;
   kiloUserId?: string;
@@ -53,7 +57,13 @@ let mockBrowserViewer: {
 
 jest.mock('next/navigation', () => ({
   usePathname: () => mockPathname,
-  useSearchParams: () => new URLSearchParams(mockSearchParams),
+  useSearchParams: () => {
+    if (mockSearchParamsSnapshot !== mockSearchParams) {
+      mockSearchParamsSnapshot = mockSearchParams;
+      mockSearchParamsObject = new URLSearchParams(mockSearchParams);
+    }
+    return mockSearchParamsObject;
+  },
 }));
 
 jest.mock('@/components/auth/UtsSessionProvider', () => ({
@@ -151,6 +161,7 @@ function installDom(
   return {
     container: container as HTMLElement,
     cleanup: () => {
+      Reflect.deleteProperty(globalThis, 'posthog');
       for (const [name, descriptor] of saved) {
         if (descriptor) Object.defineProperty(globalThis, name, descriptor);
         else Reflect.deleteProperty(globalThis, name);
@@ -159,11 +170,12 @@ function installDom(
   };
 }
 
-function mountProvider(
+function renderProvider(
   pathname: string,
   cookie?: string,
   locationPathname = pathname,
-  child: React.ReactNode = createElement('div', null, 'child')
+  child: React.ReactNode = createElement('div', null, 'child'),
+  strictMode = false
 ) {
   mockPathname = pathname;
   const dom = installDom(pathname, cookie, locationPathname);
@@ -178,18 +190,94 @@ function mountProvider(
   mounted = entry;
   act(() => {
     entry.root = createRoot(dom.container);
-    entry.root.render(createElement(PostHogProvider, null, child));
+    const tree = createElement(PostHogProvider, null, child);
+    entry.root.render(strictMode ? createElement(StrictMode, null, tree) : tree);
   });
+  return entry;
+}
+
+async function flushAsyncWork() {
+  await act(async () => {
+    await new Promise<void>(resolve => setImmediate(resolve));
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+  });
+}
+
+async function mountProvider(
+  pathname: string,
+  cookie?: string,
+  locationPathname = pathname,
+  child: React.ReactNode = createElement('div', null, 'child'),
+  strictMode = false
+) {
+  const entry = renderProvider(pathname, cookie, locationPathname, child, strictMode);
+  await flushAsyncWork();
   return entry;
 }
 
 function PostHogConsumer() {
   const client = usePostHog();
-  return createElement(
-    'div',
-    null,
-    (client as unknown) === mockPostHog ? 'has-client' : 'unexpected-client'
-  );
+  return createElement('div', null, client ? 'has-client' : 'missing-client');
+}
+
+type StaticImport = { specifier: string; typeOnly: boolean };
+
+function getStaticImports(source: string): StaticImport[] {
+  const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:\\])\/\/[^\n]*/g, '$1');
+  const imports: StaticImport[] = [];
+  const importPattern =
+    /(?:^|[;\n])\s*import\s+(type\s+)?(?:[\w*{}\s,$]+?\s+from\s+)?['"]([^'"]+)['"]/g;
+  for (const match of code.matchAll(importPattern)) {
+    imports.push({ typeOnly: Boolean(match[1]), specifier: match[2]! });
+  }
+  const reExportPattern =
+    /(?:^|[;\n])\s*export\s+(type\s+)?(?:\*(?:\s+as\s+\w+)?|\{[^}]*\})\s*from\s*['"]([^'"]+)['"]/g;
+  for (const match of code.matchAll(reExportPattern)) {
+    imports.push({ typeOnly: Boolean(match[1]), specifier: match[2]! });
+  }
+  return imports;
+}
+
+const webRoot = resolve(__dirname, '../..');
+const webSrcRoot = resolve(webRoot, 'src');
+const repoRoot = resolve(webRoot, '../..');
+const posthogReactShimPath = resolve(webSrcRoot, 'lib/posthog-react.tsx');
+
+function resolveLocalModule(specifier: string, fromFile: string): string | undefined {
+  let base: string | undefined;
+  if (specifier === 'posthog-js/react') {
+    base = posthogReactShimPath;
+  } else if (specifier.startsWith('@/')) {
+    base = resolve(webSrcRoot, specifier.slice(2));
+  } else if (specifier.startsWith('.')) {
+    base = resolve(dirname(fromFile), specifier);
+  } else if (specifier.startsWith('@kilocode/web-shared/')) {
+    base = resolve(
+      repoRoot,
+      'packages/web-shared/src',
+      specifier.slice('@kilocode/web-shared/'.length)
+    );
+  } else if (specifier.startsWith('@kilocode/app-shared/')) {
+    base = resolve(
+      repoRoot,
+      'packages/app-shared/src',
+      specifier.slice('@kilocode/app-shared/'.length)
+    );
+  } else {
+    return undefined;
+  }
+
+  const withoutJsExtension = base.replace(/\.(?:js|jsx)$/, '');
+  const candidates = [
+    base,
+    `${base}.ts`,
+    `${base}.tsx`,
+    `${withoutJsExtension}.ts`,
+    `${withoutJsExtension}.tsx`,
+    resolve(base, 'index.ts'),
+    resolve(base, 'index.tsx'),
+  ];
+  return candidates.find(candidate => existsSync(candidate) && statSync(candidate).isFile());
 }
 
 function initOptions(): Record<string, any> {
@@ -216,6 +304,9 @@ beforeEach(() => {
 afterEach(() => {
   mounted?.cleanup();
   mounted = undefined;
+  jest.restoreAllMocks();
+  delete (globalThis as typeof globalThis & { __KILO_EAGER_POSTHOG__?: unknown })
+    .__KILO_EAGER_POSTHOG__;
   setNodeEnv(originalNodeEnv);
   if (originalPostHogKey === undefined) delete process.env.NEXT_PUBLIC_POSTHOG_KEY;
   else process.env.NEXT_PUBLIC_POSTHOG_KEY = originalPostHogKey;
@@ -233,8 +324,8 @@ describe('PostHogProvider', () => {
     '/device-auth/codes',
     '/passkey-approval',
     '/kfactory-workflow-approval/run',
-  ])('does not initialize PostHog on restricted route %s', pathname => {
-    const entry = mountProvider(pathname);
+  ])('does not initialize PostHog on restricted route %s', async pathname => {
+    const entry = await mountProvider(pathname);
 
     expect(entry.container.textContent).toBe('child');
     expect(mockPostHog.init).not.toHaveBeenCalled();
@@ -242,8 +333,8 @@ describe('PostHogProvider', () => {
     expect(mockPostHog.capture).not.toHaveBeenCalled();
   });
 
-  it('keeps PostHog context on restricted routes while omitting identify and pageviews', () => {
-    const entry = mountProvider(
+  it('keeps PostHog context on restricted routes without identify or pageviews', async () => {
+    const entry = await mountProvider(
       '/app-shell/organizations/acme/sso',
       undefined,
       '/app-shell/organizations/acme/sso',
@@ -257,8 +348,8 @@ describe('PostHogProvider', () => {
     expect((globalThis.window as typeof window & { posthog?: unknown }).posthog).toBeUndefined();
   });
 
-  it('does not initialize when window.location.pathname is restricted', () => {
-    mountProvider('/pricing', undefined, '/admin/users');
+  it('does not initialize when window.location.pathname is restricted', async () => {
+    await mountProvider('/pricing', undefined, '/admin/users');
 
     expect(mockPostHog.init).not.toHaveBeenCalled();
     expect((globalThis.window as typeof window & { posthog?: unknown }).posthog).toBeUndefined();
@@ -266,8 +357,8 @@ describe('PostHogProvider', () => {
 
   it.each(['/admin%2Fusers', '/foo/../admin/users', '/%61dmin/users'])(
     'does not initialize PostHog on normalized restricted route %s',
-    pathname => {
-      const entry = mountProvider(pathname);
+    async pathname => {
+      const entry = await mountProvider(pathname);
 
       expect(entry.container.textContent).toBe('child');
       expect(mockPostHog.init).not.toHaveBeenCalled();
@@ -275,15 +366,15 @@ describe('PostHogProvider', () => {
     }
   );
 
-  it('disables PostHog Web Experiments whenever PostHog initializes', () => {
-    mountProvider('/pricing');
+  it('disables PostHog Web Experiments whenever PostHog initializes', async () => {
+    await mountProvider('/pricing');
 
     expect(initOptions().disable_web_experiments).toBe(true);
     expect((globalThis.window as typeof window & { posthog?: unknown }).posthog).toBe(mockPostHog);
   });
 
-  it('stops capture and recording when navigating to a restricted route then reuses initialization', () => {
-    const entry = mountProvider('/pricing');
+  it('stops capture and recording on restricted routes and reuses initialization', async () => {
+    const entry = await mountProvider('/pricing');
     const options = initOptions();
     expect(options.disable_web_experiments).toBe(true);
     expect(options.before_send({ event: 'allowed' })).not.toBeNull();
@@ -310,8 +401,8 @@ describe('PostHogProvider', () => {
     expect(options.before_send({ event: 'allowed-again' })).not.toBeNull();
   });
 
-  it('initializes once when navigating from a restricted route to an allowed route', () => {
-    const entry = mountProvider('/admin');
+  it('initializes once when navigating from a restricted route to an allowed route', async () => {
+    const entry = await mountProvider('/admin');
 
     expect(mockPostHog.init).not.toHaveBeenCalled();
 
@@ -319,15 +410,16 @@ describe('PostHogProvider', () => {
     act(() => {
       entry.root.render(createElement(PostHogProvider, null, createElement('div', null, 'child')));
     });
+    await flushAsyncWork();
 
     expect(mockPostHog.init).toHaveBeenCalledTimes(1);
     expect(initOptions().disable_web_experiments).toBe(true);
     expect(mockPostHog.capture).toHaveBeenCalledWith('$pageview', expect.any(Object));
   });
 
-  it('never exports a third-party advertising cookie canary to PostHog', () => {
+  it('never exports a third-party advertising cookie canary to PostHog', async () => {
     const canary = 'CANARY_FBP_DO_NOT_EXPORT';
-    mountProvider('/pricing', `_fbp=fb.1.1700000000000.${canary}`);
+    await mountProvider('/pricing', `_fbp=fb.1.1700000000000.${canary}`);
     expect(globalThis.document.cookie).toContain(canary);
 
     const options = initOptions();
@@ -343,8 +435,8 @@ describe('PostHogProvider', () => {
     expect(JSON.stringify(options.session_recording)).not.toContain(canary);
   });
 
-  it('masks replay text and disables recording on protected routes before pageview capture', () => {
-    const entry = mountProvider('/pricing');
+  it('masks replay text and disables recording on protected routes before pageviews', async () => {
+    const entry = await mountProvider('/pricing');
 
     const options = initOptions();
     expect(options.session_recording).toEqual({ maskAllInputs: true, maskTextSelector: '*' });
@@ -362,21 +454,21 @@ describe('PostHogProvider', () => {
     expect(stopOrder).toBeLessThan(pageviewOrder);
   });
 
-  it('starts with session recording disabled on Cloud Agent routes', () => {
-    mountProvider('/cloud/sessions/session-1');
+  it('starts with session recording disabled on Cloud Agent routes', async () => {
+    await mountProvider('/cloud/sessions/session-1');
 
     const options = initOptions();
     expect(options.disable_session_recording).toBe(true);
     expect(options.session_recording).toEqual({ maskAllInputs: true, maskTextSelector: '*' });
   });
 
-  it('redacts repository filter canaries from captured pageview URLs', () => {
+  it('redacts repository filter canaries from captured pageview URLs', async () => {
     const repoCanary = 'canary-private-repo-marker-5d3f1b';
     mockSearchParams = new URLSearchParams({
       repoFullName: repoCanary,
       tab: 'findings',
     }).toString();
-    mountProvider('/organizations/acme/security/audit-report');
+    await mountProvider('/organizations/acme/security/audit-report');
 
     expect(JSON.stringify(mockPostHog.capture.mock.calls)).not.toContain(repoCanary);
     expect(mockPostHog.capture).toHaveBeenCalledWith('$pageview', {
@@ -386,7 +478,7 @@ describe('PostHogProvider', () => {
     });
   });
 
-  it('identifies authenticated viewers by opaque account id without egressing email or name canaries', () => {
+  it('identifies authenticated viewers by opaque id without email or name canaries', async () => {
     const opaqueAccountId = 'test-account-opaque-7f3a9c';
     const emailCanary = 'canary.pii.email.marker@example.invalid';
     const nameCanary = 'Canary PII Display Name Marker';
@@ -398,7 +490,7 @@ describe('PostHogProvider', () => {
       name: nameCanary,
     };
 
-    mountProvider('/pricing');
+    await mountProvider('/pricing');
     const options = initOptions();
 
     expect(mockPostHog.identify).toHaveBeenCalledTimes(1);
@@ -429,7 +521,7 @@ describe('PostHogProvider', () => {
     expect(egressCalls).not.toContain(nameCanary);
   });
 
-  it('defers identification until an opaque account id resolves and never falls back to email', () => {
+  it('defers identification until an opaque id resolves without email fallback', async () => {
     const opaqueAccountId = 'test-account-opaque-2b8e4d';
     const emailCanary = 'canary.unresolved.id@example.invalid';
     const nameCanary = 'Canary Unresolved Display Name';
@@ -441,7 +533,7 @@ describe('PostHogProvider', () => {
       name: nameCanary,
     };
 
-    const entry = mountProvider('/pricing');
+    const entry = await mountProvider('/pricing');
     expect(mockPostHog.identify).not.toHaveBeenCalled();
     expect(JSON.stringify(mockPostHog.identify.mock.calls)).not.toContain(emailCanary);
 
@@ -456,7 +548,7 @@ describe('PostHogProvider', () => {
     expect(JSON.stringify(mockPostHog.identify.mock.calls)).not.toContain(nameCanary);
   });
 
-  it('resets analytics identity on authenticated-to-unauthenticated transitions', () => {
+  it('resets analytics identity on authenticated-to-unauthenticated transitions', async () => {
     mockPostHog.__loaded = true;
     mockBrowserViewer = {
       status: 'authenticated',
@@ -464,7 +556,7 @@ describe('PostHogProvider', () => {
       email: 'canary.logout@example.invalid',
       name: 'Canary Logout Name',
     };
-    const entry = mountProvider('/pricing');
+    const entry = await mountProvider('/pricing');
     expect(mockPostHog.reset).not.toHaveBeenCalled();
 
     mockBrowserViewer = { ...mockBrowserViewer, kiloUserId: undefined };
@@ -485,28 +577,28 @@ describe('PostHogProvider', () => {
     expect(mockPostHog.reset).toHaveBeenCalledTimes(1);
   });
 
-  it('resets persisted identified analytics state when an unauthenticated page mounts', () => {
+  it('resets persisted identified state when an unauthenticated page mounts', async () => {
     mockPostHog.__loaded = true;
     mockPostHog.get_property.mockReturnValue('identified');
 
-    mountProvider('/pricing');
+    await mountProvider('/pricing');
 
     expect(mockPostHog.get_property).toHaveBeenCalledWith('$user_state');
     expect(mockPostHog.reset).toHaveBeenCalledTimes(1);
     expect(mockPostHog.identify).not.toHaveBeenCalled();
   });
 
-  it('leaves anonymous visitors untouched when an unauthenticated page mounts', () => {
+  it('leaves anonymous visitors untouched when an unauthenticated page mounts', async () => {
     mockPostHog.__loaded = true;
     mockPostHog.get_property.mockReturnValue('anonymous');
 
-    mountProvider('/pricing');
+    await mountProvider('/pricing');
 
     expect(mockPostHog.reset).not.toHaveBeenCalled();
     expect(mockPostHog.identify).not.toHaveBeenCalled();
   });
 
-  it('re-runs identification once posthog finishes loading', () => {
+  it('re-runs identification once posthog finishes loading', async () => {
     const opaqueAccountId = 'test-account-opaque-9d4e7b';
     mockPostHog.__loaded = false;
     mockBrowserViewer = {
@@ -516,7 +608,7 @@ describe('PostHogProvider', () => {
       name: 'Canary Loading Name',
     };
 
-    mountProvider('/pricing');
+    await mountProvider('/pricing');
     expect(mockPostHog.identify).not.toHaveBeenCalled();
 
     mockPostHog.__loaded = true;
@@ -529,11 +621,11 @@ describe('PostHogProvider', () => {
     expect(mockPostHog.identify).toHaveBeenCalledWith(opaqueAccountId);
   });
 
-  it('re-runs a persisted identity reset once posthog finishes loading', () => {
+  it('re-runs a persisted identity reset once posthog finishes loading', async () => {
     mockPostHog.__loaded = false;
     mockPostHog.get_property.mockReturnValue('identified');
 
-    mountProvider('/pricing');
+    await mountProvider('/pricing');
     expect(mockPostHog.reset).not.toHaveBeenCalled();
 
     mockPostHog.__loaded = true;
@@ -543,5 +635,270 @@ describe('PostHogProvider', () => {
     });
 
     expect(mockPostHog.reset).toHaveBeenCalledTimes(1);
+  });
+
+  it('loads and initializes PostHog only after mount', async () => {
+    const entry = renderProvider('/pricing');
+
+    expect(entry.container.textContent).toBe('child');
+    expect(mockPostHog.init).not.toHaveBeenCalled();
+    expect(mockPostHog.capture).not.toHaveBeenCalled();
+    expect((globalThis.window as typeof window & { posthog?: unknown }).posthog).toBeUndefined();
+
+    await flushAsyncWork();
+
+    expect(mockPostHog.init).toHaveBeenCalledTimes(1);
+    expect(mockPostHog.capture).toHaveBeenCalledWith('$pageview', expect.any(Object));
+  });
+
+  it('does not initialize if the route becomes restricted while loading is pending', async () => {
+    const entry = renderProvider('/pricing');
+    expect(mockPostHog.init).not.toHaveBeenCalled();
+
+    mockPathname = '/admin/users';
+    act(() => {
+      entry.root.render(createElement(PostHogProvider, null, createElement('div', null, 'child')));
+    });
+    await flushAsyncWork();
+
+    expect(mockPostHog.init).not.toHaveBeenCalled();
+    expect(mockPostHog.capture).not.toHaveBeenCalled();
+    expect((globalThis.window as typeof window & { posthog?: unknown }).posthog).toBeUndefined();
+  });
+
+  it('bounds deferred calls queued before the SDK attaches', () => {
+    (
+      globalThis as typeof globalThis & { __KILO_EAGER_POSTHOG__?: typeof posthog }
+    ).__KILO_EAGER_POSTHOG__ = mockPostHog as unknown as typeof posthog;
+
+    const totalCalls = 1000;
+    function BurstCaller() {
+      const client = usePostHog();
+      useEffect(() => {
+        for (let index = 0; index < totalCalls; index += 1) {
+          client.capture(`burst_${index}`);
+        }
+      }, [client]);
+      return createElement('div', null, 'child');
+    }
+
+    renderProvider('/pricing', undefined, '/pricing', createElement(BurstCaller));
+
+    const replayed = mockPostHog.capture.mock.calls
+      .map(call => call[0])
+      .filter((event): event is string => typeof event === 'string' && event.startsWith('burst_'));
+    expect(replayed.length).toBeGreaterThan(0);
+    expect(replayed.length).toBeLessThan(totalCalls);
+    expect(replayed[0]).toBe('burst_0');
+  });
+
+  it('clears and disables deferred calls when the PostHog key is missing', async () => {
+    delete process.env.NEXT_PUBLIC_POSTHOG_KEY;
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    let callerClient: ReturnType<typeof usePostHog> | undefined;
+    function EarlyCaller() {
+      const client = usePostHog();
+      callerClient = client;
+      useEffect(() => {
+        client.capture('early_before_missing_key');
+      }, [client]);
+      return createElement('div', null, 'child');
+    }
+
+    const entry = await mountProvider(
+      '/pricing',
+      undefined,
+      '/pricing',
+      createElement(EarlyCaller)
+    );
+
+    expect(errorSpy).toHaveBeenCalledWith('PostHog Disabled! - PostHog key is not defined');
+    expect(mockPostHog.init).not.toHaveBeenCalled();
+
+    callerClient?.capture('captured_while_disabled');
+
+    process.env.NEXT_PUBLIC_POSTHOG_KEY = 'phc_test_key';
+    mockPathname = '/admin/users';
+    act(() => {
+      entry.root.render(createElement(PostHogProvider, null, createElement(EarlyCaller)));
+    });
+    mockPathname = '/pricing';
+    act(() => {
+      entry.root.render(createElement(PostHogProvider, null, createElement(EarlyCaller)));
+    });
+    await flushAsyncWork();
+
+    expect(mockPostHog.init).toHaveBeenCalledTimes(1);
+    const replayed = mockPostHog.capture.mock.calls.map(call => call[0]);
+    expect(replayed).not.toContain('early_before_missing_key');
+    expect(replayed).not.toContain('captured_while_disabled');
+    expect(replayed).toContain('$pageview');
+
+    callerClient?.capture('captured_after_retry');
+    expect(mockPostHog.capture).toHaveBeenCalledWith('captured_after_retry');
+  });
+
+  it('clears and disables deferred calls when PostHog initialization throws', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    mockPostHog.init.mockImplementationOnce(() => {
+      throw new Error('init failed');
+    });
+    let callerClient: ReturnType<typeof usePostHog> | undefined;
+    function EarlyCaller() {
+      const client = usePostHog();
+      callerClient = client;
+      useEffect(() => {
+        client.capture('early_before_init_failure');
+      }, [client]);
+      return createElement('div', null, 'child');
+    }
+
+    const entry = await mountProvider(
+      '/pricing',
+      undefined,
+      '/pricing',
+      createElement(EarlyCaller)
+    );
+
+    expect(errorSpy).toHaveBeenCalledWith(
+      'PostHog Disabled! - failed to load PostHog',
+      expect.any(Error)
+    );
+    expect(mockPostHog.init).toHaveBeenCalledTimes(1);
+
+    callerClient?.capture('captured_after_init_failure');
+
+    mockPathname = '/admin/users';
+    act(() => {
+      entry.root.render(createElement(PostHogProvider, null, createElement(EarlyCaller)));
+    });
+    mockPathname = '/pricing';
+    act(() => {
+      entry.root.render(createElement(PostHogProvider, null, createElement(EarlyCaller)));
+    });
+    await flushAsyncWork();
+
+    expect(mockPostHog.init).toHaveBeenCalledTimes(2);
+    const replayed = mockPostHog.capture.mock.calls.map(call => call[0]);
+    expect(replayed).not.toContain('early_before_init_failure');
+    expect(replayed).not.toContain('captured_after_init_failure');
+    expect(replayed).toContain('$pageview');
+
+    callerClient?.capture('captured_after_retry');
+    expect(mockPostHog.capture).toHaveBeenCalledWith('captured_after_retry');
+  });
+
+  it('keeps children mounted and replays early consumer events after loading', async () => {
+    let mounts = 0;
+    let unmounts = 0;
+    let updateChild: ((value: string) => void) | undefined;
+
+    function StatefulChild() {
+      const [value, setValue] = useState('initial');
+      const client = usePostHog();
+      updateChild = setValue;
+
+      useEffect(() => {
+        mounts += 1;
+        client.capture('early_consumer_event', { stage: 'before-load' });
+        return () => {
+          unmounts += 1;
+        };
+      }, [client]);
+
+      return createElement('div', null, value);
+    }
+
+    const entry = renderProvider('/pricing', undefined, '/pricing', createElement(StatefulChild));
+    expect(entry.container.textContent).toBe('initial');
+    expect(mockPostHog.capture).not.toHaveBeenCalled();
+
+    act(() => {
+      updateChild?.('changed');
+    });
+    expect(entry.container.textContent).toBe('changed');
+
+    await flushAsyncWork();
+
+    expect(entry.container.textContent).toBe('changed');
+    expect(mounts).toBe(1);
+    expect(unmounts).toBe(0);
+    expect(mockPostHog.capture).toHaveBeenCalledWith('early_consumer_event', {
+      stage: 'before-load',
+    });
+  });
+
+  it('initializes once under StrictMode while preserving mounted children', async () => {
+    let updateChild: ((value: string) => void) | undefined;
+
+    function StatefulChild() {
+      const [value, setValue] = useState('initial');
+      updateChild = setValue;
+      return createElement('div', null, value);
+    }
+
+    const entry = renderProvider(
+      '/pricing',
+      undefined,
+      '/pricing',
+      createElement(StatefulChild),
+      true
+    );
+    act(() => {
+      updateChild?.('changed');
+    });
+    await flushAsyncWork();
+
+    expect(mockPostHog.init).toHaveBeenCalledTimes(1);
+    expect(mockPostHog.capture).toHaveBeenCalledWith('$pageview', expect.any(Object));
+    expect(entry.container.textContent).toBe('changed');
+  });
+
+  it('initializes synchronously when a route eagerly provides the SDK', () => {
+    (
+      globalThis as typeof globalThis & { __KILO_EAGER_POSTHOG__?: typeof posthog }
+    ).__KILO_EAGER_POSTHOG__ = mockPostHog as unknown as typeof posthog;
+
+    renderProvider('/vscode-marketplace');
+
+    expect(mockPostHog.init).toHaveBeenCalledTimes(1);
+    expect((globalThis.window as typeof window & { posthog?: unknown }).posthog).toBe(mockPostHog);
+  });
+
+  it('does not statically import the PostHog SDK into the shared initial client graph', () => {
+    const providerPath = resolve(__dirname, 'PostHogProvider.tsx');
+    const layoutPath = resolve(__dirname, '../app/layout.tsx');
+    const providerSource = readFileSync(providerPath, 'utf8');
+    const pendingFiles = [layoutPath, providerPath];
+    const visited = new Set<string>();
+    const violations: Array<{ file: string; specifier: string }> = [];
+
+    while (pendingFiles.length > 0) {
+      const file = pendingFiles.pop()!;
+      if (visited.has(file)) continue;
+      visited.add(file);
+
+      for (const { specifier, typeOnly } of getStaticImports(readFileSync(file, 'utf8'))) {
+        if (typeOnly) continue;
+        if (specifier === 'posthog-js' || specifier.startsWith('posthog-js/')) {
+          if (specifier !== 'posthog-js/react') {
+            violations.push({ file: file.slice(webRoot.length + 1), specifier });
+            continue;
+          }
+        }
+        const localDependency = resolveLocalModule(specifier, file);
+        if (localDependency) pendingFiles.push(localDependency);
+      }
+    }
+
+    expect(violations).toEqual([]);
+    expect(visited.has(layoutPath)).toBe(true);
+    expect(visited.has(posthogReactShimPath)).toBe(true);
+    expect(providerSource).toMatch(/\bimport\s*\(\s*['"]posthog-js['"]\s*\)/);
+
+    const tsconfigSource = readFileSync(join(__dirname, '../../tsconfig.json'), 'utf8');
+    expect(tsconfigSource).toMatch(
+      /"posthog-js\/react":\s*\[\s*"\.\/src\/lib\/posthog-react\.tsx"\s*\]/
+    );
   });
 });

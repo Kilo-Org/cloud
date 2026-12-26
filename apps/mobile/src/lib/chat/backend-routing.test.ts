@@ -2,7 +2,7 @@ import { type FetchLike, type ModelClientService, type ModelRequest } from '@kil
 import { Effect, Result, Schedule, Stream } from 'effect';
 import { beforeEach, expect, it, vi } from 'vitest';
 
-import { rememberKiloImageModels, targetSupportsTools } from './backend-capabilities';
+import { rememberModelFacts, targetSupportsTools } from './backend-capabilities';
 import { IMAGE_OMITTED, routedModelClient, targetModelFacts } from './backend-routing';
 import { type StoredChatBackend } from './backend-store';
 import { backendFailureKey, backendTargetId } from './backend-target';
@@ -246,14 +246,14 @@ const afterImage = (model: string): ModelRequest => ({
 });
 
 it('sends the image to a Kilo model the catalog lists as reading images', async () => {
-  rememberKiloImageModels([{ id: 'vendor/vision', supportsImages: true }]);
+  rememberModelFacts([{ id: 'vendor/vision', supportsImages: true }]);
   const { client, kilo } = localRouter();
   await Effect.runPromise(Stream.runCollect(client.stream(afterImage('vendor/vision'))));
   expect(kilo.mock.calls[0]?.[0]).toEqual(afterImage('vendor/vision'));
 });
 
 it('tells a text-only Kilo model an image was there instead of sending it', async () => {
-  rememberKiloImageModels([{ id: 'vendor/vision', supportsImages: true }]);
+  rememberModelFacts([{ id: 'vendor/vision', supportsImages: true }]);
   const { client, kilo } = localRouter();
   await Effect.runPromise(Stream.runCollect(client.stream(afterImage('vendor/text'))));
   const sent = kilo.mock.calls[0]?.[0];

@@ -10,7 +10,7 @@ import {
   type ExaUsageRecord,
 } from '@kilocode/usage-contracts';
 import { authorizeUsageRecordRequest } from '@/lib/usage-record-auth';
-import { acquireQueueWriterAdmission } from '@/lib/usage-record-admission';
+import { acquireQueueUsageAdmission } from '@/lib/usage-record-admission';
 import { recordExaUsage, recordExaUsageBatch } from '@/lib/exa-usage';
 import { describeDatabaseError } from '@kilocode/web-shared/lib/ai-gateway/usage-record-diagnostics';
 import { taggedWriterAdmission } from '@kilocode/web-shared/lib/ai-gateway/usage-writer-admission';
@@ -74,12 +74,8 @@ export async function POST(request: NextRequest): Promise<Response> {
     batch = false;
   }
 
-  const admission = await acquireQueueWriterAdmission(
-    request,
-    taggedWriterAdmission,
-    records[0].id
-  );
-  if (admission instanceof Response) return admission;
+  const admission = await acquireQueueUsageAdmission(request, taggedWriterAdmission, records[0].id);
+  if (admission && !admission.admitted) return admission.response;
 
   try {
     if (batch) {

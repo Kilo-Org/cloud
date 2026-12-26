@@ -357,8 +357,8 @@ function renders(node: ReactTestInstance, text: string): boolean {
     node.findAll(
       candidate =>
         candidate.children.some(child => typeof child === 'string' && child.includes(text)) ||
-        // A mock child rendered as a bare component name, such as the
-        // purchase action, is its own text.
+        // A mock child rendered as a bare component name, such as
+        // `'SKELETON'`, is its own text.
         (typeof candidate.type === 'string' && candidate.type === text)
     ).length > 0
   );
@@ -1862,8 +1862,8 @@ describe('CreditsCard balance row', () => {
 
     const column = noteColumn(renderer);
     expect(renders(column, '$12.34')).toBe(true);
-    expect(renders(column, 'ADD_CREDITS_BUTTON')).toBe(false);
-    expect(renders(balanceBlock(renderer), 'ADD_CREDITS_BUTTON')).toBe(false);
+    expect(renders(column, i18n.t('addCredits.cta'))).toBe(false);
+    expect(renders(balanceBlock(renderer), i18n.t('addCredits.cta'))).toBe(false);
     unmount();
   });
 
@@ -2021,14 +2021,14 @@ describe('CreditsCard balance row', () => {
     const row = amountRow(renderer);
     expect(row.parent).toBe(column);
     expect(renders(row, 'No expiring credits.')).toBe(false);
-    expect(renders(row, 'ADD_CREDITS_BUTTON')).toBe(false);
+    expect(renders(row, i18n.t('addCredits.cta'))).toBe(false);
     // The toggle shares the amount's line, so the note under it keeps the
     // column's full width instead of the width left beside a toggle column.
     const toggle = renderer.root.findByProps({ accessibilityLabel: 'Hide balance' });
     expect(row.findAll(node => node === toggle)).toHaveLength(1);
     expect(wrapper.children.at(-1)).toBe(column);
     expect(renders(column, 'No expiring credits.')).toBe(true);
-    expect(renders(column, 'ADD_CREDITS_BUTTON')).toBe(false);
+    expect(renders(column, i18n.t('addCredits.cta'))).toBe(false);
     // The purchase action is the section header's, so the card ends at its
     // value column and paints no empty action row.
     expect(shell.children.at(-1)).toBe(wrapper);

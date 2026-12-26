@@ -4,7 +4,7 @@
  * they render; every other id — including prototype-inherited names — falls
  * back to `'generic'`.
  */
-export type BuiltInToolPresentationKind =
+export type ToolPresentationKind =
   | 'read'
   | 'edit'
   | 'write'
@@ -16,53 +16,53 @@ export type BuiltInToolPresentationKind =
   | 'patch'
   | 'todo'
   | 'task'
-  | 'suggest'
-  | 'generic';
+  | 'suggest';
+
+export type BuiltInToolPresentationKind = ToolPresentationKind | 'generic';
+
+/** One representative tool name for each presentation kind. */
+export const CANONICAL_TOOL_NAMES = [
+  'read',
+  'edit',
+  'write',
+  'bash',
+  'glob',
+  'grep',
+  'websearch',
+  'list',
+  'patch',
+  'todoread',
+  'task',
+  'suggest',
+] as const;
+
+export type CanonicalToolName = (typeof CANONICAL_TOOL_NAMES)[number];
+
+const TOOL_PRESENTATION_KIND = {
+  read: 'read',
+  edit: 'edit',
+  write: 'write',
+  bash: 'bash',
+  glob: 'glob',
+  grep: 'grep',
+  websearch: 'websearch',
+  codesearch: 'websearch',
+  webfetch: 'websearch',
+  list: 'list',
+  patch: 'patch',
+  apply_patch: 'patch',
+  todoread: 'todo',
+  todowrite: 'todo',
+  task: 'task',
+  suggest: 'suggest',
+} satisfies Record<string, ToolPresentationKind>;
+
+export function getToolPresentationKind(tool: string): ToolPresentationKind | undefined {
+  return Object.hasOwn(TOOL_PRESENTATION_KIND, tool)
+    ? TOOL_PRESENTATION_KIND[tool as keyof typeof TOOL_PRESENTATION_KIND]
+    : undefined;
+}
 
 export function resolveToolPresentationKind(tool: string): BuiltInToolPresentationKind {
-  switch (tool) {
-    case 'read': {
-      return 'read';
-    }
-    case 'edit': {
-      return 'edit';
-    }
-    case 'write': {
-      return 'write';
-    }
-    case 'bash': {
-      return 'bash';
-    }
-    case 'glob': {
-      return 'glob';
-    }
-    case 'grep': {
-      return 'grep';
-    }
-    case 'websearch':
-    case 'codesearch':
-    case 'webfetch': {
-      return 'websearch';
-    }
-    case 'list': {
-      return 'list';
-    }
-    case 'patch':
-    case 'apply_patch': {
-      return 'patch';
-    }
-    case 'todoread':
-    case 'todowrite': {
-      return 'todo';
-    }
-    case 'task': {
-      return 'task';
-    }
-    case 'suggest': {
-      return 'suggest';
-    }
-    default: {
-      return 'generic';
-    }
-  }
+  return getToolPresentationKind(tool) ?? 'generic';
 }

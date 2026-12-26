@@ -12,8 +12,6 @@ import {
   sameAgentSessionFilters,
 } from '@/lib/agent-session-filters';
 
-type StringArrayUpdater = string[] | ((prev: string[]) => string[]);
-
 async function loadStoredFilters(storageKey: string): Promise<AgentSessionFilters> {
   const raw = await SecureStore.getItemAsync(storageKey);
   return parseStoredAgentSessionFilters(raw) ?? createDefaultAgentSessionFilters();
@@ -140,28 +138,6 @@ export function usePersistedAgentSessionFilters(storageKey: string) {
     applyFilters(createDefaultAgentSessionFilters());
   }, [applyFilters]);
 
-  const setPlatformFilter = useCallback(
-    (updater: StringArrayUpdater) => {
-      markEdited();
-      setFiltersState(prev => ({
-        ...prev,
-        platformFilter: Array.isArray(updater) ? updater : updater(prev.platformFilter),
-      }));
-    },
-    [markEdited]
-  );
-
-  const setProjectFilter = useCallback(
-    (updater: StringArrayUpdater) => {
-      markEdited();
-      setFiltersState(prev => ({
-        ...prev,
-        projectFilter: Array.isArray(updater) ? updater : updater(prev.projectFilter),
-      }));
-    },
-    [markEdited]
-  );
-
   return {
     platformFilter: filters.platformFilter,
     projectFilter: filters.projectFilter,
@@ -169,7 +145,5 @@ export function usePersistedAgentSessionFilters(storageKey: string) {
     hasLoaded: saved.kind !== 'loading',
     setFilters,
     clearFilters,
-    setPlatformFilter,
-    setProjectFilter,
   };
 }

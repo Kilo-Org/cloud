@@ -3,6 +3,7 @@ import 'server-only';
 import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
 import {
+  readCloudAgentErrorFields,
   sessionReadUnavailableMessage,
   WRAPPER_SOCKET_LOSS_ERROR_CODE,
 } from '@kilocode/app-shared/cloud-agent-error';
@@ -53,16 +54,34 @@ type SessionTrpcErrorData = {
   clientError?: { code?: unknown; retryable?: unknown };
 };
 
+function readProperty(source: unknown, key: string): unknown {
+  if (typeof source !== 'object' || source === null) return undefined;
+  return (source as Record<string, unknown>)[key];
+}
+
+function readClientErrorField(source: unknown): SessionTrpcErrorData['clientError'] {
+  const clientError = readProperty(source, 'clientError');
+  if (typeof clientError !== 'object' || clientError === null) return undefined;
+  const result: NonNullable<SessionTrpcErrorData['clientError']> = {};
+  const code = readProperty(clientError, 'code');
+  const retryable = readProperty(clientError, 'retryable');
+  if (code !== undefined) result.code = code;
+  if (retryable !== undefined) result.retryable = retryable;
+  return result;
+}
+
 /** The worker error envelope, from `data` or the shape a serialized error keeps. */
 function sessionTrpcErrorData(err: unknown): SessionTrpcErrorData | undefined {
   if (!(err instanceof TRPCClientError)) return undefined;
-  const data = err.data as SessionTrpcErrorData | undefined;
-  const shapeData = (err.shape as { data?: SessionTrpcErrorData } | undefined)?.data;
+  const data = readProperty(err, 'data');
+  const shape = readProperty(err, 'shape');
+  const shapeData = readProperty(shape, 'data');
   if (data === undefined && shapeData === undefined) return undefined;
+  const fields = readCloudAgentErrorFields(err);
   return {
-    code: data?.code ?? shapeData?.code,
-    httpStatus: data?.httpStatus ?? shapeData?.httpStatus,
-    clientError: data?.clientError ?? shapeData?.clientError,
+    code: fields.code,
+    httpStatus: fields.httpStatus,
+    clientError: readClientErrorField(data) ?? readClientErrorField(shapeData),
   };
 }
 

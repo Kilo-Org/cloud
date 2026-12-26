@@ -5,6 +5,8 @@ import { ABUSE_CLASSIFICATION, type KiloOrganizationId } from './schema-types';
 import {
   LLM_USAGE_WRITE_PATH,
   RoutingUsageMetadataSchema,
+  USAGE_CLASS_LIMIT_HEADER,
+  USAGE_CLASS_LIMIT_NON_LLM,
   USAGE_WRITE_SOURCE_HEADER,
   USAGE_WRITE_SOURCES,
   UsageRecordRequestSchema,
@@ -521,6 +523,11 @@ describe('UsageRecordResponseSchema', () => {
 describe('usage-write wire contract', () => {
   test('pins the primary LLM usage-write path', () => {
     expect(LLM_USAGE_WRITE_PATH).toBe('/api/internal/usage/record');
+  });
+
+  test('pins the usage-write class-limit header and value', () => {
+    expect(USAGE_CLASS_LIMIT_HEADER).toBe('x-usage-class-limit');
+    expect(USAGE_CLASS_LIMIT_NON_LLM).toBe('non_llm');
   });
 
   test('pins the usage-write source header and values', () => {

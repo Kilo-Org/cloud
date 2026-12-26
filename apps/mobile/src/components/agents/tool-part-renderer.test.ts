@@ -32,7 +32,11 @@ import { ChildSessionMessage, ChildSessionSection } from './child-session-sectio
 import { getChildSessionActivityLabel, getChildSessionCardState } from './child-session-card-state';
 import type * as MessageVisibility from './message-visibility';
 import { ToolPartRenderer } from './tool-part-renderer';
-import { resolveToolPresentationKind } from './tool-presentation';
+import {
+  CANONICAL_TOOL_NAMES,
+  type CanonicalToolName,
+  resolveToolPresentationKind,
+} from './tool-presentation';
 import type * as ToolPresentation from './tool-presentation';
 
 vi.mock('react-native', () => ({ Pressable: 'Pressable', View: 'View' }));
@@ -179,24 +183,25 @@ function findByType(node: unknown, type: React.ElementType): React.ReactElement[
   return findAll(node, el => el.type === type);
 }
 
-const routingTable: [string, React.ElementType][] = [
-  ['read', ReadToolCard],
-  ['edit', EditToolCard],
-  ['write', WriteToolCard],
-  ['bash', BashToolCard],
-  ['glob', GlobToolCard],
-  ['grep', GrepToolCard],
-  ['websearch', WebSearchToolCard],
-  ['codesearch', WebSearchToolCard],
-  ['webfetch', WebSearchToolCard],
-  ['list', ListToolCard],
-  ['patch', PatchToolCard],
-  ['apply_patch', PatchToolCard],
-  ['todoread', TodoToolCard],
-  ['todowrite', TodoToolCard],
-  ['task', TaskToolCard],
-  ['suggest', SuggestToolCard],
-];
+const cardByTool: Record<CanonicalToolName, React.ElementType> = {
+  read: ReadToolCard,
+  edit: EditToolCard,
+  write: WriteToolCard,
+  bash: BashToolCard,
+  glob: GlobToolCard,
+  grep: GrepToolCard,
+  websearch: WebSearchToolCard,
+  list: ListToolCard,
+  patch: PatchToolCard,
+  todoread: TodoToolCard,
+  task: TaskToolCard,
+  suggest: SuggestToolCard,
+};
+
+const routingTable: [CanonicalToolName, React.ElementType][] = CANONICAL_TOOL_NAMES.map(tool => [
+  tool,
+  cardByTool[tool],
+]);
 
 function makeTaskState(status: ToolPart['state']['status']): ToolPart['state'] {
   const input = taskCompletedState.input;

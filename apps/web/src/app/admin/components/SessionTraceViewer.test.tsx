@@ -227,11 +227,6 @@ jest.mock('@/components/cloud-agent/MessageBubble', () => ({
   MessageBubble: () => createElement('div', { 'data-testid': 'v1-message' }),
 }));
 
-jest.mock('@/components/cloud-agent/MessageErrorBoundary', () => ({
-  MessageErrorBoundary: ({ children }: { children?: React.ReactNode }) =>
-    createElement('div', null, children),
-}));
-
 jest.mock('@/components/cloud-agent-next/legacy-session-types', () => ({
   convertToCloudMessages: (messages: unknown) => messages ?? [],
 }));

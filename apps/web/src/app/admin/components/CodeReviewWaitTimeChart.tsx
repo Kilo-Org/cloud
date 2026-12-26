@@ -12,6 +12,7 @@ import {
   Legend,
 } from 'recharts';
 import { format, parseISO } from 'date-fns';
+import { formatCodeReviewSeconds } from './code-review-format';
 
 type WaitTimeRow = {
   day: string;
@@ -51,18 +52,6 @@ type CustomTooltipProps = {
   payload?: TooltipPayload[];
   label?: string;
 };
-
-function formatSeconds(seconds: number | undefined): string {
-  if (seconds == null) return '-';
-  if (seconds < 1) return '0s';
-  if (seconds < 60) return `${Math.round(seconds)}s`;
-  if (seconds < 3600) {
-    const minutes = Math.floor(seconds / 60);
-    const remainingSeconds = Math.round(seconds - minutes * 60);
-    return remainingSeconds > 0 ? `${minutes}m ${remainingSeconds}s` : `${minutes}m`;
-  }
-  return `${(seconds / 3600).toFixed(1)}h`;
-}
 
 function getOwnershipLabel(ownershipType: string | undefined): string {
   if (ownershipType === 'organization') return 'Organizations';
@@ -115,11 +104,14 @@ function TooltipSeriesDetails({ series }: { series: TooltipSeries }) {
     <div>
       <p className={`text-xs font-medium ${series.colorClassName}`}>{series.label}</p>
       <p className="text-xs">
-        <span className="text-muted-foreground">Avg:</span> {formatSeconds(series.avg)}
+        <span className="text-muted-foreground">Avg:</span>{' '}
+        {formatCodeReviewSeconds(series.avg, { clampSubSecondToZero: true })}
         {' / '}
-        <span className="text-muted-foreground">P50:</span> {formatSeconds(series.p50)}
+        <span className="text-muted-foreground">P50:</span>{' '}
+        {formatCodeReviewSeconds(series.p50, { clampSubSecondToZero: true })}
         {' / '}
-        <span className="text-muted-foreground">P95:</span> {formatSeconds(series.p95)}
+        <span className="text-muted-foreground">P95:</span>{' '}
+        {formatCodeReviewSeconds(series.p95, { clampSubSecondToZero: true })}
       </p>
       {series.count != null && (
         <p className="text-muted-foreground text-xs">
@@ -234,7 +226,9 @@ export function CodeReviewWaitTimeChart({
               />
               <YAxis
                 tick={{ fontSize: 10 }}
-                tickFormatter={value => formatSeconds(value)}
+                tickFormatter={value =>
+                  formatCodeReviewSeconds(value, { clampSubSecondToZero: true })
+                }
                 label={{
                   value: 'Queue Wait',
                   angle: -90,

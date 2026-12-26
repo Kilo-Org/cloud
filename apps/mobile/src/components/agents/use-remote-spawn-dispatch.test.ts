@@ -1,5 +1,4 @@
 /* eslint-disable max-lines -- spawn-input, navigation, and admission suites share the hook harness. */
-import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type KiloSessionId, type ModelSelection } from '@kilocode/cloud-agent-sdk';
 import { CommandDeliveredError } from '@kilocode/cloud-agent-sdk/user-web-connection';
@@ -19,6 +18,7 @@ import {
 } from '@/lib/hooks/remote-instance-spawn-classifier';
 import { remoteSpawnFilesNotSupportedToast } from '@/lib/remote-spawn-admission';
 import { remoteSpawnRetryableToast } from '@/lib/remote-submit-outcome';
+import { createFakeHookDispatcher } from '@/test/fake-hook-dispatcher';
 
 import {
   REMOTE_SPAWN_START_DEADLINE_MS,
@@ -117,7 +117,7 @@ vi.mock('@/lib/hooks/use-organizations-list', () => ({
   useOrganizationsList: () => ({ data: organizationsListMock.data }),
 }));
 
-// The fake hook dispatcher below has no context dispatcher, so `useTranslation`
+// The fake hook dispatcher has no context dispatcher, so `useTranslation`
 // stands in for the catalog read the billing step's label needs. Everything else
 // is the real module, so `@/i18n` still initializes.
 vi.mock('react-i18next', async importOriginal => {
@@ -140,20 +140,6 @@ vi.mock('@/lib/hooks/use-organization-queries', async () => {
     useOrgBoundary: () => ({ role: orgRoleMock.role }),
   };
 });
-
-type ReactInternals = {
-  __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE: {
-    H: unknown;
-  };
-};
-
-type HookDispatcher = {
-  useCallback: <T>(callback: T, _deps?: unknown) => T;
-  useEffect: (effect: React.EffectCallback, _deps?: unknown) => void;
-  useMemo: <T>(factory: () => T, _deps?: unknown) => T;
-  useRef: <T>(initial: T) => { current: T };
-  useState: <T>(initialValue: T) => [T, (value: T | ((previous: T) => T)) => void];
-};
 
 const INSTANCE: InstancePickerInstance = {
   connectionId: 'conn-abc',
@@ -229,11 +215,6 @@ async function runStartAndWaitForReplace(onStart: () => void) {
 }
 
 /**
- * Minimal React hook runner. Mirrors the fake-dispatcher pattern in
- * `use-interaction-handlers.test.ts` so we can exercise
- * `useRemoteSpawnDispatch` without pulling react-native into vitest.
- */
-/**
  * The render closure of the most recent `runHook` mount, so
  * `rerenderLastHook` can re-run it for fresh state.
  */
@@ -257,48 +238,7 @@ function runHook(args: {
   refetchInstances?: () => Promise<{ data: { instances: InstancePickerInstance[] } | undefined }>;
   instanceList?: InstancePickerInstance[];
 }) {
-  const reactInternals = React as typeof React & ReactInternals;
-  const hookState: unknown[] = [];
-  const refs: { current: unknown }[] = [];
-  let hookIndex = 0;
-  let refIndex = 0;
-
-  const dispatcher: HookDispatcher = {
-    useCallback: hookCallback => {
-      hookIndex += 1;
-      return hookCallback;
-    },
-    useEffect: effect => {
-      hookIndex += 1;
-      effect();
-    },
-    useMemo: factory => {
-      hookIndex += 1;
-      return factory();
-    },
-    useRef: initial => {
-      const index = refIndex;
-      refIndex += 1;
-      refs[index] ??= { current: initial };
-      return refs[index] as { current: typeof initial };
-    },
-    useState: initialValue => {
-      const stateIndex = hookIndex;
-      hookIndex += 1;
-      hookState[stateIndex] ??= initialValue;
-      const setState = (
-        value: typeof initialValue | ((previous: typeof initialValue) => typeof initialValue)
-      ) => {
-        hookState[stateIndex] =
-          typeof value === 'function'
-            ? (value as (previous: typeof initialValue) => typeof initialValue)(
-                hookState[stateIndex] as typeof initialValue
-              )
-            : value;
-      };
-      return [hookState[stateIndex] as typeof initialValue, setState];
-    },
-  };
+  const runWithFakeHooks = createFakeHookDispatcher();
 
   // `runOnInstance` is parent state in the real route: `setRunOnInstance`
   // re-renders the hook with the new value so the `runOnInstanceRef` effect
@@ -308,13 +248,8 @@ function runHook(args: {
   let currentRunOnInstance: InstancePickerInstance | null =
     args.runOnInstance === undefined ? INSTANCE : args.runOnInstance;
 
-  const render = () => {
-    hookIndex = 0;
-    refIndex = 0;
-    const previousDispatcher =
-      reactInternals.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE.H;
-    reactInternals.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE.H = dispatcher;
-    try {
+  const render = () =>
+    runWithFakeHooks(() => {
       const mountDispatch = useRemoteSpawnDispatch;
       return mountDispatch({
         organizationId: args.organizationId,
@@ -343,11 +278,7 @@ function runHook(args: {
         onSpawnReady: args.onSpawnReady,
         onSpawnSucceeded: args.onSpawnSucceeded,
       });
-    } finally {
-      reactInternals.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE.H =
-        previousDispatcher;
-    }
-  };
+    });
 
   const result = render();
   lastRunResult = () => render();

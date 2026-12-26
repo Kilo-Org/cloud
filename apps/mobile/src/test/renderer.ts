@@ -284,8 +284,8 @@ function applyHostRefParity(container: object): void {
   }
 }
 
-function create(element: ReactElement): Renderer {
-  const root = createRoot();
+function create(element: ReactElement, options?: { isStrictMode?: boolean }): Renderer {
+  const root = createRoot(options);
   applyHostRefParity(root.container);
   const tree = createTree(root);
   // A host anchor exposes the Fiber tree even when the component renders null.

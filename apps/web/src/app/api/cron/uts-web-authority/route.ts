@@ -1,3 +1,4 @@
+import { captureException } from '@sentry/nextjs';
 import { NextResponse } from 'next/server';
 import { drainWebAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
 import { drainWebAuthorityHold } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
@@ -37,8 +38,13 @@ export async function GET(request: Request) {
       status: publish && !ready ? 503 : 200,
       headers: { 'Cache-Control': 'no-store' },
     });
-  } catch {
-    console.error('[cron/uts-web-authority] failed');
+  } catch (error) {
+    console.error('[cron/uts-web-authority] failed', {
+      errorName: error instanceof Error ? error.name : 'UnknownError',
+    });
+    captureException(error, {
+      tags: { endpoint: 'cron/uts-web-authority' },
+    });
     return NextResponse.json({ error: 'Authority dispatch failed' }, { status: 500 });
   }
 }

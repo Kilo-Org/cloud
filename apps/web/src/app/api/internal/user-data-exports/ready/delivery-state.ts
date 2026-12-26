@@ -1,6 +1,5 @@
 import { sql } from 'drizzle-orm';
-
-export const MAX_EMAIL_ATTEMPTS = 4;
+import { USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS } from '@kilocode/uts-contracts';
 
 type Execute = (query: ReturnType<typeof sql>) => Promise<{ rows: Array<{ id: string }> }>;
 
@@ -30,7 +29,7 @@ export async function markRetryableDelivery(
 ): Promise<boolean> {
   const result = await execute(sql`
     UPDATE user_data_exports
-    SET email_status = CASE WHEN email_attempt_count >= ${MAX_EMAIL_ATTEMPTS} THEN 'failed' ELSE 'pending' END,
+    SET email_status = CASE WHEN email_attempt_count >= ${USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS} THEN 'failed' ELSE 'pending' END,
       email_lease_token = NULL,
       email_lease_expires_at = NULL,
       updated_at = now()

@@ -9,10 +9,10 @@ import {
   ENKRYPT_USAGE_WRITE_PATH,
   EXA_USAGE_WRITE_PATH,
   LLM_USAGE_WRITE_PATH,
-  USAGE_WRITE_SOURCE_HEADER,
   USAGE_WRITE_SOURCES,
   type UsageWriteSource,
 } from '@kilocode/usage-contracts';
+import { readUsageWriteSource } from '@/lib/usage-record-admission';
 import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import {
   authorizeInternalApiRequest,
@@ -119,7 +119,7 @@ function log(event: string, fields: Record<string, unknown>): void {
  * refusal names: the source is checked after the token, against the grant the token matched.
  */
 function grantsFor(request: Request, path: UsageRecordPath): readonly RecordGrant[] {
-  const source = request.headers.get(USAGE_WRITE_SOURCE_HEADER);
+  const source = readUsageWriteSource(request);
   const grants = RECORD_GRANTS[path];
   return [
     ...grants.filter(grant => grant.source === source),
@@ -150,7 +150,7 @@ async function authorizeServiceToken(
     return checked.response;
   }
   const { grant } = checked;
-  if (request.headers.get(USAGE_WRITE_SOURCE_HEADER) !== grant.source) {
+  if (readUsageWriteSource(request) !== grant.source) {
     log('usage_record_auth_refused', {
       path,
       status: 403,

@@ -2,6 +2,7 @@
 
 import {
   CLOUDFLARE_CONTAINERS_DEFAULT_ALLOCATION,
+  CLOUDFLARE_CONTAINERS_SETUP_ALLOCATION,
   getSandboxAllocationRequest,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { useComputeRatePresentation } from '@/hooks/useComputeRatePresentation';
@@ -47,7 +48,7 @@ function BuildComputePrice({ organizationId }: { organizationId?: string }) {
   const presentationOf = useComputeRatePresentation(organizationId);
   const price = formatBuildComputePrice(
     presentationOf(getSandboxAllocationRequest(CLOUDFLARE_CONTAINERS_DEFAULT_ALLOCATION)),
-    presentationOf(getSandboxAllocationRequest('cloudflare-containers-standard-4'))
+    presentationOf(getSandboxAllocationRequest(CLOUDFLARE_CONTAINERS_SETUP_ALLOCATION))
   );
   if (!price) return null;
   return (

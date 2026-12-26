@@ -11,6 +11,7 @@ import {
 
 describe('the reasoning effort list', () => {
   it('stays aligned with the canonical app-shared efforts, including xhigh', () => {
+    expect(EFFORTS).toBe(REASONING_EFFORTS);
     expect(EFFORTS).toEqual(REASONING_EFFORTS);
     expect(EFFORTS).toContain('xhigh');
   });

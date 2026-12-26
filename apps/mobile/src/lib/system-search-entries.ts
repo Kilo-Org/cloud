@@ -70,31 +70,27 @@ export type SystemSearchFamily = 'sessions' | 'pullRequests' | 'findings';
  * hydrates only some queries); {@link planSystemSearchUpdate} decides removal
  * from the source scopes the run did observe.
  */
-const HREF_FAMILIES: readonly { prefix: string }[] = [
-  { prefix: SESSION_HREF_PREFIX },
-  { prefix: PULL_REQUEST_HREF_PREFIX },
-  { prefix: FINDING_HREF_PREFIX },
+// A non-empty segment that is never `.` or `..`, so traversal and extra
+// segments cannot pass the allowlist and reach `router.navigate` verbatim.
+const ID_SEGMENT = String.raw`(?!\.\.?(?:[/?#]|$))[^/?#]+`;
+
+const escapeRegExp = (value: string) => value.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
+
+// The canonical prefix and shape tail of each route group, so the allowlist
+// and every other prefix consumer share one source of truth.
+const HREF_FAMILIES: readonly { prefix: string; tail: string }[] = [
+  { prefix: SESSION_HREF_PREFIX, tail: '' },
+  { prefix: PULL_REQUEST_HREF_PREFIX, tail: `(?:/${ID_SEGMENT})*` },
+  { prefix: FINDING_HREF_PREFIX, tail: `/findings/${ID_SEGMENT}` },
 ];
 
 /** The route groups an indexed id is allowed to name. */
 const HREF_PREFIXES = HREF_FAMILIES.map(entry => entry.prefix);
 
-/**
- * The exact shapes the three route groups may take, one segment token at a
- * time: a non-empty segment that is never `.` or `..`, so an id carrying a
- * traversal segment or an extra one cannot pass the allowlist and be handed to
- * `router.navigate` verbatim. `agent-chat` is one segment; `pr-review` nests
- * for GitLab project paths; a finding is `<scope>/findings/<id>`.
- */
-const ID_SEGMENT = String.raw`(?!\.\.?(?:[/?#]|$))[^/?#]+`;
-
-const ROUTE_ID_PATTERNS: readonly RegExp[] = [
-  new RegExp(String.raw`^/\(app\)/agent-chat/${ID_SEGMENT}(?:\?[^#]*)?$`),
-  new RegExp(String.raw`^/\(app\)/pr-review/${ID_SEGMENT}(?:/${ID_SEGMENT})*(?:\?[^#]*)?$`),
-  new RegExp(
-    String.raw`^/\(app\)/security-agent/${ID_SEGMENT}/findings/${ID_SEGMENT}(?:\?[^#]*)?$`
-  ),
-];
+const ROUTE_ID_PATTERNS = HREF_FAMILIES.map(
+  ({ prefix, tail }) =>
+    new RegExp(String.raw`^${escapeRegExp(prefix)}${ID_SEGMENT}${tail}(?:\?[^#]*)?$`)
+);
 
 type DocumentContent = {
   id: string;

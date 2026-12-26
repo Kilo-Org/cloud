@@ -15,6 +15,7 @@ private val mainHandler = Handler(Looper.getMainLooper())
  * output, and drops itself without firing when the app is on screen.
  */
 internal object IdleNotifications {
+  private val lock = Any()
   private val watches = HashMap<String, Watch>()
 
   fun watch(
@@ -26,24 +27,42 @@ internal object IdleNotifications {
     body: String?,
     onFinished: () -> Unit,
   ) {
-    mainHandler.post {
+    val watch = Watch(context, shellId, quietMs, activity, title, body, onFinished, ::finish)
+
+    synchronized(lock) {
       watches.remove(shellId)?.stop()
-      watches[shellId] = Watch(context, shellId, quietMs, activity, title, body, onFinished, ::finish)
-        .also { it.start() }
+      watches[shellId] = watch
+      watch.start()
     }
   }
 
+  fun cancel(shellId: String): Boolean {
+    return synchronized(lock) {
+      val watch = watches.remove(shellId)
+      if (watch == null) {
+        false
+      } else {
+        watch.stop()
+        true
+      }
+    }
+  }
+
+  fun isArmed(shellId: String): Boolean = synchronized(lock) { watches.containsKey(shellId) }
+
   fun release(shellId: String) {
-    mainHandler.post { watches.remove(shellId)?.stop() }
+    cancel(shellId)
   }
 
   private fun finish(watch: Watch) {
-    if (watches[watch.shellId] !== watch) {
-      return
-    }
+    synchronized(lock) {
+      if (watches[watch.shellId] !== watch) {
+        return
+      }
 
-    watches.remove(watch.shellId)
-    watch.stop()
+      watches.remove(watch.shellId)
+      watch.stop()
+    }
 
     if (isAppForeground()) {
       return

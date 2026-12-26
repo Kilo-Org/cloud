@@ -104,6 +104,22 @@ export function notifyWhenIdle(
   return ReactNativeSsh.notifyWhenIdle(shellId, quietMs, texts.title, texts.body ?? null);
 }
 
+/**
+ * Removes the shell's idle watch if one is armed, returning whether a watch was
+ * present. Older native builds without this binding report `false`.
+ */
+export function cancelIdleNotify(shellId: string): boolean {
+  return ReactNativeSsh.cancelIdleNotify?.(shellId) ?? false;
+}
+
+/**
+ * Whether the shell currently has a live idle watch. Older native builds
+ * without this binding report `false`.
+ */
+export function isIdleNotifyArmed(shellId: string): boolean {
+  return ReactNativeSsh.isIdleNotifyArmed?.(shellId) ?? false;
+}
+
 /** Reads an OpenSSH or PEM private key without contacting a server. */
 export function parsePrivateKey(pem: string, passphrase?: string): ParsedKey {
   try {

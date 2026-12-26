@@ -31,6 +31,7 @@ const mobilePathFragments = [
   // alternative above, so dropping the root-workflow family would go unnoticed.
   /\.github\/workflows\/ci\\?\.yml/,
   /stacked-ci\\?\.test\\?\.mjs/,
+  /scripts\/ci\/resolve-base-sha\\?\.mjs/,
   /scripts\/ci\/trpc-program-probe\\?\.mjs/,
   /scripts\/ci\/trpc-program-probe\\?\.test\\?\.mjs/,
   /scripts\/trpc-declaration-key\\?\.mjs/,
@@ -125,8 +126,9 @@ function validateCheck(workflow, jobName) {
 function validateMobileDetect(mobile) {
   const detect = mobile.jobs['mobile-changes'].steps.find(item => item.id === 'detect');
   assert.deepEqual(detect.env, {
-    PR_OR_GROUP_BASE_SHA:
-      '${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}',
+    PR_BASE_SHA: '${{ github.event.pull_request.base.sha }}',
+    MERGE_GROUP_BASE_SHA: '${{ github.event.merge_group.base_sha }}',
+    MERGE_GROUP_BASE_REF: '${{ github.event.merge_group.base_ref }}',
     PUSH_BEFORE_SHA: '${{ github.event.before }}',
     MAIN_REUSED: '${{ steps.main_reuse.outputs.reused }}',
   });
@@ -281,6 +283,11 @@ function runDetect(
   files,
   {
     base = 'resolved',
+    eventName = 'pull_request',
+    resolvedBase = '',
+    mergeGroupBaseSha = 'fixture',
+    eventBaseSha = '',
+    eventFiles = '',
     mainReused = 'false',
     selection = '{"full":false,"packages":[],"test_only_packages":[]}',
     projection = '{"full":false,"packages":[],"test_only_packages":[]}',
@@ -299,11 +306,24 @@ function runDetect(
         '#!/bin/sh',
         'case "$1" in',
         '  rev-parse)',
-        '    [ "$2" = "--verify" ] && [ "$DETECT_BASE" = "absent" ] && exit 1',
+        '    if [ "$2" = "--verify" ]; then',
+        '      [ "$DETECT_BASE" = "absent" ] && exit 1',
+        '      [ "$3" = "^{commit}" ] && exit 1',
+        '      exit 0',
+        '    fi',
+        '    if [ "$2" = "HEAD^1" ]; then',
+        '      printf \'%s\\n\' "${DETECT_PR_BASE:-prbase}"',
+        '    elif [ -n "$DETECT_RESOLVED_BASE" ]; then',
+        '      printf \'%s\\n\' "$DETECT_RESOLVED_BASE"',
+        '    fi',
         '    exit 0',
         '    ;;',
         '  diff)',
-        `    [ -n "$DETECT_FILES" ] && printf '%s\\n' "$DETECT_FILES"`,
+        '    if [ -n "$DETECT_EVENT_BASE" ] && [ "$5" = "$DETECT_EVENT_BASE" ] && [ -n "$DETECT_EVENT_FILES" ]; then',
+        '      printf \'%s\\n\' "$DETECT_EVENT_FILES"',
+        '    elif [ -n "$DETECT_FILES" ]; then',
+        '      printf \'%s\\n\' "$DETECT_FILES"',
+        '    fi',
         '    exit 0',
         '    ;;',
         'esac',
@@ -319,6 +339,10 @@ function runDetect(
       [
         '#!/bin/sh',
         'printf \'%s\\n\' "$*" >> "$DETECT_CALLS"',
+        'if [ "$1" = "scripts/ci/resolve-base-sha.mjs" ]; then',
+        '  printf \'%s\\n\' "$DETECT_RESOLVED_BASE"',
+        '  exit 0',
+        'fi',
         'case " $* " in',
         '  *" --omit-reader-edge apps/mobile:packages/trpc "*)',
         '    [ "$DETECT_PROJECTION_ERROR" = "true" ] && exit 1',
@@ -350,10 +374,15 @@ function runDetect(
       env: {
         ...process.env,
         ...stepEnv,
+        GITHUB_EVENT_NAME: eventName,
+        MERGE_GROUP_BASE_SHA: mergeGroupBaseSha,
         PATH: `${bin}:${process.env.PATH}`,
         GITHUB_OUTPUT: output,
         DETECT_BASE: base,
         DETECT_FILES: files.join('\n'),
+        DETECT_RESOLVED_BASE: resolvedBase,
+        DETECT_EVENT_BASE: eventBaseSha,
+        DETECT_EVENT_FILES: eventFiles,
         MAIN_REUSED: mainReused,
         DETECT_SELECTION: selection,
         DETECT_PROJECTION: projection,
@@ -432,6 +461,7 @@ function runDetectInRepo(baseFiles, change, { failDiff = false } = {}) {
       env: {
         ...process.env,
         ...stepEnv,
+        GITHUB_EVENT_NAME: 'pull_request',
         PATH: `${bin}:${process.env.PATH}`,
         GITHUB_OUTPUT: output,
       },
@@ -542,6 +572,46 @@ test('mobile change detection runs the suite when the base commit is unknown', (
   });
 });
 
+test('mobile change detection diffs a merge group from the resolved cumulative base', () => {
+  const main = 'a'.repeat(40);
+  const eventBase = 'b'.repeat(40);
+  const calls = [];
+  const output = runDetect(['apps/mobile/src/index.ts'], {
+    eventName: 'merge_group',
+    resolvedBase: main,
+    mergeGroupBaseSha: eventBase,
+    eventBaseSha: eventBase,
+    eventFiles: ['README.md'],
+    calls,
+  });
+  assert.deepEqual(output, {
+    mobile: 'true',
+    lint_only: 'false',
+    catalogs: 'false',
+    trpc_only: 'false',
+    base: main,
+  });
+  assert.ok(calls.includes('scripts/ci/resolve-base-sha.mjs'));
+});
+
+test('mobile change detection runs the suite when a merge group base is unresolved', () => {
+  const eventBase = 'b'.repeat(40);
+  const output = runDetect(['README.md'], {
+    eventName: 'merge_group',
+    resolvedBase: '',
+    mergeGroupBaseSha: eventBase,
+    eventBaseSha: eventBase,
+    eventFiles: ['README.md'],
+  });
+  assert.deepEqual(output, {
+    mobile: 'true',
+    lint_only: 'false',
+    catalogs: 'false',
+    trpc_only: 'false',
+    base: '',
+  });
+});
+
 // Rename detection reports only the destination, so a move out of an app path
 // into tools/oxlint would list one path, read as lint-only, and stand the
 // shards and the typecheck down after an app source file was removed. The step
@@ -615,6 +685,7 @@ test('mobile change detection fails closed when the diff command fails', () => {
 
 test('gate implementation paths force the full mobile suite', () => {
   const protectedPaths = [
+    'scripts/ci/resolve-base-sha.mjs',
     'scripts/ci/trpc-program-probe.mjs',
     'scripts/ci/trpc-program-probe.test.mjs',
     'scripts/trpc-declaration-key.mjs',
@@ -722,7 +793,12 @@ test('a services change that reaches the app only through tRPC still runs the ca
     execFileSync('bash', ['-e', '-o', 'pipefail', '-c', detect.run], {
       cwd: repo,
       encoding: 'utf8',
-      env: { ...process.env, ...stepEnv, GITHUB_OUTPUT: output },
+      env: {
+        ...process.env,
+        ...stepEnv,
+        GITHUB_EVENT_NAME: 'pull_request',
+        GITHUB_OUTPUT: output,
+      },
     });
     const detected = readDetectOutput(output);
     assert.match(detected.base, /^[0-9a-f]{40}$/);

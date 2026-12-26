@@ -27,10 +27,11 @@ export const nonErrorReceivers = [
   shape.data.message,
 ];
 export const safeParseResult = schema.safeParse(error).data?.message;
+const parsedError = schema.safeParse(error);
+export const storedSafeParseResult = parsedError.data?.message;
 export const unrelatedErrorFields = [
   error.data?.toString,
   error.shape?.data,
-  error.shape?.data?.code,
   error.responseBody,
   statusCode,
 ];
@@ -40,4 +41,16 @@ export function writes(error: { data?: { code?: string; message?: string; count?
   error.data.code = 'MUTATED';
   delete error.data.message;
   error.data.count = (error.data.count ?? 0) + 1;
+  delete error?.data?.message;
+  error.data.count!++;
+  error.data.code! = 'MUTATED';
+  (error.data.code as string) = 'MUTATED';
+  ({ message: error.data.message } = { message: 'MUTATED' });
+  [error.data.message] = ['MUTATED'];
+  for (error.data.message of ['MUTATED']) {
+    // write target
+  }
+  for ({ message: error.data.message } of [{ message: 'MUTATED' }]) {
+    // write target
+  }
 }

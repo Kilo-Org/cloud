@@ -67,7 +67,7 @@ test('reports flat tRPC error data field reads', async () => {
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 13);
+  assert.equal(expected.length, 15);
   assert.equal(exitCode, 1);
 });
 

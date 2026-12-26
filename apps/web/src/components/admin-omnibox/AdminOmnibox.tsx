@@ -48,13 +48,9 @@ function extractOrganizationId(pathname: string): string | null {
 export function AdminOmnibox() {
   const [open, setOpen] = useState(false);
   const viewer = useBrowserViewer();
-  const { data: user } = useUser();
-
-  const isAuthenticated = viewer.status === 'authenticated';
-  const isAdmin = viewer.isAdmin || user?.is_admin === true;
 
   // Only render for authenticated admins
-  if (!isAuthenticated || !isAdmin) {
+  if (viewer.status !== 'authenticated' || !viewer.isAdmin) {
     return null;
   }
 

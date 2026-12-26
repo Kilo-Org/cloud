@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useRef } from 'react';
 import { skipToken, useMutation, useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
+import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
 import type { PreviewTarget } from '@cloud-agent-shared/preview-target';
 
 export function usePreviewServices(target: PreviewTarget, organizationId: string | undefined) {
@@ -35,10 +36,7 @@ const PREVIEW_OPTIONS_RETRY_ATTEMPTS = 2;
  * (UNAUTHORIZED, FORBIDDEN) is terminal for the target and stays unretried.
  */
 function isRetryablePreviewError(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) return false;
-  const data = 'data' in error ? error.data : undefined;
-  const code = typeof data === 'object' && data !== null && 'code' in data ? data.code : undefined;
-  return code === 'SERVICE_UNAVAILABLE';
+  return readCloudAgentErrorFields(error).code === 'SERVICE_UNAVAILABLE';
 }
 
 /**

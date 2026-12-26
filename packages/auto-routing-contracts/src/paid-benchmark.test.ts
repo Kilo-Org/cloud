@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_AUTO_ROUTER,
   PaidBenchmarkAdminCaseSchema,
+  PaidBenchmarkAdminListQuerySchema,
   PaidBenchmarkAdminRequestSchema,
   PaidBenchmarkAdminRequestStatusSchema,
   PaidBenchmarkCaseStatusSchema,
@@ -146,5 +148,40 @@ describe('paid benchmark canonical case variants', () => {
     expect(PaidBenchmarkAdminCaseSchema.safeParse({ ...adminCase, variant: null }).success).toBe(
       true
     );
+  });
+});
+
+describe('paid benchmark admin list query contract', () => {
+  it('defaults router and statuses when omitted', () => {
+    expect(PaidBenchmarkAdminListQuerySchema.parse({})).toEqual({
+      router: DEFAULT_AUTO_ROUTER,
+      status: [],
+    });
+  });
+
+  it('trims comma-separated statuses and rejects whitespace-only and unknown values', () => {
+    expect(
+      PaidBenchmarkAdminListQuerySchema.parse({ status: ' active , paused ,,' }).status
+    ).toEqual(['active', 'paused']);
+    expect(PaidBenchmarkAdminListQuerySchema.parse({ status: ' , ' }).status).toEqual([]);
+    expect(PaidBenchmarkAdminListQuerySchema.safeParse({ status: 'active,unknown' }).success).toBe(
+      false
+    );
+  });
+
+  it('rejects empty cursor strings', () => {
+    expect(PaidBenchmarkAdminListQuerySchema.safeParse({ cursor: '' }).success).toBe(false);
+    expect(PaidBenchmarkAdminListQuerySchema.parse({ cursor: 'next' }).cursor).toBe('next');
+  });
+
+  it('coerces limit and enforces bounds', () => {
+    expect(PaidBenchmarkAdminListQuerySchema.parse({ limit: '25' }).limit).toBe(25);
+    expect(PaidBenchmarkAdminListQuerySchema.safeParse({ limit: '0' }).success).toBe(false);
+    expect(PaidBenchmarkAdminListQuerySchema.safeParse({ limit: '101' }).success).toBe(false);
+    expect(PaidBenchmarkAdminListQuerySchema.safeParse({ limit: '2.5' }).success).toBe(false);
+  });
+
+  it('rejects invalid routers', () => {
+    expect(PaidBenchmarkAdminListQuerySchema.safeParse({ router: 'unknown' }).success).toBe(false);
   });
 });

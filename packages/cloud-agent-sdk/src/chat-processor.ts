@@ -2,6 +2,7 @@ import {
   normalizeMissingPartText,
   normalizeMissingPatchFiles,
   normalizeToolPartState,
+  shouldEmitToolAttachment,
   stripPartContentIfFile,
   toolPartAttachments,
 } from './part-utils';
@@ -199,8 +200,7 @@ function emitToolAttachmentsBeforeStrip(
   // Reads the state defensively: an un-normalized part can carry no usable
   // `state` at all, and the emitter must not throw on one.
   for (const attachment of toolPartAttachments(part)) {
-    const isImage = attachment.mime.startsWith('image/');
-    if (!isImage && part.tool !== 'send_file') continue;
+    if (!shouldEmitToolAttachment(part.tool, attachment.mime)) continue;
     if (attachment.url === '') continue;
     try {
       onToolAttachment(part.id, {

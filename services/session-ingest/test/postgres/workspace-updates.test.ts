@@ -176,7 +176,7 @@ describe('workspace update access boundaries', () => {
     expect((await notify(parentOrganizationId)).status).toBe(404);
     expect(notifyWorkspaceUpdates).not.toHaveBeenCalled();
     expect((await notify(organizationId)).status).toBe(200);
-    expect(notifyWorkspaceUpdates).toHaveBeenCalledWith([worktreeId]);
+    expect(notifyWorkspaceUpdates).toHaveBeenCalledWith([worktreeId], organizationId);
     await client.db.execute(sql`DELETE FROM pg_temp.organization_memberships`);
     notifyWorkspaceUpdates.mockClear();
     expect((await notify(organizationId)).status).toBe(404);

@@ -8,7 +8,7 @@ import {
   platform_integrations,
   platform_oauth_credentials,
 } from '@kilocode/db/schema';
-import { and, eq, exists, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, eq, exists, isNotNull, isNull, lte, or, sql, type SQL } from 'drizzle-orm';
 import {
   GITLAB_FORGE_GRANT_METADATA_KEY,
   hasGitLabForgeGrantKey,
@@ -79,7 +79,8 @@ function forgeGrantState(metadata: unknown): 'absent' | 'tombstone' | 'live' | '
 function liveGitLabIntegrationCondition(
   db: WorkerDb,
   integrationId: string,
-  actor: GitLabCredentialActor
+  actor: GitLabCredentialActor,
+  extraConditions: SQL[] = []
 ) {
   const ownerCondition =
     actor.orgId !== undefined
@@ -106,7 +107,8 @@ function liveGitLabIntegrationCondition(
           eq(platform_integrations.integration_status, 'active'),
           isNull(platform_integrations.suspended_at),
           isNull(platform_integrations.auth_invalid_at),
-          ownerCondition
+          ownerCondition,
+          ...extraConditions
         )
       )
   );
@@ -306,8 +308,28 @@ export function buildGitLabAccessTokenFenceConditions(db: WorkerDb, fence: GitLa
     }
   }
   if (!workflow && !unenrolled && !enrollment) {
+    const forgeGrant = fence.projectExactForgeGrant;
+    const integrationConditions: SQL[] = [];
+    if (forgeGrant) {
+      const metadata = platform_integrations.metadata;
+      integrationConditions.push(
+        forgeGrant.providerAccountId === null
+          ? isNull(platform_integrations.platform_account_id)
+          : eq(platform_integrations.platform_account_id, forgeGrant.providerAccountId)
+      );
+      if (forgeGrant.binding === null) {
+        integrationConditions.push(
+          sql`NOT (COALESCE(${metadata}, '{}'::jsonb) ? ${GITLAB_FORGE_GRANT_METADATA_KEY})`
+        );
+      } else {
+        const grantMetadata = sql`${metadata}->${GITLAB_FORGE_GRANT_METADATA_KEY}::text`;
+        integrationConditions.push(
+          sql<boolean>`${grantMetadata} = ${JSON.stringify(forgeGrant.binding)}::jsonb`
+        );
+      }
+    }
     conditions.push(
-      liveGitLabIntegrationCondition(db, fence.integrationId, fence.actor),
+      liveGitLabIntegrationCondition(db, fence.integrationId, fence.actor, integrationConditions),
       liveUserCondition(db, fence.actor.userId)
     );
     if (fence.actor.orgId !== undefined) {

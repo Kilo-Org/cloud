@@ -1,6 +1,12 @@
 import 'server-only';
 
+import { createHash } from 'crypto';
+import { waitUntil } from '@vercel/functions';
+import { z } from 'zod';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
+import { getDeferredRedisClient, getReplicaReadRedisClient } from '@kilocode/web-shared/lib/redis';
+import { posthogFeatureFlagRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 
 import { captureException, startSpan } from '@sentry/nextjs';
 
@@ -28,6 +34,13 @@ const FLAG_CACHE_TTL_MS = 30_000;
  * caller deadline.
  */
 const FLAG_READ_TIMEOUT_MS = 1_000;
+
+/**
+ * Upper bound on one shared Redis L2 read, including credential acquisition, so
+ * a stalled Redis or STS read leaves most of `FLAG_READ_TIMEOUT_MS` for the
+ * PostHog fallback.
+ */
+const FLAG_L2_READ_TIMEOUT_MS = 200;
 
 /**
  * Window a second consecutive miss of the same key opens. Reads of that key
@@ -69,11 +82,16 @@ type FlagAnswer = { read: 'value'; value: FlagValue } | { read: 'payload'; paylo
 /** One read attempt, settled: either the SDK's answer or the reason there is none. */
 type FlagReadResult = { ok: true; answer: FlagAnswer } | { ok: false; error: unknown };
 
+/** One settled read with the time its answer was resolved, for the L1 and L2 entries. */
+type FlagReadSettled =
+  | { ok: true; answer: FlagAnswer; readAt: number }
+  | { ok: false; error: unknown };
+
 /** One key's cache state. A key is in exactly one of these states. */
 type FlagCacheEntry =
   | { kind: 'fresh'; answer: FlagAnswer; readAt: number }
   | { kind: 'failed'; retryAfterMs: number; misses: number }
-  | { kind: 'reading'; result: Promise<FlagReadResult> };
+  | { kind: 'reading'; result: Promise<FlagReadSettled> };
 
 /** Sentinel for the deadline race; a symbol cannot collide with a flag value. */
 const READ_TIMED_OUT = Symbol('flag-read-timed-out');
@@ -147,6 +165,148 @@ function cacheKey({ flagName, distinctId, personProperties, read }: FlagRead): s
   return `${flagName}\u0000${distinctId}\u0000${read}\u0000${properties}`;
 }
 
+/**
+ * Shared L2 answer stored as JSON. `posthog-node` resolves `undefined` for both
+ * a flag with no value and a swallowed transport or HTTP 5xx error, so an
+ * undefined answer (`value: undefined` or `payload: undefined`, an unavailable
+ * payload) is never stored in L2; an evaluated `false` and `payload: null` are.
+ * The version and shape reject any entry this deployment did not write.
+ */
+const StoredFlagAnswerSchema = z.discriminatedUnion('read', [
+  z.object({
+    read: z.literal('value'),
+    value: z.union([z.string(), z.boolean()]),
+  }),
+  z.object({
+    read: z.literal('payload'),
+    payload: z.json(),
+  }),
+]);
+
+const StoredFlagSchema = z.object({
+  v: z.literal(1),
+  readAt: z.number().int().nonnegative(),
+  answer: StoredFlagAnswerSchema,
+});
+
+/**
+ * The key hashes the canonical cache key so no distinct id or person property
+ * ever appears in Redis, even though the L1 map is keyed in memory.
+ */
+function flagRedisKey(key: string): string {
+  return posthogFeatureFlagRedisKey(createHash('sha256').update(key).digest('hex'));
+}
+
+/**
+ * Reads one fresh answer from the shared Redis L2 cache. Any miss, malformed
+ * entry, expired timestamp or Redis failure returns undefined so the caller
+ * reads PostHog; Redis errors are never reported. Without a configured Redis
+ * URL this returns before reading any credential.
+ */
+async function readCachedFlag(
+  key: string
+): Promise<{ answer: FlagAnswer; readAt: number } | undefined> {
+  if (!getEnvVariable('UPSTASH_REDIS_REST_URL') && !getEnvVariable('KV_REST_API_URL')) {
+    return undefined;
+  }
+
+  const lookup = (async (): Promise<{ answer: FlagAnswer; readAt: number } | undefined> => {
+    const redis = await getReplicaReadRedisClient();
+    const raw = await redis.get<string>(flagRedisKey(key));
+    if (typeof raw !== 'string') return undefined;
+
+    let decoded: unknown;
+    try {
+      decoded = JSON.parse(raw);
+    } catch {
+      return undefined;
+    }
+    const parsed = StoredFlagSchema.safeParse(decoded);
+    if (!parsed.success) return undefined;
+
+    const { readAt, answer } = parsed.data;
+    const now = Date.now();
+    if (readAt > now || now - readAt >= FLAG_CACHE_TTL_MS) return undefined;
+    return {
+      readAt,
+      answer:
+        answer.read === 'value'
+          ? { read: 'value', value: answer.value }
+          : { read: 'payload', payload: answer.payload },
+    };
+  })().catch(() => undefined);
+
+  const deadline = Promise.withResolvers<undefined>();
+  const timer = setTimeout(() => deadline.resolve(undefined), FLAG_L2_READ_TIMEOUT_MS);
+  try {
+    return await Promise.race([lookup, deadline.promise]);
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Whether one PostHog answer may enter the shared L2 cache. `undefined` is what
+ * `posthog-node` returns when a read fails inside the SDK, so caching it would
+ * broadcast one instance's transient failure to the fleet.
+ */
+function isCacheableInL2(answer: FlagAnswer): boolean {
+  return answer.read === 'value' ? answer.value !== undefined : answer.payload !== undefined;
+}
+
+/**
+ * Writes one successful PostHog answer to the shared Redis L2 cache after the
+ * response. Only the deferred client is used, so a slow write never delays the
+ * caller, and every failure is swallowed.
+ */
+function writeCachedFlag(key: string, answer: FlagAnswer, readAt: number): void {
+  if (!getEnvVariable('UPSTASH_REDIS_REST_URL') && !getEnvVariable('KV_REST_API_URL')) {
+    return;
+  }
+  const parsed = StoredFlagSchema.safeParse({ v: 1, readAt, answer });
+  if (!parsed.success) return;
+  try {
+    const serialized = JSON.stringify(parsed.data);
+    const ex = Math.ceil(FLAG_CACHE_TTL_MS / 1000);
+    const write = getDeferredRedisClient()
+      .then(redis => redis.set(flagRedisKey(key), serialized, { ex }))
+      .catch(() => undefined);
+    try {
+      waitUntil(write);
+    } catch {
+      // `waitUntil` throws outside a Vercel request scope; the write still runs.
+    }
+  } catch {
+    // Serialization or client setup failures never affect the flag read.
+  }
+}
+
+/**
+ * Resolves one miss through the shared Redis L2 cache before PostHog. Runs
+ * inside the single-flight reading entry, so concurrent misses share one L2
+ * read and at most one PostHog read. A successful PostHog read is written to
+ * L2; a failure is never cached there.
+ */
+async function resolveFlagRead(meta: FlagRead, key: string): Promise<FlagReadSettled> {
+  const startedAt = Date.now();
+  const cached = await readCachedFlag(key);
+  if (cached) {
+    return { ok: true, answer: cached.answer, readAt: cached.readAt };
+  }
+
+  const remainingBudgetMs = Math.max(1, FLAG_READ_TIMEOUT_MS - (Date.now() - startedAt));
+  const settled = await readFromPostHog(meta, remainingBudgetMs);
+  if (!settled.ok) return settled;
+
+  const readAt = Date.now();
+  if (isCacheableInL2(settled.answer)) {
+    writeCachedFlag(key, settled.answer, readAt);
+  }
+  return { ok: true, answer: settled.answer, readAt };
+}
+
 /** Store an entry as the most recently used key, keeping the map under its cap. */
 function storeEntry(key: string, entry: FlagCacheEntry): void {
   flagCache.delete(key);
@@ -169,22 +329,20 @@ function storeEntry(key: string, entry: FlagCacheEntry): void {
 }
 
 /**
- * One PostHog read, bounded by `FLAG_READ_TIMEOUT_MS`. Never rejects: a deadline
- * or a thrown error becomes `{ ok: false }` so the entry can record it once.
+ * One PostHog read, bounded by `timeoutMs` (the remainder of `FLAG_READ_TIMEOUT_MS`
+ * after any L2 lookup). Never rejects: a deadline or a thrown error becomes
+ * `{ ok: false }` so the entry can record it once.
  *
  * The SDK accepts no signal, so a read that outlives the deadline keeps running;
  * the shared client's `featureFlagsRequestTimeoutMs` releases its request one
  * second later, and its answer is dropped here.
  */
-async function readFromPostHog({
-  flagName,
-  distinctId,
-  personProperties,
-  read,
-  op,
-}: FlagRead): Promise<FlagReadResult> {
+async function readFromPostHog(
+  { flagName, distinctId, personProperties, read, op }: FlagRead,
+  timeoutMs: number
+): Promise<FlagReadResult> {
   const deadline = Promise.withResolvers<typeof READ_TIMED_OUT>();
-  const timer = setTimeout(deadline.resolve, FLAG_READ_TIMEOUT_MS, READ_TIMED_OUT);
+  const timer = setTimeout(deadline.resolve, timeoutMs, READ_TIMED_OUT);
 
   try {
     const answer = await Promise.race([
@@ -205,7 +363,7 @@ async function readFromPostHog({
     if (answer === READ_TIMED_OUT) {
       return {
         ok: false,
-        error: new Error(`PostHog flag read did not answer within ${FLAG_READ_TIMEOUT_MS}ms`),
+        error: new Error(`PostHog flag read did not answer within ${timeoutMs}ms`),
       };
     }
     return { ok: true, answer };
@@ -248,12 +406,12 @@ async function readFlag(meta: FlagRead): Promise<FlagAnswer | undefined> {
     return result.ok ? result.answer : undefined;
   }
 
-  const result = readFromPostHog(meta);
+  const result = resolveFlagRead(meta, key);
   storeEntry(key, { kind: 'reading', result });
   const settled = await result;
 
   if (settled.ok) {
-    storeEntry(key, { kind: 'fresh', answer: settled.answer, readAt: Date.now() });
+    storeEntry(key, { kind: 'fresh', answer: settled.answer, readAt: settled.readAt });
     return settled.answer;
   }
 

@@ -20,7 +20,7 @@ import {
   security_analysis_queue as queue,
   security_findings as findings,
 } from '@kilocode/db/schema';
-import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
+import { organizationWorkflowGitHubConnectionSql, unblockedAccountSql } from '@kilocode/db';
 import {
   type AutomationRuntimeAdmissionSchema,
   INTERNAL_BOT_ORGANIZATION_ROLES,
@@ -98,8 +98,7 @@ export function defaultOrganizationPrincipalQuery(organizationId: string) {
       and(
         eq(organization_memberships.organization_id, organizationId),
         inArray(organization_memberships.role, INTERNAL_BOT_ORGANIZATION_ROLES),
-        isNull(kilocode_users.blocked_at),
-        isNull(kilocode_users.blocked_reason)
+        unblockedAccountSql()
       )
     )
     .orderBy(
@@ -168,8 +167,7 @@ export async function activeFinding(
                 sql`EXISTS (
                   SELECT 1 FROM ${kilocode_users}
                   WHERE ${kilocode_users.id} = ${runtime.source.subject}
-                    AND ${kilocode_users.blocked_at} IS NULL
-                    AND ${kilocode_users.blocked_reason} IS NULL
+                    AND ${unblockedAccountSql()}
                 )`
               )
             : sql`${runtime.source.subject} = (${defaultOrganizationPrincipalQuery(input.org)})`,
@@ -326,8 +324,7 @@ export async function activeReview(
                 sql`EXISTS (
                   SELECT 1 FROM ${kilocode_users}
                   WHERE ${kilocode_users.id} = ${runtime.source.subject}
-                    AND ${kilocode_users.blocked_at} IS NULL
-                    AND ${kilocode_users.blocked_reason} IS NULL
+                    AND ${unblockedAccountSql()}
                 )`
               )
             : and(
@@ -337,8 +334,7 @@ export async function activeReview(
                     ON ${kilocode_users.id} = ${organization_memberships.kilo_user_id}
                   WHERE ${organization_memberships.organization_id} = ${input.org}
                     AND ${organization_memberships.kilo_user_id} = ${runtime.source.subject}
-                    AND ${kilocode_users.blocked_at} IS NULL
-                    AND ${kilocode_users.blocked_reason} IS NULL
+                    AND ${unblockedAccountSql()}
                 )`,
                 sql`(${agent_configs.runtime_state} -> 'uts_work_grant_authorizers' ->> (${root}) IS NULL
                   OR ${agent_configs.runtime_state} -> 'uts_work_grant_authorizers' ->> (${root}) = ${runtime.source.subject})`

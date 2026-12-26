@@ -828,6 +828,7 @@ describe('linkStackedPullRequestsFromWebhook', () => {
       baseRef: 'feature/parent',
     });
 
+    mockGenerateInstallationToken.mockClear();
     const { fetchImpl, calls } = fetchSequence([]);
 
     await linkStackedPullRequestsFromWebhook({
@@ -842,6 +843,7 @@ describe('linkStackedPullRequestsFromWebhook', () => {
     // The cached position/size already says the parent is not the top, so no
     // request (and no repeated 422) is made for a sibling fork.
     expect(calls).toHaveLength(0);
+    expect(mockGenerateInstallationToken).not.toHaveBeenCalled();
   });
 
   it('skips an already linked child regardless of stale parent metadata', async () => {
@@ -880,6 +882,7 @@ describe('linkStackedPullRequestsFromWebhook', () => {
       stackSize: 2,
     });
 
+    mockGenerateInstallationToken.mockClear();
     const { fetchImpl, calls } = fetchSequence([]);
 
     await linkStackedPullRequestsFromWebhook({
@@ -892,6 +895,7 @@ describe('linkStackedPullRequestsFromWebhook', () => {
     });
 
     expect(calls).toHaveLength(0);
+    expect(mockGenerateInstallationToken).not.toHaveBeenCalled();
   });
 
   it('requires the parent session link to be verified', async () => {
@@ -927,6 +931,7 @@ describe('linkStackedPullRequestsFromWebhook', () => {
       baseRef: 'feature/parent',
     });
 
+    mockGenerateInstallationToken.mockClear();
     const { fetchImpl, calls } = fetchSequence([]);
 
     await linkStackedPullRequestsFromWebhook({
@@ -939,6 +944,7 @@ describe('linkStackedPullRequestsFromWebhook', () => {
     });
 
     expect(calls).toHaveLength(0);
+    expect(mockGenerateInstallationToken).not.toHaveBeenCalled();
   });
 
   it('does not link across owners even when the worktree ids and branches match', async () => {
@@ -1151,6 +1157,34 @@ describe('linkStackedPullRequestsFromWebhook', () => {
     expect(mockGenerateInstallationToken).not.toHaveBeenCalled();
   });
 
+  it('does not mint an installation token when no parent or child worktree exists', async () => {
+    const worktree = unique('wt-single');
+    await seedWorktree({ worktreeId: worktree, userId: OWNER.userId });
+    await seedSession({
+      sessionId: unique('ses-single'),
+      worktreeId: worktree,
+      userId: OWNER.userId,
+      prNumber: 1851,
+      branch: 'feature/single',
+    });
+    await seedCache({ userId: OWNER.userId, prNumber: 1851, branch: 'feature/single' });
+
+    mockGenerateInstallationToken.mockClear();
+    const { fetchImpl, calls } = fetchSequence([]);
+
+    await linkStackedPullRequestsFromWebhook({
+      payload: makePayload({ prNumber: 1851, headRef: 'feature/single' }),
+      owner: OWNER,
+      installationId: '98765',
+      appType: 'standard',
+      fetchImpl,
+      sleep: async () => {},
+    });
+
+    expect(calls).toHaveLength(0);
+    expect(mockGenerateInstallationToken).not.toHaveBeenCalled();
+  });
+
   it('links the child when the parent PR becomes verified after the child exists', async () => {
     const parentWorktree = unique('wt-parent');
     const childWorktree = unique('wt-child');
@@ -1275,16 +1309,36 @@ describe('linkStackedPullRequestsFromWebhook', () => {
 
   it('logs an installation-token IP allow-list denial without reporting it as an error', async () => {
     jest.clearAllMocks();
-    const worktree = unique('wt-ip-denied');
-    await seedWorktree({ worktreeId: worktree, userId: OWNER.userId });
+    const parentWorktree = unique('wt-parent-ip-denied');
+    const childWorktree = unique('wt-child-ip-denied');
+    await seedWorktree({ worktreeId: parentWorktree, userId: OWNER.userId });
+    await seedWorktree({
+      worktreeId: childWorktree,
+      userId: OWNER.userId,
+      parentWorktreeId: parentWorktree,
+      baseBranch: 'feature/ip-denied',
+    });
     await seedSession({
-      sessionId: unique('ses-ip-denied'),
-      worktreeId: worktree,
+      sessionId: unique('ses-parent-ip-denied'),
+      worktreeId: parentWorktree,
       userId: OWNER.userId,
       prNumber: 2201,
       branch: 'feature/ip-denied',
     });
+    await seedSession({
+      sessionId: unique('ses-child-ip-denied'),
+      worktreeId: childWorktree,
+      userId: OWNER.userId,
+      prNumber: 2202,
+      branch: 'feature/ip-denied-child',
+    });
     await seedCache({ userId: OWNER.userId, prNumber: 2201, branch: 'feature/ip-denied' });
+    await seedCache({
+      userId: OWNER.userId,
+      prNumber: 2202,
+      branch: 'feature/ip-denied-child',
+      baseRef: 'feature/ip-denied',
+    });
 
     const denial = Object.assign(
       new Error(
@@ -1297,7 +1351,11 @@ describe('linkStackedPullRequestsFromWebhook', () => {
     const { fetchImpl, calls } = fetchSequence([]);
 
     await linkStackedPullRequestsFromWebhook({
-      payload: makePayload({ prNumber: 2201, headRef: 'feature/ip-denied' }),
+      payload: makePayload({
+        prNumber: 2202,
+        headRef: 'feature/ip-denied-child',
+        baseRef: 'feature/ip-denied',
+      }),
       owner: OWNER,
       installationId: '98765',
       appType: 'standard',
@@ -1314,16 +1372,36 @@ describe('linkStackedPullRequestsFromWebhook', () => {
 
   it('still reports other installation-token failures as errors', async () => {
     jest.clearAllMocks();
-    const worktree = unique('wt-token-failed');
-    await seedWorktree({ worktreeId: worktree, userId: OWNER.userId });
-    await seedSession({
-      sessionId: unique('ses-token-failed'),
-      worktreeId: worktree,
+    const parentWorktree = unique('wt-parent-token-failed');
+    const childWorktree = unique('wt-child-token-failed');
+    await seedWorktree({ worktreeId: parentWorktree, userId: OWNER.userId });
+    await seedWorktree({
+      worktreeId: childWorktree,
       userId: OWNER.userId,
-      prNumber: 2202,
+      parentWorktreeId: parentWorktree,
+      baseBranch: 'feature/token-failed',
+    });
+    await seedSession({
+      sessionId: unique('ses-parent-token-failed'),
+      worktreeId: parentWorktree,
+      userId: OWNER.userId,
+      prNumber: 2203,
       branch: 'feature/token-failed',
     });
-    await seedCache({ userId: OWNER.userId, prNumber: 2202, branch: 'feature/token-failed' });
+    await seedSession({
+      sessionId: unique('ses-child-token-failed'),
+      worktreeId: childWorktree,
+      userId: OWNER.userId,
+      prNumber: 2204,
+      branch: 'feature/token-failed-child',
+    });
+    await seedCache({ userId: OWNER.userId, prNumber: 2203, branch: 'feature/token-failed' });
+    await seedCache({
+      userId: OWNER.userId,
+      prNumber: 2204,
+      branch: 'feature/token-failed-child',
+      baseRef: 'feature/token-failed',
+    });
 
     const failure = Object.assign(new Error('Bad credentials'), { status: 401 });
     mockGenerateInstallationToken.mockRejectedValueOnce(failure);
@@ -1331,7 +1409,11 @@ describe('linkStackedPullRequestsFromWebhook', () => {
     const { fetchImpl } = fetchSequence([]);
 
     await linkStackedPullRequestsFromWebhook({
-      payload: makePayload({ prNumber: 2202, headRef: 'feature/token-failed' }),
+      payload: makePayload({
+        prNumber: 2204,
+        headRef: 'feature/token-failed-child',
+        baseRef: 'feature/token-failed',
+      }),
       owner: OWNER,
       installationId: '98765',
       appType: 'standard',
@@ -1341,10 +1423,10 @@ describe('linkStackedPullRequestsFromWebhook', () => {
 
     expect(mockCaptureException).toHaveBeenCalledWith(failure, {
       tags: { source: 'stack_linking' },
-      extra: { repo: GIT_URL, prNumber: 2202, ownerKind: 'user' },
+      extra: { repo: GIT_URL, prNumber: 2204, ownerKind: 'user' },
     });
     expect(mockLogExceptInTest.mock.calls).toEqual([
-      ['stack link: failed', { repo: GIT_URL, pr_number: 2202, error: 'Bad credentials' }],
+      ['stack link: failed', { repo: GIT_URL, pr_number: 2204, error: 'Bad credentials' }],
     ]);
   });
 
@@ -1474,6 +1556,7 @@ describe('linkStackedPullRequestsFromWebhook', () => {
       baseRef: 'feature/parent',
     });
 
+    mockGenerateInstallationToken.mockClear();
     const { fetchImpl, calls } = fetchSequence([
       stackResponse({
         number: 77,
@@ -1513,6 +1596,8 @@ describe('linkStackedPullRequestsFromWebhook', () => {
       stack_position: 3,
       stack_size: 3,
     });
+    expect(mockGenerateInstallationToken).toHaveBeenCalledTimes(1);
+    expect(mockGenerateInstallationToken).toHaveBeenCalledWith('98765', 'standard');
   });
 
   it('keeps the newest eight verified sessions per worktree when batching', async () => {

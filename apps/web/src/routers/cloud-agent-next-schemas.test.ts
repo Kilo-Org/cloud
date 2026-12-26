@@ -38,11 +38,14 @@ import {
   cloudAgentTerminalPtyIdSchema,
   cloudAgentTerminalSizeSchema,
   cloudAgentTerminalPtySchema,
+  executionStatusNextSchema,
 } from './cloud-agent-next-schemas';
 import { MAX_MCP_PLAINTEXT_BYTES } from '@cloud-agent-shared/prepare-session-limits';
 import { SessionMessageCompletionSourceSchema } from '@cloud-agent-shared/session-message-state';
 import {
   CLOUD_AGENT_MESSAGE_RESULT_STATUSES,
+  CloudAgentExecutionStatusProjectionSchema,
+  CloudAgentMessageResultBaseOutputSchema,
   CloudAgentMessageResultStatusSchema,
 } from '@kilocode/session-ingest-contracts';
 
@@ -384,6 +387,49 @@ describe('baseGetSessionNextOutputSchema', () => {
     };
 
     expect(baseGetSessionNextOutputSchema.parse(response)).toEqual(response);
+  });
+
+  it('derives the execution projection from the canonical shared contract', () => {
+    expect(executionStatusNextSchema).toBe(CloudAgentExecutionStatusProjectionSchema);
+    expect(baseGetSessionNextOutputSchema.shape.execution).toBe(
+      CloudAgentExecutionStatusProjectionSchema
+    );
+  });
+
+  it.each(['healthy', 'stale', 'unknown'] as const)(
+    'accepts canonical execution health %s',
+    health => {
+      const execution = {
+        id: MESSAGE_UUID,
+        status: 'running' as const,
+        startedAt: 1_000,
+        lastHeartbeat: 2_000,
+        processId: 'process_1',
+        error: null,
+        health,
+      };
+
+      expect(baseGetSessionNextOutputSchema.parse({ ...baseSession, execution }).execution).toEqual(
+        execution
+      );
+    }
+  );
+
+  it('rejects non-canonical execution health statuses', () => {
+    expect(
+      baseGetSessionNextOutputSchema.safeParse({
+        ...baseSession,
+        execution: {
+          id: MESSAGE_UUID,
+          status: 'running',
+          startedAt: 1_000,
+          lastHeartbeat: 2_000,
+          processId: 'process_1',
+          error: null,
+          health: 'none',
+        },
+      }).success
+    ).toBe(false);
   });
 });
 
@@ -1616,9 +1662,36 @@ describe('baseGetMessageResultNextOutputSchema', () => {
   });
 
   it('reuses the canonical message result status schema', () => {
+    expect([...CLOUD_AGENT_MESSAGE_RESULT_STATUSES]).toEqual([
+      'queued',
+      'running',
+      'completed',
+      'failed',
+      'interrupted',
+    ]);
     expect(baseGetMessageResultNextOutputSchema.shape.status).toBe(
       CloudAgentMessageResultStatusSchema
     );
+    expect(baseGetMessageResultNextOutputSchema.shape.assistant).toBe(
+      CloudAgentMessageResultBaseOutputSchema.shape.assistant
+    );
+  });
+
+  it('preserves shared message-result fields from the canonical base schema', () => {
+    const result = {
+      cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000001',
+      messageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+      status: 'completed',
+      createdAt: 1,
+      queuedAt: 2,
+      acceptedAt: 3,
+      terminalAt: 4,
+      gateResult: 'pass',
+      branch: 'feature/example',
+      assistant: { messageId: 'assistant_1', text: 'done' },
+    } as const;
+
+    expect(baseGetMessageResultNextOutputSchema.parse(result)).toEqual(result);
   });
 
   it.each(CLOUD_AGENT_MESSAGE_RESULT_STATUSES)(

@@ -2,6 +2,7 @@ import 'server-only';
 
 import { and, desc, eq, inArray, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
 import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
+import { unblockedAccountSql } from '@kilocode/db';
 import {
   kilocode_users,
   organizations,
@@ -110,8 +111,7 @@ async function findUsableGrant(params: {
           ne(support_access_grants.grant_kind, 'emergency'),
           eq(kilocode_users.is_super_admin, true)
         ),
-        isNull(kilocode_users.blocked_at),
-        isNull(kilocode_users.blocked_reason),
+        unblockedAccountSql(),
         grantOnTargetOrLiveParent(grantOrganization.id, params.organizationId)
       )
     )

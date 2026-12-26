@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { type ReactNode, useMemo } from 'react';
+import { type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ActivityIndicator } from '@/components/ui/activity-indicator';
 
@@ -11,19 +11,15 @@ import { PrReviewSubmit } from '@/components/pr-review/pr-review-submit';
 import { selectGitHubReviewEvents } from '@/components/pr-review/pr-review-submit-view';
 import { QueryError } from '@/components/query-error';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
-import { parseParam } from '@/lib/route-params';
 import {
-  buildPrOverviewQueryOptions,
   providerCapabilitiesIdentity,
   selectProviderCapabilitiesData,
 } from '@/lib/pr-review/provider-pr-queries';
+import { isProviderScopeReady } from '@/lib/pr-review/provider-pr-ref';
 import {
-  isProviderScopeReady,
-  parseProviderPrRoute,
-  providerPrRefLabel,
-  providerPrTriple,
-  useProviderPrScope,
-} from '@/lib/pr-review/provider-pr-ref';
+  useProviderPrSheetOverview,
+  useProviderPrSheetRoute,
+} from '@/lib/pr-review/provider-pr-sheet-route';
 import { useTRPC } from '@/lib/trpc';
 
 type Params = {
@@ -52,48 +48,16 @@ export function PrReviewReviewSubmitScreen() {
   // The provider route carries the identity segments; the GitHub route the
   // plain triple. Exactly one parses — the provider layout redirects a
   // hand-built `/pr-review/github/...` link to the GitHub route.
-  const providerRef = useMemo(
-    () =>
-      parseProviderPrRoute({
-        platform: params.platform,
-        identity: params.identity,
-        instance: params.instance,
-      }),
-    [params.platform, params.identity, params.instance]
-  );
-  const providerTriple = providerRef ? providerPrTriple(providerRef) : null;
-  const owner = providerTriple ? providerTriple.owner : (parseParam(params.owner) ?? '');
-  const repo = providerTriple ? providerTriple.repo : (parseParam(params.repo) ?? '');
-  const rawNumber = providerTriple
-    ? String(providerTriple.number)
-    : (parseParam(params.number) ?? '');
-  const number = Number.parseInt(rawNumber, 10);
+  const route = useProviderPrSheetRoute(params);
+  const { providerRef, owner, repo, number, eyebrow } = route;
+  const { scope, overviewQuery: pr } = useProviderPrSheetOverview(route);
 
   const title = t('prReview.submit.submitReview');
-  const paramsValid = Boolean(owner) && Boolean(repo) && Number.isInteger(number) && number > 0;
-  // A route that names no request has no reference to show: an empty
-  // `owner/repo#number` would paint as "/#" under the title.
-  const githubEyebrow = paramsValid ? `${owner}/${repo}#${rawNumber}` : undefined;
-  const eyebrow = providerRef ? providerPrRefLabel(providerRef) : githubEyebrow;
   const dismiss = () => {
     router.back();
   };
 
-  // The scope the overview runs under: the layout publishes the provider
-  // scope in context; the GitHub route falls back to the parsed triple, so
-  // the GitHub query key is byte-identical to the pre-s6 one.
-  const scope = useProviderPrScope(
-    owner && repo && Number.isInteger(number) && number > 0
-      ? { owner, repo, number }
-      : { owner: '', repo: '', number: 0 }
-  );
-
   const trpc = useTRPC();
-  const overviewOptions = useMemo(() => buildPrOverviewQueryOptions(trpc, scope), [trpc, scope]);
-  const pr = useQuery({
-    ...overviewOptions,
-    enabled: paramsValid && isProviderScopeReady(scope),
-  });
 
   // The server capability list, provider arms only. The github arm never
   // touches the `providerReview` namespace (the GitHub path is unchanged):

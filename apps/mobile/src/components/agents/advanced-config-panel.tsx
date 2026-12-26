@@ -15,7 +15,7 @@ import {
   type UnknownSaveAttempt,
 } from '@/components/agents/lost-save-recovery';
 import { type ProfileListRow, toSelectorProfile } from '@/components/agents/profile-list-row';
-import { profileSaveCreateInput } from '@/components/agents/profile-save-request';
+import { profileSaveRequest } from '@/components/agents/profile-save-request';
 import {
   buildProfileSelectorState,
   type ProfileSelectorProfile,
@@ -230,29 +230,20 @@ export function AdvancedConfigPanel({
     const knownIds = profileIds(
       organizationId === undefined ? list.personalProfiles : list.orgProfiles
     );
-    // What this save submits beside its name. A lost attempt records it so a
-    // later collision can compare the row against the configuration this flow
-    // actually sent, not just against the name and an unknown id. The
-    // description enters in the form the create sends: an empty field is
-    // `undefined`, so a description typed between the two attempts never
-    // compares equal to the blank one it replaced.
-    const content: SaveContent = {
-      vars: manualVars.map(variable => ({
-        key: variable.key,
-        value: variable.value,
-        isSecret: variable.isSecret,
-      })),
+    // The recovery content and the create input come from one normalized
+    // request, so a lost attempt records exactly what this flow sent, not just
+    // the name and an unknown id.
+    const { content, createInput } = profileSaveRequest({
+      vars: manualVars,
       commands: setupCommands,
-      setAsDefault: submission.setAsDefault,
-      description: submission.description === '' ? undefined : submission.description,
-    };
+      submission,
+      name,
+    });
     try {
       // One server write: the profile, its vars, its commands and the default
       // flag commit together, so a refusal leaves nothing behind and a retry
       // cannot create a second profile holding only part of the config.
-      const { id: profileId } = await create.mutateAsync(
-        profileSaveCreateInput({ vars: manualVars, commands: setupCommands, submission, name })
-      );
+      const { id: profileId } = await create.mutateAsync(createInput);
       finishSave({
         id: profileId,
         name,

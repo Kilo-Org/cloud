@@ -371,6 +371,7 @@ export function ModelStatsTable() {
                               className="h-8 w-32"
                               autoFocus
                               disabled={isUpdating}
+                              aria-label="AA slug"
                             />
                             <Button
                               size="sm"

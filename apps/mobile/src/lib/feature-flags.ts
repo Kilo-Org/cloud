@@ -29,7 +29,7 @@ export type FeatureFlagDefinition = Readonly<{
   key: FeatureFlagKey;
   /** Oldest app version that understands this flag. Lower builds fall back to `defaultValue`. */
   minAppVersion: string;
-  /** Value used when the build is too old or the remote value is not loaded. Must match every `useFeatureFlag` call site for the key. */
+  /** Value used when the build is too old or the remote value is not loaded. */
   defaultValue: boolean;
 }>;
 

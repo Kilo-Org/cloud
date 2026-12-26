@@ -6,6 +6,7 @@
 // sheets from drifting apart.
 
 import { useQuery } from '@tanstack/react-query';
+import { useSegments } from 'expo-router';
 import { useMemo } from 'react';
 
 import { buildPrOverviewQueryOptions } from '@/lib/pr-review/provider-pr-queries';
@@ -21,7 +22,7 @@ import {
 import { parseParam, parsePositiveIntParam } from '@/lib/route-params';
 import { useTRPC } from '@/lib/trpc';
 
-export type ProviderPrSheetRouteParams = {
+type ProviderPrSheetRouteParams = {
   owner?: string | string[] | undefined;
   repo?: string | string[] | undefined;
   number?: string | string[] | undefined;
@@ -31,7 +32,7 @@ export type ProviderPrSheetRouteParams = {
   instance?: string | string[] | undefined;
 };
 
-export type ResolvedProviderPrSheetRoute = {
+type ResolvedProviderPrSheetRoute = {
   /** The parsed provider ref, or null on the GitHub route / malformed link. */
   readonly providerRef: ProviderPrRef | null;
   /** The provider ref's GitHub-shaped identity, or null on the GitHub route. */
@@ -54,7 +55,7 @@ export type ResolvedProviderPrSheetRoute = {
  * that names no request yields `identityValid: false` and no eyebrow instead
  * of painting an invalid `/#` label.
  */
-export function resolveProviderPrSheetRoute(
+function resolveProviderPrSheetRoute(
   params: ProviderPrSheetRouteParams
 ): ResolvedProviderPrSheetRoute {
   const providerRef = parseProviderPrRoute({
@@ -87,23 +88,71 @@ export function resolveProviderPrSheetRoute(
   };
 }
 
+/**
+ * Which sheet route mounted the hook, from the `useSegments()` pattern. The
+ * GitHub sheets live under `[owner]/[repo]/[number]` and the provider sheets
+ * under `[platform]/[...identity]`; the dev copy fixture mounts the same
+ * screens outside either layout, so it keeps the combined parse.
+ */
+function sheetRouteShape(segments: readonly string[]): 'github' | 'provider' | 'unknown' {
+  const prReviewIndex = segments.indexOf('pr-review');
+  if (prReviewIndex === -1) {
+    return 'unknown';
+  }
+  const routeSegments = segments.slice(prReviewIndex + 1);
+  if (
+    routeSegments[0] === '[owner]' &&
+    routeSegments[1] === '[repo]' &&
+    routeSegments[2] === '[number]'
+  ) {
+    return 'github';
+  }
+  if (routeSegments[0] === '[platform]' && routeSegments[1] === '[...identity]') {
+    return 'provider';
+  }
+  // Resolved segments: every sheet adds one trailing segment. The GitHub route
+  // below `pr-review` is always owner/repo/number/sheet; the provider route
+  // carries a platform, at least a two-segment project path, the number and
+  // the sheet.
+  if (routeSegments.length === 4) {
+    return 'github';
+  }
+  if (routeSegments.length >= 5) {
+    return 'provider';
+  }
+  return 'unknown';
+}
+
 /** Parse the sheet route params once per render of the sheet. */
 export function useProviderPrSheetRoute(
   params: ProviderPrSheetRouteParams
 ): ResolvedProviderPrSheetRoute {
+  const segments = useSegments();
+  const shape = sheetRouteShape(segments);
+  // The provider route's catch-all `identity` is a fresh array every render;
+  // the joined string is the stable dependency, and splitting it back is
+  // lossless because the route builder percent-encodes any `/` in a segment.
+  const identity = Array.isArray(params.identity)
+    ? params.identity.join('/')
+    : (parseParam(params.identity) ?? '');
   return useMemo(
     () =>
       resolveProviderPrSheetRoute({
-        platform: params.platform,
-        identity: params.identity,
-        instance: params.instance,
-        owner: params.owner,
-        repo: params.repo,
-        number: params.number,
+        // A GitHub sheet must ignore crafted provider query params (and a
+        // provider sheet its GitHub counterparts) so a query string can never
+        // override the identity the route path names.
+        ...(shape === 'provider'
+          ? {}
+          : { owner: params.owner, repo: params.repo, number: params.number }),
+        ...(shape === 'github'
+          ? {}
+          : {
+              platform: params.platform,
+              identity: identity === '' ? [] : identity.split('/'),
+              instance: params.instance,
+            }),
       }),
-    // `params.identity` is the provider route's catch-all; its entries are the
-    // identity the parser reads, like the three GitHub params below.
-    [params.platform, params.identity, params.instance, params.owner, params.repo, params.number]
+    [shape, identity, params.platform, params.instance, params.owner, params.repo, params.number]
   );
 }
 

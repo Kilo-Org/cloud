@@ -83,6 +83,7 @@ vi.mock('@tanstack/react-query', async importOriginal => ({
 vi.mock('expo-router', () => ({
   useRouter: () => ({ back: vi.fn(), push: vi.fn() }),
   useLocalSearchParams: () => mock.params,
+  useSegments: () => ['(app)'],
 }));
 vi.mock('react-native', () => ({
   View: 'View',

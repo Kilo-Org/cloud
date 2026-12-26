@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { kfactoryViewerBaseUrl, kfactoryViewerPorts } from './env';
 import {
+  captureViewerScreenshot,
   createViewerDb,
   createViewerOwner,
   expectOrdinaryCloudPage,

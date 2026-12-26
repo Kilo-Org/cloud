@@ -166,6 +166,41 @@ function hasPrivateMarker(text: string, pattern: RegExp): boolean {
   return text.includes('%') && pattern.test(safeDecodePercent(text));
 }
 
+const RAW_SUFFIX_PATTERN = /(?:worktree_[A-Za-z0-9._-]+|sessions\/[A-Za-z0-9._-]+)((?:\/[^/]*)*)$/i;
+const UNSAFE_RAW_SUFFIX_PATTERN = /(?:^|\/)(?:\.\.?)(?:\/|$)|%2e|%2f/i;
+
+function replacePathToken(
+  token: string,
+  shouldRedact: (text: string) => boolean,
+  replace: (canonical: string) => string,
+  skipCanonical = false
+): string {
+  if (!shouldRedact(token)) return token;
+  const prefix = SCHEME_AUTHORITY_PREFIX_PATTERN.exec(token)?.[0] ?? '';
+  const canonical = prefix + canonicalPath(token.slice(prefix.length));
+  if (skipCanonical && canonical === token) return token;
+  const replaced = replace(canonical);
+  return replaced === canonical ? token : replaced;
+}
+
+function replaceEncodedPathToken(token: string, replace: (canonical: string) => string): string {
+  const prefix = SCHEME_AUTHORITY_PREFIX_PATTERN.exec(token)?.[0] ?? '';
+  const pathPart = token.slice(prefix.length);
+  const isMixed = prefix.length > 0 || pathPart.includes('/');
+  const canonical = prefix + canonicalPath(safeDecodePercent(pathPart));
+  const replaced = replace(canonical);
+  if (replaced === canonical) return token;
+  if (!isMixed) return replaced.replace(/[^\p{Cs}]+/gu, run => encodeURIComponent(run));
+  // Preserve original percent-encoding on a clean suffix after the matched workspace segment.
+  const rawSuffix = RAW_SUFFIX_PATTERN.exec(pathPart)?.[1];
+  if (rawSuffix && !UNSAFE_RAW_SUFFIX_PATTERN.test(rawSuffix)) {
+    const decodedSuffix = safeDecodePercent(rawSuffix);
+    if (replaced.endsWith(decodedSuffix))
+      return replaced.slice(0, replaced.length - decodedSuffix.length) + rawSuffix;
+  }
+  return replaced;
+}
+
 /** Resolves `//`, `/./` and `/../` in one path. Leading slashes stay: they may end a URI scheme. */
 function canonicalPath(path: string): string {
   const leading = /^\/+/.exec(path)?.[0] ?? '';
@@ -388,35 +423,14 @@ export function createPrivateWorkspaceTextProjector(
     if (projected.includes('%')) projected = replaceEncoded(projected);
     if (!hasPrivateMarker(projected, namePattern)) return projected;
     if (NON_CANONICAL_SEPARATOR_PATTERN.test(projected)) {
-      projected = projected.replace(PATH_TOKEN_PATTERN, token => {
-        if (!hasPrivateMarker(token, namePattern)) return token;
-        const canonical = canonicalPath(token);
-        const replaced = replace(canonical);
-        return replaced === canonical ? token : replaced;
-      });
+      projected = projected.replace(PATH_TOKEN_PATTERN, token =>
+        replacePathToken(token, candidate => hasPrivateMarker(candidate, namePattern), replace)
+      );
     }
     if (!ENCODED_PATH_PATTERN.test(projected)) return projected;
     return projected.replace(ENCODED_PATH_TOKEN_PATTERN, token => {
       if (!ENCODED_PATH_PATTERN.test(token)) return token;
-      const isMixed = token.includes('/');
-      const decoded = safeDecodePercent(token);
-      const canonical = canonicalPath(decoded);
-      const replaced = replace(canonical);
-      if (replaced === canonical) return token;
-      if (isMixed) {
-        // Preserve original percent-encoding on a clean suffix after the matched workspace segment.
-        const rawMatch =
-          /(?:worktree_[A-Za-z0-9._-]+|sessions\/[A-Za-z0-9._-]+)((?:\/[^/]*)*)$/i.exec(token);
-        const rawSuffix = rawMatch?.[1];
-        if (rawSuffix && !/(?:^|\/)(?:\.\.?)(?:\/|$)|%2e|%2f/i.test(rawSuffix)) {
-          const decodedSuffix = safeDecodePercent(rawSuffix);
-          if (replaced.endsWith(decodedSuffix))
-            return replaced.slice(0, replaced.length - decodedSuffix.length) + rawSuffix;
-        }
-        return replaced;
-      }
-      // Encode only well-formed runs so an unpaired UTF-16 surrogate never throws URIError.
-      return replaced.replace(/[^\p{Cs}]+/gu, run => encodeURIComponent(run));
+      return replaceEncodedPathToken(token, replace);
     });
   };
 }
@@ -562,6 +576,8 @@ function redactEmbeddedCloudAgentSharePaths(text: string, publicDirectory: strin
     return text;
   }
   const literalPublicDirectory = () => publicDirectory;
+  const replaceRoot = (canonical: string) =>
+    canonical.replace(EMBEDDED_CLOUD_AGENT_ROOT_PATTERN, literalPublicDirectory);
   let projected = text.replace(EMBEDDED_CLOUD_AGENT_ROOT_PATTERN, literalPublicDirectory);
   if (
     !hasPrivateMarker(projected, WORKSPACE_NAME_PATTERN) ||
@@ -570,32 +586,24 @@ function redactEmbeddedCloudAgentSharePaths(text: string, publicDirectory: strin
     return projected;
   }
   if (NON_CANONICAL_SEPARATOR_PATTERN.test(projected)) {
-    projected = projected.replace(SCHEME_OR_PATH_TOKEN_PATTERN, token => {
-      if (
-        !hasPrivateMarker(token, WORKSPACE_NAME_PATTERN) ||
-        !hasPrivateMarker(token, BOTH_NAMES_PATTERN)
-      ) {
-        return token;
-      }
-      const schemeAuthority = SCHEME_AUTHORITY_PREFIX_PATTERN.exec(token)?.[0] ?? '';
-      const pathPart = token.slice(schemeAuthority.length);
-      const canonical = schemeAuthority + canonicalPath(pathPart);
-      if (canonical === token) return token;
-      const replaced = canonical.replace(EMBEDDED_CLOUD_AGENT_ROOT_PATTERN, literalPublicDirectory);
-      return replaced === canonical ? token : replaced;
-    });
+    projected = projected.replace(SCHEME_OR_PATH_TOKEN_PATTERN, token =>
+      replacePathToken(
+        token,
+        candidate =>
+          hasPrivateMarker(candidate, WORKSPACE_NAME_PATTERN) &&
+          hasPrivateMarker(candidate, BOTH_NAMES_PATTERN),
+        replaceRoot,
+        true
+      )
+    );
   }
   if (!ENCODED_PATH_PATTERN.test(projected)) return projected;
   // Project standalone percent-encoded path segments (e.g. `?path=%2Fworkspace%2F...`
   // or `https://host/%2Fworkspace%2F...`) without swallowing surrounding URL/local
   // parent context (`acme%2Fworkspace`) or trailing unencoded punctuation (`,`, `;`, `=`).
-  projected = projected.replace(/(?<=^|[\s"'`<>&?#=,;:([{|*/])%2F[^\s"'`<>&?#/,;=]*/gi, token => {
-    const decoded = safeDecodePercent(token);
-    const canonical = canonicalPath(decoded);
-    const replaced = canonical.replace(EMBEDDED_CLOUD_AGENT_ROOT_PATTERN, literalPublicDirectory);
-    if (replaced === canonical) return token;
-    return replaced.replace(/[^\p{Cs}]+/gu, run => encodeURIComponent(run));
-  });
+  projected = projected.replace(/(?<=^|[\s"'`<>&?#=,;:([{|*/])%2F[^\s"'`<>&?#/,;=]*/gi, token =>
+    replaceEncodedPathToken(token, replaceRoot)
+  );
   if (
     !ENCODED_PATH_PATTERN.test(projected) ||
     !hasPrivateMarker(projected, WORKSPACE_NAME_PATTERN) ||
@@ -605,26 +613,7 @@ function redactEmbeddedCloudAgentSharePaths(text: string, publicDirectory: strin
   }
   return projected.replace(SCHEME_OR_ENCODED_PATH_TOKEN_PATTERN, token => {
     if (!ENCODED_PATH_PATTERN.test(token)) return token;
-    const schemeAuthority = SCHEME_AUTHORITY_PREFIX_PATTERN.exec(token)?.[0] ?? '';
-    const pathPart = token.slice(schemeAuthority.length);
-    const isMixed = schemeAuthority.length > 0 || pathPart.includes('/');
-    const decoded = safeDecodePercent(pathPart);
-    const canonical = schemeAuthority + canonicalPath(decoded);
-    const replaced = canonical.replace(EMBEDDED_CLOUD_AGENT_ROOT_PATTERN, literalPublicDirectory);
-    if (replaced === canonical) return token;
-    if (isMixed) {
-      const rawMatch =
-        /(?:worktree_[A-Za-z0-9._-]+|sessions\/[A-Za-z0-9._-]+)((?:\/[^/]*)*)$/i.exec(pathPart);
-      const rawSuffix = rawMatch?.[1];
-      if (rawSuffix && !/(?:^|\/)(?:\.\.?)(?:\/|$)|%2e|%2f/i.test(rawSuffix)) {
-        const decodedSuffix = safeDecodePercent(rawSuffix);
-        if (replaced.endsWith(decodedSuffix)) {
-          return replaced.slice(0, replaced.length - decodedSuffix.length) + rawSuffix;
-        }
-      }
-      return replaced;
-    }
-    return replaced.replace(/[^\p{Cs}]+/gu, run => encodeURIComponent(run));
+    return replaceEncodedPathToken(token, replaceRoot);
   });
 }
 

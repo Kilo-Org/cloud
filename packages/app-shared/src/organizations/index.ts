@@ -11,5 +11,6 @@ export * from './guardrails';
 export * from './kilo-organization';
 export * from './coding-plan-inventory-kms';
 export * from './spend-alert-rules';
+export * from './low-balance-alert';
 export * from './organization-defaults';
 export * from './support-access';

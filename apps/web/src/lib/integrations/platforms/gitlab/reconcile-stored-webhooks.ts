@@ -18,6 +18,7 @@ import {
   parseGitLabWebhookMetadata,
   syncWebhooksForRepositories,
   type ConfiguredWebhook,
+  type WebhookSyncResult,
 } from './webhook-sync';
 
 export type GitLabWebhookSyncSummary = {
@@ -586,7 +587,7 @@ async function restoreDeletedGitLabWebhooks(input: {
    */
   expectedHookIds?: ReadonlyMap<number, number>;
   accessToken?: string;
-}): Promise<GitLabWebhookSyncSummary['errors']> {
+}): Promise<WebhookSyncResult['errors']> {
   const candidateProjectIds = [...new Set(input.projectIds)];
   if (candidateProjectIds.length === 0) return [];
 
@@ -646,24 +647,48 @@ async function restoreDeletedGitLabWebhooks(input: {
     const entry = updatedWebhooks[String(projectId)];
     if (entry) restoredEntries[String(projectId)] = entry;
   }
+  const providerTouchedHooks = new Map<number, number>();
+  for (const touched of [...result.created, ...result.updated]) {
+    providerTouchedHooks.set(touched.projectId, touched.hookId);
+  }
+  const discardedTouchedHooks: Array<{
+    projectId: number;
+    hookId: number;
+    entry: ConfiguredWebhook;
+  }> = [];
   if (Object.keys(restoredEntries).length > 0) {
     // Merge only the restored project keys under the integration metadata lock so unrelated
     // hooks recorded concurrently are never overwritten or dropped. When restoring specific
     // adopted hooks, re-verify each key still records that hook so a concurrent deselection
-    // or replacement is never resurrected.
+    // or replacement is never resurrected. A hook this restore created or updated for a key
+    // that is discarded here is no longer tracked by metadata, so it is deleted after the
+    // transaction commits to prevent leaving an undiscoverable provider webhook behind.
     await mutateGitLabMetadata(input.integration.id, currentMetadata => {
       const currentWebhooks = parseConfiguredGitLabWebhooks(currentMetadata.configured_webhooks);
       const merged = { ...currentWebhooks };
       let changed = false;
       for (const [projectKey, entry] of Object.entries(restoredEntries)) {
         if (expectedHookIds) {
-          const expectedHookId = expectedHookIds.get(Number(projectKey));
+          const projectId = Number(projectKey);
+          const expectedHookId = expectedHookIds.get(projectId);
           const currentEntry = currentWebhooks[projectKey];
           if (
             expectedHookId === undefined ||
             currentEntry === undefined ||
             currentEntry.hook_id !== expectedHookId
           ) {
+            const touchedHookId = providerTouchedHooks.get(projectId);
+            if (
+              touchedHookId !== undefined &&
+              entry.hook_id === touchedHookId &&
+              currentEntry?.hook_id !== touchedHookId
+            ) {
+              discardedTouchedHooks.push({
+                projectId,
+                hookId: touchedHookId,
+                entry,
+              });
+            }
             continue;
           }
         }
@@ -673,6 +698,108 @@ async function restoreDeletedGitLabWebhooks(input: {
       if (!changed) return null;
       return { set: { configured_webhooks: merged } };
     });
+  }
+  for (const discarded of discardedTouchedHooks) {
+    const projectKey = String(discarded.projectId);
+    let shouldDelete = false;
+    await mutateGitLabMetadata(input.integration.id, currentMetadata => {
+      const currentWebhooks = parseConfiguredGitLabWebhooks(currentMetadata.configured_webhooks);
+      shouldDelete = currentWebhooks[projectKey]?.hook_id !== discarded.hookId;
+      return null;
+    });
+    if (!shouldDelete) {
+      logExceptInTest('[restoreDeletedGitLabWebhooks] Skipped discarded hook cleanup', {
+        integrationId: input.integration.id,
+        projectId: discarded.projectId,
+        hookId: discarded.hookId,
+        reason: 'hook_recorded_concurrently',
+      });
+      continue;
+    }
+    try {
+      await deleteProjectWebhook(accessToken, discarded.projectId, discarded.hookId, instanceUrl);
+      logExceptInTest('[restoreDeletedGitLabWebhooks] Deleted discarded restored hook', {
+        integrationId: input.integration.id,
+        projectId: discarded.projectId,
+        hookId: discarded.hookId,
+      });
+      let adoptedDuringDelete = false;
+      await mutateGitLabMetadata(input.integration.id, currentMetadata => {
+        const currentWebhooks = parseConfiguredGitLabWebhooks(currentMetadata.configured_webhooks);
+        const existing = currentWebhooks[projectKey];
+        if (!existing || existing.hook_id !== discarded.hookId) return null;
+        adoptedDuringDelete = true;
+        if (existing.signing_key_version === undefined) return null;
+        return {
+          set: {
+            configured_webhooks: {
+              ...currentWebhooks,
+              [projectKey]: { ...existing, signing_key_version: undefined },
+            },
+          },
+        };
+      });
+      if (adoptedDuringDelete) {
+        logExceptInTest(
+          '[restoreDeletedGitLabWebhooks] Restoring discarded hook adopted during cleanup',
+          {
+            integrationId: input.integration.id,
+            projectId: discarded.projectId,
+            hookId: discarded.hookId,
+          }
+        );
+        const restoreErrors = await restoreDeletedGitLabWebhooks({
+          integration: input.integration,
+          userId: input.userId,
+          organizationId: input.organizationId,
+          projectIds: [discarded.projectId],
+          recreatedProjectIds: [discarded.projectId],
+          expectedHookIds: new Map([[discarded.projectId, discarded.hookId]]),
+          accessToken,
+        });
+        result.errors.push(...restoreErrors);
+      }
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      result.errors.push({
+        projectId: discarded.projectId,
+        error: errorMessage,
+        operation: 'delete',
+      });
+      logExceptInTest('[restoreDeletedGitLabWebhooks] Failed to delete discarded restored hook', {
+        integrationId: input.integration.id,
+        projectId: discarded.projectId,
+        hookId: discarded.hookId,
+        error: errorMessage,
+      });
+      try {
+        await mutateGitLabMetadata(input.integration.id, currentMetadata => {
+          const currentWebhooks = parseConfiguredGitLabWebhooks(
+            currentMetadata.configured_webhooks
+          );
+          if (currentWebhooks[projectKey]) return null;
+          // Keep the orphan entry recorded so a later sync retries cleanup.
+          return {
+            set: {
+              configured_webhooks: {
+                ...currentWebhooks,
+                [projectKey]: discarded.entry,
+              },
+            },
+          };
+        });
+      } catch (recordError) {
+        logExceptInTest(
+          '[restoreDeletedGitLabWebhooks] Failed to record discarded hook for retry',
+          {
+            integrationId: input.integration.id,
+            projectId: discarded.projectId,
+            hookId: discarded.hookId,
+            error: recordError instanceof Error ? recordError.message : String(recordError),
+          }
+        );
+      }
+    }
   }
   return result.errors;
 }

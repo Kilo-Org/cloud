@@ -1,7 +1,7 @@
 /* oxlint-disable max-lines -- one transport-spy suite per SDK; splitting would duplicate the shared mock scaffold */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { SENTRY_NATIVE_OPTIONS } from '@/lib/sentry-dsn';
+import { SENTRY_BASE_OPTIONS, SENTRY_NATIVE_OPTIONS } from '@/lib/sentry-dsn';
 import { type SentryInitExtras } from '@/lib/sentry-init';
 
 // The helper's vi.hoisted object merges into file scope (usHost, fetch, the
@@ -471,6 +471,18 @@ describe('Sentry transport spy', () => {
       attachViewHierarchy: false,
     });
   });
+
+  it.each([false, true])(
+    'applies the shared static options in native and JS init (consent %s)',
+    async optionalConsented => {
+      const { initSentry } = await loadSentryInit();
+
+      initSentry(optionalConsented);
+
+      expect(SENTRY_NATIVE_OPTIONS).toMatchObject(SENTRY_BASE_OPTIONS);
+      expect(hoisted.sentryHolder.initOptions).toMatchObject(SENTRY_BASE_OPTIONS);
+    }
+  );
 
   it.each([false, true])(
     'keeps native request breadcrumbs and view trees off after JS init (consent %s)',

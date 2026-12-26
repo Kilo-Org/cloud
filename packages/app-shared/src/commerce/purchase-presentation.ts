@@ -81,6 +81,36 @@ export function isKiloPassSubscriptionLiveStatus(
   return (KILO_PASS_LIVE_SUBSCRIPTION_STATUSES as readonly string[]).includes(status);
 }
 
+/** Stripe subscription statuses for which a live Kilo Pass can be cancelled. */
+export const KILO_PASS_CANCELLABLE_SUBSCRIPTION_STATUSES = [
+  'active',
+  'paused',
+  'past_due',
+] as const;
+export type KiloPassCancellableSubscriptionStatus =
+  (typeof KILO_PASS_CANCELLABLE_SUBSCRIPTION_STATUSES)[number];
+
+export function canCancelKiloPassSubscription(subscription: {
+  status: string;
+  cancelAtPeriodEnd: boolean;
+}): boolean {
+  return (
+    !subscription.cancelAtPeriodEnd &&
+    (KILO_PASS_CANCELLABLE_SUBSCRIPTION_STATUSES as readonly string[]).includes(subscription.status)
+  );
+}
+
+export function canResumeCancelledKiloPassSubscription(subscription: {
+  status: string;
+  cancelAtPeriodEnd: boolean;
+}): boolean {
+  return subscription.cancelAtPeriodEnd && !isKiloPassSubscriptionEndedStatus(subscription.status);
+}
+
+export function canResumePausedKiloPassSubscription(subscription: { status: string }): boolean {
+  return subscription.status === 'paused';
+}
+
 /**
  * A CTA result is a pure value: a `none` CTA carries no web target, and an
  * `open_web` CTA always carries a relative web path.

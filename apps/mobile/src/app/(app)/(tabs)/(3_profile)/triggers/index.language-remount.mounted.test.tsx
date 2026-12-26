@@ -51,10 +51,6 @@ vi.mock('@/components/cloud-triggers/triggers-list-screen', () => ({
   },
 }));
 
-vi.mock('@/lib/cloud-triggers/trigger-scope', () => ({
-  triggerScopeFromParam: (org: string | undefined) => org,
-}));
-
 beforeEach(async () => {
   vi.useRealTimers();
   mounts = 0;

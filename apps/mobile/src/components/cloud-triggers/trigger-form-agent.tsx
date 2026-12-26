@@ -8,6 +8,11 @@
  * `ModelSelector`, which carries the reasoning effort in the same pick.
  */
 
+import {
+  BUILTIN_AGENT_MODES,
+  isBuiltinAgentMode,
+  normalizeLegacyAgentMode,
+} from '@kilocode/app-shared/agent-profile';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -15,7 +20,6 @@ import {
   getBuiltinModeDescriptionKey,
   getBuiltinModeLabelKey,
 } from '@/components/agents/mode-options';
-import { BUILTIN_AGENT_MODES } from '@/components/agents/mode-normalize';
 import { ModelSelector } from '@/components/agents/model-selector';
 import { QueryError } from '@/components/query-error';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
@@ -69,7 +73,8 @@ export function TriggerFormAgent({
     draft.runAsCreator ? undefined : organizationId,
     draft.profileId !== null || openSheet === 'profile'
   );
-  const isCustomAgent = !BUILTIN_AGENT_MODES.some(mode => mode === draft.agent);
+  const normalizedAgent = normalizeLegacyAgentMode(draft.agent);
+  const isCustomAgent = !isBuiltinAgentMode(normalizedAgent);
   const { markTouched, shownProblem } = useTouchedProblems(problems);
   // TanStack Query v5 resets a no-data query to `pending` when it refetches,
   // clearing `error`, so `isError` alone would unmount the failure row (and its
@@ -90,7 +95,7 @@ export function TriggerFormAgent({
   ];
   const agentValue = isCustomAgent
     ? t('cloudAgent.triggers.customAgent')
-    : t(getBuiltinModeLabelKey(draft.agent) ?? draft.agent);
+    : t(getBuiltinModeLabelKey(normalizedAgent) ?? normalizedAgent);
   const selectedEnvironment = environments.environments.find(
     environment => environment.id === draft.environmentId
   );
@@ -181,7 +186,7 @@ export function TriggerFormAgent({
         visible={openSheet === 'agent'}
         title={t('common.agent')}
         options={agentOptions}
-        selected={isCustomAgent ? null : draft.agent}
+        selected={isCustomAgent ? null : normalizedAgent}
         onSelect={value => {
           onDraftChange({ ...draft, agent: value ?? '' });
         }}

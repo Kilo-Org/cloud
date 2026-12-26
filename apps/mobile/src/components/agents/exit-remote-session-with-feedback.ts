@@ -2,6 +2,7 @@ import { toast } from 'sonner-native';
 
 import { type Href } from 'expo-router';
 import { i18n } from '@/i18n';
+import { AGENTS_SESSIONS_HREF } from '@/lib/agents-sessions-route';
 import { settleVoiceInputBeforeSubmit } from '@/lib/voice-input/voice-input-submit';
 
 import { exitErrorCopy, isNonRetryableExitError } from './remote-session-exit-messages';
@@ -58,8 +59,6 @@ type ExitRemoteSessionWithFeedbackInput = {
    */
   onNonRetryableFailure?: () => void;
 };
-
-const SESSIONS_ROUTE = '/(app)/(tabs)/(2_agents)' as const;
 
 export async function exitRemoteSessionWithFeedback({
   exit,
@@ -131,7 +130,7 @@ export async function exitRemoteSessionWithFeedback({
     // `dismissTo` dispatches POP_TO, which finds the existing `(tabs)` route
     // at the stack root and truncates the stack so a back gesture cannot
     // return to the exited `agent-chat` route.
-    router.dismissTo(SESSIONS_ROUTE as Href);
+    router.dismissTo(AGENTS_SESSIONS_HREF);
   };
 
   await runExit();

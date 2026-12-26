@@ -49,6 +49,10 @@
       "specifier": "./tools/oxlint/query-retry-codes/index.ts"
     },
     {
+      "name": "trpc-error-http-status",
+      "specifier": "./tools/oxlint/trpc-error-http-status/index.ts"
+    },
+    {
       "name": "trpc-error-envelope",
       "specifier": "./tools/oxlint/trpc-error-envelope/index.ts"
     },
@@ -264,6 +268,21 @@
       ],
       "rules": {
         "canonical-org-uuid/require-lowercase-org-uuid": "error"
+      }
+    },
+    {
+      // REST route handlers map TRPCError codes to HTTP statuses only through
+      // getHTTPStatusCodeFromError() or trpcErrorResponse() so every client
+      // refusal keeps its standard status.
+      "files": [
+        "apps/web/src/app/api/auto-routing/mode/route.ts",
+        "apps/web/src/app/api/cloud-agent-next/sessions/stream-ticket/route.ts",
+        "apps/web/src/app/api/code-indexing/delete/route.ts",
+        "apps/web/src/app/api/code-indexing/upsert-by-file/route.ts",
+        "apps/web/src/app/api/upload-cli-session-blob-v2/route.ts"
+      ],
+      "rules": {
+        "trpc-error-http-status/require-standard-status-mapping": "error"
       }
     },
     {

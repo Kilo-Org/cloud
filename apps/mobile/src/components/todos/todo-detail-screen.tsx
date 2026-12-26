@@ -1,6 +1,6 @@
 import * as Haptics from 'expo-haptics';
 import { notificationHaptic } from '@/lib/haptics';
-import { type Href } from 'expo-router';
+import { AGENTS_SESSIONS_HREF } from '@/lib/agents-sessions-route';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, ScrollView, View } from 'react-native';
@@ -27,8 +27,6 @@ import { useDetailScreenBottomPadding } from '@/lib/screen-insets';
 import { TODO_TITLE_MAX_LENGTH } from '@/lib/todos/todo-model';
 import { selectTodoItemQueryErrorView } from '@/lib/todos/todo-query-error';
 import { type TodoItemDetail } from '@/lib/todos/todo-types';
-
-const LISTS_HREF = '/(app)/(tabs)/(2_agents)' as Href;
 
 /** One done circle, and it means task completion only. */
 function TodoCompletionCircle({ todo }: Readonly<{ todo: TodoItemDetail }>) {
@@ -100,7 +98,7 @@ function TodoDetailBody({ todo }: Readonly<{ todo: TodoItemDetail }>) {
         eyebrow={listLabel}
         titleNumberOfLines={2}
         reserveTitleSpace
-        backFallback={LISTS_HREF}
+        backFallback={AGENTS_SESSIONS_HREF}
         onTitlePress={() => {
           setRenaming(true);
         }}
@@ -184,7 +182,7 @@ export function TodoDetailScreen({ itemId }: Readonly<{ itemId: string }>) {
           titleNumberOfLines={2}
           reserveTitleSpace
           {...eyebrowHeaderProps(eyebrow)}
-          backFallback={LISTS_HREF}
+          backFallback={AGENTS_SESSIONS_HREF}
         />
         {query.isError ? (
           // The state is the whole body under the header, so it centres in it

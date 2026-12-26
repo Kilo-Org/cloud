@@ -1,3 +1,4 @@
+import { repositorySelectionKey } from '@kilocode/app-shared/agent-profile';
 import type {
   EnvironmentIdentityResponse,
   EnvironmentRepositoryEntry,
@@ -11,9 +12,18 @@ export function repositoryName(repository: EnvironmentRepository): string {
 
 /** Identity of a repository as the server compares it: the UUID pair for Bitbucket, else the path. */
 export function repositoryKey(repository: EnvironmentRepository): string {
-  return repository.platform === 'bitbucket'
-    ? `bitbucket:${repository.workspaceUuid.toLowerCase()}:${repository.repositoryUuid.toLowerCase()}`
-    : `${repository.platform}:${repositoryName(repository).toLowerCase()}`;
+  switch (repository.platform) {
+    case 'github':
+      return repositorySelectionKey({ platform: 'github', repoFullName: repository.fullName });
+    case 'gitlab':
+      return repositorySelectionKey({ platform: 'gitlab', repoFullName: repository.projectPath });
+    case 'bitbucket':
+      return repositorySelectionKey({
+        platform: 'bitbucket',
+        workspaceUuid: repository.workspaceUuid,
+        repositoryUuid: repository.repositoryUuid,
+      });
+  }
 }
 
 function gitlabProjectPath(repoFullName: string, cloneUrl: string | null | undefined): string {

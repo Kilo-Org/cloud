@@ -35,11 +35,16 @@ import {
   MAX_SESSION_ENV_VAR_VALUE_LENGTH,
   MAX_SKILL_NAME_LENGTH,
   mergePermissions,
+  normalizeBitbucketUuid,
+  normalizeGitlabCloneUrl,
+  normalizeRepoFullName,
   parseSkillFrontmatter,
   normalizeLegacyAgentMode,
   PERMISSION_TOOLS,
   readDisabledTools,
   readWholeToolAction,
+  repositoryIdentityKey,
+  repositorySelectionKey,
   RESERVED_ENVIRONMENT_KEY_NAMES,
   RESERVED_ENVIRONMENT_KEY_PREFIXES,
   SKILL_NAME_PATTERN,
@@ -47,6 +52,63 @@ import {
   type PermissionTool,
   type ProfileSelectorProfile,
 } from './agent-profile';
+
+describe('repository identity contract', () => {
+  it('normalizes GitHub paths and trims GitLab clone URLs without changing case', () => {
+    expect(normalizeRepoFullName('  Acme/Widgets  ')).toBe('acme/widgets');
+    expect(normalizeGitlabCloneUrl('  https://gitlab.com/Group/Tool.git  ')).toBe(
+      'https://gitlab.com/Group/Tool.git'
+    );
+    expect(normalizeBitbucketUuid('AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA')).toBe(
+      'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    );
+  });
+
+  it('keys server identities by provider and normalized identity', () => {
+    expect(repositoryIdentityKey({ platform: 'github', repoFullName: ' Acme/Widgets ' })).toBe(
+      'github:acme/widgets'
+    );
+    expect(
+      repositoryIdentityKey({
+        platform: 'gitlab',
+        cloneUrl: ' https://gitlab.com/Group/Tool.git ',
+      })
+    ).toBe('gitlab:https://gitlab.com/Group/Tool.git');
+    expect(
+      repositoryIdentityKey({
+        platform: 'bitbucket',
+        workspaceUuid: 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA',
+        repositoryUuid: 'BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB',
+      })
+    ).toBe('bitbucket:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+  });
+
+  it('keys client selections by provider, normalized paths, and Bitbucket UUID pair', () => {
+    expect(repositorySelectionKey({ platform: 'github', repoFullName: ' Acme/Web ' })).toBe(
+      'github:acme/web'
+    );
+    expect(repositorySelectionKey({ platform: 'gitlab', repoFullName: 'Group/Tool' })).toBe(
+      'gitlab:group/tool'
+    );
+    expect(
+      repositorySelectionKey({
+        platform: 'bitbucket',
+        workspaceUuid: 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA',
+        repositoryUuid: 'BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB',
+      })
+    ).toBe('bitbucket:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+    expect(repositorySelectionKey({ platform: 'github', repoFullName: 'acme/web' })).not.toBe(
+      repositorySelectionKey({ platform: 'gitlab', repoFullName: 'acme/web' })
+    );
+    expect(
+      repositorySelectionKey({
+        platform: 'bitbucket',
+        workspaceUuid: null,
+        repositoryUuid: undefined,
+      })
+    ).toBe('bitbucket::');
+  });
+});
 
 describe('reserved environment keys', () => {
   it('rejects every canonical runtime-owned name and prefix case-sensitively', () => {

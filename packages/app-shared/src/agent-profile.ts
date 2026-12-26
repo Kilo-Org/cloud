@@ -304,6 +304,78 @@ export function isReservedEnvironmentKey(key: string): boolean {
   );
 }
 
+/** Providers whose repository identities the environment contracts share. */
+export type RepositoryIdentityPlatform = 'github' | 'gitlab' | 'bitbucket';
+
+/** A repository identity as the server compares and stores it. */
+export type RepositoryIdentity =
+  | { platform: 'github'; repoFullName: string }
+  | { platform: 'gitlab'; cloneUrl: string }
+  | { platform: 'bitbucket'; workspaceUuid: string; repositoryUuid: string };
+
+/** A repository selection as an editor or session names it. */
+export type RepositorySelection =
+  | { platform: 'github'; repoFullName: string }
+  | { platform: 'gitlab'; repoFullName: string }
+  | {
+      platform: 'bitbucket';
+      workspaceUuid: string | null | undefined;
+      repositoryUuid: string | null | undefined;
+    };
+
+/** GitHub repository identity is trimmed and lowercased before comparison. */
+export function normalizeRepoFullName(repoFullName: string): string {
+  return repoFullName.trim().toLowerCase();
+}
+
+/** GitLab identity is the clone URL, trimmed before comparison (case preserved). */
+export function normalizeGitlabCloneUrl(cloneUrl: string): string {
+  return cloneUrl.trim();
+}
+
+/** Bitbucket UUID identity is lowercased before storage and comparison. */
+export function normalizeBitbucketUuid(uuid: string): string {
+  return uuid.toLowerCase();
+}
+
+/** Canonical key for a server repository identity; includes the provider. */
+export function repositoryIdentityKey(identity: RepositoryIdentity): string {
+  switch (identity.platform) {
+    case 'github':
+      return `github:${normalizeRepoFullName(identity.repoFullName)}`;
+    case 'gitlab':
+      return `gitlab:${normalizeGitlabCloneUrl(identity.cloneUrl)}`;
+    case 'bitbucket': {
+      const workspaceUuid = normalizeBitbucketUuid(identity.workspaceUuid);
+      const repositoryUuid = normalizeBitbucketUuid(identity.repositoryUuid);
+      return `bitbucket:${workspaceUuid}:${repositoryUuid}`;
+    }
+  }
+}
+
+/**
+ * Canonical key for a client repository selection. GitHub and GitLab paths
+ * trim and case-fold; Bitbucket keys use the lowercased UUID pair so renamed
+ * repositories keep matching.
+ */
+export function repositorySelectionKey(selection: RepositorySelection): string {
+  switch (selection.platform) {
+    case 'github':
+      return repositoryIdentityKey({
+        platform: 'github',
+        repoFullName: selection.repoFullName,
+      });
+    case 'gitlab':
+      return `gitlab:${normalizeRepoFullName(selection.repoFullName)}`;
+    case 'bitbucket':
+      return repositoryIdentityKey({
+        platform: 'bitbucket',
+        workspaceUuid: selection.workspaceUuid ?? '',
+        repositoryUuid: selection.repositoryUuid ?? '',
+      });
+  }
+}
+
 /** Profile config import categories, in display order. */
 export const IMPORT_CATEGORIES = ['agents', 'commands', 'skills', 'instructions'] as const;
 

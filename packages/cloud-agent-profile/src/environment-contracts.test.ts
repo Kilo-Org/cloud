@@ -186,6 +186,9 @@ describe('sameRepositoryIdentity', () => {
     expect(sameRepositoryIdentity(left, { ...left, cloneUrl: 'https://gitlab.com/g/q.git' })).toBe(
       false
     );
+    expect(sameRepositoryIdentity(left, { ...left, cloneUrl: 'https://gitlab.com/G/P.git' })).toBe(
+      false
+    );
   });
 
   it('compares Bitbucket repositories by both UUIDs without regard to case', () => {

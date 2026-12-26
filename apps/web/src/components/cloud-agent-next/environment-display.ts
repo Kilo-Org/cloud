@@ -1,3 +1,7 @@
+import {
+  repositorySelectionKey,
+  type RepositorySelection,
+} from '@kilocode/app-shared/agent-profile';
 import type { EnvironmentSummary } from '@kilocode/cloud-agent-profile';
 import {
   environmentMembers,
@@ -5,22 +9,47 @@ import {
   type EnvironmentRepository,
 } from '@/hooks/useCloudAgentEnvironments';
 
+function memberSelection(member: EnvironmentMemberResponse): RepositorySelection | null {
+  switch (member.platform) {
+    case 'github':
+      return { platform: 'github', repoFullName: member.repoFullName };
+    case 'gitlab':
+      return { platform: 'gitlab', repoFullName: member.repoFullName };
+    case 'bitbucket':
+      if (!member.bitbucketWorkspaceUuid || !member.bitbucketRepositoryUuid) return null;
+      return {
+        platform: 'bitbucket',
+        workspaceUuid: member.bitbucketWorkspaceUuid,
+        repositoryUuid: member.bitbucketRepositoryUuid,
+      };
+  }
+}
+
+function repositorySelection(repository: EnvironmentRepository): RepositorySelection {
+  switch (repository.platform) {
+    case 'github':
+      return { platform: 'github', repoFullName: repository.fullName };
+    case 'gitlab':
+      return { platform: 'gitlab', repoFullName: repository.projectPath };
+    case 'bitbucket':
+      return {
+        platform: 'bitbucket',
+        workspaceUuid: repository.workspaceUuid,
+        repositoryUuid: repository.repositoryUuid,
+      };
+  }
+}
+
 /** Whether one environment member is the repository, matched as the server stores it. */
 export function memberMatchesRepository(
   member: EnvironmentMemberResponse,
   repository: EnvironmentRepository
 ): boolean {
-  if (repository.platform === 'bitbucket') {
-    return (
-      member.platform === 'bitbucket' &&
-      member.bitbucketWorkspaceUuid?.toLowerCase() === repository.workspaceUuid.toLowerCase() &&
-      member.bitbucketRepositoryUuid?.toLowerCase() === repository.repositoryUuid.toLowerCase()
-    );
-  }
-  const fullName = (
-    repository.platform === 'gitlab' ? repository.projectPath : repository.fullName
-  ).toLowerCase();
-  return member.platform === repository.platform && member.repoFullName.toLowerCase() === fullName;
+  const memberRepo = memberSelection(member);
+  return (
+    memberRepo !== null &&
+    repositorySelectionKey(memberRepo) === repositorySelectionKey(repositorySelection(repository))
+  );
 }
 
 /**

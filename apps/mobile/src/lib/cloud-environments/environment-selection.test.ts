@@ -86,7 +86,32 @@ describe('environmentChoiceKey', () => {
       platform: 'gitlab',
     });
     expect(new Set([personal, organization, gitlab]).size).toBe(3);
-    expect(personal).toContain('acme/widgets');
+    expect(personal).toBe('personal|github|acme/widgets');
+    expect(organization).toBe('org-1|github|acme/widgets');
+    expect(environmentChoiceKey(undefined, { ...repository, platform: 'gitlab' })).toBe(
+      'personal|gitlab|acme/widgets'
+    );
+  });
+
+  it('keys Bitbucket choices by the lowercased UUID pair', () => {
+    const uppercase = environmentChoiceKey('org-1', {
+      platform: 'bitbucket',
+      fullName: 'team/old-name',
+      isPrivate: true,
+      workspaceUuid: 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA',
+      repositoryUuid: 'BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB',
+    });
+    const lowercase = environmentChoiceKey('org-1', {
+      platform: 'bitbucket',
+      fullName: 'team/new-name',
+      isPrivate: true,
+      workspaceUuid: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      repositoryUuid: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    });
+    expect(uppercase).toBe(lowercase);
+    expect(uppercase).toBe(
+      'org-1|bitbucket|aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    );
   });
 });
 

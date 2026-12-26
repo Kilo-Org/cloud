@@ -1,6 +1,10 @@
+/* eslint-disable max-lines -- record transitions and legacy cleanup share one store harness. */
 import * as SecureStore from 'expo-secure-store';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { deleteAccountMetadata } from '@/lib/auth/account-metadata-write';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   clearPickerLaunchContext,
   clearPickerRestoreRecord,
@@ -36,15 +40,30 @@ const context: PickerLaunchContext = {
   launchedAt: 1_700_000_000_000,
 };
 
+const pendingRecord = {
+  ...context,
+  launchPending: true,
+  restorePending: true,
+};
+
 async function settle(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
+  await new Promise<void>(resolve => {
+    setTimeout(resolve, 0);
+  });
+}
+
+function storedRecord(): Record<string, unknown> {
+  return JSON.parse(store.get(PICKER_LAUNCH_CONTEXT_KEY) ?? 'null');
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
   store.clear();
+  setSignOutActive(false);
+});
+
+afterEach(() => {
+  setSignOutActive(false);
 });
 
 describe('picker launch context', () => {
@@ -54,6 +73,8 @@ describe('picker launch context', () => {
 
     await clearPickerLaunchContext();
     expect(await readPickerLaunchContext()).toBeNull();
+    await clearPickerRestoreRecord();
+    expect(store.has(PICKER_LAUNCH_CONTEXT_KEY)).toBe(false);
   });
 
   it('round-trips the organization a new-session launch was scoped to', async () => {
@@ -79,7 +100,7 @@ describe('picker launch context', () => {
       })
     );
 
-    expect(await readPickerLaunchContext()).toMatchObject({ organizationId: null });
+    expect(await readPickerLaunchContext()).toEqual({ ...context, surface: 'agent-new' });
   });
 
   it('reads null for a stored surface outside the union', async () => {
@@ -96,104 +117,87 @@ describe('picker launch context', () => {
     expect(await readPickerLaunchContext()).toBeNull();
   });
 
-  it('writes both launch records from one serialized value and starts both writes together', async () => {
-    let release: () => void = () => {
-      // Replaced by the gate executor below.
-    };
-    const gate = new Promise<void>(resolve => {
-      release = resolve;
-    });
-    const write = async (key: string, value: string) => {
-      await gate;
-      store.set(key, value);
-    };
-    vi.mocked(SecureStore.setItemAsync).mockImplementationOnce(write).mockImplementationOnce(write);
+  it('persists one canonical flattened record and never writes the legacy restore key', async () => {
+    store.set(PICKER_RESTORE_RECORD_KEY, JSON.stringify(context));
 
-    const pending = writePickerLaunchRecords(context);
+    await writePickerLaunchRecords(context);
 
-    // Both writes are in flight before either has settled.
-    expect(vi.mocked(SecureStore.setItemAsync)).toHaveBeenCalledTimes(2);
-    expect(vi.mocked(SecureStore.setItemAsync)).toHaveBeenCalledWith(
-      PICKER_LAUNCH_CONTEXT_KEY,
-      JSON.stringify(context)
-    );
-    expect(vi.mocked(SecureStore.setItemAsync)).toHaveBeenCalledWith(
-      PICKER_RESTORE_RECORD_KEY,
-      JSON.stringify(context)
-    );
-
-    release();
-    await pending;
-    expect(store.get(PICKER_LAUNCH_CONTEXT_KEY)).toBe(JSON.stringify(context));
-    expect(store.get(PICKER_RESTORE_RECORD_KEY)).toBe(JSON.stringify(context));
+    expect(vi.mocked(SecureStore.setItemAsync).mock.calls).toEqual([
+      [PICKER_LAUNCH_CONTEXT_KEY, JSON.stringify(pendingRecord)],
+    ]);
+    expect(store.get(PICKER_LAUNCH_CONTEXT_KEY)).toBe(JSON.stringify(pendingRecord));
+    expect(vi.mocked(SecureStore.deleteItemAsync)).toHaveBeenCalledWith(PICKER_RESTORE_RECORD_KEY);
+    expect(store.has(PICKER_RESTORE_RECORD_KEY)).toBe(false);
   });
 
-  it('waits for both writes to settle before rethrowing the first failure', async () => {
-    const firstError = new Error('store write failed');
-    let rejectFirst: (error: Error) => void = () => {
-      // Replaced by the write mock below.
-    };
-    let resolveSecond: () => void = () => {
-      // Replaced by the write mock below.
-    };
-    vi.mocked(SecureStore.setItemAsync)
-      .mockImplementationOnce(
-        () =>
-          new Promise<void>((_resolve, reject) => {
-            rejectFirst = reject;
-          })
-      )
-      .mockImplementationOnce(
-        () =>
-          new Promise<void>(resolve => {
-            resolveSecond = resolve;
-          })
-      );
+  it('propagates a canonical write failure', async () => {
+    const error = new Error('store write failed');
+    vi.mocked(SecureStore.setItemAsync).mockRejectedValueOnce(error);
 
-    let outcome: 'pending' | 'resolved' | 'rejected' = 'pending';
-    const observed = (async () => {
-      try {
-        await writePickerLaunchRecords(context);
-        outcome = 'resolved';
-        return null;
-      } catch (error) {
-        outcome = 'rejected';
-        return error;
-      }
-    })();
-
-    rejectFirst(firstError);
-    await settle();
-    // The second write is still in flight, so the failure must not escape yet.
-    expect(outcome).toBe('pending');
-
-    resolveSecond();
-    expect(await observed).toBe(firstError);
+    await expect(writePickerLaunchRecords(context)).rejects.toBe(error);
   });
 
-  it('rethrows when only the second write rejects', async () => {
-    const secondError = new Error('restore record write failed');
-    vi.mocked(SecureStore.setItemAsync)
-      .mockResolvedValueOnce(undefined)
-      .mockRejectedValueOnce(secondError);
+  it('does not fail the launch write when legacy key cleanup fails', async () => {
+    vi.mocked(SecureStore.deleteItemAsync).mockRejectedValueOnce(new Error('delete failed'));
 
-    await expect(writePickerLaunchRecords(context)).rejects.toBe(secondError);
+    await expect(writePickerLaunchRecords(context)).resolves.toBeUndefined();
+    expect(store.get(PICKER_LAUNCH_CONTEXT_KEY)).toBe(JSON.stringify(pendingRecord));
   });
 
-  it('keeps the composer record apart from the launch context', async () => {
+  it('retires only the launch side and leaves the restore side pending', async () => {
     const scoped: PickerLaunchContext = { ...context, organizationId: 'org_123' };
     await writePickerLaunchRecords(scoped);
 
-    // Consuming the result leaves the record: a start still has the composer
-    // to reopen when the picker never came back to it.
     await clearPickerLaunchContext();
+
     expect(await readPickerLaunchContext()).toBeNull();
+    expect(storedRecord()).toMatchObject({ launchPending: false, restorePending: true });
     expect(await consumePickerRestoreRecord()).toEqual(scoped);
     await settle();
+    expect(store.has(PICKER_LAUNCH_CONTEXT_KEY)).toBe(false);
+  });
 
+  it('retires only the restore side and leaves the launch side pending', async () => {
+    const scoped: PickerLaunchContext = { ...context, organizationId: 'org_123' };
     await writePickerLaunchRecords(scoped);
+
     await clearPickerRestoreRecord();
+
+    expect(await consumePickerRestoreRecord()).toBeNull();
+    expect(storedRecord()).toMatchObject({ launchPending: true, restorePending: false });
     expect(await readPickerLaunchContext()).toEqual(scoped);
+
+    await clearPickerLaunchContext();
+    expect(store.has(PICKER_LAUNCH_CONTEXT_KEY)).toBe(false);
+  });
+
+  it('clears a legacy raw launch context without disturbing its legacy restore side', async () => {
+    store.set(PICKER_LAUNCH_CONTEXT_KEY, JSON.stringify(context));
+    store.set(PICKER_RESTORE_RECORD_KEY, JSON.stringify(context));
+
+    await clearPickerLaunchContext();
+
+    expect(store.has(PICKER_LAUNCH_CONTEXT_KEY)).toBe(false);
+    expect(await consumePickerRestoreRecord()).toEqual(context);
+    await settle();
+    expect(store.has(PICKER_RESTORE_RECORD_KEY)).toBe(false);
+  });
+
+  it('propagates a clear failure so Android recovery retries', async () => {
+    await writePickerLaunchRecords(context);
+    await clearPickerRestoreRecord();
+    vi.mocked(SecureStore.deleteItemAsync).mockRejectedValueOnce(new Error('delete failed'));
+
+    await expect(clearPickerLaunchContext()).rejects.toThrow('delete failed');
+    expect(storedRecord()).toMatchObject({ launchPending: true, restorePending: false });
+  });
+
+  it('propagates a flag update failure so Android recovery retries', async () => {
+    await writePickerLaunchRecords(context);
+    vi.mocked(SecureStore.setItemAsync).mockRejectedValueOnce(new Error('flag write failed'));
+
+    await expect(clearPickerLaunchContext()).rejects.toThrow('flag write failed');
+    expect(storedRecord()).toMatchObject({ launchPending: true, restorePending: true });
   });
 });
 
@@ -202,9 +206,10 @@ describe('consumePickerRestoreRecord', () => {
     expect(await consumePickerRestoreRecord()).toBeNull();
     await settle();
     expect(vi.mocked(SecureStore.deleteItemAsync)).not.toHaveBeenCalled();
+    expect(vi.mocked(SecureStore.setItemAsync)).not.toHaveBeenCalled();
   });
 
-  it('does not delete anything when reading the restore record fails', async () => {
+  it('does not delete anything when reading the canonical record fails', async () => {
     vi.mocked(SecureStore.getItemAsync).mockRejectedValueOnce(new Error('read failed'));
 
     expect(await consumePickerRestoreRecord()).toBeNull();
@@ -212,27 +217,93 @@ describe('consumePickerRestoreRecord', () => {
     expect(vi.mocked(SecureStore.deleteItemAsync)).not.toHaveBeenCalled();
   });
 
-  it('returns a stored record without waiting for the background delete', async () => {
+  it('does not delete anything when reading the legacy restore record fails', async () => {
+    vi.mocked(SecureStore.getItemAsync)
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error('read failed'));
+
+    expect(await consumePickerRestoreRecord()).toBeNull();
+    await settle();
+    expect(vi.mocked(SecureStore.deleteItemAsync)).not.toHaveBeenCalled();
+  });
+
+  it('consumes a legacy restore record once and deletes the legacy key in the background', async () => {
     store.set(PICKER_RESTORE_RECORD_KEY, JSON.stringify(context));
-    let finishDelete: () => void = () => {
-      // Replaced by the delete mock below.
+
+    expect(await consumePickerRestoreRecord()).toEqual(context);
+    await settle();
+
+    expect(store.has(PICKER_RESTORE_RECORD_KEY)).toBe(false);
+    expect(vi.mocked(SecureStore.deleteItemAsync)).toHaveBeenCalledWith(PICKER_RESTORE_RECORD_KEY);
+    expect(vi.mocked(SecureStore.setItemAsync)).not.toHaveBeenCalled();
+  });
+
+  it('defaults a pre-organization legacy restore record to unscoped', async () => {
+    store.set(
+      PICKER_RESTORE_RECORD_KEY,
+      JSON.stringify({
+        userId: 'user-1',
+        surface: 'agent-new',
+        sessionId: null,
+        launchedAt: 1_700_000_000_000,
+      })
+    );
+
+    expect(await consumePickerRestoreRecord()).toEqual({ ...context, surface: 'agent-new' });
+    await settle();
+  });
+
+  it('does not consume a stale legacy restore key beside a canonical record that already restored', async () => {
+    await writePickerLaunchRecords(context);
+    await clearPickerRestoreRecord();
+    vi.mocked(SecureStore.deleteItemAsync).mockClear();
+    store.set(PICKER_RESTORE_RECORD_KEY, JSON.stringify(context));
+
+    expect(await consumePickerRestoreRecord()).toBeNull();
+    await settle();
+    expect(vi.mocked(SecureStore.deleteItemAsync)).not.toHaveBeenCalled();
+  });
+
+  it('returns a stored canonical record without waiting for the background retirement', async () => {
+    await writePickerLaunchRecords(context);
+    vi.mocked(SecureStore.setItemAsync).mockClear();
+    let finishRetirement: () => void = () => {
+      // Replaced by the write mock below.
     };
-    vi.mocked(SecureStore.deleteItemAsync).mockImplementationOnce(
-      () =>
+    vi.mocked(SecureStore.setItemAsync).mockImplementationOnce(
+      (_key: string, _value: string) =>
         new Promise<void>(resolve => {
-          finishDelete = resolve;
+          finishRetirement = () => {
+            store.set(
+              PICKER_LAUNCH_CONTEXT_KEY,
+              JSON.stringify({ ...pendingRecord, restorePending: false })
+            );
+            resolve();
+          };
         })
     );
 
     expect(await consumePickerRestoreRecord()).toEqual(context);
-    expect(vi.mocked(SecureStore.deleteItemAsync)).toHaveBeenCalledWith(PICKER_RESTORE_RECORD_KEY);
-
-    // Release the background delete so later tests do not inherit it.
-    finishDelete();
     await settle();
+    expect(vi.mocked(SecureStore.setItemAsync)).toHaveBeenCalledTimes(1);
+
+    finishRetirement();
+    await settle();
+    expect(storedRecord()).toMatchObject({ launchPending: true, restorePending: false });
+    expect(await readPickerLaunchContext()).toEqual(context);
   });
 
-  it('orders a later launch write behind a pending background delete', async () => {
+  it('retires the canonical restore flag while keeping launch recovery pending', async () => {
+    await writePickerLaunchRecords(context);
+
+    expect(await consumePickerRestoreRecord()).toEqual(context);
+    await settle();
+
+    expect(storedRecord()).toMatchObject({ launchPending: true, restorePending: false });
+    expect(await readPickerLaunchContext()).toEqual(context);
+  });
+
+  it('orders a later launch write behind a pending legacy delete', async () => {
     store.set(PICKER_RESTORE_RECORD_KEY, JSON.stringify(context));
     let finishDelete: () => void = () => {
       // Replaced by the delete mock below.
@@ -252,20 +323,76 @@ describe('consumePickerRestoreRecord', () => {
     const fresh: PickerLaunchContext = { ...context, launchedAt: context.launchedAt + 1 };
     const pendingWrite = writePickerLaunchRecords(fresh);
     await settle();
-    // The write must wait: otherwise the delayed delete lands after it and
-    // erases the fresh restore record.
+    // The write must wait: otherwise the delayed delete lands after it.
     expect(vi.mocked(SecureStore.setItemAsync)).not.toHaveBeenCalled();
 
     finishDelete();
     await pendingWrite;
-    expect(store.get(PICKER_RESTORE_RECORD_KEY)).toBe(JSON.stringify(fresh));
+    expect(store.get(PICKER_LAUNCH_CONTEXT_KEY)).toBe(
+      JSON.stringify({ ...fresh, launchPending: true, restorePending: true })
+    );
   });
 
-  it('retires a malformed stored record in the background', async () => {
+  it('orders a later launch write behind a pending canonical retirement', async () => {
+    await writePickerLaunchRecords(context);
+    vi.mocked(SecureStore.setItemAsync).mockClear();
+    let releaseRetirement: () => void = () => {
+      // Replaced by the write mock below.
+    };
+    vi.mocked(SecureStore.setItemAsync).mockImplementationOnce(
+      async (key: string, value: string) => {
+        await new Promise<void>(resolve => {
+          releaseRetirement = resolve;
+        });
+        store.set(key, value);
+      }
+    );
+
+    expect(await consumePickerRestoreRecord()).toEqual(context);
+    const fresh: PickerLaunchContext = { ...context, launchedAt: context.launchedAt + 1 };
+    const pendingWrite = writePickerLaunchRecords(fresh);
+    await settle();
+    expect(vi.mocked(SecureStore.setItemAsync)).toHaveBeenCalledTimes(1);
+
+    releaseRetirement();
+    await pendingWrite;
+    expect(store.get(PICKER_LAUNCH_CONTEXT_KEY)).toBe(
+      JSON.stringify({ ...fresh, launchPending: true, restorePending: true })
+    );
+  });
+
+  it('retires a canonical record that was replaced while the consume read was in flight without touching the newer launch', async () => {
+    const oldRaw = JSON.stringify(pendingRecord);
+    store.set(PICKER_LAUNCH_CONTEXT_KEY, oldRaw);
+    let releaseRead: () => void = () => {
+      // Replaced by the read mock below.
+    };
+    vi.mocked(SecureStore.getItemAsync).mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => {
+        releaseRead = resolve;
+      });
+      return oldRaw;
+    });
+
+    const pendingConsume = consumePickerRestoreRecord();
+    const fresh: PickerLaunchContext = { ...context, launchedAt: context.launchedAt + 1 };
+    await writePickerLaunchRecords(fresh);
+    releaseRead();
+    expect(await pendingConsume).toEqual(context);
+    await settle();
+
+    expect(store.get(PICKER_LAUNCH_CONTEXT_KEY)).toBe(
+      JSON.stringify({ ...fresh, launchPending: true, restorePending: true })
+    );
+  });
+
+  it('retires a malformed legacy stored record in the background', async () => {
     store.set(PICKER_RESTORE_RECORD_KEY, '{not-json');
 
     expect(await consumePickerRestoreRecord()).toBeNull();
+    await settle();
     expect(vi.mocked(SecureStore.deleteItemAsync)).toHaveBeenCalledWith(PICKER_RESTORE_RECORD_KEY);
+    expect(store.has(PICKER_RESTORE_RECORD_KEY)).toBe(false);
   });
 
   it('swallows a delete failure so restore navigation is never disrupted', async () => {
@@ -275,5 +402,105 @@ describe('consumePickerRestoreRecord', () => {
     expect(await consumePickerRestoreRecord()).toEqual(context);
     await settle();
     expect(vi.mocked(SecureStore.deleteItemAsync)).toHaveBeenCalledWith(PICKER_RESTORE_RECORD_KEY);
+  });
+
+  it('does not write the consumed record back after an auth-epoch change fences the restore retirement', async () => {
+    const oldRaw = JSON.stringify(pendingRecord);
+    store.set(PICKER_LAUNCH_CONTEXT_KEY, oldRaw);
+    let releaseRead: () => void = () => {
+      // Replaced by the read mock below.
+    };
+    vi.mocked(SecureStore.getItemAsync).mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => {
+        releaseRead = resolve;
+      });
+      return oldRaw;
+    });
+
+    const pendingConsume = consumePickerRestoreRecord();
+    bumpAuthEpoch();
+    await deleteAccountMetadata(PICKER_LAUNCH_CONTEXT_KEY);
+    expect(store.has(PICKER_LAUNCH_CONTEXT_KEY)).toBe(false);
+
+    releaseRead();
+    expect(await pendingConsume).toEqual(context);
+    await settle();
+
+    expect(vi.mocked(SecureStore.setItemAsync)).not.toHaveBeenCalled();
+    expect(store.has(PICKER_LAUNCH_CONTEXT_KEY)).toBe(false);
+  });
+
+  it('skips a queued restore-flag retirement once sign-out starts', async () => {
+    await writePickerLaunchRecords(context);
+    vi.mocked(SecureStore.setItemAsync).mockClear();
+    const { promise: writeStarted, resolve: markWriteStarted } = Promise.withResolvers<undefined>();
+    let releaseBlockingWrite: () => void = () => {
+      // Replaced by the write mock below.
+    };
+    vi.mocked(SecureStore.setItemAsync).mockImplementationOnce(
+      async (key: string, value: string) => {
+        markWriteStarted(undefined);
+        await new Promise<void>(resolve => {
+          releaseBlockingWrite = resolve;
+        });
+        store.set(key, value);
+      }
+    );
+
+    const pendingBlockingWrite = writePickerLaunchRecords({
+      ...context,
+      launchedAt: context.launchedAt + 1,
+    });
+    await writeStarted;
+    const pendingClear = clearPickerRestoreRecord();
+    setSignOutActive(true);
+    const pendingDelete = deleteAccountMetadata(PICKER_LAUNCH_CONTEXT_KEY);
+
+    releaseBlockingWrite();
+    await pendingBlockingWrite;
+    await pendingClear;
+    await pendingDelete;
+
+    expect(vi.mocked(SecureStore.setItemAsync)).toHaveBeenCalledTimes(1);
+    expect(store.has(PICKER_LAUNCH_CONTEXT_KEY)).toBe(false);
+  });
+
+  it('serializes the canonical record through the sign-out delete chain', async () => {
+    await writePickerLaunchRecords(context);
+    vi.mocked(SecureStore.deleteItemAsync).mockClear();
+    const { promise: writeStarted, resolve: markWriteStarted } = Promise.withResolvers<undefined>();
+    let releaseFlagWrite: () => void = () => {
+      // Replaced by the write mock below.
+    };
+    vi.mocked(SecureStore.setItemAsync).mockImplementationOnce(
+      async (key: string, value: string) => {
+        markWriteStarted(undefined);
+        await new Promise<void>(resolve => {
+          releaseFlagWrite = resolve;
+        });
+        store.set(key, value);
+      }
+    );
+
+    const pendingClear = clearPickerRestoreRecord();
+    await writeStarted;
+    const pendingDelete = deleteAccountMetadata(PICKER_LAUNCH_CONTEXT_KEY);
+    await Promise.resolve();
+    expect(vi.mocked(SecureStore.deleteItemAsync)).not.toHaveBeenCalled();
+
+    releaseFlagWrite();
+    await pendingClear;
+    await pendingDelete;
+    expect(vi.mocked(SecureStore.deleteItemAsync)).toHaveBeenCalledWith(PICKER_LAUNCH_CONTEXT_KEY);
+    expect(store.has(PICKER_LAUNCH_CONTEXT_KEY)).toBe(false);
+  });
+
+  it('does not repopulate the record while sign-out is active', async () => {
+    setSignOutActive(true);
+
+    await writePickerLaunchRecords(context);
+
+    expect(vi.mocked(SecureStore.setItemAsync)).not.toHaveBeenCalled();
+    expect(store.has(PICKER_LAUNCH_CONTEXT_KEY)).toBe(false);
   });
 });

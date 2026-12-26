@@ -23,6 +23,12 @@ describe('SSH error policy', () => {
     }
   });
 
+  it('keeps retryability out of the localized copy table', () => {
+    for (const [category, entry] of Object.entries(SSH_ERROR_POLICY)) {
+      expect(Object.keys(entry), category).toEqual(['key']);
+    }
+  });
+
   it('explains output limits without offering a retry', async () => {
     const i18n = createInstance();
     await i18n.init({ lng: 'en', resources: { en: { translation: en } } });

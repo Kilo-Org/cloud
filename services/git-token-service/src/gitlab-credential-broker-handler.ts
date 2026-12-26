@@ -1,6 +1,5 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { GitLabCredentialBrokerRequest } from '@kilocode/worker-utils/gitlab-credential';
-import { GitLabCredentialBroker } from './gitlab-credential-broker.js';
 import { GitLabCredentialCrypto } from './gitlab-credential-crypto.js';
 import {
   GitLabCredentialService,
@@ -21,19 +20,6 @@ export function createGitLabCredentialService(
   return new GitLabCredentialService(new DrizzleGitLabCredentialStore(env), crypto, refresher);
 }
 
-export function createGitLabCredentialBroker(
-  env: CloudflareEnv,
-  ctx?: SecretsExecutionContext
-): GitLabCredentialBroker {
-  const credentialService = createGitLabCredentialService(env, ctx);
-  return new GitLabCredentialBroker({
-    getEncryptedCredential: (actor, selector, workflowGrantId, options) =>
-      credentialService.getCredential(actor, selector, workflowGrantId, options),
-    hasProjectCredentialCandidates: (actor, integrationId) =>
-      credentialService.hasProjectCredentialCandidates(actor, integrationId),
-  });
-}
-
 export async function handleGitLabCredentialBrokerRequest(
   env: CloudflareEnv,
   actor: GitLabCredentialActor,
@@ -45,7 +31,7 @@ export async function handleGitLabCredentialBrokerRequest(
   const { includeIdentity = false, unenrolledFallback = false } = options;
   const nonUtsProjectExact =
     workflowGrantId === undefined && selector.credential === 'project-exact';
-  const result = await createGitLabCredentialBroker(env, ctx).resolveCredential(
+  const result = await createGitLabCredentialService(env, ctx).getCredential(
     actor,
     selector,
     workflowGrantId,

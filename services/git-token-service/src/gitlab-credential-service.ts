@@ -100,7 +100,6 @@ export type GitLabCredentialResult =
       source: { type: 'integration' } | { type: 'project'; projectId: string };
     }
   | { status: 'not_connected' }
-  | { status: 'credential_absent' }
   | { status: 'reconnect_required' }
   | { status: 'temporarily_unavailable' };
 
@@ -279,7 +278,13 @@ export class GitLabCredentialService {
       return { status: 'reconnect_required' };
     }
     if (loaded.credential === null || loaded.credential === undefined) {
-      return { status: 'credential_absent' };
+      // No encrypted credential row exists for this selector. All GitLab
+      // credentials have been backfilled to encrypted storage, so this means
+      // there is genuinely no credential to resolve (e.g. no project-specific
+      // token has been created, or the integration needs to be reconnected).
+      return selector.credential === 'project-exact'
+        ? { status: 'not_connected' }
+        : { status: 'reconnect_required' };
     }
 
     if (selector.credential === 'project-exact') {

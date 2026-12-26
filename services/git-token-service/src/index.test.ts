@@ -100,8 +100,8 @@ vi.mock('./gitlab-credential-broker-handler.js', async importOriginal => {
   const actual = await importOriginal<typeof GitLabCredentialBrokerHandlerModule>();
   return {
     ...actual,
-    createGitLabCredentialBroker: () => ({
-      resolveCredential: serviceMocks.resolveGitLabCredential,
+    createGitLabCredentialService: () => ({
+      getCredential: serviceMocks.resolveGitLabCredential,
       hasProjectCredentialCandidates: serviceMocks.hasGitLabProjectCredentialCandidates,
     }),
     handleGitLabCredentialBrokerRequest: async (
@@ -3835,7 +3835,7 @@ describe('GitTokenRPCEntrypoint GitLab session capability RPCs', () => {
     const service = createService();
     Object.assign(service, {
       gitlabCredentialResolver: {
-        resolveCredential: getCredential,
+        getCredential,
         hasProjectCredentialCandidates: vi.fn().mockResolvedValue(false),
       },
     });

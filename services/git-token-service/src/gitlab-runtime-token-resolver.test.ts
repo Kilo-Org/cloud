@@ -23,7 +23,7 @@ function createCodeReviewDependencies(
 ) {
   let projectId = 4242;
   const credentialResolver = {
-    resolveCredential: vi.fn(async (_params, selector) => {
+    getCredential: vi.fn(async (_params, selector) => {
       if (selector.credential === 'integration') {
         const status = overrides.getIntegrationStatus?.() ?? 'available';
         if (status !== 'available') {
@@ -102,7 +102,7 @@ describe('resolveGitLabRuntimeToken one-way credentials', () => {
   it('resolves an OAuth integration through the unified resolver and fences only its stable ID', async () => {
     const integrationId = 'test-integration-id';
     const credentialResolver = {
-      resolveCredential: vi.fn().mockResolvedValue({
+      getCredential: vi.fn().mockResolvedValue({
         status: 'available',
         token: 'encrypted-oauth-token',
         instanceUrl: 'https://gitlab.example.com',

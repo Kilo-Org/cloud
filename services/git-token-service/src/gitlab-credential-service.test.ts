@@ -163,6 +163,61 @@ describe('GitLabCredentialService', () => {
     });
   });
 
+  it('maps a missing integration credential to reconnect_required', async () => {
+    const store: GitLabCredentialStore = {
+      findCredential: async () => ({
+        parent: {
+          integrationId: 'integration-1',
+          platform: 'gitlab',
+          integrationType: 'pat',
+          integrationStatus: 'active',
+          ownedByUserId: 'user-1',
+          ownedByOrganizationId: null,
+          providerBaseUrl: 'https://gitlab.example.com',
+        },
+        credential: null,
+      }),
+      hasProjectCredentialCandidates: async () => false,
+      verifyFence: async () => true,
+      markUsed: async () => true,
+    };
+
+    await expect(
+      new GitLabCredentialService(store, {} as GitLabCredentialCrypto).getCredential(
+        { userId: 'user-1' },
+        { credential: 'integration', integrationId: 'integration-1' }
+      )
+    ).resolves.toEqual({ status: 'reconnect_required' });
+  });
+
+  it('maps a missing exact project credential to not_connected', async () => {
+    const store: GitLabCredentialStore = {
+      findCredential: async () => ({
+        parent: {
+          integrationId: 'integration-1',
+          platform: 'gitlab',
+          integrationType: 'oauth',
+          integrationStatus: 'active',
+          ownedByUserId: 'user-1',
+          ownedByOrganizationId: null,
+          providerBaseUrl: 'https://gitlab.example.com',
+          providerSubjectId: '123',
+        },
+        credential: null,
+      }),
+      hasProjectCredentialCandidates: async () => false,
+      verifyFence: async () => true,
+      markUsed: async () => true,
+    };
+
+    await expect(
+      new GitLabCredentialService(store, {} as GitLabCredentialCrypto).getCredential(
+        { userId: 'user-1' },
+        { credential: 'project-exact', integrationId: 'integration-1', projectId: '42' }
+      )
+    ).resolves.toEqual({ status: 'not_connected' });
+  });
+
   it('resolves a matching encrypted OAuth access token', async () => {
     const fixture = encryptedOAuthFixture();
     const store: GitLabCredentialStore = {

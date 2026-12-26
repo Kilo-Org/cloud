@@ -1,37 +1,102 @@
 import { ModelError } from '@kilocode/harness-sdk';
 
-import { LocalModelError, type LocalModelProblem } from './local-model-error';
+import { LocalModelError, type LocalModelProblem, localModelProblemKey } from './local-model-error';
+
+export type NativeModelProvider = 'apple' | 'android';
+
+export type NativeAvailabilityLike = {
+  readonly status: 'available' | 'unavailable' | 'downloadable' | 'downloading';
+  readonly reason?: string;
+};
+
+type NativeReasonEntry = {
+  readonly problem: LocalModelProblem;
+  /** Platform sentences that differ from the canonical problem's copy. */
+  readonly providerKeys?: Partial<Record<NativeModelProvider, string>>;
+};
 
 /**
- * The codes that pick a specific copy class instead of the generic failure the
- * parser falls back to. `unsupported_os` and `model_unavailable` stay on the
- * neutral class: the iOS and Android sentences differ, and this path has no
- * provider to ask. `models_unreadable` is the failed check: the saved list
- * could not be read, so the generic empty-library copy would misdescribe it.
+ * The one native-reason classification table for both send-time failures and
+ * the on-device settings row. Every stable native code maps to one problem
+ * class; provider-specific copy overrides live beside it. `models_unreadable`
+ * is the failed check: the saved list could not be read, so the generic
+ * empty-library copy would misdescribe it.
  */
-const REASON_PROBLEMS = {
-  model_download_required: 'downloadRequired',
-  model_downloading: 'downloading',
-  model_not_ready: 'preparing',
-  system_update_required: 'updateRequired',
-  aicore_incompatible: 'updateRequired',
-  apple_intelligence_disabled: 'settingsOff',
-  device_not_eligible: 'ineligible',
-  battery_quota_exceeded: 'quotaExhausted',
-  check_failed: 'checkFailed',
-  models_unreadable: 'checkFailed',
-  unsupported_os: 'unavailable',
-  model_unavailable: 'unavailable',
-  busy: 'busy',
-  background_use_blocked: 'background',
-} as const satisfies Record<string, LocalModelProblem>;
+const NATIVE_REASONS = {
+  model_download_required: { problem: 'downloadRequired' },
+  model_downloading: { problem: 'downloading' },
+  model_not_ready: { problem: 'preparing' },
+  system_update_required: { problem: 'updateRequired' },
+  aicore_incompatible: { problem: 'updateRequired' },
+  apple_intelligence_disabled: { problem: 'settingsOff' },
+  device_not_eligible: { problem: 'ineligible' },
+  battery_quota_exceeded: { problem: 'quotaExhausted' },
+  check_failed: { problem: 'checkFailed' },
+  models_unreadable: { problem: 'checkFailed' },
+  unsupported_os: {
+    problem: 'unavailable',
+    providerKeys: {
+      apple: 'modelChat.localModels.reasons.unsupportedOs',
+      android: 'modelChat.localModels.reasons.androidUnsupportedOs',
+    },
+  },
+  model_unavailable: {
+    problem: 'unavailable',
+    providerKeys: {
+      android: 'modelChat.localModels.reasons.androidModelUnavailable',
+    },
+  },
+  busy: { problem: 'busy' },
+  background_use_blocked: { problem: 'background' },
+} as const satisfies Record<string, NativeReasonEntry>;
+
+function reasonEntry(reason: string | undefined): NativeReasonEntry | undefined {
+  if (reason === undefined || !Object.hasOwn(NATIVE_REASONS, reason)) {
+    return undefined;
+  }
+  return NATIVE_REASONS[reason as keyof typeof NATIVE_REASONS];
+}
 
 /** An undocumented code is a failure: copy that explains nothing is worse than the generic one. */
 function problemOf(reason: string | undefined): LocalModelProblem {
-  if (reason === undefined || !Object.hasOwn(REASON_PROBLEMS, reason)) {
-    return 'failed';
+  return reasonEntry(reason)?.problem ?? 'failed';
+}
+
+export type NativeAvailabilityResolution =
+  | { readonly kind: 'available' }
+  | {
+      readonly kind: 'problem';
+      readonly problem: LocalModelProblem;
+      /** The stable reason that picked the problem, absent when status or absence did. */
+      readonly reason?: string;
+    }
+  | { readonly kind: 'unknown'; readonly reason: string };
+
+/**
+ * A model the system can still fetch is explained by its status, whatever
+ * reason rides along; an unavailable answer with no reason has no more
+ * specific explanation than its problem class.
+ */
+export function resolveNativeAvailability(
+  availability: NativeAvailabilityLike
+): NativeAvailabilityResolution {
+  if (availability.status === 'available') {
+    return { kind: 'available' };
   }
-  return REASON_PROBLEMS[reason as keyof typeof REASON_PROBLEMS];
+  if (availability.status === 'downloadable') {
+    return { kind: 'problem', problem: 'downloadRequired' };
+  }
+  if (availability.status === 'downloading') {
+    return { kind: 'problem', problem: 'downloading' };
+  }
+  const { reason } = availability;
+  if (reason === undefined) {
+    return { kind: 'problem', problem: 'unavailable' };
+  }
+  const entry = reasonEntry(reason);
+  return entry === undefined
+    ? { kind: 'unknown', reason }
+    : { kind: 'problem', problem: entry.problem, reason };
 }
 
 export function nativeModelFailure(reason: string | undefined, started: boolean): ModelError {
@@ -39,4 +104,40 @@ export function nativeModelFailure(reason: string | undefined, started: boolean)
     reason: started ? 'stream' : 'unsupported',
     cause: new LocalModelError(problemOf(reason)),
   });
+}
+
+function failureProblem(resolution: NativeAvailabilityResolution): LocalModelProblem {
+  if (resolution.kind === 'problem') {
+    return resolution.problem;
+  }
+  return resolution.kind === 'unknown' ? 'failed' : 'unavailable';
+}
+
+/** The send-time refusal for a restricted availability answer. */
+export function nativeAvailabilityFailure(availability: NativeAvailabilityLike): ModelError {
+  const problem = failureProblem(resolveNativeAvailability(availability));
+  return new ModelError({
+    reason: 'unsupported',
+    cause: new LocalModelError(problem),
+  });
+}
+
+/**
+ * The settings-row copy key for an availability answer. Provider overrides
+ * take precedence where platform sentences differ; an undocumented code keeps
+ * the row's unknown copy.
+ */
+export function nativeAvailabilityKey(
+  availability: NativeAvailabilityLike,
+  provider: NativeModelProvider
+): string | undefined {
+  const resolution = resolveNativeAvailability(availability);
+  if (resolution.kind === 'available') {
+    return undefined;
+  }
+  if (resolution.kind === 'unknown') {
+    return 'modelChat.localModels.reasons.unknown';
+  }
+  const entry = resolution.reason === undefined ? undefined : reasonEntry(resolution.reason);
+  return entry?.providerKeys?.[provider] ?? localModelProblemKey(resolution.problem);
 }

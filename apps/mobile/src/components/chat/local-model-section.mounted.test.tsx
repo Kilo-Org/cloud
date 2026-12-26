@@ -6,6 +6,7 @@ import { LocalModelSection } from '@/components/chat/local-model-section';
 import { act, TestRenderer } from '@/test/renderer';
 import { isolateBidiText } from '@/lib/bidi';
 import { type LocalModelStatus } from '@/lib/chat/local-models';
+import { type NativeAvailability } from '@/lib/chat/native-model-client';
 
 /**
  * The row that says what the selected on-device model cannot run.
@@ -148,6 +149,30 @@ function noteLines(root: TestRenderer.ReactTestInstance) {
     .map(node => [node.props.testID, node.props.children]);
 }
 
+const systemAvailability = {
+  modelId: 'native-model',
+  contextWindow: 4096,
+  maxOutputTokens: 512,
+  systemInstructions: true,
+};
+
+const statusWith = (
+  provider: NonNullable<LocalModelStatus['provider']>,
+  availability: Pick<NativeAvailability, 'status' | 'reason'>
+): LocalModelStatus => ({
+  provider,
+  targetId: `local:${provider}`,
+  nameKey: `modelChat.localModels.${provider}`,
+  availability: { ...systemAvailability, ...availability },
+  toolUse: { kind: 'none' },
+});
+
+function textChildren(root: TestRenderer.ReactTestInstance): string[] {
+  return root
+    .findAll(node => Object.is(node.type, 'Text') && typeof node.props.children === 'string')
+    .map(node => node.props.children as string);
+}
+
 const appleStatus = (toolUse: LocalModelStatus['toolUse']): LocalModelStatus => ({
   provider: 'apple' as const,
   targetId: 'local:apple',
@@ -284,5 +309,57 @@ describe('the on-device model row', () => {
     const root = mount([appleStatus({ kind: 'unknown' })]);
     expect(limitationHeadings(root)).toEqual([]);
     expect(noteLines(root)).toEqual([]);
+  });
+});
+
+describe('the on-device model row reason copy', () => {
+  it('renders the canonical copy for shared reasons and provider overrides', () => {
+    const cases = [
+      [
+        'apple',
+        { status: 'unavailable', reason: 'unsupported_os' },
+        'modelChat.localModels.reasons.unsupportedOs',
+      ],
+      [
+        'android',
+        { status: 'unavailable', reason: 'unsupported_os' },
+        'modelChat.localModels.reasons.androidUnsupportedOs',
+      ],
+      [
+        'android',
+        { status: 'unavailable', reason: 'model_unavailable' },
+        'modelChat.localModels.reasons.androidModelUnavailable',
+      ],
+      [
+        'apple',
+        { status: 'unavailable', reason: 'battery_quota_exceeded' },
+        'modelChat.localModels.reasons.batteryQuota',
+      ],
+      [
+        'android',
+        { status: 'unavailable', reason: 'battery_quota_exceeded' },
+        'modelChat.localModels.reasons.batteryQuota',
+      ],
+      [
+        'android',
+        { status: 'downloadable', reason: 'battery_quota_exceeded' },
+        'modelChat.localModels.reasons.downloadable',
+      ],
+      [
+        'android',
+        { status: 'downloading', reason: 'battery_quota_exceeded' },
+        'modelChat.localModels.reasons.downloading',
+      ],
+      ['apple', { status: 'unavailable' }, 'modelChat.localModels.unavailable'],
+      [
+        'apple',
+        { status: 'unavailable', reason: 'some_future_code' },
+        'modelChat.localModels.reasons.unknown',
+      ],
+    ] as const;
+    for (const [provider, availability, expectedKey] of cases) {
+      const root = mount([statusWith(provider, availability)]);
+      expect(textChildren(root)).toContain(expectedKey);
+    }
   });
 });

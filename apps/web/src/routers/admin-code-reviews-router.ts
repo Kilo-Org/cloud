@@ -7,7 +7,7 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import * as z from 'zod';
-import { sql, and, gte, lt, eq, isNotNull, desc, ilike, or, inArray, type SQL } from 'drizzle-orm';
+import { sql, and, gte, lt, eq, isNotNull, desc, ilike, or, type SQL } from 'drizzle-orm';
 import {
   nonTerminalCodeReviewStatusListSql,
   reconsiderableCodeReviewWorkCondition,
@@ -1591,25 +1591,24 @@ export const adminCodeReviewsRouter = createTRPCRouter({
     const conditions = buildBaseConditions(input);
 
     if (input.retryAccountingMode === 'all_attempts') {
-      const cappedReviewIds = await db
-        .selectDistinct({
-          id: cloud_agent_code_reviews.id,
-          created_at: cloud_agent_code_reviews.created_at,
-        })
-        .from(cloud_agent_code_reviews)
-        .innerJoin(
-          cloud_agent_code_review_attempts,
-          eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
-        )
-        .where(and(...conditions))
-        .orderBy(desc(cloud_agent_code_reviews.created_at))
-        .limit(10000);
-
-      if (cappedReviewIds.length === 0) {
-        return [];
-      }
+      const cappedReviewIds = db.$with('capped_review_ids').as(
+        db
+          .selectDistinct({
+            id: cloud_agent_code_reviews.id,
+            created_at: cloud_agent_code_reviews.created_at,
+          })
+          .from(cloud_agent_code_reviews)
+          .innerJoin(
+            cloud_agent_code_review_attempts,
+            eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
+          )
+          .where(and(...conditions))
+          .orderBy(desc(cloud_agent_code_reviews.created_at))
+          .limit(10000)
+      );
 
       return await db
+        .with(cappedReviewIds)
         .select({
           id: cloud_agent_code_reviews.id,
           owned_by_organization_id: cloud_agent_code_reviews.owned_by_organization_id,
@@ -1637,20 +1636,13 @@ export const adminCodeReviewsRouter = createTRPCRouter({
           attempt_started_at: cloud_agent_code_review_attempts.started_at,
           attempt_completed_at: cloud_agent_code_review_attempts.completed_at,
         })
-        .from(cloud_agent_code_reviews)
+        .from(cappedReviewIds)
+        .innerJoin(cloud_agent_code_reviews, eq(cloud_agent_code_reviews.id, cappedReviewIds.id))
         .innerJoin(
           cloud_agent_code_review_attempts,
           eq(cloud_agent_code_review_attempts.code_review_id, cloud_agent_code_reviews.id)
         )
-        .where(
-          and(
-            inArray(
-              cloud_agent_code_reviews.id,
-              cappedReviewIds.map(row => row.id)
-            ),
-            ...conditions
-          )
-        )
+        .where(and(...conditions))
         .orderBy(
           desc(cloud_agent_code_reviews.created_at),
           desc(cloud_agent_code_review_attempts.attempt_number)

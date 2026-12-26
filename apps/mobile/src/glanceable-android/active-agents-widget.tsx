@@ -17,7 +17,9 @@ import { row } from './active-agents-widget-row';
 import { landscape, narrow } from './active-agents-widget-short';
 import { type AndroidWidgetProps } from './widget-props';
 
-export const WIDGET_NAME = 'ActiveAgentsWidget';
+import { ANDROID_WIDGET_NAME } from '../../plugins/android-widget-contract.js';
+
+export const WIDGET_NAME = ANDROID_WIDGET_NAME;
 
 /** The approved widget palettes; three surfaces have no app theme token. */
 const LIGHT: Palette = {

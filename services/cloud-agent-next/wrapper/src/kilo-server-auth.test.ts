@@ -22,10 +22,12 @@ import {
   prepareKiloServerSpawnEnv,
   type KiloServer,
 } from './kilo-server-auth.js';
+import { createKilo2Api } from './control-plane/kilo2-api.js';
 
 /** Every request the fake Kilo saw: path and `Authorization` header. */
 const seen: Array<{ path: string; authorization: string | null }> = [];
 let fake: Bun.Server<undefined>;
+let redirectTarget = '';
 
 beforeAll(() => {
   fake = Bun.serve({
@@ -42,6 +44,12 @@ beforeAll(() => {
       if (url.pathname === '/global/health') {
         return Response.json({ healthy: true, version: 'test' });
       }
+      if (url.pathname === '/redirect-302') {
+        return new Response(null, { status: 302, headers: { Location: redirectTarget } });
+      }
+      if (url.pathname === '/redirect-307') {
+        return new Response(null, { status: 307, headers: { Location: redirectTarget } });
+      }
       return Response.json([]);
     },
   });
@@ -53,6 +61,7 @@ afterAll(async () => {
 
 beforeEach(() => {
   seen.length = 0;
+  redirectTarget = '';
 });
 
 function server(): KiloServer {
@@ -937,6 +946,54 @@ describe('kilo server connections', () => {
       expect(message).toContain(new URL(target.url).origin);
       expect(decoyRequests).toEqual([]);
       expect(seen).toEqual([]);
+    } finally {
+      await decoy.stop(true);
+    }
+  });
+
+  it('refuses a 302 redirect response without contacting its target', async () => {
+    const target = server();
+    const decoyRequests: string[] = [];
+    const decoy = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(request) {
+        decoyRequests.push(request.url);
+        return Response.json([]);
+      },
+    });
+    try {
+      redirectTarget = new URL('/probe', decoy.url).toString();
+      const refusal = await fetchKiloServer(target, '/redirect-302').catch(
+        (error: unknown) => error
+      );
+      expect(refusal).toBeInstanceOf(Error);
+      expect(decoyRequests).toEqual([]);
+      expect(seen.map(request => request.path)).toEqual(['/redirect-302']);
+    } finally {
+      await decoy.stop(true);
+    }
+  });
+
+  it('refuses a 307 redirect response to a POST request without contacting its target', async () => {
+    const target = server();
+    const decoyRequests: string[] = [];
+    const decoy = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(request) {
+        decoyRequests.push(request.url);
+        return Response.json({ data: null });
+      },
+    });
+    try {
+      redirectTarget = new URL('/probe', decoy.url).toString();
+      const refusal = await createKilo2Api(target)
+        .request('/redirect-307', { method: 'POST', body: { value: 1 } })
+        .catch((error: unknown) => error);
+      expect(refusal).toBeInstanceOf(Error);
+      expect(decoyRequests).toEqual([]);
+      expect(seen.map(request => request.path)).toEqual(['/redirect-307']);
     } finally {
       await decoy.stop(true);
     }

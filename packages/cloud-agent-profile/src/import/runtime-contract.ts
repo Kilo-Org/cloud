@@ -1,3 +1,7 @@
+import {
+  agentPermissionActionSchema,
+  agentVisibilityModeSchema,
+} from '@kilocode/app-shared/cloud-agent';
 import * as z from 'zod';
 import { BUILTIN_AGENT_SLUGS } from '../contracts/agents';
 import { overLimitMessage, overTotalMessage } from '../contracts/limit-copy';
@@ -84,7 +88,7 @@ export const RuntimeSkillContractSchema = z.object({
   files: RuntimeSkillFilesContractSchema.optional(),
 });
 
-const PermissionActionContractSchema = z.enum(['allow', 'ask', 'deny']);
+const PermissionActionContractSchema = agentPermissionActionSchema;
 const PermissionConfigContractSchema = z.union([
   PermissionActionContractSchema,
   z.record(z.string(), z.unknown()),
@@ -98,7 +102,7 @@ const PermissionConfigContractSchema = z.union([
 const RUNTIME_AGENT_CONFIG_SHAPE = {
   prompt: z.string().max(RUNTIME_LIMITS.MAX_RUNTIME_AGENT_PROMPT).optional(),
   description: z.string().max(RUNTIME_LIMITS.MAX_RUNTIME_AGENT_DESCRIPTION).optional(),
-  mode: z.enum(['subagent', 'primary', 'all']).optional(),
+  mode: agentVisibilityModeSchema.optional(),
   model: z.string().max(RUNTIME_LIMITS.MAX_RUNTIME_AGENT_MODEL_LENGTH).nullable().optional(),
   variant: z.string().max(50).optional(),
   temperature: z.number().optional(),

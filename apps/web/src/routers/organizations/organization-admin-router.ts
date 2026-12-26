@@ -88,6 +88,7 @@ import {
 } from '@kilocode/app-shared/organizations';
 import { isSeatConsumingRoleSql } from '@kilocode/web-shared/lib/organizations/seat-roles';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
+import { invalidateOrganizationSsoPolicyCache } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 import { invalidateCreditCategoryStatsCache } from '@/lib/admin/credit-category-stats';
 import { hasVisibleText } from '@kilocode/app-shared/text';
 import { KILO_PASS_TIERS, getKiloPassTierDisplayName } from '@kilocode/app-shared/commerce';
@@ -715,6 +716,7 @@ export const organizationAdminRouter = createTRPCRouter({
       }
 
       invalidateOrganizationEntitlementCache(input.organizationId);
+      invalidateOrganizationSsoPolicyCache(input.organizationId);
 
       if (leftFamily) {
         await disconnectLeavingFamilyReviewLinks(leftFamily);
@@ -1965,6 +1967,7 @@ export const organizationAdminRouter = createTRPCRouter({
           affectedUserIds = await markOrganizationAsDeleted(organizationId, tx);
         });
         invalidateOrganizationEntitlementCache(organizationId);
+        invalidateOrganizationSsoPolicyCache(organizationId);
         await disconnectLeavingFamilyReviewLinks({
           organizationId,
           previousRootOrganizationId: deletedParentId ?? organizationId,

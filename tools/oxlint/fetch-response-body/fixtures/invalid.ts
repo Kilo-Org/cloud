@@ -119,3 +119,35 @@ export async function thenResponseIdentityEarlyThrow() {
   if (flag) throw new Error('flagged'); // reported
   return response;
 }
+
+export async function injectedFetcherEarlyThrow(fetcher: typeof fetch) {
+  const response = await fetcher(url);
+  if (flag) throw new Error('flagged'); // reported
+  return response;
+}
+
+export async function injectedFetchImplEarlyReturn(fetchImpl: typeof fetch) {
+  const response = await fetchImpl(url);
+  if (flag) return { ok: false }; // reported
+  return response;
+}
+
+declare const binding: {
+  fetch(input: string, init?: RequestInit): Promise<Response>;
+};
+
+export async function responseTypedBindingFetchEarlyThrow() {
+  let response: Response;
+  response = await binding.fetch(url, {});
+  if (response.status >= 300 && response.status < 400) throw new Error('redirect'); // reported
+  return response;
+}
+
+export async function retryContinueWithoutCancel(fetcher: typeof fetch) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const response = await fetcher(url);
+    if (response.status === 429) continue; // reported
+    return response;
+  }
+  return new Response('unavailable', { status: 503 });
+}

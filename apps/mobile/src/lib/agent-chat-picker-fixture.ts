@@ -1,9 +1,5 @@
 import { type ModeOption } from '@/components/agents/mode-normalize';
-import {
-  buildRepoSections,
-  type RepoOption,
-  toBridgeRepo,
-} from '@/components/agents/repo-sections';
+import { buildRepoSections, type RepoOption } from '@/components/agents/repo-sections';
 import {
   branchPickerSlot,
   folderPickerSlot,
@@ -128,11 +124,10 @@ function openRepoPicker(state: (typeof REPO_STATES)[number]): string {
   const recents = repositories.filter(
     (repo, index) => index === 0 || repo.platform !== repositories[index - 1]?.platform
   );
-  const rows = repositories.map(repo => toBridgeRepo(repo));
-  const picked = rows[0];
+  const sections = buildRepoSections({ repositories, recents });
+  const picked = sections.flatMap(section => section.repos)[0];
   repoPickerSlot.set(UNFENCED_ROUTE_KEY, {
-    repositories: rows,
-    sections: buildRepoSections({ repositories, recents }),
+    sections,
     organizationId: null,
     currentValue: picked === undefined ? '' : `${picked.platform}:${picked.fullName}`,
     onSelect: () => undefined,

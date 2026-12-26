@@ -200,7 +200,7 @@ describe('KFactory storage with real PostgreSQL', () => {
     const result = await db.execute(
       'select count(*)::int as count from factory_migrations.__drizzle_migrations'
     );
-    expect(result.rows).toEqual([{ count: 13 }]);
+    expect(result.rows).toEqual([{ count: 14 }]);
     const columns = await client!.query<{ table_name: string; column_name: string }>(
       "select table_name, column_name from information_schema.columns where table_schema = 'factory' and column_name in ('owner_id', 'actor_kind') order by table_name, column_name"
     );

@@ -2,7 +2,7 @@ import 'server-only';
 import { createHash, randomBytes } from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
 import { TRPCError } from '@trpc/server';
-import { z } from 'zod';
+import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import {
   getUserFromSessionForCredentialIssuance,
@@ -56,9 +56,9 @@ async function resolveOwner(
     }
     return { kind: 'personal', kiloUserId: userId };
   }
-  const organizationId = z.uuid().safeParse(ownerParam);
+  const organizationId = canonicalOrganizationIdSchema.safeParse(ownerParam);
   if (!organizationId.success) return null;
-  const canonicalOrganizationId = organizationId.data.toLowerCase();
+  const canonicalOrganizationId = organizationId.data;
   try {
     assertSignedOrganizationScope(auth, canonicalOrganizationId);
   } catch (error) {

@@ -19876,6 +19876,28 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "IDX_impact_advocate_reward_redemptions_active_created_at_id": {
+          "name": "IDX_impact_advocate_reward_redemptions_active_created_at_id",
+          "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"impact_advocate_reward_redemptions\".\"state\" IN ('queued', 'retrying')",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -20351,6 +20373,28 @@
           ],
           "isUnique": false,
           "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_impact_conversion_reports_active_created_at_id": {
+          "name": "IDX_impact_conversion_reports_active_created_at_id",
+          "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"impact_conversion_reports\".\"state\" IN ('queued', 'retrying')",
+          "concurrently": true,
           "method": "btree",
           "with": {}
         }
@@ -50348,7 +50392,7 @@
       "checkConstraints": {
         "user_deletion_steps_step_key_check": {
           "name": "user_deletion_steps_step_key_check",
-          "value": "\"user_deletion_steps\".\"step_key\" IN ('kiloclaw_destroy', 'customerio', 'cli_v1_blobs', 'cli_v2_sessions', 'usage_prompt_prefixes', 'posthog', 'substack', 'iterable', 'api_request_logs', 'kfactory_data', 'anonymize', 'pylon_reply', 'pylon_finalize', 'completion_email', 'pylon_contact', 'csa_support_db')"
+          "value": "\"user_deletion_steps\".\"step_key\" IN ('kiloclaw_destroy', 'customerio', 'cli_v1_blobs', 'cli_v2_sessions', 'usage_prompt_prefixes', 'posthog', 'substack', 'iterable', 'anonymize', 'pylon_reply', 'pylon_finalize', 'completion_email', 'pylon_contact', 'csa_support_db')"
         },
         "user_deletion_steps_status_check": {
           "name": "user_deletion_steps_status_check",

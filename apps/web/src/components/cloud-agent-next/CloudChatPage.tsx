@@ -53,6 +53,7 @@ import {
   resolveSendSelection,
   type CustomModeOption,
 } from './session-config';
+import { resolvePinnedAgentModel } from '@kilocode/app-shared/agent-profile';
 import { useCloudAgentEnvironment } from '@/hooks/useCloudAgentEnvironments';
 import {
   formatSessionTotalCost,
@@ -696,13 +697,12 @@ export default function CloudChatPage({
   }, [changesViewOpen]);
 
   const selectedMode = modeControlValue(composerSettings?.mode);
-  const selectedRuntimeAgent = composerSettings?.runtimeAgents?.find(
-    agent => agent.slug === (selectedMode ?? 'code')
-  );
-  const agentModelOverride = selectedRuntimeAgent?.model?.trim() || undefined;
-  const agentVariantOverride = agentModelOverride
-    ? selectedRuntimeAgent?.variant?.trim() || undefined
-    : undefined;
+  const pinnedAgent = resolvePinnedAgentModel({
+    slug: selectedMode ?? 'code',
+    runtimeAgents: composerSettings?.runtimeAgents,
+  });
+  const agentModelOverride = pinnedAgent.model;
+  const agentVariantOverride = pinnedAgent.variant;
   const modelPickerLocked =
     (activeSessionType === 'cloud-agent' || localComposer !== null) && !!agentModelOverride;
 
@@ -1456,7 +1456,7 @@ export default function CloudChatPage({
   // time in AgentConfigSchema), so we surface it alongside the locked model.
   const displayModel = modelPickerLocked ? agentModelOverride : sessionModels.selectedValue;
   const lockTooltip = modelPickerLocked
-    ? `Locked by agent "${selectedRuntimeAgent?.name}"`
+    ? `Locked by agent "${pinnedAgent.agentName}"`
     : sessionModels.modelPickerDisabled
       ? 'Model changes are unavailable until this CLI model catalog is loaded.'
       : undefined;

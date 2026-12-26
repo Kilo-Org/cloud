@@ -255,8 +255,6 @@ export const RemoteSessionRow = memo(function RemoteSessionRow({
         onPress(session);
       },
       live: true,
-      statusKind: glanceableStatusKind(session.status),
-      needsInput,
       status: session.status,
       statusUpdatedAt: session.statusUpdatedAt,
       totalCostMicrodollars: session.totalCostMicrodollars ?? null,

@@ -78,8 +78,7 @@ export type RepoPickerSection = {
 };
 
 export type RepoPickerBridge = {
-  repositories: RepoOption[];
-  /** Grouped sections (recents, then providers) shown when the search box is empty. */
+  /** Canonical repository rows grouped by recents, then providers; search derives from these. */
   sections: RepoPickerSection[];
   /**
    * The organization scope the rows were loaded under; `null` is personal.

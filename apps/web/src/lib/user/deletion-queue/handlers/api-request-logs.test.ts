@@ -160,13 +160,14 @@ describe('handleApiRequestLogs', () => {
       step: step({}),
       context: handlerContext(() => {
         remainingCalls += 1;
-        return remainingCalls <= 2 ? 60_000 : 0;
+        return remainingCalls <= 3 ? 60_000 : 0;
       }),
     });
 
     expect(first).toEqual({ kind: 'continue', progress: { processed_count: 10 } });
     expect(deleteBlobsMock).toHaveBeenCalledTimes(1);
-    expect(deleteBlobsMock).toHaveBeenNthCalledWith(1, orderedKeys.slice(0, 10));
+    expect(deleteBlobsMock.mock.calls[0]?.[0]).toEqual(orderedKeys.slice(0, 10));
+    expect(deleteBlobsMock.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
 
     const second = await handleApiRequestLogs({
       request: { user_id: targetUserId } as UserDeletionRequest,
@@ -176,7 +177,8 @@ describe('handleApiRequestLogs', () => {
 
     expect(second).toEqual({ kind: 'succeeded', progress: { processed_count: 11 } });
     expect(deleteBlobsMock).toHaveBeenCalledTimes(2);
-    expect(deleteBlobsMock).toHaveBeenNthCalledWith(2, orderedKeys.slice(10));
+    expect(deleteBlobsMock.mock.calls[1]?.[0]).toEqual(orderedKeys.slice(10));
+    expect(deleteBlobsMock.mock.calls[1]?.[1]?.signal).toBeInstanceOf(AbortSignal);
     const remaining = await db
       .select({ id: api_request_log_2.id })
       .from(api_request_log_2)

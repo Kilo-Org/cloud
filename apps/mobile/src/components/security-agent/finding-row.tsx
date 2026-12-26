@@ -14,6 +14,7 @@ import { Pressable, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
 import { FINDING_ICONS } from '@/components/security-agent/finding-tone';
+import { SECURITY_SEVERITY_LABEL_KEYS } from '@/components/security-agent/finding-label-keys';
 import { Button } from '@/components/ui/button';
 import { Eyebrow } from '@/components/ui/eyebrow';
 import { RowChevron } from '@/components/ui/row-chevron';
@@ -41,13 +42,6 @@ import { cn, lookup } from '@/lib/utils';
  * the contract's geometry rather than a card of its own.
  */
 const FINDING_ROW_CLASS = 'gap-1 px-4 py-3 border-b-[0.5px] border-hair-soft';
-
-const SEVERITY_KEYS = {
-  critical: 'common.critical',
-  high: 'securityAgent.sla.high',
-  medium: 'securityAgent.sla.medium',
-  low: 'securityAgent.sla.low',
-} satisfies Record<SecuritySeverity, string>;
 
 const SEVERITY_TEXT_CLASS = {
   critical: 'text-destructive',
@@ -194,7 +188,7 @@ export function FindingRow({
   const deadline = slaEnabled ? getSecurityDeadlinePresentation(finding) : null;
   const deadlineLabel = deadline ? getDeadlineCopy(deadline.state).label : '';
   const nextAction = getNextActionLabel(finding);
-  const severityKey = lookup(SEVERITY_KEYS, finding.severity);
+  const severityKey = lookup(SECURITY_SEVERITY_LABEL_KEYS, finding.severity);
   const severityLabel = severityKey ? t(severityKey) : finding.severity;
 
   const AnalysisIcon = FINDING_ICONS[analysis.icon];

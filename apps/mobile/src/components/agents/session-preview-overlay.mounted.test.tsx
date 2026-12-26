@@ -215,7 +215,7 @@ describe('SessionPreviewOverlay', () => {
       total_cost_microdollars: null,
     };
     const renderer = mountOverlay();
-    openPreview(targetWith({ live: true, statusKind: 'running', needsInput: false }));
+    openPreview(targetWith({ live: true, status: 'running' }));
 
     expect(textWith(renderer, i18n.t('agents.sessionRow.needsInput'))).toHaveLength(1);
   });
@@ -346,8 +346,7 @@ describe('SessionPreviewOverlay', () => {
     openPreview(
       targetWith({
         live: false,
-        statusKind: 'running',
-        needsInput: false,
+        status: 'completed',
         totalCostMicrodollars: 120_000,
       })
     );
@@ -361,8 +360,7 @@ describe('SessionPreviewOverlay', () => {
     openPreview(
       targetWith({
         live: true,
-        statusKind: 'scheduled',
-        needsInput: false,
+        status: 'scheduled',
       })
     );
 
@@ -376,23 +374,21 @@ describe('SessionPreviewOverlay', () => {
     openPreview(
       targetWith({
         live: false,
-        statusKind: 'scheduled',
-        needsInput: false,
+        status: 'scheduled',
       })
     );
 
     expect(textWith(renderer, i18n.t('common.scheduled'))).toHaveLength(1);
   });
 
-  it('keeps needs input above Scheduled in the preview header', () => {
+  it('lets a polled needs-input row override a scheduled open-time status', () => {
+    previewState.row.data = {
+      status: 'question',
+      status_updated_at: '2026-07-01T00:00:00.000Z',
+      total_cost_microdollars: null,
+    };
     const renderer = mountOverlay();
-    openPreview(
-      targetWith({
-        live: true,
-        statusKind: 'scheduled',
-        needsInput: true,
-      })
-    );
+    openPreview(targetWith({ live: true, status: 'scheduled' }));
 
     expect(textWith(renderer, i18n.t('agents.sessionRow.needsInput'))).toHaveLength(1);
     expect(textWith(renderer, i18n.t('common.scheduled'))).toHaveLength(0);
@@ -441,20 +437,19 @@ describe('SessionPreviewOverlay', () => {
 
   it('derives a stored preview state from the row status it was opened with', () => {
     const renderer = mountOverlay();
-    // A stored (non-live) target: no polled row, so the header decides from the
-    // status the preview carries. The flag it was opened with is the `false` a
-    // held ack store reports, and the header must not keep it.
+    // A stored (non-live) target: no polled row, so the header derives its
+    // state from the raw status the preview carries.
     attentionPhase.current = 'loading';
-    openPreview(targetWith({ live: false, status: 'question', needsInput: false }));
+    openPreview(targetWith({ live: false, status: 'question' }));
 
     // Held: an unloaded store is not an answer, so no state label is drawn.
     expect(textWith(renderer, i18n.t('agents.sessionRow.needsInput'))).toHaveLength(0);
 
     // Settled with no ack for this raise: the header re-derives from the status
-    // it carries, so the label appears even though the opened flag was false.
+    // it carries, so the label appears once the store answers.
     attentionPhase.current = 'ready';
     attentionPhase.acked = false;
-    openPreview(targetWith({ live: false, status: 'question', needsInput: false }));
+    openPreview(targetWith({ live: false, status: 'question' }));
 
     expect(textWith(renderer, i18n.t('agents.sessionRow.needsInput')).length).toBeGreaterThan(0);
   });
@@ -470,9 +465,7 @@ describe('SessionPreviewOverlay', () => {
     const renderer = mountOverlay();
     attentionPhase.current = 'ready';
     attentionPhase.acked = false;
-    openPreview(
-      targetWith({ live: true, status: 'question', statusUpdatedAt: 'R1', needsInput: true })
-    );
+    openPreview(targetWith({ live: true, status: 'question', statusUpdatedAt: 'R1' }));
 
     expect(textWith(renderer, i18n.t('agents.sessionRow.needsInput'))).toHaveLength(0);
   });
@@ -487,8 +480,6 @@ describe('SessionPreviewOverlay', () => {
     openPreview(
       targetWith({
         live: true,
-        statusKind: 'running',
-        needsInput: false,
         status: 'idle',
         totalCostMicrodollars: 100_000,
       })
@@ -511,8 +502,6 @@ describe('SessionPreviewOverlay', () => {
     openPreview(
       targetWith({
         live: true,
-        statusKind: 'idle',
-        needsInput: false,
         status: 'question',
         statusUpdatedAt: 'R1',
         totalCostMicrodollars: 100_000,
@@ -536,8 +525,6 @@ describe('SessionPreviewOverlay', () => {
     openPreview(
       targetWith({
         live: true,
-        statusKind: 'running',
-        needsInput: false,
         status: 'running',
         totalCostMicrodollars: 120_000,
       })
@@ -552,8 +539,6 @@ describe('SessionPreviewOverlay', () => {
     openPreview(
       targetWith({
         live: false,
-        statusKind: 'idle',
-        needsInput: false,
         status: 'idle',
         totalCostMicrodollars: 120_000,
       })

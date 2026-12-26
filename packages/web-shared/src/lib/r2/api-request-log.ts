@@ -149,7 +149,10 @@ function isMissingDeleteError(code: string | undefined): boolean {
  * Deletes request/response log blobs in chunked batches. Already-missing keys
  * count as success so retries after partial progress are idempotent.
  */
-export async function deleteApiRequestLogBlobs(keys: string[]): Promise<void> {
+export async function deleteApiRequestLogBlobs(
+  keys: string[],
+  options?: { signal?: AbortSignal }
+): Promise<void> {
   if (keys.length === 0) return;
   const bucket = getStorageBucket();
   const client = await getRequestLogClient();
@@ -163,7 +166,8 @@ export async function deleteApiRequestLogBlobs(keys: string[]): Promise<void> {
           Objects: chunk.map(Key => ({ Key })),
           Quiet: true,
         },
-      })
+      }),
+      options?.signal ? { abortSignal: options.signal } : undefined
     );
 
     const failure = response.Errors?.find(error => !isMissingDeleteError(error.Code));

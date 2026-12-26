@@ -23,6 +23,8 @@ import {
 import {
   ORGANIZATION_BILLING_ROLES,
   canManageOrganizationBilling,
+  canonicalOrganizationIdSchema,
+  normalizeOrganizationId,
 } from '@kilocode/app-shared/organizations';
 import {
   addAdminAuditMetadata,
@@ -75,7 +77,7 @@ const OwnerTypeInput = z.enum(['user', 'org']);
 const AutoRouterInput = z.enum(['efficient', 'frontier']);
 const AutoRoutingModeInput = z.enum(['cost_per_accuracy', 'best_accuracy', 'cheapest']);
 
-const OrganizationIdInput = z.object({ organizationId: z.uuid().toLowerCase().optional() });
+const OrganizationIdInput = z.object({ organizationId: canonicalOrganizationIdSchema.optional() });
 
 const RouterParamInput = OrganizationIdInput.extend({
   scope: OwnerTypeInput,
@@ -203,7 +205,8 @@ async function resolveCustomRouterContext(
   organizationId: string | undefined,
   access: 'read' | 'write'
 ): Promise<CustomRouterRequestContext> {
-  const canonicalOrganizationId = organizationId?.toLowerCase();
+  const canonicalOrganizationId =
+    organizationId === undefined ? undefined : normalizeOrganizationId(organizationId);
   assertSignedOrganizationScope(ctx, canonicalOrganizationId);
   let organization: CustomRouterRequestContext['organization'] = null;
   if (canonicalOrganizationId !== undefined) {
@@ -217,8 +220,9 @@ async function resolveCustomRouterContext(
       access: ctx,
     };
   }
+  const signedOrganizationId = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
   const verifiedOrganizationId =
-    (ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId)?.toLowerCase() ?? null;
+    signedOrganizationId === undefined ? null : normalizeOrganizationId(signedOrganizationId);
   return {
     user: ctx.user,
     organization,
@@ -237,7 +241,8 @@ async function resolveCustomRouterCliCaller(
   if (extractBearerToken(authorization) === null) {
     throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Authentication required' });
   }
-  const canonicalOrganizationId = organizationId?.toLowerCase();
+  const canonicalOrganizationId =
+    organizationId === undefined ? undefined : normalizeOrganizationId(organizationId);
   assertSignedOrganizationScope(ctx, canonicalOrganizationId);
   if (canonicalOrganizationId !== undefined) {
     if (access === 'write') {
@@ -261,7 +266,8 @@ async function resolveModeOwner(
   organizationId: string | undefined,
   access: 'read' | 'write'
 ): Promise<ModeOwner> {
-  const canonicalOrganizationId = organizationId?.toLowerCase();
+  const canonicalOrganizationId =
+    organizationId === undefined ? undefined : normalizeOrganizationId(organizationId);
   assertSignedOrganizationScope(ctx, canonicalOrganizationId);
   if (canonicalOrganizationId === undefined) {
     return { ownerType: 'user', ownerId: ctx.user.id };
@@ -407,7 +413,7 @@ export const autoRoutingRouter = createTRPCRouter({
 
   /** Why the organization's settings keep Auto from classifying requests, or null. */
   getClassifierBlock: baseProcedure
-    .input(z.object({ organizationId: z.uuid().toLowerCase() }))
+    .input(z.object({ organizationId: canonicalOrganizationIdSchema }))
     .output(ClassifierBlockSchema.nullable())
     .query(async ({ ctx, input }) => {
       const { ownerId } = await resolveModeOwner(ctx, input.organizationId, 'read');

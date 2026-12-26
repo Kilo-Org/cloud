@@ -170,6 +170,32 @@ describe('handleKfactoryData', () => {
     }
   });
 
+  it('treats an unprovisioned Vercel preview as not_applicable despite NODE_ENV production', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      NODE_ENV: 'production',
+      VERCEL: '1',
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
+    });
+    delete process.env.FACTORY_ENABLED;
+    delete process.env.FACTORY_BLOB_STORE_ID;
+    delete process.env.FACTORY_DATABASE_URL;
+    readServerSecretMock.mockResolvedValue('');
+    try {
+      const outcome = await handleKfactoryData({
+        request: { user_id: 'synthetic-owner' } as UserDeletionRequest,
+        step: step({}),
+        context: handlerContext(),
+      });
+
+      expect(outcome).toEqual({ kind: 'not_applicable' });
+      expect(openKFactoryDatabaseMock).not.toHaveBeenCalled();
+    } finally {
+      env.restore();
+    }
+  });
+
   it('deletes private blob objects before erasing owner database rows', async () => {
     const content = testRow(
       'content',
@@ -254,6 +280,41 @@ describe('handleKfactoryData', () => {
     expect(poolEnd).toHaveBeenCalled();
   });
 
+  it('stops deleting blobs between rows when the handler deadline is exhausted', async () => {
+    const first = testRow(
+      'content',
+      '00000000-0000-4000-8000-000000000032',
+      '1970-01-01T00:00:00.000000Z'
+    );
+    const second = testRow(
+      'content',
+      '00000000-0000-4000-8000-000000000033',
+      '1970-01-01T00:00:00.000000Z'
+    );
+    const { store, deleteMock } = createStore();
+    kfactoryBlobStoreMock.mockResolvedValue(store);
+    listBatchMock.mockResolvedValueOnce({
+      rows: [first, second],
+      lastCursor: testCursor(second),
+    });
+
+    let remainingCalls = 0;
+    const outcome = await handleKfactoryData({
+      request: { user_id: 'synthetic-owner' } as UserDeletionRequest,
+      step: step({}),
+      context: handlerContext(() => {
+        remainingCalls += 1;
+        return remainingCalls <= 3 ? 60_000 : 0;
+      }),
+    });
+
+    expect(deleteMock).toHaveBeenCalledTimes(1);
+    expect(deleteMock).toHaveBeenCalledWith(first.objectKey);
+    expect(eraseOwnerMock).not.toHaveBeenCalled();
+    expect(outcome).toEqual({ kind: 'continue', progress: {} });
+    expect(poolEnd).toHaveBeenCalled();
+  });
+
   it('tracks the cursor across continue ticks and resumes blob deletion', async () => {
     const row = testRow(
       'content',
@@ -273,7 +334,7 @@ describe('handleKfactoryData', () => {
       step: step({}),
       context: handlerContext(() => {
         remainingCalls += 1;
-        return remainingCalls <= 2 ? 60_000 : 0;
+        return remainingCalls <= 3 ? 60_000 : 0;
       }),
     });
 

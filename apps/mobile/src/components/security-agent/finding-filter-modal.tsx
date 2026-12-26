@@ -19,6 +19,7 @@ import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
 import { useLatestRef } from '@/components/agents/use-latest-ref';
+import { SECURITY_FINDING_STATUS_LABEL_KEYS } from '@/components/security-agent/finding-label-keys';
 import { ChoiceRow } from '@/components/ui/choice-row';
 import { ConfigureRow } from '@/components/ui/configure-row';
 import { RotateCcw } from '@/components/ui/icons';
@@ -28,9 +29,8 @@ import { Section } from '@/components/ui/section';
 import { Text } from '@/components/ui/text';
 
 const STATUS_LABEL_KEYS = {
+  ...SECURITY_FINDING_STATUS_LABEL_KEYS,
   all: 'common.all',
-  open: 'securityAgent.filter.statusOpen',
-  fixed: 'securityAgent.filter.fixed',
   ignored: 'securityAgent.filter.statusIgnored',
   closed: 'common.closed',
 } as const satisfies Record<SecurityFindingStatusFilter, string>;

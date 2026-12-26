@@ -10,6 +10,7 @@ import { userIdKeyedAbsenceOutcome } from '@/lib/user/deletion-queue/deletion-su
 import {
   continueIfLowTime,
   incrementProcessed,
+  providerAbortSignal,
   type DeletionHandler,
 } from '@/lib/user/deletion-queue/handlers/common';
 
@@ -55,7 +56,9 @@ export const handleApiRequestLogs: DeletionHandler = async ({ request, step, con
     try {
       // Delete bodies before rows so a storage failure leaves the rows in place
       // for a retry instead of orphaning objects.
-      await deleteApiRequestLogBlobs(rows.map(apiRequestLogBlobKey));
+      await deleteApiRequestLogBlobs(rows.map(apiRequestLogBlobKey), {
+        signal: providerAbortSignal(context),
+      });
     } catch {
       return {
         kind: 'retry',

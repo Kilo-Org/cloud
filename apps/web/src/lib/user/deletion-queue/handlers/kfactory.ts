@@ -1,4 +1,5 @@
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { isConfirmedVercelProduction } from '@kilocode/web-shared/lib/sts-deployment';
 import { stsSecretReadFailureReason } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import { USER_DELETION_RESOURCE_BATCH_SIZE } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import { openKFactoryDatabase } from '@/lib/kfactory/database';
@@ -27,10 +28,11 @@ const TRANSIENT_SECRET_READ_REASONS: ReadonlySet<string> = new Set([
 ]);
 
 function kfactoryErasureConfigRequired(): boolean {
+  const production =
+    (process.env.VERCEL !== '1' && process.env.NODE_ENV === 'production') ||
+    isConfirmedVercelProduction(process.env);
   return (
-    process.env.NODE_ENV === 'production' ||
-    process.env.VERCEL_ENV === 'production' ||
-    process.env.VERCEL_TARGET_ENV === 'production' ||
+    production ||
     process.env.FACTORY_ENABLED === 'true' ||
     Boolean(process.env.FACTORY_BLOB_STORE_ID?.trim()) ||
     'FACTORY_DATABASE_URL' in process.env
@@ -147,6 +149,8 @@ export const handleKfactoryData: DeletionHandler = async ({ request, step, conte
       }
 
       for (const row of batch.rows) {
+        const betweenRows = continueIfLowTime(context, progress);
+        if (betweenRows) return betweenRows;
         try {
           await store.delete(row.objectKey);
         } catch (error) {

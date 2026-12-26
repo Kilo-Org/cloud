@@ -120,7 +120,10 @@ or `name`), update configuration or task columns other than `version`, `current_
 (including `owner_id`), change a configuration or task owner, or change binding ownership, profile ID
 or publication owner/revision links outside their allowed state columns, including via inherited
 privileges. `factory_app` may only execute the owner-scoped `factory.erase_owner_data(text)`
-function; direct table deletes stay denied. Never grant access to `factory_migrations`. Publish the
+function; direct table deletes stay denied except for the existing cleanup grants on
+`instruction_versions`, `content_versions`, `configuration_profile_bindings`,
+`configuration_profile_managed_items`, and `configuration_profile_publications`. Never grant
+access to `factory_migrations`. Publish the
 **pooled TLS** runtime URL as `FACTORY_DATABASE_URL` in
 Infisical Cloud EU, project `kilo`, production `/workloads/web`. Check the deployed
 [Web STS policy](../services/sts/policy/web.yaml) and
@@ -256,8 +259,9 @@ as part of rollback.
   delete it as part of rollback and do not backfill ownership from it or from tester notes. Account
   deletion handles owner-scoped `access_grants` through `factory.erase_owner_data`.
 - Legacy `instruction_versions` and `journal` rows with `owner_id IS NULL` have no proven owner and
-  are denied to every owner. Keep their ready rows, historical audit and pins (`attempt_instructions`);
-  never guess an owner. Unpinned legacy `pending`/`abandoned` uploads remain eligible for the bounded
+  are denied to every owner. Keep their ready rows, historical audit (except user-attributed journal
+  rows removed by account erasure below) and pins (`attempt_instructions`); never guess an owner.
+  Unpinned legacy `pending`/`abandoned` uploads remain eligible for the bounded
   abandoned-upload cleanup. Ready content versions and pinned instruction versions stay while
   referenced by revisions or attempt history, until the owning account is erased through the
   deletion queue. Idempotency records retain only a canonical request hash and the committed

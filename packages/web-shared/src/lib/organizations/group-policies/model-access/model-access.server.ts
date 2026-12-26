@@ -4,7 +4,7 @@ import {
   ORGANIZATION_GROUPS_ENTERPRISE_ONLY_MESSAGE,
   type OrganizationGroupModelAccessPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies';
-import { organizations } from '@kilocode/db/schema';
+import { organizations, type Organization } from '@kilocode/db/schema';
 import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import { TRPCError } from '@trpc/server';
 import { and, eq, isNull } from 'drizzle-orm';
@@ -316,11 +316,13 @@ export async function resolveOrganizationMemberModelPolicy(params: {
  */
 export async function resolveOrganizationDefaultModelPolicy(params: {
   organizationId: string;
+  organization?: Organization;
   fromDb?: typeof db;
 }): Promise<EffectiveOrganizationModelPolicy> {
   return evaluateEffectiveModelAccessPolicy(
     await getOrganizationGroupPolicyContext({
       organizationId: params.organizationId,
+      organization: params.organization,
       subject: { type: 'defaultAccess' },
       fromDb: params.fromDb,
     })

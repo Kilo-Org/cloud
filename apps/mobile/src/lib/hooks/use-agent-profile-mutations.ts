@@ -179,13 +179,13 @@ export function useAgentProfileMutations(
     withOrganization(
       trpc.agentProfiles.create.mutationOptions({
         ...(options.quietCreateErrorToast ? { networkMode: callbacks.networkMode } : callbacks),
-        onSuccess: (data, variables) => {
+        onSuccess: async (data, variables) => {
           // New Profile creates with no hook-level organization and passes the
           // owner in the mutation input, so invalidate from the effective one.
           const scope = variables.organizationId ?? organizationId;
           // Keep the selector's counts current before the invalidated refetch
           // lands, in the canonical list cache rather than component state.
-          insertCreatedProfileInLists(queryClient, trpc.agentProfiles, {
+          await insertCreatedProfileInLists(queryClient, trpc.agentProfiles, {
             organizationId: scope,
             profile: createdAgentProfileSummary({
               id: data.id,

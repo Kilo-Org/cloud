@@ -226,17 +226,24 @@ function withCreatedProfileInCombined(
  * scope before the mutation invalidates them. A personal create updates the
  * personal list and the personal bucket of every combined list (each embeds
  * personal profiles); an organization create updates only that organization's
- * list and combined read. Invalidation remains authoritative afterwards.
+ * list and combined read. Matching in-flight reads are cancelled before the
+ * write so the invalidation that follows starts a fresh read instead of joining
+ * a pre-create response that would overwrite this row. Invalidation remains
+ * authoritative afterwards.
  */
-export function insertCreatedProfileInLists(
+export async function insertCreatedProfileInLists(
   queryClient: QueryClient,
   trpc: AgentProfilesTrpc,
   {
     organizationId,
     profile,
   }: { organizationId: string | undefined; profile: CreatedAgentProfileSummary }
-): void {
+): Promise<void> {
   if (organizationId === undefined) {
+    await Promise.all([
+      queryClient.cancelQueries({ queryKey: trpc.list.queryKey({}) }),
+      queryClient.cancelQueries({ queryKey: trpc.listCombined.pathFilter().queryKey }),
+    ]);
     queryClient.setQueryData<AgentProfileListItem[]>(trpc.list.queryKey({}), old =>
       old ? withCreatedProfileRow<AgentProfileListItem>(old, profile) : old
     );
@@ -246,6 +253,10 @@ export function insertCreatedProfileInLists(
     );
     return;
   }
+  await Promise.all([
+    queryClient.cancelQueries({ queryKey: trpc.list.queryKey({ organizationId }) }),
+    queryClient.cancelQueries({ queryKey: trpc.listCombined.queryKey({ organizationId }) }),
+  ]);
   queryClient.setQueryData<AgentProfileListItem[]>(trpc.list.queryKey({ organizationId }), old =>
     old ? withCreatedProfileRow<AgentProfileListItem>(old, profile) : old
   );

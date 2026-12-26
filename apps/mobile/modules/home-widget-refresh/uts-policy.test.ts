@@ -10,6 +10,7 @@ import { expect, it } from 'vitest';
 import { swiftToolchain, type SwiftToolchain } from '../../src/test/swift-toolchain';
 
 const SOURCE = readFileSync(new URL('ios/HomeWidgetUtsPolicy.swift', import.meta.url), 'utf8');
+const UTS_SOURCE = readFileSync(new URL('ios/HomeWidgetUts.swift', import.meta.url), 'utf8');
 
 // The widget target compiles this file beside the app module, so a decision
 // shared by both must not reach for a UI, security or Expo module.
@@ -21,6 +22,27 @@ it('keeps the policy free of UI, storage and Expo modules', () => {
   for (const forbidden of FORBIDDEN_MODULES) {
     expect(SOURCE, forbidden).not.toContain(forbidden);
   }
+});
+
+it('derives the persisted renewal limit from the shared replacement margin predicate', () => {
+  const policyStart = SOURCE.indexOf('static func refreshLimited(');
+  expect(policyStart).toBeGreaterThanOrEqual(0);
+  const policyBody = SOURCE.slice(policyStart, SOURCE.indexOf('\n  }', policyStart));
+  // Renewal marks a grant limited only when its remaining refresh lifetime is
+  // strictly inside the replacement margin; the exact boundary stays reusable.
+  expect(policyBody).toContain('refreshExpiresAt - now < replacementMargin');
+  expect(policyBody).not.toContain('refreshExpiresAt - now <= replacementMargin');
+
+  const renewStart = UTS_SOURCE.indexOf('static func renew(');
+  expect(renewStart).toBeGreaterThanOrEqual(0);
+  const renewBody = UTS_SOURCE.slice(
+    renewStart,
+    UTS_SOURCE.indexOf('\n  private static func claimsOf', renewStart)
+  );
+  expect(renewBody).toContain('HomeWidgetUtsPolicy.refreshLimited(');
+  expect(renewBody).toContain('replacementMargin: replacementMargin');
+  // The renewal path cannot drift by recomputing its own seven-day literal.
+  expect(renewBody).not.toMatch(/86_400_000|7 \* day/);
 });
 
 function runSwiftPolicyChecks([command, ...compilerArgs]: SwiftToolchain): void {

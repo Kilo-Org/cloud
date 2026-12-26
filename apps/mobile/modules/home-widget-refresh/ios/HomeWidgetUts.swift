@@ -338,7 +338,9 @@ enum HomeWidgetUts {
     return grant.merging([
       "token": token, "accessExpiresAt": min(now + ttl * 1000, exp * 1000),
       "refreshExpiresAt": refreshExpiresAt,
-      "refreshLimited": refreshExpiresAt - now < 7 * 86_400_000,
+      "refreshLimited": HomeWidgetUtsPolicy.refreshLimited(
+        refreshExpiresAt: refreshExpiresAt, now: now, replacementMargin: replacementMargin
+      ),
     ]) { _, value in value }
   }
 

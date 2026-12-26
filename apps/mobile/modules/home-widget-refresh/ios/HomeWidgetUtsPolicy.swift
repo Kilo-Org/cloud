@@ -15,6 +15,17 @@ enum HomeWidgetUtsPolicy {
     return refreshLimited || expiry - now > replacementMargin ? "reuse" : "exchange"
   }
 
+  /// Whether a renewal's remaining refresh lifetime is inside the replacement
+  /// margin, so the persisted grant marks itself replacement-limited. The
+  /// renewal path and policy share this predicate and one margin constant.
+  static func refreshLimited(
+    refreshExpiresAt: Double,
+    now: Double,
+    replacementMargin: Double
+  ) -> Bool {
+    refreshExpiresAt - now < replacementMargin
+  }
+
   /// A stored widget payload is a UTS child or not a widget credential.
   static func payloadKind(hasUts: Bool) -> String {
     return hasUts ? "uts" : "invalid"

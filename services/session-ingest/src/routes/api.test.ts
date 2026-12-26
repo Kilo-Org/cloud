@@ -153,6 +153,9 @@ function makeApiApp(options?: {
   userBearer?: 'uts';
   deviceSessionId?: string;
   runtimeSession?: { rootSessionId: string; organizationId: string | null };
+  legacyOrganizationId?: string;
+  legacyInteractive?: boolean;
+  utsUploadOrganizationId?: string | null;
   reportUnhandledFailures?: boolean;
 }) {
   const app = new Hono<{
@@ -164,6 +167,9 @@ function makeApiApp(options?: {
       userBearer?: 'uts';
       device_session_id?: string;
       runtimeSession?: { rootSessionId: string; organizationId: string | null };
+      legacyOrganizationId?: string;
+      legacyInteractive?: boolean;
+      utsUploadOrganizationId?: string | null;
     };
   }>();
   app.use('*', async (c, next) => {
@@ -173,6 +179,15 @@ function makeApiApp(options?: {
     if (options?.userBearer) c.set('userBearer', options.userBearer);
     if (options?.internalAssertion === true) c.set('internalAssertion', true);
     if (options?.runtimeSession) c.set('runtimeSession', options.runtimeSession);
+    if (options?.legacyOrganizationId !== undefined) {
+      c.set('legacyOrganizationId', options.legacyOrganizationId);
+    }
+    if (options?.legacyInteractive !== undefined) {
+      c.set('legacyInteractive', options.legacyInteractive);
+    }
+    if (options?.utsUploadOrganizationId !== undefined) {
+      c.set('utsUploadOrganizationId', options.utsUploadOrganizationId);
+    }
     await next();
   });
   app.route('/', api);
@@ -488,6 +503,45 @@ describe('api routes', () => {
     expect(fns.select).toHaveBeenCalledTimes(1);
     expect(notifyWorkspaceUpdates.mock.calls).toEqual([[worktreeIds]]);
     expect(fns.update).not.toHaveBeenCalled();
+  });
+
+  it('POST /workspaces/notify matches the bound organization id case-insensitively', async () => {
+    const organizationId = '00000000-0000-4000-8000-000000000001';
+    const response = await makeApiApp({ legacyOrganizationId: organizationId }).fetch(
+      new Request('http://local/workspaces/notify', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          organizationId: organizationId.toUpperCase(),
+          worktreeIds: [],
+        }),
+      }),
+      makeTestEnv()
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ delivered: 0 });
+    expect(getWorkerDb).not.toHaveBeenCalled();
+  });
+
+  it('POST /workspaces/notify forwards the organization scope to the live fanout', async () => {
+    const organizationId = '00000000-0000-4000-8000-000000000001';
+    const worktreeIds = ['worktree_11111111-1111-4111-8111-111111111111'];
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValueOnce([{ worktreeId: worktreeIds[0] }]);
+    const notifyWorkspaceUpdates = vi.fn(async () => ({ delivered: 1 }));
+    vi.mocked(getUserConnectionDO).mockReturnValue({ notifyWorkspaceUpdates } as never);
+    const response = await makeApiApp().fetch(
+      new Request('http://local/workspaces/notify', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ organizationId, worktreeIds }),
+      }),
+      makeTestEnv()
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ delivered: 1 });
+    expect(notifyWorkspaceUpdates.mock.calls).toEqual([[worktreeIds, organizationId]]);
   });
 
   it('POST /workspaces/notify rejects the entire batch before notifying when one ID is inaccessible', async () => {
@@ -1169,6 +1223,51 @@ describe('api routes', () => {
     });
   });
 
+  it('POST /session caches an organization-bound legacy session under its organization', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
+    fns.insertResult.mockResolvedValueOnce([
+      {
+        session_id: sessionId,
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-01T00:00:00.000Z',
+        title: null,
+        created_on_platform: null,
+        organization_id: organizationId,
+        git_url: null,
+        git_branch: null,
+        parent_session_id: null,
+        status: null,
+        status_updated_at: null,
+      },
+    ]);
+    const sessionCache = {
+      getInvalidationEpoch: vi.fn(async () => 0),
+      putValidated: vi.fn(async () => undefined),
+    };
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue(
+      sessionCache as unknown as ReturnType<typeof getSessionAccessCacheDO>
+    );
+
+    const res = await makeApiApp({ legacyOrganizationId: organizationId }).fetch(
+      new Request('http://local/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId }),
+      }),
+      makeTestEnv()
+    );
+
+    expect(res.status).toBe(200);
+    expect(sessionCache.putValidated).toHaveBeenCalledWith(
+      { sessionId, organizationId, cloudAgentSessionScopeId: null },
+      0
+    );
+  });
+
   it('POST /session returns 200 without awaiting putValidated and registers it with executionCtx.waitUntil', async () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
@@ -1534,6 +1633,31 @@ describe('api routes', () => {
     });
     expect(queueMsg['r2Key']).toMatch(/^ingest\/usr_test\/ses_12345678901234567890123456\//);
     expect(typeof queueMsg['ingestedAt']).toBe('number');
+  });
+
+  it('POST /session/:sessionId/ingest preserves a personal UTS upload tenant sentinel', async () => {
+    const { db } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const env = makeTestEnv();
+    const res = await makeApiApp({ userBearer: 'uts', utsUploadOrganizationId: null }).fetch(
+      new Request('http://local/session/ses_12345678901234567890123456/ingest', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ data: [] }),
+      }),
+      env
+    );
+
+    expect(res.status).toBe(200);
+    expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(
+      env,
+      {
+        kiloUserId: 'usr_test',
+        kiloSessionId: 'ses_12345678901234567890123456',
+        expectedOrganizationId: null,
+      },
+      undefined
+    );
   });
 
   it('labels an ingest access lookup failure and keeps the 500 response', async () => {

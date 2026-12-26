@@ -888,7 +888,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     };
     if (
       (c.req.method === 'POST' && RELAY_TICKET_MINT_PATHS.includes(c.req.path)) ||
-      (c.req.method === 'GET' &&
+      ((c.req.method === 'GET' || c.req.method === 'HEAD') &&
         (c.req.path === '/api/sessions/active' ||
           c.req.path === '/api/instances/active' ||
           c.req.path === CLI_WEBSOCKET_PATH)) ||

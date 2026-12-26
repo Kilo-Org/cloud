@@ -184,6 +184,10 @@ type LegacyOrganizationSsoRequest = {
   legacySsoOrganizationId?: string;
 };
 
+function normalizeOrganizationId(value: string | null | undefined): string | null | undefined {
+  return typeof value === 'string' ? value.toLowerCase() : value;
+}
+
 function readLegacyOrganizationSsoRequest(c: Context<ApiContext>): LegacyOrganizationSsoRequest {
   const legacyInteractive = c.get('legacyInteractive');
   const legacyOrganizationId = c.get('legacyOrganizationId');
@@ -966,7 +970,10 @@ async function notifyWorkspaceUpdates(
   worktreeIds: readonly string[]
 ) {
   const legacyOrganizationId = c.get('legacyOrganizationId');
-  if (legacyOrganizationId !== undefined && organizationId !== legacyOrganizationId) {
+  if (
+    legacyOrganizationId !== undefined &&
+    normalizeOrganizationId(organizationId) !== legacyOrganizationId
+  ) {
     return c.json({ success: false, error: 'workspace_not_found' }, 404);
   }
   const effectiveOrganizationId = legacyOrganizationId ?? organizationId;
@@ -1007,7 +1014,8 @@ async function notifyWorkspaceUpdates(
   }
 
   const result = await getUserConnectionDO(c.env, { kiloUserId }).notifyWorkspaceUpdates(
-    worktreeIds
+    worktreeIds,
+    ...(effectiveOrganizationId !== null ? [effectiveOrganizationId] : [])
   );
   return c.json({ delivered: result.delivered }, 200);
 }
@@ -1218,7 +1226,7 @@ api.post(
           await getSessionAccessCacheDO(c.env, { kiloUserId }).putValidated(
             {
               sessionId: body.sessionId,
-              organizationId: runtime?.organizationId ?? null,
+              organizationId: sessionOrganizationId ?? null,
               cloudAgentSessionScopeId: null,
             },
             cacheEpoch
@@ -1616,7 +1624,9 @@ api.post('/session/:sessionId/ingest', async c => {
   const ingestedAt = Date.now();
   const ingestRequestId = crypto.randomUUID();
   const kiloUserId = c.get('user_id');
-  const expectedOrganizationId = c.get('utsUploadOrganizationId') ?? c.get('legacyOrganizationId');
+  const utsUploadOrganizationId = c.get('utsUploadOrganizationId');
+  const expectedOrganizationId =
+    utsUploadOrganizationId !== undefined ? utsUploadOrganizationId : c.get('legacyOrganizationId');
   // The access lookup is the first database read of an ingest, and it also covers a
   // tenant-scoped upload. Label it here: an uncaught failure reports the route, not
   // which operation failed. A failure the read already reported is not repeated.
@@ -2838,7 +2848,7 @@ api.post(
       // working, and the row's tenant is the one admission and delivery use.
       if (
         declaredOrganizationId !== undefined &&
-        declaredOrganizationId !== tenant.organizationId
+        normalizeOrganizationId(declaredOrganizationId) !== tenant.organizationId
       ) {
         return c.json({ success: false, error: 'tenant_changed' }, 409);
       }
@@ -2905,7 +2915,7 @@ api.post(
     if (
       legacyOrganizationId !== undefined &&
       declaredOrganizationId !== undefined &&
-      declaredOrganizationId !== accessibleSession.organizationId
+      normalizeOrganizationId(declaredOrganizationId) !== accessibleSession.organizationId
     ) {
       return c.json({ success: false, error: 'tenant_changed' }, 409);
     }

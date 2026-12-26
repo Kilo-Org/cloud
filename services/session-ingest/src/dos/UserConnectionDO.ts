@@ -3967,7 +3967,9 @@ export class UserConnectionDO extends DurableObject<Env> {
         ? parsed.data.session.organizationId
         : parsed.type === 'session.deleted'
           ? parsed.data.organizationId
-          : null);
+          : parsed.type === 'workspace.updated'
+            ? (parsed.data.organizationId ?? null)
+            : null);
     if (organizationId !== null) {
       const hasEligibleWebSocket = this.activeWebSockets().some(ws => {
         if (baseAccept === undefined) return true;
@@ -3984,54 +3986,73 @@ export class UserConnectionDO extends DurableObject<Env> {
       );
       if (!allowed) return { delivered: 0 };
 
-      // Re-scan the live sockets after the membership await: a viewer that connected during the
-      // lookup must still be evaluated against its own legacy SSO proof, and an unadmitted proof
-      // is excluded by the broadcast predicate below.
-      const legacySsoOrganizationIds = new Set<string | undefined>();
-      for (const ws of this.activeWebSockets()) {
-        const attachment = this.readAttachment(ws);
-        if (attachment?.role !== 'web') continue;
-        if (baseAccept !== undefined && !baseAccept(attachment)) continue;
-        if (attachment.legacyInteractive === true) {
-          legacySsoOrganizationIds.add(attachment.legacySsoOrganizationId);
-        }
-      }
-      const admittedLegacySsoOrganizationIds = new Set<string | undefined>();
-      for (const legacySsoOrganizationId of legacySsoOrganizationIds) {
-        const outcome = await checkLegacyOrganizationSso({
-          connectionString: this.env.HYPERDRIVE?.connectionString,
-          kiloUserId,
-          organizationId,
-          legacyInteractive: true,
-          legacySsoOrganizationId,
-        });
-        if (outcome === 'admitted') {
-          admittedLegacySsoOrganizationIds.add(legacySsoOrganizationId);
-        }
-      }
-      const accept = (attachment: WebAttachment) => {
-        if (baseAccept !== undefined && !baseAccept(attachment)) return false;
-        if (attachment.legacyInteractive === true) {
-          return admittedLegacySsoOrganizationIds.has(attachment.legacySsoOrganizationId);
-        }
-        return true;
-      };
+      const accept = await this.organizationBroadcastAccept(kiloUserId, organizationId, baseAccept);
       return this.broadcastWebMessages([msg, ...rootStatusEvents], accept);
     }
     return this.broadcastWebMessages([msg, ...rootStatusEvents], baseAccept);
   }
 
-  async notifyWorkspaceUpdates(worktreeIds: readonly string[]): Promise<{ delivered: number }> {
+  async notifyWorkspaceUpdates(
+    worktreeIds: readonly string[],
+    organizationId?: string | null
+  ): Promise<{ delivered: number }> {
     const ids = WorkspaceUpdateIdsSchema.parse(worktreeIds);
     if (ids.length === 0) return { delivered: 0 };
     this.ensureState();
-    return this.broadcastWebMessages(
-      ids.map(worktreeId => ({
-        type: 'system',
-        event: 'workspace.updated',
-        data: { worktreeId },
-      }))
-    );
+    const messages: WebInboundMessage[] = ids.map(worktreeId => ({
+      type: 'system',
+      event: 'workspace.updated',
+      data: { worktreeId },
+    }));
+    if (organizationId === null || organizationId === undefined) {
+      return this.broadcastWebMessages(messages);
+    }
+    if (!UUID_RE.test(organizationId)) return { delivered: 0 };
+    const kiloUserId = this.ctx.id.name;
+    if (!kiloUserId) return { delivered: 0 };
+    const accept = await this.organizationBroadcastAccept(kiloUserId, organizationId);
+    return this.broadcastWebMessages(messages, accept);
+  }
+
+  /**
+   * Re-scan the live sockets after the membership await: a viewer that connected during the
+   * lookup must still be evaluated against its own legacy SSO proof, and an unadmitted proof
+   * is excluded by the broadcast predicate.
+   */
+  private async organizationBroadcastAccept(
+    kiloUserId: string,
+    organizationId: string,
+    baseAccept?: (attachment: WebAttachment) => boolean
+  ): Promise<(attachment: WebAttachment) => boolean> {
+    const legacySsoOrganizationIds = new Set<string | undefined>();
+    for (const ws of this.activeWebSockets()) {
+      const attachment = this.readAttachment(ws);
+      if (attachment?.role !== 'web') continue;
+      if (baseAccept !== undefined && !baseAccept(attachment)) continue;
+      if (attachment.legacyInteractive === true) {
+        legacySsoOrganizationIds.add(attachment.legacySsoOrganizationId);
+      }
+    }
+    const admittedLegacySsoOrganizationIds = new Set<string | undefined>();
+    for (const legacySsoOrganizationId of legacySsoOrganizationIds) {
+      const outcome = await checkLegacyOrganizationSso({
+        connectionString: this.env.HYPERDRIVE?.connectionString,
+        kiloUserId,
+        organizationId,
+        legacyInteractive: true,
+        legacySsoOrganizationId,
+      });
+      if (outcome === 'admitted') {
+        admittedLegacySsoOrganizationIds.add(legacySsoOrganizationId);
+      }
+    }
+    return attachment => {
+      if (baseAccept !== undefined && !baseAccept(attachment)) return false;
+      if (attachment.legacyInteractive === true) {
+        return admittedLegacySsoOrganizationIds.has(attachment.legacySsoOrganizationId);
+      }
+      return true;
+    };
   }
 
   private broadcastWebMessages(

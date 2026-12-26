@@ -98,7 +98,11 @@ function legacyOrganizationScopeRefusal(
   assertedOrganizationId: string | null
 ): Response | null {
   const legacyOrganizationId = c.get('legacyOrganizationId');
-  if (legacyOrganizationId !== undefined && assertedOrganizationId !== legacyOrganizationId) {
+  if (
+    legacyOrganizationId !== undefined &&
+    (assertedOrganizationId === null ||
+      assertedOrganizationId.toLowerCase() !== legacyOrganizationId)
+  ) {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
   return null;
@@ -315,7 +319,10 @@ async function handleV1Create(
           eq(cli_sessions_v2.session_id, body.sessionId),
           eq(cli_sessions_v2.kilo_user_id, kiloUserId),
           legacyOrganizationId !== undefined
-            ? eq(cli_sessions_v2.organization_id, legacyOrganizationId)
+            ? or(
+                eq(cli_sessions_v2.organization_id, legacyOrganizationId),
+                isNull(cli_sessions_v2.organization_id)
+              )
             : undefined
         )
       )

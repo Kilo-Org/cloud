@@ -527,6 +527,18 @@ describe('kiloJwtAuthMiddleware', () => {
     const response = await request(token, { path: '/api/instances/active' }).response;
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ success: false, error: 'Forbidden' });
+
+    const head = await request(token, {
+      method: 'HEAD',
+      path: '/api/sessions/active',
+    }).response;
+    expect(head.status).toBe(403);
+    const cliHead = await request(token, {
+      method: 'HEAD',
+      path: '/api/user/cli',
+      websocket: true,
+    }).response;
+    expect(cliHead.status).toBe(403);
   });
 
   // One production fixture for the whole isolate: the gate binds the first feed it reads.

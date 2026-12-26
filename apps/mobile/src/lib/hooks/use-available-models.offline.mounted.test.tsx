@@ -73,6 +73,9 @@ vi.mock('@/lib/auth/uts-config', () => ({
   GATEWAY_SCOPE: 'kilo-gateway:inference',
 }));
 vi.mock('@/lib/auth/uts-session', () => ({ mobileAccessToken: () => Promise.resolve('token') }));
+vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility: vi.fn() },
+}));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
 /** How many requests the stubbed transport saw for a URL fragment. */

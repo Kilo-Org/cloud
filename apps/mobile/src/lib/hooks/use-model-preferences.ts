@@ -7,9 +7,9 @@ import {
 } from '@tanstack/react-query';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { useCallback, useMemo, useState } from 'react';
-import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
@@ -24,7 +24,7 @@ import { trpcClient, useTRPC } from '@/lib/trpc';
 type ModelPreferences = inferRouterOutputs<MobileRouter>['modelPreferences']['get'];
 
 const onError = (error: { message: string }) => {
-  toast.error(error.message || i18n.t('common.somethingWentWrong'));
+  announcingToast.error(error.message || i18n.t('common.somethingWentWrong'));
 };
 
 // Favorites are stored per user (not per organization), so one chain key

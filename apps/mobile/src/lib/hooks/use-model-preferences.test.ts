@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as React from 'react';
 
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 
@@ -50,6 +51,7 @@ const {
   setQueriesDataMock,
   cancelQueriesMock,
   toastErrorMock,
+  announceErrorMock,
   setFavoritesErrorMock,
   chainSaveMock,
 } = vi.hoisted(() => ({
@@ -60,6 +62,7 @@ const {
   setQueriesDataMock: vi.fn(),
   cancelQueriesMock: vi.fn(),
   toastErrorMock: vi.fn(),
+  announceErrorMock: vi.fn(),
   setFavoritesErrorMock: vi.fn(),
   chainSaveMock: vi.fn(async (_key: string, op: () => Promise<unknown>) => op()),
 }));
@@ -103,6 +106,12 @@ vi.mock('@tanstack/react-query', () => ({
 
 vi.mock('sonner-native', () => ({ toast: { error: toastErrorMock } }));
 
+vi.mock('@/lib/a11y/announcing-toast', () => ({
+  announcingToast: { error: announceErrorMock, success: vi.fn(), warning: vi.fn() },
+}));
+
+announceErrorMock.mockImplementation((...args: unknown[]) => toastErrorMock(...args));
+
 vi.mock('@/lib/hooks/save-chain', () => ({
   chainSave: async (key: string, op: () => Promise<unknown>) => chainSaveMock(key, op),
 }));
@@ -145,6 +154,7 @@ beforeEach(() => {
     getQueriesDataMock,
     setQueriesDataMock,
     toastErrorMock,
+    announceErrorMock,
     setFavoritesErrorMock,
     chainSaveMock,
   ]) {
@@ -206,6 +216,7 @@ describe('useModelPreferences (generation guard)', () => {
     addFavorite?.onError?.(new Error('boom'), { model: 'm1' }, context);
     expect(cached(undefined)).toEqual({ favorites: ['a'], lastSelected: { model: 'new' } });
     expect(cached(org1)).toEqual({ favorites: ['a'], lastSelected: { model: 'old' } });
+    expect(announcingToast.error).not.toHaveBeenCalled();
     expect(toastErrorMock).not.toHaveBeenCalled();
     expect(setFavoritesErrorMock).toHaveBeenCalledWith('boom');
     await addFavorite?.onSettled?.(undefined, new Error('boom'), { model: 'm1' }, context);
@@ -292,6 +303,7 @@ describe('useModelPreferences (generation guard)', () => {
     setFavorites?.onError?.(new Error('boom'), { models: ['x', 'y'] }, context);
     expect(cached(undefined)).toEqual({ favorites: ['old'], lastSelected: { model: 'new' } });
     expect(cached(org1)).toEqual({ favorites: ['old'], lastSelected: { model: 'org' } });
+    expect(announcingToast.error).toHaveBeenCalledWith('boom');
     expect(toastErrorMock).toHaveBeenCalledWith('boom');
     expect(invalidateQueriesMock).not.toHaveBeenCalled();
   });
@@ -441,7 +453,9 @@ describe('useModelPreferences (generation guard)', () => {
     await setLastSelected?.onMutate?.({ model: 'chosen', variant: 'high' });
     invalidateQueriesMock.mockClear();
     toastErrorMock.mockClear();
+    announceErrorMock.mockClear();
     setLastSelected?.onError?.(new Error('boom'), { model: 'chosen' }, undefined);
+    expect(announcingToast.error).toHaveBeenCalledWith('boom');
     expect(toastErrorMock).toHaveBeenCalledWith('boom');
     expect(invalidateQueriesMock).not.toHaveBeenCalled();
   });

@@ -2,7 +2,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, credit_transactions } from '@kilocode/db/schema';
-import { asc, count, desc, ilike, eq } from 'drizzle-orm';
+import { asc, count, desc, ilike, eq, isNull } from 'drizzle-orm';
 import {
   describePaymentMethods,
   getPaymentStatusByUserIds,
@@ -17,6 +17,10 @@ import { getPromoCreditCategory } from '@kilocode/web-shared/lib/promoCreditCate
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { escapeLikePattern } from '@/lib/sql-like';
+import {
+  PAID_CREDIT_CATEGORY_KEY,
+  PAID_CREDIT_CATEGORY_METADATA,
+} from '@/lib/admin/credit-category-stats';
 import * as z from 'zod';
 import {
   DEFAULT_PAGE_SIZE,
@@ -64,21 +68,15 @@ export async function GET(
 
   // Shared sentinel for paid credits (credit_transactions.credit_category IS NULL): skip promo
   // lookup, query NULL rows, and return synthetic Paid Credits metadata.
-  const creditCategoryConfig =
-    key === '<null:paid>' ? undefined : await getPromoCreditCategory(key);
-  if (!creditCategoryConfig && key !== '<null:paid>') {
+  const isPaidCreditCategory = key === PAID_CREDIT_CATEGORY_KEY;
+  const creditCategoryConfig = isPaidCreditCategory ? undefined : await getPromoCreditCategory(key);
+  if (!creditCategoryConfig && !isPaidCreditCategory) {
     return NextResponse.json({ error: 'Credit category not found' }, { status: 404 });
   }
 
   const creditCategory = creditCategoryConfig
     ? toGuiCreditCategory(creditCategoryConfig)
-    : {
-        credit_category: 'paid',
-        adminUI_label: 'Paid Credits',
-        description: 'Credits purchased by users',
-        customer_requirement_name: undefined,
-        organization_requirement_name: undefined,
-      };
+    : PAID_CREDIT_CATEGORY_METADATA;
 
   const fieldMap = {
     google_user_name: kilocode_users.google_user_name,
@@ -92,10 +90,9 @@ export async function GET(
   const dbSortOrder = sortOrder.toLowerCase() === 'asc' ? 'asc' : 'desc';
   const offset = (page - 1) * limit;
 
-  const creditCategoryFilter =
-    key === '<null:paid>'
-      ? sql`${credit_transactions.credit_category} IS NULL`
-      : eq(credit_transactions.credit_category, key);
+  const creditCategoryFilter = isPaidCreditCategory
+    ? isNull(credit_transactions.credit_category)
+    : eq(credit_transactions.credit_category, key);
   const completeFilter = search
     ? sql`${creditCategoryFilter} AND ${ilike(kilocode_users.google_user_email, `%${search}%`)}`
     : creditCategoryFilter;

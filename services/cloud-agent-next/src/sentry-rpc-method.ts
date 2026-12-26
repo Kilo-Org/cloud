@@ -11,8 +11,31 @@ export type DurableObjectSentryContext = {
   waitUntil?: (promise: Promise<unknown>) => void;
 };
 
+type PendingNestedFailure = {
+  onError: DurableObjectErrorHandler;
+  error: unknown;
+  context: DurableObjectSentryContext;
+  wasHandled: () => boolean;
+};
+
+type DurableObjectInvocation = {
+  context: DurableObjectSentryContext;
+  settled: boolean;
+  handledErrors: Set<unknown>;
+  pendingNestedFailures: PendingNestedFailure[];
+};
+
 const durableObjectContexts = new WeakMap<object, DurableObjectSentryContext>();
-const activeDurableObjectContext = new AsyncLocalStorage<DurableObjectSentryContext>();
+const activeDurableObjectContext = new AsyncLocalStorage<DurableObjectInvocation>();
+
+function createInvocation(context: DurableObjectSentryContext): DurableObjectInvocation {
+  return {
+    context,
+    settled: false,
+    handledErrors: new Set(),
+    pendingNestedFailures: [],
+  };
+}
 
 export function registerDurableObjectSentryContext(
   instance: object,
@@ -22,14 +45,39 @@ export function registerDurableObjectSentryContext(
 }
 
 export function currentDurableObjectSentryContext(): DurableObjectSentryContext | undefined {
-  return activeDurableObjectContext.getStore();
+  return activeDurableObjectContext.getStore()?.context;
 }
 
 export function runInDurableObjectSentryContext<T>(
   context: DurableObjectSentryContext,
   fn: () => T
 ): T {
-  return activeDurableObjectContext.run(context, fn);
+  const invocation = createInvocation(context);
+  return activeDurableObjectContext.run(invocation, () => {
+    let result: T;
+    try {
+      result = fn();
+    } catch (error) {
+      settleInvocation(invocation);
+      throw error;
+    }
+    if (!isThenable(result)) {
+      settleInvocation(invocation);
+      return result;
+    }
+    if (result instanceof Promise) {
+      observePromise(
+        result,
+        () => settleInvocation(invocation),
+        () => settleInvocation(invocation)
+      );
+    } else {
+      // Custom thenables are returned untouched: invoking `then` eagerly can
+      // execute a lazy thenable twice or consume a single-shot result.
+      settleInvocation(invocation);
+    }
+    return result;
+  });
 }
 
 /**
@@ -66,6 +114,7 @@ const BUILT_IN_HANDLER_NAMES = [
 
 const BUILT_IN_HANDLER_NAME_SET = new Set<string>(BUILT_IN_HANDLER_NAMES);
 const wrappedPrototypes = new WeakSet<object>();
+const wrappedMethods = new WeakSet<object>();
 
 // Method names the runtime never dispatches over RPC.
 const RESERVED_METHOD_NAMES = new Set<string>(['constructor', 'connect', 'dup']);
@@ -88,8 +137,10 @@ function handleFailure(
   onError: DurableObjectErrorHandler,
   error: unknown,
   context: DurableObjectSentryContext,
-  rpcMethod: string | undefined
+  rpcMethod: string | undefined,
+  invocation?: DurableObjectInvocation
 ): void {
+  invocation?.handledErrors.add(error);
   if (rpcMethod !== undefined) {
     try {
       recordRpcMethod(error, rpcMethod);
@@ -104,6 +155,121 @@ function handleFailure(
   }
 }
 
+function settleInvocation(invocation: DurableObjectInvocation): void {
+  if (invocation.settled) return;
+  invocation.settled = true;
+  const pending = invocation.pendingNestedFailures;
+  invocation.pendingNestedFailures = [];
+  for (const failure of pending) {
+    // A nested rejection propagated to the outer call is already captured with
+    // the outer call's method; a rejection the outer call observed through
+    // `await`, `then`, or `catch` is handled or propagated there.
+    if (invocation.handledErrors.has(failure.error)) continue;
+    if (failure.wasHandled()) continue;
+    handleFailure(failure.onError, failure.error, failure.context, undefined);
+  }
+}
+
+function recordNestedFailure(
+  invocation: DurableObjectInvocation,
+  onError: DurableObjectErrorHandler,
+  error: unknown,
+  context: DurableObjectSentryContext,
+  wasHandled: () => boolean
+): void {
+  if (!invocation.settled) {
+    invocation.pendingNestedFailures.push({ onError, error, context, wasHandled });
+    return;
+  }
+  if (wasHandled()) return;
+  handleFailure(onError, error, context, undefined);
+}
+
+function observePromise(
+  promise: Promise<unknown>,
+  onFulfilled: () => void,
+  onRejected: (error: unknown) => void
+): void {
+  // An intrinsic `then` leaves the method's promise identity intact while
+  // observing settlement. Neither handler throws, so the derived promise
+  // fulfills. An observation failure must still settle the invocation.
+  try {
+    void Promise.prototype.then.call(promise, onFulfilled, onRejected);
+  } catch (error) {
+    onRejected(error);
+  }
+}
+
+type NestedPromiseObservation = {
+  original: Promise<unknown>;
+  markDetached: () => void;
+  wasHandled: () => boolean;
+};
+
+const nestedPromiseObservations = new WeakMap<object, NestedPromiseObservation>();
+
+/**
+ * Marks a promise handed to `DurableObjectState.waitUntil` as detached. The
+ * runtime consumes the promise through `then`, which would otherwise look like
+ * the outer method handling the rejection, while its failure still needs to be
+ * reported.
+ */
+export function markDurableObjectWaitUntilPromise(value: unknown): void {
+  if ((typeof value !== 'object' && typeof value !== 'function') || value === null) return;
+  nestedPromiseObservations.get(value)?.markDetached();
+}
+
+function wrapNestedPromise(
+  promise: Promise<unknown>,
+  invocation: DurableObjectInvocation,
+  onError: DurableObjectErrorHandler,
+  context: DurableObjectSentryContext
+): Promise<unknown> {
+  if (nestedPromiseObservations.has(promise)) return promise;
+  let observed = false;
+  let detached = false;
+  const observation: NestedPromiseObservation = {
+    original: promise,
+    markDetached: () => {
+      detached = true;
+    },
+    wasHandled: () => !detached && observed,
+  };
+  // A Proxy around the native promise is still `instanceof Promise`, forwards
+  // every property, and intercepts only `then` so we can tell whether the
+  // outer method is going to observe the rejection. Await, Promise.resolve,
+  // Promise.all, and `catch`/`finally` all look up `then` dynamically for a
+  // non-native promise object.
+  const wrapper = new Proxy(promise, {
+    get(target, property, receiver) {
+      if (property === 'then') {
+        return (
+          onFulfilled?: ((value: unknown) => unknown) | null,
+          onRejected?: ((reason: unknown) => unknown) | null
+        ) => {
+          observed = true;
+          return target.then(onFulfilled, onRejected);
+        };
+      }
+      return Reflect.get(target, property, receiver) as unknown;
+    },
+  });
+  nestedPromiseObservations.set(wrapper, observation);
+  observePromise(
+    promise,
+    () => {},
+    error => {
+      recordNestedFailure(invocation, onError, error, context, observation.wasHandled);
+    }
+  );
+  return wrapper;
+}
+
+function unwrapNestedPromise(value: unknown): unknown {
+  if ((typeof value !== 'object' && typeof value !== 'function') || value === null) return value;
+  return nestedPromiseObservations.get(value)?.original ?? value;
+}
+
 function wrapMethod(
   original: (this: unknown, ...args: unknown[]) => unknown,
   rpcMethod: string | undefined,
@@ -114,35 +280,54 @@ function wrapMethod(
     const instance =
       boundInstance ?? (typeof this === 'object' && this !== null ? this : undefined);
     const registered = instance === undefined ? undefined : durableObjectContexts.get(instance);
-    const context = registered ?? activeDurableObjectContext.getStore();
+    const active = activeDurableObjectContext.getStore();
+    const context = registered ?? active?.context;
     if (context === undefined) return Reflect.apply(original, this, args);
     // A method called by another method or built-in handler on the same
-    // instance is part of the outer invocation and is captured there.
-    if (activeDurableObjectContext.getStore() === context) {
-      return Reflect.apply(original, this, args);
+    // instance belongs to the outer invocation: it uses the outer method name
+    // and context, but detached rejections must still be captured.
+    if (active !== undefined && active.context === context) {
+      const result = Reflect.apply(original, this, args);
+      if (!isThenable(result)) return result;
+      if (result instanceof Promise) {
+        return wrapNestedPromise(result, active, onError, context);
+      }
+      // Custom thenables are returned untouched: invoking `then` eagerly can
+      // execute a lazy thenable twice or consume a single-shot result.
+      return result;
     }
-    return activeDurableObjectContext.run(context, () => {
+    const invocation = createInvocation(context);
+    return activeDurableObjectContext.run(invocation, () => {
       let result: unknown;
       try {
         result = Reflect.apply(original, this, args);
       } catch (error) {
-        handleFailure(onError, error, context, rpcMethod);
+        handleFailure(onError, error, context, rpcMethod, invocation);
+        settleInvocation(invocation);
         throw error;
       }
-      if (!isThenable(result)) return result;
-      const onRejected = (error: unknown) => {
-        handleFailure(onError, error, context, rpcMethod);
-      };
-      if (result instanceof Promise) {
-        // Keep the method's promise identity for callers while observing the
-        // rejection; the observer never throws, so it cannot become unhandled.
-        void result.then(undefined, onRejected);
+      // A nested method may have returned an observation wrapper; callers of
+      // the outer method must still receive the original promise identity.
+      result = unwrapNestedPromise(result);
+      if (!isThenable(result)) {
+        settleInvocation(invocation);
         return result;
       }
-      return Promise.resolve(result).then(undefined, error => {
-        onRejected(error);
-        throw error;
-      });
+      if (result instanceof Promise) {
+        observePromise(
+          result,
+          () => settleInvocation(invocation),
+          error => {
+            handleFailure(onError, error, context, rpcMethod, invocation);
+            settleInvocation(invocation);
+          }
+        );
+      } else {
+        // Custom thenables cannot be observed without invoking `then` eagerly
+        // (double-executing lazy results) or replacing their identity.
+        settleInvocation(invocation);
+      }
+      return result;
     });
   };
   try {
@@ -153,6 +338,7 @@ function wrapMethod(
   } catch {
     // Keep the wrapper even if a property cannot be redefined.
   }
+  wrappedMethods.add(wrapped);
   return wrapped;
 }
 
@@ -207,6 +393,9 @@ export function wrapDurableObjectBuiltInHandlers(
     const descriptor = Object.getOwnPropertyDescriptor(instance, name);
     if (!descriptor || typeof descriptor.value !== 'function') continue;
     const original = descriptor.value as (this: unknown, ...args: unknown[]) => unknown;
+    // A second pass after subclass construction covers subclass field
+    // initializers that replaced an already wrapped handler.
+    if (wrappedMethods.has(original)) continue;
     const wrapped = wrapMethod(original, undefined, onError, instance);
     try {
       Object.defineProperty(instance, name, { ...descriptor, value: wrapped });

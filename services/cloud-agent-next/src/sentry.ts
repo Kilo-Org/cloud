@@ -33,6 +33,7 @@ import {
 import {
   type DurableObjectSentryContext,
   currentDurableObjectSentryContext,
+  markDurableObjectWaitUntilPromise,
   registerDurableObjectSentryContext,
   rpcMethodForError,
   runInDurableObjectSentryContext,
@@ -368,6 +369,26 @@ function captureDurableObjectException(
 }
 
 const preparedDurableObjectPrototypes = new WeakSet<object>();
+const instrumentedDurableObjectContexts = new WeakSet<object>();
+
+function instrumentDurableObjectWaitUntil(ctx: DurableObjectState): void {
+  if (instrumentedDurableObjectContexts.has(ctx)) return;
+  instrumentedDurableObjectContexts.add(ctx);
+  if (typeof ctx.waitUntil !== 'function') return;
+  const callWaitUntil = ctx.waitUntil.bind(ctx);
+  try {
+    Object.defineProperty(ctx, 'waitUntil', {
+      configurable: true,
+      writable: true,
+      value(promise: Promise<unknown>) {
+        markDurableObjectWaitUntilPromise(promise);
+        return callWaitUntil(promise);
+      },
+    });
+  } catch {
+    // A non-writable context method leaves waitUntil promises unmarked.
+  }
+}
 
 function prepareDurableObjectPrototype(prototype: object): void {
   if (preparedDurableObjectPrototypes.has(prototype)) return;
@@ -386,12 +407,14 @@ export function instrumentCloudAgentDurableObject<
   T extends DurableObject<Env> & SentryIdentitySource,
   C extends new (ctx: DurableObjectState, env: Env) => T,
 >(DurableObjectClass: C, component: string): C {
-  return new Proxy(DurableObjectClass, {
+  const instrumentedRef: { current: C } = { current: DurableObjectClass };
+  instrumentedRef.current = new Proxy(DurableObjectClass, {
     construct(target, args, newTarget) {
       const [ctx, env] = args as [DurableObjectState, Env];
       const config = getSentryConfig(env);
       if (!config) return Reflect.construct(target, args, newTarget) as T;
       ensureDurableObjectSentryClient(env);
+      instrumentDurableObjectWaitUntil(ctx);
       const name = ctx.id.name;
       const identity =
         component === 'session' || component === 'legacy-session'
@@ -415,15 +438,28 @@ export function instrumentCloudAgentDurableObject<
           }
         },
       };
-      const created = runInDurableObjectSentryContext(
-        sentryContext,
-        () => Reflect.construct(target, [ctx, env], newTarget) as T
-      );
+      const created = runInDurableObjectSentryContext(sentryContext, () => {
+        try {
+          return Reflect.construct(target, [ctx, env], newTarget) as T;
+        } catch (error) {
+          captureDurableObjectException(error, sentryContext, undefined);
+          throw error;
+        }
+      });
       instanceRef.current = created;
       registerDurableObjectSentryContext(created, sentryContext);
       prepareDurableObjectPrototype(prototype);
       wrapDurableObjectBuiltInHandlers(created, captureDurableObjectException);
+      if (newTarget !== (instrumentedRef.current as unknown)) {
+        // A subclass constructor runs after this trap returns, so its field
+        // initializers can replace own built-in handlers after the first pass.
+        // Wrap again once the outermost constructor has finished.
+        queueMicrotask(() => {
+          wrapDurableObjectBuiltInHandlers(created, captureDurableObjectException);
+        });
+      }
       return created;
     },
   });
+  return instrumentedRef.current;
 }

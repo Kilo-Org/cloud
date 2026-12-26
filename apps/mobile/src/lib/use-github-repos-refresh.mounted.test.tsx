@@ -262,7 +262,7 @@ describe('useGitHubReposRefresh auth fencing', () => {
 
   it('announces a late browser-launch failure to assistive technologies', async () => {
     world.appShellHandoffUrl.mockResolvedValue('https://github.example.com');
-    world.openAuthorizationAndWaitForReturn.mockResolvedValue({ settledByLaunch: true });
+    world.openAuthorizationAndWaitForReturn.mockResolvedValue({ settledByLaunch: false });
     world.reportLateLaunchFailure.mockImplementation((_wait, handlers) => {
       handlers.onFailure();
     });

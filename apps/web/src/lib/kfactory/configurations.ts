@@ -158,6 +158,13 @@ export type KFactoryConfigurationRevision = {
   workflow: KFactoryWorkflowDefinition;
 };
 
+export type KFactoryConfigurationRevisionSummary = {
+  id: string;
+  configurationId: string;
+  version: number;
+  createdAt: string;
+};
+
 export type CreateKFactoryConfigurationResult =
   KFactoryIdempotentWriteResult<KFactoryConfigurationSummary>;
 export type ReviseKFactoryConfigurationResult =
@@ -226,6 +233,31 @@ export async function getKFactoryConfiguration(
     .where(and(eq(configurations.id, configurationId), eq(configurations.ownerId, ownerId)))
     .limit(1);
   return row ? toSummary(row) : null;
+}
+
+export async function listKFactoryConfigurationRevisions(
+  db: KFactoryDatabase,
+  ownerId: string,
+  configurationId: string
+): Promise<KFactoryConfigurationRevisionSummary[] | null> {
+  const configuration = await getKFactoryConfiguration(db, ownerId, configurationId);
+  if (!configuration) return null;
+  const rows = await db
+    .select({
+      id: configurationRevisions.id,
+      configurationId: configurationRevisions.configurationId,
+      version: configurationRevisions.version,
+      createdAt: configurationRevisions.createdAt,
+    })
+    .from(configurationRevisions)
+    .where(eq(configurationRevisions.configurationId, configurationId))
+    .orderBy(asc(configurationRevisions.version));
+  return rows.map(row => ({
+    id: row.id,
+    configurationId: row.configurationId,
+    version: row.version,
+    createdAt: row.createdAt.toISOString(),
+  }));
 }
 
 export async function createKFactoryConfiguration(

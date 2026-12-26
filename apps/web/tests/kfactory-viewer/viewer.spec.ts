@@ -1,0 +1,536 @@
+import { test, expect, devices, type APIRequest, type Locator, type Page } from '@playwright/test';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { kfactoryViewerPrimaryBaseUrl } from './env';
+import {
+  apiCall,
+  createViewerDb,
+  createViewerOwner,
+  expectNoHorizontalOverflow,
+  expectOrdinaryCloudPage,
+  openAccountMenu,
+  readViewerStateSnapshot,
+  seedViewerScenario,
+  setFactoryPermission,
+  setupViewerStorage,
+  storageStateFor,
+  trackKFactoryApiWrites,
+  viewerText,
+  isUiAccessUrl,
+  type ViewerOwner,
+  type ViewerScenario,
+} from './fixture';
+import type { FakeBlobServer } from './fake-blob-server';
+
+const screenshotDir =
+  process.env.KFACTORY_VIEWER_SCREENSHOT_DIR ??
+  join('test-results', 'kfactory-viewer', 'screenshots');
+const desktopViewport = { width: 1280, height: 900 };
+
+let blobServer: FakeBlobServer;
+let owner: ViewerOwner;
+let scenario: ViewerScenario;
+
+async function newRequestContextFor(
+  requestFactory: APIRequest,
+  ownerToUse: ViewerOwner,
+  baseURL = kfactoryViewerPrimaryBaseUrl()
+) {
+  return await requestFactory.newContext({
+    baseURL,
+    storageState: storageStateFor(ownerToUse),
+  });
+}
+
+function rowWithText(root: Page | Locator, text: string): Locator {
+  return root.locator('tr').filter({ hasText: text }).first();
+}
+
+async function openSection(page: Page, name: string) {
+  await expect(page.locator('header').first()).toContainText('KFactory');
+  await page
+    .locator('summary')
+    .filter({ hasText: new RegExp(`^${name}$`) })
+    .click();
+}
+
+async function browsePriorDocument(page: Page) {
+  await page.getByRole('link', { name: 'Open folder docs' }).click();
+  await page.getByRole('link', { name: 'Open file prd.md' }).click();
+  await expect(page).toHaveURL(new RegExp(`document=${scenario.featureDocumentV1.id}`));
+  await expect(page.getByLabel('Document content')).toHaveText(viewerText.featureDocV2);
+  await page.getByText('Version history', { exact: true }).click();
+  await page.getByRole('link', { name: 'Inspect document version 1' }).click();
+  await expect(page).toHaveURL(
+    new RegExp(`documentRevision=${scenario.featureDocumentV1.currentRevision.id}`)
+  );
+  await expect(page.getByLabel('Document content')).toHaveText(viewerText.featureDocV1);
+}
+
+test.describe.configure({ mode: 'serial' });
+
+test.beforeAll(async ({ playwright }) => {
+  mkdirSync(screenshotDir, { recursive: true });
+  blobServer = await setupViewerStorage();
+  const { db, close } = createViewerDb();
+  try {
+    owner = await createViewerOwner(db, 'desktop');
+  } finally {
+    await close();
+  }
+  const api = await newRequestContextFor(playwright.request, owner);
+  try {
+    scenario = await seedViewerScenario(api);
+  } finally {
+    await api.dispose();
+  }
+});
+
+test.afterAll(async () => {
+  await blobServer?.close();
+});
+
+test('desktop viewer browses both task shapes, old versions, readiness and journal without writes', async ({
+  browser,
+  playwright,
+}) => {
+  const api = await newRequestContextFor(playwright.request, owner);
+  const before = await readViewerStateSnapshot(api, scenario);
+  const context = await browser.newContext({
+    baseURL: kfactoryViewerPrimaryBaseUrl(),
+    storageState: storageStateFor(owner),
+    viewport: desktopViewport,
+  });
+  const page = await context.newPage();
+  const kfactoryRequests = trackKFactoryApiWrites(context);
+
+  await page.goto('/kfactory', { waitUntil: 'domcontentloaded', timeout: 60_000 });
+  await expect(page.locator('header').first()).toContainText('KFactory');
+  const tree = page.getByRole('navigation', { name: 'Task explorer' });
+  await expect(tree.getByTitle(scenario.featureTaskV1.id)).toBeVisible();
+  await tree.getByTitle(scenario.quickTaskV1.id).click();
+  await expect(page).toHaveURL(new RegExp(`task=${scenario.quickTaskV1.id}`));
+  await page.getByRole('tab', { name: 'Execution' }).click();
+  await page.getByRole('list', { name: 'Work units' }).getByRole('link').click();
+  const unit = page.getByRole('region', { name: 'Unit details' });
+  await expect(unit).toContainText(viewerText.quickUnitV2);
+  await expect(unit).toContainText(viewerText.quickChecklist);
+  await openSection(page, 'Transition readiness and evidence');
+  await expect(unit).toContainText('Ready transitions');
+  await page.getByRole('link', { name: 'Close unit details' }).click();
+  await openSection(page, 'Journal');
+  await expect(page.getByRole('region', { name: 'Journal' })).toContainText('create_task');
+  await openSection(page, 'Task details and prompt history');
+  const planDetail = page.getByRole('region', { name: 'Task details' });
+  await expect(planDetail).toContainText(scenario.quickTaskV1.id);
+  await expect(planDetail).toContainText(scenario.quickTaskV2.currentRevisionId);
+  const quickPromptVersions = page.getByRole('region', { name: 'Prompt versions' });
+  await expect(quickPromptVersions).toContainText(scenario.quickTaskV1.currentRevisionId);
+  await expect(page.getByLabel('Task prompt')).toContainText(viewerText.quickPromptV2);
+
+  await rowWithText(quickPromptVersions, scenario.quickTaskV1.currentRevisionId)
+    .getByRole('link', { name: /Inspect .*version/ })
+    .click();
+  await expect(page).toHaveURL(new RegExp(`revision=${scenario.quickTaskV1.currentRevisionId}`));
+  await expect(page.getByLabel('Task prompt')).toContainText(viewerText.quickPromptV1);
+  await expect(page.getByLabel('Task prompt')).not.toContainText(viewerText.quickPromptV2);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect(page.getByLabel('Task prompt')).toContainText(viewerText.quickPromptV1);
+  const priorPromptSection = page.getByText('Selected prior prompt version').locator('..');
+  await expect(priorPromptSection).toContainText(scenario.quickTaskV1.currentRevisionId);
+  await priorPromptSection.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: join(screenshotDir, 'desktop-quick-old-prompt.png') });
+
+  await page.goto(`/kfactory?task=${scenario.featureTaskV1.id}`, {
+    waitUntil: 'domcontentloaded',
+  });
+  await expect(page.getByRole('link', { name: 'Open file engineering-prd.md' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Open file validation.md' })).toHaveCount(0);
+  await expect(page.getByRole('button').filter({ hasText: owner.email }).first()).toBeVisible();
+  await page.screenshot({ path: join(screenshotDir, 'desktop-task-files.png') });
+  await openSection(page, 'Task details and prompt history');
+  await expect(page.getByLabel('Task prompt')).toContainText(viewerText.featurePromptV2);
+  expect(await page.evaluate(() => (window as { __kf_xss?: number }).__kf_xss)).toBeUndefined();
+  await page.getByRole('tab', { name: 'Execution' }).click();
+  await expect(page.getByRole('list', { name: 'Work units' }).getByRole('link')).toHaveCount(4);
+  await expect(page.getByRole('tab', { name: 'Execution' })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  );
+  await expect(page.getByRole('tabpanel')).toHaveAttribute('aria-busy', 'false');
+  await page.screenshot({ path: join(screenshotDir, 'desktop-task-list.png') });
+  await page.getByRole('link', { name: 'Diagram' }).click();
+  const diagram = page.getByRole('region', { name: 'Unit dependency diagram' });
+  await expect(diagram.locator('path[data-from]')).toHaveCount(4);
+  await expect(diagram.locator('path[data-from="B"][data-to="D"]')).toHaveCount(1);
+  await expect(diagram.locator('[data-unit-id="A"]')).toContainText('Ready');
+  await expect(page.locator('header').first()).toContainText('KFactory');
+  await page.screenshot({ path: join(screenshotDir, 'desktop-task-diagram.png') });
+  await openSection(page, 'Task readiness and evidence');
+  await expect(page.getByText('Waiting units')).toBeVisible();
+  await expect(page.getByText(viewerText.featureDocV2)).toHaveCount(0);
+  await openSection(page, 'Publications and consumer drift');
+  await expect(page.getByRole('region', { name: 'Publications and consumer drift' })).toContainText(
+    scenario.publicationV1.id
+  );
+  await expect(page.getByRole('region', { name: 'Publications and consumer drift' })).toContainText(
+    scenario.publicationV2.id
+  );
+  await expect(page.getByRole('region', { name: 'Publications and consumer drift' })).toContainText(
+    'accepted'
+  );
+  await expect(page.getByRole('region', { name: 'Publications and consumer drift' })).toContainText(
+    'affected'
+  );
+  await expect(
+    page.getByRole('region', { name: 'Publications and consumer drift' })
+  ).not.toContainText('/api/kfactory/tasks/');
+
+  await page.getByRole('tab', { name: 'Documents' }).click();
+  await browsePriorDocument(page);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect(page.getByLabel('Document content')).toHaveText(viewerText.featureDocV1);
+  await page.getByText('Version history', { exact: true }).click();
+  await expect(page.getByRole('article', { name: 'Document detail' })).toContainText(
+    scenario.featureDocumentV2.currentRevision.id
+  );
+  await page.screenshot({ path: join(screenshotDir, 'desktop-feature-old-document.png') });
+
+  await page.getByRole('tab', { name: 'Execution' }).click();
+  await openSection(page, 'Handoffs');
+  const handoffsRegion = page.getByRole('region', { name: 'Handoffs' });
+  await handoffsRegion.getByRole('link', { name: 'Inspect handoff' }).click();
+  await expect(handoffsRegion).toContainText(scenario.handoffV2.id);
+  await expect(page.getByLabel('Handoff summary')).toContainText(viewerText.handoffSummaryV2);
+  await rowWithText(handoffsRegion, scenario.handoffV1.currentRevision.id)
+    .getByRole('link', { name: /Inspect .*version/ })
+    .click();
+  await expect(page.getByLabel('Handoff summary')).toContainText(viewerText.handoffSummaryV1);
+  await expect(page.getByLabel('Handoff notes')).toContainText(viewerText.handoffNotesV1);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect(page.getByLabel('Handoff summary')).toContainText(viewerText.handoffSummaryV1);
+
+  await openSection(page, 'Messages');
+  const messagesRegion = page.getByRole('region', { name: 'Messages' });
+  await messagesRegion.getByRole('link', { name: 'Open questions' }).click();
+  await expect(page).toHaveURL(/messagesView=open-questions/);
+  await expect(messagesRegion).toContainText(scenario.openQuestion.id);
+  await expect(messagesRegion).not.toContainText(scenario.question.id);
+  await rowWithText(messagesRegion, scenario.openQuestion.id)
+    .getByRole('link', { name: 'Inspect message' })
+    .click();
+  await expect(page.getByLabel('Message body')).toContainText(viewerText.openQuestionBody);
+
+  await page.goto(`/kfactory?task=${scenario.featureTaskV1.id}&tab=execution`, {
+    waitUntil: 'domcontentloaded',
+  });
+  await openSection(page, 'Journal');
+  const journalRegion = page.getByRole('region', { name: 'Journal' });
+  await expect(journalRegion).not.toContainText('create_task');
+  await journalRegion.getByRole('link', { name: 'Next page' }).click();
+  await expect(page).toHaveURL(/journalCursor=/);
+  await expect(page.getByRole('region', { name: 'Journal' })).toContainText('create_task');
+  await page
+    .getByRole('region', { name: 'Journal' })
+    .getByRole('link', { name: 'First page' })
+    .click();
+  await expect(page).not.toHaveURL(/journalCursor=/);
+  await openSection(page, 'Journal');
+  await expect(page.getByRole('region', { name: 'Journal' })).not.toContainText('create_task');
+
+  await tree.getByRole('link', { name: 'Profiles' }).click();
+  await rowWithText(page, scenario.quickConfiguration.id)
+    .getByRole('link', { name: /Inspect profile/ })
+    .click();
+  const profileDetail = page.getByRole('region', { name: 'Profile detail' });
+  await expect(page.getByLabel('Profile prompt')).toContainText(viewerText.quickConfigPromptV2);
+  await rowWithText(profileDetail, scenario.quickConfigurationRevisionV1.id)
+    .getByRole('link', { name: /Inspect .*version/ })
+    .click();
+  await expect(page.getByLabel('Profile prompt')).toContainText(
+    scenario.quickConfigurationRevisionV1.prompt
+  );
+  await expect(page.getByLabel('Profile prompt')).not.toContainText(viewerText.quickConfigPromptV2);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect(page.getByLabel('Profile prompt')).toContainText(
+    scenario.quickConfigurationRevisionV1.prompt
+  );
+  await profileDetail.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: join(screenshotDir, 'desktop-profile-old-version.png') });
+
+  await expect(
+    page.locator('main form, main button[type="submit"], main input, main select, main textarea')
+  ).toHaveCount(0);
+  expect(kfactoryRequests).toEqual([]);
+
+  const after = await readViewerStateSnapshot(api, scenario);
+  expect(after).toEqual(before);
+
+  await page.goto(`/kfactory?task=${scenario.quickTaskV1.id}`, {
+    waitUntil: 'domcontentloaded',
+  });
+  await openSection(page, 'Task details and prompt history');
+  await expect(page.getByLabel('Task prompt')).toContainText(viewerText.quickPromptV2);
+  const refreshed = await apiCall<{ currentRevisionId: string }>(
+    api,
+    'PATCH',
+    `/api/kfactory/tasks/${scenario.quickTaskV1.id}`,
+    {
+      expectedVersion: scenario.quickTaskV2.version,
+      prompt: viewerText.quickPromptRefresh,
+    }
+  );
+  await page.getByRole('link', { name: 'Refresh' }).click();
+  await openSection(page, 'Task details and prompt history');
+  await expect(page.getByLabel('Task prompt')).toContainText(viewerText.quickPromptRefresh);
+  await expect(page.getByRole('region', { name: 'Task details' })).toContainText(
+    refreshed.currentRevisionId
+  );
+  expect(kfactoryRequests).toEqual([]);
+  await context.close();
+  await api.dispose();
+});
+
+test('milestones isolate files and units and identify dependencies across milestones', async ({
+  browser,
+}) => {
+  const context = await browser.newContext({
+    baseURL: kfactoryViewerPrimaryBaseUrl(),
+    storageState: storageStateFor(owner),
+    viewport: desktopViewport,
+  });
+  const page = await context.newPage();
+  const tree = page.getByRole('navigation', { name: 'Task explorer' });
+  await page.goto(`/kfactory?task=${scenario.featureTaskV1.id}`);
+  const requests = trackKFactoryApiWrites(context);
+  await tree.getByRole('link', { name: 'foundation' }).click();
+  await expect(page.getByRole('link', { name: 'Open file validation.md' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Open file engineering-prd.md' })).toHaveCount(0);
+  await page.getByRole('link', { name: 'Open folder docs' }).click();
+  await page.getByRole('link', { name: 'Open file prd.md' }).click();
+  await expect(page.getByLabel('Document content')).toHaveText('Foundation scope only');
+  await page.reload();
+  await expect(page.getByLabel('Document content')).toHaveText('Foundation scope only');
+  await tree.getByRole('link', { name: 'proof' }).click();
+  await expect(page.getByLabel('Document content')).toHaveCount(0);
+  await page.getByRole('link', { name: 'Open folder docs' }).click();
+  await page.getByRole('link', { name: 'Open file prd.md' }).click();
+  await expect(page.getByLabel('Document content')).toHaveText('Proof scope only');
+  await page.goto(
+    `/kfactory?task=${scenario.featureTaskV1.id}&milestone=proof&document=${scenario.foundationFile.id}`
+  );
+  await expect(
+    page.getByText('The selected document is not available in this milestone.')
+  ).toBeVisible();
+  await expect(page.getByLabel('Document content')).toHaveCount(0);
+  await page.getByRole('tab', { name: 'Execution' }).click();
+  const units = page.getByRole('list', { name: 'Work units' });
+  await expect(units.getByRole('link')).toHaveCount(1);
+  await expect(units).toContainText('Verify both branches together.');
+  await units.getByRole('link').click();
+  await expect(page.getByRole('region', { name: 'Unit details' })).toContainText(
+    'Waiting for B to reach done'
+  );
+  await page.getByRole('link', { name: 'Open file evidence.txt' }).click();
+  await expect(page.getByLabel('Document content')).toHaveText('Unit D evidence');
+  await page.getByRole('link', { name: 'Close unit details' }).click();
+  await page.getByRole('link', { name: 'Diagram' }).click();
+  const graph = page.getByRole('region', { name: 'Unit dependency diagram' });
+  await expect(graph.getByText('Outside milestone')).toHaveCount(2);
+  await expect(graph.locator('path[data-to="D"]')).toHaveCount(2);
+  await expect(graph.locator('[data-unit-id="A"]')).toHaveCount(0);
+  await page.screenshot({ path: join(screenshotDir, 'desktop-milestone-diagram.png') });
+  await graph.locator('[data-unit-id="B"]').click();
+  await expect(page.getByRole('region', { name: 'Unit details' })).toContainText(
+    'Implement task reads.'
+  );
+  await tree.getByRole('link', { name: 'foundation' }).click();
+  await expect(graph.locator('[data-unit-id]')).toHaveCount(3);
+  await page.getByRole('link', { name: 'List', exact: true }).click();
+  await expect(units.getByRole('link')).toHaveCount(3);
+  await expect(units).not.toContainText('Verify both branches together.');
+  expect(requests).toEqual([]);
+  await context.close();
+});
+
+test('mobile viewer selects plans and old versions without horizontal overflow', async ({
+  browser,
+  playwright,
+}) => {
+  const api = await newRequestContextFor(playwright.request, owner);
+  const before = await readViewerStateSnapshot(api, scenario);
+  const context = await browser.newContext({
+    ...devices['iPhone 13'],
+    baseURL: kfactoryViewerPrimaryBaseUrl(),
+    storageState: storageStateFor(owner),
+  });
+  const page = await context.newPage();
+  const kfactoryRequests = trackKFactoryApiWrites(context);
+
+  await page.goto(`/kfactory?task=${scenario.featureTaskV1.id}`, {
+    waitUntil: 'domcontentloaded',
+    timeout: 60_000,
+  });
+  await openSection(page, 'Task details and prompt history');
+  await expect(page.getByLabel('Task prompt')).toContainText(viewerText.featurePromptV2);
+  await expectNoHorizontalOverflow(page);
+
+  await rowWithText(
+    page.getByRole('region', { name: 'Prompt versions' }),
+    scenario.featureTaskV1.currentRevisionId
+  )
+    .getByRole('link', { name: /Inspect .*version/ })
+    .click();
+  await expect(page.getByLabel('Task prompt')).toContainText(viewerText.featurePromptV1);
+  await expectNoHorizontalOverflow(page);
+  await page.getByRole('region', { name: 'Task details' }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: join(screenshotDir, 'mobile-feature-plan.png') });
+
+  await page.getByRole('tab', { name: 'Documents' }).click();
+  await browsePriorDocument(page);
+  await expectNoHorizontalOverflow(page);
+
+  await page.getByRole('tab', { name: 'Execution' }).click();
+  await page.getByRole('link', { name: 'Diagram' }).click();
+  const graph = page.getByRole('region', { name: 'Unit dependency diagram' });
+  await expect(graph).toBeVisible();
+  await expect
+    .poll(() => graph.evaluate(panel => panel.scrollWidth - panel.clientWidth))
+    .toBeLessThanOrEqual(1);
+  await expect(
+    page
+      .getByRole('navigation', { name: 'Task explorer' })
+      .getByRole('link', { name: 'foundation' })
+  ).toBeHidden();
+  await expectNoHorizontalOverflow(page);
+  await page.screenshot({ path: join(screenshotDir, 'mobile-diagram.png') });
+  await page.getByText('Browse tasks', { exact: true }).click();
+  await expect(page.getByRole('link', { name: 'foundation' })).toBeVisible();
+  await page.getByText('Browse tasks', { exact: true }).click();
+  await openSection(page, 'Journal');
+  await page
+    .getByRole('region', { name: 'Journal' })
+    .getByRole('link', { name: 'Next page' })
+    .click();
+  await expect(page.getByRole('region', { name: 'Journal' })).toContainText('create_task');
+  await expectNoHorizontalOverflow(page);
+
+  expect(kfactoryRequests).toEqual([]);
+  const after = await readViewerStateSnapshot(api, scenario);
+  expect(after).toEqual(before);
+  await context.close();
+  await api.dispose();
+});
+
+test('allowed account shows the KFactory navigation entry and opens the viewer', async ({
+  browser,
+}) => {
+  const { db, close } = createViewerDb();
+  let localOwner: ViewerOwner;
+  try {
+    localOwner = await createViewerOwner(db, 'navigation');
+  } finally {
+    await close();
+  }
+  const context = await browser.newContext({
+    baseURL: kfactoryViewerPrimaryBaseUrl(),
+    storageState: storageStateFor(localOwner),
+    viewport: desktopViewport,
+  });
+  const page = await context.newPage();
+  await expectOrdinaryCloudPage(page, kfactoryViewerPrimaryBaseUrl());
+  await openAccountMenu(page, localOwner.email);
+  await expect(page.getByRole('menuitem', { name: 'KFactory' })).toBeVisible();
+  await page.getByRole('menuitem', { name: 'KFactory' }).click();
+  await expect(page).toHaveURL(/\/kfactory$/);
+  await expect(page.getByRole('heading', { name: 'Tasks', exact: true })).toBeVisible();
+  await context.close();
+});
+
+test('second owner cannot read another owner data through direct links', async ({ browser }) => {
+  const { db, close } = createViewerDb();
+  let otherOwner: ViewerOwner;
+  try {
+    otherOwner = await createViewerOwner(db, 'second-owner');
+  } finally {
+    await close();
+  }
+  const context = await browser.newContext({
+    baseURL: kfactoryViewerPrimaryBaseUrl(),
+    storageState: storageStateFor(otherOwner),
+    viewport: desktopViewport,
+  });
+  const page = await context.newPage();
+  await page.goto(
+    `/kfactory?task=${scenario.featureTaskV1.id}&document=${scenario.featureDocumentV1.id}&message=${scenario.openQuestion.id}`,
+    { waitUntil: 'domcontentloaded' }
+  );
+  await expect(page.getByText('The selected plan is not available.')).toBeVisible();
+  await expect(
+    page.getByRole('navigation', { name: 'Task explorer' }).getByRole('link')
+  ).toHaveCount(1);
+  await expect(page.getByText(viewerText.featurePromptV2)).toHaveCount(0);
+  await expect(page.getByText(viewerText.featureDocV1)).toHaveCount(0);
+  await expect(page.getByText(viewerText.openQuestionBody)).toHaveCount(0);
+  const bodyText = await page.locator('body').innerText();
+  expect(bodyText).not.toContain(scenario.featureTaskV1.id);
+  expect(bodyText).not.toContain(scenario.featureDocumentV1.id);
+  await context.close();
+});
+
+test('revoked permission hides navigation and denies direct links while ordinary Cloud pages load', async ({
+  browser,
+}) => {
+  const { db, close } = createViewerDb();
+  let localOwner: ViewerOwner;
+  try {
+    localOwner = await createViewerOwner(db, 'revoked');
+  } finally {
+    await close();
+  }
+  const context = await browser.newContext({
+    baseURL: kfactoryViewerPrimaryBaseUrl(),
+    storageState: storageStateFor(localOwner),
+    viewport: desktopViewport,
+  });
+  const page = await context.newPage();
+
+  await expectOrdinaryCloudPage(page, kfactoryViewerPrimaryBaseUrl());
+  await openAccountMenu(page, localOwner.email);
+  await expect(page.getByRole('menuitem', { name: 'KFactory' })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  const { db: dbWrite, close: closeWrite } = createViewerDb();
+  try {
+    await setFactoryPermission(dbWrite, localOwner.id, false);
+  } finally {
+    await closeWrite();
+  }
+
+  const uiAccessResponse = page.waitForResponse(response => isUiAccessUrl(response.url()), {
+    timeout: 30_000,
+  });
+  await page.goto(`${kfactoryViewerPrimaryBaseUrl()}/profile`, {
+    waitUntil: 'domcontentloaded',
+    timeout: 60_000,
+  });
+  await uiAccessResponse;
+  await expect(page.locator('header')).toContainText('Profile');
+  await openAccountMenu(page, localOwner.email);
+  await expect(page.getByRole('menuitem', { name: 'KFactory' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  const denied = await page.goto(`${kfactoryViewerPrimaryBaseUrl()}/kfactory`, {
+    waitUntil: 'domcontentloaded',
+  });
+  expect(denied?.status()).toBe(404);
+  const deniedTask = await page.goto(
+    `${kfactoryViewerPrimaryBaseUrl()}/kfactory?task=${scenario.featureTaskV1.id}`,
+    { waitUntil: 'domcontentloaded' }
+  );
+  expect(deniedTask?.status()).toBe(404);
+  await expect(page.getByText(viewerText.featurePromptV2)).toHaveCount(0);
+
+  await expectOrdinaryCloudPage(page, kfactoryViewerPrimaryBaseUrl());
+  await context.close();
+});

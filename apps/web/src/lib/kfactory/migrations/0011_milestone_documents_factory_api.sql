@@ -1,0 +1,5 @@
+DROP INDEX "factory"."factory_documents_task_name_unique";--> statement-breakpoint
+ALTER TABLE "factory"."documents" ADD COLUMN "milestone_id" text;--> statement-breakpoint
+CREATE UNIQUE INDEX "factory_documents_milestone_name_unique" ON "factory"."documents" USING btree ("task_id","milestone_id","name") WHERE "factory"."documents"."milestone_id" is not null;--> statement-breakpoint
+CREATE UNIQUE INDEX "factory_documents_task_name_unique" ON "factory"."documents" USING btree ("task_id","name") WHERE "factory"."documents"."unit_id" is null and "factory"."documents"."milestone_id" is null;--> statement-breakpoint
+ALTER TABLE "factory"."documents" ADD CONSTRAINT "factory_document_milestone" CHECK ("factory"."documents"."milestone_id" is null or ("factory"."documents"."unit_id" is null and length("factory"."documents"."milestone_id") between 1 and 100));

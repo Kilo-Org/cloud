@@ -4,6 +4,13 @@ import { del, get, put } from '@vercel/blob';
 import { getVercelOidcToken } from '@vercel/oidc';
 import type { KFactoryBlobStore } from './blob-store';
 
+function blobGetTarget(key: string): string {
+  if (process.env.NODE_ENV === 'production') return key;
+  const apiUrl = process.env.VERCEL_BLOB_API_URL?.trim();
+  if (!apiUrl) return key;
+  return new URL(`/${key}`, apiUrl).toString();
+}
+
 export async function kfactoryBlobStore(): Promise<KFactoryBlobStore> {
   const storeId = process.env.FACTORY_BLOB_STORE_ID?.trim();
   if (!storeId) {
@@ -25,7 +32,7 @@ export async function kfactoryBlobStore(): Promise<KFactoryBlobStore> {
       });
     },
     async get(key) {
-      const blob = await get(key, {
+      const blob = await get(blobGetTarget(key), {
         ...options,
         access: 'private',
         useCache: false,

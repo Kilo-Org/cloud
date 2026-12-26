@@ -599,6 +599,7 @@ async function loadDocumentRevisionForPublish(
     .select({
       documentId: documents.id,
       documentUnitId: documents.unitId,
+      documentMilestoneId: documents.milestoneId,
       documentRetiredAt: documents.retiredAt,
     })
     .from(documentRevisions)
@@ -833,6 +834,7 @@ export async function publishKFactoryArtifact(
     documentRevisionId: input.input.documentRevisionId,
   });
   if (!documentRevision) return { status: 'not_found' };
+  if (documentRevision.documentMilestoneId !== null) return { status: 'invalid_request' };
   if (
     documentRevision.documentUnitId !== null &&
     documentRevision.documentUnitId !== input.input.producerUnitId
@@ -867,6 +869,8 @@ export async function publishKFactoryArtifact(
           documentRevisionId: input.input.documentRevisionId,
         });
         if (!lockedRevision) throw new KFactoryArtifactNotFoundError();
+        if (lockedRevision.documentMilestoneId !== null)
+          throw new KFactoryArtifactInvalidContextError();
         if (
           lockedRevision.documentUnitId !== null &&
           lockedRevision.documentUnitId !== input.input.producerUnitId

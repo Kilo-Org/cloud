@@ -18,6 +18,7 @@ import {
   getKFactoryTask,
   getKFactoryTaskSummary,
   listKFactoryTasks,
+  listKFactoryTaskTree,
   MAX_KFACTORY_TASK_CHECKLIST_ITEMS,
   MAX_KFACTORY_TASK_CHECKLIST_LABEL_CHARS,
   MAX_KFACTORY_TASK_MILESTONE_TEXT_CHARS,
@@ -376,6 +377,14 @@ describe('KFactory prompt-first tasks with real PostgreSQL', () => {
       [promptOnly.id, direct.id, branching.id].sort()
     );
     expect(await getKFactoryTaskSummary(db, ownerId, branching.id)).toEqual(branching);
+    expect(await listKFactoryTaskTree(db, ownerId)).toEqual(
+      expect.arrayContaining([
+        { ...branching, milestoneIds: branchingRead.milestones.map(milestone => milestone.id) },
+        { ...direct, milestoneIds: [] },
+        { ...promptOnly, milestoneIds: [] },
+      ])
+    );
+    expect(await listKFactoryTaskTree(db, `other-${ownerId}`)).toEqual([]);
     expect(await getKFactoryTask(db, store, `other-${ownerId}`, branching.id)).toBeNull();
     expect(
       await readKFactoryTaskRevision(

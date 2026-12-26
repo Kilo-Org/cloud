@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   assertKFactoryContentReady,
@@ -55,7 +55,7 @@ export const KFACTORY_BUILTIN_UNIT_MACHINE_STATES =
 export const KFACTORY_BUILTIN_UNIT_INITIAL_STATE =
   DEFAULT_KFACTORY_WORKFLOW_DEFINITION.unitMachine.initial;
 
-const stableIdSchema = z
+export const stableIdSchema = z
   .string()
   .min(1)
   .max(MAX_KFACTORY_TASK_STABLE_ID_CHARS)
@@ -1526,6 +1526,28 @@ export async function listKFactoryTasks(
     .where(eq(tasks.ownerId, ownerId))
     .orderBy(asc(tasks.createdAt), asc(tasks.id));
   return rows.map(toSummaryRow);
+}
+
+export type KFactoryTaskTreeItem = KFactoryTaskSummary & { milestoneIds: string[] };
+
+export async function listKFactoryTaskTree(db: KFactoryDatabase, ownerId: string) {
+  const rows = await db
+    .select({ ...taskSummarySelection, milestoneId: taskRevisionMilestones.milestoneId })
+    .from(tasks)
+    .innerJoin(
+      taskRevisions,
+      and(eq(taskRevisions.id, tasks.currentRevisionId), eq(taskRevisions.taskId, tasks.id))
+    )
+    .leftJoin(taskRevisionMilestones, eq(taskRevisionMilestones.revisionId, taskRevisions.id))
+    .where(eq(tasks.ownerId, ownerId))
+    .orderBy(desc(tasks.updatedAt), asc(tasks.id), asc(taskRevisionMilestones.position));
+  const tree = new Map<string, KFactoryTaskTreeItem>();
+  for (const row of rows) {
+    const item: KFactoryTaskTreeItem = tree.get(row.id) ?? { ...toSummary(row), milestoneIds: [] };
+    if (row.milestoneId !== null) item.milestoneIds.push(row.milestoneId);
+    tree.set(row.id, item);
+  }
+  return [...tree.values()];
 }
 
 export async function getKFactoryTaskSummary(

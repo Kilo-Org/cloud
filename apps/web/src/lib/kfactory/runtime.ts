@@ -172,6 +172,15 @@ export function getKFactoryConfigurationForOwner(ownerId: string, configurationI
   );
 }
 
+export function listKFactoryConfigurationRevisionsForOwner(
+  ownerId: string,
+  configurationId: string
+) {
+  return withKFactoryDatabase(db =>
+    kfactoryConfigurations.listKFactoryConfigurationRevisions(db, ownerId, configurationId)
+  );
+}
+
 export function createKFactoryConfigurationForOwner(
   ownerId: string,
   idempotencyKey: string,
@@ -280,6 +289,10 @@ export function publishKFactoryConfigurationProfileForOwner(
 
 export function listKFactoryTasksForOwner(ownerId: string) {
   return withKFactoryDatabase(db => kfactoryTasks.listKFactoryTasks(db, ownerId));
+}
+
+export function listKFactoryTaskTreeForOwner(ownerId: string) {
+  return withKFactoryDatabase(db => kfactoryTasks.listKFactoryTaskTree(db, ownerId));
 }
 
 export function getKFactoryTaskSummaryForOwner(ownerId: string, taskId: string) {

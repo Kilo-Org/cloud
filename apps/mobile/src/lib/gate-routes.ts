@@ -21,8 +21,8 @@ export const GATE_ROUTE_PATHS = [
 /** The pre-app consent gate routes. */
 export const CONSENT_ROUTE_PATHS = ['/consent', '/consent-details'] as const;
 
-export const FORCE_UPDATE_ROUTE_PATH = '/force-update';
-export const TOUR_ROUTE_PATH = '/tour';
+const FORCE_UPDATE_ROUTE_PATH = '/force-update';
+const TOUR_ROUTE_PATH = '/tour';
 
 /** Navigation targets for the bootstrap gates and the first-sign-in tour. */
 export const FORCE_UPDATE_ROUTE_HREF = FORCE_UPDATE_ROUTE_PATH;

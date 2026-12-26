@@ -64,6 +64,26 @@ describe('native passkey response boundaries', () => {
     });
   });
 
+  it('fills an omitted raw id and drops an empty user handle', () => {
+    const parsed = authenticationResponseSchema.parse({
+      id: assertion.id,
+      type: assertion.type,
+      response: { ...assertion.response, userHandle: '' },
+    });
+
+    expect(parsed).toEqual({
+      ...assertion,
+      rawId: assertion.id,
+      response: assertion.response,
+    });
+  });
+
+  it('rejects an assertion that is not a public-key credential', () => {
+    expect(authenticationResponseSchema.safeParse({ ...assertion, type: 'password' }).success).toBe(
+      false
+    );
+  });
+
   it.each(['clientDataJSON', 'attestationObject'])('rejects null registration %s', field => {
     expect(
       registrationResponseSchema.safeParse({
@@ -74,14 +94,16 @@ describe('native passkey response boundaries', () => {
   });
 
   it.each(['clientDataJSON', 'authenticatorData', 'signature'])(
-    'rejects null assertion %s',
+    'rejects null or empty assertion %s',
     field => {
-      expect(
-        authenticationResponseSchema.safeParse({
-          ...assertion,
-          response: { ...assertion.response, [field]: null },
-        }).success
-      ).toBe(false);
+      for (const value of [null, '']) {
+        expect(
+          authenticationResponseSchema.safeParse({
+            ...assertion,
+            response: { ...assertion.response, [field]: value },
+          }).success
+        ).toBe(false);
+      }
     }
   );
 });

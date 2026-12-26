@@ -32,6 +32,7 @@ export * from './oauth';
 export * from './org-pending-interactions';
 export * from './orgs';
 export * from './passkey-aaguid';
+export * from './passkey-response';
 export * from './play-integrity';
 export * from './preview-session';
 export * from './read-capped';

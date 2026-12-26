@@ -2,6 +2,7 @@ import {
   audienceOfScope,
   KILO_API_HOME_WIDGET_SCOPE,
   KILO_MOBILE_CLIENT_ID,
+  passkeyAuthenticationResponseSchema,
   resourceOfAudience,
   UTS_MAX_TOKENS_PER_CALL,
   UTS_NATIVE_EMAIL_START_PATH,
@@ -14,7 +15,6 @@ import {
   type UtsNativeTokenRequest,
   UtsNativeTokenResponseSchema,
 } from '@kilocode/uts-contracts';
-import { z } from 'zod';
 
 import { buildEmailStartAttestation } from './uts-attestation';
 import { exchangeMobileCode } from './uts-code-exchange';
@@ -31,41 +31,12 @@ export type NativeSignInProof =
   | { method: 'email_otp'; email: string; code: string }
   | { method: 'passkey'; response: Record<string, unknown> };
 
-const nullableString = z.string().nullish();
-
 /**
  * The platform's `AuthenticationResponseJSON`, normalized to the WebAuthn shape the issuer
- * verifies. iOS `react-native-passkeys` reports absent fields as `null` (`rawId`,
- * `authenticatorAttachment`, `clientExtensionResults`, `attestationObject`, `userHandle`), so the
- * boundary fills or drops them instead of forwarding the untyped platform shape.
+ * verifies. The canonical schema lives in `@kilocode/uts-contracts` and is shared with the web
+ * sign-in routes; iOS `react-native-passkeys` absent-field normalization stays there.
  */
-export const passkeyResponseSchema = z
-  .object({
-    id: z.string().min(1),
-    rawId: nullableString,
-    type: z.string(),
-    authenticatorAttachment: nullableString,
-    clientExtensionResults: z.record(z.string(), z.unknown()).nullish(),
-    response: z.object({
-      clientDataJSON: z.string(),
-      authenticatorData: z.string(),
-      signature: z.string(),
-      userHandle: nullableString,
-    }),
-  })
-  .transform(({ id, rawId, type, authenticatorAttachment, clientExtensionResults, response }) => ({
-    id,
-    rawId: rawId ?? id,
-    type,
-    ...(authenticatorAttachment ? { authenticatorAttachment } : {}),
-    clientExtensionResults: clientExtensionResults ?? {},
-    response: {
-      clientDataJSON: response.clientDataJSON,
-      authenticatorData: response.authenticatorData,
-      signature: response.signature,
-      ...(response.userHandle ? { userHandle: response.userHandle } : {}),
-    },
-  }));
+export const passkeyResponseSchema = passkeyAuthenticationResponseSchema;
 
 const endpointDeadlineMs = 15_000;
 

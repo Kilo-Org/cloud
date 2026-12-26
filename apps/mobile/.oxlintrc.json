@@ -714,6 +714,14 @@
       }
     },
     {
+      // The persistence suite pins load and save ownership across key switches
+      // and stale Apply callbacks alongside the save-chain cases.
+      "files": ["src/lib/hooks/use-persisted-agent-session-filters.mounted.test.tsx"],
+      "rules": {
+        "max-lines": ["error", { "max": 360, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // The catalog owns the listing contract and the shared parsed-tree helpers
       // kept beside the detail and size computations that consume them.
       "files": ["src/lib/chat/hf-catalog.ts"],

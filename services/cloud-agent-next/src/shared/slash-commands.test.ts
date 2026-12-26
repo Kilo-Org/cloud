@@ -90,6 +90,7 @@ describe('slash command catalog bounds', () => {
       'slash-commands.ts',
       'default-slash-commands.generated.ts',
       'agent-modes.ts',
+      'assistant-failure.ts',
     ]) {
       const file = fileURLToPath(new URL(name, import.meta.url));
       const specifiers = runtimeImportSpecifiers(file, readFileSync(file, 'utf8'));

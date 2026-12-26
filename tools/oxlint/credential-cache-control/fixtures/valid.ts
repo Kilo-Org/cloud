@@ -120,6 +120,68 @@ export function nonCredentialSimilarKeys() {
   return NextResponse.json({ tokenCount: 5, secretName: 'public' });
 }
 
+export function conditionalValueBinding(token: string, flag: boolean) {
+  const value = flag ? 'no-store' : 'no-store';
+  return NextResponse.json({ token }, { headers: { 'Cache-Control': value } });
+}
+
+export function headersConstructor(token: string) {
+  return NextResponse.json({ token }, { headers: new Headers({ 'Cache-Control': 'no-store' }) });
+}
+
+export function headersTupleArray(token: string) {
+  return NextResponse.json({ token }, { headers: [['Cache-Control', 'no-store']] });
+}
+
+export function headersAppendBeforeReturn(token: string) {
+  const response = NextResponse.json({ token });
+  response.headers.append('Cache-Control', 'no-store');
+  return response;
+}
+
+export function mutableResponseSetBeforeReturn(token: string) {
+  let response = NextResponse.json({ token });
+  response.headers.set('Cache-Control', 'no-store');
+  return response;
+}
+
+export function conditionalReturnAfterNoStore(token: string, ok: boolean) {
+  const response = NextResponse.json({ token }, { headers: { 'Cache-Control': 'no-store' } });
+  return ok ? response : Response.json({ error: 'Unauthorized' }, { status: 401 });
+}
+
+export function aliasReturnAfterNoStore(token: string) {
+  const response = NextResponse.json({ token }, { headers: { 'Cache-Control': 'no-store' } });
+  const alias = response;
+  return alias;
+}
+
+export function nestedCredentialWithNoStore(token: string) {
+  return NextResponse.json(
+    { pendingLink: { token } },
+    { headers: { 'Cache-Control': 'no-store' } }
+  );
+}
+
+export function aliasSetBeforeReturn(token: string) {
+  const response = NextResponse.json({ token });
+  const alias = response;
+  alias.headers.set('Cache-Control', 'no-store');
+  return alias;
+}
+
+export function mutableAliasReturnAfterNoStore(token: string) {
+  const response = NextResponse.json({ token }, { headers: { 'Cache-Control': 'no-store' } });
+  let alias = response;
+  return alias;
+}
+
+export function mutableVarResponseSetBeforeReturn(token: string) {
+  var response = NextResponse.json({ token });
+  response.headers.set('Cache-Control', 'no-store');
+  return response;
+}
+
 const formatter = { json: (body: unknown) => Response.json(body) };
 export function unrelatedJson(token: string) {
   return formatter.json({ token });

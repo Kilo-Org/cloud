@@ -151,3 +151,84 @@ export function conditionalHeaderDelete(token: string, ok: boolean) {
   if (ok) response.headers.delete('cache-control');
   return response;
 }
+
+export function unresolvedComputedHeaderOverride(token: string, dynamicKey: string) {
+  return NextResponse.json(
+    // reported
+    { token },
+    { headers: { 'Cache-Control': 'no-store', [dynamicKey]: publicDirective } }
+  );
+}
+
+export function unresolvedComputedInitOverride(token: string, dynamicKey: string) {
+  return NextResponse.json(
+    // reported
+    { token },
+    {
+      headers: { 'Cache-Control': 'no-store' },
+      [dynamicKey]: { headers: { 'Cache-Control': publicDirective } },
+    }
+  );
+}
+
+export function unresolvedComputedCredentialKey(dynamicKey: string) {
+  return NextResponse.json({ [dynamicKey]: 'value' }); // reported
+}
+
+export function nestedCredentialPayloadMissingHeaders() {
+  return NextResponse.json(
+    // reported
+    { error: 'DIFFERENT-OAUTH', pendingLink: { token: 'pending-link-secret' } },
+    { status: 403 }
+  );
+}
+
+export function headerAppendAfterInit(token: string) {
+  const response = NextResponse.json({ token }, noStoreInit); // reported
+  response.headers.append('Cache-Control', 'public');
+  return response;
+}
+
+export function dynamicHeaderSetAfterInit(token: string, headerName: string) {
+  const response = NextResponse.json({ token }, noStoreInit); // reported
+  response.headers.set(headerName, publicDirective);
+  return response;
+}
+
+export function dynamicHeaderDeleteAfterInit(token: string, headerName: string) {
+  const response = NextResponse.json({ token }, noStoreInit); // reported
+  response.headers.delete(headerName);
+  return response;
+}
+
+export function conditionalEarlyReturnBeforeNoStore(token: string, ok: boolean, flag: boolean) {
+  const response = NextResponse.json({ token }); // reported
+  if (ok) {
+    return flag ? response : NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+  response.headers.set('Cache-Control', 'no-store');
+  return response;
+}
+
+export function mutableResponseOverwritten(token: string) {
+  let response = NextResponse.json({ token }, noStoreInit); // reported
+  response.headers.set('Cache-Control', 'public');
+  return response;
+}
+
+export function aliasResponseOverwritten(token: string) {
+  const response = NextResponse.json({ token }, noStoreInit); // reported
+  const alias = response;
+  alias.headers.set('Cache-Control', 'public');
+  return alias;
+}
+
+export function mutableVarResponseOverwritten(token: string) {
+  var response = NextResponse.json({ token }, noStoreInit); // reported
+  response.headers.set('Cache-Control', 'public');
+  return response;
+}
+
+export function initNoStorePassedToConsumer(token: string, consume: (response: Response) => void) {
+  consume(NextResponse.json({ token }, noStoreInit)); // reported
+}

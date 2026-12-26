@@ -77,7 +77,7 @@ test('reports credential-bearing JSON responses without Cache-Control no-store',
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 22);
+  assert.equal(expected.length, 34);
   assert.equal(exitCode, 1);
 });
 

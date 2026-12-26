@@ -140,14 +140,43 @@ function resolveConstBinding(
   return { variable, init: declarator.init };
 }
 
+function stableVariableInitializer(variable: Variable): ESTree.Expression | null {
+  const declarator = variableDeclarator(variable);
+  if (declarator === null || declarator.id.type !== 'Identifier' || declarator.init === null) {
+    return null;
+  }
+  const declaration = declarator.parent;
+  if (
+    declaration.type !== 'VariableDeclaration' ||
+    (declaration.kind !== 'const' && declaration.kind !== 'let' && declaration.kind !== 'var') ||
+    !variable.references.every(reference => reference.init || !reference.isWrite())
+  ) {
+    return null;
+  }
+  return declarator.init;
+}
+
 function identifierMatchesVariable(
   sourceCode: SourceCode,
   identifier: ESTree.IdentifierReference,
-  variable: Variable
+  variable: Variable,
+  seen: Set<Variable> = new Set()
 ): boolean {
   const resolved = resolveVariable(sourceCode, identifier);
-  if (resolved !== null) return resolved === variable;
-  return identifier.name === variable.name;
+  if (resolved === null) return identifier.name === variable.name;
+  if (resolved === variable) return true;
+  if (seen.has(resolved)) return false;
+  seen.add(resolved);
+  const init = stableVariableInitializer(resolved);
+  if (init === null) return false;
+  const target = unwrap(init);
+  if (target.type !== 'Identifier') return false;
+  return identifierMatchesVariable(
+    sourceCode,
+    target as ESTree.IdentifierReference,
+    variable,
+    seen
+  );
 }
 
 function staticStringValue(
@@ -192,8 +221,66 @@ function valueGuaranteesNoStore(
       valueGuaranteesNoStore(sourceCode, target.alternate, new Set(seen))
     );
   }
+  if (target.type === 'Identifier') {
+    const binding = resolveConstBinding(sourceCode, target as ESTree.IdentifierReference);
+    if (binding === null || seen.has(binding.variable)) return false;
+    seen.add(binding.variable);
+    return valueGuaranteesNoStore(sourceCode, binding.init, seen);
+  }
   const value = staticStringValue(sourceCode, target, seen);
   return value !== null && cacheControlHasNoStore(value);
+}
+
+function isNamedGlobalConstructor(expression: ESTree.Expression, name: string): boolean {
+  const target = unwrap(expression);
+  if (target.type === 'Identifier') return target.name === name;
+  if (target.type !== 'MemberExpression') return false;
+  if (memberPropertyName(target) !== name) return false;
+  const globalName = unwrap(target.object as ESTree.Expression);
+  return (
+    globalName.type === 'Identifier' &&
+    (globalName.name === 'globalThis' || globalName.name === 'window' || globalName.name === 'self')
+  );
+}
+
+function cacheControlStateFromTupleArray(
+  sourceCode: SourceCode,
+  array: ESTree.ArrayExpression,
+  seen: Set<object>
+): HeaderState {
+  if (seen.has(array)) return 'unknown';
+  seen.add(array);
+  let state: HeaderState = 'absent';
+  for (const element of array.elements) {
+    if (element === null) continue;
+    if (element.type === 'SpreadElement') {
+      state = 'unknown';
+      continue;
+    }
+    if (element.type !== 'ArrayExpression' || element.elements.length === 0) {
+      state = 'unknown';
+      continue;
+    }
+    const keyNode = element.elements[0];
+    if (keyNode == null || keyNode.type === 'SpreadElement') {
+      state = 'unknown';
+      continue;
+    }
+    const name = staticStringValue(sourceCode, keyNode as ESTree.Expression);
+    if (name === null) {
+      state = 'unknown';
+      continue;
+    }
+    if (name.trim().toLowerCase() !== 'cache-control') continue;
+    const valueNode = element.elements[1];
+    state =
+      valueNode != null &&
+      valueNode.type !== 'SpreadElement' &&
+      valueGuaranteesNoStore(sourceCode, valueNode as ESTree.Expression)
+        ? 'no-store'
+        : 'other';
+  }
+  return state;
 }
 
 function cacheControlStateFromObject(
@@ -216,7 +303,11 @@ function cacheControlStateFromObject(
     }
     if (property.type !== 'Property') continue;
     const name = propertyKeyName(sourceCode, property);
-    if (name === null || name.toLowerCase() !== 'cache-control') continue;
+    if (name === null) {
+      if (property.computed) state = 'unknown';
+      continue;
+    }
+    if (name.toLowerCase() !== 'cache-control') continue;
     state = valueGuaranteesNoStore(sourceCode, property.value as ESTree.Expression)
       ? 'no-store'
       : 'other';
@@ -232,6 +323,16 @@ function cacheControlStateFromExpression(
   const target = unwrap(expression);
   if (target.type === 'ObjectExpression') {
     return cacheControlStateFromObject(sourceCode, target, seen);
+  }
+  if (target.type === 'ArrayExpression') {
+    return cacheControlStateFromTupleArray(sourceCode, target, seen);
+  }
+  if (target.type === 'NewExpression') {
+    if (!isNamedGlobalConstructor(target.callee, 'Headers')) return 'unknown';
+    const argument = target.arguments[0];
+    if (argument === undefined) return 'absent';
+    if (argument.type === 'SpreadElement') return 'unknown';
+    return cacheControlStateFromExpression(sourceCode, argument as ESTree.Expression, seen);
   }
   if (target.type === 'Identifier') {
     const binding = resolveConstBinding(sourceCode, target as ESTree.IdentifierReference);
@@ -273,7 +374,12 @@ function initStateFromObject(
       continue;
     }
     if (property.type !== 'Property') continue;
-    if (propertyKeyName(sourceCode, property) !== 'headers') continue;
+    const name = propertyKeyName(sourceCode, property);
+    if (name === null) {
+      if (property.computed) state = 'unknown';
+      continue;
+    }
+    if (name !== 'headers') continue;
     state = headersExpressionHasNoStore(sourceCode, property.value as ESTree.Expression)
       ? 'no-store'
       : 'other';
@@ -320,7 +426,14 @@ function objectHasCredentialKey(
     }
     if (property.type !== 'Property') continue;
     const name = propertyKeyName(sourceCode, property);
-    if (name !== null && CREDENTIAL_KEYS.has(name)) return true;
+    if (name === null) {
+      if (property.computed) return true;
+    } else if (CREDENTIAL_KEYS.has(name)) {
+      return true;
+    }
+    if (payloadHasCredentialKey(sourceCode, property.value as ESTree.Expression, new Set(seen))) {
+      return true;
+    }
   }
   return false;
 }
@@ -336,6 +449,15 @@ function payloadHasCredentialKey(
     case 'ObjectExpression':
       seen.add(target);
       return objectHasCredentialKey(sourceCode, target, seen);
+    case 'ArrayExpression':
+      seen.add(target);
+      return target.elements.some(element => {
+        if (element === null) return false;
+        if (element.type === 'SpreadElement') {
+          return payloadHasCredentialKey(sourceCode, element.argument, new Set(seen));
+        }
+        return payloadHasCredentialKey(sourceCode, element as ESTree.Expression, new Set(seen));
+      });
     case 'Identifier': {
       const binding = resolveConstBinding(sourceCode, target as ESTree.IdentifierReference);
       if (binding === null || seen.has(binding.variable)) return false;
@@ -381,6 +503,48 @@ function isJsonResponseCallee(callee: ESTree.Expression): boolean {
   );
 }
 
+function callIsReturnedDirectly(call: ESTree.CallExpression): boolean {
+  let current = wrapTransparentAncestors(call);
+  for (;;) {
+    const parent = current.parent;
+    if (parent == null) return false;
+    const record = parent as unknown as Record<string, unknown>;
+    switch (parent.type) {
+      case 'ParenthesizedExpression':
+      case 'ChainExpression':
+      case 'TSAsExpression':
+      case 'TSTypeAssertion':
+      case 'TSNonNullExpression':
+      case 'TSSatisfiesExpression':
+        if (record.expression !== current) return false;
+        current = parent;
+        continue;
+      case 'ReturnStatement':
+        return record.argument === current;
+      case 'ArrowFunctionExpression':
+        return record.body === current;
+      case 'ConditionalExpression':
+        if (record.consequent !== current && record.alternate !== current) return false;
+        current = parent;
+        continue;
+      case 'LogicalExpression':
+        if (record.left !== current && record.right !== current) return false;
+        current = parent;
+        continue;
+      case 'SequenceExpression': {
+        const expressions = record.expressions;
+        if (!Array.isArray(expressions) || expressions[expressions.length - 1] !== current) {
+          return false;
+        }
+        current = parent;
+        continue;
+      }
+      default:
+        return false;
+    }
+  }
+}
+
 function wrapTransparentAncestors(node: ESTree.Node): ESTree.Node {
   let current = node;
   for (;;) {
@@ -421,7 +585,7 @@ function responseVariableForCall(
   if (
     declaration == null ||
     declaration.type !== 'VariableDeclaration' ||
-    declaration.kind !== 'const'
+    (declaration.kind !== 'const' && declaration.kind !== 'let' && declaration.kind !== 'var')
   ) {
     return null;
   }
@@ -449,7 +613,7 @@ function cacheControlSetResult(
   const callee = unwrap(target.callee);
   if (callee.type !== 'MemberExpression') return null;
   const method = memberPropertyName(callee);
-  if (method !== 'set' && method !== 'delete') return null;
+  if (method !== 'set' && method !== 'delete' && method !== 'append') return null;
   const headers = unwrap(callee.object as ESTree.Expression);
   if (headers.type !== 'MemberExpression') return null;
   if (memberPropertyName(headers) !== 'headers') return null;
@@ -465,13 +629,58 @@ function cacheControlSetResult(
     return null;
   }
   const nameArgument = target.arguments[0];
-  if (nameArgument === undefined || nameArgument.type === 'SpreadElement') return null;
+  if (nameArgument === undefined || nameArgument.type === 'SpreadElement') return false;
   const headerName = staticStringValue(sourceCode, nameArgument);
-  if (headerName === null || headerName.trim().toLowerCase() !== 'cache-control') return null;
+  if (headerName === null) return false;
+  if (headerName.trim().toLowerCase() !== 'cache-control') return null;
   if (method === 'delete') return false;
   const valueArgument = target.arguments[1];
   if (valueArgument === undefined || valueArgument.type === 'SpreadElement') return false;
   return valueGuaranteesNoStore(sourceCode, valueArgument);
+}
+
+function expressionReturnsVariable(
+  sourceCode: SourceCode,
+  expression: ESTree.Expression,
+  variable: Variable,
+  seen: Set<Variable> = new Set()
+): boolean {
+  const target = unwrap(expression);
+  switch (target.type) {
+    case 'Identifier': {
+      if (
+        identifierMatchesVariable(
+          sourceCode,
+          target as unknown as ESTree.IdentifierReference,
+          variable
+        )
+      ) {
+        return true;
+      }
+      const resolved = resolveVariable(sourceCode, target as ESTree.IdentifierReference);
+      if (resolved === null || seen.has(resolved)) return false;
+      const init = stableVariableInitializer(resolved);
+      if (init === null) return false;
+      seen.add(resolved);
+      return expressionReturnsVariable(sourceCode, init, variable, seen);
+    }
+    case 'ConditionalExpression':
+      return (
+        expressionReturnsVariable(sourceCode, target.consequent, variable, new Set(seen)) ||
+        expressionReturnsVariable(sourceCode, target.alternate, variable, new Set(seen))
+      );
+    case 'LogicalExpression':
+      return (
+        expressionReturnsVariable(sourceCode, target.left, variable, new Set(seen)) ||
+        expressionReturnsVariable(sourceCode, target.right, variable, new Set(seen))
+      );
+    case 'SequenceExpression': {
+      const last = target.expressions[target.expressions.length - 1];
+      return last !== undefined && expressionReturnsVariable(sourceCode, last, variable, seen);
+    }
+    default:
+      return false;
+  }
 }
 
 function statementReturnsVariable(
@@ -482,13 +691,7 @@ function statementReturnsVariable(
   if (isFunctionNode(statement)) return false;
   if (statement.type === 'ReturnStatement') {
     if (statement.argument === null) return false;
-    const target = unwrap(statement.argument);
-    if (target.type !== 'Identifier') return false;
-    return identifierMatchesVariable(
-      sourceCode,
-      target as unknown as ESTree.IdentifierReference,
-      variable
-    );
+    return expressionReturnsVariable(sourceCode, statement.argument, variable);
   }
   const keys = sourceCode.visitorKeys[statement.type] ?? [];
   const record = statement as unknown as Record<string, unknown>;
@@ -531,6 +734,16 @@ function analyzeMutations(
   analysis: MutationAnalysis
 ): void {
   if (isFunctionNode(node)) return;
+  if (node.type === 'AssignmentExpression') {
+    const left = unwrap(node.left as ESTree.Expression);
+    if (
+      left.type === 'Identifier' &&
+      identifierMatchesVariable(sourceCode, left as unknown as ESTree.IdentifierReference, variable)
+    ) {
+      analysis.other = true;
+      return;
+    }
+  }
   if (node.type === 'CallExpression' || node.type === 'ChainExpression') {
     const result = cacheControlSetResult(
       sourceCode,
@@ -627,7 +840,7 @@ export const requireNoStoreRule = defineRule({
         if (info !== null && responseVariableHasNoStore(context.sourceCode, info, initNoStore)) {
           return;
         }
-        if (info === null && initNoStore) return;
+        if (info === null && initNoStore && callIsReturnedDirectly(node)) return;
 
         context.report({ node, messageId: 'requireNoStore' });
       },

@@ -668,7 +668,8 @@ export async function unlinkKiloUser(
 export async function unlinkTeamKiloUsers(
   state: StateAdapter,
   platform: string,
-  teamId: string
+  teamId: string,
+  options: BotIdentityPurgeOptions = {}
 ): Promise<number> {
   if (!hasRedisClient(state)) {
     return 0;
@@ -680,19 +681,63 @@ export async function unlinkTeamKiloUsers(
   let pendingKeys: string[] = [];
   let deletedKeys = 0;
 
+  const assertWithinBudget = (): void => {
+    if (options.signal?.aborted) throw new BotIdentityPurgeError('deadline');
+    if (options.deadlineMs !== undefined && Date.now() >= options.deadlineMs) {
+      throw new BotIdentityPurgeError('deadline');
+    }
+  };
+
+  const readRawSnapshot = async (keys: string[]): Promise<(string | null)[] | null> => {
+    if (typeof client.mGet === 'function') return client.mGet(keys);
+    const get = client.get;
+    if (typeof get === 'function') {
+      return Promise.all(keys.map(key => get.call(client, key)));
+    }
+    return null;
+  };
+
   const deletePendingKeys = async (): Promise<void> => {
     if (pendingKeys.length === 0) return;
 
     const keysToDelete = pendingKeys;
     pendingKeys = [];
-    deletedKeys += keysToDelete.length;
+    assertWithinBudget();
+    const rawSnapshot = await readRawSnapshot(keysToDelete);
+    assertWithinBudget();
+    if (rawSnapshot) {
+      const liveKeys: string[] = [];
+      const expectedValues: string[] = [];
+      for (let index = 0; index < keysToDelete.length; index += 1) {
+        const key = keysToDelete[index];
+        const expected = rawSnapshot[index];
+        if (key === undefined || expected === null || expected === undefined) continue;
+        liveKeys.push(key);
+        expectedValues.push(expected);
+      }
+      if (liveKeys.length === 0) return;
+      if (typeof client.eval === 'function') {
+        const deleted = await client.eval(COMPARE_AND_DELETE_SCRIPT, {
+          keys: liveKeys,
+          arguments: expectedValues,
+        });
+        deletedKeys += typeof deleted === 'number' ? deleted : Number(deleted) || 0;
+        return;
+      }
+      await client.del(liveKeys);
+      deletedKeys += liveKeys.length;
+      return;
+    }
     await client.del(keysToDelete);
+    deletedKeys += keysToDelete.length;
   };
 
+  assertWithinBudget();
   for await (const scannedKeys of client.scanIterator({
     MATCH: pattern,
     COUNT: REDIS_SCAN_BATCH_SIZE,
   })) {
+    assertWithinBudget();
     if (Array.isArray(scannedKeys)) {
       pendingKeys.push(...scannedKeys);
     } else {
@@ -704,6 +749,7 @@ export async function unlinkTeamKiloUsers(
     }
   }
 
+  assertWithinBudget();
   await deletePendingKeys();
   return deletedKeys;
 }

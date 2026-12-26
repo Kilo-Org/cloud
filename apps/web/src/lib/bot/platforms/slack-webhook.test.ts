@@ -9,7 +9,31 @@ jest.mock('@/lib/bot-identity', () => ({
 }));
 
 jest.mock('@/lib/integrations/slack-service', () => ({
-  deleteInstallationByTeamId: jest.fn(async () => ({ success: true, deleted: true })),
+  deleteInstallationByTeamId: jest.fn(
+    async (
+      teamId: string,
+      options?: {
+        deleteChatSdkInstallation?: (
+          teamId: string,
+          context?: { signal: AbortSignal; deadlineMs: number }
+        ) => Promise<void>;
+      }
+    ) => {
+      await options?.deleteChatSdkInstallation?.(teamId);
+      return { success: true, deleted: true };
+    }
+  ),
+  deleteSlackAdapterInstallation: jest.fn(
+    async (
+      teamId: string,
+      adapter: { deleteInstallation: (teamId: string) => Promise<void> },
+      context?: { signal: AbortSignal }
+    ) => {
+      if (context?.signal.aborted) return;
+      await adapter.deleteInstallation(teamId);
+    }
+  ),
+  ensureSlackAdapterInstallation: jest.fn(async () => 'unchanged'),
 }));
 
 jest.mock('@sentry/nextjs', () => ({
@@ -18,7 +42,11 @@ jest.mock('@sentry/nextjs', () => ({
 
 import { captureException } from '@sentry/nextjs';
 import { unlinkTeamKiloUsers } from '@/lib/bot-identity';
-import { deleteInstallationByTeamId } from '@/lib/integrations/slack-service';
+import {
+  deleteInstallationByTeamId,
+  deleteSlackAdapterInstallation,
+  ensureSlackAdapterInstallation,
+} from '@/lib/integrations/slack-service';
 import { createSlackWebhookHandler } from './slack-webhook';
 import { createSignedWebhookHandler } from './signed-webhook';
 import { MAX_WEBHOOK_BODY_BYTES } from '@/lib/webhook-body';
@@ -60,10 +88,10 @@ function makeRequest(body: string, headers: Record<string, string>): Request {
   });
 }
 
-function signedHeaders(body: string): Record<string, string> {
+function signedHeaders(body: string, contentType = 'application/json'): Record<string, string> {
   const timestamp = Math.floor(Date.now() / 1000).toString();
   return {
-    'content-type': 'application/json',
+    'content-type': contentType,
     'x-slack-request-timestamp': timestamp,
     'x-slack-signature': signSlackBody(timestamp, body),
   };
@@ -125,9 +153,173 @@ describe('createSlackWebhookHandler', () => {
     expect(response.status).toBe(200);
     expect(await response.text()).toBe('ok');
     expect(slackAdapter.deleteInstallation).toHaveBeenCalledWith('T123');
-    expect(deleteInstallationByTeamId).toHaveBeenCalledWith('T123');
+    expect(deleteInstallationByTeamId).toHaveBeenCalledWith('T123', {
+      deleteChatSdkInstallation: expect.any(Function),
+    });
     expect(unlinkTeamKiloUsers).toHaveBeenCalled();
     expect(slackAdapter.handleWebhook).not.toHaveBeenCalled();
+  });
+
+  test('passes the cleanup context through to the adapter deletion helper', async () => {
+    const context = { signal: new AbortController().signal, deadlineMs: Date.now() + 1_500 };
+    jest.mocked(deleteInstallationByTeamId).mockImplementationOnce(async (_teamId, options) => {
+      await options?.deleteChatSdkInstallation?.('T123', context);
+      return { success: true, deleted: true };
+    });
+    const body = JSON.stringify({
+      type: 'event_callback',
+      team_id: 'T123',
+      event: { type: 'app_uninstalled' },
+    });
+
+    const response = await handler(makeRequest(body, signedHeaders(body)));
+
+    expect(response.status).toBe(200);
+    expect(deleteSlackAdapterInstallation).toHaveBeenCalledWith('T123', slackAdapter, context);
+  });
+
+  test('repairs the Chat SDK installation before forwarding an event', async () => {
+    const body = JSON.stringify({
+      type: 'event_callback',
+      team_id: 'T123',
+      event: { type: 'message' },
+    });
+    const request = makeRequest(body, signedHeaders(body));
+
+    const response = await handler(request);
+
+    expect(response.status).toBe(200);
+    expect(ensureSlackAdapterInstallation).toHaveBeenCalledWith('T123', slackAdapter);
+    expect(jest.mocked(ensureSlackAdapterInstallation).mock.invocationCallOrder[0]).toBeLessThan(
+      (slackAdapter.handleWebhook as jest.Mock).mock.invocationCallOrder[0]!
+    );
+    expect(slackAdapter.handleWebhook).toHaveBeenCalledTimes(1);
+  });
+
+  test('repairs an org-wide installation under its enterprise id', async () => {
+    const body = JSON.stringify({
+      type: 'event_callback',
+      team_id: 'T123',
+      enterprise_id: 'E123',
+      is_enterprise_install: true,
+      event: { type: 'message' },
+    });
+
+    await handler(makeRequest(body, signedHeaders(body)));
+
+    expect(ensureSlackAdapterInstallation).toHaveBeenCalledWith('E123', slackAdapter);
+  });
+  test('repairs a workspace installation under its team id when the enterprise flag is absent', async () => {
+    const body = JSON.stringify({
+      type: 'event_callback',
+      team_id: 'T123',
+      enterprise_id: 'E123',
+      event: { type: 'message' },
+    });
+
+    await handler(makeRequest(body, signedHeaders(body)));
+
+    expect(ensureSlackAdapterInstallation).toHaveBeenCalledWith('T123', slackAdapter);
+  });
+
+  test('repairs a workspace installation under its team id when enterprise install is false', async () => {
+    const body = JSON.stringify({
+      type: 'event_callback',
+      team_id: 'T123',
+      enterprise_id: 'E123',
+      is_enterprise_install: false,
+      event: { type: 'message' },
+    });
+
+    await handler(makeRequest(body, signedHeaders(body)));
+
+    expect(ensureSlackAdapterInstallation).toHaveBeenCalledWith('T123', slackAdapter);
+  });
+
+  test('repairs the installation for a form-encoded interactivity payload', async () => {
+    const body = new URLSearchParams({
+      payload: JSON.stringify({
+        type: 'block_actions',
+        team: { id: 'T123', domain: 'example' },
+        enterprise: { id: 'E123' },
+        is_enterprise_install: false,
+      }),
+    }).toString();
+
+    const response = await handler(
+      makeRequest(body, signedHeaders(body, 'application/x-www-form-urlencoded'))
+    );
+
+    expect(response.status).toBe(200);
+    expect(ensureSlackAdapterInstallation).toHaveBeenCalledWith('T123', slackAdapter);
+    expect(jest.mocked(ensureSlackAdapterInstallation).mock.invocationCallOrder[0]).toBeLessThan(
+      (slackAdapter.handleWebhook as jest.Mock).mock.invocationCallOrder[0]!
+    );
+  });
+
+  test('repairs an org-wide form interactivity payload under its enterprise id', async () => {
+    const body = new URLSearchParams({
+      payload: JSON.stringify({
+        type: 'block_actions',
+        team: { id: 'T123', domain: 'example' },
+        enterprise: { id: 'E123' },
+        is_enterprise_install: true,
+      }),
+    }).toString();
+
+    await handler(makeRequest(body, signedHeaders(body, 'application/x-www-form-urlencoded')));
+
+    expect(ensureSlackAdapterInstallation).toHaveBeenCalledWith('E123', slackAdapter);
+  });
+
+  test('repairs the installation for a form-encoded slash command', async () => {
+    const body = new URLSearchParams({
+      team_id: 'T123',
+      enterprise_id: 'E123',
+      command: '/kilo',
+      text: 'hello',
+    }).toString();
+
+    const response = await handler(
+      makeRequest(body, signedHeaders(body, 'application/x-www-form-urlencoded'))
+    );
+
+    expect(response.status).toBe(200);
+    expect(ensureSlackAdapterInstallation).toHaveBeenCalledWith('T123', slackAdapter);
+    expect(slackAdapter.handleWebhook).toHaveBeenCalledTimes(1);
+  });
+
+  test('forwards a form-encoded payload with no workspace identity without repairing', async () => {
+    const body = new URLSearchParams({ command: '/kilo', text: 'hello' }).toString();
+
+    const response = await handler(
+      makeRequest(body, signedHeaders(body, 'application/x-www-form-urlencoded'))
+    );
+
+    expect(response.status).toBe(200);
+    expect(ensureSlackAdapterInstallation).not.toHaveBeenCalled();
+    expect(slackAdapter.handleWebhook).toHaveBeenCalledTimes(1);
+  });
+
+  test('still forwards an event when the installation repair fails', async () => {
+    jest.mocked(ensureSlackAdapterInstallation).mockRejectedValueOnce(new Error('database down'));
+    const body = JSON.stringify({
+      type: 'event_callback',
+      team_id: 'T123',
+      event: { type: 'message' },
+    });
+
+    const response = await handler(makeRequest(body, signedHeaders(body)));
+
+    expect(response.status).toBe(200);
+    expect(slackAdapter.handleWebhook).toHaveBeenCalledTimes(1);
+    expect(captureException).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'database down' }),
+      expect.objectContaining({
+        tags: { component: 'kilo-bot', op: 'slack-webhook-repair' },
+        extra: { installationId: 'T123' },
+      })
+    );
   });
 
   test('asks for redelivery when the app_uninstalled cleanup fails', async () => {

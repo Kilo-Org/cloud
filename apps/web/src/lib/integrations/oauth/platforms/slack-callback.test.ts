@@ -4,6 +4,7 @@ const mockEnsureMemberOrganizationAccess = jest.fn();
 const mockConsumeProviderOAuthAttempt = jest.fn();
 const mockUpsertSlackInstallation = jest.fn();
 const mockInvalidateSlackBotTokenCache = jest.fn();
+const mockReconcileSlackAdapterInstallation = jest.fn(async (..._args: unknown[]) => 'synced');
 const mockExchangeSlackOAuthCode = jest.fn();
 const mockCaptureException = jest.fn();
 const mockCaptureMessage = jest.fn();
@@ -63,6 +64,9 @@ jest.mock('@/lib/integrations/slack-service', () => {
       integrationExisted: false,
       credential: {},
     })),
+    reconcileSlackAdapterInstallation: (...args: unknown[]) =>
+      mockReconcileSlackAdapterInstallation(...args),
+    SLACK_ADAPTER_SYNC_DEADLINE_MESSAGE: 'Slack adapter installation sync exceeded its deadline',
     upsertSlackInstallation: (...args: unknown[]) => mockUpsertSlackInstallation(...args),
   };
 });
@@ -222,6 +226,15 @@ describe('handleSlackOAuthCallback organization authority', () => {
       'installed'
     );
     expect(mockInvalidateSlackBotTokenCache).toHaveBeenCalledWith('integration-1');
+    expect(mockReconcileSlackAdapterInstallation).toHaveBeenCalledWith(
+      'T123',
+      expect.objectContaining({
+        getInstallation: expect.any(Function),
+        setInstallation: expect.any(Function),
+        deleteInstallation: expect.any(Function),
+      }),
+      expect.objectContaining({ deadline: expect.any(Number) })
+    );
   });
 
   it('does not invalidate a cached token when the installation write fails', async () => {
@@ -351,5 +364,65 @@ describe('handleSlackOAuthCallback diagnostics', () => {
       'installation_failed'
     );
     expectRedactedDiagnostic(state, 'code-1');
+  });
+
+  it('returns the redirect promptly when the adapter sync exceeds its deadline', async () => {
+    jest.useFakeTimers();
+    try {
+      let syncStarted: () => void = () => {};
+      const started = new Promise<void>(resolve => {
+        syncStarted = resolve;
+      });
+      mockReconcileSlackAdapterInstallation.mockImplementationOnce(() => {
+        syncStarted();
+        return new Promise<string>(() => {});
+      });
+
+      const pending = callCallback(`user_${USER_ID}`);
+      await started;
+      await jest.advanceTimersByTimeAsync(10_000);
+      const { response } = await pending;
+
+      expect(new URL(response.headers.get('location') ?? '').searchParams.get('success')).toBe(
+        'installed'
+      );
+      expect(mockCaptureException).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: 'Slack adapter installation sync exceeded its deadline',
+        }),
+        expect.objectContaining({
+          tags: { endpoint: 'slack/callback', source: 'slack_oauth' },
+          extra: { stage: 'sync_adapter_installation', attempts: 1 },
+        })
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('reports the adapter error when a retry would exhaust the deadline', async () => {
+    jest.useFakeTimers();
+    try {
+      mockReconcileSlackAdapterInstallation.mockImplementationOnce(async () => {
+        await jest.advanceTimersByTimeAsync(3_950);
+        throw new Error('adapter store unavailable');
+      });
+
+      const { response } = await callCallback(`user_${USER_ID}`);
+
+      expect(new URL(response.headers.get('location') ?? '').searchParams.get('success')).toBe(
+        'installed'
+      );
+      expect(mockReconcileSlackAdapterInstallation).toHaveBeenCalledTimes(1);
+      expect(mockCaptureException).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'adapter store unavailable' }),
+        expect.objectContaining({
+          tags: { endpoint: 'slack/callback', source: 'slack_oauth' },
+          extra: { stage: 'sync_adapter_installation', attempts: 1 },
+        })
+      );
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

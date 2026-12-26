@@ -15,12 +15,15 @@ import {
   Terminal,
 } from '@/components/ui/icons';
 
+import { resolveToolPresentationKind } from './tool-presentation';
+
 /**
  * The exact leading icon the tool's card renders. Each tool maps to the icon
  * its card passes to `FixedPartRow`; unknown tools use the generic card's Plug.
  */
 export function getToolRowIcon(tool: string): LucideIcon {
-  switch (tool) {
+  const kind = resolveToolPresentationKind(tool);
+  switch (kind) {
     case 'read': {
       return Eye;
     }
@@ -42,17 +45,13 @@ export function getToolRowIcon(tool: string): LucideIcon {
     case 'list': {
       return FolderOpen;
     }
-    case 'patch':
-    case 'apply_patch': {
+    case 'patch': {
       return FileDiff;
     }
-    case 'todoread':
-    case 'todowrite': {
+    case 'todo': {
       return ListTodo;
     }
-    case 'websearch':
-    case 'codesearch':
-    case 'webfetch': {
+    case 'websearch': {
       return Globe;
     }
     case 'task': {
@@ -61,7 +60,12 @@ export function getToolRowIcon(tool: string): LucideIcon {
     case 'suggest': {
       return Sparkles;
     }
+    case 'generic': {
+      return Plug;
+    }
     default: {
+      const exhaustive: never = kind;
+      void exhaustive;
       return Plug;
     }
   }

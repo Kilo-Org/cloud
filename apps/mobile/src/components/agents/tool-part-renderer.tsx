@@ -24,7 +24,9 @@ import {
   WebSearchToolCard,
   WriteToolCard,
 } from './tool-cards';
+import { partRendersContent } from './message-visibility';
 import { SuggestToolCard } from './suggest-tool-card';
+import { resolveToolPresentationKind } from './tool-presentation';
 import { ToolSummaryTranslationScope } from './tool-summary-translation-scope';
 
 type ToolPartRendererProps = {
@@ -44,7 +46,7 @@ export function ToolPartRenderer({
   modelOptions,
   resolveRemoteMcpView,
 }: Readonly<ToolPartRendererProps>) {
-  if (part.tool === 'plan_exit' || part.tool === 'plan_enter') {
+  if (!partRendersContent(part)) {
     return null;
   }
 
@@ -62,8 +64,9 @@ export function ToolPartRenderer({
     );
   }
 
+  const kind = resolveToolPresentationKind(part.tool);
   let card: ReactNode = null;
-  switch (part.tool) {
+  switch (kind) {
     case 'read': {
       card = <ReadToolCard part={part} />;
       break;
@@ -88,9 +91,7 @@ export function ToolPartRenderer({
       card = <GrepToolCard part={part} />;
       break;
     }
-    case 'websearch':
-    case 'codesearch':
-    case 'webfetch': {
+    case 'websearch': {
       card = <WebSearchToolCard part={part} />;
       break;
     }
@@ -98,13 +99,11 @@ export function ToolPartRenderer({
       card = <ListToolCard part={part} />;
       break;
     }
-    case 'patch':
-    case 'apply_patch': {
+    case 'patch': {
       card = <PatchToolCard part={part} />;
       break;
     }
-    case 'todoread':
-    case 'todowrite': {
+    case 'todo': {
       card = <TodoToolCard part={part} />;
       break;
     }
@@ -116,7 +115,7 @@ export function ToolPartRenderer({
       card = <SuggestToolCard part={part} />;
       break;
     }
-    default: {
+    case 'generic': {
       // A tool whose server attached an MCP Apps view draws that view under its
       // row, once the call has an answer to hand it. Every other tool, and every
       // call still running or failed, keeps the row it has always had.
@@ -128,6 +127,12 @@ export function ToolPartRenderer({
         ) : (
           <McpAppToolCard part={part} view={view} />
         );
+      break;
+    }
+    default: {
+      const exhaustive: never = kind;
+      void exhaustive;
+      card = <GenericToolCard part={part} />;
     }
   }
 

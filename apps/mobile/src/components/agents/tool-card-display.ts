@@ -6,6 +6,7 @@ import { cloudAgentFileLabel } from '@kilocode/app-shared/cloud-agent';
 import { formatNumber } from '@/lib/format';
 import { getToolFileAttachments, getToolImageAttachments } from './tool-card-attachments';
 import { getDirectoryName, getFilename, truncateText } from './tool-card-utils';
+import { TOOL_LABEL_KEYS } from './tool-label-keys';
 import { listPatchFilePaths } from './tool-patch-model';
 import { toolPartInput } from './tool-part-input';
 import { countResultRows } from './tool-list-model';
@@ -69,10 +70,10 @@ export function getToolDisplay(part: ToolPart, options?: { includeBadge?: boolea
       const badge = includeBadge ? readToolBadge(offset, limit) : undefined;
 
       return {
-        title: i18n.t('agentChat.toolCard.toolRead'),
+        title: i18n.t(TOOL_LABEL_KEYS.read),
         subtitle: filePath
           ? getFilename(cloudAgentFileLabel(filePath))
-          : i18n.t('agentChat.toolCard.toolRead'),
+          : i18n.t(TOOL_LABEL_KEYS.read),
         badge,
         translatable: filePath !== '',
       };
@@ -80,20 +81,20 @@ export function getToolDisplay(part: ToolPart, options?: { includeBadge?: boolea
     case 'edit': {
       const filePath = fields.filePath ?? '';
       return {
-        title: i18n.t('agentChat.toolCard.toolEdit'),
+        title: i18n.t(TOOL_LABEL_KEYS.edit),
         subtitle: filePath
           ? getFilename(cloudAgentFileLabel(filePath))
-          : i18n.t('agentChat.toolCard.toolEdit'),
+          : i18n.t(TOOL_LABEL_KEYS.edit),
         translatable: filePath !== '',
       };
     }
     case 'write': {
       const filePath = fields.filePath ?? '';
       return {
-        title: i18n.t('agentChat.toolCard.toolWrite'),
+        title: i18n.t(TOOL_LABEL_KEYS.write),
         subtitle: filePath
           ? getFilename(cloudAgentFileLabel(filePath))
-          : i18n.t('agentChat.toolCard.toolWrite'),
+          : i18n.t(TOOL_LABEL_KEYS.write),
         translatable: filePath !== '',
       };
     }
@@ -101,10 +102,9 @@ export function getToolDisplay(part: ToolPart, options?: { includeBadge?: boolea
       const command = fields.command ?? '';
       const description = fields.description;
       const subtitle =
-        description ??
-        (command ? truncateText(command, 60) : i18n.t('agentChat.toolCard.toolBash'));
+        description ?? (command ? truncateText(command, 60) : i18n.t(TOOL_LABEL_KEYS.bash));
       return {
-        title: i18n.t('agentChat.toolCard.toolBash'),
+        title: i18n.t(TOOL_LABEL_KEYS.bash),
         subtitle,
         translatable: description !== undefined || command !== '',
       };
@@ -122,8 +122,8 @@ export function getToolDisplay(part: ToolPart, options?: { includeBadge?: boolea
             })
           : undefined;
       return {
-        title: i18n.t('agentChat.toolCard.toolGlob'),
-        subtitle: pattern || i18n.t('agentChat.toolCard.toolGlob'),
+        title: i18n.t(TOOL_LABEL_KEYS.glob),
+        subtitle: pattern || i18n.t(TOOL_LABEL_KEYS.glob),
         badge,
         translatable: pattern !== '',
       };
@@ -131,7 +131,7 @@ export function getToolDisplay(part: ToolPart, options?: { includeBadge?: boolea
     case 'grep': {
       const pattern = fields.pattern ?? '';
       const include = fields.include;
-      let subtitle = pattern || i18n.t('agentChat.toolCard.toolGrep');
+      let subtitle = pattern || i18n.t(TOOL_LABEL_KEYS.grep);
       if (include) {
         subtitle += ` (${include})`;
       }
@@ -146,7 +146,7 @@ export function getToolDisplay(part: ToolPart, options?: { includeBadge?: boolea
             })
           : undefined;
       return {
-        title: i18n.t('agentChat.toolCard.toolGrep'),
+        title: i18n.t(TOOL_LABEL_KEYS.grep),
         subtitle,
         badge,
         translatable: pattern !== '',
@@ -157,10 +157,10 @@ export function getToolDisplay(part: ToolPart, options?: { includeBadge?: boolea
       const path = fields.path;
       const resolvedPath = filePath ?? path ?? '';
       return {
-        title: i18n.t('agentChat.toolCard.toolList'),
+        title: i18n.t(TOOL_LABEL_KEYS.list),
         subtitle: resolvedPath
           ? getDirectoryName(cloudAgentFileLabel(resolvedPath))
-          : i18n.t('agentChat.toolCard.toolList'),
+          : i18n.t(TOOL_LABEL_KEYS.list),
         translatable: resolvedPath !== '',
       };
     }
@@ -196,7 +196,7 @@ export function getToolDisplay(part: ToolPart, options?: { includeBadge?: boolea
     case 'apply_patch': {
       const patchText = fields.patchText ?? '';
       const files = patchText ? listPatchFilePaths(patchText) : [];
-      let subtitle = i18n.t('agentChat.toolCard.toolPatch');
+      let subtitle = i18n.t(TOOL_LABEL_KEYS.patch);
       if (files.length === 1) {
         subtitle = getFilename(cloudAgentFileLabel(files[0] ?? ''));
       } else if (files.length > 1) {
@@ -206,7 +206,7 @@ export function getToolDisplay(part: ToolPart, options?: { includeBadge?: boolea
         });
       }
       return {
-        title: i18n.t('agentChat.toolCard.toolPatch'),
+        title: i18n.t(TOOL_LABEL_KEYS.patch),
         subtitle,
         translatable: files.length === 1,
       };
@@ -222,14 +222,14 @@ export function getToolDisplay(part: ToolPart, options?: { includeBadge?: boolea
     }
     case 'todoread': {
       return {
-        title: i18n.t('agentChat.toolCard.toolTodo'),
+        title: i18n.t(TOOL_LABEL_KEYS.todoread),
         subtitle: i18n.t('agentChat.toolCard.readTodos'),
         translatable: false,
       };
     }
     case 'todowrite': {
       return {
-        title: i18n.t('agentChat.toolCard.toolTodo'),
+        title: i18n.t(TOOL_LABEL_KEYS.todowrite),
         subtitle: i18n.t('agentChat.toolCard.updateTodos'),
         translatable: false,
       };
@@ -238,9 +238,9 @@ export function getToolDisplay(part: ToolPart, options?: { includeBadge?: boolea
       const description = fields.description;
       const prompt = fields.prompt;
       const subtitle =
-        description ?? (prompt ? truncateText(prompt, 60) : i18n.t('agentChat.toolCard.toolTask'));
+        description ?? (prompt ? truncateText(prompt, 60) : i18n.t(TOOL_LABEL_KEYS.task));
       return {
-        title: i18n.t('agentChat.toolCard.toolTask'),
+        title: i18n.t(TOOL_LABEL_KEYS.task),
         subtitle,
         translatable: description !== undefined || Boolean(prompt),
       };
@@ -265,37 +265,37 @@ export function getToolDisplay(part: ToolPart, options?: { includeBadge?: boolea
       };
     }
     case 'browser_open': {
-      return summaryToolDisplay(part, i18n.t('agentChat.toolCard.toolBrowser'));
+      return summaryToolDisplay(part, i18n.t(TOOL_LABEL_KEYS.browser_open));
     }
     case 'notebook_read':
     case 'notebook_edit':
     case 'notebook_execute': {
-      return summaryToolDisplay(part, i18n.t('agentChat.toolCard.toolNotebook'));
+      return summaryToolDisplay(part, i18n.t(TOOL_LABEL_KEYS.notebook_read));
     }
     case 'board_read':
     case 'board_post': {
-      return summaryToolDisplay(part, i18n.t('agentChat.toolCard.toolBoard'));
+      return summaryToolDisplay(part, i18n.t(TOOL_LABEL_KEYS.board_read));
     }
     case 'lsp': {
-      return summaryToolDisplay(part, i18n.t('agentChat.toolCard.toolLsp'));
+      return summaryToolDisplay(part, i18n.t(TOOL_LABEL_KEYS.lsp));
     }
     case 'recall': {
-      return summaryToolDisplay(part, i18n.t('agentChat.toolCard.toolRecall'));
+      return summaryToolDisplay(part, i18n.t(TOOL_LABEL_KEYS.recall));
     }
     case 'repo_clone': {
-      return summaryToolDisplay(part, i18n.t('agentChat.toolCard.toolRepoClone'));
+      return summaryToolDisplay(part, i18n.t(TOOL_LABEL_KEYS.repo_clone));
     }
     case 'repo_overview': {
-      return summaryToolDisplay(part, i18n.t('agentChat.toolCard.toolRepoOverview'));
+      return summaryToolDisplay(part, i18n.t(TOOL_LABEL_KEYS.repo_overview));
     }
     case 'semantic_search': {
-      return summaryToolDisplay(part, i18n.t('agentChat.toolCard.toolSemanticSearch'));
+      return summaryToolDisplay(part, i18n.t(TOOL_LABEL_KEYS.semantic_search));
     }
     case 'skill': {
-      return summaryToolDisplay(part, i18n.t('agentChat.toolCard.toolSkill'));
+      return summaryToolDisplay(part, i18n.t(TOOL_LABEL_KEYS.skill));
     }
     case 'question': {
-      return summaryToolDisplay(part, i18n.t('agentChat.toolCard.toolQuestion'));
+      return summaryToolDisplay(part, i18n.t(TOOL_LABEL_KEYS.question));
     }
     case 'agent_notice': {
       return agentNoticeDisplay(part);

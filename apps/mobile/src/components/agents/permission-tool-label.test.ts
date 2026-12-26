@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { i18n } from '@/i18n';
 
 import { permissionToolLabel } from './permission-tool-label';
+import { PERMISSION_SUBJECT_KEYS, TOOL_LABEL_KEYS } from './tool-label-keys';
 
 afterEach(async () => {
   await i18n.changeLanguage('en');
@@ -79,6 +80,20 @@ describe('permissionToolLabel', () => {
     expect(permissionToolLabel('bash_read')).toBe('read');
     // Nothing known behind the prefix: fall back to the original raw id.
     expect(permissionToolLabel('file_frobnicate')).toBe(isolated('file_frobnicate'));
+  });
+
+  it('names every canonical tool through the shared label keys', async () => {
+    await i18n.changeLanguage('en');
+    for (const [id, key] of Object.entries(TOOL_LABEL_KEYS)) {
+      expect(permissionToolLabel(id)).toBe(i18n.t(key));
+    }
+  });
+
+  it('names every permission-only subject through the shared subject keys', async () => {
+    await i18n.changeLanguage('en');
+    for (const [id, key] of Object.entries(PERMISSION_SUBJECT_KEYS)) {
+      expect(permissionToolLabel(id)).toBe(i18n.t(key));
+    }
   });
 
   it('renders the Serbian names the permission sentence needs', async () => {

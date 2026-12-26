@@ -30,7 +30,10 @@ import {
 import { SuggestToolCard } from './suggest-tool-card';
 import { ChildSessionMessage, ChildSessionSection } from './child-session-section';
 import { getChildSessionActivityLabel, getChildSessionCardState } from './child-session-card-state';
+import type * as MessageVisibility from './message-visibility';
 import { ToolPartRenderer } from './tool-part-renderer';
+import { resolveToolPresentationKind } from './tool-presentation';
+import type * as ToolPresentation from './tool-presentation';
 
 vi.mock('react-native', () => ({ Pressable: 'Pressable', View: 'View' }));
 vi.mock('react-native-reanimated', () => ({
@@ -67,6 +70,21 @@ vi.mock('./tool-cards', () => ({
   WebSearchToolCard: 'WebSearchToolCard',
   WriteToolCard: 'WriteToolCard',
 }));
+
+const { partRendersContentSpy, resolveToolPresentationKindSpy } = vi.hoisted(() => ({
+  partRendersContentSpy: vi.fn(),
+  resolveToolPresentationKindSpy: vi.fn(),
+}));
+vi.mock('./message-visibility', async importOriginal => {
+  const actual = await importOriginal<typeof MessageVisibility>();
+  partRendersContentSpy.mockImplementation(actual.partRendersContent);
+  return { ...actual, partRendersContent: partRendersContentSpy };
+});
+vi.mock('./tool-presentation', async importOriginal => {
+  const actual = await importOriginal<typeof ToolPresentation>();
+  resolveToolPresentationKindSpy.mockImplementation(actual.resolveToolPresentationKind);
+  return { ...actual, resolveToolPresentationKind: resolveToolPresentationKindSpy };
+});
 
 const completedState: Extract<ToolPart['state'], { status: 'completed' }> = {
   status: 'completed',
@@ -389,6 +407,27 @@ describe('ToolPartRenderer routing', () => {
     expect(findByType(root, GenericToolCard)).toHaveLength(1);
   });
 
+  it('delegates visibility and route selection to the shared contracts', () => {
+    partRendersContentSpy.mockClear();
+    resolveToolPresentationKindSpy.mockClear();
+    const part = makeToolPart('bash', completedState);
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = ToolPartRenderer({ part });
+    expect(findByType(root, BashToolCard)).toHaveLength(1);
+    expect(partRendersContentSpy).toHaveBeenCalledWith(part);
+    expect(resolveToolPresentationKindSpy).toHaveBeenCalledWith('bash');
+  });
+
+  it.each(['apply_patch', 'codesearch', 'webfetch', 'todoread', 'todowrite'])(
+    'resolves the alias %s through the shared presentation contract',
+    tool => {
+      resolveToolPresentationKindSpy.mockClear();
+      // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+      ToolPartRenderer({ part: makeToolPart(tool, completedState) });
+      expect(resolveToolPresentationKindSpy).toHaveBeenCalledWith(tool);
+    }
+  );
+
   it('routes a completed remote tool to the view card when a caller supplies its view', () => {
     const view = {
       serverId: 'alpha',
@@ -449,9 +488,38 @@ describe('ToolPartRenderer routing', () => {
   });
 
   it.each(['plan_exit', 'plan_enter'])('returns null for %s parts', tool => {
+    partRendersContentSpy.mockClear();
+    const part = makeToolPart(tool, completedState);
     // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
-    const result = ToolPartRenderer({ part: makeToolPart(tool, completedState) });
+    const result = ToolPartRenderer({ part });
     expect(result).toBeNull();
+    expect(partRendersContentSpy).toHaveBeenCalledWith(part);
+  });
+
+  it.each([
+    ['read', 'read'],
+    ['edit', 'edit'],
+    ['write', 'write'],
+    ['bash', 'bash'],
+    ['glob', 'glob'],
+    ['grep', 'grep'],
+    ['websearch', 'websearch'],
+    ['codesearch', 'websearch'],
+    ['webfetch', 'websearch'],
+    ['list', 'list'],
+    ['patch', 'patch'],
+    ['apply_patch', 'patch'],
+    ['todoread', 'todo'],
+    ['todowrite', 'todo'],
+    ['task', 'task'],
+    ['suggest', 'suggest'],
+    ['unknown-tool', 'generic'],
+    ['constructor', 'generic'],
+    ['toString', 'generic'],
+    ['hasOwnProperty', 'generic'],
+    ['__proto__', 'generic'],
+  ] as const)('resolveToolPresentationKind maps %s to %s', (tool, kind) => {
+    expect(resolveToolPresentationKind(tool)).toBe(kind);
   });
 });
 

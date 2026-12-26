@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import { createExecutionContext } from 'cloudflare:test';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getTableName, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
@@ -7,6 +8,8 @@ import {
   pruneNotificationHistory,
 } from '../lib/notification-history-prune';
 import { recordNotificationHistory } from '../lib/notification-history';
+import { NotificationsService } from '../index';
+import * as dbClient from '@kilocode/db/client';
 import type { WorkerDb } from '@kilocode/db/client';
 import type { DispatchPushInput } from '@kilocode/notifications';
 
@@ -97,6 +100,30 @@ describe('pruneNotificationHistory', () => {
     expect(query.params).toContain(
       new Date(Date.UTC(2026, 0, 1) - 90 * 24 * 60 * 60 * 1000).toISOString()
     );
+  });
+});
+
+describe('NotificationsService.scheduled', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('prunes notification history regardless of the cron expression', async () => {
+    const { db, execute } = fakePruneDb([{ selected: 0, removed: 0 }]);
+    vi.spyOn(dbClient, 'getWorkerDb').mockReturnValue(db);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const service = new NotificationsService(createExecutionContext(), {
+      WORKER_ENV: 'production',
+      HYPERDRIVE: { connectionString: 'postgres://test' },
+    } as never);
+
+    await service.scheduled({ cron: '0 4 * * *' } as ScheduledController);
+
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledWith('notification_history_prune_complete', {
+      deleted: 0,
+      hasMore: false,
+    });
   });
 });
 

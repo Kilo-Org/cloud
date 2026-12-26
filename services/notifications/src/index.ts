@@ -75,10 +75,7 @@ import {
 } from './lib/cloud-agent-session-push';
 import { diagnosticMessageAcrossRpc, withDiagnosticStage } from './lib/diagnostic-error';
 import { dispatchInternalPushCore } from './lib/internal-dispatch-push';
-import {
-  NOTIFICATION_HISTORY_PRUNE_CRON,
-  pruneNotificationHistory,
-} from './lib/notification-history-prune';
+import { pruneNotificationHistory } from './lib/notification-history-prune';
 import { queue } from './queue-consumer';
 import {
   logCredentialRefused,
@@ -453,14 +450,10 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
   }
 
   /**
-   * Retention sweep for the notification history this worker writes. Any other
-   * cron warns rather than running a sweep the trigger did not ask for.
+   * Retention sweep for the notification history this worker writes.
+   * `wrangler.jsonc` owns the single cron trigger that runs it.
    */
-  async scheduled(controller: ScheduledController): Promise<void> {
-    if (controller.cron !== NOTIFICATION_HISTORY_PRUNE_CRON) {
-      console.warn('notifications_worker_unrecognized_cron', { cron: controller.cron });
-      return;
-    }
+  async scheduled(_controller: ScheduledController): Promise<void> {
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
     const { deleted, hasMore } = await pruneNotificationHistory(db);
     console.log('notification_history_prune_complete', { deleted, hasMore });

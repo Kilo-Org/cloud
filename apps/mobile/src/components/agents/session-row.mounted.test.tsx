@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import * as Haptics from 'expo-haptics';
 
+import { requestA11yFocus } from '@/lib/a11y/announce';
 import { makeCached } from '@/lib/active-sessions-live-sync.test-helpers';
 import { ShareDestinationList } from '@/components/share/share-destination-list';
 import { type ShareDestinationRow } from '@/components/share/share-destinations';
@@ -96,6 +97,9 @@ vi.mock('@/components/agents/session-list-section-header', () => ({
 }));
 vi.mock('@/lib/organization-context', () => ({
   useOrganization: () => ({ organizationId: null, isLoaded: true }),
+}));
+vi.mock('@/lib/a11y/announce', () => ({
+  requestA11yFocus: vi.fn(),
 }));
 vi.mock('@/lib/agent-session-cache', () => ({
   prefetchSessionTranscript: vi.fn(),
@@ -645,6 +649,7 @@ describe('StoredSessionRow long-press preview', () => {
     vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-08-28T12:00:00.000Z'));
     vi.mocked(Haptics.impactAsync).mockClear();
     vi.mocked(prefetchSessionTranscript).mockClear();
+    vi.mocked(requestA11yFocus).mockClear();
     onDelete.mockClear();
     onRename.mockClear();
     closeSessionPreviewStore();
@@ -731,6 +736,43 @@ describe('StoredSessionRow long-press preview', () => {
     });
     expect(getSessionPreviewSnapshot().target?.sessionId).toBe('stored-1');
     expect(Haptics.impactAsync).not.toHaveBeenCalled();
+  });
+
+  it('supplies a focus restore callback targeting the row Pressable', () => {
+    const renderer = mount(managedRow());
+    act(() => {
+      pressableProps(renderer)?.onLongPress?.();
+    });
+    const restoreFocus = getSessionPreviewSnapshot().target?.restoreFocus;
+    expect(restoreFocus).toBeTypeOf('function');
+
+    act(() => {
+      restoreFocus?.();
+    });
+
+    expect(requestA11yFocus).toHaveBeenCalledTimes(1);
+    const focusRef = vi.mocked(requestA11yFocus).mock.calls[0]?.[0];
+    expect(focusRef?.current).not.toBeNull();
+  });
+
+  it('keeps the restore callback a safe no-op after the row unmounts', () => {
+    const renderer = mount(managedRow());
+    act(() => {
+      pressableProps(renderer)?.onLongPress?.();
+    });
+    const restoreFocus = getSessionPreviewSnapshot().target?.restoreFocus;
+    act(() => {
+      renderer.unmount();
+    });
+    mounted.splice(mounted.indexOf(renderer), 1);
+
+    expect(() => {
+      act(() => {
+        restoreFocus?.();
+      });
+    }).not.toThrow();
+    const focusRef = vi.mocked(requestA11yFocus).mock.calls[0]?.[0];
+    expect(focusRef?.current).toBeNull();
   });
 
   it('seeds initialRenameValue empty for a session the backend has not named', () => {

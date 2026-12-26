@@ -63,6 +63,9 @@ const holder = vi.hoisted(
      * which is exactly what hid the portal-timing bug.
      */
     focusMoveHadNode: boolean[];
+    /** Opt-in hold for the exit animation callback, to test presses mid-close. */
+    deferCloseAnimation: boolean;
+    pendingAnimationCallbacks: (() => void)[];
   } => {
     const focusMoveHadNode: boolean[] = [];
     return {
@@ -80,6 +83,8 @@ const holder = vi.hoisted(
       prompt: vi.fn(),
       announceForA11y: vi.fn(),
       focusMoveHadNode,
+      deferCloseAnimation: false,
+      pendingAnimationCallbacks: [],
       requestA11yFocus: vi.fn((ref: { current: unknown } | undefined): boolean => {
         const hadNode = ref?.current != null;
         focusMoveHadNode.push(hadNode);
@@ -156,6 +161,12 @@ vi.mock('react-native-reanimated', () => ({
   useSharedValue: (initial: number) => ({ value: initial }),
   useAnimatedStyle: (style: () => Record<string, unknown>) => style(),
   withTiming: (to: number, _config?: unknown, callback?: (finished: boolean) => void) => {
+    if (holder.deferCloseAnimation && to === 0 && callback) {
+      holder.pendingAnimationCallbacks.push(() => {
+        callback(true);
+      });
+      return to;
+    }
     callback?.(true);
     return to;
   },
@@ -386,6 +397,8 @@ export function resetPreviewHolder(): void {
   holder.announceForA11y.mockClear();
   holder.requestA11yFocus.mockClear();
   holder.focusMoveHadNode.length = 0;
+  holder.deferCloseAnimation = false;
+  holder.pendingAnimationCallbacks.length = 0;
 }
 
 /** Evaluate the live row's refetch interval against the current controllable row. */

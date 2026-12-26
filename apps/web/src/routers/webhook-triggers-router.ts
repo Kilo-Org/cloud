@@ -1788,7 +1788,7 @@ export const webhookTriggersRouter = createTRPCRouter({
       z.object({
         triggerId: triggerIdSchema,
         organizationId: z.string().uuid().optional(),
-        limit: z.number().min(1).max(100).default(50),
+        limit: z.number().int().min(1).max(100).default(50),
         includeLegacySessionIds: z.boolean().default(false),
       })
     )
@@ -1858,7 +1858,7 @@ export const webhookTriggersRouter = createTRPCRouter({
       z.object({
         triggerId: triggerIdSchema,
         organizationId: z.string().uuid().optional(),
-        limit: z.number().min(1).max(100).default(50),
+        limit: z.number().int().min(1).max(100).default(50),
         includeLegacySessionIds: z.boolean().default(false),
       })
     )

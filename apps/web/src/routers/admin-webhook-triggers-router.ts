@@ -43,7 +43,7 @@ const AdminTriggerGetInput = AdminTriggerScopeSchema.and(
 
 const AdminTriggerRequestsInput = AdminTriggerGetInput.and(
   z.object({
-    limit: z.number().min(1).max(100).default(50),
+    limit: z.number().int().min(1).max(100).default(50),
   })
 );
 

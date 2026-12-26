@@ -59,6 +59,10 @@
     {
       "name": "web-trpc-error-envelope",
       "specifier": "./tools/oxlint/web-trpc-error-envelope/index.ts"
+    },
+    {
+      "name": "pagination-int",
+      "specifier": "./tools/oxlint/pagination-int/index.ts"
     }
   ],
   "options": {
@@ -593,6 +597,30 @@
       ],
       "rules": {
         "trpc-error-envelope/require-shape-aware-reader": "error"
+      }
+    },
+    {
+      // Bounded pagination fields (limit, offset, page, pageSize) must reject
+      // fractional values with .int() before reaching SQL LIMIT/OFFSET bounds.
+      // End-of-life kiloclaw router files are excluded because repository
+      // tooling may not edit them.
+      "files": ["apps/web/src/routers/**/*.ts", "packages/*/src/**/*.ts", "services/*/src/**/*.ts"],
+      "excludeFiles": [
+        "apps/web/src/routers/admin-kiloclaw-instances-router.ts",
+        "apps/web/src/routers/admin-kiloclaw-versions-router.ts",
+        "apps/web/src/routers/kiloclaw-router.ts",
+        "apps/web/src/routers/organizations/organization-kiloclaw-router.ts",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "pagination-int/require-int": "error"
       }
     },
     {

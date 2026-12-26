@@ -97,6 +97,7 @@ export type ProcessIdentity = {
   pid: number;
   parent: number;
   group: number;
+  session?: number;
   identity: string;
   state: string;
   flags: number;
@@ -218,6 +219,7 @@ export function processIdentity(pid: number, value: string): ProcessIdentity {
   const startedAt = fields[19];
   const parent = Number(fields[1]);
   const group = Number(fields[2]);
+  const session = Number(fields[3]);
   const flags = Number(fields[6]);
   const kernelThread = Number.isSafeInteger(flags) && (flags & PF_KTHREAD) !== 0;
   if (
@@ -230,13 +232,15 @@ export function processIdentity(pid: number, value: string): ProcessIdentity {
     !Number.isSafeInteger(group) ||
     group < 0 ||
     (!kernelThread && group <= 0) ||
+    !Number.isSafeInteger(session) ||
+    session < 0 ||
     !fields[6] ||
     !/^\d+$/.test(fields[6]) ||
     !Number.isSafeInteger(flags)
   ) {
     throw new Error('Process identity unavailable');
   }
-  return { pid, parent, group, identity: `${pid}:${startedAt}`, state, flags };
+  return { pid, parent, group, session, identity: `${pid}:${startedAt}`, state, flags };
 }
 
 export function isKernelThread(identity: ProcessIdentity): boolean {
@@ -306,7 +310,7 @@ function loadPrctl(): PrctlApi | null {
   return null;
 }
 
-function acquireChildSubreaper(): boolean {
+export function acquireChildSubreaper(): boolean {
   if (process.platform !== 'linux') return false;
   if (subreaperReferences > 0) {
     subreaperReferences += 1;
@@ -332,7 +336,7 @@ function acquireChildSubreaper(): boolean {
   return true;
 }
 
-function releaseChildSubreaper(): void {
+export function releaseChildSubreaper(): void {
   if (subreaperReferences === 0) return;
   subreaperReferences -= 1;
   if (subreaperReferences > 0 || !subreaperEnabled) return;

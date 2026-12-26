@@ -332,6 +332,103 @@ describe('processes', () => {
     }
   });
 
+  it('terminates a new-session descendant on root exit without signaling the root group', async () => {
+    const test = harness();
+    const marker = path.join(workspace, 'escaped');
+    const negativeKills: number[] = [];
+    const realKill = process.kill.bind(process);
+    const killSpy = spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (typeof pid === 'number' && pid < 0) negativeKills.push(pid);
+      return realKill(pid, signal);
+    });
+    try {
+      expect(
+        start(test, [
+          'sh',
+          '-c',
+          'setsid sh -c \'sleep 0.6; touch "$1"\' sh "$1" </dev/null >/dev/null 2>&1 & exit 0',
+          'sh',
+          marker,
+        ]).ok
+      ).toBe(true);
+      await waitFor(() => test.exits.length === 1);
+      await Bun.sleep(800);
+      expect(fsSync.existsSync(marker)).toBe(false);
+      expect(negativeKills).toEqual([]);
+    } finally {
+      killSpy.mockRestore();
+      await test.exec.abortAll();
+    }
+  }, 15_000);
+
+  it('terminates a new-session descendant on a graceful signal', async () => {
+    const test = harness();
+    let descendant: number | undefined;
+    try {
+      expect(start(test, ['sh', '-c', 'setsid sh -c "sleep 30" & echo "$!"; wait']).ok).toBe(true);
+      await waitFor(() => /^\d+\n/.test(test.text()));
+      descendant = Number(test.text().trim().split('\n')[0]);
+      expect(descendant).toBeGreaterThan(1);
+      test.exec.signal({
+        type: 'sandbox.process.signal',
+        requestId: 's',
+        processId: 'p1',
+        signal: 'TERM',
+      });
+      await waitFor(() => test.exits.length === 1, 15_000);
+      expect(test.exits[0]?.exit.signal).toBe('SIGTERM');
+      await waitFor(() => !processLive(descendant as number), 2_000);
+      expect(processLive(descendant)).toBe(false);
+    } finally {
+      if (descendant !== undefined && processLive(descendant)) {
+        try {
+          process.kill(descendant, 'SIGKILL');
+        } catch {
+          // Already gone.
+        }
+      }
+      await test.exec.abortAll();
+    }
+  }, 20_000);
+
+  it('terminates a new-session descendant on abortAll', async () => {
+    const test = harness();
+    let descendant: number | undefined;
+    try {
+      expect(start(test, ['sh', '-c', 'setsid sh -c "sleep 30" & echo "$!"; wait']).ok).toBe(true);
+      await waitFor(() => /^\d+\n/.test(test.text()));
+      descendant = Number(test.text().trim().split('\n')[0]);
+      expect(processLive(descendant)).toBe(true);
+      await test.exec.abortAll();
+      expect(processLive(descendant)).toBe(false);
+    } finally {
+      if (descendant !== undefined && processLive(descendant)) {
+        try {
+          process.kill(descendant, 'SIGKILL');
+        } catch {
+          // Already gone.
+        }
+      }
+      await test.exec.abortAll();
+    }
+  }, 15_000);
+
+  it('sets a per-process token that caller environment cannot override', async () => {
+    const test = harness();
+    try {
+      expect(
+        start(test, ['sh', '-c', 'printf %s "${KILO_SANDBOX_EXEC_TOKEN-}"'], {
+          env: { KILO_SANDBOX_EXEC_TOKEN: 'caller-token' },
+        }).ok
+      ).toBe(true);
+      await waitFor(() => test.exits.length === 1);
+      expect(test.text()).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+      expect(test.text()).not.toBe('caller-token');
+    } finally {
+      await test.exec.abortAll();
+    }
+  });
+
   it('leaves a reused descriptor open when cleaning up a finished ring', async () => {
     const test = harness();
     expect(start(test, ['sh', '-c', 'true']).ok).toBe(true);
@@ -389,6 +486,19 @@ describe('processes', () => {
     await test.exec.abortAll();
   });
 });
+
+function processLive(pid: number): boolean {
+  try {
+    const stat = fsSync.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const fields = stat
+      .slice(stat.lastIndexOf(')') + 2)
+      .trim()
+      .split(/\s+/);
+    return fields[0] !== 'Z' && fields[0] !== 'X' && fields[0] !== 'x';
+  } catch {
+    return false;
+  }
+}
 
 describe('workload cgroup placement', () => {
   it('places the command in the leaf before it runs and keeps its stdin and exit code', async () => {
@@ -528,6 +638,70 @@ describe('workload cgroup placement', () => {
     } finally {
       await test.exec.abortAll();
       fsSync.closeSync(leaf.procs);
+    }
+  });
+
+  it('runs each command in a private exec leaf and cleans it up after exit', async () => {
+    const setup = fakeLeaf();
+    const execDirectory = path.join(root, 'exec-leaf');
+    const execProcsPath = path.join(root, 'exec-procs');
+    const execKillPath = path.join(root, 'exec-kill');
+    let created = 0;
+    const setupAdmission = {
+      ...setup,
+      createExecLeaf: () => {
+        created += 1;
+        fsSync.mkdirSync(execDirectory);
+        fsSync.writeFileSync(execProcsPath, '');
+        fsSync.writeFileSync(execKillPath, '');
+        const directoryFd = fsSync.openSync(
+          execDirectory,
+          fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY | fsSync.constants.O_NOFOLLOW
+        );
+        const procs = fsSync.openSync(execProcsPath, fsSync.constants.O_WRONLY);
+        const kill = fsSync.openSync(execKillPath, fsSync.constants.O_WRONLY);
+        const stat = fsSync.fstatSync(directoryFd);
+        return {
+          procs,
+          procsPath: execProcsPath,
+          directory: execDirectory,
+          reference: execDirectory,
+          dev: stat.dev,
+          ino: stat.ino,
+          descriptors: [directoryFd, procs, kill],
+          kill,
+        };
+      },
+    };
+    const test = harness({ workloadCgroup: () => setupAdmission });
+    try {
+      expect(start(test, ['sh', '-c', 'echo "$$"']).ok).toBe(true);
+      await waitFor(() => test.exits.length === 1);
+      const pid = Number(test.text().trim());
+      expect(created).toBe(1);
+      expect(fsSync.readFileSync(setup.procsPath, 'utf8')).not.toContain(String(pid));
+      expect(fsSync.readFileSync(execProcsPath, 'utf8')).toContain(String(pid));
+      expect(fsSync.existsSync(execDirectory)).toBe(false);
+    } finally {
+      await test.exec.abortAll();
+      fsSync.closeSync(setup.procs);
+    }
+  });
+
+  it('refuses to start when the managed exec leaf factory fails', async () => {
+    const setup = { ...fakeLeaf(), createExecLeaf: () => undefined };
+    const test = harness({ workloadCgroup: () => setup });
+    try {
+      const marker = path.join(workspace, 'ran');
+      expect(start(test, ['sh', '-c', 'touch "$1"', 'sh', marker])).toMatchObject({
+        ok: false,
+        code: 'unavailable',
+      });
+      await Bun.sleep(100);
+      expect(fsSync.existsSync(marker)).toBe(false);
+    } finally {
+      await test.exec.abortAll();
+      fsSync.closeSync(setup.procs);
     }
   });
 });

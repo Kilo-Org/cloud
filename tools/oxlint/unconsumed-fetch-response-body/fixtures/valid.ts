@@ -429,3 +429,47 @@ declare function notify(value: unknown): void;
 declare function log(value: unknown): void;
 declare function validate(): void;
 declare function mayThrow(): void;
+
+async function cancelsInClassStaticBlock(flag: boolean) {
+  const response = await fetch(url);
+  class Cleanup {
+    static {
+      void response.body?.cancel().catch(() => undefined);
+    }
+  }
+  if (flag) return 'failed';
+  return response;
+}
+
+async function labeledBreakHandledPathPreservesReaderOnFallthrough(
+  cond: boolean,
+  otherStream: ReadableStream<Uint8Array>
+) {
+  const response = await fetch(url);
+  let reader = otherStream.getReader();
+  done: {
+    if (cond) {
+      await response.body?.cancel();
+      break done;
+    }
+    reader = response.body!.getReader();
+  }
+  await reader.read();
+  return 'ok';
+}
+
+async function branchHandledPathPreservesReaderOnUnhandledBranch(
+  useResponseBody: boolean,
+  otherStream: ReadableStream<Uint8Array>
+) {
+  const response = await fetch(url);
+  let reader = otherStream.getReader();
+  if (useResponseBody) {
+    reader = response.body!.getReader();
+  } else {
+    await response.body?.cancel();
+  }
+  await reader.read();
+  if (!response.ok) return 'failed';
+  return response;
+}

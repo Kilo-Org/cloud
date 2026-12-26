@@ -632,3 +632,40 @@ export {
   throwsIdentifierInsideTry,
   throwsWithoutHandlingBody,
 };
+
+async function finalizerOverwritesReaderBeforeBreak(
+  cond: boolean,
+  otherStream: ReadableStream<Uint8Array>
+) {
+  const response = await fetch(url);
+  let reader = otherStream.getReader();
+  do {
+    try {
+      reader = response.body!.getReader();
+      break;
+    } finally {
+      reader = otherStream.getReader();
+    }
+  } while (cond);
+  await reader.read();
+  return 'ok'; // reported
+}
+
+async function bindingDefaultOnlyCancelsWhenUndefined(options: { cleanup?: unknown }) {
+  const response = await fetch(url);
+  const { cleanup = response.body?.cancel() } = options;
+  void cleanup;
+  return 'failed'; // reported
+}
+
+async function forOfPatternDefaultMissesZeroIteration(
+  items: { cleanup?: unknown }[],
+  flag: boolean
+) {
+  const response = await fetch(url);
+  for (const { cleanup = response.body?.cancel() } of items) {
+    void cleanup;
+  }
+  if (flag) return 'failed'; // reported
+  return response;
+}

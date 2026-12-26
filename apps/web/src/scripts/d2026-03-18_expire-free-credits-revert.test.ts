@@ -13,13 +13,19 @@
 import '../lib/load-env';
 
 import { execSync } from 'node:child_process';
-import { readdirSync, writeFileSync, unlinkSync, mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readdirSync } from 'node:fs';
 import path from 'node:path';
 import { db, closeAllDrizzleConnections } from '@kilocode/web-shared/lib/drizzle';
 import { credit_transactions, kilocode_users } from '@kilocode/db/schema';
 import { inArray } from 'drizzle-orm';
-import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
+import {
+  assertLocalDatabase,
+  cleanupTestData,
+  generateTestCsv,
+  makeCredit,
+  makeUser,
+  type AssertionResult,
+} from './lib/expire-credits-test-helpers';
 
 // ── Test user IDs ────────────────────────────────────────────────────────────
 
@@ -32,42 +38,6 @@ const USER_EXISTING_EXPIRY = `${TEST_PREFIX}-existing-expiry`;
 const ALL_USER_IDS = [USER_PARTIALLY_SPENT, USER_UNSPENT, USER_FULLY_SPENT, USER_EXISTING_EXPIRY];
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
-
-const MICRODOLLARS = 1_000_000;
-
-function makeUser(id: string, spent: number, acquired: number) {
-  return defineTestUserInsert({
-    id,
-    google_user_email: `${id}@test.local`,
-    stripe_customer_id: `stripe-${id}`,
-    microdollars_used: spent * MICRODOLLARS,
-    total_microdollars_acquired: acquired * MICRODOLLARS,
-  });
-}
-
-function makeCredit(
-  userId: string,
-  amount: number,
-  opts: {
-    category?: string;
-    description?: string | null;
-    expiryDate?: string | null;
-  } = {}
-) {
-  return {
-    kilo_user_id: userId,
-    amount_microdollars: amount * MICRODOLLARS,
-    is_free: true,
-    credit_category: opts.category ?? 'automatic-welcome-credits',
-    description:
-      opts.description ??
-      'Free credits for new users, obtained by stych approval, card validation, or maybe some other method',
-    expiry_date: opts.expiryDate ?? null,
-    organization_id: null,
-    original_baseline_microdollars_used: 0,
-    check_category_uniqueness: false,
-  };
-}
 
 type Snapshot = {
   credits: Map<string, { expiry_date: string | null; expiration_baseline: number | null }>;
@@ -101,36 +71,7 @@ async function takeSnapshot(): Promise<Snapshot> {
   };
 }
 
-const EXPECTED_LOCAL_DB_URL = 'postgres://postgres:postgres@localhost:5432/postgres';
-
-function assertLocalDatabase() {
-  const dbUrl = process.env.POSTGRES_SCRIPT_URL ?? process.env.POSTGRES_URL ?? '';
-  if (dbUrl !== EXPECTED_LOCAL_DB_URL) {
-    console.error(`ABORT: Expected local database URL but got: ${dbUrl}`);
-    console.error(`Expected: ${EXPECTED_LOCAL_DB_URL}`);
-    process.exit(1);
-  }
-}
-
 let testCsvPath = '';
-
-function generateTestCsv(): string {
-  const dir = mkdtempSync(path.join(tmpdir(), 'expire-test-'));
-  const csvPath = path.join(dir, 'input.csv');
-
-  const csvContent = [
-    'CREDIT_CATEGORY,SHOULD_EXPIRE,DESCRIPTION,RECORDS,USERS,BLOCKED_USERS,FIRST_ISSUED_AT,LAST_ISSUED_AT,AMOUNT_GRANTED_USD,PCT,EXPIRE_IN_DAYS,REVIEWED_BY',
-    'automatic-welcome-credits,TRUE,"Free credits for new users, obtained by stych approval, card validation, or maybe some other method",0,0,0,,,,,30,test',
-    'referral-redeeming-bonus,TRUE,,0,0,0,,,,,30,test',
-    'card-validation-upgrade,TRUE,Upgrade credits for passing card validation after having already passed Stytch validation.,0,0,0,,,,,30,test',
-    'card-validation-no-stytch,TRUE,Free credits for passing card validation without prior Stytch validation.,0,0,0,,,,,30,test',
-    'stytch-validation,TRUE,Free credits for passing Stytch fraud detection.,0,0,0,,,,,30,test',
-  ].join('\n');
-
-  writeFileSync(csvPath, csvContent);
-  return csvPath;
-}
-
 let insertedCreditIds: string[] = [];
 
 async function setup() {
@@ -172,22 +113,6 @@ async function setup() {
   console.log(`  Inserted ${ALL_USER_IDS.length} users and ${insertedCreditIds.length} credits\n`);
 }
 
-async function cleanup() {
-  console.log('\nCleaning up test data...');
-  await db
-    .delete(credit_transactions)
-    .where(inArray(credit_transactions.kilo_user_id, ALL_USER_IDS));
-  await db.delete(kilocode_users).where(inArray(kilocode_users.id, ALL_USER_IDS));
-  if (testCsvPath) {
-    try {
-      unlinkSync(testCsvPath);
-    } catch {
-      // ignore — temp file cleanup is best-effort
-    }
-  }
-  console.log('  Done.\n');
-}
-
 function findLatestMutationsFile(): string {
   const outputDir = path.join(__dirname, 'output');
   const files = readdirSync(outputDir)
@@ -196,8 +121,6 @@ function findLatestMutationsFile(): string {
   if (files.length === 0) throw new Error('No mutations file found');
   return path.join(outputDir, files[files.length - 1]);
 }
-
-type AssertionResult = { name: string; passed: boolean; detail?: string };
 
 // ── Main ─────────────────────────────────────────────────────────────────────
 
@@ -294,7 +217,7 @@ async function main() {
       process.exitCode = 1;
     }
   } finally {
-    await cleanup();
+    await cleanupTestData(ALL_USER_IDS, testCsvPath);
     await closeAllDrizzleConnections();
   }
 }

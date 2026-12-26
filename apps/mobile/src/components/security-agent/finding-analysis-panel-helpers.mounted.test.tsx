@@ -10,6 +10,7 @@ import {
   formatConfidence,
   formatExploitable,
   formatSuggestedAction,
+  getAgentChatSessionHref,
 } from './finding-analysis-panel-helpers';
 
 describe('formatConfidence', () => {
@@ -86,5 +87,28 @@ describe('formatExploitable', () => {
     [false, 'securityAgent.analysis.no'],
   ] as const)('maps %s to its catalog label', (value, key) => {
     expect(formatExploitable(value)).toBe(i18n.t(key));
+  });
+});
+
+describe('getAgentChatSessionHref', () => {
+  it('returns null when the session id is missing', () => {
+    expect(getAgentChatSessionHref('personal', null)).toBeNull();
+    expect(getAgentChatSessionHref('personal', '')).toBeNull();
+  });
+
+  it('omits organizationId for the personal scope', () => {
+    expect(getAgentChatSessionHref('personal', 'ses_123')).toBe('/(app)/agent-chat/ses_123');
+  });
+
+  it('includes organizationId for an organization scope', () => {
+    expect(getAgentChatSessionHref('org_abc', 'ses_123')).toBe(
+      '/(app)/agent-chat/ses_123?organizationId=org_abc'
+    );
+  });
+
+  it('encodes reserved characters in the session and organization ids', () => {
+    expect(getAgentChatSessionHref('org/a?b#c', '../settings?x=1#y')).toBe(
+      '/(app)/agent-chat/..%2Fsettings%3Fx%3D1%23y?organizationId=org%2Fa%3Fb%23c'
+    );
   });
 });

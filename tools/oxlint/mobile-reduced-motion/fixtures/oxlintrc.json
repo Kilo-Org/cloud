@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "mobile-reduced-motion", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "mobile-reduced-motion/require-reduced-motion-gate": "error"
+  }
+}

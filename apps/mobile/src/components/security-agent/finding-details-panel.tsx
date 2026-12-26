@@ -32,7 +32,7 @@ import { useRelativeTimeNow } from '@/lib/hooks/use-now-ticker';
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { getSecurityAgentPath, type SecurityFinding } from '@/lib/security-agent';
 import { openFindingLink } from '@/lib/security-agent-link';
-import { cn, firstNonEmpty, parseTimestamp, timeAgo } from '@/lib/utils';
+import { cn, firstNonEmpty, lookup, parseTimestamp, timeAgo } from '@/lib/utils';
 
 type FindingDetailsPanelProps = {
   finding: SecurityFinding;
@@ -63,11 +63,6 @@ const FINDING_STATUS_KEYS = {
   dismissed: 'common.dismissed',
   open: 'securityAgent.findingDetails.statusOpen',
 } satisfies Record<string, string>;
-
-/** Looks up a possibly-unknown key in a literal dictionary without widening its type. */
-function lookup<V>(dictionary: Readonly<Record<string, V>>, key: string): V | undefined {
-  return (dictionary as Readonly<Record<string, V | undefined>>)[key];
-}
 
 function getDismissalReasonLabel(reason: string | null): string {
   const code = storedText(reason);

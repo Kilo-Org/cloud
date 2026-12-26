@@ -54,6 +54,14 @@
     {
       "name": "sheet-safe-area",
       "specifier": "../../tools/oxlint/sheet-safe-area/index.ts"
+    },
+    {
+      "name": "mobile-selectable-text",
+      "specifier": "../../tools/oxlint/mobile-selectable-text/index.ts"
+    },
+    {
+      "name": "mobile-reduced-motion",
+      "specifier": "../../tools/oxlint/mobile-reduced-motion/index.ts"
     }
   ],
   "options": {
@@ -396,6 +404,8 @@
     "no-date-parse/no-date-parse": "error",
     "sheet-safe-area/require-bottom-inset": "error",
     "mobile-tap-target/no-subminimum-pressable-height": "error",
+    "mobile-selectable-text/no-raw-selectable-text": "error",
+    "mobile-reduced-motion/require-reduced-motion-gate": "error",
     // Prose lives in comments; code whitespace is still reported.
     "no-irregular-whitespace": ["error", { "skipComments": true }],
 
@@ -777,6 +787,74 @@
       "files": ["src/lib/auth/**/*.test.ts", "src/lib/auth/**/*.test.tsx"],
       "rules": {
         "mobile-auth-boundary/require-typed-boundary-error": "off"
+      }
+    },
+    {
+      // SelectableText is the single home for raw `Text selectable` on Android;
+      // iOS selection uses a read-only TextInput instead (see
+      // src/components/ui/selectable-text.tsx). These existing screens still
+      // carry pre-existing raw selectable Text sites, including the code-block
+      // and mono-scroll rendering paths plus the hidden sheet focus sink, so
+      // they are grandfathered here and new code routes through SelectableText.
+      "files": [
+        "src/components/ui/selectable-text.tsx",
+        "src/components/agent-briefing/briefing-detail-screen.tsx",
+        "src/components/agent-briefing/briefing-metadata-rows.tsx",
+        "src/components/agent-briefing/briefing-summary.tsx",
+        "src/components/agents/code-block.tsx",
+        "src/components/agents/environment-build-detail-parts.tsx",
+        "src/components/agents/markdown-html.tsx",
+        "src/components/agents/model-selector.tsx",
+        "src/components/agents/mono-scroll-block.tsx",
+        "src/components/agents/preparation-group.tsx",
+        "src/components/agents/preparation-step-details.tsx",
+        "src/components/agents/reasoning-part-renderer.tsx",
+        "src/components/agents/sheet-focus-sink.tsx",
+        "src/components/code-reviewer/review-memory-proposal-sheet.tsx",
+        "src/components/native-remote/native-remote-transcript.tsx",
+        "src/components/pr-review/diff/diff-line.tsx",
+        "src/components/pr-review/diff/pr-diff-side-by-side-row.tsx",
+        "src/components/security-agent/finding-analysis-panel.tsx",
+        "src/components/security-agent/finding-details-panel.tsx",
+        "src/components/security-agent/finding-remediation-panel.tsx",
+        "src/components/ssh/files/file-preview-sheet.tsx",
+        "src/components/ui/row-value.tsx"
+      ],
+      "rules": {
+        "mobile-selectable-text/no-raw-selectable-text": "off"
+      }
+    },
+    {
+      // These existing screens still animate (`entering`, `exiting`, or
+      // `layout`) without the shared reduced-motion gate; they are grandfathered
+      // here so new motion uses selectReducedMotionEntrance(...) or an undefined
+      // conditional branch. The code-reviewer instructions route matches only
+      // the single legacy file under its dynamic [scope]/[platform] segments.
+      "files": [
+        "src/app/*/code-reviewer/*/*/*/instructions.tsx",
+        "src/components/agents/child-session-section.tsx",
+        "src/components/agents/session-detail-content.tsx",
+        "src/components/agents/session-message-list.tsx",
+        "src/components/agents/working-indicator.tsx",
+        "src/components/code-reviewer/bitbucket-overview.tsx",
+        "src/components/code-reviewer/platform-overview-screen.tsx",
+        "src/components/code-reviewer/platform-overview-skeleton.tsx",
+        "src/components/code-reviewer/review-detail-screen.tsx",
+        "src/components/code-reviewer/review-list-screen.tsx",
+        "src/components/credits/credit-history-screen.tsx",
+        "src/components/home/home-agent-sessions-section.tsx",
+        "src/components/home/home-screen.tsx",
+        "src/components/integrations/integrations-screen.tsx",
+        "src/components/invoice-list-screen.tsx",
+        "src/components/offline-banner.tsx",
+        "src/components/organization/credit-activity-screen.tsx",
+        "src/components/organization/hub-screen.tsx",
+        "src/components/pr-review/pr-review-checks-status-row.tsx",
+        "src/components/profile-balance-block.tsx",
+        "src/components/profile-screen.tsx"
+      ],
+      "rules": {
+        "mobile-reduced-motion/require-reduced-motion-gate": "off"
       }
     },
     {

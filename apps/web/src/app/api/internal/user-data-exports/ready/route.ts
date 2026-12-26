@@ -5,8 +5,9 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { sendUserDataExportReadyEmail } from '@kilocode/web-shared/lib/email';
+import { USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS } from '@kilocode/uts-contracts';
 import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
-import { markDelivery, markRetryableDelivery, MAX_EMAIL_ATTEMPTS } from './delivery-state';
+import { markDelivery, markRetryableDelivery } from './delivery-state';
 
 const BodySchema = z.object({ exportId: z.string().uuid() }).strict();
 const executeDeliveryState = (query: ReturnType<typeof sql>) =>
@@ -39,7 +40,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         email_attempt_count = email_attempt_count + 1, updated_at = now()
       WHERE id = ${parsed.data.exportId}
         AND status = 'ready' AND expires_at > now()
-        AND email_attempt_count < ${MAX_EMAIL_ATTEMPTS}
+        AND email_attempt_count < ${USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS}
         AND (email_status = 'pending' OR (email_status = 'sending' AND email_lease_expires_at < now()))
       RETURNING id, kilo_user_id, expires_at, email_lease_token
     )
@@ -49,14 +50,12 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   `);
   const claimed = rows[0];
   if (!claimed) return NextResponse.json({ outcome: 'cancelled' });
+  const finishDelivery = (status: 'sent' | 'failed') =>
+    markDelivery(executeDeliveryState, claimed.id, claimed.email_lease_token, status);
+  const retryDelivery = () =>
+    markRetryableDelivery(executeDeliveryState, claimed.id, claimed.email_lease_token);
   if (!claimed.email) {
-    const retainedLease = await markDelivery(
-      executeDeliveryState,
-      claimed.id,
-      claimed.email_lease_token,
-      'failed'
-    );
-    if (!retainedLease) return NextResponse.json({ outcome: 'cancelled' });
+    if (!(await finishDelivery('failed'))) return NextResponse.json({ outcome: 'cancelled' });
     return NextResponse.json(
       { outcome: 'permanent_failure', reason: 'no_usable_email' },
       { status: 422 }
@@ -70,21 +69,10 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     });
     stage = 'state_update';
     if (result.sent) {
-      const retainedLease = await markDelivery(
-        executeDeliveryState,
-        claimed.id,
-        claimed.email_lease_token,
-        'sent'
-      );
-      if (!retainedLease) return NextResponse.json({ outcome: 'cancelled' });
+      if (!(await finishDelivery('sent'))) return NextResponse.json({ outcome: 'cancelled' });
       return NextResponse.json({ outcome: 'sent' });
     }
-    const retainedLease = await markRetryableDelivery(
-      executeDeliveryState,
-      claimed.id,
-      claimed.email_lease_token
-    );
-    if (!retainedLease) return NextResponse.json({ outcome: 'cancelled' });
+    if (!(await retryDelivery())) return NextResponse.json({ outcome: 'cancelled' });
     return NextResponse.json({ outcome: 'retryable_failure' }, { status: 503 });
   } catch (error) {
     const sanitizedError = sanitizeErrorForTelemetry(error, [
@@ -112,12 +100,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       },
       extra: { exportId: claimed.id },
     });
-    const retainedLease = await markRetryableDelivery(
-      executeDeliveryState,
-      claimed.id,
-      claimed.email_lease_token
-    );
-    if (!retainedLease) return NextResponse.json({ outcome: 'cancelled' });
+    if (!(await retryDelivery())) return NextResponse.json({ outcome: 'cancelled' });
     return NextResponse.json({ outcome: 'retryable_failure' }, { status: 503 });
   }
 }

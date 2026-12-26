@@ -28,11 +28,32 @@ export async function GET(request: Request) {
     dispatchQueuedWebhookTriggerErasures(),
   ]);
   const failures: string[] = [];
-  if (inviteResult.status === 'rejected') failures.push('invite_email_outbox');
-  if (botIdentityResult.status === 'rejected') failures.push('bot_identity_link_purge_outbox');
-  if (webhookTriggerResult.status === 'rejected') failures.push('webhook_trigger_erasure_outbox');
+  const failureDetails: Record<string, string> = {};
+  if (inviteResult.status === 'rejected') {
+    failures.push('invite_email_outbox');
+    failureDetails.invite_email_outbox =
+      inviteResult.reason instanceof Error
+        ? inviteResult.reason.message
+        : String(inviteResult.reason);
+  }
+  if (botIdentityResult.status === 'rejected') {
+    failures.push('bot_identity_link_purge_outbox');
+    failureDetails.bot_identity_link_purge_outbox =
+      botIdentityResult.reason instanceof Error
+        ? botIdentityResult.reason.message
+        : String(botIdentityResult.reason);
+  }
+  if (webhookTriggerResult.status === 'rejected') {
+    failures.push('webhook_trigger_erasure_outbox');
+    failureDetails.webhook_trigger_erasure_outbox =
+      webhookTriggerResult.reason instanceof Error
+        ? webhookTriggerResult.reason.message
+        : String(webhookTriggerResult.reason);
+  }
   if (failures.length > 0) {
-    sentryLogger('cron', 'error')('Cron outbox drain failed: ' + failures.join(', '));
+    sentryLogger('cron', 'error')('Cron outbox drain failed: ' + failures.join(', '), {
+      failures: failureDetails,
+    });
   }
 
   return NextResponse.json(

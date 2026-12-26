@@ -259,22 +259,27 @@ export function refreshPostedCardAction(): void {
 /** Retry a pending start after permission turns granted. Caller owns the check. */
 async function retryPendingStart(): Promise<void> {
   const p = pending;
-  if (
-    p === null ||
-    notificationActive ||
-    !getLiveActivityEnabled() ||
-    !hasCurrentWork(p.snapshot)
-  ) {
+  if (p === null || notificationActive || !getLiveActivityEnabled()) {
+    return;
+  }
+  // Native storage is authoritative: a newer publication (or another process's
+  // task) may have replaced the snapshot since this start was deferred. Fall
+  // back to the deferred snapshot only when storage is empty.
+  const currentSnapshot = getStoredWidgetSnapshot() ?? p.snapshot;
+  if (!hasCurrentWork(currentSnapshot)) {
     return;
   }
   // Same fence as the first start: the channel must exist before the post.
   const epoch = startEpoch;
   const channelsReady = await ensureAndroidNotificationChannels();
+  // Re-resolve after awaiting channel setup so one snapshot serves both the
+  // eligibility fence and the post.
+  const snapshot = getStoredWidgetSnapshot() ?? p.snapshot;
   if (
     epoch !== startEpoch ||
     pending !== p ||
     !getLiveActivityEnabled() ||
-    !hasCurrentWork(p.snapshot)
+    !hasCurrentWork(snapshot)
   ) {
     return;
   }
@@ -287,11 +292,11 @@ async function retryPendingStart(): Promise<void> {
   if (notificationActive) {
     return;
   }
-  postNotification(p.snapshot, 'start');
+  postNotification(snapshot, 'start');
   notificationActive = true;
   terminalExpiresAt = null;
   pending = null;
-  getGlanceableDelivery().registerTokens(p.snapshot, p.ctx.organizationId, p.ctx.userId);
+  getGlanceableDelivery().registerTokens(snapshot, p.ctx.organizationId, p.ctx.userId);
 }
 
 /**

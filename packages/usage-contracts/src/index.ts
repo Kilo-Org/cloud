@@ -11,6 +11,9 @@ import type { ExaUsageQueueMessage } from './exa';
 
 export const USAGE_CLASS_LIMIT_HEADER = 'x-usage-class-limit';
 
+/** Value of `x-usage-class-limit` for the dedicated non-LLM writer ceiling. */
+export const USAGE_CLASS_LIMIT_NON_LLM = 'non_llm';
+
 /** Canonical primary LLM usage-write endpoint path (POST). */
 export const LLM_USAGE_WRITE_PATH = '/api/internal/usage/record';
 

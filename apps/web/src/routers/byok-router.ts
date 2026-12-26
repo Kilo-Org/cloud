@@ -25,6 +25,8 @@ import {
   previewByokRouting,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
+import { untilAborted } from '@kilocode/web-shared/lib/until-aborted';
+import { throwIfCallerAborted } from '@/lib/session-trpc-errors';
 import { byok_api_keys, kilocode_users, MODELS_BY_PROVIDER_ADMIN_URL } from '@kilocode/db/schema';
 import {
   getOrganizationById,
@@ -190,6 +192,8 @@ const PRIVATE_PROVIDER_UNREADABLE_DEFINITION_MESSAGE =
   'The saved private provider configuration is no longer valid; enter the credentials again';
 const PRIVATE_PROVIDER_CREDENTIALS_UNREADABLE_MESSAGE =
   'The stored private provider credentials could not be read. Try again, or enter the credentials again.';
+/** Bounds one key test end to end so a stalled provider cannot outlive the runtime budget. */
+export const BYOK_KEY_TEST_TIMEOUT_MS = 30_000;
 const logByokWarning = sentryLogger('byok-key-test', 'warning');
 const logByokWriteWarning = sentryLogger('byok-key-write', 'warning');
 
@@ -783,6 +787,15 @@ type KeyTestTarget =
   /** `modelId` is the id the gateway knows the model by. */
   | { kind: 'gateway'; modelId: string };
 
+/** A fetch that carries `signal` on every request, including ones the SDK makes on its own. */
+function fetchWithSignal(signal: AbortSignal) {
+  return (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
+    globalThis.fetch(input, {
+      ...init,
+      signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal,
+    });
+}
+
 /**
  * The model to test a key of `providerId` with: the one listed as `modelId`, or the provider's
  * default. Null when the provider does not serve `modelId`, or no model that a test can call.
@@ -817,12 +830,31 @@ async function resolveKeyTestTarget(
  */
 async function testProviderCredential(
   credential: { providerId: UserByokProviderId; decryptedAPIKey: string },
-  modelId: string | undefined
+  modelId: string | undefined,
+  callerSignal?: AbortSignal
 ): Promise<BYOKKeyTestResult> {
+  const timeoutSignal = AbortSignal.timeout(BYOK_KEY_TEST_TIMEOUT_MS);
+  const requestSignal = callerSignal
+    ? AbortSignal.any([timeoutSignal, callerSignal])
+    : timeoutSignal;
   let target: KeyTestTarget | null;
   try {
-    target = await resolveKeyTestTarget(credential.providerId, modelId);
+    target = await untilAborted(
+      resolveKeyTestTarget(credential.providerId, modelId),
+      requestSignal
+    );
   } catch (e) {
+    throwIfCallerAborted(callerSignal, e);
+    if (timeoutSignal.aborted) {
+      logByokWarning('BYOK key test request timed out', {
+        providerId: credential.providerId,
+        timeoutMs: BYOK_KEY_TEST_TIMEOUT_MS,
+      });
+      return testResultWithLegacyCopy({
+        outcome: 'failed',
+        detail: 'the provider did not respond in time. Try again.',
+      });
+    }
     logByokWarning('BYOK key test could not load the models of the provider', {
       providerId: credential.providerId,
       message: e instanceof Error ? e.message : undefined,
@@ -844,22 +876,39 @@ async function testProviderCredential(
       detail: 'no model is available to test keys of this provider.',
     });
   }
-  return testProviderCredentialWithTarget(credential, target);
+  return testProviderCredentialWithTarget(credential, target, {
+    timeoutSignal,
+    requestSignal,
+    callerSignal,
+  });
 }
 
 async function testProviderCredentialWithTarget(
   credential: { providerId: UserByokProviderId; decryptedAPIKey: string },
-  target: KeyTestTarget
+  target: KeyTestTarget,
+  {
+    timeoutSignal,
+    requestSignal,
+    callerSignal,
+  }: {
+    timeoutSignal: AbortSignal;
+    requestSignal: AbortSignal;
+    callerSignal?: AbortSignal;
+  }
 ): Promise<BYOKKeyTestResult> {
   const platformCredentialUnavailable = new Error('Gateway platform credential is unavailable');
+  const boundedFetch = fetchWithSignal(requestSignal);
 
   async function setup() {
     const provider = credential.providerId;
     if (target.kind === 'direct') {
-      const aiSdkProvider = await createAiSdkProvider(
-        target.provider,
-        providerApiKeyHeaderValue(credential.decryptedAPIKey, 'raw'),
-        target.model.id
+      const aiSdkProvider = await untilAborted(
+        createAiSdkProvider(
+          target.provider,
+          providerApiKeyHeaderValue(credential.decryptedAPIKey, 'raw'),
+          target.model.id
+        ),
+        requestSignal
       );
       return {
         finalProvider: provider,
@@ -871,6 +920,7 @@ async function testProviderCredentialWithTarget(
     if (provider === GatewayUserByokProviderIdSchema.enum['vercel-ai-gateway']) {
       const userGateway = createGateway({
         apiKey: providerApiKeyHeaderValue(credential.decryptedAPIKey, 'raw'),
+        fetch: boundedFetch,
       });
       return {
         finalProvider: provider,
@@ -890,18 +940,23 @@ async function testProviderCredentialWithTarget(
           baseURL: OPENROUTER.apiUrl,
           apiKey: providerApiKeyHeaderValue(credential.decryptedAPIKey, 'raw'),
           headers: ATTRIBUTION_HEADERS,
+          fetch: boundedFetch,
         })(model),
       };
     }
 
     const [finalProvider, byokList] = getVercelInferenceProviderConfigForUserByok(credential);
-    const apiKey = await resolveProviderApiKey(VERCEL_AI_GATEWAY.apiKey).catch((error: unknown) => {
+    const apiKey = await untilAborted(
+      resolveProviderApiKey(VERCEL_AI_GATEWAY.apiKey),
+      requestSignal
+    ).catch((error: unknown) => {
+      if (requestSignal.aborted) throw error;
       if (!serverSecretFromSts('AI_GATEWAY_PROVIDER_API_KEY')) throw error;
       throw platformCredentialUnavailable;
     });
     return {
       finalProvider,
-      model: createGateway({ apiKey })(model),
+      model: createGateway({ apiKey, fetch: boundedFetch })(model),
       providerOptions: {
         gateway: {
           only: [finalProvider],
@@ -918,6 +973,8 @@ async function testProviderCredentialWithTarget(
       model,
       prompt: 'Say hi',
       maxOutputTokens: 1000,
+      maxRetries: 0,
+      abortSignal: requestSignal,
       providerOptions,
     });
 
@@ -945,6 +1002,17 @@ async function testProviderCredentialWithTarget(
       model: testedModel,
     });
   } catch (e) {
+    throwIfCallerAborted(callerSignal, e);
+    if (timeoutSignal.aborted) {
+      logByokWarning('BYOK key test request timed out', {
+        providerId: credential.providerId,
+        timeoutMs: BYOK_KEY_TEST_TIMEOUT_MS,
+      });
+      return testResultWithLegacyCopy({
+        outcome: 'failed',
+        detail: 'the provider did not respond in time. Try again.',
+      });
+    }
     const message =
       e === platformCredentialUnavailable
         ? platformCredentialUnavailable.message
@@ -1597,7 +1665,7 @@ export const byokRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.byokWrite })
     .input(TestBYOKKeyInputSchema)
     .output(BYOKKeyTestResultSchema)
-    .mutation(async ({ input, ctx }): Promise<BYOKKeyTestResult> => {
+    .mutation(async ({ input, ctx, signal }): Promise<BYOKKeyTestResult> => {
       const { organizationId, id, modelId } = input;
       // A tenant-bound credential may not fall through to the personal namespace.
       assertSignedOrganizationScope(ctx, organizationId);
@@ -1669,9 +1737,12 @@ export const byokRouter = createTRPCRouter({
               modelId,
               userId: ctx.user.id,
               organizationId: existingKey.organization_id,
+              signal,
+              timeoutMs: BYOK_KEY_TEST_TIMEOUT_MS,
             })
           );
         } catch (e) {
+          throwIfCallerAborted(signal, e);
           logByokWarning('BYOK private provider test request failed', {
             providerId: existingKey.provider_id,
             message: e instanceof Error ? e.message : undefined,
@@ -1680,7 +1751,7 @@ export const byokRouter = createTRPCRouter({
         }
       }
 
-      return testProviderCredential(decryptedKey, modelId);
+      return testProviderCredential(decryptedKey, modelId, signal);
     }),
 
   /**
@@ -1690,7 +1761,7 @@ export const byokRouter = createTRPCRouter({
   testUnsavedApiKey: baseProcedure
     .input(TestUnsavedBYOKKeyInputSchema)
     .output(BYOKKeyTestResultSchema)
-    .mutation(async ({ input, ctx }): Promise<BYOKKeyTestResult> => {
+    .mutation(async ({ input, ctx, signal }): Promise<BYOKKeyTestResult> => {
       const { organizationId, provider_id, api_key, modelId } = input;
       // A tenant-bound credential may not fall through to the personal namespace.
       assertSignedOrganizationScope(ctx, organizationId);
@@ -1704,7 +1775,11 @@ export const byokRouter = createTRPCRouter({
         });
       }
       validateUserByokCredential(provider_id, api_key);
-      return testProviderCredential({ providerId: provider_id, decryptedAPIKey: api_key }, modelId);
+      return testProviderCredential(
+        { providerId: provider_id, decryptedAPIKey: api_key },
+        modelId,
+        signal
+      );
     }),
 
   /**

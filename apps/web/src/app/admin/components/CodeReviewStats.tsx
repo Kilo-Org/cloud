@@ -6,15 +6,9 @@ import {
   isAllAttemptsMode,
   type CodeReviewOverviewStats,
 } from '@/app/admin/api/code-reviews/contracts';
+import { formatCodeReviewSeconds } from './code-review-format';
 
 export function CodeReviewStats({ data }: { data: CodeReviewOverviewStats }) {
-  const formatDuration = (seconds: number) => {
-    if (seconds === 0) return '-';
-    if (seconds < 60) return `${Math.round(seconds)}s`;
-    if (seconds < 3600) return `${Math.round(seconds / 60)}m`;
-    return `${(seconds / 3600).toFixed(1)}h`;
-  };
-
   const unitLabel = getRetryAccountingUnitLabel(data.retryAccountingMode);
   const completedDescription = `${data.completedCount.toLocaleString()} completed ${unitLabel}`;
 
@@ -85,7 +79,12 @@ export function CodeReviewStats({ data }: { data: CodeReviewOverviewStats }) {
           <CardDescription>Completed {unitLabel}, excludes queue wait</CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="text-3xl font-bold">{formatDuration(data.avgDurationSeconds)}</div>
+          <div className="text-3xl font-bold">
+            {formatCodeReviewSeconds(data.avgDurationSeconds, {
+              dashForZero: true,
+              includeSecondsInMinutes: false,
+            })}
+          </div>
         </CardContent>
       </Card>
 

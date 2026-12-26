@@ -21,7 +21,7 @@ import {
 import { keepZoneWithDate } from '@/lib/credits/expiry-zone';
 import { formatDate, formatSignedPrefixedMoney } from '@/lib/format';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
-import { cn, firstNonEmpty, parseTimestamp } from '@/lib/utils';
+import { cn, firstNonEmpty, lookup, parseTimestamp } from '@/lib/utils';
 
 const DEDUCTION_LABEL_KEYS = {
   deduction: 'credits.history.kind.deduction',
@@ -40,11 +40,6 @@ const STORE_RECEIPT_KEYS = {
   app_store: 'credits.history.appStoreReceipt',
   google_play: 'credits.history.googlePlayReceipt',
 } satisfies Record<string, string>;
-
-/** Looks up a possibly-unknown key in a literal dictionary without widening its type. */
-function lookup<V>(dictionary: Readonly<Record<string, V>>, key: string): V | undefined {
-  return (dictionary as Readonly<Record<string, V | undefined>>)[key];
-}
 
 function deductionTypeLabel(t: TFunction, kind: CreditDeduction['kind']): string {
   const key = lookup(DEDUCTION_LABEL_KEYS, kind);

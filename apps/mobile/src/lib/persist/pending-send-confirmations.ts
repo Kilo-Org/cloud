@@ -1,11 +1,11 @@
 import { type PendingSendConfirmation } from '@kilocode/cloud-agent-sdk';
 import { z } from 'zod';
 
-import { isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { isSignOutActive } from '@/lib/auth/sign-out-state';
-import { chainSave } from '@/lib/hooks/save-chain';
-import * as encryptedKv from '@/lib/persist/encrypted-kv';
-import { readCacheScope } from '@/lib/persist/read-cache';
+import {
+  type BoundedSessionStoreConfig,
+  readBoundedSessionList,
+  updateBoundedSessionList,
+} from '@/lib/persist/bounded-session-store';
 
 /**
  * Bounded, per-user memory of message ids the client sent but the server did not
@@ -41,63 +41,21 @@ export const PENDING_SEND_MAX_IDS = 20;
  */
 const PENDING_SEND_MAX_SESSIONS = 20;
 
-const PENDING_SEND_KEY_PREFIX = 'pending-send:';
-
 // `text` admits an empty string: a send may carry attachments only, and one
 // such entry must not make every other entry in the list unreadable.
-const pendingSendSchema = z.array(z.object({ messageId: z.string().min(1), text: z.string() }));
-
-function pendingSendKey(sessionId: string): string {
-  return `${PENDING_SEND_KEY_PREFIX}${sessionId}`;
-}
-
-/**
- * Serializes the read-modify-write for one user's session through `chainSave`.
- * Keys are namespaced with the user id so one account's queue never blocks or
- * interleaves with another's in the same process.
- */
-function pendingSendChainKey(userId: string, sessionId: string): string {
-  return `${PENDING_SEND_KEY_PREFIX}${userId}:${sessionId}`;
-}
-
-/**
- * Drops the oldest session entries beyond the cap for this key family only;
- * the read-cache blob, transcript pages and the resolved-delivery records in
- * the same scope are untouched. `listEntries` is ascending by `updatedAt`.
- */
-async function evictOldestSessions(scope: string): Promise<void> {
-  const entries = await encryptedKv.listEntries(scope);
-  const pending = entries.filter(entry => entry.k.startsWith(PENDING_SEND_KEY_PREFIX));
-  const excess = pending.length - PENDING_SEND_MAX_SESSIONS;
-  if (excess <= 0) {
-    return;
-  }
-  await Promise.all(
-    pending.slice(0, excess).map(async entry => {
-      await encryptedKv.removeItem(scope, entry.k);
-    })
-  );
-}
+const pendingSendStore: BoundedSessionStoreConfig<PendingSendConfirmation> = {
+  keyPrefix: 'pending-send:',
+  maxIds: PENDING_SEND_MAX_IDS,
+  maxSessions: PENDING_SEND_MAX_SESSIONS,
+  schema: z.array(z.object({ messageId: z.string().min(1), text: z.string() })),
+};
 
 /** Reads the pending sends for a session; `[]` on any miss. */
-export async function readPendingSendConfirmations(
+export function readPendingSendConfirmations(
   userId: string,
   sessionId: string
 ): Promise<readonly PendingSendConfirmation[]> {
-  if (userId === '' || sessionId === '') {
-    return [];
-  }
-  try {
-    const raw = await encryptedKv.getItem(readCacheScope(userId), pendingSendKey(sessionId));
-    if (raw === null) {
-      return [];
-    }
-    const parsed: unknown = JSON.parse(raw);
-    const result = pendingSendSchema.safeParse(parsed);
-    return result.success ? result.data : [];
-  } catch {
-    return [];
-  }
+  return readBoundedSessionList(pendingSendStore, userId, sessionId);
 }
 
 /**
@@ -118,38 +76,7 @@ type PendingWrite = {
 };
 
 async function writePending({ owner, sessionId, messageId, update }: PendingWrite): Promise<void> {
-  const { userId, authEpoch } = owner;
-  if (userId === '' || sessionId === '' || messageId === '') {
-    return;
-  }
-  try {
-    await chainSave(pendingSendChainKey(userId, sessionId), async () => {
-      // Early exit, and the fence for the queued case: a write that chained
-      // behind another one must not proceed once teardown has started.
-      if (isSignOutActive() || !isCurrentAuthEpoch(authEpoch)) {
-        return;
-      }
-      const existing = await readPendingSendConfirmations(userId, sessionId);
-      const next = update(existing);
-      const scope = readCacheScope(userId);
-      // The fence is re-read after the awaited read and before the write, with
-      // no await in between: sign-out flips its flag and bumps the epoch
-      // synchronously, before it clears `cache:<userId>:`, so a read that
-      // resolved past that moment must not repopulate the scope teardown just
-      // cleared.
-      if (isSignOutActive() || !isCurrentAuthEpoch(authEpoch)) {
-        return;
-      }
-      if (next.length === 0) {
-        await encryptedKv.removeItem(scope, pendingSendKey(sessionId));
-        return;
-      }
-      await encryptedKv.setItem(scope, pendingSendKey(sessionId), JSON.stringify(next));
-      await evictOldestSessions(scope);
-    });
-  } catch {
-    // A failed write costs one duplicate draft, never a broken send.
-  }
+  await updateBoundedSessionList(pendingSendStore, { owner, sessionId, messageId, update });
 }
 
 /** Records one send whose outcome the server has not confirmed. Never throws. */
@@ -170,7 +97,7 @@ export async function persistPendingSendConfirmation(input: {
     update: existing =>
       existing.some(entry => entry.messageId === messageId)
         ? existing
-        : [...existing, { messageId, text }].slice(-PENDING_SEND_MAX_IDS),
+        : [...existing, { messageId, text }],
   });
 }
 

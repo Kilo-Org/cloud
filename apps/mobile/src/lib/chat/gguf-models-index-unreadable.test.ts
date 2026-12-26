@@ -2,69 +2,11 @@
 // provider's answer has to say the check failed, and the retry has to clear it.
 // The store latches after its first successful load, so this file owns its own
 // module instance instead of borrowing the one `gguf-models.test.ts` loaded.
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
-const fsMock = vi.hoisted(() => ({
-  files: new Map<string, number>([
-    ['models.json', 0],
-    ['small.gguf', 10],
-  ]),
-  indexText: '{ not json',
-}));
+import { appState, ggufFsMock } from './gguf-models.test-helpers';
 
-const appState = vi.hoisted(() => ({ addEventListener: vi.fn(() => ({ remove: vi.fn() })) }));
-
-vi.mock('react-native', () => ({
-  AppState: { addEventListener: appState.addEventListener },
-  Platform: { OS: 'android' },
-}));
-
-vi.mock('expo', () => ({
-  requireNativeModule: () => ({ sha256File: () => Promise.resolve('a'.repeat(64)) }),
-}));
-
-vi.mock('expo-crypto', () => ({
-  CryptoDigestAlgorithm: { SHA256: 'SHA256' },
-  digestStringAsync: () => Promise.resolve('digest'),
-}));
-
-vi.mock('llama.rn', () => ({ initLlama: vi.fn() }));
-
-// The document directory the store writes into, in memory: `models.json` holds
-// text `JSON.parse` rejects until the picker's retry runs after a repair.
-vi.mock('expo-file-system', () => {
-  function MockDirectory() {
-    return {
-      exists: true,
-      create: () => undefined,
-      list: () => [...fsMock.files.keys()].map(name => ({ name })),
-    };
-  }
-  function MockFile(_directory: unknown, name: string) {
-    return {
-      get exists() {
-        return fsMock.files.has(name);
-      },
-      get size() {
-        return fsMock.files.get(name) ?? 0;
-      },
-      get uri() {
-        return `/documents/gguf-models/${name}`;
-      },
-      delete: () => {
-        fsMock.files.delete(name);
-      },
-      moveSync: () => undefined,
-      textSync: () => fsMock.indexText,
-      writeSync: () => undefined,
-    };
-  }
-  return {
-    Directory: MockDirectory,
-    File: MockFile,
-    Paths: { document: '/documents', availableDiskSpace: 8_000_000_000 },
-  };
-});
+ggufFsMock.indexText = '{ not json';
 
 describe('a saved model list that cannot be read', () => {
   it('answers models_unreadable and clears it on the picker retry', async () => {
@@ -83,7 +25,7 @@ describe('a saved model list that cannot be read', () => {
     // A failed read installs neither the latch nor the listener.
     expect(appState.addEventListener).not.toHaveBeenCalled();
 
-    fsMock.indexText = JSON.stringify([
+    ggufFsMock.indexText = JSON.stringify([
       {
         fileId: 'small',
         name: 'Small model',

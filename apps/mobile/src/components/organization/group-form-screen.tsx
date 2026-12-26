@@ -1,5 +1,5 @@
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
-import { type Href, useLocalSearchParams } from 'expo-router';
+import { type Href } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { Lock } from '@/components/ui/icons';
@@ -14,7 +14,6 @@ import { ScreenHeader } from '@/components/screen-header';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useOrgGroup } from '@/lib/hooks/use-org-groups-queries';
 import { isMoneyRole, useOrgBoundary } from '@/lib/hooks/use-organization-queries';
-import { parseParam } from '@/lib/route-params';
 
 const GROUPS_LIST_PATH = '/(app)/(tabs)/(3_profile)/organization/groups';
 /**
@@ -35,13 +34,11 @@ const GROUPS_LIST_PATH = '/(app)/(tabs)/(3_profile)/organization/groups';
  * the manager shape to an owner or billing manager only and an admin may still
  * edit the group.
  */
-export function OrganizationGroupFormScreen() {
-  const { groupId: rawGroupId } = useLocalSearchParams<{ groupId?: string }>();
+export function OrganizationGroupFormScreen({ groupId }: Readonly<{ groupId: string | null }>) {
   const { t } = useTranslation();
   const { organizationId, role, org, isResolving } = useOrgBoundary();
   const enterprise = org?.plan === 'enterprise';
   const canManage = canManageOrganization(role);
-  const groupId = parseParam(rawGroupId);
   const groupQuery = useOrgGroup(organizationId, groupId, enterprise && canManage);
 
   if (isResolving || organizationId == null || org == null) {

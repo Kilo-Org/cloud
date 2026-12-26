@@ -6,6 +6,7 @@ import {
 import { type RemoteCommandState } from '@kilocode/cloud-agent-sdk/remote-command-catalog';
 
 import { i18n } from '@/i18n';
+import { lookup } from '@/lib/utils';
 
 /**
  * A slash command the mobile composer may show. `catalogueDescription` marks a
@@ -108,17 +109,6 @@ const SLASH_COMMAND_DESCRIPTION_KEYS = {
   quit: 'agentChat.slashCommands.exitSession',
   clear: 'agentChat.slashCommands.clearSession',
 } as const satisfies Record<string, string>;
-
-/** Looks up a possibly-unknown key in a literal dictionary without widening its type. */
-function lookup<V>(dictionary: Readonly<Record<string, V>>, key: string): V | undefined {
-  // The key is an untrusted command name, so match own properties only:
-  // inherited members like 'constructor' would otherwise resolve to a
-  // function and get handed to i18n.t instead of falling back to the
-  // reported description.
-  return Object.hasOwn(dictionary, key)
-    ? (dictionary as Readonly<Record<string, V | undefined>>)[key]
-    : undefined;
-}
 
 /** True for a command this client created, which is always the built-in one. */
 function isBuiltInSlashCommand(command: SlashCommandInfo): boolean {

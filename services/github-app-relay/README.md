@@ -7,12 +7,11 @@ egress the allow list refuses.
 
 The allowed GitHub Apps — `kilo-maintainer`, the read-only and cap-limited workflow Apps,
 `kilo-release-committer`, `kilo-env-sync`, `kilo-kwf-gh-runner`, and the read-only
-`kilo-infra-github` — and each App's pinned installation id, owner,
+`kilo-infra-github` — and each App's pinned App ID, installation ID, owner,
 and slug are defined in `STS_GITHUB_APP_RELAY_INSTALLATIONS` in
 `packages/sts-contracts/src/github-app-token.ts`.
 
 STS (`services/sts`) is the only caller. The relay holds no GitHub private key and stores no token.
-The relay also checks the numeric App ID on installation lookup for `kilo-infra-github` only.
 
 ## Routes
 
@@ -45,9 +44,12 @@ and no redirects. Every upstream call goes to the fixed origin `https://api.gith
     stamped with `x-kilo-relay-upstream: github` and never carries `x-kilo-relay-error`.
   - Every relay-originated refusal (400/401/403/405/413/502/503) carries `x-kilo-relay-error` and
     never carries `x-kilo-relay-upstream`.
-- Upstream `200` responses are verified against the configured installation matching the App JWT's
-  `iss`: its pinned `id`, `app_slug`, and `account.login: Kilo-Org`, plus `app_id` for
-  `kilo-infra-github` only. Upstream `201` responses are
+- For `GET /orgs/Kilo-Org/installation`, the relay verifies GitHub's `200` response against the
+  installation selected by the App JWT's `iss`: `id`, `app_id`, `app_slug` and `account.login`.
+  GitHub's [installation schema](https://github.com/github/rest-api-description/blob/main/descriptions/api.github.com/api.github.com.2022-11-28.json)
+  requires `app_id`. A missing or mismatched value returns `502` instead of an installation.
+  The relay forwards only `id`, `app_slug` and `account.login` to STS.
+- Upstream `201` responses are
   verified as follows, with both cases requiring an expiry of at most `1 h` (the code allows a
   2 min clock tolerance):
   - When only organization permissions are requested (every requested permission is in

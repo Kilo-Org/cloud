@@ -1439,6 +1439,11 @@ calls `POST /app/installations/<id>/access_tokens` with the grant's exact
 `repositories` and `permissions`. The key stays in STS; the App JWT and the token are never logged
 or stored. GitHub caps the token at one hour, so the grant has no lifetime field.
 
+On a cache miss the relay checks GitHub's `GET /orgs/Kilo-Org/installation` reply against
+the pinned App ID, installation ID, slug and owner. A missing or mismatched `app_id` blocks
+fresh lookups for that App. STS returns a retryable `503`; cached installation IDs can still
+serve mints until expiry. Restore the verified pin and redeploy the relay to recover.
+
 ```yaml
 dynamic:
   - grant: github-app-token

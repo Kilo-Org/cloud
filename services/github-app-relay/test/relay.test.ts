@@ -269,6 +269,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
               res.writeHead(200, { 'content-type': 'application/json' }).end(
                 JSON.stringify({
                   id: STS_GITHUB_APP_RELAY.installationId,
+                  app_id: STS_GITHUB_APP_RELAY.appId,
                   app_slug: STS_GITHUB_APP_RELAY.appSlug,
                   account: { login: STS_GITHUB_APP_RELAY.owner },
                   extra_secret_field: 'must-be-stripped',
@@ -392,6 +393,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     expect(kwf).toEqual({
       owner: 'Kilo-Org',
       appSlug: 'kilo-kwf-readonly',
+      appId: 6204657,
       clientId: 'Iv23liMlEYSrUC604QEa',
       installationId: 192631215,
     });
@@ -418,6 +420,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     expect(rel).toEqual({
       owner: 'Kilo-Org',
       appSlug: 'kilo-release-committer',
+      appId: 6233487,
       clientId: 'Iv23liEsn5Oiy5Tcg4uJ',
       installationId: 193273155,
     });
@@ -442,6 +445,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     expect(envSync).toEqual({
       owner: 'Kilo-Org',
       appSlug: 'kilo-env-sync',
+      appId: 6248997,
       clientId: 'Iv23liK0dGlXXpZVIpAB',
       installationId: 193648583,
     });
@@ -461,21 +465,39 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     );
   });
 
-  it('pins inventory lookup to the numeric App ID and minting to the inventory issuer', async () => {
+  it.each(Object.values(STS_GITHUB_APP_RELAY_INSTALLATIONS))(
+    'checks the numeric App ID on every $appSlug lookup',
+    async app => {
+      const installation = {
+        id: app.installationId,
+        app_slug: app.appSlug,
+        account: { login: app.owner },
+      };
+      const headers = {
+        [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+        authorization: stsAppAssertion({ iss: app.clientId }),
+      };
+      for (const [appId, status] of [
+        [app.appId, 200],
+        [1, 502],
+        [undefined, 502],
+      ] as const) {
+        const { relay } = setup(async () => Response.json({ ...installation, app_id: appId }), {
+          now: () => STS_NOW,
+        });
+        const response = await relay(request(STS_INSTALL_PATH, headers));
+        expect(response.status, `app_id: ${appId}`).toBe(status);
+        if (status === 200) expect(await response.json()).toEqual(installation);
+      }
+    }
+  );
+
+  it('pins inventory minting to the inventory issuer', async () => {
     const app = STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-infra-github'];
     const path = `${STS_GITHUB_APP_RELAY.prefix}/app/installations/${app.installationId}/access_tokens`;
     const permissions = { administration: 'read', actions: 'read', members: 'read' };
-    let appId: number = app.appId;
     const { relay, upstream } = setup(
-      async url => {
-        if (url.endsWith('/orgs/Kilo-Org/installation')) {
-          return Response.json({
-            id: app.installationId,
-            app_id: appId,
-            app_slug: app.appSlug,
-            account: { login: app.owner },
-          });
-        }
+      async () => {
         return Response.json(
           {
             token: INSTALLATION_TOKEN,
@@ -493,9 +515,6 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
       [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
       authorization: stsAppAssertion({ iss: app.clientId }),
     };
-    expect((await relay(request(STS_INSTALL_PATH, headers))).status).toBe(200);
-    appId++;
-    expect((await relay(request(STS_INSTALL_PATH, headers))).status).toBe(502);
     const mint = (authorization: string) =>
       relay(
         request(
@@ -510,8 +529,6 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     expect((await mint(headers.authorization)).status).toBe(201);
     expect((await mint(stsAppAssertion())).status).toBe(400);
     expect(upstream.map(call => call.url)).toEqual([
-      'https://api.github.com/orgs/Kilo-Org/installation',
-      'https://api.github.com/orgs/Kilo-Org/installation',
       'https://api.github.com/app/installations/197822711/access_tokens',
     ]);
   });
@@ -521,6 +538,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     expect(ghRunner).toEqual({
       owner: 'Kilo-Org',
       appSlug: 'kilo-kwf-gh-runner',
+      appId: 6361091,
       clientId: 'Iv23li0082Ov52Kq90Dt',
       installationId: 196514838,
     });
@@ -545,6 +563,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     expect(pub).toEqual({
       owner: 'Kilo-Org',
       appSlug: 'kilo-kwf-publisher',
+      appId: 6230287,
       clientId: 'Iv23lijtA0k2aHGkvemj',
       installationId: 193195957,
     });
@@ -575,6 +594,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
         if (url.endsWith('/orgs/Kilo-Org/installation')) {
           return Response.json({
             id: pub.installationId,
+            app_id: pub.appId,
             app_slug: pub.appSlug,
             account: { login: pub.owner },
           });
@@ -655,6 +675,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
         if (url.endsWith('/orgs/Kilo-Org/installation')) {
           return Response.json({
             id: kwf.installationId,
+            app_id: kwf.appId,
             app_slug: kwf.appSlug,
             account: { login: kwf.owner },
           });
@@ -756,6 +777,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
       async () =>
         Response.json({
           id: STS_GITHUB_APP_RELAY.installationId,
+          app_id: STS_GITHUB_APP_RELAY.appId,
           app_slug: STS_GITHUB_APP_RELAY.appSlug,
           account: { login: STS_GITHUB_APP_RELAY.owner },
         }),
@@ -1337,6 +1359,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
         await gate.promise;
         return Response.json({
           id: STS_GITHUB_APP_RELAY.installationId,
+          app_id: STS_GITHUB_APP_RELAY.appId,
           app_slug: STS_GITHUB_APP_RELAY.appSlug,
           account: { login: STS_GITHUB_APP_RELAY.owner },
         });
@@ -1449,6 +1472,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
         if (url.endsWith('/orgs/Kilo-Org/installation')) {
           return Response.json({
             id: STS_GITHUB_APP_RELAY.installationId,
+            app_id: STS_GITHUB_APP_RELAY.appId,
             app_slug: STS_GITHUB_APP_RELAY.appSlug,
             account: { login: STS_GITHUB_APP_RELAY.owner },
           });

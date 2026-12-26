@@ -47,43 +47,49 @@ export const GITHUB_RELAY_UPSTREAM_VALUE = 'github';
  * `kilo-env-sync` App (`actions_variables` only, pinned to its reusable workflow), and the
  * `kilo-kwf-gh-runner` App (`actions` and `organization_self_hosted_runners` only, pinned to
  * `kwf-webhook` on `Kilo-Org/cloud`). `clientId` is
- * the App JWT's `iss`; `installationId`, `owner` and `appSlug` pin the relay's allow-list and the
+ * the App JWT's `iss`; `appId`, `installationId`, `owner` and `appSlug` pin the relay's allow-list and the
  * installation reply it validates, so a key for one App can never mint for another.
  */
 export const STS_GITHUB_APP_RELAY_INSTALLATIONS = {
   'kilo-maintainer': {
     owner: 'Kilo-Org',
     appSlug: 'kilo-maintainer',
+    appId: 2837726,
     clientId: 'Iv23liaoCOSZgYYc58tR',
     installationId: 109297838,
   },
   'kwf-readonly': {
     owner: 'Kilo-Org',
     appSlug: 'kilo-kwf-readonly',
+    appId: 6204657,
     clientId: 'Iv23liMlEYSrUC604QEa',
     installationId: 192631215,
   },
   'kwf-publisher': {
     owner: 'Kilo-Org',
     appSlug: 'kilo-kwf-publisher',
+    appId: 6230287,
     clientId: 'Iv23lijtA0k2aHGkvemj',
     installationId: 193195957,
   },
   'kilo-release-committer': {
     owner: 'Kilo-Org',
     appSlug: 'kilo-release-committer',
+    appId: 6233487,
     clientId: 'Iv23liEsn5Oiy5Tcg4uJ',
     installationId: 193273155,
   },
   'kilo-env-sync': {
     owner: 'Kilo-Org',
     appSlug: 'kilo-env-sync',
+    appId: 6248997,
     clientId: 'Iv23liK0dGlXXpZVIpAB',
     installationId: 193648583,
   },
   'kilo-kwf-gh-runner': {
     owner: 'Kilo-Org',
     appSlug: 'kilo-kwf-gh-runner',
+    appId: 6361091,
     clientId: 'Iv23li0082Ov52Kq90Dt',
     installationId: 196514838,
   },
@@ -102,7 +108,7 @@ export type StsGithubAppRelayInstallation = {
   name: StsGithubAppRelayInstallationName;
   owner: string;
   appSlug: string;
-  appId?: number;
+  appId: number;
   clientId: string;
   installationId: number;
 };

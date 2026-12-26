@@ -328,6 +328,7 @@ describe('STS GitHub App relay installations', () => {
     expect(STS_GITHUB_APP_RELAY_INSTALLATIONS['kwf-publisher']).toEqual({
       owner: 'Kilo-Org',
       appSlug: 'kilo-kwf-publisher',
+      appId: 6230287,
       clientId: 'Iv23lijtA0k2aHGkvemj',
       installationId: 193195957,
     });
@@ -335,6 +336,7 @@ describe('STS GitHub App relay installations', () => {
       name: 'kwf-publisher',
       owner: 'Kilo-Org',
       appSlug: 'kilo-kwf-publisher',
+      appId: 6230287,
       clientId: 'Iv23lijtA0k2aHGkvemj',
       installationId: 193195957,
     });
@@ -361,6 +363,7 @@ describe('STS GitHub App relay installations', () => {
     expect(STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-release-committer']).toEqual({
       owner: 'Kilo-Org',
       appSlug: 'kilo-release-committer',
+      appId: 6233487,
       clientId: 'Iv23liEsn5Oiy5Tcg4uJ',
       installationId: 193273155,
     });
@@ -368,6 +371,7 @@ describe('STS GitHub App relay installations', () => {
       name: 'kilo-release-committer',
       owner: 'Kilo-Org',
       appSlug: 'kilo-release-committer',
+      appId: 6233487,
       clientId: 'Iv23liEsn5Oiy5Tcg4uJ',
       installationId: 193273155,
     });
@@ -377,6 +381,7 @@ describe('STS GitHub App relay installations', () => {
     expect(STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-env-sync']).toEqual({
       owner: 'Kilo-Org',
       appSlug: 'kilo-env-sync',
+      appId: 6248997,
       clientId: 'Iv23liK0dGlXXpZVIpAB',
       installationId: 193648583,
     });
@@ -384,6 +389,7 @@ describe('STS GitHub App relay installations', () => {
       name: 'kilo-env-sync',
       owner: 'Kilo-Org',
       appSlug: 'kilo-env-sync',
+      appId: 6248997,
       clientId: 'Iv23liK0dGlXXpZVIpAB',
       installationId: 193648583,
     });
@@ -393,6 +399,7 @@ describe('STS GitHub App relay installations', () => {
     expect(STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-kwf-gh-runner']).toEqual({
       owner: 'Kilo-Org',
       appSlug: 'kilo-kwf-gh-runner',
+      appId: 6361091,
       clientId: 'Iv23li0082Ov52Kq90Dt',
       installationId: 196514838,
     });
@@ -400,6 +407,7 @@ describe('STS GitHub App relay installations', () => {
       name: 'kilo-kwf-gh-runner',
       owner: 'Kilo-Org',
       appSlug: 'kilo-kwf-gh-runner',
+      appId: 6361091,
       clientId: 'Iv23li0082Ov52Kq90Dt',
       installationId: 196514838,
     });

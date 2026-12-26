@@ -719,6 +719,7 @@ secrets: []
     expect(STS_GITHUB_APP_RELAY_INSTALLATIONS['kwf-readonly']).toEqual({
       owner: 'Kilo-Org',
       appSlug: 'kilo-kwf-readonly',
+      appId: 6204657,
       clientId: 'Iv23liMlEYSrUC604QEa',
       installationId: 192631215,
     });
@@ -736,6 +737,7 @@ secrets: []
     expect(STS_GITHUB_APP_RELAY_INSTALLATIONS['kwf-publisher']).toEqual({
       owner: 'Kilo-Org',
       appSlug: 'kilo-kwf-publisher',
+      appId: 6230287,
       clientId: 'Iv23lijtA0k2aHGkvemj',
       installationId: 193195957,
     });
@@ -753,6 +755,7 @@ secrets: []
     expect(STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-release-committer']).toEqual({
       owner: 'Kilo-Org',
       appSlug: 'kilo-release-committer',
+      appId: 6233487,
       clientId: 'Iv23liEsn5Oiy5Tcg4uJ',
       installationId: 193273155,
     });
@@ -1140,6 +1143,7 @@ ${permissions}
     expect(STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-env-sync']).toEqual({
       owner: 'Kilo-Org',
       appSlug: 'kilo-env-sync',
+      appId: 6248997,
       clientId: 'Iv23liK0dGlXXpZVIpAB',
       installationId: 193648583,
     });
@@ -1393,6 +1397,7 @@ ${permissions}
     expect(STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-kwf-gh-runner']).toEqual({
       owner: 'Kilo-Org',
       appSlug: 'kilo-kwf-gh-runner',
+      appId: 6361091,
       clientId: 'Iv23li0082Ov52Kq90Dt',
       installationId: 196514838,
     });

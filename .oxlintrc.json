@@ -61,6 +61,10 @@
       "specifier": "./tools/oxlint/web-trpc-error-envelope/index.ts"
     },
     {
+      "name": "hono-body-limit",
+      "specifier": "./tools/oxlint/hono-body-limit/index.ts"
+    },
+    {
       "name": "no-request-origin-redirect",
       "specifier": "./tools/oxlint/no-request-origin-redirect/index.ts"
     }
@@ -519,6 +523,30 @@
       ],
       "rules": {
         "service-response-body/no-unbounded-body-read": "error"
+      }
+    },
+    {
+      // Hono route handlers that parse JSON request bodies must register
+      // hono/body-limit bodyLimit middleware so a request cannot buffer an
+      // unbounded body. Tests and fixtures exercise invalid shapes and stay
+      // outside this rule.
+      "files": ["services/session-ingest/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "hono-body-limit/require-body-limit": "error"
       }
     },
     {

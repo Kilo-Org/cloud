@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "hono-body-limit", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "hono-body-limit/require-body-limit": "error"
+  }
+}

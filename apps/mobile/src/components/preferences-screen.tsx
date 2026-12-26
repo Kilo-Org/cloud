@@ -20,14 +20,14 @@ import { ConfigureRow } from '@/components/ui/configure-row';
 import { RowGroup } from '@/components/ui/row-group';
 import { Section } from '@/components/ui/section';
 import { SegmentedControl } from '@/components/ui/segmented-control';
-import {
-  setThemePreference,
-  type ThemePreference,
-  useThemePreference,
-} from '@/lib/hooks/use-theme-preference';
+import { setThemePreference, useThemePreference } from '@/lib/hooks/use-theme-preference';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
-import { PREFERENCES_HUB_SETTINGS } from '@/lib/settings-search/preference-sources';
+import {
+  APPEARANCE_OPTIONS,
+  PREFERENCES_HUB_SETTINGS,
+} from '@/lib/settings-search/preference-sources';
+import { type ThemePreference } from '@/lib/theme-preference';
 
 /**
  * Preferences hub: each group s1 split into a subpage is one navigation row
@@ -95,19 +95,14 @@ export function PreferencesScreen({ settingsTarget }: Readonly<{ settingsTarget?
         <Section label={t(PREFERENCES_HUB_SETTINGS.appearance.label)}>
           <SettingsTarget
             item={PREFERENCES_HUB_SETTINGS.appearance}
-            targetIds={[
-              PREFERENCES_HUB_SETTINGS.appearanceSystem.id,
-              PREFERENCES_HUB_SETTINGS.appearanceLight.id,
-              PREFERENCES_HUB_SETTINGS.appearanceDark.id,
-            ]}
+            targetIds={APPEARANCE_OPTIONS.map(option => option.setting.id)}
           >
             <SegmentedControl<ThemePreference>
               accessibilityLabel={t(PREFERENCES_HUB_SETTINGS.appearance.label)}
-              options={[
-                { value: 'system', label: t(PREFERENCES_HUB_SETTINGS.appearanceSystem.label) },
-                { value: 'light', label: t(PREFERENCES_HUB_SETTINGS.appearanceLight.label) },
-                { value: 'dark', label: t(PREFERENCES_HUB_SETTINGS.appearanceDark.label) },
-              ]}
+              options={APPEARANCE_OPTIONS.map(option => ({
+                value: option.value,
+                label: t(option.setting.label),
+              }))}
               value={themePreference}
               onChange={setThemePreference}
             />

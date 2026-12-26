@@ -1,4 +1,5 @@
 import { defineSetting, type SettingsSearchSource } from '@/lib/settings-search/definitions';
+import { THEME_PREFERENCES, type ThemePreference } from '@/lib/theme-preference';
 
 /**
  * Settings search index for the Preferences surfaces.
@@ -26,12 +27,27 @@ const PREFERENCES_HUB_TOP_SETTINGS = {
   appearance: defineSetting('appearance', 'preferences.appearance', 'appearance'),
 } as const;
 
-/** The three names the Appearance segmented control shows, in screen order. */
-const APPEARANCE_OPTION_SETTINGS = {
-  appearanceSystem: defineSetting('appearance.system', 'preferences.appearanceSystem'),
-  appearanceLight: defineSetting('appearance.light', 'preferences.appearanceLight'),
-  appearanceDark: defineSetting('appearance.dark', 'preferences.appearanceDark'),
-} as const;
+const APPEARANCE_OPTION_COPY = {
+  system: { settingId: 'appearance.system', label: 'preferences.appearanceSystem' },
+  light: { settingId: 'appearance.light', label: 'preferences.appearanceLight' },
+  dark: { settingId: 'appearance.dark', label: 'preferences.appearanceDark' },
+} satisfies Record<ThemePreference, { settingId: string; label: string }>;
+
+/**
+ * The Appearance options in canonical order, paired with the search definitions
+ * the hub renders and the index publishes.
+ */
+export const APPEARANCE_OPTIONS = THEME_PREFERENCES.map(value => {
+  const copy = APPEARANCE_OPTION_COPY[value];
+  return { value, setting: defineSetting(copy.settingId, copy.label) };
+});
+
+const APPEARANCE_OPTION_SETTINGS = Object.fromEntries(
+  APPEARANCE_OPTIONS.map(option => [
+    `appearance${option.value.charAt(0).toUpperCase()}${option.value.slice(1)}`,
+    option.setting,
+  ])
+);
 
 /** Every row below the Appearance section. */
 const PREFERENCES_HUB_REST_SETTINGS = {
@@ -123,7 +139,7 @@ const PREFERENCES_HUB_TOP_SOURCE: SettingsSearchSource = {
 const APPEARANCE_OPTIONS_SOURCE: SettingsSearchSource = {
   context: ['common.preferences', 'preferences.appearance'],
   path: '/(app)/(tabs)/(3_profile)/preferences',
-  settings: Object.values(APPEARANCE_OPTION_SETTINGS),
+  settings: APPEARANCE_OPTIONS.map(option => option.setting),
 };
 
 const PREFERENCES_HUB_REST_SOURCE: SettingsSearchSource = {

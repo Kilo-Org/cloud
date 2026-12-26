@@ -113,7 +113,7 @@ export type { CloudAgentSdkRuntimeOverrides } from './runtime';
 export { createServiceState } from './service-state';
 export type { ServiceState, ServiceStateConfig } from './service-state';
 
-export { createCloudAgentTransport } from './cloud-agent-transport';
+export { createCloudAgentTransport, normalizeCloudAgentPayload } from './cloud-agent-transport';
 export type { CloudAgentTransportConfig } from './cloud-agent-transport';
 
 export { createBaseConnection, createBrowserLifecycleHooks } from './base-connection';

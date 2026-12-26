@@ -3,15 +3,23 @@ import { createRequire } from 'node:module';
 import { createSessionManager, createUserWebConnection } from '@kilocode/cloud-agent-sdk';
 import React, { act, createElement, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import type * as CloudAgentSdk from '@kilocode/cloud-agent-sdk';
 import { CloudAgentProvider, useManager } from './CloudAgentProvider';
 
-jest.mock('@kilocode/cloud-agent-sdk', () => ({
-  createSessionManager: jest.fn(),
-  createUserWebConnection: jest.fn(),
-  createBrowserLifecycleHooks: jest.fn(() => ({})),
-}));
+jest.mock('@kilocode/cloud-agent-sdk', () => {
+  const actual = jest.requireActual<typeof CloudAgentSdk>('@kilocode/cloud-agent-sdk');
+  return {
+    createSessionManager: jest.fn(),
+    createUserWebConnection: jest.fn(),
+    createBrowserLifecycleHooks: jest.fn(() => ({})),
+    normalizeCloudAgentPayload: actual.normalizeCloudAgentPayload,
+  };
+});
+const mockPrepareSessionMutate = jest.fn();
 jest.mock('@/lib/trpc/utils', () => ({
-  useRawTRPCClient: () => ({}),
+  useRawTRPCClient: () => ({
+    cloudAgentNext: { prepareSession: { mutate: mockPrepareSessionMutate } },
+  }),
   useTRPC: () => ({
     cloudAgentNext: {
       reportChatStreamTicketFailure: { mutationOptions: () => ({}) },
@@ -76,10 +84,12 @@ describe('CloudAgentProvider lifecycle', () => {
   let destroy: jest.Mock;
   let retain: jest.Mock;
   let release: jest.Mock;
+  let managerConfig: Parameters<typeof createSessionManager>[0] | null;
 
   beforeEach(() => {
     jest.clearAllMocks();
     seenManager = null;
+    managerConfig = null;
     const requireFromHere = createRequire(__filename);
     let linkedom: string;
     try {
@@ -107,7 +117,10 @@ describe('CloudAgentProvider lifecycle', () => {
     destroy = jest.fn();
     release = jest.fn();
     retain = jest.fn(() => release);
-    jest.mocked(createSessionManager).mockReturnValue({ destroy } as never);
+    jest.mocked(createSessionManager).mockImplementation(config => {
+      managerConfig = config;
+      return { destroy } as never;
+    });
     jest.mocked(createUserWebConnection).mockReturnValue({ retain } as never);
   });
 
@@ -147,5 +160,44 @@ describe('CloudAgentProvider lifecycle', () => {
     await act(async () => {});
     expect(destroy).toHaveBeenCalledTimes(1);
     expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('normalizes prepare command payloads through the shared SDK normalizer', async () => {
+    mockPrepareSessionMutate.mockResolvedValue({
+      cloudAgentSessionId: 'agent_00000000-0000-4000-8000-000000000001',
+      kiloSessionId: 'ses_test_session_id_0000000001',
+    });
+    mount();
+    const config = managerConfig;
+    if (!config) {
+      throw new Error('Missing manager config');
+    }
+
+    await config.prepare({
+      prompt: 'compact',
+      mode: 'code',
+      model: 'gpt-4',
+      initialPayload: {
+        type: 'command',
+        command: 'compact',
+        arguments: '--aggressive',
+        mode: 'architect',
+        model: { providerID: 'kilo', modelID: 'gpt-4' },
+        variant: 'high',
+      },
+    });
+
+    expect(mockPrepareSessionMutate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        initialPayload: {
+          type: 'command',
+          command: 'compact',
+          arguments: '--aggressive',
+          mode: 'architect',
+          model: 'gpt-4',
+          variant: 'high',
+        },
+      })
+    );
   });
 });

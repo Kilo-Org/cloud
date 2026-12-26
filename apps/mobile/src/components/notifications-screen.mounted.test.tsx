@@ -1155,6 +1155,12 @@ describe('NotificationsScreen sections below the master gate', () => {
 });
 
 describe('NotificationsScreen offline gate settling', () => {
+  // renderScreen() runs while the shared onlineManager singleton is offline, so
+  // restore it even when the mount rejects before the test's own cleanup runs.
+  afterEach(() => {
+    onlineManager.setOnline(true);
+  });
+
   it('settles the master gate while offline and renders the settled off settings', async () => {
     vi.clearAllMocks();
     getNotificationPermissionStatus.mockResolvedValue('granted');
@@ -1180,7 +1186,6 @@ describe('NotificationsScreen offline gate settling', () => {
       expect(textWithChildren(renderer.root, 'Message previews')).toHaveLength(1);
     } finally {
       unmount();
-      onlineManager.setOnline(true);
     }
   });
 });

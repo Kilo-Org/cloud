@@ -4,6 +4,7 @@ import {
   type GlanceableAgentsSnapshot,
   selectGlanceableWaitingSession,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { deriveApprovalKey } from '@kilocode/app-shared/approval-key';
 import { buildHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
 import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
 
@@ -206,7 +207,9 @@ async function findVisiblePermissionId(
     .filter((permissionId): permissionId is string => permissionId !== null);
   const approvalKeys = await Promise.all(
     permissionIds.map(permissionId =>
-      digestStringAsync(CryptoDigestAlgorithm.SHA256, JSON.stringify([sessionId, permissionId]))
+      deriveApprovalKey(sessionId, permissionId, payload =>
+        digestStringAsync(CryptoDigestAlgorithm.SHA256, payload)
+      )
     )
   );
   return permissionIds.find((_, index) => approvalKeys[index] === expectedApprovalKey) ?? null;

@@ -4,6 +4,7 @@ import {
   NOTIFICATION_PREFERENCE_DEFAULTS,
   NotificationPreferenceUpdateSchema,
 } from '@kilocode/notifications';
+import { PASSKEY_MANAGEMENT_ERROR_CODES } from '@kilocode/app-shared/auth';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { TimePeriodSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
@@ -1088,11 +1089,14 @@ async function runWithPasskeyManagement(
   if (binding === null) {
     throw new TRPCError({
       code: 'FORBIDDEN',
-      message: 'PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED',
+      message: PASSKEY_MANAGEMENT_ERROR_CODES.deviceUnsupported,
     });
   }
   if (!params.authorization) {
-    throw new TRPCError({ code: 'FORBIDDEN', message: 'PASSKEY_MANAGEMENT_REQUIRED' });
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: PASSKEY_MANAGEMENT_ERROR_CODES.required,
+    });
   }
   const authorization = params.authorization;
 
@@ -1112,7 +1116,7 @@ async function runWithPasskeyManagement(
   if (!granted) {
     throw new TRPCError({
       code: 'FORBIDDEN',
-      message: 'PASSKEY_MANAGEMENT_AUTHORIZATION_INVALID',
+      message: PASSKEY_MANAGEMENT_ERROR_CODES.authorizationInvalid,
     });
   }
 }
@@ -1353,7 +1357,7 @@ export const userRouter = createTRPCRouter({
                 if (binding === null || !input.managementAuthorization) {
                   throw new TRPCError({
                     code: 'FORBIDDEN',
-                    message: 'PASSKEY_MANAGEMENT_REQUIRED',
+                    message: PASSKEY_MANAGEMENT_ERROR_CODES.required,
                   });
                 }
                 const grant = {

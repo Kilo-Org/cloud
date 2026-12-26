@@ -2,7 +2,10 @@
 import { hashKey, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { type PasskeyManagementOperation } from '@kilocode/app-shared/auth';
+import {
+  PASSKEY_MANAGEMENT_ERROR_CODES,
+  type PasskeyManagementOperation,
+} from '@kilocode/app-shared/auth';
 
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { passkeysSupported, registerPasskey } from '@/lib/auth/passkey-client';
@@ -54,13 +57,13 @@ function managementRefusal(error: unknown): 'required' | 'invalid' | 'device' | 
     case undefined: {
       return null;
     }
-    case 'PASSKEY_MANAGEMENT_REQUIRED': {
+    case PASSKEY_MANAGEMENT_ERROR_CODES.required: {
       return 'required';
     }
-    case 'PASSKEY_MANAGEMENT_AUTHORIZATION_INVALID': {
+    case PASSKEY_MANAGEMENT_ERROR_CODES.authorizationInvalid: {
       return 'invalid';
     }
-    case 'PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED': {
+    case PASSKEY_MANAGEMENT_ERROR_CODES.deviceUnsupported: {
       return 'device';
     }
     default: {

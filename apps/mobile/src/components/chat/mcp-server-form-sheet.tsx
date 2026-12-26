@@ -1,6 +1,7 @@
 import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ScrollView } from 'react-native';
+import { ScrollView, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
 import { SheetHeader } from '@/components/sheet-header';
@@ -39,6 +40,7 @@ export function McpServerFormSheet({
   onClose,
 }: Readonly<McpServerFormSheetProps>) {
   const { t } = useTranslation();
+  const insets = useSafeAreaInsets();
   const dirtyRef = useRef(false);
   const { requestClose, requestDismiss, dialog } = useSheetDismissGuard({
     isDirty: () => dirtyRef.current,
@@ -75,6 +77,7 @@ export function McpServerFormSheet({
           }}
         />
       </ScrollView>
+      <View style={{ height: insets.bottom }} className="bg-background" />
       {dialog}
     </SessionPageSheet>
   );

@@ -21,17 +21,40 @@ const MIN_SECRET_LENGTH = 32;
 const PROOF_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const encoder = new TextEncoder();
 
+const MAX_KEY_CACHE_ENTRIES = 16;
+// Keyed by usage + secret so each imported key is reused across calls and a rotated secret
+// imports its own key without flushing the cache.
+const keyCache = new Map<string, Promise<CryptoKey>>();
+
 function importKey(secret: string, usage: 'sign' | 'verify'): Promise<CryptoKey> {
   if (secret.length < MIN_SECRET_LENGTH) {
     throw new Error('auto-routing Durable Object capability secret is unusable');
   }
-  return crypto.subtle.importKey(
+  const cacheKey = `${usage}:${secret}`;
+  const cached = keyCache.get(cacheKey);
+  if (cached !== undefined) {
+    keyCache.delete(cacheKey);
+    keyCache.set(cacheKey, cached);
+    return cached;
+  }
+  const imported = crypto.subtle.importKey(
     'raw',
     encoder.encode(secret),
     { name: 'HMAC', hash: 'SHA-256' },
     false,
     [usage]
   );
+  keyCache.set(cacheKey, imported);
+  while (keyCache.size > MAX_KEY_CACHE_ENTRIES) {
+    const oldest = keyCache.keys().next();
+    if (oldest.done) break;
+    keyCache.delete(oldest.value);
+  }
+  // A transient failure must not be cached; the next call retries the import.
+  imported.catch(() => {
+    if (keyCache.get(cacheKey) === imported) keyCache.delete(cacheKey);
+  });
+  return imported;
 }
 
 function message(

@@ -73,6 +73,8 @@ const MALFORMED_ROUTER_STATE_HEADERS: [string, string][] = [
   ['an unknown dynamic param type', encodeState([['id', '42', 'x', null], {}])],
   ['non-array static siblings', encodeState([['id', '42', 'd', 'sibling'], {}])],
   ['non-object parallel routes', encodeState(['', null])],
+  ['array parallel routes', encodeState(['', []])],
+  ['nested array parallel route', encodeState(['', [['', {}]]])],
   ['a malformed nested parallel route', encodeState(['', { children: 123 }])],
   ['a malformed refresh state', encodeState(['', {}, ['only-one']])],
   ['an unknown refresh marker', encodeState(['', {}, null, 'reload'])],

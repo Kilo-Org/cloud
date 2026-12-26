@@ -78,6 +78,8 @@ function isValidFlightSegment(segment: unknown): boolean {
  * Mirrors Next's `flightRouterStateSchema` (`next/dist/server/app-render/types.js`), which
  * Next validates for an RSC request's `next-router-state-tree` header and throws on
  * mismatch, so a malformed header would otherwise surface as an unhandled HTTP 500.
+ * Array parallel routes are rejected too: a FlightRouterState parallelRoutes map is a
+ * keyed object, never an array.
  */
 function isValidFlightRouterState(value: unknown): boolean {
   const pending: unknown[] = [value];
@@ -87,7 +89,13 @@ function isValidFlightRouterState(value: unknown): boolean {
     if (!isValidFlightSegment(state[0])) return false;
 
     const parallelRoutes = state[1];
-    if (typeof parallelRoutes !== 'object' || parallelRoutes === null) return false;
+    if (
+      typeof parallelRoutes !== 'object' ||
+      parallelRoutes === null ||
+      Array.isArray(parallelRoutes)
+    ) {
+      return false;
+    }
     for (const route of Object.values(parallelRoutes)) pending.push(route);
 
     const refreshState = state[2];

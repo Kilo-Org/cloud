@@ -22,7 +22,7 @@ import {
   type WorkflowGrantRequest,
 } from '@kilocode/uts-contracts';
 import { matchesUtsEnvironment } from '@kilocode/web-shared/lib/sts-deployment';
-import { activeCanonicalGitHubInstallation } from '@kilocode/db';
+import { activeCanonicalGitHubInstallation, unblockedAccountSql } from '@kilocode/db';
 import {
   github_app_installations,
   kilocode_users,
@@ -133,8 +133,7 @@ function activeGrantWhere(
     'grantId' in input
       ? eq(platform_bot_grants.grant_id, input.grantId)
       : eq(platform_bot_grants.provider_account_id, input.providerAccountId),
-    isNull(kilocode_users.blocked_at),
-    or(isNull(kilocode_users.blocked_reason), eq(kilocode_users.blocked_reason, '')),
+    unblockedAccountSql(),
     sql`${kilocode_users.personal_account_disabled} IS NOT TRUE`,
     input.platform === 'discord'
       ? exists(
@@ -314,8 +313,7 @@ type EnrollBotGrantInput = Installation & {
 function eligibleEnrollmentUserWhere(subject: string) {
   return and(
     eq(kilocode_users.id, subject),
-    isNull(kilocode_users.blocked_at),
-    or(isNull(kilocode_users.blocked_reason), eq(kilocode_users.blocked_reason, '')),
+    unblockedAccountSql(),
     sql`${kilocode_users.personal_account_disabled} IS NOT TRUE`
   );
 }

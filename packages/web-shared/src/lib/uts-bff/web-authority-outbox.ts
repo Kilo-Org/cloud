@@ -9,6 +9,7 @@ import {
   SERVICE_ACCOUNT_USER_ID_PREFIX,
   UTS_MEMBERSHIP_NOTIFY_MAX,
 } from '@kilocode/uts-contracts';
+import { unblockedAccountSql } from '@kilocode/db';
 import {
   internal_read_proxy_revocations,
   kilocode_users,
@@ -255,8 +256,7 @@ export async function membershipRemovedEvent(
       and(
         eq(organization_memberships.organization_id, organizationId),
         inArray(organization_memberships.role, ORGANIZATION_MANAGE_ROLES),
-        isNull(kilocode_users.blocked_at),
-        isNull(kilocode_users.blocked_reason),
+        unblockedAccountSql(),
         eq(kilocode_users.is_bot, false),
         ne(kilocode_users.id, subject),
         isNull(organizations.deleted_at)

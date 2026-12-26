@@ -8,6 +8,7 @@ import {
 import { after, NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { and, eq, inArray, isNotNull, isNull, or } from 'drizzle-orm';
+import { unblockedAccountSql } from '@kilocode/db';
 import {
   agent_configs,
   kilocode_users,
@@ -163,8 +164,7 @@ async function authorizedLifecycleAudience(
 
   const requestedAndUnblocked = and(
     inArray(kilocode_users.id, requestedUserIds),
-    isNull(kilocode_users.blocked_at),
-    isNull(kilocode_users.blocked_reason)
+    unblockedAccountSql()
   );
   if (organizationId !== null) {
     const rows = await db

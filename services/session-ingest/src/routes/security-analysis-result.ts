@@ -11,9 +11,10 @@ import {
   storedCloudAgentSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
 import { STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ } from '@kilocode/sts-contracts';
+import { unblockedAccountSql } from '@kilocode/db';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils';
 import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
-import { and, eq, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, or, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { getSessionIngestDO } from '../dos/SessionIngestDO';
@@ -98,8 +99,7 @@ securityAnalysisResultApi.post('/internal/security-analysis/result', async c => 
         eq(security_analysis_queue.queue_status, 'running'),
         eq(security_findings.session_id, cloudAgentSessionId),
         eq(security_findings.cli_session_id, kiloSessionId),
-        isNull(kilocode_users.blocked_at),
-        or(isNull(kilocode_users.blocked_reason), eq(kilocode_users.blocked_reason, '')),
+        unblockedAccountSql(),
         or(
           isNotNull(security_findings.owned_by_organization_id),
           eq(security_findings.owned_by_user_id, kilocode_users.id)

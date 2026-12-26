@@ -4068,6 +4068,13 @@
       "when": 1798236000000,
       "tag": "0580_security_findings_auto_dismiss_candidates_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 581,
+      "version": "7",
+      "when": 1798237000000,
+      "tag": "0581_cli_sessions_v2_org_worktree_updated_index",
+      "breakpoints": true
     }
   ]
 }

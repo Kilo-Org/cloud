@@ -8706,6 +8706,12 @@ export const cli_sessions_v2 = pgTable(
       .on(table.kilo_user_id, table.cloud_agent_worktree_id, table.updated_at)
       .concurrently()
       .where(isNotNull(table.cloud_agent_worktree_id)),
+    index('IDX_cli_sessions_v2_org_worktree_updated')
+      .on(table.organization_id, table.cloud_agent_worktree_id, table.updated_at)
+      .concurrently()
+      .where(
+        sql`${table.organization_id} IS NOT NULL AND ${table.cloud_agent_worktree_id} IS NOT NULL`
+      ),
     index('IDX_cli_sessions_v2_workspace_activity')
       .on(
         table.kilo_user_id,

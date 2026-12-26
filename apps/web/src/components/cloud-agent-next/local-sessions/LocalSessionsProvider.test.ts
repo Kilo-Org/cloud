@@ -391,6 +391,61 @@ describe('LocalSessionsProvider discard ownership', () => {
     expect(alert?.textContent).not.toContain('Session not found');
   });
 
+  it('cancels pending retry timers when unmounted', async () => {
+    jest.useFakeTimers();
+    const send = jest
+      .fn<SendLocalSession>()
+      .mockRejectedValue({ message: 'creation_in_progress', data: { code: 'CONFLICT' } });
+    mount(send);
+    await create();
+
+    act(() => root.unmount());
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(10000);
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a late send resolution after unmount', async () => {
+    let resolveSend: ((id: string) => void) | undefined;
+    mount(
+      () =>
+        new Promise(resolve => {
+          resolveSend = resolve;
+        })
+    );
+    await create();
+
+    act(() => root.unmount());
+    await act(async () => resolveSend?.('ses_server'));
+
+    expect(onAdopted).not.toHaveBeenCalled();
+  });
+
+  it('does not schedule a retry after a late rejection following unmount', async () => {
+    jest.useFakeTimers();
+    let rejectSend: ((error: unknown) => void) | undefined;
+    const send = jest.fn<SendLocalSession>(
+      () =>
+        new Promise((_, reject) => {
+          rejectSend = reject;
+        })
+    );
+    mount(send);
+    await create();
+
+    act(() => root.unmount());
+    await act(async () =>
+      rejectSend?.({ message: 'creation_in_progress', data: { code: 'CONFLICT' } })
+    );
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(10000);
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it('loads a stored failure written before the reason existed', async () => {
     const id = generateKiloSessionId();
     writeStoredLocalSessions('test', [

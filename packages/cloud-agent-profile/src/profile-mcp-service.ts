@@ -6,7 +6,6 @@ import {
 } from '@kilocode/db/schema';
 import { and, eq, count } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
-import * as z from 'zod';
 import {
   anyEncryptedEnvelopeSchema,
   bindEnvelopeAad,
@@ -24,62 +23,30 @@ import {
 } from './types';
 import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
 import { withProfileTransaction } from './database';
-import { MAX_PROFILE_MCP_SERVERS } from '@kilocode/app-shared/agent-profile';
+import {
+  MAX_MCP_ENV_OR_HEADERS,
+  MAX_MCP_SERVER_NAME_LENGTH,
+  MAX_PROFILE_MCP_SERVERS,
+  mcpLocalConfigInputSchema,
+  mcpLocalServerInputSchema,
+  mcpRemoteConfigInputSchema,
+  mcpRemoteServerInputSchema,
+  mcpServerFullInputSchema,
+  type McpServerInput,
+} from '@kilocode/app-shared/agent-profile';
 import { sealSecret, sealsWithKms, type SecretEncryption } from './secret-sealing';
 
-export { MAX_PROFILE_MCP_SERVERS };
-export const MAX_MCP_SERVER_NAME_LENGTH = 100;
-export const MAX_MCP_ENV_OR_HEADERS = 50;
-
-/** User-supplied local MCP config: env values are plaintext strings, encrypted at-rest on write. */
-export const mcpLocalConfigInputSchema = z.object({
-  command: z.array(z.string().max(500)).min(1).max(50),
-  environment: z
-    .record(z.string().max(128), z.string().max(4096))
-    .refine(
-      obj => Object.keys(obj).length <= MAX_MCP_ENV_OR_HEADERS,
-      `Maximum ${MAX_MCP_ENV_OR_HEADERS} environment entries per MCP server`
-    )
-    .optional(),
-});
-
-export const mcpRemoteConfigInputSchema = z.object({
-  url: z.string().url().max(2048),
-  headers: z
-    .record(z.string().max(128), z.string().max(4096))
-    .refine(
-      obj => Object.keys(obj).length <= MAX_MCP_ENV_OR_HEADERS,
-      `Maximum ${MAX_MCP_ENV_OR_HEADERS} header entries per MCP server`
-    )
-    .optional(),
-});
-
-const mcpServerInputBase = z.object({
-  name: z
-    .string()
-    .min(1)
-    .max(MAX_MCP_SERVER_NAME_LENGTH)
-    .regex(/^[a-zA-Z0-9_-]+$/, 'Name must contain only letters, numbers, underscores, and dashes'),
-  enabled: z.boolean().optional(),
-  timeout: z.number().int().min(1).max(3_600_000).optional(),
-});
-
-export const mcpLocalServerInputSchema = mcpServerInputBase.extend({
-  type: z.literal('local'),
-  config: mcpLocalConfigInputSchema,
-});
-
-export const mcpRemoteServerInputSchema = mcpServerInputBase.extend({
-  type: z.literal('remote'),
-  config: mcpRemoteConfigInputSchema,
-});
-
-export const mcpServerFullInputSchema = z.discriminatedUnion('type', [
+export {
+  MAX_MCP_ENV_OR_HEADERS,
+  MAX_MCP_SERVER_NAME_LENGTH,
+  MAX_PROFILE_MCP_SERVERS,
+  mcpLocalConfigInputSchema,
   mcpLocalServerInputSchema,
+  mcpRemoteConfigInputSchema,
   mcpRemoteServerInputSchema,
-]);
-
-export type McpServerInput = z.infer<typeof mcpServerFullInputSchema>;
+  mcpServerFullInputSchema,
+  type McpServerInput,
+};
 
 /**
  * A single env/header value as stored in the DB jsonb. Encrypted envelopes

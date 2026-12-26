@@ -37,6 +37,10 @@
       "specifier": "./tools/oxlint/no-abort-signal-timeout/index.ts"
     },
     {
+      "name": "guarded-stream-cancel",
+      "specifier": "./tools/oxlint/guarded-stream-cancel/index.ts"
+    },
+    {
       "name": "no-unguarded-parse-in-math",
       "specifier": "./tools/oxlint/no-unguarded-parse-in-math/index.ts"
     },
@@ -51,6 +55,10 @@
     {
       "name": "no-nested-component",
       "specifier": "./tools/oxlint/no-nested-component/index.ts"
+    },
+    {
+      "name": "web-trpc-error-envelope",
+      "specifier": "./tools/oxlint/web-trpc-error-envelope/index.ts"
     }
   ],
   "options": {
@@ -400,6 +408,34 @@
       }
     },
     {
+      // Web cloud-agent-next query error classifiers must read tRPC envelope
+      // fields through the shared helpers so direct `data` and serialized
+      // `shape.data` envelopes are classified consistently. Tests, fixtures,
+      // and the non-tRPC assistant message error reader stay outside this rule.
+      "files": [
+        "apps/web/src/components/cloud-agent-next/**/*.ts",
+        "apps/web/src/components/cloud-agent-next/**/*.tsx"
+      ],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx",
+        "apps/web/src/components/cloud-agent-next/message-error.ts"
+      ],
+      "rules": {
+        "web-trpc-error-envelope/require-envelope-helper": "error"
+      }
+    },
+    {
       // Outbound fetch calls in the git-token-service must carry an unconditional
       // abort deadline signal so an unresponsive upstream cannot hang the Worker.
       "files": ["services/git-token-service/src/**/*.ts"],
@@ -494,6 +530,25 @@
       ],
       "rules": {
         "query-retry-codes/require-canonical-non-retryable-codes": "error"
+      }
+    },
+    {
+      // Awaited stream and response body cancellations can reject when the
+      // stream is already closed, cancelled or errored, so they must handle
+      // rejection without masking the caller's domain error.
+      "files": ["packages/worker-utils/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "guarded-stream-cancel/require-rejection-handling": "error"
       }
     },
     {

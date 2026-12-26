@@ -1,9 +1,18 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { type ForwardInfo, type SessionInfo } from '../../../../modules/kilo-ssh/src';
 import { type SshForward } from '../forwards';
 import { type SshHost } from '../hosts';
+import { hostTarget } from '../host-target';
 import { nativeTarget, planForwards, planSessions } from './rehydrate-plan';
+
+const hostTargetSpy = vi.hoisted(() => vi.fn());
+
+vi.mock('../host-target', async importOriginal => {
+  const actual = await importOriginal<{ hostTarget: typeof hostTarget }>();
+  hostTargetSpy.mockImplementation(actual.hostTarget);
+  return { ...actual, hostTarget: hostTargetSpy };
+});
 
 function host(overrides: Partial<SshHost> & { id: string }): SshHost {
   return {
@@ -69,6 +78,20 @@ describe('adopting native sessions', () => {
     expect(nativeTarget({ username: 'igor', host: 'web.test', port: 2222 })).toBe(
       'igor@web.test:2222'
     );
+  });
+
+  it('formats a native session target through the shared host formatter', () => {
+    const storedHost = host({ id: 'web', port: 2222 });
+    const native = session({ sessionId: 'session-1', host: 'web.test', port: 2222 });
+    hostTargetSpy.mockClear();
+    const formatted = nativeTarget(native);
+    expect(hostTargetSpy).toHaveBeenCalledTimes(1);
+    expect(hostTargetSpy).toHaveBeenCalledWith({
+      username: 'igor',
+      hostname: 'web.test',
+      port: 2222,
+    });
+    expect(formatted).toBe(hostTarget(storedHost));
   });
 
   it('adopts the live shell of a session whose runtime is gone', () => {

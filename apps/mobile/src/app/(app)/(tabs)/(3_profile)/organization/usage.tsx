@@ -12,9 +12,7 @@ export default function OrganizationUsageRoute() {
   const { orgIdOverride, stale } = useOrganizationScopedRoute({ path: USAGE_PATH });
   // Usage keeps accruing off-screen, so a returning screen asks again.
   useRouteForegroundRefresh([
-    [['usageAnalytics', 'getSummary']],
-    [['usageAnalytics', 'getTimeseries']],
-    [['usageAnalytics', 'getBreakdown']],
+    [['usageAnalytics', 'getDashboard']],
     [['computeBilling', 'charges']],
   ]);
   if (stale) {

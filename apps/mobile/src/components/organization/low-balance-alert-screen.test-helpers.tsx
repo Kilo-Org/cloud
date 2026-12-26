@@ -9,6 +9,7 @@ import { vi } from 'vitest';
 import { LowBalanceAlertScreen } from '@/components/organization/low-balance-alert-screen';
 import { i18n } from '@/i18n';
 import { formatPrefixedUsd } from '@/lib/format';
+import { type UpdateMinimumBalanceAlertInput } from '@/lib/hooks/use-organization-mutations';
 import { renderWithProviders } from '@/test/render-with-providers';
 
 const boundary = vi.hoisted(() => ({
@@ -25,11 +26,7 @@ const query = vi.hoisted(() => ({
   refetch: vi.fn(),
 }));
 type SaveCall = {
-  input: {
-    enabled: boolean;
-    minimum_balance?: number;
-    minimum_balance_alert_email?: string[];
-  };
+  input: UpdateMinimumBalanceAlertInput;
   options: { onSuccess?: () => void; onError?: (error: unknown) => void };
 };
 const saveMutate = vi.hoisted(() => vi.fn());

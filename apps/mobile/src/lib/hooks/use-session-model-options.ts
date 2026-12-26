@@ -248,7 +248,7 @@ function createUnavailableOption(
   };
 }
 
-function createGatewayOption(model: ModelOption): SessionModelOption {
+export function createGatewayOption(model: ModelOption): SessionModelOption {
   // Strip the raw `context_length` so it doesn't leak onto SessionModelOption;
   // the projection below owns the camelCase `contextWindow` field.
   const { context_length: _contextLength, ...rest } = model;

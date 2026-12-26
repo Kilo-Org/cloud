@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { setupCommandsSchema as admissionSchema } from '@kilocode/cloud-agent-profile/setup-script';
-import { environmentSetupCommandCountSchema, setupCommandsSchema } from './setup-script.js';
+import {
+  SETUP_COMMAND_HARD_TIMEOUT_MS as admissionHardTimeoutMs,
+  SETUP_COMMAND_INACTIVITY_TIMEOUT_MS as admissionInactivityTimeoutMs,
+  setupCommandsSchema as admissionSchema,
+} from '@kilocode/cloud-agent-profile/setup-script';
+import {
+  environmentSetupCommandCountSchema,
+  SETUP_COMMAND_HARD_TIMEOUT_MS,
+  SETUP_COMMAND_INACTIVITY_TIMEOUT_MS,
+  setupCommandsSchema,
+} from './setup-script.js';
 
 describe('standalone wrapper setup script contract', () => {
   it.each([
@@ -14,6 +23,11 @@ describe('standalone wrapper setup script contract', () => {
     expect(setupCommandsSchema.safeParse(scripts).success).toBe(
       admissionSchema.safeParse(scripts).success
     );
+  });
+
+  it('matches admission setup command timeouts', () => {
+    expect(SETUP_COMMAND_INACTIVITY_TIMEOUT_MS).toBe(admissionInactivityTimeoutMs);
+    expect(SETUP_COMMAND_HARD_TIMEOUT_MS).toBe(admissionHardTimeoutMs);
   });
 
   it.each([

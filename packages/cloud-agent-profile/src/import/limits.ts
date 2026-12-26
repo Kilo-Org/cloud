@@ -1,3 +1,7 @@
+import { MAX_IMPORT_ENCODED_LENGTH } from '@kilocode/app-shared/agent-profile';
+
+export { MAX_IMPORT_ENCODED_LENGTH };
+
 /**
  * One transport budget for the import request. The client sends the ZIP
  * base64-encoded inside the tRPC body, so the encoded body is the outer bound:
@@ -5,10 +9,7 @@
  * The server enforces the encoded-length limit before decoding (chunk 3); this
  * module derives the compressed-archive cap the decoder itself enforces.
  */
-export const MAX_IMPORT_REQUEST_BODY_BYTES = 8 * 1024 * 1024;
-
-/** Maximum base64 string length accepted before decoding. */
-export const MAX_IMPORT_ENCODED_LENGTH = MAX_IMPORT_REQUEST_BODY_BYTES;
+export const MAX_IMPORT_REQUEST_BODY_BYTES = MAX_IMPORT_ENCODED_LENGTH;
 
 const IMPORT_REQUEST_ENVELOPE_HEADROOM_BYTES = 256 * 1024;
 

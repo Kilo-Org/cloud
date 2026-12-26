@@ -11,6 +11,7 @@ describe('workspaceSnapshotRecoveryOffered', () => {
         startFailed: true,
         recovery: CAPTURED,
         recoveryIsFresh: true,
+        isReadOnly: false,
       })
     ).toEqual(CAPTURED);
     expect(
@@ -18,6 +19,26 @@ describe('workspaceSnapshotRecoveryOffered', () => {
         startFailed: false,
         recovery: CAPTURED,
         recoveryIsFresh: true,
+        isReadOnly: false,
+      })
+    ).toBeNull();
+  });
+
+  it('offers nothing to a read-only session even after a failed start', () => {
+    expect(
+      workspaceSnapshotRecoveryOffered({
+        startFailed: true,
+        recovery: CAPTURED,
+        recoveryIsFresh: true,
+        isReadOnly: true,
+      })
+    ).toBeNull();
+    expect(
+      workspaceSnapshotRecoveryOffered({
+        startFailed: true,
+        recovery: { capturedAt: null },
+        recoveryIsFresh: true,
+        isReadOnly: true,
       })
     ).toBeNull();
   });
@@ -31,6 +52,7 @@ describe('workspaceSnapshotRecoveryOffered', () => {
         startFailed: true,
         recovery: CAPTURED,
         recoveryIsFresh: false,
+        isReadOnly: false,
       })
     ).toBeNull();
   });
@@ -41,6 +63,7 @@ describe('workspaceSnapshotRecoveryOffered', () => {
         startFailed: true,
         recovery: null,
         recoveryIsFresh: true,
+        isReadOnly: false,
       })
     ).toBeNull();
     expect(
@@ -48,6 +71,7 @@ describe('workspaceSnapshotRecoveryOffered', () => {
         startFailed: true,
         recovery: undefined,
         recoveryIsFresh: true,
+        isReadOnly: false,
       })
     ).toBeNull();
   });
@@ -60,6 +84,7 @@ describe('workspaceSnapshotRecoveryOffered', () => {
         startFailed: true,
         recovery: { capturedAt: null },
         recoveryIsFresh: true,
+        isReadOnly: false,
       })
     ).toEqual({ capturedAt: null });
   });

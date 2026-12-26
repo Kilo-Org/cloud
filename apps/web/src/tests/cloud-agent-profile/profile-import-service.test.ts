@@ -684,6 +684,41 @@ describe('Profile config import', () => {
       expect(state.instructions).toEqual(['style']);
     });
 
+    test('previews stored marketplace skills and imported companion files through the procedure', async () => {
+      const profileId = await createProfile(owner.id, 'Procedure Preview Profile');
+      await db.insert(agent_environment_profile_skills).values({
+        profile_id: profileId,
+        name: 'deploy',
+        description: 'Deploy services',
+        source_type: 'marketplace',
+        source_url: 'https://marketplace.example/skills/deploy',
+        raw_markdown: '---\nname: deploy\n---\n# Deploy',
+        files: { 'scripts/run.sh': '#!/bin/sh\necho old' },
+      });
+      const archive = buildZip({
+        'cfg/skills/deploy/SKILL.md':
+          '---\nname: deploy\ndescription: Deploy services v2\n---\n# Deploy',
+        'cfg/skills/deploy/scripts/run.sh': '#!/bin/sh\necho new',
+      });
+      const caller = await createCallerForUser(owner.id);
+
+      const preview = await caller.agentProfiles.previewConfigImport({
+        profileId,
+        archive: encodeArchive(archive),
+      });
+
+      expect(preview.skills.changed).toHaveLength(1);
+      const changed = preview.skills.changed[0];
+      expect(changed.id).toBe('deploy');
+      expect(changed.before.sourceType).toBe('marketplace');
+      expect(changed.before.files).toEqual({ 'scripts/run.sh': '#!/bin/sh\necho old' });
+      expect(changed.after.files).toEqual({ 'scripts/run.sh': '#!/bin/sh\necho new' });
+      expect(changed.after.sourceType).toBe('custom');
+      expect(changed.changes.map(change => change.field)).toEqual(
+        expect.arrayContaining(['description', 'files.scripts/run.sh', 'sourceType'])
+      );
+    });
+
     test('rejects an empty selection', async () => {
       const profileId = await createProfile(owner.id, 'Empty Selection Profile');
       const archive = buildZip({ 'cfg/agent/reviewer.md': 'Review.' });

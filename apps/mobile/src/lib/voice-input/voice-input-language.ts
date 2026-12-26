@@ -13,6 +13,7 @@ import {
   normalizeLocaleTag,
   resolveSupportedLanguageTag,
 } from '@/i18n/resolve-language';
+import { type VoiceInputEngineName } from './voice-input-engine-mode';
 
 function scriptSubtag(tag: string): string | undefined {
   return normalizeLocaleTag(tag)
@@ -214,22 +215,23 @@ export async function resolveVoiceInputStartLanguageTag(appLanguage: string): Pr
 
 /**
  * Resolve the tag a session actually starts with. A persisted tag wins only
- * when it maps onto the active mode's list (`reconcileVoiceInputLanguageTag`);
+ * when it maps onto the active engine's list (`reconcileVoiceInputLanguageTag`);
  * otherwise the app/device language is resolved fresh. This is what keeps a
- * tag chosen in the other mode — a gateway `zh-Hans` used in device mode —
- * from reaching the recogniser and failing with `language-not-supported`.
- * Gateway mode reconciles against the static app list, so it never fetches the
- * device's locales; an automatic or unmatched gateway choice resolves to the
- * app language. A failed or empty device answer is no evidence the stored tag
- * is wrong, so device mode keeps it rather than discarding an explicit choice
- * on a probe that returned nothing.
+ * tag chosen for the other engine — a gateway `zh-Hans` used with the OS
+ * recogniser — from reaching the recogniser and failing with
+ * `language-not-supported`. The gateway engine reconciles against the static
+ * app list, so it never fetches the device's locales; an automatic or
+ * unmatched gateway choice resolves to the app language. A failed or empty
+ * device answer is no evidence the stored tag is wrong, so the OS engine keeps
+ * it rather than discarding an explicit choice on a probe that returned
+ * nothing.
  */
 export async function resolveVoiceInputSessionLanguageTag(
   storedTag: string | null,
-  mode: 'device' | 'gateway',
+  engine: VoiceInputEngineName,
   appLanguage: string
 ): Promise<string> {
-  if (mode === 'gateway') {
+  if (engine === 'gateway') {
     return reconcileVoiceInputLanguageTag(storedTag, SUPPORTED_LANGUAGES) ?? appLanguage;
   }
 

@@ -35,7 +35,7 @@ import {
 /** Home-only titles never enter the counts-only ongoing notification snapshot. */
 export type AndroidWidgetProps = {
   home?: HomeWidgetPresentation;
-  homeCopy?: AndroidWidgetHomeCopy;
+  homeCopy: AndroidWidgetHomeCopy;
   // Existing count props remain readable for persisted pre-Home presentations.
   statusLine: string | null;
   countLines: AndroidWidgetCount[];
@@ -155,11 +155,37 @@ export function buildCurrentWidgetProps(
   );
 }
 
-/** No account behind a gallery/new-install widget: never invent an empty authenticated tray. */
-export function buildGenericWidgetProps(translate: (key: string) => string): AndroidWidgetProps {
-  const signedOut = translate('glanceable.signedOut');
+function lockedHomePresentation(status: 'signed_out' | 'privacy'): HomeWidgetPresentation {
   return {
-    statusLine: signedOut,
+    status,
+    primaryKind: null,
+    primaryCount: 0,
+    secondaryCounts: [],
+    checkedAt: null,
+    stale: false,
+    scheduledAt: null,
+    awaitingUpdate: false,
+    primaryTitle: null,
+    waitingAgents: [],
+    scheduledAgents: [],
+    canCreate: false,
+    canApprove: false,
+    approvalKey: null,
+  };
+}
+
+/** No account behind a gallery/new-install widget: never invent an empty authenticated tray. */
+export function buildGenericWidgetProps(
+  translate: (key: string) => string,
+  status: 'signed_out' | 'privacy' = 'signed_out'
+): AndroidWidgetProps {
+  const home = lockedHomePresentation(status);
+  const homeCopy = buildAndroidHomeCopy(home, key => translate(key), String, String, null);
+  const statusLine = homeCopy.status ?? '';
+  return {
+    home,
+    homeCopy,
+    statusLine,
     countLines: [],
     primaryLabel: null,
     scheduledTime: null,
@@ -170,6 +196,6 @@ export function buildGenericWidgetProps(translate: (key: string) => string): And
       approveLabel: translate('common.approve'),
       newAgentLabel: translate('glanceable.newAgent'),
     },
-    accessibilityLabel: signedOut,
+    accessibilityLabel: statusLine,
   };
 }

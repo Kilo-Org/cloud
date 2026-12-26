@@ -10,19 +10,19 @@
 
 import { strToU8, zipSync } from 'fflate';
 
+import {
+  CONFIG_ARCHIVE_FILE_NAME,
+  MAX_IMPORT_ENCODED_LENGTH,
+} from '@kilocode/app-shared/agent-profile';
 import { encodeBase64 } from '@/lib/base64';
 
-/** The config file name the server treats as a config root (`import/archive.ts`). */
-export const CONFIG_ARCHIVE_FILE_NAME = 'kilo.json';
+export { CONFIG_ARCHIVE_FILE_NAME };
 
 /**
  * Longest pasted config this app will package. A real `kilo.json` is a few
  * kilobytes; the archive budget still refuses anything the server would.
  */
 export const MAX_CONFIG_IMPORT_TEXT_LENGTH = 1024 * 1024;
-
-/** Server budget: `MAX_IMPORT_ENCODED_LENGTH` in `import/limits.ts`. */
-const MAX_CONFIG_IMPORT_ENCODED_LENGTH = 8 * 1024 * 1024;
 
 /** Why a pasted config cannot be sent. */
 type ConfigImportArchiveError = 'empty' | 'too-large';
@@ -50,7 +50,7 @@ function packageConfigImportText(trimmed: string): ConfigImportArchiveResult {
   const archive = encodeBase64(
     zipSync({ [CONFIG_ARCHIVE_FILE_NAME]: strToU8(trimmed) }, { level: 0 })
   );
-  if (archive.length > MAX_CONFIG_IMPORT_ENCODED_LENGTH) {
+  if (archive.length > MAX_IMPORT_ENCODED_LENGTH) {
     return { ok: false, error: 'too-large' };
   }
   return { ok: true, archive };

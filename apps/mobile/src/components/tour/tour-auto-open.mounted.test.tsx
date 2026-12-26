@@ -20,7 +20,11 @@ const boot = vi.hoisted(() => ({ spent: false, attemptUserId: null as string | n
 
 // The account's gateway-usage read. `isLoaded` true means the server answered;
 // `hasUsage` is the account's answer once it did.
-const usage = vi.hoisted(() => ({ isLoaded: true, hasUsage: false }));
+const usage = vi.hoisted(() => ({
+  isLoaded: true,
+  hasUsage: false,
+  calls: [] as { userId: string | undefined; enabled: boolean }[],
+}));
 
 // The account's consent-gate state, standing in for the SecureStore record the
 // bootstrap gate reads. `accepted` by default: the pre-existing cases assume
@@ -93,7 +97,10 @@ vi.mock('@/lib/tour/tour-auto-open-boot', () => ({
 }));
 
 vi.mock('@/lib/tour/use-tour-gate-usage', () => ({
-  useTourGatewayUsage: () => ({ isLoaded: usage.isLoaded, hasUsage: usage.hasUsage }),
+  useTourGatewayUsage: (userId: string | undefined, enabled: boolean) => {
+    usage.calls.push({ userId, enabled });
+    return { isLoaded: usage.isLoaded, hasUsage: usage.hasUsage };
+  },
 }));
 
 vi.mock('@/lib/consent-gate', () => ({
@@ -141,6 +148,7 @@ describe('TourAutoOpen', () => {
     boot.attemptUserId = null;
     usage.isLoaded = true;
     usage.hasUsage = false;
+    usage.calls = [];
     state.userId = 'user-1';
     state.isLoaded = true;
     state.isCompleted = false;
@@ -151,6 +159,7 @@ describe('TourAutoOpen', () => {
     const renderer = mountAutoOpen();
     await flushConsentRead();
 
+    expect(usage.calls.some(call => call.enabled && call.userId === 'user-1')).toBe(true);
     expect(routerPush).toHaveBeenCalledTimes(1);
     expect(routerPush).toHaveBeenCalledWith('/(app)/tour');
     expect(boot.spent).toBe(true);
@@ -319,6 +328,105 @@ describe('TourAutoOpen', () => {
 
     rerender(renderer);
     expect(routerPush).not.toHaveBeenCalled();
+    expect(usage.calls.some(call => call.enabled && call.userId !== undefined)).toBe(false);
+
+    renderer.unmount();
+  });
+
+  it.each<[string, () => void]>([
+    [
+      'already completed',
+      () => {
+        state.isCompleted = true;
+      },
+    ],
+    [
+      'completion loading',
+      () => {
+        state.isLoaded = false;
+      },
+    ],
+    [
+      'consent pending',
+      () => {
+        consentGate.status = 'needs-consent';
+      },
+    ],
+    [
+      'consent error',
+      () => {
+        consentGate.status = 'error';
+      },
+    ],
+    [
+      'consent route',
+      () => {
+        state.pathname = '/consent';
+      },
+    ],
+    [
+      'consent details route',
+      () => {
+        state.pathname = '/consent-details';
+      },
+    ],
+    [
+      'tour route',
+      () => {
+        state.pathname = '/(app)/tour';
+      },
+    ],
+    [
+      'spent attempt',
+      () => {
+        boot.spent = true;
+      },
+    ],
+    [
+      'signed out',
+      () => {
+        state.userId = undefined;
+        state.isLoaded = false;
+      },
+    ],
+  ])('never enables the gateway-usage query for %s', async (name, setup) => {
+    setup();
+    const renderer = mountAutoOpen();
+    const enabled = () => usage.calls.some(call => call.enabled && call.userId !== undefined);
+    expect(enabled(), name).toBe(false);
+
+    await flushConsentRead();
+    rerender(renderer);
+    expect(enabled(), name).toBe(false);
+    renderer.unmount();
+  });
+
+  it('does not enable usage on a synchronous account switch before the consent read resolves', async () => {
+    // Hold the launch attempt unspent after the consent read resolves: the
+    // usage read has not answered yet, so only an in-place account switch will
+    // spend the attempt.
+    usage.isLoaded = false;
+    const renderer = mountAutoOpen();
+    await flushConsentRead();
+    expect(usage.calls.some(call => call.enabled && call.userId === 'user-1')).toBe(true);
+    expect(boot.spent).toBe(false);
+    usage.calls = [];
+
+    // Switch accounts in place with the usage read ready: the previous account's
+    // accepted status must not leak into the new account's synchronous render
+    // and enable the query before the consent read resolves.
+    consentGate.status = 'needs-consent';
+    state.userId = 'user-2';
+    usage.isLoaded = true;
+    rerender(renderer);
+    expect(usage.calls.some(call => call.enabled && call.userId === 'user-2')).toBe(false);
+    // The switch rejects the launch claim and spends the attempt.
+    expect(boot.spent).toBe(true);
+
+    await flushConsentRead();
+    expect(usage.calls.some(call => call.enabled && call.userId === 'user-2')).toBe(false);
+    expect(routerPush).not.toHaveBeenCalled();
+    expect(boot.spent).toBe(true);
 
     renderer.unmount();
   });

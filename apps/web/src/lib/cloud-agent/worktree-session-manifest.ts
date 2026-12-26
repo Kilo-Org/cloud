@@ -16,7 +16,7 @@ import {
 } from '@kilocode/db/schema';
 import {
   classifyLatestRunFailureKind,
-  worktreeSessionManifestEntrySchema,
+  readWorktreeSessionManifestEntries as readWorktreeSessionManifest,
   type LatestRunFailureKind,
   type WorktreeSessionManifestEntry,
 } from '@kilocode/session-ingest-contracts';
@@ -28,7 +28,6 @@ import {
   parentOrganizationMembershipsTable,
 } from '@kilocode/worker-utils/organization-membership';
 import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
-import { z } from 'zod';
 import { isBindableSessionValue, type WorkspaceScope } from './workspace-scope';
 import {
   legacySessionScopeSql,
@@ -56,13 +55,8 @@ export {
 type Database = Pick<WorkerDb, 'select' | 'selectDistinctOn'>;
 type SelectDatabase = Pick<WorkerDb, 'select'>;
 
-const manifestSchema = z.array(worktreeSessionManifestEntrySchema);
-
 /** A stored manifest this code did not write is treated as empty rather than failing the read. */
-export function readWorktreeSessionManifest(value: unknown): WorktreeSessionManifestEntry[] {
-  const parsed = manifestSchema.safeParse(value);
-  return parsed.success ? parsed.data : [];
-}
+export { readWorktreeSessionManifest };
 
 export type WorkspaceRegistryRow = {
   worktreeId: string;

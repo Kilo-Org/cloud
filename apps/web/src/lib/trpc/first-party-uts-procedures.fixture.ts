@@ -50,6 +50,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
     'kilo-api:agent-profiles.read': [
       'agentProfiles.agents',
       'agentProfiles.commands',
+      'agentProfiles.effectiveAgents',
       'agentProfiles.get',
       'agentProfiles.instructions',
       'agentProfiles.kiloCommands',

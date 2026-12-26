@@ -1,13 +1,14 @@
 import type { WorkerDb } from '@kilocode/db';
 import {
   agent_environment_profile_agents,
+  agent_environment_profiles,
   type AgentEnvironmentProfileAgent,
 } from '@kilocode/db/schema';
 import { StoredAgentConfigSchema, type AgentConfig } from '@kilocode/db/schema-types';
 import { isReservedAgentSlug } from '@kilocode/app-shared/agent-profile';
-import { and, eq, count } from 'drizzle-orm';
+import { and, asc, count, eq, or, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
-import type { ProfileOwner, ProfileAgentResponse } from './types';
+import type { ProfileOwner, ProfileOwnerType, ProfileAgentResponse } from './types';
 import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
 import {
   MAX_PROFILE_AGENTS,
@@ -113,6 +114,109 @@ export async function getProfileAgents(
 ): Promise<ProfileAgentResponse[]> {
   await verifyProfileOwnership(db, profileId, owner);
   return listAgentsForProfile(db, profileId);
+}
+
+export type EffectiveProfileAgentsInput = {
+  userId: string;
+  organizationId?: string;
+  profileId?: string | null;
+  /** Defaults to true; organization-scoped credentials set false. */
+  includePersonal?: boolean;
+};
+
+export type EffectiveProfileAgentsResult = {
+  profileId: string | null;
+  ownerType: ProfileOwnerType | null;
+  agents: ProfileAgentResponse[];
+};
+
+function effectiveProfileOwnershipCondition(input: EffectiveProfileAgentsInput) {
+  const userCondition = eq(agent_environment_profiles.owned_by_user_id, input.userId);
+  if (input.organizationId === undefined) {
+    return userCondition;
+  }
+  const organizationCondition = eq(
+    agent_environment_profiles.owned_by_organization_id,
+    input.organizationId
+  );
+  if (!(input.includePersonal ?? true)) {
+    return organizationCondition;
+  }
+  return or(organizationCondition, userCondition);
+}
+
+/**
+ * Resolve the profile whose agents a session offers in one read: an explicit
+ * `profileId` scoped to the caller's allowed owners, or — when omitted — the
+ * effective default profile (personal default over the organization default
+ * unless the credential is organization-scoped). Returns `null` profile and no
+ * agents when no default is set; an explicit profile outside the allowed scope
+ * throws NOT_FOUND.
+ */
+export async function getEffectiveProfileAgents(
+  db: WorkerDb,
+  input: EffectiveProfileAgentsInput
+): Promise<EffectiveProfileAgentsResult> {
+  const profileId = input.profileId ?? null;
+  const ownership = effectiveProfileOwnershipCondition(input);
+  const profileCondition =
+    profileId === null
+      ? and(ownership, eq(agent_environment_profiles.is_default, true))
+      : and(ownership, eq(agent_environment_profiles.id, profileId));
+
+  const effectiveProfile = db.$with('effective_profile').as(
+    db
+      .select({
+        id: agent_environment_profiles.id,
+        ownerType:
+          sql<ProfileOwnerType>`case when ${agent_environment_profiles.owned_by_organization_id} is not null then 'organization' else 'user' end`.as(
+            'owner_type'
+          ),
+      })
+      .from(agent_environment_profiles)
+      .where(profileCondition)
+      .orderBy(
+        sql`case when ${agent_environment_profiles.owned_by_user_id} = ${input.userId} then 0 else 1 end`
+      )
+      .limit(1)
+  );
+
+  const rows = await db
+    .with(effectiveProfile)
+    .select({
+      profileId: effectiveProfile.id,
+      ownerType: effectiveProfile.ownerType,
+      agent: agent_environment_profile_agents,
+    })
+    .from(effectiveProfile)
+    .leftJoin(
+      agent_environment_profile_agents,
+      eq(agent_environment_profile_agents.profile_id, effectiveProfile.id)
+    )
+    .orderBy(asc(agent_environment_profile_agents.slug));
+
+  const first = rows[0];
+  if (!first) {
+    if (profileId !== null) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Profile not found' });
+    }
+    return { profileId: null, ownerType: null, agents: [] };
+  }
+
+  const agents: ProfileAgentResponse[] = [];
+  for (const row of rows) {
+    // A LEFT JOIN row for a profile with no agents carries no agent columns.
+    const agent = row.agent;
+    if (agent?.id) {
+      agents.push(toResponse(agent));
+    }
+  }
+
+  return {
+    profileId: first.profileId,
+    ownerType: first.ownerType,
+    agents,
+  };
 }
 
 export async function createAgent(

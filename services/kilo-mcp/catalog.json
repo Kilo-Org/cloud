@@ -1998,6 +1998,34 @@
     ],
     "searchBlob": "agentProfiles.deleteVar Delete an environment variable from an agent profile by its key. agentprofiles deletevar profileid organizationid key profileId organizationId key"
   },
+  "agentProfiles.effectiveAgents": {
+    "path": "agentProfiles.effectiveAgents",
+    "kind": "query",
+    "summary": "Resolve the effective default profile, or a requested profile, together with its agents in one call.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "profileId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      }
+    },
+    "tags": [
+      "agentprofiles",
+      "effectiveagents",
+      "profileid",
+      "organizationid"
+    ],
+    "searchBlob": "agentProfiles.effectiveAgents Resolve the effective default profile, or a requested profile, together with its agents in one call. agentprofiles effectiveagents profileid organizationid profileId organizationId"
+  },
   "agentProfiles.get": {
     "path": "agentProfiles.get",
     "kind": "query",

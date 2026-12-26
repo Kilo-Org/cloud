@@ -108,8 +108,12 @@ vi.mock('@/lib/trpc', () => ({
 }));
 
 vi.mock('@/lib/hooks/use-agent-profiles', () => ({
-  useAgentProfileAgents: (profileId: string) => ({
-    data: fixture.agentsByProfile[profileId] ?? [],
+  useEffectiveAgentProfileAgents: (profileId = 'profile-default') => ({
+    data: {
+      profileId,
+      ownerType: 'user',
+      agents: fixture.agentsByProfile[profileId] ?? [],
+    },
     isLoading: false,
     isSuccess: true,
   }),

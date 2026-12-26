@@ -181,8 +181,9 @@ const routerDropsPush = vi.hoisted(() => ({ value: false }));
 // The personal `agentProfiles.list` rows the header's active-profile chip
 // reads; tests set it before mounting to drive the chip's presence.
 const profileRowsState = vi.hoisted(() => {
-  // profileId -> `agentProfiles.agents` rows, so a test can prove the session's
-  // own profile agents are the ones offered by the in-session role picker.
+  // profileId -> effective profile agent rows, so a test can prove the
+  // session's own profile agents are the ones offered by the in-session role
+  // picker.
   const agentsById: Record<string, unknown[]> = {};
   return {
     personal: [] as unknown[],
@@ -855,6 +856,38 @@ vi.mock('@/lib/trpc', () => ({
             queryKey: ['agentProfiles', 'agents', input.profileId ?? ''],
             queryFn: () => agents,
             initialData: agents,
+          };
+        },
+      },
+      effectiveAgents: {
+        queryOptions: (input: { profileId?: string; organizationId?: string } = {}) => {
+          const personalDefault = profileRowsState.personal.find(
+            profile => (profile as { isDefault?: boolean }).isDefault === true
+          ) as { id?: string } | undefined;
+          const orgDefault = profileRowsState.combined.orgProfiles.find(
+            profile => (profile as { isDefault?: boolean }).isDefault === true
+          ) as { id?: string } | undefined;
+          const profileId =
+            input.profileId ??
+            profileRowsState.combined.effectiveDefaultId ??
+            personalDefault?.id ??
+            orgDefault?.id ??
+            null;
+          const agents = profileId === null ? [] : (profileRowsState.agentsById[profileId] ?? []);
+          const data = {
+            profileId,
+            ownerType: profileId === null ? null : 'user',
+            agents,
+          };
+          return {
+            queryKey: [
+              'agentProfiles',
+              'effectiveAgents',
+              input.profileId ?? null,
+              input.organizationId ?? null,
+            ],
+            queryFn: () => data,
+            initialData: data,
           };
         },
       },

@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeAll, afterEach } from '@jest/globals';
-import { createCallerForUser } from '@/routers/test-utils';
+import { createCallerForUser, createUtsBearerCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
@@ -1170,6 +1170,66 @@ describe('Agent Profiles Router', () => {
       });
     });
 
+    describe('effectiveAgents', () => {
+      test('resolves an explicit profile and its agents in slug order', async () => {
+        const caller = await createCallerForUser(ownerUser.id);
+        const { id: profileId } = await caller.agentProfiles.create({ name: 'Custom modes' });
+        await caller.agentProfiles.createAgent({
+          profileId,
+          slug: 'reviewer',
+          name: 'Reviewer',
+          config: {},
+        });
+        await caller.agentProfiles.createAgent({
+          profileId,
+          slug: 'helper',
+          name: 'Helper',
+          config: {},
+        });
+
+        const result = await caller.agentProfiles.effectiveAgents({ profileId });
+
+        expect(result).toMatchObject({ profileId, ownerType: 'user' });
+        expect(result.agents.map(agent => agent.slug)).toEqual(['helper', 'reviewer']);
+      });
+
+      test('resolves the personal default when no profile is recorded', async () => {
+        const caller = await createCallerForUser(ownerUser.id);
+        await expect(caller.agentProfiles.effectiveAgents({})).resolves.toEqual({
+          profileId: null,
+          ownerType: null,
+          agents: [],
+        });
+
+        const { id: profileId } = await caller.agentProfiles.create({ name: 'Default modes' });
+        await caller.agentProfiles.createAgent({
+          profileId,
+          slug: 'default-agent',
+          name: 'Default Agent',
+          config: {},
+        });
+        await caller.agentProfiles.setAsDefault({ profileId });
+
+        const result = await caller.agentProfiles.effectiveAgents({});
+
+        expect(result).toMatchObject({ profileId, ownerType: 'user' });
+        expect(result.agents.map(agent => agent.slug)).toEqual(['default-agent']);
+      });
+
+      test('throws NOT_FOUND for a missing or another user profile', async () => {
+        const callerA = await createCallerForUser(ownerUser.id);
+        const callerB = await createCallerForUser(otherUser.id);
+        const { id: profileId } = await callerA.agentProfiles.create({ name: 'Private modes' });
+
+        await expect(callerA.agentProfiles.effectiveAgents({ profileId })).resolves.toMatchObject({
+          profileId,
+        });
+        await expect(callerB.agentProfiles.effectiveAgents({ profileId })).rejects.toThrow(
+          'Profile not found'
+        );
+      });
+    });
+
     describe('section reads', () => {
       test('vars returns the masked list for the profile alone', async () => {
         const caller = await createCallerForUser(ownerUser.id);
@@ -2136,6 +2196,114 @@ describe('Agent Profiles Router', () => {
         expect(orgProfiles).toHaveLength(1);
         expect(orgProfiles[0].name).toBe('Org Profile');
       });
+    });
+
+    describe('effectiveAgents', () => {
+      test('prefers the personal default over the organization default in org context', async () => {
+        const caller = await createCallerForUser(ownerUser.id);
+        const { id: orgProfileId } = await caller.agentProfiles.create({
+          organizationId: organizationA.id,
+          name: 'Org default modes',
+        });
+        await caller.agentProfiles.createAgent({
+          organizationId: organizationA.id,
+          profileId: orgProfileId,
+          slug: 'org-agent',
+          name: 'Org Agent',
+          config: {},
+        });
+        await caller.agentProfiles.setAsDefault({
+          organizationId: organizationA.id,
+          profileId: orgProfileId,
+        });
+
+        const { id: personalProfileId } = await caller.agentProfiles.create({
+          name: 'Personal default modes',
+        });
+        await caller.agentProfiles.createAgent({
+          profileId: personalProfileId,
+          slug: 'personal-agent',
+          name: 'Personal Agent',
+          config: {},
+        });
+        await caller.agentProfiles.setAsDefault({ profileId: personalProfileId });
+
+        const defaultResult = await caller.agentProfiles.effectiveAgents({
+          organizationId: organizationA.id,
+        });
+        expect(defaultResult).toMatchObject({
+          profileId: personalProfileId,
+          ownerType: 'user',
+        });
+        expect(defaultResult.agents.map(agent => agent.slug)).toEqual(['personal-agent']);
+
+        const memberCaller = await createCallerForUser(memberUser.id);
+        const explicitResult = await memberCaller.agentProfiles.effectiveAgents({
+          organizationId: organizationA.id,
+          profileId: orgProfileId,
+        });
+        expect(explicitResult).toMatchObject({
+          profileId: orgProfileId,
+          ownerType: 'organization',
+        });
+        expect(explicitResult.agents.map(agent => agent.slug)).toEqual(['org-agent']);
+      });
+
+      test.each(['signedOrganizationId', 'utsSignedOrganizationId'] as const)(
+        '%s credentials resolve only the organization default and refuse personal profiles',
+        async scopeKey => {
+          const caller = await createCallerForUser(ownerUser.id);
+          const { id: personalProfileId } = await caller.agentProfiles.create({
+            name: 'Delegated personal default',
+          });
+          await caller.agentProfiles.createAgent({
+            profileId: personalProfileId,
+            slug: 'personal-agent',
+            name: 'Personal Agent',
+            config: {},
+          });
+          await caller.agentProfiles.setAsDefault({ profileId: personalProfileId });
+
+          const { id: orgProfileId } = await caller.agentProfiles.create({
+            organizationId: organizationA.id,
+            name: 'Delegated org default',
+          });
+          await caller.agentProfiles.createAgent({
+            organizationId: organizationA.id,
+            profileId: orgProfileId,
+            slug: 'org-agent',
+            name: 'Org Agent',
+            config: {},
+          });
+          await caller.agentProfiles.setAsDefault({
+            organizationId: organizationA.id,
+            profileId: orgProfileId,
+          });
+
+          const scopedCaller = await createUtsBearerCallerForUser(
+            ownerUser.id,
+            scopeKey === 'signedOrganizationId'
+              ? { signedOrganizationId: organizationA.id }
+              : { utsSignedOrganizationId: organizationA.id }
+          );
+
+          const result = await scopedCaller.agentProfiles.effectiveAgents({
+            organizationId: organizationA.id,
+          });
+          expect(result).toMatchObject({
+            profileId: orgProfileId,
+            ownerType: 'organization',
+          });
+          expect(result.agents.map(agent => agent.slug)).toEqual(['org-agent']);
+
+          await expect(
+            scopedCaller.agentProfiles.effectiveAgents({
+              organizationId: organizationA.id,
+              profileId: personalProfileId,
+            })
+          ).rejects.toThrow('Profile not found');
+        }
+      );
     });
 
     describe('access control', () => {

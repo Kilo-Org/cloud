@@ -20,6 +20,7 @@ const cases: ProcedureCase[] = [
   { name: 'get', input: () => ({ profileId }) },
   { name: 'overview', input: () => ({ profileId }) },
   { name: 'agents', input: () => ({ profileId }) },
+  { name: 'effectiveAgents', input: () => ({ profileId }) },
   { name: 'vars', input: () => ({ profileId }) },
   { name: 'commands', input: () => ({ profileId }) },
   { name: 'mcpServers', input: () => ({ profileId }) },
@@ -202,4 +203,60 @@ describe('agentProfilesRouter signed organization scope', () => {
       signedCaller.get({ profileId: orgProfile.id, organizationId: organization.id })
     ).resolves.toMatchObject({ id: orgProfile.id });
   });
+
+  test.each(['signedOrganizationId', 'utsSignedOrganizationId'] as const)(
+    'resolves effective agents only within the signed organization for %s credentials',
+    async scopeKey => {
+      const user = await insertTestUser();
+      const organization = await createTestOrganization('Effective agents org', user.id, 0);
+
+      const personalCaller = callerFor(user, {});
+      const personalProfile = (await personalCaller.create({
+        name: 'Personal default modes',
+      })) as { id: string };
+      await personalCaller.createAgent({
+        profileId: personalProfile.id,
+        slug: 'personal-agent',
+        name: 'Personal Agent',
+        config: {},
+      });
+      await personalCaller.setAsDefault({ profileId: personalProfile.id });
+
+      const scope: CredentialScope =
+        scopeKey === 'signedOrganizationId'
+          ? { signedOrganizationId: organization.id }
+          : { utsSignedOrganizationId: organization.id };
+      const scopedCaller = callerFor(user, scope);
+      const orgProfile = (await scopedCaller.create({
+        name: 'Organization default modes',
+        organizationId: organization.id,
+      })) as { id: string };
+      await scopedCaller.createAgent({
+        organizationId: organization.id,
+        profileId: orgProfile.id,
+        slug: 'org-agent',
+        name: 'Org Agent',
+        config: {},
+      });
+      await scopedCaller.setAsDefault({
+        organizationId: organization.id,
+        profileId: orgProfile.id,
+      });
+
+      await expect(
+        scopedCaller.effectiveAgents({ organizationId: organization.id })
+      ).resolves.toMatchObject({
+        profileId: orgProfile.id,
+        ownerType: 'organization',
+        agents: [expect.objectContaining({ slug: 'org-agent' })],
+      });
+
+      await expect(
+        scopedCaller.effectiveAgents({
+          organizationId: organization.id,
+          profileId: personalProfile.id,
+        })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Profile not found' });
+    }
+  );
 });

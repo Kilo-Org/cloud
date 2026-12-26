@@ -81,6 +81,17 @@ const ProfileIdSchema = z.object({
   profileId: z.uuid(),
 });
 
+const EffectiveProfileAgentsInputSchema = z.object({
+  profileId: z.uuid().optional(),
+  organizationId: z.uuid().optional(),
+});
+
+const EffectiveProfileAgentsOutputSchema = z.object({
+  profileId: z.uuid().nullable(),
+  ownerType: z.enum(['organization', 'user']).nullable(),
+  agents: z.array(ProfileAgentResponseSchema),
+});
+
 const ImportFieldChangeSchema = z.object({
   field: z.string(),
   before: z.unknown(),
@@ -361,6 +372,35 @@ export const agentProfilesRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
       return profileAgentsService.getProfileAgents(db, input.profileId, owner);
+    }),
+
+  /**
+   * Resolve the effective profile and list its agents in one read.
+   *
+   * The session's role picker maps custom modes from one profile's agents:
+   * either the explicit profile it recorded or, when none is recorded, the
+   * effective default profile (personal default over the organization default,
+   * unless the credential is organization-scoped). Resolving both ownership and
+   * agents here avoids a separate profile-list read and a second organization
+   * access check.
+   */
+  effectiveAgents: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
+    .input(EffectiveProfileAgentsInputSchema)
+    .output(EffectiveProfileAgentsOutputSchema)
+    .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
+      const organizationDelegated =
+        ctx.signedOrganizationId !== undefined || ctx.utsSignedOrganizationId !== undefined;
+      if (input.organizationId) {
+        await ensureOrganizationAccess(ctx, input.organizationId);
+      }
+      return profileAgentsService.getEffectiveProfileAgents(db, {
+        userId: ctx.user.id,
+        organizationId: input.organizationId,
+        profileId: input.profileId,
+        includePersonal: !organizationDelegated,
+      });
     }),
 
   /**

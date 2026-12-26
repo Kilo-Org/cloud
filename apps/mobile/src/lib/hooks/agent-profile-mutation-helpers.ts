@@ -52,11 +52,12 @@ export function withOrganization<
 /**
  * Invalidate the profile list queries for one owner scope.
  *
- * An organization mutation refetches only that organization's `list` and
- * `listCombined` reads. A personal mutation refetches the personal `list`
- * (`organizationId: undefined`, which partial-matches the empty input the list
- * hook uses) and every `listCombined` read, because an organization's combined
- * list embeds the personal profiles and `effectiveDefaultId`.
+ * An organization mutation refetches only that organization's `list`,
+ * `listCombined`, and effective-profile agent reads. A personal mutation
+ * refetches the personal `list` (`organizationId: undefined`, which
+ * partial-matches the empty input the list hook uses), every `listCombined`
+ * read, and every effective-profile agent read, because an organization's
+ * combined list embeds the personal profiles and `effectiveDefaultId`.
  */
 export function invalidateAgentProfileLists(
   queryClient: QueryClient,
@@ -68,10 +69,14 @@ export function invalidateAgentProfileLists(
     void queryClient.invalidateQueries({
       queryKey: trpc.listCombined.queryKey({ organizationId }),
     });
+    void queryClient.invalidateQueries({
+      queryKey: trpc.effectiveAgents.queryKey({ organizationId }),
+    });
     return;
   }
   void queryClient.invalidateQueries({ queryKey: trpc.list.queryKey({ organizationId }) });
   void queryClient.invalidateQueries(trpc.listCombined.pathFilter());
+  void queryClient.invalidateQueries(trpc.effectiveAgents.pathFilter());
 }
 
 /** Lists plus repo bindings for the owner scope, as a profile deletion needs. */
@@ -220,6 +225,7 @@ export function invalidateAgentProfileSection(
     }
     case 'agents': {
       void queryClient.invalidateQueries(trpc.agents.queryFilter(input));
+      void queryClient.invalidateQueries(trpc.effectiveAgents.pathFilter());
       return;
     }
     default: {

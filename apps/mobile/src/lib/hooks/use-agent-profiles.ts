@@ -244,9 +244,7 @@ export function useAgentProfileInstructions(profileId: string, organizationId?: 
 }
 
 /**
- * A single profile's agents. Both the profile-editor Agents screen and the role
- * picker's custom modes read this one hook; the picker scopes it with `enabled`
- * until the profile's ownership lookup resolves.
+ * A single profile's agents for the profile-editor Agents screen.
  */
 export function useAgentProfileAgents(
   profileId: string,
@@ -258,6 +256,30 @@ export function useAgentProfileAgents(
     ...trpc.agentProfiles.agents.queryOptions(
       { profileId, organizationId },
       { enabled: enabled && Boolean(profileId) }
+    ),
+    ...PROFILE_READ_OPTIONS,
+  });
+}
+
+/**
+ * Resolve the effective profile and its agents in one server read. With no
+ * `profileId`, the server picks the effective default profile (personal default
+ * over the organization default unless the credential is organization-scoped);
+ * an explicit `profileId` is resolved within the caller's allowed owner scope.
+ */
+export function useEffectiveAgentProfileAgents(
+  profileId: string | null | undefined,
+  organizationId: string | undefined,
+  enabled = true
+) {
+  const trpc = useTRPC();
+  return useQuery({
+    ...trpc.agentProfiles.effectiveAgents.queryOptions(
+      {
+        ...(profileId ? { profileId } : {}),
+        ...(organizationId ? { organizationId } : {}),
+      },
+      { enabled }
     ),
     ...PROFILE_READ_OPTIONS,
   });

@@ -4,6 +4,7 @@ import {
   COUNCIL_REQUIRED_LABEL_MAX_LENGTH,
   COUNCIL_SPECIALIST_PRESETS,
   type CouncilAggregationStrategy,
+  type CouncilSpecialistPresetId,
   DEFAULT_COUNCIL_AGGREGATION_STRATEGY,
 } from '@kilocode/app-shared/code-review';
 
@@ -32,30 +33,26 @@ export function defaultCouncilConfig(): CouncilConfig {
 
 // Literal keys, never a template: the catalog check scans the source for the
 // keys a lookup passes on, and a computed key is invisible to it.
-const SPECIALIST_COPY = [
-  {
-    // The focus-area label already names this concern, and the catalog keeps
-    // one wording per identical English string.
-    id: 'security',
+export const SPECIALIST_COPY = {
+  // The focus-area label already names this concern, and the catalog keeps
+  // one wording per identical English string.
+  security: {
     nameKey: 'codeReviewer.focusArea.security',
     descriptionKey: 'codeReviewer.council.specialist.security',
   },
-  {
-    id: 'performance',
+  performance: {
     nameKey: 'common.performance',
     descriptionKey: 'codeReviewer.council.specialist.performance',
   },
-  {
-    id: 'testing',
+  testing: {
     nameKey: 'codeReviewer.council.specialistName.testCoverage',
     descriptionKey: 'codeReviewer.council.specialist.testing',
   },
-  {
-    id: 'correctness',
+  correctness: {
     nameKey: 'codeReviewer.council.specialistName.correctness',
     descriptionKey: 'codeReviewer.council.specialist.correctness',
   },
-];
+} satisfies Record<CouncilSpecialistPresetId, { nameKey: string; descriptionKey: string }>;
 
 const CUSTOM_SPECIALIST_COPY = {
   kind: 'custom',
@@ -75,16 +72,21 @@ export type SpecialistCopy =
   | { kind: 'preset'; nameKey: string; descriptionKey: string }
   | { kind: 'custom'; nameKey: string; descriptionKey: string };
 
+function isPresetId(id: string): id is CouncilSpecialistPresetId {
+  return COUNCIL_SPECIALIST_PRESETS.some(preset => preset.id === id);
+}
+
 /**
  * The catalog keys a specialist id renders, tagged with whether a preset
  * supplied them. A custom specialist the server stored (no preset) falls back
  * to the generic name and lens.
  */
 export function specialistCopy(id: string): SpecialistCopy {
-  const preset = SPECIALIST_COPY.find(entry => entry.id === id);
-  return preset === undefined
-    ? CUSTOM_SPECIALIST_COPY
-    : { kind: 'preset', nameKey: preset.nameKey, descriptionKey: preset.descriptionKey };
+  if (!isPresetId(id)) {
+    return CUSTOM_SPECIALIST_COPY;
+  }
+  const copy = SPECIALIST_COPY[id];
+  return { kind: 'preset', nameKey: copy.nameKey, descriptionKey: copy.descriptionKey };
 }
 
 /** What the council route paints. */

@@ -10,7 +10,7 @@ const SLASH = 0x2f;
 type StarKind = 'segment-star' | 'segments-star' | 'any-star';
 
 type GlobToken =
-  | { kind: 'literal'; value: string; failure: Int32Array }
+  | { kind: 'literal'; value: string; failure: Int32Array; singleChar: number }
   | { kind: 'any' }
   | { kind: StarKind };
 
@@ -44,7 +44,12 @@ function tokenize(pattern: string): GlobToken[] {
 
   const flushLiteral = (): void => {
     if (literal.length === 0) return;
-    tokens.push({ kind: 'literal', value: literal, failure: kmpFailure(literal) });
+    tokens.push({
+      kind: 'literal',
+      value: literal,
+      failure: kmpFailure(literal),
+      singleChar: literal.length === 1 ? literal.charCodeAt(0) : -1,
+    });
     literal = '';
   };
 
@@ -113,109 +118,122 @@ export type CompiledGlob = {
 export function compileGlob(pattern: string): CompiledGlob {
   const tokens = tokenize(pattern);
 
-  let currentFlags = new Uint8Array(0);
-  let currentList = new Int32Array(0);
-  let nextFlags = new Uint8Array(0);
-  let nextList = new Int32Array(0);
-  let currentCount = 0;
-  let nextCount = 0;
-
-  // Each set is described by its own index list, so clearing is proportional
-  // to the set size, and the flag doubles as the dedupe check (`**/` both
-  // copies the current set and extends it).
-  const pushNext = (position: number): void => {
-    if (nextFlags[position] !== 0) return;
-    nextFlags[position] = 1;
-    nextList[nextCount] = position;
-    nextCount += 1;
-  };
+  // Position sets are stamped with a monotonic generation instead of being
+  // cleared token by token: a position belongs to a set only when its stamp
+  // equals that set's generation. Two buffers swap on every token so a token
+  // never overwrites positions it still has to read.
+  const MAX_GENERATION = 0x7fffffff;
+  let currentFlags = new Int32Array(0);
+  let nextFlags = new Int32Array(0);
+  let generation = 0;
 
   const matches = (path: string): boolean => {
-    const size = path.length + 1;
+    const length = path.length;
+    const size = length + 1;
     if (currentFlags.length < size) {
       const capacity = Math.max(size, 64);
-      currentFlags = new Uint8Array(capacity);
-      currentList = new Int32Array(capacity);
-      nextFlags = new Uint8Array(capacity);
-      nextList = new Int32Array(capacity);
-      currentCount = 0;
-      nextCount = 0;
+      currentFlags = new Int32Array(capacity);
+      nextFlags = new Int32Array(capacity);
+      generation = 0;
+    } else if (generation >= MAX_GENERATION - tokens.length - 1) {
+      currentFlags.fill(0);
+      nextFlags.fill(0);
+      generation = 0;
     }
 
-    // The scratch set starts empty; the previous call's final set does not.
-    for (let index = 0; index < currentCount; index += 1) currentFlags[currentList[index]] = 0;
-    currentFlags[0] = 1;
-    currentList[0] = 0;
-    currentCount = 1;
-    nextCount = 0;
+    let currentGen = ++generation;
+    currentFlags[0] = currentGen;
 
     for (const token of tokens) {
+      const nextGen = ++generation;
+      let nextSet = false;
+
       if (token.kind === 'literal') {
-        const run = token.value;
-        const runLength = run.length;
-        const failure = token.failure;
-        let matched = 0;
-        for (let position = 0; position < path.length; position += 1) {
-          const char = path.charCodeAt(position);
-          while (matched > 0 && char !== run.charCodeAt(matched)) matched = failure[matched - 1];
-          if (char === run.charCodeAt(matched)) matched += 1;
-          if (matched < runLength) continue;
-          const start = position - runLength + 1;
-          if (currentFlags[start] !== 0) pushNext(start + runLength);
-          matched = failure[runLength - 1];
+        if (token.singleChar >= 0) {
+          const code = token.singleChar;
+          for (let position = 0; position < length; position += 1) {
+            if (currentFlags[position] === currentGen && path.charCodeAt(position) === code) {
+              nextFlags[position + 1] = nextGen;
+              nextSet = true;
+            }
+          }
+        } else {
+          const run = token.value;
+          const runLength = run.length;
+          const failure = token.failure;
+          let matched = 0;
+          for (let position = 0; position < length; position += 1) {
+            const char = path.charCodeAt(position);
+            while (matched > 0 && char !== run.charCodeAt(matched)) matched = failure[matched - 1];
+            if (char === run.charCodeAt(matched)) matched += 1;
+            if (matched < runLength) continue;
+            const start = position - runLength + 1;
+            if (currentFlags[start] === currentGen) {
+              nextFlags[start + runLength] = nextGen;
+              nextSet = true;
+            }
+            matched = failure[runLength - 1];
+          }
         }
       } else if (token.kind === 'any') {
-        for (let index = 0; index < currentCount; index += 1) {
-          const at = currentList[index];
-          if (at < path.length && path.charCodeAt(at) !== SLASH) pushNext(at + 1);
+        for (let position = 0; position < length; position += 1) {
+          if (currentFlags[position] === currentGen && path.charCodeAt(position) !== SLASH) {
+            nextFlags[position + 1] = nextGen;
+            nextSet = true;
+          }
         }
       } else if (token.kind === 'any-star') {
-        let open = false;
-        for (let position = 0; position <= path.length; position += 1) {
-          if (currentFlags[position] !== 0) open = true;
-          if (open) pushNext(position);
+        // Once any position is reachable, every position at or after it is.
+        let min = -1;
+        for (let position = 0; position <= length; position += 1) {
+          if (currentFlags[position] === currentGen) {
+            min = position;
+            break;
+          }
+        }
+        if (min >= 0) {
+          nextFlags.fill(nextGen, min, length + 1);
+          nextSet = true;
         }
       } else if (token.kind === 'segment-star') {
-        let open = false;
-        for (let position = 0; position <= path.length; position += 1) {
-          if (currentFlags[position] !== 0) open = true;
-          if (!open) continue;
-          pushNext(position);
-          if (position < path.length && path.charCodeAt(position) === SLASH) open = false;
+        // Each reachable position opens its segment through the next slash.
+        let position = 0;
+        while (position <= length) {
+          while (position <= length && currentFlags[position] !== currentGen) position += 1;
+          if (position > length) break;
+          const slash = path.indexOf('/', position);
+          const end = slash === -1 ? length : slash;
+          nextFlags.fill(nextGen, position, end + 1);
+          nextSet = true;
+          position = end + 1;
         }
       } else {
         // `**/` is empty or anything ending in `/`: every reachable position
-        // stays reachable, and so does every position at or after the first
+        // stays reachable, and so does every position after the first reachable
         // one whose preceding character is `/`.
-        let min = path.length;
-        for (let index = 0; index < currentCount; index += 1) {
-          min = Math.min(min, currentList[index]);
-        }
-        for (let position = 0; position <= path.length; position += 1) {
+        let min = -1;
+        for (let position = 0; position <= length; position += 1) {
+          const reachable = currentFlags[position] === currentGen;
+          if (reachable && min < 0) min = position;
           if (
-            currentFlags[position] !== 0 ||
-            (position > min && path.charCodeAt(position - 1) === SLASH)
+            reachable ||
+            (min >= 0 && position > min && path.charCodeAt(position - 1) === SLASH)
           ) {
-            pushNext(position);
+            nextFlags[position] = nextGen;
+            nextSet = true;
           }
         }
       }
 
-      if (nextCount === 0) return false;
+      if (!nextSet) return false;
 
-      // Swap the sets, clearing the one that becomes the scratch.
-      for (let index = 0; index < currentCount; index += 1) currentFlags[currentList[index]] = 0;
       const staleFlags = currentFlags;
-      const staleList = currentList;
       currentFlags = nextFlags;
-      currentList = nextList;
-      currentCount = nextCount;
       nextFlags = staleFlags;
-      nextList = staleList;
-      nextCount = 0;
+      currentGen = nextGen;
     }
 
-    return currentFlags[path.length] !== 0;
+    return currentFlags[length] === currentGen;
   };
 
   return { matches, tokenCount: tokens.length };

@@ -2,11 +2,12 @@
 
 import { useTRPC } from '@/lib/trpc/utils';
 import { useQuery } from '@tanstack/react-query';
+import type { OwnershipType, RetryAccountingMode } from './contracts';
 
 export type ScopeFilterParams = {
   userId?: string;
   organizationId?: string;
-  ownershipType?: 'all' | 'personal' | 'organization';
+  ownershipType?: OwnershipType;
 };
 
 export type FilterParams = ScopeFilterParams & {
@@ -14,7 +15,7 @@ export type FilterParams = ScopeFilterParams & {
   startDate: string;
   /** Exclusive ISO datetime upper bound for telemetry queries. */
   endDate: string;
-  retryAccountingMode?: 'final_outcome' | 'all_attempts';
+  retryAccountingMode?: RetryAccountingMode;
 };
 
 export type DashboardStatsParams = FilterParams & {

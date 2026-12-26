@@ -25,7 +25,21 @@ jest.mock('@/lib/glanceable-agents-snapshot-server', () => ({
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
     query: { kilocode_users: { findFirst: jest.fn() } },
-    select: () => ({ from: () => ({ where: async () => [] }) }),
+    select: () => ({
+      from: () => ({
+        where: async () => [],
+        leftJoin: () => ({
+          leftJoin: () => ({ leftJoinLateral: async () => [] }),
+        }),
+      }),
+    }),
+    selectDistinct: () => ({
+      from: () => ({
+        where: () => ({
+          as: () => ({ sessionId: 'followed_sessions.session_id' }),
+        }),
+      }),
+    }),
   },
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({

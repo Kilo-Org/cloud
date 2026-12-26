@@ -62,7 +62,6 @@ import {
   type KiloSessionId,
   type SessionActivity,
 } from '@kilocode/cloud-agent-sdk';
-import { createUserWebConnection } from '@kilocode/cloud-agent-sdk/user-web-connection';
 
 import { createMobileAgentSessionManager } from '@/components/agents/mobile-session-manager';
 import {
@@ -73,7 +72,6 @@ import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { readStoredValue } from '@/lib/auth/secure-store-value';
 import { subscribeSignOutActive } from '@/lib/auth/sign-out-state';
 import { hasVisibleComposerText } from '@/lib/composer-text';
-import { SESSION_INGEST_WS_URL } from '@/lib/config';
 import {
   getAuthenticatedOwner,
   isAuthFenceCurrent,
@@ -93,7 +91,7 @@ import { ackSessionAttention } from '@/lib/session-attention';
 import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
 import { trpcClient } from '@/lib/trpc';
 import { readTrpcErrorField } from '@/lib/trpc-error';
-import { createNativeUserWebConnectionLifecycleHooks } from '@/lib/user-web-connection-lifecycle';
+import { createMobileUserWebConnection } from '@/lib/user-web-connection-factory';
 
 export type NeedsInputAction = 'approve' | 'reply';
 
@@ -612,20 +610,13 @@ function defaultCreateManager(options: ManagerFactoryOptions): NeedsInputSession
   const isCurrent = () =>
     !tornDown &&
     isAuthFenceCurrent(capturedEpoch, capturedOwner) &&
-    ownerMatchesUserId(capturedOwner, options.userId);
-  const connection = createUserWebConnection({
-    websocketUrl: `${SESSION_INGEST_WS_URL}/api/user/web`,
-    getAuthToken: async () => {
-      if (!isCurrent()) {
-        throw new Error('Authenticated owner changed');
-      }
-      const result = await trpcClient.activeSessions.createWebTicket.mutate();
-      if (!isCurrent()) {
-        throw new Error('Authenticated owner changed');
-      }
-      return result.token;
-    },
-    lifecycleHooks: createNativeUserWebConnectionLifecycleHooks(),
+    ownerMatchesUserId(getAuthenticatedOwner(), options.userId);
+  const connection = createMobileUserWebConnection({
+    owner: capturedOwner,
+    isOwnerCurrent: isCurrent,
+    // A headless launch has no React provider to restore the grant: adopt it
+    // before getMe or createWebTicket can mint under the epoch fence.
+    restoreGrant: true,
   });
   const manager = createMobileAgentSessionManager({
     store: options.store,

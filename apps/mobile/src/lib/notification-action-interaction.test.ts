@@ -20,13 +20,16 @@ import {
 // import it reaches is mocked before the module under test loads.
 const {
   getSessionQuery,
+  getMeQuery,
   createWebTicketMutate,
   readStoredValueMock,
   readAppUnlockPreferenceMock,
   createMobileAgentSessionManagerMock,
   createUserWebConnectionMock,
+  ensureMobileGrantRestoredMock,
 } = vi.hoisted(() => ({
   getSessionQuery: vi.fn(),
+  getMeQuery: vi.fn(),
   createWebTicketMutate: vi.fn(),
   readStoredValueMock: vi.fn(async () => 'user-1'),
   readAppUnlockPreferenceMock: vi.fn<AppUnlockRead>(async () => 'disabled'),
@@ -36,6 +39,7 @@ const {
     }
   ),
   createUserWebConnectionMock: vi.fn((_options: UserWebConnectionOptions) => ({})),
+  ensureMobileGrantRestoredMock: vi.fn(async () => true),
 }));
 
 // The one cross-platform SecureStore entry point is mocked, not
@@ -56,6 +60,9 @@ vi.mock('@/lib/config', () => ({
 vi.mock('@/lib/user-web-connection-lifecycle', () => ({
   createNativeUserWebConnectionLifecycleHooks: vi.fn(() => ({})),
 }));
+vi.mock('@/lib/auth/uts-session', () => ({
+  ensureMobileGrantRestored: ensureMobileGrantRestoredMock,
+}));
 vi.mock('@/components/agents/mobile-session-manager', () => ({
   createMobileAgentSessionManager: createMobileAgentSessionManagerMock,
 }));
@@ -65,6 +72,7 @@ vi.mock('@kilocode/cloud-agent-sdk/user-web-connection', () => ({
 vi.mock('@/lib/trpc', () => ({
   trpcClient: {
     cliSessionsV2: { get: { query: getSessionQuery } },
+    user: { getMe: { query: getMeQuery } },
     activeSessions: { createWebTicket: { mutate: createWebTicketMutate } },
   },
 }));
@@ -209,7 +217,11 @@ describe('runNeedsInputInteraction', () => {
     bumpAuthEpoch();
     beginAuthenticatedOwner();
     getSessionQuery.mockReset();
+    getMeQuery.mockReset();
+    getMeQuery.mockResolvedValue({ id: 'user-1' });
     createWebTicketMutate.mockReset();
+    ensureMobileGrantRestoredMock.mockReset();
+    ensureMobileGrantRestoredMock.mockResolvedValue(true);
     readStoredValueMock.mockReset();
     readStoredValueMock.mockResolvedValue('user-1');
     readAppUnlockPreferenceMock.mockReset();
@@ -386,7 +398,89 @@ describe('runNeedsInputInteraction', () => {
         userId: 'user-1',
       });
       expect(token).toBe('ticket-9');
+      expect(ensureMobileGrantRestoredMock).toHaveBeenCalledTimes(1);
+      expect(ensureMobileGrantRestoredMock.mock.invocationCallOrder[0]).toBeLessThan(
+        getMeQuery.mock.invocationCallOrder[0] ?? Infinity
+      );
+      expect(getMeQuery.mock.invocationCallOrder[0] ?? Infinity).toBeLessThan(
+        createWebTicketMutate.mock.invocationCallOrder[0] ?? Infinity
+      );
       expect(createWebTicketMutate).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns retryable without minting when the headless grant restore is refused', async () => {
+      const store = createStore();
+      const captured: { connection: UserWebConnectionOptions | null } = { connection: null };
+      const connectionDestroy = vi.fn();
+      const fake = createFakeManager({ store });
+      createUserWebConnectionMock.mockImplementation(options => {
+        captured.connection = options;
+        return { destroy: connectionDestroy };
+      });
+      createMobileAgentSessionManagerMock.mockImplementation(() => fake.manager);
+      ensureMobileGrantRestoredMock.mockResolvedValue(false);
+      fake.manager.switchSession = vi.fn(async () => {
+        await captured.connection?.getAuthToken();
+      });
+      const clock = createFakeClock();
+
+      const outcome = await runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        deps: {
+          store,
+          now: clock.now,
+          sleep: clock.sleep,
+          waitBudgetMs: WAIT_BUDGET_MS,
+          pollIntervalMs: POLL_INTERVAL_MS,
+        },
+      });
+
+      expect(outcome).toBe('retryable');
+      expect(ensureMobileGrantRestoredMock).toHaveBeenCalledTimes(1);
+      expect(getMeQuery).not.toHaveBeenCalled();
+      expect(createWebTicketMutate).not.toHaveBeenCalled();
+      expect(fake.respondToPermission).not.toHaveBeenCalled();
+      expect(fake.destroy).toHaveBeenCalledTimes(1);
+      expect(connectionDestroy).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns retryable without minting when a cold-start getMe confirms a different owner', async () => {
+      const store = createStore();
+      const captured: { connection: UserWebConnectionOptions | null } = { connection: null };
+      const connectionDestroy = vi.fn();
+      const fake = createFakeManager({ store });
+      createUserWebConnectionMock.mockImplementation(options => {
+        captured.connection = options;
+        return { destroy: connectionDestroy };
+      });
+      createMobileAgentSessionManagerMock.mockImplementation(() => fake.manager);
+      getMeQuery.mockResolvedValue({ id: 'user-2' });
+      fake.manager.switchSession = vi.fn(async () => {
+        await captured.connection?.getAuthToken();
+        fake.store.set(fake.activePermission, { requestId: 'perm-1' });
+      });
+      const clock = createFakeClock();
+
+      const outcome = await runNeedsInputInteraction({
+        kiloSessionId: SESSION_ID,
+        action: 'approve',
+        deps: {
+          store,
+          now: clock.now,
+          sleep: clock.sleep,
+          waitBudgetMs: WAIT_BUDGET_MS,
+          pollIntervalMs: POLL_INTERVAL_MS,
+        },
+      });
+
+      expect(outcome).toBe('retryable');
+      expect(ensureMobileGrantRestoredMock).toHaveBeenCalledTimes(1);
+      expect(getMeQuery).toHaveBeenCalledTimes(1);
+      expect(createWebTicketMutate).not.toHaveBeenCalled();
+      expect(fake.respondToPermission).not.toHaveBeenCalled();
+      expect(fake.destroy).toHaveBeenCalledTimes(1);
+      expect(connectionDestroy).toHaveBeenCalledTimes(1);
     });
   });
 

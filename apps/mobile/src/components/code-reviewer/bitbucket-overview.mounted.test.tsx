@@ -197,6 +197,8 @@ function makeConfig(over: Record<string, unknown> = {}) {
   };
 }
 
+const mountedRenderers: TestRenderer.ReactTestRenderer[] = [];
+
 async function renderScreen() {
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   // The screen takes live query results; the harness supplies only the fields
@@ -215,6 +217,7 @@ async function renderScreen() {
   if (!ref.current) {
     throw new Error('renderer was not created');
   }
+  mountedRenderers.push(ref.current);
   return ref.current;
 }
 
@@ -248,6 +251,11 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  for (const renderer of mountedRenderers.splice(0)) {
+    act(() => {
+      renderer.unmount();
+    });
+  }
   vi.useRealTimers();
 });
 

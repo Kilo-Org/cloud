@@ -13,6 +13,7 @@
  */
 
 import * as z from 'zod';
+import { ADMISSION_REQUIRED } from '@kilocode/app-shared/auth';
 
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { PASSKEY_ROUTES } from '@/lib/auth/passkey-routes';
@@ -200,8 +201,6 @@ type AuthRefusalClass =
 /** What the answer itself names: its parsed body, its server error code, or both. */
 export type AuthRefusalAnswer = { readonly body?: unknown; readonly code?: string };
 
-/** The 403 code an attempt route writes for a refused device admission. */
-const ADMISSION_REQUIRED_CODE = 'ADMISSION_REQUIRED';
 /** The 403 code the sign-in routes write for a blocked account. */
 const ATTEMPT_BLOCKED_CODE = 'BLOCKED';
 
@@ -250,7 +249,7 @@ function refusalClassOf(
   if (status === 403 && answer?.code === ATTEMPT_BLOCKED_CODE) {
     return 'attempt_blocked';
   }
-  if (status === 403 && answer?.code === ADMISSION_REQUIRED_CODE) {
+  if (status === 403 && answer?.code === ADMISSION_REQUIRED) {
     return 'admission_required';
   }
   return undefined;

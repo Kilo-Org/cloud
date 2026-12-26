@@ -1,7 +1,11 @@
 import { getTrustedSignupClientIp } from '@/lib/auth/trusted-signup-ip';
 import { safeDbErrorLog } from '@/lib/auth/safe-db-error-log';
 import { deleteStepUpRowsForUser } from '@kilocode/web-shared/lib/admin/step-up-store';
-import { PENDING_LINK_FAILURES, SIGN_IN_METHOD_REFUSAL_CODES } from '@kilocode/app-shared/auth';
+import {
+  ADMISSION_REQUIRED,
+  PENDING_LINK_FAILURES,
+  SIGN_IN_METHOD_REFUSAL_CODES,
+} from '@kilocode/app-shared/auth';
 import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
 import { createStripeCustomer, deleteStripeCustomer } from '@kilocode/web-shared/lib/stripe-client';
 import { randomUUID } from 'crypto';
@@ -1619,7 +1623,7 @@ export async function createOrUpdateUser(
       outcome: 'rejected',
       reason: 'native_admission',
     });
-    return failureResult('ADMISSION_REQUIRED');
+    return failureResult(ADMISSION_REQUIRED);
   }
   const bouncerIp = signupIp ?? undefined;
 

@@ -22,7 +22,7 @@ export function makeComment(overrides: Partial<ReviewComment> = {}): ReviewComme
 }
 
 // ── Mocks ────────────────────────────────────────────────────────────
-export type AlertButton = { text?: string; onPress?: () => void };
+type AlertButton = { text?: string; onPress?: () => void };
 export type MutationOptions = {
   onSuccess?: (result: unknown, input?: unknown) => void;
   onError?: (error: unknown, variables?: unknown) => void;

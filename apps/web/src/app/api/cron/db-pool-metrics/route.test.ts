@@ -1,5 +1,6 @@
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { captureException } from '@sentry/nextjs';
+import { KNOWN_DATABASE_TARGETS } from '@kilocode/web-shared/lib/read-replicas';
 import { GET } from './route';
 
 jest.mock('@/lib/cron-auth', () => ({ cronAuthorizationRefusal: jest.fn() }));
@@ -17,7 +18,7 @@ let fetchSpy: jest.SpyInstance;
 beforeEach(() => {
   jest.clearAllMocks();
   consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
-  fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(new Response(''));
+  fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(async () => new Response(''));
   delete process.env.SUPABASE_DATABASE_REFS;
 });
 
@@ -65,13 +66,52 @@ test('keeps the missing-configuration 500 for a resolved empty secret without ca
   expect(captureException).not.toHaveBeenCalled();
 });
 
-test('keeps the missing database refs 500 after a successful secret read', async () => {
+test('scrapes canonical database targets with canonical labels when SUPABASE_DATABASE_REFS is unset', async () => {
   jest.mocked(readServerSecret).mockResolvedValue('fixture-service-role-key');
+  const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+  try {
+    const response = await GET(request());
 
-  const response = await GET(request());
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(
+      expect.objectContaining({ success: true, scraped: KNOWN_DATABASE_TARGETS.length })
+    );
+    expect(fetchSpy).toHaveBeenCalledTimes(KNOWN_DATABASE_TARGETS.length);
+    const logged = consoleLogSpy.mock.calls.map(call => JSON.parse(call[0] as string));
+    expect(logged).toEqual(
+      KNOWN_DATABASE_TARGETS.map(target =>
+        expect.objectContaining({ database: target.database, ref: target.ref })
+      )
+    );
+    expect(captureException).not.toHaveBeenCalled();
+  } finally {
+    consoleLogSpy.mockRestore();
+  }
+});
 
-  expect(response.status).toBe(500);
-  expect(await response.json()).toEqual({ error: 'SUPABASE_DATABASE_REFS not configured' });
-  expect(fetchSpy).not.toHaveBeenCalled();
-  expect(captureException).not.toHaveBeenCalled();
+test('labels an explicit SUPABASE_DATABASE_REFS override through the canonical mapping', async () => {
+  process.env.SUPABASE_DATABASE_REFS = [
+    'nfgbhsncmleckmvzblyn',
+    'nfgbhsncmleckmvzblyn-rr-eu-central-1-cdhuu',
+    'unknown-rr-eu-central-9-abcde',
+  ].join(',');
+  jest.mocked(readServerSecret).mockResolvedValue('fixture-service-role-key');
+  const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+  try {
+    const response = await GET(request());
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(expect.objectContaining({ success: true, scraped: 3 }));
+    const logged = consoleLogSpy.mock.calls.map(call => JSON.parse(call[0] as string));
+    expect(
+      logged.map(({ database, ref }: { database: string; ref: string }) => ({ database, ref }))
+    ).toEqual([
+      { database: 'primary', ref: 'nfgbhsncmleckmvzblyn' },
+      { database: 'eu-central-1', ref: 'nfgbhsncmleckmvzblyn-rr-eu-central-1-cdhuu' },
+      { database: 'replica-eu-central-9-abcde', ref: 'unknown-rr-eu-central-9-abcde' },
+    ]);
+    expect(captureException).not.toHaveBeenCalled();
+  } finally {
+    consoleLogSpy.mockRestore();
+  }
 });

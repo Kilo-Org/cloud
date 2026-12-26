@@ -21,5 +21,5 @@ export default function OrganizationGroupFormRoute() {
       ? `${GROUP_FORM_PATH}?groupId=${encodeURIComponent(groupIdParam)}`
       : GROUP_FORM_PATH;
   useRepairOrganizationRouteStack({ self });
-  return <OrganizationGroupFormScreen />;
+  return <OrganizationGroupFormScreen groupId={groupIdParam} />;
 }

@@ -20,6 +20,15 @@ describe('normalizeGitUrl', () => {
     );
   });
 
+  it('strips an uppercase .GIT suffix and mixed-case host', () => {
+    expect(normalizeGitUrl('https://GitHub.com/ACME/Widgets.GIT')).toBe(
+      'https://github.com/acme/widgets'
+    );
+    expect(normalizeGitUrl('git@GitHub.com:ACME/Widgets.GIT')).toBe(
+      'https://github.com/acme/widgets'
+    );
+  });
+
   it('converts scp-style ssh URLs to https', () => {
     expect(normalizeGitUrl('git@github.com:acme/widgets.git')).toBe(
       'https://github.com/acme/widgets'

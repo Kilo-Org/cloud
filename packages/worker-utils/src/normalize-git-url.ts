@@ -32,8 +32,8 @@ export function normalizeGitUrl(url: string): string {
     candidate = 'https://' + candidate.slice('ssh://'.length);
   }
 
-  // Trim trailing .git (after protocol normalization).
-  if (candidate.endsWith('.git')) {
+  // Trim trailing .git (after protocol normalization), case-insensitively.
+  if (/\.git$/i.test(candidate)) {
     candidate = candidate.slice(0, -'.git'.length);
   }
 

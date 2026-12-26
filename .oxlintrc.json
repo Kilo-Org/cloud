@@ -67,6 +67,10 @@
     {
       "name": "no-request-origin-redirect",
       "specifier": "./tools/oxlint/no-request-origin-redirect/index.ts"
+    },
+    {
+      "name": "pagination-int",
+      "specifier": "./tools/oxlint/pagination-int/index.ts"
     }
   ],
   "options": {
@@ -389,6 +393,34 @@
       ],
       "rules": {
         "drizzle/require-escaped-like-pattern": "error"
+      }
+    },
+    {
+      // Bounded pagination inputs must reject fractional values so non-integers
+      // cannot reach SQL LIMIT/OFFSET clauses. Tests and fixtures exercise
+      // invalid shapes, and end-of-life Kiloclaw routers are excluded because
+      // repository tooling may not edit them.
+      "files": ["apps/web/src/routers/**/*.ts"],
+      "excludeFiles": [
+        "apps/web/src/routers/kiloclaw-router.ts",
+        "apps/web/src/routers/admin-kiloclaw-instances-router.ts",
+        "apps/web/src/routers/admin-kiloclaw-versions-router.ts",
+        "apps/web/src/routers/organizations/organization-kiloclaw-router.ts",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "pagination-int/require-int": "error"
       }
     },
     {

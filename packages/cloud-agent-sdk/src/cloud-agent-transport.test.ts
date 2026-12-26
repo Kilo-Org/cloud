@@ -6,7 +6,7 @@ import type { CloudAgentEvent } from './schemas';
 import { createEventHelpers } from './__fixtures__/helpers';
 import type { ChatEvent, ServiceEvent } from './normalizer';
 import type { SessionStatus } from './schemas';
-import { createCloudAgentTransport } from './cloud-agent-transport';
+import { createCloudAgentTransport, normalizeCloudAgentPayload } from './cloud-agent-transport';
 import type { SessionSnapshotFailure } from './snapshot-page';
 import { createServiceState } from './service-state';
 import { createMemoryStorage } from './storage/memory';
@@ -1254,6 +1254,64 @@ describe('CloudAgentTransport lifecycle', () => {
     // The initial connect() didn't create a WS (ticket was async and unresolved),
     // so no WS should have been constructed at all.
     expect(constructorCallsAfterDisconnect).toBe(0);
+  });
+});
+
+describe('normalizeCloudAgentPayload', () => {
+  it('preserves prompt modes and converts the Kilo model ref to a bare modelID', () => {
+    for (const mode of ['build', 'architect']) {
+      expect(
+        normalizeCloudAgentPayload({
+          type: 'prompt',
+          prompt: 'hello',
+          mode,
+          model: { providerID: 'kilo', modelID: 'gpt-4' },
+          variant: 'high',
+        })
+      ).toEqual({
+        type: 'prompt',
+        prompt: 'hello',
+        mode,
+        model: 'gpt-4',
+        variant: 'high',
+      });
+    }
+  });
+
+  it('rejects a prompt without a mode or model', () => {
+    expect(() =>
+      normalizeCloudAgentPayload({
+        type: 'prompt',
+        prompt: 'hello',
+        model: { providerID: 'kilo', modelID: 'gpt-4' },
+      })
+    ).toThrow('Cloud Agent mode is required');
+    expect(() =>
+      normalizeCloudAgentPayload({ type: 'prompt', prompt: 'hello', mode: 'code' })
+    ).toThrow('Cloud Agent model is required');
+  });
+
+  it('forwards optional command overrides and omits unset fields', () => {
+    expect(
+      normalizeCloudAgentPayload({
+        type: 'command',
+        command: 'compact',
+        arguments: '--aggressive',
+        mode: 'architect',
+        model: { providerID: 'kilo', modelID: 'gpt-4' },
+        variant: 'high',
+      })
+    ).toEqual({
+      type: 'command',
+      command: 'compact',
+      arguments: '--aggressive',
+      mode: 'architect',
+      model: 'gpt-4',
+      variant: 'high',
+    });
+    expect(normalizeCloudAgentPayload({ type: 'command', command: 'help', arguments: '' })).toEqual(
+      { type: 'command', command: 'help', arguments: '' }
+    );
   });
 });
 

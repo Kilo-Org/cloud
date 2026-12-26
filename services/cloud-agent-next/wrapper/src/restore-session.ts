@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { WorkspaceFailureSubtype } from '../../src/shared/wrapper-bootstrap.js';
 import { selectedRuntimeCli } from '../../src/shared/runtime-distribution.js';
+import { WORKLOAD_HARDENED_GIT_CONFIG_ARGS } from './control-plane/workload-identity.js';
 import {
   MAX_RECORDED_SKIPPED_DIFFS,
   type RestoreDiffSkip,
@@ -16,6 +17,64 @@ import {
   logToFile,
   runProcess,
 } from './utils.js';
+
+const ISOLATED_GIT_ENV: NodeJS.ProcessEnv = {
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_ATTR_NOSYSTEM: '1',
+  GIT_TERMINAL_PROMPT: '0',
+  GIT_NO_REPLACE_OBJECTS: '1',
+  GIT_LFS_SKIP_SMUDGE: '1',
+};
+
+const STRIPPED_GIT_ENV_KEYS = new Set([
+  'GIT_CONFIG',
+  'GIT_CONFIG_COUNT',
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_COMMON_DIR',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_NAMESPACE',
+  'GIT_SSH',
+  'GIT_SSH_COMMAND',
+  'GIT_EXTERNAL_DIFF',
+  'GIT_PAGER',
+  'GIT_EDITOR',
+  'GIT_SEQUENCE_EDITOR',
+  'GIT_ASKPASS',
+  'GIT_ATTR_SOURCE',
+]);
+
+const ISOLATED_GIT_GLOBAL_ARGS = [
+  '--no-pager',
+  '--no-optional-locks',
+  ...WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
+  '-c',
+  'core.attributesFile=/dev/null',
+  '-c',
+  'filter.lfs.smudge=',
+  '-c',
+  'filter.lfs.clean=',
+  '-c',
+  'filter.lfs.process=',
+  '-c',
+  'filter.lfs.required=false',
+] as const;
+
+function isolatedGitEnv(env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {
+  const source = env ?? process.env;
+  const result: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (value === undefined) continue;
+    if (key === 'GIT_CONFIG' || key === 'GIT_CONFIG_COUNT') continue;
+    if (key.startsWith('GIT_CONFIG_KEY_') || key.startsWith('GIT_CONFIG_VALUE_')) continue;
+    if (STRIPPED_GIT_ENV_KEYS.has(key)) continue;
+    result[key] = value;
+  }
+  return { ...result, ...ISOLATED_GIT_ENV };
+}
 
 export type { RestoreDiffSkip, RestoreSkipReason };
 
@@ -926,14 +985,17 @@ async function runGitApplyStreaming(
   env?: NodeJS.ProcessEnv
 ): Promise<{ exitCode: number; stderr: string }> {
   signal?.throwIfAborted();
-  const proc = Bun.spawn(['git', 'apply', ...extraArgs, '--whitespace=nowarn'], {
-    cwd: workspacePath,
-    stdin: 'pipe',
-    stdout: 'ignore',
-    stderr: 'pipe',
-    signal,
-    env,
-  });
+  const proc = Bun.spawn(
+    ['git', ...ISOLATED_GIT_GLOBAL_ARGS, 'apply', ...extraArgs, '--whitespace=nowarn'],
+    {
+      cwd: workspacePath,
+      stdin: 'pipe',
+      stdout: 'ignore',
+      stderr: 'pipe',
+      signal,
+      env: isolatedGitEnv(env),
+    }
+  );
   const stderrPromise = new Response(proc.stderr).text().catch(() => '');
   let writeError: unknown;
   try {
@@ -1129,14 +1191,17 @@ async function verifyPatchesTouchOnlyPaths(
   if (entries.length === 0) return { ok: true };
   signal?.throwIfAborted();
   const allowedPaths = new Set(entries.map(entry => entry.relativeFile));
-  const proc = Bun.spawn(['git', 'apply', '--numstat', '-z', '--allow-empty'], {
-    cwd: workspacePath,
-    stdin: 'pipe',
-    stdout: 'pipe',
-    stderr: 'pipe',
-    signal,
-    env,
-  });
+  const proc = Bun.spawn(
+    ['git', ...ISOLATED_GIT_GLOBAL_ARGS, 'apply', '--numstat', '-z', '--allow-empty'],
+    {
+      cwd: workspacePath,
+      stdin: 'pipe',
+      stdout: 'pipe',
+      stderr: 'pipe',
+      signal,
+      env: isolatedGitEnv(env),
+    }
+  );
   const stdoutPromise = new Response(proc.stdout).text().catch(() => null);
   const stderrPromise = new Response(proc.stderr).text().catch(() => '');
   let writeError: unknown;
@@ -1618,12 +1683,12 @@ async function applyPatch(
 
   // A failed three-way apply can leave unmerged index entries. Reset the
   // index before trying fallbacks, while preserving restored working-tree files.
-  const reset = Bun.spawn(['git', 'reset', '--quiet'], {
+  const reset = Bun.spawn(['git', ...ISOLATED_GIT_GLOBAL_ARGS, 'reset', '--quiet'], {
     cwd: workspacePath,
     stdout: 'ignore',
     stderr: 'pipe',
     signal,
-    env,
+    env: isolatedGitEnv(env),
   });
   const resetStderrPromise = new Response(reset.stderr).text();
   const resetExitCode = await reset.exited;

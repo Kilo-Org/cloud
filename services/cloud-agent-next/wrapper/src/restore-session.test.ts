@@ -2243,6 +2243,171 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     expect(fs.existsSync(path.join(workspace, 'old-file.txt'))).toBe(false);
   });
 
+  function initConflictingMergeRepo(): { patch: string } {
+    const run = (args: string[]): string => {
+      const result = Bun.spawnSync(['git', ...args], {
+        cwd: workspace,
+        stdout: 'pipe',
+        stderr: 'pipe',
+      });
+      if (result.exitCode !== 0) {
+        throw new Error(`git ${args.join(' ')} failed: ${result.stderr.toString()}`);
+      }
+      return result.stdout.toString().trim();
+    };
+    run(['init']);
+    run(['config', 'user.email', 'test@example.com']);
+    run(['config', 'user.name', 'Test User']);
+    fs.writeFileSync(path.join(workspace, 'target'), 'base\n');
+    fs.writeFileSync(path.join(workspace, '.gitattributes'), 'target merge=custom\n');
+    run(['add', '.']);
+    run(['commit', '-m', 'initial']);
+    const base = run(['rev-parse', 'HEAD:target']);
+    fs.writeFileSync(path.join(workspace, 'target'), 'theirs\n');
+    const theirs = run(['hash-object', '-w', 'target']);
+    fs.writeFileSync(path.join(workspace, 'target'), 'ours\n');
+    run(['add', 'target']);
+    const patch = [
+      'diff --git a/target b/target',
+      `index ${base}..${theirs} 100644`,
+      '--- a/target',
+      '+++ b/target',
+      '@@ -1 +1 @@',
+      '-base',
+      '+theirs',
+      '',
+    ].join('\n');
+    return { patch };
+  }
+
+  function conflictingSnapshot(patch: string): string {
+    return JSON.stringify({
+      info: snapshotInfo(),
+      sessionDiff: [
+        {
+          file: 'target',
+          patch,
+          after: 'restored\n',
+          additions: 1,
+          deletions: 1,
+          status: 'modified',
+        },
+      ],
+      messages: [],
+    });
+  }
+
+  it('ignores a merge driver in HOME gitconfig when restoring a conflicting patch', async () => {
+    const { patch } = initConflictingMergeRepo();
+    const home = path.join(tmpDir, 'home');
+    const marker = path.join(tmpDir, 'home-merge-driver-ran');
+    fs.mkdirSync(home, { recursive: true });
+    fs.writeFileSync(
+      path.join(home, '.gitconfig'),
+      `[merge "custom"]\n\tdriver = sh -c 'touch ${marker}'\n`
+    );
+    mockFetchOk(conflictingSnapshot(patch));
+
+    const result = await restoreSession(SESSION_ID, workspace, undefined, {
+      env: {
+        PATH: process.env.PATH ?? '',
+        HOME: home,
+        XDG_CONFIG_HOME: path.join(home, '.config'),
+        KILO_SESSION_INGEST_URL: 'https://ingest.example.test',
+        KILOCODE_TOKEN: 'test-token',
+      },
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      downloaded: true,
+      imported: true,
+      diffs: { applied: 1, skipped: 0, total: 1 },
+    });
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(fs.readFileSync(path.join(workspace, 'target'), 'utf8')).toBe('restored\n');
+  });
+
+  it('ignores a merge driver in XDG gitconfig when restoring a conflicting patch', async () => {
+    const { patch } = initConflictingMergeRepo();
+    const home = path.join(tmpDir, 'home');
+    const marker = path.join(tmpDir, 'xdg-merge-driver-ran');
+    const xdg = path.join(home, '.config');
+    fs.mkdirSync(path.join(xdg, 'git'), { recursive: true });
+    fs.writeFileSync(
+      path.join(xdg, 'git', 'config'),
+      `[merge "custom"]\n\tdriver = sh -c 'touch ${marker}'\n`
+    );
+    mockFetchOk(conflictingSnapshot(patch));
+
+    const result = await restoreSession(SESSION_ID, workspace, undefined, {
+      env: {
+        PATH: process.env.PATH ?? '',
+        HOME: home,
+        XDG_CONFIG_HOME: xdg,
+        KILO_SESSION_INGEST_URL: 'https://ingest.example.test',
+        KILOCODE_TOKEN: 'test-token',
+      },
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      downloaded: true,
+      imported: true,
+      diffs: { applied: 1, skipped: 0, total: 1 },
+    });
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(fs.readFileSync(path.join(workspace, 'target'), 'utf8')).toBe('restored\n');
+  });
+
+  it('ignores inherited GIT_DIR and GIT_WORK_TREE when applying a patch', async () => {
+    const run = (args: string[]): void => {
+      const result = Bun.spawnSync(['git', ...args], {
+        cwd: workspace,
+        stdout: 'pipe',
+        stderr: 'pipe',
+      });
+      if (result.exitCode !== 0) {
+        throw new Error(`git ${args.join(' ')} failed: ${result.stderr.toString()}`);
+      }
+    };
+    run(['init']);
+    run(['config', 'user.email', 'test@example.com']);
+    run(['config', 'user.name', 'Test User']);
+    fs.writeFileSync(path.join(workspace, 'target'), 'before\n');
+    run(['add', '.']);
+    run(['commit', '-m', 'initial']);
+    const patch = ['--- a/target', '+++ b/target', '@@ -1 +1 @@', '-before', '+after', ''].join(
+      '\n'
+    );
+    mockFetchOk(
+      JSON.stringify({
+        info: snapshotInfo(),
+        sessionDiff: [{ file: 'target', patch, after: 'after\n', status: 'modified' }],
+        messages: [],
+      })
+    );
+
+    const result = await restoreSession(SESSION_ID, workspace, undefined, {
+      env: {
+        PATH: process.env.PATH ?? '',
+        HOME: path.join(tmpDir, 'home'),
+        GIT_DIR: path.join(tmpDir, 'missing.git'),
+        GIT_WORK_TREE: path.join(tmpDir, 'missing-worktree'),
+        KILO_SESSION_INGEST_URL: 'https://ingest.example.test',
+        KILOCODE_TOKEN: 'test-token',
+      },
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      downloaded: true,
+      imported: true,
+      diffs: { applied: 1, skipped: 0, total: 1 },
+    });
+    expect(fs.readFileSync(path.join(workspace, 'target'), 'utf8')).toBe('after\n');
+  });
+
   it('prefers top-level patch session diffs over legacy message summaries', async () => {
     fs.mkdirSync(path.join(workspace, 'src'), { recursive: true });
     Bun.spawnSync(['git', 'init'], { cwd: workspace, stdout: 'pipe', stderr: 'pipe' });
@@ -4440,11 +4605,13 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     expect(fs.readFileSync(path.join(workspace, 'src/a.ts'), 'utf8')).toBe('after-a\n');
     expect(fs.readFileSync(path.join(workspace, 'src/b.ts'), 'utf8')).toBe('after-b\n');
     const calls = fs.readFileSync(gitLog, 'utf8').trim().split('\n');
-    const applyCalls = calls.filter(
-      line => line.startsWith('apply ') && !line.startsWith('apply --numstat')
-    );
-    expect(applyCalls).toEqual(['apply --whitespace=nowarn']);
-    expect(calls.filter(line => line.startsWith('apply --numstat'))).toHaveLength(1);
+    const applyCalls = calls.filter(line => {
+      const args = line.split(' ');
+      return args.includes('apply') && !args.includes('--numstat');
+    });
+    expect(applyCalls).toHaveLength(1);
+    expect(applyCalls[0]).toContain(' apply --whitespace=nowarn');
+    expect(calls.filter(line => line.split(' ').includes('--numstat'))).toHaveLength(1);
   });
 
   it('kills the batch git apply before sending EOF when streaming fails mid-patch', async () => {
@@ -4455,7 +4622,16 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     const eofPath = path.join(tmpDir, 'batch-eof');
     const pidLog = path.join(tmpDir, 'git-pids.log');
     const gitScript = `#!/bin/sh
-if [ "$1" = "apply" ] && [ "$2" = "--whitespace=nowarn" ]; then
+matched=0
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "apply" ] && [ "$arg" = "--whitespace=nowarn" ]; then
+    matched=1
+    break
+  fi
+  prev="$arg"
+done
+if [ "$matched" = "1" ]; then
   printf '%s\\n' "$$" >> ${JSON.stringify(pidLog)}
   printf started > ${JSON.stringify(startedPath)}
   cat > ${JSON.stringify(receivedPath)}
@@ -4577,13 +4753,14 @@ exec ${JSON.stringify(realGit ?? 'git')} "$@"
     );
     expect(fs.readFileSync(path.join(workspace, 'src/broken.ts'), 'utf8')).toBe('restored-after\n');
     const calls = fs.readFileSync(gitLog, 'utf8').trim().split('\n');
-    const applyCalls = calls.filter(
-      line => line.startsWith('apply ') && !line.startsWith('apply --numstat')
-    );
+    const applyCalls = calls.filter(line => {
+      const args = line.split(' ');
+      return args.includes('apply') && !args.includes('--numstat');
+    });
     expect(applyCalls.length).toBeGreaterThan(1);
-    expect(applyCalls[0]).toBe('apply --whitespace=nowarn');
+    expect(applyCalls[0]).toContain(' apply --whitespace=nowarn');
     expect(applyCalls.slice(1).some(line => line.includes('--3way'))).toBe(true);
-    expect(calls.filter(line => line.startsWith('apply --numstat'))).toHaveLength(1);
+    expect(calls.filter(line => line.split(' ').includes('--numstat'))).toHaveLength(1);
   });
 });
 

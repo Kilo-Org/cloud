@@ -3,6 +3,7 @@ import {
   GLANCEABLE_STATUS_KIND_RANK,
   type GlanceableAgentsSnapshot,
   type GlanceableStatusKind,
+  NO_GLANCEABLE_WORK,
   primaryGlanceableStatusKind,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { parseTimestamp } from '@kilocode/app-shared/utils';
@@ -33,13 +34,8 @@ export function ageGlanceableSnapshot(
   if (!Number.isFinite(expiresAt) || expiresAt <= now) {
     return {
       ...snapshot,
+      ...NO_GLANCEABLE_WORK,
       status: 'expired',
-      running: 0,
-      needsInput: 0,
-      idle: 0,
-      scheduled: 0,
-      needsInputSince: null,
-      scheduledAt: null,
     };
   }
   if (

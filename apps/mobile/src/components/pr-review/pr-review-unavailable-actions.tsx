@@ -10,7 +10,10 @@ import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { gitlabInstanceMismatch } from '@/lib/pr-review/pr-review-connect-gate-view';
-import { useProviderPrScopeOrNull } from '@/lib/pr-review/provider-pr-ref';
+import {
+  isProviderRecoveryPlatform,
+  useProviderPrScopeOrNull,
+} from '@/lib/pr-review/provider-pr-ref';
 import { useCheckProviderConnection } from '@/lib/pr-review/use-check-provider-connection';
 import { useTRPC } from '@/lib/trpc';
 
@@ -56,7 +59,7 @@ export function PrReviewUnavailableActions({
   const queryClient = useQueryClient();
   const trpc = useTRPC();
   const providerPlatform =
-    scope === null || scope.ref.platform === 'github' ? null : scope.ref.platform;
+    scope !== null && isProviderRecoveryPlatform(scope.ref.platform) ? scope.ref.platform : null;
 
   // The settled answer, not the press, decides what the reader sees: a usable
   // connection leaves this surface only if the item still cannot be read, and

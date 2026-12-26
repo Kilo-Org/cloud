@@ -44,6 +44,19 @@ export function isProviderPrPlatform(value: string | null): value is ProviderPrP
   return value !== null && (CODE_REVIEW_PLATFORMS as readonly string[]).includes(value);
 }
 
+/**
+ * Whether a provider scope offers provider recovery actions (read retry and
+ * connection check) for its NOT_FOUND states. GitLab and Bitbucket fold
+ * connection failures into NOT_FOUND, so they recover; GitHub has its own
+ * terminal not-found copy and install CTA, and a missing scope has no provider
+ * connection to re-check.
+ */
+export function isProviderRecoveryPlatform(
+  platform: ProviderPrPlatform | null | undefined
+): platform is 'gitlab' | 'bitbucket' {
+  return platform === 'gitlab' || platform === 'bitbucket';
+}
+
 /** The GitHub arm of the ref, from the triple the existing route already parses. */
 export function githubPrRef(owner: string, repo: string, number: number): GitHubPrRef {
   return { platform: 'github', owner, repo, number };

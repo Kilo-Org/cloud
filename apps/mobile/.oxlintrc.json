@@ -625,6 +625,14 @@
       }
     },
     {
+      // The PR route parser suite covers every provider route shape and the
+      // shared recovery-platform predicate together.
+      "files": ["src/lib/pr-review/provider-pr-ref.test.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 340, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // Passkey management keeps the admission proof, token acquisition, and all
       // four wire actions in one module so their failure classification shares a
       // single owner.

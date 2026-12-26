@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   githubPrRef,
   isProviderPrPlatform,
+  isProviderRecoveryPlatform,
   parseProviderPrRoute,
   providerPrChildRoutePath,
   providerPrRefKey,
@@ -17,6 +18,13 @@ import {
 
 /** A URL whose authority carries userinfo, assembled from parts. */
 const CREDENTIAL_URL = ['https://user', ':secret@', 'gitlab.example.com'].join('');
+
+describe('isProviderRecoveryPlatform', () => {
+  it('accepts GitLab and Bitbucket, rejecting GitHub and a missing platform', () => {
+    const list = ['gitlab', 'bitbucket', 'github', null, undefined] as const;
+    expect(list.map(v => isProviderRecoveryPlatform(v))).toEqual([true, true, false, false, false]);
+  });
+});
 
 describe('isProviderPrPlatform', () => {
   it('accepts the three supported platforms', () => {

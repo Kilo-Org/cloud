@@ -34,6 +34,7 @@ import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { classifyPrReviewQueryState } from '@/lib/pr-review/classify-pr-review-query-state';
 import { useProviderPrQueries } from '@/lib/pr-review/provider-pr-queries';
+import { isProviderRecoveryPlatform } from '@/lib/pr-review/provider-pr-ref';
 import { useCheckGitHubConnection } from '@/lib/pr-review/use-check-github-connection';
 
 const REVIEW_SUBMIT_PATH = '/(app)/pr-review/[owner]/[repo]/[number]/review-submit' as const;
@@ -70,6 +71,7 @@ export function PrReviewOverview({
   // Bitbucket the same states render without a CTA that cannot work.
   const isGitHub = queries.platform === 'github';
   const isMergeRequest = queries.platform === 'gitlab';
+  const hasProviderRecovery = isProviderRecoveryPlatform(queries.platform);
 
   const pr = useQuery(queries.overviewOptions());
 
@@ -149,13 +151,7 @@ export function PrReviewOverview({
               : t('prReview.terms.unavailableDescription')
           }
           action={
-            isGitHub ? (
-              <StateAction
-                label={t('prReview.installKiloGitHubApp')}
-                icon={Download}
-                onPress={handleInstallApp}
-              />
-            ) : (
+            hasProviderRecovery ? (
               // GitLab folds its connection failures (no integration, inactive
               // integration) into the same NOT_FOUND a deleted merge request
               // produces, so this state cannot be terminal: retry the read and
@@ -163,6 +159,12 @@ export function PrReviewOverview({
               <PrReviewUnavailableActions
                 onRetry={() => void pr.refetch()}
                 isRetrying={pr.isFetching}
+              />
+            ) : (
+              <StateAction
+                label={t('prReview.installKiloGitHubApp')}
+                icon={Download}
+                onPress={handleInstallApp}
               />
             )
           }
@@ -190,7 +192,7 @@ export function PrReviewOverview({
       // the provider's own title/message and re-checks that provider's
       // connection, because the GitHub copy and CTA cannot recover a GitLab or
       // Bitbucket session.
-      if (!isGitHub) {
+      if (hasProviderRecovery) {
         return (
           <DetailScreenScrollView
             className="flex-1"

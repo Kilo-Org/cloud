@@ -1,10 +1,11 @@
 import { formatDollars, formatIsoDateString_UsaDateOnlyFormat } from '@/lib/utils';
 import {
+  getKiloPassTierDisplayName,
   isKiloPassSubscriptionEndedStatus,
   isTerminalOrganizationSeatPurchaseStatus,
 } from '@kilocode/app-shared/commerce';
 import { getMonthlyPriceUsd } from '@kilocode/web-shared/lib/kilo-pass/bonus';
-import { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import { KiloPassCadence, type KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { formatKiloClawPlanPrice } from '@/app/(app)/claw/components/billing/billing-types';
 import { isMonthlyCodingPlan } from '@/lib/coding-plans/pricing';
 
@@ -136,9 +137,7 @@ export function formatKiloPassPrice(tier: KiloPassTier, cadence: KiloPassCadence
 }
 
 export function formatKiloPassTierLabel(tier: KiloPassTier): string {
-  if (tier === KiloPassTier.Tier19) return 'Starter';
-  if (tier === KiloPassTier.Tier49) return 'Pro';
-  return 'Expert';
+  return getKiloPassTierDisplayName(tier);
 }
 
 export function formatKiloPassCadenceLabel(cadence: KiloPassCadence): string {

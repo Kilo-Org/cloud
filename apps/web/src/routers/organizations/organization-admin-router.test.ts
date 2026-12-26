@@ -3928,6 +3928,7 @@ describe('organization admin router', () => {
             state: 'active',
             processingCondition: 'ready',
             tier: KiloPassTier.Tier49,
+            tierName: 'Pro',
             cadence: KiloPassCadence.Yearly,
             purchasedPassCapacity: 4,
             providerSubscriptionId: 'sub_admin_summary',

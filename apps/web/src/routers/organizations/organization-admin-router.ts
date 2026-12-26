@@ -89,7 +89,7 @@ import { isSeatConsumingRoleSql } from '@kilocode/web-shared/lib/organizations/s
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { invalidateCreditCategoryStatsCache } from '@/lib/admin/credit-category-stats';
 import { hasVisibleText } from '@kilocode/app-shared/text';
-import { KILO_PASS_TIERS, KiloPassTier } from '@kilocode/app-shared/commerce';
+import { KILO_PASS_TIERS, getKiloPassTierDisplayName } from '@kilocode/app-shared/commerce';
 import {
   getOrCreateStripeCustomerIdForOrganization,
   syncOrganizationStripeRootMetadata,
@@ -1289,12 +1289,7 @@ export const organizationAdminRouter = createTRPCRouter({
               state: agreementRow.agreement.state,
               processingCondition: agreementRow.agreement.processing_condition,
               tier: agreementRow.tier,
-              tierName:
-                agreementRow.tier === KiloPassTier.Tier19
-                  ? 'Starter'
-                  : agreementRow.tier === KiloPassTier.Tier49
-                    ? 'Pro'
-                    : 'Expert',
+              tierName: getKiloPassTierDisplayName(agreementRow.tier),
               cadence: agreementRow.agreement.cadence,
               purchasedPassCapacity: agreementRow.agreement.purchased_pass_capacity,
               paidUntil: agreementRow.agreement.paid_until

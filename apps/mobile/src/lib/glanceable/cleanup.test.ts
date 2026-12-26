@@ -304,6 +304,54 @@ describe('cleanup', () => {
     ).toBe('none');
   });
 
+  it('never judges membership from cached list data while the selection is unconfirmed', () => {
+    const cachedMissing = {
+      organizationId: 'missing-org',
+      orgs: [{ organizationId: 'kept-org' }],
+      isLoading: false,
+      isError: false,
+    };
+    const cachedPresent = {
+      organizationId: 'kept-org',
+      orgs: [{ organizationId: 'kept-org' }],
+      isLoading: false,
+      isError: false,
+    };
+    for (const status of ['signed-out', 'reading', 'awaiting-default', 'restored'] as const) {
+      expect(planOrgFenceAction({ ...cachedMissing, selectionStatus: status })).toBe('none');
+      expect(planOrgFenceAction({ ...cachedPresent, selectionStatus: status })).toBe('none');
+      expect(planOrgFenceAction({ ...cachedMissing, isError: true, selectionStatus: status })).toBe(
+        'stale'
+      );
+    }
+    expect(
+      planOrgFenceAction({
+        organizationId: 'missing-org',
+        orgs: undefined,
+        isLoading: false,
+        isError: true,
+        selectionStatus: 'restored-unverified',
+      })
+    ).toBe('stale');
+    // A confirmed organization selection still blanks when the settled list omits it.
+    expect(planOrgFenceAction({ ...cachedMissing, selectionStatus: 'organization' })).toBe(
+      'privacy'
+    );
+    expect(planOrgFenceAction({ ...cachedPresent, selectionStatus: 'organization' })).toBe(
+      'confirmed'
+    );
+    // Settled personal phases retain the existing confirmation behavior.
+    expect(
+      planOrgFenceAction({
+        organizationId: null,
+        orgs: [],
+        isLoading: false,
+        isError: false,
+        selectionStatus: 'personal-chosen',
+      })
+    ).toBe('confirmed');
+  });
+
   it('keeps the original deadline through repeated org list failures', () => {
     vi.useFakeTimers();
     expect(

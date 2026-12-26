@@ -3,7 +3,7 @@
 /* eslint-disable max-lines -- one measured cycle, its fixture page and its two device-pixel-ratio runs belong together */
 import { expect, test } from '@playwright/test';
 import { rm } from 'node:fs/promises';
-import type { Page } from '@playwright/test';
+import type { BrowserContext, Page } from '@playwright/test';
 import { launchExtensionContext, startFixtureServer } from './extension-context-fixture';
 import { mockKiloApi } from './kilo-api-fixture';
 import { startFakeHub } from './local-agents-hub-fixture';
@@ -157,8 +157,26 @@ const colourIndexOf = (rgb: readonly number[]): number =>
     index,
   })).toSorted((left, right) => left.distance - right.distance)[0]?.index ?? -1;
 
-/** The gate a capture must beat: a forced frame lands in tens of ms, a throttled one near a second. */
-const FAST_CAPTURE_MS = 150;
+/**
+ * Which capture path the extension used, counted in the background runtime of this
+ * e2e build. The forced screencast frame is the fast background-tab path; the plain
+ * `Page.captureScreenshot` is the throttled fallback. Counting the path avoids a
+ * wall-clock gate that fails under runner load.
+ */
+const readScreenshotPathCounters = (
+  context: BrowserContext
+): Promise<{ forced: number; plain: number }> => {
+  const worker = context
+    .serviceWorkers()
+    .find(candidate => candidate.url().startsWith('chrome-extension://'));
+  if (worker === undefined) {
+    return Promise.resolve({ forced: 0, plain: 0 });
+  }
+  return worker.evaluate(() => {
+    const counters = globalThis.__kiloE2eScreenshotPaths;
+    return counters === undefined ? { forced: 0, plain: 0 } : { ...counters };
+  });
+};
 
 /**
  * The whole background-tab cycle: the agent's own inactive tab is navigated,
@@ -290,6 +308,7 @@ const runBackgroundTabScreenshot = async ({
     const samples: number[] = [];
     let maskedFramePixel: number[] = [];
     let imageSummary = 'image=unmeasured';
+    const pathsBefore = await readScreenshotPathCounters(context);
 
     for (let cycle = 0; cycle < cycles; cycle += 1) {
       // eslint-disable-next-line no-await-in-loop -- one click-then-shot cycle at a time
@@ -353,17 +372,21 @@ const runBackgroundTabScreenshot = async ({
       expect(await activeTabId(extensionPage)).toBe(userTabId);
     }
 
-    const fast = samples.filter(elapsed => elapsed < FAST_CAPTURE_MS).length;
-    const summary = `median=${String(median(samples))}ms fast=${String(fast)}/${String(cycles)} ${imageSummary} samples=${JSON.stringify(samples)}`;
+    const pathsAfter = await readScreenshotPathCounters(context);
+    const summary = `median=${String(median(samples))}ms ${imageSummary} samples=${JSON.stringify(samples)}`;
 
     // eslint-disable-next-line no-console -- the numbers are what this test measures
     console.warn(`${label} ${summary}`);
     expect(maskedFramePixel[3]).toBe(255);
-    // Waiting for the throttled frame lands near a second; a forced frame lands in tens of ms. The gate is the
-    // Median, so one capture that misses the forced-frame bound and falls back does not fail the spec; the count
-    // Is what keeps the fast path itself asserted for most captures.
-    expect(median(samples), summary).toBeLessThan(FAST_CAPTURE_MS);
-    expect(fast, summary).toBeGreaterThanOrEqual(Math.ceil(cycles * 0.8));
+    // Every screenshot took the forced screencast-frame path; none fell back to the plain capture
+    // That waits for the throttled inactive-tab frame.
+    expect(
+      {
+        forced: pathsAfter.forced - pathsBefore.forced,
+        plain: pathsAfter.plain - pathsBefore.plain,
+      },
+      summary
+    ).toEqual({ forced: cycles, plain: 0 });
   } finally {
     await context.close();
     await hub.close();

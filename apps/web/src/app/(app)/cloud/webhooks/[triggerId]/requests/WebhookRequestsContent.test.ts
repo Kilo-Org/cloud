@@ -94,31 +94,52 @@ jest.mock('./WebhookRequestLogs', () => ({
     React.createElement('div', { 'data-eager-logs': 'true' }, 'eager logs loaded'),
 }));
 
+const mockDialogExit = { finish: () => {} };
+
 jest.mock('@/components/ui/dialog', () => {
   const ReactModule = jest.requireActual<typeof React>('react');
-  const DialogOpenContext = ReactModule.createContext<(open: boolean) => void>(() => {});
+  const DialogStateContext = ReactModule.createContext<{
+    open: boolean;
+    setOpen: (open: boolean) => void;
+  }>({ open: false, setOpen: () => {} });
   return {
     Dialog: ({
       children,
+      open = false,
       onOpenChange,
     }: {
       children: React.ReactNode;
+      open?: boolean;
       onOpenChange?: (open: boolean) => void;
     }) =>
       ReactModule.createElement(
-        DialogOpenContext.Provider,
-        { value: open => onOpenChange?.(open) },
+        DialogStateContext.Provider,
+        { value: { open, setOpen: next => onOpenChange?.(next) } },
         ReactModule.createElement('div', { 'data-dialog': 'true' }, children)
       ),
     DialogTrigger: ({ children }: { children: React.ReactNode }) => {
-      const onOpenChange = ReactModule.useContext(DialogOpenContext);
+      const { setOpen } = ReactModule.useContext(DialogStateContext);
       if (!ReactModule.isValidElement(children)) return children;
       return ReactModule.cloneElement(children as React.ReactElement<{ onClick?: () => void }>, {
-        onClick: () => onOpenChange(true),
+        onClick: () => setOpen(true),
       });
     },
-    DialogContent: ({ children }: { children: React.ReactNode }) =>
-      ReactModule.createElement('div', { 'data-dialog-content': 'true' }, children),
+    DialogContent: ({ children }: { children: React.ReactNode }) => {
+      const { open } = ReactModule.useContext(DialogStateContext);
+      const [present, setPresent] = ReactModule.useState(open);
+      ReactModule.useEffect(() => {
+        if (open) {
+          setPresent(true);
+          return;
+        }
+        mockDialogExit.finish = () => setPresent(false);
+        return () => {
+          mockDialogExit.finish = () => {};
+        };
+      }, [open]);
+      if (!open && !present) return null;
+      return ReactModule.createElement('div', { 'data-dialog-content': 'true' }, children);
+    },
     DialogTitle: ({ children }: { children: React.ReactNode }) =>
       ReactModule.createElement('h2', null, children),
     DialogDescription: ({ children }: { children: React.ReactNode }) =>
@@ -211,6 +232,7 @@ function getListQueryOptions() {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockDialogExit.finish = () => {};
   mockDynamic.mockClear();
   mockUseQuery.mockReset();
   mockUseQuery.mockImplementation(() => ({
@@ -383,6 +405,22 @@ it('lazy-loads execution logs and mounts dialog content only for the active row'
     });
     expect(dom.container.innerHTML).toContain('data-dialog-content');
     expect(dom.container.innerHTML).toContain('eager logs loaded');
+
+    const closeLogs = Array.from(dom.container.querySelectorAll('button')).find(
+      button => button.getAttribute('aria-label') === 'Close execution logs'
+    ) as HTMLButtonElement | undefined;
+    expect(closeLogs).toBeDefined();
+    await React.act(async () => {
+      closeLogs!.click();
+    });
+    // Closing keeps DialogContent mounted so Radix can finish its exit animation.
+    expect(dom.container.innerHTML).toContain('data-dialog-content');
+    expect(dom.container.innerHTML).toContain('eager logs loaded');
+    await React.act(async () => {
+      mockDialogExit.finish();
+    });
+    expect(dom.container.innerHTML).not.toContain('data-dialog-content');
+    expect(dom.container.innerHTML).not.toContain('eager logs loaded');
   } finally {
     await React.act(async () => root.unmount());
     dom.cleanup();

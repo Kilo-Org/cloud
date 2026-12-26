@@ -5,20 +5,10 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { code_indexing_manifest } from '@kilocode/db/schema';
 import { eq, and, ilike, desc, sql } from 'drizzle-orm';
 import { inputFieldTarget } from '@kilocode/web-shared/lib/admin/admin-action-audit';
-
-const GetDebugDataSchema = z.object({
-  organization_id: z.string(),
-  project_id: z.string(),
-  file_path: z.string(),
-  branch: z.string().optional(),
-  limit: z.number().int().min(1).max(200).optional(),
-  cursor: z
-    .object({
-      created_at: z.string().min(1),
-      id: z.number().int(),
-    })
-    .optional(),
-});
+import {
+  AdminDebugDataInput,
+  AdminDeleteAttributionInput,
+} from '@kilocode/worker-utils/ai-attribution-contracts';
 
 const SearchProjectsSchema = z.object({
   organization_id: z.string().uuid(),
@@ -40,15 +30,8 @@ const SearchBranchesSchema = z.object({
   limit: z.number().min(1).max(50).default(20),
 });
 
-const DeleteAttributionSchema = z.object({
-  organization_id: z.string(),
-  project_id: z.string(),
-  file_path: z.string(),
-  attribution_id: z.number().int().positive(),
-});
-
 export const adminAIAttributionRouter = createTRPCRouter({
-  getDebugData: adminProcedure.input(GetDebugDataSchema).query(async ({ input }) => {
+  getDebugData: adminProcedure.input(AdminDebugDataInput).query(async ({ input }) => {
     return getAIAttributionDebugData(input);
   }),
 
@@ -135,7 +118,7 @@ export const adminAIAttributionRouter = createTRPCRouter({
         target: inputFieldTarget('organization', 'organization_id'),
       },
     })
-    .input(DeleteAttributionSchema)
+    .input(AdminDeleteAttributionInput)
     .mutation(async ({ input }) => {
       return deleteAIAttribution(input);
     }),

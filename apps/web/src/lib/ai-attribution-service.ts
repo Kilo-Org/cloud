@@ -11,6 +11,9 @@ import {
   AdminDebugDataCursor,
   AttributionEventResponse,
   AttributionTrackResponse,
+  type AdminAttributionsQueryParams,
+  type AdminDebugDataInput,
+  type AdminDeleteAttributionInput,
   type AdminTrackAttributionRequest,
   type AttributionTrackResult,
 } from '@kilocode/worker-utils/ai-attribution-contracts';
@@ -192,13 +195,6 @@ function computeLineHash(lineContent: string): string {
   return crypto.createHash('sha1').update(normalized, 'utf8').digest('hex');
 }
 
-type GetFileAIAttributionsParams = {
-  organization_id: string;
-  project_id: string;
-  file_path: string;
-  branch?: string;
-};
-
 const GetAttributionEventsResponse = z.discriminatedUnion('success', [
   z.object({
     success: z.literal(true),
@@ -212,13 +208,6 @@ const GetAttributionEventsResponse = z.discriminatedUnion('success', [
   }),
 ]);
 
-type AIAttributionTrackerParams = {
-  organization_id: string;
-  project_id: string;
-  file_path: string;
-  branch?: string;
-};
-
 /**
  * Fetches AI attribution events for a specific file from the AI Attribution Worker.
  * Returns an array of attribution events, each containing ordered line hashes.
@@ -229,7 +218,7 @@ type AIAttributionTrackerParams = {
  * @throws Error if the request fails or returns an error response
  */
 export async function getFileAttributionEvents(
-  params: GetFileAIAttributionsParams
+  params: AdminAttributionsQueryParams
 ): Promise<AttributionEventResponse[]> {
   const url = new URL('/admin/attribution-events', AI_ATTRIBUTION_SERVICE_URL);
   url.searchParams.set('organization_id', params.organization_id);
@@ -335,7 +324,7 @@ function getAttributedIndices(
  *   and deleted AI lines are skipped; reordered AI lines are not re-matched
  * - Accurate coverage: Answers "Is this line backed by any AI history?"
  */
-export function createFlexibleAIAttributionTracker(params: AIAttributionTrackerParams) {
+export function createFlexibleAIAttributionTracker(params: AdminAttributionsQueryParams) {
   // Use a Set to track which line numbers we've already processed (for deduplication)
   const processedLines = new Set<number>();
   // Collect hashes in order as we encounter them
@@ -457,8 +446,7 @@ export function createFlexibleAIAttributionTracker(params: AIAttributionTrackerP
  * @throws Error if the request fails or returns an error response
  */
 export async function getAIAttributionDebugData(
-  params: GetFileAIAttributionsParams & {
-    limit?: number;
+  params: Omit<AdminDebugDataInput, 'cursor'> & {
     cursor?: AdminDebugDataCursor | null;
   }
 ): Promise<AIAttributionDebugData> {
@@ -487,13 +475,6 @@ export async function getAIAttributionDebugData(
 
   return parseAttributionResponse(response, DebugDataResponse);
 }
-
-type DeleteAttributionParams = {
-  organization_id: string;
-  project_id: string;
-  file_path: string;
-  attribution_id: number;
-};
 
 /** The failure classes of one `POST /admin/attributions/track` request that callers translate. */
 export type AIAttributionTrackFailure =
@@ -584,7 +565,7 @@ export async function trackAIAttribution(
  * @throws Error if the request fails
  */
 export async function deleteAIAttribution(
-  params: DeleteAttributionParams
+  params: AdminDeleteAttributionInput
 ): Promise<DeleteAttributionResult> {
   const url = new URL(`/admin/attribution/${params.attribution_id}`, AI_ATTRIBUTION_SERVICE_URL);
   url.searchParams.set('organization_id', params.organization_id);

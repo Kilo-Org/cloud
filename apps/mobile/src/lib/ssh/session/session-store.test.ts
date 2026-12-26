@@ -245,6 +245,36 @@ describe('live projection', () => {
     expect(sessionById('session-1')?.phase).toEqual({ kind: 'connecting', attempt: 0 });
   });
 
+  it('derives connecting and reconnecting attempt numbers from the live entry', () => {
+    const entry = seed('session-1', { kind: 'connecting', attempt: 99 }, { attempt: 3 });
+    expect(sessionById('session-1')?.phase).toEqual({ kind: 'connecting', attempt: 3 });
+
+    entry.attempt = 4;
+    refreshSession('session-1');
+    expect(sessionById('session-1')?.phase).toEqual({ kind: 'connecting', attempt: 4 });
+
+    writeSession({
+      id: 'session-1',
+      startedAt: 0,
+      phase: { kind: 'reconnecting', attempt: 77, reason: 'Network' },
+      shellId: null,
+      pendingCommand: null,
+    });
+    expect(sessionById('session-1')?.phase).toEqual({
+      kind: 'reconnecting',
+      attempt: 5,
+      reason: 'Network',
+    });
+
+    entry.attempt = 6;
+    refreshSession('session-1');
+    expect(sessionById('session-1')?.phase).toEqual({
+      kind: 'reconnecting',
+      attempt: 7,
+      reason: 'Network',
+    });
+  });
+
   it('ignores legacy derived fields passed to writeSession', () => {
     live.set('session-1', makeLiveEntry('session-1', { nativeSessionId: 'native-1' }));
     writeSession({

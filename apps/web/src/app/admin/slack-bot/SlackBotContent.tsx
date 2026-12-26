@@ -34,6 +34,46 @@ import {
 import { format, parseISO } from 'date-fns';
 import { Badge } from '@/components/ui/badge';
 
+type TooltipPayload = {
+  dataKey: string;
+  value: number;
+};
+
+type CustomTooltipProps = {
+  active?: boolean;
+  payload?: TooltipPayload[];
+  label?: string;
+};
+
+function CustomTooltip({ active, payload, label }: CustomTooltipProps) {
+  if (active && payload && payload.length) {
+    const total = payload.find(p => p.dataKey === 'successfulRequests')?.value || 0;
+    const failed = payload.find(p => p.dataKey === 'failedRequests')?.value || 0;
+    const avgTime = payload.find(p => p.dataKey === 'avgResponseTimeMs')?.value || 0;
+
+    return (
+      <div className="bg-background rounded-lg border p-3 shadow-sm">
+        <p className="text-sm font-medium">{label}</p>
+        <div className="mt-2 space-y-1">
+          <p className="text-sm">
+            <span className="text-muted-foreground">Successful:</span>{' '}
+            <span className="font-medium">{total}</span>
+          </p>
+          <p className="text-sm">
+            <span className="text-muted-foreground">Failed:</span>{' '}
+            <span className="font-medium">{failed}</span>
+          </p>
+          <p className="text-sm">
+            <span className="text-muted-foreground">Avg Response:</span>{' '}
+            <span className="font-medium">{avgTime}ms</span>
+          </p>
+        </div>
+      </div>
+    );
+  }
+  return null;
+}
+
 function OverviewStatsCards({ data }: { data: OverviewStats }) {
   return (
     <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
@@ -100,46 +140,6 @@ function DailyChart({ data }: { data: DailyStats[] }) {
     failedRequests: item.failedRequests,
     avgResponseTimeMs: item.avgResponseTimeMs,
   }));
-
-  type TooltipPayload = {
-    dataKey: string;
-    value: number;
-  };
-
-  type CustomTooltipProps = {
-    active?: boolean;
-    payload?: TooltipPayload[];
-    label?: string;
-  };
-
-  const CustomTooltip = ({ active, payload, label }: CustomTooltipProps) => {
-    if (active && payload && payload.length) {
-      const total = payload.find(p => p.dataKey === 'successfulRequests')?.value || 0;
-      const failed = payload.find(p => p.dataKey === 'failedRequests')?.value || 0;
-      const avgTime = payload.find(p => p.dataKey === 'avgResponseTimeMs')?.value || 0;
-
-      return (
-        <div className="bg-background rounded-lg border p-3 shadow-sm">
-          <p className="text-sm font-medium">{label}</p>
-          <div className="mt-2 space-y-1">
-            <p className="text-sm">
-              <span className="text-muted-foreground">Successful:</span>{' '}
-              <span className="font-medium">{total}</span>
-            </p>
-            <p className="text-sm">
-              <span className="text-muted-foreground">Failed:</span>{' '}
-              <span className="font-medium">{failed}</span>
-            </p>
-            <p className="text-sm">
-              <span className="text-muted-foreground">Avg Response:</span>{' '}
-              <span className="font-medium">{avgTime}ms</span>
-            </p>
-          </div>
-        </div>
-      );
-    }
-    return null;
-  };
 
   const maxRequests = Math.max(...chartData.map(d => d.successfulRequests + d.failedRequests));
   const maxResponseTime = Math.max(...chartData.map(d => d.avgResponseTimeMs));

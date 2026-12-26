@@ -1,5 +1,6 @@
 import {
   isActiveUserDataExportStatus,
+  USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS,
   type UserDataExportEmailStatus,
   type UserDataExportStatus,
 } from '@kilocode/uts-contracts';
@@ -80,14 +81,13 @@ export function classifyExportHealth(input: ExportHealthInput, asOf: string): Ex
   const unexpiredReady = input.status === 'ready' && after(input.expiresAt, now);
   const expiryDue = input.status === 'ready' && !after(input.expiresAt, now) && input.hasR2Object;
   const emailLeaseExpired = before(input.emailLeaseExpiresAt, now);
+  const emailAwaitingDelivery =
+    unexpiredReady &&
+    (input.emailStatus === 'pending' || (input.emailStatus === 'sending' && emailLeaseExpired));
   const emailStranded =
-    unexpiredReady &&
-    input.emailAttemptCount >= 4 &&
-    (input.emailStatus === 'pending' || (input.emailStatus === 'sending' && emailLeaseExpired));
+    emailAwaitingDelivery && input.emailAttemptCount >= USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS;
   const emailRetryDue =
-    unexpiredReady &&
-    input.emailAttemptCount < 4 &&
-    (input.emailStatus === 'pending' || (input.emailStatus === 'sending' && emailLeaseExpired));
+    emailAwaitingDelivery && input.emailAttemptCount < USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS;
 
   let execution: ExecutionHealth;
   if (input.status === 'failed') execution = 'failed';

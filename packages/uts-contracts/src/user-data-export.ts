@@ -57,6 +57,7 @@ export const USER_DATA_EXPORT_DOWNLOAD_CODE_PATTERN = new RegExp(
 /** Admin data-export email delivery statuses, shared by clients and server validation. */
 export const USER_DATA_EXPORT_EMAIL_STATUSES = ['pending', 'sending', 'sent', 'failed'] as const;
 export type UserDataExportEmailStatus = (typeof USER_DATA_EXPORT_EMAIL_STATUSES)[number];
+export const USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS = 4;
 
 /** Admin data-export health filters, shared by URL parsing and server validation. */
 export const USER_DATA_EXPORT_HEALTH_FILTERS = [

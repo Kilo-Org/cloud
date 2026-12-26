@@ -72,4 +72,4 @@ export type AgentAttachmentMime =
  * closed union of accepted extensions, and a picker can supply extensions
  * outside this list.
  */
-export type AgentAttachmentExtension = keyof typeof AGENT_ATTACHMENT_MIME_BY_EXTENSION;
+export type AgentAttachmentExtension = string;

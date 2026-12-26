@@ -3,18 +3,14 @@ import { Appearance } from 'react-native';
 
 import { createSecureStorePreference } from '@/lib/hooks/secure-store-preference';
 import { THEME_PREFERENCE_KEY } from '@/lib/storage-keys';
+import { THEME_PREFERENCES, type ThemePreference } from '@/lib/theme-preferences';
 
-export type ThemePreference = 'system' | 'light' | 'dark';
+export { THEME_PREFERENCES, type ThemePreference } from '@/lib/theme-preferences';
 
 const store = createSecureStorePreference<ThemePreference>({
   key: THEME_PREFERENCE_KEY,
   defaultValue: 'system',
-  parse: raw => {
-    if (raw === 'light' || raw === 'dark' || raw === 'system') {
-      return raw;
-    }
-    return 'system';
-  },
+  parse: raw => THEME_PREFERENCES.find(value => value === raw) ?? 'system',
   serialize: value => value,
 });
 

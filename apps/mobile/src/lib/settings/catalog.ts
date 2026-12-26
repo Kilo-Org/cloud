@@ -26,7 +26,7 @@ import {
 import {
   getThemePreference,
   setThemePreference,
-  type ThemePreference,
+  THEME_PREFERENCES,
 } from '@/lib/hooks/use-theme-preference';
 import { getTrustedHosts, setTrustedHosts } from '@/lib/hooks/use-trusted-hosts';
 import { queryClient } from '@/lib/query-client';
@@ -72,8 +72,6 @@ import { type AppSettingEntry } from './types';
  * actions — sign out and delete account — because they end the session the tool
  * is running in, and delete account also needs an emailed code.
  */
-
-const THEME_OPTIONS = ['system', 'light', 'dark'] as const;
 
 type BooleanToggle = Readonly<{
   name: string;
@@ -166,15 +164,13 @@ export const ENTRIES: readonly AppSettingEntry[] = [
     name: 'theme',
     description: 'The color theme: follow the system, or force light or dark.',
     kind: 'enum',
-    options: THEME_OPTIONS,
+    options: THEME_PREFERENCES,
     bind: () =>
       enumSetting({
         name: 'theme',
-        options: THEME_OPTIONS,
+        options: THEME_PREFERENCES,
         read: getThemePreference,
-        write: value => {
-          setThemePreference(value as ThemePreference);
-        },
+        write: setThemePreference,
       }),
   },
   languageEntry,

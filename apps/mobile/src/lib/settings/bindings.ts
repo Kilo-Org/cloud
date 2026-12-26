@@ -105,23 +105,23 @@ export function booleanSetting(
   };
 }
 
-export type EnumSpec = Readonly<{
+export type EnumSpec<Option extends string = string> = Readonly<{
   name: string;
-  options: readonly string[];
+  options: readonly Option[];
   read: () => string;
-  write: (next: string) => void;
+  write: (next: Option) => void;
 }>;
 
 /** An enum setting over a synchronous module-store writer. */
-export function enumSetting(spec: EnumSpec): SettingBinding {
+export function enumSetting<Option extends string>(spec: EnumSpec<Option>): SettingBinding {
   return {
     read: spec.read,
     write: value => {
       const parsed = stringSchema.safeParse(value);
-      if (!parsed.success || !spec.options.includes(parsed.data)) {
+      if (!parsed.success || !spec.options.includes(parsed.data as Option)) {
         return Effect.fail(invalidValue(spec.name, value, `one of ${spec.options.join(', ')}`));
       }
-      spec.write(parsed.data);
+      spec.write(parsed.data as Option);
       return Effect.succeed(changed(spec.name, parsed.data));
     },
   };

@@ -51,6 +51,7 @@ import { nextBriefingTime } from '@/lib/agent-briefing/schedule';
 import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
+  signedOrganizationIdFromContext,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 
@@ -108,7 +109,7 @@ async function authorizeBriefingMutation(ctx: TRPCContext, reportId: string): Pr
 /** The preferences tenant a credential may see, from its signed scope. */
 function briefingTenant(ctx: TRPCContext): BriefingTenantScope | undefined {
   if (ctx.utsPersonalScopeOnly === true) return { kind: 'personal' };
-  const signed = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+  const signed = signedOrganizationIdFromContext(ctx);
   return signed === undefined ? undefined : { kind: 'organization', organizationId: signed };
 }
 
@@ -119,7 +120,7 @@ function briefingSsoProof(ctx: TRPCContext): SsoProof {
     if (ctx.utsInteractiveSso === undefined) return NO_SSO_PROOF;
     return interactiveSsoProof({
       amr: ctx.utsInteractiveSso.amr,
-      tokenOrganizationId: ctx.signedOrganizationId,
+      tokenOrganizationId: signedOrganizationIdFromContext(ctx),
       workosOrganizationId: ctx.utsInteractiveSso.ssoOrganizationId,
     });
   }
@@ -392,7 +393,7 @@ export const agentBriefingRouter = createTRPCRouter({
           organizationId: undefined,
         });
       }
-      const signedOrganizationId = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+      const signedOrganizationId = signedOrganizationIdFromContext(ctx);
       if (signedOrganizationId !== undefined) {
         if (scope === 'personal') {
           throw new TRPCError({

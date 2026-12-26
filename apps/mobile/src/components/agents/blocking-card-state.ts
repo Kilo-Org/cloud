@@ -5,10 +5,9 @@
 // module of pure functions lets the repo's `node` vitest env cover the
 // selection + CTA rules without rendering React Native.
 
+import { type PermissionResponse } from '@kilocode/app-shared/cloud-agent';
 import { type RefObject } from 'react';
 import { type HostInstance } from 'react-native';
-
-import { type PermissionResponse } from '@kilocode/cloud-agent-sdk';
 
 import { i18n } from '@/i18n';
 import { formatNumber } from '@/lib/format';
@@ -22,6 +21,9 @@ type BlockingCardKind = 'question' | 'permission';
 type BlockingCardUiState = 'happy' | 'retryable' | 'non-retryable';
 
 export type BlockingCardRetryAction = 'answer' | 'reject' | 'respond';
+
+/** Tool-permission decision carried by the submission that failed. */
+export type { PermissionResponse };
 
 export type BlockingCardSubmissionError =
   | {

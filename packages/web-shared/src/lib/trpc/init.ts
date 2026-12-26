@@ -194,8 +194,8 @@ export type TRPCContext = {
   };
   utsVerifiedScope?: KiloApiUtsScope;
   /**
-   * The canonical organization a signed UTS credential names, for a target-bound Cloud Agent
-   * procedure. Its input target must equal it before any membership check.
+   * @deprecated Use `signedOrganizationId`. Retained only as an accepted input on
+   * direct caller fixtures; `createTRPCContext` never sets it.
    */
   utsSignedOrganizationId?: string;
   /**
@@ -516,7 +516,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     userBearerFamily,
     orgPendingInteractionsGrant,
     organizationId,
-    signedOrganizationId,
+    signedOrganizationId: authSignedOrganizationId,
     utsPersonalScopeOnly,
     utsInteractiveSso,
     userBearerSid,
@@ -561,6 +561,11 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
   if (refusal !== null || !user) throw refusal;
   if (userBearerFamily !== 'uts') setTag('userId', user.id);
   const authViaToken = authViaTokenFromHeaders(headersList);
+  const signedOrganizationId =
+    authSignedOrganizationId ??
+    (opts?.uts !== undefined && 'scope' in opts.uts && opts.uts.organizationId !== undefined
+      ? opts.uts.organizationId.toLowerCase()
+      : undefined);
   return {
     user,
     deviceSessionId,
@@ -602,11 +607,6 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     ...(userBearerFamily === 'uts' &&
       opts?.uts &&
       'scope' in opts.uts && { utsVerifiedScope: opts.uts.scope }),
-    ...(opts?.uts !== undefined &&
-      'scope' in opts.uts &&
-      opts.uts.organizationId !== undefined && {
-        utsSignedOrganizationId: opts.uts.organizationId,
-      }),
     ip: clientIpFromHeaders(headersList),
     headersList,
     requestCache: {},

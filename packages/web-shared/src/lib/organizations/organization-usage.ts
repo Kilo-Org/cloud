@@ -40,6 +40,13 @@ import {
   findOrganizationMemberBalanceRow,
   findOrganizationMemberDisplayBalanceRow,
   organizationMemberBalance,
+  type OrganizationMemberDisplayBalanceRow,
+} from '@kilocode/worker-utils/account-access';
+
+export {
+  findOrganizationMemberDisplayBalanceWithAccessRow,
+  type OrganizationMemberDisplayBalanceRow,
+  type OrganizationMemberDisplayBalanceWithAccess,
 } from '@kilocode/worker-utils/account-access';
 
 /**
@@ -297,6 +304,11 @@ export async function getProfileBalance(
     now?: Date;
     /** How many hours the cut-off trails `now` by. Defaults to no jitter. */
     expiryJitterHours?: number;
+    /**
+     * Display-balance row the caller already read together with membership; `null` means the
+     * caller is not eligible for a member balance. When omitted this function reads it itself.
+     */
+    displayBalanceRow?: OrganizationMemberDisplayBalanceRow | null;
   } = {}
 ): Promise<number> {
   const balanceSpan = startInactiveSpan({ name: 'balance-check' });
@@ -308,9 +320,12 @@ export async function getProfileBalance(
       });
       return balance;
     }
-    const { fromDb = db, now = new Date(), expiryJitterHours = 0 } = options;
+    const { fromDb = db, now = new Date(), expiryJitterHours = 0, displayBalanceRow } = options;
     const startTime = performance.now();
-    const row = await findOrganizationMemberDisplayBalanceRow(fromDb, organizationId, user.id);
+    const row =
+      displayBalanceRow !== undefined
+        ? displayBalanceRow
+        : await findOrganizationMemberDisplayBalanceRow(fromDb, organizationId, user.id);
     if (!row) {
       logExceptInTest(
         `[getProfileBalance] Completed balance check for user ${user.id} in org ${organizationId} in ${(performance.now() - startTime).toFixed(2)}ms - balance: 0 (not a member)`

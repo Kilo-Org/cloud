@@ -91,6 +91,7 @@ vi.mock('@/lib/utils', () => ({
   timeAgo: () => 'a while ago',
 }));
 vi.mock('@kilocode/app-shared/security-agent', () => ({
+  SECURITY_COMMAND_STATUS_BATCH_LIMIT: 100,
   getFindingLifecycleStatusPresentation: () => ({ tone: 'neutral' }),
   getFindingSeverityPresentation: () => ({ tone: 'danger' }),
   getSecurityDeadlinePresentation: () => ({

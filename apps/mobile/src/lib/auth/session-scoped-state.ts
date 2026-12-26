@@ -12,6 +12,7 @@ import { clearCondenseTranscriptCache } from '@/components/agents/session-transc
 import { clearToolCardImageCache } from '@/components/agents/tool-card-image-cache';
 import { clearClipboardImages } from '@/lib/agent-attachments/clipboard-image';
 import { clearSessionCatalogBestEffort } from '@/lib/app-actions/session-catalog';
+import { rotateKey as rotateStartAgentOperationKey } from '@/lib/app-actions/start-agent-runtime';
 import { clearArtifactMirror } from '@/lib/artifacts/artifact-mirror';
 import { resetArtifactMirrorSyncState } from '@/lib/artifacts/artifact-mirror-sync';
 import { notifyArtifactsChanged } from '@/lib/artifacts/artifact-provider-native';
@@ -181,8 +182,9 @@ async function clearRecentPrsBestEffort(): Promise<void> {
  * boundary: delivered OS notifications and in-memory needs-input presentation
  * tracking, cached condensed transcript prefixes, trusted hosts, trusted image
  * hosts, confirmed markdown images, media caches, typed profile form drafts,
- * per-session auto-approve and goal-disclosure flags, the remote MCP connection
- * and the stored servers behind it, the app-settings-tools group
+ * the headless StartAgent intent key, per-session auto-approve and
+ * goal-disclosure flags, the remote MCP connection and the stored servers
+ * behind it, the app-settings-tools group
  * switch, the debounced repository-selection send state, the browsable
  * artifact mirror, app-owned temp copies, the stored PR recents and viewed files,
  * the retained PR discussion conversation, highlighted private PR diff text, the
@@ -242,6 +244,10 @@ export async function clearSessionScopedState(): Promise<void> {
     // the next account must be impossible, so the boundary drops the merge
     // domain's retained keys with the other account-scoped members.
     clearMergeOperationKeys,
+    // A headless StartAgent intent's operation key is minted for the account
+    // that started it; rotating it here keeps the next account from reusing the
+    // previous account's key for the same fingerprint.
+    rotateStartAgentOperationKey,
     // The merge-result banners and the link field are keyed by pull request or
     // by nothing at all, so the next account would read the previous one's.
     clearAllMergePartialSuccess,

@@ -40,6 +40,10 @@ const mergeOperationKeyMock = vi.hoisted(() => ({
   clearMergeOperationKeys: vi.fn(),
 }));
 
+const startAgentRuntimeMock = vi.hoisted(() => ({
+  rotateKey: vi.fn(),
+}));
+
 const sshNativeMock = vi.hoisted(() => ({
   answerHostKey: vi.fn<(requestId: string, accept: boolean) => boolean>(),
   answerPrompts: vi.fn<(requestId: string, answers: string[] | null) => boolean>(),
@@ -124,6 +128,10 @@ vi.mock('@/lib/form-draft', () => formDraftMock);
 // call is spied here and the store's own behavior is pinned in
 // `lib/operation-key-store.test.ts`.
 vi.mock('@/lib/pr-review/merge/pr-merge-operation-key', () => mergeOperationKeyMock);
+
+// The headless start-agent runtime's native module graph is loaded lazily on
+// the action path; the boundary's call is observed through this spy.
+vi.mock('@/lib/app-actions/start-agent-runtime', () => startAgentRuntimeMock);
 
 /* eslint-disable import/first */
 // vi.mock is hoisted by Vitest before the real import resolves.
@@ -1203,6 +1211,12 @@ describe('clearSessionScopedState', () => {
     void clearSessionScopedState();
 
     expect(mergeOperationKeyMock.clearMergeOperationKeys).toHaveBeenCalled();
+  });
+
+  it('rotates the headless start-agent operation key, so no start replays across accounts', () => {
+    void clearSessionScopedState();
+
+    expect(startAgentRuntimeMock.rotateKey).toHaveBeenCalledTimes(1);
   });
 
   it('clears failed SFTP transfer retry metadata synchronously at sign-out', async () => {

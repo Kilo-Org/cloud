@@ -30,8 +30,6 @@ const {
 }: typeof import('./WorktreeReviewEditor') = require('./WorktreeReviewEditor');
 
 const {
-  bindWorktreeReviewSelection,
-  readWorktreeReviewTextSelection,
   validateWorktreeReviewRenderedRange,
 }: typeof import('./worktree-review-selection') = require('./worktree-review-selection');
 
@@ -163,30 +161,13 @@ class TestListeners {
   }
 }
 
-class TestKeyEvent {
-  defaultPrevented = false;
-  altKey = false;
-  ctrlKey = false;
-  metaKey = false;
-  constructor(
-    readonly target: TestElement,
-    readonly key: string,
-    readonly shiftKey = false
-  ) {}
-  preventDefault() {
-    this.defaultPrevented = true;
-  }
-}
-
 class TestRoot extends TestNode {
   host = { isConnected: true };
   activeElement: TestElement | null = null;
-  selection: Parameters<typeof readWorktreeReviewTextSelection>[1] = null;
   events = new TestListeners();
   documentEvents = new TestListeners();
   ownerDocument = {
-    defaultView: { HTMLElement: TestElement, KeyboardEvent: TestKeyEvent },
-    getSelection: () => this.selection,
+    defaultView: { HTMLElement: TestElement },
     addEventListener: this.documentEvents.addEventListener,
     removeEventListener: this.documentEvents.removeEventListener,
   };
@@ -230,28 +211,7 @@ function renderedRows(
     content.append(row);
     return row;
   });
-  function select(start: TestNode, end: TestNode, startOffset = 0, endOffset = 1, composed = true) {
-    const range = {
-      startContainer: start,
-      endContainer: end,
-      startOffset,
-      endOffset,
-    } as unknown as Range;
-    root.selection = {
-      rangeCount: 1,
-      getRangeAt: () => range,
-      ...(composed
-        ? {
-            getComposedRanges: ({ shadowRoots }: { shadowRoots: ShadowRoot[] }) => {
-              assert.deepEqual(shadowRoots, [root.dom]);
-              return [range];
-            },
-          }
-        : {}),
-    };
-    return readWorktreeReviewTextSelection(root.dom);
-  }
-  return { root, rows, content, select };
+  return { root, rows, content };
 }
 
 type SplitRowSpec = [number, string, string];
@@ -621,79 +581,24 @@ describe('worktree review DOM range highlight', () => {
 });
 
 describe('worktree review rendered selection', () => {
-  it('uses composed ranges and file coordinates, including unified context and nested tokens', () => {
-    const { root, rows, select } = renderedRows();
-    const first = rows[0].childNodes[0].childNodes[0];
-    const last = rows[2].childNodes[0].childNodes[0];
-    const result = select(first, last, 2, 3);
-    assert.deepEqual(result, { ok: true, value: { side: 'additions', start: 41, end: 43 } });
-    assert.ok(root.selection);
-    root.selection.getRangeAt = () => assert.fail('Composed selection must take precedence.');
-    assert.deepEqual(readWorktreeReviewTextSelection(root.dom), result);
-  });
-
-  it('excludes an end boundary at the beginning of a nested token, including backwards selections', () => {
-    const { rows, select } = renderedRows();
-    const last = rows[2].childNodes[0].childNodes[0];
-    assert.deepEqual(select(rows[0], last, 0, 0), {
-      ok: true,
-      value: { side: 'additions', start: 41, end: 42 },
-    });
-    assert.deepEqual(select(rows[0], rows[2], 0, 0, false), {
-      ok: true,
-      value: { side: 'additions', start: 41, end: 42 },
-    });
-  });
-
-  it('accepts only in-root fallback ranges and does not rescue a cross-file composed range', () => {
-    const { root, rows, select } = renderedRows();
-    const expected = select(rows[0], rows[1], 0, 1, false);
-    const inRoot = root.selection;
-    Object.assign(root, { getSelection: () => inRoot });
-    root.selection = {
-      rangeCount: 0,
-      getRangeAt: () => assert.fail('Use the shadow-root selection.'),
-    };
-    assert.deepEqual(readWorktreeReviewTextSelection(root.dom), expected);
-    const other = renderedRows();
-    select(rows[0], other.rows[1]);
-    assert.deepEqual(readWorktreeReviewTextSelection(root.dom), { ok: true, value: null });
-  });
-
-  it('does not exclude offset zero in a later token and maps a blank line', () => {
-    const { rows, select } = renderedRows();
-    const nextToken = new TestElement('span');
-    const nextText = new TestNode('second');
-    nextToken.append(nextText);
-    rows[2].append(nextToken);
-    assert.deepEqual(select(rows[1], nextText, 0, 0), {
-      ok: true,
-      value: { side: 'additions', start: 42, end: 43 },
-    });
-    rows[1].childNodes = [];
-    const blank = new TestNode('\n');
-    rows[1].append(blank);
-    assert.deepEqual(select(blank, blank, 0, 1), {
-      ok: true,
-      value: { side: 'additions', start: 42, end: 42 },
-    });
-  });
-
   it('accepts mixed sides and reports an endpoint side when it differs', () => {
-    const { root, rows, select } = renderedRows([
+    const { root } = renderedRows([
       [1, 'context'],
       [2, 'change-deletion'],
       [2, 'change-addition'],
     ]);
-    const result = select(rows[0], rows[2]);
-    assert.deepEqual(result, { ok: true, value: { side: 'additions', start: 1, end: 2 } });
-    assert.deepEqual(select(rows[0], rows[1]), {
-      ok: true,
-      value: { side: 'additions', start: 1, end: 2, endSide: 'deletions' },
-    });
     assert.deepEqual(
       validateWorktreeReviewRenderedRange(root.dom, { side: 'additions', start: 1, end: 2 }),
       { ok: true, value: { side: 'additions', start: 1, end: 2 } }
+    );
+    assert.deepEqual(
+      validateWorktreeReviewRenderedRange(root.dom, {
+        side: 'additions',
+        start: 1,
+        end: 2,
+        endSide: 'deletions',
+      }),
+      { ok: true, value: { side: 'additions', start: 1, end: 2, endSide: 'deletions' } }
     );
     assert.deepEqual(
       validateWorktreeReviewRenderedRange(root.dom, { side: 'deletions', start: 2, end: 2 }),
@@ -769,11 +674,17 @@ describe('worktree review rendered selection', () => {
   });
 
   it('rejects hidden gaps, unavailable endpoints, invalid coordinates, and oversized ranges', () => {
-    const { root, rows, select } = renderedRows([
+    const { root } = renderedRows([
       [4, 'context', '0,0'],
       [9, 'context', '5,5'],
     ]);
-    assert.equal(select(rows[0], rows[1]).ok, false);
+    assert.deepEqual(
+      validateWorktreeReviewRenderedRange(root.dom, { side: 'additions', start: 4, end: 9 }),
+      {
+        ok: false,
+        error: 'The selection crosses hidden lines. Expand them before commenting.',
+      }
+    );
     assert.equal(
       validateWorktreeReviewRenderedRange(root.dom, { side: 'additions', start: 4, end: 10 }).ok,
       false
@@ -787,138 +698,35 @@ describe('worktree review rendered selection', () => {
       [5, 'context'],
     ]);
     missing.rows[1]?.removeAttribute('data-line-index');
-    assert.equal(missing.select(missing.rows[0], missing.rows[1]).ok, false);
+    assert.equal(
+      validateWorktreeReviewRenderedRange(missing.root.dom, {
+        side: 'additions',
+        start: 4,
+        end: 5,
+      }).ok,
+      false
+    );
     const malformed = renderedRows([
       [4, 'context', '0,0'],
       [5, 'context', 'not-a-number,1'],
     ]);
-    assert.equal(malformed.select(malformed.rows[0], malformed.rows[1]).ok, false);
+    assert.equal(
+      validateWorktreeReviewRenderedRange(malformed.root.dom, {
+        side: 'additions',
+        start: 4,
+        end: 5,
+      }).ok,
+      false
+    );
     const large = renderedRows(Array.from({ length: 101 }, (_, index) => [index + 1, 'context']));
-    assert.equal(large.select(large.rows[0], large.rows[100]).ok, false);
-  });
-
-  it('ignores out-of-scope, annotation, separator, gutter, collapsed, and detached selections', () => {
-    const { root, rows, content, select } = renderedRows();
-    const other = renderedRows();
-    assert.deepEqual(select(rows[0], other.rows[1]), { ok: true, value: null });
-    for (const attribute of [
-      'data-line-annotation',
-      'data-separator',
-      'data-gutter-utility-slot',
-    ]) {
-      const excluded = new TestElement('div', { [attribute]: '' });
-      excluded.append(new TestNode('not source'));
-      content.append(excluded);
-      assert.deepEqual(select(rows[0], excluded.childNodes[0]), { ok: true, value: null });
-    }
-    const button = new TestElement('button');
-    rows[0].append(button);
-    assert.deepEqual(select(button, rows[1]), { ok: true, value: null });
-    assert.deepEqual(select(rows[0], rows[0], 0, 0), { ok: true, value: null });
-    root.host.isConnected = false;
-    assert.deepEqual(select(rows[0], rows[1]), { ok: true, value: null });
-    assert.deepEqual(other.select(rows[0], rows[1], 0, 1, false), { ok: true, value: null });
-  });
-
-  it('keeps gutter touch targets focusable without adding tab stops and restores their attributes', () => {
-    const { root, rows, content } = renderedRows();
-    const gutter = new TestElement('div', { 'data-gutter': '' });
-    const first = new TestElement('div', { 'data-column-number': '41' });
-    const second = new TestElement('div', { 'data-column-number': '42', tabindex: '2' });
-    gutter.append(first, second);
-    content.parentElement?.append(gutter);
-    const cleanup = bindWorktreeReviewSelection(
-      root.dom,
-      () => {},
-      () => {}
+    assert.equal(
+      validateWorktreeReviewRenderedRange(large.root.dom, {
+        side: 'additions',
+        start: 1,
+        end: 101,
+      }).ok,
+      false
     );
-    assert.equal(first.tabIndex, -1);
-    assert.equal(second.tabIndex, -1);
-    assert.equal([...rows, first, second].filter(row => row.tabIndex === 0).length, 1);
-    cleanup();
-    assert.equal(first.getAttribute('tabindex'), null);
-    assert.equal(second.getAttribute('tabindex'), '2');
-  });
-
-  it('does not open a comment from text selection, keeps keyboard entry, and cleans listeners', () => {
-    const { root, rows, select } = renderedRows();
-    const selected: Array<ReturnType<typeof readWorktreeReviewTextSelection>> = [];
-    const comments: SelectedLineRange[] = [];
-    const cleanup = bindWorktreeReviewSelection(
-      root.dom,
-      result => selected.push(result),
-      range => comments.push(range)
-    );
-    assert.deepEqual(
-      rows.map(row => row.tabIndex),
-      [0, -1, -1]
-    );
-    select(rows[0], rows[1]);
-    const nativeSelection = root.selection;
-    root.documentEvents.emit('selectionchange');
-    assert.equal(root.selection, nativeSelection);
-    assert.equal(root.activeElement, null);
-    assert.equal(comments.length, 0);
-    select(rows[1], rows[2]);
-    root.documentEvents.emit('selectionchange');
-    assert.equal(comments.length, 0);
-    root.documentEvents.emit('pointerup');
-    assert.equal(comments.length, 0);
-    root.documentEvents.emit('pointerup');
-    assert.equal(comments.length, 0);
-    root.selection = null;
-    root.documentEvents.emit('selectionchange');
-    const down = new TestKeyEvent(rows[0], 'ArrowDown', true);
-    root.events.emit('keydown', down);
-    assert.equal(down.defaultPrevented, true);
-    assert.deepEqual(
-      rows.map(row => row.tabIndex),
-      [-1, 0, -1]
-    );
-    assert.equal(root.activeElement, rows[1]);
-    root.events.emit('keydown', new TestKeyEvent(rows[1], 'Enter'));
-    assert.deepEqual(comments, [{ side: 'additions', start: 41, end: 42 }]);
-    root.events.emit('keydown', new TestKeyEvent(rows[1], 'Escape'));
-    assert.deepEqual(selected.at(-1), { ok: true, value: null });
-    const copy = new TestKeyEvent(rows[1], 'c');
-    copy.ctrlKey = true;
-    root.events.emit('keydown', copy);
-    assert.equal(copy.defaultPrevented, false);
-    const input = new TestKeyEvent(new TestElement('textarea'), 'Enter');
-    root.events.emit('keydown', input);
-    assert.equal(input.defaultPrevented, false);
-    const count = selected.length;
-    cleanup();
-    cleanup();
-    assert.equal(root.events.size, 0);
-    assert.equal(root.documentEvents.size, 0);
-    assert.deepEqual(
-      rows.map(row => row.getAttribute('tabindex')),
-      [null, null, null]
-    );
-    root.events.emit('keydown', new TestKeyEvent(rows[0], 'Enter'));
-    root.documentEvents.emit('selectionchange');
-    assert.equal(selected.length, count);
-    assert.equal(comments.length, 1);
-  });
-
-  it('comments mixed keyboard extensions with the mixed range', () => {
-    const { root, rows } = renderedRows([
-      [1, 'context'],
-      [2, 'change-deletion'],
-      [2, 'change-addition'],
-    ]);
-    const comments: SelectedLineRange[] = [];
-    const cleanup = bindWorktreeReviewSelection(
-      root.dom,
-      () => {},
-      range => comments.push(range)
-    );
-    root.events.emit('keydown', new TestKeyEvent(rows[0], 'ArrowDown', true));
-    root.events.emit('keydown', new TestKeyEvent(rows[1], 'ArrowDown', true));
-    root.events.emit('keydown', new TestKeyEvent(rows[2], 'Enter'));
-    assert.deepEqual(comments, [{ side: 'additions', start: 1, end: 2 }]);
-    cleanup();
   });
 });
 

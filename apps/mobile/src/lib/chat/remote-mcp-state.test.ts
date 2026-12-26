@@ -82,12 +82,34 @@ describe('the pure helpers', () => {
   it('leaves a failed discovery failed and offers none of its tools', () => {
     const alpha = server({ id: 'alpha' });
     const discovered = new Map<string, RemoteMcpDiscovery>([
-      ['alpha', { ...discoveryOf('alpha', [tool('mcp_alpha_read')]), failed: true }],
+      ['alpha', { ...discoveryOf('alpha', [tool('mcp_alpha_read')]), outcome: 'failed' }],
     ]);
 
     expect(remoteServerToolsFor([alpha], discovered)).toEqual([]);
     expect(remoteServerStates([alpha], discovered)).toEqual([
       stateOf(alpha, { status: 'failed', toolCount: 0, retryable: true }),
+    ]);
+  });
+
+  it('offers no tools or views from a discovery that needs sign-in', () => {
+    const alpha = server({ id: 'alpha' });
+    const discovered = new Map<string, RemoteMcpDiscovery>([
+      [
+        'alpha',
+        {
+          ...discoveryOf('alpha', [
+            tool('mcp_alpha_read'),
+            viewTool('mcp_alpha_chart', 'chart', 'ui://alpha/chart.html'),
+          ]),
+          outcome: 'signIn',
+        },
+      ],
+    ]);
+
+    expect(remoteServerToolsFor([alpha], discovered)).toEqual([]);
+    expect(remoteServerViewsFor([alpha], discovered).size).toBe(0);
+    expect(remoteServerStates([alpha], discovered)).toEqual([
+      stateOf(alpha, { status: 'signIn', toolCount: 0, retryable: false }),
     ]);
   });
 

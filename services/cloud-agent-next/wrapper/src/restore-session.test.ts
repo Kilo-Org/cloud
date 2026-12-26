@@ -2243,7 +2243,7 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     expect(fs.existsSync(path.join(workspace, 'old-file.txt'))).toBe(false);
   });
 
-  function initConflictingMergeRepo(): { patch: string } {
+  function initConflictingMergeRepo(options: { attributes?: boolean } = {}): { patch: string } {
     const run = (args: string[]): string => {
       const result = Bun.spawnSync(['git', ...args], {
         cwd: workspace,
@@ -2259,7 +2259,9 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     run(['config', 'user.email', 'test@example.com']);
     run(['config', 'user.name', 'Test User']);
     fs.writeFileSync(path.join(workspace, 'target'), 'base\n');
-    fs.writeFileSync(path.join(workspace, '.gitattributes'), 'target merge=custom\n');
+    if (options.attributes !== false) {
+      fs.writeFileSync(path.join(workspace, '.gitattributes'), 'target merge=custom\n');
+    }
     run(['add', '.']);
     run(['commit', '-m', 'initial']);
     const base = run(['rev-parse', 'HEAD:target']);
@@ -2313,6 +2315,94 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
         PATH: process.env.PATH ?? '',
         HOME: home,
         XDG_CONFIG_HOME: path.join(home, '.config'),
+        KILO_SESSION_INGEST_URL: 'https://ingest.example.test',
+        KILOCODE_TOKEN: 'test-token',
+      },
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      downloaded: true,
+      imported: true,
+      diffs: { applied: 1, skipped: 0, total: 1 },
+    });
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(fs.readFileSync(path.join(workspace, 'target'), 'utf8')).toBe('restored\n');
+  });
+
+  it('ignores a merge driver in repository config when restoring a conflicting patch', async () => {
+    const { patch } = initConflictingMergeRepo();
+    const marker = path.join(tmpDir, 'repo-merge-driver-ran');
+    const config = Bun.spawnSync(
+      ['git', 'config', 'merge.custom.driver', `sh -c 'touch ${marker}'`],
+      { cwd: workspace, stdout: 'pipe', stderr: 'pipe' }
+    );
+    expect(config.exitCode).toBe(0);
+    mockFetchOk(conflictingSnapshot(patch));
+
+    const result = await restoreSession(SESSION_ID, workspace, undefined, {
+      env: {
+        PATH: process.env.PATH ?? '',
+        HOME: path.join(tmpDir, 'home'),
+        KILO_SESSION_INGEST_URL: 'https://ingest.example.test',
+        KILOCODE_TOKEN: 'test-token',
+      },
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      downloaded: true,
+      imported: true,
+      diffs: { applied: 1, skipped: 0, total: 1 },
+    });
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(fs.readFileSync(path.join(workspace, 'target'), 'utf8')).toBe('restored\n');
+  });
+
+  it('ignores a merge driver in repository info attributes when restoring a conflicting patch', async () => {
+    const { patch } = initConflictingMergeRepo({ attributes: false });
+    const marker = path.join(tmpDir, 'repo-info-merge-driver-ran');
+    const config = Bun.spawnSync(
+      ['git', 'config', 'merge.custom.driver', `sh -c 'touch ${marker}'`],
+      { cwd: workspace, stdout: 'pipe', stderr: 'pipe' }
+    );
+    expect(config.exitCode).toBe(0);
+    const infoDir = path.join(workspace, '.git', 'info');
+    fs.mkdirSync(infoDir, { recursive: true });
+    fs.writeFileSync(path.join(infoDir, 'attributes'), 'target merge=custom\n');
+    mockFetchOk(conflictingSnapshot(patch));
+
+    const result = await restoreSession(SESSION_ID, workspace, undefined, {
+      env: {
+        PATH: process.env.PATH ?? '',
+        HOME: path.join(tmpDir, 'home'),
+        KILO_SESSION_INGEST_URL: 'https://ingest.example.test',
+        KILOCODE_TOKEN: 'test-token',
+      },
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      downloaded: true,
+      imported: true,
+      diffs: { applied: 1, skipped: 0, total: 1 },
+    });
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(fs.readFileSync(path.join(workspace, 'target'), 'utf8')).toBe('restored\n');
+  });
+
+  it('ignores inherited GIT_CONFIG_PARAMETERS when restoring a conflicting patch', async () => {
+    const { patch } = initConflictingMergeRepo();
+    const marker = path.join(tmpDir, 'git-config-parameters-driver-ran');
+    const driver = path.join(tmpDir, 'git-config-parameters-driver');
+    fs.writeFileSync(driver, `#!/bin/sh\ntouch ${JSON.stringify(marker)}\n`, { mode: 0o755 });
+    mockFetchOk(conflictingSnapshot(patch));
+
+    const result = await restoreSession(SESSION_ID, workspace, undefined, {
+      env: {
+        PATH: process.env.PATH ?? '',
+        HOME: path.join(tmpDir, 'home'),
+        GIT_CONFIG_PARAMETERS: `'merge.custom.driver'='${driver}'`,
         KILO_SESSION_INGEST_URL: 'https://ingest.example.test',
         KILOCODE_TOKEN: 'test-token',
       },

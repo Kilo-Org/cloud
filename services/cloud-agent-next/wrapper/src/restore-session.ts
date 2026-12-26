@@ -28,8 +28,6 @@ const ISOLATED_GIT_ENV: NodeJS.ProcessEnv = {
 };
 
 const STRIPPED_GIT_ENV_KEYS = new Set([
-  'GIT_CONFIG',
-  'GIT_CONFIG_COUNT',
   'GIT_DIR',
   'GIT_WORK_TREE',
   'GIT_INDEX_FILE',
@@ -44,7 +42,9 @@ const STRIPPED_GIT_ENV_KEYS = new Set([
   'GIT_EDITOR',
   'GIT_SEQUENCE_EDITOR',
   'GIT_ASKPASS',
+  'GIT_ATTR_GLOBAL',
   'GIT_ATTR_SOURCE',
+  'GIT_ATTR_SYSTEM',
 ]);
 
 const ISOLATED_GIT_GLOBAL_ARGS = [
@@ -68,12 +68,238 @@ function isolatedGitEnv(env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {
   const result: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(source)) {
     if (value === undefined) continue;
-    if (key === 'GIT_CONFIG' || key === 'GIT_CONFIG_COUNT') continue;
-    if (key.startsWith('GIT_CONFIG_KEY_') || key.startsWith('GIT_CONFIG_VALUE_')) continue;
+    // GIT_CONFIG_PARAMETERS and every other GIT_CONFIG_* override would
+    // circumvent the isolated config files (including a repository-defined
+    // merge driver).
+    if (key === 'GIT_CONFIG' || key.startsWith('GIT_CONFIG_')) continue;
     if (STRIPPED_GIT_ENV_KEYS.has(key)) continue;
     result[key] = value;
   }
   return { ...result, ...ISOLATED_GIT_ENV };
+}
+
+// Repository-local configuration that is safe to keep for patch application and
+// index resets. Driver definitions (merge.*.driver, filter.*), command hooks,
+// and includes stay out of the shadow configuration so selecting them from
+// attributes cannot execute anything.
+const SAFE_LOCAL_GIT_CONFIG_KEYS = new Set([
+  'apply.ignorewhitespace',
+  'core.autocrlf',
+  'core.bare',
+  'core.eol',
+  'core.filemode',
+  'core.ignorecase',
+  'core.longpaths',
+  'core.precomposeunicode',
+  'core.protecthfs',
+  'core.protectntfs',
+  'core.quotepath',
+  'core.repositoryformatversion',
+  'core.safecrlf',
+  'core.sharedrepository',
+  'core.sparsecheckout',
+  'core.sparsecheckoutcone',
+  'core.symlinks',
+  'core.worktree',
+]);
+const SAFE_LOCAL_GIT_CONFIG_PREFIXES = ['extensions.'] as const;
+
+type RestoreGitContext = {
+  baseEnv: NodeJS.ProcessEnv;
+  workspaceEnvs: Map<string, Promise<NodeJS.ProcessEnv>>;
+  shadowDirs: string[];
+};
+
+function createRestoreGitContext(env: NodeJS.ProcessEnv | undefined): RestoreGitContext {
+  return { baseEnv: isolatedGitEnv(env), workspaceEnvs: new Map(), shadowDirs: [] };
+}
+
+function serializeGitConfigValue(value: string): string {
+  let escaped = '';
+  for (const char of value) {
+    if (char === '\\') escaped += '\\\\';
+    else if (char === '"') escaped += '\\"';
+    else if (char === '\n') escaped += '\\n';
+    else if (char === '\r') escaped += '\\r';
+    else if (char === '\t') escaped += '\\t';
+    else if (char === '\b') escaped += '\\b';
+    else escaped += char;
+  }
+  return `"${escaped}"`;
+}
+
+async function readSanitizedGitConfig(
+  context: RestoreGitContext,
+  configPath: string,
+  signal?: AbortSignal
+): Promise<string> {
+  if (!fs.existsSync(configPath)) return '';
+  const proc = Bun.spawn(['git', 'config', '--file', configPath, '--null', '--list'], {
+    stdin: 'ignore',
+    stdout: 'pipe',
+    stderr: 'ignore',
+    signal,
+    env: context.baseEnv,
+  });
+  const stdout = await new Response(proc.stdout).text();
+  const exitCode = await proc.exited;
+  signal?.throwIfAborted();
+  if (exitCode !== 0) return '';
+  let output = '';
+  for (const record of stdout.split('\0')) {
+    if (!record) continue;
+    const separator = record.indexOf('\n');
+    const key = separator === -1 ? record : record.slice(0, separator);
+    const value = separator === -1 ? '' : record.slice(separator + 1);
+    if (!SAFE_LOCAL_GIT_CONFIG_KEYS.has(key)) {
+      if (!SAFE_LOCAL_GIT_CONFIG_PREFIXES.some(prefix => key.startsWith(prefix))) continue;
+    }
+    const dot = key.indexOf('.');
+    if (dot <= 0 || dot === key.length - 1) continue;
+    const section = key.slice(0, dot);
+    const variable = key.slice(dot + 1);
+    if (!/^[a-z][a-z0-9-]*$/.test(section) || !/^[a-z][a-z0-9-]*$/.test(variable)) continue;
+    output += `[${section}]\n\t${variable} = ${serializeGitConfigValue(value)}\n`;
+  }
+  return output;
+}
+
+async function createShadowGitDir(
+  context: RestoreGitContext,
+  sourceDir: string,
+  options: { includeInfo: boolean; skipComm: boolean },
+  signal?: AbortSignal
+): Promise<string> {
+  // Same depth as the real git directory so relative paths such as
+  // core.worktree resolve to the same location.
+  const shadowDir = fs.mkdtempSync(
+    path.join(path.dirname(sourceDir), `${path.basename(sourceDir)}.kilo-restore-`)
+  );
+  context.shadowDirs.push(shadowDir);
+  try {
+    const skip = new Set(['config', 'config.worktree']);
+    if (options.includeInfo) skip.add('info');
+    if (options.skipComm) skip.add('commondir');
+    for (const entry of fs.readdirSync(sourceDir)) {
+      if (skip.has(entry)) continue;
+      const source = path.join(sourceDir, entry);
+      const target = path.join(shadowDir, entry);
+      // Git validates HEAD without following symlinks, so mirror its contents.
+      if (entry === 'HEAD') fs.copyFileSync(source, target);
+      else fs.symlinkSync(source, target);
+    }
+    const config = await readSanitizedGitConfig(context, path.join(sourceDir, 'config'), signal);
+    fs.writeFileSync(path.join(shadowDir, 'config'), config);
+    if (fs.existsSync(path.join(sourceDir, 'config.worktree'))) {
+      const worktreeConfig = await readSanitizedGitConfig(
+        context,
+        path.join(sourceDir, 'config.worktree'),
+        signal
+      );
+      fs.writeFileSync(path.join(shadowDir, 'config.worktree'), worktreeConfig);
+    }
+    if (options.includeInfo) {
+      const shadowInfoDir = path.join(shadowDir, 'info');
+      fs.mkdirSync(shadowInfoDir);
+      const sourceInfoDir = path.join(sourceDir, 'info');
+      let infoEntries: string[] = [];
+      try {
+        infoEntries = fs.readdirSync(sourceInfoDir);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      }
+      for (const entry of infoEntries) {
+        if (entry === 'attributes') continue;
+        fs.symlinkSync(path.join(sourceInfoDir, entry), path.join(shadowInfoDir, entry));
+      }
+    }
+  } catch (err) {
+    fs.rmSync(shadowDir, { recursive: true, force: true });
+    const index = context.shadowDirs.indexOf(shadowDir);
+    if (index >= 0) context.shadowDirs.splice(index, 1);
+    throw err;
+  }
+  return shadowDir;
+}
+
+/**
+ * Points git at shadow git directories whose configuration contains only safe
+ * repository settings and whose info directories omit attributes. Repository
+ * driver definitions in `.git/config`/`config.worktree` and `.git/info/attributes`
+ * therefore cannot run during patch application or index resets.
+ */
+async function prepareIsolatedGitWorkspace(
+  context: RestoreGitContext,
+  workspacePath: string,
+  signal?: AbortSignal
+): Promise<NodeJS.ProcessEnv> {
+  signal?.throwIfAborted();
+  const probe = Bun.spawn(
+    ['git', ...ISOLATED_GIT_GLOBAL_ARGS, 'rev-parse', '--absolute-git-dir', '--git-common-dir'],
+    {
+      cwd: workspacePath,
+      stdin: 'ignore',
+      stdout: 'pipe',
+      stderr: 'ignore',
+      signal,
+      env: context.baseEnv,
+    }
+  );
+  const stdout = await new Response(probe.stdout).text();
+  const exitCode = await probe.exited;
+  signal?.throwIfAborted();
+  if (exitCode !== 0) return context.baseEnv;
+  const [gitDirValue, commonDirValue] = stdout.split('\n').map(line => line.trim());
+  if (!gitDirValue || !commonDirValue) return context.baseEnv;
+  const gitDir = path.resolve(workspacePath, gitDirValue);
+  const commonDir = path.resolve(workspacePath, commonDirValue);
+  const indexFile = path.join(gitDir, 'index');
+  if (gitDir === commonDir) {
+    const shadowDir = await createShadowGitDir(
+      context,
+      commonDir,
+      { includeInfo: true, skipComm: false },
+      signal
+    );
+    return {
+      ...context.baseEnv,
+      GIT_DIR: shadowDir,
+      GIT_COMMON_DIR: shadowDir,
+      GIT_INDEX_FILE: indexFile,
+    };
+  }
+  const shadowCommonDir = await createShadowGitDir(
+    context,
+    commonDir,
+    { includeInfo: true, skipComm: false },
+    signal
+  );
+  const shadowGitDir = await createShadowGitDir(
+    context,
+    gitDir,
+    { includeInfo: false, skipComm: true },
+    signal
+  );
+  return {
+    ...context.baseEnv,
+    GIT_DIR: shadowGitDir,
+    GIT_COMMON_DIR: shadowCommonDir,
+    GIT_INDEX_FILE: indexFile,
+  };
+}
+
+function isolatedGitEnvForWorkspace(
+  context: RestoreGitContext,
+  workspacePath: string,
+  signal?: AbortSignal
+): Promise<NodeJS.ProcessEnv> {
+  const key = path.resolve(workspacePath);
+  let pending = context.workspaceEnvs.get(key);
+  if (!pending) {
+    pending = prepareIsolatedGitWorkspace(context, key, signal);
+    context.workspaceEnvs.set(key, pending);
+  }
+  return pending;
 }
 
 export type { RestoreDiffSkip, RestoreSkipReason };
@@ -981,10 +1207,11 @@ async function runGitApplyStreaming(
   workspacePath: string,
   chunks: Iterable<string>,
   extraArgs: string[],
-  signal?: AbortSignal,
-  env?: NodeJS.ProcessEnv
+  gitContext: RestoreGitContext,
+  signal?: AbortSignal
 ): Promise<{ exitCode: number; stderr: string }> {
   signal?.throwIfAborted();
+  const env = await isolatedGitEnvForWorkspace(gitContext, workspacePath, signal);
   const proc = Bun.spawn(
     ['git', ...ISOLATED_GIT_GLOBAL_ARGS, 'apply', ...extraArgs, '--whitespace=nowarn'],
     {
@@ -993,7 +1220,7 @@ async function runGitApplyStreaming(
       stdout: 'ignore',
       stderr: 'pipe',
       signal,
-      env: isolatedGitEnv(env),
+      env,
     }
   );
   const stderrPromise = new Response(proc.stderr).text().catch(() => '');
@@ -1035,10 +1262,10 @@ async function runGitApply(
   workspacePath: string,
   patch: string,
   extraArgs: string[],
-  signal?: AbortSignal,
-  env?: NodeJS.ProcessEnv
+  gitContext: RestoreGitContext,
+  signal?: AbortSignal
 ): Promise<{ exitCode: number; stderr: string }> {
-  return runGitApplyStreaming(workspacePath, [patch], extraArgs, signal, env);
+  return runGitApplyStreaming(workspacePath, [patch], extraArgs, gitContext, signal);
 }
 
 type PatchPathCheck = { ok: true } | { ok: false; reason: 'outside_workspace' | 'unparseable' };
@@ -1185,12 +1412,13 @@ function patchBodyReferencesPathHeader(patch: string): boolean {
 async function verifyPatchesTouchOnlyPaths(
   workspacePath: string,
   entries: ReadonlyArray<PatchVerificationEntry>,
-  signal?: AbortSignal,
-  env?: NodeJS.ProcessEnv
+  gitContext: RestoreGitContext,
+  signal?: AbortSignal
 ): Promise<PatchPathCheck> {
   if (entries.length === 0) return { ok: true };
   signal?.throwIfAborted();
   const allowedPaths = new Set(entries.map(entry => entry.relativeFile));
+  const env = await isolatedGitEnvForWorkspace(gitContext, workspacePath, signal);
   const proc = Bun.spawn(
     ['git', ...ISOLATED_GIT_GLOBAL_ARGS, 'apply', '--numstat', '-z', '--allow-empty'],
     {
@@ -1199,7 +1427,7 @@ async function verifyPatchesTouchOnlyPaths(
       stdout: 'pipe',
       stderr: 'pipe',
       signal,
-      env: isolatedGitEnv(env),
+      env,
     }
   );
   const stdoutPromise = new Response(proc.stdout).text().catch(() => null);
@@ -1472,8 +1700,8 @@ async function logGitPatchDiagnostics(
   workspacePath: string,
   patch: string,
   file: string,
-  signal?: AbortSignal,
-  env?: NodeJS.ProcessEnv
+  gitContext: RestoreGitContext,
+  signal?: AbortSignal
 ): Promise<void> {
   const checks: Array<{ mode: string; args: string[] }> = [
     { mode: 'stat', args: ['--stat'] },
@@ -1483,7 +1711,7 @@ async function logGitPatchDiagnostics(
   ];
 
   for (const check of checks) {
-    const result = await runGitApply(workspacePath, patch, check.args, signal, env);
+    const result = await runGitApply(workspacePath, patch, check.args, gitContext, signal);
     const stderr = result.stderr.replace(/\s+/g, ' ').slice(0, 512);
     log(
       `git patch diagnostic file=${file} mode=${check.mode} exitCode=${result.exitCode}${stderr ? ` stderr=${stderr}` : ''}`
@@ -1494,8 +1722,8 @@ async function logGitPatchDiagnostics(
 async function applyPatchBatch(
   workspacePath: string,
   diffs: SnapshotDiff[],
+  gitContext: RestoreGitContext,
   signal?: AbortSignal,
-  env?: NodeJS.ProcessEnv,
   preflightCache?: Map<SnapshotDiff, PatchPreflight>
 ): Promise<boolean> {
   if (diffs.length === 0) return false;
@@ -1522,8 +1750,8 @@ async function applyPatchBatch(
     const check = await verifyPatchesTouchOnlyPaths(
       workspacePath,
       entries.map(entry => ({ patch: entry.patch, relativeFile: entry.normalized.relativeFile })),
-      signal,
-      env
+      gitContext,
+      signal
     );
     if (!check.ok) {
       log(`skipping patch touching unexpected paths files=${diffs.length}`);
@@ -1545,7 +1773,7 @@ async function applyPatchBatch(
       }
     }
     try {
-      const result = await runGitApplyStreaming(workspacePath, patches(), [], signal, env);
+      const result = await runGitApplyStreaming(workspacePath, patches(), [], gitContext, signal);
       if (result.exitCode === 0) return true;
       log(
         `git apply batch failed files=${diffs.length} exitCode=${result.exitCode}${result.stderr ? ` stderr=${result.stderr}` : ''}`
@@ -1637,8 +1865,8 @@ function applyFallbackAfterPatchFailure(
 async function applyPatch(
   workspacePath: string,
   diff: SnapshotDiff,
+  gitContext: RestoreGitContext,
   signal?: AbortSignal,
-  env?: NodeJS.ProcessEnv,
   preflight?: PatchPreflight
 ): Promise<PatchApplyOutcome> {
   let normalized: Extract<NormalizedPatch, { ok: true }>;
@@ -1657,8 +1885,8 @@ async function applyPatch(
     check = await verifyPatchesTouchOnlyPaths(
       workspacePath,
       [{ patch: pending.patch, relativeFile: pending.relativeFile }],
-      signal,
-      env
+      gitContext,
+      signal
     );
   }
   if (!check.ok) {
@@ -1668,13 +1896,13 @@ async function applyPatch(
     }
     log(`git apply could not parse patch file=${diff.file}`);
     logPatchFailureMetadata(normalized.relativeFile, diff.patch ?? '', normalized.patch);
-    await logGitPatchDiagnostics(workspacePath, normalized.patch, diff.file, signal, env);
+    await logGitPatchDiagnostics(workspacePath, normalized.patch, diff.file, gitContext, signal);
     signal?.throwIfAborted();
     return applyFallbackAfterPatchFailure(workspacePath, diff);
   }
   const patch = normalized.patch;
   signal?.throwIfAborted();
-  const threeWay = await runGitApply(workspacePath, patch, ['--3way'], signal, env);
+  const threeWay = await runGitApply(workspacePath, patch, ['--3way'], gitContext, signal);
   signal?.throwIfAborted();
   if (threeWay.exitCode === 0) return { applied: true };
   log(
@@ -1683,12 +1911,13 @@ async function applyPatch(
 
   // A failed three-way apply can leave unmerged index entries. Reset the
   // index before trying fallbacks, while preserving restored working-tree files.
+  const resetEnv = await isolatedGitEnvForWorkspace(gitContext, workspacePath, signal);
   const reset = Bun.spawn(['git', ...ISOLATED_GIT_GLOBAL_ARGS, 'reset', '--quiet'], {
     cwd: workspacePath,
     stdout: 'ignore',
     stderr: 'pipe',
     signal,
-    env: isolatedGitEnv(env),
+    env: resetEnv,
   });
   const resetStderrPromise = new Response(reset.stderr).text();
   const resetExitCode = await reset.exited;
@@ -1702,9 +1931,9 @@ async function applyPatch(
   }
 
   logPatchFailureMetadata(normalized.relativeFile, diff.patch ?? '', patch);
-  await logGitPatchDiagnostics(workspacePath, patch, diff.file, signal, env);
+  await logGitPatchDiagnostics(workspacePath, patch, diff.file, gitContext, signal);
 
-  const plain = await runGitApply(workspacePath, patch, [], signal, env);
+  const plain = await runGitApply(workspacePath, patch, [], gitContext, signal);
   signal?.throwIfAborted();
   if (plain.exitCode === 0) {
     log(`git apply fallback succeeded file=${diff.file}`);
@@ -1855,6 +2084,7 @@ export async function restoreSession(
   const downloaded = !filePath;
   const importTimeoutMs = options.importTimeoutMs ?? KILO_IMPORT_TIMEOUT_MS;
   const env = options.env ?? process.env;
+  const gitContext = createRestoreGitContext(env);
   let phase: 'downloadMs' | 'importMs' | 'diffsMs' = 'downloadMs';
   let phaseStartedAt = performance.now();
   const recordPhase = () => {
@@ -2213,8 +2443,8 @@ export async function restoreSession(
         await applyPatchBatch(
           first.workspace,
           group.map(item => item.diff),
+          gitContext,
           options.signal,
-          env,
           batchPreflight
         )
       ) {
@@ -2233,8 +2463,8 @@ export async function restoreSession(
           const outcome = await applyPatch(
             workspace,
             diff,
+            gitContext,
             options.signal,
-            env,
             batchPreflight.get(diff)
           );
           if (outcome.applied) {
@@ -2307,6 +2537,13 @@ export async function restoreSession(
     return { ok: true, downloaded, imported: true, diffs };
   } finally {
     recordPhase();
+    for (const shadowDir of gitContext.shadowDirs) {
+      try {
+        fs.rmSync(shadowDir, { recursive: true, force: true });
+      } catch {
+        // best-effort cleanup
+      }
+    }
     if (tempDir) {
       fs.rmSync(tempDir, { recursive: true, force: true });
     } else {

@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import { Text } from '@/components/ui/text';
+import { selectSessionRowStatusKind } from '@/lib/session-row-status';
 import {
   isAttentionAcked,
   shouldShowNeedsInput,
@@ -80,11 +81,15 @@ export function SessionPreviewHeaderMeta({
   const statusKind = rowStatusKind ?? target.statusKind;
 
   // A finished session has no live state, so its card shows the cost alone,
-  // exactly like the row it was opened from. Needs input outranks liveness.
+  // exactly like the row it was opened from. Uses the same precedence as the
+  // visible eyebrow and spoken label: needs input > scheduled > live.
   let stateLabel: string | null = null;
-  if (needsInput) {
+  const status = selectSessionRowStatusKind({ needsInput, statusKind, live: target.live });
+  if (status === 'needsInput') {
     stateLabel = t('agents.sessionRow.needsInput');
-  } else if (target.live) {
+  } else if (status === 'scheduled') {
+    stateLabel = t('common.scheduled');
+  } else if (status === 'live') {
     stateLabel = t(statusKind === 'idle' ? 'common.idle' : 'common.working');
   }
   const cost = formatSessionTotalCost(

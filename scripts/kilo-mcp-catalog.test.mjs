@@ -1506,12 +1506,15 @@ function addStep(workflow, jobName, step) {
 function detectCatalog(change, damage = () => {}) {
   const step = readWorkflow().jobs[detectJobName].steps.find(item => item.id === 'catalog_changes');
   const repo = mkdtempSync(join(tmpdir(), 'catalog-detect-'));
-  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  // The developer's Git configuration (hooks, signing) and a caller's GIT_*
+  // variables must not reach the throwaway repository.
+  const { GIT_DIR: _dir, GIT_WORK_TREE: _tree, GIT_INDEX_FILE: _index, ...inherited } = process.env;
+  const env = { ...inherited, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', env }).trim();
   try {
     git('init', '-q');
     git('config', 'user.email', 'test@example.com');
     git('config', 'user.name', 'test');
-    git('config', 'commit.gpgsign', 'false');
     mkdirSync(join(repo, 'services/kilo-mcp'), { recursive: true });
     mkdirSync(join(repo, 'docs'), { recursive: true });
     writeFileSync(join(repo, 'services/kilo-mcp/moved.txt'), 'the same content on both sides\n');
@@ -1528,7 +1531,7 @@ function detectCatalog(change, damage = () => {}) {
     execFileSync('bash', ['-c', step.run], {
       cwd: repo,
       encoding: 'utf8',
-      env: { ...process.env, GITHUB_EVENT_NAME: 'push', BASE_SHA: base, GITHUB_OUTPUT: output },
+      env: { ...env, GITHUB_EVENT_NAME: 'push', BASE_SHA: base, GITHUB_OUTPUT: output },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     return /^catalog=(.*)$/m.exec(readFileSync(output, 'utf8'))?.[1];

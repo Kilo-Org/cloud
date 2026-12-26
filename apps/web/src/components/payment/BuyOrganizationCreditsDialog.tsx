@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '../ui/dialog';
 import { Card, CardContent, CardHeader, CardTitle } from '../ui/card';
-import CreditPurchaseOptions from './CreditPurchaseOptions';
+import CreditPurchaseOptions, { DEFAULT_ORG_AMOUNTS } from './CreditPurchaseOptions';
 import { OrganizationAutoTopUpToggle } from '@/components/organizations/OrganizationAutoTopUpToggle';
 import { RefreshCw } from 'lucide-react';
 
@@ -14,8 +14,6 @@ type BuyOrganizationCreditsDialogProps = {
   triggerClassName?: string;
   triggerVariant?: 'default' | 'secondary' | 'outline' | 'ghost' | 'link' | 'destructive';
 };
-
-const DEFAULT_ORG_AMOUNTS = [100, 500, 1000];
 
 export default function BuyOrganizationCreditsDialog({
   organizationId,

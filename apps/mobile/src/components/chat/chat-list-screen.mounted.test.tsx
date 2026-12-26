@@ -7,8 +7,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatListScreen } from '@/components/chat/chat-list-screen';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { i18n } from '@/i18n';
+import type * as ChatModelOptionsModule from '@/lib/chat/use-chat-model-options';
 import { renderWithProviders } from '@/test/render-with-providers';
 import { type StoredChatBackend } from '@/lib/chat/backend-store';
+import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 import { backendTargetId } from '@/lib/chat/backend-target';
 import { type BannerState } from '@/lib/offline-banner-state';
 
@@ -40,7 +42,9 @@ const state = vi.hoisted(() => ({
     id: string;
     name: string;
     isPreferred: boolean;
+    context_length?: number | null;
   }[],
+  gatewayOptions: [] as SessionModelOption[],
   connectivity: 'online' as BannerState,
   // The reset notice's own state, and the dismiss control the card calls.
   resetNotice: 'absent' as 'loading' | 'absent' | 'present',
@@ -129,6 +133,15 @@ vi.mock('@/components/chat/chat-row', () => ({ ChatRow: 'ChatRow' }));
 vi.mock('@/components/chat/beta-pill', () => ({ BetaPill: 'BetaPill' }));
 vi.mock('@/lib/chat/backend-store', () => ({ useChatBackends: () => state.backends }));
 vi.mock('@/lib/chat/local-models', () => ({ useLocalModels: () => [] }));
+vi.mock('@/lib/chat/use-chat-model-options', async importOriginal => {
+  const actual = await importOriginal<typeof ChatModelOptionsModule>();
+  return {
+    useChatModelOptions: (...args: Parameters<typeof actual.useChatModelOptions>) => {
+      state.gatewayOptions = [...args[0]];
+      return actual.useChatModelOptions(...args);
+    },
+  };
+});
 vi.mock('@/lib/chat/gguf-models', () => ({
   useGgufModelRecords: () => [],
   ggufModelOptions: () => [],
@@ -156,6 +169,7 @@ beforeEach(() => {
   state.catalogLoading = false;
   state.catalogFailed = false;
   state.models = [{ id: 'm1', name: 'One', isPreferred: true }];
+  state.gatewayOptions = [];
   state.connectivity = 'online';
   state.resetNotice = 'absent';
   state.newChat.mockResolvedValue('session-1');
@@ -325,6 +339,21 @@ describe('the list body names what it knows', () => {
     await pressFab(tree);
     expect(findFab(tree).props.accessibilityState).toEqual({ disabled: true, busy: true });
     expect(bodyNodes(tree, 'FlashList')[0]?.props.data).toBe(chats);
+  });
+});
+
+describe('gateway model option projection', () => {
+  it('projects catalog context_length to contextWindow without leaking the raw field', async () => {
+    state.models = [{ id: 'm1', name: 'One', isPreferred: true, context_length: 200_000 }];
+    await mount();
+
+    expect(state.gatewayOptions[0]).toMatchObject({
+      id: 'm1',
+      displayId: 'm1',
+      showGatewayMetadata: true,
+      contextWindow: 200_000,
+    });
+    expect(state.gatewayOptions[0]).not.toHaveProperty('context_length');
   });
 });
 

@@ -64,20 +64,19 @@ function makeDeps() {
 function makeRevokingDeps() {
   const tokens = new Map<
     string,
-    { userId: string; grantId: string; current: boolean; previous: boolean }
+    { userId: string; grantId: string; role: 'current' | 'previous' | 'superseded' }
   >();
   const store: RefreshReuseStore = {
     getRefreshToken: async hash => tokens.get(hash) ?? null,
     rememberRefreshToken: async (hash, parts, _expiresAt, presentedHash) => {
       for (const entry of tokens.values()) {
-        entry.current = false;
-        entry.previous = false;
+        entry.role = 'superseded';
       }
       if (presentedHash !== null) {
         const presented = tokens.get(presentedHash);
-        if (presented) presented.previous = true;
+        if (presented) presented.role = 'previous';
       }
-      tokens.set(hash, { ...parts, current: true, previous: false });
+      tokens.set(hash, { ...parts, role: 'current' });
     },
     forgetRefreshTokens: async ({ userId, grantId }) => {
       for (const [hash, entry] of tokens) {

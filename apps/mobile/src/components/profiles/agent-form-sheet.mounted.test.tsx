@@ -5,6 +5,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentFormSheet, type AgentSaveFailure } from '@/components/profiles/agent-form-sheet';
 import { type AgentSource, PERMISSION_TOOLS } from '@/components/profiles/profile-agents-model';
 import { i18n } from '@/i18n';
+import {
+  booleanHandler,
+  changeText,
+  findAll,
+  findField,
+  findOne,
+  layoutField,
+  pressSheetCancel as pressCancel,
+  pressSheetDone as pressDone,
+} from '@/test/mounted-tree.test-helpers';
 import { act, type ReactTestInstance, TestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 import { MAX_PROFILE_AGENTS } from '@/lib/agent-profile-forms';
@@ -92,37 +102,11 @@ function agentSource(overrides: Partial<AgentSource> = {}): AgentSource {
   };
 }
 
-function findAll(root: ReactTestInstance, type: string): ReactTestInstance[] {
-  return root.findAll(node => typeof node.type === 'string' && node.type === type);
-}
-
 /** The per-tool switches, one per entry in the tool list. */
 function toolSwitches(root: ReactTestInstance): ReactTestInstance[] {
   return findAll(root, 'Switch').filter(node =>
     PERMISSION_TOOLS.includes(node.props.accessibilityLabel as string)
   );
-}
-
-function findField(root: ReactTestInstance, label: string): ReactTestInstance {
-  const field = findAll(root, 'FormField').find(node => node.props.label === label);
-  if (!field) {
-    throw new Error(`field ${label} was not rendered`);
-  }
-  return field;
-}
-
-function findOne(root: ReactTestInstance, type: string): ReactTestInstance {
-  const node = findAll(root, type)[0];
-  if (!node) {
-    throw new Error(`${type} was not rendered`);
-  }
-  return node;
-}
-
-function changeText(root: ReactTestInstance, label: string, value: string): void {
-  act(() => {
-    (findField(root, label).props as { onChangeText: (v: string) => void }).onChangeText(value);
-  });
 }
 
 function pressVariant(root: ReactTestInstance, variant: string): void {
@@ -135,51 +119,6 @@ function pressVariant(root: ReactTestInstance, variant: string): void {
   act(() => {
     (pressable.props as { onPress: () => void }).onPress();
   });
-}
-
-function pressDone(root: ReactTestInstance): void {
-  act(() => {
-    (findOne(root, 'SheetHeader').props as { onDone: () => void }).onDone();
-  });
-}
-
-/** A host stub's layout prop, read from the renderer's untyped props. */
-type ContainerLayout = (event: { nativeEvent: { layout: { y: number } } }) => void;
-
-/** Register a field block's offset the way the scroll view reports it after layout. */
-function layoutField(root: ReactTestInstance, label: string, y: number): void {
-  const handler: unknown = findField(root, label).props.containerOnLayout;
-  if (typeof handler !== 'function') {
-    throw new TypeError(`field ${label} has no layout handler`);
-  }
-  // Checked to be a function above; the stub props carry no call signature.
-  const onLayout = handler as ContainerLayout;
-  act(() => {
-    onLayout({ nativeEvent: { layout: { y } } });
-  });
-}
-
-function pressCancel(root: ReactTestInstance): void {
-  const onCancel = voidHandler(findOne(root, 'SheetHeader').props.onCancel);
-  act(() => {
-    onCancel();
-  });
-}
-
-/** A host stub keeps the component's own props untyped; these suites call one handler each. */
-function voidHandler(value: unknown): () => void {
-  if (typeof value !== 'function') {
-    throw new TypeError('expected a handler prop');
-  }
-  return value as () => void;
-}
-
-/** The sheet's dismissal request answers whether it may close. */
-function booleanHandler(value: unknown): () => boolean {
-  if (typeof value !== 'function') {
-    throw new TypeError('expected a handler prop');
-  }
-  return value as () => boolean;
 }
 
 type ConfirmRequest = {

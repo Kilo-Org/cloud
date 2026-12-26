@@ -6,6 +6,12 @@ import { AgentFormSheet } from '@/components/profiles/agent-form-sheet';
 import { InstructionFormSheet } from '@/components/profiles/instruction-form-sheet';
 import { McpFormSheet } from '@/components/profiles/mcp-form-sheet';
 import { SkillFormSheet } from '@/components/profiles/skill-form-sheet';
+import {
+  booleanHandler,
+  changeText,
+  findOne,
+  pressSheetDone as pressDone,
+} from '@/test/mounted-tree.test-helpers';
 import { act, type ReactTestInstance } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 import { resetFormDraftsForTests } from '@/lib/form-draft';
@@ -67,61 +73,6 @@ vi.mock('@/components/ui/dialog', () => ({
 vi.mock('@/lib/hooks/use-available-models', () => ({
   useAvailableModels: () => ({ models: [], isLoading: false }),
 }));
-
-/** A host stub keeps the component's own props untyped; these suites call one handler each. */
-function voidHandler(value: unknown): () => void {
-  if (typeof value !== 'function') {
-    throw new TypeError('expected a handler prop');
-  }
-  return value as () => void;
-}
-
-/** The sheet's dismissal request answers whether it may close. */
-function booleanHandler(value: unknown): () => boolean {
-  if (typeof value !== 'function') {
-    throw new TypeError('expected a handler prop');
-  }
-  return value as () => boolean;
-}
-
-/** A field stub's onChangeText arrives untyped from the host element. */
-function textHandler(value: unknown): (text: string) => void {
-  if (typeof value !== 'function') {
-    throw new TypeError('expected a text handler');
-  }
-  return value as (text: string) => void;
-}
-
-function findAll(root: ReactTestInstance, type: string): ReactTestInstance[] {
-  return root.findAll(node => typeof node.type === 'string' && node.type === type);
-}
-
-function findOne(root: ReactTestInstance, type: string): ReactTestInstance {
-  const node = findAll(root, type)[0];
-  if (!node) {
-    throw new Error(`${type} was not rendered`);
-  }
-  return node;
-}
-
-function changeText(root: ReactTestInstance, label: string, value: string): void {
-  const field = findAll(root, 'FormField').find(node => node.props.label === label);
-  if (!field) {
-    throw new Error(`field ${label} was not rendered`);
-  }
-  const onChangeText = textHandler(field.props.onChangeText);
-  act(() => {
-    onChangeText(value);
-  });
-}
-
-/** Save through the header's done control. */
-function pressDone(root: ReactTestInstance): void {
-  const onDone = voidHandler(findOne(root, 'SheetHeader').props.onDone);
-  act(() => {
-    onDone();
-  });
-}
 
 /** The header's Done disabled state as the sheet renders it. */
 function doneDisabled(root: ReactTestInstance): boolean {

@@ -8,7 +8,7 @@
 import * as Sentry from '@sentry/react-native';
 import { createElement, useEffect } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import {
@@ -19,13 +19,19 @@ import {
   useSecurityDismissFailures,
 } from './use-security-dismiss-draft';
 import { flushDraft, resetDraftTimersForTests } from '@/lib/persist/drafts';
+import { setBreadcrumbSink, type TelemetryBreadcrumb } from '@/lib/telemetry/error-sink';
 import { TRIAL_ENDED_BILLING_COPY_KEY, TRIAL_ENDED_COPY_KEY } from '@/lib/trial-refusal-copy';
 
 // In-memory KV mirror, same shape as drafts.test.ts.
 const kvStore = new Map<string, { scope: string; k: string; v: string; updatedAt: number }>();
 let nextUpdatedAt = 1;
 
+function isMockStorageEnvironmentError(error: unknown): boolean {
+  return error instanceof Error && error.message.includes('SQLITE_FULL');
+}
+
 const kvMock = vi.hoisted(() => ({
+  isStorageEnvironmentError: vi.fn(isMockStorageEnvironmentError),
   getItem: vi.fn(async (_scope: string, _k: string): Promise<string | null> => null),
   setItem: vi.fn(async (_scope: string, _k: string, _v: string): Promise<void> => undefined),
   removeItem: vi.fn(async (_scope: string, _k: string): Promise<void> => undefined),
@@ -70,6 +76,10 @@ function seedStoredValue(scope: string, k: string, v: string): void {
   kvStore.set(storageKey(scope, k), { scope, k, v, updatedAt: nextUpdatedAt });
   nextUpdatedAt += 1;
 }
+
+afterEach(() => {
+  setBreadcrumbSink(null);
+});
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -835,6 +845,42 @@ describe('useSecurityDismissFailures refresh', () => {
       level: 'warning',
       tags: { 'error.subsystem': 'drafts', 'error.operation': 'read' },
     });
+    expect(latestFailures?.failures).toEqual(preserved);
+  });
+
+  it('demotes a storage environment rejection to a breadcrumb instead of Sentry', async () => {
+    const breadcrumbs: TelemetryBreadcrumb[] = [];
+    setBreadcrumbSink(breadcrumb => {
+      breadcrumbs.push(breadcrumb);
+    });
+    seedStoredValue(
+      'draft:u1',
+      'security-dismiss:personal:f1',
+      JSON.stringify({ reason: 'not_used', comment: '', lastError: 'boom', retryable: true })
+    );
+
+    const holder: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    act(() => {
+      holder.current = TestRenderer.create(createElement(ProbeFailures, { scope: 'personal' }));
+    });
+    await waitFor(() => latestFailures?.failures.length === 1);
+    const preserved = latestFailures?.failures;
+
+    kvMock.listEntries.mockRejectedValueOnce(new Error('SQLITE_FULL: database or disk is full'));
+    act(() => {
+      latestFailures?.refresh();
+    });
+    await waitFor(() => breadcrumbs.length > 0);
+
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+    expect(breadcrumbs).toEqual([
+      {
+        category: 'drafts',
+        level: 'warning',
+        message: 'draft storage skipped for device storage limit',
+        data: { operation: 'read' },
+      },
+    ]);
     expect(latestFailures?.failures).toEqual(preserved);
   });
 

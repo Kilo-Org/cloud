@@ -1,18 +1,25 @@
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery } from '@tanstack/react-query';
 import { type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import { formatGitUrlProject } from '@kilocode/app-shared/git-url-project';
+import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
 
 import { SessionPreviewTranscript } from '@/components/agents/session-preview-transcript';
 import { QueryError } from '@/components/query-error';
 import { type HeaderEyebrow, ScreenHeader } from '@/components/screen-header';
 import { eyebrowHeaderProps } from '@/components/ui/eyebrow-placeholder';
 import { i18n } from '@/i18n';
+import { SESSION_TRANSCRIPT_STALE_TIME_MS } from '@/lib/agent-session-cache';
 import { isolateBidiText } from '@/lib/bidi';
 import { formatDate } from '@/lib/format';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
+import {
+  hasRetentionBudget,
+  INFINITE_QUERY_MAX_PAGES,
+  withInfiniteRetention,
+} from '@/lib/query/infinite-retention';
 import {
   classifyReadFailureKind,
   readFailureKindIsRetryable,
@@ -30,6 +37,38 @@ import { parseTimestamp } from '@/lib/utils';
  * different link mounts a new screen (`key` on the route's element).
  */
 const SHARED_TRANSCRIPT_ID = 'shared-session';
+
+/** Messages per shared-transcript page. */
+const SHARED_TRANSCRIPT_PAGE_SIZE = 50;
+
+/** How long an unobserved shared transcript stays in the query cache. */
+const SHARED_TRANSCRIPT_GC_TIME_MS = 5 * 60_000;
+
+type SharedTranscriptPage = { messages: readonly StoredMessage[] };
+
+/**
+ * Flatten pages into one oldest-first transcript, dropping duplicate message
+ * ids. Pages arrive newest-first (page one holds the newest messages, and each
+ * page is chronological), so walking them backwards restores display order.
+ */
+function dedupeSharedTranscriptPages(
+  pages: readonly SharedTranscriptPage[] | undefined
+): StoredMessage[] {
+  if (!pages || pages.length === 0) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const messages: StoredMessage[] = [];
+  for (let index = pages.length - 1; index >= 0; index -= 1) {
+    for (const message of pages[index]?.messages ?? []) {
+      if (!seen.has(message.info.id)) {
+        seen.add(message.info.id);
+        messages.push(message);
+      }
+    }
+  }
+  return messages;
+}
 
 function sharedCreatedDate(createdAt: string | null | undefined): Date | null {
   if (!createdAt) {
@@ -77,20 +116,38 @@ function sharedStartDateLabel(date: Date): string {
 export function SharedSessionScreen({ shareToken }: Readonly<{ shareToken: string }>) {
   const { t } = useTranslation();
   const trpc = useTRPC();
-  const query = useQuery({
-    ...trpc.cliSessionsV2.getSharedSession.queryOptions({ share_token: shareToken }),
-    // A dead link is decided by the server; one retry absorbs a transient
-    // gateway failure without making a revoked link wait before it says so.
-    retry: 1,
-    // A paused first read leaves the skeleton on screen with no retry: the
-    // read neither answers nor fails while the online manager holds the device
-    // offline. It settles instead, and the reconnect refetch comes with it.
-    ...SETTLE_WHILE_OFFLINE,
-  });
+  const query = useInfiniteQuery(
+    withInfiniteRetention(
+      trpc.cliSessionsV2.getSharedSession.infiniteQueryOptions(
+        { share_token: shareToken, limit: SHARED_TRANSCRIPT_PAGE_SIZE },
+        {
+          staleTime: SESSION_TRANSCRIPT_STALE_TIME_MS,
+          gcTime: SHARED_TRANSCRIPT_GC_TIME_MS,
+          getNextPageParam: (lastPage, pages) =>
+            hasRetentionBudget(pages.length, INFINITE_QUERY_MAX_PAGES)
+              ? (lastPage.nextCursor ?? undefined)
+              : undefined,
+          // A dead link is decided by the server; one retry absorbs a transient
+          // gateway failure without making a revoked link wait before it says so.
+          retry: 1,
+          // A paused first read leaves the skeleton on screen with no retry: the
+          // read neither answers nor fails while the online manager holds the
+          // device offline. It settles instead, and the reconnect refetch comes
+          // with it.
+          ...SETTLE_WHILE_OFFLINE,
+        }
+      ),
+      INFINITE_QUERY_MAX_PAGES
+    )
+  );
   // Reactive: a connectivity commit re-picks the failure's variant.
   const committedConnectivity = useCommittedConnectivityStatus();
 
-  const metadata = query.data?.metadata;
+  const pages = query.data?.pages;
+  const firstPage = pages?.[0];
+  const metadata = firstPage?.metadata;
+  const transcriptUnavailable = firstPage?.transcriptUnavailable ?? false;
+  const messages = dedupeSharedTranscriptPages(pages);
   const ownerName = metadata?.ownerName ?? t('sharedSession.someone');
   const repoLabel = metadata?.gitUrl ? formatGitUrlProject(metadata.gitUrl) : null;
   const createdDate = sharedCreatedDate(metadata?.createdAt);
@@ -143,7 +200,7 @@ export function SharedSessionScreen({ shareToken }: Readonly<{ shareToken: strin
   }
 
   let body: ReactNode = null;
-  if (query.isError) {
+  if (query.isError && query.data === undefined) {
     // A dead link is terminal: NOT_FOUND is the expired/revoked/rotated-out
     // answer, so the screen offers no retry that cannot succeed.
     if (query.error.data?.code === 'NOT_FOUND') {
@@ -172,7 +229,7 @@ export function SharedSessionScreen({ shareToken }: Readonly<{ shareToken: strin
         />
       );
     }
-  } else if (query.data?.transcriptUnavailable) {
+  } else if (transcriptUnavailable) {
     // The link is live but its snapshot could not be read: not a dead link, so
     // this state keeps the retry the dead-link state omits.
     body = (
@@ -188,7 +245,7 @@ export function SharedSessionScreen({ shareToken }: Readonly<{ shareToken: strin
     body = (
       <SessionPreviewTranscript
         sessionId={SHARED_TRANSCRIPT_ID}
-        messages={query.data?.messages ?? []}
+        messages={messages}
         untrusted
         isLoading={query.isPending}
         isError={false}
@@ -197,6 +254,12 @@ export function SharedSessionScreen({ shareToken }: Readonly<{ shareToken: strin
         // The transcript is this screen's whole body, so an empty one centres
         // in the band the header leaves instead of hugging the header.
         emptyPlacement="center"
+        hasOlderMessages={query.hasNextPage}
+        isLoadingOlderMessages={query.isFetchingNextPage}
+        olderMessagesError={query.isFetchNextPageError ? { kind: 'retryable' } : null}
+        onLoadOlderMessages={() => {
+          void query.fetchNextPage();
+        }}
       />
     );
   }

@@ -1249,6 +1249,14 @@ const ShareSessionInputSchema = UnshareSessionInputSchema.extend(sessionShareOpt
  */
 const GetSharedSessionInputSchema = z.object({
   share_token: z.string().min(1).max(4096),
+  /**
+   * Cursor returned by a previous older-page read. The tRPC TanStack
+   * integration supplies the page param under `cursor`, so pagination needs no
+   * other key. Omitted keeps the full transcript answer.
+   */
+  cursor: z.string().min(1).max(4096).optional(),
+  /** Page size; clamped by the client to 1..200, default 50 when paginating. */
+  limit: z.number().int().optional(),
 });
 
 function addCreatedOnPlatformConditions(
@@ -4098,7 +4106,12 @@ export const cliSessionsV2Router = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(GetSharedSessionInputSchema)
     .query(async ({ input }) => {
-      const shared = await fetchSharedSession(input.share_token);
+      const shared = await fetchSharedSession(
+        input.share_token,
+        input.cursor === undefined && input.limit === undefined
+          ? undefined
+          : { cursor: input.cursor, limit: input.limit }
+      );
       if (!shared) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Shared session not found' });
       }

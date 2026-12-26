@@ -584,6 +584,14 @@
       }
     },
     {
+      // The shared-session viewer suite pins the header, failure faces, and
+      // paginated transcript boundary together over one test setup.
+      "files": ["src/components/shared-session/shared-session-screen.mounted.test.tsx"],
+      "rules": {
+        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // The admission and access-token overlap keeps its deferred-gate suite beside
       // the wire tests for the same actions.
       "files": ["src/lib/auth/passkey-management.test.ts"],

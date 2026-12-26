@@ -28,6 +28,9 @@ import {
   fetchSharedSessionMetadata,
   fetchSharedSessionSnapshot,
   fetchSharedSessionWithMetadata,
+  invalidateSharedSessionCache,
+  SHARED_SESSION_CACHE_MAX_ENTRIES,
+  SHARED_SESSION_CACHE_TTL_MS,
 } from './session-ingest-client';
 
 jest.mock('@sentry/nextjs', () => ({
@@ -1214,6 +1217,7 @@ describe('fetchSharedSession', () => {
   beforeEach(() => {
     mockFetch.mockReset();
     mockCaptureException.mockReset();
+    invalidateSharedSessionCache();
   });
 
   const metadata = {
@@ -1245,6 +1249,36 @@ describe('fetchSharedSession', () => {
     ],
   };
 
+  function transcriptMessages(count: number) {
+    return Array.from({ length: count }, (_, index) => ({
+      info: {
+        id: `msg_${index}`,
+        sessionID: 'ses_test',
+        role: 'user',
+        time: { created: 1_700_000_000_000 + index * 1000 },
+        agent: 'build',
+        model: { providerID: 'anthropic', modelID: 'claude' },
+      },
+      parts: [
+        {
+          id: `prt_${index}`,
+          sessionID: 'ses_test',
+          messageID: `msg_${index}`,
+          type: 'text',
+          text: `message ${index}`,
+        },
+      ],
+    }));
+  }
+
+  function mockSharedSessionResponse(messages: unknown[]) {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ metadata, snapshot: { info: {}, messages } }),
+    });
+  }
+
   it('returns the metadata and the renderable transcript from one request', async () => {
     mockFetch.mockResolvedValue({
       ok: true,
@@ -1271,6 +1305,9 @@ describe('fetchSharedSession', () => {
     });
     expect(shared?.transcriptUnavailable).toBe(false);
     expect(shared?.messages.map(message => message.info.id)).toEqual(['msg_1']);
+    // Calls without options stay on the full-transcript contract.
+    expect(shared?.nextCursor).toBeNull();
+    expect(shared?.hasMore).toBe(false);
   });
 
   it('replaces a private worktree directory everywhere in the public transcript', async () => {
@@ -1325,6 +1362,116 @@ describe('fetchSharedSession', () => {
     expect(shared?.metadata.ownerName).toBe('Sam');
     expect(shared?.messages).toEqual([]);
     expect(shared?.transcriptUnavailable).toBe(true);
+    expect(shared?.nextCursor).toBeNull();
+    expect(shared?.hasMore).toBe(false);
+  });
+
+  it('walks backwards through chronological pages from the cached transcript', async () => {
+    mockSharedSessionResponse(transcriptMessages(5));
+
+    const first = await fetchSharedSession('share.jwt.token', { limit: 2 });
+    expect(first?.messages.map(message => message.info.id)).toEqual(['msg_3', 'msg_4']);
+    expect(first?.nextCursor).toBe('msg_3');
+    expect(first?.hasMore).toBe(true);
+
+    const second = await fetchSharedSession('share.jwt.token', {
+      cursor: first?.nextCursor ?? undefined,
+      limit: 2,
+    });
+    expect(second?.messages.map(message => message.info.id)).toEqual(['msg_1', 'msg_2']);
+    expect(second?.nextCursor).toBe('msg_1');
+    expect(second?.hasMore).toBe(true);
+
+    const third = await fetchSharedSession('share.jwt.token', {
+      cursor: second?.nextCursor ?? undefined,
+      limit: 2,
+    });
+    expect(third?.messages.map(message => message.info.id)).toEqual(['msg_0']);
+    expect(third?.nextCursor).toBeNull();
+    expect(third?.hasMore).toBe(false);
+
+    // Page reads reuse the cached full transcript without mutating it.
+    const full = await fetchSharedSession('share.jwt.token');
+    expect(full?.messages.map(message => message.info.id)).toEqual([
+      'msg_0',
+      'msg_1',
+      'msg_2',
+      'msg_3',
+      'msg_4',
+    ]);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('clamps limit to the supported page bounds and defaults to 50 when paginating', async () => {
+    mockSharedSessionResponse(transcriptMessages(201));
+
+    const smallest = await fetchSharedSession('share.jwt.token', { limit: 0 });
+    expect(smallest?.messages.map(message => message.info.id)).toEqual(['msg_200']);
+    expect(smallest?.nextCursor).toBe('msg_200');
+
+    const largest = await fetchSharedSession('share.jwt.token', { limit: 10_000 });
+    expect(largest?.messages).toHaveLength(200);
+    expect(largest?.messages[0]?.info.id).toBe('msg_1');
+    expect(largest?.messages.at(-1)?.info.id).toBe('msg_200');
+    expect(largest?.nextCursor).toBe('msg_1');
+
+    const defaulted = await fetchSharedSession('share.jwt.token', { cursor: 'msg_200' });
+    expect(defaulted?.messages).toHaveLength(50);
+    expect(defaulted?.messages[0]?.info.id).toBe('msg_150');
+    expect(defaulted?.messages.at(-1)?.info.id).toBe('msg_199');
+  });
+
+  it('expires cached transcripts after the TTL', async () => {
+    let now = Date.now();
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      mockSharedSessionResponse(transcriptMessages(1));
+
+      await fetchSharedSession('share.jwt.token');
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+
+      now += SHARED_SESSION_CACHE_TTL_MS;
+      await fetchSharedSession('share.jwt.token');
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('invalidates a cached transcript by token or for the whole cache', async () => {
+    mockSharedSessionResponse(transcriptMessages(1));
+
+    await fetchSharedSession('share.jwt.token');
+    invalidateSharedSessionCache('share.jwt.token');
+    await fetchSharedSession('share.jwt.token');
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+
+    invalidateSharedSessionCache();
+    await fetchSharedSession('share.jwt.token');
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('evicts the least recently used transcript past the cache bound', async () => {
+    mockFetch.mockImplementation(() =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ metadata, snapshot: { info: {}, messages: [] } }),
+      })
+    );
+
+    for (let index = 0; index < SHARED_SESSION_CACHE_MAX_ENTRIES; index++) {
+      await fetchSharedSession(`share_${index}`);
+    }
+    // Refresh the first entry so the second becomes the least recently used.
+    await fetchSharedSession('share_0');
+    await fetchSharedSession('share_next');
+    expect(mockFetch).toHaveBeenCalledTimes(SHARED_SESSION_CACHE_MAX_ENTRIES + 1);
+
+    await fetchSharedSession('share_0');
+    expect(mockFetch).toHaveBeenCalledTimes(SHARED_SESSION_CACHE_MAX_ENTRIES + 1);
+    await fetchSharedSession('share_1');
+    expect(mockFetch).toHaveBeenCalledTimes(SHARED_SESSION_CACHE_MAX_ENTRIES + 2);
   });
 });
 

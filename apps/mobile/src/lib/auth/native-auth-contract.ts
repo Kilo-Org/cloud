@@ -58,7 +58,7 @@ export type PendingLinkOffer = {
 };
 
 /** What happened to the pending link a successful sign-in carried. */
-export type PendingLinkResult =
+type PendingLinkResult =
   | { status: 'linked'; provider: string }
   | { status: 'failed'; reason: PendingLinkFailureReason };
 
@@ -111,7 +111,7 @@ const deviceAuthCodeResponseSchema = z.object({
   expiresIn: z.number().positive().optional(),
 });
 
-export type DeviceAuthTokenResult =
+type DeviceAuthTokenResult =
   | {
       status: 'approved';
       token: string;
@@ -128,7 +128,7 @@ export type DeviceAuthTokenResult =
     }
   | { status: 'pending' | 'denied' | 'expired' };
 
-export type DeviceAuthCodeResult = {
+type DeviceAuthCodeResult = {
   userCode: string;
   deviceCode: string;
   verificationUrl: string;
@@ -221,7 +221,7 @@ export function parseAuthError(value: unknown):
   };
 }
 
-export type ChallengeEntry = { email: string; challengeId: string };
+type ChallengeEntry = { email: string; challengeId: string };
 
 export function buildChallengeEntry(
   parsed: NonNullable<ReturnType<typeof parseEmailCodeResponse>>,

@@ -26,7 +26,9 @@ import {
   userActionTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import {
+  buildExportHealthSql,
   classifyExportHealth,
+  hasLegacyGeneratorState,
   type ExportEmailStatus,
   type ExportHealthInput,
   type ExportStatus,
@@ -267,11 +269,12 @@ function healthInput(row: ExportRow): ExportHealthInput {
     currentOutboxSentAt: nullableIso(row.current_outbox_sent_at),
     currentOutboxAttemptCount: row.current_outbox_attempt_count,
     hasMultipartUpload: row.has_multipart_upload,
-    hasLegacyGeneratorState:
-      row.current_source !== null ||
-      row.has_source_cursor ||
-      row.next_part_number !== 1 ||
-      row.has_persisted_parts,
+    hasLegacyGeneratorState: hasLegacyGeneratorState({
+      currentSource: row.current_source,
+      hasSourceCursor: row.has_source_cursor,
+      nextPartNumber: row.next_part_number,
+      hasPersistedParts: row.has_persisted_parts,
+    }),
     hasR2Object: row.has_r2_object,
     expiresAt: nullableIso(row.expires_at),
     emailStatus: row.email_status,
@@ -316,38 +319,11 @@ function serialize(row: ExportRow, asOf: string) {
   };
 }
 
-const needsAttentionSql = sql`
-  (
-    e.status = 'failed'
-    OR (e.status IN (${activeStatusesSql}) AND o.id IS NULL)
-    OR (e.status IN ('processing', 'finalizing') AND e.lease_expires_at < now())
-    OR (e.status IN (${activeStatusesSql}) AND COALESCE(o.attempt_count, 0) > 0)
-    OR (e.status = 'ready' AND e.expires_at <= now() AND e.r2_object_key IS NOT NULL)
-    OR (
-      e.status = 'ready' AND e.expires_at > now()
-      AND (
-        e.email_status = 'failed'
-        OR (
-          e.email_attempt_count > 0
-          AND (
-            e.email_status = 'pending'
-            OR (e.email_status = 'sending' AND e.email_lease_expires_at < now())
-          )
-        )
-      )
-    )
-    OR (e.status NOT IN (${activeStatusesSql}) AND e.lease_token IS NOT NULL)
-    OR (e.status = 'queued' AND e.lease_token IS NOT NULL)
-    OR (e.status = 'processing' AND e.lease_token IS NULL)
-    OR (e.status = 'finalizing' AND e.lease_token IS NULL)
-    OR (e.current_source IS NOT NULL OR e.source_cursor IS NOT NULL OR e.next_part_number <> 1)
-    OR EXISTS (SELECT 1 FROM user_data_export_parts legacy_parts WHERE legacy_parts.export_id = e.id)
-  )
-`;
+const healthSql = buildExportHealthSql(sql`now()`);
 
 function listConditions(input: z.infer<typeof ListInputSchema>) {
   const conditions = [];
-  if (input.health === 'needs_attention') conditions.push(needsAttentionSql);
+  if (input.health === 'needs_attention') conditions.push(healthSql.needsAttention);
   if (input.health === 'active') conditions.push(sql`e.status IN (${activeStatusesSql})`);
   if (input.health === 'terminal') conditions.push(sql`e.status IN ('ready', 'failed', 'expired')`);
   if (input.status) conditions.push(sql`e.status = ${input.status}`);
@@ -423,38 +399,16 @@ export const adminUserDataExportsRouter = createTRPCRouter({
       oldest_pending_at: string | null;
     }>(sql`
       SELECT now() AS as_of,
-        count(*) FILTER (WHERE e.status IN (${activeStatusesSql}))::text AS active,
+        count(*) FILTER (WHERE ${healthSql.active})::text AS active,
         count(*) FILTER (WHERE e.status = 'ready')::text AS ready,
         count(*) FILTER (WHERE e.status = 'expired')::text AS expired,
-        count(*) FILTER (WHERE ${needsAttentionSql})::text AS needs_attention,
-        count(*) FILTER (
-          WHERE e.status IN ('processing', 'finalizing') AND e.lease_expires_at < now()
-        )::text AS stale_leases,
-        count(*) FILTER (
-          WHERE e.status IN (${activeStatusesSql})
-            AND o.sent_at IS NULL AND o.available_at <= now()
-        )::text AS pending_dispatches,
-        count(*) FILTER (WHERE e.status = 'failed')::text AS failed,
-        count(*) FILTER (
-          WHERE (e.status = 'failed' AND e.multipart_upload_id IS NOT NULL)
-            OR (e.status = 'ready' AND e.expires_at <= now() AND e.r2_object_key IS NOT NULL)
-        )::text AS cleanup_due,
-        count(*) FILTER (
-          WHERE e.status = 'ready' AND e.expires_at > now() AND (
-            e.email_status = 'failed'
-            OR (
-              e.email_attempt_count > 0
-              AND (
-                e.email_status = 'pending'
-                OR (e.email_status = 'sending' AND e.email_lease_expires_at < now())
-              )
-            )
-          )
-        )::text AS email_unhealthy,
-        min(o.available_at) FILTER (
-          WHERE e.status IN (${activeStatusesSql})
-            AND o.sent_at IS NULL AND o.available_at <= now()
-        ) AS oldest_pending_at
+        count(*) FILTER (WHERE ${healthSql.needsAttention})::text AS needs_attention,
+        count(*) FILTER (WHERE ${healthSql.staleLease})::text AS stale_leases,
+        count(*) FILTER (WHERE ${healthSql.pendingDispatch})::text AS pending_dispatches,
+        count(*) FILTER (WHERE ${healthSql.failed})::text AS failed,
+        count(*) FILTER (WHERE ${healthSql.cleanupDue})::text AS cleanup_due,
+        count(*) FILTER (WHERE ${healthSql.emailUnhealthy})::text AS email_unhealthy,
+        min(o.available_at) FILTER (WHERE ${healthSql.pendingDispatch}) AS oldest_pending_at
       FROM user_data_exports e
       LEFT JOIN user_data_export_outbox o
         ON o.export_id = e.id
@@ -565,14 +519,15 @@ export const adminUserDataExportsRouter = createTRPCRouter({
     if (row.has_worker_lease && !row.lease_expires_at)
       integrityWarnings.push('worker_lease_shape_invalid');
     if (
-      row.current_source !== null ||
-      row.has_source_cursor ||
-      row.next_part_number !== 1 ||
-      partCount > 0
+      hasLegacyGeneratorState({
+        currentSource: row.current_source,
+        hasSourceCursor: row.has_source_cursor,
+        nextPartNumber: row.next_part_number,
+        hasPersistedParts: row.has_persisted_parts,
+      })
     )
       integrityWarnings.push('retired_generator_state');
-    if (isActiveUserDataExportStatus(row.status) && !row.current_outbox_id)
-      integrityWarnings.push('current_outbox_missing');
+    if (serialized.health.dispatch === 'missing') integrityWarnings.push('current_outbox_missing');
 
     const active = isActiveUserDataExportStatus(row.status);
     const liveLease =

@@ -19,6 +19,7 @@ import {
   type TelemetryDescription,
   TelemetryDescriptionSchema,
 } from '@/lib/telemetry/error-sink';
+import { isRequestDeadlineError } from '@/lib/telemetry/abort-classification';
 import { isTransportFailure } from '@/lib/telemetry/network-errors';
 import { fingerprintMessage } from '@/lib/telemetry/sentry-scrub';
 
@@ -30,7 +31,6 @@ export type AppErrorContext = {
 };
 
 const TRPC_CLIENT_ERROR_NAME = 'TRPCClientError';
-const REQUEST_DEADLINE_ERROR_NAME = 'RequestDeadlineError';
 
 const NamedErrorSchema = z.looseObject({ name: z.string() });
 const StringValueSchema = z.string();
@@ -67,7 +67,7 @@ function isNetworkLayerError(error: unknown): boolean {
   if (isTransportFailure(error)) {
     return true;
   }
-  return hasErrorName(error, REQUEST_DEADLINE_ERROR_NAME);
+  return isRequestDeadlineError(error);
 }
 
 /**

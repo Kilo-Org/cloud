@@ -277,7 +277,13 @@ describe('getSecurityAgentAuditReport', () => {
           !/full outer join/i.test(statement)
       )
     ).toHaveLength(1);
-    expect(selects.filter(statement => /full outer join/i.test(statement))).toHaveLength(1);
+    const findingContextStatements = selects.filter(statement =>
+      /full outer join/i.test(statement)
+    );
+    expect(findingContextStatements).toHaveLength(1);
+    const findingContextSql = findingContextStatements[0] ?? '';
+    expect(findingContextSql.match(/=\s*ANY\(\$\d+::uuid\[\]\)/gi) ?? []).toHaveLength(2);
+    expect(findingContextSql.match(/=\s*ANY\(\$\d+::text\[\]\)/gi) ?? []).toHaveLength(1);
   }, 20_000);
 
   it('enforces the event budget at the limit and rejects one event over it', async () => {

@@ -41,13 +41,13 @@ import { IconButton } from '@/components/ui/icon-button';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
 import { getRevisionSnapshot } from '@/lib/session-attention';
+import { AGENTS_SESSIONS_HISTORY_HREF } from '@/lib/agents-sessions-route';
 import { holdSessionListTouch } from '@/lib/session-list-touch-gate';
 import { useEffectiveTabBarHeight } from '@/lib/tab-bar-clearance';
 import { type ActiveSession, useLiveAgentSessions } from '@/lib/hooks/use-agent-sessions';
 import { useSessionMutations } from '@/lib/hooks/use-session-mutations';
 
 import {
-  type Href,
   useFocusEffect,
   useLocalSearchParams,
   useNavigation,
@@ -242,7 +242,7 @@ export function AgentSessionListScreen({ tabHeader }: Readonly<AgentSessionListS
   // one destination keeps one name.
   const historyLabel = t('agents.sessionList.pastSessions');
   const openHistory = () => {
-    router.push('/(app)/(tabs)/(2_agents)/history' as Href);
+    router.push(AGENTS_SESSIONS_HISTORY_HREF);
   };
   const historyAction = (
     <IconButton

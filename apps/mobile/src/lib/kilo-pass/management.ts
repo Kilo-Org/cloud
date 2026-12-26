@@ -1,6 +1,10 @@
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
-import { isKiloPassSubscriptionEndedStatus } from '@kilocode/app-shared/commerce';
+import {
+  canCancelKiloPassSubscription,
+  canResumeCancelledKiloPassSubscription,
+  canResumePausedKiloPassSubscription,
+} from '@kilocode/app-shared/commerce';
 
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
 
@@ -30,19 +34,19 @@ export function selectKiloPassManagementAction(subscription: {
   status: string;
   cancelAtPeriodEnd: boolean;
 }): KiloPassManagementAction {
-  if (subscription.paymentProvider !== 'stripe') {
+  if (isStoreManagedPass(subscription)) {
     return 'none';
   }
-  if (isKiloPassSubscriptionEndedStatus(subscription.status)) {
-    return 'none';
-  }
-  if (subscription.status === 'paused') {
+  if (canResumePausedKiloPassSubscription(subscription)) {
     return 'resume-paused';
   }
-  if (subscription.cancelAtPeriodEnd) {
+  if (canResumeCancelledKiloPassSubscription(subscription)) {
     return 'resume-cancelled';
   }
-  return subscription.status === 'active' ? 'cancel' : 'none';
+  if (canCancelKiloPassSubscription(subscription)) {
+    return 'cancel';
+  }
+  return 'none';
 }
 
 /** Whether the pass was sold by a store rather than by kilo.ai's own checkout. */

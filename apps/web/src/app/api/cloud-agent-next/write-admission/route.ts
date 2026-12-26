@@ -9,11 +9,12 @@ import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bear
 import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
+import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
 import { meetsCloudAgentMinimumBalance } from '@kilocode/app-shared/cloud-agent';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 
 const admissionPayerFields = {
-  organizationId: z.uuid().toLowerCase().nullable(),
+  organizationId: canonicalOrganizationIdSchema.nullable(),
   requiresBalance: z.boolean(),
   modelId: z.string().min(1).max(255).optional(),
 };

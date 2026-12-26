@@ -1,5 +1,7 @@
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
+import { type CreditStorefront } from './storefront';
+
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
 
 /** The backend response for one storefront's credit-pack catalog. */
@@ -41,7 +43,7 @@ export type StoreCreditProduct = {
 
 export function getStoreCreditExpiryMessageKey(
   product: BackendStoreCreditProduct,
-  storefront: 'app_store' | 'play'
+  storefront: CreditStorefront
 ) {
   if (storefront === 'app_store') {
     return 'credits.appStoreExpiry';
@@ -75,7 +77,7 @@ export type StoreCreditExpiryCaption = {
  */
 export function getStoreCreditExpiryCaption(
   products: readonly BackendStoreCreditProduct[],
-  storefront: 'app_store' | 'play'
+  storefront: CreditStorefront
 ): StoreCreditExpiryCaption | undefined {
   const stated = products.map(product => getStoreCreditExpiryMessageKey(product, storefront));
   const [first] = stated;
@@ -95,7 +97,7 @@ export function joinStoreCreditProducts(params: {
   backendProducts: readonly BackendStoreCreditProduct[];
   storeProducts: readonly StoreCreditProductListing[];
   /** Which storefront the SKUs came from; the join key differs per store. */
-  storefront: 'app_store' | 'play';
+  storefront: CreditStorefront;
 }): StoreCreditProduct[] {
   const storeById = new Map(params.storeProducts.map(product => [product.id, product]));
   const joinKey = params.storefront === 'play' ? 'googleProductId' : 'appleProductId';

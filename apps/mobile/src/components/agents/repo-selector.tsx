@@ -13,7 +13,7 @@ import { isProviderPrPlatform } from '@/lib/pr-review/provider-pr-ref';
 import { repoPickerSlot, UNFENCED_ROUTE_KEY } from '@/lib/route-registry';
 import { cn } from '@/lib/utils';
 
-import { buildRepoSections, type RepoOption, toBridgeRepo } from './repo-sections';
+import { buildRepoSections, type RepoOption } from './repo-sections';
 
 type RepoSelectorProps = {
   value: string;
@@ -95,9 +95,7 @@ export function RepoSelector({
     if (effectivelyDisabled) {
       return;
     }
-    const bridgeRepositories = repositories.map(repo => toBridgeRepo(repo));
     repoPickerSlot.set(UNFENCED_ROUTE_KEY, {
-      repositories: bridgeRepositories,
       sections: buildRepoSections({ repositories, recents }),
       currentValue: value,
       organizationId,

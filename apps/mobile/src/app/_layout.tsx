@@ -7,11 +7,6 @@ import '@/lib/cloud-agent-runtime';
 // module's src/index.ts). Imported by path: the module is autolinked from
 // modules/ and intentionally absent from dependencies.
 import '../../modules/active-agents-live-update/src';
-// Registers the iOS Live Activity and widget sink with the glanceable
-// publisher. iOS-only by capability (WidgetKit/ActivityKit): metro.config.js
-// resolves this module to an empty module on Android so it stays out of
-// Android bundles.
-import '@/glanceable-ios/register';
 
 import { installE2EWebSocketLatency } from '@/lib/e2e-ws-latency';
 
@@ -48,7 +43,7 @@ import {
 } from '@/lib/navigation/login-redirect-latch';
 import { useRootNavigationReady } from '@/lib/navigation-ready';
 import { useTranslation } from 'react-i18next';
-import { View, type ViewInstance } from 'react-native';
+import { Platform, View, type ViewInstance } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 
 import { AnimatedSplashOverlay } from '@/components/animated-splash-overlay';
@@ -503,6 +498,9 @@ function RootLayoutNav({
       needsConsent,
       onConsentRoute,
       onConsentReviewRoute,
+      onLegalRoute,
+      languageReloadFailed,
+      restoreFailed,
     }),
     [
       hasSession,
@@ -517,6 +515,9 @@ function RootLayoutNav({
       needsConsent,
       onConsentRoute,
       onConsentReviewRoute,
+      onLegalRoute,
+      languageReloadFailed,
+      restoreFailed,
     ]
   );
   const accountBlocked = blockedAccountExplanation !== null;
@@ -557,16 +558,7 @@ function RootLayoutNav({
 
   // Memoized because the repair effect below keys on it: a plain call would
   // hand the effect a new object identity every render and re-run it each time.
-  const decision = useMemo(
-    () =>
-      resolveBootstrapDecision({
-        ...bootstrapGate,
-        onLegalRoute,
-        languageReloadFailed,
-        restoreFailed,
-      }),
-    [bootstrapGate, onLegalRoute, languageReloadFailed, restoreFailed]
-  );
+  const decision = useMemo(() => resolveBootstrapDecision(bootstrapGate), [bootstrapGate]);
 
   // The one-dispatch latch for the sign-out login redirect. The decision comes
   // from `useSegments()`, which only updates after the router commits, so a
@@ -1212,6 +1204,21 @@ function RootLayout() {
   // Share catalog readiness with native unlock without delaying the mounted tree.
   // A catalog failure still resolves readiness with the existing English fallback.
   const [languageReady, setLanguageReady] = useState(false);
+
+  // Registers the iOS Live Activity and widget sink with the glanceable
+  // publisher. Deferred to mount so the widget/Live Activity graph (SwiftUI
+  // layouts, copy baking, logo copy, activity adoption, subscriptions) stays
+  // off root layout module evaluation on iOS. iOS-only by capability
+  // (WidgetKit/ActivityKit): metro.config.js resolves this module to an empty
+  // module on Android so it stays out of Android bundles. Metro caches the
+  // module, so remounting RootLayout still evaluates its side effects once.
+  useEffect(() => {
+    if (Platform.OS !== 'ios') {
+      return;
+    }
+    // eslint-disable-next-line typescript-eslint/no-require-imports, typescript-eslint/no-var-requires, unicorn/prefer-module -- lazy platform sink registration after module evaluation
+    require('@/glanceable-ios/register');
+  }, []);
 
   // The warm half of a tap on one of the app's own search results: the native
   // wake-up re-reads the pending slot, so registering it with this tree is

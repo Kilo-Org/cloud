@@ -4,7 +4,6 @@ import { PlugZap, ShieldAlert } from '@/components/ui/icons';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
-import { toast } from 'sonner-native';
 
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { GitHubIcon } from '@/components/icons/github-icon';
@@ -16,6 +15,7 @@ import { PrReviewGateSurface } from '@/components/pr-review/pr-review-gate-surfa
 import { ProviderConnectGate } from '@/components/pr-review/pr-review-provider-connect-gate';
 import { QueryError } from '@/components/query-error';
 import { Text } from '@/components/ui/text';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { launchConnectGateBrowser } from '@/lib/pr-review/connect-gate-platform';
 import {
   PR_REVIEW_GATE_ICON_TILE_CLASS,
@@ -110,7 +110,7 @@ function GitHubConnectGate({
   const connect = useMutation(
     trpc.githubApps.connectUserAuthorization.mutationOptions({
       onError: error => {
-        toast.error(error.message);
+        announcingToast.error(error.message);
       },
     })
   );
@@ -130,7 +130,7 @@ function GitHubConnectGate({
       const result = await connect.mutateAsync();
       await launchConnectGateBrowser(result.authorizationUrl, {
         signal: controller.signal,
-        onOpenFailure: () => void toast.error(t('authErrors.couldNotOpenBrowser')),
+        onOpenFailure: () => void announcingToast.error(t('authErrors.couldNotOpenBrowser')),
         onReturn: () => {
           // Detached on purpose: the sheet closing is the user's edge, so the
           // CTA returns to idle as soon as it happens. A status read that stays

@@ -13,7 +13,7 @@ export function useAgentsBottomBands(
   tabBarHeight: number,
   showFab: boolean,
   keyboardOcclusion: number
-): { surfaceBand: number; rowsFrameBand: number } {
+): { surfaceBand: number; rowsFrameBand: number; listBand: number } {
   return useMemo(() => {
     const surfaceBand = keyboardOcclusion > 0 ? keyboardOcclusion : tabBarHeight;
     // The band the button's overlay covers from the screen bottom, `0` while the
@@ -23,7 +23,7 @@ export function useAgentsBottomBands(
     // The frame carries only the part of the total band the keyboard container
     // does not already cover: the container has moved the viewport's bottom
     // edge up by `keyboardOcclusion`.
-    return { surfaceBand, rowsFrameBand: Math.max(0, listBand - keyboardOcclusion) };
+    return { surfaceBand, rowsFrameBand: Math.max(0, listBand - keyboardOcclusion), listBand };
   }, [keyboardOcclusion, tabBarHeight, showFab]);
 }
 

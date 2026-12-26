@@ -30,10 +30,15 @@ function deadLetterQueueResponse(
   backlogs: Record<string, number> = {},
   unavailable: ReadonlySet<string> = new Set()
 ): Response | undefined {
-  if (url.includes(`/queues?name=${USAGE_NAME}&page=1`)) {
+  if (url.includes('/queues?per_page=100&page=1')) {
     return Response.json({
       success: true,
-      result: [{ queue_name: USAGE_NAME, queue_id: USAGE_ID }],
+      result: [
+        { queue_name: USAGE_NAME, queue_id: USAGE_ID },
+        ...[...DLQ_IDS.entries()]
+          .filter(([queueName]) => !unavailable.has(queueName))
+          .map(([queue_name, queue_id]) => ({ queue_name, queue_id })),
+      ],
       result_info: { total_pages: 1 },
     });
   }
@@ -41,17 +46,6 @@ function deadLetterQueueResponse(
     return Response.json({
       success: true,
       result: { backlog_count: 0, backlog_bytes: 0, oldest_message_timestamp_ms: 0 },
-    });
-  }
-  const lookup = /\/queues\?name=([^&]+)&page=1$/.exec(url);
-  if (lookup) {
-    const queueName = decodeURIComponent(lookup[1]);
-    if (!DEAD_LETTER_QUEUE_NAMES.includes(queueName)) return undefined;
-    if (unavailable.has(queueName)) return new Response(null, { status: 404 });
-    return Response.json({
-      success: true,
-      result: [{ queue_name: queueName, queue_id: DLQ_IDS.get(queueName) }],
-      result_info: { total_pages: 1 },
     });
   }
   const metricsMatch = /\/queues\/([a-f0-9]{32})\/metrics$/.exec(url);
@@ -160,6 +154,20 @@ describe('evaluateAlerts infrastructure isolation', () => {
       await expect(evaluateAlerts(env)).rejects.toThrow(
         `Alert evaluation failed with ${nativeUnavailable ? 3 : 2} error(s)`
       );
+
+      const inventoryCalls = fetchFn.mock.calls.filter(([input]) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        return url.includes('/queues?per_page=100&');
+      });
+      expect(inventoryCalls).toHaveLength(1);
+      expect(
+        fetchFn.mock.calls.some(([input]) => {
+          const url =
+            typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+          return url.includes('/queues?name=');
+        })
+      ).toBe(false);
 
       expect(slackMessages).toHaveLength(nativeUnavailable ? 1 : 2);
       expect(JSON.stringify(slackMessages)).toContain('Queue Backlog Alert');

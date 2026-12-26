@@ -221,6 +221,20 @@ export async function applyViewedFilesToggle(
   }
 }
 
+/** Count the listed files that are currently marked viewed. */
+export function countViewedFiles(
+  files: readonly { readonly path: string }[],
+  isViewed: (path: string) => boolean
+): number {
+  let count = 0;
+  for (const file of files) {
+    if (isViewed(file.path)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 /** For tests: drop every entry so a swapped fake store gets a fresh read. */
 export function resetViewedFilesStoreForTests(): void {
   entries.clear();

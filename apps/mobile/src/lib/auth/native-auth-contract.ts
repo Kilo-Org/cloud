@@ -12,15 +12,6 @@ import {
 export { ADMISSION_RECOVERY_UNKNOWN_KEY };
 export type { AdmissionRecoveryHint, PendingLinkFailureReason };
 
-const tokenResponseSchema = z.object({ token: z.string().min(1) });
-const tokenPairSchema = z.object({
-  token: z.string().min(1),
-  refreshToken: z.string().min(1).optional(),
-  expiresIn: z.number().positive().optional(),
-  created: z.boolean().optional(),
-  // Parsed on its own below: a malformed link result must not refuse the sign-in.
-  pendingLink: z.unknown().optional(),
-});
 const emailCodeResponseSchema = z.object({
   success: z.literal(true),
   challengeId: z.uuid().optional(),
@@ -96,34 +87,10 @@ export function parsePendingLinkResult(value: unknown): PendingLinkResult | unde
   return { status: 'failed', reason: parsePendingLinkFailureReason(parsed.reason) };
 }
 
-type TokenPairExtras = { created?: boolean; pendingLink?: PendingLinkResult };
-
-export type TokenPair =
-  | ({ token: string; refreshToken: string; expiresIn: number } & TokenPairExtras)
-  | ({ token: string; refreshToken?: undefined; expiresIn?: undefined } & TokenPairExtras);
-
 /** `{ pendingLink }` when present, so callers spread it without adding an undefined key. */
 function pendingLinkField(value: unknown): { pendingLink?: PendingLinkResult } {
   const pendingLink = parsePendingLinkResult(value);
   return pendingLink ? { pendingLink } : {};
-}
-
-export function parseTokenResponse(value: unknown): { token: string } | null {
-  const result = tokenResponseSchema.safeParse(value);
-  return result.success ? result.data : null;
-}
-
-export function parseTokenPair(value: unknown): TokenPair | null {
-  const result = tokenPairSchema.safeParse(value);
-  if (!result.success) {
-    return null;
-  }
-  const { token, refreshToken, expiresIn, created } = result.data;
-  const extras = pendingLinkField(result.data.pendingLink);
-  if (refreshToken && expiresIn) {
-    return { token, refreshToken, expiresIn, created, ...extras };
-  }
-  return { token, created, ...extras };
 }
 
 const deviceAuthTokenStatusSchema = z.enum(['pending', 'approved', 'denied', 'expired']);

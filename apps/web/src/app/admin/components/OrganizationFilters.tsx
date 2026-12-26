@@ -207,6 +207,7 @@ export function OrganizationFilters({
                 <Badge variant="secondary" className="text-xs">
                   Status: {stripeStatusLabel ?? stripeStatus}
                   <button
+                    aria-label="Clear status filter"
                     onClick={() => onStripeStatusChange('')}
                     className="hover:bg-secondary-foreground/20 ml-1 rounded-full p-0.5"
                   >
@@ -218,6 +219,7 @@ export function OrganizationFilters({
                 <Badge variant="secondary" className="text-xs">
                   Plan: {getOrganizationPlanLabel(plan)}
                   <button
+                    aria-label="Clear plan filter"
                     onClick={() => onPlanChange('')}
                     className="hover:bg-secondary-foreground/20 ml-1 rounded-full p-0.5"
                   >
@@ -229,6 +231,7 @@ export function OrganizationFilters({
                 <Badge variant="secondary" className="text-xs">
                   Includes deleted
                   <button
+                    aria-label="Remove includes deleted filter"
                     onClick={() => onIncludeDeletedChange(false)}
                     className="hover:bg-secondary-foreground/20 ml-1 rounded-full p-0.5"
                   >
@@ -240,6 +243,7 @@ export function OrganizationFilters({
                 <Badge variant="secondary" className="text-xs">
                   Trial active
                   <button
+                    aria-label="Remove trial active filter"
                     onClick={() => onTrialEndingInFutureChange(false)}
                     className="hover:bg-secondary-foreground/20 ml-1 rounded-full p-0.5"
                   >
@@ -251,6 +255,7 @@ export function OrganizationFilters({
                 <Badge variant="secondary" className="text-xs">
                   Usage &gt; 0
                   <button
+                    aria-label="Remove usage filter"
                     onClick={() => onHasUsageChange(false)}
                     className="hover:bg-secondary-foreground/20 ml-1 rounded-full p-0.5"
                   >
@@ -262,6 +267,7 @@ export function OrganizationFilters({
                 <Badge variant="secondary" className="text-xs">
                   Users &gt; 1
                   <button
+                    aria-label="Remove multiple users filter"
                     onClick={() => onHasMultipleUsersChange(false)}
                     className="hover:bg-secondary-foreground/20 ml-1 rounded-full p-0.5"
                   >

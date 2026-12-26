@@ -128,11 +128,7 @@ export function AgentSessionListScreen({ tabHeader }: Readonly<AgentSessionListS
   // up. Both read the same value in the same render, so the reserved band
   // cannot fall a commit behind the pad.
   const keyboardLift = useKeyboardLiftPad(keyboard.occlusion);
-  const { surfaceBand, rowsFrameBand } = useAgentsBottomBands(
-    tabBarHeight,
-    showFab,
-    keyboardLift.pad
-  );
+  const { rowsFrameBand, listBand } = useAgentsBottomBands(tabBarHeight, showFab, keyboardLift.pad);
   const [showFilterModal, setShowFilterModal] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const showSearch = searchOpen || query.searchQuery.length > 0;
@@ -313,14 +309,10 @@ export function AgentSessionListScreen({ tabHeader }: Readonly<AgentSessionListS
     };
   }, [showFab, tabBarHeight, left, right]);
 
-  // The rows list's total band, mirroring `useAgentsBottomBands`'s `listBand`
-  // (the hook keeps that value private): while the FAB is admitted its overlay
-  // band joins the surface band, otherwise the surface band stands alone. The
-  // keyboard container's padding is exactly what `rowsFrameBand` falls short of
-  // the total, so `rowsFrameBand < rowsListBand` holds exactly while the IME is
-  // up.
-  const rowsListBand = Math.max(surfaceBand, showFab ? tabBarHeight + FAB_SIZE + FAB_MARGIN : 0);
-  const keyboardUp = rowsFrameBand < rowsListBand;
+  // The keyboard container's padding is exactly what `rowsFrameBand` falls
+  // short of the rows list's total band (`listBand`), so
+  // `rowsFrameBand < listBand` holds exactly while the IME is up.
+  const keyboardUp = rowsFrameBand < listBand;
 
   // The rows list's frame and content insets. While the keyboard is down the
   // screen's own split owns them: the frame ends at the tab bar (no bare band)

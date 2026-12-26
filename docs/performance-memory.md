@@ -1,5 +1,14 @@
 # Performance Memory
 
+## Markdown diagram renderer deferred loading
+
+- Area: `apps/mobile/src/components/agents/markdown-text.tsx`
+- Interaction: opening the agent chat transcript and rendering ordinary or streaming markdown versus a closed Mermaid fence.
+- Change: load `MarkdownMermaid` lazily only when a closed Mermaid fence renders, with a local Suspense boundary that reserves the existing 48-point diagram card. Absent or open fences never import the diagram module; host preparation and rendering failures still fall back to the source code fence.
+- Measurement method: a static Babel import map over `apps/mobile/src` resolved static relative and `@/` imports, excluded type-only and dynamic imports, and compared the eager graph from `markdown-text.tsx` with and without the `markdown-mermaid` edge. It also checked whether deferred modules were imported from elsewhere in app source, including the MCP app card's `react-native-webview` import. A headless module-initialization heap probe ran three isolated Vitest samples per revision in the same mobile project configuration, with shared dependencies preloaded and native modules stubbed; no simulator or emulator was available for device sampling.
+- Evidence: the exclusively deferred first-party JS/TS source modules are `markdown-mermaid.tsx` (15,545 B), `markdown-mermaid-host.ts` (3,400 B), `mermaid-pie-theme.ts` (2,749 B), and `mermaid-pie-fills.ts` (5,329 B), totaling 27,023 B (about 27.0 KB) of source. The 2,748,992 B vendored Mermaid script remains a separate asset and is not counted as removed from the release bundle. `react-native-webview` is still imported by `mcp-app-card.tsx`, so it is not exclusively deferred; `expo-file-system`, `zod`, React, and React Native also remain outside the exclusively deferred set. Those are source bytes, not a minified or device bundle measurement. The headless heap probe measured baseline samples of 0.466 MB, 0.666 MB, and 0.644 MB (median 0.644 MB) and candidate samples of -0.234 MB, -0.013 MB, and -0.057 MB (median -0.057 MB). The median difference was 0.701 MB with observed ranges of 0.201 MB and 0.222 MB. The predeclared user-noticeable floor was 1 MB, so the difference did not exceed the floor and no runtime improvement is claimed.
+- Regression guard: `markdown-text.lazy.test.tsx` verifies the diagram module stays uninitialized for plain markdown and an open streaming Mermaid fence, and that a closing streamed fence keeps the transcript mounted under the 48-point diagram placeholder until the module loads and draws the diagram. Existing `markdown-text.test.tsx` and mounted Mermaid suites cover fence ordering, source, and fallback behavior. Committed tests use deterministic initialization and render checks rather than wall-clock thresholds.
+
 ## Request logs Project ID filter input
 
 - Area: `apps/web/src/components/organizations/request-logs/RequestLogsPage.tsx`

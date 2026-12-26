@@ -6,7 +6,7 @@ export type { ReviewEvent } from '@kilocode/app-shared/pr-review';
 
 type RouterInputs = inferRouterInputs<MobileRouter>;
 export type SubmitReviewInput = RouterInputs['githubPrReview']['submitReview'];
-export type SubmitReviewComment = NonNullable<SubmitReviewInput['comments']>[number];
+type SubmitReviewComment = NonNullable<SubmitReviewInput['comments']>[number];
 
 /**
  * GitHub rejects REQUEST_CHANGES and COMMENT reviews that carry neither a

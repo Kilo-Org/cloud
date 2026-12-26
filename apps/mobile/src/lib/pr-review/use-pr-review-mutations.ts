@@ -58,11 +58,8 @@ import {
 } from '@/lib/pr-review/provider-write-identity';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import {
-  buildProviderSubmitInput,
-  formatPendingCommentBody,
   type ProviderCommentAnchor,
   type ProviderSubmitReviewComment,
-  type SubmitReviewComment,
   type SubmitReviewInput,
 } from '@/lib/pr-review/build-submit-review-input';
 import {
@@ -70,9 +67,6 @@ import {
   mapPrOperationError,
   prOperationToastMessage,
 } from '@/lib/pr-review/merge/pr-operation-ledger';
-
-export { buildProviderSubmitInput, formatPendingCommentBody };
-export type { SubmitReviewComment, SubmitReviewInput };
 
 /** Any ref the review write hooks accept: the legacy triple or a provider ref. */
 export type ReviewWriteRef = ProviderPrRef | ProviderPrTriple;

@@ -751,6 +751,7 @@ export class GitHubAppCredentialLifecycle {
 
     let responseBody: unknown;
     try {
+      // oxlint-disable-next-line bounded-response/no-unbounded-response-body -- Pre-existing OAuth refresh read tracked for migration to readBoundedJsonBody.
       responseBody = await response.json();
     } catch {
       return { status: 'transient_failure' };

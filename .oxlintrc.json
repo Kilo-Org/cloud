@@ -196,9 +196,9 @@
     },
     {
       // Upstream HTTP response bodies must be read through bounded stream helpers
-      // rather than unbounded .text(), .json(), .arrayBuffer(), .bytes(), or .blob().
-      // The two OAuth refresh reads below predate this rule and are tracked for
-      // migration to readBoundedJsonBody.
+      // rather than unbounded .text(), .json(), .arrayBuffer(), .bytes(), .blob(),
+      // or .formData(). The two OAuth refresh reads predate this rule and carry
+      // targeted disables tracked for migration to readBoundedJsonBody.
       "files": ["services/git-token-service/src/**/*.ts"],
       "excludeFiles": [
         "**/*.test.ts",
@@ -207,9 +207,7 @@
         "**/test/**/*.ts",
         "**/tests/**/*.ts",
         "**/fixtures/**/*.ts",
-        "**/*-fixture.ts",
-        "services/git-token-service/src/bitbucket-authorization-service.ts",
-        "services/git-token-service/src/github-app-credential-lifecycle.ts"
+        "**/*-fixture.ts"
       ],
       "rules": {
         "bounded-response/no-unbounded-response-body": "error"

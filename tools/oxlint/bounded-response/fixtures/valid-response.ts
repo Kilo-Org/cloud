@@ -17,19 +17,31 @@ async function incomingRequestReads(request: Request, c: { req: Request }): Prom
   await request.json();
   await request.text();
   await request.arrayBuffer();
+  await request.formData();
   await c.req.json();
   await c.req.text();
 }
 
 async function unrelatedObjects(): Promise<void> {
-  const local = { json: async () => ({}), text: async () => '' };
+  const local = {
+    json: async () => ({}),
+    text: async () => '',
+    formData: async () => new FormData(),
+  };
   await local.json();
   await local.text();
+  await local.formData();
   const req = new Request('https://request.example');
   await req.json();
   await Response.json({ ok: true });
   const constructed = new Response('{}');
   await constructed.json();
+}
+
+declare const castToUnrelated: unknown;
+
+async function castToUnrelatedType(): Promise<void> {
+  await (castToUnrelated as { text(): Promise<string> }).text();
 }
 
 async function nonBodyMethods(): Promise<void> {

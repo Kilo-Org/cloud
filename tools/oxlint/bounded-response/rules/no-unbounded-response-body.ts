@@ -1,7 +1,14 @@
 import { defineRule } from '@oxlint/plugins';
 import type { ESTree, Scope, SourceCode, Variable } from '@oxlint/plugins';
 
-const UNBOUNDED_BODY_METHODS = new Set(['text', 'json', 'arrayBuffer', 'bytes', 'blob']);
+const UNBOUNDED_BODY_METHODS = new Set([
+  'text',
+  'json',
+  'arrayBuffer',
+  'bytes',
+  'blob',
+  'formData',
+]);
 
 type FunctionNode =
   | ESTree.FunctionDeclaration
@@ -106,6 +113,32 @@ function identifierHasResponseAnnotation(identifier: ESTree.Node | null | undefi
   return typeReferenceIsResponse(typeAnnotation?.typeAnnotation);
 }
 
+function hasResponseTypeAssertion(expression: ESTree.Expression): boolean {
+  let current = expression;
+  for (;;) {
+    switch (current.type) {
+      case 'ParenthesizedExpression':
+      case 'ChainExpression':
+      case 'TSNonNullExpression':
+      case 'TSSatisfiesExpression':
+        current = (current as { readonly expression: ESTree.Expression }).expression;
+        continue;
+      case 'TSAsExpression':
+      case 'TSTypeAssertion': {
+        const assertion = current as unknown as {
+          readonly expression: ESTree.Expression;
+          readonly typeAnnotation?: ESTree.Node;
+        };
+        if (typeReferenceIsResponse(assertion.typeAnnotation)) return true;
+        current = assertion.expression;
+        continue;
+      }
+      default:
+        return false;
+    }
+  }
+}
+
 function isStaticResponseObject(expression: ESTree.Expression): boolean {
   const target = unwrap(expression);
   if (target.type === 'Identifier') return target.name === 'Response';
@@ -187,6 +220,7 @@ function isResponseExpression(
   seen: Set<Variable>,
   seenNodes: Set<ESTree.Node>
 ): boolean {
+  if (hasResponseTypeAssertion(expression)) return true;
   const target = unwrap(expression);
   if (seenNodes.has(target)) return false;
   seenNodes.add(target);
@@ -209,6 +243,8 @@ function isResponseExpression(
         last !== undefined && isResponseExpression(sourceCode, last, assignments, seen, seenNodes)
       );
     }
+    case 'AssignmentExpression':
+      return isResponseExpression(sourceCode, target.right, assignments, seen, seenNodes);
     case 'CallExpression': {
       const callee = unwrap(target.callee);
       if (isFetchCall(callee)) return true;
@@ -220,9 +256,6 @@ function isResponseExpression(
         return isResponseExpression(sourceCode, receiver, assignments, seen, seenNodes);
       }
       if (method === 'then') {
-        if (!isResponseExpression(sourceCode, receiver, assignments, seen, seenNodes)) {
-          return false;
-        }
         const callback = target.arguments[0];
         if (callback === undefined) return false;
         const returns = callbackReturnedExpressions(callback, sourceCode.visitorKeys);
@@ -295,14 +328,14 @@ function isResponseExpression(
 /**
  * Require service code to read upstream HTTP Response bodies through bounded
  * stream helpers instead of unbounded .text(), .json(), .arrayBuffer(),
- * .bytes(), or .blob() calls.
+ * .bytes(), .blob(), or .formData() calls.
  */
 export const noUnboundedResponseBodyRule = defineRule({
   meta: {
     type: 'problem',
     docs: {
       description:
-        'Disallow zero-argument unbounded body reads (.text(), .json(), .arrayBuffer(), .bytes(), .blob()) on upstream HTTP Response values; use bounded stream helpers instead.',
+        'Disallow zero-argument unbounded body reads (.text(), .json(), .arrayBuffer(), .bytes(), .blob(), .formData()) on upstream HTTP Response values; use bounded stream helpers instead.',
     },
     messages: {
       noUnboundedResponseBody:
@@ -327,12 +360,32 @@ export const noUnboundedResponseBodyRule = defineRule({
       }
     };
 
+    const collectAssignments = (
+      node: ESTree.Node,
+      visitorKeys: Readonly<Record<string, readonly string[]>>
+    ): void => {
+      if (node.type === 'AssignmentExpression') recordAssignment(node);
+      const keys = visitorKeys[node.type] ?? [];
+      const record = node as unknown as Record<string, unknown>;
+      for (const key of keys) {
+        const child = record[key];
+        if (Array.isArray(child)) {
+          for (const item of child) {
+            if (isNode(item)) collectAssignments(item, visitorKeys);
+          }
+        } else if (isNode(child)) {
+          collectAssignments(child, visitorKeys);
+        }
+      }
+    };
+
     return {
       'Program:exit'() {
         assignments.clear();
       },
-      AssignmentExpression(node) {
-        recordAssignment(node);
+      Program(node) {
+        assignments.clear();
+        collectAssignments(node, context.sourceCode.visitorKeys);
       },
       CallExpression(node) {
         if (node.arguments.length !== 0) return;

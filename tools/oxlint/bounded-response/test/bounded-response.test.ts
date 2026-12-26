@@ -67,7 +67,7 @@ test('reports every unbounded upstream response body read', async () => {
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 18);
+  assert.equal(expected.length, 27);
   assert.equal(exitCode, 1);
 });
 

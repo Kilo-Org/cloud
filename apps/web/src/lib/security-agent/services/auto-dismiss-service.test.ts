@@ -840,7 +840,7 @@ describe('maybeAutoDismissAnalysis', () => {
       expect(mockAuditBatchSizes).toEqual([batchSize, batchSize, tailPage.length]);
     });
 
-    it('pages through candidates without waiting for pending provider writebacks', async () => {
+    it('bounds pending provider writebacks across read pages', async () => {
       const batchSize = 100;
       const eligibleAnalysis: SecurityFindingAnalysis = {
         triage: {
@@ -888,14 +888,17 @@ describe('maybeAutoDismissAnalysis', () => {
 
       try {
         // Let the pagination loop run while every provider writeback is still
-        // pending: both pages must already be read and dismissed locally.
-        for (let i = 0; i < 5; i++) {
+        // pending: the first page is read and dismissed locally, but the
+        // writeback backpressure cap must stop the loop before it reads the
+        // next page and queues the entire backlog in memory.
+        for (let i = 0; i < 20; i++) {
           await new Promise<void>(resolve => setTimeout(resolve, 0));
         }
-        expect(mockWhereCallCount.value).toBe(2);
-        expect(mockTransactionCallCount.value).toBe(2);
-        expect(mockAuditInsertCallCount.value).toBe(2);
-        expect(mockUpdatedRows).toHaveLength(batchSize + 1);
+        expect(mockDismissDependabotAlert).toHaveBeenCalledTimes(5);
+        expect(mockWhereCallCount.value).toBe(1);
+        expect(mockTransactionCallCount.value).toBe(1);
+        expect(mockAuditInsertCallCount.value).toBe(1);
+        expect(mockUpdatedRows).toHaveLength(batchSize);
       } finally {
         releaseWritebacks();
       }
@@ -906,6 +909,9 @@ describe('maybeAutoDismissAnalysis', () => {
         errors: 0,
       });
       expect(mockDismissDependabotAlert).toHaveBeenCalledTimes(batchSize + 1);
+      expect(mockWhereCallCount.value).toBe(2);
+      expect(mockTransactionCallCount.value).toBe(2);
+      expect(mockUpdatedRows).toHaveLength(batchSize + 1);
     });
   });
 });

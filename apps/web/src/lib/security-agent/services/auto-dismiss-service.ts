@@ -50,6 +50,9 @@ const logError = sentryLogger('security-agent:auto-dismiss', 'error');
 const TRIAGE_CONFIDENCES = ['high', 'medium', 'low'] as const;
 
 const AUTO_DISMISS_CONCURRENCY = 5;
+// Bound in-flight + queued provider writebacks so DB paging cannot outrun the
+// writeback queue and retain an unbounded backlog in memory.
+const AUTO_DISMISS_MAX_PENDING_WRITEBACKS = AUTO_DISMISS_CONCURRENCY * 4;
 const AUTO_DISMISS_BATCH_SIZE = 100;
 
 type TriageConfidence = (typeof TRIAGE_CONFIDENCES)[number];
@@ -470,12 +473,24 @@ export async function autoDismissEligibleFindings(
   const installationId = await resolveGitHubInstallationId(ownerConverted);
 
   // External provider writebacks run on their own bounded queue so slow GitHub
-  // calls never gate reading the next database page.
+  // calls are decoupled from reading the database pages.
   const writebackLimit = pLimit(AUTO_DISMISS_CONCURRENCY);
-  const writebackTasks: Promise<void>[] = [];
+  // Track pending writebacks: each task removes itself on settlement and the
+  // enqueue path applies backpressure at a fixed cap, so neither this set nor
+  // the p-limit queue can grow without bound across a large backlog.
+  const pendingWritebacks = new Set<Promise<void>>();
 
-  const enqueueDependabotWriteback = (finding: SecurityFinding, dismissedComment: string): void => {
+  const enqueueDependabotWriteback = async (
+    finding: SecurityFinding,
+    dismissedComment: string
+  ): Promise<void> => {
     if (finding.source !== 'dependabot') return;
+
+    // Apply backpressure before queueing another writeback: wait until an
+    // in-flight writeback settles so the p-limit queue itself stays bounded.
+    while (pendingWritebacks.size >= AUTO_DISMISS_MAX_PENDING_WRITEBACKS) {
+      await Promise.race(pendingWritebacks);
+    }
 
     // Retain only the fields needed for provider writeback plus the comment.
     const writebackFinding: DependabotWritebackFinding = {
@@ -486,23 +501,22 @@ export async function autoDismissEligibleFindings(
       provider_repository_id: finding.provider_repository_id,
     };
 
-    writebackTasks.push(
-      writebackLimit(async () => {
-        try {
-          await safeWritebackDependabotDismissal(
-            writebackFinding,
-            installationId,
-            dismissedComment
-          );
-        } catch (error) {
-          logError('Dependabot writeback failed', { findingId: writebackFinding.id, error });
-          captureException(error, {
-            tags: { operation: 'autoDismissEligibleFindings' },
-            extra: { findingId: writebackFinding.id },
-          });
-        }
-      })
-    );
+    const task = writebackLimit(async () => {
+      try {
+        await safeWritebackDependabotDismissal(writebackFinding, installationId, dismissedComment);
+      } catch (error) {
+        logError('Dependabot writeback failed', { findingId: writebackFinding.id, error });
+        captureException(error, {
+          tags: { operation: 'autoDismissEligibleFindings' },
+          extra: { findingId: writebackFinding.id },
+        });
+      }
+    });
+    pendingWritebacks.add(task);
+    const removeTask = () => {
+      pendingWritebacks.delete(task);
+    };
+    void task.then(removeTask, removeTask);
   };
 
   let dismissed = 0;
@@ -541,6 +555,7 @@ export async function autoDismissEligibleFindings(
         analysis?.sandboxAnalysis !== undefined ||
         triage.needsSandboxAnalysis !== false ||
         triage.suggestedAction !== 'dismiss' ||
+        !isTriageConfidence(triage.confidence) ||
         !meetsAutoDismissConfidenceThreshold(threshold, triage.confidence)
       ) {
         skipped++;
@@ -603,7 +618,7 @@ export async function autoDismissEligibleFindings(
                   metadata: {
                     trigger: 'auto_dismiss_policy',
                     dismiss_source: 'bulk',
-                    ...(candidate ? { confidence: candidate.confidence } : {}),
+                    ...(candidate?.confidence ? { confidence: candidate.confidence } : {}),
                     correlation_id: operationId,
                   },
                 };
@@ -624,7 +639,7 @@ export async function autoDismissEligibleFindings(
         for (const updatedFinding of updatedFindings) {
           const candidate = eligibleById.get(updatedFinding.id);
           if (!candidate) continue;
-          enqueueDependabotWriteback(updatedFinding, candidate.reasoning);
+          await enqueueDependabotWriteback(updatedFinding, candidate.reasoning);
         }
       } catch (error) {
         logError('Error dismissing findings', {
@@ -646,7 +661,7 @@ export async function autoDismissEligibleFindings(
     lastSeenId = nextCursor;
   }
 
-  await Promise.all(writebackTasks);
+  await Promise.all(pendingWritebacks);
 
   log('Bulk auto-dismiss complete', { dismissed, skipped, errors });
 

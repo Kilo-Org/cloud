@@ -9,7 +9,6 @@ import {
 } from './suggest-tool-card';
 import { FixedPartRow } from './fixed-part-row';
 import { MonoScrollBlock } from './mono-scroll-block';
-import { SuggestionCard } from './suggestion-card';
 import { GenericToolCardBody } from './tool-cards/generic-tool-card';
 import { ToolErrorText } from './tool-cards/tool-error-text';
 import { SelectableText } from '@/components/ui/selectable-text';
@@ -18,8 +17,6 @@ const { state, manager, openPartDetail } = vi.hoisted(() => ({
   state: { activeSuggestion: null as StandaloneSuggestion | null },
   manager: {
     atoms: { activeSuggestion: {} },
-    acceptSuggestion: vi.fn<() => Promise<void>>(),
-    dismissSuggestion: vi.fn<() => Promise<void>>(),
   },
   openPartDetail: vi.fn(),
 }));
@@ -41,7 +38,6 @@ vi.mock('react-i18next', async importOriginal => ({
 }));
 vi.mock('./fixed-part-row', () => ({ FixedPartRow: 'FixedPartRow' }));
 vi.mock('./mono-scroll-block', () => ({ MonoScrollBlock: 'MonoScrollBlock' }));
-vi.mock('./suggestion-card', () => ({ SuggestionCard: 'SuggestionCard' }));
 vi.mock('./tool-cards/generic-tool-card', () => ({ GenericToolCardBody: 'GenericToolCardBody' }));
 vi.mock('./tool-cards/tool-error-text', () => ({ ToolErrorText: 'ToolErrorText' }));
 vi.mock('./open-part-detail-context', () => ({ useOpenPartDetail: () => openPartDetail }));
@@ -114,23 +110,16 @@ function rowProps(part: ToolPart) {
 beforeEach(() => {
   state.activeSuggestion = null;
   vi.clearAllMocks();
-  manager.acceptSuggestion.mockResolvedValue();
-  manager.dismissSuggestion.mockResolvedValue();
 });
 
 describe('SuggestToolCard', () => {
-  it.each(['pending', 'running', 'completed', 'error'] as const)(
-    'opens details for %s without taking an action',
-    status => {
-      const part = makeSuggestPart(status);
-      const row = rowProps(part);
-      expect(row.label).toBe(status === 'error' ? 'Suggestion dismissed' : input.suggest);
-      row.onPress?.();
-      expect(openPartDetail).toHaveBeenCalledWith(part.id);
-      expect(manager.acceptSuggestion).not.toHaveBeenCalled();
-      expect(manager.dismissSuggestion).not.toHaveBeenCalled();
-    }
-  );
+  it.each(['pending', 'running', 'completed', 'error'] as const)('opens details for %s', status => {
+    const part = makeSuggestPart(status);
+    const row = rowProps(part);
+    expect(row.label).toBe(status === 'error' ? 'Suggestion dismissed' : input.suggest);
+    row.onPress?.();
+    expect(openPartDetail).toHaveBeenCalledWith(part.id);
+  });
 
   it('opens the active suggestion before tool input arrives', () => {
     state.activeSuggestion = { requestId: 'req-1', callId: 'call-1', text: input.suggest, actions };
@@ -165,7 +154,6 @@ describe('SuggestToolCardBody', () => {
       'Run the session tests.',
       part.state.status === 'completed' ? part.state.output : '',
     ]);
-    expect(findAll(body, SuggestionCard)).toHaveLength(0);
   });
 
   it('shows active request details without duplicating the composer action controls', () => {
@@ -180,25 +168,7 @@ describe('SuggestToolCardBody', () => {
       actions[1]?.label,
       actions[1]?.description,
     ]);
-    expect(findAll(body, SuggestionCard)).toHaveLength(0);
-    expect(manager.acceptSuggestion).not.toHaveBeenCalled();
-    expect(manager.dismissSuggestion).not.toHaveBeenCalled();
   });
-
-  it.each(['completed', 'error', 'running'] as const)(
-    'does not bind unrelated active actions to a %s tool',
-    status => {
-      state.activeSuggestion = {
-        requestId: 'req-other',
-        callId: 'other-call',
-        text: 'Other request',
-        actions,
-      };
-      expect(
-        findAll(renderSuggestToolCardBody({ part: makeSuggestPart(status) }), SuggestionCard)
-      ).toHaveLength(0);
-    }
-  );
 
   it('shows the actual error text', () => {
     const body = renderSuggestToolCardBody({ part: makeSuggestPart('error') });

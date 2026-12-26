@@ -83,6 +83,38 @@ const ghaFunctions = {
   failure: () => false,
   cancelled: () => false,
 };
+const ghaEquals = (left, right) => {
+  const lhs = left === undefined ? null : left;
+  const rhs = right === undefined ? null : right;
+  if (typeof lhs === 'string' && typeof rhs === 'string') {
+    return lhs.toLowerCase() === rhs.toLowerCase();
+  }
+  if (lhs === null || rhs === null) {
+    if (lhs === null && rhs === null) return true;
+  } else if (typeof lhs === typeof rhs && typeof lhs !== 'number') {
+    return lhs === rhs;
+  } else if (typeof lhs === 'number' && typeof rhs === 'number') {
+    return lhs === rhs;
+  }
+  const toNumber = value => {
+    if (value === null || value === undefined) return 0;
+    if (typeof value === 'boolean') return value ? 1 : 0;
+    if (typeof value === 'number') return value;
+    if (typeof value === 'string') {
+      if (value === '') return 0;
+      try {
+        const parsed = JSON.parse(value);
+        return typeof parsed === 'number' ? parsed : NaN;
+      } catch {
+        return NaN;
+      }
+    }
+    return NaN;
+  };
+  const a = toNumber(lhs);
+  const b = toNumber(rhs);
+  return a === b;
+};
 
 // Evaluate GitHub Actions ${{ ... }} expressions with exact GHA precedence
 // (`()` > `!` > `==`/`!=` > `&&` > `||`).
@@ -187,7 +219,7 @@ const evaluateGhaExpr = (expr, context) => {
     while (tokens[pos]?.type === '==' || tokens[pos]?.type === '!=') {
       const op = tokens[pos++].type;
       const right = parseUnary();
-      left = op === '==' ? left === right : left !== right;
+      left = op === '==' ? ghaEquals(left, right) : !ghaEquals(left, right);
     }
     return left;
   };
@@ -294,7 +326,15 @@ test('the expression evaluator resolves boolean and null literals', () => {
   assert.equal(evaluateGhaExpr('true', context), true);
   assert.equal(evaluateGhaExpr('false', context), false);
   assert.equal(evaluateGhaExpr('null', context), null);
-  assert.equal(evaluateGhaExpr("null == ''", context), false);
+  assert.equal(evaluateGhaExpr("null == ''", context), true);
+  assert.equal(evaluateGhaExpr('null == 0', context), true);
+  assert.equal(evaluateGhaExpr("null == 'true'", context), false);
+  assert.equal(evaluateGhaExpr("null != 'true'", context), true);
+  assert.equal(evaluateGhaExpr("steps.job.outputs.cache-hit == ''", context), true);
+  assert.equal(evaluateGhaExpr("steps.job.outputs.cache-hit != 'true'", context), true);
+  assert.equal(evaluateGhaExpr("'TRUE' == 'true'", context), true);
+  assert.equal(evaluateGhaExpr("true == 'true'", context), false);
+  assert.equal(evaluateGhaExpr("false == ''", context), true);
   assert.equal(evaluateGhaExpr('false || true', context), true);
   assert.equal(evaluateGhaExpr('!false', context), true);
   assert.equal(evaluateGhaExpr("'a' == 'a' && true", context), true);

@@ -2,6 +2,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import type { User } from '@kilocode/db/schema';
 import { captureException } from '@sentry/nextjs';
@@ -179,7 +180,7 @@ function gitLabConnectFailure(request: NextRequest, error: unknown): Response {
   return NextResponse.redirect(
     new URL(
       buildIntegrationOAuthConnectErrorPath(PLATFORM.GITLAB, organizationId, errorCode),
-      request.url
+      APP_URL
     )
   );
 }

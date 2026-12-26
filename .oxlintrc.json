@@ -51,6 +51,10 @@
     {
       "name": "web-trpc-error-envelope",
       "specifier": "./tools/oxlint/web-trpc-error-envelope/index.ts"
+    },
+    {
+      "name": "no-request-origin-redirect",
+      "specifier": "./tools/oxlint/no-request-origin-redirect/index.ts"
     }
   ],
   "options": {
@@ -462,6 +466,34 @@
       ],
       "rules": {
         "service-response-body/no-unbounded-body-read": "error"
+      }
+    },
+    {
+      // Redirects and Location headers must resolve against the configured app
+      // origin, not the incoming request origin, which differs behind proxies or
+      // wildcard bindings and can drop host-scoped cookies. Tests and fixtures
+      // exercise invalid shapes and stay outside this rule.
+      "files": [
+        "apps/web/src/app/**/*.ts",
+        "apps/web/src/app/**/*.tsx",
+        "apps/web/src/lib/**/*.ts"
+      ],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "no-request-origin-redirect/no-request-origin-redirect": "error"
       }
     },
     {

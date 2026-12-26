@@ -6,7 +6,11 @@ import { findOrganizationPayerFamily } from '@kilocode/worker-utils/account-acce
 import type { Organization } from '@kilocode/db/schema';
 import { isForgeableCookieSubmission } from '@/lib/auth/same-origin';
 import { getStripeTopUpCheckoutUrl } from '@/lib/stripe';
-import { MAXIMUM_TOP_UP_AMOUNT, MINIMUM_TOP_UP_AMOUNT } from '@kilocode/web-shared/lib/constants';
+import {
+  APP_URL,
+  MAXIMUM_TOP_UP_AMOUNT,
+  MINIMUM_TOP_UP_AMOUNT,
+} from '@kilocode/web-shared/lib/constants';
 import { getSafeReturnUrlPath } from '@/lib/payment-return-url';
 import { captureException } from '@sentry/nextjs';
 import { getOrCreateStripeCustomerIdForOrganization } from '@/lib/organizations/organization-billing';
@@ -58,7 +62,7 @@ export async function POST(request: NextRequest): Promise<NextResponse<unknown>>
   const auth = await getUserFromAuth({ adminOnly: false });
   const { user: currentUser, signedOrganizationId } = auth;
   const kiloUserId = currentUser?.id;
-  if (!kiloUserId) return NextResponse.redirect(new URL('/users/sign_in', request.url));
+  if (!kiloUserId) return NextResponse.redirect(new URL('/users/sign_in', APP_URL));
 
   const { searchParams } = new URL(request.url);
   const origin = searchParams.get('origin') === 'extension' ? 'extension' : 'web';

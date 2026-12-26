@@ -78,6 +78,15 @@ async function makeFixture(): Promise<Fixture> {
       '  defaultBranch = main',
       '[protocol]',
       '  file = always',
+      // Local clones hardlink the source's objects directory. Automatic maintenance or gc
+      // spawned by a push into the fixture remote writes lock files there while the next
+      // clone walks it, so keep the fixture repositories free of background writers.
+      '[receive]',
+      '  autogc = false',
+      '[maintenance]',
+      '  auto = false',
+      '[gc]',
+      '  auto = 0',
     ].join('\n')
   );
   const env: NodeJS.ProcessEnv = {

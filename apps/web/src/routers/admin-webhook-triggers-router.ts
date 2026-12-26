@@ -92,30 +92,6 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
   get: adminProcedure.input(AdminTriggerGetInput).query(async ({ input }) => {
     const { scope, id } = resolveScope(input);
 
-    const whereClause =
-      scope === 'org'
-        ? and(
-            eq(cloud_agent_webhook_triggers.organization_id, id),
-            eq(cloud_agent_webhook_triggers.trigger_id, input.triggerId)
-          )
-        : and(
-            eq(cloud_agent_webhook_triggers.user_id, id),
-            eq(cloud_agent_webhook_triggers.trigger_id, input.triggerId),
-            isNull(cloud_agent_webhook_triggers.organization_id)
-          );
-
-    const [trigger] = await db
-      .select({
-        id: cloud_agent_webhook_triggers.id,
-        triggerId: cloud_agent_webhook_triggers.trigger_id,
-      })
-      .from(cloud_agent_webhook_triggers)
-      .where(whereClause);
-
-    if (!trigger) {
-      throw new TRPCError({ code: 'NOT_FOUND', message: 'Trigger not found' });
-    }
-
     const workerResult = await getWorkerTrigger(
       scope === 'user' ? id : undefined,
       scope === 'org' ? id : undefined,
@@ -199,30 +175,6 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
     .input(AdminTriggerRequestsInput)
     .query(async ({ input }): Promise<AdminWebhookRequestSummary[]> => {
       const { scope, id } = resolveScope(input);
-
-      const whereClause =
-        scope === 'org'
-          ? and(
-              eq(cloud_agent_webhook_triggers.organization_id, id),
-              eq(cloud_agent_webhook_triggers.trigger_id, input.triggerId)
-            )
-          : and(
-              eq(cloud_agent_webhook_triggers.user_id, id),
-              eq(cloud_agent_webhook_triggers.trigger_id, input.triggerId),
-              isNull(cloud_agent_webhook_triggers.organization_id)
-            );
-
-      const [trigger] = await db
-        .select({
-          id: cloud_agent_webhook_triggers.id,
-          triggerId: cloud_agent_webhook_triggers.trigger_id,
-        })
-        .from(cloud_agent_webhook_triggers)
-        .where(whereClause);
-
-      if (!trigger) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Trigger not found' });
-      }
 
       const result = await listWorkerAdminRequestSummaries(
         scope === 'user' ? id : undefined,

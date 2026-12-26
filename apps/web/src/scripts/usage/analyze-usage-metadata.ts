@@ -102,16 +102,18 @@ export async function run() {
   console.log(JSON.stringify(report, null, 2));
 }
 
-run()
-  .catch(err => {
-    console.error('Fatal error:', err);
-    process.exitCode = 1;
-  })
-  .finally(async () => {
-    try {
-      await closeAllDrizzleConnections();
-      await shutdownPosthog();
-    } catch (err) {
-      console.error('Error during cleanup:', err);
-    }
-  });
+if (require.main === module) {
+  run()
+    .catch(err => {
+      console.error('Fatal error:', err);
+      process.exitCode = 1;
+    })
+    .finally(async () => {
+      try {
+        await closeAllDrizzleConnections();
+        await shutdownPosthog();
+      } catch (err) {
+        console.error('Error during cleanup:', err);
+      }
+    });
+}

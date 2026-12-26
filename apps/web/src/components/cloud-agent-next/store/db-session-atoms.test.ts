@@ -1,12 +1,6 @@
 import { describe, test, expect } from '@jest/globals';
-import {
-  apiSessionToDbSession,
-  extractRepoFromGitUrl,
-  formatSessionDate,
-  getSessionDisplayTitle,
-} from './db-session-atoms';
+import { apiSessionToDbSession, extractRepoFromGitUrl } from './db-session-atoms';
 import { convertToCloudMessages } from '../legacy-session-types';
-import type { DbSession } from './db-session-atoms';
 import {
   shouldShowSessionStatus,
   getSessionActivityIndicatorKind,
@@ -273,143 +267,58 @@ describe('convertToCloudMessages', () => {
   });
 });
 
-describe('formatSessionDate', () => {
-  test('should format recent time as "just now"', () => {
-    const now = new Date();
-    expect(formatSessionDate(now)).toBe('just now');
-  });
-
-  test('should format minutes ago', () => {
-    const fiveMinutesAgo = new Date(Date.now() - 5 * 60 * 1000);
-    expect(formatSessionDate(fiveMinutesAgo)).toBe('5m ago');
-  });
-
-  test('should format hours ago', () => {
-    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
-    expect(formatSessionDate(twoHoursAgo)).toBe('2h ago');
-  });
-
-  test('should format days ago', () => {
-    const threeDaysAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
-    expect(formatSessionDate(threeDaysAgo)).toBe('3d ago');
-  });
-
-  test('should format older dates as month and day', () => {
-    const twoWeeksAgo = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000);
-    const result = formatSessionDate(twoWeeksAgo);
-    // Should be something like "Nov 25" depending on current date
-    expect(result).toMatch(/^[A-Z][a-z]+ \d+$/);
-  });
-
-  test('should accept string input', () => {
-    const dateString = new Date().toISOString();
-    expect(formatSessionDate(dateString)).toBe('just now');
-  });
-});
-
-describe('getSessionDisplayTitle', () => {
-  const baseSession: DbSession = {
-    session_id: '123e4567-e89b-12d3-a456-426614174000',
-    title: null,
-    git_url: null,
-    git_branch: null,
-    cloud_agent_session_id: null,
-    created_on_platform: 'unknown',
-    created_at: new Date(),
-    updated_at: new Date(),
-    last_mode: null,
-    last_model: null,
-    version: 0,
-    organization_id: null,
-    status: null,
-    status_updated_at: null,
-  };
-
-  test('should return title when present', () => {
-    const session = { ...baseSession, title: 'My Test Session' };
-    expect(getSessionDisplayTitle(session)).toBe('My Test Session');
-  });
-
-  test('should return long titles untruncated (CSS handles truncation)', () => {
-    const longTitle = 'A'.repeat(100);
-    const session = { ...baseSession, title: longTitle };
-    const result = getSessionDisplayTitle(session);
-    expect(result).toBe(longTitle);
-  });
-
-  test('should fall back to repository name', () => {
-    const session = { ...baseSession, git_url: 'https://github.com/owner/repo' };
-    expect(getSessionDisplayTitle(session)).toBe('owner/repo');
-  });
-
-  test('should fall back to session ID prefix', () => {
-    expect(getSessionDisplayTitle(baseSession)).toBe('Session 123e4567');
-  });
-});
-
 describe('shouldShowSessionStatus', () => {
-  test.each(['failed', 'system_interrupted'])('shows %s without an activity timestamp', status => {
-    expect(shouldShowSessionStatus(status, null)).toBe(true);
+  test.each(['failed', 'system_interrupted'])('shows %s', status => {
+    expect(shouldShowSessionStatus(status)).toBe(true);
   });
 
   test('does not warn for a normal interruption', () => {
-    expect(shouldShowSessionStatus('interrupted', null)).toBe(false);
+    expect(shouldShowSessionStatus('interrupted')).toBe(false);
   });
 
   test('returns true for a visible status', () => {
-    expect(shouldShowSessionStatus('busy', new Date().toISOString())).toBe(true);
+    expect(shouldShowSessionStatus('busy')).toBe(true);
   });
 
   test('returns false for idle status', () => {
-    expect(shouldShowSessionStatus('idle', new Date().toISOString())).toBe(false);
+    expect(shouldShowSessionStatus('idle')).toBe(false);
   });
 
-  test('returns true when timestamp is missing for a visible status', () => {
-    expect(shouldShowSessionStatus('permission', null)).toBe(true);
+  test('returns true for permission status', () => {
+    expect(shouldShowSessionStatus('permission')).toBe(true);
   });
 });
 
 describe('getSessionActivityIndicatorKind', () => {
   test.each(['failed', 'system_interrupted'])('returns failure for %s', status => {
-    expect(getSessionActivityIndicatorKind(status, null)).toBe('failure');
-    expect(getSessionActivityIndicatorKind(status, '2020-01-01T00:00:00.000Z')).toBe('failure');
+    expect(getSessionActivityIndicatorKind(status)).toBe('failure');
   });
 
   test('returns null for a normal interruption', () => {
-    expect(getSessionActivityIndicatorKind('interrupted', null)).toBeNull();
+    expect(getSessionActivityIndicatorKind('interrupted')).toBeNull();
   });
 
   test('returns working for busy status', () => {
-    expect(getSessionActivityIndicatorKind('busy', new Date().toISOString())).toBe('working');
+    expect(getSessionActivityIndicatorKind('busy')).toBe('working');
   });
 
   test('returns working for retry status', () => {
-    expect(getSessionActivityIndicatorKind('retry', new Date().toISOString())).toBe('working');
+    expect(getSessionActivityIndicatorKind('retry')).toBe('working');
   });
 
   test('returns attention for question status', () => {
-    expect(getSessionActivityIndicatorKind('question', new Date().toISOString())).toBe('attention');
+    expect(getSessionActivityIndicatorKind('question')).toBe('attention');
   });
 
   test('returns attention for permission status', () => {
-    expect(getSessionActivityIndicatorKind('permission', new Date().toISOString())).toBe(
-      'attention'
-    );
+    expect(getSessionActivityIndicatorKind('permission')).toBe('attention');
   });
 
   test('returns null for idle status', () => {
-    expect(getSessionActivityIndicatorKind('idle', new Date().toISOString())).toBeNull();
+    expect(getSessionActivityIndicatorKind('idle')).toBeNull();
   });
 
   test('returns null for null status', () => {
-    expect(getSessionActivityIndicatorKind(null, null)).toBeNull();
-  });
-
-  test('returns working when timestamp is missing for busy', () => {
-    expect(getSessionActivityIndicatorKind('busy', null)).toBe('working');
-  });
-
-  test('returns attention when timestamp is missing for permission', () => {
-    expect(getSessionActivityIndicatorKind('permission', null)).toBe('attention');
+    expect(getSessionActivityIndicatorKind(null)).toBeNull();
   });
 });

@@ -261,7 +261,13 @@ async function readBoundedJwksJson(response: Response): Promise<unknown> {
     bytes.set(slab.bytes.subarray(0, slab.used), offset);
     offset += slab.used;
   }
-  return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes);
+  } catch {
+    throw new KeySetMalformedError('key set body is not valid UTF-8');
+  }
+  return JSON.parse(text) as unknown;
 }
 
 /** An HTTP delta-seconds header (RFC 9111): null when absent; any other form fails the fetch. */

@@ -1,11 +1,7 @@
 import 'server-only';
 
-import { createPublicKey, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { BITBUCKET_INTEGRATION_MANAGEMENT_DENIED_MESSAGE } from '@kilocode/app-shared/integrations-errors';
-import {
-  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID,
-  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY,
-} from '@kilocode/web-shared/lib/config.server';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { resolveWebKmsEncrypter, type WebKmsEncrypter } from '@/lib/gcp/kms-envelope';
 import { INTEGRATION_STATUS } from '@/lib/integrations/core/constants';
@@ -28,6 +24,7 @@ import {
 } from '@kilocode/db/unattended-work-grants';
 import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { requirePlatformCredentialEncryptionKey } from '../credential-encryption-key';
 import {
   hasForgeGrantMetadataKey,
   retireBitbucketWorkspaceAccessTokenGrant,
@@ -86,11 +83,6 @@ export class BitbucketWorkspaceAccessTokenCredentialError extends Error {
   }
 }
 
-type CredentialEncryptionKey = {
-  keyId: string;
-  publicKeyPem: Buffer;
-};
-
 export type ConnectBitbucketWorkspaceAccessTokenInput = {
   organizationId: string;
   actorUserId: string;
@@ -144,29 +136,6 @@ function canonicalizeOrganizationId(value: string): string {
     throw new BitbucketWorkspaceAccessTokenCredentialError('invalid_organization_id');
   }
   return canonical;
-}
-
-function requireCredentialEncryptionKey(): CredentialEncryptionKey {
-  const keyId = BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID;
-  const encodedPublicKey = BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY;
-  if (!keyId || keyId.trim() !== keyId || !encodedPublicKey) {
-    throw new BitbucketWorkspaceAccessTokenCredentialError('encryption_failed');
-  }
-
-  const publicKeyPem = Buffer.from(encodedPublicKey, 'base64');
-  try {
-    if (publicKeyPem.toString('utf8').includes('PRIVATE KEY')) {
-      throw new Error('Private key material is not allowed');
-    }
-    const publicKey = createPublicKey(publicKeyPem);
-    if (publicKey.asymmetricKeyType !== 'rsa') {
-      throw new Error('RSA public key is required');
-    }
-  } catch {
-    throw new BitbucketWorkspaceAccessTokenCredentialError('encryption_failed');
-  }
-
-  return { keyId, publicKeyPem };
 }
 
 async function requireOrganizationManager(
@@ -228,7 +197,9 @@ async function encryptAccessToken(input: {
       throw new BitbucketWorkspaceAccessTokenCredentialError('encryption_failed');
     }
   }
-  const encryptionKey = requireCredentialEncryptionKey();
+  const encryptionKey = requirePlatformCredentialEncryptionKey(
+    () => new BitbucketWorkspaceAccessTokenCredentialError('encryption_failed')
+  );
   try {
     return encryptKeyedEnvelope(
       input.accessToken,

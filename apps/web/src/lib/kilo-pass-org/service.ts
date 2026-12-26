@@ -15,7 +15,7 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
-import { KiloPassOrgBonusState } from '@kilocode/app-shared/commerce';
+import { KiloPassOrgBonusState, getKiloPassTierDisplayName } from '@kilocode/app-shared/commerce';
 import {
   KiloPassOrgAgreementState,
   KiloPassOrgBonusMode,
@@ -218,11 +218,6 @@ const termBonus: Record<Tier, number> = {
   [KiloPassTier.Tier49]: 12_000_000,
   [KiloPassTier.Tier199]: 50_000_000,
 };
-const tierName: Record<Tier, string> = {
-  [KiloPassTier.Tier19]: 'Starter',
-  [KiloPassTier.Tier49]: 'Pro',
-  [KiloPassTier.Tier199]: 'Expert',
-};
 const dbTier: Record<Tier, KiloPassTier> = {
   [KiloPassTier.Tier19]: KiloPassTier.Tier19,
   [KiloPassTier.Tier49]: KiloPassTier.Tier49,
@@ -258,7 +253,7 @@ function displayTerms(term: {
   const tier = term.tier as Tier;
   return {
     tier,
-    tierName: tierName[tier],
+    tierName: getKiloPassTierDisplayName(tier as KiloPassTier),
     pricePerPassUsd: term.billing_price_microdollars_per_pass / 1_000_000,
     baseCreditsPerPassUsd: term.base_credit_microdollars_per_pass / 1_000_000,
     bonusCreditsPerPassUsd: term.bonus_credit_microdollars_per_pass / 1_000_000,
@@ -272,7 +267,7 @@ function standardDisplayTerms(cadence: Cadence): DisplayTerms[] {
     .filter(term => term.cadence === cadence)
     .map(term => ({
       tier: term.tier,
-      tierName: tierName[term.tier],
+      tierName: getKiloPassTierDisplayName(term.tier as KiloPassTier),
       pricePerPassUsd: term.billingPriceMicrodollarsPerPass / 1_000_000,
       baseCreditsPerPassUsd: term.baseCreditMicrodollarsPerPass / 1_000_000,
       bonusCreditsPerPassUsd: term.bonusCreditMicrodollarsPerPass / 1_000_000,

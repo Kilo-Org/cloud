@@ -138,27 +138,6 @@ export function parseWorktreeChatTabs(rawValue: string | null): WorktreeChatTabs
   }
 }
 
-export function legacyWorkspaceTabImport(rawValue: string): WorktreeChatTabsState {
-  const tabs = parseLegacyWorkspaceTabImport(rawValue);
-  if (!tabs) return { closedSessionIds: [], sessionOrderByWorktree: {} };
-  let remainingOrderIds: number = workspaceTabImportLimits.maxTotalOrderSessionIds;
-  const orders = tabs.sessionOrderByWorktree
-    .flatMap(([id, order]) => {
-      if (remainingOrderIds === 0) return [];
-      const sessionIds = order.slice(
-        0,
-        Math.min(workspaceTabImportLimits.maxOrderSessionIdsPerWorktree, remainingOrderIds)
-      );
-      remainingOrderIds -= sessionIds.length;
-      return [[id, sessionIds] as const];
-    })
-    .slice(0, workspaceTabImportLimits.maxWorktrees);
-  return {
-    closedSessionIds: tabs.closedSessionIds.slice(-workspaceTabImportLimits.maxClosedSessionIds),
-    sessionOrderByWorktree: Object.fromEntries(orders),
-  };
-}
-
 export function legacyWorkspaceTabImportBatches(rawValue: string): WorktreeChatTabsState[] {
   const tabs = parseLegacyWorkspaceTabImport(rawValue);
   if (!tabs) return [];

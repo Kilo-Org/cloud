@@ -4,15 +4,14 @@ import { workspaceStatusKind } from '@/lib/cloud-agent/workspace-activity';
 
 export type SessionActivityIndicatorKind = 'working' | 'attention' | 'failure';
 
-export function shouldShowSessionStatus(status: string | null, _statusUpdatedAt: string | null) {
+export function shouldShowSessionStatus(status: string | null) {
   return workspaceStatusKind(status) !== 'idle';
 }
 
 export function getSessionActivityIndicatorKind(
-  status: string | null,
-  statusUpdatedAt: string | null
+  status: string | null
 ): SessionActivityIndicatorKind | null {
-  if (!shouldShowSessionStatus(status, statusUpdatedAt)) return null;
+  if (!shouldShowSessionStatus(status)) return null;
 
   switch (workspaceStatusKind(status)) {
     case 'attention':
@@ -26,14 +25,8 @@ export function getSessionActivityIndicatorKind(
   }
 }
 
-export function SessionStatusIndicator({
-  status,
-  statusUpdatedAt,
-}: {
-  status: string | null;
-  statusUpdatedAt: string | null;
-}) {
-  const indicatorKind = getSessionActivityIndicatorKind(status, statusUpdatedAt);
+export function SessionStatusIndicator({ status }: { status: string | null }) {
+  const indicatorKind = getSessionActivityIndicatorKind(status);
   if (!indicatorKind || !status) return null;
 
   switch (indicatorKind) {

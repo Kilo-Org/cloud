@@ -13,9 +13,8 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
-import { ArrowUpDown, ArrowUp, ArrowDown } from 'lucide-react';
 import { AdminTablePagination } from '../components/AdminTablePagination';
+import { SortableButton } from '../components/SortableButton';
 import { UserSearchInput } from '../components/UserSearchInput';
 import { UserAvatarLink } from '../components/UserAvatarLink';
 import { sortableFields, type SortConfig, type SortableField } from '@/types/admin';
@@ -73,41 +72,6 @@ function toQueryParams(state: CreditCategoryUsersTableState): Record<string, str
     sortBy: state.sortBy,
     sortOrder: state.sortOrder,
   };
-}
-
-function SortableButton({
-  field,
-  children,
-  sortConfig,
-  onSort,
-}: {
-  field: SortableField;
-  children: React.ReactNode;
-  sortConfig: SortConfig;
-  onSort: (field: SortableField) => void;
-}) {
-  const getSortIcon = (field: SortableField) => {
-    if (!sortConfig || sortConfig.field !== field) {
-      return <ArrowUpDown className="ml-2 h-4 w-4" />;
-    }
-    return sortConfig.direction === 'asc' ? (
-      <ArrowUp className="ml-2 h-4 w-4" />
-    ) : (
-      <ArrowDown className="ml-2 h-4 w-4" />
-    );
-  };
-
-  return (
-    <Button
-      variant="ghost"
-      size="sm"
-      onClick={() => onSort(field)}
-      className={`h-8 pr-2 pl-0 lg:pr-3 ${sortConfig?.field === field ? 'text-primary font-bold' : ''}`}
-    >
-      {children}
-      {getSortIcon(field)}
-    </Button>
-  );
 }
 
 export function CreditCategoryUsersTable({ creditCategoryKey }: CreditCategoryUsersProps) {

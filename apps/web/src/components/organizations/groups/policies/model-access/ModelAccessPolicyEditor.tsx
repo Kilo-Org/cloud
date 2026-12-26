@@ -15,13 +15,11 @@ import {
   NO_KILO_BYOK_ONLY_OFFERINGS,
 } from '@/components/organizations/providers-and-models/kilo-byok-only-offerings';
 import type { ModelRow } from '@/components/organizations/providers-and-models/providersAndModels.types';
-import {
-  headquartersOptions,
-  matchesHeadquarters,
-} from '@/components/organizations/providers-and-models/ProviderCountry';
+import { headquartersOptions } from '@/components/organizations/providers-and-models/ProviderCountry';
 import { compareModelRows } from '@/components/organizations/providers-and-models/modelOrder';
 import {
-  matchesPolicyFilters,
+  filterModelRows,
+  filterProviderRows,
   NO_POLICY_FILTERS,
 } from '@/components/organizations/providers-and-models/policyFilters';
 import { usePreferredModels } from '@/components/shared/usePreferredModels';
@@ -134,23 +132,15 @@ export function ModelAccessPolicyEditor({
     return rows.sort(compareModelRows);
   }, [models, preferredModels, providerIndex]);
 
-  const filteredModels = useMemo(() => {
-    const search = modelSearch.trim().toLowerCase();
-    return modelRows.filter(row => {
-      if (
-        selectedModelsOnly &&
-        !selectedModels.has(row.modelId) &&
-        !providerGrants.has(row.modelId)
-      )
-        return false;
-      return (
-        !search ||
-        row.modelName.toLowerCase().includes(search) ||
-        row.modelId.toLowerCase().includes(search) ||
-        row.providerSlugs.some(slug => slug.toLowerCase().includes(search))
-      );
-    });
-  }, [modelRows, modelSearch, providerGrants, selectedModels, selectedModelsOnly]);
+  const filteredModels = useMemo(
+    () =>
+      filterModelRows(modelRows, {
+        search: modelSearch,
+        selectedOnly: selectedModelsOnly,
+        isSelected: row => selectedModels.has(row.modelId) || providerGrants.has(row.modelId),
+      }),
+    [modelRows, modelSearch, providerGrants, selectedModels, selectedModelsOnly]
+  );
 
   const providerRows = useMemo(
     () => buildProviderRows(providers, normalizeInferenceProviderId, isKiloByokOnlyOffering),
@@ -177,43 +167,28 @@ export function ModelAccessPolicyEditor({
     [providerRows]
   );
 
-  const filteredProviders = useMemo(() => {
-    const search = providerSearch.trim().toLowerCase();
-    return providerRows.filter(row => {
-      if (selectedProvidersOnly && !selectedProviders.has(row.providerSlug)) return false;
-      if (
-        !matchesPolicyFilters(
-          {
-            noTraining: row.noTraining,
-            zdr: row.zdr,
-            inferenceRegions: undefined,
-            requirements: byokRules && {
-              openRouterRequired: showOpenRouterRequired && row.openRouterRequired === true,
-              byokRequired: row.byokOnly === true || row.allModelsByokOnly === true,
-              hasUnrestrictedRoute: row.hasUnrestrictedRoute === true,
-            },
-          },
-          providerFilters
-        )
-      )
-        return false;
-      if (!matchesHeadquarters(row, headquarters)) return false;
-      return (
-        !search ||
-        row.providerDisplayName.toLowerCase().includes(search) ||
-        row.providerSlug.toLowerCase().includes(search)
-      );
-    });
-  }, [
-    byokRules,
-    headquarters,
-    providerFilters,
-    providerRows,
-    providerSearch,
-    selectedProviders,
-    selectedProvidersOnly,
-    showOpenRouterRequired,
-  ]);
+  const filteredProviders = useMemo(
+    () =>
+      filterProviderRows(providerRows, {
+        search: providerSearch,
+        filters: providerFilters,
+        headquarters,
+        selectedOnly: selectedProvidersOnly,
+        isSelected: row => selectedProviders.has(row.providerSlug),
+        hasByokRules: !!byokRules,
+        showOpenRouterRequired: !!showOpenRouterRequired,
+      }),
+    [
+      byokRules,
+      headquarters,
+      providerFilters,
+      providerRows,
+      providerSearch,
+      selectedProviders,
+      selectedProvidersOnly,
+      showOpenRouterRequired,
+    ]
+  );
 
   const selectedModelCountByProvider = useMemo(() => {
     const counts = new Map<string, number>();

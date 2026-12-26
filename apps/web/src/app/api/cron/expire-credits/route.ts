@@ -22,6 +22,49 @@ const MAX_BATCHES_PER_RUN = 2;
 
 export const maxDuration = 300;
 
+async function expireBatch(
+  table: typeof kilocode_users | typeof organizations,
+  cutoffDate: string,
+  now: Date,
+  errorKey: 'kilo_user_id' | 'organization_id',
+  processBatch: typeof processUserExpirationsBatch,
+  processSingle: typeof processLocalExpirations
+) {
+  const rows = await db
+    .select({
+      id: table.id,
+      microdollars_used: table.microdollars_used,
+      total_microdollars_acquired: table.total_microdollars_acquired,
+      next_credit_expiration_at: table.next_credit_expiration_at,
+    })
+    .from(table)
+    .where(lte(table.next_credit_expiration_at, cutoffDate))
+    .orderBy(asc(table.next_credit_expiration_at), asc(table.id))
+    .limit(BATCH_SIZE + 1);
+  const owners = rows.slice(0, BATCH_SIZE);
+  if (owners.length === 0) return { processed: 0, failed: 0, hasMore: false };
+  const result = { processed: 0, failed: 0, hasMore: rows.length > BATCH_SIZE };
+  try {
+    await processBatch(owners, now);
+    result.processed = owners.length;
+  } catch (batchError) {
+    captureException(batchError, { tags: { source: 'expire_credits_cron' } });
+    for (const owner of owners) {
+      try {
+        await processSingle(owner.id, now);
+        result.processed++;
+      } catch (error) {
+        result.failed++;
+        captureException(error, {
+          tags: { source: 'expire_credits_cron' },
+          extra: { [errorKey]: owner.id },
+        });
+      }
+    }
+  }
+  return result;
+}
+
 export async function GET(request: Request) {
   const refusal = await cronAuthorizationRefusal(request);
   if (refusal) return refusal;
@@ -43,75 +86,31 @@ export async function GET(request: Request) {
     let hasMoreOrganizations = true;
     for (let batch = 0; batch < MAX_BATCHES_PER_RUN; batch++) {
       if (hasMoreUsers) {
-        const users = await db
-          .select({
-            id: kilocode_users.id,
-            microdollars_used: kilocode_users.microdollars_used,
-            total_microdollars_acquired: kilocode_users.total_microdollars_acquired,
-            next_credit_expiration_at: kilocode_users.next_credit_expiration_at,
-          })
-          .from(kilocode_users)
-          .where(lte(kilocode_users.next_credit_expiration_at, cutoffDate))
-          .orderBy(asc(kilocode_users.next_credit_expiration_at), asc(kilocode_users.id))
-          .limit(BATCH_SIZE + 1);
-        const owners = users.slice(0, BATCH_SIZE);
-        if (owners.length > 0) {
-          try {
-            await processUserExpirationsBatch(owners, now);
-            usersProcessed += owners.length;
-          } catch (batchError) {
-            captureException(batchError, { tags: { source: 'expire_credits_cron' } });
-            for (const owner of owners) {
-              try {
-                await processLocalExpirations(owner.id, now);
-                usersProcessed++;
-              } catch (error) {
-                usersFailed++;
-                captureException(error, {
-                  tags: { source: 'expire_credits_cron' },
-                  extra: { kilo_user_id: owner.id },
-                });
-              }
-            }
-          }
-        }
-        hasMoreUsers = users.length > BATCH_SIZE;
+        const users = await expireBatch(
+          kilocode_users,
+          cutoffDate,
+          now,
+          'kilo_user_id',
+          processUserExpirationsBatch,
+          processLocalExpirations
+        );
+        usersProcessed += users.processed;
+        usersFailed += users.failed;
+        hasMoreUsers = users.hasMore;
       }
 
       if (hasMoreOrganizations) {
-        const orgs = await db
-          .select({
-            id: organizations.id,
-            microdollars_used: organizations.microdollars_used,
-            total_microdollars_acquired: organizations.total_microdollars_acquired,
-            next_credit_expiration_at: organizations.next_credit_expiration_at,
-          })
-          .from(organizations)
-          .where(lte(organizations.next_credit_expiration_at, cutoffDate))
-          .orderBy(asc(organizations.next_credit_expiration_at), asc(organizations.id))
-          .limit(BATCH_SIZE + 1);
-        const owners = orgs.slice(0, BATCH_SIZE);
-        if (owners.length > 0) {
-          try {
-            await processOrganizationExpirationsBatch(owners, now);
-            organizationsProcessed += owners.length;
-          } catch (batchError) {
-            captureException(batchError, { tags: { source: 'expire_credits_cron' } });
-            for (const owner of owners) {
-              try {
-                await processOrganizationExpirations(owner.id, now);
-                organizationsProcessed++;
-              } catch (error) {
-                organizationsFailed++;
-                captureException(error, {
-                  tags: { source: 'expire_credits_cron' },
-                  extra: { organization_id: owner.id },
-                });
-              }
-            }
-          }
-        }
-        hasMoreOrganizations = orgs.length > BATCH_SIZE;
+        const orgs = await expireBatch(
+          organizations,
+          cutoffDate,
+          now,
+          'organization_id',
+          processOrganizationExpirationsBatch,
+          processOrganizationExpirations
+        );
+        organizationsProcessed += orgs.processed;
+        organizationsFailed += orgs.failed;
+        hasMoreOrganizations = orgs.hasMore;
       }
 
       batchesRun++;

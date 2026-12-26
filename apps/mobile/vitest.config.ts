@@ -23,7 +23,14 @@ function buildFsReadingDependencies(rootDir: string): Record<string, string[]> {
   const deps: Record<string, string[]> = {
     'modules/**/*.test.ts': ['src/**', 'modules/**', 'plugins/**', 'scripts/**'],
     'plugins/**/*.test.ts': ['src/**', 'modules/**', 'plugins/**', 'scripts/**'],
-    'scripts/**/*.test.ts': ['src/**', 'modules/**', 'plugins/**', 'scripts/**'],
+    'scripts/**/*.test.ts': [
+      'src/**',
+      'modules/**',
+      'plugins/**',
+      'scripts/**',
+      'tools/**',
+      'metro.config.js',
+    ],
   };
   const stack = [join(rootDir, 'src')];
   while (stack.length > 0) {

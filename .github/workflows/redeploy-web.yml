@@ -6,9 +6,12 @@ on:
 permissions:
   contents: read
 
+# Shares the production deploy lock. `queue: max` keeps a dispatch from
+# replacing a scheduled deploy that already waits for the lock.
 concurrency:
   group: deploy-production
   cancel-in-progress: false
+  queue: max
 
 jobs:
   verify-main:

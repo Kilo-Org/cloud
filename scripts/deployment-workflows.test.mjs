@@ -946,6 +946,16 @@ test('production scheduled runs coalesce behind the deploy lock instead of deplo
   const guardId = 'check-superseded';
   const guard = jobs[guardId];
   assert.ok(guard, 'the supersession guard must exist');
+  assert.equal(
+    guard['continue-on-error'],
+    true,
+    'a failed lookup job must not fail the run or stop the deployment'
+  );
+  assert.deepEqual(
+    workflow('redeploy-web').concurrency,
+    production.concurrency,
+    'every workflow on the production deploy lock must queue instead of replacing a waiting run'
+  );
   assert.equal(guard.outputs.superseded, '${{ steps.lookup.outputs.superseded }}');
   assert.deepEqual(guard.permissions, { contents: 'read', actions: 'read' });
   const lookup = guard.steps.find(step => step.id === 'lookup');

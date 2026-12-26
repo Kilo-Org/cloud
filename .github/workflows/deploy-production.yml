@@ -37,6 +37,9 @@ jobs:
       (github.event_name != 'schedule' || vars.DEPLOY_RECONCILER_PAUSED != 'true')
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 5
+    # The lookup only saves redundant work. A lost runner or a failed checkout
+    # here must neither fail the run nor stop the deployment.
+    continue-on-error: true
     permissions:
       contents: read
       actions: read

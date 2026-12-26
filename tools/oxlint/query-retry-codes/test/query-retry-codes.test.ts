@@ -48,9 +48,10 @@ test('reports retry predicates checking a strict subset of non-retryable codes',
   const fixture = 'invalid.ts';
   const source = readFileSync(path.join(fixtureDirectory, fixture), 'utf8');
   const lines = source.split('\n');
-  const expected = lines.flatMap((line, index) =>
-    line.endsWith('// reported') ? [index + 1] : []
-  );
+  const expected = lines.flatMap((line, index) => {
+    if (!line.endsWith('// reported')) return [];
+    return [line.trim() === '// reported' ? index : index + 1];
+  });
   const { exitCode, stdout } = await runOxlint(fixture);
   const report = JSON.parse(stdout) as OxlintOutput;
 
@@ -68,7 +69,7 @@ test('reports retry predicates checking a strict subset of non-retryable codes',
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 9);
+  assert.equal(expected.length, 21);
   assert.equal(exitCode, 1);
 });
 

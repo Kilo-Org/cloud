@@ -1,9 +1,13 @@
 type E = { data?: { code?: string; httpStatus?: number }; shape?: { data?: { code?: string } } };
 
-declare const NON_RETRYABLE_QUERY_ERROR_CODES: ReadonlySet<string>;
+import {
+  NON_RETRYABLE_QUERY_ERROR_CODES,
+  getQueryErrorCode,
+  isRetryableQueryError,
+} from '@/lib/trpc/query-error';
+
 declare const RETRYABLE_ONLY: ReadonlySet<string>;
-declare function isRetryableQueryError(error: unknown): boolean;
-declare function getQueryErrorCode(error: unknown): string | undefined;
+declare const UNKNOWN_CODES: readonly string[];
 declare function stepUpRequirementFromError(error: unknown): string | null;
 
 const ALL_NON_RETRYABLE = [
@@ -15,8 +19,26 @@ const ALL_NON_RETRYABLE = [
   'UNAUTHORIZED',
 ];
 
+const OTHER_FIVE = [
+  'FORBIDDEN',
+  'METHOD_NOT_SUPPORTED',
+  'NOT_FOUND',
+  'PAYLOAD_TOO_LARGE',
+  'UNAUTHORIZED',
+];
+
+const SPREAD_ALL = ['BAD_REQUEST', ...OTHER_FIVE];
+
 function isAccessError(error: E): boolean {
   return error.data?.code === 'UNAUTHORIZED' || error.data?.code === 'FORBIDDEN';
+}
+
+function buildOptions(
+  retryFn: (n: number, error: E) => boolean,
+  error: { data?: { code?: string } }
+) {
+  if (error.data?.code === 'UNAUTHORIZED') return {};
+  return { retry: retryFn };
 }
 
 function shouldRetryCanonicalHelper(n: number, error: unknown): boolean {
@@ -62,6 +84,18 @@ export const canonicalSetReference = {
   retry: shouldRetryCanonicalSet,
 };
 
+export const canonicalHelperWithLiteral = {
+  retry: (n: number, error: E) =>
+    n < 3 && isRetryableQueryError(error) && error.data?.code !== 'UNAUTHORIZED',
+};
+
+export const canonicalSetWithLiteral = {
+  retry: (n: number, error: E) => {
+    const code = getQueryErrorCode(error);
+    return n < 3 && !NON_RETRYABLE_QUERY_ERROR_CODES.has(code ?? '') && code !== 'FORBIDDEN';
+  },
+};
+
 export const retryableOnlyCode = {
   retry: (n: number, error: E) => n < 2 && error.data?.code === 'SERVICE_UNAVAILABLE',
 };
@@ -87,11 +121,25 @@ export const nonRetryableUiHelper = {
 };
 
 export const fullCanonicalSetHelper = {
-  retry: (_n: number, error: E) => checksAllSixLiterals(error),
+  retry: (_n: number, error: E) => !checksAllSixLiterals(error),
 };
 
 export const fullCanonicalSetArray = {
-  retry: (n: number, error: E) => n < 3 && checksEveryCanonicalCode(error),
+  retry: (n: number, error: E) => n < 3 && !checksEveryCanonicalCode(error),
+};
+
+export const fullSpreadSet = {
+  retry: (n: number, error: E) => n < 3 && !SPREAD_ALL.includes(error.data?.code ?? ''),
+};
+
+export const unknownSpreadSet = {
+  retry: (n: number, error: E) =>
+    n < 3 && !['BAD_REQUEST', ...UNKNOWN_CODES].includes(error.data?.code ?? ''),
+};
+
+export const fullLocalSet = {
+  retry: (n: number, error: E) =>
+    n < 3 && !new Set(ALL_NON_RETRYABLE).has(getQueryErrorCode(error) ?? ''),
 };
 
 export const nonCanonicalCodeCheck = {
@@ -100,6 +148,15 @@ export const nonCanonicalCodeCheck = {
 
 export const messageCheck = {
   retry: (n: number, error: { message?: string }) => n < 3 && error.message !== 'FORBIDDEN',
+};
+
+export const messageMembershipCheck = {
+  retry: (n: number, error: { message?: string }) =>
+    n < 3 && ['UNAUTHORIZED', 'FORBIDDEN'].includes(error.message ?? ''),
+};
+
+export const statusSetCheck = {
+  retry: (n: number, error: E) => n < 3 && new Set(['NOT_FOUND']).has(error.data?.httpStatus),
 };
 
 export const nonFunctionRetryFalse = {

@@ -11,7 +11,9 @@ const NON_RETRYABLE_QUERY_ERROR_CODES = new Set([
   'UNAUTHORIZED',
 ]);
 
+const CANONICAL_QUERY_ERROR_MODULE = 'lib/trpc/query-error';
 const CANONICAL_HELPERS = new Set(['isRetryableQueryError', 'NON_RETRYABLE_QUERY_ERROR_CODES']);
+const CANONICAL_CODE_ACCESSORS = new Set(['getQueryErrorCode']);
 const EQUALITY_OPERATORS = new Set(['===', '!==', '==', '!=']);
 const MEMBERSHIP_METHODS = new Set(['includes', 'indexOf', 'has']);
 
@@ -21,9 +23,15 @@ type FunctionNode =
   | ESTree.FunctionExpression
   | ESTree.ArrowFunctionExpression;
 
+type ContainerCoverage = {
+  readonly codes: Set<string>;
+  unknown: boolean;
+};
+
 type PredicateAnalysis = {
   readonly codes: ReadonlySet<string>;
   readonly usesCanonical: boolean;
+  readonly unknown: boolean;
 };
 
 function unwrap(expression: ESTree.Expression): ESTree.Expression {
@@ -107,6 +115,54 @@ function isNode(value: unknown): value is ESTree.Node {
   );
 }
 
+function isCanonicalQueryErrorModule(source: string): boolean {
+  const normalized = source.replace(/\.(?:[cm]?[jt]sx?)$/u, '');
+  return (
+    normalized === CANONICAL_QUERY_ERROR_MODULE ||
+    normalized.endsWith(`/${CANONICAL_QUERY_ERROR_MODULE}`)
+  );
+}
+
+function canonicalImportName(
+  sourceCode: SourceCode,
+  identifier: ESTree.IdentifierReference
+): string | null {
+  const variable = resolveVariable(sourceCode, identifier);
+  if (variable === null) return null;
+  const isReference = variable.references.some(
+    reference =>
+      reference.identifier.start === identifier.start && reference.identifier.end === identifier.end
+  );
+  if (!isReference) return null;
+  for (const definition of variable.defs) {
+    if (definition.type !== 'ImportBinding' || definition.parent?.type !== 'ImportDeclaration') {
+      continue;
+    }
+    if (!isCanonicalQueryErrorModule(String(definition.parent.source.value))) continue;
+    const node = definition.node;
+    if (node.type !== 'ImportSpecifier') continue;
+    const imported = node.imported;
+    const name = imported.type === 'Identifier' ? imported.name : imported.value;
+    if (typeof name === 'string') return name;
+  }
+  return null;
+}
+
+function isCanonicalHelperReference(
+  sourceCode: SourceCode,
+  identifier: ESTree.IdentifierReference
+): boolean {
+  const name = canonicalImportName(sourceCode, identifier);
+  return name !== null && CANONICAL_HELPERS.has(name);
+}
+
+function isCanonicalCodeAccessorCall(sourceCode: SourceCode, node: ESTree.CallExpression): boolean {
+  const callee = unwrap(node.callee);
+  if (callee.type !== 'Identifier') return false;
+  const name = canonicalImportName(sourceCode, callee as unknown as ESTree.IdentifierReference);
+  return name !== null && CANONICAL_CODE_ACCESSORS.has(name);
+}
+
 function canonicalStringLiteral(node: ESTree.Node): string | null {
   if (node.type === 'Literal' && typeof node.value === 'string') {
     return NON_RETRYABLE_QUERY_ERROR_CODES.has(node.value) ? node.value : null;
@@ -124,78 +180,176 @@ function canonicalStringLiteral(node: ESTree.Node): string | null {
   return null;
 }
 
-function referencesErrorCode(expression: ESTree.Expression): boolean {
+function referencesErrorCode(sourceCode: SourceCode, expression: ESTree.Expression): boolean {
   const target = unwrap(expression);
-  if (target.type === 'Identifier') {
-    return target.name === 'code' || target.name.endsWith('Code') || target.name.endsWith('_code');
+  switch (target.type) {
+    case 'Identifier':
+      return (
+        target.name === 'code' || target.name.endsWith('Code') || target.name.endsWith('_code')
+      );
+    case 'MemberExpression':
+      return memberPropertyName(target) === 'code';
+    case 'CallExpression':
+      return isCanonicalCodeAccessorCall(sourceCode, target);
+    case 'LogicalExpression':
+      return (
+        referencesErrorCode(sourceCode, target.left) ||
+        referencesErrorCode(sourceCode, target.right)
+      );
+    case 'ConditionalExpression':
+      return (
+        referencesErrorCode(sourceCode, target.consequent) ||
+        referencesErrorCode(sourceCode, target.alternate)
+      );
+    case 'SequenceExpression':
+      return target.expressions.some(expression => referencesErrorCode(sourceCode, expression));
+    default:
+      return false;
   }
-  if (target.type === 'MemberExpression') {
-    return memberPropertyName(target) === 'code';
-  }
-  return false;
 }
 
-function collectBinaryCodes(node: ESTree.BinaryExpression, codes: Set<string>): void {
+function collectBinaryCodes(
+  sourceCode: SourceCode,
+  node: ESTree.BinaryExpression,
+  codes: Set<string>
+): void {
   if (!EQUALITY_OPERATORS.has(node.operator)) return;
   const left = unwrap(node.left);
   const right = unwrap(node.right);
   const leftCode = canonicalStringLiteral(left);
-  if (leftCode !== null && referencesErrorCode(right)) codes.add(leftCode);
+  if (leftCode !== null && referencesErrorCode(sourceCode, right)) codes.add(leftCode);
   const rightCode = canonicalStringLiteral(right);
-  if (rightCode !== null && referencesErrorCode(left)) codes.add(rightCode);
+  if (rightCode !== null && referencesErrorCode(sourceCode, left)) codes.add(rightCode);
+}
+
+function resolveConstantStringLiteral(
+  sourceCode: SourceCode,
+  expression: ESTree.Expression,
+  seenVariables: Set<Variable>
+): string | null {
+  const target = unwrap(expression);
+  if (target.type === 'Literal' && typeof target.value === 'string') return target.value;
+  if (
+    target.type === 'TemplateLiteral' &&
+    target.expressions.length === 0 &&
+    target.quasis.length === 1
+  ) {
+    const cooked = target.quasis[0]?.value.cooked;
+    return typeof cooked === 'string' ? cooked : null;
+  }
+  if (target.type !== 'Identifier') return null;
+  const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
+  if (variable === null || seenVariables.has(variable)) return null;
+  const nextSeen = new Set(seenVariables);
+  nextSeen.add(variable);
+  for (const definition of variable.defs) {
+    if (definition.type !== 'Variable') continue;
+    const definitionNode = definition.node as ESTree.Node;
+    if (definitionNode.type !== 'VariableDeclarator') continue;
+    const init = definitionNode.init;
+    if (init === null || init === undefined) continue;
+    const value = resolveConstantStringLiteral(sourceCode, init, nextSeen);
+    if (value !== null) return value;
+  }
+  return null;
+}
+
+function collectContainerElement(
+  sourceCode: SourceCode,
+  element: ESTree.Expression,
+  coverage: ContainerCoverage
+): void {
+  const target = unwrap(element);
+  const code = canonicalStringLiteral(target);
+  if (code !== null) {
+    coverage.codes.add(code);
+    return;
+  }
+  if (target.type === 'Literal') return;
+  if (target.type === 'TemplateLiteral' && target.expressions.length === 0) return;
+  const constant = resolveConstantStringLiteral(sourceCode, target, new Set());
+  if (constant !== null) {
+    if (NON_RETRYABLE_QUERY_ERROR_CODES.has(constant)) coverage.codes.add(constant);
+    return;
+  }
+  coverage.unknown = true;
 }
 
 function collectContainerCodes(
   sourceCode: SourceCode,
   expression: ESTree.Expression,
-  codes: Set<string>,
+  coverage: ContainerCoverage,
   seen: Set<Variable>
 ): void {
   const target = unwrap(expression);
   if (target.type === 'ArrayExpression') {
     for (const element of target.elements) {
-      if (element === null || element.type === 'SpreadElement') continue;
-      const code = canonicalStringLiteral(unwrap(element));
-      if (code !== null) codes.add(code);
+      if (element === null) continue;
+      if (element.type === 'SpreadElement') {
+        collectContainerCodes(sourceCode, element.argument, coverage, seen);
+      } else {
+        collectContainerElement(sourceCode, element, coverage);
+      }
     }
     return;
   }
   if (target.type === 'NewExpression') {
     const callee = unwrap(target.callee);
-    if (callee.type !== 'Identifier' || callee.name !== 'Set') return;
-    const argument = target.arguments[0];
-    if (argument !== undefined && argument.type !== 'SpreadElement') {
-      collectContainerCodes(sourceCode, argument, codes, seen);
+    if (callee.type !== 'Identifier' || callee.name !== 'Set') {
+      coverage.unknown = true;
+      return;
     }
+    const argument = target.arguments[0];
+    if (argument === undefined) return;
+    if (argument.type === 'SpreadElement') {
+      coverage.unknown = true;
+      return;
+    }
+    collectContainerCodes(sourceCode, argument, coverage, seen);
     return;
   }
   if (target.type === 'Identifier') {
     const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
-    if (variable === null || seen.has(variable)) return;
-    seen.add(variable);
-    for (const definition of variable.defs) {
-      const definitionNode = definition.node as ESTree.Node;
-      if (
-        definitionNode.type === 'VariableDeclarator' &&
-        definitionNode.init !== null &&
-        definitionNode.init !== undefined
-      ) {
-        collectContainerCodes(sourceCode, definitionNode.init, codes, seen);
-      }
+    if (variable === null || seen.has(variable)) {
+      coverage.unknown = true;
+      return;
     }
+    const nextSeen = new Set(seen);
+    nextSeen.add(variable);
+    let resolved = false;
+    for (const definition of variable.defs) {
+      if (definition.type !== 'Variable') continue;
+      const definitionNode = definition.node as ESTree.Node;
+      if (definitionNode.type !== 'VariableDeclarator') continue;
+      const init = definitionNode.init;
+      if (init === null || init === undefined) continue;
+      resolved = true;
+      collectContainerCodes(sourceCode, init, coverage, nextSeen);
+    }
+    if (!resolved) coverage.unknown = true;
+    return;
   }
+  coverage.unknown = true;
 }
 
 function collectCallCodes(
   sourceCode: SourceCode,
   node: ESTree.CallExpression,
-  codes: Set<string>
+  coverage: ContainerCoverage
 ): void {
   const callee = unwrap(node.callee);
   if (callee.type !== 'MemberExpression') return;
   const method = memberPropertyName(callee);
   if (method === null || !MEMBERSHIP_METHODS.has(method)) return;
-  collectContainerCodes(sourceCode, callee.object as ESTree.Expression, codes, new Set());
+  const argument = node.arguments[0];
+  if (argument === undefined || argument.type === 'SpreadElement') return;
+  if (!referencesErrorCode(sourceCode, argument as ESTree.Expression)) return;
+  collectContainerCodes(
+    sourceCode,
+    callee.object as ESTree.Expression,
+    coverage,
+    new Set<Variable>()
+  );
 }
 
 function resolveSameFileFunction(
@@ -208,15 +362,15 @@ function resolveSameFileFunction(
   visitedVariables.add(variable);
   for (const definition of variable.defs) {
     const definitionNode = definition.node as ESTree.Node;
-    if (definitionNode.type === 'FunctionDeclaration') return definitionNode;
-    if (
-      definitionNode.type === 'VariableDeclarator' &&
-      definitionNode.init !== null &&
-      definitionNode.init !== undefined
-    ) {
-      const init = unwrap(definitionNode.init);
-      if (isFunctionNode(init)) return init;
+    if (definition.type === 'FunctionName' && isFunctionNode(definitionNode)) {
+      return definitionNode;
     }
+    if (definition.type !== 'Variable') continue;
+    if (definitionNode.type !== 'VariableDeclarator') continue;
+    const init = definitionNode.init;
+    if (init === null || init === undefined) continue;
+    const unwrapped = unwrap(init);
+    if (isFunctionNode(unwrapped)) return unwrapped;
   }
   return null;
 }
@@ -224,7 +378,7 @@ function resolveSameFileFunction(
 function analyzeFunction(
   sourceCode: SourceCode,
   fn: FunctionNode,
-  codes: Set<string>,
+  coverage: ContainerCoverage,
   state: { usesCanonical: boolean },
   visitedFunctions: Set<FunctionNode>,
   visitedVariables: Set<Variable>
@@ -235,12 +389,15 @@ function analyzeFunction(
   visitedFunctions.add(fn);
 
   const walk = (node: ESTree.Node, visitorKeys: VisitorKeys): void => {
-    if (node.type === 'Identifier' && CANONICAL_HELPERS.has(node.name)) {
+    if (
+      node.type === 'Identifier' &&
+      isCanonicalHelperReference(sourceCode, node as unknown as ESTree.IdentifierReference)
+    ) {
       state.usesCanonical = true;
     } else if (node.type === 'BinaryExpression') {
-      collectBinaryCodes(node, codes);
+      collectBinaryCodes(sourceCode, node, coverage.codes);
     } else if (node.type === 'CallExpression') {
-      collectCallCodes(sourceCode, node, codes);
+      collectCallCodes(sourceCode, node, coverage);
       const callee = unwrap(node.callee);
       if (callee.type === 'Identifier') {
         const helper = resolveSameFileFunction(
@@ -249,7 +406,7 @@ function analyzeFunction(
           visitedVariables
         );
         if (helper !== null) {
-          analyzeFunction(sourceCode, helper, codes, state, visitedFunctions, visitedVariables);
+          analyzeFunction(sourceCode, helper, coverage, state, visitedFunctions, visitedVariables);
         }
       }
     }
@@ -278,28 +435,46 @@ function analyzeFunction(
 function analyzeRetryValue(
   sourceCode: SourceCode,
   value: ESTree.Expression
-): PredicateAnalysis | null {
-  const target = unwrap(value);
-  const codes = new Set<string>();
-  const state = { usesCanonical: false };
-  const visitedFunctions = new Set<FunctionNode>();
-  const visitedVariables = new Set<Variable>();
+): PredicateAnalysis[] | null {
+  const analyses: PredicateAnalysis[] = [];
 
-  if (isFunctionNode(target)) {
-    analyzeFunction(sourceCode, target, codes, state, visitedFunctions, visitedVariables);
-  } else if (target.type === 'Identifier') {
-    const fn = resolveSameFileFunction(
-      sourceCode,
-      target as unknown as ESTree.IdentifierReference,
-      visitedVariables
-    );
-    if (fn === null) return null;
-    analyzeFunction(sourceCode, fn, codes, state, visitedFunctions, visitedVariables);
-  } else {
-    return null;
-  }
+  const analyzeBranch = (expression: ESTree.Expression): void => {
+    const visitedFunctions = new Set<FunctionNode>();
+    const visitedVariables = new Set<Variable>();
+    const target = unwrap(expression);
+    if (target.type === 'ConditionalExpression') {
+      analyzeBranch(target.consequent);
+      analyzeBranch(target.alternate);
+      return;
+    }
+    if (target.type === 'LogicalExpression') {
+      analyzeBranch(target.left);
+      analyzeBranch(target.right);
+      return;
+    }
+    let fn: FunctionNode | null = null;
+    if (isFunctionNode(target)) {
+      fn = target;
+    } else if (target.type === 'Identifier') {
+      fn = resolveSameFileFunction(
+        sourceCode,
+        target as unknown as ESTree.IdentifierReference,
+        visitedVariables
+      );
+    }
+    if (fn === null) return;
+    const coverage: ContainerCoverage = { codes: new Set<string>(), unknown: false };
+    const state = { usesCanonical: false };
+    analyzeFunction(sourceCode, fn, coverage, state, visitedFunctions, visitedVariables);
+    analyses.push({
+      codes: coverage.codes,
+      usesCanonical: state.usesCanonical,
+      unknown: coverage.unknown,
+    });
+  };
 
-  return { codes, usesCanonical: state.usesCanonical };
+  analyzeBranch(value);
+  return analyses.length === 0 ? null : analyses;
 }
 
 /**
@@ -334,14 +509,16 @@ export const requireCanonicalCodesRule = defineRule({
         ) {
           return;
         }
-        const analysis = analyzeRetryValue(context.sourceCode, value);
-        if (analysis === null || analysis.usesCanonical) return;
-        if (
-          analysis.codes.size === 0 ||
-          analysis.codes.size >= NON_RETRYABLE_QUERY_ERROR_CODES.size
-        ) {
-          return;
-        }
+        const analyses = analyzeRetryValue(context.sourceCode, value);
+        if (analyses === null) return;
+        const violates = analyses.some(
+          analysis =>
+            !analysis.usesCanonical &&
+            !analysis.unknown &&
+            analysis.codes.size > 0 &&
+            analysis.codes.size < NON_RETRYABLE_QUERY_ERROR_CODES.size
+        );
+        if (!violates) return;
         context.report({ node, messageId: 'requireCanonicalNonRetryableCodes' });
       },
     };

@@ -337,7 +337,10 @@ class ReactNativeSshModule : Module() {
       }
     }
 
-    sshRegistry.putShell(shellId, source)
+    if (!sshRegistry.putShell(sessionId, shellId, source)) {
+      source.close()
+      throw SshException.ChannelClosed("session $sessionId is not connected").toCodedException()
+    }
 
     return shellId
   }

@@ -158,6 +158,20 @@ export type DispatchClaimResult =
   | { outcome: 'lost'; processStatus: ProcessStatus; cloudAgentSessionId: string | null }
   | { outcome: 'missing' };
 
+export type CaptureRequestError =
+  | 'Trigger not configured or inactive'
+  | 'Unauthorized'
+  | 'Payload too large'
+  | 'Invalid Idempotency-Key header'
+  | 'Body validation failed'
+  | 'Failed to queue request for processing'
+  | 'Too many in-flight requests'
+  | 'RUN_IN_PROGRESS';
+
+export type CaptureRequestResult =
+  | { success: true; requestId: string; deduplicated?: boolean }
+  | { success: false; error: CaptureRequestError; issues?: WebhookBodyIssue[] };
+
 export type ScheduledInvocationResult =
   | { success: true; requestId: string }
   | {
@@ -797,10 +811,7 @@ export class TriggerDO extends DurableObject<Env> {
     body: string;
     contentType: string | null;
     sourceIp: string | null;
-  }): Promise<
-    | { success: true; requestId: string; deduplicated?: boolean }
-    | { success: false; error: string; issues?: WebhookBodyIssue[] }
-  > {
+  }): Promise<CaptureRequestResult> {
     const generation = this.generation;
     const config = await this.getConfig();
     // Scheduled triggers only run from alarms or authenticated invokes; they have no

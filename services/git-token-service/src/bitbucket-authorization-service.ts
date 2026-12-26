@@ -9,8 +9,10 @@ import {
   platform_oauth_credentials,
 } from '@kilocode/db/schema';
 import {
+  BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
   BitbucketIntegrationMetadataSchema,
   BitbucketOAuthCredentialRowSchema,
+  buildBitbucketOAuthCredentialAad,
   normalizeBitbucketOAuthScopes,
   type BitbucketOAuthCredentialRow,
   type BitbucketWorkspace,
@@ -32,7 +34,6 @@ import {
 } from './lib/oauth-refresh-lease.js';
 
 const BITBUCKET_PLATFORM = 'bitbucket';
-const BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME = 'bitbucket-oauth-credential-rsa-aes-256-gcm';
 export const BITBUCKET_API_MINIMUM_VALIDITY_MS = 5 * 60 * 1000;
 export const BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS = 55 * 60 * 1000;
 
@@ -254,10 +255,7 @@ function credentialAad(
   owner: BitbucketAuthorizationOwner,
   kind: CredentialKind
 ): string {
-  return JSON.stringify({
-    scheme: BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
-    version: 1,
-    platform: BITBUCKET_PLATFORM,
+  return buildBitbucketOAuthCredentialAad({
     credentialId: credential.id,
     integrationId: credential.platform_integration_id,
     owner: owner.orgId ? { type: 'org', id: owner.orgId } : { type: 'user', id: owner.userId },

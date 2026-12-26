@@ -1426,11 +1426,13 @@ async function resolveSessionTenants(
 async function readTenantHostedSessionCandidates(
   userId: string,
   tenants: readonly (string | null)[],
-  search?: string
+  { search, signal }: { search?: string; signal?: AbortSignal } = {}
 ): Promise<{ ok: boolean; candidates: HostedSessionCandidate[] }> {
+  throwIfCallerAborted(signal);
   const deadlineAt = Date.now() + HOSTED_CANDIDATES_READ_BUDGET_MS;
   const candidates = new Map<string, HostedSessionCandidate>();
   for (const organizationId of tenants) {
+    throwIfCallerAborted(signal);
     const read = await readHostedSessionCandidates(db, {
       userId,
       organizationId,
@@ -1438,6 +1440,7 @@ async function readTenantHostedSessionCandidates(
       deadlineAt,
       ...(search === undefined ? {} : { search }),
     });
+    throwIfCallerAborted(signal);
     if (!read.ok) return read;
     for (const candidate of read.candidates) {
       candidates.set(candidate.summary.sessionID, candidate);
@@ -2600,13 +2603,18 @@ export const cliSessionsV2Router = createTRPCRouter({
     };
   }),
 
-  listWorkspaces: baseProcedure.input(WorkspaceListInputSchema).query(async ({ ctx, input }) => {
-    await assertWorktreeScope(ctx, input.organizationId);
-    return listWorkspaceSummaries(
-      { userId: ctx.user.id, organizationId: input.organizationId },
-      input
-    );
-  }),
+  listWorkspaces: baseProcedure
+    .input(WorkspaceListInputSchema)
+    .query(async ({ ctx, input, signal }) => {
+      throwIfCallerAborted(signal);
+      await assertWorktreeScope(ctx, input.organizationId);
+      throwIfCallerAborted(signal);
+      return listWorkspaceSummaries(
+        { userId: ctx.user.id, organizationId: input.organizationId },
+        input,
+        signal
+      );
+    }),
 
   workspaceSummaries: baseProcedure
     .input(WorkspaceSummariesInputSchema)
@@ -2781,7 +2789,8 @@ export const cliSessionsV2Router = createTRPCRouter({
   list: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(ListSessionsInputSchema)
-    .query(async ({ ctx, input }) => {
+    .query(async ({ ctx, input, signal }) => {
+      throwIfCallerAborted(signal);
       const {
         cursor,
         limit,
@@ -2800,6 +2809,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       const matchesGitUrl = createGitUrlMatcher(gitUrl);
 
       const tenants = await resolveSessionTenants(ctx, organizationId);
+      throwIfCallerAborted(signal);
       const whereConditions: SQL[] = [
         eq(cli_sessions_v2.kilo_user_id, ctx.user.id),
         tenantCondition(cli_sessions_v2.organization_id, tenants),
@@ -2849,8 +2859,9 @@ export const cliSessionsV2Router = createTRPCRouter({
       // Session Sync is authoritative for hosted sessions whenever it answers; the legacy arm then
       // lists only the local CLI rows, so a hosted session is never counted twice.
       const hosted = hostedAvailable
-        ? await readTenantHostedSessionCandidates(ctx.user.id, tenants)
+        ? await readTenantHostedSessionCandidates(ctx.user.id, tenants, { signal })
         : null;
+      throwIfCallerAborted(signal);
       if (hostedAvailable && hosted !== null && !hosted.ok) {
         logHostedSummaryFallback('session_list', {
           userId: ctx.user.id,
@@ -2875,6 +2886,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         .where(and(...whereConditions))
         .orderBy(desc(orderColumn))
         .limit(effectiveLimit + 1);
+      throwIfCallerAborted(signal);
 
       const hostedRows =
         hosted?.ok === true
@@ -2909,11 +2921,13 @@ export const cliSessionsV2Router = createTRPCRouter({
         row => rowOrderValue(row, orderBy),
         { offset: 0, limit: effectiveLimit }
       );
+      throwIfCallerAborted(signal);
 
       // A UTS read grant lists only. The caller-controlled refresh claims tenant rows, calls GitHub
       // and writes the results, so it needs its own authorization; it never runs under this scope.
       if (input.fetchReviewDecision && ctx.userBearerFamily !== 'uts') {
         const hasPendingPrRows = merged.page.some(r => r.review_decision_pending === true);
+        throwIfCallerAborted(signal);
         after(() =>
           triggerBatchReviewDecisionFetchIfNeeded(hasPendingPrRows, {
             userId: ctx.user.id,
@@ -2923,6 +2937,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       }
 
       const resultSessions = merged.page.map(projectAssociatedPr);
+      throwIfCallerAborted(signal);
       const lastRow = merged.page.at(-1);
       const nextCursor = lastRow === undefined ? null : rowOrderValue(lastRow, orderBy);
 
@@ -3033,7 +3048,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       // legacy arm then holds only local CLI rows. A failed read falls back to the full legacy
       // search with a counted fallback event.
       const hosted = hostedAvailable
-        ? await readTenantHostedSessionCandidates(ctx.user.id, tenants, needle)
+        ? await readTenantHostedSessionCandidates(ctx.user.id, tenants, { search: needle })
         : null;
       if (hostedAvailable && hosted !== null && !hosted.ok) {
         logHostedSummaryFallback('session_search', {

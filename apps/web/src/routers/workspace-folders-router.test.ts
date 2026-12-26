@@ -22,6 +22,7 @@ import {
   type WorkspaceFolderColor,
 } from '@/lib/cloud-agent/workspace-folders';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type * as WorkspaceFoldersRouterModule from './workspace-folders-router';
 import type * as SessionEventsModule from '@/lib/cloud-agent/session-events';
@@ -51,6 +52,12 @@ let otherUser: User;
 
 function callerFor(account = user): FolderCaller {
   return workspaceFoldersRouter.createCaller({ user: account });
+}
+
+const createFoldersCaller = createCallerFactory(workspaceFoldersRouter);
+
+function signalCallerFor(signal: AbortSignal, account = user) {
+  return createFoldersCaller({ user: account }, { signal });
 }
 
 function newWorktreeId(): CloudAgentWorktreeId {
@@ -950,6 +957,18 @@ describe('workspaceFolders authorization', () => {
     await expect(callerFor().list({ organizationId: ORGANIZATION_ID })).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
+  });
+
+  it('answers a caller abort on folder list as CLIENT_CLOSED_REQUEST', async () => {
+    await createFolder(null, 'Personal');
+    const controller = new AbortController();
+    const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+    controller.abort(abort);
+    const rejection = await signalCallerFor(controller.signal)
+      .list({ organizationId: null })
+      .catch(error => error);
+    expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+    expect((rejection as { cause?: unknown }).cause).toBe(abort);
   });
 
   it.each([createDeletionInProgressBlockedReason(), createSoftDeletedBlockedReason()])(

@@ -109,7 +109,44 @@ describe('workspace summary tab projection', () => {
       sessionOrderByWorktree: { [worktreeId]: ['a', 'b'] },
     });
   });
+
+  it('reverses frozen newest-first closures without relying on toReversed', () => {
+    const closedChats = Object.freeze([chat('newly-closed'), chat('older-closed')]);
+    const frozenWorkspace = Object.freeze({
+      worktreeId,
+      openChats: Object.freeze([chat('a')]),
+      closedChats,
+      latestOpenSessionId: 'a',
+    });
+
+    withToReversedUnavailable(() => {
+      expect(workspaceChatTabsState([frozenWorkspace])).toEqual({
+        closedSessionIds: ['older-closed', 'newly-closed'],
+        sessionOrderByWorktree: { [worktreeId]: ['a'] },
+      });
+    });
+
+    expect(closedChats.map(chat => chat.sessionId)).toEqual(['newly-closed', 'older-closed']);
+  });
 });
+
+function withToReversedUnavailable(run: () => void): void {
+  const descriptor = Object.getOwnPropertyDescriptor(Array.prototype, 'toReversed');
+  Object.defineProperty(Array.prototype, 'toReversed', {
+    value: undefined,
+    configurable: true,
+    writable: true,
+  });
+  try {
+    run();
+  } finally {
+    if (descriptor) {
+      Object.defineProperty(Array.prototype, 'toReversed', descriptor);
+    } else {
+      delete (Array.prototype as { toReversed?: unknown }).toReversed;
+    }
+  }
+}
 
 describe('legacy workspace tab import', () => {
   const validWorktree = 'worktree_11111111-1111-4111-8111-111111111111';
@@ -503,6 +540,20 @@ describe('getClosedWorktreeChatSessionIds', () => {
       'session-b',
       'session-c',
     ]);
+  });
+
+  it('reverses and filters frozen closed ids without relying on toReversed', () => {
+    const closedSessionIds = Object.freeze(['session-c', 'foreign-session', 'session-a']);
+    const sessionIds = Object.freeze([...openSessionIds]);
+
+    withToReversedUnavailable(() => {
+      expect(getClosedWorktreeChatSessionIds(sessionIds, closedSessionIds)).toEqual([
+        'session-a',
+        'session-c',
+      ]);
+    });
+
+    expect(closedSessionIds).toEqual(['session-c', 'foreign-session', 'session-a']);
   });
 });
 

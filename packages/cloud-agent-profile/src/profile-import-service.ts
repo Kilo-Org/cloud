@@ -117,13 +117,13 @@ export type ConfigImportPreview = {
   issues: ImportIssue[];
 };
 
-export const importFieldChangeSchema = z.object({
+const importFieldChangeSchema = z.object({
   field: z.string(),
   before: z.unknown(),
   after: z.unknown(),
 });
 
-export const importIssueSchema = z.object({
+const importIssueSchema = z.object({
   severity: z.enum(['error', 'warning']),
   code: z.string(),
   category: z.string(),
@@ -132,14 +132,14 @@ export const importIssueSchema = z.object({
   message: z.string(),
 });
 
-export const postImportAgentSchema = z.object({
+const postImportAgentSchema = z.object({
   slug: z.string(),
   name: z.string(),
   // Stored configs may predate current write-time option/permission caps.
   config: StoredAgentConfigSchema,
 });
 
-export const postImportKiloCommandSchema = z.object({
+const postImportKiloCommandSchema = z.object({
   name: z.string(),
   description: z.string().nullable(),
   template: z.string(),
@@ -149,7 +149,7 @@ export const postImportKiloCommandSchema = z.object({
   enabled: z.boolean(),
 });
 
-export const postImportSkillSchema = z.object({
+const postImportSkillSchema = z.object({
   name: z.string(),
   description: z.string().nullable(),
   rawMarkdown: z.string(),
@@ -159,13 +159,13 @@ export const postImportSkillSchema = z.object({
   sourceUrl: z.string().nullable(),
 });
 
-export const postImportInstructionSchema = z.object({
+const postImportInstructionSchema = z.object({
   name: z.string(),
   content: z.string(),
   enabled: z.boolean(),
 });
 
-export function importCategoryPreviewSchema<T extends z.ZodTypeAny>(item: T) {
+function importCategoryPreviewSchema<T extends z.ZodTypeAny>(item: T) {
   return z.object({
     added: z.array(z.object({ id: z.string(), item })),
     changed: z.array(

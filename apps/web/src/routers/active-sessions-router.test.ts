@@ -26,6 +26,13 @@ import {
   isSessionIngestCredentialUnavailableError,
   type SessionIngestCredentialUnavailableError,
 } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
+import {
+  connectedInstancesResponseSchema,
+  interruptTicketResponseSchema,
+  producedConnectedInstancesResponseSchema,
+  scopedRosterResponseSchema,
+  webTicketResponseSchema,
+} from '@kilocode/session-ingest-contracts';
 
 let mockWorkerUrl = 'http://localhost:8821';
 const mockBrowserSessionSetup = jest.fn<(...args: unknown[]) => unknown>();
@@ -2375,5 +2382,40 @@ describe('active-sessions-router', () => {
       expect(branchOnly).toBeDefined();
       expect(branchOnly).not.toHaveProperty('associatedPr');
     });
+  });
+});
+
+describe('Session Ingest wire contracts', () => {
+  it('keeps producer rows byte-compatible while the consumer applies legacy defaults', () => {
+    const producerRow = {
+      connectionId: 'cli-legacy',
+      name: 'laptop-legacy',
+      projectName: 'kilo',
+    };
+
+    expect(producedConnectedInstancesResponseSchema.parse({ instances: [producerRow] })).toEqual({
+      instances: [producerRow],
+    });
+    expect(connectedInstancesResponseSchema.parse({ instances: [producerRow] })).toEqual({
+      instances: [
+        {
+          ...producerRow,
+          kind: 'cli',
+          startedAt: null,
+          gitBranch: null,
+        },
+      ],
+    });
+  });
+
+  it('shares strict ticket and scoped roster response contracts', () => {
+    expect(webTicketResponseSchema.safeParse({ ticket: '', expiresAt: 1 }).success).toBe(false);
+    expect(webTicketResponseSchema.safeParse({ ticket: 't', expiresAt: 1 }).success).toBe(true);
+    expect(interruptTicketResponseSchema.safeParse({ ticket: '' }).success).toBe(false);
+    expect(interruptTicketResponseSchema.safeParse({ ticket: 't' }).success).toBe(true);
+    expect(scopedRosterResponseSchema.safeParse({ sessions: [] }).success).toBe(true);
+    expect(scopedRosterResponseSchema.safeParse({ sessions: [{ sessionId: 's' }] }).success).toBe(
+      false
+    );
   });
 });

@@ -1,6 +1,7 @@
 import type { WorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2, organizations } from '@kilocode/db/schema';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils';
+import type { ScopedRosterSession } from '@kilocode/session-ingest-contracts';
 import { and, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { InterruptTarget } from '../types/tenant-roster';
@@ -269,21 +270,7 @@ export type ReadLiveRosterParams = LiveRosterTenant & {
   kiloUserId: string;
 };
 
-export type LiveRosterRow = {
-  sessionId: string;
-  organizationId: string | null;
-  title: string | null;
-  connectionId: string;
-  fence: string;
-  leaseExpiresAt: string;
-  worktreeId: string | null;
-  status: string | null;
-  lastActivityAt: string | null;
-  createdAt: string;
-  updatedAt: string;
-  parentSessionId: string | null;
-  createdOnPlatform: string | null;
-};
+export type LiveRosterRow = ScopedRosterSession;
 
 function exactTenant(organizationId: string | null) {
   return organizationId === null

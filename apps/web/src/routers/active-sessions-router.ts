@@ -40,9 +40,11 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
-  CONNECTION_TICKET_MAX_LENGTH,
-  gitBranchValueSchema,
+  connectedInstancesResponseSchema,
+  interruptTicketResponseSchema,
   rosterSelectionSchema,
+  scopedRosterResponseSchema,
+  webTicketResponseSchema,
 } from '@kilocode/session-ingest-contracts';
 import {
   assertOrganizationSso,
@@ -72,40 +74,7 @@ export {
   type ActiveSession,
 };
 
-const connectedInstanceSchema = z.object({
-  connectionId: z.string(),
-  name: z.string(),
-  projectName: z.string(),
-  version: z.string().optional(),
-  // Old CLIs and hibernated attachments omit this metadata. Remove these defaults
-  // only after all supported metadata-free producers and attachments have retired.
-  kind: z.enum(['cli', 'remote']).default('cli'),
-  startedAt: z.string().datetime({ precision: 3 }).length(24).nullable().default(null),
-  // The shared contract shortens a long branch to its own bound, so a long
-  // branch cannot fail the snapshot.
-  gitBranch: gitBranchValueSchema.nullable().default(null),
-  /**
-   * Capabilities advertised by this connected CLI instance. Omitted when the
-   * CLI's latest attachment did not include a capabilities object (legacy CLI
-   * or a build that predates the field).
-   */
-  capabilities: z
-    .object({
-      attachments: z.boolean().optional(),
-      // Old form is absent sessionClone; treat missing as incapable until
-      // every shipped CLI advertises it.
-      sessionClone: z.boolean().optional(),
-      // Absent means the CLI cannot clone up to a message (fork from here).
-      sessionCloneAtMessage: z.boolean().optional(),
-    })
-    .optional(),
-});
-
-const connectedInstancesResponseSchema = z.object({
-  instances: z.array(connectedInstanceSchema),
-});
-
-export type ConnectedInstance = z.infer<typeof connectedInstanceSchema>;
+export type { ConnectedInstance } from '@kilocode/session-ingest-contracts';
 
 /** Longest upstream error excerpt this module logs (matches the security Worker clients). */
 const INSTANCE_ERROR_LOG_EXCERPT_CHARS = 200;
@@ -142,17 +111,6 @@ function bodyReadFailureError(error: unknown, malformedMessage: string): TRPCErr
     cause: error,
   });
 }
-
-/**
- * Session Ingest `/api/user/web-ticket` mint response. Parsed at runtime so a
- * malformed 200 fails the mutation instead of returning undefined fields.
- */
-const webTicketResponseSchema = z.object({
-  ticket: z.string().min(1),
-  expiresAt: z.number(),
-  scope: z.literal('account').optional(),
-  sid: z.uuid().optional(),
-});
 
 const listInputSchema = z
   .object({
@@ -730,24 +688,6 @@ async function mintRelayTicket(
   );
 }
 
-const scopedRosterSessionSchema = z.object({
-  sessionId: z.string().min(1),
-  organizationId: z.uuid().nullable(),
-  title: z.string().nullable(),
-  connectionId: z.uuid(),
-  fence: z.uuid(),
-  worktreeId: z.string().nullable(),
-  status: z.string().nullable(),
-  lastActivityAt: z.string().nullable(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-  parentSessionId: z.string().nullable(),
-  createdOnPlatform: z.string().nullable(),
-  leaseExpiresAt: z.string().min(1),
-});
-
-const scopedRosterResponseSchema = z.object({ sessions: z.array(scopedRosterSessionSchema) });
-
 /**
  * Read one exact tenant's live roster. Requires an interactive UTS browser
  * session: there is no legacy or account-wide fallback once the scoped read is
@@ -1289,9 +1229,7 @@ export const activeSessionsRouter = createTRPCRouter({
           if (error instanceof ServiceFetchTimeoutError) logUpstreamTimeout(error, 'instances');
           throw bodyReadFailureError(error, 'Invalid interrupt ticket');
         }
-        const ticket = z
-          .object({ ticket: z.string().min(1).max(CONNECTION_TICKET_MAX_LENGTH) })
-          .safeParse(rawTicket);
+        const ticket = interruptTicketResponseSchema.safeParse(rawTicket);
         if (!ticket.success)
           throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid interrupt ticket' });
         response = await send('interrupt', ticket.data);

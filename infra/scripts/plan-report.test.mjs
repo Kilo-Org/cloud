@@ -162,12 +162,19 @@ function setup({ hcl = DEFAULT_HCL, planText, planObject, env = {} } = {}) {
   return { base, root, runnerTemp, planDir, binDir, planJsonPath, env };
 }
 
-function run(fixture, args, env = {}) {
+const PROVIDER_TIMEOUT = 120000;
+
+function processLimit(deadline) {
+  return { timeout: Math.max(1, deadline - Date.now()), killSignal: 'SIGKILL' };
+}
+
+function run(fixture, args, env = {}, deadline = Date.now() + PROVIDER_TIMEOUT) {
   const baseEnv = { ...process.env };
   for (const name of Object.keys(baseEnv)) {
     if (name.startsWith('TF_LOG') || name === 'TOFU_BIN') delete baseEnv[name];
   }
   const result = spawnSync(process.execPath, [SCRIPT, ...args], {
+    ...processLimit(deadline),
     cwd: REPO_ROOT,
     encoding: 'utf8',
     env: {
@@ -219,7 +226,7 @@ test('clean plan prints clean state, zero counts, and no values', () => {
       result.stdout,
       /^counts: import=0 create=0 update=0 delete=0 replace=0 forget=0 move=0$/m
     );
-    assert.match(result.stdout, /^undeclared: 0$/m);
+    assert.match(result.stdout, /^not in plan: 0$/m);
     assert.equal(result.stdout.trim().split('\n').length, 4);
     assert.equal(result.stdout.includes('terraform_data'), false);
     assertNoLogsLeft(fixture);
@@ -301,7 +308,7 @@ test('update plan prints changed attribute names only', () => {
   }
 });
 
-test('undeclared drift is listed without changing state, counts, or exit code', () => {
+test('drift not in the plan is listed without changing state, counts, or exit code', () => {
   const fixture = setup({
     planObject: plan(
       [
@@ -400,7 +407,7 @@ test('undeclared drift is listed without changing state, counts, or exit code', 
       /^counts: import=0 create=0 update=1 delete=0 replace=0 forget=0 move=0$/m
     );
     assert.match(result.stdout, /^cloudflare_queue\.declared: update \[name\]$/m);
-    assert.match(result.stdout, /^undeclared: 3$/m);
+    assert.match(result.stdout, /^not in plan: 3$/m);
     assert.match(result.stdout, /^cloudflare_queue\.declared: update \[etag\]$/m);
     assert.match(result.stdout, /^cloudflare_queue\.jobs: update \[etag\]$/m);
     assert.match(result.stdout, /^terraform_data\.gone: delete \[input\]$/m);
@@ -412,7 +419,7 @@ test('undeclared drift is listed without changing state, counts, or exit code', 
   }
 });
 
-test('every Vercel ignore_changes attribute is excluded from undeclared drift', () => {
+test('every Vercel ignore_changes attribute is excluded from drift not in the plan', () => {
   const dir = join(REPO_ROOT, 'infra/vercel');
   const found = [];
   for (const file of readdirSync(dir).filter(name => name.endsWith('.tf'))) {
@@ -424,6 +431,32 @@ test('every Vercel ignore_changes attribute is excluded from undeclared drift', 
   assert.ok(found.length > 0);
   for (const name of found) {
     assert.ok(UNREPORTED_ATTRIBUTES.has(name), `${name} missing from UNREPORTED_ATTRIBUTES`);
+  }
+});
+
+test('moves and imports preserve live changes not in the plan', () => {
+  const moved = resourceChange('terraform_data.moved', ['no-op'], {
+    resourceFields: { previous_address: 'terraform_data.old' },
+  });
+  const imported = resourceChange('terraform_data.imported', ['no-op'], {
+    fields: { importing: { id: CANARY } },
+  });
+  const fixture = setup({
+    planObject: plan([moved, imported], {
+      resource_drift: [moved, imported].map(({ address }) =>
+        resourceChange(address, ['update'], { before: { input: 'old' } })
+      ),
+    }),
+    env: { FAKE_PLAN_EXIT: '2' },
+  });
+  try {
+    const result = run(fixture, ['plan', '--root', fixture.root]);
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stdout, /^not in plan: 2$/m);
+    assert.match(result.stdout, /^terraform_data\.moved: update \[input\]$/m);
+    assert.match(result.stdout, /^terraform_data\.imported: update \[input\]$/m);
+  } finally {
+    cleanup(fixture);
   }
 });
 
@@ -768,9 +801,10 @@ http
 `;
 
 test(
-  'real provider reports undeclared drift with exit 0 and prints names only',
-  { skip: REAL_TOFU ? false : 'tofu not installed', timeout: 120000 },
+  'real provider reports drift not in the plan with exit 0 and prints names only',
+  { skip: REAL_TOFU ? false : 'tofu not installed', timeout: PROVIDER_TIMEOUT },
   async () => {
+    const deadline = Date.now() + PROVIDER_TIMEOUT;
     const server = spawn(process.execPath, ['-e', PROVIDER_SERVER], {
       stdio: ['ignore', 'pipe', 'inherit'],
     });
@@ -802,11 +836,13 @@ resource "restapi_object" "f" {
     });
     try {
       const init = spawnSync(REAL_TOFU, ['init', '-input=false', '-no-color'], {
+        ...processLimit(deadline),
         cwd: fixture.root,
         encoding: 'utf8',
       });
       assert.equal(init.status, 0, init.stderr);
       const apply = spawnSync(REAL_TOFU, ['apply', '-auto-approve', '-input=false', '-no-color'], {
+        ...processLimit(deadline),
         cwd: fixture.root,
         encoding: 'utf8',
       });
@@ -817,17 +853,18 @@ resource "restapi_object" "f" {
           '-e',
           `fetch('http://127.0.0.1:${port}/mutate').then(() => process.exit(0), () => process.exit(1))`,
         ],
-        { encoding: 'utf8' }
+        { ...processLimit(deadline), encoding: 'utf8' }
       );
       assert.equal(mutate.status, 0);
-      const result = run(fixture, ['plan', '--root', fixture.root], { TOFU_BIN: REAL_TOFU });
+      const env = { TOFU_BIN: REAL_TOFU };
+      const result = run(fixture, ['plan', '--root', fixture.root], env, deadline);
       assert.equal(result.status, 0, result.stderr);
       assert.match(result.stdout, /^state: clean$/m);
       assert.match(
         result.stdout,
         /^counts: import=0 create=0 update=0 delete=0 replace=0 forget=0 move=0$/m
       );
-      assert.match(result.stdout, /^undeclared: 1$/m);
+      assert.match(result.stdout, /^not in plan: 1$/m);
       assert.match(result.stdout, /^restapi_object\.f: update \[api_data, api_response\]$/m);
       assert.equal(result.stdout.includes(CANARY), false);
       assertNoLogsLeft(fixture);

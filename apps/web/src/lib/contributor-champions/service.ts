@@ -61,7 +61,7 @@ const REPO_NAME = 'kilocode';
 const REPO_FULL_NAME = `${REPO_OWNER}/${REPO_NAME}`;
 
 import { ContributorChampionTier } from '@kilocode/db/schema-types';
-import { parseContributorTier, TIER_CREDIT_USD } from './constants';
+import { parseContributorTier, TIER_CREDIT_USD, type DrillInWindow } from './constants';
 import { isEnrolledContributorRow, isReviewQueueContributorRow } from './leaderboard';
 
 const CREDIT_EXPIRY_HOURS = 30 * 24; // 30 days
@@ -324,8 +324,6 @@ type LeaderboardRow = {
   linkedKiloUserId: string | null;
   hasGithubIntegration: boolean;
 };
-
-type DrillInWindow = 'all_time' | 'rolling_30_days';
 
 type ContributionDrillInRow = {
   eventId: string;
@@ -1012,8 +1010,20 @@ export async function getContributorContributionDrillIn(input: {
 }): Promise<ContributionDrillInRow[]> {
   const whereClauses = [eq(contributor_champion_events.contributor_id, input.contributorId)];
 
-  if (input.window === 'rolling_30_days') {
-    whereClauses.push(gte(contributor_champion_events.merged_at, sql`now() - interval '30 days'`));
+  switch (input.window) {
+    case 'all_time':
+      break;
+    case 'rolling_30_days':
+      whereClauses.push(
+        gte(contributor_champion_events.merged_at, sql`now() - interval '30 days'`)
+      );
+      break;
+    default: {
+      const unsupported: never = input.window;
+      throw new Error(
+        `Unsupported contributor contribution drill-in window: ${String(unsupported)}`
+      );
+    }
   }
 
   const rows = await db

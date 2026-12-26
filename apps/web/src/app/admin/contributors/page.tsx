@@ -57,12 +57,12 @@ import {
   CONTRIBUTOR_TIER_VALUES,
   parseContributorTier,
   TIER_CREDIT_USD,
+  type DrillInWindow,
 } from '@/lib/contributor-champions/constants';
 import { partitionContributorLeaderboard } from '@/lib/contributor-champions/leaderboard';
 import { useDebouncedValue } from '@/components/organizations/guardrails/mcp-and-skills/use-debounced-value';
 
 type ContributorTier = ContributorChampionTier;
-type DrillInWindow = 'all_time' | 'rolling_30_days';
 
 const PAGE_SIZE = 10;
 

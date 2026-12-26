@@ -88,6 +88,16 @@ describe('glanceable scope reads', () => {
 });
 
 describe('readSignedInScope', () => {
+  it('defaults to the shared widget scope store when no keychain is passed', async () => {
+    answers({ [ACTIVE_USER_ID_KEY]: 'u1', [ORGANIZATION_STORAGE_KEY]: 'org-9' });
+
+    await expect(readSignedInScope()).resolves.toEqual({
+      status: 'known',
+      userId: 'u1',
+      organizationId: 'org-9',
+    });
+  });
+
   it('reads the user and organization hints concurrently', async () => {
     const keys = new Set([ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY]);
     const started = new Set<string>();

@@ -99,7 +99,9 @@ export type SignedInScope =
  * an item still on the old class answers `null` on a locked device, which would
  * otherwise derive a personal scope for an organization account.
  */
-export async function readSignedInScope(keychain: ScopeKeychain): Promise<SignedInScope> {
+export async function readSignedInScope(
+  keychain: ScopeKeychain = readStore()
+): Promise<SignedInScope> {
   // Both hint reads verify a `null` through the class marker. Share one lookup
   // within this call so two absent hints do not read the same marker twice.
   let classMarkerRead: Promise<string | null> | null = null;

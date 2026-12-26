@@ -142,7 +142,34 @@ const botRow = (values: Record<string, unknown>, overrides: Record<string, unkno
     ...overrides,
   }) as Record<string, unknown>;
 
+function decodePgEscapeString(value: string): string[] {
+  return Array.from(
+    value.replace(/\\(u[0-9a-fA-F]{4}|[0-7]{1,3}|.)/g, (_match, escape: string) => {
+      if (escape.startsWith('u')) {
+        return String.fromCharCode(Number.parseInt(escape.slice(1), 16));
+      }
+      if (/^[0-7]+$/.test(escape)) {
+        return String.fromCharCode(Number.parseInt(escape, 8));
+      }
+      return (
+        ({ t: '\t', n: '\n', r: '\r', f: '\f', b: '\b' } as Record<string, string>)[escape] ??
+        escape
+      );
+    })
+  );
+}
+
 describe('bot user provisioning', () => {
+  it('matches every code point JavaScript trim() removes', () => {
+    const trimWhitespace = Array.from({ length: 0x10000 }, (_, codePoint) =>
+      String.fromCharCode(codePoint)
+    ).filter(character => character.trim() === '');
+    const escapedWhitespace = decodePgEscapeString(PEPPER_WHITESPACE_ESCAPES);
+
+    expect(new Set(escapedWhitespace).size).toBe(escapedWhitespace.length);
+    expect(escapedWhitespace.sort()).toEqual(trimWhitespace.sort());
+  });
+
   it.each([
     [' First.Last+tag@example.com ', 'first.last@example.com'],
     ['+local@example.com', '+local@example.com'],

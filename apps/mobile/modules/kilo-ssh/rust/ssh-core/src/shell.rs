@@ -82,6 +82,7 @@ impl ShellChannel {
     }
 
     pub fn resize(&self, cols: u32, rows: u32) -> Result<(), SshError> {
+        crate::validation::validate_shell_size(i64::from(cols), i64::from(rows))?;
         self.send(Command::Resize { cols, rows })
     }
 

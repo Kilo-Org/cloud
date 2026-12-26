@@ -8,17 +8,11 @@ type LinkedAccountRow = {
   organization?: { id: string; name: string | null } | null;
 };
 
-export function stripeDashboardPrefix(): string {
-  return process.env.NODE_ENV === 'development' ? 'test/' : '';
-}
-
-export function stripePaymentUrl(chargeId: string): string {
-  return `https://dashboard.stripe.com/${stripeDashboardPrefix()}payments/${chargeId}`;
-}
-
-export function stripeCustomerUrl(customerId: string): string {
-  return `https://dashboard.stripe.com/${stripeDashboardPrefix()}customers/${customerId}`;
-}
+export {
+  stripeCustomerDashboardUrl as stripeCustomerUrl,
+  stripeDashboardPrefix,
+  stripePaymentDashboardUrl as stripePaymentUrl,
+} from '@/lib/stripe/dashboard-urls';
 
 export function renderLinkedAccount(row: LinkedAccountRow) {
   if (row.user) {

@@ -47,7 +47,6 @@ import {
   organization_invitations,
   kilocode_users,
   organizations,
-  external_side_effect_outbox,
 } from '@kilocode/db/schema';
 import { db, readDb, sql, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
@@ -89,6 +88,7 @@ import {
 import {
   enqueueInviteEmail,
   resetInviteEmailForResend,
+  revokeInviteEmail,
 } from '@kilocode/db/external-side-effect-outbox';
 import { TRPCError } from '@trpc/server';
 import { and, eq, gt, inArray, isNull } from 'drizzle-orm';
@@ -1286,22 +1286,9 @@ export const organizationsMembersRouter = createTRPCRouter({
               .where(eq(organization_invitations.id, inviteId));
 
             // A revoked invitation must never produce a later invite email. Mark the
-            // outbox row terminal so the cron drain skips it; the invitation row
-            // stays expired.
-            await tx
-              .update(external_side_effect_outbox)
-              .set({
-                status: 'failed',
-                claimed_at: null,
-                next_attempt_at: null,
-                last_error: 'revoked',
-              })
-              .where(
-                and(
-                  eq(external_side_effect_outbox.operation, 'send_org_invite_email'),
-                  eq(external_side_effect_outbox.invitation_id, inviteId)
-                )
-              );
+            // outbox row terminal and drop its PII and invite URL so the cron drain
+            // skips it; the invitation row stays expired.
+            await revokeInviteEmail(tx, inviteId);
 
             await createAuditLog({
               action: 'organization.user.revoke_invite',
@@ -1369,6 +1356,17 @@ export const organizationsMembersRouter = createTRPCRouter({
       });
       await enforceInviteEmailLimits(ctx.user.id, organizationId, invitation.email);
 
+      const [[organization], inviter] = await Promise.all([
+        db
+          .select({ name: organizations.name })
+          .from(organizations)
+          .where(eq(organizations.id, invitation.organization_id))
+          .limit(1),
+        findUserById(invitation.invited_by),
+      ]);
+      const organizationName = organization?.name ?? '';
+      const inviterName = inviter?.google_user_name ?? ctx.user.google_user_name;
+
       return withOwnerAuthorityAudit(
         ctx,
         organizationId,
@@ -1404,9 +1402,14 @@ export const organizationsMembersRouter = createTRPCRouter({
             if (!rotated) throw conflict();
             // Throw inside the transaction: a null reset must roll back the
             // rotation so the previous invite link stays valid.
-            if (
-              (await resetInviteEmailForResend(tx, inviteId, getAcceptInviteUrl(token))) === null
-            ) {
+            const reset = await resetInviteEmailForResend(tx, inviteId, {
+              invitationId: inviteId,
+              to: invitation.email,
+              organizationName,
+              inviterName,
+              acceptInviteUrl: getAcceptInviteUrl(token),
+            });
+            if (reset === null) {
               throw conflict();
             }
           });

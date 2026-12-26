@@ -74,6 +74,7 @@ import {
   SPEND_ALERT_MASTER_SETTING,
   SPEND_ALERT_THRESHOLD_SETTINGS,
 } from '@/lib/settings-search/notification-sources';
+import { areStructuredValuesEqual } from '@/lib/structural-equality';
 import { useTRPC } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 
@@ -544,7 +545,7 @@ function SpendAlertsForm({
     // live refs and state, so comparing what the form would post now with what
     // it did post is exact.
     const current = buildInput();
-    if (current !== null && JSON.stringify(current) === JSON.stringify(posted)) {
+    if (current !== null && areStructuredValuesEqual(current, posted)) {
       onDraftClear();
     }
   });

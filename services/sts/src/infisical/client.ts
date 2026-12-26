@@ -9,7 +9,10 @@ import { MANAGER_FETCH_TIMEOUT_MS, MINTING_FOLDER } from '../constants';
 import type { ManagerConfig } from '../env';
 import { hasSecretReferenceSyntax } from './reference';
 
-/** One minting credential; its value stays in the deploy-token object's memory. */
+/**
+ * One minting credential; its value stays in the calling mint object's memory (`DeployTokenDO`,
+ * `GithubAppTokenDO`, or `DbMigrationLeaseDO`).
+ */
 export type MintingSecretRead =
   | { status: 'ok'; value: string }
   | { status: 'missing' }
@@ -326,8 +329,12 @@ type AccessToken = { value: string; expiresAt: number; generation: number };
 
 /**
  * Plain-REST client for Infisical Cloud. It logs in with Infisical JWT Auth using a JWT the
- * signer object issues, keeps the access token until shortly before it expires, and merges
- * concurrent logins into one. Values and tokens stay inside this instance.
+ * signer object issues and keeps the access token until shortly before it expires. When
+ * `sharePendingLogin` is true (the default), concurrent logins merge into one; when false,
+ * unrelated callers never share a pending login, though requests within one multi-request
+ * operation still share a single login. Access tokens stay inside this instance; secret values
+ * are returned to callers by the public read methods (`readFolder`, `readMintingSecret`,
+ * `readFolderForCrud`, and others).
  */
 export class InfisicalClient {
   private token: AccessToken | null = null;

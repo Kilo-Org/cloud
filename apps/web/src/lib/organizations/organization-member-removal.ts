@@ -1,7 +1,6 @@
 import type { Organization, User } from '@kilocode/db/schema';
 import {
   cli_sessions_v2,
-  external_side_effect_outbox,
   kiloclaw_instances,
   kilocode_users,
   organization_invitations,
@@ -22,6 +21,7 @@ import { sql } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, gt, inArray, isNull } from 'drizzle-orm';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
+import { revokeInviteEmail } from '@kilocode/db/external-side-effect-outbox';
 import { invalidateOrganizationSessionAccess } from '@/lib/session-ingest-client';
 import { closeCloudAgentOrgStreams } from '@/lib/cloud-agent-next/cloud-agent-internal-api';
 import { KiloClawInternalClient } from '@/lib/kiloclaw/kiloclaw-internal-client';
@@ -348,22 +348,9 @@ export async function removeUserFromOrganization(
             .where(eq(organization_invitations.id, invitation.id));
 
           // An invitation row that is gone must never produce a later invite
-          // email. Mark the outbox rows terminal so the cron drain skips them
-          // (same shape as the deleteInvite procedure).
-          await tx
-            .update(external_side_effect_outbox)
-            .set({
-              status: 'failed',
-              claimed_at: null,
-              next_attempt_at: null,
-              last_error: 'revoked',
-            })
-            .where(
-              and(
-                eq(external_side_effect_outbox.operation, 'send_org_invite_email'),
-                eq(external_side_effect_outbox.invitation_id, invitation.id)
-              )
-            );
+          // email. Mark the outbox rows terminal and drop their PII and invite
+          // URL so the cron drain skips them.
+          await revokeInviteEmail(tx, invitation.id);
         }
       }
 

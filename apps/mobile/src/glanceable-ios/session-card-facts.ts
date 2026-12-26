@@ -12,6 +12,8 @@ import {
   type SessionLiveActivityRow,
 } from '@kilocode/notifications/schemas';
 
+import { areStructuredValuesEqual } from '@/lib/structural-equality';
+
 import { SESSION_CARD_STALE_AFTER_SECONDS } from './session-card-press';
 import { type SessionLiveActivityProps } from './session-live-activity';
 
@@ -25,7 +27,7 @@ const DRAWN_CONTENT_FIELDS = SESSION_LIVE_ACTIVITY_CONTENT_STATE_FIELDS.filter(
 );
 
 function sameContentField(a: unknown, b: unknown): boolean {
-  return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  return areStructuredValuesEqual(a ?? null, b ?? null);
 }
 
 /** The facts the card draws; a change in anything else is not an update (spec "Updates" rule 2). */

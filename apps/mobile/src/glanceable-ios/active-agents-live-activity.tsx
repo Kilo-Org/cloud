@@ -27,11 +27,11 @@ import {
 } from 'expo-widgets';
 
 import { ACTIVE_AGENTS_LIVE_ACTIVITY_NAME } from '@kilocode/app-shared/glanceable-agents-snapshot';
-import { type GlanceableLiveActivityContentState } from '@kilocode/notifications/schemas';
 
 import { LAUNCHER_SESSION_URL_PREFIX } from '@/lib/launcher-surfaces';
 
 import { withGlanceableCopy } from './layout-copy';
+import { type GlanceableLiveActivityProps } from './view-props';
 import { withWidgetLogo } from './widget-logo';
 
 // The layout function below is marked with the `'widget'` directive, so Babel
@@ -47,16 +47,12 @@ import { withWidgetLogo } from './widget-logo';
 
 // The pushed content state plus the facts only the app can add: whether the
 // recorded ask is one Approve can answer, the failure line a retryable Approve
-// left on the card, and whether an Approve press is in flight. They stay local
-// fields rather than imports from `./view-props`, because Babel stringifies
-// this function's source and every imported binding would be an undefined
-// global in the widget process. `updatedAt` is optional: a card started by an
-// older server build carries no checked time and draws none.
-type ContentState = Partial<GlanceableLiveActivityContentState> & {
-  canApprove?: boolean;
-  notice?: string;
-  approving?: boolean;
-};
+// left on the card, and whether an Approve press is in flight. The props type is
+// imported type-only so Babel erases it before stringifying this function's
+// source; no imported binding enters the widget process. `updatedAt` is
+// optional: a card started by an older server build carries no checked time and
+// draws none.
+type ContentState = Partial<GlanceableLiveActivityProps>;
 
 /**
  * The approved Live Activity design (round 7). The Lock Screen card is 364pt

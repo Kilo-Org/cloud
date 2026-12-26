@@ -8,6 +8,7 @@ import { CopyTextButton } from '@/components/admin/CopyEmailButton';
 import { AnthropicUserProfileStatus } from '@/components/admin/AnthropicUserProfileStatus';
 import { useTRPC } from '@/lib/trpc/utils';
 import { formatDate } from '@/lib/admin-utils';
+import { stripeCustomerDashboardUrl } from '@/lib/stripe/dashboard-urls';
 import type { UserDetailProps } from '@/types/admin';
 import ResetAPIKeyButton from './ResetAPIKeyButton';
 import ResetToMagicLinkLoginButton from './ResetToMagicLinkLoginButton';
@@ -36,7 +37,7 @@ export function UserAdminAccountInfo(user: UserAdminAccountInfoProps) {
     )
   );
   const gravatarUrl = getGravatarUrl(user.google_user_email, 'mp');
-  const stripeUrl = `https://dashboard.stripe.com/${process.env.NODE_ENV === 'development' ? 'test/' : ''}customers/${user.stripe_customer_id}`;
+  const stripeUrl = stripeCustomerDashboardUrl(user.stripe_customer_id);
   const hibpUrl = `https://haveibeenpwned.com/account/${encodeURIComponent(user.google_user_email)}`;
 
   return (

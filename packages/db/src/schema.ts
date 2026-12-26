@@ -1136,6 +1136,9 @@ export const user_data_exports = pgTable(
     index('IDX_user_data_exports_email_lease_expiry')
       .on(table.email_lease_expires_at, table.id)
       .where(sql`${table.email_status} = 'sending'`),
+    index('IDX_user_data_exports_created_desc_id_desc')
+      .on(table.created_at.desc().nullsFirst(), table.id.desc().nullsFirst())
+      .concurrently(),
     check(
       'user_data_exports_status_check',
       sql`${table.status} IN (${sql.raw(USER_DATA_EXPORT_STATUS_SQL)})`
@@ -14685,12 +14688,18 @@ export type InviteEmailOutboxPayload = {
   to: string;
   organizationName: string;
   inviterName: string;
-  /**
-   * The accept URL, which carries the invite bearer. Present from enqueue and
-   * on every resend; a later contract phase redacts it once delivery or
-   * revocation has finished with it.
-   */
+  /** The accept URL carrying the invite bearer; present only while the email is still owed. */
   acceptInviteUrl: string;
+};
+
+/**
+ * The fields retained after an invite email reaches a terminal state. The
+ * recipient address, inviter name, organization name and invite bearer URL are
+ * removed as soon as the email is delivered, fails terminally, or is revoked.
+ */
+export type RedactedInviteEmailOutboxPayload = {
+  invitationId: string;
+  redacted?: true;
 };
 
 export type BotIdentityLinkPurgeOutboxPayload = {
@@ -14705,9 +14714,9 @@ export type WebhookTriggerErasureOutboxPayload = {
 
 export type ExternalSideEffectOutboxPayload =
   | InviteEmailOutboxPayload
+  | RedactedInviteEmailOutboxPayload
   | BotIdentityLinkPurgeOutboxPayload
   | WebhookTriggerErasureOutboxPayload;
-
 export type ExternalSideEffectOutboxOperation =
   | 'send_org_invite_email'
   | 'purge_bot_identity_links'

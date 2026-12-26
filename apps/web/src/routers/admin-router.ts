@@ -587,8 +587,8 @@ const UpsertEnrichmentDataSchema = z.object({
 });
 
 const ModelStatsListSchema = z.object({
-  page: z.number().min(1).default(1),
-  limit: z.number().min(1).max(100).default(100),
+  page: z.number().int().min(1).default(1),
+  limit: z.number().int().min(1).max(100).default(100),
   sortBy: z.enum(['name', 'openrouterId', 'createdAt', 'isActive']).default('createdAt'),
   sortOrder: z.enum(['asc', 'desc']).default('desc'),
   search: z.string().optional(),

@@ -1291,7 +1291,7 @@ const WorkspaceChatsInputSchema = WorktreeInputSchema.extend({
 });
 const ListSessionsInputSchema = z.object({
   cursor: z.iso.datetime().optional(),
-  limit: z.number().min(1).max(RECENT_DAYS_LIMIT).optional().default(PAGE_SIZE),
+  limit: z.number().int().min(1).max(RECENT_DAYS_LIMIT).optional().default(PAGE_SIZE),
   orderBy: sessionSortBySchema.optional().default(DEFAULT_SESSION_SORT),
   includeChildren: z.boolean().optional().default(false),
   standaloneOnly: z.boolean().optional().default(false),
@@ -1307,7 +1307,7 @@ const ListSessionsInputSchema = z.object({
 
 const SearchInputSchema = z.object({
   search_string: sessionSearchStringSchema,
-  limit: z.number().min(1).max(SESSION_SEARCH_MAX_LIMIT).optional().default(PAGE_SIZE),
+  limit: z.number().int().min(1).max(SESSION_SEARCH_MAX_LIMIT).optional().default(PAGE_SIZE),
   offset: sessionSearchOffsetSchema,
   /**
    * Row offset for `useInfiniteQuery`. The tRPC TanStack integration injects

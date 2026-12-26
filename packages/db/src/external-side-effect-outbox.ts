@@ -21,10 +21,11 @@
  * mutation: it returns the row to `pending` with a cleared attempt clock and
  * never inserts a second row, so the unique `invitation_id` constraint holds.
  *
- * `payload.acceptInviteUrl` holds the invite bearer. Phase 1 keeps it (dual-read
- * compatibility with instances that only rearm the row), and a resend writes
- * the fresh URL for the rotated token. A later contract phase redacts it once
- * delivery or revocation has finished with it.
+ * `payload.acceptInviteUrl` holds the invite bearer while the invite email is
+ * still owed. Terminal transitions (delivery, terminal failure, revocation)
+ * replace the stored fields with `{ invitationId, redacted: true }`, and
+ * `resetInviteEmailForResend` writes fresh full details for the rotated token
+ * when a live invitation is resent.
  */
 import { createHash } from 'node:crypto';
 import { and, eq, exists, gt, inArray, isNull, sql } from 'drizzle-orm';
@@ -141,11 +142,22 @@ export async function claimDueInviteEmails(
 
 // ----- terminal marks -----------------------------------------------------------
 
+function redactedInvitePayloadSql() {
+  return sql`jsonb_build_object(
+    'invitationId', ${external_side_effect_outbox.invitation_id}::text,
+    'redacted', true
+  )`;
+}
+
 /**
  * Marks a claimed row delivered. The update is fenced on the claim token
  * `claimedAt`: it only matches while the row is still the `sending` claim
  * identified by that timestamp. A late mark from a stale sender affects zero
  * rows and returns null.
+ *
+ * A delivered `send_org_invite_email` row atomically drops its recipient,
+ * organization, inviter and accept-invite details, and clears any prior
+ * attempt's `last_error`.
  */
 export async function markInviteEmailDelivered(
   database: SideEffectOutboxDatabase,
@@ -158,6 +170,12 @@ export async function markInviteEmailDelivered(
       delivered_at: sql`now()`,
       next_attempt_at: null,
       claimed_at: null,
+      last_error: null,
+      payload: sql`case
+        when ${external_side_effect_outbox.operation} = 'send_org_invite_email'
+          then ${redactedInvitePayloadSql()}
+        else ${external_side_effect_outbox.payload}
+      end`,
     })
     .where(
       and(
@@ -175,7 +193,9 @@ export async function markInviteEmailDelivered(
  * claim-fenced update. When the new attempt count reaches
  * `INVITE_EMAIL_OUTBOX_MAX_ATTEMPTS` the row transitions to `failed` with
  * `next_attempt_at` cleared; otherwise it returns to `pending` with the
- * exponential backoff deadline.
+ * exponential backoff deadline. The invite details are redacted only on the
+ * terminal failure transition so retries keep what is needed to resend, and
+ * other operations retain their fields for re-arming.
  */
 export async function markInviteEmailRetry(
   database: SideEffectOutboxDatabase,
@@ -192,6 +212,12 @@ export async function markInviteEmailRetry(
       end`,
       claimed_at: null,
       last_error: input.error ?? null,
+      payload: sql`case
+        when ${external_side_effect_outbox.operation} = 'send_org_invite_email'
+          and ${external_side_effect_outbox.attempts} + 1 >= ${INVITE_EMAIL_OUTBOX_MAX_ATTEMPTS}
+          then ${redactedInvitePayloadSql()}
+        else ${external_side_effect_outbox.payload}
+      end`,
     })
     .where(
       and(
@@ -215,7 +241,8 @@ export async function markInviteEmailRetry(
 /**
  * Force-marks a claimed row failed (used for definitive, non-retryable send
  * errors). Fenced on the claim token `claimedAt`; a late mark from a stale
- * sender affects zero rows and returns null.
+ * sender affects zero rows and returns null. A failed invite email drops its
+ * PII and invite URL atomically; non-invite operations keep theirs.
  */
 export async function markInviteEmailFailed(
   database: SideEffectOutboxDatabase,
@@ -229,6 +256,11 @@ export async function markInviteEmailFailed(
       next_attempt_at: null,
       claimed_at: null,
       last_error: input.error ?? null,
+      payload: sql`case
+        when ${external_side_effect_outbox.operation} = 'send_org_invite_email'
+          then ${redactedInvitePayloadSql()}
+        else ${external_side_effect_outbox.payload}
+      end`,
     })
     .where(
       and(
@@ -271,9 +303,9 @@ export async function reclaimStaleInviteEmails(
 
 /**
  * Resets the existing outbox row for a `resendInvite` mutation: returns it to
- * `pending` with a cleared attempt clock and error, and writes the fresh accept
- * URL the caller minted for the rotated invitation token, so a reset row always
- * carries the link its send needs.
+ * `pending` with a cleared attempt clock and error, and writes the fresh
+ * details the caller rebuilt for the rotated invitation token, so a previously
+ * redacted terminal row carries everything its send needs again.
  *
  * The update is fenced on the linked invitation still being valid: it only
  * matches while the `organization_invitations` row has `expires_at > now()` and
@@ -290,7 +322,7 @@ export async function reclaimStaleInviteEmails(
 export async function resetInviteEmailForResend(
   database: SideEffectOutboxDatabase,
   invitationId: string,
-  acceptInviteUrl: string
+  payload: InviteEmailOutboxPayload
 ): Promise<ExternalSideEffectOutboxRow | null> {
   const [updated] = await database
     .update(external_side_effect_outbox)
@@ -300,7 +332,7 @@ export async function resetInviteEmailForResend(
       next_attempt_at: sql`now()`,
       claimed_at: null,
       last_error: null,
-      payload: sql`jsonb_set(${external_side_effect_outbox.payload}, '{acceptInviteUrl}', to_jsonb(${acceptInviteUrl}::text))`,
+      payload,
     })
     .where(
       and(
@@ -323,6 +355,147 @@ export async function resetInviteEmailForResend(
     )
     .returning();
   return updated ?? null;
+}
+
+// ----- revocation -------------------------------------------------------------
+
+/**
+ * Stops any invite email still owed for an invitation and redacts its stored
+ * fields atomically. Used when an invitation is revoked, expired, or its
+ * email address joins the organization. With `onlyActive`, delivered/failed
+ * history rows are left untouched; the bounded cleanup sweep redacts legacy
+ * terminal rows separately.
+ */
+export async function revokeInviteEmail(
+  database: SideEffectOutboxDatabase,
+  invitationId: string,
+  options: { onlyActive?: boolean } = {}
+): Promise<ExternalSideEffectOutboxRow[]> {
+  return database
+    .update(external_side_effect_outbox)
+    .set({
+      status: 'failed',
+      claimed_at: null,
+      next_attempt_at: null,
+      last_error: 'revoked',
+      payload: redactedInvitePayloadSql(),
+    })
+    .where(
+      and(
+        eq(external_side_effect_outbox.operation, 'send_org_invite_email'),
+        eq(external_side_effect_outbox.invitation_id, invitationId),
+        options.onlyActive
+          ? inArray(external_side_effect_outbox.status, ['pending', 'sending'])
+          : undefined
+      )
+    )
+    .returning();
+}
+
+// ----- cleanup ------------------------------------------------------------------
+
+export type InviteEmailOutboxCleanupResult = {
+  deleted: number;
+  redacted: number;
+  failed: number;
+};
+
+function liveInvitationExistsSql() {
+  return sql`EXISTS (
+    SELECT 1
+    FROM ${organization_invitations}
+    WHERE ${organization_invitations.id} = ${external_side_effect_outbox.invitation_id}
+      AND ${organization_invitations.accepted_at} IS NULL
+      AND ${organization_invitations.expires_at} > now()
+  )`;
+}
+
+/**
+ * Bounded maintenance sweep run by the cron drainer:
+ * - deletes terminal invite-email rows whose invitation is accepted, expired,
+ *   or deleted;
+ * - redacts legacy unredacted terminal rows and clears legacy error text
+ *   (live invitations keep their row and status intact so member lists still
+ *   show the delivery state);
+ * - terminates unclaimable pending rows (whose invitation is no longer live)
+ *   as failed with a non-PII reason and redacted fields.
+ *
+ * Every batch is limited by `limit` and locked with `FOR UPDATE SKIP LOCKED`
+ * so concurrent drainers do not contend on the same rows.
+ */
+export async function cleanupInviteEmailOutbox(
+  database: SideEffectOutboxDatabase,
+  limit: number
+): Promise<InviteEmailOutboxCleanupResult> {
+  const boundedLimit = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 0;
+  if (boundedLimit === 0) {
+    return { deleted: 0, redacted: 0, failed: 0 };
+  }
+
+  const deleted = await database
+    .delete(external_side_effect_outbox)
+    .where(
+      sql`${external_side_effect_outbox.id} IN (
+        SELECT ${external_side_effect_outbox.id}
+        FROM ${external_side_effect_outbox}
+        WHERE ${external_side_effect_outbox.operation} = 'send_org_invite_email'
+          AND ${external_side_effect_outbox.status} IN ('delivered', 'failed')
+          AND NOT ${liveInvitationExistsSql()}
+        ORDER BY ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
+        LIMIT ${boundedLimit}
+        FOR UPDATE SKIP LOCKED
+      )`
+    )
+    .returning({ id: external_side_effect_outbox.id });
+
+  const redacted = await database
+    .update(external_side_effect_outbox)
+    .set({ payload: redactedInvitePayloadSql(), last_error: null })
+    .where(
+      sql`${external_side_effect_outbox.id} IN (
+        SELECT ${external_side_effect_outbox.id}
+        FROM ${external_side_effect_outbox}
+        WHERE ${external_side_effect_outbox.operation} = 'send_org_invite_email'
+          AND ${external_side_effect_outbox.status} IN ('delivered', 'failed')
+          AND (
+            coalesce(${external_side_effect_outbox.payload}->>'redacted', 'false') <> 'true'
+            OR ${external_side_effect_outbox.last_error} IS NOT NULL
+          )
+        ORDER BY ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
+        LIMIT ${boundedLimit}
+        FOR UPDATE SKIP LOCKED
+      )`
+    )
+    .returning({ id: external_side_effect_outbox.id });
+
+  const failed = await database
+    .update(external_side_effect_outbox)
+    .set({
+      status: 'failed',
+      claimed_at: null,
+      next_attempt_at: null,
+      last_error: 'expired_or_accepted',
+      payload: redactedInvitePayloadSql(),
+    })
+    .where(
+      sql`${external_side_effect_outbox.id} IN (
+        SELECT ${external_side_effect_outbox.id}
+        FROM ${external_side_effect_outbox}
+        WHERE ${external_side_effect_outbox.operation} = 'send_org_invite_email'
+          AND ${external_side_effect_outbox.status} = 'pending'
+          AND NOT ${liveInvitationExistsSql()}
+        ORDER BY ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
+        LIMIT ${boundedLimit}
+        FOR UPDATE SKIP LOCKED
+      )`
+    )
+    .returning({ id: external_side_effect_outbox.id });
+
+  return {
+    deleted: deleted.length,
+    redacted: redacted.length,
+    failed: failed.length,
+  };
 }
 
 // ----- bot identity link purge ------------------------------------------------

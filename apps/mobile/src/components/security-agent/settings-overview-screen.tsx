@@ -29,7 +29,7 @@ import {
   useRetrySecurityAgentSettings,
   useSecurityAgentCapability,
   useSecurityAgentConfig,
-  useSecurityAgentRepositories,
+  useSecurityAgentRepositoryCount,
   useSetSecurityAgentEnabled,
   useTrackSecurityAgentInteraction,
 } from '@/lib/hooks/use-security-agent';
@@ -60,8 +60,8 @@ export function SettingsOverviewScreen({
   const isConnectivityKnown = connectivity !== 'unknown';
   const setEnabled = useSetSecurityAgentEnabled(scope);
   const trackInteraction = useTrackSecurityAgentInteraction(scope);
-  const repositories = useSecurityAgentRepositories(scope);
-  const recovery = useRetrySecurityAgentSettings(scope);
+  const repositories = useSecurityAgentRepositoryCount(scope);
+  const recovery = useRetrySecurityAgentSettings(scope, { repositories: 'count' });
 
   // Ref indirection keeps the tracking effect independent of the mutation
   // object's identity (a new object every render) — fires once per mount,
@@ -139,9 +139,9 @@ export function SettingsOverviewScreen({
 
   const data = config.data;
   // A loading or failed repository query must not read as zero repositories.
-  const repositoriesEmpty = repositories.data?.length === 0;
-  // Only a settled empty answer names the grant as the next step: a stale `[]`
-  // under a failed refetch, or a read still in flight, keeps the recovery
+  const repositoriesEmpty = repositories.data?.count === 0;
+  // Only a settled empty answer names the grant as the next step: a stale empty
+  // count under a failed refetch, or a read still in flight, keeps the recovery
   // status and the generic picker copy instead.
   const repositoriesSettledEmpty = repositoriesEmpty && !repositoriesLoading && !repositoriesError;
   // An enable attempt with no effective repository would be refused by the
@@ -149,7 +149,7 @@ export function SettingsOverviewScreen({
   // mode with zero selected ids, or `all` mode with zero integration repos.
   const hasEffectiveRepo =
     data.repositorySelectionMode === 'all'
-      ? (repositories.data?.length ?? 0) > 0
+      ? (repositories.data?.hasRepositories ?? false)
       : data.selectedRepositoryIds.length > 0;
   // A disabled agent with no effective selection is the first-enable deadlock:
   // the switch is disabled (the server would refuse an empty effective set) and

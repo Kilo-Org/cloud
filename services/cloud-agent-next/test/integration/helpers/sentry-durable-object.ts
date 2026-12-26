@@ -37,7 +37,7 @@ const probeGate = createUtsUserGate({
   },
 });
 
-/** The probe's feed binding, read from the slot the Sentry wrapper keeps plain. */
+/** The probe's feed binding, passed through to the Durable Object unchanged. */
 function probeFeed(env: Env): FeedReaderBinding {
   const feed = (env as Env & UtsFeedProbeEnv).UTS_FEED;
   if (feed === undefined) throw new Error('the UTS feed probe binding is missing');
@@ -51,6 +51,8 @@ export class SentryDurableObjectProbe extends DurableObject<Env> {
   }
 
   #name: string | undefined;
+  #constructorCtx: DurableObjectState;
+  #constructorEnv: Env;
   #constructorClient = getClient();
   #releaseFailure?: () => void;
   #releaseBackgroundWork?: () => void;
@@ -58,6 +60,8 @@ export class SentryDurableObjectProbe extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.#name = ctx.id.name;
+    this.#constructorCtx = ctx;
+    this.#constructorEnv = env;
     void ctx.blockConcurrencyWhile(async () => {
       await ctx.storage.put('constructed', true);
     });
@@ -69,7 +73,9 @@ export class SentryDurableObjectProbe extends DurableObject<Env> {
       name: this.#name,
       constructed: await this.ctx.storage.get<boolean>('constructed'),
       value: await this.ctx.storage.get<number>('rpc-value'),
-      instrumentedContext: 'originalStorage' in this.ctx,
+      ctxUnwrapped: this.ctx === this.#constructorCtx,
+      storageUnwrapped: this.ctx.storage === this.#constructorCtx.storage,
+      envUnwrapped: this.env === this.#constructorEnv,
       hasSentryClient: getClient() !== undefined,
       sentryClientUnchanged: getClient() === this.#constructorClient,
     };
@@ -238,9 +244,8 @@ export const SentrySandboxControlProbe = telemetryProbe('sandbox-control');
 export const SentrySandboxContainerProbe = telemetryProbe('sandbox-container');
 
 /**
- * The proving probe whose protected `UTS_FEED` is the outage reader. Swapping the binding into
- * the slot the Sentry wrapper keeps plain is what makes an outage answer reachable: a wrapped
- * outage binding would be refused as malformed auth instead, which also reads as unavailable.
+ * The proving probe whose protected `UTS_FEED` is the outage reader. The binding reaches the
+ * Durable Object unchanged, so an outage answer stays distinguishable from an auth failure.
  */
 export class SentryDownFeedProbe extends telemetryProbe('session') {
   constructor(ctx: DurableObjectState, env: Env) {

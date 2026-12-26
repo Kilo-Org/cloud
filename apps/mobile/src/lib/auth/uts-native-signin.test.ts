@@ -104,6 +104,37 @@ describe('native passkey assertion', () => {
     });
     expect(parsed.response).toStrictEqual(assertion);
   });
+
+  it('rejects an assertion that is not a public-key credential', () => {
+    expect(
+      passkeyResponseSchema.safeParse({
+        id: 'credential-1',
+        type: 'password',
+        response: assertion,
+      }).success
+    ).toBe(false);
+  });
+
+  it('rejects an unknown authenticator attachment', () => {
+    expect(
+      passkeyResponseSchema.safeParse({
+        id: 'credential-1',
+        type: 'public-key',
+        authenticatorAttachment: 'roaming',
+        response: assertion,
+      }).success
+    ).toBe(false);
+  });
+
+  it.each(['clientDataJSON', 'authenticatorData', 'signature'])('rejects an empty %s', field => {
+    expect(
+      passkeyResponseSchema.safeParse({
+        id: 'credential-1',
+        type: 'public-key',
+        response: { ...assertion, [field]: '' },
+      }).success
+    ).toBe(false);
+  });
 });
 
 function jsonResponse(body: unknown, status = 200): Response {

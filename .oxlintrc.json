@@ -449,13 +449,16 @@
       }
     },
     {
-      // Web cloud-agent-next query error classifiers must read tRPC envelope
-      // fields through the shared helpers so direct `data` and serialized
-      // `shape.data` envelopes are classified consistently. Tests, fixtures,
-      // and the non-tRPC assistant message error reader stay outside this rule.
+      // Web query error classifiers in cloud-agent-next and subscriptions must
+      // read tRPC envelope fields through the shared helpers so direct `data`
+      // and serialized `shape.data` envelopes are classified consistently.
+      // Tests, fixtures, and the non-tRPC assistant message error reader stay
+      // outside this rule.
       "files": [
         "apps/web/src/components/cloud-agent-next/**/*.ts",
-        "apps/web/src/components/cloud-agent-next/**/*.tsx"
+        "apps/web/src/components/cloud-agent-next/**/*.tsx",
+        "apps/web/src/components/subscriptions/**/*.ts",
+        "apps/web/src/components/subscriptions/**/*.tsx"
       ],
       "excludeFiles": [
         "**/*.test.ts",

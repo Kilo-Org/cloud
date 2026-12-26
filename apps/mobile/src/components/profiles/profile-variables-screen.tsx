@@ -36,17 +36,10 @@ import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useCloseEditorOnDeniedPermission } from '@/lib/hooks/use-close-editor-on-denied-permission';
 import { useOrganizationProfilePermission } from '@/lib/hooks/use-can-manage-profiles';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
+import { hasUsableMessage } from '@/lib/usable-error-message';
 
 /** Stable empty fallback so the derived list is not a new array each render. */
 const NO_VARS: readonly ProfileVarSource[] = [];
-
-/**
- * The mutation hook toasts `error.message`; the screen only supplies a
- * fallback when the server sent nothing readable.
- */
-function hasUsableMessage(error: unknown): boolean {
-  return error instanceof Error && error.message.trim().length > 0;
-}
 
 /**
  * The edit the inline form seeds from. A secret's value is never seeded: the

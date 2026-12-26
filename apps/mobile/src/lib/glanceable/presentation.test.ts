@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   buildGlanceableSnapshot,
@@ -8,9 +8,9 @@ import {
 
 import {
   glanceableCountLines,
+  glanceableFooterLine,
   glanceableScheduledAt,
   glanceableSpokenLabel,
-  glanceableSpokenLabelKeys,
   glanceableStatusCopyKey,
   primaryGlanceableCount,
   resolveGlanceableStatus,
@@ -30,6 +30,28 @@ function snapshot(overrides: {
     ...(overrides.status === undefined ? {} : { status: overrides.status }),
   });
 }
+
+describe('checked-time footer', () => {
+  const translate = (key: string, options?: Record<string, unknown>) =>
+    typeof options?.time === 'string' ? `${key}:${options.time}` : key;
+
+  it('omits the footer and skips the clock formatter for missing or unparseable timestamps', () => {
+    const formatClock = vi.fn(() => '4:32 PM');
+    expect(glanceableFooterLine(null, false, translate, formatClock)).toBeNull();
+    expect(glanceableFooterLine('not-a-timestamp', false, translate, formatClock)).toBeNull();
+    expect(formatClock).not.toHaveBeenCalled();
+  });
+
+  it('formats checked and last-known footers with the injected formatter', () => {
+    const stamp = '2025-06-15T10:00:00.000Z';
+    expect(glanceableFooterLine(stamp, false, translate, () => '4:32 PM')).toBe(
+      'glanceable.footer.checked:4:32 PM'
+    );
+    expect(glanceableFooterLine(stamp, true, translate, () => '4:32 PM')).toBe(
+      'glanceable.footer.lastKnown:4:32 PM'
+    );
+  });
+});
 
 describe('presentation precedence', () => {
   it('signed-out flag wins over org-invalid and the snapshot status', () => {
@@ -156,28 +178,6 @@ describe('scheduled count and wake time', () => {
   });
 });
 
-describe('spoken label shape', () => {
-  it('speaks counts then Open agents for happy, never a title or id', () => {
-    const happy = snapshot({ sessions: [{ status: 'busy' }, { status: 'question' }] });
-    expect(glanceableSpokenLabelKeys(happy)).toEqual([
-      'glanceable.needsInput',
-      'common.working',
-      'glanceable.openAgents',
-    ]);
-    expect(glanceableSpokenLabelKeys(happy).join(' ')).not.toContain('u1');
-  });
-
-  it('speaks the status word then Open agents for non-happy statuses', () => {
-    expect(glanceableSpokenLabelKeys(snapshot({}))).toEqual([
-      'glanceable.empty',
-      'glanceable.openAgents',
-    ]);
-    expect(glanceableSpokenLabelKeys(snapshot({ status: 'signed_out' }))).toEqual([
-      'glanceable.signedOut',
-      'glanceable.openAgents',
-    ]);
-  });
-});
 describe('numeric spoken label', () => {
   // The keys stand in for translated copy, so this translator answers the list
   // joiner the way a comma-joining catalog does and echoes every other key.

@@ -71,7 +71,7 @@ function fullKey(userId: string, fingerprint: string): string {
 
 function reportOutboxFailure(
   error: unknown,
-  operation: 'read' | 'write' | 'remove' | 'list',
+  operation: 'write' | 'remove' | 'list',
   fingerprint?: string
 ): void {
   // A storage error quotes the statement and its bound parameters, and one of
@@ -111,39 +111,6 @@ export async function writeOutboxRow(userId: string, row: OutboxRow): Promise<vo
     });
   } catch (error) {
     reportOutboxFailure(error, 'write');
-  }
-}
-
-/**
- * Loads one outbox row by fingerprint. Returns null when the key is absent or
- * the stored value is corrupt/unreadable or fails the shape guard; corruption
- * is reported to Sentry and treated as empty.
- */
-export async function loadOutboxRow(
-  userId: string,
-  fingerprint: string
-): Promise<OutboxRow | null> {
-  if (!userId) {
-    return null;
-  }
-  try {
-    const raw = await encryptedKv.getItem(outboxScope(userId), fingerprint);
-    if (raw === null) {
-      return null;
-    }
-    const parsed: unknown = JSON.parse(raw);
-    if (!isOutboxRow(parsed)) {
-      reportOutboxFailure(
-        new Error('stored outbox row does not match its expected shape'),
-        'read',
-        'outbox-read-shape-mismatch'
-      );
-      return null;
-    }
-    return parsed;
-  } catch (error) {
-    reportOutboxFailure(error, 'read');
-    return null;
   }
 }
 

@@ -12,9 +12,9 @@ import {
   getToolCardImageUri,
   isToolCardImagePending,
   MAX_CACHED_ATTACHMENTS,
-  stripDataUrlBase64Prefix,
   useToolCardImageUri,
 } from '@/components/agents/tool-card-image-cache';
+import { stripDataUrlBase64Prefix } from '@/lib/base64-data-url';
 
 type FileInstance = {
   exists: boolean;

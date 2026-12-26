@@ -37,7 +37,7 @@ import { LAUNCHER_SESSION_URL_PREFIX } from '@/lib/launcher-surfaces';
 
 import { renderActiveAgentsWidget, WIDGET_NAME } from './active-agents-widget';
 import { androidSink, handleAppStateActive } from './android-sink';
-import { formatGlanceableAgo, formatGlanceableClock, isWidgetRtl } from './count-format';
+import { formatGlanceableClock, isWidgetRtl } from './count-format';
 import { getStoredWidgetSnapshot, setWidgetSnapshot } from './live-update';
 import {
   type AndroidWidgetProps,
@@ -113,7 +113,6 @@ function buildPropsForSnapshot(snapshot: GlanceableAgentsSnapshot): AndroidWidge
     snapshot,
     translate,
     formatGlanceableCount,
-    formatGlanceableAgo,
     formatGlanceableClock,
     getHomeWidgetDataForSnapshot(snapshot)
   );

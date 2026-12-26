@@ -252,6 +252,38 @@ describe('ServiceAccountCredentialsPanel', () => {
     expect(claimKeys()).toEqual(['repository_id', 'repository_owner_id']);
   });
 
+  it('surfaces clipboard write rejections instead of reporting the token as copied', async () => {
+    mount();
+    act(() => button('API Keys (kilo_bot_)')?.click());
+    await flush();
+
+    setInputValue(input('sa-key-name-'), 'prod-worker');
+    submitForm();
+    await flush();
+
+    const writeText = jest
+      .fn<(value: string) => Promise<void>>()
+      .mockRejectedValue(new Error('clipboard denied'));
+    Object.defineProperty(globalThis.navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const tokenCode = Array.from(mounted!.container.querySelectorAll('code')).find(element =>
+      element.textContent?.includes('kilo_bot_secret')
+    );
+    expect(tokenCode).toBeDefined();
+    const copyButton = tokenCode?.parentElement?.querySelector<HTMLButtonElement>('button');
+    expect(copyButton).not.toBeNull();
+
+    act(() => copyButton?.click());
+    await flush();
+
+    expect(writeText).toHaveBeenCalledWith('kilo_bot_secret');
+    expect(mounted!.container.textContent).toContain('Failed to copy API key to clipboard.');
+    expect(mounted!.container.querySelector('.lucide-check')).toBeNull();
+  });
+
   it('clones preset starter claims so editing, submitting, and resetting never mutate defaults', async () => {
     mount();
     act(() => button('OIDC Trust Policies')?.click());

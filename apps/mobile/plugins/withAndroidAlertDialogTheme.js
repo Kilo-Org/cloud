@@ -5,6 +5,7 @@ const {
   withAndroidStyles,
 } = require('expo/config-plugins');
 const { assignColorValue } = AndroidConfig.Colors;
+const { setStyleItem: setItem } = require('./android-style-helpers');
 
 /**
  * Points the Android alert dialog at the app's own surface tokens.
@@ -77,16 +78,6 @@ const ACTION_ITEM = 'colorAccent';
 const BUTTON_BAR_STYLE_ITEM = 'buttonBarButtonStyle';
 const FRAMEWORK_BUTTON_BAR_STYLE_ITEM = 'android:buttonBarButtonStyle';
 const TEXT_ALL_CAPS_ITEM = 'android:textAllCaps';
-
-function setItem(style, name, value) {
-  style.item ??= [];
-  const existing = style.item.find(item => item.$?.name === name);
-  if (existing) {
-    existing._ = value;
-    return;
-  }
-  style.item.push({ $: { name }, _: value });
-}
 
 function withAlertDialogColors(config) {
   return withAndroidColors(config, config => {

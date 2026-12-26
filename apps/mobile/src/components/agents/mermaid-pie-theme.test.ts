@@ -13,7 +13,8 @@ import {
 } from './mermaid-pie-theme';
 import { pieThemeVariables } from './mermaid-pie-fills';
 import { darkColors, lightColors } from '@/lib/hooks/theme-colors.generated';
-import { compositeOver, relativeLuminance } from '@/lib/pr-review/diff/syntax-colors';
+import { compositeOver } from '@/lib/pr-review/diff/syntax-colors';
+import { contrastRatio } from '@/test/wcag-contrast.test-helpers';
 
 /** The dark diagram page the fills are painted on: the same composition
  * `markdown-palette` makes for a dark diagram. Derived from the tokens rather
@@ -112,18 +113,6 @@ const LIGHT_MAX_LIGHTNESS_SPREAD = 0.15;
  * (`pie3`/`pie5`), so the same floor guards both.
  */
 const MIN_PAIR_LAB_DISTANCE = 15;
-
-/** WCAG 2.x contrast of two colours the shipped luminance helper parses. */
-function contrastRatio(foreground: string, background: string): number {
-  const foregroundLuminance = relativeLuminance(foreground);
-  const backgroundLuminance = relativeLuminance(background);
-  if (foregroundLuminance === null || backgroundLuminance === null) {
-    throw new Error(`contrastRatio needs two parseable hex colors: ${foreground}, ${background}`);
-  }
-  const lighter = Math.max(foregroundLuminance, backgroundLuminance);
-  const darker = Math.min(foregroundLuminance, backgroundLuminance);
-  return (lighter + 0.05) / (darker + 0.05);
-}
 
 /** One channel pair of a `#rrggbb` colour as a 0–255 integer.
  *

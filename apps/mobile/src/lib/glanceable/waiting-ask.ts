@@ -6,6 +6,14 @@ import {
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { z } from 'zod';
 
+import {
+  _resetGatedValueQueueForTests,
+  deleteGatedValue,
+  type GatedDeletableSecureStore,
+  readGatedValueForUpdate,
+  widgetDeletableSecureStore,
+  writeGatedValue,
+} from '@/lib/auth/secure-store-gated';
 import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
 
 import {
@@ -13,6 +21,7 @@ import {
   getAuthenticatedGlanceableScopeKey,
   getLocalScopeKey,
 } from './persist';
+import { GLANCEABLE_WAITING_ASK_KEY } from './widget-store';
 
 /**
  * One durable record of the oldest waiting ask: the session the activity's
@@ -111,9 +120,6 @@ export type WaitingAskContext = {
   organizationId: string | null;
 };
 
-// SecureStore key owned by this module; nothing else owns it.
-const WAITING_ASK_KEY = 'glanceable-waiting-ask';
-
 const waitingAskSchema = z.object({
   kiloSessionId: z.string().min(1),
   status: z.string(),
@@ -188,22 +194,12 @@ export function selectWaitingAsk(
 
 // ── Store ───────────────────────────────────────────────────────────────────
 
-type SecureStoreLike = {
-  setItemAsync: (key: string, value: string) => Promise<void>;
-  getItemAsync: (key: string) => Promise<string | null>;
-  deleteItemAsync: (key: string) => Promise<void>;
-};
-
 // Test-only override so pure suites do not load expo-secure-store
 // (→ expo-modules-core → RN). Mirrors the persist.ts pattern.
-let secureStoreForTests: SecureStoreLike | null = null;
+let secureStoreForTests: GatedDeletableSecureStore | null = null;
 
-function getSecureStore(): SecureStoreLike {
-  if (secureStoreForTests) {
-    return secureStoreForTests;
-  }
-  // eslint-disable-next-line typescript-eslint/no-require-imports, typescript-eslint/no-var-requires, unicorn/prefer-module -- lazy native load
-  return require('expo-secure-store') as SecureStoreLike;
+function resolveWaitingAskStore(): GatedDeletableSecureStore {
+  return secureStoreForTests ?? widgetDeletableSecureStore();
 }
 
 let currentAsk: WaitingAsk | null = null;
@@ -252,19 +248,10 @@ async function drainMirror(
 ): Promise<void> {
   for (;;) {
     let ask = running.runningAsk;
-    let succeeded = true;
-    try {
-      const store = getSecureStore();
-      // eslint-disable-next-line no-await-in-loop -- writes are serialized one at a time
-      await (ask === null
-        ? store.deleteItemAsync(WAITING_ASK_KEY)
-        : store.setItemAsync(WAITING_ASK_KEY, JSON.stringify(ask)));
-    } catch (error) {
-      succeeded = false;
-      // A missing mirror keeps the in-memory value authoritative. Reported at
-      // warning level so a locked-keychain failure is visible.
-      reportSecureStoreFailure(ask === null ? 'delete' : 'write', error);
-    }
+    // eslint-disable-next-line no-await-in-loop -- writes are serialized one at a time
+    const succeeded = await (ask === null
+      ? deleteGatedValue(resolveWaitingAskStore, GLANCEABLE_WAITING_ASK_KEY)
+      : writeGatedValue(resolveWaitingAskStore, GLANCEABLE_WAITING_ASK_KEY, JSON.stringify(ask)));
     if (generation !== mirrorGeneration) {
       return;
     }
@@ -378,6 +365,7 @@ export function getWaitingAsk(): WaitingAsk | null {
 }
 
 let hydrationPromise: Promise<void> | null = null;
+let hydrationGeneration = 0;
 
 /**
  * One read of the mirror, epoch-guarded exactly like
@@ -397,35 +385,45 @@ let hydrationPromise: Promise<void> | null = null;
  * unconfirmed scope keeps it, because absence of proof is not proof it is
  * foreign.
  */
-async function hydrateStoredAsk(): Promise<void> {
+async function hydrateStoredAsk(): Promise<boolean> {
   const startEpoch = waitingAskEpoch;
   try {
-    const raw = await getSecureStore().getItemAsync(WAITING_ASK_KEY);
+    const stored = await readGatedValueForUpdate(
+      resolveWaitingAskStore,
+      GLANCEABLE_WAITING_ASK_KEY
+    );
+    if (stored.status === 'unreadable') {
+      // The upgrade marker has not landed and the class cannot vouch for an
+      // absence yet; leave hydration retryable so a readable ask can hydrate later.
+      return false;
+    }
     if (waitingAskEpoch !== startEpoch) {
-      return;
+      return true;
     }
-    if (raw === null || currentAsk !== null || recordedInProcess) {
-      return;
+    if (stored.value === null || currentAsk !== null || recordedInProcess) {
+      return true;
     }
-    const parsed = parseStoredAsk(raw);
+    const parsed = parseStoredAsk(stored.value);
     if (parsed === null) {
-      return;
+      return true;
     }
     const scopeKey = getLocalScopeKey() ?? (await getAuthenticatedGlanceableScopeKey());
     if (waitingAskEpoch !== startEpoch) {
-      return;
+      return true;
     }
     if (scopeKey === null) {
-      return;
+      return true;
     }
     if (parsed.scopeKey === scopeKey) {
       currentAsk = parsed;
     } else {
       mirrorAsk(null);
     }
+    return true;
   } catch (error) {
     // A malformed mirror is treated as absent; the next record repopulates it.
     reportSecureStoreFailure('read', error);
+    return true;
   }
 }
 
@@ -435,15 +433,25 @@ async function hydrateStoredAsk(): Promise<void> {
  * the synchronous `getWaitingAsk`. The answer is the same fenced read, so an ask
  * this process can place in another scope is never returned to an approval.
  */
+async function hydrateWaitingAsk(generation: number): Promise<void> {
+  const settled = await hydrateStoredAsk();
+  if (!settled && hydrationGeneration === generation) {
+    hydrationPromise = null;
+  }
+}
+
 export async function readWaitingAsk(): Promise<WaitingAsk | null> {
-  hydrationPromise ??= hydrateStoredAsk();
+  if (hydrationPromise === null) {
+    hydrationGeneration += 1;
+    hydrationPromise = hydrateWaitingAsk(hydrationGeneration);
+  }
   await hydrationPromise;
   return getWaitingAsk();
 }
 
 // ── Test-only helpers ──────────────────────────────────────────────────────
 
-export function _setSecureStoreForTests(store: SecureStoreLike | null): void {
+export function _setSecureStoreForTests(store: GatedDeletableSecureStore | null): void {
   secureStoreForTests = store;
 }
 
@@ -458,9 +466,11 @@ export function _resetWaitingAskForTests(): void {
   currentAsk = null;
   waitingAskEpoch = 0;
   recordedInProcess = false;
+  hydrationGeneration += 1;
   hydrationPromise = null;
   mirrorGeneration += 1;
   mirrorWriter = { status: 'idle' };
   mirrorState = { status: 'unknown' };
   secureStoreForTests = null;
+  _resetGatedValueQueueForTests(GLANCEABLE_WAITING_ASK_KEY);
 }

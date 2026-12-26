@@ -272,7 +272,14 @@ function fullKey(userId: string, entityKey: string): string {
   return `${draftScope(userId)}\u0000${entityKey}`;
 }
 
-function reportDraftFailure(
+/**
+ * Reports a draft storage failure at the shared drafts boundary. Device
+ * storage-limit errors repeat on every attempt, so they are demoted to a
+ * breadcrumb instead of filing an event per attempt; every other error is
+ * reported to Sentry. Exported so draft consumers outside this module (the
+ * security dismiss retry list) use the same policy.
+ */
+export function reportDraftFailure(
   error: unknown,
   operation: 'read' | 'write' | 'clear',
   fingerprint?: string

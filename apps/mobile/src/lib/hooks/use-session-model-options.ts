@@ -7,17 +7,23 @@ import {
   type RemoteModelState,
   type ResolvedSession,
 } from '@kilocode/cloud-agent-sdk';
-import { sortRemoteModelCatalogProviders } from '@kilocode/cloud-agent-sdk/remote-model-order';
+import {
+  buildSessionModelCatalogRows,
+  classifySessionModelSource,
+  createRemoteModelOverride,
+  mapLegacyGatewayModelOptions,
+  projectSessionModelSelection,
+  resolveRemoteModelSelection,
+  revalidateLegacyGatewayOverride,
+  type SessionModelCatalogRow,
+  type SessionModelSource,
+} from '@kilocode/cloud-agent-sdk/session-model-options';
 
 import { i18n } from '@/i18n';
 import { type ModelOption, type ModelPricing } from '@/lib/hooks/use-available-models';
 import { formatShortModelDisplayName, resolveCatalogModelName } from '@/lib/model-display-name';
 
-type SessionModelSource =
-  | 'cloud-agent-gateway'
-  | 'remote-cli-catalog'
-  | 'remote-legacy-gateway'
-  | 'remote-unavailable';
+export { createRemoteModelOverride, revalidateLegacyGatewayOverride };
 
 export type SessionModelOption = {
   id: string;
@@ -106,39 +112,29 @@ export function buildSessionModelOptions(
   input: BuildSessionModelOptionsInput,
   catalogRows = buildCliCatalogRows(input.remoteModelState.catalog)
 ): SessionModelOptions {
-  if (input.activeSessionType === 'remote') {
-    if (input.remoteModelState.protocol === 'v1' && input.remoteModelState.catalog) {
-      // A v1 catalog with zero models is an empty answer (the CLI replied
-      // before its model list was ready, or a late/absent response), and must
-      // not become an enabled, zero-option picker whose sheet shows "No models
-      // available". Count models, not providers: the wire schema allows a
-      // connected provider with an empty `models` record, which projects to
-      // zero options. Route either shape through the unavailable projection
-      // instead, so the chip stays loading/disabled for the whole retry window.
-      // A populated catalog is unchanged.
-      if (catalogRows.length === 0) {
-        return buildUnavailableRemoteOptions(input);
-      }
-      return buildCliCatalogOptions(input, catalogRows);
-    }
-    if (input.remoteModelState.protocol === 'legacy') {
-      return buildLegacyGatewayOptions(input);
-    }
-    return buildUnavailableRemoteOptions(input);
-  }
+  const source = classifySessionModelSource(input.activeSessionType, input.remoteModelState);
 
-  return {
-    source: 'cloud-agent-gateway',
-    options: input.gatewayModels.map(createGatewayOption),
-    selectedValue: '',
-    selectedVariant: '',
-    pickerDisabled: false,
-    isLoading: input.gatewayModelsLoading,
-  };
+  if (source === 'cloud-agent-gateway') {
+    return {
+      source,
+      options: input.gatewayModels.map(model => createGatewayOption(model)),
+      selectedValue: '',
+      selectedVariant: '',
+      pickerDisabled: false,
+      isLoading: input.gatewayModelsLoading,
+    };
+  }
+  if (source === 'remote-cli-catalog') {
+    return buildCliCatalogOptions(input, catalogRows);
+  }
+  if (source === 'remote-legacy-gateway') {
+    return buildLegacyGatewayOptions(input);
+  }
+  return buildUnavailableRemoteOptions(input);
 }
 
 function buildUnavailableRemoteOptions(input: BuildSessionModelOptionsInput): SessionModelOptions {
-  const currentSelection = getCurrentRemoteSelection(input);
+  const currentSelection = resolveRemoteModelSelection(input);
   const option = currentSelection
     ? createUnavailableOption(currentSelection.model, input.gatewayModels)
     : ({
@@ -162,135 +158,69 @@ function buildUnavailableRemoteOptions(input: BuildSessionModelOptionsInput): Se
   };
 }
 
-export function revalidateLegacyGatewayOverride(
-  override: RemoteModelOverride | null,
-  gatewayModels: ModelOption[]
-): RemoteModelOverride | null {
-  if (override?.source !== 'legacy-gateway') {
-    return override;
-  }
-
-  const selectedModel = gatewayModels.find(model => model.id === override.selection.model.modelID);
-  if (!selectedModel) {
-    return null;
-  }
-  if (!override.selection.variant || selectedModel.variants.includes(override.selection.variant)) {
-    return override;
-  }
-
-  return {
-    source: 'legacy-gateway',
-    selection: { model: override.selection.model },
-  };
-}
-
 function buildLegacyGatewayOptions(input: BuildSessionModelOptionsInput): SessionModelOptions {
-  const options: SessionModelOption[] = input.gatewayModels.map(model => ({
-    ...createGatewayOption(model),
-    modelRef: { providerID: 'kilo', modelID: model.id },
-    overrideSource: 'legacy-gateway' as const,
-  }));
+  const options: SessionModelOption[] = mapLegacyGatewayModelOptions(
+    input.gatewayModels.map(createGatewayOption)
+  );
   const remoteModelOverride = revalidateLegacyGatewayOverride(
     input.remoteModelOverride,
     input.gatewayModels
   );
-  const projection = projectSelection(
+  const projection = projectSessionModelSelection(
     options,
-    getCurrentRemoteSelection(input, remoteModelOverride),
-    input.gatewayModels
+    resolveRemoteModelSelection({ ...input, remoteModelOverride }),
+    modelRef => createUnavailableOption(modelRef, input.gatewayModels)
   );
 
   return {
     source: 'remote-legacy-gateway',
     options: projection.options,
-    selectedValue: projection.selectedValue,
-    selectedVariant: projection.selectedVariant,
+    selectedValue: projection.selectedValue ?? '',
+    selectedVariant: projection.selectedVariant ?? '',
     pickerDisabled: input.gatewayModelsLoading,
     isLoading: input.gatewayModelsLoading,
   };
 }
 
 function buildCliCatalogRows(catalog: RemoteModelState['catalog']): SessionModelOption[] {
-  if (!catalog) {
-    return [];
-  }
+  return buildSessionModelCatalogRows(catalog).map(row => toMobileCatalogOption(row));
+}
 
-  let opaqueIndex = 0;
-  return sortRemoteModelCatalogProviders(catalog.providers).flatMap(provider =>
-    provider.models.map(model => {
-      const option: SessionModelOption = {
-        id: `remote-model-${opaqueIndex}`,
-        name: formatShortModelDisplayName(model.name ?? model.id),
-        displayId: model.id,
-        variants: model.variants,
-        isPreferred: false,
-        isFree: model.isFree,
-        mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
-        hasUserByokAvailable: model.hasUserByokAvailable,
-        contextWindow: model.limits.context,
-        provider: { id: provider.id, name: provider.name ?? provider.id },
-        modelRef: { providerID: provider.id, modelID: model.id },
-        overrideSource: 'cli-catalog',
-        showGatewayMetadata: false,
-      };
-      opaqueIndex += 1;
-      return option;
-    })
-  );
+function toMobileCatalogOption(row: SessionModelCatalogRow): SessionModelOption {
+  return {
+    id: row.id,
+    name: formatShortModelDisplayName(row.name),
+    displayId: row.displayId,
+    variants: row.variants,
+    isPreferred: false,
+    isFree: row.isFree,
+    mayTrainOnYourPrompts: row.mayTrainOnYourPrompts,
+    hasUserByokAvailable: row.hasUserByokAvailable,
+    contextWindow: row.contextWindow,
+    provider: row.provider,
+    modelRef: row.modelRef,
+    overrideSource: row.overrideSource,
+    showGatewayMetadata: false,
+  };
 }
 
 function buildCliCatalogOptions(
   input: BuildSessionModelOptionsInput,
   catalogRows: SessionModelOption[]
 ): SessionModelOptions {
-  const projection = projectSelection(
+  const projection = projectSessionModelSelection(
     catalogRows,
-    getCurrentRemoteSelection(input),
-    input.gatewayModels
+    resolveRemoteModelSelection(input),
+    modelRef => createUnavailableOption(modelRef, input.gatewayModels)
   );
 
   return {
     source: 'remote-cli-catalog',
     options: projection.options,
-    selectedValue: projection.selectedValue,
-    selectedVariant: projection.selectedVariant,
+    selectedValue: projection.selectedValue ?? '',
+    selectedVariant: projection.selectedVariant ?? '',
     pickerDisabled: false,
     isLoading: false,
-  };
-}
-
-/**
- * Resolve a stored or observed selection against the option list it will be
- * shown in: the matching row, plus an unavailable head row when the catalogue
- * no longer lists the selected model. A variant survives only while the
- * resolved row offers it.
- *
- * `gatewayModels` names that head row: a CLI catalogue that does not carry the
- * model still leaves the app's own catalogue able to name it.
- */
-function projectSelection(
-  options: SessionModelOption[],
-  selection: ModelSelection | null,
-  gatewayModels: ModelOption[]
-) {
-  const matched = selection
-    ? options.find(option => option.modelRef && modelRefsEqual(option.modelRef, selection.model))
-    : undefined;
-
-  if (selection && !matched) {
-    const unavailable = createUnavailableOption(selection.model, gatewayModels);
-    return {
-      options: [unavailable, ...options],
-      selectedValue: unavailable.id,
-      selectedVariant: '',
-    };
-  }
-
-  return {
-    options,
-    selectedValue: matched?.id ?? '',
-    selectedVariant:
-      selection?.variant && matched?.variants.includes(selection.variant) ? selection.variant : '',
   };
 }
 
@@ -327,41 +257,5 @@ function createGatewayOption(model: ModelOption): SessionModelOption {
     displayId: model.id,
     contextWindow: model.context_length ?? undefined,
     showGatewayMetadata: true,
-  };
-}
-
-function getCurrentRemoteSelection(
-  input: BuildSessionModelOptionsInput,
-  remoteModelOverride = input.remoteModelOverride
-): ModelSelection | null {
-  const defaultModel = input.remoteModelState.catalog?.defaultModel;
-  return (
-    remoteModelOverride?.selection ??
-    input.observedModel ??
-    (defaultModel ? { model: defaultModel } : null)
-  );
-}
-
-// Mirrors the SDK's modelRefsEqual. Kept local because mobile imports only
-// types from cloud-agent-sdk (vitest does not resolve the SDK value barrel).
-function modelRefsEqual(left: ModelRef, right: ModelRef): boolean {
-  return left.providerID === right.providerID && left.modelID === right.modelID;
-}
-
-export function createRemoteModelOverride(
-  option: SessionModelOption | undefined,
-  variant: string
-): RemoteModelOverride | null {
-  if (!option?.modelRef || !option.overrideSource || option.unavailable) {
-    return null;
-  }
-
-  const validVariant = option.variants.includes(variant) ? variant : undefined;
-  return {
-    source: option.overrideSource,
-    selection: {
-      model: option.modelRef,
-      ...(validVariant ? { variant: validVariant } : {}),
-    },
   };
 }

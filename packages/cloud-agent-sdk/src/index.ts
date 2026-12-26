@@ -173,6 +173,24 @@ export type {
   RemoteModelState,
 } from './remote-model-catalog';
 
+export {
+  buildSessionModelCatalogRows,
+  classifySessionModelSource,
+  createRemoteModelOverride,
+  mapLegacyGatewayModelOptions,
+  projectSessionModelSelection,
+  resolveRemoteModelSelection,
+  revalidateLegacyGatewayOverride,
+  validateRemoteModelOverride,
+} from './session-model-options';
+export type {
+  SessionModelCatalogRow,
+  SessionModelOverrideOption,
+  SessionModelSelectionOption,
+  SessionModelSelectionProjection,
+  SessionModelSource,
+} from './session-model-options';
+
 export type {
   CloudAgentApi,
   CloudAgentStreamTicket,

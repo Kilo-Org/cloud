@@ -18,6 +18,13 @@ export function sanitizeUserInput(input: string): string {
  * the given marker label, so it cannot forge or close the marker block early.
  */
 export function neutralizeMarkerLines(text: string, label: string): string {
-  const pattern = new RegExp(`=+\\s*(?:BEGIN|END)\\s+${label}[^\\n\\u0085\\u2028\\u2029]*`, 'gi');
+  const pattern = new RegExp(
+    `=+\\s*(?:BEGIN|END)\\s+${escapeRegExp(label)}[^\\n\\u0085\\u2028\\u2029]*`,
+    'gi'
+  );
   return text.replace(pattern, '[removed marker-like line]');
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }

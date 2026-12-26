@@ -1,3 +1,10 @@
+import {
+  type CodingPlanBillingDateKind,
+  type CodingPlanSubscriptionDisplayStatus,
+  getCodingPlanBillingDate,
+  getCodingPlanDisplayStatus as getSharedCodingPlanDisplayStatus,
+  isCodingPlanTerminal,
+} from '@kilocode/app-shared/commerce';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
 import { parseTimestamp } from '@/lib/utils';
@@ -6,59 +13,16 @@ import { parseTimestamp } from '@/lib/utils';
 export type CodingPlanSubscription =
   inferRouterOutputs<MobileRouter>['codingPlans']['listSubscriptions'][number];
 
-export type CodingPlanDisplayStatus = 'active' | 'pending_cancellation' | 'past_due' | 'canceled';
-
-type CodingPlanBillingDateKind = 'ended' | 'grace' | 'access-ends' | 'renews';
-
-type CodingPlanBillingDate = Readonly<{
-  readonly kind: CodingPlanBillingDateKind;
-  readonly date: string;
-}>;
+export type CodingPlanDisplayStatus = CodingPlanSubscriptionDisplayStatus;
 
 /** The badge shown for a subscription: an active plan set to cancel reads as cancelling. */
 export function getCodingPlanDisplayStatus(
   subscription: Pick<CodingPlanSubscription, 'status' | 'cancelAtPeriodEnd'>
 ): CodingPlanDisplayStatus {
-  if (subscription.status === 'active' && subscription.cancelAtPeriodEnd) {
-    return 'pending_cancellation';
-  }
-  return subscription.status;
+  return getSharedCodingPlanDisplayStatus(subscription);
 }
 
-function isCodingPlanTerminal(status: CodingPlanSubscription['status']): boolean {
-  return status === 'canceled';
-}
-
-/**
- * The date the subscription's status sentence refers to: an ended plan reads
- * its cancellation time, a past-due plan its grace deadline, a cancelling plan
- * the period end, and a renewing plan the next credit renewal.
- */
-export function getCodingPlanBillingDate(
-  subscription: Pick<
-    CodingPlanSubscription,
-    | 'status'
-    | 'cancelAtPeriodEnd'
-    | 'currentPeriodEnd'
-    | 'creditRenewalAt'
-    | 'paymentGraceExpiresAt'
-    | 'canceledAt'
-  >
-): CodingPlanBillingDate {
-  if (subscription.status === 'canceled') {
-    return { kind: 'ended', date: subscription.canceledAt ?? subscription.currentPeriodEnd };
-  }
-  if (subscription.status === 'past_due') {
-    return {
-      kind: 'grace',
-      date: subscription.paymentGraceExpiresAt ?? subscription.currentPeriodEnd,
-    };
-  }
-  if (subscription.cancelAtPeriodEnd) {
-    return { kind: 'access-ends', date: subscription.currentPeriodEnd };
-  }
-  return { kind: 'renews', date: subscription.creditRenewalAt };
-}
+export { getCodingPlanBillingDate };
 
 const STATUS_LABEL_KEYS = {
   active: 'kiloPass.statusActive',

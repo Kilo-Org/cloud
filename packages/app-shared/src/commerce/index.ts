@@ -8,6 +8,7 @@ export {
   type KiloPassPurchaseKind,
   type KiloPassTierValue,
 } from './kilo-pass-literals';
+export * from './coding-plan-status';
 export * from './credit-grant-kind';
 export * from './invoice-status';
 export * from './purchase-presentation';

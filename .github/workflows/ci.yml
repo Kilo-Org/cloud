@@ -67,6 +67,10 @@ jobs:
       cloud_agent_next_targeted_files: ${{ steps.affected.outputs.cloud_agent_next_targeted_files != '' && steps.affected.outputs.cloud_agent_next_targeted_files || steps.filters.outputs.cloud_agent_next_targeted_files }}
       cloud_agent_next_targeted_from_test_only: ${{ steps.affected.outputs.cloud_agent_next_targeted_from_test_only }}
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # Shallow checkout (fetch-depth: 2) already carries HEAD, HEAD^1, and
       # HEAD^2 for pull_request merge commits without paying a 24s+10s promisor
       # blob-fetch round-trip. On kwf-spot warm VMs, read objects from the host
@@ -138,17 +142,29 @@ jobs:
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           fetch-depth: 2
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # On canonical main pushes, probe the active Actions/Blacksmith cache
       # backend directly (no node_modules needed) via lookup-only restore-keys
       # for any compiled ttsc/typia plugin for this runner architecture. When no
@@ -164,6 +180,10 @@ jobs:
           restore-keys: ${{ runner.os }}-${{ runner.arch }}-ttsc-plugins-
           lookup-only: true
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # On canonical main pushes, verify via GitHub API whether a merge_group CI
       # run already succeeded for the exact Git tree SHA at HEAD^{tree}. Fails
       # closed to full CI on direct pushes, admin bypasses, or any API error.
@@ -177,6 +197,10 @@ jobs:
           echo "$res"
           echo "reused=$(jq -r '.reused' <<< "$res")" >> "$GITHUB_OUTPUT"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # On PRs opened by the pinned KWF publisher app, verify the GPG-signed
       # KWF receipt trailer on the PR head commit via the GitHub API. Fails
       # closed to full CI on any mismatch or API error; merge_group and push
@@ -201,6 +225,10 @@ jobs:
           echo "$res"
           echo "reused=$(jq -r '.reused' <<< "$res")" >> "$GITHUB_OUTPUT"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # On PRs opened by the pinned KWF publisher app, verify the signed
       # Kwf-Verified commit trailer through the GitHub API and expose the
       # verified scopes. Any changed verifier or workflow fails closed to no
@@ -234,6 +262,10 @@ jobs:
           echo "$res"
           echo "scopes=$(jq -c 'if .verified == true then .scopes // [] else [] end' <<< "$res")" >> "$GITHUB_OUTPUT"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # Resolve the exact diff base SHA once for both path filters and the
       # affected-workspace detector: HEAD^1 on PR merge commits (preventing
       # stale base.sha drift), merge_group.base_sha on merge_group, and
@@ -263,6 +295,10 @@ jobs:
           echo "base_sha=$sha" >> "$GITHUB_OUTPUT"
           echo "Resolved base_sha=${sha:-<full>}"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # Evaluate every CI path filter locally from git diff in one deterministic
       # pass (replaces 11 sequential dorny/paths-filter API calls and retries).
       - name: Evaluate path filters
@@ -273,6 +309,10 @@ jobs:
           SKIP_HEAVY: ${{ steps.main_reuse.outputs.reused == 'true' || steps.kwf_receipt.outputs.reused == 'true' }}
         run: node scripts/ci/match-path-filters.mjs >> "$GITHUB_OUTPUT"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # Only dependency-input diffs call scripts/changed-dependencies.mjs
       # (which imports js-yaml), so the detector reads manifests directly and
       # pnpm, its store mount and the root install all skip on normal source PRs.
@@ -280,14 +320,26 @@ jobs:
         if: steps.filters.outputs.manifests == 'true'
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Mount pnpm store
         if: steps.filters.outputs.manifests == 'true'
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Install root dependencies
         if: steps.filters.outputs.manifests == 'true'
         run: pnpm --filter kilocode-monorepo install --frozen-lockfile --ignore-scripts
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Detect affected workspaces
         id: affected
         env:
@@ -384,6 +436,10 @@ jobs:
             echo "web_test_from_test_only=$web_test_from_test_only"
           } >> "$GITHUB_OUTPUT"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Detect changed workspaces with tests
         id: workspaces
         env:
@@ -496,6 +552,10 @@ jobs:
               end
             ))' <<< "$matrix")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   # The workflow wiring suites and the checks that read the workflows. No job
   # waits for this one, so it adds no time before the workspace checks start;
@@ -513,21 +573,41 @@ jobs:
     runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 10
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # One install pass links what the remaining steps read: the root project
       # for the wiring suites and the runtime admission, and the usage-ingest
       # closure because two suites execute Wrangler's real config parser: the
@@ -538,9 +618,17 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts --filter cloudflare-usage-ingest --filter @kilocode/env-config --filter kilocode-monorepo
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Check runtime publication workflow admission
         run: pnpm --filter cloud-agent-next test:runtime-ci
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # The stacked-CI admission runs on every change to a wiring input. All
       # wiring suites run in one invocation: the test runner starts the named
       # files concurrently, so the step pays one start-up and one parse of the
@@ -611,6 +699,10 @@ jobs:
           scripts/ci/oxfmt-cache.test.mjs
           scripts/ci/trpc-program-probe.test.mjs
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # The same split for the release workflow: a PR that changes it alone
       # trips no product filter, and its test runs in no other job, so its
       # wiring checks run here and a workflow change cannot drop a release gate
@@ -618,6 +710,10 @@ jobs:
       # reason as the list above.
       - name: Test release workflow wiring
         run: node --test scripts/kilo-app-release-workflow.test.mjs
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   # The product-source contract checks: each bundled plugin's copy of the shared
   # wire schemas must match the package it is synced from, every exact runtime
@@ -636,6 +732,10 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # The checks read product files at this commit only (no pnpm install or store).
       - name: Fast warm checkout
         if: ${{ startsWith(runner.name, 'kwf-spot-') }}
@@ -693,17 +793,29 @@ jobs:
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           # Nothing here pushes, and the repository is public.
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Run plugin and inventory guards
         run: |
           set -euo pipefail
@@ -716,6 +828,10 @@ jobs:
             scripts/pqc-crypto-guard.test.mjs \
             scripts/email-literal-guardrail.test.mjs \
             scripts/spend-writer-audit.test.mjs
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   # Browser ACL privileges use a Docker-driven Postgres proof, so this check
   # stays on a Blacksmith runner and runs only when the ACL inputs changed.
@@ -725,12 +841,24 @@ jobs:
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Check browser table privileges
         run: bash services/sts/sql/browser-acl/check-browser-acl.sh
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   # Live Vercel Firewall check on canonical PRs, merge_group, and main: verifies
   # every manifest rule exists and is active in Vercel Firewall before merge.
@@ -767,6 +895,10 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Fast warm checkout
         if: ${{ startsWith(runner.name, 'kwf-spot-') }}
         env:
@@ -823,22 +955,42 @@ jobs:
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Compute typecheck check cache key
         id: typecheck_key
         env:
@@ -863,6 +1015,10 @@ jobs:
           fi
           node scripts/ci/check-cache-key.mjs "${args[@]}" >> "$GITHUB_OUTPUT"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Compute lint check cache key
         id: lint_key
         env:
@@ -881,6 +1037,10 @@ jobs:
           fi
           node scripts/ci/check-cache-key.mjs "${args[@]}" >> "$GITHUB_OUTPUT"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Restore typecheck check cache
         id: typecheck_cache
         if: contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc') && steps.typecheck_key.outputs.cacheable == 'true'
@@ -889,6 +1049,10 @@ jobs:
           path: .ci-check-cache/${{ steps.typecheck_key.outputs.key }}.pass
           key: ${{ steps.typecheck_key.outputs.key }}
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Restore lint check cache
         id: lint_cache
         if: contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc') && steps.lint_key.outputs.cacheable == 'true'
@@ -897,6 +1061,10 @@ jobs:
           path: .ci-check-cache/${{ steps.lint_key.outputs.key }}.pass
           key: ${{ steps.lint_key.outputs.key }}
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Plan tRPC checks
         id: plan
         env:
@@ -923,6 +1091,10 @@ jobs:
             echo "any=$any"
           } >> "$GITHUB_OUTPUT"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # The trpc rows read the declaration program (web + trpc), the extension
       # closure (typecheck), and the mobile and harness SDK closures (a full
       # lint runs apps/mobile and its harness SDK build). A root-only or wider
@@ -938,21 +1110,37 @@ jobs:
           --filter '@kilocode/harness-sdk...'
           --filter kilocode-monorepo
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # The harness-sdk row of workspace-tests saves the compiled plugin; this
       # group only reads it, so a skipped saver costs a compile, never a failure.
       - name: Restore compiler plugins
         if: steps.plan.outputs.any == 'true'
         uses: ./.github/actions/ttsc-plugin-cache
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Restore or build tRPC declarations
         if: steps.plan.outputs.any == 'true'
         uses: ./.github/actions/trpc-declarations
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # A full lint also covers apps/mobile, which needs the harness SDK build.
       - name: Restore or build the harness SDK
         if: contains(fromJSON(needs.changes.outputs.affected).full_checks, 'lint') && steps.plan.outputs.lint == 'true'
         uses: ./.github/actions/harness-sdk-build
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # Both checks run in their own background process; each exit code is
       # captured independently so a failure in one never masks the other.
       - name: Typecheck and lint (trpc)
@@ -1004,6 +1192,10 @@ jobs:
             exit 1
           fi
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Write typecheck check cache marker
         if: >-
           always() && !cancelled() &&
@@ -1016,6 +1208,10 @@ jobs:
           mkdir -p .ci-check-cache
           : > ".ci-check-cache/${CHECK_KEY}.pass"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Save typecheck check cache
         if: >-
           always() && !cancelled() &&
@@ -1028,6 +1224,10 @@ jobs:
           path: .ci-check-cache/${{ steps.typecheck_key.outputs.key }}.pass
           key: ${{ steps.typecheck_key.outputs.key }}
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Write lint check cache marker
         if: >-
           always() && !cancelled() &&
@@ -1040,6 +1240,10 @@ jobs:
           mkdir -p .ci-check-cache
           : > ".ci-check-cache/${CHECK_KEY}.pass"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Save lint check cache
         if: >-
           always() && !cancelled() &&
@@ -1051,6 +1255,10 @@ jobs:
         with:
           path: .ci-check-cache/${{ steps.lint_key.outputs.key }}.pass
           key: ${{ steps.lint_key.outputs.key }}
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   # The typecheck rows that read no trpc-declarations artifact. They need
   # `changes` alone, so they start as soon as the group lists exist.
@@ -1065,6 +1273,10 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Fast warm checkout
         if: ${{ startsWith(runner.name, 'kwf-spot-') }}
         env:
@@ -1121,19 +1333,35 @@ jobs:
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Compute check cache key
         id: check_key
         env:
@@ -1151,6 +1379,10 @@ jobs:
           fi
           node scripts/ci/check-cache-key.mjs "${args[@]}" >> "$GITHUB_OUTPUT"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Restore check cache
         id: check_cache
         if: steps.check_key.outputs.cacheable == 'true'
@@ -1159,20 +1391,36 @@ jobs:
           path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
           key: ${{ steps.check_key.outputs.key }}
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup pnpm
         if: steps.check_cache.outputs.cache-hit != 'true'
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Install dependencies
         if: steps.check_cache.outputs.cache-hit != 'true'
         run: pnpm install --frozen-lockfile --ignore-scripts
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # The harness-sdk row of workspace-tests saves the compiled plugin; this
       # group only reads it, so a skipped saver costs a compile, never a failure.
       - name: Restore compiler plugins
         if: steps.check_cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/ttsc-plugin-cache
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Typecheck
         if: steps.check_cache.outputs.cache-hit != 'true'
         env:
@@ -1192,6 +1440,10 @@ jobs:
           TSGO_WEB_GOMAXPROCS: ${{ startsWith(runner.name, 'kwf-spot-') && (matrix.group == 'web' || matrix.group == 'storybook') && '12' || '8' }}
         run: scripts/typecheck-all.sh --group "$GROUP"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Write check cache marker
         if: >-
           success() &&
@@ -1203,6 +1455,10 @@ jobs:
           mkdir -p .ci-check-cache
           : > ".ci-check-cache/${CHECK_KEY}.pass"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Save check cache
         if: >-
           success() &&
@@ -1213,6 +1469,10 @@ jobs:
         with:
           path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
           key: ${{ steps.check_key.outputs.key }}
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   # Required check. Skipped groups (nothing affected) pass; a failed or
   # cancelled group fails this job.
@@ -1222,6 +1482,10 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Check typecheck results
         env:
           RESULTS: ${{ toJSON(needs.*.result) }}
@@ -1230,6 +1494,10 @@ jobs:
           if jq -e 'any(.[]; . == "failure" or . == "cancelled")' <<< "$RESULTS" > /dev/null; then
             exit 1
           fi
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   # The lint rows that read no trpc-declarations artifact. They need `changes`
   # alone, so they start as soon as the group lists exist.
@@ -1244,6 +1512,10 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Fast warm checkout
         if: ${{ startsWith(runner.name, 'kwf-spot-') }}
         env:
@@ -1300,19 +1572,35 @@ jobs:
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Compute check cache key
         id: check_key
         env:
@@ -1330,6 +1618,10 @@ jobs:
           fi
           node scripts/ci/check-cache-key.mjs "${args[@]}" >> "$GITHUB_OUTPUT"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Restore check cache
         id: check_cache
         if: steps.check_key.outputs.cacheable == 'true'
@@ -1338,14 +1630,26 @@ jobs:
           path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
           key: ${{ steps.check_key.outputs.key }}
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup pnpm
         if: steps.check_cache.outputs.cache-hit != 'true'
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Install dependencies
         if: steps.check_cache.outputs.cache-hit != 'true'
         run: pnpm install --frozen-lockfile --ignore-scripts
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Lint
         if: steps.check_cache.outputs.cache-hit != 'true'
         env:
@@ -1354,6 +1658,10 @@ jobs:
           GOMEMLIMIT: ${{ startsWith(runner.name, 'kwf-spot-') && '10GiB' || 'off' }}
         run: scripts/lint-all.sh --group "$GROUP"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Write check cache marker
         if: >-
           success() &&
@@ -1365,6 +1673,10 @@ jobs:
           mkdir -p .ci-check-cache
           : > ".ci-check-cache/${CHECK_KEY}.pass"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Save check cache
         if: >-
           success() &&
@@ -1375,6 +1687,10 @@ jobs:
         with:
           path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
           key: ${{ steps.check_key.outputs.key }}
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   # Required check. Skipped groups (nothing affected) pass; a failed or
   # cancelled job fails this job.
@@ -1384,6 +1700,10 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Check lint results
         env:
           RESULTS: ${{ toJSON(needs.*.result) }}
@@ -1392,6 +1712,10 @@ jobs:
           if jq -e 'any(.[]; . == "failure" or . == "cancelled")' <<< "$RESULTS" > /dev/null; then
             exit 1
           fi
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   # Required check: the repo-wide formatter gate runs on every pull request,
   # merge-queue entry and main push (extension-ci.yml and kilo-app-ci.yml add
@@ -1403,6 +1727,10 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Fast warm checkout
         if: ${{ startsWith(runner.name, 'kwf-spot-') }}
         env:
@@ -1459,16 +1787,28 @@ jobs:
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # Restrict executable host cache reads/writes to trusted canonical refs (merge_group and main)
       # so untrusted PR code can never poison or consume an executable cache across jobs.
       - name: Probe warm oxfmt cache
@@ -1476,19 +1816,35 @@ jobs:
         if: ${{ startsWith(runner.name, 'kwf-spot-') && github.repository == 'Kilo-Org/cloud' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
         run: node scripts/ci/oxfmt-cache.mjs probe --cache-root /home/runner/actions-runner/_work/.kwf-jest-cache/oxfmt-bin --workspace . >> "$GITHUB_OUTPUT"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup pnpm
         if: ${{ steps.oxfmt_cache.outputs.hit != 'true' || steps.oxfmt_cache.outputs.bin == '' }}
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Mount pnpm store
         if: ${{ steps.oxfmt_cache.outputs.hit != 'true' || steps.oxfmt_cache.outputs.bin == '' }}
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # oxfmt is a root dev dependency; the workspace packages are not needed.
       - name: Install dependencies
         if: ${{ steps.oxfmt_cache.outputs.hit != 'true' || steps.oxfmt_cache.outputs.bin == '' }}
         run: pnpm --filter kilocode-monorepo install --frozen-lockfile --ignore-scripts
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Save warm oxfmt cache
         if: ${{ startsWith(runner.name, 'kwf-spot-') && github.repository == 'Kilo-Org/cloud' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && steps.oxfmt_cache.outputs.key != '' && steps.oxfmt_cache.outputs.hit != 'true' }}
         continue-on-error: true
@@ -1496,6 +1852,10 @@ jobs:
           OXFMT_CACHE_KEY: ${{ steps.oxfmt_cache.outputs.key }}
         run: node scripts/ci/oxfmt-cache.mjs save --cache-root /home/runner/actions-runner/_work/.kwf-jest-cache/oxfmt-bin --workspace . --key "$OXFMT_CACHE_KEY"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Format check
         env:
           OXFMT_CACHE_HIT: ${{ steps.oxfmt_cache.outputs.hit }}
@@ -1516,6 +1876,10 @@ jobs:
               exit 1
             }
           fi
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   drizzle-check:
     needs: changes
@@ -1523,6 +1887,10 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Fast warm checkout
         if: ${{ startsWith(runner.name, 'kwf-spot-') }}
         env:
@@ -1579,29 +1947,57 @@ jobs:
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --filter '@kilocode/db...' --filter kilocode-monorepo
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Drizzle check
         run: pnpm drizzle check
         env:
           POSTGRES_URL: postgresql://unused:unused@localhost:5432/unused
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   # On scoped PRs and merge-group entries affecting only web/web-shared/
   # ai-gateway sources, runs `--findRelatedTests` (1 shard for narrow edits, 16
@@ -1677,6 +2073,10 @@ jobs:
       BLACKSMITH_TEST_SELECTION: ${{ (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && '0' || vars.BLACKSMITH_TEST_SELECTION }}
 
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Fast warm checkout
         if: ${{ startsWith(runner.name, 'kwf-spot-') }}
         env:
@@ -1733,22 +2133,42 @@ jobs:
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # The shards run one Jest suite, and that suite reads four projects: web,
       # its web-shared and db dependencies, and ai-gateway, whose src is one of
       # its roots. Only those closures and the root project are installed, so a
@@ -1757,6 +2177,10 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --filter 'web...' --filter 'ai-gateway...' --filter kilocode-monorepo
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Run web tests
         env:
           SHARD: ${{ matrix.shard }}
@@ -1784,6 +2208,10 @@ jobs:
             fi
           fi
           node scripts/ci/run-with-flake-telemetry.mjs --runner jest --root apps/web -- pnpm --filter web test "${cache_args[@]}" --shard="$SHARD/36"
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   # Containerless script-suite job: runs in parallel with test-scripts-db
   # without pulling or booting Postgres/Redis containers. The suites split
@@ -1803,6 +2231,10 @@ jobs:
       NODE_ENV: test
       TERM: xterm-256color
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Fast warm checkout
         if: ${{ startsWith(runner.name, 'kwf-spot-') }}
         env:
@@ -1859,29 +2291,57 @@ jobs:
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Run script tests
         env:
           SHARD: ${{ matrix.shard }}
         run: pnpm run test:scripts -- --shard="$SHARD/2"
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   # Postgres and Durable Object data regressions, split from test-scripts so
   # script-only PRs skip container startup and DB-only PRs skip script suites.
@@ -1946,6 +2406,10 @@ jobs:
       JEST_MAX_WORKERS: 2
 
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Fast warm checkout
         if: ${{ startsWith(runner.name, 'kwf-spot-') }}
         env:
@@ -2002,22 +2466,42 @@ jobs:
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # Each suite runs one package, so the install selects that package's
       # closure plus the database closure and root project the root `drizzle`
       # script executes from. The DO suite runs no migration, so it omits the
@@ -2049,21 +2533,41 @@ jobs:
           esac
           pnpm install --frozen-lockfile "${args[@]}"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Run container usage Postgres tests
         if: matrix.suite == 'container-usage' && (needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_meter == 'true')
         run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter container-usage-meter test:postgres
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Run Session Ingest Durable Object regressions
         if: matrix.suite == 'session-ingest-do' && (needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_session_ingest == 'true')
         run: pnpm --filter cloudflare-session-ingest run test:integration
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Run Session Ingest Postgres tests
         if: matrix.suite == 'session-ingest-pg' && (needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_session_ingest == 'true')
         run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloudflare-session-ingest test:postgres
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Run worker-utils membership Postgres tests
         if: matrix.suite == 'worker-utils' && (needs.changes.outputs.data_meter == 'true' || needs.changes.outputs.data_session_ingest == 'true' || needs.changes.outputs.test_scripts_db == 'true')
         run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter @kilocode/worker-utils test:postgres
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   # In its own job, madge runs beside the script tests instead of before them.
   dependency-cycle-check:
@@ -2077,6 +2581,10 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Fast warm checkout
         if: ${{ startsWith(runner.name, 'kwf-spot-') }}
         env:
@@ -2133,30 +2641,58 @@ jobs:
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # Only the web app's dependency closure and the root project are
       # installed: the step below runs `--filter web`. Widen the filter when a
       # step here imports a workspace outside the closure.
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --filter 'web...' --filter kilocode-monorepo
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Dependency cycle check
         run: pnpm run web:dependency-cycle-check
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   # Required check. A skipped job (nothing relevant changed) passes; a failed
   # or cancelled job fails this one. Besides the web tests it covers the web
@@ -2191,6 +2727,10 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Check test results
         env:
           RESULTS: ${{ toJSON(needs.*.result) }}
@@ -2199,6 +2739,10 @@ jobs:
           echo "$RESULTS"
           [[ "$REPO_GUARDS_RESULT" == success ]] &&
             jq -e 'type == "array" and length > 0 and all(.[]; . == "success" or . == "skipped")' <<< "$RESULTS" >/dev/null
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   build:
     needs: changes
@@ -2215,6 +2759,10 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Fast warm checkout
         if: ${{ startsWith(runner.name, 'kwf-spot-') }}
         env:
@@ -2271,6 +2819,10 @@ jobs:
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         # Skip LFS download; the check below validates the LFS pointer directly.
@@ -2278,11 +2830,19 @@ jobs:
           persist-credentials: false
           lfs: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Compute check cache key
         id: check_key
         env:
@@ -2293,6 +2853,10 @@ jobs:
         run: |
           node scripts/ci/check-cache-key.mjs --kind "$CHECK_KIND" --target "$CHECK_TARGET" --os "$CHECK_OS" --arch "$CHECK_ARCH" >> "$GITHUB_OUTPUT"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Restore check cache
         id: check_cache
         if: steps.check_key.outputs.cacheable == 'true'
@@ -2301,20 +2865,36 @@ jobs:
           path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
           key: ${{ steps.check_key.outputs.key }}
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup pnpm
         if: steps.check_cache.outputs.cache-hit != 'true'
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Mount pnpm store
         if: steps.check_cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # Fast pre-deploy build invariants without duplicating Vercel's Next.js
       # production bundle (tsgo covers TypeScript and stage-app builds on Vercel).
       - name: Install dependencies
         if: steps.check_cache.outputs.cache-hit != 'true'
         run: pnpm install --frozen-lockfile --filter 'web...' --filter kilocode-monorepo
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Build application
         if: steps.check_cache.outputs.cache-hit != 'true'
         env:
@@ -2335,6 +2915,10 @@ jobs:
             }
           "
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Write check cache marker
         if: >-
           success() &&
@@ -2346,6 +2930,10 @@ jobs:
           mkdir -p .ci-check-cache
           : > ".ci-check-cache/${CHECK_KEY}.pass"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Save check cache
         if: >-
           success() &&
@@ -2356,6 +2944,10 @@ jobs:
         with:
           path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
           key: ${{ steps.check_key.outputs.key }}
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   build-ai-gateway:
     needs: changes
@@ -2370,6 +2962,10 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 20
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Fast warm checkout
         if: ${{ startsWith(runner.name, 'kwf-spot-') }}
         env:
@@ -2426,16 +3022,28 @@ jobs:
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Compute check cache key
         id: check_key
         env:
@@ -2446,6 +3054,10 @@ jobs:
         run: |
           node scripts/ci/check-cache-key.mjs --kind "$CHECK_KIND" --target "$CHECK_TARGET" --os "$CHECK_OS" --arch "$CHECK_ARCH" >> "$GITHUB_OUTPUT"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Restore check cache
         id: check_cache
         if: steps.check_key.outputs.cacheable == 'true'
@@ -2454,14 +3066,26 @@ jobs:
           path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
           key: ${{ steps.check_key.outputs.key }}
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup pnpm
         if: steps.check_cache.outputs.cache-hit != 'true'
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Mount pnpm store
         if: steps.check_cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # Only this app's dependency closure and the root project are installed:
       # every step below runs `--filter ai-gateway`. Widen the filter when a
       # step here imports a workspace outside the closure, as
@@ -2470,6 +3094,10 @@ jobs:
         if: steps.check_cache.outputs.cache-hit != 'true'
         run: pnpm install --frozen-lockfile --filter 'ai-gateway...' --filter kilocode-monorepo
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Cache Next.js build
         if: steps.check_cache.outputs.cache-hit != 'true'
         uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
@@ -2485,6 +3113,10 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-nextjs-ai-gateway-${{ hashFiles('pnpm-lock.yaml') }}-
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # The app runs with the web app's environment; see apps/ai-gateway/scripts/dev.sh.
       - name: Setup dummy build env
         if: steps.check_cache.outputs.cache-hit != 'true'
@@ -2493,10 +3125,18 @@ jobs:
           cp ../web/.env .env
           cp ../web/.env.test .env.production.local
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Check ai-gateway Vercel config
         if: steps.check_cache.outputs.cache-hit != 'true'
         run: pnpm --filter ai-gateway run test:vercel-config
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Build ai-gateway
         if: steps.check_cache.outputs.cache-hit != 'true'
         env:
@@ -2509,6 +3149,10 @@ jobs:
           SENTRY_AUTH_TOKEN: ''
         run: pnpm --filter ai-gateway run build
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Write check cache marker
         if: >-
           success() &&
@@ -2520,6 +3164,10 @@ jobs:
           mkdir -p .ci-check-cache
           : > ".ci-check-cache/${CHECK_KEY}.pass"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Save check cache
         if: >-
           success() &&
@@ -2530,6 +3178,10 @@ jobs:
         with:
           path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
           key: ${{ steps.check_key.outputs.key }}
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   build-ai-gateway-secure-proxy:
     needs: changes
@@ -2537,6 +3189,10 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Fast warm checkout
         if: ${{ startsWith(runner.name, 'kwf-spot-') }}
         env:
@@ -2593,29 +3249,57 @@ jobs:
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --filter 'ai-gateway-secure-proxy...' --filter kilocode-monorepo
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Build ai-gateway-secure-proxy
         env:
           NODE_ENV: production
         run: pnpm --filter ai-gateway-secure-proxy run build
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   cloud-agent-next:
     needs: changes
@@ -2657,6 +3341,10 @@ jobs:
           - 5432:5432
 
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Fast warm checkout
         if: ${{ startsWith(runner.name, 'kwf-spot-') }}
         env:
@@ -2713,28 +3401,52 @@ jobs:
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Bun
         if: ${{ matrix.part == 'other' || startsWith(matrix.part, 'unit-') || startsWith(matrix.part, 'wrapper-') }}
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.4
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # Only the closures these parts run plus the root project, as the deploy
       # job for this Worker already installs them: a recursive workspace install
       # links every unrelated package and runs its lifecycle scripts once per
@@ -2762,10 +3474,18 @@ jobs:
           --filter 'cloudflare-uts-feed...'
           --filter kilocode-monorepo
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Typecheck the fake-LLM harness
         if: matrix.part == 'other'
         run: pnpm --filter cloud-agent-next typecheck:fake-llm
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Run cloud-agent-next unit tests
         if: startsWith(matrix.part, 'unit-')
         env:
@@ -2792,6 +3512,10 @@ jobs:
           SHARD="${PART#unit-}"
           pnpm --filter cloud-agent-next test --shard="$SHARD/8"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Run cloud-agent-next Workers tests
         if: startsWith(matrix.part, 'workers-')
         env:
@@ -2812,6 +3536,10 @@ jobs:
           SHARD="${PART#workers-}"
           pnpm --filter cloud-agent-next run test:integration --shard="$SHARD/48"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Build wrapper bundles with isolated production dependencies
         if: matrix.part == 'other'
         run: |
@@ -2827,22 +3555,42 @@ jobs:
           ln -s "$GITHUB_WORKSPACE/services/cloud-agent-next/node_modules/@sentry/cli" node_modules/@sentry/cli
           bun run build.ts --install-dir "$build_dir/bin"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Test AWS runtime bundle and launch document
         if: matrix.part == 'other'
         run: pnpm --filter cloud-agent-next test:aws-runtime-bundle
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Test AWS templates
         if: matrix.part == 'other'
         run: pnpm --filter cloud-agent-next test:aws-templates
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Test cloud-agent-next checkers
         if: matrix.part == 'other'
         run: pnpm --filter cloud-agent-next test:checkers
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Check cloud-agent-next duplication
         if: matrix.part == 'other'
         run: pnpm --filter cloud-agent-next check:duplication
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Run targeted wrapper tests
         if: matrix.part == 'wrapper-targeted'
         working-directory: services/cloud-agent-next/wrapper
@@ -2859,11 +3607,19 @@ jobs:
             bun test "${existing[@]}"
           fi
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Run the wrapper process tests
         if: matrix.part == 'wrapper-process'
         working-directory: services/cloud-agent-next/wrapper
         run: bun test ./src/control-plane/process.test.ts
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # Partition the remaining wrapper test files across 8 parallel shards;
       # process.test.ts alone runs as its own part above.
       - name: Run the other wrapper tests
@@ -2881,6 +3637,10 @@ jobs:
           fi
           bun test "${files[@]}"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Run Cloud Agent Postgres aggregate tests
         if: startsWith(matrix.part, 'other-pg-')
         env:
@@ -2888,6 +3648,10 @@ jobs:
         run: |
           SHARD="${PART#other-pg-}"
           NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloud-agent-next test:postgres --shard="$SHARD/3"
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   harness-sdk:
     needs: changes
@@ -2895,6 +3659,10 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Fast warm checkout
         if: ${{ startsWith(runner.name, 'kwf-spot-') }}
         env:
@@ -2951,22 +3719,42 @@ jobs:
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # Only the harness SDK's dependency closure and the root project are
       # installed, as the kilo-app CI and mobile-native-build producers of the
       # same package already do. The check below reads this package alone, and
@@ -2976,11 +3764,19 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --filter '@kilocode/harness-sdk...' --filter kilocode-monorepo
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # The check below builds the SDK, so this job stores the plugin cache.
       - name: Restore compiler plugins
         id: plugins
         uses: ./.github/actions/ttsc-plugin-cache
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # Everything but the timing gate, which needs a machine nobody else is
       # using. The migration check is why this job exists: the store's SQL is
       # inlined into the bundle, and nothing at run time notices when the
@@ -2988,12 +3784,20 @@ jobs:
       - name: Check harness-sdk
         run: pnpm --filter @kilocode/harness-sdk check:ci
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Save compiler plugins
         if: steps.plugins.outputs.cache-hit != 'true'
         uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:
           path: node_modules/.cache/ttsc/plugins
           key: ${{ runner.os }}-${{ runner.arch }}-ttsc-plugins-${{ steps.plugins.outputs.key }}
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   mobile-diagram-host:
     needs: changes
@@ -3002,27 +3806,51 @@ jobs:
     runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # Only the web app's dependency closure and the root project are
       # installed: every step below runs `pnpm --filter web`. Widen the filter
       # when a step here imports a workspace outside the closure.
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --filter 'web...' --filter kilocode-monorepo
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # The version comes from the dependency graph this install just built, so
       # a bump to @playwright/test changes the key and downloads the matching
       # build. No restore-keys: an older browser tree never satisfies the
@@ -3031,12 +3859,20 @@ jobs:
         id: playwright
         run: echo "version=$(pnpm --filter web exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Cache Playwright browsers
         uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:
           path: ~/.cache/ms-playwright
           key: ${{ runner.os }}-${{ runner.arch }}-playwright-${{ steps.playwright.outputs.version }}
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # Skip apt-get when the runner image already ships Chromium system libs
       # (x86 images); install bounded deps when missing (ARM64 images lack
       # libatk-1.0.so.0).
@@ -3047,8 +3883,16 @@ jobs:
           fi
           pnpm --filter web exec playwright install chromium
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Check the diagram host page in a browser
         run: pnpm --filter web run test:mobile-mermaid
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   session-sync-postgres:
     needs: changes
@@ -3077,6 +3921,10 @@ jobs:
       POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
 
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Fast warm checkout
         if: ${{ startsWith(runner.name, 'kwf-spot-') }}
         env:
@@ -3133,22 +3981,42 @@ jobs:
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # Only the session-sync closure, the database closure the root `drizzle`
       # script executes in packages/db, and the root project are installed:
       # every step below runs `pnpm drizzle` or `pnpm --filter
@@ -3158,10 +4026,18 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --filter 'cloudflare-session-sync...' --filter '@kilocode/db...' --filter kilocode-monorepo
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # The exchange suite reads the real account tables. Avoid the Jest worker
       # suffix that computeDatabaseUrl adds whenever NODE_ENV=test.
       - name: Run session-sync account database tests
         run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloudflare-session-sync test:postgres
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   # The Rust core of the local SSH module. Its own filter gates it, so a mobile
   # JavaScript change pays neither job, and the required `test` job needs both
@@ -3179,13 +4055,25 @@ jobs:
       run:
         working-directory: apps/mobile/modules/kilo-ssh/rust
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Install the pinned toolchain
         run: rustup show
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # Registry and git checkouts only: the compiled target tree is large and
       # rotates with every source change, so a restored one would rarely match.
       - name: Cache the cargo registry
@@ -3198,6 +4086,10 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-cargo-registry-
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # clippy and test compile the same dependency graph twice; a content-keyed
       # target tree lets a later run reuse compilations the registry cache
       # cannot. The restore prefix accepts an older target tree for incremental
@@ -3210,16 +4102,32 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-cargo-target-
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Check formatting
         run: cargo fmt --check
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Lint
         run: cargo clippy --all-targets -- -D warnings
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # The integration suites in tests/ skip themselves without SSH_TEST_HOST,
       # so this runs the unit tests and proves the other suites compile.
       - name: Test
         run: cargo test
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   # The suites that run against the Docker SSH fixtures. Each test self-skips
   # unless its SSH_TEST_* variable is set, so this job is the only place they
@@ -3234,13 +4142,25 @@ jobs:
       run:
         working-directory: apps/mobile/modules/kilo-ssh/rust
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Install the pinned toolchain
         run: rustup show
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Cache the cargo registry
         uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:
@@ -3251,9 +4171,17 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-cargo-registry-
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Build the SSH test server
         run: docker build -t ssh-core-test -f ssh-core/tests/docker/Dockerfile ssh-core/tests
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # Port 9000 is published so a remote forward bound inside the container
       # is reachable; 2222-2226 carry password, two-factor, silent and bastion.
       # Every published port binds to the loopback interface only: the fixtures
@@ -3276,6 +4204,10 @@ jobs:
             done
           done
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Run the integration suites
         env:
           SSH_TEST_HOST: 127.0.0.1
@@ -3289,6 +4221,10 @@ jobs:
           SSH_TEST_THIRD_HOP_PORT: '2222'
         run: cargo test --test integration --test transfers
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Show the server logs on failure
         if: failure()
         run: |
@@ -3297,11 +4233,19 @@ jobs:
             docker logs "$name" || true
           done
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Stop the SSH test servers
         if: always()
         run: |
           docker rm -f ssh-core-password ssh-core-twofactor ssh-core-silent ssh-core-http ssh-core-bastion ssh-core-target || true
           docker network rm ssh-core-net || true
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   # Applies every pending UTS identity-store migration on each push to main, before CI can report
   # success. The production deploy starts only from a successful main CI run, so a Worker or web
@@ -3368,6 +4312,10 @@ jobs:
       BLACKSMITH_TEST_SELECTION: ${{ vars.BLACKSMITH_TEST_SELECTION }}
 
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Fast warm checkout
         if: ${{ startsWith(runner.name, 'kwf-spot-') }}
         env:
@@ -3424,22 +4372,42 @@ jobs:
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # Only the UTS closure is installed: every step below runs `pnpm --filter
       # cloudflare-uts`, and its suite imports @kilocode/sts-contracts, which
       # the service declares. Widen the filter when a step here imports a
@@ -3447,6 +4415,10 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --filter 'cloudflare-uts...'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # The local bootstrap finds the running service container by its id
       # and creates the admin login and the `uts` database in it.
       - name: Create the identity-store admin login
@@ -3454,6 +4426,10 @@ jobs:
           UTS_PG_CONTAINER: ${{ job.services.postgres.id }}
         run: pnpm --filter cloudflare-uts db:up
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Run UTS identity-store tests
         if: startsWith(matrix.suite, 'identity-store-')
         env:
@@ -3462,6 +4438,10 @@ jobs:
           SHARD="${SUITE#identity-store-}"
           pnpm --filter cloudflare-uts run test:postgres --shard="$SHARD/4"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Exercise the UTS migration gate over local TLS
         if: matrix.suite == 'migration-gate'
         env:
@@ -3472,6 +4452,10 @@ jobs:
           trap 'sudo rm /usr/local/libexec/kilo/uts-migration-node' EXIT
           pnpm --filter cloudflare-uts test:migration-gate
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Exercise UTS issuance receipts over local HTTP
         if: matrix.suite == 'issuance-receipts'
         env:
@@ -3492,6 +4476,10 @@ jobs:
           ALTER ROLE uts_import PASSWORD 'uts-fixture-import';
           SQL
           pnpm --filter cloudflare-uts test:issuance-receipts
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   sts-db-lease-postgres:
     needs: changes
@@ -3531,6 +4519,10 @@ jobs:
       BLACKSMITH_TEST_SELECTION: ${{ vars.BLACKSMITH_TEST_SELECTION }}
 
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Fast warm checkout
         if: ${{ startsWith(runner.name, 'kwf-spot-') }}
         env:
@@ -3587,22 +4579,42 @@ jobs:
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # Reuse the postgres image already pulled for the pg17 service instead of
       # apt-installing a client. The wrapper forwards PG* and KILO_* env vars and
       # mounts the workspace and /tmp so `psql -f <sql-file>` resolves both
@@ -3630,6 +4642,10 @@ jobs:
           PSQL
           sudo chmod 0755 /usr/local/bin/psql
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Install dependencies
         run: >-
           pnpm install --frozen-lockfile --ignore-scripts
@@ -3638,6 +4654,10 @@ jobs:
           --filter 'web...'
           --filter 'kilocode-monorepo'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Run STS database-lease PostgreSQL tests
         # The operator-entrypoints suite spawns real `pnpm` per entrypoint, so the two files run
         # serially against the shared PostgreSQL services.
@@ -3648,6 +4668,10 @@ jobs:
           test/repo/db-migration-lease-pg17.test.ts
           test/repo/internal-read-proxy-role.test.ts
           test/repo/prod-operator-entrypoints.test.ts
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   webhook-execution-callbacks:
     needs: changes
@@ -3659,6 +4683,10 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 10
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Fast warm checkout
         if: ${{ startsWith(runner.name, 'kwf-spot-') }}
         env:
@@ -3715,25 +4743,49 @@ jobs:
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Install callback test dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts --filter 'cloud-agent-next...' --filter 'cloudflare-webhook-agent-ingest...' --filter kilocode-monorepo
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Test webhook callback settlement
         working-directory: services/webhook-agent-ingest
         timeout-minutes: 6
@@ -3751,6 +4803,10 @@ jobs:
             echo "::error::Test webhook callback settlement stalled: vitest did not exit within 300s (worker startup, module transform, a test, or teardown)."
           fi
           exit "$status"
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   workspace-tests:
     needs: changes
@@ -3765,6 +4821,10 @@ jobs:
     env:
       BLACKSMITH_TEST_SELECTION: ${{ matrix.workspace.suite != 'python' && (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && '0' || vars.BLACKSMITH_TEST_SELECTION }}
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Fast warm checkout
         if: ${{ startsWith(runner.name, 'kwf-spot-') }}
         env:
@@ -3821,25 +4881,45 @@ jobs:
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Resolve Python version
         id: python_version
         if: matrix.workspace.name == 'auto-routing-benchmark' && matrix.workspace.suite == 'python'
         run: |
           python3 -c 'import sys; print(f"version={sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}")' >> "$GITHUB_OUTPUT"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Compute check cache key
         id: check_key
         if: matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group'
@@ -3856,6 +4936,10 @@ jobs:
           fi
           node scripts/ci/check-cache-key.mjs "${args[@]}" >> "$GITHUB_OUTPUT"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Restore check cache
         id: check_cache
         if: steps.check_key.outputs.cacheable == 'true'
@@ -3864,10 +4948,18 @@ jobs:
           path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
           key: ${{ steps.check_key.outputs.key }}
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup pnpm
         if: steps.check_cache.outputs.cache-hit != 'true'
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # Only the workspace's dependency closure and the root project are
       # installed; a full workspace install links every unrelated project.
       # A few suites import another workspace's source by relative path
@@ -3949,6 +5041,10 @@ jobs:
           esac
           pnpm install --frozen-lockfile "${args[@]}"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # The harness SDK's own vitest run compiles the typia plugin through
       # @ttsc/unplugin, and this row is selected whenever the plugin key moves,
       # so it is the one job that saves the compiled plugin. kilo-app is not in
@@ -3958,6 +5054,10 @@ jobs:
         if: matrix.workspace.name == '@kilocode/harness-sdk' && steps.check_cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/ttsc-plugin-cache
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Run tests
         if: >-
           matrix.workspace.name != 'cloudflare-sts' &&
@@ -3971,6 +5071,10 @@ jobs:
           WORKSPACE: ${{ matrix.workspace.name }}
         run: pnpm --filter "$WORKSPACE" test
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Run kilo-extension tests
         if: >-
           matrix.workspace.name == 'kilo-extension' &&
@@ -3982,14 +5086,26 @@ jobs:
           SHARD="${SUITE#shard-}"
           pnpm --filter kilo-extension exec vitest run --shard="$SHARD/2"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Test AWS templates
         if: matrix.workspace.name == '@kilocode/github-egress' && steps.check_cache.outputs.cache-hit != 'true'
         run: pnpm --filter @kilocode/github-egress test:aws-templates
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Run kilo-mcp official MCP conformance
         if: matrix.workspace.name == 'kilo-mcp' && steps.check_cache.outputs.cache-hit != 'true'
         run: pnpm --filter kilo-mcp conformance
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Run STS mint tests
         if: matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == 'mint' && steps.check_cache.outputs.cache-hit != 'true'
         run: >-
@@ -3999,6 +5115,10 @@ jobs:
           "test/worker/mint-ci.test.ts"
           "test/worker/mint-refusals.test.ts"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Run remaining STS tests
         if: matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'rest-') && steps.check_cache.outputs.cache-hit != 'true'
         env:
@@ -4007,6 +5127,10 @@ jobs:
           SHARD="${SUITE#rest-}"
           pnpm --filter cloudflare-sts run test:workers --exclude 'test/worker/mint-*.test.ts' --shard="$SHARD/12"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Run STS repo and runtime tests
         if: matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'node-') && steps.check_cache.outputs.cache-hit != 'true'
         env:
@@ -4015,6 +5139,10 @@ jobs:
           SHARD="${SUITE#node-}"
           pnpm --filter cloudflare-sts run test:node --shard="$SHARD/2"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Run UTS Worker test shards
         if: matrix.workspace.name == 'cloudflare-uts' && startsWith(matrix.workspace.suite, 'shard-') && steps.check_cache.outputs.cache-hit != 'true'
         env:
@@ -4023,10 +5151,18 @@ jobs:
           SHARD="${SUITE#shard-}"
           pnpm --filter cloudflare-uts run test:workers --shard="$SHARD/12"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Run UTS repo, script, and unit tests
         if: matrix.workspace.name == 'cloudflare-uts' && matrix.workspace.suite == 'repo-script' && steps.check_cache.outputs.cache-hit != 'true'
         run: pnpm --filter cloudflare-uts exec vitest run --config vitest.node.config.ts --project unit --project repo --project script
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Run auto-routing-benchmark vitest tests
         if: matrix.workspace.name == 'auto-routing-benchmark' && startsWith(matrix.workspace.suite, 'vitest-') && steps.check_cache.outputs.cache-hit != 'true'
         env:
@@ -4035,10 +5171,18 @@ jobs:
           SHARD="${SUITE#vitest-}"
           pnpm --filter auto-routing-benchmark exec vitest run --shard="$SHARD/4"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Run auto-routing-benchmark deploy tests
         if: matrix.workspace.name == 'auto-routing-benchmark' && matrix.workspace.suite == 'deploy' && steps.check_cache.outputs.cache-hit != 'true'
         run: pnpm --filter auto-routing-benchmark run test:deploy
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Run kilo-chat tests
         if: matrix.workspace.name == 'kilo-chat' && startsWith(matrix.workspace.suite, 'shard-') && steps.check_cache.outputs.cache-hit != 'true'
         env:
@@ -4047,6 +5191,10 @@ jobs:
           SHARD="${SUITE#shard-}"
           pnpm --filter kilo-chat exec vitest run --shard="$SHARD/3"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Run session-sync vitest shards
         if: matrix.workspace.name == 'cloudflare-session-sync' && startsWith(matrix.workspace.suite, 'shard-') && steps.check_cache.outputs.cache-hit != 'true'
         env:
@@ -4055,10 +5203,18 @@ jobs:
           SHARD="${SUITE#shard-}"
           pnpm --filter cloudflare-session-sync exec vitest run --shard="$SHARD/2"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Run session-sync script tests
         if: matrix.workspace.name == 'cloudflare-session-sync' && matrix.workspace.suite == 'scripts' && steps.check_cache.outputs.cache-hit != 'true'
         run: node --test services/session-sync/scripts/*.test.mjs
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Cache auto-routing Python venv
         id: python_venv
         if: matrix.workspace.name == 'auto-routing-benchmark' && matrix.workspace.suite == 'python' && steps.check_cache.outputs.cache-hit != 'true'
@@ -4067,6 +5223,10 @@ jobs:
           path: ~/.cache/auto-routing-python-venv
           key: ${{ runner.os }}-${{ runner.arch }}-auto-routing-py-${{ steps.python_version.outputs.version }}-${{ hashFiles('services/auto-routing-benchmark/repo-study/requirements.txt') }}
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Populate auto-routing Python venv
         if: matrix.workspace.name == 'auto-routing-benchmark' && matrix.workspace.suite == 'python' && steps.python_venv.outputs.cache-hit != 'true' && steps.check_cache.outputs.cache-hit != 'true'
         run: |
@@ -4074,10 +5234,18 @@ jobs:
           python3 -m venv "$HOME/.cache/auto-routing-python-venv"
           "$HOME/.cache/auto-routing-python-venv/bin/pip" install --quiet -r services/auto-routing-benchmark/repo-study/requirements.txt
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Run auto-routing-benchmark Python tests
         if: matrix.workspace.name == 'auto-routing-benchmark' && matrix.workspace.suite == 'python' && steps.check_cache.outputs.cache-hit != 'true'
         run: AUTO_ROUTING_PYTHON_VENV="$HOME/.cache/auto-routing-python-venv" pnpm --filter auto-routing-benchmark run test:python
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # Stores what the run compiled, unless this run selected the harness-sdk
       # job, which stores it then.
       - name: Save compiler plugins
@@ -4087,6 +5255,10 @@ jobs:
           path: node_modules/.cache/ttsc/plugins
           key: ${{ runner.os }}-${{ runner.arch }}-ttsc-plugins-${{ steps.plugins.outputs.key }}
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # test-scripts runs the whole test/integration set through
       # `test:integration` when either the data filter or the detector selects
       # this service, so this file would run in two jobs of one run. Keep the
@@ -4097,6 +5269,10 @@ jobs:
         if: matrix.workspace.name == 'cloudflare-session-ingest' && needs.changes.outputs.test_scripts_db != 'true' && needs.changes.outputs.data_session_ingest != 'true' && steps.check_cache.outputs.cache-hit != 'true'
         run: pnpm --filter cloudflare-session-ingest run test:integration test/integration/user-connection-attachment.test.ts
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Write check cache marker
         if: >-
           success() &&
@@ -4109,6 +5285,10 @@ jobs:
           mkdir -p .ci-check-cache
           : > ".ci-check-cache/${CHECK_KEY}.pass"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Save check cache
         if: >-
           success() &&
@@ -4120,3 +5300,7 @@ jobs:
         with:
           path: .ci-check-cache/${{ steps.check_key.outputs.key }}.pass
           key: ${{ steps.check_key.outputs.key }}
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev

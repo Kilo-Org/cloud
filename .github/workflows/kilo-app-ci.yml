@@ -76,6 +76,10 @@ jobs:
       trpc_only: ${{ steps.detect.outputs.trpc_only }}
       base: ${{ steps.detect.outputs.base }}
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # Full history so the detection below resolves the PR's base sha or
       # `github.event.before`, and no blobs up front: the detection's own diff is
       # tree-only (`git diff --name-only --no-renames`), while the objects
@@ -151,6 +155,10 @@ jobs:
           GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
           touch "$CACHE/.ready"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         with:
@@ -158,11 +166,19 @@ jobs:
           filter: blob:none
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # On canonical main pushes, skip the suite when a merge_group run of
       # this workflow already succeeded for the exact Git tree at HEAD^{tree}.
       # The twice-daily release workflow requires a non-skipped shard job on
@@ -178,6 +194,10 @@ jobs:
           echo "$res"
           echo "reused=$(jq -r '.reused' <<< "$res")" >> "$GITHUB_OUTPUT"
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # The suite jobs always report: `i18n-leftover` and `check-unused` are
       # required contexts published only here, so every PR must receive them;
       # only the suite's own paths justify the heavy work. The patterns are pinned
@@ -312,6 +332,10 @@ jobs:
             fi
             echo "trpc_only=$trpc_only" >> "$GITHUB_OUTPUT"
           fi
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   # One harness SDK build per run. The mobile-test shards below import
   # packages/harness-sdk/dist at run time, and the type-aware checks resolve its
@@ -343,21 +367,41 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 20
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # Only the harness SDK's dependency closure and the root project are
       # installed. The composite action below builds `@kilocode/harness-sdk`
       # alone, and that package has no workspace dependency: its build program
@@ -367,9 +411,17 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --filter '@kilocode/harness-sdk...' --filter kilocode-monorepo
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Restore or build the harness SDK
         uses: ./.github/actions/harness-sdk-build
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # A directory path makes the directory the artifact root, so a consumer
       # that unpacks into packages/harness-sdk/dist gets the tree the build
       # wrote, with no extra path segment.
@@ -380,6 +432,10 @@ jobs:
           path: packages/harness-sdk/dist
           retention-days: 1
           if-no-files-found: error
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   prepare-trpc:
     needs: mobile-changes
@@ -389,22 +445,42 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 20
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
           fetch-depth: 2
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # Only the two dependency closures this job reads and the root project are
       # installed. The composite action below builds `@kilocode/trpc` alone, but
       # that declaration program also reads web-shared and apps/web sources
@@ -413,12 +489,20 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --filter '@kilocode/trpc...' --filter 'web...' --filter kilocode-monorepo
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Restore or build tRPC declarations
         id: trpc
         uses: ./.github/actions/trpc-declarations
         with:
           probe-base: ${{ needs.mobile-changes.outputs.trpc_only == 'true' && needs.mobile-changes.outputs.base || '' }}
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # Same directory-root rule as the harness SDK artifact in the job above.
       - name: Upload the tRPC declarations
         if: needs.mobile-changes.outputs.trpc_only != 'true' || steps.trpc.outputs.types_changed != 'false'
@@ -429,6 +513,10 @@ jobs:
           retention-days: 1
           # A cache hit that restored nothing must fail here, not in a consumer.
           if-no-files-found: error
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   # A lint-only change (every path under tools/oxlint) skips this job: a lint
   # plugin cannot change the app's type program, and `mobile-lint` still loads
@@ -440,21 +528,41 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # Only the workspaces the app depends on and the root one are installed:
       # `tsgo` resolves the app's sources and the declarations of its workspace
       # dependencies, and the two trees it needs from the builders arrive as
@@ -463,18 +571,30 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --filter 'kilo-app...' --filter kilocode-monorepo
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Download the tRPC declarations
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: trpc-declarations
           path: packages/trpc/dist
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Download the harness SDK build
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: harness-sdk-dist
           path: packages/harness-sdk/dist
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # The app's typed-route declarations are generated, not committed, and this
       # job never starts Metro; without them `Href` is plain `string`, so a route
       # that builds its own href cannot fail the check below. `expo customize
@@ -487,14 +607,26 @@ jobs:
           pnpm --filter kilo-app exec expo customize tsconfig.json > /dev/null
           grep -q '}/login`' apps/mobile/.expo/types/router.d.ts
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Typecheck
         run: pnpm --filter kilo-app run typecheck
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # The release preflight is the only other job that evaluates app.config.ts,
       # and it runs on the twice-daily schedule. Read the config here so a broken
       # import fails the PR.
       - name: Read Expo config
         run: pnpm --filter kilo-app exec expo config --type public > /dev/null
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   mobile-lint:
     needs: [mobile-changes, prepare-harness-sdk, prepare-trpc]
@@ -502,41 +634,77 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # Only the workspaces the app depends on and the root one are installed:
       # the lint runs the app config's oxlint against its own sources.
       # Widen the filter when a step here imports a workspace outside the closure.
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --filter 'kilo-app...' --filter kilocode-monorepo
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Download the tRPC declarations
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: trpc-declarations
           path: packages/trpc/dist
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Download the harness SDK build
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: harness-sdk-dist
           path: packages/harness-sdk/dist
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Lint
         run: pnpm --filter kilo-app run lint
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   # Required check `i18n-leftover` on main, so this job keeps its name: it is
   # the only workflow that publishes that context, and a rename would leave a
@@ -547,21 +715,41 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # No step here reads types or built output, so only the workspaces the
       # tools come from are installed: the root one carries oxlint and the
       # parser the audits read the tree with, and the app one carries
@@ -570,18 +758,46 @@ jobs:
       - name: Install dependencies
         run: pnpm --filter kilocode-monorepo --filter kilo-app install --frozen-lockfile --ignore-scripts
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Check i18n catalogs and leftover copy
         run: pnpm --filter kilo-app run check:i18n
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Check for silently-dropped NativeWind classes
         run: pnpm --filter kilo-app run check:classes
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Test the NativeWind class checker
         run: node --test tools/nativewind/check-classes.test.mjs
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Test the i18n catalog checker
         run: node --test tools/i18n/check-catalogs.test.mjs
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Test the plural audit
         run: node --test tools/i18n/check-plurals.test.mjs
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Test the shared source walk
         run: node --test tools/lib/source-files.test.mjs
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   # `i18n-leftover` runs the same catalog audit for a mobile change; this job
   # covers the services half of the push catalog's scan, which no mobile family
@@ -600,30 +816,66 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 10
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Install dependencies
         run: pnpm --filter kilocode-monorepo --filter kilo-app install --frozen-lockfile --ignore-scripts
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Check i18n catalogs
         run: node tools/i18n/check-catalogs.mjs
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Test the i18n catalog checker
         run: node --test tools/i18n/check-catalogs.test.mjs
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Test the plural audit
         run: node --test tools/i18n/check-plurals.test.mjs
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   # The unused-export check reads the harness SDK build only, so it starts when
   # that producer finishes instead of waiting for the declaration build. It
@@ -637,35 +889,67 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # Only the workspaces the app depends on and the root one are installed:
       # the check reads the app's own knip config and exports.
       # Widen the filter when a step here imports a workspace outside the closure.
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --filter 'kilo-app...' --filter kilocode-monorepo
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Download the harness SDK build
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: harness-sdk-dist
           path: packages/harness-sdk/dist
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Check unused exports
         run: pnpm --filter kilo-app run check:unused
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   # Six shards run the mobile Vitest suite in parallel; the `mobile-test-result`
   # job below reports the combined result under that check name. The name is
@@ -690,21 +974,41 @@ jobs:
     env:
       BLACKSMITH_TEST_SELECTION: ${{ (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && '0' || vars.BLACKSMITH_TEST_SELECTION }}
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # Only the workspaces the app depends on and the root one are installed:
       # the suite imports the app and its workspace dependencies, and the
       # harness SDK build arrives as an artifact. Dependency postinstalls stay
@@ -713,6 +1017,10 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --filter 'kilo-app...' --filter kilocode-monorepo
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       # The tests import the harness SDK build at run time. The tRPC build
       # holds only type declarations, which Vitest does not read.
       - name: Download the harness SDK build
@@ -721,10 +1029,18 @@ jobs:
           name: harness-sdk-dist
           path: packages/harness-sdk/dist
 
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Test
         env:
           SHARD: ${{ matrix.shard }}
         run: node scripts/ci/run-with-flake-telemetry.mjs --runner vitest --root apps/mobile -- pnpm --filter kilo-app run test --shard="$SHARD/6"
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
 
   # Skipped shards (no mobile change) pass; a failed or cancelled shard fails
   # this job. It needs both producers for the same reason: a producer that
@@ -738,6 +1054,10 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev
       - name: Check test results
         env:
           RESULTS: ${{ toJSON(needs.*.result) }}
@@ -752,3 +1072,7 @@ jobs:
             echo "::error::prepare-trpc published no types_changed verdict for a trpc-only change"
             exit 1
           fi
+      - name: nb
+        if: always()
+        shell: bash
+        run: awk 'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "NETBYTES rx=%d tx=%d\n", rx, tx}' /proc/net/dev

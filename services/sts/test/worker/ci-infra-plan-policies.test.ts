@@ -132,19 +132,6 @@ async function fixture(): Promise<{
 }
 
 describe('shipped infra plan policies', () => {
-  it('grants bouncer apply exactly the read-only keys of its own folder', () => {
-    const policy = policyIndex.get(PRODUCTION, 'ci-infra-bouncer-apply');
-    const keys = [
-      'BOUNCER_INFRA_AXIOM_TOKEN',
-      'BOUNCER_INFRA_INFISICAL_TOKEN',
-      'BOUNCER_INFRA_SENTRY_TOKEN',
-      'BOUNCER_INFRA_STRIPE_KEY',
-      'BOUNCER_INFRA_SUPABASE_TOKEN',
-    ];
-    expect(policy?.secrets).toEqual(keys);
-    expect(policy?.localOnlySecrets).toEqual(keys);
-  });
-
   it.each(INFRA_PLAN_POLICIES)(
     '$workload is pinned to its repository, workflow, GitHub environment and protected main',
     workload => {
@@ -275,6 +262,18 @@ describe('shipped infra plan policies', () => {
     expect(() => loadPolicies({ 'ci-infra-unlisted.yaml': unlisted })).toThrow(
       /infra plan policy must match/
     );
+  });
+
+  it('grants bouncer apply only the read-only keys of its own folder', () => {
+    const policy = policyIndex.get(PRODUCTION, 'ci-infra-bouncer-apply');
+    const keys = [
+      'BOUNCER_INFRA_AXIOM_TOKEN',
+      'BOUNCER_INFRA_INFISICAL_TOKEN',
+      'BOUNCER_INFRA_STRIPE_KEY',
+      'BOUNCER_INFRA_SUPABASE_TOKEN',
+    ];
+    expect(policy?.secrets).toEqual(keys);
+    expect(policy?.localOnlySecrets).toEqual(keys);
   });
 
   it.each(['ci-infra-bouncer-apply', 'ci-infra-bouncer-drift'])(

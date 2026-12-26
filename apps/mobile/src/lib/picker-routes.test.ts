@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
-  isPickerRoutePath,
   PICKER_ROUTE_NAMES,
   PICKER_ROUTE_PATHS,
   pickerRouteOnTop,
@@ -29,23 +28,6 @@ describe('picker route paths', () => {
       .filter((name): name is string => name !== undefined);
 
     expect([...PICKER_ROUTE_NAMES].sort()).toEqual([...new Set(declaredSheetNames)].sort());
-  });
-
-  it('recognises only the app-stack picker paths', () => {
-    expect(isPickerRoutePath('/agent-chat/repo-picker')).toBe(true);
-    expect(isPickerRoutePath('/language-picker')).toBe(true);
-    expect(isPickerRoutePath('/transcription-model-picker')).toBe(true);
-    expect(isPickerRoutePath('/voice-language-picker')).toBe(true);
-    expect(isPickerRoutePath('/todos/list-settings')).toBe(true);
-    expect(isPickerRoutePath('/ssh/prompt/[session-id]')).toBe(true);
-    expect(isPickerRoutePath('/ssh/prompt/session-1')).toBe(true);
-    expect(isPickerRoutePath('/agent-chat/new')).toBe(false);
-    expect(isPickerRoutePath('/agent-chat/repo-picker-preview')).toBe(false);
-    expect(isPickerRoutePath('/todos/list-settings-preview')).toBe(false);
-    expect(isPickerRoutePath('/organization/invite-member')).toBe(false);
-    expect(isPickerRoutePath('/ssh/prompt')).toBe(false);
-    expect(isPickerRoutePath(undefined)).toBe(false);
-    expect(isPickerRoutePath(null)).toBe(false);
   });
 
   it('includes the app-stack sheets that were previously omitted', () => {

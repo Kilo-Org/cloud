@@ -23,6 +23,7 @@ import {
   MAX_MCP_TIMEOUT_MS,
   MAX_MCP_URL_LENGTH,
   MCP_SERVER_NAME_PATTERN,
+  MIN_MCP_TIMEOUT_MS,
 } from '@kilocode/app-shared/agent-profile';
 
 import { formatRecord, parseRecord } from '@/components/profiles/mcp-json';
@@ -207,7 +208,7 @@ function parseTimeout(raw: string): number | undefined | null {
     return undefined;
   }
   const value = Number(trimmed);
-  if (!Number.isInteger(value) || value < 1 || value > MAX_MCP_TIMEOUT_MS) {
+  if (!Number.isInteger(value) || value < MIN_MCP_TIMEOUT_MS || value > MAX_MCP_TIMEOUT_MS) {
     return null;
   }
   return value;

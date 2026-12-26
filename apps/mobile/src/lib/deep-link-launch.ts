@@ -76,8 +76,48 @@ type SecureStoreLike = {
 /** A persisted record captured longer ago than this is discarded on restore. */
 const PENDING_DEEP_LINK_TTL_MS = 24 * 60 * 60 * 1000;
 
-let pendingDeepLink: string | null = null;
-let pendingSource: DeepLinkSource | null = null;
+// The pending destination and the metadata that rides with it. One nullable
+// object so every set, consume, clear, account-switch, and sign-out path swaps
+// all fields together and can never leave stale account or session metadata on
+// a later destination. `null` means the slot is empty.
+type PendingDeepLinkSlot = {
+  href: string;
+  source: DeepLinkSource;
+  // True while the slot holds a universal link the cold-launch capture derived
+  // from an app-scheme (`kiloapp://`) launch URL. On Android a tap on one of
+  // the app's own search results IS such a URL, delivered as the launch
+  // Intent; the shared web table maps it lossily (it strips the query string),
+  // so the lossless `system-search` route for the same tap is allowed to
+  // replace it. An `https://` universal link is never flagged, so an ordinary
+  // link keeps its precedence over a stale search slot.
+  universalLinkFromLaunch: boolean;
+  // Whether the destination belongs to the session that produced it (a
+  // system-search result, or the app-scheme launch URL that delivers one on
+  // Android) and so must never open for another account. A destination
+  // captured before any account is known is dropped when the account settles
+  // signed out.
+  sessionBound: boolean;
+  // The signed-in user id the destination was captured for, or null when it
+  // was captured while signed out. Mirrors the persisted record's `userId`
+  // field so a sign-out can drop only an account-bound destination (one that
+  // belongs to the account being signed out) while keeping a signed-out
+  // destination (which any later sign-in may still want).
+  userId: string | null;
+  // The organization the destination belongs to, or null when it carries none.
+  // Mirrors the persisted record's `organizationId` field so a notification
+  // tap can switch the app to the session's organization before the
+  // destination navigates. It rides with the pending slot and never switches
+  // anything on its own.
+  organizationId: string | null;
+  // How the destination arrived. A restored destination was not chosen in this
+  // process — the OS replayed the launch Intent, or the durable record was
+  // written by an earlier process — so the layout checks where the person is
+  // before opening it. A live one is always delivered.
+  arrival: PendingDeepLinkArrival;
+};
+
+let pendingSlot: PendingDeepLinkSlot | null = null;
+
 // The href the cold-start capture stashed; null until the capture stashes a
 // link, and null when the launch names nothing capturable.
 let launchCapturedHref: string | null = null;
@@ -86,49 +126,12 @@ let launchCapturedHref: string | null = null;
 // request this process started for, which the relaunch repair leaves alone.
 let launchCapturedAppRoute = false;
 
-// True while the pending slot holds a universal link the cold-launch capture
-// derived from an app-scheme (`kiloapp://`) launch URL. On Android a tap on one
-// of the app's own search results IS such a URL, delivered as the launch
-// Intent; the shared web table maps it lossily (it strips the query string), so
-// the lossless `system-search` route for the same tap is allowed to replace it.
-// An `https://` universal link is never flagged, so an ordinary link keeps its
-// precedence over a stale search slot.
-let pendingUniversalLinkFromLaunch = false;
-
 // The signed-in user id at persist time, bound to each durable record so a
 // destination captured for one account is never restored for another. The
 // auth context sets it on sign-in (with the new user id) and on sign-out
 // (with null). A null value means "captured while signed out", which still
 // restores.
 let currentDeepLinkUserId: string | null = null;
-
-// Whether the CURRENT in-memory slot holds a session-bound destination: one
-// that belongs to the session that produced it (a system-search result, or the
-// app-scheme launch URL that delivers one on Android) and so must never open
-// for another account. A destination captured before any account is known is
-// dropped when the account settles signed out.
-let pendingDeepLinkSessionBound = false;
-
-// The signed-in user id the CURRENT in-memory slot was captured for, or null
-// when it was captured while signed out. Mirrors the persisted record's
-// `userId` field so a sign-out can drop only an account-bound destination
-// (one that belongs to the account being signed out) while keeping a
-// signed-out destination (which any later sign-in may still want).
-let pendingDeepLinkUserId: string | null = null;
-
-// The organization the CURRENT in-memory slot's destination belongs to, or
-// null when it carries none. Mirrors the persisted record's `organizationId`
-// field so a notification tap can switch the app to the session's
-// organization before the destination navigates. The transport is the same as
-// `pendingDeepLinkUserId`: it rides with the pending slot and never switches
-// anything on its own.
-let pendingDeepLinkOrganizationId: string | null = null;
-
-// How the CURRENT in-memory slot's destination arrived. A restored destination
-// was not chosen in this process — the OS replayed the launch Intent, or the
-// durable record was written by an earlier process — so the layout checks where
-// the person is before opening it. A live one is always delivered.
-let pendingArrival: PendingDeepLinkArrival = 'live';
 
 // Whether an account identity is known yet. A cold launch captures a
 // system-search tap at module scope, before auth restores, so `currentDeepLinkUserId`
@@ -147,13 +150,13 @@ export function setCurrentDeepLinkUserId(userId: string | null): void {
   currentDeepLinkUserId = userId;
   deepLinkUserSettled = true;
   if (userId !== null) {
-    if (pendingDeepLinkUserId !== null && pendingDeepLinkUserId !== userId) {
+    if (pendingSlot !== null && pendingSlot.userId !== null && pendingSlot.userId !== userId) {
       // A direct account switch: the destination belongs to the account that
       // left, so it must not open for this one.
       clearPendingDeepLink();
-    } else if (pendingDeepLinkSessionBound) {
+    } else if (pendingSlot?.sessionBound) {
       // Captured before the account settled: it is this account's from now on.
-      pendingDeepLinkUserId = userId;
+      pendingSlot = { ...pendingSlot, userId };
     }
   }
   // The account is now known: a system-search tap captured during bootstrap is
@@ -167,7 +170,7 @@ export function setCurrentDeepLinkUserId(userId: string | null): void {
   // launch from the app-scheme URL a search tap uses) belongs to whoever was
   // signed in then. A signed-out settle means there was no such account, so
   // the destination must not open for whoever signs in later in this process.
-  if (userId === null && pendingDeepLinkSessionBound) {
+  if (userId === null && pendingSlot?.sessionBound === true) {
     clearPendingDeepLink();
   }
 }
@@ -240,14 +243,14 @@ function enqueuePendingDeepLinkWrite(write: () => Promise<void>): void {
 /** Fire-and-forget durable mirror. A failure is reported to Sentry; the
  *  in-memory slot still works for the live process. `storedAt` is the capture
  *  time of the destination, so a restore keeps the original time. */
-function persistPendingDeepLink(href: string, source: DeepLinkSource, storedAt: number): void {
+function persistPendingDeepLink(slot: PendingDeepLinkSlot, storedAt: number): void {
   const record: PendingDeepLinkRecord = {
-    href,
-    source,
+    href: slot.href,
+    source: slot.source,
     storedAt,
-    userId: currentDeepLinkUserId,
-    sessionBound: pendingDeepLinkSessionBound,
-    organizationId: pendingDeepLinkOrganizationId,
+    userId: slot.userId,
+    sessionBound: slot.sessionBound,
+    organizationId: slot.organizationId,
   };
   enqueuePendingDeepLinkWrite(async () => {
     await getSecureStore().setItemAsync(PENDING_DEEP_LINK_KEY, JSON.stringify(record));
@@ -314,30 +317,32 @@ function applyPendingDeepLink(
   // link is never flagged, so it keeps its precedence over a stale slot.
   const supersedesLaunchAppSchemeLink =
     source === 'system-search' &&
-    pendingSource === 'universal-link' &&
-    pendingUniversalLinkFromLaunch &&
-    pendingDeepLink !== null &&
-    sameDestination(pendingDeepLink, href);
+    pendingSlot?.source === 'universal-link' &&
+    pendingSlot.universalLinkFromLaunch &&
+    sameDestination(pendingSlot.href, href);
   if (
     source !== 'universal-link' &&
-    pendingSource === 'universal-link' &&
+    pendingSlot?.source === 'universal-link' &&
     !supersedesLaunchAppSchemeLink
   ) {
     return;
   }
-  if (source === 'notification' && pendingDeepLink !== null && pendingSource !== 'notification') {
+  if (source === 'notification' && pendingSlot !== null && pendingSlot.source !== 'notification') {
     return;
   }
-  pendingDeepLink = href;
-  pendingSource = source;
-  pendingDeepLinkUserId = currentDeepLinkUserId;
-  pendingUniversalLinkFromLaunch = options?.fromLaunchAppScheme === true;
-  pendingDeepLinkSessionBound = source === 'system-search' || options?.sessionBound === true;
   const storedAt = options?.storedAt ?? Date.now();
-  pendingDeepLinkOrganizationId = options?.organizationId ?? null;
-  pendingArrival = options?.arrival ?? 'live';
+  const slot: PendingDeepLinkSlot = {
+    href,
+    source,
+    userId: currentDeepLinkUserId,
+    universalLinkFromLaunch: options?.fromLaunchAppScheme === true,
+    sessionBound: source === 'system-search' || options?.sessionBound === true,
+    organizationId: options?.organizationId ?? null,
+    arrival: options?.arrival ?? 'live',
+  };
+  pendingSlot = slot;
   pendingDeepLinkEpoch += 1;
-  persistPendingDeepLink(href, source, storedAt);
+  persistPendingDeepLink(slot, storedAt);
   notifyPendingDeepLinkListeners();
 }
 
@@ -369,10 +374,8 @@ export type ConsumedPendingDeepLink = { href: string; organizationId: string | n
  * destination carries none (Personal, or a source that never had one).
  */
 export function consumePendingDeepLink(): ConsumedPendingDeepLink | null {
-  const result =
-    pendingDeepLink === null
-      ? null
-      : { href: pendingDeepLink, organizationId: pendingDeepLinkOrganizationId };
+  const slot = pendingSlot;
+  const result = slot === null ? null : { href: slot.href, organizationId: slot.organizationId };
   clearPendingDeepLink();
   return result;
 }
@@ -398,13 +401,7 @@ export function applyConsumedPendingDeepLink(
  * persisted delete chains behind any in-flight persist on the write chain.
  */
 export function clearPendingDeepLink(): void {
-  pendingDeepLink = null;
-  pendingSource = null;
-  pendingDeepLinkUserId = null;
-  pendingUniversalLinkFromLaunch = false;
-  pendingDeepLinkSessionBound = false;
-  pendingDeepLinkOrganizationId = null;
-  pendingArrival = 'live';
+  pendingSlot = null;
   deferredSystemSearchHref = null;
   pendingDeepLinkEpoch += 1;
   deletePersistedPendingDeepLink();
@@ -423,9 +420,10 @@ export function clearPendingDeepLink(): void {
 export function clearAccountBoundPendingDeepLink(): void {
   deferredSystemSearchHref = null;
   if (
-    pendingDeepLinkUserId !== null ||
-    pendingSource === 'system-search' ||
-    pendingDeepLinkSessionBound
+    pendingSlot !== null &&
+    (pendingSlot.userId !== null ||
+      pendingSlot.source === 'system-search' ||
+      pendingSlot.sessionBound)
   ) {
     clearPendingDeepLink();
   }
@@ -433,7 +431,7 @@ export function clearAccountBoundPendingDeepLink(): void {
 
 /** Current pending href without clearing. For `useSyncExternalStore`. */
 export function getPendingDeepLinkSnapshot(): string | null {
-  return pendingDeepLink;
+  return pendingSlot?.href ?? null;
 }
 
 /**
@@ -441,7 +439,7 @@ export function getPendingDeepLinkSnapshot(): string | null {
  * which clears the slot the arrival rides in.
  */
 export function getPendingDeepLinkArrival(): PendingDeepLinkArrival {
-  return pendingArrival;
+  return pendingSlot?.arrival ?? 'live';
 }
 
 /** Subscribe to pending-slot changes. Returns an unsubscribe function. */
@@ -637,13 +635,7 @@ export function wasLaunchAppRouteCaptured(): boolean {
 
 /** Test-only: reset module-private latch, pending slot, and listeners between cases. */
 export function _resetDeepLinkLaunchForTests(): void {
-  pendingDeepLink = null;
-  pendingSource = null;
-  pendingDeepLinkUserId = null;
-  pendingUniversalLinkFromLaunch = false;
-  pendingDeepLinkSessionBound = false;
-  pendingDeepLinkOrganizationId = null;
-  pendingArrival = 'live';
+  pendingSlot = null;
   launchCapturedHref = null;
   launchCapturedAppRoute = false;
   getLinkingURLForTests = null;

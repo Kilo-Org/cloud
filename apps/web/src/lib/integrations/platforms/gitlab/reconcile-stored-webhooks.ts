@@ -129,7 +129,11 @@ export async function rotateGitLabWebhookSecretAndReconcile(input: {
     };
   }
 
-  const orphanedHooks: Array<{ projectId: number; hookId: number }> = [];
+  const orphanedHooks: Array<{
+    projectId: number;
+    hookId: number;
+    entry: ConfiguredWebhook;
+  }> = [];
   let configuredWebhookCount = 0;
   await mutateGitLabMetadata(input.integration.id, currentMetadata => {
     const currentWebhooks = parseConfiguredGitLabWebhooks(currentMetadata.configured_webhooks);
@@ -141,7 +145,11 @@ export async function rotateGitLabWebhookSecretAndReconcile(input: {
       if (projectId in currentWebhooks) {
         merged[projectId] = entry;
       } else if (createdProjectIds.has(projectId)) {
-        orphanedHooks.push({ projectId: Number(projectId), hookId: entry.hook_id });
+        orphanedHooks.push({
+          projectId: Number(projectId),
+          hookId: entry.hook_id,
+          entry,
+        });
       }
     }
     for (const [projectId, entry] of Object.entries(currentWebhooks)) {
@@ -160,15 +168,33 @@ export async function rotateGitLabWebhookSecretAndReconcile(input: {
     };
   });
 
+  const projectsAdoptedDuringCleanup = new Set<number>();
   for (const orphan of orphanedHooks) {
     if (!accessToken) break;
-    try {
-      await deleteProjectWebhook(accessToken, orphan.projectId, orphan.hookId, instanceUrl);
-      logExceptInTest('[rotateGitLabWebhookSecretAndReconcile] Deleted orphaned webhook', {
+    const projectKey = String(orphan.projectId);
+
+    // Re-check under the metadata lock whether the project is still absent
+    // before issuing the provider DELETE. If a concurrent selection save has
+    // recorded it again, keep the hook it tracks.
+    let shouldDelete = false;
+    await mutateGitLabMetadata(input.integration.id, currentMetadata => {
+      const currentWebhooks = parseConfiguredGitLabWebhooks(currentMetadata.configured_webhooks);
+      const existing = currentWebhooks[projectKey];
+      shouldDelete = existing === undefined || existing.hook_id !== orphan.hookId;
+      return null;
+    });
+    if (!shouldDelete) {
+      logExceptInTest('[rotateGitLabWebhookSecretAndReconcile] Skipped orphaned webhook cleanup', {
         integrationId: input.integration.id,
         projectId: orphan.projectId,
         hookId: orphan.hookId,
+        reason: 'project_recorded_concurrently',
       });
+      continue;
+    }
+
+    try {
+      await deleteProjectWebhook(accessToken, orphan.projectId, orphan.hookId, instanceUrl);
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       webhookSync.errors.push({
@@ -180,6 +206,94 @@ export async function rotateGitLabWebhookSecretAndReconcile(input: {
         integrationId: input.integration.id,
         projectId: orphan.projectId,
         hookId: orphan.hookId,
+        error: errorMessage,
+      });
+      try {
+        await mutateGitLabMetadata(input.integration.id, currentMetadata => {
+          const currentWebhooks = parseConfiguredGitLabWebhooks(
+            currentMetadata.configured_webhooks
+          );
+          if (currentWebhooks[projectKey]) return null;
+          // Keep the orphan entry recorded so a later sync retries cleanup.
+          return {
+            set: {
+              configured_webhooks: {
+                ...currentWebhooks,
+                [projectKey]: orphan.entry,
+              },
+            },
+          };
+        });
+      } catch (recordError) {
+        logExceptInTest(
+          '[rotateGitLabWebhookSecretAndReconcile] Failed to record orphaned webhook for retry',
+          {
+            integrationId: input.integration.id,
+            projectId: orphan.projectId,
+            hookId: orphan.hookId,
+            error: recordError instanceof Error ? recordError.message : String(recordError),
+          }
+        );
+      }
+      continue;
+    }
+
+    await mutateGitLabMetadata(input.integration.id, currentMetadata => {
+      const currentWebhooks = parseConfiguredGitLabWebhooks(currentMetadata.configured_webhooks);
+      const existing = currentWebhooks[projectKey];
+      if (!existing || existing.hook_id !== orphan.hookId) {
+        // No concurrent save recorded this hook (or it installed a different
+        // hook); leave any other entry untouched.
+        return null;
+      }
+      if (existing.signing_key_version !== undefined) {
+        // A concurrent save adopted this hook while the provider delete was
+        // in flight. Clear its signing-key version so a later sync also
+        // recreates it if the restore below fails, and recreate it below.
+        projectsAdoptedDuringCleanup.add(orphan.projectId);
+        return {
+          set: {
+            configured_webhooks: {
+              ...currentWebhooks,
+              [projectKey]: { ...existing, signing_key_version: undefined },
+            },
+          },
+        };
+      }
+      const remaining = { ...currentWebhooks };
+      delete remaining[projectKey];
+      return { set: { configured_webhooks: remaining } };
+    });
+    logExceptInTest('[rotateGitLabWebhookSecretAndReconcile] Deleted orphaned webhook', {
+      integrationId: input.integration.id,
+      projectId: orphan.projectId,
+      hookId: orphan.hookId,
+    });
+  }
+
+  if (projectsAdoptedDuringCleanup.size > 0 && accessToken) {
+    try {
+      const currentMetadata = await mutateGitLabMetadata(input.integration.id, () => null);
+      await restoreDeletedGitLabWebhooks({
+        integration: { id: input.integration.id, metadata: currentMetadata },
+        userId: input.userId,
+        organizationId: input.organizationId,
+        projectIds: [...projectsAdoptedDuringCleanup],
+        recreatedProjectIds: [...projectsAdoptedDuringCleanup],
+        accessToken,
+      });
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      for (const projectId of projectsAdoptedDuringCleanup) {
+        webhookSync.errors.push({
+          projectId,
+          error: errorMessage,
+          operation: 'create',
+        });
+      }
+      logExceptInTest('[rotateGitLabWebhookSecretAndReconcile] Failed to restore adopted webhook', {
+        integrationId: input.integration.id,
+        projectIds: [...projectsAdoptedDuringCleanup],
         error: errorMessage,
       });
     }
@@ -424,6 +538,9 @@ async function restoreDeletedGitLabWebhooks(input: {
   userId: string;
   organizationId?: string;
   projectIds: readonly number[];
+  /** Projects whose recorded hooks were just deleted, so they must be recreated. */
+  recreatedProjectIds?: readonly number[];
+  accessToken?: string;
 }): Promise<void> {
   const uniqueProjectIds = [...new Set(input.projectIds)];
   if (uniqueProjectIds.length === 0) return;
@@ -438,16 +555,22 @@ async function restoreDeletedGitLabWebhooks(input: {
   // Pass only the affected project IDs as both current and previous selection and scoped
   // existing map: syncWebhooksForRepositories can then ONLY create/update these hooks and can
   // never delete an unrelated project's webhook added by a concurrent save.
+  const recreatedProjectIds = new Set(input.recreatedProjectIds ?? []);
   const scopedExistingWebhooks: Record<string, ConfiguredWebhook> = {};
   for (const projectId of uniqueProjectIds) {
     const entry = existingWebhooks[String(projectId)];
-    if (entry) scopedExistingWebhooks[String(projectId)] = entry;
+    if (!entry) continue;
+    scopedExistingWebhooks[String(projectId)] = recreatedProjectIds.has(projectId)
+      ? { ...entry, signing_key_version: undefined }
+      : entry;
   }
 
-  const accessToken = await getValidGitLabToken(input.integration, {
-    userId: input.userId,
-    organizationId: input.organizationId,
-  });
+  const accessToken =
+    input.accessToken ??
+    (await getValidGitLabToken(input.integration, {
+      userId: input.userId,
+      organizationId: input.organizationId,
+    }));
   const { updatedWebhooks } = await syncWebhooksForRepositories(
     accessToken,
     { secret: webhookSecret, integrationId: input.integration.id },

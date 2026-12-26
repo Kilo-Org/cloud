@@ -982,6 +982,341 @@ describe('rotateGitLabWebhookSecretAndReconcile', () => {
     ).not.toHaveProperty('202');
   });
 
+  it('skips deleting a fresh hook when a concurrent save records the project before cleanup', async () => {
+    const user = await insertTestUser();
+    const { version: currentSigningKeyVersion } = await readGitLabProjectWebhookSigningKey();
+    const configuredSnapshot = {
+      '101': {
+        hook_id: 7,
+        created_at: '2026-01-01T00:00:00.000Z',
+        signing_key_version: currentSigningKeyVersion,
+      },
+      '202': {
+        hook_id: 8,
+        created_at: '2026-01-01T00:00:00.000Z',
+        signing_key_version: currentSigningKeyVersion,
+      },
+      '303': {
+        hook_id: 9,
+        created_at: '2026-01-01T00:00:00.000Z',
+        signing_key_version: currentSigningKeyVersion,
+      },
+    };
+    const [integration] = await db
+      .insert(platform_integrations)
+      .values({
+        owned_by_user_id: user.id,
+        platform: 'gitlab',
+        integration_type: 'oauth',
+        integration_status: 'active',
+        platform_account_id: '707',
+        metadata: {
+          webhook_secret: 'old-secret',
+          configured_webhooks: configuredSnapshot,
+        },
+      })
+      .returning({ id: platform_integrations.id });
+
+    mockUpdateProjectWebhook.mockImplementation(async (_token, projectId, hookId, url) => {
+      if (Number(projectId) === 101) {
+        await db
+          .update(platform_integrations)
+          .set({
+            metadata: {
+              webhook_secret: 'old-secret',
+              configured_webhooks: { '101': configuredSnapshot['101'] },
+            },
+          })
+          .where(eq(platform_integrations.id, integration.id));
+        return makeWebhook(7, 101, url);
+      }
+      throw new GitLabWebhookNotFoundError(Number(projectId), hookId, 'GitLab update failed: 404');
+    });
+    mockCreateProjectWebhook.mockImplementation(async (_token, projectId, url) =>
+      makeWebhook(Number(projectId) === 202 ? 108 : 109, Number(projectId), url)
+    );
+    mockDeleteProjectWebhook.mockImplementationOnce(async () => {
+      const [row] = await db
+        .select({ metadata: platform_integrations.metadata })
+        .from(platform_integrations)
+        .where(eq(platform_integrations.id, integration.id));
+      const metadata = row.metadata as {
+        webhook_secret?: string;
+        configured_webhooks?: Record<string, unknown>;
+      };
+      await db
+        .update(platform_integrations)
+        .set({
+          metadata: {
+            ...metadata,
+            configured_webhooks: {
+              ...(metadata.configured_webhooks ?? {}),
+              '303': {
+                hook_id: 109,
+                created_at: '2026-01-02T00:00:00.000Z',
+                signing_key_version: currentSigningKeyVersion,
+              },
+            },
+          },
+        })
+        .where(eq(platform_integrations.id, integration.id));
+    });
+
+    const result = await rotateGitLabWebhookSecretAndReconcile({
+      integration: {
+        id: integration.id,
+        metadata: {
+          webhook_secret: 'old-secret',
+          configured_webhooks: configuredSnapshot,
+        },
+      },
+      userId: user.id,
+    });
+
+    expect(result.webhookSync).toEqual({ created: 2, updated: 1, deleted: 0, errors: [] });
+    expect(mockDeleteProjectWebhook).toHaveBeenCalledTimes(1);
+    expect(mockDeleteProjectWebhook).toHaveBeenCalledWith('token', 202, 108, 'https://gitlab.com');
+
+    const [stored] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, integration.id));
+    const storedWebhooks = (
+      stored.metadata as { configured_webhooks?: Record<string, { hook_id: number }> }
+    ).configured_webhooks;
+    expect(storedWebhooks?.['303']?.hook_id).toBe(109);
+    expect(storedWebhooks).not.toHaveProperty('202');
+    expect(storedWebhooks?.['101']?.hook_id).toBe(7);
+  });
+
+  it('recreates a hook adopted by a concurrent save while orphan cleanup is deleting it', async () => {
+    const user = await insertTestUser();
+    const { version: currentSigningKeyVersion } = await readGitLabProjectWebhookSigningKey();
+    const configuredSnapshot = {
+      '101': {
+        hook_id: 7,
+        created_at: '2026-01-01T00:00:00.000Z',
+        signing_key_version: currentSigningKeyVersion,
+      },
+      '202': {
+        hook_id: 8,
+        created_at: '2026-01-01T00:00:00.000Z',
+        signing_key_version: currentSigningKeyVersion,
+      },
+    };
+    const [integration] = await db
+      .insert(platform_integrations)
+      .values({
+        owned_by_user_id: user.id,
+        platform: 'gitlab',
+        integration_type: 'oauth',
+        integration_status: 'active',
+        platform_account_id: '909',
+        metadata: {
+          webhook_secret: 'old-secret',
+          configured_webhooks: configuredSnapshot,
+        },
+      })
+      .returning({ id: platform_integrations.id });
+
+    mockUpdateProjectWebhook.mockResolvedValueOnce(
+      makeWebhook(7, 101, projectUrl(integration.id, 101))
+    );
+    mockUpdateProjectWebhook.mockImplementationOnce(async () => {
+      await db
+        .update(platform_integrations)
+        .set({
+          metadata: {
+            webhook_secret: 'old-secret',
+            configured_webhooks: { '101': configuredSnapshot['101'] },
+          },
+        })
+        .where(eq(platform_integrations.id, integration.id));
+      throw new GitLabWebhookNotFoundError(202, 8, 'GitLab update webhook failed: 404');
+    });
+    mockCreateProjectWebhook
+      .mockResolvedValueOnce(makeWebhook(108, 202, projectUrl(integration.id, 202)))
+      .mockResolvedValueOnce(makeWebhook(208, 202, projectUrl(integration.id, 202)));
+    mockDeleteProjectWebhook.mockImplementationOnce(async () => {
+      const [row] = await db
+        .select({ metadata: platform_integrations.metadata })
+        .from(platform_integrations)
+        .where(eq(platform_integrations.id, integration.id));
+      const metadata = row.metadata as {
+        webhook_secret?: string;
+        configured_webhooks?: Record<string, unknown>;
+      };
+      await db
+        .update(platform_integrations)
+        .set({
+          metadata: {
+            ...metadata,
+            configured_webhooks: {
+              ...(metadata.configured_webhooks ?? {}),
+              '202': {
+                hook_id: 108,
+                created_at: '2026-01-02T00:00:00.000Z',
+                signing_key_version: currentSigningKeyVersion,
+              },
+            },
+          },
+        })
+        .where(eq(platform_integrations.id, integration.id));
+    });
+
+    const result = await rotateGitLabWebhookSecretAndReconcile({
+      integration: {
+        id: integration.id,
+        metadata: {
+          webhook_secret: 'old-secret',
+          configured_webhooks: configuredSnapshot,
+        },
+      },
+      userId: user.id,
+    });
+
+    expect(result.webhookSync).toEqual({ created: 1, updated: 1, deleted: 0, errors: [] });
+    expect(mockDeleteProjectWebhook).toHaveBeenCalledTimes(1);
+    expect(mockDeleteProjectWebhook).toHaveBeenCalledWith('token', 202, 108, 'https://gitlab.com');
+    expect(mockCreateProjectWebhook).toHaveBeenCalledTimes(2);
+    expect(mockCreateProjectWebhook).toHaveBeenLastCalledWith(
+      'token',
+      202,
+      projectUrl(integration.id, 202),
+      expect.any(String),
+      'https://gitlab.com'
+    );
+
+    const [stored] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, integration.id));
+    expect(stored.metadata).toMatchObject({
+      webhook_secret: result.webhookSecret,
+      configured_webhooks: {
+        '101': { hook_id: 7, signing_key_version: currentSigningKeyVersion },
+        '202': { hook_id: 208, signing_key_version: currentSigningKeyVersion },
+      },
+    });
+  });
+
+  it('retains the orphan entry when provider deletion fails so a later sync retries it', async () => {
+    const user = await insertTestUser();
+    const { version: currentSigningKeyVersion } = await readGitLabProjectWebhookSigningKey();
+    const [integration] = await db
+      .insert(platform_integrations)
+      .values({
+        owned_by_user_id: user.id,
+        platform: 'gitlab',
+        integration_type: 'oauth',
+        integration_status: 'active',
+        platform_account_id: '808',
+        metadata: {
+          webhook_secret: 'old-secret',
+          configured_webhooks: {
+            '101': {
+              hook_id: 7,
+              created_at: '2026-01-01T00:00:00.000Z',
+              signing_key_version: currentSigningKeyVersion,
+            },
+            '202': {
+              hook_id: 8,
+              created_at: '2026-01-01T00:00:00.000Z',
+              signing_key_version: currentSigningKeyVersion,
+            },
+          },
+        },
+      })
+      .returning({ id: platform_integrations.id });
+
+    mockUpdateProjectWebhook.mockResolvedValueOnce(
+      makeWebhook(7, 101, projectUrl(integration.id, 101))
+    );
+    mockUpdateProjectWebhook.mockImplementationOnce(async () => {
+      await db
+        .update(platform_integrations)
+        .set({
+          metadata: {
+            webhook_secret: 'old-secret',
+            configured_webhooks: {
+              '101': {
+                hook_id: 7,
+                created_at: '2026-01-01T00:00:00.000Z',
+                signing_key_version: currentSigningKeyVersion,
+              },
+            },
+          },
+        })
+        .where(eq(platform_integrations.id, integration.id));
+      throw new GitLabWebhookNotFoundError(202, 8, 'GitLab update webhook failed: 404');
+    });
+    mockCreateProjectWebhook.mockResolvedValueOnce(
+      makeWebhook(108, 202, projectUrl(integration.id, 202))
+    );
+    mockDeleteProjectWebhook.mockRejectedValueOnce(new Error('GitLab rate limited'));
+
+    const result = await rotateGitLabWebhookSecretAndReconcile({
+      integration: {
+        id: integration.id,
+        metadata: {
+          webhook_secret: 'old-secret',
+          configured_webhooks: {
+            '101': {
+              hook_id: 7,
+              created_at: '2026-01-01T00:00:00.000Z',
+              signing_key_version: currentSigningKeyVersion,
+            },
+            '202': {
+              hook_id: 8,
+              created_at: '2026-01-01T00:00:00.000Z',
+              signing_key_version: currentSigningKeyVersion,
+            },
+          },
+        },
+      },
+      userId: user.id,
+    });
+
+    expect(result.webhookSync).toEqual({
+      created: 1,
+      updated: 1,
+      deleted: 0,
+      errors: [{ projectId: 202, error: 'GitLab rate limited', operation: 'delete' }],
+    });
+
+    const [stored] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, integration.id));
+    expect(stored.metadata).toMatchObject({
+      webhook_secret: result.webhookSecret,
+      configured_webhooks: {
+        '101': { hook_id: 7, signing_key_version: currentSigningKeyVersion },
+        '202': { hook_id: 108 },
+      },
+    });
+
+    // A later reconcile of the stored selection retries the recorded deletion.
+    mockDeleteProjectWebhook.mockResolvedValueOnce(undefined);
+    const persistConfiguredWebhooks = jest.fn().mockResolvedValue(undefined);
+    const retrySummary = await reconcileStoredGitLabWebhooks({
+      integration: { id: integration.id, metadata: stored.metadata },
+      userId: user.id,
+      storedSelectedRepositoryIds: [101],
+      persistConfiguredWebhooks,
+    });
+    expect(retrySummary).toMatchObject({ deleted: 1, errors: [] });
+    expect(mockDeleteProjectWebhook).toHaveBeenLastCalledWith(
+      'token',
+      202,
+      108,
+      'https://gitlab.com'
+    );
+    expect(persistConfiguredWebhooks).toHaveBeenCalledTimes(1);
+    const persisted = persistConfiguredWebhooks.mock.calls[0][0] as Record<string, unknown>;
+    expect(persisted).not.toHaveProperty('202');
+  });
+
   it('persists the new secret and reports sync failures with the canonical sync operation', async () => {
     const user = await insertTestUser();
     const [integration] = await db

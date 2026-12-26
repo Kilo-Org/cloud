@@ -506,6 +506,18 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
   /** Cleanup delay after review completion (7 days) */
   private static readonly CLEANUP_DELAY_MS = 7 * 24 * 60 * 60 * 1000;
 
+  /**
+   * When a stored terminal review becomes eligible for cleanup. Deriving the deadline from
+   * the persisted completion time keeps an alarm retry from deleting the review early when
+   * scheduling the cleanup alarm failed.
+   */
+  private static cleanupDueAt(state: Pick<CodeReview, 'completedAt'>): number {
+    const completedAtMs = state.completedAt ? Date.parse(state.completedAt) : Number.NaN;
+    return Number.isFinite(completedAtMs)
+      ? completedAtMs + CodeReviewOrchestrator.CLEANUP_DELAY_MS
+      : Date.now() + CodeReviewOrchestrator.CLEANUP_DELAY_MS;
+  }
+
   /** Default delay before a queued review starts on its durable alarm. */
   private static readonly RUN_REVIEW_DELAY_MS = 0;
 
@@ -701,6 +713,26 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
         this.state.status === 'failed' ||
         this.state.status === 'cancelled'
       ) {
+        const cleanupDueAt = CodeReviewOrchestrator.cleanupDueAt(this.state);
+        if (Date.now() < cleanupDueAt) {
+          // A retried alarm can reload a persisted terminal review before the cleanup delay
+          // elapses (for example after a failed cleanup re-arm). Keep the stored review and
+          // reschedule instead of deleting it early.
+          const scheduledAlarm = await this.ctx.storage.getAlarm();
+          if (scheduledAlarm === null || scheduledAlarm < cleanupDueAt) {
+            await this.ctx.storage.setAlarm(cleanupDueAt);
+          }
+          console.warn(
+            '[CodeReviewOrchestrator] Deferred terminal cleanup until cleanup delay elapses',
+            {
+              reviewId: this.state.reviewId,
+              status: this.state.status,
+              cleanupAt: new Date(cleanupDueAt).toISOString(),
+            }
+          );
+          return;
+        }
+
         // Cleanup: Delete all DO storage after 7 days
         console.log('[CodeReviewOrchestrator] Cleaning up completed review', {
           reviewId: this.state.reviewId,
@@ -731,9 +763,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
             if (isTerminalStatus(failedState.status)) {
               const scheduledAlarm = await this.ctx.storage.getAlarm();
               if (scheduledAlarm === null || scheduledAlarm <= Date.now()) {
-                await this.ctx.storage.setAlarm(
-                  Date.now() + CodeReviewOrchestrator.CLEANUP_DELAY_MS
-                );
+                await this.ctx.storage.setAlarm(CodeReviewOrchestrator.cleanupDueAt(failedState));
                 console.warn(
                   '[CodeReviewOrchestrator] Re-armed cleanup alarm after terminal review failure',
                   {
@@ -896,7 +926,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       (status === 'completed' || status === 'failed' || status === 'cancelled')
     ) {
       // Schedule cleanup alarm for 7 days from now
-      await this.ctx.storage.setAlarm(Date.now() + CodeReviewOrchestrator.CLEANUP_DELAY_MS);
+      await this.ctx.storage.setAlarm(CodeReviewOrchestrator.cleanupDueAt(nextState));
 
       console.log('[CodeReviewOrchestrator] Scheduled cleanup alarm', {
         reviewId: nextState.reviewId,
@@ -940,7 +970,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
     nextState.updatedAt = new Date().toISOString();
     await this.ctx.storage.put('state', nextState);
     this.reviewState = nextState;
-    await this.ctx.storage.setAlarm(Date.now() + CodeReviewOrchestrator.CLEANUP_DELAY_MS);
+    await this.ctx.storage.setAlarm(CodeReviewOrchestrator.cleanupDueAt(nextState));
     console.log('[CodeReviewOrchestrator] Local state synced to terminal DB status', {
       reviewId: nextState.reviewId,
       status,

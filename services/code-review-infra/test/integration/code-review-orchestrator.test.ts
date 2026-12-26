@@ -4357,6 +4357,63 @@ describe('CodeReviewOrchestrator recovery', () => {
     }
   });
 
+  it('retried alarm preserves a terminal review before the cleanup delay elapses', async () => {
+    const stub = getReviewStub();
+    const fetchMock = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(request);
+      if (url.includes('/api/internal/code-review-status/')) {
+        const body = JSON.parse(String(init?.body)) as { status?: string };
+        if (body.status === 'failed') {
+          return new Response('status unavailable', { status: 500 });
+        }
+        return Response.json({ success: true });
+      }
+      if (url.includes('/trpc/prepareSession')) {
+        return trpcError(400, 'Branch not found: main', 'BAD_REQUEST');
+      }
+      return new Response('unexpected fetch', { status: 500 });
+    });
+    globalThis.fetch = fetchMock;
+
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const logWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await runInDurableObject(stub, async (instance, state) => {
+        await state.storage.put('state', codeReview());
+        const originalSetAlarm = state.storage.setAlarm.bind(state.storage);
+        const setAlarmSpy = vi
+          .spyOn(state.storage, 'setAlarm')
+          .mockImplementation(async scheduledTime => {
+            if (scheduledTime > Date.now() + 60_000) {
+              throw new Error('alarm scheduling failed');
+            }
+            await originalSetAlarm(scheduledTime);
+          });
+
+        // Both the cleanup alarm and the queued-branch re-arm fail, so the runtime retries
+        // the alarm while storage already holds the terminal review.
+        await expect(instance.alarm()).rejects.toThrow('alarm scheduling failed');
+        setAlarmSpy.mockRestore();
+
+        await expect(instance.alarm()).resolves.toBeUndefined();
+
+        await expect(state.storage.get<CodeReview>('state')).resolves.toMatchObject({
+          status: 'failed',
+          errorMessage: expect.stringContaining('Branch not found: main'),
+        });
+        const alarm = await state.storage.getAlarm();
+        expect(alarm).toEqual(expect.any(Number));
+        if (alarm === null) {
+          throw new Error('Expected the cleanup alarm to be rescheduled');
+        }
+        expect(alarm).toBeGreaterThanOrEqual(Date.now() + 6 * 24 * 60 * 60 * 1000);
+      });
+    } finally {
+      log.mockRestore();
+      logWarn.mockRestore();
+    }
+  });
+
   it('terminal cleanup alarm deletes storage and the warm cache', async () => {
     const stub = getReviewStub();
 
@@ -4365,7 +4422,7 @@ describe('CodeReviewOrchestrator recovery', () => {
         'state',
         codeReview({
           status: 'completed',
-          completedAt: new Date().toISOString(),
+          completedAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString(),
         })
       );
       await state.storage.put('sentinel', 'deleteAll must remove this too');

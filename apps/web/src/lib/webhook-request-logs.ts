@@ -21,6 +21,7 @@ import {
 } from '@/components/cloud-agent-next/legacy-session-types';
 import { toSharedTranscriptMessages } from '@/app/s/[sessionId]/shared-transcript';
 import { applyWebhookRequestLogsCursor } from '@/lib/webhook-request-logs-cursor';
+import { isSnapshotProgressPart } from '@kilocode/cloud-agent-sdk';
 
 export type WebhookRequestTranscript =
   | { version: 'v2'; messages: StoredMessage[]; incompleteMessageCount?: number }
@@ -219,7 +220,7 @@ function sanitizeV2Parts(parts: Part[]): Part[] {
   for (const part of parts) {
     if (isTextPart(part)) {
       if (typeof part.text !== 'string' || !part.text.trim()) continue;
-      if (part.synthetic === true && part.text.includes('Initializing snapshot')) continue;
+      if (isSnapshotProgressPart(part)) continue;
 
       const textPart: TextPart = {
         id: part.id,

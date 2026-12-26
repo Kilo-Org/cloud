@@ -1,15 +1,10 @@
 /* eslint-disable max-lines -- Incremental conversation item cache and mapper stay together */
-import type { Part, StoredMessage } from '@kilocode/cloud-agent-sdk';
+import { isSnapshotProgressPart, type Part, type StoredMessage } from '@kilocode/cloud-agent-sdk';
 import type {
   ConversationItemList,
   GroupedConversationItem,
 } from '@/src/shared/agent-conversation';
 import { getToolImage, getToolImagesRevision } from '@/src/shared/agent-tool-images';
-
-/** CLI snapshot-init progress injected as a synthetic text part.
- *  Extension-owned mirror of `apps/mobile/src/components/agents/part-types.ts:15`. */
-export const isSnapshotProgressPart = (part: Part): boolean =>
-  part.type === 'text' && part.synthetic === true && part.text.includes('Initializing snapshot');
 
 /** True while this assistant message is still producing output. */
 export const isMessageStreaming = (message: StoredMessage): boolean =>

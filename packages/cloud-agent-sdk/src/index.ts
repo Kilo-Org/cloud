@@ -214,6 +214,7 @@ export type { JotaiSessionStorage, JotaiStore } from './storage/jotai';
 export type { SessionStorage, SessionSubscriptionKey } from './storage/types';
 
 export {
+  isSnapshotProgressPart,
   shouldEmitToolAttachment,
   stripPartContentIfFile,
   getStepFinishRoutedModel,

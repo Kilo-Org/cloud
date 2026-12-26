@@ -6,12 +6,10 @@ import { describe, expect, it } from 'vitest';
 import worker, { SERVER_INFO, SUPPORTED_PROTOCOL_VERSIONS_ORDERED } from './index';
 import {
   AI_CATALOG_MEDIA_TYPE,
-  KILO_MCP_AI_CATALOG_ID,
-  KILO_MCP_REGISTRY_NAME,
   SERVER_CARD_MEDIA_TYPE,
-  SERVER_CARD_SCHEMA_URL,
-  discoveryRoute,
-} from './discovery';
+  buildAiCatalog,
+} from '@kilocode/uts-contracts';
+import { KILO_MCP_REGISTRY_NAME, SERVER_CARD_SCHEMA_URL, discoveryRoute } from './discovery';
 
 const ROOT_DIR = join(dirname(fileURLToPath(import.meta.url)), '..');
 const TEST_CTX = {
@@ -144,20 +142,24 @@ describe('MCP Server Card (SEP-2127) and AI Catalog discovery', () => {
     expect(response.headers.get('Cache-Control')).toBe('public, max-age=3600');
     expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*');
 
+    const expectedCatalog = {
+      specVersion: '1.0',
+      entries: [
+        {
+          identifier: 'urn:air:kilo.ai:mcp:kilo-mcp',
+          type: 'application/mcp-server-card+json',
+          url: 'https://mcp.kiloapps.io/mcp/server-card',
+        },
+      ],
+    };
     const catalog = (await response.json()) as {
       specVersion: string;
       entries: Array<{ identifier: string; type: string; url: string }>;
     };
-    expect(catalog).toEqual({
-      specVersion: '1.0',
-      entries: [
-        {
-          identifier: KILO_MCP_AI_CATALOG_ID,
-          type: SERVER_CARD_MEDIA_TYPE,
-          url: 'https://mcp.kiloapps.io/mcp/server-card',
-        },
-      ],
-    });
+    expect(catalog).toEqual(expectedCatalog);
+    expect(AI_CATALOG_MEDIA_TYPE).toBe('application/ai-catalog+json');
+    expect(SERVER_CARD_MEDIA_TYPE).toBe('application/mcp-server-card+json');
+    expect(buildAiCatalog('https://mcp.kiloapps.io')).toEqual(expectedCatalog);
   });
 });
 

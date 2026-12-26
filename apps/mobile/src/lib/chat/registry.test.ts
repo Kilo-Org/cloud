@@ -1064,6 +1064,43 @@ describe('the Kilo MCP tools a chat is opened with', () => {
     await releaseChat('stale');
   });
 
+  it('keeps the history read failure when the moved session refuses to close', async () => {
+    mcp.tools.push(discovered);
+    missingToolsFor = 'stale';
+    storedChat('stale', place);
+    failHistoryRead = { id: 's2', read: 2 };
+    refuseCloseFor = 's2';
+    released.length = 0;
+
+    await enterChat(place, 'stale');
+    await settled();
+
+    /* A refused cleanup close must not replace the history failure the reopen
+       is reporting: the chat settles idle with the read failure so retrying
+       works once the session can be released. */
+    const moved = snapshotOf('stale');
+    expect(moved.sessionId).toBe('s2');
+    expect(moved.status).toBe('idle');
+    expect(moved.failed).toBe('history unreadable');
+    expect(moved.failureKey).toBe('common.somethingWentWrong');
+    expect(released).toContain('s2');
+    expect(scopes.of('stale')).toBeNull();
+    expect(scopes.of('s2')).toBe(place.chatScope);
+
+    refuseCloseFor = undefined;
+    failHistoryRead = undefined;
+    await enterChat(place, 'stale');
+    await settled();
+
+    expect(snapshotOf('stale')).toMatchObject({
+      sessionId: 's2',
+      status: 'idle',
+      failed: null,
+      turns: [TURN],
+    });
+    await releaseChat('stale');
+  });
+
   it('moves onto another model on the names it holds when the stored ones no longer resolve', async () => {
     mcp.tools.push(discovered);
     await releaseChat(opened);

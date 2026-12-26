@@ -812,7 +812,7 @@ async function reopen(place: ChatPlace, sessionId: string): Promise<void> {
          the chat again retries on the session it moved onto. */
       chats.delete(current);
       if (moved !== undefined) {
-        await runtime.runPromise(Scope.close(moved.scope, Exit.void));
+        await bestEffort(() => runtime.runPromise(Scope.close(moved.scope, Exit.void)));
       }
       throw error;
     }

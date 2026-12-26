@@ -1,7 +1,6 @@
 import { createElement, useState } from 'react';
 
 import {
-  changeText,
   findAll,
   findField,
   findOne,
@@ -10,14 +9,7 @@ import {
 } from '@/test/mounted-tree.test-helpers';
 import { act, type ReactTestInstance } from '@/test/renderer';
 
-export {
-  changeText,
-  findAll,
-  findField,
-  findOne,
-  pressSheetCancel as pressCancel,
-  pressSheetDone as pressDone,
-};
+export { pressSheetCancel as pressCancel, pressSheetDone as pressDone };
 
 /**
  * Shared harness for the MCP server sheet mounted tests. The `vi.mock` calls

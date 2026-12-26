@@ -13,7 +13,6 @@ import {
   pressPressable,
   pressSheetCancel,
   pressSheetDone,
-  type TestConfirmMock,
 } from '@/test/mounted-tree.test-helpers';
 import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
@@ -28,7 +27,6 @@ export {
   pressPressable,
   pressSheetCancel,
   pressSheetDone,
-  type TestConfirmMock,
 };
 
 /** The default destination the Profile tab's routes pass: their own Profiles list. */

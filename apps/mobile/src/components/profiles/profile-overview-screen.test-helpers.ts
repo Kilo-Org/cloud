@@ -15,7 +15,7 @@ import {
 import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
-export { changeText, findAll, findField, findOne, type TestConfirmMock };
+export { changeText, findAll, findField, findOne };
 
 /**
  * Shared harness for the Profile Overview mounted tests. The `vi.mock` calls

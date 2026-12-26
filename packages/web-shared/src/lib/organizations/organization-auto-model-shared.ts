@@ -30,6 +30,18 @@ export function isOrganizationAutoTargetModel(modelId: string): boolean {
   return ORGANIZATION_AUTO_TARGET_MODELS.includes(modelId);
 }
 
+export function isOrganizationAutoRouteEligible(
+  model: { id: string; isCustomLlm?: boolean | null },
+  hasActiveModelPolicy: boolean
+): boolean {
+  if (model.isCustomLlm) return false;
+  if (isOrganizationCustomRouterTarget(model.id)) return true;
+  if (model.id.startsWith('kilo-auto/')) {
+    return !hasActiveModelPolicy && isOrganizationAutoTargetModel(model.id);
+  }
+  return true;
+}
+
 /** The org-scoped custom router reference an Organization Auto target names, or null (ADR 0005). */
 export function organizationCustomRouterTargetReference(
   modelId: string

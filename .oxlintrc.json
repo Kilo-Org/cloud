@@ -29,6 +29,10 @@
       "specifier": "./tools/oxlint/no-abort-signal-timeout/index.ts"
     },
     {
+      "name": "guarded-stream-cancel",
+      "specifier": "./tools/oxlint/guarded-stream-cancel/index.ts"
+    },
+    {
       "name": "no-unguarded-parse-in-math",
       "specifier": "./tools/oxlint/no-unguarded-parse-in-math/index.ts"
     }
@@ -359,6 +363,25 @@
       ],
       "rules": {
         "no-abort-signal-timeout/no-abort-signal-timeout": "error"
+      }
+    },
+    {
+      // Awaited stream and response body cancellations can reject when the
+      // stream is already closed, cancelled or errored, so they must handle
+      // rejection without masking the caller's domain error.
+      "files": ["packages/worker-utils/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "guarded-stream-cancel/require-rejection-handling": "error"
       }
     },
     {

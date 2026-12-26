@@ -90,6 +90,30 @@ describe('AWS stack proxy proof', () => {
     expect(await failure(verify(proof, fakeSts(otherAccount)))).toBe('unexpected_identity');
   });
 
+  it('preserves the proof failure when cancelling a rejected response body rejects', async () => {
+    const proof = await createAwsStackProxyProof({ credentials, region: 'us-east-1', nonce, now });
+    const failureCode = await failure(
+      verifyAwsStackProxyProof({
+        proof,
+        nonce,
+        region: 'us-east-1',
+        accountId,
+        installationId,
+        now,
+        fetch: async () =>
+          new Response(
+            new ReadableStream({
+              cancel: async () => {
+                throw new Error('cancel failed');
+              },
+            }),
+            { status: 403 }
+          ),
+      })
+    );
+    expect(failureCode).toBe('rejected');
+  });
+
   it('rejects another nonce, an old proof and missing signed headers without calling STS', async () => {
     const proof = await createAwsStackProxyProof({ credentials, region: 'us-east-1', nonce, now });
     const fetch = fakeSts();

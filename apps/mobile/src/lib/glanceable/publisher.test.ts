@@ -875,6 +875,31 @@ describe('hasSameGlanceableContent', () => {
       previousRevision: 1,
     });
     expect(hasSameGlanceableContent(withTitle(first), withTitle(moreRunning))).toBe(false);
+
+    // The ongoing notification and Live Activity draw the newest result kind and
+    // timestamp, so changing only those still differs even when every count matches.
+    expect(
+      hasSameGlanceableContent(
+        withTitle(first),
+        withTitle({
+          ...first,
+          newestResultKind: 'needsInput',
+          newestResultAt: '2026-01-01T00:00:00.000Z',
+        })
+      )
+    ).toBe(false);
+    expect(
+      hasSameGlanceableContent(
+        withTitle(first),
+        withTitle({ ...first, newestResultKind: 'needsInput' })
+      )
+    ).toBe(false);
+    expect(
+      hasSameGlanceableContent(
+        withTitle(first),
+        withTitle({ ...first, newestResultAt: '2026-01-01T00:00:00.000Z' })
+      )
+    ).toBe(false);
   });
 
   it('compares the approval count, the wait anchor, and the status', () => {

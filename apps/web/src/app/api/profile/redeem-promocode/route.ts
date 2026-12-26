@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { redeemSelfServicePromoCode } from '@kilocode/web-shared/lib/promotionalCredits';
+import type { PromoRedemptionErrorCode } from '@kilocode/web-shared/lib/promo-redemption-error-codes';
 
 export type RedemptionResult = {
   message: string;
@@ -12,7 +13,9 @@ export type RedemptionResult = {
 
 export async function POST(
   request: NextRequest
-): Promise<NextResponse<{ error: string } | RedemptionResult>> {
+): Promise<
+  NextResponse<{ error: string; errorCode?: PromoRedemptionErrorCode } | RedemptionResult>
+> {
   // Redeeming changes credits: a UTS token needs a live session, so no PAT can redeem.
   const { user, authFailedResponse } = await getUserFromAuth({
     adminOnly: false,
@@ -48,6 +51,9 @@ export async function POST(
       kilo_user_id: user.id,
       error: result.message,
     });
-    return NextResponse.json({ error: result.message }, { status: 400 });
+    return NextResponse.json(
+      { error: result.message, ...(result.errorCode ? { errorCode: result.errorCode } : {}) },
+      { status: 400 }
+    );
   }
 }

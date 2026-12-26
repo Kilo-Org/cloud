@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -17,6 +20,7 @@ const workspaces = [
   'apps/web',
   'packages/trpc',
   'packages/db',
+  'packages/scim-contracts',
   'services/usage-ingest',
 ];
 const records = (...entries) => entries.map(([status, path]) => `${status}\0${path}\0`).join('');
@@ -92,6 +96,26 @@ test('changes in an unlisted workspace and a web component outside the program a
   assert.equal(result.types_changed, false);
 });
 
+test('unlisted workspace removals and manifests answer true while source edits answer false', () => {
+  assert.equal(
+    probe(records(['D', 'packages/scim-contracts/src/index.ts'])).types_changed,
+    true,
+    'deleting the only source of an unlisted workspace'
+  );
+  assert.equal(
+    probe(records(['M', 'packages/scim-contracts/package.json'])).types_changed,
+    true,
+    'modifying a manifest in an unlisted workspace'
+  );
+  assert.equal(
+    probe(records(['M', 'packages/scim-contracts/tsconfig.json'])).types_changed,
+    true,
+    'modifying a tsconfig in an unlisted workspace'
+  );
+  assert.equal(probe(records(['M', 'packages/scim-contracts/src/index.ts'])).types_changed, false);
+  assert.equal(probe(records(['A', 'packages/scim-contracts/src/new.ts'])).types_changed, false);
+});
+
 test('the CLI answers true with a warning on any probe error and exits zero', () => {
   const script = fileURLToPath(new URL('./trpc-program-probe.mjs', import.meta.url));
   const result = spawnSync(process.execPath, [script], {
@@ -101,4 +125,45 @@ test('the CLI answers true with a warning on any probe error and exits zero', ()
   assert.equal(result.status, 0);
   assert.equal(result.stdout.trim(), 'types_changed=true');
   assert.match(result.stderr, /::warning::/);
+});
+
+test('the CLI logs a normal positive verdict without a warning annotation', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'trpc-probe-cli-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (path, content, mode = 0o644) => {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), content, { mode });
+  };
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
+  write('.gitignore', 'node_modules/\n');
+  write('package.json', '{"name":"fixture-root","private":true}\n');
+  write('pnpm-workspace.yaml', 'packages:\n  - "apps/*"\n  - "packages/*"\n');
+  write('apps/web/package.json', '{"name":"web","private":true}\n');
+  write('packages/trpc/package.json', '{"name":"@kilocode/trpc","private":true}\n');
+  write('packages/trpc/src/index.ts', 'export const value = 1;\n');
+  write('packages/trpc/src/mobile.ts', 'export const mobile = 1;\n');
+  write(
+    'node_modules/.bin/tsgo',
+    '#!/bin/sh\nprintf \'%s\\n\' "$PWD/src/index.ts" "$PWD/src/mobile.ts"\n',
+    0o755
+  );
+  git('init', '-q');
+  git('config', 'user.email', 'fixture@example.invalid');
+  git('config', 'user.name', 'fixture');
+  git('add', '-A');
+  git('commit', '-qm', 'base');
+  const base = git('rev-parse', 'HEAD').trim();
+  write('packages/trpc/src/index.ts', 'export const value = 2;\n');
+  git('add', '-A');
+  git('commit', '-qm', 'program edit');
+  const script = fileURLToPath(new URL('./trpc-program-probe.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, [script], {
+    cwd: dir,
+    encoding: 'utf8',
+    env: { ...process.env, TRPC_PROBE_BASE: base },
+  });
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout.trim(), 'types_changed=true');
+  assert.doesNotMatch(result.stderr, /::warning::/);
+  assert.match(result.stderr, /trpc program probe: changed path is in the declaration program/);
 });

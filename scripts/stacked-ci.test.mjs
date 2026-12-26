@@ -548,10 +548,108 @@ test('mobile change detection stays lint-only for a rename inside tools/oxlint',
   });
 });
 
+test('a services change that reaches the app only through tRPC still runs the catalog audit', () => {
+  const work = mkdtempSync(join(tmpdir(), 'kilo-app-detect-real-'));
+  try {
+    const repo = join(work, 'repo');
+    mkdirSync(repo);
+    const write = (path, content) => {
+      mkdirSync(join(repo, dirname(path)), { recursive: true });
+      writeFileSync(join(repo, path), content);
+    };
+    const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' });
+    write('package.json', '{"name":"fixture-root","private":true}\n');
+    write('pnpm-workspace.yaml', 'packages:\n  - "apps/*"\n  - "services/*"\n  - "packages/*"\n');
+    write(
+      'scripts/affected-workspaces.mjs',
+      readFileSync(new URL('./affected-workspaces.mjs', import.meta.url))
+    );
+    write(
+      'apps/web/package.json',
+      '{"name":"web","private":true,"scripts":{"test":"vitest run"}}\n'
+    );
+    write('apps/web/tsconfig.json', '{}\n');
+    write(
+      'apps/web/src/page.ts',
+      "import '../../../services/svc/src/entry';\nexport const page = 1;\n"
+    );
+    write('apps/web/src/pages/package.json', '{"name":"pages-fixture"}\n');
+    write(
+      'packages/trpc/package.json',
+      '{"name":"@kilocode/trpc","private":true,"scripts":{"test":"vitest run"}}\n'
+    );
+    write(
+      'packages/trpc/src/index.ts',
+      "export type { Page } from '../../../apps/web/src/pages';\n"
+    );
+    write(
+      'apps/mobile/package.json',
+      '{"name":"kilo-app","private":true,"dependencies":{"@kilocode/trpc":"workspace:*"},"scripts":{"test":"vitest run"}}\n'
+    );
+    write('apps/mobile/src/index.ts', 'export const app = 1;\n');
+    write(
+      'services/svc/package.json',
+      '{"name":"svc","private":true,"scripts":{"test":"vitest run"}}\n'
+    );
+    write('services/svc/src/index.ts', 'export const value = 1;\n');
+    write('services/svc/src/entry/package.json', '{"name":"entry-fixture"}\n');
+    git('init', '-q');
+    git('config', 'user.email', 'fixture@example.invalid');
+    git('config', 'user.name', 'fixture');
+    git('add', '--all');
+    git('commit', '-qm', 'base');
+    git('tag', 'fixture');
+    write('services/svc/src/index.ts', 'export const value = 2;\n');
+    git('add', '--all');
+    git('commit', '-qm', 'services change');
+    const output = join(work, 'output');
+    writeFileSync(output, '');
+    const detect = readWorkflows()[1].jobs['mobile-changes'].steps.find(
+      step => step.id === 'detect'
+    );
+    const stepEnv = Object.fromEntries(
+      Object.entries(detect.env ?? {}).map(([key, value]) => [
+        key,
+        String(value).replace(/\$\{\{[^}]*\}\}/g, 'fixture'),
+      ])
+    );
+    execFileSync('bash', ['-e', '-o', 'pipefail', '-c', detect.run], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: { ...process.env, ...stepEnv, GITHUB_OUTPUT: output },
+    });
+    const detected = readDetectOutput(output);
+    assert.match(detected.base, /^[0-9a-f]{40}$/);
+    const { base: _base, ...result } = detected;
+    assert.deepEqual(result, {
+      mobile: 'true',
+      lint_only: 'false',
+      catalogs: 'true',
+      trpc_only: 'true',
+    });
+    const mobile = readWorkflows()[1];
+    const context = {
+      needs: { 'mobile-changes': { outputs: detected } },
+    };
+    assert.equal(
+      evaluateCondition(mobile.jobs['i18n-leftover'].if, context),
+      false,
+      'i18n-leftover stands down for a trpc-only change'
+    );
+    assert.equal(
+      evaluateCondition(mobile.jobs['i18n-catalogs'].if, context),
+      true,
+      'i18n-catalogs takes the catalog audit for a trpc-only change'
+    );
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
 // The catalog job is the only gate for paths no mobile family selects, so its
 // wiring cannot drift silently: a looser `if` runs the audit on every mobile
 // change beside `i18n-leftover`, a different install costs every run the
-// closure it does not need, and a lost fan-in would report a failed audit as
+// closure it does not need, and a lost fan-out would report a failed audit as
 // skipped. The catalog families stay unselected here so this list cannot pass
 // by accident.
 test('the catalog job owns exactly the paths no mobile family selects', () => {
@@ -560,8 +658,8 @@ test('the catalog job owns exactly the paths no mobile family selects', () => {
   assert.ok(job, 'the catalog job must exist');
   assert.equal(
     job.if,
-    "needs.mobile-changes.outputs.catalogs == 'true' && needs.mobile-changes.outputs.mobile != 'true'",
-    'the catalog job must run exactly when a catalog family changed and no mobile family did'
+    "needs.mobile-changes.outputs.catalogs == 'true' && (needs.mobile-changes.outputs.mobile != 'true' || needs.mobile-changes.outputs.trpc_only == 'true')",
+    'the catalog job runs when a catalog family changed and either no mobile family ran or the mobile run is trpc_only'
   );
   const steps = job.steps;
   const install = steps.find(step => step.name === 'Install dependencies');
@@ -608,20 +706,18 @@ test('only the shards and the typecheck skip a lint-only change', () => {
   assert.equal(mobile.jobs['mobile-changes'].outputs.base, '${{ steps.detect.outputs.base }}');
   assert.equal(mobile.jobs['mobile-test'].if, mobileTestCondition);
   assert.equal(mobile.jobs['mobile-typecheck'].if, mobileTypecheckCondition);
-  for (const name of ['prepare-harness-sdk', 'prepare-trpc']) {
+  for (const name of ['prepare-harness-sdk', 'prepare-trpc', 'check-unused']) {
     assert.equal(
       mobile.jobs[name].if,
       "needs.mobile-changes.outputs.mobile == 'true'",
       `${name} must keep running for a lint-only change`
     );
   }
-  for (const name of ['i18n-leftover', 'check-unused']) {
-    assert.equal(
-      mobile.jobs[name].if,
-      "needs.mobile-changes.outputs.mobile == 'true' && needs.mobile-changes.outputs.trpc_only != 'true'",
-      `${name} must keep running for a lint-only change`
-    );
-  }
+  assert.equal(
+    mobile.jobs['i18n-leftover'].if,
+    "needs.mobile-changes.outputs.mobile == 'true' && needs.mobile-changes.outputs.trpc_only != 'true'",
+    'i18n-leftover must keep running for a lint-only change'
+  );
   assert.equal(
     mobile.jobs['mobile-lint'].if,
     "needs.mobile-changes.outputs.mobile == 'true' && (needs.mobile-changes.outputs.trpc_only != 'true' || needs.prepare-trpc.outputs.types_changed == 'true')",
@@ -632,6 +728,15 @@ test('only the shards and the typecheck skip a lint-only change', () => {
     '${{ !cancelled() }}',
     'the required context must report whatever the shards did'
   );
+});
+
+test('the probe suite is registered in the shared ci-wiring list and the workflow step', () => {
+  const [root] = readWorkflows();
+  const step = root.jobs['ci-wiring'].steps.find(item => item.name === 'Test workflow wiring');
+  assert.ok(step, 'the ci-wiring workflow step exists');
+  const listed = step.run.trim().split(/\s+/).slice(2);
+  assert.ok(listed.includes('scripts/ci/trpc-program-probe.test.mjs'));
+  assert.ok(wiringCommand.split(' ').includes('scripts/ci/trpc-program-probe.test.mjs'));
 });
 
 test('mobile change detection routes the tRPC-edge families through the selector', () => {
@@ -765,7 +870,7 @@ test('mobile job conditions match the design selection table', () => {
     'i18n-catalogs',
     'mobile-test-result',
   ];
-  const cases = [
+  const baseCases = [
     {
       name: 'mobile=false',
       values: {
@@ -845,7 +950,7 @@ test('mobile job conditions match the design selection table', () => {
         'mobile-lint': true,
         'mobile-test': false,
         'i18n-leftover': false,
-        'check-unused': false,
+        'check-unused': true,
         'i18n-catalogs': false,
         'mobile-test-result': true,
       },
@@ -866,11 +971,31 @@ test('mobile job conditions match the design selection table', () => {
         'mobile-lint': false,
         'mobile-test': false,
         'i18n-leftover': false,
-        'check-unused': false,
+        'check-unused': true,
         'i18n-catalogs': false,
         'mobile-test-result': true,
       },
     },
+  ];
+  const cases = [
+    ...baseCases,
+    ...baseCases.map(item => {
+      const catalogs = 'true';
+      const expected = {
+        ...item.expected,
+        'i18n-catalogs': item.values.mobile !== 'true' || item.values.trpc_only === 'true',
+      };
+      assert.equal(
+        Number(expected['i18n-leftover']) + Number(expected['i18n-catalogs']),
+        1,
+        `${item.name} catalogs=true must run the catalog audit in exactly one job`
+      );
+      return {
+        name: `${item.name} catalogs=true`,
+        values: { ...item.values, catalogs },
+        expected,
+      };
+    }),
   ];
   for (const item of cases) {
     const context = {

@@ -74,7 +74,16 @@ export function probeTypesChanged(records, listing, workspaces = []) {
       return fail(`changed path is in the declaration program: ${path}`);
     }
     const owner = workspaceOwner(path, workspaceList);
-    if (owner !== null && !listedWorkspaces.has(owner)) continue;
+    if (owner !== null && !listedWorkspaces.has(owner)) {
+      const name = path.slice(path.lastIndexOf('/') + 1);
+      if (status !== 'M' && status !== 'A') {
+        return fail(`structural change in a workspace with no listed file: ${status} ${path}`);
+      }
+      if (name === 'package.json' || /^tsconfig.*\.json$/.test(name)) {
+        return fail(`manifest or config change in a workspace with no listed file: ${path}`);
+      }
+      continue;
+    }
     if (status !== 'M') {
       return fail(`structural change outside the declaration program: ${status} ${path}`);
     }
@@ -121,6 +130,13 @@ export function runProbe({ base, root = process.cwd() } = {}) {
   return probeTypesChanged(records, listing, workspaces);
 }
 
+const probeErrorReason = reason =>
+  reason === 'no base revision was provided' ||
+  reason.startsWith('git diff against ') ||
+  reason.startsWith('the tRPC compiler listing failed') ||
+  reason.startsWith('the workspace list could not be read: ') ||
+  reason.startsWith('probe failed: ');
+
 function main() {
   let result;
   try {
@@ -128,7 +144,7 @@ function main() {
   } catch (error) {
     result = fail(`probe failed: ${firstLine(error)}`);
   }
-  if (result.types_changed) {
+  if (probeErrorReason(result.reason)) {
     console.error(`::warning::trpc program probe: ${result.reason}`);
   } else {
     console.error(`trpc program probe: ${result.reason}`);

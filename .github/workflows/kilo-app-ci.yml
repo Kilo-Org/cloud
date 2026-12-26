@@ -575,12 +575,14 @@ jobs:
   # still cannot slip past CI. The workspace selection usually reports
   # `mobile: true` for a tools/i18n change (OWNED in
   # scripts/affected-workspaces.mjs), so the second term keeps this job from
-  # paying for the audit twice on one change. It installs the app as well as
-  # the root project, because the audit reads the plural data the app bundle
-  # ships to decide which plural forms a language can select.
+  # paying for the audit twice on one change. In a trpc_only run i18n-leftover
+  # stands down, so this job carries the audit for the push catalog's service
+  # scan. It installs the app as well as the root project, because the audit
+  # reads the plural data the app bundle ships to decide which plural forms a
+  # language can select.
   i18n-catalogs:
     needs: mobile-changes
-    if: needs.mobile-changes.outputs.catalogs == 'true' && needs.mobile-changes.outputs.mobile != 'true'
+    if: needs.mobile-changes.outputs.catalogs == 'true' && (needs.mobile-changes.outputs.mobile != 'true' || needs.mobile-changes.outputs.trpc_only == 'true')
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 10
     steps:
@@ -610,12 +612,14 @@ jobs:
         run: node --test tools/i18n/check-plurals.test.mjs
 
   # The unused-export check reads the harness SDK build only, so it starts when
-  # that producer finishes instead of waiting for the declaration build.
+  # that producer finishes instead of waiting for the declaration build. It
+  # resolves the app's dependency manifests, including packages/trpc/package.json
+  # exports, so a trpc_only change can alter it and it keeps running.
   # Required check `check-unused` on main, so this job keeps its name for the
   # same reason as `i18n-leftover`: no other workflow publishes it.
   check-unused:
     needs: [mobile-changes, prepare-harness-sdk]
-    if: needs.mobile-changes.outputs.mobile == 'true' && needs.mobile-changes.outputs.trpc_only != 'true'
+    if: needs.mobile-changes.outputs.mobile == 'true'
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:

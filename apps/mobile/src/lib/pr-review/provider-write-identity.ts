@@ -4,14 +4,17 @@
 // so the merge and discussion hooks reach these builders without loading the
 // review-mutation hook module.
 
-import { type BitbucketPrRef, type GitLabMrRef } from '@kilocode/app-shared/provider-review';
-
 import { type ProviderPrScope } from '@/lib/pr-review/provider-pr-ref';
 
+// The fingerprint builder itself lives in the shared provider-review contract
+// so mobile and server hash the exact same fields in the exact same order.
+// Re-exported here so existing mobile importers keep their entrypoint.
+export { providerFingerprintInput } from '@kilocode/app-shared/provider-review';
+
 /**
- * The provider write identity every `providerReview` mutation input carries.
- * Mirrors `providerIdentity()` in `provider-pr-queries.ts` exactly, so the
- * invalidation keys hit the same cache entries the reads populate.
+ * The provider write identity every `providerReview` mutation input carries,
+ * also used by the read-query builders in `provider-pr-queries.ts`, so the
+ * reads and invalidations always hit the same cache entries.
  */
 export type ProviderWriteIdentity =
   | {
@@ -29,7 +32,7 @@ export type ProviderWriteIdentity =
       organizationId: string;
     };
 
-/** The mutation-side identity of one scope — the read-side twin, unchanged. */
+/** The canonical provider identity of one scope, shared by reads and writes. */
 export function providerWriteIdentity(scope: ProviderPrScope): ProviderWriteIdentity {
   const { ref, organizationId } = scope;
   if (ref.platform === 'gitlab') {
@@ -47,35 +50,5 @@ export function providerWriteIdentity(scope: ProviderPrScope): ProviderWriteIden
     repoSlug: ref.platform === 'bitbucket' ? ref.repoSlug : '',
     prId: ref.platform === 'bitbucket' ? ref.prId : 0,
     organizationId: organizationId ?? '',
-  };
-}
-
-/**
- * The fingerprint input the server hashes into `resource_key`: the s1
- * provider identity fields (`gitlabFingerprintInput` /
- * `bitbucketFingerprintInput` in provider-review-router.ts) plus the
- * intent-defining fields. Field VALUES must match the server's — the
- * fingerprint is the dedupe identity, and a drift makes every same-key
- * retry fail with `operation_key_reuse_mismatch`.
- */
-export function providerFingerprintInput(
-  ref: GitLabMrRef | BitbucketPrRef,
-  fields: Record<string, unknown>
-) {
-  if (ref.platform === 'gitlab') {
-    return {
-      platform: 'gitlab',
-      projectPath: ref.projectPath,
-      instanceHint: ref.instanceHint,
-      number: ref.mrIid,
-      ...fields,
-    };
-  }
-  return {
-    platform: 'bitbucket',
-    workspace: ref.workspace,
-    repoSlug: ref.repoSlug,
-    number: ref.prId,
-    ...fields,
   };
 }

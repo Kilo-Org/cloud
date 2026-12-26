@@ -104,6 +104,7 @@ import {
   isControlPlaneSessionId,
   hostedWorkspacePullRequestRefreshFailureCause as failureCause,
   hostedWorkspacePullRequestRefreshFailureReason as failureReason,
+  sessionTitleSchema,
 } from '@kilocode/session-ingest-contracts';
 import { baseGetSessionNextOutputSchema } from './cloud-agent-next-schemas';
 import { validatedRootManifestEntries } from './worktree-session-manifest';
@@ -1341,7 +1342,7 @@ const DeleteSessionInputSchema = z.object({
 
 const RenameSessionInputSchema = z.object({
   session_id: sessionIdField,
-  title: z.string().trim().min(1).max(200),
+  title: sessionTitleSchema,
 });
 
 const UnshareSessionInputSchema = z.object({

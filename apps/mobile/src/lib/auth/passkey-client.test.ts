@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type PasskeysApi } from '@/lib/auth/passkey-client';
+import { PASSKEY_ROUTES } from '@/lib/auth/passkey-routes';
 
 vi.mock('@/lib/auth/auth-fetch', () => ({ postAuth: vi.fn() }));
 
@@ -22,6 +23,19 @@ const mockPostAuth = vi.mocked(postAuth);
 
 /** The fresh proof every native registration now presents. */
 const authorization = { managementAuthorization: 'auth-1' };
+
+describe('passkey route constants', () => {
+  it('keeps every passkey API route literal canonical', () => {
+    expect(PASSKEY_ROUTES).toEqual({
+      authenticate: '/api/auth/passkey/authenticate',
+      register: '/api/auth/passkey/register',
+      managementAuthorize: '/api/auth/passkey/management/authorize',
+      managementEmailCode: '/api/auth/passkey/management/email-code',
+      managementSsoStart: '/api/auth/passkey/management/sso/start',
+      managementSsoCollect: '/api/auth/passkey/management/sso/collect',
+    });
+  });
+});
 
 function fakeApi(supported = true) {
   return {

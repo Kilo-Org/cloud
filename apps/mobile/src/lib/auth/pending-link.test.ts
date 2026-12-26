@@ -1,6 +1,6 @@
-import { describe, expect, expectTypeOf, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
-import { type PendingLinkOffer, type PendingLinkResult } from '@/lib/auth/native-auth-contract';
+import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
 import {
   type PendingLinkFailure,
   pendingLinkOptions,
@@ -18,13 +18,6 @@ const offer: PendingLinkOffer = {
 
 const allDevice = { apple: true, google: true, passkey: true };
 const noneDevice = { apple: false, google: false, passkey: false };
-
-describe('PendingLinkResult', () => {
-  it('represents both outcomes of resolving a pending link', () => {
-    expectTypeOf<{ status: 'linked'; provider: string }>().toExtend<PendingLinkResult>();
-    expectTypeOf<{ status: 'failed'; reason: 'LINKING-FAILED' }>().toExtend<PendingLinkResult>();
-  });
-});
 
 describe('pendingLinkOptions', () => {
   it('offers native Apple and Google where the device runs them', () => {

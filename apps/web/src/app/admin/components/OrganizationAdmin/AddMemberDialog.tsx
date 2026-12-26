@@ -64,7 +64,7 @@ export function AddMemberDialog({
   );
 
   const searchUsersQuery = useSearchUsers(
-    organizationData && !parentOrganizationId ? debouncedSearchTerm : ''
+    open && organizationData && !parentOrganizationId ? debouncedSearchTerm : ''
   );
 
   const filteredSearchResults = parentOrganizationId
@@ -91,15 +91,21 @@ export function AddMemberDialog({
     }, 300);
   };
 
+  const clearDebounceTimeout = () => {
+    if (debounceTimeoutRef.current) {
+      clearTimeout(debounceTimeoutRef.current);
+      debounceTimeoutRef.current = null;
+    }
+  };
+
   useEffect(() => {
     return () => {
-      if (debounceTimeoutRef.current) {
-        clearTimeout(debounceTimeoutRef.current);
-      }
+      clearDebounceTimeout();
     };
   }, []);
 
   const handleUserSelect = (user: User) => {
+    clearDebounceTimeout();
     setSelectedUser(user);
     setEmail(user.google_user_email);
     setDebouncedSearchTerm(''); // Clear search results
@@ -132,6 +138,7 @@ export function AddMemberDialog({
   };
 
   const handleReset = () => {
+    clearDebounceTimeout();
     setEmail('');
     setRole('member');
     setSelectedUser(null);

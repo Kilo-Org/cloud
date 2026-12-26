@@ -236,4 +236,23 @@ describe('QuestionToolCard keyboard submission', () => {
 
     expect(answerQuestion).not.toHaveBeenCalled();
   });
+
+  it('announces a submission error in an assertive alert live region', async () => {
+    const answerQuestion = jest.fn(async () => {
+      throw new Error('Could not submit answer');
+    });
+    const container = renderCard(singleQuestion, answerQuestion);
+
+    await typeAnswer(container, 'My own approach');
+    await pressEnter(container);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert).not.toBeNull();
+    expect(alert?.getAttribute('aria-live')).toBe('assertive');
+    expect(alert?.textContent).toBe('Could not submit answer');
+  });
 });

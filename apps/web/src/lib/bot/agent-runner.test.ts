@@ -11,18 +11,18 @@ import { getBotState } from '@/lib/bot/state';
 import type { SpawnCloudAgentInput as SpawnInput } from './tools/spawn-cloud-agent-session';
 import {
   buildGitLabCloneUrl,
-  getGitLabInstanceUrlForOrganization,
-  getGitLabInstanceUrlForUser,
-  getGitLabTokenForOrganization,
-  getGitLabTokenForUser,
-  validateGitLabRepoAccessForOrganization,
-  validateGitLabRepoAccessForUser,
+  gitLabInstanceUrlFromIntegration,
+  resolveGitLabToken,
+  validateGitLabRepoAccessForIntegration,
 } from '@/lib/cloud-agent/gitlab-integration-helpers';
 import { fetchGitLabProjectAccessLevel } from '@/lib/integrations/platforms/gitlab/adapter';
-import { getAllIntegrationsForOwner } from '@/lib/integrations/db/platform-integrations';
+import {
+  getAllIntegrationsForOwner,
+  getIntegrationForOrganization,
+} from '@/lib/integrations/db/platform-integrations';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
-import { getValidGitLabToken } from '@/lib/integrations/gitlab-service';
+import { getGitLabIntegration, getValidGitLabToken } from '@/lib/integrations/gitlab-service';
 import {
   formatGitHubRepositoriesForPrompt,
   getGitHubRepositoryContext,
@@ -158,22 +158,21 @@ jest.mock('@/lib/slack-bot/gitlab-repository-context', () => ({
 }));
 jest.mock('@/lib/integrations/db/platform-integrations', () => ({
   getGitHubIntegrationById: (...args: unknown[]) => mockGetGitHubIntegrationById(...args),
+  getIntegrationForOrganization: jest.fn(),
   getAllIntegrationsForOwner: jest.fn(),
 }));
 jest.mock('@/lib/integrations/core/health', () => ({
   isPlatformIntegrationHealthy: jest.fn(),
 }));
 jest.mock('@/lib/integrations/gitlab-service', () => ({
+  getGitLabIntegration: jest.fn(),
   getValidGitLabToken: jest.fn(),
 }));
 jest.mock('@/lib/cloud-agent/gitlab-integration-helpers', () => ({
-  getGitLabTokenForOrganization: jest.fn(),
-  getGitLabTokenForUser: jest.fn(),
-  getGitLabInstanceUrlForOrganization: jest.fn(),
-  getGitLabInstanceUrlForUser: jest.fn(),
+  gitLabInstanceUrlFromIntegration: jest.fn(),
+  resolveGitLabToken: jest.fn(),
   buildGitLabCloneUrl: jest.fn(),
-  validateGitLabRepoAccessForOrganization: jest.fn(),
-  validateGitLabRepoAccessForUser: jest.fn(),
+  validateGitLabRepoAccessForIntegration: jest.fn(),
 }));
 jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
   fetchGitLabProjectAccessLevel: jest.fn(),
@@ -331,8 +330,7 @@ beforeEach(() => {
     repositories: [{ id: 3, name: 'project', full_name: gitlabProject, private: true }],
     instanceUrl: 'https://gitlab.com',
   });
-  jest.mocked(validateGitLabRepoAccessForOrganization).mockResolvedValue(true);
-  jest.mocked(validateGitLabRepoAccessForUser).mockResolvedValue(true);
+  jest.mocked(validateGitLabRepoAccessForIntegration).mockResolvedValue(true);
   jest.mocked(fetchGitLabProjectAccessLevel).mockResolvedValue(30);
   jest.mocked(getAllIntegrationsForOwner).mockResolvedValue([
     {
@@ -342,12 +340,22 @@ beforeEach(() => {
       metadata: { gitlab_instance_url: 'https://gitlab.com' },
     },
   ]);
+  const gitlabIntegration = {
+    ...runParams().platformIntegration,
+    id: 'gitlab-association-1',
+    platform: PLATFORM.GITLAB,
+    metadata: { gitlab_instance_url: 'https://gitlab.com' },
+  } as PlatformIntegration;
+  jest.mocked(getIntegrationForOrganization).mockResolvedValue(gitlabIntegration);
+  jest.mocked(getGitLabIntegration).mockResolvedValue({
+    ...gitlabIntegration,
+    owned_by_organization_id: null,
+    owned_by_user_id: 'user-1',
+  });
   jest.mocked(isPlatformIntegrationHealthy).mockReturnValue(true);
   jest.mocked(getValidGitLabToken).mockResolvedValue('gitlab-token');
-  jest.mocked(getGitLabTokenForOrganization).mockResolvedValue('gitlab-token');
-  jest.mocked(getGitLabTokenForUser).mockResolvedValue('gitlab-token');
-  jest.mocked(getGitLabInstanceUrlForOrganization).mockResolvedValue('https://gitlab.com');
-  jest.mocked(getGitLabInstanceUrlForUser).mockResolvedValue('https://gitlab.com');
+  jest.mocked(gitLabInstanceUrlFromIntegration).mockReturnValue('https://gitlab.com');
+  jest.mocked(resolveGitLabToken).mockResolvedValue('gitlab-token');
   jest.mocked(buildGitLabCloneUrl).mockReturnValue(`https://gitlab.com/${gitlabProject}.git`);
 });
 
@@ -392,8 +400,8 @@ describe.each(['initial', 'continuation'] as const)('GitHub %s execution', execu
       })
     );
     expect(mockPrepareSession.mock.calls[0]?.[0]).not.toHaveProperty('gitUrl');
-    expect(getGitLabTokenForOrganization).not.toHaveBeenCalled();
-    expect(getGitLabTokenForUser).not.toHaveBeenCalled();
+    expect(getIntegrationForOrganization).not.toHaveBeenCalled();
+    expect(getGitLabIntegration).not.toHaveBeenCalled();
     expect(resolveGitHubRepositoryForOwner).toHaveBeenCalledWith(
       { type: 'org', id: 'org-1' },
       threadRepository,
@@ -431,7 +439,7 @@ describe.each(['initial', 'continuation'] as const)('GitHub %s execution', execu
     expect(mockPrepareSession).toHaveBeenCalledWith(
       expect.objectContaining({ githubRepo: threadRepository, mode: 'ask' })
     );
-    expect(getGitLabTokenForOrganization).not.toHaveBeenCalled();
+    expect(getIntegrationForOrganization).not.toHaveBeenCalled();
     expect(computeCloudAgentNextBalanceCheckEligibility).toHaveBeenCalledWith(
       expect.objectContaining({
         user: { id: 'user-1' },
@@ -476,7 +484,7 @@ describe.each(['initial', 'continuation'] as const)('GitHub %s execution', execu
     expect(mockPrepareSession).not.toHaveBeenCalled();
     expect(getGitHubRepositoryContext).not.toHaveBeenCalled();
     expect(getGitLabRepositoryContext).not.toHaveBeenCalled();
-    expect(getGitLabTokenForOrganization).not.toHaveBeenCalled();
+    expect(getIntegrationForOrganization).not.toHaveBeenCalled();
   });
 
   it.each(['repository', 'connection'])('retains the GitHub %s access check', async denied => {
@@ -493,7 +501,7 @@ describe.each(['initial', 'continuation'] as const)('GitHub %s execution', execu
       denied === 'repository' ? 'not uniquely available' : 'no longer available'
     );
     expect(mockPrepareSession).not.toHaveBeenCalled();
-    expect(getGitLabTokenForOrganization).not.toHaveBeenCalled();
+    expect(getIntegrationForOrganization).not.toHaveBeenCalled();
   });
 });
 
@@ -752,17 +760,22 @@ describe.each(['slack', 'linear'] as const)('%s repository selection', platform 
           })
         );
       } else {
-        expect(validateGitLabRepoAccessForOrganization).toHaveBeenCalledWith(
-          'org-1',
-          'bot-user-1',
+        expect(getIntegrationForOrganization).toHaveBeenCalledTimes(1);
+        expect(getIntegrationForOrganization).toHaveBeenCalledWith('org-1', PLATFORM.GITLAB);
+        expect(validateGitLabRepoAccessForIntegration).toHaveBeenCalledWith(
+          expect.objectContaining({ id: 'gitlab-association-1', platform: PLATFORM.GITLAB }),
+          { userId: 'bot-user-1', organizationId: 'org-1' },
           gitlabProject
+        );
+        expect(resolveGitLabToken).toHaveBeenCalledWith(
+          expect.objectContaining({ id: 'gitlab-association-1', platform: PLATFORM.GITLAB }),
+          { userId: 'bot-user-1', organizationId: 'org-1' }
         );
         expect(fetchGitLabProjectAccessLevel).toHaveBeenCalledWith(
           'gitlab-token',
           gitlabProject,
           'https://gitlab.com'
         );
-        expect(getGitLabTokenForOrganization).toHaveBeenCalledWith('org-1', 'bot-user-1');
         expect(mockPrepareSession).toHaveBeenCalledWith(
           expect.objectContaining({
             gitUrl: `https://gitlab.com/${gitlabProject}.git`,
@@ -775,16 +788,16 @@ describe.each(['slack', 'linear'] as const)('%s repository selection', platform 
   );
 
   it('rejects inaccessible GitLab projects without preparing a session', async () => {
-    jest.mocked(validateGitLabRepoAccessForOrganization).mockResolvedValue(false);
+    jest.mocked(validateGitLabRepoAccessForIntegration).mockResolvedValue(false);
     toolInput = { ...toolInput, gitlabProject };
 
     const result = await runBotAgent(runParams(platform));
 
     expect(result.startedCloudAgentSession).toBe(false);
     expect(result.finalText).toContain('not available');
-    expect(validateGitLabRepoAccessForOrganization).toHaveBeenCalledWith(
-      'org-1',
-      'bot-user-1',
+    expect(validateGitLabRepoAccessForIntegration).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'gitlab-association-1', platform: PLATFORM.GITLAB }),
+      { userId: 'bot-user-1', organizationId: 'org-1' },
       gitlabProject
     );
     expect(mockPrepareSession).not.toHaveBeenCalled();

@@ -4,6 +4,10 @@ import { renderToStaticMarkup } from 'react-dom/server';
 const mockUseOrganizationWithMembers = jest.fn();
 let mockIsKiloAdmin = false;
 let mockAssumedRole: 'owner' | 'admin' | 'member' | 'billing_manager' | 'KILO ADMIN' | null = null;
+let mockKiloClawNavState: {
+  isSuccess: boolean;
+  data?: { hasActiveInstance: boolean; hasCurrentSubscription: boolean };
+} = { isSuccess: false };
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -23,7 +27,7 @@ jest.mock('@/app/api/organizations/hooks', () => ({
   useOrganizationWithMembers: () => mockUseOrganizationWithMembers(),
 }));
 jest.mock('@/hooks/useOrgKiloClaw', () => ({
-  useOrgKiloClawNavState: () => ({ isSuccess: false }),
+  useOrgKiloClawNavState: () => mockKiloClawNavState,
 }));
 jest.mock('@/components/ui/sidebar', () => {
   const Content = ({ children }: { children: React.ReactNode }) => children;
@@ -77,6 +81,7 @@ describe('OrganizationAppSidebar Request Logs entry', () => {
     jest.clearAllMocks();
     mockIsKiloAdmin = false;
     mockAssumedRole = null;
+    mockKiloClawNavState = { isSuccess: false };
   });
 
   it.each([
@@ -153,6 +158,30 @@ describe('OrganizationAppSidebar Request Logs entry', () => {
 
       expect(html).toContain(`data-kfactory-available="${String(kfactoryAvailable)}"`);
       expect(html).toContain('data-kfactory-leaked="false"');
+    }
+  );
+
+  it.each([
+    {
+      label: 'active-instance subscription',
+      data: { hasActiveInstance: true, hasCurrentSubscription: true },
+      showsEntry: true,
+    },
+    {
+      label: 'subscription without an active instance',
+      data: { hasActiveInstance: false, hasCurrentSubscription: true },
+      showsEntry: false,
+    },
+  ])(
+    'shows the KiloClaw entry for an $label only when an instance is active',
+    async ({ data, showsEntry }) => {
+      mockKiloClawNavState = { isSuccess: true, data };
+      mockUseOrganizationWithMembers.mockReturnValue({ data: { callerRole: 'owner' } });
+
+      const { default: OrganizationAppSidebar } = await import('./OrganizationAppSidebar');
+      const html = renderSidebar(OrganizationAppSidebar);
+
+      expect(html.includes('>KiloClaw<')).toBe(showsEntry);
     }
   );
 

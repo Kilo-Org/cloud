@@ -31,7 +31,7 @@ function statsFor(stats: CreditCategoryAggregateStats[], category: string) {
   );
 }
 
-function request(body: object, force200 = false) {
+function request(body: unknown, force200 = false) {
   return new NextRequest(
     `http://localhost:3000/admin/api/users/add-credit${force200 ? '?force_200_response=true' : ''}`,
     {
@@ -67,6 +67,47 @@ describe('POST /admin/api/users/add-credit', () => {
       paid_credit_policy: 'one_year',
     });
     expect(credit?.expiry_date).toEqual(expect.any(String));
+  });
+
+  it.each([
+    ['null', null],
+    ['an array', []],
+    ['a string', 'not-an-object'],
+    ['a number', 7],
+  ])('rejects a JSON %s body without throwing', async (_label, body) => {
+    const admin = await insertTestUser({ is_admin: true, can_manage_credits: true });
+    mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+
+    const response = await POST(request(body));
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ error: 'Invalid email parameter' });
+    const transactions = await db
+      .select({ id: credit_transactions.id })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.created_by_kilo_user_id, admin.id));
+    expect(transactions).toHaveLength(0);
+  });
+
+  it('returns 200 and records a grant failure row for a null body with force-200', async () => {
+    const admin = await insertTestUser({ is_admin: true, can_manage_credits: true });
+    mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+
+    const response = await POST(request(null, true));
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ error: 'Invalid email parameter' });
+    const rows = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(eq(admin_action_audit_logs.actor_id, admin.id));
+    expect(rows).toEqual([
+      expect.objectContaining({
+        action: 'user.credit.grant',
+        outcome: 'failure',
+        metadata: { forced200: true, errorCode: '400' },
+      }),
+    ]);
   });
 
   async function fundedRecipient() {

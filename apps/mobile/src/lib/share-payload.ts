@@ -143,12 +143,9 @@ export function discardUnstoredSharePayload(payload: SharePayload): void {
  * A capture staged before an account resolved is left out: it is memory-only
  * (DEC-01), so it can never be restored under an account that did not stage it.
  */
-function sharePayloadsDraftSnapshot(userId: string) {
+function sharePayloadsDraftSnapshot(userId: string): DraftsModule.SharePayloadsDraft {
   const order = insertionOrder.filter(id => payloads.get(id)?.stagedUserId === userId);
-  const entries: Record<
-    ShareId,
-    { text: string; files: { name: string; uri: string }[]; failedFiles: string[] }
-  > = {};
+  const entries: DraftsModule.SharePayloadsDraft['entries'] = {};
   for (const id of order) {
     const entry = payloads.get(id);
     if (entry !== undefined) {
@@ -415,11 +412,12 @@ export async function restoreSharePayloads(
       // Each restored entry's files are reconciled against the filesystem on
       // the way in, so a missing cache copy reports as a failed name instead
       // of resuming as a file nobody can open.
-      const payload = reconcilePayloadFiles({
+      const restored: DraftsModule.SharePayloadsDraft['entries'][string] = {
         text: entry.text,
         files: entry.files.map(file => ({ name: file.name, uri: file.uri })),
         failedFiles: [...entry.failedFiles],
-      });
+      };
+      const payload = reconcilePayloadFiles(restored);
       payloads.set(id, { payload, stagedUserId: userId });
       insertionOrder.push(id);
     }
@@ -501,10 +499,11 @@ export function clearAccountStagedSharePayloads(): void {
           // Every entry stays in the draft: only file uris leave (as failed
           // names), so an entry whose copies all vanished still resumes its
           // text. `order` is untouched.
-          const entries = Object.fromEntries(
+          const entries: DraftsModule.SharePayloadsDraft['entries'] = Object.fromEntries(
             Object.entries(draft.entries).map(([id, entry]) => [id, reconcilePayloadFiles(entry)])
           );
-          saveDraft(userId, SHARE_PAYLOADS_DRAFT_KEY, { order: draft.order, entries });
+          const nextDraft: DraftsModule.SharePayloadsDraft = { order: draft.order, entries };
+          saveDraft(userId, SHARE_PAYLOADS_DRAFT_KEY, nextDraft);
           await flushDraft(userId, SHARE_PAYLOADS_DRAFT_KEY);
         })
       );

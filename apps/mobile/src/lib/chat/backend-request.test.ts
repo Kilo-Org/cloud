@@ -79,6 +79,7 @@ describe('remote backend requests', () => {
     [401, 'unauthorized'],
     [403, 'unauthorized'],
     [404, 'notFound'],
+    [405, 'notFound'],
     [429, 'rateLimited'],
     [503, 'unavailable'],
     [400, 'invalidResponse'],

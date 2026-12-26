@@ -27,6 +27,13 @@ export type CreateGlanceablePublisherOptions = {
    * redraws, and its publisher is thrown away, so it does not subscribe.
    */
   redrawOnAskBound?: boolean;
+  /**
+   * Whether the publisher replays a cache event held by the sign-out fence when
+   * the fence clears. The app mount keeps its publisher for the signed-in
+   * context and wants it; one-shot callers are discarded when their run ends,
+   * so they disable it rather than leave a listener in the module-level set.
+   */
+  replayOnSignOutCleared?: boolean;
 };
 
 /**
@@ -69,6 +76,7 @@ export function createGlanceablePublisher(
     orgLost: isGlanceableOrgLost,
     onWaitingAskChange: recordSelectedAsk,
     subscribeAskBound: options.redrawOnAskBound === false ? undefined : subscribeAskBound,
+    replayOnSignOutCleared: options.replayOnSignOutCleared,
     skipWaitingAskSessionId: options.skipWaitingAskSessionId,
   });
 }

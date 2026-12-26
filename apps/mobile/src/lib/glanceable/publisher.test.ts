@@ -11,6 +11,8 @@ import {
   isStartableGlanceableWork,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 
+import { _signOutActiveListenerCountForTests, setSignOutActive } from '@/lib/auth/sign-out-state';
+
 import { getTerminalBlankEpoch, writeSignedOutSnapshotAndEnd } from './cleanup';
 import { setFollowedSessionsSource } from './followed-sessions';
 import {
@@ -89,6 +91,7 @@ function withTitle(snapshot: GlanceableAgentsSnapshot, newestSessionTitle: strin
 
 afterEach(() => {
   vi.useRealTimers();
+  setSignOutActive(false);
   setSurfaceExtras({ newestSessionTitle: null, actionFeedback: null });
 });
 
@@ -1058,6 +1061,84 @@ describe('GlanceablePublisher waiting ask', () => {
     publisher.handleSessions([{ id: 'waiting', status: 'permission' }], PUB_CTX);
     expect(asks).toHaveLength(2);
     expect(asks.at(-1)).toBeNull();
+    publisher.dispose();
+  });
+
+  it('replays a cache update held by the sign-out fence when the fence clears', () => {
+    const { sink, calls } = makeSink();
+    const asks: (WaitingAsk | null)[] = [];
+    const publisher = new GlanceablePublisher({
+      sinks: [sink],
+      now: () => NOW,
+      onWaitingAskChange: ask => {
+        asks.push(ask);
+      },
+    });
+    setSignOutActive(true);
+    publisher.handleSessions([{ id: 'held', status: 'permission' }], PUB_CTX);
+    expect(asks.at(-1)).toBeNull();
+    expect(calls).toHaveLength(0);
+
+    setSignOutActive(false);
+    expect(asks.at(-1)).toMatchObject({ kiloSessionId: 'held', status: 'permission' });
+    expect(count(calls, 'startOrUpdate')).toBe(1);
+    publisher.dispose();
+  });
+
+  it('replays a fetch error held by the sign-out fence when the fence clears', () => {
+    const { sink, calls } = makeSink();
+    const asks: (WaitingAsk | null)[] = [];
+    const publisher = new GlanceablePublisher({
+      sinks: [sink],
+      now: () => NOW,
+      onWaitingAskChange: ask => {
+        asks.push(ask);
+      },
+    });
+    publisher.handleSessions([{ id: 'waiting', status: 'permission' }], PUB_CTX);
+    setSignOutActive(true);
+    publisher.handleFetchError(PUB_CTX);
+    expect(asks.at(-1)).toBeNull();
+    const writesBeforeReplay = calls.length;
+
+    setSignOutActive(false);
+    expect(asks.at(-1)).toBeNull();
+    expect(calls.length).toBeGreaterThan(writesBeforeReplay);
+    expect(lastSnapshot(calls, 'startOrUpdate').status).toBe('stale');
+    publisher.dispose();
+  });
+
+  it('does not subscribe to sign-out clearing when the caller is one-shot', () => {
+    const { sink, calls } = makeSink();
+    const asks: (WaitingAsk | null)[] = [];
+    const before = _signOutActiveListenerCountForTests();
+    const publisher = new GlanceablePublisher({
+      sinks: [sink],
+      now: () => NOW,
+      replayOnSignOutCleared: false,
+      onWaitingAskChange: ask => {
+        asks.push(ask);
+      },
+    });
+    expect(_signOutActiveListenerCountForTests()).toBe(before);
+    setSignOutActive(true);
+    publisher.handleSessions([{ id: 'held', status: 'permission' }], PUB_CTX);
+    expect(calls).toHaveLength(0);
+    expect(asks).toEqual([null]);
+
+    setSignOutActive(false);
+    expect(calls).toHaveLength(0);
+    expect(asks).toEqual([null]);
+    publisher.dispose();
+  });
+
+  it('does not replay an update held before a terminal blank settles the fence', () => {
+    const { publisher, asks } = makePublisher({ terminalBlankEpoch: getTerminalBlankEpoch });
+    setSignOutActive(true);
+    publisher.handleSessions([{ id: 'held', status: 'permission' }], PUB_CTX);
+    writeSignedOutSnapshotAndEnd();
+    setSignOutActive(false);
+    expect(asks).toEqual([null]);
     publisher.dispose();
   });
 

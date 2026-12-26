@@ -20,7 +20,7 @@ function getDrafts(): Promise<typeof DraftsModule> {
   return draftsPromise;
 }
 
-export type PendingShareNavigation = { href: string; shareId: ShareId | null };
+export type PendingShareNavigation = DraftsModule.ShareNavigationDraft[number];
 
 /**
  * Narrow a pending navigation to the delivery case: `shareId` is a string.
@@ -57,13 +57,10 @@ export async function persistShareNavigationNow(): Promise<void> {
   // Only the destinations staged under this account are persisted: one staged
   // before an account resolved is memory-only (DEC-01), so it cannot be
   // restored under an account that did not stage it.
-  saveDraft(
-    userId,
-    SHARE_NAV_DRAFT_KEY,
-    pendingQueue
-      .filter(entry => entry.stagedUserId === userId)
-      .map(entry => ({ href: entry.pending.href, shareId: entry.pending.shareId }))
-  );
+  const draft: DraftsModule.ShareNavigationDraft = pendingQueue
+    .filter(entry => entry.stagedUserId === userId)
+    .map(entry => ({ href: entry.pending.href, shareId: entry.pending.shareId }));
+  saveDraft(userId, SHARE_NAV_DRAFT_KEY, draft);
   await flushDraft(userId, SHARE_NAV_DRAFT_KEY);
 }
 
@@ -155,10 +152,11 @@ export async function restoreShareNavigation(
     ...(spare > 0 ? others.slice(-spare) : []),
   ];
   for (const entry of selected) {
-    pendingQueue.push({
-      pending: { href: entry.href, shareId: entry.shareId },
-      stagedUserId: userId,
-    });
+    const pending: DraftsModule.ShareNavigationDraft[number] = {
+      href: entry.href,
+      shareId: entry.shareId,
+    };
+    pendingQueue.push({ pending, stagedUserId: userId });
   }
 }
 

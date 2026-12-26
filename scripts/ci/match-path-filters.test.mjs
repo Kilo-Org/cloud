@@ -138,6 +138,13 @@ test('web-test from test_only files requires a Jest test under apps/web', () => 
   assert.equal(
     webTestFromTestOnly({
       test_only_packages: ['web'],
+      test_only_files: ['apps/web/src/scripts/d2025-07-15_fix-failed-top-ups.test.ts'],
+    }),
+    'true'
+  );
+  assert.equal(
+    webTestFromTestOnly({
+      test_only_packages: ['web'],
       test_only_files: [
         'apps/web/src/scripts/d2026-12-02_backfill-organization-stripe-trust-metadata.test.ts',
       ],

@@ -21,14 +21,7 @@ export function isCodingPlanTerminal(status: string): boolean {
   return status === 'canceled';
 }
 
-export function getCodingPlanDisplayStatus(params: {
-  status: string;
-  cancelAtPeriodEnd: boolean;
-}): string {
-  return params.status === 'active' && params.cancelAtPeriodEnd
-    ? 'pending_cancellation'
-    : params.status;
-}
+export { getCodingPlanDisplayStatus } from '@/lib/coding-plans/admin-contract';
 
 export function getCodingPlanBillingDate(params: {
   status: string;

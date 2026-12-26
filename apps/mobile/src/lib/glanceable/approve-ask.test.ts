@@ -1230,6 +1230,7 @@ describe('refreshGlanceableSnapshot', () => {
       // The refresh awaits the binding itself and redraws; its publisher is
       // thrown away, so it must not leave a listener behind.
       redrawOnAskBound: false,
+      replayOnSignOutCleared: false,
     });
     expect(publisher.handleSessions).toHaveBeenCalledTimes(1);
   });
@@ -1252,6 +1253,7 @@ describe('refreshGlanceableSnapshot', () => {
       context: { userId: 'user_1', organizationId: null },
       skipWaitingAskSessionId: undefined,
       redrawOnAskBound: false,
+      replayOnSignOutCleared: false,
     });
     expect(publisher.handleSessions).toHaveBeenCalledTimes(1);
   });

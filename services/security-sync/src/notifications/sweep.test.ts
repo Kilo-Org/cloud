@@ -178,6 +178,103 @@ function createStagedRecoveryDb(
   return { db, operations, canonicalizeQueries, auditValues, countQueries };
 }
 
+function createPendingSweepDb(options: {
+  ownerStates: Array<Record<string, unknown>>;
+  stagedRows?: Array<Record<string, unknown>>;
+  pendingRows?: Array<Record<string, unknown>>;
+  backlogRows?: Array<Record<string, unknown>>;
+}) {
+  const dialect = new PgDialect();
+  const observabilityQueries: RenderedQuery[] = [];
+  const cancellationUpdates: Array<{
+    values: Record<string, unknown>;
+    where: RenderedQuery;
+  }> = [];
+  let notificationSelectionCount = 0;
+
+  const enabledUserIds = options.ownerStates.flatMap(state => {
+    if (state.isEnabled !== true || typeof state.ownedByUserId !== 'string') return [];
+    return [state.ownedByUserId];
+  });
+
+  const db = {
+    update: () => ({
+      set: (values: Record<string, unknown>) => ({
+        where: (condition: unknown) => {
+          const rendered = dialect.sqlToQuery(condition as never);
+          const pendingRows = options.pendingRows ?? [];
+          if (values.status === 'cancelled') {
+            cancellationUpdates.push({ values, where: rendered });
+          }
+          return {
+            returning: async () => {
+              if (values.status !== 'cancelled') return [];
+              return pendingRows
+                .filter(row => rendered.params.includes(String(row.notificationId)))
+                .map(row => ({ id: String(row.notificationId) }));
+            },
+          };
+        },
+      }),
+    }),
+    select: (fields?: Record<string, unknown>) => {
+      if (fields && 'isEnabled' in fields) {
+        return {
+          from: () => ({
+            where: async () => options.ownerStates,
+          }),
+        };
+      }
+      if (fields && 'id' in fields) {
+        return {
+          from: () => ({
+            where: async () => enabledUserIds.map(id => ({ id })),
+          }),
+        };
+      }
+      if (fields && 'userId' in fields) {
+        return {
+          from: () => ({
+            where: async () => [],
+          }),
+        };
+      }
+      return {
+        from: () => ({
+          innerJoin() {
+            return this;
+          },
+          where() {
+            return this;
+          },
+          orderBy() {
+            return this;
+          },
+          limit: async () => {
+            const index = notificationSelectionCount++;
+            if (index === 0) return options.stagedRows ?? [];
+            if (index === 1) return options.pendingRows ?? [];
+            return [];
+          },
+        }),
+      };
+    },
+    execute: async (query: unknown) => {
+      const rendered = dialect.sqlToQuery(query as never);
+      if (/SELECT count\(\*\)::int AS count/i.test(rendered.sql)) {
+        return { rows: [{ count: 0 }] };
+      }
+      if (/GROUP BY kind, status/i.test(rendered.sql)) {
+        observabilityQueries.push(rendered);
+        return { rows: options.backlogRows ?? [] };
+      }
+      return { rows: [] };
+    },
+  };
+
+  return { db, observabilityQueries, cancellationUpdates };
+}
+
 describe('resolveNotificationRecipientUserIdsForOwners', () => {
   it('builds owner keys from the shared prefix constants', () => {
     expect(SECURITY_NOTIFICATION_ORG_OWNER_KEY_PREFIX).toBe('org:');
@@ -328,6 +425,10 @@ describe('runSecurityNotificationSweep', () => {
     vi.restoreAllMocks();
   });
 
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('skips without Hyperdrive binding', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
@@ -361,6 +462,186 @@ describe('runSecurityNotificationSweep', () => {
       'insert-audit:security.finding.superseded',
       'update',
     ]);
+  });
+
+  it('loads backlog observability from active notification statuses only', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-06-01T10:00:00.000Z'));
+    const { db, observabilityQueries } = createPendingSweepDb({
+      ownerStates: [],
+      backlogRows: [
+        {
+          kind: 'new_finding',
+          status: 'staged',
+          count: 2,
+          oldestCreatedAt: '2026-06-01T09:00:00.000Z',
+        },
+        {
+          kind: 'sla_warning',
+          status: 'pending',
+          count: 1,
+          oldestCreatedAt: '2026-06-01T09:30:00.000Z',
+        },
+        {
+          kind: 'sla_breach',
+          status: 'sending',
+          count: 3,
+          oldestCreatedAt: '2026-06-01T08:00:00.000Z',
+        },
+      ],
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    const result = await runSecurityNotificationSweep({
+      HYPERDRIVE: { connectionString: 'postgres://worker' },
+    });
+
+    expect(observabilityQueries).toHaveLength(1);
+    expect(observabilityQueries[0]!.sql).toMatch(
+      /FROM security_finding_notifications\s+WHERE status IN \('staged', 'pending', 'sending'\)\s+GROUP BY kind, status/i
+    );
+    expect(result.countsByKindAndStatus).toEqual([
+      { kind: 'new_finding', status: 'staged', count: 2 },
+      { kind: 'sla_warning', status: 'pending', count: 1 },
+      { kind: 'sla_breach', status: 'sending', count: 3 },
+    ]);
+    expect(result.oldestStagedAgeMsByKind).toEqual({ new_finding: 3_600_000 });
+    expect(result.oldestPendingAgeMsByKind).toEqual({ sla_warning: 1_800_000 });
+  });
+
+  it('batches ineligible pending cancellations by reason instead of per row', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const pendingBase = {
+      kind: 'new_finding',
+      status: 'pending',
+      attemptCount: 0,
+      ownedByOrganizationId: null,
+      repoFullName: 'acme/api',
+      findingStatus: 'open',
+      severity: 'high',
+      slaDueAt: null,
+      ignoredReason: null,
+    };
+    const { db, cancellationUpdates } = createPendingSweepDb({
+      ownerStates: [
+        {
+          ownedByOrganizationId: null,
+          ownedByUserId: 'user-ineligible-1',
+          isEnabled: true,
+          config: { new_finding_notifications_enabled: false },
+        },
+        {
+          ownedByOrganizationId: null,
+          ownedByUserId: 'user-ineligible-2',
+          isEnabled: true,
+          config: { new_finding_notifications_enabled: false },
+        },
+        {
+          ownedByOrganizationId: null,
+          ownedByUserId: 'user-disabled-1',
+          isEnabled: false,
+          config: {},
+        },
+        {
+          ownedByOrganizationId: null,
+          ownedByUserId: 'user-disabled-2',
+          isEnabled: false,
+          config: {},
+        },
+        {
+          ownedByOrganizationId: null,
+          ownedByUserId: 'user-malformed',
+          isEnabled: true,
+          config: { new_finding_notifications_enabled: 'invalid' },
+        },
+        {
+          ownedByOrganizationId: null,
+          ownedByUserId: 'user-eligible',
+          isEnabled: true,
+          config: { new_finding_notifications_enabled: true },
+        },
+      ],
+      pendingRows: [
+        {
+          ...pendingBase,
+          notificationId: 'notification-ineligible-1',
+          findingId: 'finding-ineligible-1',
+          recipientUserId: 'user-ineligible-1',
+          ownedByUserId: 'user-ineligible-1',
+        },
+        {
+          ...pendingBase,
+          notificationId: 'notification-disabled-1',
+          findingId: 'finding-disabled-1',
+          recipientUserId: 'user-disabled-1',
+          ownedByUserId: 'user-disabled-1',
+        },
+        {
+          ...pendingBase,
+          notificationId: 'notification-malformed',
+          findingId: 'finding-malformed',
+          recipientUserId: 'user-malformed',
+          ownedByUserId: 'user-malformed',
+        },
+        {
+          ...pendingBase,
+          notificationId: 'notification-eligible',
+          findingId: 'finding-eligible',
+          recipientUserId: 'user-eligible',
+          ownedByUserId: 'user-eligible',
+        },
+        {
+          ...pendingBase,
+          notificationId: 'notification-ineligible-2',
+          findingId: 'finding-ineligible-2',
+          recipientUserId: 'user-ineligible-2',
+          ownedByUserId: 'user-ineligible-2',
+        },
+        {
+          ...pendingBase,
+          notificationId: 'notification-disabled-2',
+          findingId: 'finding-disabled-2',
+          recipientUserId: 'user-disabled-2',
+          ownedByUserId: 'user-disabled-2',
+        },
+      ],
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    const result = await runSecurityNotificationSweep({
+      HYPERDRIVE: { connectionString: 'postgres://worker' },
+    });
+
+    expect(cancellationUpdates).toHaveLength(2);
+    expect(result.cancelled).toBe(4);
+    const updatesByReason = new Map(
+      cancellationUpdates.map(update => [String(update.values.error_message), update])
+    );
+    expect([...updatesByReason.keys()].sort()).toEqual([
+      'finding_ineligible',
+      'security_agent_disabled',
+    ]);
+    for (const update of cancellationUpdates) {
+      expect(update.where.sql).toMatch(
+        /"security_finding_notifications"\."status" in \(\$\d+,\s*\$\d+,\s*\$\d+\)/
+      );
+      expect(update.where.params).toEqual(expect.arrayContaining(['staged', 'pending', 'sending']));
+    }
+    expect(updatesByReason.get('finding_ineligible')!.where.params).toEqual(
+      expect.arrayContaining(['notification-ineligible-1', 'notification-ineligible-2'])
+    );
+    expect(updatesByReason.get('finding_ineligible')!.where.params).not.toContain(
+      'notification-eligible'
+    );
+    expect(updatesByReason.get('security_agent_disabled')!.where.params).toEqual(
+      expect.arrayContaining(['notification-disabled-1', 'notification-disabled-2'])
+    );
+    expect(updatesByReason.get('security_agent_disabled')!.where.params).not.toContain(
+      'notification-malformed'
+    );
   });
 
   it('canonicalizes owner-scoped duplicate findings before publishing staged notifications', async () => {
@@ -1212,10 +1493,15 @@ function createSlaMaterializationDb(options: {
       if (/SELECT count\(\*\)::int AS count/i.test(rendered.sql)) {
         return { rows: [{ count: options.pendingCount ?? 0 }] };
       }
-      if (/FROM\s+"?security_findings"?(?:\s|$)/.test(rendered.sql)) {
+      if (/WITH\s+org_owners\b/i.test(rendered.sql)) {
         const index = candidateQueries.length;
         candidateQueries.push(rendered);
-        return { rows: options.candidateRowsByQuery?.[index] ?? [] };
+        return {
+          rows: (options.candidateRowsByQuery?.[index] ?? []).map(row => ({
+            ownerPosition: 0,
+            ...row,
+          })),
+        };
       }
       return { rows: [] };
     },
@@ -1233,6 +1519,7 @@ describe('SLA notification materialization', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -1261,12 +1548,16 @@ describe('SLA notification materialization', () => {
       /CASE\s+WHEN "security_findings"\."severity" = 'critical' THEN 0/
     );
     expect(candidateQuery.sql).toMatch(/"security_findings"\."severity" = 'low' THEN 3/);
-    expect(candidateQuery.sql).toMatch(/END <= \$\d+/);
+    expect(candidateQuery.sql).toMatch(/END <= org_owner\.min_severity_rank/);
+    expect(candidateQuery.sql).toMatch(/END <= user_owner\.min_severity_rank/);
     expect(candidateQuery.sql).toMatch(
       /WHEN "security_findings"\."sla_due_at" IS NULL THEN NULL\s+WHEN "security_findings"\."sla_due_at" <= .*?::timestamptz THEN 'sla_breach'\s+WHEN "security_findings"\."sla_due_at" <= [\s\S]*?interval '1 day'[\s\S]*? THEN 'sla_warning'/
     );
     expect(candidateQuery.sql).toMatch(
-      /CASE\s+CASE[\s\S]*?END\s+WHEN 'sla_breach' THEN 0\s+WHEN 'sla_warning' THEN 1/
+      /array_agg\(org_owner\.recipient_user_id ORDER BY org_owner\.recipient_user_id\) AS recipient_user_ids/
+    );
+    expect(candidateQuery.sql).toMatch(
+      /array_agg\(user_owner\.recipient_user_id ORDER BY user_owner\.recipient_user_id\) AS recipient_user_ids/
     );
     expect(candidateQuery.sql).toMatch(
       /n\.kind = CASE[\s\S]*?THEN 'sla_breach'[\s\S]*?THEN 'sla_warning'/
@@ -1274,13 +1565,107 @@ describe('SLA notification materialization', () => {
     expect(candidateQuery.sql).toMatch(
       /COALESCE\("security_findings"\."ignored_reason", ''\) NOT LIKE \$\d+/
     );
+    expect(candidateQuery.sql).toMatch(
+      /FROM unnest\([\s\S]*\) AS org_owner\(owner_position, organization_id, recipient_user_id, warning_days, min_severity_rank\)/
+    );
+    expect(candidateQuery.sql).toMatch(
+      /FROM unnest\([\s\S]*\) AS user_owner\(owner_position, user_id, recipient_user_id, warning_days, min_severity_rank\)/
+    );
+    expect(candidateQuery.sql).toMatch(
+      /"security_findings"\."owned_by_organization_id" = org_owner\.organization_id/
+    );
+    expect(candidateQuery.sql).toMatch(
+      /"security_findings"\."owned_by_user_id" = user_owner\.user_id/
+    );
+    expect(candidateQuery.sql).not.toMatch(/ROW_NUMBER\(\)/);
+    expect(candidateQuery.sql).toMatch(
+      /CROSS JOIN LATERAL \([\s\S]*?ORDER BY\s+"security_findings"\."sla_due_at",\s+"security_findings"\."id",\s+recipient\.recipient_user_id\s+LIMIT \$\d+/
+    );
     expect(candidateQuery.params).toContain('superseded:%');
     expect(candidateQuery.sql).toMatch(/"security_findings"\."sla_due_at" IS NOT NULL/);
     expect(candidateQuery.sql).toMatch(/interval '1 day'/);
-    expect(candidateQuery.params).toContain(3);
+    expect(candidateQuery.params).toContainEqual([3]);
+    expect(candidateQuery.params).toContainEqual([1]);
     expect(candidateQuery.sql).toMatch(/LIMIT \$\d+/);
     expect(candidateQuery.params).toContainEqual(['user-1']);
-    expect(candidateQuery.params).toContain(1);
+    expect(candidateQuery.params).toContain(251);
+  });
+
+  it('bounds owner batch input and stops scanning owners once the admission budget is filled', async () => {
+    const ownerCount = 120;
+    const userIds = Array.from({ length: ownerCount }, (_, index) => `user-${index}`);
+    const { db, candidateQueries, insertBatches } = createSlaMaterializationDb({
+      states: userIds.map(userId => ({
+        ownedByOrganizationId: null,
+        ownedByUserId: userId,
+        isEnabled: true,
+        config: slaConfig(),
+      })),
+      userRecipients: userIds,
+      pendingCount: 249,
+      candidateRowsByQuery: [
+        [
+          {
+            findingId: 'finding-0',
+            recipientUserId: 'user-0',
+            kind: 'sla_breach',
+            notificationId: null,
+            slaDueAt: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+      ],
+      insertResult: values => values.map((_, index) => ({ id: `inserted-${index}` })),
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    const result = await runSecurityNotificationSweep({
+      HYPERDRIVE: { connectionString: 'stub-connection' },
+    });
+
+    expect(candidateQueries).toHaveLength(1);
+    const userOwnerPositions = candidateQueries[0]!.params[5];
+    expect(Array.isArray(userOwnerPositions)).toBe(true);
+    expect((userOwnerPositions as number[]).length).toBeLessThan(ownerCount);
+    expect(candidateQueries[0]!.params).toContain(2);
+    expect(insertBatches).toHaveLength(1);
+    expect(insertBatches[0]).toHaveLength(1);
+    expect(result).toMatchObject({
+      materialized: 1,
+      materializationCapReached: true,
+    });
+  });
+
+  it('batches owner input across every eligible owner when no candidates consume the budget', async () => {
+    const ownerCount = 120;
+    const userIds = Array.from({ length: ownerCount }, (_, index) => `user-${index}`);
+    const { db, candidateQueries } = createSlaMaterializationDb({
+      states: userIds.map(userId => ({
+        ownedByOrganizationId: null,
+        ownedByUserId: userId,
+        isEnabled: true,
+        config: slaConfig(),
+      })),
+      userRecipients: userIds,
+      pendingCount: 249,
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    const result = await runSecurityNotificationSweep({
+      HYPERDRIVE: { connectionString: 'stub-connection' },
+    });
+
+    expect(candidateQueries.length).toBeGreaterThan(1);
+    const ownerPositionsPerQuery = candidateQueries.map(query => {
+      const positions = query.params[5];
+      expect(Array.isArray(positions)).toBe(true);
+      return (positions as number[]).length;
+    });
+    expect(ownerPositionsPerQuery).toEqual([50, 50, 20]);
+    expect(ownerPositionsPerQuery.reduce((total, count) => total + count, 0)).toBe(ownerCount);
+    expect(result).toMatchObject({
+      materialized: 0,
+      materializationCapReached: false,
+    });
   });
 
   it('stops SLA admission at the pending backlog cap while dispatch drains pending rows', async () => {
@@ -1386,7 +1771,7 @@ describe('SLA notification materialization', () => {
     });
   });
 
-  it('batches SLA reactivation and insertion per owner', async () => {
+  it('batches SLA reactivation and insertion', async () => {
     const dueAt = '2026-06-01T00:00:00.000Z';
     const warningDueAt = '2026-06-05T00:00:00.000Z';
     const { db, reactivationUpdates, insertBatches } = createSlaMaterializationDb({
@@ -1470,6 +1855,182 @@ describe('SLA notification materialization', () => {
     expect(result.oldestEligibleSlaCandidateAgeMsByKind).toMatchObject({
       sla_breach: expect.any(Number),
       sla_warning: expect.any(Number),
+    });
+  });
+
+  it('batches SLA selection, reactivation, and insertion across rotated org and user owners', async () => {
+    let fixedNowMs = Date.UTC(2026, 5, 1, 13, 0, 0);
+    if (Math.floor(fixedNowMs / 3_600_000) % 2 !== 1) fixedNowMs += 3_600_000;
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(fixedNowMs));
+    const orgWarningDays = 2;
+    const userWarningDays = 5;
+    const orgDueAt = new Date(fixedNowMs + 12 * 60 * 60 * 1000).toISOString();
+    const orgBreachDueAt = new Date(fixedNowMs - 24 * 60 * 60 * 1000).toISOString();
+    const userDueAt = new Date(fixedNowMs + 3 * 24 * 60 * 60 * 1000).toISOString();
+    const userBreachDueAt = new Date(fixedNowMs - 36 * 60 * 60 * 1000).toISOString();
+    const { db, candidateQueries, reactivationUpdates, insertBatches } = createSlaMaterializationDb(
+      {
+        states: [
+          {
+            ownedByOrganizationId: 'org-1',
+            ownedByUserId: null,
+            isEnabled: true,
+            config: slaConfig({
+              sla_notification_warning_days: orgWarningDays,
+              sla_notification_min_severity: 'low',
+            }),
+          },
+          {
+            ownedByOrganizationId: null,
+            ownedByUserId: 'user-1',
+            isEnabled: true,
+            config: slaConfig({
+              sla_notification_warning_days: userWarningDays,
+              sla_notification_min_severity: 'medium',
+            }),
+          },
+        ],
+        organizationRecipients: ['org-user-1', 'org-user-2'],
+        userRecipients: ['user-1'],
+        candidateRowsByQuery: [
+          [
+            {
+              ownerPosition: 0,
+              findingId: 'user-finding-warning',
+              recipientUserId: 'user-1',
+              kind: 'sla_warning',
+              notificationId: 'cancelled-user',
+              slaDueAt: userDueAt,
+            },
+            {
+              ownerPosition: 0,
+              findingId: 'user-finding-breach',
+              recipientUserId: 'user-1',
+              kind: 'sla_breach',
+              notificationId: null,
+              slaDueAt: userBreachDueAt,
+            },
+            {
+              ownerPosition: 1,
+              findingId: 'org-finding-breach',
+              recipientUserId: 'org-user-1',
+              kind: 'sla_breach',
+              notificationId: 'cancelled-org',
+              slaDueAt: orgBreachDueAt,
+            },
+            {
+              ownerPosition: 1,
+              findingId: 'org-finding-warning',
+              recipientUserId: 'org-user-2',
+              kind: 'sla_warning',
+              notificationId: null,
+              slaDueAt: orgDueAt,
+            },
+          ],
+        ],
+        reactivatedIds: ['cancelled-user', 'cancelled-org'],
+        insertResult: values => values.map((_, index) => ({ id: `inserted-${index}` })),
+      }
+    );
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    const result = await runSecurityNotificationSweep({
+      HYPERDRIVE: { connectionString: 'postgres://worker' },
+    });
+
+    expect(candidateQueries).toHaveLength(1);
+    const candidateQuery = candidateQueries[0]!;
+    expect(candidateQuery.sql).not.toMatch(/ROW_NUMBER\(\)/);
+    expect(candidateQuery.sql).toMatch(/CROSS JOIN LATERAL \(/);
+    expect(candidateQuery.sql).toMatch(/LIMIT \$\d+/);
+    expect(candidateQuery.params.slice(0, 10)).toEqual([
+      [1, 1],
+      ['org-1', 'org-1'],
+      ['org-user-1', 'org-user-2'],
+      [orgWarningDays, orgWarningDays],
+      [3, 3],
+      [0],
+      ['user-1'],
+      ['user-1'],
+      [userWarningDays],
+      [2],
+    ]);
+    expect(reactivationUpdates).toHaveLength(1);
+    expect(reactivationUpdates[0]!.where.params).toEqual(
+      expect.arrayContaining(['cancelled-user', 'cancelled-org', 'cancelled'])
+    );
+    expect(insertBatches).toHaveLength(1);
+    expect(insertBatches[0]).toHaveLength(2);
+    expect(insertBatches[0]).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          finding_id: 'user-finding-breach',
+          recipient_user_id: 'user-1',
+          kind: 'sla_breach',
+        }),
+        expect.objectContaining({
+          finding_id: 'org-finding-warning',
+          recipient_user_id: 'org-user-2',
+          kind: 'sla_warning',
+        }),
+      ])
+    );
+    expect(result).toMatchObject({
+      materialized: 2,
+      reactivated: 2,
+      materializationCapReached: false,
+    });
+    expect(result.oldestEligibleSlaCandidateAgeMsByKind).toEqual({
+      sla_breach: 36 * 60 * 60 * 1000,
+      sla_warning: 48 * 60 * 60 * 1000,
+    });
+  });
+
+  it('enforces per-owner and global materialization caps across batched owners', async () => {
+    const rowsForOwner = (ownerPosition: number, count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        ownerPosition,
+        findingId: `finding-${ownerPosition}-${index}`,
+        recipientUserId: `user-${ownerPosition}`,
+        kind: 'sla_breach' as const,
+        notificationId: null,
+        slaDueAt: '2026-01-01T00:00:00.000Z',
+      }));
+    const { db, candidateQueries, insertBatches } = createSlaMaterializationDb({
+      states: [
+        {
+          ownedByOrganizationId: null,
+          ownedByUserId: 'user-1',
+          isEnabled: true,
+          config: slaConfig(),
+        },
+        {
+          ownedByOrganizationId: null,
+          ownedByUserId: 'user-2',
+          isEnabled: true,
+          config: slaConfig(),
+        },
+      ],
+      userRecipients: ['user-1', 'user-2'],
+      pendingCount: 247,
+      candidateRowsByQuery: [[...rowsForOwner(0, 2), ...rowsForOwner(1, 2)]],
+      insertResult: values => values.map((_, index) => ({ id: `inserted-${index}` })),
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    const result = await runSecurityNotificationSweep({
+      HYPERDRIVE: { connectionString: 'postgres://worker' },
+    });
+
+    expect(candidateQueries).toHaveLength(1);
+    expect(candidateQueries[0]!.params).toContain(4);
+    expect(insertBatches).toHaveLength(1);
+    expect(insertBatches[0]).toHaveLength(3);
+    expect(result).toMatchObject({
+      materialized: 3,
+      reactivated: 0,
+      materializationCapReached: true,
     });
   });
 

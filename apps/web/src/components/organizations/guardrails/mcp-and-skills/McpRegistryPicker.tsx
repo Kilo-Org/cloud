@@ -14,6 +14,7 @@ import {
   VERSION_SPEC_EXAMPLE,
 } from '@/lib/organizations/guardrails/version-spec-constants';
 import { useTRPC } from '@/lib/trpc/utils';
+import { configIdentity, configKindLabel } from './guardrail-display';
 import type { McpBrowseItem, McpBrowseVariant } from './guardrail-types';
 import { useDebouncedValue } from './use-debounced-value';
 
@@ -33,15 +34,6 @@ export type McpSelectionState = Record<string, McpSelection>;
 
 export function selectionKey(source: McpRegistrySource, sourceId: string, identityKey: string) {
   return `${source}|${sourceId}|${identityKey}`;
-}
-
-function targetKindLabel(variant: Extract<McpBrowseVariant, { eligible: true }>): string {
-  if (variant.target.kind === 'remote') return 'Remote';
-  return variant.target.ecosystem === 'npm' ? 'npm' : 'PyPI';
-}
-
-function targetIdentity(variant: Extract<McpBrowseVariant, { eligible: true }>): string {
-  return variant.target.kind === 'remote' ? variant.target.url : variant.target.identifier;
 }
 
 export function McpRegistryPicker({
@@ -214,8 +206,10 @@ function RegistryItem({
                   onCheckedChange={checked => onToggle(item, variant, checked)}
                 />
                 <span className="flex min-w-0 flex-wrap items-center gap-2">
-                  <Badge variant="outline">{targetKindLabel(variant)}</Badge>
-                  <code className="truncate font-mono text-xs">{targetIdentity(variant)}</code>
+                  <Badge variant="outline">{configKindLabel(variant.target)}</Badge>
+                  <code className="truncate font-mono text-xs">
+                    {configIdentity(variant.target)}
+                  </code>
                   {variant.alreadyAdded && <Badge variant="secondary">Allowed</Badge>}
                 </span>
               </label>

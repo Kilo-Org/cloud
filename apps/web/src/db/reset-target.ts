@@ -32,11 +32,15 @@ function connectionTarget(value: string): string | null {
   }
 }
 
+export const RESET_REFUSAL_REASONS = ['both-unset', 'unparseable', 'different-databases'] as const;
+
+export type ResetRefusalReason = (typeof RESET_REFUSAL_REASONS)[number];
+
 export type ResetTarget =
   /** The reset may proceed against `scriptUrl`. */
   | { kind: 'use'; scriptUrl: string }
   /** The reset must not run; `reason` names the problem for the operator. */
-  | { kind: 'refuse'; reason: string };
+  | { kind: 'refuse'; reason: ResetRefusalReason };
 
 /**
  * Resolves the two connection variables into the reset's target.
@@ -64,7 +68,7 @@ export function resolveResetTarget(appUrl?: string, scriptUrl?: string): ResetTa
   return { kind: 'use', scriptUrl };
 }
 
-const REFUSALS: Record<string, string> = {
+const REFUSALS: Record<ResetRefusalReason, string> = {
   'both-unset':
     'Refusing to reset: neither POSTGRES_URL nor POSTGRES_SCRIPT_URL is set. ' +
     'Point one at the database you want to reset.',

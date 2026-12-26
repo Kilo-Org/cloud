@@ -6,6 +6,7 @@ import { addPushToStartTokenListener } from 'expo-widgets';
 import { getActiveAgentsLiveActivity } from '@/glanceable-ios/active-agents-live-activity';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { unregisterActivityTokensAndTombstone } from '@/lib/auth/logout-cleanup';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   attemptLogoutReconciliation,
   awaitLogoutReconciliationSettled,
@@ -81,6 +82,7 @@ function isCurrent(target: Registration): boolean {
   return (
     target.epoch === registerEpoch &&
     isCurrentAuthEpoch(target.authEpoch) &&
+    !isSignOutActive() &&
     (target === scopeRegistration || target === observation.binding?.registration)
   );
 }
@@ -219,7 +221,7 @@ function resolveRetiringAccount(
 
 const delivery: GlanceableDelivery = {
   registerScopeTokens(organizationId, userId) {
-    if (Platform.OS !== 'ios' && Platform.OS !== 'android') {
+    if (isSignOutActive() || (Platform.OS !== 'ios' && Platform.OS !== 'android')) {
       return;
     }
     const target = getScope(organizationId, userId);
@@ -232,6 +234,9 @@ const delivery: GlanceableDelivery = {
 
   // eslint-disable-next-line max-params -- preserve the existing delivery arguments and pass the sink's stable native handle
   registerTokens(_snapshot, organizationId, userId, instance) {
+    if (isSignOutActive()) {
+      return;
+    }
     delivery.registerScopeTokens(organizationId, userId);
     if (Platform.OS !== 'ios' || scopeRegistration === null) {
       return;

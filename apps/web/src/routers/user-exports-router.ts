@@ -30,10 +30,7 @@ import {
   createTRPCRouter,
   type TRPCContext,
 } from '@kilocode/web-shared/lib/trpc/init';
-import {
-  ORGANIZATION_EXPORT_ROLES,
-  organizationExportAccess,
-} from '@kilocode/db/organization-export-access';
+import { organizationExportAccess } from '@kilocode/db/organization-export-access';
 import {
   EXPORT_FILE_SCHEMA_VERSION,
   EXPORT_MESSAGE_OPERATION,
@@ -68,27 +65,6 @@ const ListInputSchema = z.object({ cursor: z.string().uuid().optional() }).optio
 const PAGE_SIZE = 20;
 const EXPORT_DATA_CUTOFF = '2026-08-02T08:40:00.000Z';
 
-/**
- * Roles that may request an organization's export. Owners and admins only —
- * `member` and `billing_manager` are deliberately excluded, matching the routing
- * rule settled for the warehouse.
- *
- * The shared constant rather than a local copy, because the export Worker authorises
- * the same request again on its own and the two verdicts have to agree. Export
- * authority is defined as organization-management authority; if it ever needs to
- * diverge, that is a new constant here, not an edit to the shared one.
- */
-const EXPORT_ROLES = ORGANIZATION_EXPORT_ROLES;
-
-/**
- * The same role list for the discovery query below, derived rather than repeated: a
- * hardcoded SQL copy would keep admitting a role that had been removed from the
- * constant, or hide an organization the request path would still accept.
- */
-const EXPORT_ROLES_SQL = sql.join(
-  EXPORT_ROLES.map(role => sql`${role}`),
-  sql`, `
-);
 const activeStatusesSql = sql.raw(USER_DATA_EXPORT_ACTIVE_STATUS_SQL);
 
 type UserExportRow = {
@@ -146,13 +122,11 @@ const EXPORT_COLUMNS = sql`exports.id, exports.subject_type, exports.organizatio
 /**
  * Organizations the caller may export.
  *
- * Membership is not only direct: an owner or admin of a parent organization inherits
- * access to its children. Listing only direct memberships would let someone request a
- * child organization's export successfully and then never see it, because the request
- * succeeded on inherited access that the list did not know about.
- *
- * `billing_manager` inherits access to a child in general but is not an export role, so
- * it is excluded on both branches here, matching the role list passed at the call sites.
+ * Candidate organizations are discovered from the caller's own membership rows — direct
+ * memberships and children of those organizations — but whether the caller may export
+ * each candidate is decided solely by `organizationExportAccess`, the same predicate
+ * used by request, download, and the export Worker. Keeping one authority prevents the
+ * list from offering an organization the request path rejects, or hiding one it admits.
  *
  * Resolved from live membership on every call rather than from anything stored on the
  * export row: a person who has lost the role must stop seeing the organization's
@@ -184,25 +158,25 @@ async function exportableOrganizations(
   // each branch is a plain indexed lookup, and UNION already removes the duplicates a
   // DISTINCT would have had to sort for.
   const { rows } = await db.execute<{ id: string; name: string }>(sql`
-    WITH exportable AS (
-      SELECT orgs.id, orgs.name
+    WITH candidates AS (
+      SELECT memberships.organization_id AS id
       FROM organization_memberships memberships
-      JOIN organizations orgs ON orgs.id = memberships.organization_id
       WHERE memberships.kilo_user_id = ${ctx.user.id}
-        AND memberships.role IN (${EXPORT_ROLES_SQL})
-        AND orgs.deleted_at IS NULL
       UNION
-      -- The inherited route: a role held in a parent organization reaches its children.
-      SELECT orgs.id, orgs.name
+      -- A role held in a parent organization reaches its children.
+      SELECT children.id AS id
       FROM organization_memberships memberships
-      JOIN organizations orgs ON orgs.parent_organization_id = memberships.organization_id
-      JOIN organizations parent_orgs ON parent_orgs.id = memberships.organization_id
+      JOIN organizations children ON children.parent_organization_id = memberships.organization_id
       WHERE memberships.kilo_user_id = ${ctx.user.id}
-        AND memberships.role IN (${EXPORT_ROLES_SQL})
-        AND orgs.deleted_at IS NULL
-        AND parent_orgs.deleted_at IS NULL
     )
-    SELECT id, name FROM exportable ORDER BY name, id
+    SELECT orgs.id, orgs.name
+    FROM candidates
+    JOIN organizations orgs ON orgs.id = candidates.id
+    WHERE ${organizationExportAccess({
+      kiloUserId: ctx.user.id,
+      organizationId: sql`orgs.id`,
+    })}
+    ORDER BY orgs.name, orgs.id
   `);
 
   // A credential signed for one organization may only see that organization.

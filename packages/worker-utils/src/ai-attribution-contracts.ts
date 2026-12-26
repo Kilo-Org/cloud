@@ -121,10 +121,18 @@ export const AdminDebugDataCursor = z.object({
   id: z.number().int(),
 });
 
-export type AdminDebugDataQueryParams = z.infer<typeof AdminDebugDataQueryParams>;
-export const AdminDebugDataQueryParams = AdminAttributionsQueryParams.extend({
-  limit: z.coerce.number().int().min(1).max(200).optional(),
+export const AdminDebugDataLimit = z.number().int().min(1).max(200);
+export const AdminAttributionId = z.number().int().positive();
+
+export type AdminDebugDataInput = z.infer<typeof AdminDebugDataInput>;
+export const AdminDebugDataInput = AdminAttributionsQueryParams.extend({
+  limit: AdminDebugDataLimit.optional(),
   cursor: AdminDebugDataCursor.optional(),
+});
+
+export type AdminDebugDataQueryParams = z.infer<typeof AdminDebugDataQueryParams>;
+export const AdminDebugDataQueryParams = AdminDebugDataInput.extend({
+  limit: z.coerce.number().pipe(AdminDebugDataLimit).optional(),
 });
 
 export type AttributionEventResponse = z.infer<typeof AttributionEventResponse>;
@@ -134,10 +142,14 @@ export const AttributionEventResponse = z.object({
   lineHashes: z.array(z.string()),
 });
 
+export type AdminDeleteAttributionInput = z.infer<typeof AdminDeleteAttributionInput>;
+export const AdminDeleteAttributionInput = AdminAttributionsQueryParams.omit({
+  branch: true,
+}).extend({
+  attribution_id: AdminAttributionId,
+});
+
 export type AdminDeleteAttributionParams = z.infer<typeof AdminDeleteAttributionParams>;
-export const AdminDeleteAttributionParams = z.object({
-  organization_id: z.string().min(1),
-  project_id: z.string().min(1),
-  file_path: z.string().min(1),
-  attribution_id: z.coerce.number().int().positive(),
+export const AdminDeleteAttributionParams = AdminDeleteAttributionInput.extend({
+  attribution_id: z.coerce.number().pipe(AdminAttributionId),
 });

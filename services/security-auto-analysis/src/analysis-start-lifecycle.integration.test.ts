@@ -554,6 +554,63 @@ describe('analysis start lifecycle durable transitions', () => {
     expect(await getFindingAuditRows(findingId)).toEqual([]);
   });
 
+  it('preserves the prior completion time when requeuing a completed triage-only finding', async () => {
+    const findingId = await insertFinding('scheduled-reopened-triage-retry');
+    await client.db
+      .update(security_findings)
+      .set({
+        analysis_status: 'completed',
+        analysis: createAnalysis('scheduled-reopened-triage-retry'),
+        analysis_completed_at: '2026-05-19T08:02:00.000Z',
+      })
+      .where(eq(security_findings.id, findingId));
+    const queueRowId = await insertQueueClaim({
+      findingId,
+      claimToken: 'scheduled-reopened-triage-claim',
+      jobId: 'scheduled-reopened-triage-job',
+    });
+
+    await expect(
+      transitionAnalysisStartLifecycle(client.db as never, {
+        claim: {
+          source: 'scheduled',
+          findingId,
+          queueRowId,
+          claimToken: 'scheduled-reopened-triage-claim',
+        },
+        outcome: {
+          type: 'start-failed',
+          errorMessage: 'credit admission unavailable',
+          queueStatus: 'queued',
+          failureCode: 'INSUFFICIENT_CREDITS',
+          incrementAttempt: false,
+          nextRetryAt: '2026-05-19T08:32:00.000Z',
+        },
+      })
+    ).resolves.toEqual({
+      transitioned: true,
+      fromState: 'pending',
+      attemptCount: 0,
+    });
+
+    const findingRows = await client.db
+      .select({
+        analysisStatus: security_findings.analysis_status,
+        analysisCompletedAt: security_findings.analysis_completed_at,
+      })
+      .from(security_findings)
+      .where(eq(security_findings.id, findingId));
+    expect(findingRows).toEqual([
+      {
+        analysisStatus: null,
+        analysisCompletedAt: expect.any(String),
+      },
+    ]);
+    expect(new Date(String(findingRows[0]?.analysisCompletedAt)).toISOString()).toBe(
+      '2026-05-19T08:02:00.000Z'
+    );
+  });
+
   it('requeues a manual start failure that declares a temporary precondition', async () => {
     const findingId = await insertFinding('manual-retryable-failure');
     const queueRowId = await insertQueueClaim({

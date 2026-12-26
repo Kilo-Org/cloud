@@ -189,16 +189,6 @@ const REPORT_DATE_TIME_FORMATTER = new Intl.DateTimeFormat('en', {
   timeZone: 'UTC',
   timeZoneName: 'short',
 });
-const REPORT_DATE_TIME_24_HOUR_FORMATTER = new Intl.DateTimeFormat('en', {
-  year: 'numeric',
-  month: 'short',
-  day: 'numeric',
-  hour: '2-digit',
-  minute: '2-digit',
-  hourCycle: 'h23',
-  timeZone: 'UTC',
-  timeZoneName: 'short',
-});
 const AUDIT_EVENT_TIME_FORMATTER = new Intl.DateTimeFormat('en-GB', {
   hour: '2-digit',
   minute: '2-digit',
@@ -1633,10 +1623,6 @@ function formatReportDateTime(value: string): string {
 
 function formatDateTime(value: string): string {
   return REPORT_DATE_TIME_FORMATTER.format(new Date(value));
-}
-
-export function formatDateTime24Hour(value: string): string {
-  return REPORT_DATE_TIME_24_HOUR_FORMATTER.format(new Date(value));
 }
 
 export function formatAuditEventTime(value: string): string {

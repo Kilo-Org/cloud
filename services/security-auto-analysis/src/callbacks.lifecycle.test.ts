@@ -20,6 +20,7 @@ import {
 } from './callbacks.js';
 
 vi.mock('./analysis-start-lifecycle.js', () => ({
+  persistSandboxAnalysisForAttempt: vi.fn(async () => ({ status: 'persisted' })),
   transitionAnalysisCallbackLifecycle: vi.fn(),
 }));
 
@@ -191,7 +192,6 @@ describe('analysis lifecycle push emit wiring', () => {
     });
     const waitUntil = vi.fn();
     const ctx = { waitUntil } as unknown as ExecutionContext;
-    const releaseTimer = setTimeout(releasePush, 0);
 
     try {
       await expect(
@@ -209,7 +209,6 @@ describe('analysis lifecycle push emit wiring', () => {
           ctx,
         })
       ).resolves.toEqual({ status: 'completed-finalized' });
-      clearTimeout(releaseTimer);
       expect(pushResolved).toBe(false);
       expect(waitUntil).toHaveBeenCalledTimes(4);
 
@@ -224,7 +223,6 @@ describe('analysis lifecycle push emit wiring', () => {
         ctx,
       });
     } finally {
-      clearTimeout(releaseTimer);
       releasePush();
     }
   });

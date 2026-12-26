@@ -8,6 +8,7 @@ import {
   purgeKiloUserLinks,
   purgeKiloUserLinksForUsers,
   resolveKiloUserId,
+  unlinkTeamKiloUsers,
   verifyLinkToken,
 } from './bot-identity';
 
@@ -279,6 +280,81 @@ test('stops scanning at the caller deadline', async () => {
   expect((caught as BotIdentityPurgeError).reason).toBe('deadline');
   expect(get).not.toHaveBeenCalled();
   expect(del).not.toHaveBeenCalled();
+});
+
+test('stops unlinking team links when the cleanup signal is already aborted', async () => {
+  const scanIterator = jest.fn(async function* () {
+    yield `chat-sdk:cache:${botIdentityRedisKey('slack', 'team-fixture', 'member-a')}`;
+  });
+  const del = jest.fn(async () => {});
+  const state = {
+    get: jest.fn(async () => null),
+    getClient: async () => ({ scanIterator, del }),
+  };
+  const controller = new AbortController();
+  controller.abort();
+
+  await expect(
+    unlinkTeamKiloUsers(state as never, 'slack', 'team-fixture', { signal: controller.signal })
+  ).rejects.toMatchObject({ reason: 'deadline' });
+  expect(scanIterator).not.toHaveBeenCalled();
+  expect(del).not.toHaveBeenCalled();
+});
+
+test('does not delete a team link batch when the cleanup signal aborts after its snapshot', async () => {
+  const rawKey = `chat-sdk:cache:${botIdentityRedisKey('slack', 'team-fixture', 'member-a')}`;
+  const evalMock = jest.fn(async () => 1);
+  const del = jest.fn(async () => {});
+  const controller = new AbortController();
+  const state = {
+    get: jest.fn(async () => null),
+    getClient: async () => ({
+      async *scanIterator() {
+        yield rawKey;
+      },
+      async mGet() {
+        controller.abort();
+        return ['raw-old'];
+      },
+      eval: evalMock,
+      del,
+    }),
+  };
+
+  await expect(
+    unlinkTeamKiloUsers(state as never, 'slack', 'team-fixture', { signal: controller.signal })
+  ).rejects.toMatchObject({ reason: 'deadline' });
+  expect(evalMock).not.toHaveBeenCalled();
+  expect(del).not.toHaveBeenCalled();
+});
+
+test('does not remove a team link re-pointed after its deletion snapshot', async () => {
+  const rawKey = `chat-sdk:cache:${botIdentityRedisKey('slack', 'team-fixture', 'member-a')}`;
+  let currentRaw = 'raw-old';
+  const evalMock = jest.fn(
+    async (_script: string, { arguments: expected }: { keys: string[]; arguments: string[] }) => {
+      if (currentRaw !== expected[0]) return 0;
+      currentRaw = '';
+      return 1;
+    }
+  );
+  const state = {
+    get: jest.fn(async () => null),
+    getClient: async () => ({
+      async *scanIterator() {
+        yield rawKey;
+      },
+      async mGet() {
+        const snapshot = [currentRaw];
+        currentRaw = 'raw-relinked';
+        return snapshot;
+      },
+      eval: evalMock,
+    }),
+  };
+
+  await expect(unlinkTeamKiloUsers(state as never, 'slack', 'team-fixture')).resolves.toBe(0);
+  expect(currentRaw).toBe('raw-relinked');
 });
 
 test('returns zero when the state adapter has no Redis client', async () => {

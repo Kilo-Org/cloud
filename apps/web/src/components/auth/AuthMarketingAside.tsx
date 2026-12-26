@@ -3,7 +3,6 @@
 import LogosSection from '@/components/LogosSection';
 import { useDocumentVisible } from '@/hooks/useDocumentVisible';
 import { Check } from 'lucide-react';
-import { useReducedMotion } from 'motion/react';
 import dynamic from 'next/dynamic';
 import { useEffect, useState } from 'react';
 
@@ -13,19 +12,24 @@ const Dithering = dynamic(
 );
 
 const DESKTOP_QUERY = '(min-width: 1280px)';
+const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
 
-function useIsDesktop(): boolean {
-  const [isDesktop, setIsDesktop] = useState(false);
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(false);
 
   useEffect(() => {
-    const mediaQuery = window.matchMedia(DESKTOP_QUERY);
-    const update = () => setIsDesktop(mediaQuery.matches);
+    const mediaQuery = window.matchMedia(query);
+    const update = () => setMatches(mediaQuery.matches);
     update();
     mediaQuery.addEventListener('change', update);
     return () => mediaQuery.removeEventListener('change', update);
-  }, []);
+  }, [query]);
 
-  return isDesktop;
+  return matches;
+}
+
+function useIsDesktop(): boolean {
+  return useMediaQuery(DESKTOP_QUERY);
 }
 
 type Bullet = {
@@ -53,7 +57,7 @@ const bullets: Bullet[] = [
 ];
 
 export function AuthMarketingAside() {
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = useMediaQuery(REDUCED_MOTION_QUERY);
   const isDesktop = useIsDesktop();
   const documentVisible = useDocumentVisible();
   const [shaderActivated, setShaderActivated] = useState(false);
@@ -83,7 +87,7 @@ export function AuthMarketingAside() {
             shape="warp"
             type="4x4"
             size={2.5}
-            speed={reduceMotion === true || !documentVisible ? 0 : 0.12}
+            speed={reduceMotion || !documentVisible ? 0 : 0.12}
           />
         )}
       </div>

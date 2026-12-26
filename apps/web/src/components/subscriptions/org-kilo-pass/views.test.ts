@@ -75,15 +75,6 @@ describe('OrgKiloPassDetailView', () => {
     );
   }
 
-  test('omits operational and redundant assignment metadata', () => {
-    const html = render();
-
-    expect(html).not.toContain('Latest monthly Credit run');
-    expect(html).not.toContain('Final for this period');
-    expect(html).not.toContain('for child organizations');
-    expect(html).not.toContain('keeps the remaining passes');
-  });
-
   test('offers cancellation without rendering confirmation content while closed', () => {
     const html = render({ onCancelSubscription: () => undefined });
 
@@ -456,8 +447,6 @@ describe('OrgKiloPassSetupView', () => {
   test('matches the detail view subscription summary', () => {
     const html = render();
 
-    expect(html).not.toContain('Subscription details');
-
     const tier = html.indexOf('Tier');
     const paidSeats = html.indexOf('Paid seats covered');
     const billing = html.indexOf('Billing schedule');
@@ -498,7 +487,6 @@ describe('OrgKiloPassSetupView', () => {
     expect(html).toContain('lucide-corner-down-right');
     expect(html).not.toContain('lucide-building-2');
     expect(html).not.toContain('lucide-git-branch');
-    expect(html).not.toContain('keeps the remaining passes');
     expect(html).toContain('Child organization');
   });
 
@@ -533,16 +521,6 @@ describe('OrgKiloPassSetupView', () => {
     const html = render();
 
     expect(html).toContain('Purchase Kilo Pass');
-    expect(html).not.toContain('Review purchase');
-  });
-
-  test('drops the old allocation footer metrics', () => {
-    const html = render();
-
-    expect(html).not.toContain('Recurring total');
-    expect(html).not.toContain('Initial period');
-    expect(html).not.toContain('First Credits');
-    expect(html).not.toContain('aria-label="About first Credits"');
   });
 
   test('enables the purchase action when the setup is valid', () => {

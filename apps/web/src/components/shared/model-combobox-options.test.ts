@@ -12,7 +12,7 @@ import {
   MODEL_OPTION_OVERSCAN,
   MODEL_OPTION_ROW_HEIGHT,
 } from './model-combobox-options';
-import { isFavoriteOption } from './model-favorites';
+import { isFavoriteOption } from '@kilocode/app-shared/model-variants';
 import { catalogModelToOption } from './model-option';
 
 describe('model combobox options', () => {

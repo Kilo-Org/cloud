@@ -8,7 +8,6 @@ export { SecurityConfigForm } from './SecurityConfigForm';
 export type { SlaConfig } from './security-config-types';
 export { RepositoryFilter } from './RepositoryFilter';
 export { MarkdownProse } from './MarkdownProse';
-export { FindingStatusBadge } from './FindingStatusBadge';
 export { ClearFindingsCard } from './ClearFindingsCard';
 export { SecurityAgentLayout } from './SecurityAgentLayout';
 export { SecurityAgentProvider, useSecurityAgent } from './SecurityAgentContext';

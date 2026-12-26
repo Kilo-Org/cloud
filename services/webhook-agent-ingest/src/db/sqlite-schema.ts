@@ -55,6 +55,13 @@ export const requests = sqliteTable(
   ]
 );
 
+/**
+ * Expand phase: PostgreSQL `cloud_agent_webhook_triggers` is becoming the canonical
+ * source of trigger configuration. This table remains the authoritative read
+ * fallback for legacy rows, the legacy writer, and DO-owned runtime state
+ * (`uts_work_grant_id`, `last_scheduled_at`, `next_scheduled_at`); do not drop
+ * its columns until a later contract phase after backfill completes.
+ */
 export const triggerConfig = sqliteTable('trigger_config', {
   trigger_id: text('trigger_id').primaryKey(),
   namespace: text('namespace').notNull(),

@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { createHash } from 'node:crypto';
 import type { SQL } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
@@ -1885,6 +1886,196 @@ describe('webhook trigger variant inputs', () => {
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(mockUpdateWorkerTrigger).not.toHaveBeenCalled();
   });
+
+  it('writes canonical configuration and hashed webhook auth to PostgreSQL on create', async () => {
+    const secret = 'creator-secret-0123456789';
+    mockCreateWorkerTrigger.mockResolvedValueOnce({
+      success: true,
+      inboundUrl: 'https://inbound',
+      config: {
+        ...triggerConfig,
+        executionUserId: user.id,
+        promptTemplate: 'Run task',
+        webhookAuthConfigured: true,
+        webhookAuthHeader: 'x-secret',
+      },
+    });
+    await createCaller({ user }).create({
+      ...createInput,
+      webhookAuth: { header: ' X-Secret ', secret: `  ${secret}  ` },
+    });
+    expect(mockDbUpdateSet).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        execution_user_id: user.id,
+        mode: 'code',
+        model: 'model',
+        prompt_template: 'Run task',
+        webhook_auth_header: 'x-secret',
+        webhook_auth_secret_hash: createHash('sha256').update(secret).digest('hex'),
+      })
+    );
+  });
+
+  it('keeps a legacy authenticated trigger non-canonical when its secret hash is unknown', async () => {
+    const legacyRow = {
+      id: '00000000-0000-4000-8000-000000000002',
+      activation_mode: 'webhook',
+      target_type: 'cloud_agent',
+      github_repo: 'owner/repo',
+      prompt_template: null,
+      webhook_auth_header: null,
+      webhook_auth_secret_hash: null,
+    };
+    mockSelectWhere.mockResolvedValueOnce([legacyRow]);
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: true,
+      config: {
+        ...triggerConfig,
+        webhookAuthConfigured: true,
+        webhookAuthHeader: 'x-secret',
+      },
+    });
+    mockUpdateWorkerTrigger.mockResolvedValueOnce({
+      success: true,
+      config: {
+        ...triggerConfig,
+        model: 'new-model',
+        webhookAuthConfigured: true,
+        webhookAuthHeader: 'x-secret',
+      },
+    });
+
+    await createCaller({ user }).update({ triggerId: 'trigger-id', model: 'new-model' });
+
+    expect(mockDbUpdateSet).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        prompt_template: null,
+        webhook_auth_header: 'x-secret',
+        webhook_auth_secret_hash: null,
+      })
+    );
+  });
+
+  it('promotes a legacy authenticated trigger to canonical when the secret is rotated', async () => {
+    const rotatedSecret = 'rotated-secret-012345';
+    const legacyRow = {
+      id: '00000000-0000-4000-8000-000000000002',
+      activation_mode: 'webhook',
+      target_type: 'cloud_agent',
+      github_repo: 'owner/repo',
+      prompt_template: null,
+      webhook_auth_header: null,
+      webhook_auth_secret_hash: null,
+    };
+    mockSelectWhere.mockResolvedValueOnce([legacyRow]);
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: true,
+      config: {
+        ...triggerConfig,
+        webhookAuthConfigured: true,
+        webhookAuthHeader: 'x-secret',
+      },
+    });
+    mockUpdateWorkerTrigger.mockResolvedValueOnce({
+      success: true,
+      config: {
+        ...triggerConfig,
+        webhookAuthConfigured: true,
+        webhookAuthHeader: 'x-secret',
+      },
+    });
+
+    await createCaller({ user }).update({
+      triggerId: 'trigger-id',
+      webhookAuth: { secret: rotatedSecret },
+    });
+
+    expect(mockDbUpdateSet).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        prompt_template: 'Run task',
+        webhook_auth_header: 'x-secret',
+        webhook_auth_secret_hash: createHash('sha256').update(rotatedSecret).digest('hex'),
+      })
+    );
+  });
+
+  it('resolves get from canonical PostgreSQL configuration with DO runtime timestamps', async () => {
+    const canonicalRow = {
+      id: '00000000-0000-4000-8000-000000000002',
+      trigger_id: 'trigger-id',
+      user_id: 'user-1',
+      organization_id: null,
+      execution_user_id: 'creator-1',
+      created_at: '2026-01-01T00:00:00.000Z',
+      is_active: false,
+      target_type: 'cloud_agent',
+      cloud_agent_session_id: null,
+      kiloclaw_instance_id: null,
+      github_repo: 'canonical/repo',
+      activation_mode: 'webhook',
+      cron_expression: null,
+      cron_timezone: 'UTC',
+      mode: 'code',
+      model: 'canonical-model',
+      variant: 'high',
+      sandbox_allocation: null,
+      environment_id: null,
+      prompt_template: 'Canonical prompt',
+      profile_id: null,
+      body_schema: null,
+      auto_commit: true,
+      condense_on_complete: false,
+      skip_if_running: true,
+      webhook_auth_header: null,
+      webhook_auth_secret_hash: null,
+      updated_at: '2026-01-01T00:00:00.000Z',
+    };
+    mockSelectWhere.mockResolvedValueOnce([canonicalRow]);
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: true,
+      config: {
+        ...triggerConfig,
+        mode: 'worker-mode',
+        lastScheduledAt: '2026-02-01T00:00:00.000Z',
+        nextScheduledAt: '2026-02-01T01:00:00.000Z',
+      },
+    });
+
+    const result = await createCaller({ user }).get({ triggerId: 'trigger-id' });
+
+    expect(result).toEqual(
+      expect.objectContaining({
+        executionUserId: 'creator-1',
+        githubRepo: 'canonical/repo',
+        mode: 'code',
+        model: 'canonical-model',
+        variant: 'high',
+        promptTemplate: 'Canonical prompt',
+        isActive: false,
+        lastScheduledAt: '2026-02-01T00:00:00.000Z',
+        nextScheduledAt: '2026-02-01T01:00:00.000Z',
+      })
+    );
+  });
+
+  it('keeps the missing-DO guard for canonical PostgreSQL rows', async () => {
+    mockSelectWhere.mockResolvedValueOnce([
+      {
+        id: '00000000-0000-4000-8000-000000000002',
+        trigger_id: 'trigger-id',
+        user_id: 'user-1',
+        organization_id: null,
+        prompt_template: 'Canonical prompt',
+        target_type: 'cloud_agent',
+        activation_mode: 'webhook',
+      },
+    ]);
+    mockGetWorkerTrigger.mockResolvedValueOnce({ found: false });
+
+    await expect(createCaller({ user }).get({ triggerId: 'trigger-id' })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+  });
 });
 
 describe('webhook trigger environment selection', () => {
@@ -3084,6 +3275,38 @@ describe('webhook trigger list editability', () => {
     expect(rows).toHaveLength(2);
     expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
     expect(rows[1]).toMatchObject({ canEdit: false, canEditReason: 'creator_run' });
+  });
+
+  it('reads canonical execution identities from PostgreSQL and only queries workers for legacy rows', async () => {
+    mockSelectWhere.mockResolvedValue([
+      {
+        ...listRow,
+        promptTemplate: 'Canonical prompt',
+        executionUserId: 'another-user',
+      },
+      {
+        ...listRow,
+        id: '00000000-0000-4000-8000-000000000004',
+        triggerId: 'legacy-trigger',
+        promptTemplate: null,
+        executionUserId: null,
+      },
+    ]);
+    mockGetOrgWorkerTriggerExecutionUserIds.mockResolvedValue({
+      supported: true,
+      executionUserIds: new Map([['legacy-trigger', null]]),
+    });
+
+    const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
+
+    expect(mockGetOrgWorkerTriggerExecutionUserIds).toHaveBeenCalledTimes(1);
+    expect(mockGetOrgWorkerTriggerExecutionUserIds).toHaveBeenCalledWith(organizationId, [
+      'legacy-trigger',
+    ]);
+    expect(rows[0]).toMatchObject({ canEdit: false, canEditReason: 'creator_run' });
+    expect(rows[1]).toMatchObject({ canEdit: true, canEditReason: null });
+    expect(rows[0]).not.toHaveProperty('promptTemplate');
+    expect(rows[0]).not.toHaveProperty('executionUserId');
   });
 
   it("keeps the rest of the list when a fallback row's worker read rejects", async () => {

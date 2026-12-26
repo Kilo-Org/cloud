@@ -24,7 +24,10 @@ import {
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { validateCronExpression, enforcesMinimumInterval, isValidTimezone } from '../util/cron';
-import { readTriggerConfig } from '../util/trigger-config';
+import {
+  readCanonicalTriggerConfig,
+  sanitizeTriggerConfigForResponse,
+} from '../util/trigger-config';
 
 /** A trigger may still read a saved Vercel allocation, but it cannot newly choose one. */
 const writableSandboxAllocationSchema = sandboxAllocationSchema.refine(
@@ -530,13 +533,18 @@ async function handleGetTrigger(c: RouteContext, namespace: string, triggerId: s
   const doKey = buildDOKey(namespace, triggerId);
 
   try {
-    const config = await triggerStub(c, doKey).getConfigForResponse();
+    const config = await readCanonicalTriggerConfig(
+      c.env,
+      triggerStub(c, doKey),
+      namespace,
+      triggerId
+    );
 
     if (!config) {
       return c.json(resError('Trigger not found'), 404);
     }
 
-    return c.json(resSuccess(config));
+    return c.json(resSuccess(sanitizeTriggerConfigForResponse(config)));
   } catch (error) {
     logger.error('Failed to get trigger', {
       namespace,
@@ -595,7 +603,8 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
   }
 
   try {
-    const existingConfig = await readTriggerConfig(triggerStub(c, doKey));
+    const stub = triggerStub(c, doKey);
+    const existingConfig = await readCanonicalTriggerConfig(c.env, stub, namespace, triggerId);
 
     if (!existingConfig) {
       return c.json(resError('Trigger not found'), 404);

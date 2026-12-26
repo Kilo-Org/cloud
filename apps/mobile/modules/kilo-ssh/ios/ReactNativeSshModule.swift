@@ -439,7 +439,7 @@ public final class ReactNativeSshModule: Module {
 }
 
 private func channelClosed(_ sessionId: String) -> Exception {
-  Exception(name: "SshError", description: "session \(sessionId) is not connected", code: "ChannelClosed")
+  SshError.ChannelClosed(message: "session \(sessionId) is not connected").codedException
 }
 
 /// Drops a session the transport ended. It touches only the shared registry, so

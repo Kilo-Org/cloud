@@ -5068,7 +5068,8 @@
       "unassignedMember": "Nepiešķirts",
       "page": "Lapa {{page}} · Līdz 100 rindām",
       "previous": "Iepriekšējā",
-      "next": "Nākamā"
+      "next": "Nākamā",
+      "selectOneOrg": "Izvēlieties vienu organizāciju, lai apskatītu tās skaitļošanas izmaksas."
     },
     "filters": {
       "title": "Filtrēt lietojumu",
@@ -5107,6 +5108,15 @@
       "csvCost": "Izmaksas (USD)",
       "rowSummary": "{{requests}} pieprasījumi · {{tokens}}",
       "emptyTitle": "Nav lietojuma datu"
+    },
+    "scope": {
+      "title": "Darbības joma",
+      "allUsage": "Viss lietojums",
+      "myUsage": "Mans lietojums",
+      "allOrganizations": "Visas organizācijas",
+      "myUsageNotice": "Jūs skatāt manu lietojumu organizācijā {{organization}}.",
+      "thisOrganization": "šī organizācija",
+      "viewOrgWide": "Skatīt visu organizācijas lietojumu"
     }
   },
   "integrations": {

@@ -512,12 +512,21 @@ export class SessionSyncDO extends DurableObject<Env> {
     return this.serial(async () => {
       const now = Date.now();
       const existing = session.load(this.db);
+      const bindsSource = existing !== undefined && existing.source_id === null;
       const prior = existing
         ? this.tx(() =>
             session.register(this.db, principal, sessionID, request.sourceID, now, producer.value)
           )
         : null;
       if (prior && !prior.ok) return prior;
+      if (bindsSource) {
+        // Publish the binding refresh as soon as the source change commits, so a later tenant
+        // failure cannot leave the creator index with the stale pre-bind activity.
+        const meta = session.load(this.db);
+        if (meta && meta.deleted_at === null) {
+          await this.throttleActivitySummary(meta, session.readStatus(this.db));
+        }
+      }
       if (!existing) {
         const pending = { tenant: principal.tenant, sessionID, creatorID: principal.userID };
         await this.ctx.storage.put('pendingRegistration', pending);
@@ -928,7 +937,17 @@ export class SessionSyncDO extends DurableObject<Env> {
     const committed = this.tx(() =>
       blob.commit(this.db, principal, sessionID, ref, attempt, Date.now(), producer.value)
     );
-    if (committed.ok) await this.scheduleSweep();
+    if (committed.ok) {
+      if (committed.value.created) {
+        await this.serial(async () => {
+          const meta = session.load(this.db);
+          if (meta && meta.deleted_at === null) {
+            await this.throttleActivitySummary(meta, session.readStatus(this.db));
+          }
+        });
+      }
+      await this.scheduleSweep();
+    }
     if (
       !committed.ok &&
       (committed.error.code === 'session_deleted' ||
@@ -1122,7 +1141,13 @@ export class SessionSyncDO extends DurableObject<Env> {
         hosted.advanceLease(this.db, request.principal, sessionID, request, Date.now())
       );
       if (!advanced.ok) return advanced;
-      if (advanced.value.changed) await this.scheduleSweep();
+      if (advanced.value.changed) {
+        const meta = session.load(this.db);
+        if (meta && meta.deleted_at === null) {
+          await this.throttleActivitySummary(meta, session.readStatus(this.db));
+        }
+        await this.scheduleSweep();
+      }
       return ok({
         producerEpoch: advanced.value.epoch,
         allocationID: advanced.value.allocationID,

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   AutoRouterSchema,
+  PaidBenchmarkQuoteCountsSchema,
   benchmarkProjectId,
   type BenchmarkConfig,
   type CustomRouterBenchmarkContext,
@@ -353,6 +354,38 @@ describe('paid benchmark plan', () => {
         maximumMicrodollars: 0,
         aliases: [],
         projectId: 'project',
+      }).success
+    ).toBe(false);
+  });
+
+  it('keeps plan counts and strict aliases aligned with the quote contract', () => {
+    const plan = {
+      version: 1,
+      router: 'efficient',
+      engineIdentity: 'engine',
+      revision: 1,
+      repetitions: 1,
+      caseIds: ['case-a'],
+      pairs: [],
+      counts: Object.fromEntries(
+        Object.keys(PaidBenchmarkQuoteCountsSchema.shape).map(key => [key, 0])
+      ),
+      estimateMicrodollars: 0,
+      maximumMicrodollars: 0,
+      aliases: [{ model: 'vendor/alpha', target: 'vendor/beta' }],
+      projectId: 'project',
+    };
+    expect(PaidBenchmarkPlanSchema.safeParse(plan).success).toBe(true);
+    expect(
+      PaidBenchmarkPlanSchema.safeParse({
+        ...plan,
+        aliases: [{ model: '', target: 'vendor/beta' }],
+      }).success
+    ).toBe(false);
+    expect(
+      PaidBenchmarkPlanSchema.safeParse({
+        ...plan,
+        aliases: [{ model: 'vendor/alpha', target: '' }],
       }).success
     ).toBe(false);
   });

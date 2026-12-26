@@ -18,6 +18,45 @@ def load_router_panel():
     return module
 
 
+def load_canonical_records(driver, out, manifest):
+    census = driver.census
+    expected_hashes = census.implementation_hashes()
+    expected_candidates = census.study.digest(manifest)
+    records = {}
+    for family in manifest["families"]:
+        for task_id in family["instance_ids"]:
+            path = Path(out) / "readiness-tasks" / f"{task_id}.json"
+            if not path.exists():
+                continue
+            record = census.study.load(path)
+            if not isinstance(record, dict) or record.get("candidates_sha256") != expected_candidates or record.get("implementation_hashes") != expected_hashes:
+                raise RuntimeError(f"Interrupted readiness record has mismatched provenance: {task_id}")
+            if not isinstance(record.get("ready"), bool):
+                raise RuntimeError(f"Readiness record has no terminal decision: {task_id}")
+            records[task_id] = record
+    return records
+
+
+def family_decided(family, records):
+    task_ids = family["instance_ids"]
+    return any(records.get(task_id, {}).get("ready") is True for task_id in task_ids) or all(task_id in records for task_id in task_ids)
+
+
+def selection_manifest(manifest, records, failed_families):
+    if not failed_families:
+        return manifest
+    families = []
+    for index, family in enumerate(manifest["families"]):
+        if index in failed_families:
+            task_ids = [task_id for task_id in family["instance_ids"] if task_id in records]
+            if not task_ids:
+                continue
+            families.append({**family, "instance_ids": task_ids})
+        else:
+            families.append(family)
+    return {**manifest, "families": families}
+
+
 def check_family(arguments):
     driver_dir, out, cache, instance_ids = arguments
     panel = load_router_panel()
@@ -55,17 +94,21 @@ def main():
     cfg = panel.load_config(driver, out, spec_path)
     manifest = panel.check_candidates(driver, out, spec_path)
     families = manifest["families"]
-    records = {}
-    ready_families = set()
     context = multiprocessing.get_context("spawn")
     with context.Pool(args.workers, maxtasksperchild=1) as pool:
-        pending, launched = {}, 0
+        pending, next_family, launched = {}, 0, 0
+        failed_families = set()
         while True:
-            if driver.census.select_ready(manifest, records, cfg)["complete"]:
+            records = load_canonical_records(driver, out, manifest)
+            if driver.census.select_ready(selection_manifest(manifest, records, failed_families), records, cfg)["complete"]:
                 break
-            while launched < len(families) and len(pending) < args.workers:
-                family = families[launched]
-                pending[launched] = pool.apply_async(check_family, ((args.driver_dir, str(out), args.github_cache, family["instance_ids"]),))
+            while next_family < len(families) and len(pending) < args.workers:
+                index = next_family
+                next_family += 1
+                family = families[index]
+                if family_decided(family, records):
+                    continue
+                pending[index] = pool.apply_async(check_family, ((args.driver_dir, str(out), args.github_cache, family["instance_ids"]),))
                 launched += 1
             if not pending:
                 break
@@ -74,19 +117,29 @@ def main():
                 next(iter(pending.values())).wait(5)
                 continue
             try:
-                results = pending.pop(done).get()
+                pending.pop(done).get()
             except Exception as error:
-                for task_id in families[done]["instance_ids"]:
-                    records[task_id] = {"ready": False}
+                failed_families.add(done)
                 print(json.dumps({"family": families[done]["repo"], "index": done, "error": f"{type(error).__name__}: {error}"}), flush=True)
                 continue
-            for task_id, ready in results:
-                records[task_id] = {"ready": ready}
-            if any(ready for _, ready in results):
-                ready_families.add(done)
+            records = load_canonical_records(driver, out, manifest)
+            results = []
+            for task_id in families[done]["instance_ids"]:
+                if task_id not in records:
+                    continue
+                results.append((task_id, records[task_id]["ready"]))
+                if records[task_id]["ready"]:
+                    break
             print(json.dumps({"family": families[done]["repo"], "index": done, "results": results}), flush=True)
-        for result in pending.values():
+        for index, result in pending.items():
             result.wait()
+            try:
+                result.get()
+            except Exception as error:
+                failed_families.add(index)
+                print(json.dumps({"family": families[index]["repo"], "index": index, "error": f"{type(error).__name__}: {error}"}), flush=True)
+        records = load_canonical_records(driver, out, manifest)
+    ready_families = [index for index, family in enumerate(families) if any(records.get(task_id, {}).get("ready") is True for task_id in family["instance_ids"])]
     print(json.dumps({"launched": launched, "ready_families": len(ready_families)}))
 
 

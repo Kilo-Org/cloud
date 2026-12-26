@@ -5068,7 +5068,8 @@
       "unassignedMember": "No asignado",
       "page": "Página {{page}} · Hasta 100 filas",
       "previous": "Anterior",
-      "next": "Siguiente"
+      "next": "Siguiente",
+      "selectOneOrg": "Selecciona una organización para inspeccionar sus cargos por cómputo."
     },
     "filters": {
       "title": "Filtrar uso",
@@ -5107,6 +5108,15 @@
       "csvCost": "Coste (USD)",
       "rowSummary": "{{requests}} solicitudes · {{tokens}}",
       "emptyTitle": "Sin datos de uso"
+    },
+    "scope": {
+      "title": "Ámbito",
+      "allUsage": "Todo el uso",
+      "myUsage": "Mi uso",
+      "allOrganizations": "Todas las organizaciones",
+      "myUsageNotice": "Estás viendo Mi uso en {{organization}}.",
+      "thisOrganization": "esta organización",
+      "viewOrgWide": "Ver el uso de toda la organización"
     }
   },
   "integrations": {

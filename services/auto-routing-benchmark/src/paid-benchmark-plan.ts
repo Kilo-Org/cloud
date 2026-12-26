@@ -31,6 +31,9 @@ import {
   type BenchmarkPair,
   type CandidatePricing,
   type CustomRouterBenchmarkContext,
+  type PaidBenchmarkQuoteCounts,
+  PaidBenchmarkQuoteAliasSchema,
+  PaidBenchmarkQuoteCountsSchema,
 } from '@kilocode/auto-routing-contracts';
 import * as z from 'zod';
 import { getBenchmarkConfig } from './config';
@@ -76,7 +79,7 @@ export const ASSUMED_OUTPUT_TOKENS = 512;
 export const ASSUMED_TOOL_OUTPUT_TOKENS = 2_048;
 const CHARS_PER_TOKEN = 4;
 
-export type PaidPlanCaseClass = 'reused' | 'covered' | 'shared' | 'exclusive';
+export type PaidPlanCaseClass = keyof PaidBenchmarkQuoteCounts;
 
 export type PaidPlanPair = {
   model: string;
@@ -134,15 +137,15 @@ export const PaidBenchmarkPlanSchema = z.object({
   repetitions: z.int().positive(),
   caseIds: z.array(z.string().min(1)),
   pairs: z.array(PlanPairSchema),
-  counts: z.object({
-    reused: z.int().nonnegative(),
-    covered: z.int().nonnegative(),
-    shared: z.int().nonnegative(),
-    exclusive: z.int().nonnegative(),
-  }),
+  counts: PaidBenchmarkQuoteCountsSchema,
   estimateMicrodollars: z.int().nonnegative(),
   maximumMicrodollars: z.int().nonnegative(),
-  aliases: z.array(z.object({ model: z.string().min(1), target: z.string().min(1) })),
+  aliases: z.array(
+    PaidBenchmarkQuoteAliasSchema.extend({
+      model: z.string().min(1),
+      target: z.string().min(1),
+    })
+  ),
   projectId: z.string().min(1).max(256),
 });
 

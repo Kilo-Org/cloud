@@ -245,20 +245,24 @@ export function useAgentProfileInstructions(profileId: string, organizationId?: 
 
 /**
  * A single profile's agents. Both the profile-editor Agents screen and the role
- * picker's custom modes read this one hook; the picker scopes it with `enabled`
- * until the profile's ownership lookup resolves.
+ * picker's custom modes read this one hook. In an organization context the
+ * picker can pass `includePersonal: true` so the server also resolves a
+ * personal profile referenced from that context, without changing the query
+ * key used by callers that stay within one owner.
  */
 export function useAgentProfileAgents(
   profileId: string,
   organizationId: string | undefined,
-  enabled = true
+  options: { enabled?: boolean; includePersonal?: boolean } = {}
 ) {
   const trpc = useTRPC();
+  const enabled = options.enabled ?? true;
+  const includePersonal = options.includePersonal ?? false;
+  const input = includePersonal
+    ? { profileId, organizationId, includePersonal: true }
+    : { profileId, organizationId };
   return useQuery({
-    ...trpc.agentProfiles.agents.queryOptions(
-      { profileId, organizationId },
-      { enabled: enabled && Boolean(profileId) }
-    ),
+    ...trpc.agentProfiles.agents.queryOptions(input, { enabled: enabled && Boolean(profileId) }),
     ...PROFILE_READ_OPTIONS,
   });
 }

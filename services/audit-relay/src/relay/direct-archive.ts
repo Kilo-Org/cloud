@@ -2,7 +2,7 @@ import { AckConflictError, noteAxiomAcked } from '../dos/RegistryDO';
 import type { AuditBatch } from '@kilocode/sts-contracts';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import type { Env } from '../env';
-import { secretsFor } from '../secrets';
+import { AUDIT_RELAY_SECRET_NAMES, secretsFor } from '../secrets';
 import { archiveStreamPrefix, gzipText, putImmutable, type ArchiveBucket } from './archive';
 import { ingestAuditEvents, type AxiomIngestResult } from './axiom';
 import { canonicalJson } from './canonical';
@@ -196,7 +196,7 @@ export async function deliverBatch(
 export async function deliverAxiom(env: Env, batch: AuditBatch): Promise<void> {
   let token: string;
   try {
-    token = await secretsFor(env).get('AUDIT_RELAY_AXIOM_TOKEN');
+    token = await secretsFor(env).get(AUDIT_RELAY_SECRET_NAMES.axiomToken);
   } catch (error) {
     throw new AxiomDeliveryError('secrets', errorName(error));
   }

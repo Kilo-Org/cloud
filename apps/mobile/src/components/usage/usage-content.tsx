@@ -37,6 +37,7 @@ import {
   addUsageFilter,
   clearUsageFilters,
   clearUsageUserFilters,
+  dimensionsForScope,
   EMPTY_USAGE_FILTERS,
   hasActiveUsageFilters,
   removeUsageFilter,
@@ -153,10 +154,9 @@ export function UsageContent({
     setFiltersScopeKey(scopeKey);
     setFilters(current => clearUsageUserFilters(current));
   }
+  const allowsUserFilters = dimensionsForScope(scope).includes('user');
   const activeFilters =
-    scopeChanged || scope.kind !== 'organization' || !scope.orgWide
-      ? clearUsageUserFilters(filters)
-      : filters;
+    scopeChanged || !allowsUserFilters ? clearUsageUserFilters(filters) : filters;
   const usage = useUsageAnalytics(scope, range, metric, activeFilters, view === 'usage');
   const hasFilters = hasActiveUsageFilters(activeFilters);
   const clearAllFilters = () => {
@@ -202,6 +202,14 @@ export function UsageContent({
   const retryAll = () => {
     usage.refetch();
   };
+  const computeContent =
+    scope.kind === 'all-organizations' ? (
+      <Card>
+        <Text variant="muted">{t('usage.compute.selectOneOrg')}</Text>
+      </Card>
+    ) : (
+      <ComputeChargesSection scope={scope} range={range} />
+    );
 
   return (
     <View className="gap-6">
@@ -219,9 +227,6 @@ export function UsageContent({
           onChange={setRange}
           accessibilityLabel={t('usage.rangePicker')}
         />
-        {scope.kind === 'organization' && !scope.orgWide && (
-          <Text variant="caption">{t('usage.orgSelfNotice')}</Text>
-        )}
         {view === 'usage' && showHistoryNotice && (
           <Text variant="caption">
             {usage.coverageStart === null
@@ -234,7 +239,7 @@ export function UsageContent({
       </View>
 
       {view === 'compute' ? (
-        <ComputeChargesSection scope={scope} range={range} />
+        computeContent
       ) : (
         <>
           <UsageFiltersBar

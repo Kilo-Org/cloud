@@ -197,7 +197,7 @@ function TableProbe({
 }: {
   scope: ProbeScope;
   range: '7d' | '30d' | '90d';
-  groupBy: 'none' | 'model' | ['feature' | 'model'];
+  groupBy: 'none' | 'user' | 'model' | ['feature' | 'model'];
   filters?: UsageFilters;
   holder: { current: unknown };
 }) {
@@ -713,6 +713,88 @@ describe('useUsageFilterSuggestions', () => {
     expect(input?.excludedModels).toBeUndefined();
     expect(input?.features).toBeUndefined();
     expect(input?.excludedFeatures).toBeUndefined();
+  });
+});
+
+describe('useUsageAnalytics scope inputs', () => {
+  it('sends a personal-context organization membership as include-orgs self', async () => {
+    probeScope.current = {
+      kind: 'personal',
+      includeOrgs: true,
+      organizationId: 'org-9',
+    };
+    await mountProbe();
+
+    expect(state.inputs.dashboard[0]).toMatchObject({
+      organizationId: 'org-9',
+      personalScope: 'include-orgs',
+      viewAs: 'self',
+    });
+    expect(state.coverage.inputs).toEqual([{ organizationId: 'org-9' }]);
+  });
+
+  it('sends personal all-usage without an organization id', async () => {
+    probeScope.current = { kind: 'personal', includeOrgs: true };
+    await mountProbe();
+
+    expect(state.inputs.dashboard[0]).toMatchObject({
+      personalScope: 'include-orgs',
+      viewAs: 'self',
+    });
+    expect(state.inputs.dashboard[0]).not.toHaveProperty('organizationId');
+    expect(state.coverage.inputs).toEqual([undefined]);
+  });
+
+  it('sends all-organizations ids and org-wide view across each analytics query', async () => {
+    const organizationIds = ['org-1', 'org-child-1'];
+    probeScope.current = { kind: 'all-organizations', organizationIds };
+    await mountProbe();
+
+    expect(state.inputs.dashboard[0]).toMatchObject({
+      organizationIds,
+      personalScope: 'include-orgs',
+      viewAs: 'org-wide',
+    });
+    expect(state.inputs.dashboard[0]).not.toHaveProperty('organizationId');
+    expect(state.coverage.inputs).toEqual([{ organizationIds }]);
+
+    const holder = { current: undefined as unknown };
+    const table = await renderWithProviders(
+      createElement(TableProbe, {
+        scope: { kind: 'all-organizations', organizationIds },
+        range: '7d',
+        groupBy: 'user',
+        holder,
+      })
+    );
+    mountedRenderers.push({ unmount: table.unmount });
+    await settle();
+    expect(state.inputs.table.at(-1)).toMatchObject({
+      organizationIds,
+      personalScope: 'include-orgs',
+      viewAs: 'org-wide',
+      groupBy: ['user'],
+    });
+    expect(state.inputs.table.at(-1)).not.toHaveProperty('organizationId');
+
+    const suggestionHolder = {
+      current: undefined as ReturnType<typeof useUsageFilterSuggestions> | undefined,
+    };
+    const suggestions = await renderWithProviders(
+      createElement(SuggestionProbe, {
+        dimension: 'model',
+        enabled: true,
+        holder: suggestionHolder,
+      })
+    );
+    mountedRenderers.push({ unmount: suggestions.unmount });
+    await settle();
+    expect(state.inputs.models.at(-1)).toMatchObject({
+      organizationIds,
+      personalScope: 'include-orgs',
+      viewAs: 'org-wide',
+    });
+    expect(state.inputs.models.at(-1)).not.toHaveProperty('organizationId');
   });
 });
 

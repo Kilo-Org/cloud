@@ -4974,7 +4974,8 @@
       "unassignedMember": "Kohdistamaton",
       "page": "Sivu {{page}} · enintään 100 riviä",
       "previous": "Edellinen",
-      "next": "Seuraava"
+      "next": "Seuraava",
+      "selectOneOrg": "Valitse yksi organisaatio tarkastellaksesi sen laskentakuluja."
     },
     "filters": {
       "title": "Suodata käyttöä",
@@ -5013,6 +5014,15 @@
       "csvCost": "Kustannus (USD)",
       "rowSummary": "{{requests}} pyyntöä · {{tokens}}",
       "emptyTitle": "Ei käyttötietoja"
+    },
+    "scope": {
+      "title": "Laajuus",
+      "allUsage": "Kaikki käyttö",
+      "myUsage": "Oma käyttö",
+      "allOrganizations": "Kaikki organisaatiot",
+      "myUsageNotice": "Katselet omaa käyttöäsi organisaatiossa {{organization}}.",
+      "thisOrganization": "tämä organisaatio",
+      "viewOrgWide": "Näytä koko organisaation käyttö"
     }
   },
   "integrations": {

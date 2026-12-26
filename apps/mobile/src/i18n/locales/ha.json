@@ -4974,7 +4974,8 @@
       "unassignedMember": "Ba a sanya ba",
       "page": "Shafi {{page}} · Har zuwa layuka 100",
       "previous": "Baya",
-      "next": "Gaba"
+      "next": "Gaba",
+      "selectOneOrg": "Zaɓi ƙungiya ɗaya don duba cajin lissafin kwamfuta na ƙungiyar."
     },
     "filters": {
       "title": "Tace amfani",
@@ -5013,6 +5014,15 @@
       "csvCost": "Kuɗi (USD)",
       "rowSummary": "{{requests}} buƙatu · {{tokens}}",
       "emptyTitle": "Babu bayanan amfani"
+    },
+    "scope": {
+      "title": "Iyaka",
+      "allUsage": "Duk amfani",
+      "myUsage": "Amfanina",
+      "allOrganizations": "Duk ƙungiyoyi",
+      "myUsageNotice": "Kuna ganin Amfanina a {{organization}}.",
+      "thisOrganization": "wannan ƙungiyar",
+      "viewOrgWide": "Duba amfanin ƙungiya gaba ɗaya"
     }
   },
   "integrations": {

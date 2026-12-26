@@ -349,10 +349,15 @@ function DrawerLayer({
         if (focusable.length === 0) return;
         const first = focusable[0];
         const last = focusable[focusable.length - 1];
-        if (event.shiftKey && document.activeElement === first) {
+        const activeElement = document.activeElement;
+        const focusIsInsideFocusable = focusable.includes(activeElement as HTMLElement);
+        if (event.shiftKey && (document.activeElement === first || !focusIsInsideFocusable)) {
           event.preventDefault();
           last.focus();
-        } else if (!event.shiftKey && document.activeElement === last) {
+        } else if (
+          !event.shiftKey &&
+          (document.activeElement === last || !focusIsInsideFocusable)
+        ) {
           event.preventDefault();
           first.focus();
         }

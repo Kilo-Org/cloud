@@ -17,9 +17,8 @@
 //
 // Outputs are plain data — no React, no React Native, no lowlight —
 // so this module is testable in plain Node and reusable by any future
-// non-mobile surface (web, CLI, etc.).
-
-import { i18n } from '@/i18n';
+// non-mobile surface (web, CLI, etc.). Localized accessibility copy lives
+// in `parse-patch-accessibility.ts`.
 
 export type DiffLineType = 'context' | 'add' | 'del';
 
@@ -35,20 +34,6 @@ export type DiffLineType = 'context' | 'add' | 'del';
  *                     change here" without cheapening the diff)
  */
 type DiffLineMarker = '+' | '-' | '·';
-
-/**
- * The status word for a diff line. Used in accessibility labels and any
- * future surface that needs to describe the line type in prose.
- */
-export function diffLineStatusWord(type: DiffLineType): string {
-  if (type === 'add') {
-    return i18n.t('common.added');
-  }
-  if (type === 'del') {
-    return i18n.t('common.deleted');
-  }
-  return i18n.t('prReview.diff.statusContext');
-}
 
 /**
  * The single-character gutter glyph for a diff line. Pure: depends only
@@ -93,29 +78,6 @@ export type ParsedDiffLine = {
  */
 export function diffLineNumber(line: ParsedDiffLine): number | undefined {
   return line.type === 'del' ? line.oldLine : (line.newLine ?? line.oldLine);
-}
-
-/**
- * Build a screen-reader label for a diff line. Always includes BOTH the
- * status word ("Added" / "Deleted" / "Context") AND the line text — the
- * status word is the non-color signal, the line text is what the line
- * actually contains.
- *
- * The line number is included when known (helps orient the listener in
- * a long diff) but is omitted for synthetic lines without a number.
- *
- * Empty / whitespace-only text is rendered as `(empty)` so the listener
- * hears a meaningful token instead of a silent label.
- */
-export function buildDiffLineAccessibilityLabel(line: ParsedDiffLine): string {
-  const status = diffLineStatusWord(line.type);
-  const lineNumber = diffLineNumber(line);
-  const trimmed = line.text.trim();
-  const text = trimmed === '' ? i18n.t('prReview.diff.emptyLine') : line.text;
-  if (lineNumber === undefined) {
-    return i18n.t('prReview.diff.lineLabelNoNumber', { status, text });
-  }
-  return i18n.t('prReview.diff.lineLabel', { status, line: lineNumber, text });
 }
 
 export type ParsedHunk = {

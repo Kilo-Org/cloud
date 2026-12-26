@@ -48,8 +48,8 @@ import {
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { highlightLine, type HighlightToken } from '@/lib/pr-review/diff/highlight';
 import { hitSlopForRow } from '@/lib/pr-review/diff/diff-target';
+import { buildDiffLineAccessibilityLabel } from '@/lib/pr-review/diff/parse-patch-accessibility';
 import {
-  buildDiffLineAccessibilityLabel,
   diffLineMarker,
   diffLineNumber,
   type ParsedDiffLine,

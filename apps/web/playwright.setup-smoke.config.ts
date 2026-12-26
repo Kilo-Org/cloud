@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { defineConfig, devices } from '@playwright/test';
 import { parse } from 'dotenv';
+import { resolveAppUrl } from '@kilocode/web-shared/lib/constants';
 
 /** The files `scripts/dev.sh` reads the app origin from, in its order. */
 const APP_URL_OVERRIDE_FILES = [
@@ -10,16 +11,6 @@ const APP_URL_OVERRIDE_FILES = [
   '../../.env.development.local',
   '../../.env.local',
 ];
-
-/** The origin `APP_URL_OVERRIDE` names, normalised the way `resolveAppUrl` does. */
-function appUrlOrigin(raw: string | undefined): string | undefined {
-  if (!raw) return undefined;
-  try {
-    return new URL(raw).origin;
-  } catch {
-    return undefined;
-  }
-}
 
 /**
  * The `APP_URL_OVERRIDE` the dev stack for this worktree runs with.
@@ -53,7 +44,8 @@ function appUrlOverrideFor(
  * The base URL that drives the dev stack the smoke test runs against.
  *
  * The dev stack serves the origin its own env names: `resolveAppUrl` builds
- * every absolute auth redirect from APP_URL_OVERRIDE (`src/lib/constants`),
+ * every absolute auth redirect from APP_URL_OVERRIDE
+ * (`@kilocode/web-shared/lib/constants`),
  * and a worktree's .env.local points that at a LAN IP for phone testing or at
  * 127.0.0.1 for the device harness. A NextAuth session cookie is host-scoped,
  * so browsing localhost while the server redirects to that other origin drops
@@ -66,12 +58,20 @@ export function resolveBaseUrl(
   dir: string,
   env: Record<string, string | undefined> = process.env
 ): string {
-  const port = env.PORT ? Number(env.PORT) : 3000;
-  return (
-    env.PLAYWRIGHT_BASE_URL ??
-    appUrlOrigin(appUrlOverrideFor(dir, env)) ??
-    `http://localhost:${port}`
-  );
+  if (env.PLAYWRIGHT_BASE_URL !== undefined) return env.PLAYWRIGHT_BASE_URL;
+  const appUrlOverride = appUrlOverrideFor(dir, env);
+  if (appUrlOverride) {
+    try {
+      return resolveAppUrl({
+        appUrlOverride,
+        nodeEnv: 'development',
+        port: env.PORT,
+      });
+    } catch {
+      // Unparseable overrides fall back to the local dev origin.
+    }
+  }
+  return resolveAppUrl({ nodeEnv: 'development', port: env.PORT });
 }
 
 const baseURL = resolveBaseUrl(__dirname);

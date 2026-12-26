@@ -1,8 +1,17 @@
 import { describe, expect, it } from '@jest/globals';
-import { formatComputeDuration, formatComputeRunTime } from './compute-runs';
+import { computeInstanceLabel, formatComputeDuration, formatComputeRunTime } from './compute-runs';
 
 const now = new Date('2026-11-12T18:00:00.000Z');
 const normalize = (text: string) => text.replace(/[\u2009\u202f]/g, ' ');
+
+describe('computeInstanceLabel', () => {
+  it.each([
+    ['standard-3', 'Medium'],
+    ['standard-4', 'Large'],
+  ] as const)('shares the sandbox descriptor label for %s', (instance, label) => {
+    expect(computeInstanceLabel(instance)).toBe(label);
+  });
+});
 
 describe('formatComputeDuration', () => {
   it.each([

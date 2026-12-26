@@ -2,17 +2,16 @@ import {
   type SandboxDestination,
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
-import {
-  CLOUD_AGENT_SANDBOX_DIND_SERVICE,
-  CLOUD_AGENT_SANDBOX_SERVICE,
-  CLOUD_AGENT_SANDBOX_SMALL_SERVICE,
-  usageServiceForSandboxClass,
-} from '@kilocode/worker-utils/cloud-agent-compute';
 import { AWS_EC2_INSTANCE_CAPACITY } from '@kilocode/worker-utils/aws-ec2';
 import {
   containerCapacityForService,
   formatContainerCapacity,
 } from '@/lib/cloudflare/container-capacity';
+import {
+  RETIRED_DESTINATION_LABELS,
+  sandboxDescriptorForDestination,
+  type RetiredDestinationInstance,
+} from './sandbox-descriptor';
 
 const providerLabels: Record<SandboxDestination['provider']['id'], string> = {
   cloudflare: 'Cloudflare',
@@ -21,29 +20,7 @@ const providerLabels: Record<SandboxDestination['provider']['id'], string> = {
   'aws-ec2': 'AWS EC2',
 };
 
-const cloudflareServices: Partial<Record<SandboxDestination['instanceType'], string>> = {
-  single: CLOUD_AGENT_SANDBOX_SMALL_SERVICE,
-  shared: CLOUD_AGENT_SANDBOX_SERVICE,
-  'isolated-standard': CLOUD_AGENT_SANDBOX_SERVICE,
-  devcontainer: CLOUD_AGENT_SANDBOX_DIND_SERVICE,
-  'standard-3': usageServiceForSandboxClass('SandboxContainersStandard3'),
-  'standard-4': usageServiceForSandboxClass('SandboxContainersStandard4'),
-};
-
-type InstanceType = SandboxDestination['instanceType'];
 type AwsInstanceType = keyof typeof AWS_EC2_INSTANCE_CAPACITY;
-
-const instanceLabels: Record<Exclude<InstanceType, AwsInstanceType>, string> = {
-  single: 'Small',
-  shared: 'Large · Shared',
-  'isolated-standard': 'Large',
-  'standard-3': 'Medium',
-  'standard-4': 'Large',
-  devcontainer: 'Retired devcontainer',
-  small: 'Small',
-  large: 'Medium',
-  default: 'Provider default',
-};
 
 export function formatSandboxProvider(provider: SandboxDestination['provider']): string {
   const account = provider.account === 'byoc' ? 'BYOC' : 'Kilo';
@@ -63,10 +40,14 @@ function getSandboxInstanceLabels(destination: SandboxDestination): {
   tier?: string;
 } {
   const awsCapacity = AWS_EC2_INSTANCE_CAPACITY[destination.instanceType as AwsInstanceType];
+  const descriptor = sandboxDescriptorForDestination(destination);
+  const destinationLabel = descriptor
+    ? descriptor.label
+    : RETIRED_DESTINATION_LABELS[destination.instanceType as RetiredDestinationInstance];
   const name = awsCapacity
     ? `${awsCapacity.vcpus} vCPU · ${awsCapacity.memoryGib} GiB`
-    : instanceLabels[destination.instanceType as Exclude<InstanceType, AwsInstanceType>];
-  const service = cloudflareServices[destination.instanceType];
+    : destinationLabel;
+  const service = descriptor?.service;
   const containerCapacity = service ? containerCapacityForService(service) : null;
   const capacity = containerCapacity ? formatContainerCapacity(containerCapacity) : null;
   return capacity ? { capacity, tier: name } : { capacity: name };

@@ -163,6 +163,10 @@ describe('admin.readProxy router', () => {
     expect(mockList).toHaveBeenLastCalledWith(context, {});
     await caller.admin.readProxy.listTokens({ service: 'axiom' });
     expect(mockList).toHaveBeenLastCalledWith(context, { service: 'axiom' });
+    await expect(caller.admin.readProxy.listTokens({ limit: 5 } as never)).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    expect(mockList).toHaveBeenCalledTimes(2);
 
     await expect(
       caller.admin.readProxy.mintToken({ service: 'unknown' as 'db', name: 'Unknown', ttlDays: 7 })
@@ -175,5 +179,59 @@ describe('admin.readProxy router', () => {
     expect(mockRevoke).toHaveBeenLastCalledWith(context, { tokenId, service: 'r2' });
     await caller.admin.readProxy.revokeToken({ tokenId });
     expect(mockRevoke).toHaveBeenLastCalledWith(context, { tokenId });
+    await expect(
+      caller.admin.readProxy.revokeToken({ tokenId, extra: true } as never)
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(mockRevoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('accepts canonical revocation reasons, defaults to permission_revoked, and rejects unknown reasons', async () => {
+    const superadmin = await createUser({ is_admin: true, is_super_admin: true });
+    const target = await createUser({ internal_read_proxy_generation: 3 });
+    const caller = await createSessionCallerForUser(superadmin.id);
+    mockDeliver.mockResolvedValue('delivered');
+
+    const canonicalReasons = [
+      'admin_demoted',
+      'permission_revoked',
+      'account_deleted',
+      'account_blocked',
+    ] as const;
+    for (const [index, reason] of canonicalReasons.entries()) {
+      const expectedGeneration = index + 4;
+      await expect(
+        caller.admin.readProxy.revokeAllForUser({
+          targetUserId: target.id,
+          reason,
+        })
+      ).resolves.toMatchObject({ targetGeneration: expectedGeneration, delivered: true });
+      expect(mockDeliver).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          user_id: target.id,
+          target_generation: expectedGeneration,
+          reason,
+        }),
+        expect.any(Object)
+      );
+    }
+
+    await expect(
+      caller.admin.readProxy.revokeAllForUser({ targetUserId: target.id })
+    ).resolves.toMatchObject({ targetGeneration: 8, delivered: true });
+    expect(mockDeliver).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        user_id: target.id,
+        target_generation: 8,
+        reason: 'permission_revoked',
+      }),
+      expect.any(Object)
+    );
+
+    await expect(
+      caller.admin.readProxy.revokeAllForUser({
+        targetUserId: target.id,
+        reason: 'unknown' as unknown as 'permission_revoked',
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 });

@@ -1,9 +1,9 @@
 import { createElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { act, TestRenderer } from '../../../../test/renderer';
-import { AGENTS_SESSIONS_INDEX_HREF } from '../../../agents-sessions-route';
-import { useSessionHeaderBack } from '../../back-to-agents-sessions';
+import { act, TestRenderer } from '@/test/renderer';
+import { AGENTS_SESSIONS_INDEX_HREF } from '@/lib/agents-sessions-route';
+import { useSessionHeaderBack } from './back-to-agents-sessions';
 
 const routerState = vi.hoisted(() => ({
   canGoBack: false,

@@ -1,5 +1,5 @@
 import { TRPCError } from '@trpc/server';
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import * as z from 'zod';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -94,10 +94,10 @@ type ExportRow = {
   current_outbox_available_at: string | null;
   current_outbox_attempt_count: number | null;
   current_outbox_sent_at: string | null;
-  has_other_usable_export: boolean;
 };
 
 type DetailRow = ExportRow & {
+  has_other_usable_export: boolean;
   part_count: number | string;
   checkpoint_size_bytes: number | string;
   first_part_number: number | null;
@@ -321,59 +321,49 @@ function serialize(row: ExportRow, asOf: string) {
 
 const healthSql = buildExportHealthSql(sql`now()`);
 
-function listConditions(input: z.infer<typeof ListInputSchema>) {
-  const conditions = [];
+const canonicalUuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+export function listConditions(input: z.infer<typeof ListInputSchema>) {
+  const conditions: SQL[] = [];
   if (input.health === 'needs_attention') conditions.push(healthSql.needsAttention);
   if (input.health === 'active') conditions.push(sql`e.status IN (${activeStatusesSql})`);
   if (input.health === 'terminal') conditions.push(sql`e.status IN ('ready', 'failed', 'expired')`);
   if (input.status) conditions.push(sql`e.status = ${input.status}`);
   if (input.emailStatus) conditions.push(sql`e.email_status = ${input.emailStatus}`);
   if (input.search) {
-    conditions.push(sql`(
-      e.id::text = ${input.search}
-      OR e.kilo_user_id = ${input.search}
-      OR lower(u.google_user_email) = lower(${input.search})
-    )`);
+    const search = input.search;
+    if (canonicalUuidPattern.test(search)) {
+      conditions.push(sql`(e.id = ${search}::uuid OR e.kilo_user_id = ${search})`);
+    } else if (search.includes('@')) {
+      conditions.push(
+        sql`e.kilo_user_id = ANY(ARRAY(SELECT id FROM kilocode_users WHERE lower(google_user_email) = lower(${search})) || ARRAY[${search}]::text[])`
+      );
+    } else {
+      conditions.push(sql`e.kilo_user_id = ${search}`);
+    }
   }
   return conditions.length === 0 ? sql`` : sql`WHERE ${sql.join(conditions, sql` AND `)}`;
 }
 
-// Keep this fragment clause-free; list and detail append their own WHERE/ORDER/LIMIT clauses.
-const baseSelect = sql`
-  SELECT
-    e.id, e.kilo_user_id, u.google_user_email AS user_email,
-    u.google_user_name AS user_name, e.subject_type, e.organization_id,
-    org.name AS organization_name, e.status, e.schema_version, e.snapshot_at,
-    e.current_source, e.source_cursor IS NOT NULL AS has_source_cursor,
-    EXISTS (
-      SELECT 1 FROM user_data_export_parts persisted_parts WHERE persisted_parts.export_id = e.id
-    ) AS has_persisted_parts,
-    e.multipart_upload_id IS NOT NULL AS has_multipart_upload,
-    e.lease_token IS NOT NULL AS has_worker_lease,
-    e.next_part_number, e.dispatch_generation, e.attempt_count,
-    e.row_count::text AS row_count, e.size_bytes::text AS size_bytes,
-    e.lease_expires_at, e.failure_code, e.last_error_redacted,
-    e.requested_at, e.started_at, e.completed_at, e.expires_at, e.created_at, e.updated_at,
-    e.email_status, e.email_attempt_count, e.email_lease_expires_at, e.email_sent_at,
-    e.r2_object_key IS NOT NULL AS has_r2_object,
-    EXISTS (
-      SELECT 1 FROM user_data_exports other
-      WHERE other.id <> e.id
-        AND other.subject_type = e.subject_type
-        AND (
-          (e.subject_type = 'user' AND other.kilo_user_id = e.kilo_user_id)
-          OR (
-            e.subject_type = 'organization'
-            AND other.organization_id = e.organization_id
-          )
-        )
-        AND (
-          other.status IN (${activeStatusesSql})
-          OR (other.status = 'ready' AND other.expires_at > now())
-        )
-    ) AS has_other_usable_export,
-    o.id AS current_outbox_id, o.available_at AS current_outbox_available_at,
-    o.attempt_count AS current_outbox_attempt_count, o.sent_at AS current_outbox_sent_at
+// Keep these fragments clause-free; callers append their own SELECT and WHERE/ORDER/LIMIT clauses.
+const baseSelectColumns = sql`
+  e.id, e.kilo_user_id, u.google_user_email AS user_email,
+  u.google_user_name AS user_name, e.subject_type, e.organization_id,
+  org.name AS organization_name, e.status, e.schema_version, e.snapshot_at,
+  e.current_source, e.source_cursor IS NOT NULL AS has_source_cursor,
+  e.multipart_upload_id IS NOT NULL AS has_multipart_upload,
+  e.lease_token IS NOT NULL AS has_worker_lease,
+  e.next_part_number, e.dispatch_generation, e.attempt_count,
+  e.row_count::text AS row_count, e.size_bytes::text AS size_bytes,
+  e.lease_expires_at, e.failure_code, e.last_error_redacted,
+  e.requested_at, e.started_at, e.completed_at, e.expires_at, e.created_at, e.updated_at,
+  e.email_status, e.email_attempt_count, e.email_lease_expires_at, e.email_sent_at,
+  e.r2_object_key IS NOT NULL AS has_r2_object,
+  o.id AS current_outbox_id, o.available_at AS current_outbox_available_at,
+  o.attempt_count AS current_outbox_attempt_count, o.sent_at AS current_outbox_sent_at
+`;
+
+const baseFrom = sql`
   FROM user_data_exports e
   INNER JOIN kilocode_users u ON u.id = e.kilo_user_id
   LEFT JOIN organizations org ON org.id = e.organization_id
@@ -439,16 +429,21 @@ export const adminUserDataExportsRouter = createTRPCRouter({
 
   list: adminProcedure.input(ListInputSchema).query(async ({ input }) => {
     const where = listConditions(input);
+    const needsAttention = input.health === 'needs_attention';
+    const countJoins = needsAttention
+      ? sql`
+          LEFT JOIN user_data_export_outbox o
+            ON o.export_id = e.id
+            AND o.generation = e.dispatch_generation
+            AND o.operation = ${sql.raw(`'${EXPORT_MESSAGE_OPERATION}'`)}
+        `
+      : sql``;
     const [asOfResult, totalResult] = await Promise.all([
       readDb.execute<{ as_of: string }>(sql`SELECT now() AS as_of`),
       readDb.execute<{ total: number | string }>(sql`
         SELECT count(*)::text AS total
         FROM user_data_exports e
-        INNER JOIN kilocode_users u ON u.id = e.kilo_user_id
-        LEFT JOIN user_data_export_outbox o
-          ON o.export_id = e.id
-          AND o.generation = e.dispatch_generation
-          AND o.operation = ${sql.raw(`'${EXPORT_MESSAGE_OPERATION}'`)}
+        ${countJoins}
         ${where}
       `),
     ]);
@@ -458,10 +453,19 @@ export const adminUserDataExportsRouter = createTRPCRouter({
     const page = totalPages === 0 || input.page > totalPages ? 1 : input.page;
     const offset = (page - 1) * input.limit;
     const rowsResult = await readDb.execute<ExportRow>(sql`
-      ${baseSelect}
-      ${where}
-      ORDER BY e.created_at DESC, e.id DESC
-      LIMIT ${input.limit} OFFSET ${offset}
+      SELECT narrowed.*,
+        EXISTS (
+          SELECT 1 FROM user_data_export_parts persisted_parts
+          WHERE persisted_parts.export_id = narrowed.id
+        ) AS has_persisted_parts
+      FROM (
+        SELECT ${baseSelectColumns}
+        ${baseFrom}
+        ${where}
+        ORDER BY e.created_at DESC, e.id DESC
+        LIMIT ${input.limit} OFFSET ${offset}
+      ) narrowed
+      ORDER BY narrowed.created_at DESC, narrowed.id DESC
     `);
     return {
       asOf,
@@ -492,12 +496,33 @@ export const adminUserDataExportsRouter = createTRPCRouter({
         GROUP BY export_id
       )
       SELECT base.*,
+        COALESCE(ps.part_count, '0')::bigint > 0 AS has_persisted_parts,
+        EXISTS (
+          SELECT 1 FROM user_data_exports other
+          WHERE other.id <> base.id
+            AND other.subject_type = base.subject_type
+            AND (
+              (base.subject_type = 'user' AND other.kilo_user_id = base.kilo_user_id)
+              OR (
+                base.subject_type = 'organization'
+                AND other.organization_id = base.organization_id
+              )
+            )
+            AND (
+              other.status IN (${activeStatusesSql})
+              OR (other.status = 'ready' AND other.expires_at > now())
+            )
+        ) AS has_other_usable_export,
         COALESCE(ps.part_count, '0') AS part_count,
         COALESCE(ps.checkpoint_size_bytes, '0') AS checkpoint_size_bytes,
         ps.first_part_number, ps.last_part_number,
         COALESCE(os.outbox_generations, '0') AS outbox_generations,
         COALESCE(os.pending_generations, '0') AS pending_generations
-      FROM (${baseSelect} WHERE e.id = ${input.exportId}) base
+      FROM (
+        SELECT ${baseSelectColumns}
+        ${baseFrom}
+        WHERE e.id = ${input.exportId}
+      ) base
       LEFT JOIN part_stats ps ON ps.export_id = base.id
       LEFT JOIN outbox_stats os ON os.export_id = base.id
       LIMIT 1

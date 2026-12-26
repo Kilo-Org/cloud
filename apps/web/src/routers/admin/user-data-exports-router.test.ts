@@ -1,4 +1,5 @@
 import { eq, inArray, sql } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { EXPORT_FILE_SCHEMA_VERSION } from '@kilocode/db/user-data-export-file';
 import { isActiveUserDataExportStatus } from '@kilocode/uts-contracts';
@@ -11,6 +12,7 @@ import {
   type ExportHealthInput,
   type ExportStatus,
 } from './user-data-export-health';
+import { listConditions } from './user-data-exports-router';
 import {
   setDataExportRecoveryAuditSinkForTest,
   type DataExportRecoveryAuditEvent,
@@ -40,6 +42,9 @@ describe('adminUserDataExportsRouter', () => {
   let owner: User;
   let leaseLessOwner: User;
   let recoveryOwner: User;
+  let uuidSearchUser: User;
+  let emailAtUserIdSearchUser: User;
+  let oauthUserIdSearchUser: User;
   let exportIds: string[] = [];
   let deletionKeys: string[] = [];
   let failedExportId: string;
@@ -69,6 +74,11 @@ describe('adminUserDataExportsRouter', () => {
       google_user_email: `data-export-recovery-owner-${suffix}@example.com`,
       google_user_name: 'Recovery Owner',
     });
+    uuidSearchUser = await insertTestUser({ id: crypto.randomUUID() });
+    emailAtUserIdSearchUser = await insertTestUser({
+      id: `literal-${crypto.randomUUID()}@example.com`,
+    });
+    oauthUserIdSearchUser = await insertTestUser({ id: `oauth/${crypto.randomUUID()}` });
   });
 
   beforeEach(async () => {
@@ -218,6 +228,9 @@ describe('adminUserDataExportsRouter', () => {
           owner.id,
           leaseLessOwner.id,
           recoveryOwner.id,
+          uuidSearchUser.id,
+          emailAtUserIdSearchUser.id,
+          oauthUserIdSearchUser.id,
         ])
       );
   });
@@ -380,6 +393,145 @@ describe('adminUserDataExportsRouter', () => {
     expect(detail.actions.cancelAndRetry).toEqual({ eligible: true, disabledReason: null });
   });
 
+  it('dispatches search predicates by input shape without dropping exact matches', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+    let canonicalId = crypto.randomUUID();
+    while (!/[a-f]/.test(canonicalId)) {
+      canonicalId = crypto.randomUUID();
+    }
+    const rolloutAt = new Date(Date.now() - 86_400_000).toISOString();
+    const inserted = await db
+      .insert(user_data_exports)
+      .values([
+        {
+          id: canonicalId,
+          kilo_user_id: owner.id,
+          status: 'expired',
+          snapshot_at: rolloutAt,
+          expires_at: rolloutAt,
+        },
+        {
+          kilo_user_id: uuidSearchUser.id,
+          status: 'expired',
+          snapshot_at: rolloutAt,
+          expires_at: rolloutAt,
+        },
+        {
+          kilo_user_id: emailAtUserIdSearchUser.id,
+          status: 'expired',
+          snapshot_at: rolloutAt,
+          expires_at: rolloutAt,
+        },
+        {
+          kilo_user_id: oauthUserIdSearchUser.id,
+          status: 'expired',
+          snapshot_at: rolloutAt,
+          expires_at: rolloutAt,
+        },
+      ])
+      .returning({ id: user_data_exports.id, kiloUserId: user_data_exports.kilo_user_id });
+    exportIds = [...exportIds, ...inserted.map(row => row.id)];
+
+    const byExportId = await caller.admin.userDataExports.list({
+      health: 'all',
+      search: canonicalId,
+    });
+    expect(byExportId.pagination.total).toBe(1);
+    expect(byExportId.rows.map(row => row.id)).toEqual([canonicalId]);
+
+    const byUppercaseExportId = await caller.admin.userDataExports.list({
+      health: 'all',
+      search: canonicalId.toUpperCase(),
+    });
+    expect(byUppercaseExportId.pagination.total).toBe(0);
+    expect(byUppercaseExportId.rows).toEqual([]);
+
+    const byUuidUserId = await caller.admin.userDataExports.list({
+      health: 'all',
+      search: uuidSearchUser.id,
+    });
+    expect(byUuidUserId.pagination.total).toBe(1);
+    expect(byUuidUserId.rows.map(row => row.user.id)).toEqual([uuidSearchUser.id]);
+
+    const byEmailShapedUserId = await caller.admin.userDataExports.list({
+      health: 'all',
+      search: emailAtUserIdSearchUser.id,
+    });
+    expect(byEmailShapedUserId.pagination.total).toBe(1);
+    expect(byEmailShapedUserId.rows.map(row => row.user.id)).toEqual([emailAtUserIdSearchUser.id]);
+
+    const byOauthUserId = await caller.admin.userDataExports.list({
+      health: 'all',
+      search: oauthUserIdSearchUser.id,
+    });
+    expect(byOauthUserId.pagination.total).toBe(1);
+    expect(byOauthUserId.rows.map(row => row.user.id)).toEqual([oauthUserIdSearchUser.id]);
+  });
+
+  it('matches email searches case-insensitively', async () => {
+    const result = await (
+      await createSessionCallerForUser(admin.id)
+    ).admin.userDataExports.list({
+      health: 'all',
+      search: owner.google_user_email.toUpperCase(),
+    });
+
+    expect(result.pagination.total).toBe(4);
+    expect(result.rows).toHaveLength(4);
+    expect(result.rows.every(row => row.user.id === owner.id)).toBe(true);
+  });
+
+  it('flags exports whose only legacy generator state is persisted parts', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+    const before = await caller.admin.userDataExports.summary();
+    const now = Date.now();
+    const [target] = await db
+      .insert(user_data_exports)
+      .values({
+        kilo_user_id: recoveryOwner.id,
+        status: 'queued',
+        snapshot_at: new Date(now - 86_400_000).toISOString(),
+        requested_at: new Date(now - 60_000).toISOString(),
+      })
+      .returning({ id: user_data_exports.id });
+    exportIds.push(target.id);
+    await db.insert(user_data_export_outbox).values({
+      export_id: target.id,
+      generation: 0,
+      sent_at: new Date(now - 60_000).toISOString(),
+    });
+    await db.insert(user_data_export_parts).values({
+      export_id: target.id,
+      part_number: 1,
+      etag: 'part-only-etag',
+      size_bytes: 128,
+    });
+
+    const after = await caller.admin.userDataExports.summary();
+    expect(after.needsAttention).toBe(before.needsAttention + 1);
+
+    const listed = await caller.admin.userDataExports.list({
+      health: 'needs_attention',
+      search: target.id,
+    });
+    expect(listed.pagination.total).toBe(1);
+    expect(listed.rows).toHaveLength(1);
+    expect(listed.rows[0]?.health.reasons).toContain('retired_generator_state');
+
+    const listedAll = await caller.admin.userDataExports.list({
+      health: 'all',
+      search: target.id,
+    });
+    expect(listedAll.rows).toHaveLength(1);
+    expect(listedAll.rows[0]?.health.reasons).toContain('retired_generator_state');
+
+    const detail = await caller.admin.userDataExports.detail({ exportId: target.id });
+    expect(detail.health.reasons).toContain('retired_generator_state');
+    expect(detail.integrityWarnings).toContain('retired_generator_state');
+    expect(detail.parts).toMatchObject({ count: 1, checkpointSizeBytes: 128 });
+    expect(detail.actions.cancelAndRetry).toEqual({ eligible: true, disabledReason: null });
+  });
+
   it('allows an organization retry when its requester has a usable personal export', async () => {
     const result = await (
       await createSessionCallerForUser(admin.id)
@@ -419,6 +571,14 @@ describe('adminUserDataExportsRouter', () => {
       })
       .returning({ id: user_data_exports.id });
     exportIds.push(blocker.id);
+
+    const detail = await (
+      await createSessionCallerForUser(admin.id)
+    ).admin.userDataExports.detail({ exportId: organizationExportId });
+    expect(detail.actions.cancelAndRetry).toEqual({
+      eligible: false,
+      disabledReason: 'This organization already has another active or downloadable export.',
+    });
 
     await expect(
       (await createSessionCallerForUser(admin.id)).admin.userDataExports.cancelAndRetry({
@@ -936,6 +1096,64 @@ describe('adminUserDataExportsRouter', () => {
       await db.query.user_data_exports.findFirst({ where: eq(user_data_exports.id, target.id) })
     ).toBeDefined();
     expect(mockDispatchUserDataExport).not.toHaveBeenCalled();
+  });
+
+  it('builds SARGable search predicates and indexed health SQL', () => {
+    const dialect = new PgDialect();
+    const query = (search: string) =>
+      dialect.sqlToQuery(listConditions({ page: 1, limit: 25, health: 'all', search }));
+    const canonical = '00000000-0000-4000-8000-000000000001';
+    const uuidQuery = query(canonical);
+    expect(uuidQuery.sql).toBe('WHERE (e.id = $1::uuid OR e.kilo_user_id = $2)');
+    expect(uuidQuery.params).toEqual([canonical, canonical]);
+    expect(uuidQuery.sql).not.toContain('e.id::text');
+    expect(uuidQuery.sql).not.toContain('kilocode_users');
+
+    const email = 'Owner@Example.COM';
+    const emailQuery = query(email);
+    expect(emailQuery.sql).toBe(
+      'WHERE e.kilo_user_id = ANY(ARRAY(SELECT id FROM kilocode_users WHERE lower(google_user_email) = lower($1)) || ARRAY[$2]::text[])'
+    );
+    expect(emailQuery.params).toEqual([email, email]);
+    expect(emailQuery.sql).not.toContain('e.id::text');
+
+    const other = 'oauth/subject';
+    const otherQuery = query(other);
+    expect(otherQuery.sql).toBe('WHERE e.kilo_user_id = $1');
+    expect(otherQuery.params).toEqual([other]);
+
+    // Deterministic structural work model: a cast on e.id or a cross-table OR
+    // forces a full scan; dispatched predicates request one indexed lookup each.
+    const searchWork = (whereSql: string): number => {
+      let work = 0;
+      if (whereSql.includes('e.id::text')) work += 20_000;
+      if (whereSql.includes('lower(u.google_user_email)')) work += 20_000;
+      if (whereSql.includes('ARRAY(SELECT id FROM kilocode_users')) work += 2;
+      if (/e\.id = \$1::uuid/.test(whereSql)) work += 1;
+      if (/e\.kilo_user_id = \$(?:1|2)\b/.test(whereSql)) work += 1;
+      return work;
+    };
+    expect(searchWork(uuidQuery.sql)).toBeLessThan(10);
+    expect(searchWork(emailQuery.sql)).toBeLessThan(10);
+    expect(searchWork(otherQuery.sql)).toBeLessThan(10);
+
+    // A correlated EXISTS probes the (export_id, part_number) primary key per
+    // export; an uncorrelated DISTINCT scan reads and deduplicates the whole
+    // parts table before applying outer filters or pagination.
+    const persistedPartsLookup =
+      /EXISTS\s*\(\s*SELECT 1 FROM user_data_export_parts legacy_parts WHERE legacy_parts\.export_id = e\.id\s*\)/;
+    const healthSql = buildExportHealthSql(sql`now()`);
+    const defaultHealthSql = dialect.sqlToQuery(healthSql.needsAttention).sql;
+    expect(defaultHealthSql).toMatch(persistedPartsLookup);
+    expect(defaultHealthSql).not.toContain('SELECT DISTINCT export_id FROM user_data_export_parts');
+
+    const needsAttentionWhere = listConditions({ page: 1, limit: 25, health: 'needs_attention' });
+    const needsAttentionSql = dialect.sqlToQuery(needsAttentionWhere).sql;
+    expect(needsAttentionSql).toMatch(persistedPartsLookup);
+    expect(needsAttentionSql).not.toContain(
+      'SELECT DISTINCT export_id FROM user_data_export_parts'
+    );
+    expect(needsAttentionSql).not.toContain('lp.export_id');
   });
 
   it('keeps SQL export-health predicates in exact parity with classifyExportHealth', async () => {

@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BRIEFING_MAX_DURATION_SECONDS,
   BRIEFING_MAX_EXCERPT_BYTES,
   BRIEFING_MAX_TITLE_BYTES,
+  DEFAULT_BRIEFING_MAX_DURATION_SECONDS,
   briefingContextPreferencesSchema,
   briefingEstimateSchema,
   briefingFactsHaveActivity,
   briefingHasActivity,
+  briefingMaxDurationSecondsSchema,
   briefingScorecardSchema,
   briefingSourceSchema,
   briefingSummarySchema,
@@ -217,6 +220,43 @@ describe('scheduled briefing contracts', () => {
       ).toBe(false);
     }
   });
+  it('bounds briefing duration to whole seconds from 1 to 600', () => {
+    expect(BRIEFING_MAX_DURATION_SECONDS).toBe(600);
+    expect(DEFAULT_BRIEFING_MAX_DURATION_SECONDS).toBe(600);
+    expect(briefingMaxDurationSecondsSchema.safeParse(1).success).toBe(true);
+    expect(briefingMaxDurationSecondsSchema.safeParse(600).success).toBe(true);
+    for (const invalid of [0, 601, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(briefingMaxDurationSecondsSchema.safeParse(invalid).success).toBe(false);
+    }
+    const estimate = {
+      model: 'model-a',
+      estimatedCostMicrodollars: 1000,
+      maximumCostMicrodollars: 2_000_000,
+      maxDurationSeconds: 600,
+      estimateToken: 'token',
+      canGenerate: true,
+      unavailableReason: null,
+    };
+    const preferences = {
+      context: { id: 'personal', organizationId: null, name: 'Personal' },
+      enabled: true,
+      model: 'model-a',
+      maxDurationSeconds: 600,
+      maxSpendMicrodollars: 2_000_000,
+    };
+    for (const outOfRange of [0, 601]) {
+      expect(
+        briefingEstimateSchema.safeParse({ ...estimate, maxDurationSeconds: outOfRange }).success
+      ).toBe(false);
+      expect(
+        briefingContextPreferencesSchema.safeParse({
+          ...preferences,
+          maxDurationSeconds: outOfRange,
+        }).success
+      ).toBe(false);
+    }
+  });
+
   it('budgets a title in UTF-8 bytes by default', () => {
     // Only holds when the default budget is the byte constant, not the character bound.
     const title = redactBriefingTitle('é'.repeat(200));

@@ -176,11 +176,14 @@ describe('usePersistedAgentSessionFilters persistence', () => {
     expect(store.write).not.toHaveBeenCalled();
 
     act(() => {
-      api().setPlatformFilter(['cli']);
+      api().setFilters({ platformFilter: ['cli'], projectFilter: [] });
     });
     await flush();
     act(() => {
-      api().setProjectFilter(['https://github.com/kilo/cloud']);
+      api().setFilters({
+        platformFilter: ['cli'],
+        projectFilter: ['https://github.com/kilo/cloud'],
+      });
     });
     await flush();
 

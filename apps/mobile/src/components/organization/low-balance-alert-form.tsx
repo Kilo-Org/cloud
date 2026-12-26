@@ -23,20 +23,16 @@ import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
 import { formatNumber } from '@/lib/format';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
-import { useOrganizationMutations } from '@/lib/hooks/use-organization-mutations';
+import {
+  type UpdateMinimumBalanceAlertInput,
+  useOrganizationMutations,
+} from '@/lib/hooks/use-organization-mutations';
 import { type OrgWithMembers } from '@/lib/hooks/use-organization-queries';
 import { isTrialExpiredRefusal } from '@/lib/server-error-copy';
 import { useTrialRefusalAction } from '@/lib/trial-refusal';
 
-/** The payload every commit of this form posts. */
-type LowBalanceAlertInput = Readonly<{
-  enabled: boolean;
-  minimum_balance?: number;
-  minimum_balance_alert_email?: string[];
-}>;
-
 /** A rejected commit: the raw rejection, and what to retry. */
-type SaveFailure = Readonly<{ error: unknown; input: LowBalanceAlertInput }>;
+type SaveFailure = Readonly<{ error: unknown; input: UpdateMinimumBalanceAlertInput }>;
 
 /**
  * The last commit's outcome, as one value: a confirmation and a rejected write
@@ -123,7 +119,7 @@ export function LowBalanceAlertForm({
    * valid value — in which case both fields name their own problem and nothing
    * is stored.
    */
-  function buildInput(): LowBalanceAlertInput | null {
+  function buildInput(): UpdateMinimumBalanceAlertInput | null {
     if (!enabledRef.current) {
       return { enabled: false };
     }
@@ -148,7 +144,7 @@ export function LowBalanceAlertForm({
     }
   }
 
-  function send(input: LowBalanceAlertInput) {
+  function send(input: UpdateMinimumBalanceAlertInput) {
     if (inFlight.current) {
       maskedCommit.current = true;
       return;

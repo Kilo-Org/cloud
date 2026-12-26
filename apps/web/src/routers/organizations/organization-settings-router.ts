@@ -20,7 +20,10 @@ import {
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
-import type { AuditDataCollectionTag } from '@kilocode/app-shared/organizations';
+import {
+  type AuditDataCollectionTag,
+  minimumBalanceAlertEmailsSchema,
+} from '@kilocode/app-shared/organizations';
 import {
   modelAllowListChanges,
   modelSelectionFromSettings,
@@ -478,7 +481,7 @@ const UpdateProjectsUIEnabledInputSchema = OrganizationIdInputSchema.extend({
 const UpdateMinimumBalanceAlertInputSchema = OrganizationIdInputSchema.extend({
   enabled: z.boolean(),
   minimum_balance: z.number().positive().optional(),
-  minimum_balance_alert_email: z.array(z.string().max(254).email()).max(50).optional(),
+  minimum_balance_alert_email: minimumBalanceAlertEmailsSchema.optional(),
 }).refine(
   data => {
     if (data.enabled) {

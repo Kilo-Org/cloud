@@ -402,7 +402,10 @@ export function ShareGateSheet({ shareId }: Readonly<ShareGateSheetProps>) {
             rotateKey();
             if (
               !shouldCommitShareSpawnReady({
-                committedShareId: committedShareIdRef.current,
+                // The retained marker keeps a committed payload through
+                // dismissal/unmount, but only this share's own commit may
+                // suppress its ready spawn.
+                committedShareId: committedShareIdRef.current === shareId ? shareId : null,
                 payloadStillStaged: peekSharePayload(shareId) !== null,
               })
             ) {

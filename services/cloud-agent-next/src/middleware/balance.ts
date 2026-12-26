@@ -41,7 +41,7 @@ import {
   verifyServiceToken,
 } from '../internal-service-auth.js';
 import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
-import { validateUtsWriteAdmission } from '../uts-write-admission.js';
+import { validateUtsPrepareAdmission, validateUtsWriteAdmission } from '../uts-write-admission.js';
 import { SendMessageV2Input } from '../router/schemas.js';
 import { effectiveHostedTenant } from '../hosted-tenant.js';
 
@@ -241,11 +241,23 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
             call.procedure
           );
         }
-        const result = await validateBalanceOnly(
-          utsPrepareBearer,
-          organizationId,
-          c.env,
-          requestContext(c)
+        const modelId =
+          isRecord(call.input) && typeof call.input.model === 'string'
+            ? call.input.model
+            : undefined;
+        const result = await validateUtsPrepareAdmission({
+          env: c.env,
+          bearer: utsPrepareBearer,
+          organizationId: organizationId ?? null,
+          requiresBalance: true,
+          modelId,
+        }).then(
+          admission => admission,
+          () => ({
+            success: false as const,
+            status: 503 as const,
+            message: 'Cloud Agent write admission is unavailable',
+          })
         );
         if (!result.success) {
           logger

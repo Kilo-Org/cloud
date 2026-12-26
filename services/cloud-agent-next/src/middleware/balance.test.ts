@@ -11,12 +11,17 @@ import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-aut
 import { BALANCE_BYPASS_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { serviceToken, stubKeySet, testSigner } from '../internal-service-auth.test-fixture.js';
 
-const { requireCurrentSessionAccessMock, validateUtsWriteAdmissionMock, loggerWarnMock } =
-  vi.hoisted(() => ({
-    requireCurrentSessionAccessMock: vi.fn(),
-    validateUtsWriteAdmissionMock: vi.fn(),
-    loggerWarnMock: vi.fn(),
-  }));
+const {
+  requireCurrentSessionAccessMock,
+  validateUtsWriteAdmissionMock,
+  validateUtsPrepareAdmissionMock,
+  loggerWarnMock,
+} = vi.hoisted(() => ({
+  requireCurrentSessionAccessMock: vi.fn(),
+  validateUtsWriteAdmissionMock: vi.fn(),
+  validateUtsPrepareAdmissionMock: vi.fn(),
+  loggerWarnMock: vi.fn(),
+}));
 
 let actualRequireCurrentSessionAccess:
   | typeof SessionAccessModule.requireCurrentSessionAccess
@@ -24,6 +29,7 @@ let actualRequireCurrentSessionAccess:
 
 vi.mock('../uts-write-admission.js', () => ({
   validateUtsWriteAdmission: validateUtsWriteAdmissionMock,
+  validateUtsPrepareAdmission: validateUtsPrepareAdmissionMock,
 }));
 
 vi.mock('../balance-validation.js', async importOriginal => ({
@@ -94,6 +100,7 @@ describe('balanceMiddleware', () => {
       organizationId: 'org-current',
     });
     validateUtsWriteAdmissionMock.mockResolvedValue({ success: true });
+    validateUtsPrepareAdmissionMock.mockResolvedValue({ success: true });
   });
 
   function createApp(authority?: CloudAgentAuthority) {
@@ -578,7 +585,7 @@ describe('balanceMiddleware', () => {
   });
 
   it('rejects an immediate prepare under a kilo-api prepare grant without credits', async () => {
-    vi.mocked(validateBalanceOnly).mockResolvedValue({
+    validateUtsPrepareAdmissionMock.mockResolvedValue({
       success: false,
       status: 402,
       message: 'Insufficient credits',
@@ -591,15 +598,18 @@ describe('balanceMiddleware', () => {
     const response = await postTrpcApp(app, '/trpc/prepareSession', {
       autoInitiate: true,
       kilocodeOrganizationId: '11111111-1111-4111-8111-111111111111',
+      model: 'kilo/vendor/model',
     });
 
     expect(response.status).toBe(402);
-    expect(validateBalanceOnly).toHaveBeenCalledWith(
-      'prepare-bearer',
-      '11111111-1111-4111-8111-111111111111',
+    expect(validateUtsPrepareAdmissionMock).toHaveBeenCalledWith({
       env,
-      undefined
-    );
+      bearer: 'prepare-bearer',
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      requiresBalance: true,
+      modelId: 'kilo/vendor/model',
+    });
+    expect(validateBalanceOnly).not.toHaveBeenCalled();
     expect(calls).toEqual([]);
   });
 
@@ -618,6 +628,7 @@ describe('balanceMiddleware', () => {
     await expect(response.json()).resolves.toMatchObject({
       error: { message: 'Organization does not match the credential' },
     });
+    expect(validateUtsPrepareAdmissionMock).not.toHaveBeenCalled();
     expect(validateBalanceOnly).not.toHaveBeenCalled();
     expect(calls).toEqual([]);
   });
@@ -634,17 +645,35 @@ describe('balanceMiddleware', () => {
     });
 
     expect(response.status).toBe(200);
-    expect(validateBalanceOnly).toHaveBeenCalledWith(
-      'prepare-bearer',
-      '11111111-1111-4111-8111-111111111111',
+    expect(validateUtsPrepareAdmissionMock).toHaveBeenCalledWith({
       env,
-      undefined
-    );
+      bearer: 'prepare-bearer',
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      requiresBalance: true,
+      modelId: undefined,
+    });
+    expect(validateBalanceOnly).not.toHaveBeenCalled();
+    expect(calls).toEqual(['prepareSession']);
+  });
+
+  it('checks a personal prepare grant against the personal payer', async () => {
+    const { app, calls } = createPrepareSessionApp({ utsPrepareBearer: 'prepare-bearer' });
+
+    const response = await postTrpcApp(app, '/trpc/prepareSession', { autoInitiate: true });
+
+    expect(response.status).toBe(200);
+    expect(validateUtsPrepareAdmissionMock).toHaveBeenCalledWith({
+      env,
+      bearer: 'prepare-bearer',
+      organizationId: null,
+      requiresBalance: true,
+      modelId: undefined,
+    });
     expect(calls).toEqual(['prepareSession']);
   });
 
   it('leaves a split prepare under a kilo-api prepare grant unchecked', async () => {
-    vi.mocked(validateBalanceOnly).mockResolvedValue({
+    validateUtsPrepareAdmissionMock.mockResolvedValue({
       success: false,
       status: 402,
       message: 'Insufficient credits',
@@ -659,6 +688,7 @@ describe('balanceMiddleware', () => {
     });
 
     expect(response.status).toBe(200);
+    expect(validateUtsPrepareAdmissionMock).not.toHaveBeenCalled();
     expect(validateBalanceOnly).not.toHaveBeenCalled();
     expect(calls).toEqual(['prepareSession']);
   });

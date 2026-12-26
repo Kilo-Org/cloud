@@ -24,8 +24,9 @@ import {
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { validateCronExpression, enforcesMinimumInterval, isValidTimezone } from '../util/cron';
-import { readTriggerConfig } from '../util/trigger-config';
+import { readTriggerConfig, toTriggerConfigResponse } from '../util/trigger-config';
 import { buildTriggerDOKey, getTriggerDOStub } from '../util/trigger-do';
+import { findWebhookTriggerConfig, getWorkerDb } from '../db/queries';
 
 /** A trigger may still read a saved Vercel allocation, but it cannot newly choose one. */
 const writableSandboxAllocationSchema = sandboxAllocationSchema.refine(
@@ -531,7 +532,16 @@ async function handleGetTrigger(c: RouteContext, namespace: string, triggerId: s
   const doKey = buildTriggerDOKey(namespace, triggerId);
 
   try {
-    const config = await getTriggerDOStub(c.env, doKey).getConfigForResponse();
+    const stub = getTriggerDOStub(c.env, doKey);
+    const config = toTriggerConfigResponse(
+      await readTriggerConfig(stub, () =>
+        findWebhookTriggerConfig(
+          getWorkerDb(c.env.HYPERDRIVE.connectionString),
+          namespace,
+          triggerId
+        )
+      )
+    );
 
     if (!config) {
       return c.json(resError('Trigger not found'), 404);
@@ -596,7 +606,10 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
   }
 
   try {
-    const existingConfig = await readTriggerConfig(getTriggerDOStub(c.env, doKey));
+    const stub = getTriggerDOStub(c.env, doKey);
+    const existingConfig = await readTriggerConfig(stub, () =>
+      findWebhookTriggerConfig(getWorkerDb(c.env.HYPERDRIVE.connectionString), namespace, triggerId)
+    );
 
     if (!existingConfig) {
       return c.json(resError('Trigger not found'), 404);
@@ -634,7 +647,7 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
       return c.json(resError('environmentId is not applicable for kiloclaw_chat triggers'), 400);
     }
 
-    const result = await getTriggerDOStub(c.env, doKey).updateConfig(updates);
+    const result = await stub.updateConfig(updates);
 
     if (!result.success) {
       return c.json(resError('Failed to update trigger'), 500);

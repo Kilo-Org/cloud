@@ -44,10 +44,10 @@ import {
   compareWebhookSecret,
   hashWebhookSecret,
   normalizeAuthHeader,
-  sanitizeWebhookAuth,
   type StoredWebhookAuth,
   type WebhookAuthInput,
 } from '../util/webhook-auth';
+import { toTriggerConfigResponse } from '../util/trigger-config';
 import { redactSensitiveHeaders } from '@kilocode/worker-utils/redact-headers';
 import {
   sandboxAllocationSchema,
@@ -520,7 +520,7 @@ export class TriggerDO extends DurableObject<Env> {
 
   async getConfigForResponse(): Promise<TriggerConfigResponse | null> {
     const config = await this.getConfig();
-    return this.sanitizeConfigForResponse(config);
+    return toTriggerConfigResponse(config);
   }
 
   /**
@@ -768,25 +768,6 @@ export class TriggerDO extends DurableObject<Env> {
     }
 
     return { header, secretHash };
-  }
-
-  private sanitizeConfigForResponse(config: TriggerConfig | null): TriggerConfigResponse | null {
-    if (!config) {
-      return null;
-    }
-
-    const {
-      webhookAuthSecretHash: _webhookAuthSecretHash,
-      utsWorkGrantId: _utsWorkGrantId,
-      ...rest
-    } = config;
-    const webhookAuth = sanitizeWebhookAuth(extractStoredWebhookAuth(config));
-
-    return {
-      ...rest,
-      webhookAuthHeader: webhookAuth.webhookAuthHeader,
-      webhookAuthConfigured: webhookAuth.webhookAuthConfigured,
-    };
   }
 
   async captureRequest(request: {

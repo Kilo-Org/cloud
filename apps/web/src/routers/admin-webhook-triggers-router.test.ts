@@ -314,4 +314,87 @@ describe('admin webhook request policy', () => {
       message: 'Failed to fetch trigger configuration',
     });
   });
+
+  it('returns canonical PostgreSQL configuration with DO-owned runtime and auth fields', async () => {
+    const owner = await insertTestUser();
+    const admin = await insertTestUser({ is_admin: true });
+    const triggerId = 'canonical-config';
+    await db.insert(cloud_agent_webhook_triggers).values({
+      trigger_id: triggerId,
+      user_id: owner.id,
+      organization_id: null,
+      target_type: 'cloud_agent',
+      github_repo: 'pg/repository',
+      is_active: true,
+      execution_user_id: null,
+      mode: 'plan',
+      model: 'pg-model',
+      variant: null,
+      sandbox_allocation: null,
+      environment_id: null,
+      prompt_template: 'Canonical prompt',
+      profile_id: null,
+      body_schema: null,
+      auto_commit: false,
+      condense_on_complete: null,
+      skip_if_running: true,
+      activation_mode: 'webhook',
+      cron_timezone: 'UTC',
+    });
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: true,
+      config: {
+        triggerId,
+        namespace: `user/${owner.id}`,
+        userId: owner.id,
+        orgId: null,
+        executionUserId: 'worker-user',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        isActive: true,
+        targetType: 'cloud_agent',
+        githubRepo: 'worker/repository',
+        mode: 'code',
+        model: 'worker-model',
+        variant: 'high',
+        sandboxAllocation: 'isolated-standard',
+        environmentId: null,
+        promptTemplate: 'Worker prompt',
+        profileId: null,
+        bodySchema: { type: 'string' },
+        autoCommit: true,
+        condenseOnComplete: true,
+        skipIfRunning: false,
+        webhookAuthHeader: 'x-signature',
+        webhookAuthConfigured: true,
+        activationMode: 'webhook',
+        lastScheduledAt: '2026-02-01T00:00:00.000Z',
+        nextScheduledAt: '2026-03-01T00:00:00.000Z',
+      },
+    });
+
+    const result = await createCaller({
+      user: admin,
+      credential: 'session',
+      webSessionId: 'webhook-session',
+    }).get({ scope: 'user', userId: owner.id, triggerId });
+
+    expect(result).toMatchObject({
+      triggerId,
+      githubRepo: 'pg/repository',
+      mode: 'plan',
+      model: 'pg-model',
+      promptTemplate: 'Canonical prompt',
+      executionUserId: null,
+      autoCommit: false,
+      skipIfRunning: true,
+      bodySchema: null,
+      webhookAuthHeader: 'x-signature',
+      webhookAuthConfigured: true,
+      lastScheduledAt: '2026-02-01T00:00:00.000Z',
+      nextScheduledAt: '2026-03-01T00:00:00.000Z',
+    });
+    expect(result).not.toHaveProperty('variant');
+    expect(result).not.toHaveProperty('sandboxAllocation');
+    expect(result).not.toHaveProperty('condenseOnComplete');
+  });
 });

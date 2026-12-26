@@ -1,5 +1,6 @@
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import {
+  cloud_agent_webhook_triggers,
   kilocode_users,
   kiloclaw_instances,
   organizations,
@@ -151,6 +152,94 @@ export async function findCreatorExecutionAuthorization(
 
 export function isDirectOrgMember(db: WorkerDb, orgId: string, userId: string): Promise<boolean> {
   return hasOrganizationAccess(db, { organizationId: orgId, kiloUserId: userId });
+}
+
+export type WebhookTriggerConfigRecord = Pick<
+  typeof cloud_agent_webhook_triggers.$inferSelect,
+  | 'trigger_id'
+  | 'user_id'
+  | 'organization_id'
+  | 'target_type'
+  | 'cloud_agent_session_id'
+  | 'kiloclaw_instance_id'
+  | 'activation_mode'
+  | 'cron_expression'
+  | 'cron_timezone'
+  | 'github_repo'
+  | 'is_active'
+  | 'profile_id'
+  | 'execution_user_id'
+  | 'mode'
+  | 'model'
+  | 'variant'
+  | 'sandbox_allocation'
+  | 'environment_id'
+  | 'prompt_template'
+  | 'body_schema'
+  | 'auto_commit'
+  | 'condense_on_complete'
+  | 'skip_if_running'
+>;
+
+function webhookTriggerOwnerCondition(namespace: string) {
+  if (namespace.startsWith('org/')) {
+    return and(
+      eq(cloud_agent_webhook_triggers.organization_id, namespace.slice(4)),
+      isNull(cloud_agent_webhook_triggers.user_id)
+    );
+  }
+  const userId = namespace.startsWith('user/') ? namespace.slice(5) : namespace;
+  return and(
+    eq(cloud_agent_webhook_triggers.user_id, userId),
+    isNull(cloud_agent_webhook_triggers.organization_id)
+  );
+}
+
+/**
+ * Read the canonical PostgreSQL projection for one trigger. Legacy rows have a
+ * null `prompt_template` and are projected over only after their first write.
+ */
+export async function findWebhookTriggerConfig(
+  db: WorkerDb,
+  namespace: string,
+  triggerId: string
+): Promise<WebhookTriggerConfigRecord | null> {
+  const rows = await db
+    .select({
+      trigger_id: cloud_agent_webhook_triggers.trigger_id,
+      user_id: cloud_agent_webhook_triggers.user_id,
+      organization_id: cloud_agent_webhook_triggers.organization_id,
+      target_type: cloud_agent_webhook_triggers.target_type,
+      cloud_agent_session_id: cloud_agent_webhook_triggers.cloud_agent_session_id,
+      kiloclaw_instance_id: cloud_agent_webhook_triggers.kiloclaw_instance_id,
+      activation_mode: cloud_agent_webhook_triggers.activation_mode,
+      cron_expression: cloud_agent_webhook_triggers.cron_expression,
+      cron_timezone: cloud_agent_webhook_triggers.cron_timezone,
+      github_repo: cloud_agent_webhook_triggers.github_repo,
+      is_active: cloud_agent_webhook_triggers.is_active,
+      profile_id: cloud_agent_webhook_triggers.profile_id,
+      execution_user_id: cloud_agent_webhook_triggers.execution_user_id,
+      mode: cloud_agent_webhook_triggers.mode,
+      model: cloud_agent_webhook_triggers.model,
+      variant: cloud_agent_webhook_triggers.variant,
+      sandbox_allocation: cloud_agent_webhook_triggers.sandbox_allocation,
+      environment_id: cloud_agent_webhook_triggers.environment_id,
+      prompt_template: cloud_agent_webhook_triggers.prompt_template,
+      body_schema: cloud_agent_webhook_triggers.body_schema,
+      auto_commit: cloud_agent_webhook_triggers.auto_commit,
+      condense_on_complete: cloud_agent_webhook_triggers.condense_on_complete,
+      skip_if_running: cloud_agent_webhook_triggers.skip_if_running,
+    })
+    .from(cloud_agent_webhook_triggers)
+    .where(
+      and(
+        eq(cloud_agent_webhook_triggers.trigger_id, triggerId),
+        webhookTriggerOwnerCondition(namespace)
+      )
+    )
+    .limit(1);
+
+  return rows[0] ?? null;
 }
 
 export async function ensureBotUserForOrg(db: WorkerDb, orgId: string): Promise<BotUserForToken> {

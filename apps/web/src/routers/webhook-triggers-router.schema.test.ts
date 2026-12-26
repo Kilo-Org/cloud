@@ -84,6 +84,7 @@ const mockListWorkerRequestSummaries = jest.fn<typeof listWorkerRequestSummaries
 const mockGetWorkerRequestDetails = jest.fn<typeof getWorkerRequestDetailsType>();
 const mockIsWebhookAgentConfigured = jest.fn(() => true);
 const mockDbInsert = jest.fn();
+const mockDbInsertValues = jest.fn();
 const mockDbUpdate = jest.fn();
 const mockDbUpdateSet = jest.fn();
 const mockDbDelete = jest.fn();
@@ -133,15 +134,18 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
         }),
       }),
       insert: mockDbInsert.mockImplementation(() => ({
-        values: () => ({
-          returning: () =>
-            Promise.resolve([
-              {
-                id: '00000000-0000-4000-8000-000000000002',
-                created_at: '2026-01-01T00:00:00.000Z',
-              },
-            ]),
-        }),
+        values: (values: unknown) => {
+          mockDbInsertValues(values);
+          return {
+            returning: () =>
+              Promise.resolve([
+                {
+                  id: '00000000-0000-4000-8000-000000000002',
+                  created_at: '2026-01-01T00:00:00.000Z',
+                },
+              ]),
+          };
+        },
       })),
       update: mockDbUpdate.mockImplementation(() => ({
         set: (values: unknown) => {
@@ -3399,5 +3403,220 @@ describe('webhook trigger combined capabilities read', () => {
     expect(result).not.toHaveProperty('canSetSandboxAllocation');
     expect(result).not.toHaveProperty('sandboxSelection');
     expect(mockGetSandboxSelectionOptions).not.toHaveBeenCalled();
+  });
+});
+
+describe('canonical webhook trigger configuration', () => {
+  const environmentId = '00000000-0000-4000-8000-000000000006';
+  const profileId = '00000000-0000-4000-8000-000000000001';
+  const workerConfig: TriggerConfigResponse = {
+    ...triggerConfig,
+    githubRepo: 'worker/repo',
+    mode: 'code',
+    model: 'worker-model',
+    variant: 'high',
+    sandboxAllocation: 'isolated-standard',
+    environmentId,
+    promptTemplate: 'Worker prompt',
+    profileId,
+    bodySchema: { type: 'string' },
+    autoCommit: true,
+    condenseOnComplete: true,
+    skipIfRunning: false,
+    executionUserId: 'worker-user',
+    webhookAuthHeader: 'x-signature',
+    webhookAuthConfigured: true,
+    lastScheduledAt: '2026-02-01T00:00:00.000Z',
+    nextScheduledAt: '2026-03-01T00:00:00.000Z',
+  };
+  const canonicalRow = {
+    id: '00000000-0000-4000-8000-000000000002',
+    trigger_id: 'trigger-id',
+    user_id: user.id,
+    organization_id: null,
+    target_type: 'cloud_agent',
+    cloud_agent_session_id: null,
+    kiloclaw_instance_id: null,
+    activation_mode: 'webhook',
+    cron_expression: null,
+    cron_timezone: 'UTC',
+    github_repo: 'pg/repo',
+    is_active: true,
+    profile_id: null,
+    execution_user_id: null,
+    mode: 'plan',
+    model: 'pg-model',
+    variant: null,
+    sandbox_allocation: null,
+    environment_id: null,
+    prompt_template: 'PG prompt',
+    body_schema: null,
+    auto_commit: false,
+    condense_on_complete: null,
+    skip_if_running: true,
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-01T00:00:00.000Z',
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockEnsureOrganizationAccess.mockResolvedValue('member');
+    mockGetWorkerTrigger.mockResolvedValue({ found: true, config: workerConfig });
+    mockUpdateWorkerTrigger.mockResolvedValue({ success: true, config: workerConfig });
+  });
+
+  it('returns canonical PostgreSQL config with DO-owned runtime and auth presence', async () => {
+    mockSelectWhere.mockResolvedValue([canonicalRow]);
+
+    const result = await createCaller({ user }).get({ triggerId: 'trigger-id' });
+
+    expect(result).toMatchObject({
+      triggerId: 'trigger-id',
+      githubRepo: 'pg/repo',
+      mode: 'plan',
+      model: 'pg-model',
+      promptTemplate: 'PG prompt',
+      executionUserId: null,
+      autoCommit: false,
+      skipIfRunning: true,
+      environmentId: null,
+      profileId: null,
+      bodySchema: null,
+      webhookAuthHeader: 'x-signature',
+      webhookAuthConfigured: true,
+      lastScheduledAt: '2026-02-01T00:00:00.000Z',
+      nextScheduledAt: '2026-03-01T00:00:00.000Z',
+    });
+    expect(result).not.toHaveProperty('variant');
+    expect(result).not.toHaveProperty('sandboxAllocation');
+    expect(result).not.toHaveProperty('condenseOnComplete');
+    expect(result).not.toHaveProperty('prompt_template');
+    expect(result).not.toHaveProperty('execution_user_id');
+  });
+
+  it('falls back to the worker response for legacy rows without a prompt template', async () => {
+    mockSelectWhere.mockResolvedValueOnce([{ ...canonicalRow, prompt_template: null }]);
+
+    const result = await createCaller({ user }).get({ triggerId: 'trigger-id' });
+
+    expect(result).toMatchObject({
+      githubRepo: 'worker/repo',
+      mode: 'code',
+      model: 'worker-model',
+      variant: 'high',
+      promptTemplate: 'Worker prompt',
+      executionUserId: 'worker-user',
+    });
+  });
+
+  it('resolves list editability from PostgreSQL for canonical rows and only asks the worker for legacy rows', async () => {
+    const organizationId = '00000000-0000-4000-8000-000000000003';
+    const listRow = {
+      id: '00000000-0000-4000-8000-000000000002',
+      triggerId: 'trigger-id',
+      targetType: 'cloud_agent',
+      githubRepo: 'owner/repo',
+      kiloclawInstanceId: null,
+      isActive: true,
+      activationMode: 'webhook',
+      cronExpression: null,
+      cronTimezone: null,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    mockSelectWhere.mockResolvedValue([
+      {
+        ...listRow,
+        executionUserId: 'another-user',
+        promptTemplate: 'Canonical prompt',
+      },
+      {
+        ...listRow,
+        id: '00000000-0000-4000-8000-000000000004',
+        triggerId: 'legacy-trigger',
+        executionUserId: null,
+        promptTemplate: null,
+      },
+    ]);
+    mockGetOrgWorkerTriggerExecutionUserIds.mockResolvedValue({
+      supported: true,
+      executionUserIds: new Map([['legacy-trigger', null]]),
+    });
+
+    const rows = await createCaller({ user }).list({
+      organizationId,
+      withEditability: true,
+    });
+
+    expect(mockGetOrgWorkerTriggerExecutionUserIds).toHaveBeenCalledTimes(1);
+    expect(mockGetOrgWorkerTriggerExecutionUserIds).toHaveBeenCalledWith(organizationId, [
+      'legacy-trigger',
+    ]);
+    expect(rows[0]).toMatchObject({ canEdit: false, canEditReason: 'creator_run' });
+    expect(rows[1]).toMatchObject({ canEdit: true, canEditReason: null });
+    for (const row of rows) {
+      expect(row).not.toHaveProperty('promptTemplate');
+      expect(row).not.toHaveProperty('executionUserId');
+    }
+  });
+
+  it('persists canonical columns on create', async () => {
+    mockCreateWorkerTrigger.mockResolvedValue({
+      success: true,
+      inboundUrl: 'https://inbound',
+      config: workerConfig,
+    });
+
+    await createCaller({ user }).create({
+      ...createInput,
+      profileId: undefined,
+      variant: 'high',
+      bodySchema: { type: 'object', required: ['event'] },
+      autoCommit: true,
+      condenseOnComplete: false,
+      skipIfRunning: true,
+    });
+
+    expect(mockDbInsertValues).toHaveBeenCalledWith(
+      expect.objectContaining({
+        trigger_id: 'trigger-id',
+        execution_user_id: null,
+        mode: 'code',
+        model: 'model',
+        variant: 'high',
+        sandbox_allocation: null,
+        environment_id: null,
+        prompt_template: 'Run task',
+        body_schema: { type: 'object', required: ['event'] },
+        auto_commit: true,
+        condense_on_complete: false,
+        skip_if_running: true,
+      })
+    );
+  });
+
+  it('projects every canonical configuration column from the worker response', async () => {
+    mockSelectWhere.mockResolvedValueOnce([
+      { id: 'trigger-db-id', activation_mode: 'webhook', target_type: 'cloud_agent' },
+    ]);
+
+    await createCaller({ user }).update({ triggerId: 'trigger-id', mode: 'plan' });
+
+    expect(mockDbUpdateSet).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        execution_user_id: 'worker-user',
+        mode: 'code',
+        model: 'worker-model',
+        variant: 'high',
+        sandbox_allocation: 'isolated-standard',
+        environment_id: environmentId,
+        prompt_template: 'Worker prompt',
+        profile_id: profileId,
+        body_schema: { type: 'string' },
+        auto_commit: true,
+        condense_on_complete: true,
+        skip_if_running: false,
+      })
+    );
   });
 });

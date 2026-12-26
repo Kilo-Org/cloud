@@ -96,6 +96,7 @@ import {
   summarizeRequest,
   type WebhookRequestSummary,
 } from '@/lib/webhook-agent/request-projection';
+import { mergeCanonicalTriggerConfig } from '@/lib/webhook-agent/canonical-trigger-config';
 
 const TRIGGER_WRITE_ROLES: readonly OrganizationRole[] = ORGANIZATION_SESSION_ACCESS_ROLES;
 
@@ -378,8 +379,8 @@ async function cleanupOrphanDbRecord(dbTriggerId: string, triggerId: string): Pr
 }
 
 /**
- * The PostgreSQL row is an ownership/listing index. Its configuration columns are
- * projections written only from an authoritative worker trigger config response.
+ * The PostgreSQL row is the canonical trigger configuration. It is projected from
+ * the authoritative worker trigger config response on every write.
  */
 function triggerRegistryProjection(config: TriggerConfigResponse) {
   return {
@@ -392,6 +393,17 @@ function triggerRegistryProjection(config: TriggerConfigResponse) {
     github_repo: config.githubRepo,
     is_active: config.isActive,
     profile_id: config.profileId ?? null,
+    execution_user_id: config.executionUserId ?? null,
+    mode: config.mode ?? null,
+    model: config.model ?? null,
+    variant: config.variant ?? null,
+    sandbox_allocation: config.sandboxAllocation ?? null,
+    environment_id: config.environmentId ?? null,
+    prompt_template: config.promptTemplate,
+    body_schema: config.bodySchema ?? null,
+    auto_commit: config.autoCommit ?? null,
+    condense_on_complete: config.condenseOnComplete ?? null,
+    skip_if_running: config.skipIfRunning ?? false,
   };
 }
 
@@ -984,19 +996,23 @@ export const webhookTriggersRouter = createTRPCRouter({
           cronTimezone: cloud_agent_webhook_triggers.cron_timezone,
           createdAt: cloud_agent_webhook_triggers.created_at,
           updatedAt: cloud_agent_webhook_triggers.updated_at,
+          executionUserId: cloud_agent_webhook_triggers.execution_user_id,
+          promptTemplate: cloud_agent_webhook_triggers.prompt_template,
         })
         .from(cloud_agent_webhook_triggers)
         .where(whereClause)
         .orderBy(cloud_agent_webhook_triggers.created_at);
 
-      const rows = triggers.map(trigger => ({
-        ...trigger,
-        inboundUrl: buildInboundUrl(
-          input.organizationId ? undefined : userId,
-          input.organizationId,
-          trigger.triggerId
-        ),
-      }));
+      const rows = triggers.map(
+        ({ executionUserId: _executionUserId, promptTemplate: _promptTemplate, ...trigger }) => ({
+          ...trigger,
+          inboundUrl: buildInboundUrl(
+            input.organizationId ? undefined : userId,
+            input.organizationId,
+            trigger.triggerId
+          ),
+        })
+      );
 
       // One row shape for every branch: a caller's type must not depend on the
       // scope or the flag, or a cache write of one list cannot accept another.
@@ -1020,15 +1036,28 @@ export const webhookTriggersRouter = createTRPCRouter({
         return rows.map(row => projectRow(row, null, null));
       }
 
-      // KiloClaw Chat triggers cannot carry a creator execution identity, so
-      // only the remaining rows need a worker lookup.
-      const lookupTriggerIds = rows
-        .filter(row => row.targetType !== 'kiloclaw_chat')
-        .map(row => row.triggerId);
-      const executionUserIds = await readOrganizationExecutionUserIds(
-        organizationId,
-        lookupTriggerIds
-      );
+      // Canonical rows carry execution identity in PostgreSQL; legacy rows and
+      // KiloClaw Chat triggers keep the existing worker-backed behavior.
+      const executionUserIds = new Map<string, string | null>();
+      const legacyLookupTriggerIds: string[] = [];
+      for (const trigger of triggers) {
+        if (trigger.targetType === 'kiloclaw_chat') {
+          executionUserIds.set(trigger.triggerId, null);
+        } else if (trigger.promptTemplate !== null && trigger.promptTemplate !== undefined) {
+          executionUserIds.set(trigger.triggerId, trigger.executionUserId ?? null);
+        } else {
+          legacyLookupTriggerIds.push(trigger.triggerId);
+        }
+      }
+      if (legacyLookupTriggerIds.length > 0) {
+        const legacyExecutionUserIds = await readOrganizationExecutionUserIds(
+          organizationId,
+          legacyLookupTriggerIds
+        );
+        for (const [triggerId, executionUserId] of legacyExecutionUserIds) {
+          executionUserIds.set(triggerId, executionUserId);
+        }
+      }
 
       return rows.map(row => {
         const executionUserId =
@@ -1125,7 +1154,8 @@ export const webhookTriggersRouter = createTRPCRouter({
         input.triggerId
       );
 
-      const executionUserId = workerResult.config.executionUserId ?? null;
+      const config = mergeCanonicalTriggerConfig(dbTrigger, workerResult.config);
+      const executionUserId = config.executionUserId ?? null;
       // A trigger of the viewer's own is always theirs to change.
       const { canEdit, canEditReason } = input.organizationId
         ? triggerEditability(actorRole, executionUserId, userId)
@@ -1136,7 +1166,7 @@ export const webhookTriggersRouter = createTRPCRouter({
           TRIGGER_WRITE_ROLES.includes(actorRole) &&
           (!executionUserId || executionUserId === userId);
 
-      const result: typeof workerResult.config & {
+      const result: typeof config & {
         inboundUrl: string;
         canEdit: boolean;
         canEditReason: WebhookTriggerEditRestriction | null;
@@ -1145,7 +1175,7 @@ export const webhookTriggersRouter = createTRPCRouter({
         sandboxSelection?: SandboxSelectionCapabilities;
         capabilitiesError?: boolean;
       } = {
-        ...workerResult.config,
+        ...config,
         inboundUrl,
         canEdit,
         canEditReason,
@@ -1298,6 +1328,17 @@ export const webhookTriggersRouter = createTRPCRouter({
             profile_id: input.profileId ?? null,
             cron_expression: input.cronExpression ?? null,
             cron_timezone: input.cronTimezone ?? 'UTC',
+            execution_user_id: input.runAsCreator ? userId : null,
+            mode: input.mode ?? null,
+            model: input.model ?? null,
+            variant: input.variant ?? null,
+            sandbox_allocation: input.sandboxAllocation ?? null,
+            environment_id: input.environmentId ?? null,
+            prompt_template: input.promptTemplate,
+            body_schema: input.bodySchema ?? null,
+            auto_commit: input.autoCommit ?? null,
+            condense_on_complete: input.condenseOnComplete ?? null,
+            skip_if_running: input.skipIfRunning ?? false,
           })
           .returning();
         dbRecord = inserted;

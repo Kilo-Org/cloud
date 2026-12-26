@@ -29,6 +29,9 @@ vi.mock('@kilocode/worker-utils/cloud-agent-session-access', async importOrigina
 // they are pure and side-effect-free.
 const mockFindActiveSandboxIdForInstance =
   vi.fn<(db: unknown, instanceId: string, userId: string) => Promise<string | null>>();
+const mockFindWebhookTriggerConfig = vi.fn<
+  (db: unknown, namespace: string, triggerId: string) => Promise<Record<string, unknown> | null>
+>(async () => null);
 const mockPostMessageAsUser =
   vi.fn<(params: PostMessageAsUserParams, auth?: string) => Promise<PostMessageAsUserResult>>();
 const { mockMintToken } = vi.hoisted(() => ({ mockMintToken: vi.fn() }));
@@ -41,6 +44,8 @@ vi.mock('./services/token-minting-service.js', async importOriginal => {
 vi.mock('./db/queries', () => ({
   findActiveSandboxIdForInstance: (db: unknown, instanceId: string, userId: string) =>
     mockFindActiveSandboxIdForInstance(db, instanceId, userId),
+  findWebhookTriggerConfig: (db: unknown, namespace: string, triggerId: string) =>
+    mockFindWebhookTriggerConfig(db, namespace, triggerId),
   getWorkerDb: () => ({}),
 }));
 
@@ -1256,6 +1261,117 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
       expect(retry).not.toHaveBeenCalled();
     }
   );
+
+  it('uses canonical PostgreSQL config over the DO copy while reading config once', async () => {
+    mockFindWebhookTriggerConfig.mockResolvedValueOnce({
+      trigger_id: 'trigger-1',
+      user_id: 'user-1',
+      organization_id: null,
+      target_type: 'cloud_agent',
+      cloud_agent_session_id: null,
+      kiloclaw_instance_id: null,
+      activation_mode: 'webhook',
+      cron_expression: null,
+      cron_timezone: 'UTC',
+      github_repo: 'pg/repo',
+      is_active: true,
+      execution_user_id: null,
+      mode: 'plan',
+      model: 'pg-model',
+      variant: null,
+      sandbox_allocation: null,
+      environment_id: null,
+      prompt_template: 'PG prompt {{body}}',
+      profile_id: null,
+      body_schema: null,
+      auto_commit: false,
+      condense_on_complete: null,
+      skip_if_running: false,
+    });
+    const prepareRequests: Request[] = [];
+    const webhook = makeWebhook();
+    const stub = {
+      getRequest: vi.fn(async () => makeRequest()),
+      getConfig: vi.fn(async () =>
+        makeTriggerConfig({
+          targetType: 'cloud_agent',
+          mode: 'code',
+          model: 'do-model',
+          variant: 'high',
+          githubRepo: 'owner/repo',
+          profileId: 'profile-1',
+          promptTemplate: 'DO prompt {{body}}',
+          autoCommit: true,
+          condenseOnComplete: true,
+        })
+      ),
+      updateRequest: vi.fn(async () => ({ success: true })),
+      claimDispatch: vi.fn(async (): Promise<DispatchClaimResult> => ({ outcome: 'claimed' })),
+    };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      ENVIRONMENT: 'development',
+      HYPERDRIVE: { connectionString: 'postgres://test' },
+      WEBHOOK_AGENT_URL: 'https://hooks.test',
+      WEBHOOK_TOKEN_CACHE: {
+        get: vi.fn(async () => 'api-token'),
+        put: vi.fn(async () => undefined),
+      },
+      STS: { mintTokens: mintFixtureServiceTokens },
+      CALLBACK_TOKEN_SECRET: { get: vi.fn(async () => 'test-callback-token-secret') },
+      TRIGGER_DO: {
+        idFromName: vi.fn((name: string) => name),
+        get: vi.fn(() => stub),
+      },
+      CLOUD_AGENT: {
+        fetch: vi.fn(async (request: Request) => {
+          if (request.url.includes('/trpc/prepareSession')) {
+            prepareRequests.push(request);
+            return Response.json({
+              result: { data: { cloudAgentSessionId: 'cloud-session-1' } },
+            });
+          }
+          return Response.json({
+            result: { data: { executionId: 'execution-1', status: 'running' } },
+          });
+        }),
+      },
+    } as unknown as Env;
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const batch = {
+      queue: 'webhook-delivery',
+      messages: [{ body: webhook, attempts: 1, ack, retry }],
+    } as unknown as MessageBatch<ReturnType<typeof makeWebhook>>;
+
+    await handleWebhookDeliveryBatch(batch, env);
+
+    expect(stub.getConfig).toHaveBeenCalledTimes(1);
+    expect(mockFindWebhookTriggerConfig).toHaveBeenCalledWith(
+      expect.anything(),
+      webhook.namespace,
+      webhook.triggerId
+    );
+    expect(prepareRequests).toHaveLength(1);
+    const prepareBody = await prepareRequests[0].json<Record<string, unknown>>();
+    expect(prepareBody).toMatchObject({
+      mode: 'plan',
+      model: 'pg-model',
+      githubRepo: 'pg/repo',
+      autoCommit: false,
+    });
+    expect(prepareBody).toHaveProperty(
+      'prompt',
+      expect.stringContaining(
+        'PG prompt <untrusted_webhook_data field="body">{}</untrusted_webhook_data>'
+      )
+    );
+    expect(prepareBody).not.toHaveProperty('variant');
+    expect(prepareBody).not.toHaveProperty('condenseOnComplete');
+    expect(prepareBody).not.toHaveProperty('profileId');
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+  });
 
   it.each(['webhook', 'scheduled'] as const)(
     'keeps %s KiloClaw dispatch independent of Cloud Agent allocation',

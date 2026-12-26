@@ -7,7 +7,11 @@ import { logger } from './util/logger';
 import { CreatorExecutionAuthorizationError } from './services/token-minting-service.js';
 import { getOrMintToken } from './services/token-cache';
 import { classifyInitiateResponse, InitiateSuccessBodyReadError } from './initiate-response';
-import { findActiveSandboxIdForInstance, getWorkerDb } from './db/queries';
+import {
+  findActiveSandboxIdForInstance,
+  findWebhookTriggerConfig,
+  getWorkerDb,
+} from './db/queries';
 import { getKiloChat } from './kilo-chat-binding';
 import type { PostMessageAsUserResult } from '@kilocode/kilo-chat';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
@@ -323,7 +327,13 @@ async function processWebhookMessage(
 
     const [request, triggerConfig] = await Promise.all([
       stub.getRequest(webhook.requestId),
-      readTriggerConfig(stub),
+      readTriggerConfig(stub, () =>
+        findWebhookTriggerConfig(
+          getWorkerDb(env.HYPERDRIVE.connectionString),
+          webhook.namespace,
+          webhook.triggerId
+        )
+      ),
     ]);
     requestRead = true;
 

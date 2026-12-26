@@ -25,6 +25,7 @@ import {
   summarizeRequestForAdmin,
   type AdminWebhookRequestSummary,
 } from '@/lib/webhook-agent/request-projection';
+import { mergeCanonicalTriggerConfig } from '@/lib/webhook-agent/canonical-trigger-config';
 
 const AdminUserScope = z.object({ scope: z.literal('user'), userId: z.string() });
 const AdminOrgScope = z.object({
@@ -109,14 +110,33 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
       });
     }
 
+    const [trigger] = await db
+      .select()
+      .from(cloud_agent_webhook_triggers)
+      .where(
+        and(
+          eq(cloud_agent_webhook_triggers.trigger_id, input.triggerId),
+          scope === 'org'
+            ? eq(cloud_agent_webhook_triggers.organization_id, id)
+            : and(
+                eq(cloud_agent_webhook_triggers.user_id, id),
+                isNull(cloud_agent_webhook_triggers.organization_id)
+              )
+        )
+      )
+      .limit(1);
+
     const inboundUrl = buildInboundUrl(
       scope === 'user' ? id : undefined,
       scope === 'org' ? id : undefined,
       input.triggerId
     );
+    const config = trigger
+      ? mergeCanonicalTriggerConfig(trigger, workerResult.config)
+      : workerResult.config;
 
     return {
-      ...workerResult.config,
+      ...config,
       inboundUrl,
       canEdit: true,
       canEditReason: null as WebhookTriggerEditRestriction,

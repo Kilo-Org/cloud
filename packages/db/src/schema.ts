@@ -6908,8 +6908,9 @@ export const webhook_event_signatures = pgTable(
 );
 
 // ============ WEBHOOK TRIGGERS ============
-// Registry for webhook triggers - PostgreSQL is listing/ownership index only
-// Authoritative config data lives in the worker's TriggerDO
+// Canonical trigger configuration lives here. TriggerDO SQLite keeps legacy rows
+// until backfilled and remains the owner of webhook auth hashes, work grants, and
+// scheduler runtime timestamps.
 
 export const cloud_agent_webhook_triggers = pgTable(
   'cloud_agent_webhook_triggers',
@@ -6940,6 +6941,18 @@ export const cloud_agent_webhook_triggers = pgTable(
     profile_id: uuid('profile_id').references(() => agent_environment_profiles.id, {
       onDelete: 'restrict',
     }),
+    // Canonical execution configuration (nullable until legacy rows are projected)
+    execution_user_id: text('execution_user_id'),
+    mode: text('mode'),
+    model: text('model'),
+    variant: text('variant'),
+    sandbox_allocation: text('sandbox_allocation'),
+    environment_id: uuid('environment_id'),
+    prompt_template: text('prompt_template'),
+    body_schema: jsonb('body_schema').$type<Record<string, unknown>>(),
+    auto_commit: boolean('auto_commit'),
+    condense_on_complete: boolean('condense_on_complete'),
+    skip_if_running: boolean('skip_if_running'),
     created_at: timestamp('created_at', { withTimezone: true, mode: 'string' })
       .defaultNow()
       .notNull(),

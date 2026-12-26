@@ -359,13 +359,19 @@ export async function getConflictingLinearInstallation(
   return integrations.find(integration => !isOwnedBy(integration, owner)) ?? null;
 }
 
+const MAX_UNIQUE_VIOLATION_CAUSE_DEPTH = 5;
+
 function isLinearWorkspaceUniqueViolation(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'constraint' in error &&
-    error.constraint === 'UQ_platform_integrations_linear_platform_inst'
-  );
+  let current: unknown = error;
+  for (let depth = 0; depth < MAX_UNIQUE_VIOLATION_CAUSE_DEPTH; depth++) {
+    if (typeof current !== 'object' || current === null) return false;
+    const candidate = current as { constraint?: unknown; cause?: unknown };
+    if (candidate.constraint === 'UQ_platform_integrations_linear_platform_inst') {
+      return true;
+    }
+    current = candidate.cause;
+  }
+  return false;
 }
 
 export type PreviousLinearWorkspace = {

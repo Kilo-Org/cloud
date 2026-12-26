@@ -419,21 +419,25 @@ export async function getConflictingSlackInstallation(
   return conflicting ?? null;
 }
 
+const MAX_UNIQUE_VIOLATION_CAUSE_DEPTH = 5;
+
 function isSlackWorkspaceUniqueViolation(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) return false;
-
-  if (
-    'constraint' in error &&
-    error.constraint === 'UQ_platform_integrations_slack_platform_inst'
-  ) {
-    return true;
+  let current: unknown = error;
+  for (let depth = 0; depth < MAX_UNIQUE_VIOLATION_CAUSE_DEPTH; depth++) {
+    if (typeof current !== 'object' || current === null) return false;
+    const candidate = current as { constraint?: unknown; message?: unknown; cause?: unknown };
+    if (candidate.constraint === 'UQ_platform_integrations_slack_platform_inst') {
+      return true;
+    }
+    if (
+      typeof candidate.message === 'string' &&
+      candidate.message.includes('UQ_platform_integrations_slack_platform_inst')
+    ) {
+      return true;
+    }
+    current = candidate.cause;
   }
-
-  return (
-    'message' in error &&
-    typeof error.message === 'string' &&
-    error.message.includes('UQ_platform_integrations_slack_platform_inst')
-  );
+  return false;
 }
 
 /**

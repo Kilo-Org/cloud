@@ -15,6 +15,10 @@
       "name": "error-narrowing",
       "specifier": "./tools/oxlint/error-narrowing/index.ts"
     },
+    {
+      "name": "unique-constraint-cause-chain",
+      "specifier": "./tools/oxlint/unique-constraint-cause-chain/index.ts"
+    },
     { "name": "a11y-button-name", "specifier": "./tools/oxlint/a11y-button-name/index.ts" },
     {
       "name": "new-tab-noopener",
@@ -341,6 +345,32 @@
       ],
       "rules": {
         "error-narrowing/no-error-only-abort-timeout-check": "error"
+      }
+    },
+    {
+      // PostgreSQL unique-constraint errors arrive wrapped in DrizzleQueryError,
+      // so a top-level `.constraint` comparison or unique-index message check
+      // misses the violation. Code must walk the bounded `.cause` chain or
+      // delegate to the shared database-error helpers. Tests and fixtures
+      // exercise both wrapped and unwrapped error shapes and stay outside this
+      // rule.
+      "files": ["apps/web/src/**/*.{ts,tsx}"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "unique-constraint-cause-chain/require-cause-chain-inspection": "error"
       }
     },
     {

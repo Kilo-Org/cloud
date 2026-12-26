@@ -67,6 +67,16 @@ function isTicketRefused(error: unknown): boolean {
   return error['data']?.httpStatus === 403; // reported
 }
 
+function isShapeMutatingError(error: TRPCClientError): boolean {
+  error.shape!.data!.code = 'CONFLICT';
+  return error.data?.code === 'CONFLICT'; // reported
+}
+
+function isShapeDeletingError(error: TRPCClientError): boolean {
+  delete error.shape?.data?.code;
+  return error.data?.code === 'CONFLICT'; // reported
+}
+
 const queryRetryWithStatus = {
   retry: (failureCount: number, error: unknown) => {
     const data = 'data' in error ? error.data : undefined; // reported

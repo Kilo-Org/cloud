@@ -350,7 +350,7 @@ function isEnvelopeHelperCall(node: ESTree.CallExpression): boolean {
  * e.g. `error.shape?.data` or `error.shape.data.httpStatus`.
  */
 function isShapedDataRead(node: ESTree.MemberExpression): boolean {
-  if (memberPropertyName(node) !== 'data') {
+  if (memberPropertyName(node) !== 'data' || isWriteTarget(node)) {
     return false;
   }
   const shapeMember = unwrap(node.object as ESTree.Expression);

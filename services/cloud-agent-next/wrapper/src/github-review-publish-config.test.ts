@@ -46,6 +46,98 @@ const COMMENT_WRITE_COMMANDS: { label: string; command: string }[] = [
     command: 'gh api repos/acme/widgets/issues/42/comments --input -',
   },
   {
+    label: 'comment create from stdin after a tab separator',
+    command: 'gh api repos/acme/widgets/issues/42/comments\t--input -',
+  },
+  {
+    label: 'comment create from stdin after mixed whitespace',
+    command: 'gh api repos/acme/widgets/issues/42/comments \t  --input -',
+  },
+  {
+    label: 'comment create from stdin after a paginated tab separator',
+    command: 'gh api repos/acme/widgets/issues/42/comments --paginate\t--input -',
+  },
+  {
+    label: 'comment create with a bundled short write flag',
+    command: 'gh api repos/acme/widgets/issues/42/comments -iX POST',
+  },
+  {
+    label: 'comment create with a bundled short field flag',
+    command: 'gh api repos/acme/widgets/issues/42/comments -sf body=reviewed',
+  },
+  {
+    label: 'comment create with a bundled short flag before the endpoint',
+    command: 'env REVIEW_MODE=1 gh api -sF body=reviewed repos/acme/widgets/issues/comments/9',
+  },
+  {
+    label: 'comment create with a quoted input flag',
+    command: "gh api repos/acme/widgets/issues/42/comments --in'put' -",
+  },
+  {
+    label: 'comment create with a backslash-normalized input flag',
+    command: 'gh api repos/acme/widgets/issues/42/comments --i\\nput -',
+  },
+  {
+    label: 'comment create with a fully quoted input flag',
+    command: "gh api repos/acme/widgets/issues/42/comments '--input' -",
+  },
+  {
+    label: 'comment create with an escaped input flag',
+    command: 'gh api repos/acme/widgets/issues/42/comments \\--input -',
+  },
+  {
+    label: 'comment create with a brace-expanded bundle flag',
+    command: 'gh api repos/acme/widgets/issues/42/comments -{X,x} POST',
+  },
+  {
+    label: 'comment create with a brace-expanded long flag',
+    command: 'gh api repos/acme/widgets/issues/comments/9 --{m..m}ethod PATCH',
+  },
+  {
+    label: 'comment create with a brace-expanded input flag',
+    command: 'gh api repos/acme/widgets/issues/42/comments --i{n,p}put -',
+  },
+  {
+    label: 'comment create with an unhyphenated brace-expanded method flag',
+    command: 'gh api repos/acme/widgets/issues/42/comments {-X,POST}',
+  },
+  {
+    label: 'comment create with an unhyphenated brace-expanded input flag',
+    command: 'gh api repos/acme/widgets/issues/42/comments {--input,-}',
+  },
+  {
+    label: 'comment create with a leading-comma brace-expanded flag',
+    command: 'gh api repos/acme/widgets/issues/42/comments {,-X} POST',
+  },
+  {
+    label: 'comment create with an unhyphenated brace-expanded flag before the endpoint',
+    command: 'gh api {--input,-} repos/acme/widgets/issues/42/comments',
+  },
+  {
+    label: 'comment create with the hostname flag',
+    command: 'gh api repos/acme/widgets/issues/42/comments --hostname evil.example',
+  },
+  {
+    label: 'comment create with a brace-expanded hostname flag',
+    command: 'gh api repos/acme/widgets/issues/42/comments --h{o..o}stname evil.example',
+  },
+  {
+    label: 'comment create after a line continuation',
+    command: 'gh api repos/acme/widgets/issues/42/comments \\\n--input -',
+  },
+  {
+    label: 'comment create with IFS expansion at the flag boundary',
+    command: 'gh api repos/acme/widgets/issues/42/comments $IFS--input -',
+  },
+  {
+    label: 'comment create with an ANSI-C quoted input flag',
+    command: "gh api repos/acme/widgets/issues/42/comments $'--input' -",
+  },
+  {
+    label: 'comment create with command substitution at the flag boundary',
+    command: 'gh api repos/acme/widgets/issues/42/comments $(printf %s -X) POST',
+  },
+  {
     label: 'comment create with a wrapper prefix',
     command: 'env REVIEW_MODE=1 gh api repos/acme/widgets/issues/42/comments -f body=reviewed',
   },
@@ -171,6 +263,16 @@ const ALLOWED_COMMANDS: { label: string; command: string }[] = [
     label: 'paginated conversation read whose filter text carries the input flag token',
     command:
       'gh api repos/acme/widgets/issues/42/comments --paginate --jq \'.[] | select(.body | contains("--input"))\'',
+  },
+  {
+    label: 'conversation read with a spaced jq object',
+    command:
+      "gh api repos/acme/widgets/issues/42/comments --paginate --jq '.[] | {id, created_at, body}'",
+  },
+  {
+    label: 'inline review write whose heredoc prose mentions flags and graphql',
+    command:
+      'gh api repos/apollographql/apollo-server/pulls/42/reviews --input - << \'EOF\'\n{"body":"flags --input -f -X --hostname and graphql are prose here","event":"COMMENT"}\nEOF',
   },
   {
     label: 'pull request view',

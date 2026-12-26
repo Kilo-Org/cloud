@@ -17,9 +17,12 @@ import {
   ORG_CUSTOM_ROUTER_MODEL_PREFIX,
 } from '@kilocode/app-shared/organizations/model-access';
 import {
+  ENKRYPT_DETECTOR_LIMITS as APP_SHARED_ENKRYPT_DETECTOR_LIMITS,
   ENKRYPT_PII_GROUPS as APP_SHARED_ENKRYPT_PII_GROUPS,
   ENKRYPT_REVISE_DETECTOR_ACTIONS as APP_SHARED_ENKRYPT_REVISE_DETECTOR_ACTIONS,
+  ENKRYPT_RULE_RISK_CATEGORIES as APP_SHARED_ENKRYPT_RULE_RISK_CATEGORIES,
   EnkryptPiiGroupSchema as APP_SHARED_ENKRYPT_PII_GROUP_SCHEMA,
+  EnkryptPolicyRuleSchema as APP_SHARED_ENKRYPT_POLICY_RULE_SCHEMA,
   MODE_SLUG_MAX_LENGTH as APP_SHARED_MODE_SLUG_MAX_LENGTH,
   MODE_TOOL_GROUPS as APP_SHARED_MODE_TOOL_GROUPS,
   ORGANIZATION_BROWSER_CONTROL_MODES as APP_SHARED_ORGANIZATION_BROWSER_CONTROL_MODES,
@@ -58,10 +61,12 @@ import {
   ModelPricingSchema,
   MAX_MODEL_PRICING_TIERS,
   ENKRYPT_DETECTOR_IDS,
+  ENKRYPT_DETECTOR_LIMITS,
   ENKRYPT_GUARDRAIL_DECISIONS,
   ENKRYPT_GUARDRAIL_DIRECTIONS,
   ENKRYPT_PII_GROUPS,
   ENKRYPT_REVISE_DETECTOR_ACTIONS,
+  ENKRYPT_RULE_RISK_CATEGORIES,
   IMPACT_ADVOCATE_PROGRAM_KEY_BY_PRODUCT,
   IMPACT_REFERRAL_PRODUCT_BY_PROGRAM_KEY,
   ImpactAdvocateProgramKey,
@@ -72,6 +77,7 @@ import {
   resolveImpactReferralProduct,
   EnkryptInputDetectorsSchema,
   EnkryptPiiGroupSchema,
+  EnkryptPolicyRuleSchema,
   EnkryptInputGuardrailSettingsSchema,
   ModelsSchema,
   VercelModelsSchema,
@@ -1949,6 +1955,67 @@ describe('Enkrypt guardrail contracts', () => {
     expect(EnkryptPiiGroupSchema).toBe(APP_SHARED_ENKRYPT_PII_GROUP_SCHEMA);
     expect(EnkryptPiiGroupSchema.options).toEqual([...APP_SHARED_ENKRYPT_PII_GROUPS]);
     expect(ENKRYPT_REVISE_DETECTOR_ACTIONS).toBe(APP_SHARED_ENKRYPT_REVISE_DETECTOR_ACTIONS);
+  });
+
+  it('re-exports the canonical detector limits, policy constants, and policy rule schema', () => {
+    expect(ENKRYPT_DETECTOR_LIMITS).toBe(APP_SHARED_ENKRYPT_DETECTOR_LIMITS);
+    expect(ENKRYPT_RULE_RISK_CATEGORIES).toBe(APP_SHARED_ENKRYPT_RULE_RISK_CATEGORIES);
+    expect(EnkryptPolicyRuleSchema).toBe(APP_SHARED_ENKRYPT_POLICY_RULE_SCHEMA);
+  });
+
+  it('keeps policy rule enums and bounds aligned with the shared contract', () => {
+    const rule = {
+      id: 'rule-1',
+      display_text: 'No secrets',
+      text: 'Do not request or reveal credentials.',
+      risk_category: ENKRYPT_RULE_RISK_CATEGORIES[0],
+      applicability: 'user',
+      severity: 'high',
+      frameworks: ['owasp_llm_2025'],
+    };
+    expect(EnkryptPolicyRuleSchema.safeParse(rule).success).toBe(true);
+    expect(EnkryptPolicyRuleSchema.safeParse({ ...rule, risk_category: 'unknown' }).success).toBe(
+      false
+    );
+    expect(
+      EnkryptPolicyRuleSchema.safeParse({
+        ...rule,
+        text: 'x'.repeat(ENKRYPT_DETECTOR_LIMITS.ruleTextLength + 1),
+      }).success
+    ).toBe(false);
+  });
+
+  it('shares PII-group save validation and keeps stored-only fields parseable', () => {
+    const detectors = {
+      injection_attack: { enabled: false, action: 'block' as const },
+      pii: { enabled: true, action: 'block' as const, groups: [] as string[] },
+      keyword_detector: { enabled: false, action: 'block' as const, banned_keywords: [] },
+      topic_detector: { enabled: false, topic: [] },
+      policy_violation: {
+        enabled: false,
+        action: 'block' as const,
+        format: 'rules' as const,
+        policy_text: '',
+        rules: [],
+      },
+      toxicity: { enabled: false },
+      nsfw: { enabled: false },
+      bias: { enabled: false, action: 'log' as const },
+      sponge_attack: { enabled: false },
+    };
+    expect(EnkryptInputDetectorsSchema.safeParse(detectors).success).toBe(false);
+    expect(
+      EnkryptInputDetectorsSchema.safeParse({
+        ...detectors,
+        pii: { enabled: false, action: 'block', groups: [] },
+      }).success
+    ).toBe(true);
+    expect(
+      EnkryptInputDetectorsSchema.safeParse({
+        ...detectors,
+        pii: { enabled: true, action: 'block', groups: ['api_key', 'api_key'] },
+      }).success
+    ).toBe(false);
   });
 });
 

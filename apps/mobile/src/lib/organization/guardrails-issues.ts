@@ -1,8 +1,8 @@
 import {
-  type GuardrailsDraft,
-  type GuardrailsIssue,
-  INPUT_DETECTOR_IDS,
-} from '@/lib/organization/guardrails-draft';
+  hasEnabledConfigurableInputDetector,
+  hasRequiredPiiGroups,
+} from '@kilocode/app-shared/organizations';
+import { type GuardrailsDraft, type GuardrailsIssue } from '@/lib/organization/guardrails-draft';
 
 /**
  * Everything the server refuses, checked here first so Save can stay disabled
@@ -10,12 +10,11 @@ import {
  */
 export function guardrailsIssues(draft: GuardrailsDraft): readonly GuardrailsIssue[] {
   const issues: GuardrailsIssue[] = [];
-  if (draft.inputEnabled && !INPUT_DETECTOR_IDS.some(id => draft.detectors[id].enabled)) {
+  if (draft.inputEnabled && !hasEnabledConfigurableInputDetector(draft.detectors)) {
     issues.push('inputDetectorRequired');
   }
 
-  const { pii } = draft.detectors;
-  if (pii.enabled && pii.groups.length === 0) {
+  if (!hasRequiredPiiGroups(draft.detectors.pii)) {
     issues.push('piiGroupRequired');
   }
   return issues;

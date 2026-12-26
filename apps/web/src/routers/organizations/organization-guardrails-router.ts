@@ -1,3 +1,4 @@
+import { hasEnabledConfigurableInputDetector } from '@kilocode/app-shared/organizations';
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   ENKRYPT_DETECTOR_IDS,
@@ -10,7 +11,6 @@ import { organization_groups } from '@kilocode/db/schema';
 import {
   createEmptyEnkryptOutputDetectors,
   createDefaultEnkryptInputDetectors,
-  ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS,
   enforcedEnkryptInputDetectors,
   storableEnkryptInputDetectors,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
@@ -230,7 +230,7 @@ export const organizationGuardrailsRouter = createTRPCRouter({
       }
       if (
         inputGuardrail.enabled &&
-        !ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS.some(id => inputGuardrail.detectors[id].enabled)
+        !hasEnabledConfigurableInputDetector(inputGuardrail.detectors)
       ) {
         throw new TRPCError({
           code: 'BAD_REQUEST',

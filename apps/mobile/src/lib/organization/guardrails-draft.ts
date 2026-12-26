@@ -1,5 +1,6 @@
 import {
   type EnkryptDetectorChoice,
+  type EnkryptGuardrailsFormDraft,
   EnkryptGuardrailsFormDraftSchema,
   ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS as SHARED_ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS,
   ENKRYPT_PII_GROUPS as SHARED_ENKRYPT_PII_GROUPS,
@@ -54,11 +55,17 @@ export type InputDetectorId = (typeof INPUT_DETECTOR_IDS)[number];
 
 export const PII_GROUPS = SHARED_ENKRYPT_PII_GROUPS satisfies readonly PiiGroup[];
 
-export type GuardrailsDraft = {
-  inputEnabled: boolean;
-  groupId: string | null;
-  detectors: OrgGuardrailsInputDetectors;
-};
+export type GuardrailsDraft = EnkryptGuardrailsFormDraft;
+
+type GuardrailsDraftDetectorsMatch = [GuardrailsDraft['detectors']] extends [
+  OrgGuardrailsInputDetectors,
+]
+  ? [OrgGuardrailsInputDetectors] extends [GuardrailsDraft['detectors']]
+    ? true
+    : never
+  : never;
+const _guardrailsDraftDetectorsMatch: GuardrailsDraftDetectorsMatch = true;
+void _guardrailsDraftDetectorsMatch;
 
 /**
  * Runtime shape guard for a stored guardrails draft. A value another build

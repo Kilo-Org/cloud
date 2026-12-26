@@ -1,5 +1,6 @@
 /* eslint-disable max-lines -- Incremental conversation item cache and mapper stay together */
-import { isSnapshotProgressPart, type Part, type StoredMessage } from '@kilocode/cloud-agent-sdk';
+import { isSnapshotProgressPart } from '@kilocode/cloud-agent-sdk/part-utils';
+import type { Part, StoredMessage } from '@kilocode/cloud-agent-sdk';
 import type {
   ConversationItemList,
   GroupedConversationItem,

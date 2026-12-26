@@ -2554,6 +2554,35 @@ exec ${JSON.stringify(realGit ?? 'git')} "$@"
     }
   });
 
+  it('closes repository metadata descriptors when temporary directory creation fails', async () => {
+    const { patch } = initConflictingMergeRepo();
+    const snapshotPath = path.join(tmpDir, 'snapshot.json');
+    fs.writeFileSync(snapshotPath, conflictingSnapshot(patch));
+    const gitDir = fs.realpathSync(path.join(workspace, '.git'));
+    const openGitDescriptorTargets = (): string[] => {
+      const targets: string[] = [];
+      for (const entry of fs.readdirSync('/proc/self/fd')) {
+        try {
+          const target = fs.readlinkSync(path.join('/proc/self/fd', entry));
+          if (target === gitDir) targets.push(target);
+        } catch {
+          // descriptor disappeared while scanning
+        }
+      }
+      return targets;
+    };
+    expect(openGitDescriptorTargets()).toEqual([]);
+    process.env.TMPDIR = path.join(tmpDir, 'missing-tmp');
+
+    const result = await restoreSession(SESSION_ID, workspace, snapshotPath);
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.diffs.skipped).toBe(1);
+    }
+    expect(openGitDescriptorTargets()).toEqual([]);
+  });
+
   it('prefers top-level patch session diffs over legacy message summaries', async () => {
     fs.mkdirSync(path.join(workspace, 'src'), { recursive: true });
     Bun.spawnSync(['git', 'init'], { cwd: workspace, stdout: 'pipe', stderr: 'pipe' });

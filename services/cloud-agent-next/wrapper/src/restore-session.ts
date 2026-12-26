@@ -303,7 +303,13 @@ async function createShadowGitDir(
   }
   // Keep the shadow outside the workload-writable workspace so the workload
   // cannot rename it and substitute configuration of its own.
-  const shadowDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kilo-restore-git-'));
+  let shadowDir: string;
+  try {
+    shadowDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kilo-restore-git-'));
+  } catch (err) {
+    closePinnedDescriptor(sourceFd);
+    throw err;
+  }
   context.shadowDirs.push(shadowDir);
   try {
     const skip = new Set(['config', 'config.worktree']);

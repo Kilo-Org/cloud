@@ -26,7 +26,7 @@ import {
   dispatchSecurityLifecyclePush,
 } from '@kilocode/web-shared/lib/notifications-worker-client';
 import { securityFindingTemplateVars } from '@/lib/security-notification-email-vars';
-import { securityLifecycleEventSchema } from '@kilocode/notifications/schemas';
+import { securityLifecyclePayloadShape } from '@kilocode/notifications/schemas';
 import { hasSupersededFindingIgnoredReason } from '@kilocode/worker-utils/security-finding-audit';
 import {
   SecurityNotificationPolicySchema,
@@ -55,9 +55,8 @@ const MAX_LIFECYCLE_RECIPIENTS = 1000;
 
 const SecurityLifecycleBodySchema = z
   .object({
-    event: securityLifecycleEventSchema,
+    ...securityLifecyclePayloadShape,
     findingId: z.string().uuid(),
-    scope: z.string().min(1),
     remediationId: z.string().uuid().optional(),
     prUrl: z.url({ protocol: /^https$/ }).optional(),
     recipientUserIds: z.array(z.string().min(1)).min(1).max(MAX_LIFECYCLE_RECIPIENTS),
@@ -301,11 +300,8 @@ export async function POST(req: NextRequest) {
     after(async () => {
       try {
         await dispatchSecurityLifecyclePush({
-          event: body.event,
-          findingId: body.findingId,
+          ...body,
           scope: audience.scope,
-          remediationId: body.remediationId,
-          prUrl: body.prUrl,
           recipientUserIds: audience.recipientUserIds,
         });
       } catch {

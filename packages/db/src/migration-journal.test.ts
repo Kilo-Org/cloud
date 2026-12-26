@@ -42,6 +42,34 @@ describe('migration journal', () => {
     }
   });
 
+  it('keeps the owner-scoped security findings index migration retry-safe', () => {
+    const migrationTag = '0574_security_findings_owner_status_repo_indexes';
+    const journalPath = path.join(__dirname, 'migrations', 'meta', '_journal.json');
+    const journal = JSON.parse(fs.readFileSync(journalPath, 'utf-8')) as {
+      entries: { tag: string }[];
+    };
+    expect(journal.entries.some(entry => entry.tag === migrationTag)).toBe(true);
+
+    const migrationPath = path.join(__dirname, 'migrations', `${migrationTag}.sql`);
+    const statements = fs
+      .readFileSync(migrationPath, 'utf-8')
+      .split('--> statement-breakpoint')
+      .map(statement => statement.trim());
+
+    expect(statements).toEqual([
+      'COMMIT;',
+      'SET statement_timeout = 0;',
+      'SET lock_timeout = 0;',
+      'DROP INDEX CONCURRENTLY IF EXISTS "idx_security_findings_org_status_repo";',
+      'CREATE INDEX CONCURRENTLY "idx_security_findings_org_status_repo" ON "security_findings" USING btree ("owned_by_organization_id","status","repo_full_name") WHERE "security_findings"."status" = \'open\' AND "security_findings"."owned_by_organization_id" IS NOT NULL;',
+      'DROP INDEX CONCURRENTLY IF EXISTS "idx_security_findings_user_status_repo";',
+      'CREATE INDEX CONCURRENTLY "idx_security_findings_user_status_repo" ON "security_findings" USING btree ("owned_by_user_id","status","repo_full_name") WHERE "security_findings"."status" = \'open\' AND "security_findings"."owned_by_user_id" IS NOT NULL;',
+      'RESET lock_timeout;',
+      'RESET statement_timeout;',
+      'BEGIN;',
+    ]);
+  });
+
   /**
    * `drizzle-kit check` only looks for id collisions and `generate` diffs against
    * the newest snapshot alone, so both miss a broken chain in the middle. A

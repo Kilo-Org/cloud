@@ -4019,6 +4019,13 @@
       "when": 1798221000000,
       "tag": "0573_cli_sessions_v2_repo_usage_index",
       "breakpoints": true
+    },
+    {
+      "idx": 574,
+      "version": "7",
+      "when": 1798230000000,
+      "tag": "0574_security_findings_owner_status_repo_indexes",
+      "breakpoints": true
     }
   ]
 }

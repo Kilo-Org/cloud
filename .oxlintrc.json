@@ -3,7 +3,11 @@
   "plugins": ["typescript", "nextjs"],
   "jsPlugins": [
     { "name": "drizzle", "specifier": "./oxlint-plugin-drizzle.js" },
-    { "name": "credentialed-fetch", "specifier": "./tools/oxlint/credentialed-fetch/index.ts" }
+    { "name": "credentialed-fetch", "specifier": "./tools/oxlint/credentialed-fetch/index.ts" },
+    {
+      "name": "no-unbounded-response-body",
+      "specifier": "./tools/oxlint/no-unbounded-response-body/index.ts"
+    }
   ],
   "options": {
     "typeAware": true
@@ -173,6 +177,25 @@
       ],
       "rules": {
         "credentialed-fetch/require-redirect-refusal": "error"
+      }
+    },
+    {
+      // Upstream HTTP responses in the git token service must be read through a
+      // bounded helper so a large or hostile response cannot exhaust Worker memory.
+      // Tests and fixtures build response doubles, so the rule stays off there.
+      "files": ["services/git-token-service/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "no-unbounded-response-body/no-unbounded-response-body": "error"
       }
     },
     {

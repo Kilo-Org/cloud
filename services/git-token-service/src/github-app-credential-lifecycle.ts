@@ -34,6 +34,7 @@ import {
 } from './secrets';
 import { isPersonalCommitSigningEnabledForUser } from './github-personal-commit-signing.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { readBoundedJsonBody } from './lib/bounded-read.js';
 import {
   claimRefreshLease,
   newRefreshLeaseAttemptId,
@@ -751,7 +752,8 @@ export class GitHubAppCredentialLifecycle {
 
     let responseBody: unknown;
     try {
-      responseBody = await response.json();
+      if (!response.body) return { status: 'transient_failure' };
+      responseBody = await readBoundedJsonBody(response.body, 64_000);
     } catch {
       return { status: 'transient_failure' };
     }

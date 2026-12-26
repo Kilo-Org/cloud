@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "no-unbounded-response-body", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "no-unbounded-response-body/no-unbounded-response-body": "error"
+  }
+}

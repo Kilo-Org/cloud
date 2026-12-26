@@ -27,6 +27,7 @@ import {
 } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
+import { readBoundedJsonBody } from './lib/bounded-read.js';
 import {
   claimRefreshLease,
   newRefreshLeaseAttemptId,
@@ -529,7 +530,8 @@ export class BitbucketAuthorizationService {
 
     let responseBody: unknown;
     try {
-      responseBody = await response.json();
+      if (!response.body) return { status: 'temporarily_unavailable' };
+      responseBody = await readBoundedJsonBody(response.body, 64_000);
     } catch {
       return { status: 'temporarily_unavailable' };
     }

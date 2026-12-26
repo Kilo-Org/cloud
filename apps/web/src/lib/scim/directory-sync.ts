@@ -31,6 +31,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { lockAndFindConflictingPrimaryMailbox } from '@kilocode/web-shared/lib/mailbox-claim';
 import { getLowerDomainFromEmail, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { createHash, randomUUID } from 'node:crypto';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
@@ -319,7 +320,7 @@ async function adoptUnboundRoot(
           .from(organization_sso_domains)
           .where(eq(organization_sso_domains.organization_id, organization.id))
           .orderBy(organization_sso_domains.domain)
-      ).map(row => row.domain);
+      ).map(row => normalizeSsoDomain(row.domain) ?? row.domain);
       if (!domains.some(domain => candidate.domains?.includes(domain))) return null;
     }
 
@@ -381,38 +382,38 @@ async function adoptDirectoryOrganization(
 
   const domains = dnsVerifiedDomains(workosOrganization);
   if (domains.length === 0) return null;
+  const canonicalDomains = new Set(domains);
+  const storedDomainMatch = or(
+    inArray(organization_sso_domains.domain, [...canonicalDomains]),
+    sql`${organization_sso_domains.domain} ~ '[^[:ascii:]]'`
+  );
 
-  const candidates = await db
-    .select({ id: organizations.id })
+  const matchingRows = await db
+    .select({ id: organizations.id, domain: organization_sso_domains.domain })
     .from(organizations)
     .innerJoin(
       organization_sso_domains,
       eq(organization_sso_domains.organization_id, organizations.id)
     )
-    .where(
-      and(
-        unboundRootFilters,
-        inArray(
-          organization_sso_domains.domain,
-          domains.map(domain => domain.trim().toLowerCase())
-        )
-      )
-    )
-    .groupBy(organizations.id)
-    .limit(2);
+    .where(and(unboundRootFilters, storedDomainMatch));
+  const candidateIds = [
+    ...new Set(
+      matchingRows
+        .filter(row => canonicalDomains.has(normalizeSsoDomain(row.domain) ?? row.domain))
+        .map(row => row.id)
+    ),
+  ];
 
-  if (candidates.length === 0) return null;
-  if (candidates.length > 1) {
+  if (candidateIds.length === 0) return null;
+  if (candidateIds.length > 1) {
     throw new DirectorySyncConflictError(
       'directory_organization_ambiguous',
-      `More than one unbound organization claims a DNS-verified domain of WorkOS organization ${workOsOrganizationId}: ${candidates
-        .map(candidate => candidate.id)
-        .join(', ')}`
+      `More than one unbound organization claims a DNS-verified domain of WorkOS organization ${workOsOrganizationId}: ${candidateIds.join(', ')}`
     );
   }
 
   return adoptUnboundRoot(directoryId, workOsOrganizationId, {
-    ...candidates[0],
+    id: candidateIds[0],
     domains,
   });
 }
@@ -578,7 +579,9 @@ async function resolveVerifiedCandidateDomains(
   }
 
   if (verified.length === 0) return [];
-  const verifiedSet = new Set(verified);
+  const verifiedSet = new Set(
+    verified.map(domain => normalizeSsoDomain(domain) ?? domain.trim().toLowerCase())
+  );
   return rawCandidates.filter(domain => verifiedSet.has(domain));
 }
 
@@ -621,8 +624,8 @@ async function captureDirectoryDomain(
   workosOrganization?: WorkOsOrganization | null
 ): Promise<void> {
   const rawCandidates = (capturedDomains ?? [])
-    .map(candidate => candidate.trim().toLowerCase())
-    .filter(candidate => candidate !== '');
+    .map(candidate => normalizeSsoDomain(candidate))
+    .filter((candidate): candidate is string => candidate !== null);
   const candidates = await resolveVerifiedCandidateDomains(
     expected.id,
     expected.externalId,
@@ -1628,7 +1631,15 @@ async function resolveDirectoryWorkosConnectionId(
   const live = await lookupLiveSso(ownerId, 1);
   if (live.status !== 'ok') return undefined;
   if (live.authority.connectionIds.length !== 1) return undefined;
-  if (!live.authority.verifiedDomains.includes(emailDomain)) return undefined;
+  const normalizedDomain = normalizeSsoDomain(emailDomain);
+  if (normalizedDomain === null) return undefined;
+  if (
+    !live.authority.verifiedDomains.some(
+      domain => (normalizeSsoDomain(domain) ?? domain) === normalizedDomain
+    )
+  ) {
+    return undefined;
+  }
   return live.authority.connectionIds[0];
 }
 
@@ -1664,6 +1675,7 @@ async function assertDirectoryOwnsEmailDomain(
   if (emailDomain === null) {
     return refuse('domain_not_captured', 'the address carries no domain');
   }
+  const normalizedEmailDomain = normalizeSsoDomain(emailDomain) ?? emailDomain;
 
   const ownerRows = await db
     .select({ id: organizations.id, externalOrgId: organizations.external_org_id })
@@ -1694,14 +1706,14 @@ async function assertDirectoryOwnsEmailDomain(
   }
 
   // The SSO domain, when there is one, needs no network call.
-  if (policy.status === 'required' && policy.domains.includes(emailDomain)) {
+  if (policy.status === 'required' && policy.domains.includes(normalizedEmailDomain)) {
     return {
       ownerId: owner.id,
       ownerDomain: policy.domains[0] ?? null,
       authorityDigest,
       externalOrgId: owner.externalOrgId,
       verifiedDomains: [],
-      emailDomain,
+      emailDomain: normalizedEmailDomain,
     };
   }
   if (requireStable) {
@@ -1751,14 +1763,17 @@ async function assertDirectoryOwnsEmailDomain(
       : new VerifiedDomainLookupError(String(error));
   }
 
-  if (verified.includes(emailDomain)) {
+  const verifiedDomains = verified.map(
+    domain => normalizeSsoDomain(domain) ?? domain.trim().toLowerCase()
+  );
+  if (verifiedDomains.includes(normalizedEmailDomain)) {
     return {
       ownerId: owner.id,
       ownerDomain: policy.status === 'required' ? (policy.domains[0] ?? null) : null,
       authorityDigest,
       externalOrgId: owner.externalOrgId,
-      verifiedDomains: verified,
-      emailDomain,
+      verifiedDomains,
+      emailDomain: normalizedEmailDomain,
     };
   }
 
@@ -1798,12 +1813,28 @@ export async function assertDirectoryMailboxProof(
   subject: string,
   email: string
 ): Promise<void> {
+  const emailDomain = getLowerDomainFromEmail(email);
+  const normalizedEmailDomain =
+    emailDomain === null ? null : (normalizeSsoDomain(emailDomain) ?? emailDomain);
+  const proofEmailDomain = normalizeSsoDomain(proof.emailDomain) ?? proof.emailDomain;
+  const proofOwnerDomain =
+    proof.ownerDomain === null
+      ? null
+      : (normalizeSsoDomain(proof.ownerDomain) ?? proof.ownerDomain);
+  const lockedOwnerDomain =
+    lockedOwner.domain === null
+      ? null
+      : (normalizeSsoDomain(lockedOwner.domain) ?? lockedOwner.domain);
   if (
     lockedOwner.id !== proof.ownerId ||
-    lockedOwner.domain !== proof.ownerDomain ||
+    lockedOwnerDomain !== proofOwnerDomain ||
     lockedOwner.externalOrgId !== proof.externalOrgId ||
-    getLowerDomainFromEmail(email) !== proof.emailDomain ||
-    !(proof.verifiedDomains.includes(proof.emailDomain) || proof.ownerDomain === proof.emailDomain)
+    normalizedEmailDomain !== proofEmailDomain ||
+    !(
+      proof.verifiedDomains.some(
+        domain => (normalizeSsoDomain(domain) ?? domain) === proofEmailDomain
+      ) || proofOwnerDomain === proofEmailDomain
+    )
   ) {
     throw new WebAuthorityHoldUnavailable();
   }

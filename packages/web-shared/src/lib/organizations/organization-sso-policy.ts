@@ -44,6 +44,22 @@ export * from '@kilocode/app-shared/organizations/sso-policy';
 /** ASCII-only normalized domains whose PostgreSQL `lower()` matches JavaScript `toLowerCase()`. */
 export const ASCII_SSO_DOMAIN = /^[a-z0-9.-]+$/;
 
+/**
+ * Live claim rows whose canonical domain matches `normalizedDomain`, with `matchedDomain`
+ * normalized so compatibility spellings and their ASCII form compare equal.
+ */
+export function normalizedAuthorityClaimsForDomain(
+  normalizedDomain: string,
+  claims: readonly SsoAuthorityRow[] = []
+): SsoAuthorityRow[] {
+  return claims
+    .map(claim => ({
+      ...claim,
+      matchedDomain: normalizeSsoDomain(claim.matchedDomain) ?? claim.matchedDomain,
+    }))
+    .filter(claim => claim.matchedDomain === normalizedDomain);
+}
+
 /** Maps live organization claim rows for `normalizedDomain` into one `SsoDomainAuthority`. */
 export function domainAuthorityFromClaims(
   normalizedDomain: string,
@@ -181,12 +197,11 @@ export async function resolveSsoAuthoritySnapshotForDomain(
   const claims: SsoAuthorityRow[] = rows.map(row => ({
     id: row.id,
     domain: row.domain,
-    matchedDomain: row.matchedDomain,
+    matchedDomain: normalizeSsoDomain(row.matchedDomain) ?? row.matchedDomain,
     parentOrganizationId: row.parentOrganizationId,
     workosOrganizationId: row.workosOrganizationId,
   }));
-  // Bucket by PostgreSQL's own lowercase, matching `resolveSsoAuthoritiesForDomains`.
-  const matches = claims.filter(claim => claim.matchedDomain === normalizedDomain);
+  const matches = normalizedAuthorityClaimsForDomain(normalizedDomain, claims);
   const authority = domainAuthorityFromClaims(normalizedDomain, matches);
   if (authority.status === 'not_required') {
     return { status: 'not_required', domain: normalizedDomain };
@@ -235,9 +250,8 @@ export async function resolveSsoAuthoritiesForDomains(
   if (rawByNormalized.size === 0) return authorities;
 
   const rows = await loadLiveDomainAuthorities(dbOrTx, [...rawByNormalized.keys()]);
-  // Bucket by PostgreSQL's own lowercase of the stored domain: the same expression the query
-  // matched with, so a database case mapping that differs from the JavaScript one cannot split
-  // or merge authorities that this read answered for.
+  // Bucket by the canonical domain of each stored row so a compatibility spelling and its ASCII
+  // form decide one authority together.
   const matchesByDomain = new Map<string, SsoAuthorityRow[]>();
   for (const row of rows) {
     const matches = matchesByDomain.get(row.matchedDomain) ?? [];
@@ -647,7 +661,7 @@ export class OrganizationSsoMisconfiguredError extends Error {
   }
 }
 
-function normalizedDomainFromEmail(email: string | null | undefined): string | null {
+export function normalizedDomainFromEmail(email: string | null | undefined): string | null {
   if (!email) return null;
   const atIndex = email.lastIndexOf('@');
   if (atIndex < 0) return null;

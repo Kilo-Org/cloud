@@ -42,6 +42,7 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { normalizeSsoDomain } from '@kilocode/web-shared/lib/organizations/company-domain';
 import {
   WorkOsOrganizationLinkError,
   linkWorkOsOrganization,
@@ -113,6 +114,17 @@ describe('organization SSO router', () => {
     });
     createdUserIds.push(user.id);
     return user;
+  }
+
+  type SsoSessionCallerOptions = NonNullable<Parameters<typeof createSessionCallerForUser>[1]> & {
+    browserSso?: { ssoOrganizationId?: string };
+  };
+
+  async function createSsoSessionCaller(userId: string, ssoOrganizationId: string) {
+    const options: SsoSessionCallerOptions = {
+      browserSso: { ssoOrganizationId },
+    };
+    return createSessionCallerForUser(userId, options);
   }
 
   async function createSsoOrganization(name: string, ssoDomain: string | null, addCreator = true) {
@@ -1165,9 +1177,84 @@ describe('organization SSO router', () => {
 
       await expect(readSsoDomains(child.id)).resolves.toEqual([]);
     });
+
+    test('canonicalizes an IDN claim on add and removes it by its Unicode spelling', async () => {
+      const rawDomain = `idn-${crypto.randomUUID()}-münchen.example`;
+      const canonicalDomain = normalizeSsoDomain(rawDomain);
+      if (canonicalDomain === null) throw new Error('expected canonical IDN domain');
+      const owner = await createEligibleDomainAdmin(rawDomain);
+      const target = await createSsoOrganization('IDN Domain Organization', null, false);
+      await db.insert(organization_memberships).values({
+        organization_id: target.id,
+        kilo_user_id: owner.id,
+        role: 'owner',
+      });
+      const caller = await createSsoSessionCaller(owner.id, target.id);
+
+      await caller.organizations.sso.addSsoDomain({
+        organizationId: target.id,
+        domain: rawDomain,
+      });
+      await expect(readSsoDomains(target.id)).resolves.toEqual([canonicalDomain]);
+
+      await caller.organizations.sso.removeSsoDomain({
+        organizationId: target.id,
+        domain: rawDomain,
+      });
+      await expect(readSsoDomains(target.id)).resolves.toEqual([]);
+    });
+
+    test('removes every stored spelling equivalent to the requested domain', async () => {
+      const suffix = crypto.randomUUID();
+      const rawDomain = `both-${suffix}-ｅｘａｍｐｌｅ.com`;
+      const canonicalDomain = `both-${suffix}-example.com`;
+      const owner = await createEligibleDomainAdmin(canonicalDomain);
+      const target = await createSsoOrganization(
+        'Equivalent Domain Organization',
+        rawDomain,
+        false
+      );
+      await db
+        .insert(organization_sso_domains)
+        .values({ organization_id: target.id, domain: canonicalDomain });
+      await db.insert(organization_memberships).values({
+        organization_id: target.id,
+        kilo_user_id: owner.id,
+        role: 'owner',
+      });
+      const caller = await createSsoSessionCaller(owner.id, target.id);
+
+      await caller.organizations.sso.removeSsoDomain({
+        organizationId: target.id,
+        domain: canonicalDomain,
+      });
+
+      await expect(readSsoDomains(target.id)).resolves.toEqual([]);
+    });
   });
 
   describe('addSsoDomain limits and ownership', () => {
+    test('does not add a duplicate canonical row when a legacy spelling already claims the domain', async () => {
+      const rawDomain = `legacy-${crypto.randomUUID()}-münchen.example`;
+      const canonicalDomain = normalizeSsoDomain(rawDomain);
+      if (canonicalDomain === null) throw new Error('expected canonical IDN domain');
+      const owner = await createEligibleDomainAdmin(canonicalDomain);
+      const target = await createSsoOrganization('Legacy IDN Claim Organization', rawDomain, false);
+      await db.insert(organization_memberships).values({
+        organization_id: target.id,
+        kilo_user_id: owner.id,
+        role: 'owner',
+      });
+      const caller = await createSsoSessionCaller(owner.id, target.id);
+
+      await caller.organizations.sso.addSsoDomain({
+        organizationId: target.id,
+        domain: canonicalDomain,
+      });
+
+      await expect(readSsoDomains(target.id)).resolves.toEqual([rawDomain]);
+    });
+
     test('refuses a domain whose only row belongs to a soft-deleted organization', async () => {
       const domain = `retired-${crypto.randomUUID()}.example.com`;
       const retired = await createSsoOrganization('Retired Domain Organization', domain);
@@ -1290,6 +1377,21 @@ describe('organization SSO router', () => {
       await caller.organizations.sso.addSsoDomain({ organizationId: target.id, domain });
 
       await expect(readSsoDomains(target.id)).resolves.toEqual([domain]);
+    });
+
+    test('accepts a WorkOS verified domain in Unicode form for its canonical A-label', async () => {
+      const rawDomain = `idn-${crypto.randomUUID()}-münchen.example`;
+      const canonicalDomain = normalizeSsoDomain(rawDomain);
+      if (canonicalDomain === null) throw new Error('expected canonical IDN domain');
+      const { target, owner } = await bindWorkosDomain(rawDomain, 'verified');
+      const caller = await createSessionCallerForUser(owner.id);
+
+      await caller.organizations.sso.addSsoDomain({
+        organizationId: target.id,
+        domain: canonicalDomain,
+      });
+
+      await expect(readSsoDomains(target.id)).resolves.toEqual([canonicalDomain]);
     });
   });
 

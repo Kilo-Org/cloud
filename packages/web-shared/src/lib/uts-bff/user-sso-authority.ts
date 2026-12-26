@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull, or, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   organization_sso_domains,
@@ -11,6 +11,7 @@ import { isGmailDomain } from '@kilocode/web-shared/lib/auth/constants';
 import {
   ASCII_SSO_DOMAIN,
   domainAuthorityFromClaims,
+  normalizedAuthorityClaimsForDomain,
   type SsoAuthorityRow,
   type SsoDomainAuthority,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -51,11 +52,17 @@ export function ssoAuthorityForUser(
   // Verify PostgreSQL's own `lower(substring(...))` matched the exact JS-normalized ASCII
   // domain (catches Unicode characters such as U+212A Kelvin `K` that JS lowercases to ASCII
   // `k` while PostgreSQL C collation leaves unchanged).
-  if (domain.trim() !== domain || !ASCII_SSO_DOMAIN.test(domain) || sqlDomain !== normalized)
+  if (
+    domain.trim() !== domain ||
+    !ASCII_SSO_DOMAIN.test(domain) ||
+    normalized !== domain ||
+    normalized.includes('xn--') ||
+    sqlDomain !== normalized
+  )
     return undefined;
   return domainAuthorityFromClaims(
     normalized,
-    (claims ?? []).filter(claim => claim.matchedDomain === normalized)
+    normalizedAuthorityClaimsForDomain(normalized, claims ?? [])
   );
 }
 
@@ -85,7 +92,10 @@ export function ssoClaimsLateral(connection: DrizzleConnection = db) {
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
     .where(
       and(
-        eq(organization_sso_domains.domain, userEmailDomain),
+        or(
+          eq(organization_sso_domains.domain, userEmailDomain),
+          sql`${organization_sso_domains.domain} ~ '[^[:ascii:]]'`
+        ),
         isNull(organizations.deleted_at),
         sql`${kilocode_users.google_user_email} is not null`,
         sql`${userEmailDomain} <> 'gmail.com'`

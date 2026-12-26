@@ -18,6 +18,7 @@ import {
   resolveOrganizationSsoSnapshotByWorkosOrganizationId,
   resolveSsoAuthoritiesForDomains,
   resolveSsoAuthorityForDomain,
+  resolveSsoAuthoritySnapshotForDomain,
 } from './organization-sso-policy';
 
 const EDGE_SNAPSHOT_ORGANIZATION_ID = '00000000-0000-0000-0000-000000000021';
@@ -78,7 +79,7 @@ const expectedEdgeSnapshot = {
   organizationId: EDGE_SNAPSHOT_ORGANIZATION_ID,
   source: 'self',
   sourceOrganizationId: EDGE_SNAPSHOT_ORGANIZATION_ID,
-  domains: ['example.ος'],
+  domains: ['example.xn--0xag'],
   workosOrganizationId: EDGE_SNAPSHOT_WORKOS_ORGANIZATION_ID,
   orgName: 'Mixed Case Snapshot',
   organizationAuthorityVersion: 777,
@@ -643,6 +644,83 @@ describe('organization SSO policy', () => {
     ).rejects.toMatchObject({ cause: { code: '23505' } });
   });
 
+  test('resolves a legacy non-ASCII claim from a request whose canonical form is plain ASCII', async () => {
+    const suffix = randomUUID();
+    const rawDomain = `idn-${suffix}-ｅｘａｍｐｌｅ.com`;
+    const canonicalDomain = `idn-${suffix}-example.com`;
+    const organization = await createOrganization({ name: 'Compatibility Domain Organization' }, [
+      rawDomain,
+    ]);
+
+    await expect(resolveSsoAuthorityForDomain(rawDomain)).resolves.toEqual({
+      status: 'required',
+      domain: canonicalDomain,
+      sourceOrganizationId: organization.id,
+      workosOrganizationId: null,
+    });
+    await expect(resolveSsoAuthorityForDomain(canonicalDomain)).resolves.toEqual({
+      status: 'required',
+      domain: canonicalDomain,
+      sourceOrganizationId: organization.id,
+      workosOrganizationId: null,
+    });
+    await expect(resolveSsoAuthoritySnapshotForDomain(canonicalDomain)).resolves.toMatchObject({
+      status: 'required',
+      domain: canonicalDomain,
+      sourceOrganizationId: organization.id,
+    });
+    await expect(resolveEffectiveOrganizationSsoPolicy(organization.id)).resolves.toEqual({
+      status: 'required',
+      organizationId: organization.id,
+      source: 'self',
+      sourceOrganizationId: organization.id,
+      domains: [canonicalDomain],
+    });
+  });
+
+  test('detects an equivalent claim held under another spelling across organizations', async () => {
+    const suffix = randomUUID();
+    const rawDomain = `idn-${suffix}-ｅｘａｍｐｌｅ.com`;
+    const canonicalDomain = `idn-${suffix}-example.com`;
+    const canonicalOrganization = await createOrganization(
+      { name: 'Canonical Spelling Organization' },
+      [canonicalDomain]
+    );
+    const compatibilityOrganization = await createOrganization(
+      { name: 'Compatibility Spelling Organization' },
+      [rawDomain]
+    );
+
+    await expect(resolveSsoAuthorityForDomain(canonicalDomain)).resolves.toEqual({
+      status: 'misconfigured',
+      domain: canonicalDomain,
+      reason: 'ambiguous_domain',
+    });
+    await expect(resolveSsoAuthoritySnapshotForDomain(canonicalDomain)).resolves.toEqual({
+      status: 'misconfigured',
+      domain: canonicalDomain,
+      reason: 'ambiguous_domain',
+    });
+    const expected = {
+      status: 'misconfigured',
+      organizationId: canonicalOrganization.id,
+      reason: 'ambiguous_domain',
+    };
+    await expect(resolveEffectiveOrganizationSsoPolicy(canonicalOrganization.id)).resolves.toEqual(
+      expected
+    );
+    const policies = await resolveEffectiveOrganizationSsoPolicies([
+      canonicalOrganization.id,
+      compatibilityOrganization.id,
+    ]);
+    expect(policies.get(canonicalOrganization.id)).toEqual(expected);
+    expect(policies.get(compatibilityOrganization.id)).toEqual({
+      status: 'misconfigured',
+      organizationId: compatibilityOrganization.id,
+      reason: 'ambiguous_domain',
+    });
+  });
+
   test('keeps a claim matched by the database lowercase authoritative over JavaScript folding', async () => {
     const organization = await createOrganization({ name: 'Greek Case Organization' }, [
       'example.οσ',
@@ -654,7 +732,7 @@ describe('organization SSO policy', () => {
     const authorities = await resolveSsoAuthoritiesForDomains(['Example.Οσ']);
     expect(authorities.get('Example.Οσ')).toEqual({
       status: 'required',
-      domain: 'example.οσ',
+      domain: 'example.xn--0xai',
       sourceOrganizationId: organization.id,
       workosOrganizationId: null,
     });
@@ -714,7 +792,7 @@ describe('organization SSO policy', () => {
         organizationId,
         source: 'self',
         sourceOrganizationId: organizationId,
-        domains: ['example.ος'],
+        domains: ['example.xn--0xag'],
         workosOrganizationId: 'org_sso_policy_mixed_case',
       });
       expect(select).toHaveBeenCalledTimes(2);

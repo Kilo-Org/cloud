@@ -37,7 +37,10 @@ import {
   type DrizzleConnection,
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
-import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+import {
+  hasNonAsciiCodePoint,
+  normalizeSsoDomain,
+} from '@kilocode/app-shared/organizations/sso-domain';
 import {
   getDeliveredEmailAddress,
   getLowerDomainFromEmail,
@@ -45,6 +48,7 @@ import {
 import {
   ASCII_SSO_DOMAIN,
   domainAuthorityFromClaims,
+  normalizedAuthorityClaimsForDomain,
   resolveSsoAuthoritiesForDomains,
   type SsoAuthorityRow,
   type SsoDomainAuthority,
@@ -698,7 +702,10 @@ async function readSnapshotRows(
         FROM ${organization_sso_domains}
         INNER JOIN ${organizations}
           ON ${organizations.id} = ${organization_sso_domains.organization_id}
-        WHERE ${organization_sso_domains.domain} = (${domainSql})
+        WHERE (
+          ${organization_sso_domains.domain} = (${domainSql})
+          OR ${organization_sso_domains.domain} ~ '[^[:ascii:]]'
+        )
           AND (${domainSql}) ~ '^[a-z0-9.-]+$'
           AND ${organizations.deleted_at} IS NULL
       ) AS ssoClaims ON true
@@ -844,16 +851,19 @@ async function readSnapshotRows(
   const fallbackUserIds: string[] = [];
   for (const [userId, domain] of domainByUser) {
     const normalized = normalizeSsoDomain(domain);
+    const matchingClaims = normalizedAuthorityClaimsForDomain(
+      domain,
+      claimsByUser.get(userId) ?? []
+    );
     if (
       normalized !== null &&
       normalized === domain &&
       ASCII_SSO_DOMAIN.test(domain) &&
-      sqlDomainByUser.get(userId) === domain
+      !normalized.includes('xn--') &&
+      sqlDomainByUser.get(userId) === domain &&
+      !matchingClaims.some(claim => hasNonAsciiCodePoint(claim.domain))
     ) {
-      const authority = domainAuthorityFromClaims(
-        domain,
-        (claimsByUser.get(userId) ?? []).filter(claim => claim.matchedDomain === domain)
-      );
+      const authority = domainAuthorityFromClaims(domain, matchingClaims);
       const entry = rowsFor(rows, userId);
       entry.sso = authority;
       if (authority.status === 'required') {
@@ -996,6 +1006,7 @@ function buildSnapshot(
   const primaryEmail = getDeliveredEmailAddress(user.google_user_email);
   const domain = getLowerDomainFromEmail(primaryEmail);
   if (domain === null) return { outcome: 'unsupported_snapshot', reason: 'invalid_primary_email' };
+  const normalizedDomain = normalizeSsoDomain(domain) ?? domain;
   const sso = rows.sso;
   if (sso === undefined) throw new Error('Missing SSO authority');
   if (sso.status !== 'not_required' && (!mirror || sso.status === 'misconfigured')) {
@@ -1025,6 +1036,9 @@ function buildSnapshot(
       continue;
     if (mirror && row.provider === 'workos' && sso.status === 'required') {
       const proof = utsAuthMethodProofSchema.safeParse(row.uts_import_proof).data;
+      const methodDomain = getLowerDomainFromEmail(row.email);
+      const normalizedMethodDomain =
+        methodDomain === null ? null : (normalizeSsoDomain(methodDomain) ?? methodDomain);
       if (
         proof?.provider !== 'workos' ||
         proof.providerAccountId !== row.provider_account_id ||
@@ -1033,7 +1047,7 @@ function buildSnapshot(
         !proof.workosOrganizationId ||
         (continuity.sourceEnvironment === 'production' &&
           proof.sourceEnvironment !== 'production') ||
-        getLowerDomainFromEmail(row.email) !== domain ||
+        normalizedMethodDomain !== normalizedDomain ||
         (company !== null &&
           (company.workos_connection_id !== proof.workosConnectionId ||
             company.workos_organization_id !== proof.workosOrganizationId))

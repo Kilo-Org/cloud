@@ -10,6 +10,8 @@ import {
   organization_membership_removals,
   organization_memberships,
   organization_service_fee_exemptions,
+  organization_sso_domains,
+  user_auth_provider,
   platform_integrations,
   kilo_pass_org_agreements,
   kilo_pass_org_allocation_plans,
@@ -84,6 +86,7 @@ jest.mock('@/lib/organizations/organization-billing', () => ({
 }));
 
 import { syncOrganizationStripeRootMetadata } from '@/lib/organizations/organization-billing';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 
 async function runScheduledAfterResponse(): Promise<void> {
   const callbacks = mockAfterResponse.mock.calls.map(([callback]) => callback);
@@ -4012,6 +4015,62 @@ describe('organization admin router', () => {
           and(
             eq(organization_memberships.organization_id, child.id),
             eq(organization_memberships.kilo_user_id, parentMember.id)
+          )
+        );
+      expect(membership?.role).toBe('member');
+    });
+
+    it('requires a WorkOS provider for an IDN member and matches a legacy stored host domain', async () => {
+      const rawDomain = `idn-${crypto.randomUUID()}-münchen.example`;
+      const canonicalDomain = normalizeSsoDomain(rawDomain);
+      if (canonicalDomain === null) throw new Error('expected canonical IDN domain');
+      const organization = await createTestOrganization(
+        `IDN member ${crypto.randomUUID()}`,
+        adminUser.id,
+        0
+      );
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: canonicalDomain,
+      });
+      const member = await insertTestUser({
+        google_user_email: `idn-member-${crypto.randomUUID()}@${rawDomain}`,
+      });
+      const caller = await createSessionCallerForUser(adminUser.id);
+
+      await expect(
+        caller.organizations.admin.addMember({
+          organizationId: organization.id,
+          userId: member.id,
+          role: 'member',
+        })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'User must authenticate through the organization SSO provider first',
+      });
+
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: member.id,
+        provider: 'workos',
+        provider_account_id: `workos_${crypto.randomUUID()}`,
+        email: member.google_user_email,
+        avatar_url: '',
+        hosted_domain: rawDomain,
+      });
+
+      await caller.organizations.admin.addMember({
+        organizationId: organization.id,
+        userId: member.id,
+        role: 'member',
+      });
+
+      const [membership] = await db
+        .select({ role: organization_memberships.role })
+        .from(organization_memberships)
+        .where(
+          and(
+            eq(organization_memberships.organization_id, organization.id),
+            eq(organization_memberships.kilo_user_id, member.id)
           )
         );
       expect(membership?.role).toBe('member');

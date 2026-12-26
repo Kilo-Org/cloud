@@ -16,8 +16,11 @@ import { GenerateLinkIntent } from '@workos-inc/node';
 import * as z from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { organization_sso_domains, organizations } from '@kilocode/db/schema';
-import { and, eq, isNull } from 'drizzle-orm';
-import { OrganizationSSODomainSchema } from '@kilocode/web-shared/lib/organizations/company-domain';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
+import {
+  normalizeSsoDomain,
+  OrganizationSSODomainSchema,
+} from '@kilocode/web-shared/lib/organizations/company-domain';
 import type { OrganizationSsoConfigView } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
@@ -486,9 +489,12 @@ export const organizationSsoRouter = createTRPCRouter({
         }
 
         const claimedDomains = await readSsoDomains(tx, organizationId);
+        const claimedDomainKeys = new Set(
+          claimedDomains.map(claimed => normalizeSsoDomain(claimed) ?? claimed)
+        );
         if (
           claimedDomains.length >= MAX_SSO_DOMAINS_PER_ORGANIZATION &&
-          !claimedDomains.includes(domain)
+          !claimedDomainKeys.has(domain)
         ) {
           throw new TRPCError({
             code: 'BAD_REQUEST',
@@ -498,16 +504,26 @@ export const organizationSsoRouter = createTRPCRouter({
 
         // The whole set the organization would record, because every domain on an enforced
         // organization's sign-in is one WorkOS must have verified.
+        const verifiedDomainKeys = new Set(
+          (provider?.verifiedDomains ?? []).map(
+            verified => normalizeSsoDomain(verified) ?? verified
+          )
+        );
         if (
           provider &&
-          ![...new Set([...claimedDomains, domain])].every(claimed =>
-            provider.verifiedDomains.includes(claimed)
+          ![...new Set([...claimedDomainKeys, domain])].every(claimed =>
+            verifiedDomainKeys.has(claimed)
           )
         ) {
           throw new TRPCError({
             code: 'PRECONDITION_FAILED',
             message: 'Verify the SSO domain before changing sign-in.',
           });
+        }
+
+        // A legacy spelling that canonicalizes to this domain already records the claim.
+        if (claimedDomainKeys.has(domain)) {
+          return;
         }
 
         // Enabling SSO for the first time requires all existing non-bot human
@@ -599,8 +615,14 @@ export const organizationSsoRouter = createTRPCRouter({
 
         await lockSsoDomainAuthorities(tx, [domain]);
         const claimedDomains = await readSsoDomains(tx, organizationId);
-        const remainingDomains = claimedDomains.filter(claimed => claimed !== domain);
-        if (claimedDomains.includes(domain) && remainingDomains.length > 0) {
+        const domainKey = normalizeSsoDomain(domain) ?? domain;
+        const removedDomains = claimedDomains.filter(
+          claimed => (normalizeSsoDomain(claimed) ?? claimed) === domainKey
+        );
+        const remainingDomains = claimedDomains.filter(
+          claimed => !removedDomains.includes(claimed)
+        );
+        if (removedDomains.length > 0 && remainingDomains.length > 0) {
           const ineligible = await findIneligibleHumanMembersForSsoDomains(tx, {
             organizationId,
             allowedDomains: remainingDomains,
@@ -613,12 +635,13 @@ export const organizationSsoRouter = createTRPCRouter({
             });
           }
         }
+        if (removedDomains.length === 0) return;
         const removed = await tx
           .delete(organization_sso_domains)
           .where(
             and(
               eq(organization_sso_domains.organization_id, organizationId),
-              eq(organization_sso_domains.domain, domain)
+              inArray(organization_sso_domains.domain, removedDomains)
             )
           )
           .returning({ domain: organization_sso_domains.domain });

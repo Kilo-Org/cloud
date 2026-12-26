@@ -352,6 +352,7 @@ describe('the shared organization SSO domain helpers', () => {
     const authoritySql = compiledSql(organizationSsoAuthorityRowsSql(organizations.id));
     expect(authoritySql).toMatch(/authority_org\."?deleted_at"?\s+is\s+null/i);
     expect(authoritySql).toMatch(/lower\(claimed\.domain\)/i);
+    expect(authoritySql).toMatch(/\[\^\[:ascii:\]\]/i);
 
     const projection = ssoDomainClaimProjection();
     expect(compiledSql(projection.matchedDomain)).toMatch(/lower\(/i);
@@ -382,6 +383,54 @@ describe('the shared organization SSO domain helpers', () => {
       'example.com',
       'parent.example.test',
     ]);
+  });
+
+  it('reads stored non-ASCII rows for every requested domain', () => {
+    const collected = collectOrganizationSsoDomains([
+      {
+        domains: ['münchen.de'],
+        parentDomains: ['xn--mnchen-3ya.de'],
+      },
+    ]);
+    const aLabel = 'xn--mnchen-3ya.de';
+    expect([...collected.normalizedDomains]).toEqual([aLabel]);
+    expect([...collected.edgeNormalizedDomains]).toEqual([aLabel]);
+
+    const asciiPredicate = compiledSql(liveSsoDomainClaimPredicate(['example.test'])!);
+    expect(asciiPredicate).toMatch(/\[\^\[:ascii:\]\]/i);
+
+    const idnPredicate = compiledSql(liveSsoDomainClaimPredicate([aLabel])!);
+    expect(idnPredicate).toMatch(/\[\^\[:ascii:\]\]/i);
+  });
+
+  it('routes a compatibility spelling with an ASCII canonical form through stored non-ASCII rows', () => {
+    const collected = collectOrganizationSsoDomains([
+      {
+        domains: ['idn-1-ｅｘａｍｐｌｅ.com'],
+        parentDomains: [],
+      },
+    ]);
+    expect([...collected.normalizedDomains]).toEqual(['idn-1-example.com']);
+    expect([...collected.edgeNormalizedDomains]).toEqual(['idn-1-example.com']);
+
+    const asciiPredicate = compiledSql(liveSsoDomainClaimPredicate(['idn-1-example.com'])!);
+    expect(asciiPredicate).toMatch(/\[\^\[:ascii:\]\]/i);
+  });
+
+  it('canonicalizes matched legacy U-label authorities under the requested A-label', () => {
+    const legacy = {
+      id: 'id-legacy-unmatched',
+      domain: 'münchen.de',
+      matchedDomain: 'münchen.de',
+      parentOrganizationId: null,
+      workosOrganizationId: null,
+    };
+    const byDomain = buildSsoAuthoritiesByDomain(
+      [{ authorityRows: [legacy] }],
+      new Set(['xn--mnchen-3ya.de']),
+      []
+    );
+    expect(byDomain.get('xn--mnchen-3ya.de')).toEqual([legacy]);
   });
 
   it('buckets inline and fallback authorities with deduplication', () => {

@@ -14,7 +14,7 @@ import {
   type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
-import { and, eq, inArray, isNull, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or, sql, type SQLWrapper } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import {
   organizationMembershipJoinCondition,
@@ -39,10 +39,15 @@ export function ssoDomainClaimProjection() {
   };
 }
 
-/** Matches stored domains directly while excluding claims from soft-deleted organizations. */
+/**
+ * Matches stored domains directly while excluding claims from soft-deleted organizations.
+ * Stored non-ASCII rows are always read as well, because a legacy compatibility spelling can
+ * normalize to a canonical ASCII domain the requested value names directly.
+ */
 export function liveSsoDomainClaimPredicate(domains: readonly string[]) {
+  const requested = inArray(organization_sso_domains.domain, [...domains]);
   return and(
-    inArray(organization_sso_domains.domain, [...domains]),
+    or(requested, sql`${organization_sso_domains.domain} ~ '[^[:ascii:]]'`),
     isNull(organizations.deleted_at)
   );
 }
@@ -57,11 +62,15 @@ export async function loadLiveDomainAuthorities(
 ): Promise<SsoAuthorityRow[]> {
   if (domains.length === 0) return [];
 
-  return db
+  const rows = await db
     .select(ssoDomainClaimProjection())
     .from(organization_sso_domains)
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
     .where(liveSsoDomainClaimPredicate(domains));
+  return rows.map(row => ({
+    ...row,
+    matchedDomain: normalizeSsoDomain(row.matchedDomain) ?? row.matchedDomain,
+  }));
 }
 
 export function organizationSsoDomainsSql(organizationId: SQLWrapper) {
@@ -72,10 +81,10 @@ export function organizationSsoDomainsSql(organizationId: SQLWrapper) {
 
 /**
  * The live authorities of every domain claimed by the organization or its direct
- * parent, aggregated in the same query as the organization row. The requested
- * domains are matched against the stored unique `domain` values directly, so the
- * lookup uses the domain unique index and skips the authority scan when the
- * organization has no claimed domains.
+ * parent, aggregated in the same query as the organization row. Stored domains are
+ * matched directly, so the lookup uses the domain unique index, and stored
+ * non-ASCII rows are included once the organization has any claimed domain so a
+ * legacy compatibility spelling of another organization's claim is read too.
  */
 export function organizationSsoAuthorityRowsSql(organizationId: SQLWrapper) {
   return sql<SsoAuthorityRow[]>`COALESCE((
@@ -86,19 +95,34 @@ export function organizationSsoAuthorityRowsSql(organizationId: SQLWrapper) {
       'parentOrganizationId', authority_org.parent_organization_id,
       'workosOrganizationId', authority_org.external_org_id
     ))
-    FROM (
-      SELECT DISTINCT requested_domain.domain
-      FROM ${organization_sso_domains} requested_domain
-      WHERE requested_domain.organization_id = ${organizationId}
-        OR requested_domain.organization_id = (
-          SELECT requested_org.parent_organization_id
-          FROM ${organizations} requested_org
-          WHERE requested_org.id = ${organizationId}
-        )
-    ) requested
-    INNER JOIN ${organization_sso_domains} claimed ON claimed.domain = requested.domain
+    FROM ${organization_sso_domains} claimed
     INNER JOIN ${organizations} authority_org ON authority_org.id = claimed.organization_id
     WHERE authority_org.deleted_at IS NULL
+      AND (
+        claimed.domain IN (
+          SELECT DISTINCT requested_domain.domain
+          FROM ${organization_sso_domains} requested_domain
+          WHERE requested_domain.organization_id = ${organizationId}
+            OR requested_domain.organization_id = (
+              SELECT requested_org.parent_organization_id
+              FROM ${organizations} requested_org
+              WHERE requested_org.id = ${organizationId}
+            )
+        )
+        OR (
+          claimed.domain ~ '[^[:ascii:]]'
+          AND EXISTS (
+            SELECT 1
+            FROM ${organization_sso_domains} requested_domain
+            WHERE requested_domain.organization_id = ${organizationId}
+              OR requested_domain.organization_id = (
+                SELECT requested_org.parent_organization_id
+                FROM ${organizations} requested_org
+                WHERE requested_org.id = ${organizationId}
+              )
+          )
+        )
+      )
   ), '[]'::jsonb)`;
 }
 
@@ -162,12 +186,13 @@ export function buildSsoAuthoritiesByDomain(
   const authoritiesByDomain = new Map<string, SsoAuthorityRow[]>();
   const seenAuthorityDomains = new Set<string>();
   const addAuthority = (authority: SsoAuthorityRow) => {
-    if (!normalizedDomains.has(authority.matchedDomain)) return;
+    const matchedDomain = normalizeSsoDomain(authority.matchedDomain) ?? authority.matchedDomain;
+    if (!normalizedDomains.has(matchedDomain)) return;
     if (seenAuthorityDomains.has(authority.domain)) return;
     seenAuthorityDomains.add(authority.domain);
-    const matches = authoritiesByDomain.get(authority.matchedDomain) ?? [];
+    const matches = authoritiesByDomain.get(matchedDomain) ?? [];
     matches.push(authority);
-    authoritiesByDomain.set(authority.matchedDomain, matches);
+    authoritiesByDomain.set(matchedDomain, matches);
   };
   for (const row of rows) {
     for (const authority of row.authorityRows ?? row.domainAuthorities ?? []) {

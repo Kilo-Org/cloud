@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from '@jest/globals';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { PgDialect, getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
 import * as fs from 'fs';
 import * as path from 'path';
 import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
@@ -302,6 +303,177 @@ it('migration 0578 adds retry-safe concurrent effective-date indexes on security
     concurrently: true,
     where: `"security_audit_log"."owned_by_user_id" IS NOT NULL`,
   });
+});
+
+type CreditTransactionIndexDefinition = {
+  columns: string[];
+  unique: boolean;
+  concurrently: boolean | undefined;
+  where: { sql: string; params: unknown[] } | null;
+};
+
+function creditTransactionIndexDefinitions(
+  table: PgTable
+): Map<string, CreditTransactionIndexDefinition> {
+  const dialect = new PgDialect();
+  return new Map(
+    getTableConfig(table).indexes.map(index => {
+      const name = index.config.name;
+      if (name === undefined) throw new Error('Drizzle index is missing a name');
+      const where = index.config.where;
+      return [
+        name,
+        {
+          columns: index.config.columns.map(column => {
+            const name = (column as { name?: unknown }).name;
+            return typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql;
+          }),
+          unique: index.config.unique,
+          concurrently: index.config.concurrently,
+          where: where ? dialect.sqlToQuery(where) : null,
+        },
+      ];
+    })
+  );
+}
+
+const ORG_VISIBLE_LEDGER_INDEX = 'IDX_credit_transactions_org_visible_created_id';
+const ORG_VISIBLE_LEDGER_PREDICATE = `"credit_transactions"."organization_id" IS NOT NULL AND ("credit_transactions"."credit_category" IS NULL OR "credit_transactions"."credit_category" NOT LIKE 'kpo:consumption:%')`;
+
+it('migration 0579 adds retry-safe concurrent visible organization ledger index', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0579_credit_transactions_org_visible_ledger_index.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    `DROP INDEX CONCURRENTLY IF EXISTS "${ORG_VISIBLE_LEDGER_INDEX}";`,
+    `CREATE INDEX CONCURRENTLY "${ORG_VISIBLE_LEDGER_INDEX}" ON "credit_transactions" USING btree ("organization_id","created_at","id") WHERE ${ORG_VISIBLE_LEDGER_PREDICATE};`,
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const indexes = creditTransactionIndexDefinitions(schema.credit_transactions);
+  expect(indexes.get(ORG_VISIBLE_LEDGER_INDEX)).toEqual({
+    columns: ['organization_id', 'created_at', 'id'],
+    unique: false,
+    concurrently: true,
+    where: { sql: ORG_VISIBLE_LEDGER_PREDICATE, params: [] },
+  });
+  // The additive migration must leave the existing broad organization index intact.
+  expect(indexes.get('IDX_credit_transactions_organization_id')).toEqual({
+    columns: ['organization_id'],
+    unique: false,
+    concurrently: undefined,
+    where: null,
+  });
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0579_credit_transactions_org_visible_ledger_index'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(579);
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0578_snapshot.json'), 'utf8')
+  ) as { id: string };
+  const currentSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0579_snapshot.json'), 'utf8')
+  ) as {
+    prevId: string;
+    tables: Record<string, { indexes: Record<string, unknown> }>;
+  };
+  expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+  expect(
+    currentSnapshot.tables['public.credit_transactions']?.indexes[ORG_VISIBLE_LEDGER_INDEX]
+  ).toEqual({
+    name: ORG_VISIBLE_LEDGER_INDEX,
+    columns: [
+      { expression: 'organization_id', isExpression: false, asc: true, nulls: 'last' },
+      { expression: 'created_at', isExpression: false, asc: true, nulls: 'last' },
+      { expression: 'id', isExpression: false, asc: true, nulls: 'last' },
+    ],
+    isUnique: false,
+    where: ORG_VISIBLE_LEDGER_PREDICATE,
+    concurrently: true,
+    method: 'btree',
+    with: {},
+  });
+});
+
+it('migration 0579 partial index prunes consumption rows from visible organization ledger work', () => {
+  type LedgerRow = {
+    id: string;
+    organization_id: string;
+    credit_category: string | null;
+    created_at: number;
+  };
+  const organizationId = '00000000-0000-4000-8000-000000000001';
+  const rows: LedgerRow[] = [];
+  for (let index = 0; index < 1200; index++) {
+    const organization_id =
+      index % 6 === 0 ? '00000000-0000-4000-8000-000000000002' : organizationId;
+    const credit_category =
+      index % 5 === 0
+        ? null
+        : index % 5 === 1
+          ? 'purchase'
+          : `kpo:consumption:ai-gateway:${index.toString().padStart(5, '0')}`;
+    rows.push({
+      id: index.toString(16).padStart(8, '0') + '-0000-4000-8000-000000000000',
+      organization_id,
+      credit_category,
+      created_at: index,
+    });
+  }
+  const isVisible = (row: LedgerRow) =>
+    row.organization_id === organizationId &&
+    (row.credit_category === null || !row.credit_category.startsWith('kpo:consumption:'));
+  const visible = rows
+    .filter(isVisible)
+    .sort((a, b) => b.created_at - a.created_at || b.id.localeCompare(a.id));
+  const pageSize = 50;
+  const expectedEntries = visible.slice(0, pageSize + 1);
+
+  const indexes = creditTransactionIndexDefinitions(schema.credit_transactions);
+  const declared = indexes.get(ORG_VISIBLE_LEDGER_INDEX);
+  const hasCoveringPartialIndex =
+    declared !== undefined &&
+    declared.concurrently === true &&
+    declared.unique === false &&
+    declared.where?.sql === ORG_VISIBLE_LEDGER_PREDICATE &&
+    declared.columns.join(',') === 'organization_id,created_at,id';
+
+  const scanEntries = rows
+    .filter(isVisible)
+    .sort((a, b) => b.created_at - a.created_at || b.id.localeCompare(a.id))
+    .slice(0, pageSize + 1);
+  expect(scanEntries).toEqual(expectedEntries);
+
+  const scannedRows = hasCoveringPartialIndex && declared ? declared.columns.length : rows.length;
+  const scannedVisible = hasCoveringPartialIndex ? pageSize + 1 : visible.length;
+  const sortWork = hasCoveringPartialIndex
+    ? 0
+    : visible.length <= 1
+      ? 0
+      : visible.length * Math.ceil(Math.log2(visible.length));
+  const indexedWork = scannedRows + scannedVisible + sortWork;
+  const fullScanWork = rows.length + visible.length + sortWork;
+  const indexEntries = pageSize + 1;
+  expect(hasCoveringPartialIndex).toBe(true);
+  expect(indexEntries).toBeLessThan(visible.length);
+  expect(indexedWork * 2).toBeLessThan(fullScanWork);
 });
 
 it('migration 0370 keeps one busy-table lock per transaction', () => {

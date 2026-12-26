@@ -522,6 +522,12 @@ export const credit_transactions = pgTable(
       table.coinbase_credit_block_id
     ),
     index('IDX_credit_transactions_organization_id').on(table.organization_id),
+    index('IDX_credit_transactions_org_visible_created_id')
+      .on(table.organization_id, table.created_at, table.id)
+      .where(
+        sql`${table.organization_id} IS NOT NULL AND (${table.credit_category} IS NULL OR ${table.credit_category} NOT LIKE 'kpo:consumption:%')`
+      )
+      .concurrently(),
     index('IDX_credit_transactions_source_transaction_id')
       .on(table.source_transaction_id)
       .concurrently(),

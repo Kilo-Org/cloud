@@ -53063,6 +53063,16 @@
         },
         "withEditability": {
           "type": "boolean"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 101
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       }
     },
@@ -53072,9 +53082,11 @@
       "organizationid",
       "targettype",
       "activationmode",
-      "witheditability"
+      "witheditability",
+      "limit",
+      "offset"
     ],
-    "searchBlob": "webhookTriggers.list List webhook triggers owned by the current user or organization, with optional filtering by target type or activation mode, including their inbound webhook URLs. webhooktriggers list organizationid targettype activationmode witheditability organizationId targetType activationMode withEditability"
+    "searchBlob": "webhookTriggers.list List webhook triggers owned by the current user or organization, with optional filtering by target type or activation mode, including their inbound webhook URLs. webhooktriggers list organizationid targettype activationmode witheditability limit offset organizationId targetType activationMode withEditability limit offset"
   },
   "webhookTriggers.listChatTargets": {
     "path": "webhookTriggers.listChatTargets",

@@ -35,6 +35,7 @@ import {
 import { useTriggerMutations } from '@/lib/cloud-triggers/use-cloud-triggers';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { useTRPC } from '@/lib/trpc';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 
@@ -63,7 +64,7 @@ export function TriggerEditPanel({
   const save = useMutation(
     trpc.webhookTriggers.update.mutationOptions({
       onSuccess: () => {
-        void queryClient.invalidateQueries(trpc.webhookTriggers.list.pathFilter());
+        void reconcileFirstPage(queryClient, trpc.webhookTriggers.list.pathFilter().queryKey);
       },
     })
   );

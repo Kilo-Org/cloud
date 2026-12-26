@@ -393,12 +393,15 @@ function reflectGetPropertyName(node: ESTree.CallExpression): string | null {
   return typeof property.value === 'string' ? property.value : null;
 }
 
-function isReflectGetErrorDataRead(node: ESTree.CallExpression): boolean {
+function isReflectGetErrorDataRead(sourceCode: SourceCode, node: ESTree.CallExpression): boolean {
   if (reflectGetPropertyName(node) !== 'data') {
     return false;
   }
   const target = reflectGetTarget(node);
-  return target !== null && isErrorExpression(target);
+  if (target === null || !isErrorExpression(target)) {
+    return false;
+  }
+  return !isSafeParseResult(sourceCode, target);
 }
 
 function isShapeValueExpression(
@@ -415,9 +418,6 @@ function isShapeValueExpression(
   }
   if (target.type !== 'Identifier') {
     return false;
-  }
-  if (target.name === 'shape') {
-    return true;
   }
   const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
   if (variable === null || visitedVariables.has(variable)) {
@@ -649,7 +649,7 @@ export const requireEnvelopeHelperRule = defineRule({
         });
       },
       CallExpression(node) {
-        if (!isReflectGetErrorDataRead(node)) {
+        if (!isReflectGetErrorDataRead(context.sourceCode, node)) {
           return;
         }
         const fn = enclosingFunction(node);
@@ -657,7 +657,13 @@ export const requireEnvelopeHelperRule = defineRule({
           return;
         }
         const state = functionState(states, fn, context.sourceCode);
-        if (state.envelopeAware || !state.checksTrpcClientError) {
+        if (
+          state.envelopeAware ||
+          (!state.namedPredicate && !state.queryPredicate && !state.checksTrpcClientError)
+        ) {
+          return;
+        }
+        if (state.namedPredicate && !state.queryPredicate && !state.eligibleNamedPredicate) {
           return;
         }
         context.report({

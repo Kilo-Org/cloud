@@ -67,7 +67,7 @@ test('reports web error predicates that read only flat tRPC error data code', as
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 21);
+  assert.equal(expected.length, 23);
   assert.equal(exitCode, 1);
 });
 

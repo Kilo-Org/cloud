@@ -104,6 +104,12 @@ function trpcErrorCodeHelper(error: Error): string | undefined {
   return getQueryErrorCode(error);
 }
 
+function isReflectSafeParseError(error: unknown): boolean {
+  if (!(error instanceof TRPCClientError)) return false;
+  const parsedError = schema.safeParse({});
+  return Reflect.get(parsedError, 'data') !== undefined;
+}
+
 function readPlainErrorData(error: { data?: { code?: string } }): string | undefined {
   return Reflect.get(error, 'data')?.code;
 }

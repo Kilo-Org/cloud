@@ -109,3 +109,15 @@ function isNamedFlatError(error: Error): boolean {
     (error as { data?: { code?: string } }).data?.code === 'NOT_FOUND' // expect diagnostic
   );
 }
+
+const reflectRetryOptions = {
+  retry: (failureCount: number, error: unknown) =>
+    failureCount < 3 && Reflect.get(error, 'data') !== undefined, // expect diagnostic
+};
+
+function isUnrelatedShapeError(error: unknown): boolean {
+  if (!(error instanceof TRPCClientError)) return false;
+  const shape = { data: { code: 'CONFLICT' } };
+  const reflected = Reflect.get(shape, 'data');
+  return error.data?.code === 'CONFLICT' || reflected !== undefined; // expect diagnostic
+}

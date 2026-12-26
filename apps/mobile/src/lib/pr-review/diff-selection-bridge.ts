@@ -10,8 +10,9 @@
 // returns null unless the requested PR matches the stored selection.
 
 import { type ReviewSide } from '@kilocode/app-shared/pr-review';
+import { providerPrScopedKey } from '@kilocode/app-shared/provider-review';
 import { prDiffSelectionSlot, prRouteKey, type RouteKey } from '../route-registry';
-import { type ProviderPrRef, providerPrRefKey } from '@/lib/pr-review/provider-pr-ref';
+import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
 
 type DiffSelectionSide = ReviewSide;
 
@@ -37,13 +38,10 @@ export type DiffSelection = PrIdentity & {
   selectedText: string;
 };
 
-/** Mirrors `viewedFilesKey`: the legacy bytes, plus `@<providerPrRefKey>` for a non-GitHub ref. */
+/** The legacy bytes, plus `@<providerPrRefKey>` for a non-GitHub ref. */
 function bridgeRouteKey(pr: PrIdentity): RouteKey {
   const legacy = prRouteKey(pr);
-  if (!pr.ref || pr.ref.platform === 'github') {
-    return legacy;
-  }
-  return `${legacy}@${providerPrRefKey(pr.ref)}`;
+  return pr.ref ? providerPrScopedKey(pr.ref, legacy) : legacy;
 }
 
 export function setDiffSelection(next: DiffSelection) {

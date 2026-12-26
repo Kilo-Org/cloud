@@ -42,6 +42,7 @@ import {
   type PrLedgerIntent,
 } from '@kilocode/app-shared/pr-review';
 import {
+  providerFingerprintInput,
   providerPrRefKey,
   providerPrTerm,
   PROVIDER_REVIEW_EVENTS,
@@ -368,7 +369,7 @@ type ProviderRefIdentity = Extract<ProviderPrRef, { platform: 'gitlab' | 'bitbuc
  * its arm, so the ref carries the parsed values as-is; the `never` default
  * makes a new provider a compile error here instead of an untyped ref.
  */
-function providerRef(input: ProviderRefIdentity): ProviderPrRef {
+function providerRef(input: ProviderRefIdentity): ProviderRefIdentity {
   switch (input.platform) {
     case 'gitlab':
       return {
@@ -445,37 +446,6 @@ export function providerLedgerResourceKey(
     .digest('hex')
     .slice(0, 16);
   return `${providerPrRefKey(ref)}::${fingerprint}`;
-}
-
-/**
- * The fingerprint input: the provider identity fields s1 folds into the
- * resource (platform, projectPath/workspace, mrIid/prId as `number`, the
- * GitLab instance hint) plus the intent-defining fields.
- */
-function gitlabFingerprintInput(
-  input: { projectPath: string; mrIid: number; instanceHint?: string },
-  fields: Record<string, unknown>
-): Record<string, unknown> {
-  return {
-    platform: 'gitlab',
-    projectPath: input.projectPath,
-    instanceHint: input.instanceHint,
-    number: input.mrIid,
-    ...fields,
-  };
-}
-
-function bitbucketFingerprintInput(
-  input: { workspace: string; repoSlug: string; prId: number },
-  fields: Record<string, unknown>
-): Record<string, unknown> {
-  return {
-    platform: 'bitbucket',
-    workspace: input.workspace,
-    repoSlug: input.repoSlug,
-    number: input.prId,
-    ...fields,
-  };
 }
 
 function ambiguousProviderError(platform: ProviderPrPlatform): TRPCError {
@@ -1108,7 +1078,7 @@ export const providerReviewRouter = createTRPCRouter({
           ctx,
           ref: providerRef(input),
           intent: 'create_review_comment',
-          fingerprintInput: gitlabFingerprintInput(input, {
+          fingerprintInput: providerFingerprintInput(providerRef(input), {
             body: input.body,
             ...anchorFields,
           }),
@@ -1130,7 +1100,7 @@ export const providerReviewRouter = createTRPCRouter({
         ctx,
         ref: providerRef(input),
         intent: 'create_review_comment',
-        fingerprintInput: bitbucketFingerprintInput(input, {
+        fingerprintInput: providerFingerprintInput(providerRef(input), {
           body: input.body,
           ...anchorFields,
         }),
@@ -1160,7 +1130,7 @@ export const providerReviewRouter = createTRPCRouter({
           ctx,
           ref: providerRef(input),
           intent: 'reply_comment',
-          fingerprintInput: gitlabFingerprintInput(input, {
+          fingerprintInput: providerFingerprintInput(providerRef(input), {
             commentId: input.discussionId,
             body: input.body,
           }),
@@ -1182,7 +1152,7 @@ export const providerReviewRouter = createTRPCRouter({
         ctx,
         ref: providerRef(input),
         intent: 'reply_comment',
-        fingerprintInput: bitbucketFingerprintInput(input, {
+        fingerprintInput: providerFingerprintInput(providerRef(input), {
           commentId: input.commentId,
           body: input.body,
         }),
@@ -1217,7 +1187,7 @@ export const providerReviewRouter = createTRPCRouter({
           ctx,
           ref: providerRef(input),
           intent: 'submit_review',
-          fingerprintInput: gitlabFingerprintInput(input, {
+          fingerprintInput: providerFingerprintInput(providerRef(input), {
             event: input.event,
             body: input.body,
             comments: input.comments,
@@ -1243,7 +1213,7 @@ export const providerReviewRouter = createTRPCRouter({
         ctx,
         ref: providerRef(input),
         intent: 'submit_review',
-        fingerprintInput: bitbucketFingerprintInput(input, {
+        fingerprintInput: providerFingerprintInput(providerRef(input), {
           event: input.event,
           body: input.body,
           comments: input.comments,
@@ -1273,7 +1243,7 @@ export const providerReviewRouter = createTRPCRouter({
           ctx,
           ref: providerRef(input),
           intent: 'resolve_thread',
-          fingerprintInput: gitlabFingerprintInput(input, {
+          fingerprintInput: providerFingerprintInput(providerRef(input), {
             threadId: input.discussionId,
           }),
           operationKey: input.operationKey,
@@ -1295,7 +1265,7 @@ export const providerReviewRouter = createTRPCRouter({
         ctx,
         ref: providerRef(input),
         intent: 'resolve_thread',
-        fingerprintInput: bitbucketFingerprintInput(input, {
+        fingerprintInput: providerFingerprintInput(providerRef(input), {
           threadId: input.threadId,
         }),
         operationKey: input.operationKey,
@@ -1321,7 +1291,7 @@ export const providerReviewRouter = createTRPCRouter({
           ctx,
           ref: providerRef(input),
           intent: 'unresolve_thread',
-          fingerprintInput: gitlabFingerprintInput(input, {
+          fingerprintInput: providerFingerprintInput(providerRef(input), {
             threadId: input.discussionId,
           }),
           operationKey: input.operationKey,
@@ -1341,7 +1311,7 @@ export const providerReviewRouter = createTRPCRouter({
         ctx,
         ref: providerRef(input),
         intent: 'unresolve_thread',
-        fingerprintInput: bitbucketFingerprintInput(input, {
+        fingerprintInput: providerFingerprintInput(providerRef(input), {
           threadId: input.threadId,
         }),
         operationKey: input.operationKey,
@@ -1387,14 +1357,14 @@ export const providerReviewRouter = createTRPCRouter({
       };
       const fingerprintInput =
         input.platform === 'gitlab'
-          ? gitlabFingerprintInput(input, {
+          ? providerFingerprintInput(providerRef(input), {
               method: input.squash ? 'squash' : 'merge',
               commitTitle: input.commitTitle,
               commitMessage: input.commitMessage,
               deleteBranch: input.deleteBranch,
               expectedHeadSha: input.expectedHeadSha,
             })
-          : bitbucketFingerprintInput(input, {
+          : providerFingerprintInput(providerRef(input), {
               method: 'merge',
               commitMessage: input.commitMessage,
               deleteBranch: input.deleteBranch,
@@ -1497,7 +1467,7 @@ export const providerReviewRouter = createTRPCRouter({
         ctx,
         ref: providerRef(input),
         intent: 'enable_auto_merge',
-        fingerprintInput: gitlabFingerprintInput(input, {
+        fingerprintInput: providerFingerprintInput(providerRef(input), {
           expectedHeadSha: input.expectedHeadSha,
         }),
         operationKey: input.operationKey,
@@ -1534,7 +1504,7 @@ export const providerReviewRouter = createTRPCRouter({
         ctx,
         ref: providerRef(input),
         intent: 'disable_auto_merge',
-        fingerprintInput: gitlabFingerprintInput(input, {
+        fingerprintInput: providerFingerprintInput(providerRef(input), {
           expectedHeadSha: input.expectedHeadSha,
         }),
         operationKey: input.operationKey,

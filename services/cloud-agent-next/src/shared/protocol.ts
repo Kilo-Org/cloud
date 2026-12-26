@@ -150,8 +150,9 @@ export type WrapperEventTruncatedData = {
  * Preparation step identifiers for async preparation progress events.
  *
  * This module goes into the isolated wrapper bundle, which cannot resolve a
- * workspace package, so the list stays local. `protocol.preparation-steps.parity.test.ts`
- * holds it equal to the canonical contract in `@kilocode/cloud-agent-sdk`.
+ * workspace package, so the step list and preparation wire types stay local.
+ * `protocol.preparation-steps.parity.test.ts` holds the list and wire type
+ * shapes equal to the canonical contract in `@kilocode/cloud-agent-sdk`.
  */
 export const PREPARING_STEPS = [
   'disk_check',
@@ -178,21 +179,41 @@ export const PREPARING_STEPS = [
 
 export type PreparingStep = (typeof PREPARING_STEPS)[number];
 
-import type {
-  PreparationAttemptStatus,
-  PreparationStepKind,
-  PreparationStepStatus,
-  PreparationStepSnapshot as SdkPreparationStepSnapshot,
-  PreparationAttempt as SdkPreparationAttempt,
-} from '@kilocode/cloud-agent-sdk/preparation-step';
+export type PreparationAttemptStatus = 'running' | 'completed' | 'failed';
+export type PreparationStepKind = 'phase' | 'setup_command';
+export type PreparationStepStatus = 'running' | 'completed' | 'failed';
 
-export type { PreparationAttemptStatus, PreparationStepKind, PreparationStepStatus };
-
-export type PreparationStepSnapshot = Omit<SdkPreparationStepSnapshot, 'key'> & {
+export type PreparationStepSnapshot = {
+  id: string;
   key: PreparingStep;
+  kind: PreparationStepKind;
+  label: string;
+  status: PreparationStepStatus;
+  startedAt: number;
+  startedRevision?: number;
+  completedAt?: number;
+  revision: number;
+  latestDetail?: string;
+  /** Capture time of the selected snapshot, in Unix epoch milliseconds. */
+  snapshotCapturedAt?: number;
+  safeError?: string;
+  command?: string;
+  commandIndex?: number;
+  commandCount?: number;
+  parentStepId?: string;
+  outputTail?: string;
+  outputTruncated?: boolean;
+  exitCode?: number;
 };
 
-export type PreparationAttempt = Omit<SdkPreparationAttempt, 'steps'> & {
+export type PreparationAttempt = {
+  id: string;
+  triggerMessageId: string;
+  status: PreparationAttemptStatus;
+  startedAt: number;
+  completedAt?: number;
+  safeError?: string;
+  revision: number;
   steps: PreparationStepSnapshot[];
 };
 

@@ -29,7 +29,6 @@ export function loadLinkedom(): LinkedomModule {
     () => requireFromHere('linkedom'),
     () => createRequire(requireFromHere.resolve('next/package.json'))('linkedom'),
     () => requireFromHere('../../../node_modules/linkedom'),
-    () => requireFromHere('../../../../node_modules/linkedom'),
   ];
   for (const attempt of attempts) {
     try {

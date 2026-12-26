@@ -5,6 +5,7 @@ import {
   NotificationPreferenceUpdateSchema,
 } from '@kilocode/notifications';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import { TimePeriodSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_UTS_SCOPES,
@@ -356,7 +357,7 @@ function assertDeviceSessionAccount(ctx: TRPCContext, expectedUserId?: string) {
   }
 }
 
-export const PeriodSchema = z.enum(['week', 'month', 'year', 'all']);
+export const PeriodSchema = TimePeriodSchema;
 export type Period = z.infer<typeof PeriodSchema>;
 
 function daysAgo(days: number): string {

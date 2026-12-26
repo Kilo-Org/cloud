@@ -320,9 +320,10 @@ jest.mock('./SummarySection', () => ({
   SummarySection: ({ isError, onRetry }: { isError?: boolean; onRetry?: () => void }) => {
     mockPanelRenders.summary += 1;
     const react = jest.requireActual('react');
-    return isError
+    if (!isError) return null;
+    return onRetry
       ? react.createElement('button', { onClick: onRetry, 'data-summary-error': 'true' }, 'Retry')
-      : null;
+      : react.createElement('div', { 'data-summary-error': 'true' }, 'Summary unavailable');
   },
 }));
 jest.mock('./UsageAnalyticsSidebar', () => ({
@@ -568,6 +569,22 @@ describe('UsageAnalyticsDashboard error state', () => {
     expect(html).toContain('data-summary-error="true"');
     expect(mockPanelRenders.features).toBe(1);
     expect(mockPanelRenders.models).toBe(1);
+    expect(mockPanelRenders.timeseries).toBe(1);
+    expect(mockPanelRenders.table).toBe(1);
+  });
+
+  it('does not offer retry for a non-retryable failed widget while other panels load', () => {
+    mockErrors.summary = true;
+    mockQueryErrors.summary = { data: { code: 'UNAUTHORIZED' } };
+
+    const html = renderToStaticMarkup(renderDashboard(ORG_PROPS));
+
+    expect(html).not.toContain('Usage data is unavailable');
+    expect(html).toContain('data-summary-error="true"');
+    expect(html).not.toContain('>Retry<');
+    expect(mockPanelRenders.features).toBe(1);
+    expect(mockPanelRenders.models).toBe(1);
+    expect(mockPanelRenders.projects).toBe(1);
     expect(mockPanelRenders.timeseries).toBe(1);
     expect(mockPanelRenders.table).toBe(1);
   });

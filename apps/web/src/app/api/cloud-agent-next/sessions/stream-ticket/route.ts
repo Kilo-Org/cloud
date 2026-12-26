@@ -11,6 +11,7 @@ import { signStreamTicket } from '@/lib/cloud-agent/stream-ticket';
 import { EntryTicketRefusal, mintUtsEntryTicket } from '@/lib/cloud-agent/uts-entry-ticket';
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
+import { trpcErrorResponse } from '@/lib/trpc/error-response';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
 import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -25,10 +26,8 @@ const streamTicketSchema = streamTicketRequestSchema.extend({
 });
 
 function handleTRPCError(error: unknown): NextResponse {
-  if (error instanceof TRPCError) {
-    const statusCode = error.code === 'UNAUTHORIZED' ? 401 : error.code === 'FORBIDDEN' ? 403 : 500;
-    return NextResponse.json({ error: error.message }, { status: statusCode });
-  }
+  const response = trpcErrorResponse(error);
+  if (response) return response;
 
   captureException(error, {
     tags: { source: 'cloud-agent-next-stream-ticket' },

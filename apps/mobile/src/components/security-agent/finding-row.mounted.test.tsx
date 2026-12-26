@@ -53,7 +53,11 @@ vi.mock('@/lib/hooks/use-security-findings', () => ({
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ foreground: '#000', mutedForeground: '#666' }),
 }));
-vi.mock('@/lib/utils', () => ({ cn: (...values: unknown[]) => values.filter(Boolean).join(' ') }));
+vi.mock('@/lib/utils', () => ({
+  cn: (...values: unknown[]) => values.filter(Boolean).join(' '),
+  lookup: (dictionary: Readonly<Record<string, unknown>>, key: string) =>
+    Object.hasOwn(dictionary, key) ? dictionary[key] : undefined,
+}));
 vi.mock('@kilocode/app-shared/security-agent', () => ({
   getSecurityAnalysisPresentation: () => ({ icon: 'scan', tone: 'muted', spinning: false }),
   getSecurityDeadlinePresentation: () => null,

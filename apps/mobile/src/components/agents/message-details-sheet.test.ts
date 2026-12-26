@@ -1,17 +1,18 @@
 /* eslint-disable max-lines -- cohesive unit suite: projection, empty, canSelectText, and copy wiring share one harness */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import {
-  type AssistantMessage,
-  type Part,
-  type StepFinishPart,
-  type StoredMessage,
-  type UserMessage,
-} from '@kilocode/cloud-agent-sdk';
+import { type Part, type StepFinishPart } from '@kilocode/cloud-agent-sdk';
 
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 
 import { formatMessageSentTime, getMessageDetailsContent } from './message-details-content';
+import {
+  assistantInfo,
+  storedMessage,
+  textPart,
+  textPartWithTime,
+  userInfo,
+} from './message-details-sheet.test-helpers';
 
 const setStringAsync = vi.fn();
 const notificationAsync = vi.fn();
@@ -42,51 +43,6 @@ vi.mock('react-native', () => ({
   },
 }));
 
-function assistantInfo(overrides: Partial<AssistantMessage> = {}): AssistantMessage {
-  return {
-    id: 'msg-1',
-    sessionID: 'ses-1',
-    role: 'assistant',
-    time: { created: 1_700_000_000_000 },
-    parentID: 'msg-0',
-    modelID: 'claude-sonnet-4',
-    providerID: 'kilo',
-    mode: 'code',
-    agent: 'test',
-    path: { cwd: '/', root: '/' },
-    cost: 0.0123,
-    tokens: {
-      input: 100,
-      output: 50,
-      reasoning: 10,
-      cache: { read: 5, write: 2 },
-    },
-    ...overrides,
-  };
-}
-
-function userInfo(overrides: Partial<UserMessage> = {}): UserMessage {
-  return {
-    id: 'u-1',
-    sessionID: 'ses-1',
-    role: 'user',
-    time: { created: 1_700_000_000_000 },
-    agent: 'test',
-    model: { providerID: 'kilo', modelID: 'claude-sonnet-4' },
-    ...overrides,
-  };
-}
-
-function textPart(text: string, id = 'p-text'): Part {
-  return {
-    id,
-    sessionID: 'ses-1',
-    messageID: 'msg-1',
-    type: 'text',
-    text,
-  };
-}
-
 function stepFinish(overrides: Partial<StepFinishPart> = {}): StepFinishPart {
   return {
     id: 'p-finish',
@@ -105,10 +61,6 @@ function stepFinishWithRouted(
   overrides: Partial<StepFinishPart> = {}
 ): StepFinishPart {
   return Object.assign(stepFinish(overrides), { model: routed }) as StepFinishPart;
-}
-
-function storedMessage(info: AssistantMessage | UserMessage, parts: Part[] = []): StoredMessage {
-  return { info, parts };
 }
 
 const catalogOptions: SessionModelOption[] = [
@@ -294,21 +246,6 @@ describe('getMessageDetailsContent — empty', () => {
     expect(content.sentTimeLabel).toBeNull();
   });
 });
-
-function textPartWithTime(
-  text: string,
-  time: { start: number; end?: number },
-  id = 'p-text-time'
-): Part {
-  return {
-    id,
-    sessionID: 'ses-1',
-    messageID: 'msg-1',
-    type: 'text',
-    text,
-    time,
-  };
-}
 
 function reasoningPart(
   text: string,

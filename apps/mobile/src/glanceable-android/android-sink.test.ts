@@ -918,6 +918,75 @@ describe('androidSink app-state retry', () => {
     expect(mocks.native.start).not.toHaveBeenCalled();
     expect(delivery.registerTokens).not.toHaveBeenCalled();
   });
+
+  it('starts from the newer stored snapshot when work changed while the start was pending', async () => {
+    // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
+    _setPermissionReaderForTests(() => Promise.resolve('denied'));
+    const deferred = snapshotFor([{ status: 'busy' }], 0);
+    androidSink.startOrUpdate(deferred, CTX);
+    await flushAsync();
+    const newer = snapshotFor([{ status: 'permission' }, { status: 'busy' }], 1);
+    androidSink.publish(newer);
+
+    // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
+    _setPermissionReaderForTests(() => Promise.resolve('granted'));
+    await handleAppStateActive();
+
+    expect(mocks.native.start).toHaveBeenCalledTimes(1);
+    expect(mocks.getNotification()).toMatchObject({
+      title: '1 Needs input',
+      text: '1 Working',
+      channelId: 'needs-input',
+    });
+    expect(delivery.registerTokens).toHaveBeenCalledWith(newer, CTX.organizationId, CTX.userId);
+  });
+
+  it('does not start when the authoritative stored snapshot is no longer eligible', async () => {
+    // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
+    _setPermissionReaderForTests(() => Promise.resolve('denied'));
+    androidSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    await flushAsync();
+    const privacy = snapshotFor([{ status: 'busy' }], 1, 'privacy');
+    mocks.native.setWidgetSnapshot(JSON.stringify(privacy), 0);
+
+    // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
+    _setPermissionReaderForTests(() => Promise.resolve('granted'));
+    await handleAppStateActive();
+
+    expect(mocks.native.start).not.toHaveBeenCalled();
+    expect(delivery.registerTokens).not.toHaveBeenCalled();
+  });
+
+  it('re-reads the stored snapshot after channel setup before posting', async () => {
+    // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
+    _setPermissionReaderForTests(() => Promise.resolve('denied'));
+    androidSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    await flushAsync();
+    const beforeChannels = snapshotFor([{ status: 'busy' }], 1);
+    androidSink.publish(beforeChannels);
+    const channels = Promise.withResolvers<boolean>();
+    mocks.ensureAndroidNotificationChannels.mockReturnValueOnce(channels.promise);
+
+    // eslint-disable-next-line promise-function-async, prefer-await-to-then -- tension between lint rules
+    _setPermissionReaderForTests(() => Promise.resolve('granted'));
+    const retry = handleAppStateActive();
+    await flushAsync();
+    const duringChannels = snapshotFor([{ status: 'permission' }], 2);
+    mocks.native.setWidgetSnapshot(JSON.stringify(duringChannels), 0);
+    channels.resolve(true);
+    await retry;
+
+    expect(mocks.getNotification()).toMatchObject({
+      title: '1 Needs input',
+      text: '',
+      channelId: 'needs-input',
+    });
+    expect(delivery.registerTokens).toHaveBeenCalledWith(
+      duringChannels,
+      CTX.organizationId,
+      CTX.userId
+    );
+  });
 });
 
 /** The working row's count — the rows always carry all three states in order. */

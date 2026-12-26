@@ -25,6 +25,7 @@ import type * as UserServerModule from '@kilocode/web-shared/lib/user/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { organization_sso_domains, organizations } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
+import { TRPCError } from '@trpc/server';
 import { POST } from './route';
 
 const mockVerifierState = jest.fn();
@@ -613,5 +614,18 @@ describe('POST /api/cloud-agent-next/sessions/stream-ticket', () => {
 
     expect(response.status).toBe(400);
     expect(mockedVerifyUser).not.toHaveBeenCalled();
+  });
+
+  it('returns 503 for a retryable service-unavailable TRPCError', async () => {
+    const user = await insertTestUser();
+    const token = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+    mockedVerifyUser.mockRejectedValue(
+      new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Ownership lookup unavailable' })
+    );
+
+    const response = await POST(ticketRequest({ cloudAgentSessionId }, token));
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: 'Ownership lookup unavailable' });
   });
 });

@@ -17,7 +17,7 @@ import { isManagedAvatarUrl } from '@/lib/user/avatar';
 import { getExtensionUrl } from '@/components/auth/getExtensionUrl';
 import { cookies, headers } from 'next/headers';
 import CreditPurchaseOptions from '@/components/payment/CreditPurchaseOptions';
-import { MessageErrorBoundary } from '@/components/cloud-agent/MessageErrorBoundary';
+import { MessageErrorBoundary } from '@/components/cloud-agent-next/MessageErrorBoundary';
 
 import { AlertTriangle, Coins } from 'lucide-react';
 import { SurveyCredits } from '@/components/SurveyCredits';

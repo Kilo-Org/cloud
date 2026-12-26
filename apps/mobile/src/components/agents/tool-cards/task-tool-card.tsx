@@ -1,14 +1,9 @@
 import { View } from 'react-native';
 import { Cpu } from '@/components/ui/icons';
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
-import { useTranslation } from 'react-i18next';
 
-import { FixedPartRow } from '../fixed-part-row';
 import { MonoScrollBlock } from '../mono-scroll-block';
-import { useOpenPartDetail } from '../open-part-detail-context';
-import { toolPartHasDetails } from '../tool-card-display';
-import { toolStatusLabel } from '../tool-status-label';
-import { useToolDisplay } from '../use-tool-display';
+import { ToolCardRow } from './tool-card-row';
 import { ToolErrorText } from './tool-error-text';
 
 /**
@@ -29,28 +24,5 @@ export function TaskToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
 }
 
 export function TaskToolCard({ part }: Readonly<{ part: ToolPart }>) {
-  const openPartDetail = useOpenPartDetail();
-  const { t } = useTranslation();
-  const display = useToolDisplay(part);
-  const hasDetails = toolPartHasDetails(part);
-
-  return (
-    <FixedPartRow
-      icon={Cpu}
-      label={display.subtitle ?? display.title}
-      translatable={display.translatable}
-      status={part.state.status}
-      accessibilityLabel={t('agentChat.toolCard.accessibilityLabel', {
-        name: display.subtitle ?? display.title,
-        status: toolStatusLabel(t, part.state.status),
-      })}
-      onPress={
-        hasDetails && openPartDetail
-          ? () => {
-              openPartDetail(part.id);
-            }
-          : undefined
-      }
-    />
-  );
+  return <ToolCardRow part={part} icon={Cpu} />;
 }

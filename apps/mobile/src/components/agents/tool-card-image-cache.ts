@@ -505,16 +505,6 @@ function bestEffortDelete(file: File): void {
   }
 }
 
-/**
- * Backward-compatible alias. Calls {@link cacheToolAttachment} without a
- * filename, using the legacy extension-based naming. Kept for existing
- * consumers that don't pass a filename (call sites that only handle images).
- *
- */
-export function cacheToolCardImage(partId: string, mime: string, dataUrl: string): void {
-  cacheToolAttachment(partId, { mime, dataUrl });
-}
-
 /** Synchronous lookup used by the hook and by tests. */
 export function getToolCardImageUri(partId: string): string | undefined {
   return urisByPartId.get(partId);

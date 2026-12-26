@@ -339,7 +339,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
   const notice = approving || kind !== 'needsInput' ? null : (props.notice ?? null);
   const sessionId = props.sessionId ?? '';
   const openUrl =
-    sessionId.length > 0 ? `kiloapp:///cloud/sessions/${encodeURIComponent(sessionId)}` : null;
+    sessionId.length > 0 ? `${COPY.sessionUrlPrefix ?? ''}/${encodeURIComponent(sessionId)}` : null;
 
   // eslint-disable-next-line max-params -- a text run is its copy, size, colour and weight, named as the design names them
   const text = (

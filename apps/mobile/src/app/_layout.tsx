@@ -91,6 +91,12 @@ import { prefetchCurrentUser } from '@/lib/startup-prefetch';
 import { useAnalyticsConsentGate } from '@/lib/hooks/use-analytics-consent-gate';
 import { useRootConsentGate } from '@/lib/hooks/use-root-consent-gate';
 import { useForceUpdate } from '@/lib/hooks/use-force-update';
+import {
+  CONSENT_ROUTE_HREF,
+  FORCE_UPDATE_ROUTE_HREF,
+  isConsentRoutePath,
+  isForceUpdateRoute,
+} from '@/lib/gate-routes';
 import { useAppLifecycle } from '@/lib/hooks/use-app-lifecycle';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useRestoredAccountId } from '@/lib/hooks/use-restored-account-id';
@@ -470,8 +476,8 @@ function RootLayoutNav({
   });
 
   const inAuthGroup = segments[0] === '(auth)';
-  const inForceUpdate = segments[0] === 'force-update';
-  const onConsentRoute = pathname === '/consent' || pathname === '/consent-details';
+  const inForceUpdate = isForceUpdateRoute(segments);
+  const onConsentRoute = isConsentRoutePath(pathname);
   // Groups are not part of `pathname`, so both the (app) and the (auth)
   // legal screen answer to `/legal/<document>`.
   const onLegalRoute = pathname.startsWith('/legal/');
@@ -607,7 +613,7 @@ function RootLayoutNav({
         return;
       }
       case 'redirect-force-update': {
-        redirect('/force-update');
+        redirect(FORCE_UPDATE_ROUTE_HREF);
         return;
       }
       case 'settle-force-update': {
@@ -641,7 +647,7 @@ function RootLayoutNav({
         return;
       }
       case 'redirect-consent': {
-        redirect('/(app)/consent' as Href);
+        redirect(CONSENT_ROUTE_HREF as Href);
         return;
       }
       case 'redirect-app': {

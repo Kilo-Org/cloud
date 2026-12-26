@@ -12,11 +12,6 @@
 // Like the other native-module suites, this one runs in node and reads the
 // sources the app ships; nothing here proves a device.
 
-// eslint-disable-next-line import/no-nodejs-modules -- vitest-only parity check, runs in node, never bundled into the app
-import { readFileSync } from 'node:fs';
-// eslint-disable-next-line import/no-nodejs-modules -- vitest-only parity check, runs in node, never bundled into the app
-import { fileURLToPath } from 'node:url';
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -27,15 +22,12 @@ import {
   appActionUrl,
   parseAppActionUrl,
 } from '../../src/lib/app-actions/app-action-contract';
+import { ACTION_PREFIX, actionString, readSource, sorted } from './action-contract.test-helpers';
 
 const IOS_DIRECTORY = './ios/';
 const APP_INTENTS_DIRECTORY = './ios/AppIntents/';
 const ANDROID_MAIN = './android/src/main/';
 const ANDROID_KOTLIN = `${ANDROID_MAIN}java/expo/modules/kiloappactions/`;
-
-function readSource(path: string): string {
-  return readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8');
-}
 
 const intentsSource = readSource(`${APP_INTENTS_DIRECTORY}KiloAppIntents.swift`);
 const bridgeSource = readSource(`${IOS_DIRECTORY}KiloAppActionBridge.swift`);
@@ -67,24 +59,6 @@ const ANDROID_SOURCES: readonly NamedSource[] = [
 const BOTH_TREES: readonly NamedSource[] = [...IOS_SOURCES, ...ANDROID_SOURCES];
 
 const CONTRACT_SLUGS: string[] = APP_ACTION_IDS.map(id => APP_ACTION_SLUGS[id]);
-
-/** The custom intent action prefix the Android entry points answer. */
-const ACTION_PREFIX = 'com.kilocode.kiloapp.action.';
-
-/** `StartAgent` → `START_AGENT`, the identifier form the Android entry points use. */
-function actionName(action: AppActionId): string {
-  return action.replaceAll(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase();
-}
-
-/** The manifest and capability declaration action string for one contract action. */
-function actionString(action: AppActionId): string {
-  return `${ACTION_PREFIX}${actionName(action)}`;
-}
-
-/** The values, sorted for an order-insensitive comparison. */
-function sorted(values: readonly string[]): string[] {
-  return values.toSorted((left, right) => left.localeCompare(right));
-}
 
 /** A `kiloapp:///actions/<slug>…` literal, with the slug it names. */
 const ACTION_URL = /kiloapp:\/\/\/actions\/([a-z][a-z-]*)[^\s"'<>`)\]]*/g;

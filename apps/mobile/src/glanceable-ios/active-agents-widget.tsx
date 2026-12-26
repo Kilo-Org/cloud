@@ -151,7 +151,7 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
       (row): row is Record<string, unknown> => row !== null && typeof row === 'object'
     );
   const localeModifier = environment({ key: 'locale', value: COPY.locale ?? 'en' });
-  const bodyURL = widgetURL('kiloapp:///cloud/sessions');
+  const bodyURL = widgetURL(COPY.sessionUrlPrefix ?? '');
   const genericA11y = [
     localeModifier,
     accessibilityElement('combine'),

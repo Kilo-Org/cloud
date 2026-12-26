@@ -1,3 +1,4 @@
+const mockSentryLog = jest.fn();
 jest.mock('@/lib/organizations/dispatch-invite-email-outbox', () => ({
   dispatchQueuedInviteEmails: jest.fn(),
 }));
@@ -8,7 +9,7 @@ jest.mock('@/lib/user/webhook-trigger-erasure', () => ({
   dispatchQueuedWebhookTriggerErasures: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
-  sentryLogger: () => jest.fn(),
+  sentryLogger: () => mockSentryLog,
 }));
 
 import { dispatchQueuedBotIdentityLinkPurges } from '@/lib/bot/identity-purge-outbox';
@@ -34,6 +35,7 @@ function request(authorization = testAuthorization) {
 
 beforeEach(() => {
   process.env.CRON_SECRET = testCronSecret;
+  mockSentryLog.mockClear();
   mockInvite.mockReset().mockResolvedValue(inviteSummary);
   mockBot.mockReset().mockResolvedValue(botSummary);
   mockWebhookTriggers.mockReset().mockResolvedValue(webhookTriggerSummary);
@@ -79,6 +81,9 @@ test('waits for all drainers and keeps the successful summaries when invite emai
       failed: ['invite_email_outbox'],
     })
   );
+  expect(mockSentryLog).toHaveBeenCalledWith('Cron outbox drain failed: invite_email_outbox', {
+    failures: { invite_email_outbox: 'synthetic invite failure' },
+  });
 });
 
 test('waits for all drainers and keeps the successful summaries when bot identity drain fails', async () => {
@@ -103,6 +108,10 @@ test('waits for all drainers and keeps the successful summaries when bot identit
       failed: ['bot_identity_link_purge_outbox'],
     })
   );
+  expect(mockSentryLog).toHaveBeenCalledWith(
+    'Cron outbox drain failed: bot_identity_link_purge_outbox',
+    { failures: { bot_identity_link_purge_outbox: 'synthetic bot identity failure' } }
+  );
 });
 
 test('reports webhook trigger erasure drain failures alongside the other summaries', async () => {
@@ -119,5 +128,21 @@ test('reports webhook trigger erasure drain failures alongside the other summari
       webhookTriggerErasureSummary: null,
       failed: ['webhook_trigger_erasure_outbox'],
     })
+  );
+  expect(mockSentryLog).toHaveBeenCalledWith(
+    'Cron outbox drain failed: webhook_trigger_erasure_outbox',
+    { failures: { webhook_trigger_erasure_outbox: 'synthetic webhook trigger failure' } }
+  );
+});
+
+test('logs non-Error rejection reasons as strings', async () => {
+  mockBot.mockRejectedValueOnce('synthetic string failure');
+
+  const response = await GET(request());
+
+  expect(response.status).toBe(500);
+  expect(mockSentryLog).toHaveBeenCalledWith(
+    'Cron outbox drain failed: bot_identity_link_purge_outbox',
+    { failures: { bot_identity_link_purge_outbox: 'synthetic string failure' } }
   );
 });

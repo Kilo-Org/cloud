@@ -8,6 +8,11 @@ import { readCacheScope } from '@/lib/persist/cache-scope';
 import * as encryptedKv from '@/lib/persist/encrypted-kv';
 
 export const BRIEFING_DISMISSALS_KEY = 'agent-briefing-dismissals';
+
+export function briefingDismissalsQueryKey(userId: string | undefined) {
+  return [BRIEFING_DISMISSALS_KEY, userId] as const;
+}
+
 const dismissalsSchema = z.array(
   z.object({
     reportId: z.string(),

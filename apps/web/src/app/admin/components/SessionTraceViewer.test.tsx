@@ -52,6 +52,31 @@ function traceData(title: string) {
 
 let mockSearchParams = new URLSearchParams();
 let mockTracesById: Record<string, ReturnType<typeof traceData> | undefined> = {};
+let mockContainerTelemetryData:
+  | {
+      info: {
+        cloudAgentSessionId: string;
+        sandboxId: string;
+        scope: 'isolated';
+        windowStartAt: string;
+        windowEndAt: string;
+        runs: [];
+        intervals: Array<{
+          id: string;
+          cloudflareInstanceId: string;
+          sku: { id: string; name: string };
+        }>;
+      };
+      metrics: unknown;
+    }
+  | undefined;
+let mockTelemetryModuleInvoked = false;
+type MockDynamicOptions = { ssr?: boolean; loading?: () => React.ReactNode };
+type MockTelemetryLoader = () => Promise<unknown>;
+const mockDynamicCalls: Array<{
+  loader: MockTelemetryLoader;
+  options?: MockDynamicOptions;
+}> = [];
 let mockResolveDataByAgent: Record<string, { session_id: string } | undefined> = {};
 let mockMessagesBySession: Record<string, unknown> = {};
 let mockIsV2Sessions = new Set<string>();
@@ -68,10 +93,8 @@ jest.mock('next/navigation', () => ({
 
 jest.mock('next/dynamic', () => ({
   __esModule: true,
-  default: (
-    loader: () => Promise<React.ComponentType<Record<string, unknown>>>,
-    options?: { loading?: React.ComponentType }
-  ) => {
+  default: (loader: MockTelemetryLoader, options?: MockDynamicOptions) => {
+    mockDynamicCalls.push({ loader, options });
     return function MockDynamic(props: Record<string, unknown>) {
       const [Component, setComponent] = useState<React.ComponentType<
         Record<string, unknown>
@@ -81,7 +104,7 @@ jest.mock('next/dynamic', () => ({
         void loader().then(resolved => {
           if (cancelled) return;
           mockDynamicModuleKeys.push((resolved as { name?: string }).name || 'unknown');
-          setComponent(() => resolved);
+          setComponent(() => resolved as React.ComponentType<Record<string, unknown>>);
         });
         return () => {
           cancelled = true;
@@ -96,6 +119,10 @@ jest.mock('next/dynamic', () => ({
   },
 }));
 
+jest.mock('@/components/ui/skeleton', () => ({
+  Skeleton: () => createElement('div', { 'data-skeleton': true }),
+}));
+
 jest.mock('@/app/admin/api/session-traces/hooks', () => ({
   useAdminSessionTrace: (sessionId: string | null, enabled = true) => {
     mockSessionCalls.push({ sessionId, enabled });
@@ -107,7 +134,7 @@ jest.mock('@/app/admin/api/session-traces/hooks', () => ({
     };
   },
   useAdminSessionContainerTelemetry: () => ({
-    data: undefined,
+    data: mockContainerTelemetryData,
     isLoading: false,
     isError: false,
     error: null,
@@ -200,11 +227,6 @@ jest.mock('@/components/cloud-agent/MessageBubble', () => ({
   MessageBubble: () => createElement('div', { 'data-testid': 'v1-message' }),
 }));
 
-jest.mock('@/components/cloud-agent/MessageErrorBoundary', () => ({
-  MessageErrorBoundary: ({ children }: { children?: React.ReactNode }) =>
-    createElement('div', null, children),
-}));
-
 jest.mock('@/components/cloud-agent-next/legacy-session-types', () => ({
   convertToCloudMessages: (messages: unknown) => messages ?? [],
 }));
@@ -244,9 +266,13 @@ jest.mock('@/lib/cloud-agent/session-type', () => ({
   isNewSession: (sessionId: string) => mockIsV2Sessions.has(sessionId),
 }));
 
-jest.mock('./SessionContainerTelemetry', () => ({
-  SessionContainerTelemetryContent: () => null,
-}));
+jest.mock('./SessionContainerTelemetry', () => {
+  mockTelemetryModuleInvoked = true;
+  return {
+    SessionContainerTelemetryContent: ({ info }: { info: { intervals: unknown[] } }) =>
+      createElement('div', { 'data-dynamic-telemetry': String(info.intervals.length) }),
+  };
+});
 
 describe('SessionTraceViewer', () => {
   let Viewer: typeof SessionTraceViewerComponent;
@@ -293,6 +319,8 @@ describe('SessionTraceViewer', () => {
     mockSearchParams = new URLSearchParams();
     mockTracesById = {};
     mockResolveDataByAgent = {};
+    mockContainerTelemetryData = undefined;
+    mockTelemetryModuleInvoked = false;
     mockMessagesBySession = {};
     mockIsV2Sessions = new Set();
     mockDynamicModuleKeys = [];
@@ -402,6 +430,46 @@ describe('SessionTraceViewer', () => {
       await renderAt(`?sessionId=${encodeURIComponent(id)}`);
       expect(mockResolveCalls.at(-1)).toEqual({ agentId: id, enabled: true });
     }
+  });
+
+  it('lazy-loads container telemetry only when intervals are available', async () => {
+    expect(mockTelemetryModuleInvoked).toBe(false);
+    expect(mockDynamicCalls).toHaveLength(3);
+    const telemetryCall = mockDynamicCalls[0];
+    if (!telemetryCall) throw new Error('Dynamic loader missing');
+    expect(telemetryCall.options).toEqual({
+      ssr: false,
+      loading: expect.any(Function),
+    });
+    expect(dom.container.querySelector('[data-dynamic-telemetry]')).toBeNull();
+
+    mockContainerTelemetryData = {
+      info: {
+        cloudAgentSessionId: 'agent_1',
+        sandboxId: 'ses-1',
+        scope: 'isolated',
+        windowStartAt: '2026-01-01T00:00:00.000Z',
+        windowEndAt: '2026-01-01T00:10:00.000Z',
+        runs: [],
+        intervals: [
+          {
+            id: 'interval-1',
+            cloudflareInstanceId: 'durable-object-id',
+            sku: { id: 'sku-1', name: 'Small' },
+          },
+        ],
+      },
+      metrics: { available: false, reason: 'no_container_intervals' },
+    };
+
+    await renderAt(`?sessionId=${UUID_ONE}`);
+    await flushDynamicImports();
+    expect(dom.container.querySelector('[data-dynamic-telemetry="1"]')).not.toBeNull();
+    expect(mockTelemetryModuleInvoked).toBe(true);
+
+    const loader = telemetryCall.loader;
+    const Content = await loader();
+    expect(typeof Content).toBe('function');
   });
 
   it('does not load transcript stacks until a session with messages is rendered', async () => {

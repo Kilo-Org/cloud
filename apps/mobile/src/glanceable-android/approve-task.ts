@@ -226,16 +226,21 @@ export async function handleApproveTask(input?: unknown): Promise<void> {
   const sessionTarget = readSessionApproveTarget(input);
   if (sessionTarget !== null) {
     await applyLanguageBestEffort();
-    // The card is answered under the account and organization it was followed
-    // in, and a cold process holds none of them yet: rebuild the persisted set
-    // first, as the aggregate branch restores its persisted scope. A card
-    // outside the current scope is cancelled there, and a set that cannot be
-    // read answers nothing — the tap then leaves Approve in place.
-    const known = await restoreFollowedSessionsFromStorage();
-    if (!known) {
-      return;
+    try {
+      // The card is answered under the account and organization it was followed
+      // in, and a cold process holds none of them yet: rebuild the persisted set
+      // first, as the aggregate branch restores its persisted scope. A card
+      // outside the current scope is cancelled there, and a set that cannot be
+      // read answers nothing — the tap then leaves Approve in place.
+      const known = await restoreFollowedSessionsFromStorage();
+      if (!known) {
+        return;
+      }
+      await approveFollowedSession(sessionTarget.sessionId, sessionTarget.approvalKey);
+    } catch {
+      // Swallowed by design: the task must settle so the worker completes, and
+      // Approve stays on the notification for another tap.
     }
-    await approveFollowedSession(sessionTarget.sessionId, sessionTarget.approvalKey);
     return;
   }
   const aggregateTarget = readAggregateApproveTarget(input);

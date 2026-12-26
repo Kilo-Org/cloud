@@ -188,16 +188,33 @@ function failureFrom(root, stage, result) {
   printFailure({ root, stage, failures });
 }
 
-function printReport({ root, state, counts, lines }) {
+function formatLine(line) {
+  const attrs = line.attributes.length ? ` [${line.attributes.join(', ')}]` : '';
+  return `${line.address}: ${line.actions.join(',')}${attrs}\n`;
+}
+
+function printReport({ root, state, counts, lines, notInPlan }) {
   const countLine = CATEGORIES.map(category => `${category}=${counts[category] ?? 0}`).join(' ');
   process.stdout.write(`root: ${root}\nstate: ${state}\ncounts: ${countLine}\n`);
-  for (const line of lines) {
-    const attrs = line.attributes.length ? ` [${line.attributes.join(', ')}]` : '';
-    process.stdout.write(`${line.address}: ${line.actions.join(',')}${attrs}\n`);
-  }
+  for (const line of lines) process.stdout.write(formatLine(line));
+  process.stdout.write(`not in plan: ${notInPlan.length}\n`);
+  for (const line of notInPlan) process.stdout.write(formatLine(line));
 }
 
 const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+// infra/README.md promises that the Vercel access settings are never reported; infra/vercel/*.tf
+// lists these in ignore_changes, which hides the planned change but not the refresh drift.
+export const UNREPORTED_ATTRIBUTES = new Set([
+  'default_deployment_protection',
+  'options_allowlist',
+  'passport',
+  'password_protection',
+  'skew_protection',
+  'trusted_ips',
+  'trusted_sources',
+  'vercel_authentication',
+]);
 
 /** Known objects and lists appear in `after_unknown` as containers, so only a `true` leaf counts. */
 function hasUnknown(value) {
@@ -224,6 +241,8 @@ function changedAttributeNames(change) {
     .sort();
 }
 
+const WHOLE_RESOURCE_ACTIONS = new Set(['create', 'delete', 'replace', 'forget']);
+
 function summarizePlan(plan, keys) {
   if (!isObject(plan) || plan.errored === true) throw new Error('malformed plan');
   const guard = checkPlanNoDestroy(plan);
@@ -232,6 +251,7 @@ function summarizePlan(plan, keys) {
   }
   const counts = Object.fromEntries(CATEGORIES.map(category => [category, 0]));
   const lines = [];
+  const planned = new Map();
   for (const resource of plan.resource_changes ?? []) {
     const change = resource?.change;
     const labels = [];
@@ -254,10 +274,42 @@ function summarizePlan(plan, keys) {
       }
     }
     if (labels.length === 0) continue;
-    lines.push({
+    const attributes = labels.includes('update') ? changedAttributeNames(change) : [];
+    planned.set(resource.address, { labels, attributes });
+    lines.push({ address: sanitizeAddress(resource.address, keys), actions: labels, attributes });
+  }
+  if (plan.resource_drift != null) {
+    if (!Array.isArray(plan.resource_drift)) throw new Error('malformed plan');
+    for (const resource of plan.resource_drift) {
+      if (
+        !isObject(resource) ||
+        typeof resource.address !== 'string' ||
+        !isObject(resource.change) ||
+        !areKnownActions(resource.change.actions)
+      ) {
+        throw new Error('malformed plan');
+      }
+    }
+  }
+  const notInPlan = [];
+  for (const resource of plan.resource_drift ?? []) {
+    const plannedChange = planned.get(resource.address);
+    if (plannedChange?.labels.some(label => WHOLE_RESOURCE_ACTIONS.has(label))) continue;
+    const { change } = resource;
+    const labels =
+      change.actions.includes('delete') && change.actions.includes('create')
+        ? ['replace']
+        : change.actions.filter(action => action !== 'no-op' && action !== 'read');
+    if (!labels.some(label => label === 'update' || label === 'delete' || label === 'replace'))
+      continue;
+    const attributes = changedAttributeNames(change).filter(
+      name => !UNREPORTED_ATTRIBUTES.has(name) && !plannedChange?.attributes.includes(name)
+    );
+    if (attributes.length === 0) continue;
+    notInPlan.push({
       address: sanitizeAddress(resource.address, keys),
       actions: labels,
-      attributes: labels.includes('update') ? changedAttributeNames(change) : [],
+      attributes,
     });
   }
   if (plan.output_changes != null && !isObject(plan.output_changes))
@@ -272,7 +324,7 @@ function summarizePlan(plan, keys) {
     for (const action of labels) if (Object.hasOwn(counts, action)) counts[action] += 1;
     lines.push({ address: `output.${name}`, actions: labels, attributes: [] });
   }
-  return { counts, lines };
+  return { counts, lines, notInPlan };
 }
 
 function rejectTfLog(root) {

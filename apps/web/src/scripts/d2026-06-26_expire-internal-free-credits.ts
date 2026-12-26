@@ -26,7 +26,6 @@ import '../lib/load-env';
 import { createWriteStream } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
-import { createInterface } from 'node:readline';
 import pLimit from 'p-limit';
 import { db, closeAllDrizzleConnections } from '@kilocode/web-shared/lib/drizzle';
 import { credit_transactions, kilocode_users } from '@kilocode/db/schema';
@@ -38,6 +37,12 @@ import {
 } from '@kilocode/db/credit-expiration';
 import { processLocalExpirations } from '@kilocode/web-shared/lib/creditExpiration';
 import { chunkArray } from '@kilocode/worker-utils/chunk-array';
+import {
+  confirmProceed,
+  formatMicrodollars,
+  getDatabaseHost,
+  parseExpiryScriptArgs,
+} from './lib/expire-credits-script-utils';
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -47,35 +52,7 @@ const INTERNAL_DOMAINS = ['kilocode.ai', 'kilo.ai'];
 // ── Arg parsing ──────────────────────────────────────────────────────────────
 
 function parseArgs(): { execute: boolean; yes: boolean; batchSize: number; concurrency: number } {
-  const args = process.argv.slice(2);
-  let execute = false;
-  let yes = false;
-  let batchSize = 500;
-  let concurrency = 50;
-
-  for (const arg of args) {
-    if (arg === '--execute') {
-      execute = true;
-    } else if (arg === '--yes' || arg === '-y') {
-      yes = true;
-    } else if (arg.startsWith('--batch-size=')) {
-      const value = parseInt(arg.split('=')[1], 10);
-      if (isNaN(value) || value <= 0) {
-        console.error(`Invalid --batch-size value: ${arg}`);
-        process.exit(1);
-      }
-      batchSize = value;
-    } else if (arg.startsWith('--concurrency=')) {
-      const value = parseInt(arg.split('=')[1], 10);
-      if (isNaN(value) || value <= 0) {
-        console.error(`Invalid --concurrency value: ${arg}`);
-        process.exit(1);
-      }
-      concurrency = value;
-    }
-  }
-
-  return { execute, yes, batchSize, concurrency };
+  return parseExpiryScriptArgs(process.argv.slice(2), { batchSize: 500 });
 }
 
 // ── Process a single user ────────────────────────────────────────────────────
@@ -344,26 +321,10 @@ async function main() {
   }
 
   // Show DB target and ask for confirmation.
-  const dbUrl = process.env.POSTGRES_SCRIPT_URL ?? process.env.POSTGRES_URL ?? '(unknown)';
-  const dbHost = (() => {
-    try {
-      return new URL(dbUrl).hostname;
-    } catch {
-      return dbUrl;
-    }
-  })();
-  console.log(`Database: ${dbHost}`);
+  console.log(`Database: ${getDatabaseHost()}`);
   console.log(`Users holding free credits: ${userIdsWithFree.size}`);
-  if (!yes) {
-    const rl = createInterface({ input: process.stdin, output: process.stdout });
-    const answer = await new Promise<string>(resolve => {
-      rl.question(`\nProceed? (y/N) `, resolve);
-    });
-    rl.close();
-    if (answer.trim().toLowerCase() !== 'y') {
-      console.log('Aborted.');
-      return;
-    }
+  if (!(await confirmProceed(yes, `\nProceed? (y/N) `))) {
+    return;
   }
   console.log();
 
@@ -423,17 +384,14 @@ async function main() {
   errorLog.end();
   mutationLog.end();
 
-  const fmt = (microdollars: number) =>
-    `$${(microdollars / 1_000_000).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-
   console.log('\n--- Summary ---');
   console.log(`Matching users:              ${users.length}`);
   console.log(`Users holding free credits:  ${userIdsWithFree.size}`);
   console.log(`Users processed:             ${usersProcessed}`);
   console.log(`Free credits targeted:       ${totalCreditsTargeted}`);
-  console.log(`Total expired (removed):     ${fmt(totalExpired)}`);
+  console.log(`Total expired (removed):     ${formatMicrodollars(totalExpired)}`);
   console.log(`Users needing $0 fix:        ${usersFixed}`);
-  console.log(`Total one-off fix credited:  ${fmt(totalFix)}`);
+  console.log(`Total one-off fix credited:  ${formatMicrodollars(totalFix)}`);
   console.log(`Errors:                      ${totalErrors}`);
   console.log(`Mode:                        ${execute ? 'EXECUTED' : 'DRY RUN'}`);
 }

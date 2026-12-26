@@ -1,10 +1,5 @@
 /* eslint-disable max-lines -- The mounted sheet suite shares native boundaries across actions, selection, and announcements. */
-import {
-  type AssistantMessage,
-  type Part,
-  type StoredMessage,
-  type UserMessage,
-} from '@kilocode/cloud-agent-sdk';
+import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
 import { type ComponentProps, createElement, type ReactElement } from 'react';
 import { ScrollView } from 'react-native';
 import { ActivityIndicator } from '@/components/ui/activity-indicator';
@@ -18,6 +13,13 @@ import { SelectableText } from '@/components/ui/selectable-text';
 import { Text } from '@/components/ui/text';
 
 import { MessageDetailsSheet } from './message-details-sheet';
+import {
+  assistantInfo,
+  storedMessage,
+  textPart,
+  textPartWithTime,
+  userInfo,
+} from './message-details-sheet.test-helpers';
 
 const native = vi.hoisted(() => ({
   clipboard: '',
@@ -122,70 +124,6 @@ beforeEach(() => {
   native.writes = 0;
   native.gate = null;
 });
-
-function userInfo(overrides: Partial<UserMessage> = {}): UserMessage {
-  return {
-    id: 'u-1',
-    sessionID: 'ses-1',
-    role: 'user',
-    time: { created: 1_700_000_000_000 },
-    agent: 'test',
-    model: { providerID: 'kilo', modelID: 'claude-sonnet-4' },
-    ...overrides,
-  };
-}
-
-function assistantInfo(overrides: Partial<AssistantMessage> = {}): AssistantMessage {
-  return {
-    id: 'msg-1',
-    sessionID: 'ses-1',
-    role: 'assistant',
-    time: { created: 1_700_000_000_000 },
-    parentID: 'msg-0',
-    modelID: 'claude-sonnet-4',
-    providerID: 'kilo',
-    mode: 'code',
-    agent: 'test',
-    path: { cwd: '/', root: '/' },
-    cost: 0,
-    tokens: {
-      input: 0,
-      output: 0,
-      reasoning: 0,
-      cache: { read: 0, write: 0 },
-    },
-    ...overrides,
-  };
-}
-
-function textPart(text: string, id = 'p-text'): Part {
-  return {
-    id,
-    sessionID: 'ses-1',
-    messageID: 'msg-1',
-    type: 'text',
-    text,
-  };
-}
-
-function textPartWithTime(
-  text: string,
-  time: { start: number; end?: number },
-  id = 'p-text-time'
-): Part {
-  return {
-    id,
-    sessionID: 'ses-1',
-    messageID: 'msg-1',
-    type: 'text',
-    text,
-    time,
-  };
-}
-
-function storedMessage(info: AssistantMessage | UserMessage, parts: Part[] = []): StoredMessage {
-  return { info, parts };
-}
 
 type SheetOverrides = Partial<ComponentProps<typeof MessageDetailsSheet>>;
 

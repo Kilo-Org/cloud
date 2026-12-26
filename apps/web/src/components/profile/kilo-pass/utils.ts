@@ -3,13 +3,8 @@ import {
   computeYearlyCadenceMonthlyBonusUsd,
   getMonthlyPriceUsd,
 } from '@kilocode/web-shared/lib/kilo-pass/bonus';
-import { getKiloPassTierDisplayName } from '@kilocode/app-shared/commerce';
 import { KILO_PASS_TIER_CONFIG } from '@kilocode/web-shared/lib/kilo-pass/constants';
 import type { KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
-
-export function getTierName(tier: KiloPassTier): string {
-  return getKiloPassTierDisplayName(tier);
-}
 
 export function formatPercent(value: number): string {
   return `${Math.round(value * 100)}%`;

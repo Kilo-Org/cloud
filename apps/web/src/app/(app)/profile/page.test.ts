@@ -83,7 +83,7 @@ jest.mock('@/components/profile/ProfileExpiringCredits', () => () => null);
 jest.mock('@/components/dev/DevNukeAccountButton', () => ({ DevNukeAccountButton: () => null }));
 jest.mock('@/components/dev/DevCreditsButton', () => ({ DevCreditsButton: () => null }));
 jest.mock('@/components/payment/CreditPurchaseOptions', () => mockCreditPurchaseOptions);
-jest.mock('@/components/cloud-agent/MessageErrorBoundary', () => ({
+jest.mock('@/components/cloud-agent-next/MessageErrorBoundary', () => ({
   MessageErrorBoundary: ({ children }: { children: React.ReactNode }) => children,
 }));
 jest.mock('@/components/SurveyCredits', () => ({ SurveyCredits: mockSurveyCredits }));

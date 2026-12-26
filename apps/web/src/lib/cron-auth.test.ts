@@ -1,7 +1,11 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
-import { cronAuthorizationRefusal, isCronAuthorizationValid } from '@/lib/cron-auth';
+import {
+  cronAuthorizationRefusal,
+  isCronAuthorizationValid,
+  logCronAuthorizationRefusal,
+} from '@/lib/cron-auth';
 import type * as CounterRedisModule from '@/tests/helpers/counter-redis.helper';
 import { counterRedis } from '@/tests/helpers/counter-redis.helper';
 
@@ -11,6 +15,86 @@ jest.mock('@kilocode/web-shared/lib/redis', () => ({
       .requireActual<typeof CounterRedisModule>('@/tests/helpers/counter-redis.helper')
       .counterRedis.getClient(),
 }));
+
+const mockSentryLog = jest.fn();
+const mockSentryLogger = jest.fn((..._args: unknown[]) => mockSentryLog);
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  sentryLogger: (...args: unknown[]) => mockSentryLogger(...args),
+}));
+
+describe('cron authorization refusal logging', () => {
+  const request = (authorization?: string) =>
+    new Request('https://example.test/api/cron/fixture', {
+      headers: authorization === undefined ? {} : { authorization },
+    });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('warns for a named job with an invalid authorization header', () => {
+    logCronAuthorizationRefusal(
+      request('Bearer wrong-secret'),
+      new Response(null, { status: 401 }),
+      'dispatch-spend-alerts'
+    );
+
+    expect(mockSentryLogger).toHaveBeenCalledWith('cron', 'warning');
+    expect(mockSentryLog).toHaveBeenCalledTimes(1);
+    expect(mockSentryLog).toHaveBeenCalledWith(
+      'SECURITY: Invalid dispatch-spend-alerts CRON authorization attempt: Invalid authorization header'
+    );
+  });
+
+  it('warns for a named job with a missing authorization header', () => {
+    logCronAuthorizationRefusal(
+      request(),
+      new Response(null, { status: 401 }),
+      'dispatch-spend-alerts'
+    );
+
+    expect(mockSentryLog).toHaveBeenCalledTimes(1);
+    expect(mockSentryLog).toHaveBeenCalledWith(
+      'SECURITY: Invalid dispatch-spend-alerts CRON authorization attempt: Missing authorization header'
+    );
+  });
+
+  it('warns for an unnamed job with a missing authorization header', () => {
+    logCronAuthorizationRefusal(request(), new Response(null, { status: 401 }));
+
+    expect(mockSentryLogger).toHaveBeenCalledWith('cron', 'warning');
+    expect(mockSentryLog).toHaveBeenCalledTimes(1);
+    expect(mockSentryLog).toHaveBeenCalledWith(
+      'SECURITY: Invalid CRON job authorization attempt: Missing authorization header'
+    );
+  });
+
+  it('warns for an unnamed job with an invalid authorization header', () => {
+    logCronAuthorizationRefusal(
+      request('Bearer wrong-secret'),
+      new Response(null, { status: 401 })
+    );
+
+    expect(mockSentryLogger).toHaveBeenCalledWith('cron', 'warning');
+    expect(mockSentryLog).toHaveBeenCalledTimes(1);
+    expect(mockSentryLog).toHaveBeenCalledWith(
+      'SECURITY: Invalid CRON job authorization attempt: Invalid authorization header'
+    );
+  });
+
+  it('stays silent for non-401 refusals', () => {
+    for (const status of [429, 503]) {
+      logCronAuthorizationRefusal(
+        request('Bearer wrong-secret'),
+        new Response(null, { status }),
+        'dispatch-spend-alerts'
+      );
+    }
+
+    expect(mockSentryLogger).not.toHaveBeenCalled();
+    expect(mockSentryLog).not.toHaveBeenCalled();
+  });
+});
 
 describe('cron authorization', () => {
   it('accepts only the exact bearer secret', () => {

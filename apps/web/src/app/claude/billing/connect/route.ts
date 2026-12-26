@@ -8,31 +8,21 @@ import {
   getUserFromSessionForCredentialIssuance,
   type GetAuthResponse,
 } from '@kilocode/web-shared/lib/user/server';
-import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import type { ClaudeBillingOwner } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import { ensureClaudeBillingProfile } from '@/lib/claude-billing/profile';
 import { saveClaudeBillingPending } from '@/lib/claude-billing/pending';
 import { validateReturnPath } from '@/lib/integrations/validate-return-path';
 import { pushClaudeAuthorizationRequest } from '@/lib/claude-billing/protocol';
-import {
-  CLAUDE_BILLING_CALLBACK_PATH,
-  claudeBillingOutcomeParam,
-} from '@/lib/claude-billing/constants';
+import { CLAUDE_BILLING_CALLBACK_PATH } from '@/lib/claude-billing/constants';
 import { canManageClaudeBillingOrganization } from '@/lib/claude-billing/access';
-import { claudeBillingSsoContext } from '@/lib/claude-billing/sso';
+import {
+  checkClaudeBillingOrganizationSso,
+  claudeBillingOutcomeRedirect,
+  rejectClaudeBillingAuthorizationHeader,
+} from '@/lib/claude-billing/routes';
 import { cleanupRemovedClaudeProfilesForUser } from '@/lib/claude-billing/delete';
 import { runAfterResponse } from '@/lib/after-response';
-
-function outcomeRedirect(
-  returnPath: string,
-  owner: Pick<ClaudeBillingOwner, 'kind'>,
-  outcome: string
-) {
-  const url = new URL(returnPath, APP_URL);
-  url.searchParams.set(claudeBillingOutcomeParam(owner), outcome);
-  return NextResponse.redirect(url);
-}
 
 /**
  * The scope the person asked for, used only to report a refusal: any `owner`
@@ -79,12 +69,8 @@ async function resolveOwner(
 }
 
 export async function GET(request: NextRequest) {
-  if (request.headers.has('authorization')) {
-    return NextResponse.json(
-      { error: 'Authorization header is not allowed' },
-      { status: 403, headers: { 'Cache-Control': 'no-store' } }
-    );
-  }
+  const rejected = rejectClaudeBillingAuthorizationHeader(request);
+  if (rejected) return rejected;
   const returnPath =
     validateReturnPath(request.nextUrl.searchParams.get('return') ?? '/byok') ?? '/byok';
   // The standard authorized session: an existing account whose recorded session
@@ -96,7 +82,7 @@ export async function GET(request: NextRequest) {
   if (auth.sessionCheckUnavailable) return auth.authFailedResponse;
   if (auth.authFailedResponse || !auth.user) {
     if (auth.authorizationRefused) {
-      return outcomeRedirect(returnPath, requestedOwner(request), 'forbidden');
+      return claudeBillingOutcomeRedirect(returnPath, requestedOwner(request), 'forbidden');
     }
     return NextResponse.redirect(
       new URL(`/users/sign_in?callbackPath=${encodeURIComponent(returnPath)}`, APP_URL)
@@ -105,20 +91,10 @@ export async function GET(request: NextRequest) {
   const { user } = auth;
   const owner = await resolveOwner(request, user.id, auth);
   if (!owner) {
-    return outcomeRedirect(returnPath, requestedOwner(request), 'forbidden');
+    return claudeBillingOutcomeRedirect(returnPath, requestedOwner(request), 'forbidden');
   }
-  if (owner.kind === 'organization') {
-    try {
-      await assertOrganizationSso(claudeBillingSsoContext(auth), owner.organizationId);
-    } catch (error) {
-      if (!(error instanceof TRPCError)) throw error;
-      return outcomeRedirect(
-        returnPath,
-        owner,
-        error.code === 'SERVICE_UNAVAILABLE' ? 'failed' : 'forbidden'
-      );
-    }
-  }
+  const ssoRejection = await checkClaudeBillingOrganizationSso(returnPath, owner, auth);
+  if (ssoRejection) return ssoRejection;
 
   try {
     const { userProfileId, connectionVersion } = await ensureClaudeBillingProfile(owner, user.id);
@@ -154,6 +130,6 @@ export async function GET(request: NextRequest) {
           ? String(error.status)
           : 'none',
     });
-    return outcomeRedirect(returnPath, owner, 'failed');
+    return claudeBillingOutcomeRedirect(returnPath, owner, 'failed');
   }
 }

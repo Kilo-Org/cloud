@@ -14,7 +14,7 @@ jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
 }));
 
-import { MAX_EMAIL_ATTEMPTS } from './delivery-state';
+import { USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS } from '@kilocode/uts-contracts';
 import { POST } from './route';
 
 const mockSendEmail = jest.mocked(sendUserDataExportReadyEmail);
@@ -67,7 +67,7 @@ describe('POST /api/internal/user-data-exports/ready', () => {
     await expect(response.json()).resolves.toEqual({ outcome: 'cancelled' });
     const { sql: text, params } = new PgDialect().sqlToQuery(execute.mock.calls[0]![0] as never);
     expect(text).toContain('email_attempt_count <');
-    expect(params).toContain(MAX_EMAIL_ATTEMPTS);
+    expect(params).toContain(USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS);
   });
 
   it('logs and captures a thrown Error while returning a retryable failure for a retained lease', async () => {

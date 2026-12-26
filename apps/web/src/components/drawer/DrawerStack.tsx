@@ -349,10 +349,16 @@ function DrawerLayer({
         if (focusable.length === 0) return;
         const first = focusable[0];
         const last = focusable[focusable.length - 1];
-        if (event.shiftKey && document.activeElement === first) {
+        const activeElement = document.activeElement;
+        // Only treat focus as outside when it sits on the dialog container itself or has left
+        // the layer (e.g. via a portal), so Tab from other focusable descendants such as
+        // `tabIndex={-1}` headings keeps its native order.
+        const focusIsOutsideLayer =
+          activeElement === ref.current || !ref.current.contains(activeElement);
+        if (event.shiftKey && (activeElement === first || focusIsOutsideLayer)) {
           event.preventDefault();
           last.focus();
-        } else if (!event.shiftKey && document.activeElement === last) {
+        } else if (!event.shiftKey && (activeElement === last || focusIsOutsideLayer)) {
           event.preventDefault();
           first.focus();
         }

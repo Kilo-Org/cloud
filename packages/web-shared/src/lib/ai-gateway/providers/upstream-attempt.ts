@@ -48,6 +48,7 @@ import {
   stripEncryptedReasoning,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/encrypted-reasoning';
 import { isAutoSmallFreeModel } from '@kilocode/web-shared/lib/ai-gateway/auto-small-free-model';
+import { readBoundedErrorBody } from '@kilocode/web-shared/lib/ai-gateway/bounded-error-body';
 import {
   ANTHROPIC_USER_PROFILE_HEADER,
   isAnthropicUserProfileRoute,
@@ -383,10 +384,7 @@ async function recordClaudeBillingRefusalResponse(
     if (!isClaudeBillingRefusedStatus(response.status)) return;
     const code = claudeBillingRefusalCodeFor(
       response.status,
-      await response
-        .clone()
-        .json()
-        .catch(() => null)
+      await readBoundedErrorBody(response.clone())
     );
     if (!code) return;
     if (isClaudeBillingConnectionDead(code)) {
@@ -440,7 +438,7 @@ async function syncChatGptUsageLimit(
     if (!refusal && response.status !== 429) return;
     const limit = refusal
       ? chatGptUsageLimitFromMetadata(refusal)
-      : readChatGptUsageLimit(response.status, await response.clone().json());
+      : readChatGptUsageLimit(response.status, await readBoundedErrorBody(response.clone()));
     if (!limit) return;
     await recordOpenAiChatGptUsageLimit(owner, accessToken, limit);
   } catch {
@@ -467,7 +465,7 @@ async function recordChatGptCredentialRefusal(
   if (!owner || !accessToken || (status !== 401 && status !== 403)) return;
 
   try {
-    const body: unknown = await response.clone().json();
+    const body: unknown = await readBoundedErrorBody(response.clone());
     const message = isChatGptUserNotEligible(status, body)
       ? OPENAI_CHATGPT_NOT_ELIGIBLE_MESSAGE
       : isChatGptTokenRevoked(status, body)

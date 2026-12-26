@@ -3,7 +3,7 @@ import * as z from 'zod';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { api_request_log_2 } from '@kilocode/db/schema';
-import { and, gte, lte, eq, asc, gt, count, inArray, like, or, type SQL } from 'drizzle-orm';
+import { and, eq, asc, count, inArray, like, type SQL } from 'drizzle-orm';
 import {
   apiRequestLogBlobKey,
   apiRequestLogBlobSchema,
@@ -18,9 +18,11 @@ import {
   setAdminAuditActor,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import {
+  buildLogExportFilterConditions,
   formatExportPayload,
   formatTimestamp,
   jsonError,
+  keysetAfterCondition,
   logExportAuditDetails,
   logExportFilename,
   parseLogExportFilters,
@@ -83,24 +85,19 @@ function buildFilter(
   ids: string[],
   generationIds: string[]
 ) {
-  const conditions: SQL[] = [];
+  const conditions: SQL[] = buildLogExportFilterConditions(
+    { userId, organizationId, start, end },
+    {
+      kiloUserId: api_request_log_2.kilo_user_id,
+      organizationId: api_request_log_2.organization_id,
+      createdAt: api_request_log_2.created_at,
+    }
+  );
   if (ids.length > 0) {
     conditions.push(inArray(api_request_log_2.id, ids));
   }
   if (generationIds.length > 0) {
     conditions.push(inArray(api_request_log_2.generation_id, generationIds));
-  }
-  if (userId) {
-    conditions.push(eq(api_request_log_2.kilo_user_id, userId));
-  }
-  if (organizationId) {
-    conditions.push(eq(api_request_log_2.organization_id, organizationId));
-  }
-  if (start) {
-    conditions.push(gte(api_request_log_2.created_at, start.toISOString()));
-  }
-  if (end) {
-    conditions.push(lte(api_request_log_2.created_at, end.toISOString()));
   }
   if (modelPrefix) {
     conditions.push(like(api_request_log_2.requested_model, `${escapeLikePattern(modelPrefix)}%`));
@@ -111,13 +108,10 @@ function buildFilter(
   return and(...conditions);
 }
 
-/** Keyset condition for rows after `row` in (created_at, id) order. */
-function after(row: Row) {
-  return and(
-    gte(api_request_log_2.created_at, row.created_at),
-    or(gt(api_request_log_2.created_at, row.created_at), gt(api_request_log_2.id, row.id))
-  );
-}
+const keysetColumns = {
+  id: api_request_log_2.id,
+  createdAt: api_request_log_2.created_at,
+};
 
 // A GET that writes: the export records its own row once it has matches.
 export const GET = auditedAdminRoute(
@@ -162,7 +156,7 @@ export const GET = auditedAdminRoute(
       db
         .select({ id: api_request_log_2.id, created_at: api_request_log_2.created_at })
         .from(api_request_log_2)
-        .where(lastRow ? and(filter, after(lastRow)) : filter)
+        .where(lastRow ? and(filter, keysetAfterCondition(keysetColumns, lastRow)) : filter)
         .orderBy(asc(api_request_log_2.created_at), asc(api_request_log_2.id))
         .limit(BATCH_SIZE);
 
@@ -199,7 +193,7 @@ export const GET = auditedAdminRoute(
         const [remaining] = await db
           .select({ total: count() })
           .from(api_request_log_2)
-          .where(and(filter, after(lastRow)));
+          .where(and(filter, keysetAfterCondition(keysetColumns, lastRow)));
         return remaining.total;
       },
       writeRows: async (rows, append, flush) => {

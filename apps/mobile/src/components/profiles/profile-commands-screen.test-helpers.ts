@@ -3,8 +3,11 @@ import { createElement } from 'react';
 import { type QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 import { ProfileCommandsScreen } from '@/components/profiles/profile-commands-screen';
+import { findAll, findOne, findPressable, pressPressable } from '@/test/mounted-tree.test-helpers';
 import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
+
+export { findAll, findOne, pressPressable };
 
 /** The default destination the Profile tab's routes pass: their own Profiles list. */
 const PROFILES_LIST_HREF = '/(app)/(tabs)/(3_profile)/profiles' as Href;
@@ -24,37 +27,8 @@ export function testCommands(commands: string[] = []): TestCommands {
   return commands.map((command, sequence) => ({ sequence, command }));
 }
 
-export function findAll(root: ReactTestInstance, type: string): ReactTestInstance[] {
-  return root.findAll(node => typeof node.type === 'string' && node.type === type);
-}
-
-export function findOne(root: ReactTestInstance, type: string): ReactTestInstance {
-  const node = findAll(root, type)[0];
-  if (!node) {
-    throw new Error(`${type} was not rendered`);
-  }
-  return node;
-}
-
 export function findFields(root: ReactTestInstance): ReactTestInstance[] {
   return findAll(root, 'FormField');
-}
-
-function findPressable(root: ReactTestInstance, label: string, index: number): ReactTestInstance {
-  const match = findAll(root, 'Pressable').filter(node => node.props.accessibilityLabel === label)[
-    index
-  ];
-  if (!match) {
-    throw new Error(`pressable ${label} at ${index} was not rendered`);
-  }
-  return match;
-}
-
-export function pressPressable(root: ReactTestInstance, label: string, index = 0): void {
-  const pressable = findPressable(root, label, index);
-  act(() => {
-    (pressable.props as { onPress: () => void }).onPress();
-  });
 }
 
 export function pressableDisabled(root: ReactTestInstance, label: string, index = 0): boolean {

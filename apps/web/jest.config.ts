@@ -29,6 +29,7 @@ const config: Config = {
     ],
   },
   moduleNameMapper: {
+    '^posthog-js/react$': '<rootDir>/src/lib/posthog-react.tsx',
     '^@/lib/integrations/platforms/github/adapter$':
       '<rootDir>/src/tests/setup/__mocks__/lib/integrations/platforms/github/adapter.ts',
     '^@kilocode/db/(.*)$': '<rootDir>/../../packages/db/src/$1',

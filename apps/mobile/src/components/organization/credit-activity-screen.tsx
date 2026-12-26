@@ -36,7 +36,7 @@ import { normalizeOrgQueryParam } from '@/lib/org-deep-link';
 import { ORGANIZATION_HUB_PATH } from '@/lib/organization-navigation';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { trpcErrorVariant } from '@/lib/trpc-error';
-import { cn, firstNonEmpty, parseTimestamp } from '@/lib/utils';
+import { cn, firstNonEmpty, lookup, parseTimestamp } from '@/lib/utils';
 
 // The cards carry the page gutter themselves. FlashList v2 positions every
 // cell absolutely and has no `gap` handling (2.3.2 ships zero `gap`
@@ -64,11 +64,6 @@ const CREDIT_CATEGORY_KEYS = {
   accounting_adjustment: 'organization.creditActivity.category.accounting_adjustment',
   credits_expired: 'organization.creditActivity.category.credits_expired',
 } satisfies Record<string, string>;
-
-/** Looks up a possibly-unknown key in a literal dictionary without widening its type. */
-function lookup<V>(dictionary: Readonly<Record<string, V>>, key: string): V | undefined {
-  return (dictionary as Readonly<Record<string, V | undefined>>)[key];
-}
 
 function categoryLabel(category: string): string {
   const key = lookup(CREDIT_CATEGORY_KEYS, category);
@@ -212,20 +207,18 @@ export function OrganizationCreditActivityScreen() {
   const isLoading = query.isPending;
   const hasLoadedPages = (query.data?.pages.length ?? 0) > 0;
 
-  // A thrown NOT_FOUND/FORBIDDEN/UNAUTHORIZED can't be fixed by retrying — show
-  // a permanent state with no Retry, even when pages were loaded before access
-  // was revoked. Any other first-page error stays retryable.
-  const errorCode = query.error?.data?.code;
-  const isPermanentError =
-    query.isError &&
-    (errorCode === 'NOT_FOUND' || errorCode === 'FORBIDDEN' || errorCode === 'UNAUTHORIZED');
-  const isFullScreenError = query.isError && (!hasLoadedPages || isPermanentError);
-
   // NOT_FOUND maps to the not-found state; FORBIDDEN/UNAUTHORIZED map to the
   // permission state, and a request that ran out its deadline keeps the
   // retryable slow-response state. Any other error stays the retryable neutral
   // state.
   const classified = trpcErrorVariant(query.error);
+  // A thrown NOT_FOUND/FORBIDDEN/UNAUTHORIZED can't be fixed by retrying — show
+  // a permanent state with no Retry, even when pages were loaded before access
+  // was revoked. Any other first-page error stays retryable.
+  const isPermanentError =
+    query.isError && (classified === 'not-found' || classified === 'permission');
+  const isFullScreenError = query.isError && (!hasLoadedPages || isPermanentError);
+
   const errorVariant: QueryErrorVariant =
     classified === 'not-found' || classified === 'permission' || classified === 'timeout'
       ? classified

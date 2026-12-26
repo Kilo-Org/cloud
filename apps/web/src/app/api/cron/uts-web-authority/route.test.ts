@@ -1,3 +1,4 @@
+import { captureException } from '@sentry/nextjs';
 import { drainWebAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
 import { drainWebAuthorityHold } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { renewWebAuthorityReadiness } from '@kilocode/web-shared/lib/uts-bff/web-authority-readiness';
@@ -13,6 +14,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-readiness', () => ({
   renewWebAuthorityReadiness: jest.fn(),
 }));
 jest.mock('@/lib/user', () => ({ softDeleteUser: jest.fn() }));
+jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 
 const counts = { enabled: true, claimed: 1, done: 1, dead: 0, retry: 0, expired: 0 } as const;
 
@@ -58,6 +60,23 @@ it.each([
 it('rejects unauthorized production requests without draining', async () => {
   expect((await GET(request('Bearer wrong'))).status).toBe(401);
   expect(drainWebAuthority).not.toHaveBeenCalled();
+});
+
+it('logs failure metadata and reports dispatch errors', async () => {
+  const error = new TypeError('synthetic authority failure');
+  const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+  jest.mocked(drainWebAuthority).mockRejectedValueOnce(error);
+
+  const response = await GET(request());
+
+  expect(response.status).toBe(500);
+  await expect(response.json()).resolves.toEqual({ error: 'Authority dispatch failed' });
+  expect(consoleError).toHaveBeenCalledWith('[cron/uts-web-authority] failed', {
+    errorName: 'TypeError',
+  });
+  expect(captureException).toHaveBeenCalledWith(error, {
+    tags: { endpoint: 'cron/uts-web-authority' },
+  });
 });
 
 it('renews readiness while only a committed recovery-required hold remains', async () => {

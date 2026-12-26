@@ -9,6 +9,7 @@ import {
   legacySessionWorkspaceIsLiveSql,
   manifestContainsSessionValue,
   readManifestWorkspacesForSessions,
+  readWorktreeSessionManifest,
   readWorkspacePullRequests,
   workspaceRootChatSessionIdsSql,
 } from './worktree-session-manifest';
@@ -338,6 +339,19 @@ describe('shared workspace membership helpers', () => {
       )
     ).resolves.toBeNull();
     expect(select).not.toHaveBeenCalled();
+  });
+});
+
+describe('readWorktreeSessionManifest', () => {
+  it('reads valid entries and treats malformed stored values as empty', () => {
+    const entry = {
+      sessionId: SESSION_ID,
+      cloudAgentSessionId: CLOUD_SESSION_ID,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    };
+    expect(readWorktreeSessionManifest([entry])).toEqual([entry]);
+    expect(readWorktreeSessionManifest([{ ...entry, cloudAgentSessionId: '' }])).toEqual([]);
+    expect(readWorktreeSessionManifest({ entries: [entry] })).toEqual([]);
   });
 });
 

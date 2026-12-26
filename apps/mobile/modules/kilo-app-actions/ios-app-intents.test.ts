@@ -31,6 +31,7 @@ import {
 } from '../../src/lib/app-actions/app-action-contract';
 import { SUPPORTED_LANGUAGES } from '../../src/i18n/languages';
 import { swiftToolchain, type SwiftToolchain } from '../../src/test/swift-toolchain';
+import { readSource } from './action-contract.test-helpers';
 
 // The native module is not built on this host, so this suite reads the sources
 // it ships. Each check is a contract between two files that must not drift: the
@@ -39,11 +40,7 @@ import { swiftToolchain, type SwiftToolchain } from '../../src/test/swift-toolch
 
 const iosModuleDirectory = new URL('ios/', import.meta.url);
 
-function readSource(name: string): string {
-  return readFileSync(fileURLToPath(new URL(name, iosModuleDirectory)), 'utf8');
-}
-
-const intents = readSource('AppIntents/KiloAppIntents.swift');
+const intents = readSource('ios/AppIntents/KiloAppIntents.swift');
 const jsBridgeSource = readFileSync(
   fileURLToPath(new URL('../../src/lib/app-actions/native-bridge.ts', import.meta.url)),
   'utf8'
@@ -268,10 +265,10 @@ describe('the Swift action URLs', () => {
 });
 
 describe('the session entity catalog', () => {
-  const entity = readSource('AppIntents/KiloSessionEntity.swift');
-  const catalog = readSource('KiloSessionCatalog.swift');
-  const visible = readSource('AppIntents/KiloVisibleSession.swift');
-  const module = readSource('KiloAppActionsModule.swift');
+  const entity = readSource('ios/AppIntents/KiloSessionEntity.swift');
+  const catalog = readSource('ios/KiloSessionCatalog.swift');
+  const visible = readSource('ios/AppIntents/KiloVisibleSession.swift');
+  const module = readSource('ios/KiloAppActionsModule.swift');
 
   it('resolves a session by id, by list, and by title', () => {
     expect(entity).toContain('struct KiloSessionEntity: AppEntity {');
@@ -632,11 +629,11 @@ describe('the app-target source set', () => {
   });
 
   it('keeps the intents out of the pod, which has no bundle for them', () => {
-    const podspec = readSource('KiloAppActions.podspec');
+    const podspec = readSource('ios/KiloAppActions.podspec');
     expect(podspec).toContain("s.exclude_files = '**/AppIntents/**/*'");
 
     for (const name of readdirSync(iosModuleDirectory).filter(entry => entry.endsWith('.swift'))) {
-      const source = readSource(name);
+      const source = readSource(`ios/${name}`);
       expect(
         source,
         `${name} declares an App Intents type and must live in ios/AppIntents`

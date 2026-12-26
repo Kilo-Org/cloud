@@ -5,6 +5,7 @@ import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type AgentMode } from '@/components/agents/mode-selector';
+import { createFakeHookDispatcher } from '@/test/fake-hook-dispatcher';
 import {
   type NewSessionRepository,
   resetSelectedBranchOverrides,
@@ -320,17 +321,6 @@ function badRequestError(): Error {
   return Object.assign(new Error('session_creation_failed'), { data: { code: 'BAD_REQUEST' } });
 }
 
-type ReactInternals = {
-  __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE: {
-    H: unknown;
-  };
-};
-
-type HookDispatcher = {
-  useCallback: <T>(callback: T, _deps?: unknown) => T;
-  useRef: <T>(initial: T) => { current: T };
-};
-
 function runCreator(args: {
   mode?: string;
   model?: string;
@@ -342,30 +332,10 @@ function runCreator(args: {
   manualEnvVars?: Record<string, string>;
   setupCommands?: string[];
 }): CreatorResult {
-  const reactInternals = React as typeof React & ReactInternals;
-  const refs: { current: unknown }[] = [];
-  let hookIndex = 0;
-  let refIndex = 0;
-
-  const dispatcher: HookDispatcher = {
-    useCallback: hookCallback => {
-      hookIndex += 1;
-      return hookCallback;
-    },
-    useRef: initial => {
-      const index = refIndex;
-      refIndex += 1;
-      refs[index] ??= { current: initial };
-      return refs[index] as { current: typeof initial };
-    },
-  };
-
-  const previousDispatcher =
-    reactInternals.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE.H;
-  reactInternals.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE.H = dispatcher;
-  try {
+  const runWithFakeHooks = createFakeHookDispatcher();
+  return runWithFakeHooks(() =>
     // eslint-disable-next-line react-hooks/rules-of-hooks -- fake dispatcher drives the hook in a plain vitest run
-    return useNewSessionCreator({
+    useNewSessionCreator({
       // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- attachment fake shape; only `attachments`, `uploadPending`, and `reset` are read by the create path
       attachments: {
         attachments: [],
@@ -391,11 +361,8 @@ function runCreator(args: {
       profileId: args.profileId,
       manualEnvVars: args.manualEnvVars,
       setupCommands: args.setupCommands,
-    });
-  } finally {
-    reactInternals.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE.H =
-      previousDispatcher;
-  }
+    })
+  );
 }
 
 function usedOperationKeys(): (string | undefined)[] {

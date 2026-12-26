@@ -2,12 +2,7 @@ import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-servi
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { meetsCloudAgentMinimumBalance } from '@kilocode/app-shared/cloud-agent';
 import { canonicalOrganizationId } from '@kilocode/app-shared/organizations';
-import {
-  admitsSsoPolicy,
-  interactiveSsoProof,
-  NO_SSO_PROOF,
-} from '@kilocode/app-shared/organizations/sso-policy';
-import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { interactiveSsoProof, NO_SSO_PROOF } from '@kilocode/app-shared/organizations/sso-policy';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
@@ -25,6 +20,7 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
+import { enforceOrganizationSsoPolicy } from '@/lib/organizations/organization-sso-admission';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { queryPersonalRuntimeControlTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
 
@@ -131,10 +127,6 @@ export async function POST(request: Request): Promise<Response> {
   return status(meetsCloudAgentMinimumBalance(balance) ? 204 : 402);
 }
 
-function balanceRefusal(error: string, code: number) {
-  return NextResponse.json({ error }, { status: code, headers: { 'cache-control': 'no-store' } });
-}
-
 export async function GET(): Promise<
   NextResponse<{ error: string } | { balance: number; isDepleted: boolean }>
 > {
@@ -156,12 +148,6 @@ export async function GET(): Promise<
     // binds the credential; an unbound control token must satisfy the live policy
     // with its verified WorkOS SSO provenance (or no proof if it carries none).
     if (!isSignedOrganization) {
-      let policy: Awaited<ReturnType<typeof resolveEffectiveOrganizationSsoPolicy>>;
-      try {
-        policy = await resolveEffectiveOrganizationSsoPolicy(canonicalOrganization);
-      } catch {
-        return balanceRefusal('Organization SSO policy is unavailable', 503);
-      }
       const ssoProof =
         auth.controlTokenSsoOrganizationId !== undefined
           ? interactiveSsoProof({
@@ -169,9 +155,12 @@ export async function GET(): Promise<
               workosOrganizationId: auth.controlTokenSsoOrganizationId,
             })
           : NO_SSO_PROOF;
-      if (!admitsSsoPolicy(policy, ssoProof)) {
-        return balanceRefusal('This organization requires SSO sign-in', 403);
-      }
+      const refusal = await enforceOrganizationSsoPolicy({
+        organizationId: canonicalOrganization,
+        proof: ssoProof,
+        deniedError: 'This organization requires SSO sign-in',
+      });
+      if (refusal) return refusal;
     }
   }
 

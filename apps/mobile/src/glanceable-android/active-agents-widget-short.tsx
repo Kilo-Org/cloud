@@ -4,6 +4,7 @@ import { type ReactNode } from 'react';
 
 import { actionsStart, canCreate, roundActions } from './active-agents-widget-actions';
 import { lock, logo } from './active-agents-widget-glyphs';
+import { lockedStatusBlock } from './active-agents-widget-locked';
 import {
   bar,
   baselineAbove,
@@ -94,43 +95,18 @@ function narrowFirst(f: Frame): Block {
   };
 }
 
-function narrowLocked(f: Frame): Block {
-  const value = f.copy.status ?? '';
-  const size = 12;
-  const width = f.width - 2 * PAD - 26;
-  const lines = estimateWidth(value, size, true) > width ? 2 : 1;
-  const line = lineBox(value, size);
-  // Centred as it is expected to wrap; the box always keeps a second line in the band.
-  const top = Math.min(
-    (NARROW_DESIGN.top + NARROW_DESIGN.bottom - lines * line) / 2,
-    NARROW_DESIGN.bottom - 2 * line
-  );
-  return {
-    top,
-    bottom: top + 2 * line,
-    shrink: 1,
-    draw: dy => [
-      ...lock(f, { cx: PAD + 9, cy: top + (lines * line) / 2 + dy, size: 18 }),
-      label(f, 'status', {
-        x: PAD + 26,
-        baseline: baselineAbove(value, size, top + lineBox(value, size)) + dy,
-        width,
-        value,
-        size,
-        weight: '600',
-        lines: 2,
-      }),
-    ],
-  };
-}
-
 export function narrow(f: Frame): ReactNode[] {
   const { width: W, height: H, copy } = f;
   const phase = phaseOf(copy);
   const brand = [logo(f, { x: PAD, y: NARROW_HEADER.cy - 8, size: 16 })];
   const edges = { top: NARROW_DESIGN.top, bottom: H - PAD };
   if (phase === 'locked') {
-    const block = narrowLocked(f);
+    const block = lockedStatusBlock(f, {
+      design: NARROW_DESIGN,
+      size: 12,
+      lockSize: 18,
+      textX: PAD + 26,
+    });
     const laid = stack({ blocks: [block], design: NARROW_DESIGN, edges, tailShrink: 1 });
     return [...brand, ...laid.draw()];
   }

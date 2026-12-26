@@ -8,6 +8,7 @@ import {
 } from 'react-native-android-widget';
 
 import { darkColors, lightColors } from '@/lib/hooks/theme-colors.generated';
+import { LAUNCHER_SESSION_URL_PREFIX } from '@/lib/launcher-surfaces';
 
 import { small } from './active-agents-widget-card';
 import { large } from './active-agents-widget-large';
@@ -17,7 +18,9 @@ import { row } from './active-agents-widget-row';
 import { landscape, narrow } from './active-agents-widget-short';
 import { type AndroidWidgetProps } from './widget-props';
 
-export const WIDGET_NAME = 'ActiveAgentsWidget';
+import { ANDROID_WIDGET_NAME } from '../../plugins/android-widget-contract.js';
+
+export const WIDGET_NAME = ANDROID_WIDGET_NAME;
 
 /** The approved widget palettes; three surfaces have no app theme token. */
 const LIGHT: Palette = {
@@ -116,7 +119,7 @@ function draw(props: AndroidWidgetProps, info: WidgetInfo, paint: Paint) {
   return (
     <OverlapWidget
       clickAction="OPEN_URI"
-      clickActionData={{ uri: 'kiloapp:///cloud/sessions' }}
+      clickActionData={{ uri: LAUNCHER_SESSION_URL_PREFIX }}
       accessibilityLabel={frame.copy.accessibilityLabel}
       style={{
         width: 'match_parent',

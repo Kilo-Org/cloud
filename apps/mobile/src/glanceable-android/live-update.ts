@@ -7,7 +7,7 @@ import { type AndroidNotificationChannelId } from '@kilocode/notifications/schem
 import { requireOptionalNativeModule } from 'expo';
 
 import { type WaitingAsk } from '@/lib/glanceable/waiting-ask';
-import { launcherSessionUrl } from '@/lib/launcher-surfaces';
+import { LAUNCHER_SESSION_URL_PREFIX, launcherSessionUrl } from '@/lib/launcher-surfaces';
 import { parseTimestamp } from '@/lib/utils';
 
 /**
@@ -102,7 +102,7 @@ const OPEN_SESSION_LABEL_KEY = 'glanceable.openSession';
 const APPROVE_LABEL_KEY = 'common.approve';
 
 /** No recorded ask: Open falls back to the Agents tab, never a guessed session. */
-const OPEN_AGENTS_URL = 'kiloapp:///cloud/sessions';
+const OPEN_AGENTS_URL = LAUNCHER_SESSION_URL_PREFIX;
 
 /** The two notification actions, both named by the one recorded waiting ask. */
 type NotificationActions = {

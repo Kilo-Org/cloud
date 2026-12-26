@@ -12,16 +12,14 @@ import {
   Legend,
 } from 'recharts';
 import { format, parseISO } from 'date-fns';
+import { formatCodeReviewSeconds } from './code-review-format';
+import {
+  getRetryAccountingUnitLabel,
+  type CodeReviewPerformanceRow,
+  type RetryAccountingMode,
+} from '@/app/admin/api/code-reviews/contracts';
 
-type PerformanceRow = {
-  day: string;
-  avgSeconds: number;
-  p50Seconds: number;
-  p90Seconds: number;
-  count: number;
-};
-
-type ChartDataPoint = PerformanceRow & {
+type ChartDataPoint = CodeReviewPerformanceRow & {
   label: string;
 };
 
@@ -39,23 +37,12 @@ type CustomTooltipProps = {
   label?: string;
 };
 
-function formatSeconds(seconds: number | undefined): string {
-  if (seconds == null || seconds === 0) return '-';
-  if (seconds < 60) return `${Math.round(seconds)}s`;
-  if (seconds < 3600) {
-    const m = Math.floor(seconds / 60);
-    const s = Math.round(seconds - m * 60);
-    return s > 0 ? `${m}m ${s}s` : `${m}m`;
-  }
-  return `${(seconds / 3600).toFixed(1)}h`;
-}
-
 export function CodeReviewPerformanceChart({
   data,
   retryAccountingMode = 'final_outcome',
 }: {
-  data: PerformanceRow[];
-  retryAccountingMode?: 'final_outcome' | 'all_attempts';
+  data: CodeReviewPerformanceRow[];
+  retryAccountingMode?: RetryAccountingMode;
 }) {
   const chartData = data
     .map(row => ({
@@ -74,11 +61,14 @@ export function CodeReviewPerformanceChart({
         <p className="text-sm font-medium">{label}</p>
         <div className="mt-2 space-y-1 text-xs">
           <p>
-            <span className="text-muted-foreground">Avg:</span> {formatSeconds(d.avgSeconds)}
+            <span className="text-muted-foreground">Avg:</span>{' '}
+            {formatCodeReviewSeconds(d.avgSeconds, { dashForZero: true })}
             {' / '}
-            <span className="text-muted-foreground">P50:</span> {formatSeconds(d.p50Seconds)}
+            <span className="text-muted-foreground">P50:</span>{' '}
+            {formatCodeReviewSeconds(d.p50Seconds, { dashForZero: true })}
             {' / '}
-            <span className="text-muted-foreground">P90:</span> {formatSeconds(d.p90Seconds)}
+            <span className="text-muted-foreground">P90:</span>{' '}
+            {formatCodeReviewSeconds(d.p90Seconds, { dashForZero: true })}
           </p>
           <p className="text-muted-foreground">Count: {d.count.toLocaleString()}</p>
         </div>
@@ -86,7 +76,7 @@ export function CodeReviewPerformanceChart({
     );
   };
 
-  const unitLabel = retryAccountingMode === 'all_attempts' ? 'attempts' : 'reviews';
+  const unitLabel = getRetryAccountingUnitLabel(retryAccountingMode);
 
   if (chartData.length === 0) {
     return (
@@ -121,7 +111,7 @@ export function CodeReviewPerformanceChart({
               />
               <YAxis
                 tick={{ fontSize: 10 }}
-                tickFormatter={v => formatSeconds(v)}
+                tickFormatter={v => formatCodeReviewSeconds(v, { dashForZero: true })}
                 label={{
                   value: 'Execution Time',
                   angle: -90,

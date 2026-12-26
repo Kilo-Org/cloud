@@ -5,7 +5,11 @@
     { "name": "drizzle", "specifier": "./oxlint-plugin-drizzle.js" },
     { "name": "credentialed-fetch", "specifier": "./tools/oxlint/credentialed-fetch/index.ts" },
     { "name": "strict-utf8-json", "specifier": "./tools/oxlint/strict-utf8-json/index.ts" },
-    { "name": "canonical-org-uuid", "specifier": "./tools/oxlint/canonical-org-uuid/index.ts" }
+    { "name": "canonical-org-uuid", "specifier": "./tools/oxlint/canonical-org-uuid/index.ts" },
+    {
+      "name": "cloned-upstream-response",
+      "specifier": "./tools/oxlint/cloned-upstream-response/index.ts"
+    }
   ],
   "options": {
     "typeAware": true
@@ -205,6 +209,25 @@
       ],
       "rules": {
         "canonical-org-uuid/require-lowercase-org-uuid": "error"
+      }
+    },
+    {
+      // Cloned upstream responses are inspected without consuming the streamed
+      // response, so whole-body reads on the clone must go through the bounded
+      // error-body reader instead of buffering arbitrary bytes.
+      "files": ["packages/web-shared/src/lib/ai-gateway/**/*.ts", "apps/ai-gateway/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "cloned-upstream-response/no-unbounded-body-read": "error"
       }
     },
     {

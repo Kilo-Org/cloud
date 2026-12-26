@@ -1,4 +1,3 @@
-import { createElement, forwardRef, useImperativeHandle } from 'react';
 import { act } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -7,88 +6,20 @@ import {
   countOf,
   deliver,
   FenceType,
+  hostMock,
   injected,
+  lightRenderState,
   loadPage,
   mount,
   rerender,
+  resetMermaidHarness,
+  webViewMock,
   WebViewType,
 } from './markdown-mermaid.mounted.test-helpers';
-import { lightPieThemeVariables } from './mermaid-pie-theme';
-
-/** What a light diagram's injection carries. Both themes now send their measured
- * pie fills, so a light injection names them too; the fills' own contrast lives
- * in `mermaid-pie-theme.test.ts`. */
-const LIGHT_THEME_VARIABLES = lightPieThemeVariables();
-
-function lightInjection(source: string, background = '#f4f4f4') {
-  return { source, dark: false, background, themeVariables: LIGHT_THEME_VARIABLES };
-}
-
-// The host-preparation step a case makes fail or succeed; see
-// `markdown-mermaid.mounted.test.tsx` for the same harness and why `exists` is
-// false everywhere.
-const hostMock = vi.hoisted(() => {
-  const downloadAsync = vi.fn(async () => {
-    await Promise.resolve();
-  });
-  const Directory = vi.fn(function DirectoryMock(_cache: unknown, name: string) {
-    return { uri: `file:///cache/${name}`, create: vi.fn() };
-  });
-  const File = vi.fn(function FileMock(parent: unknown, name: string) {
-    const base = typeof parent === 'string' ? parent : 'file:///cache';
-    return {
-      uri: `${base}/${name}`,
-      exists: false,
-      write: vi.fn(),
-      copy: vi.fn(async () => {
-        await Promise.resolve();
-      }),
-    };
-  });
-  return { downloadAsync, Directory, File };
-});
-
-const webViewMock = vi.hoisted(() => ({ injectJavaScript: vi.fn() }));
-
-vi.mock('react-native', () => ({
-  Platform: { OS: 'android', select: (values: Record<string, unknown>) => values.android },
-  View: 'View',
-  useColorScheme: () => 'light',
-}));
-vi.mock('react-native-webview', () => {
-  const WebView = forwardRef(function WebViewMock(props: Record<string, unknown>, ref: unknown) {
-    useImperativeHandle(
-      ref as never,
-      () => ({ injectJavaScript: webViewMock.injectJavaScript }),
-      []
-    );
-    return createElement('WebView', props);
-  });
-  return { WebView };
-});
-vi.mock('./markdown-code-fence', () => ({ MarkdownCodeFence: 'MarkdownCodeFence' }));
-vi.mock('expo-asset', () => ({
-  Asset: {
-    fromModule: () => ({
-      downloadAsync: hostMock.downloadAsync,
-      uri: 'asset://mermaid.js',
-      localUri: 'asset://mermaid.js',
-    }),
-  },
-}));
-vi.mock('expo-file-system', () => ({
-  Directory: hostMock.Directory,
-  File: hostMock.File,
-  Paths: { cache: 'file:///cache' },
-}));
 
 beforeEach(() => {
   vi.resetModules();
-  hostMock.downloadAsync.mockReset();
-  hostMock.downloadAsync.mockImplementation(async () => {
-    await Promise.resolve();
-  });
-  webViewMock.injectJavaScript.mockReset();
+  resetMermaidHarness();
 });
 
 describe('MarkdownMermaid source changes', () => {
@@ -107,7 +38,7 @@ describe('MarkdownMermaid source changes', () => {
     expect(countOf(renderer.root, WebViewType)).toBe(1);
     await loadPage(renderer);
     expect(injected(webViewMock.injectJavaScript).at(-1)).toEqual(
-      lightInjection('flowchart TD\n  c --> d')
+      lightRenderState('flowchart TD\n  c --> d')
     );
 
     act(() => {
@@ -197,7 +128,7 @@ describe('MarkdownMermaid source changes', () => {
     expect(hostMock.downloadAsync).toHaveBeenCalledTimes(3);
     await loadPage(renderer);
     expect(injected(webViewMock.injectJavaScript).at(-1)).toEqual(
-      lightInjection('flowchart TD\n  e --> f')
+      lightRenderState('flowchart TD\n  e --> f')
     );
 
     // The recovered host is process state: a later source reuses it.
@@ -263,7 +194,7 @@ describe('MarkdownMermaid source changes', () => {
     expect(countOf(renderer.root, WebViewType)).toBe(1);
     await loadPage(renderer);
     expect(injected(webViewMock.injectJavaScript).at(-1)).toEqual(
-      lightInjection('flowchart TD\n  a --> b')
+      lightRenderState('flowchart TD\n  a --> b')
     );
 
     act(() => {

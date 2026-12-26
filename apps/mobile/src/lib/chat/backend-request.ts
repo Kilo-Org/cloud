@@ -8,6 +8,7 @@ import { utf8ByteLength } from '@/lib/utf8-utils';
 
 import { remoteChatFetch } from './fetch';
 import { assertBackendTransport } from './backend-transport';
+import { classifyBackendHttpStatus } from './backend-http-status';
 import {
   type BackendConnection,
   BackendInputError,
@@ -55,16 +56,6 @@ const modelListSchema = z
       .max(MAX_LISTED_MODELS),
   })
   .strip();
-
-/** The 401 a credential refusal answers with. */
-const UNAUTHORIZED = 401;
-const FORBIDDEN = 403;
-/** The 404 or 405 an absent endpoint or model answers with. */
-const NOT_FOUND = 404;
-const METHOD_NOT_ALLOWED = 405;
-const TOO_MANY_REQUESTS = 429;
-/** The first status that says the endpoint itself failed, not the request. */
-const SERVER_ERROR = 500;
 
 export type BackendDiscoveryFetch = (
   url: string,
@@ -141,19 +132,7 @@ const timeoutExpired = (error: unknown): boolean =>
  * unusable response body.
  */
 function problemOfStatus(status: number | undefined): BackendRequestProblem {
-  if (status === UNAUTHORIZED || status === FORBIDDEN) {
-    return 'unauthorized';
-  }
-  if (status === NOT_FOUND || status === METHOD_NOT_ALLOWED) {
-    return 'notFound';
-  }
-  if (status === TOO_MANY_REQUESTS) {
-    return 'rateLimited';
-  }
-  if (status !== undefined && status >= SERVER_ERROR) {
-    return 'unavailable';
-  }
-  return 'invalidResponse';
+  return classifyBackendHttpStatus(status) ?? 'invalidResponse';
 }
 
 /**

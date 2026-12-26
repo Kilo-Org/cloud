@@ -3,10 +3,6 @@ import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import {
   EXA_USAGE_WRITE_PATH,
-  USAGE_CLASS_LIMIT_HEADER,
-  USAGE_WRITE_SOURCE_HEADER,
-  USAGE_WRITE_SOURCES,
-  USAGE_WRITER_OVERLOADED_ERROR,
   ExaUsageBatchWriteSchema,
   ExaUsageRecordSchema,
   ExaUsageWriteResponseSchema,
@@ -14,6 +10,7 @@ import {
   type ExaUsageRecord,
 } from '@kilocode/usage-contracts';
 import { authorizeUsageRecordRequest } from '@/lib/usage-record-auth';
+import { acquireQueueUsageAdmission } from '@/lib/usage-record-admission';
 import { recordExaUsage, recordExaUsageBatch } from '@/lib/exa-usage';
 import { describeDatabaseError } from '@kilocode/web-shared/lib/ai-gateway/usage-record-diagnostics';
 import { taggedWriterAdmission } from '@kilocode/web-shared/lib/ai-gateway/usage-writer-admission';
@@ -23,8 +20,6 @@ export const preferredRegion = 'fra1';
 
 /** Above the database `statement_timeout` of 120s, so a slow write completes rather than being cut off. */
 export const maxDuration = 150;
-
-const QUEUE_ADMISSION_MAX_WAIT_MS = 250;
 
 function describeBodyReadError(error: unknown) {
   // A JSON SyntaxError message quotes the request body, which must not be logged.
@@ -79,22 +74,8 @@ export async function POST(request: NextRequest): Promise<Response> {
     batch = false;
   }
 
-  const admission =
-    request.headers.get(USAGE_WRITE_SOURCE_HEADER) === USAGE_WRITE_SOURCES.QUEUE
-      ? await taggedWriterAdmission.acquire(USAGE_WRITE_SOURCES.QUEUE, records[0].id, {
-          maxWaitMs: QUEUE_ADMISSION_MAX_WAIT_MS,
-          signal: request.signal,
-        })
-      : null;
-  if (admission && !admission.admitted) {
-    return NextResponse.json(
-      { error: USAGE_WRITER_OVERLOADED_ERROR, reason: admission.reason },
-      {
-        status: 429,
-        headers: admission.classOnly ? { [USAGE_CLASS_LIMIT_HEADER]: 'non_llm' } : undefined,
-      }
-    );
-  }
+  const admission = await acquireQueueUsageAdmission(request, taggedWriterAdmission, records[0].id);
+  if (admission && !admission.admitted) return admission.response;
 
   try {
     if (batch) {

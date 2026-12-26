@@ -17,6 +17,7 @@ import {
   type BriefingDismissal,
   briefingDismissalReverts,
   type BriefingDismissalSaveContext,
+  briefingDismissalsQueryKey,
   type BriefingDismissalUpdate,
   lockDismissalWrites,
   readBriefingDismissals,
@@ -89,7 +90,7 @@ export function useBriefingDismissals() {
   const client = useQueryClient();
   const { userId } = useCurrentUserId();
   const { authEpoch } = useAuth();
-  const queryKey = [BRIEFING_DISMISSALS_KEY, userId] as const;
+  const queryKey = briefingDismissalsQueryKey(userId);
   const query = useQuery({
     queryKey,
     enabled: Boolean(userId) && !isSignOutActive(),

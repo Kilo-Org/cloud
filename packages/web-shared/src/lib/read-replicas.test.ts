@@ -1,4 +1,7 @@
 import {
+  databaseLabelFromRef,
+  KNOWN_DATABASE_TARGETS,
+  PRIMARY_SUPABASE_REF,
   readReplicaInventory,
   readReplicaInventoryFromSecrets,
   readReplicaSlots,
@@ -63,7 +66,38 @@ describe('readReplicaSlots', () => {
       'POSTGRES_REPLICA_US_URL',
       'POSTGRES_REPLICA_EU_URL',
     ]);
+    expect(slots.enabled).toEqual([
+      { name: 'us-west', side: 'us', urlVariable: 'POSTGRES_REPLICA_US_URL' },
+      { name: 'eu-central-1', side: 'eu', urlVariable: 'POSTGRES_REPLICA_EU_URL' },
+    ]);
     expect(slots.disabled).toEqual(['eu-central-2']);
+  });
+});
+
+describe('KNOWN_DATABASE_TARGETS', () => {
+  it('lists the primary and every known replica with canonical labels', () => {
+    expect(KNOWN_DATABASE_TARGETS).toEqual([
+      { database: 'primary', ref: PRIMARY_SUPABASE_REF },
+      { database: 'us-west', ref: 'nfgbhsncmleckmvzblyn-rr-us-west-1-drobh' },
+      { database: 'eu-central-1', ref: 'nfgbhsncmleckmvzblyn-rr-eu-central-1-cdhuu' },
+      { database: 'eu-central-2', ref: 'nfgbhsncmleckmvzblyn-rr-eu-central-1-zoxpu' },
+    ]);
+  });
+});
+
+describe('databaseLabelFromRef', () => {
+  it('maps the primary and known replicas to canonical labels', () => {
+    expect(databaseLabelFromRef(PRIMARY_SUPABASE_REF)).toBe('primary');
+    for (const target of KNOWN_DATABASE_TARGETS) {
+      expect(databaseLabelFromRef(target.ref)).toBe(target.database);
+    }
+  });
+
+  it('falls back for unknown replica and primary-looking refs', () => {
+    expect(databaseLabelFromRef('unknown-rr-eu-central-9-abcde')).toBe(
+      'replica-eu-central-9-abcde'
+    );
+    expect(databaseLabelFromRef('some-other-primary-ref')).toBe('primary');
   });
 });
 

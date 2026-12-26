@@ -474,7 +474,11 @@ export function QuestionToolCard({ questions, requestId }: QuestionToolCardProps
           )}
 
           {/* Submit error */}
-          {submitError && <div className="mt-2 text-xs text-red-500">{submitError}</div>}
+          {submitError && (
+            <div role="alert" aria-live="assertive" className="mt-2 text-xs text-red-500">
+              {submitError}
+            </div>
+          )}
 
           {/* Action buttons — single question: always visible; multi-question: only on Confirm tab */}
           {requestId && (questionCount === 1 || activeTab === questionCount) && (

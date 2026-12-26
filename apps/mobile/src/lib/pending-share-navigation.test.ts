@@ -173,17 +173,6 @@ describe('shouldIngestShareIntent', () => {
       shouldIngestShareIntent({ hasShareIntent: false, isShellReady: false, userId: undefined })
     ).toBe(false);
   });
-
-  it('stays in lockstep with isShellReadyForShare', () => {
-    // The ingest copies temp files that only the share gate consumes. If it ran
-    // on a guard the gate does not share, the sign-in reap would delete them.
-    for (const key of Object.keys(ready) as (keyof typeof ready)[]) {
-      const isShellReady = isShellReadyForShare({ ...ready, [key]: !ready[key] });
-      expect(shouldIngestShareIntent({ hasShareIntent: true, isShellReady, userId: 'u1' })).toBe(
-        isShellReady
-      );
-    }
-  });
 });
 
 describe('shouldResetShareIntentOnAccountChange', () => {

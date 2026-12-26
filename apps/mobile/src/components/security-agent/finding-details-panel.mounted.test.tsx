@@ -85,6 +85,8 @@ vi.mock('@/lib/format', () => ({
 vi.mock('@/lib/utils', () => ({
   cn: (...classes: unknown[]) => classes.join(' '),
   firstNonEmpty: (value: string | null, fallback: string) => value ?? fallback,
+  lookup: (dictionary: Readonly<Record<string, unknown>>, key: string) =>
+    Object.hasOwn(dictionary, key) ? dictionary[key] : undefined,
   parseTimestamp: (value: string | null) => new Date(value ?? 0),
   timeAgo: () => 'a while ago',
 }));

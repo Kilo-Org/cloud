@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   mkdirSync,
@@ -14,10 +14,22 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { UNREPORTED_ATTRIBUTES } from './plan-report.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./plan-report.mjs', import.meta.url));
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const CANARY = 'CANARY_PLAN_REPORT_7f2a9b1c4d';
+const REAL_TOFU = (() => {
+  for (const dir of (process.env.PATH || '').split(':')) {
+    const candidate = join(dir, 'tofu');
+    try {
+      if (statSync(candidate).isFile()) return candidate;
+    } catch {
+      // Keep looking.
+    }
+  }
+  return null;
+})();
 
 const FAKE_TOFU = `#!/usr/bin/env bash
 set -u
@@ -150,12 +162,19 @@ function setup({ hcl = DEFAULT_HCL, planText, planObject, env = {} } = {}) {
   return { base, root, runnerTemp, planDir, binDir, planJsonPath, env };
 }
 
-function run(fixture, args, env = {}) {
+const PROVIDER_TIMEOUT = 120000;
+
+function processLimit(deadline) {
+  return { timeout: Math.max(1, deadline - Date.now()), killSignal: 'SIGKILL' };
+}
+
+function run(fixture, args, env = {}, deadline = Date.now() + PROVIDER_TIMEOUT) {
   const baseEnv = { ...process.env };
   for (const name of Object.keys(baseEnv)) {
     if (name.startsWith('TF_LOG') || name === 'TOFU_BIN') delete baseEnv[name];
   }
   const result = spawnSync(process.execPath, [SCRIPT, ...args], {
+    ...processLimit(deadline),
     cwd: REPO_ROOT,
     encoding: 'utf8',
     env: {
@@ -207,7 +226,8 @@ test('clean plan prints clean state, zero counts, and no values', () => {
       result.stdout,
       /^counts: import=0 create=0 update=0 delete=0 replace=0 forget=0 move=0$/m
     );
-    assert.equal(result.stdout.trim().split('\n').length, 3);
+    assert.match(result.stdout, /^not in plan: 0$/m);
+    assert.equal(result.stdout.trim().split('\n').length, 4);
     assert.equal(result.stdout.includes('terraform_data'), false);
     assertNoLogsLeft(fixture);
   } finally {
@@ -288,6 +308,158 @@ test('update plan prints changed attribute names only', () => {
   }
 });
 
+test('drift not in the plan is listed without changing state, counts, or exit code', () => {
+  const fixture = setup({
+    planObject: plan(
+      [
+        resourceChange('cloudflare_queue.jobs', ['no-op']),
+        resourceChange('cloudflare_queue.declared', ['update'], {
+          before: { name: `${CANARY}_old` },
+          after: { name: `${CANARY}_new` },
+        }),
+      ],
+      {
+        resource_drift: [
+          {
+            address: 'cloudflare_queue.jobs',
+            mode: 'managed',
+            type: 'cloudflare_queue',
+            name: 'jobs',
+            change: {
+              actions: ['update'],
+              before: {
+                etag: `${CANARY}_old`,
+                password_protection: CANARY,
+                untouched: CANARY,
+              },
+              after: {
+                etag: `${CANARY}_new`,
+                password_protection: `${CANARY}_new`,
+                untouched: CANARY,
+              },
+              before_unknown: {},
+              after_unknown: {},
+            },
+          },
+          {
+            address: 'vercel_project.private',
+            mode: 'managed',
+            type: 'vercel_project',
+            name: 'private',
+            change: {
+              actions: ['update'],
+              before: { password_protection: `${CANARY}_old` },
+              after: { password_protection: `${CANARY}_new` },
+              before_unknown: {},
+              after_unknown: {},
+            },
+          },
+          {
+            address: 'terraform_data.gone',
+            mode: 'managed',
+            type: 'terraform_data',
+            name: 'gone',
+            change: {
+              actions: ['delete'],
+              before: { input: CANARY },
+              after: null,
+              before_unknown: {},
+              after_unknown: {},
+            },
+          },
+          {
+            address: 'terraform_data.created',
+            mode: 'managed',
+            type: 'terraform_data',
+            name: 'created',
+            change: {
+              actions: ['create'],
+              before: null,
+              after: { input: CANARY },
+              before_unknown: {},
+              after_unknown: {},
+            },
+          },
+          {
+            address: 'cloudflare_queue.declared',
+            mode: 'managed',
+            type: 'cloudflare_queue',
+            name: 'declared',
+            change: {
+              actions: ['update'],
+              before: { etag: `${CANARY}_old`, name: `${CANARY}_new` },
+              after: { etag: `${CANARY}_new`, name: `${CANARY}_old` },
+              before_unknown: {},
+              after_unknown: {},
+            },
+          },
+        ],
+      }
+    ),
+    env: { FAKE_PLAN_EXIT: '2' },
+  });
+  try {
+    const result = run(fixture, ['plan', '--root', fixture.root]);
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stdout, /^state: drift$/m);
+    assert.match(
+      result.stdout,
+      /^counts: import=0 create=0 update=1 delete=0 replace=0 forget=0 move=0$/m
+    );
+    assert.match(result.stdout, /^cloudflare_queue\.declared: update \[name\]$/m);
+    assert.match(result.stdout, /^not in plan: 3$/m);
+    assert.match(result.stdout, /^cloudflare_queue\.declared: update \[etag\]$/m);
+    assert.match(result.stdout, /^cloudflare_queue\.jobs: update \[etag\]$/m);
+    assert.match(result.stdout, /^terraform_data\.gone: delete \[input\]$/m);
+    assert.equal(result.stdout.includes('password_protection'), false);
+    assert.equal(result.stdout.includes(CANARY), false);
+    assertNoLogsLeft(fixture);
+  } finally {
+    cleanup(fixture);
+  }
+});
+
+test('every Vercel ignore_changes attribute is excluded from drift not in the plan', () => {
+  const dir = join(REPO_ROOT, 'infra/vercel');
+  const found = [];
+  for (const file of readdirSync(dir).filter(name => name.endsWith('.tf'))) {
+    const text = readFileSync(join(dir, file), 'utf8').replace(/#.*$/gm, '');
+    for (const match of text.matchAll(/ignore_changes\s*=\s*\[([^\]]*)\]/g)) {
+      for (const name of match[1].split(/[,\s]+/).filter(Boolean)) found.push(name);
+    }
+  }
+  assert.ok(found.length > 0);
+  for (const name of found) {
+    assert.ok(UNREPORTED_ATTRIBUTES.has(name), `${name} missing from UNREPORTED_ATTRIBUTES`);
+  }
+});
+
+test('moves and imports preserve live changes not in the plan', () => {
+  const moved = resourceChange('terraform_data.moved', ['no-op'], {
+    resourceFields: { previous_address: 'terraform_data.old' },
+  });
+  const imported = resourceChange('terraform_data.imported', ['no-op'], {
+    fields: { importing: { id: CANARY } },
+  });
+  const fixture = setup({
+    planObject: plan([moved, imported], {
+      resource_drift: [moved, imported].map(({ address }) =>
+        resourceChange(address, ['update'], { before: { input: 'old' } })
+      ),
+    }),
+    env: { FAKE_PLAN_EXIT: '2' },
+  });
+  try {
+    const result = run(fixture, ['plan', '--root', fixture.root]);
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stdout, /^not in plan: 2$/m);
+    assert.match(result.stdout, /^terraform_data\.moved: update \[input\]$/m);
+    assert.match(result.stdout, /^terraform_data\.imported: update \[input\]$/m);
+  } finally {
+    cleanup(fixture);
+  }
+});
+
 test('delete, replace, forget, and move plans report each category', () => {
   const cases = [
     {
@@ -355,6 +527,11 @@ test('malformed plans are unchecked even when the plan exit code says drift', ()
     '{not json',
     '{"resource_changes":[{"address":"x","change":{}}]}',
     '{"resource_changes":[{"address":"x","change":{"actions":[]}}]}',
+    '{"resource_drift":"bad"}',
+    '{"resource_drift":[null]}',
+    '{"resource_drift":[{"address":1,"change":{"actions":["update"]}}]}',
+    '{"resource_drift":[{"address":"x","change":{}}]}',
+    '{"resource_drift":[{"address":"x","change":{"actions":["update","bad"]}}]}',
     '{"output_changes":{"x":{"actions":[]}}}',
   ]) {
     const fixture = setup({ planText, env: { FAKE_PLAN_EXIT: '2' } });
@@ -595,6 +772,109 @@ locals {
     }
   }
 });
+
+const PROVIDER_OLD = `${CANARY}_provider_old`;
+const PROVIDER_NEW = `${CANARY}_provider_new`;
+const PROVIDER_SERVER = `
+const http = require('node:http');
+let object = { id: '1', name: 'x', etag: ${JSON.stringify(PROVIDER_OLD)} };
+http
+  .createServer((req, res) => {
+    let body = '';
+    req.on('data', chunk => (body += chunk));
+    req.on('end', () => {
+      if (req.url === '/mutate') {
+        object = { ...object, etag: ${JSON.stringify(PROVIDER_NEW)} };
+        res.end('ok');
+        return;
+      }
+      if (req.method === 'POST' || req.method === 'PUT') {
+        object = { ...JSON.parse(body || '{}'), id: '1', etag: ${JSON.stringify(PROVIDER_OLD)} };
+      }
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify(object));
+    });
+  })
+  .listen(0, '127.0.0.1', function () {
+    process.stdout.write('PORT=' + this.address().port + '\\n');
+  });
+`;
+
+test(
+  'real provider reports drift not in the plan with exit 0 and prints names only',
+  { skip: REAL_TOFU ? false : 'tofu not installed', timeout: PROVIDER_TIMEOUT },
+  async () => {
+    const deadline = Date.now() + PROVIDER_TIMEOUT;
+    const server = spawn(process.execPath, ['-e', PROVIDER_SERVER], {
+      stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    const port = await new Promise((resolve, reject) => {
+      let output = '';
+      server.stdout.on('data', chunk => {
+        output += chunk;
+        const match = /^PORT=(\d+)$/m.exec(output);
+        if (match) resolve(Number(match[1]));
+      });
+      server.once('exit', code => reject(new Error(`provider server exited with ${code}`)));
+    });
+    const fixture = setup({
+      hcl: `terraform {
+  required_providers {
+    restapi = { source = "Mastercard/restapi", version = "2.0.1" }
+  }
+}
+provider "restapi" {
+  uri                  = "http://127.0.0.1:${port}"
+  write_returns_object = true
+}
+resource "restapi_object" "f" {
+  path                      = "/objects"
+  data                      = jsonencode({ name = "x" })
+  ignore_all_server_changes = true
+}
+`,
+    });
+    try {
+      const init = spawnSync(REAL_TOFU, ['init', '-input=false', '-no-color'], {
+        ...processLimit(deadline),
+        cwd: fixture.root,
+        encoding: 'utf8',
+      });
+      assert.equal(init.status, 0, init.stderr);
+      const apply = spawnSync(REAL_TOFU, ['apply', '-auto-approve', '-input=false', '-no-color'], {
+        ...processLimit(deadline),
+        cwd: fixture.root,
+        encoding: 'utf8',
+      });
+      assert.equal(apply.status, 0, apply.stderr);
+      const mutate = spawnSync(
+        process.execPath,
+        [
+          '-e',
+          `fetch('http://127.0.0.1:${port}/mutate').then(() => process.exit(0), () => process.exit(1))`,
+        ],
+        { ...processLimit(deadline), encoding: 'utf8' }
+      );
+      assert.equal(mutate.status, 0);
+      const env = { TOFU_BIN: REAL_TOFU };
+      const result = run(fixture, ['plan', '--root', fixture.root], env, deadline);
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /^state: clean$/m);
+      assert.match(
+        result.stdout,
+        /^counts: import=0 create=0 update=0 delete=0 replace=0 forget=0 move=0$/m
+      );
+      assert.match(result.stdout, /^not in plan: 1$/m);
+      assert.match(result.stdout, /^restapi_object\.f: update \[api_data, api_response\]$/m);
+      assert.equal(result.stdout.includes(CANARY), false);
+      assertNoLogsLeft(fixture);
+    } finally {
+      server.kill();
+      if (server.exitCode === null) await new Promise(resolve => server.once('exit', resolve));
+      cleanup(fixture);
+    }
+  }
+);
 
 test('known nested values in after_unknown are not reported as changed', () => {
   const value = { name: 'x', labels: { a: 'b' }, rules: [{ id: 1 }], etag: 'old' };

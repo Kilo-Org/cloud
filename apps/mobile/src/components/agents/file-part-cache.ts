@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- cache capture, eviction, renewal indexing, and subscription hooks share this module's private invariants */
-import { Directory, File, Paths } from 'expo-file-system';
+import { type File } from 'expo-file-system';
 import { useCallback, useSyncExternalStore } from 'react';
 
 import { getSafeCacheFilename } from '@/lib/share-remote-file';
@@ -7,11 +7,20 @@ import { isAllowedArtifactUrl } from '@/lib/url-authority';
 
 import { type CloudAgentAttachmentRef, parseCloudAgentAttachmentUrl } from './file-part-preview';
 import { __resetPreviewCopyCacheForTests, clearPreviewCopyCache } from './file-part-preview-cache';
+import {
+  __resetFilePartCacheStorageForTests,
+  captureFilePartCacheFence,
+  clearFilePartCacheStorage,
+  deleteFilePartCacheFile,
+  type FilePartCacheWriteFence,
+  isFilePartCacheFenceCurrent,
+  scopedFilePartCacheId,
+  writeFilePartCacheData,
+} from './file-part-cache-storage';
 import { createPartSubscriptions } from './part-subscriptions';
 import { RenewableDeadlineQueue } from './renewable-deadline-queue';
 import { base64DecodedByteLength, stripDataUrlBase64Prefix } from './tool-card-image-cache';
 
-const CACHE_DIR_NAME = 'session-file-parts';
 /** Maximum number of settled (non-pending) file-part entries kept in memory. */
 const MAX_FILE_PART_CACHE_ENTRIES = 300;
 /** Maximum total bytes of cached file-part attachments kept in memory and on disk. */
@@ -71,14 +80,6 @@ const activeSubscriberCounts = new Map<string, number>();
 /** Bumped by every reset; a write that started before a reset never publishes
  *  its entry into the next account's map. */
 let cacheGeneration = 0;
-/** Bumped by every cache clear; tags generation-specific cache files so a
- *  pre-reset write cannot overwrite or delete the next generation's file. The
- *  first generation keeps the legacy file id so existing cached files stay
- *  usable. */
-let cacheDiskGeneration = 0;
-/** Number of `data:` writes in flight, so a test reset with an unresolved write
- *  cannot reuse a generation that write still owns. */
-let inFlightDiskWrites = 0;
 
 function emitChange(partId: string): void {
   subscriptions.notify(partId);
@@ -97,14 +98,7 @@ function hasActiveSubscribers(partId: string): boolean {
 }
 
 function deleteDiskFile(file: File | undefined): void {
-  if (!file) {
-    return;
-  }
-  try {
-    file.delete();
-  } catch {
-    // Best-effort cache hygiene; ignore delete failures.
-  }
+  deleteFilePartCacheFile(file);
 }
 
 /** True when a current-generation entry still points at `file`. A pre-reset
@@ -261,32 +255,36 @@ function dataUrlByteWeight(payload: Readonly<{ url: string; mime: string }>): nu
  * multi-megabyte attachment is persisted. Resolves the raw URL when the payload
  * is not base64 or the write fails. Never throws.
  */
+type PersistedDataUrlOutcome = PersistedDataUrl & { stale?: boolean };
+
 async function persistDataUrl(
   partId: string,
   payload: Readonly<{ url: string; mime: string; filename?: string }>,
-  diskGeneration: number
-): Promise<PersistedDataUrl> {
+  fence: FilePartCacheWriteFence
+): Promise<PersistedDataUrlOutcome> {
   const stripped = stripDataUrlBase64Prefix(payload.url, payload.mime);
   if (stripped === undefined) {
     return { url: payload.url, bytes: payload.url.length };
   }
-  let file: File | undefined = undefined;
   try {
-    const directory = new Directory(Paths.cache, CACHE_DIR_NAME);
-    directory.create({ idempotent: true, intermediates: true });
-    file = new File(
-      directory,
-      getSafeCacheFilename({
-        id: diskGeneration === 0 ? partId : `${partId}-g${diskGeneration}`,
-        filename: payload.filename ?? 'file',
-      })
-    );
-    await file.write(stripped, { encoding: 'base64' });
-    return { url: file.uri, diskFile: file, bytes: base64DecodedByteLength(stripped) };
-  } catch {
-    if (!isDiskFileReferenced(file)) {
-      deleteDiskFile(file);
+    const result = await writeFilePartCacheData({
+      base64: stripped,
+      fence,
+      cacheFilename: generation =>
+        getSafeCacheFilename({
+          id: scopedFilePartCacheId(partId, generation),
+          filename: payload.filename ?? 'file',
+        }),
+    });
+    if (result.status === 'stale') {
+      return { url: payload.url, bytes: payload.url.length, stale: true };
     }
+    return {
+      url: result.file.uri,
+      diskFile: result.file,
+      bytes: base64DecodedByteLength(stripped),
+    };
+  } catch {
     return { url: payload.url, bytes: payload.url.length };
   }
 }
@@ -311,18 +309,20 @@ function persistAndPublish(
 ): void {
   pendingPartIds.add(partId);
   const generation = cacheGeneration;
-  const diskGeneration = cacheDiskGeneration;
-  inFlightDiskWrites += 1;
+  const fence = captureFilePartCacheFence();
   void (async () => {
     try {
-      const resolved = await persistDataUrl(partId, payload, diskGeneration);
-      if (generation === cacheGeneration) {
+      const resolved = await persistDataUrl(partId, payload, fence);
+      if (
+        generation === cacheGeneration &&
+        resolved.stale !== true &&
+        isFilePartCacheFenceCurrent(fence)
+      ) {
         publish(resolved);
       } else if (!isDiskFileReferenced(resolved.diskFile)) {
         deleteDiskFile(resolved.diskFile);
       }
     } finally {
-      inFlightDiskWrites -= 1;
       if (generation === cacheGeneration) {
         pendingPartIds.delete(partId);
       }
@@ -606,16 +606,8 @@ export function isUsableFilePartUrl(url: string): boolean {
  */
 export function clearFilePartCache(): void {
   clearPreviewCopyCache();
-  try {
-    const directory = new Directory(Paths.cache, CACHE_DIR_NAME);
-    if (directory.exists) {
-      directory.delete();
-    }
-  } catch {
-    // Best-effort cache hygiene; ignore delete failures.
-  }
+  clearFilePartCacheStorage();
   cacheGeneration += 1;
-  cacheDiskGeneration += 1;
   pendingPartIds.clear();
   entriesByPartId.clear();
   settledEntryCount = 0;
@@ -627,8 +619,8 @@ export function clearFilePartCache(): void {
 /** Test-only: clear in-memory state between cases. */
 export function __resetFilePartCacheForTests(): void {
   __resetPreviewCopyCacheForTests();
+  __resetFilePartCacheStorageForTests();
   cacheGeneration += 1;
-  cacheDiskGeneration = inFlightDiskWrites > 0 ? cacheDiskGeneration + 1 : 0;
   activeSubscriberCounts.clear();
   pendingPartIds.clear();
   entriesByPartId.clear();

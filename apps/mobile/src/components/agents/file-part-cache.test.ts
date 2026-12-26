@@ -19,6 +19,7 @@ import {
   overwriteFilePartCacheEntry,
   useFilePartCache,
 } from '@/components/agents/file-part-cache';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 
 type FileInstance = {
   uri: string;
@@ -49,6 +50,7 @@ const expoFileSystemMock = vi.hoisted(() => {
       name,
       create: directoryCreate,
       exists: true,
+      list: () => [],
       delete: directoryDelete,
     };
   });
@@ -92,10 +94,12 @@ beforeEach(() => {
   vi.clearAllMocks();
   fileInstances.length = 0;
   expoFileSystemMock.deletedUris.length = 0;
+  setSignOutActive(false);
   __resetFilePartCacheForTests();
 });
 
 afterEach(() => {
+  setSignOutActive(false);
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -800,6 +804,7 @@ describe('clearFilePartCache', () => {
         name,
         create: expoFileSystemMock.directoryCreate,
         exists: false,
+        list: () => [],
         delete: expoFileSystemMock.directoryDelete,
       };
     });
@@ -921,6 +926,92 @@ describe('cacheFilePart write lifetime', () => {
     expect(getFilePartCacheEntry('part-generation')?.url).toBe(newUri);
     expect(expoFileSystemMock.deletedUris).toContain(oldUri);
     expect(expoFileSystemMock.deletedUris).not.toContain(newUri);
+    expect(expoFileSystemMock.directoryDelete).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes an old-generation file and any cache directory it recreated after clear', async () => {
+    const oldWrite = Promise.withResolvers<undefined>();
+    expoFileSystemMock.File.mockImplementationOnce(function FileOld(
+      _directory: { name?: string },
+      filename: string
+    ) {
+      const instance = {
+        uri: `file:///cache/session-file-parts/${filename}`,
+        write: vi.fn(() => oldWrite.promise),
+        delete: () => {
+          expoFileSystemMock.deletedUris.push(instance.uri);
+        },
+        filename,
+      };
+      fileInstances.push(instance);
+      return instance;
+    });
+
+    cacheFilePart('part-cleanup', {
+      url: 'data:application/pdf;base64,QUJD',
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+    });
+    const oldUri = fileInstances[0]?.uri;
+    clearFilePartCache();
+    expect(expoFileSystemMock.directoryDelete).toHaveBeenCalledTimes(1);
+
+    oldWrite.resolve(undefined);
+    await drainCacheWrites();
+
+    expect(expoFileSystemMock.deletedUris).toContain(oldUri);
+    expect(expoFileSystemMock.directoryDelete).toHaveBeenCalledTimes(2);
+    expect(getFilePartCacheEntry('part-cleanup')).toBeUndefined();
+  });
+
+  it('removes a recreated cache directory when a stale current-generation write settles after an old-generation cleanup was deferred', async () => {
+    const oldWrite = Promise.withResolvers<undefined>();
+    const newWrite = Promise.withResolvers<undefined>();
+    const pendingFile = (pending: Promise<undefined>, deletedUris: string[]) =>
+      function PendingFile(_directory: { name?: string }, filename: string) {
+        const instance = {
+          uri: `file:///cache/session-file-parts/${filename}`,
+          write: vi.fn(() => pending),
+          delete: () => {
+            deletedUris.push(instance.uri);
+          },
+          filename,
+        };
+        fileInstances.push(instance);
+        return instance;
+      };
+    expoFileSystemMock.File.mockImplementationOnce(
+      pendingFile(oldWrite.promise, expoFileSystemMock.deletedUris)
+    );
+    expoFileSystemMock.File.mockImplementationOnce(
+      pendingFile(newWrite.promise, expoFileSystemMock.deletedUris)
+    );
+
+    cacheFilePart('part-deferred', {
+      url: 'data:application/pdf;base64,QUJD',
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+    });
+    const oldUri = fileInstances[0]?.uri;
+    clearFilePartCache();
+    cacheFilePart('part-deferred', {
+      url: 'data:application/pdf;base64,REVG',
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+    });
+    const newUri = fileInstances[1]?.uri;
+
+    oldWrite.resolve(undefined);
+    await drainCacheWrites();
+    expect(expoFileSystemMock.deletedUris).toContain(oldUri);
+    expect(expoFileSystemMock.directoryDelete).toHaveBeenCalledTimes(1);
+
+    setSignOutActive(true);
+    newWrite.resolve(undefined);
+    await drainCacheWrites();
+
+    expect(expoFileSystemMock.deletedUris).toContain(newUri);
+    expect(expoFileSystemMock.directoryDelete).toHaveBeenCalledTimes(2);
   });
 });
 

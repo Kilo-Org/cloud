@@ -1,6 +1,10 @@
 /* eslint-disable max-lines -- cohesive suite: the materialization, viewer, and account-fence cases share one mock harness */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import {
+  __resetFilePartCacheForTests,
+  clearFilePartCache,
+} from '@/components/agents/file-part-cache';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import * as ShareRemoteFileModule from '@/lib/share-remote-file';
 
@@ -37,8 +41,14 @@ const fileSystem = vi.hoisted(() => {
     delete: ReturnType<typeof vi.fn>;
   }[] = [];
   const directoryCreate = vi.fn();
+  const directoryDelete = vi.fn();
   const Directory = vi.fn(function DirectoryMock() {
-    return { create: directoryCreate };
+    return {
+      create: directoryCreate,
+      exists: true,
+      list: () => [],
+      delete: directoryDelete,
+    };
   });
   const File = vi.fn(function FileMock(directoryOrUri: unknown, filename?: string) {
     const uri =
@@ -76,6 +86,7 @@ const fileSystem = vi.hoisted(() => {
     File,
     Paths: { cache: 'file:///cache' },
     directoryCreate,
+    directoryDelete,
     instances,
   };
 });
@@ -131,6 +142,7 @@ function ownedCopy(uri: string) {
 beforeEach(() => {
   fileSystem.instances.length = 0;
   fileSystem.directoryCreate.mockClear();
+  fileSystem.directoryDelete.mockClear();
   fileSystem.behavior.canPreview = true;
   fileSystem.behavior.previewError = null;
   fileSystem.behavior.canPreviewError = null;
@@ -139,6 +151,7 @@ beforeEach(() => {
   registerTempFile.mockReset();
   authEpoch.value = 0;
   setSignOutActive(false);
+  __resetFilePartCacheForTests();
 });
 
 afterEach(() => {
@@ -535,6 +548,117 @@ describe('previewRemoteDocument', () => {
     expect(outcome).toBe('account-changed');
     expect(copy.deleteFile).not.toHaveBeenCalled();
     expect(registerTempFile).not.toHaveBeenCalled();
+  });
+
+  it('drops a data URL copy and skips the viewer when the cache clears during the write', async () => {
+    const write = Promise.withResolvers<undefined>();
+    const deleteSpy = vi.fn();
+    fileSystem.File.mockImplementationOnce(function FilePendingClear(
+      _directory: unknown,
+      filename?: string
+    ) {
+      const instance = {
+        uri: `file:///cache/session-file-parts/${filename ?? ''}`,
+        exists: true,
+        get extension() {
+          const dot = instance.uri.lastIndexOf('.');
+          return dot === -1 ? '' : instance.uri.slice(dot);
+        },
+        canPreview: vi.fn(() => Promise.resolve(true)),
+        preview: vi.fn(() => Promise.resolve()),
+        write: vi.fn(() => write.promise),
+        copy: vi.fn(() => Promise.resolve()),
+        delete: deleteSpy,
+      };
+      fileSystem.instances.push(instance as unknown as (typeof fileSystem.instances)[number]);
+      return instance;
+    });
+
+    const pending = previewRemoteDocument({
+      key: 'part-clear-write',
+      url: 'data:application/pdf;base64,QUJD',
+      mimeType: 'application/pdf',
+      filename: 'report',
+    });
+    clearFilePartCache();
+    write.resolve(undefined);
+
+    expect(await pending).toBe('account-changed');
+    expect(deleteSpy).toHaveBeenCalled();
+    expect(registerTempFile).not.toHaveBeenCalled();
+    expect(fileSystem.directoryDelete).toHaveBeenCalledTimes(2);
+    expect(
+      fileSystem.instances.some(
+        instance =>
+          instance.uri.includes('part-clear-write') && instance.preview.mock.calls.length > 0
+      )
+    ).toBe(false);
+  });
+
+  it('drops a canonical copy and skips the viewer when the cache clears during the copy', async () => {
+    const copy = Promise.withResolvers<undefined>();
+    const sourceCopy = vi.fn(() => copy.promise);
+    const sourceDelete = vi.fn();
+    const sourceUri = 'file:///cache/session-file-parts/part-clear-copy-summary';
+    fileSystem.File.mockImplementationOnce(function FileSource() {
+      const instance = {
+        uri: sourceUri,
+        exists: true,
+        extension: '',
+        canPreview: vi.fn(() => Promise.resolve(true)),
+        preview: vi.fn(() => Promise.resolve()),
+        write: vi.fn(() => Promise.resolve()),
+        copy: sourceCopy,
+        delete: sourceDelete,
+      };
+      fileSystem.instances.push(instance as unknown as (typeof fileSystem.instances)[number]);
+      return instance;
+    });
+
+    const pending = previewRemoteDocument({
+      key: 'part-clear-copy',
+      url: sourceUri,
+      mimeType: 'application/pdf',
+      filename: 'summary',
+    });
+    await vi.waitFor(() => {
+      expect(sourceCopy).toHaveBeenCalled();
+    });
+    clearFilePartCache();
+    copy.resolve(undefined);
+
+    expect(await pending).toBe('account-changed');
+    const destination = filesFor('file:///cache/session-file-parts/part-clear-copy-summary.pdf')[0];
+    expect(destination?.delete).toHaveBeenCalled();
+    expect(destination?.preview).not.toHaveBeenCalled();
+    expect(sourceDelete).not.toHaveBeenCalled();
+    expect(registerTempFile).not.toHaveBeenCalled();
+    expect(fileSystem.directoryDelete).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops a downloaded copy when the cache clears during the download', async () => {
+    const download = Promise.withResolvers<{ uri: string; delete: () => void }>();
+    const deleteSpy = vi.fn();
+    downloadRemoteFile.mockReturnValueOnce(download.promise);
+
+    const pending = previewRemoteDocument({
+      key: 'part-clear-download',
+      url: 'https://r2.example.com/report.pdf',
+      mimeType: 'application/pdf',
+      filename: 'report.pdf',
+    });
+    clearFilePartCache();
+    download.resolve({
+      uri: 'file:///cache/session-file-parts/part-clear-download-report.pdf',
+      delete: () => {
+        deleteSpy();
+      },
+    });
+
+    expect(await pending).toBe('account-changed');
+    expect(deleteSpy).toHaveBeenCalledTimes(1);
+    expect(registerTempFile).not.toHaveBeenCalled();
+    expect(fileSystem.directoryDelete).toHaveBeenCalledTimes(2);
   });
 
   it('ignores a repeated tap while the first preview is materializing', async () => {

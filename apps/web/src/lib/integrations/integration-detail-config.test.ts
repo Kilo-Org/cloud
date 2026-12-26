@@ -12,13 +12,13 @@ import {
   type IntegrationDetailPlatform,
 } from '@/lib/integrations/integration-detail-config';
 
-const ORGANIZATION_MANAGED = [PLATFORM.GITHUB, PLATFORM.SLACK, PLATFORM.LINEAR] as const;
-const BILLING_MANAGED = [
-  PLATFORM.GITLAB,
-  PLATFORM.BITBUCKET,
-  PLATFORM.DISCORD,
+const ORGANIZATION_MANAGED = [
+  PLATFORM.GITHUB,
+  PLATFORM.SLACK,
+  PLATFORM.LINEAR,
   PLATFORM.DOLTHUB,
 ] as const;
+const BILLING_MANAGED = [PLATFORM.GITLAB, PLATFORM.BITBUCKET, PLATFORM.DISCORD] as const;
 const ROLES: OrganizationRole[] = ['owner', 'admin', 'billing_manager', 'member'];
 
 describe('integration detail config', () => {
@@ -76,7 +76,7 @@ describe('integration detail config', () => {
     }
   });
 
-  it('distinguishes organization-only Slack and Linear from billing-managed GitLab and DoltHub', () => {
+  it('distinguishes organization-managed Slack, Linear, and DoltHub from billing-managed GitLab', () => {
     const platforms: IntegrationDetailPlatform[] = [
       PLATFORM.SLACK,
       PLATFORM.LINEAR,
@@ -86,6 +86,6 @@ describe('integration detail config', () => {
     const billingManager = platforms.filter(platform =>
       canManageIntegration(platform, 'billing_manager')
     );
-    expect(billingManager).toEqual([PLATFORM.GITLAB, PLATFORM.DOLTHUB]);
+    expect(billingManager).toEqual([PLATFORM.GITLAB]);
   });
 });

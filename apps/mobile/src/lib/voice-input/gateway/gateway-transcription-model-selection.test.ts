@@ -48,7 +48,16 @@ describe('selectTranscriptionModel', () => {
     });
   });
 
-  it('keeps an existing choice instead of overwriting it', () => {
+  it('uses the live catalogue name for a stored choice that is still offered', () => {
+    const stored = { id: 'kilo/whisper-large-v3', name: 'Stale Whisper Name' };
+
+    expect(selectTranscriptionModel([FIRST, SECOND], stored)).toEqual({
+      id: 'kilo/whisper-large-v3',
+      name: 'Whisper Large v3',
+    });
+  });
+
+  it('falls back to the stored choice when the catalogue does not offer it', () => {
     const stored = { id: 'stored-model', name: 'Stored Model' };
 
     expect(selectTranscriptionModel([FIRST, SECOND], stored)).toBe(stored);

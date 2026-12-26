@@ -1,7 +1,13 @@
-import { UserWebCommandError } from '@kilocode/cloud-agent-sdk/user-web-connection';
+import { RETRYABLE_RELAY_CODES } from '@kilocode/cloud-agent-sdk/command-result';
+import {
+  COMMAND_TIMED_OUT_ERROR,
+  CONNECTION_DISCONNECTED_ERROR,
+  CONNECTION_LOST_DURING_RECONNECT_ERROR,
+  UserWebCommandError,
+  WEBSOCKET_NOT_CONNECTED_ERROR,
+} from '@kilocode/cloud-agent-sdk/user-web-connection';
 import {
   CLI_DISCONNECTED_ERROR,
-  RELAY_ERROR_CODES,
   RELAY_ERROR_MESSAGES,
   SESSION_OWNER_NOT_FOUND_ERROR,
 } from '@kilocode/session-ingest-contracts';
@@ -15,35 +21,25 @@ import {
 type CliCommand = 'list_models' | 'list_directories' | 'list_agents';
 
 /**
- * The relay codes for expected lifecycle outcomes: a request fenced against
- * a session's previous owner, an expired command, and a model-catalog
- * request already pending on the CLI.
- */
-const EXPECTED_CLI_RELAY_CODES = new Set<string>([
-  RELAY_ERROR_CODES.SESSION_OWNER_CHANGED,
-  RELAY_ERROR_CODES.COMMAND_EXPIRED,
-  RELAY_ERROR_CODES.CATALOG_REQUEST_PENDING,
-]);
-
-/**
- * The expected offline/transient literals, verbatim from the SDK and the
+ * The expected offline/transient messages, sourced from the SDK and the
  * relay's delivered answers: a lost connection while reconnecting, a command
  * timeout, a socket that is not (yet) connected, a disconnected CLI socket,
- * an expired command, and a model-catalog request already pending on the
- * CLI. The SDK raises the first four as plain `Error`s (`rejectPending` /
- * `waitForOpen` / the command path in `user-web-connection.ts`) and delivers
- * the rest — `CLI disconnected`, `Command expired`, the pending catalog —
- * plus `Session owner not found` as delivered `CommandDeliveredError`s.
+ * an expired command, a pending catalog request, and too many pending
+ * commands. The SDK raises the first four as plain `Error`s and delivers the
+ * rest — `CLI disconnected`, `Command expired`, the pending catalog, and the
+ * pending-command limit — plus `Session owner not found` as delivered
+ * `CommandDeliveredError`s.
  */
 const EXPECTED_CLI_LIFECYCLE_LITERALS = new Set<string>([
   SESSION_OWNER_NOT_FOUND_ERROR,
-  'Connection lost during reconnect',
-  'Command timed out',
-  'WebSocket is not connected',
-  'Connection disconnected',
+  CONNECTION_LOST_DURING_RECONNECT_ERROR,
+  COMMAND_TIMED_OUT_ERROR,
+  WEBSOCKET_NOT_CONNECTED_ERROR,
+  CONNECTION_DISCONNECTED_ERROR,
   CLI_DISCONNECTED_ERROR,
   RELAY_ERROR_MESSAGES.COMMAND_EXPIRED,
   RELAY_ERROR_MESSAGES.CATALOG_REQUEST_PENDING,
+  RELAY_ERROR_MESSAGES.PENDING_COMMAND_LIMIT,
 ]);
 
 /**
@@ -58,7 +54,7 @@ const EXPECTED_CLI_LIFECYCLE_LITERALS = new Set<string>([
  */
 function isExpectedCliLifecycleCause(cause: unknown): boolean {
   if (cause instanceof UserWebCommandError) {
-    return EXPECTED_CLI_RELAY_CODES.has(cause.code);
+    return RETRYABLE_RELAY_CODES.has(cause.code);
   }
   if (cause instanceof Error) {
     return EXPECTED_CLI_LIFECYCLE_LITERALS.has(cause.message);

@@ -1,4 +1,8 @@
 import type * as SshPackage from '../../../modules/kilo-ssh/src';
+import {
+  SSH_ERROR_CODES,
+  type SshErrorCode,
+} from '../../../modules/kilo-ssh/src/ReactNativeSsh.types';
 import { z } from 'zod';
 
 /**
@@ -19,10 +23,10 @@ export function sshPackage(): Promise<typeof SshPackage> {
 }
 
 /** A rejected native call carries its `SshErrorCode` as `code`. */
-const rejectedCallSchema = z.object({ code: z.string() });
+const rejectedCallSchema = z.object({ code: z.enum(SSH_ERROR_CODES) });
 
 /** The code a rejected native call carries, or `null` when it carries none. */
-export function nativeErrorCode(cause: unknown): string | null {
+export function nativeErrorCode(cause: unknown): SshErrorCode | null {
   const parsed = rejectedCallSchema.safeParse(cause);
   return parsed.success ? parsed.data.code : null;
 }

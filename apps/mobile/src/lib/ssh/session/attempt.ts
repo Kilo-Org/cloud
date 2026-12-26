@@ -1,5 +1,4 @@
 /* eslint-disable max-lines -- one module owns the attempt lifecycle, hop-chain auth, and interruption handling. */
-import { SSH_ERROR_CODES } from '../../../../modules/kilo-ssh/src/ReactNativeSsh.types';
 import type * as SshPackage from '../../../../modules/kilo-ssh/src';
 
 import { i18n } from '@/i18n';
@@ -348,7 +347,5 @@ function tmuxAttachCommand(host: SshHost): string | null {
 }
 
 function reasonOf(cause: unknown): SshCloseReason {
-  const code = nativeErrorCode(cause);
-  const match = SSH_ERROR_CODES.find(candidate => candidate === code);
-  return match ?? 'Protocol';
+  return nativeErrorCode(cause) ?? 'Protocol';
 }

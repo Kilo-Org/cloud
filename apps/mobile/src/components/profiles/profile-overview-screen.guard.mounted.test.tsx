@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-
-import { i18n } from '@/i18n';
+import {
+  h,
+  resetProfileOverview,
+} from '@/components/profiles/profile-overview-screen.harness.test-helpers';
 import {
   changeText,
   findField,
@@ -8,132 +9,14 @@ import {
   pressDelete,
   pressSave,
   rerenderScreen,
-  resetOverviewState,
   testProfile,
-  type TestProfileDetail,
 } from '@/components/profiles/profile-overview-screen.test-helpers';
+import { beforeEach, describe, expect, it } from 'vitest';
+
+import { i18n } from '@/i18n';
 import { act } from '@/test/renderer';
 import { backAcceptedBy, noteAcceptedBack, resetLeaveSettle } from '@/lib/navigation/leave-settle';
 import { waitFor } from '@/test/render-with-providers';
-
-const h = vi.hoisted(() => ({
-  back: vi.fn(),
-  push: vi.fn(),
-  replace: vi.fn(),
-  success: vi.fn(),
-  error: vi.fn(),
-  confirm: vi.fn(),
-  repeat: vi.fn(),
-  /** The guard flag the replay saw, so a replay before the disarm is visible. */
-  repeatSawEnabled: [] as boolean[],
-  guard: {
-    enabled: false as boolean,
-    handler: undefined as
-      | ((options: { data: { action: { type: string } }; repeat: () => void }) => void)
-      | undefined,
-  },
-  query: {
-    data: undefined as TestProfileDetail | undefined,
-    isError: false,
-    isPending: true,
-    isRefetching: false,
-    refetch: vi.fn(),
-  },
-  mutations: {
-    update: { mutateAsync: vi.fn(), isPending: false },
-    deleteProfile: { mutateAsync: vi.fn(), isPending: false },
-    setAsDefault: { mutate: vi.fn(), isPending: false },
-    clearDefault: { mutate: vi.fn(), isPending: false },
-  },
-}));
-
-vi.mock('@/lib/hooks/use-can-manage-profiles', () => ({
-  useOrganizationProfilePermission: () => 'allowed',
-}));
-vi.mock('@/lib/hooks/use-agent-profiles', () => ({
-  useAgentProfileOverview: () => h.query,
-  useAgentProfileMutations: () => h.mutations,
-}));
-vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
-  getCommittedConnectivityStatus: () => 'online',
-  useCommittedConnectivityStatus: () => 'online',
-}));
-vi.mock('sonner-native', () => ({ toast: { success: h.success, error: h.error } }));
-vi.mock('expo-router', () => ({
-  usePreventRemove: (
-    enabled: boolean,
-    handler: (options: { data: { action: { type: string } }; repeat: () => void }) => void
-  ) => {
-    h.guard.enabled = enabled;
-    h.guard.handler = handler;
-  },
-  useRouter: () => ({ back: h.back, push: h.push, replace: h.replace }),
-}));
-vi.mock('@/lib/navigation/pop-once', () => ({ usePopOnce: () => h.back }));
-vi.mock('@/lib/trpc', () => ({
-  useTRPC: () => ({
-    agentProfiles: {
-      list: { pathFilter: () => ({ queryKey: ['agentProfiles', 'list'] }) },
-      listCombined: { pathFilter: () => ({ queryKey: ['agentProfiles', 'listCombined'] }) },
-    },
-  }),
-}));
-vi.mock('@/lib/profile-agent-navigation', () => ({
-  getProfilesPath: () => '/(app)/(tabs)/(3_profile)/profiles',
-  getProfileVariablesPath: (id: string, org?: string) =>
-    `/profiles/${id}/variables${org ? `?org=${org}` : ''}`,
-  getProfileCommandsPath: (id: string, org?: string) =>
-    `/profiles/${id}/commands${org ? `?org=${org}` : ''}`,
-  getProfileSlashCommandsPath: (id: string, org?: string) =>
-    `/profiles/${id}/slash-commands${org ? `?org=${org}` : ''}`,
-  getProfileMcpPath: (id: string, org?: string) => `/profiles/${id}/mcp${org ? `?org=${org}` : ''}`,
-  getProfileInstructionsPath: (id: string, org?: string) =>
-    `/profiles/${id}/instructions${org ? `?org=${org}` : ''}`,
-  getProfileSkillsPath: (id: string, org?: string) =>
-    `/profiles/${id}/skills${org ? `?org=${org}` : ''}`,
-  getProfileAgentsPath: (id: string, org?: string) =>
-    `/profiles/${id}/agents${org ? `?org=${org}` : ''}`,
-}));
-vi.mock('react-native', () => ({
-  Platform: { OS: 'android' },
-  useWindowDimensions: () => ({ width: 402, height: 874, fontScale: 1 }),
-  View: 'View',
-  ScrollView: 'ScrollView',
-}));
-vi.mock('react-native-safe-area-context', () => ({
-  useSafeAreaInsets: () => ({ top: 24, right: 0, bottom: 0, left: 0 }),
-}));
-vi.mock('@/lib/hooks/use-theme-colors', () => ({
-  useThemeColors: () => ({ destructiveForeground: '#FFFFFF' }),
-}));
-vi.mock('@/components/ui/dialog', () => ({
-  useConfirmDialog: () => ({ confirm: h.confirm, dialog: null }),
-}));
-vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
-vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
-vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'TabScreenScrollView' }));
-vi.mock('@/components/profiles/profile-repo-pins-section', () => ({
-  ProfileRepoPinsSection: 'ProfileRepoPinsSection',
-}));
-vi.mock('@/components/ui/accessible-status', () => ({ AccessibleStatus: 'AccessibleStatus' }));
-vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
-vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: 'ConfigureRow' }));
-vi.mock('@/components/ui/form-field', () => ({ FormField: 'FormField' }));
-vi.mock('@/components/ui/preference-row', () => ({ PreferenceRow: 'PreferenceRow' }));
-vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
-vi.mock('@/components/ui/text', () => ({ Text: 'Text', EYEBROW_LINE_HEIGHT_DP: 22 }));
-vi.mock('@/components/ui/icons', () => ({
-  Bot: 'Bot',
-  CornerDownLeft: 'CornerDownLeft',
-  Download: 'Download',
-  FileText: 'FileText',
-  KeyRound: 'KeyRound',
-  Server: 'Server',
-  Sparkles: 'Sparkles',
-  Star: 'Star',
-  Terminal: 'Terminal',
-  Trash2: 'Trash2',
-}));
 
 function discardRequest() {
   const request = h.confirm.mock.calls.at(-1)?.[0] as
@@ -163,12 +46,8 @@ function pressBack(handler = h.guard.handler) {
 
 describe('ProfileOverviewScreen unsaved metadata guard', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    resetProfileOverview();
     resetLeaveSettle();
-    h.repeatSawEnabled = [];
-    h.guard.enabled = false;
-    h.guard.handler = undefined;
-    resetOverviewState(h);
     h.query.data = testProfile();
     h.query.isPending = false;
   });

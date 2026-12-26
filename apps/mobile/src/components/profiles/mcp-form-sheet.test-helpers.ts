@@ -1,6 +1,23 @@
 import { createElement, useState } from 'react';
 
+import {
+  changeText,
+  findAll,
+  findField,
+  findOne,
+  pressSheetCancel,
+  pressSheetDone,
+} from '@/test/mounted-tree.test-helpers';
 import { act, type ReactTestInstance } from '@/test/renderer';
+
+export {
+  changeText,
+  findAll,
+  findField,
+  findOne,
+  pressSheetCancel as pressCancel,
+  pressSheetDone as pressDone,
+};
 
 /**
  * Shared harness for the MCP server sheet mounted tests. The `vi.mock` calls
@@ -32,14 +49,6 @@ export function McpFormFieldStub(props: {
   });
 }
 
-/** A host stub keeps the component's own props untyped; these suites call one handler each. */
-function voidHandler(value: unknown): () => void {
-  if (typeof value !== 'function') {
-    throw new TypeError('expected a handler prop');
-  }
-  return value as () => void;
-}
-
 /** The sheet's dismissal request answers whether it may close. */
 export function booleanHandler(value: unknown): () => boolean {
   if (typeof value !== 'function') {
@@ -56,50 +65,9 @@ function textHandler(value: unknown): (text: string) => void {
   return value as (text: string) => void;
 }
 
-export function findAll(root: ReactTestInstance, type: string): ReactTestInstance[] {
-  return root.findAll(node => typeof node.type === 'string' && node.type === type);
-}
-
-export function findOne(root: ReactTestInstance, type: string): ReactTestInstance {
-  const node = findAll(root, type)[0];
-  if (!node) {
-    throw new Error(`${type} was not rendered`);
-  }
-  return node;
-}
-
-function findField(root: ReactTestInstance, label: string): ReactTestInstance {
-  const field = findAll(root, 'FormField').find(node => node.props.label === label);
-  if (!field) {
-    throw new Error(`field ${label} was not rendered`);
-  }
-  return field;
-}
-
 /** The text the field's input shows: what the person reads on screen. */
 export function fieldText(root: ReactTestInstance, label: string): unknown {
   return findField(root, label).props.text;
-}
-
-export function changeText(root: ReactTestInstance, label: string, value: string): void {
-  const onChangeText = textHandler(findField(root, label).props.onChangeText);
-  act(() => {
-    onChangeText(value);
-  });
-}
-
-export function pressCancel(root: ReactTestInstance): void {
-  const onCancel = voidHandler(findOne(root, 'SheetHeader').props.onCancel);
-  act(() => {
-    onCancel();
-  });
-}
-
-export function pressDone(root: ReactTestInstance): void {
-  const onDone = voidHandler(findOne(root, 'SheetHeader').props.onDone);
-  act(() => {
-    onDone();
-  });
 }
 
 /** A field stub's inline error, read from the renderer's untyped props. */

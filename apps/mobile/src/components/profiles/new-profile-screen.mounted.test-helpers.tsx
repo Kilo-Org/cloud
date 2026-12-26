@@ -4,8 +4,16 @@ import { vi } from 'vitest';
 
 import '@/i18n';
 import { NewProfileScreen } from '@/components/profiles/new-profile-screen';
+import {
+  changeText,
+  findAll as sharedFindAll,
+  findField as sharedFindField,
+} from '@/test/mounted-tree.test-helpers';
 import { act, type ReactTestInstance } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
+
+export const findAll = sharedFindAll;
+export const findField = sharedFindField;
 
 const createMutate = vi.hoisted(() => vi.fn());
 const toastSuccess = vi.hoisted(() => vi.fn());
@@ -66,18 +74,6 @@ vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 // them above the export), so they are exported after the declaration instead.
 export { boundaryState, createMutate, routerReplace, toastError, toastSuccess };
 
-export function findAll(root: ReactTestInstance, type: string): ReactTestInstance[] {
-  return root.findAll(node => typeof node.type === 'string' && node.type === type);
-}
-
-export function findField(root: ReactTestInstance, label: string): ReactTestInstance {
-  const field = findAll(root, 'FormField').find(node => node.props.label === label);
-  if (!field) {
-    throw new Error(`field ${label} was not rendered`);
-  }
-  return field;
-}
-
 export function findOwnerControl(root: ReactTestInstance): ReactTestInstance {
   const control = findAll(root, 'SegmentedControl')[0];
   if (!control) {
@@ -87,11 +83,7 @@ export function findOwnerControl(root: ReactTestInstance): ReactTestInstance {
 }
 
 export function typeName(root: ReactTestInstance, name: string): void {
-  act(() => {
-    (findField(root, 'Profile name').props as { onChangeText: (v: string) => void }).onChangeText(
-      name
-    );
-  });
+  changeText(root, 'Profile name', name);
 }
 
 export async function mount() {

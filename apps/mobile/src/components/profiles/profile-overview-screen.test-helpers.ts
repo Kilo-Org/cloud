@@ -4,8 +4,18 @@ import { afterEach } from 'vitest';
 import * as z from 'zod';
 
 import { ProfileOverviewScreen } from '@/components/profiles/profile-overview-screen';
+import {
+  changeText,
+  confirmRequest,
+  findAll,
+  findField,
+  findOne,
+  type TestConfirmMock,
+} from '@/test/mounted-tree.test-helpers';
 import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
+
+export { changeText, findAll, findField, findOne, type TestConfirmMock };
 
 /**
  * Shared harness for the Profile Overview mounted tests. The `vi.mock` calls
@@ -30,11 +40,6 @@ export type TestProfileDetail = {
   agentCount: number;
   instructionCount: number;
 };
-
-type TestConfirmRequest = { onConfirm?: () => void };
-
-/** The mock surface `useConfirmDialog().confirm` exposes to the harness. */
-export type TestConfirmMock = { mock: { calls: unknown[][] } };
 
 export function testProfile(overrides: Partial<TestProfileDetail> = {}): TestProfileDetail {
   return {
@@ -75,18 +80,6 @@ export function resetOverviewState(state: {
   Object.assign(state.mutations.deleteProfile, { isPending: false });
 }
 
-export function findAll(root: ReactTestInstance, type: string): ReactTestInstance[] {
-  return root.findAll(node => typeof node.type === 'string' && node.type === type);
-}
-
-export function findOne(root: ReactTestInstance, type: string): ReactTestInstance {
-  const node = findAll(root, type)[0];
-  if (!node) {
-    throw new Error(`${type} was not rendered`);
-  }
-  return node;
-}
-
 /** A button element's props, as the screen composed them. */
 const ActionButtonSchema = z.object({
   props: z.object({
@@ -113,14 +106,6 @@ export function queryErrorProps(root: ReactTestInstance) {
   return QueryErrorPropsSchema.parse(findOne(root, 'QueryError').props);
 }
 
-export function findField(root: ReactTestInstance, label: string): ReactTestInstance {
-  const field = findAll(root, 'FormField').find(node => node.props.label === label);
-  if (!field) {
-    throw new Error(`field ${label} was not rendered`);
-  }
-  return field;
-}
-
 export function findRow(root: ReactTestInstance, title: string): ReactTestInstance {
   const row = findAll(root, 'ConfigureRow').find(node => node.props.title === title);
   if (!row) {
@@ -142,21 +127,6 @@ function pressButton(root: ReactTestInstance, index: number): void {
   act(() => {
     (button.props as { onPress: () => void }).onPress();
   });
-}
-
-export function changeText(root: ReactTestInstance, label: string, value: string): void {
-  act(() => {
-    (findField(root, label).props as { onChangeText: (v: string) => void }).onChangeText(value);
-  });
-}
-
-/** Fire the last confirm request the screen raised through the in-app dialog. */
-function confirmRequest(confirm: TestConfirmMock): void {
-  const request = confirm.mock.calls.at(-1)?.[0] as TestConfirmRequest | undefined;
-  if (!request?.onConfirm) {
-    throw new Error('the destructive confirm request was not registered');
-  }
-  request.onConfirm();
 }
 
 /**

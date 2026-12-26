@@ -18,6 +18,14 @@ const REGISTERED_HOSTNAME_PATTERN = /^[a-z0-9\u00A1-\uFFFF._-]+$/;
 const PORT_PATTERN = /^\d+$/;
 
 /**
+ * Lowercases hostname code points individually so Greek capital sigma maps like
+ * UTS #46 rather than JS's context-sensitive final sigma.
+ */
+function lowercaseHostname(hostname: string): string {
+  return Array.from(hostname, character => character.toLowerCase()).join('');
+}
+
+/**
  * Splits an authority's host and port, or reports null for a shape that does not
  * name a resolvable endpoint. An IPv6 host keeps its brackets; every other host
  * is lowercased and restricted to registered-name characters.
@@ -30,7 +38,7 @@ function parseAuthorityHost(hostPort: string): { hostname: string; port: string 
     if (close === -1) {
       return null;
     }
-    hostname = hostPort.slice(0, close + 1).toLowerCase();
+    hostname = lowercaseHostname(hostPort.slice(0, close + 1));
     const afterBracket = hostPort.slice(close + 1);
     if (afterBracket === '') {
       port = '';
@@ -44,7 +52,7 @@ function parseAuthorityHost(hostPort: string): { hostname: string; port: string 
     }
   } else {
     const colon = hostPort.indexOf(':');
-    hostname = (colon === -1 ? hostPort : hostPort.slice(0, colon)).toLowerCase();
+    hostname = lowercaseHostname(colon === -1 ? hostPort : hostPort.slice(0, colon));
     port = colon === -1 ? '' : hostPort.slice(colon + 1);
     if (port.includes(':') || !REGISTERED_HOSTNAME_PATTERN.test(hostname)) {
       return null;
@@ -98,6 +106,20 @@ export function parseHttpUrlAuthority(uri: string): HttpUrlAuthority | null {
     port = String(portNumber);
   }
   return { protocol, hostname: host.hostname, port, hasUserInfo: userInfoEnd !== -1 };
+}
+
+/**
+ * Display and match key for an `http(s)` URL's authority: lowercased hostname,
+ * plus `:port` only when the port is not the protocol default. Leading-zero
+ * ports are already canonicalized by {@link parseHttpUrlAuthority}, so `:0443`
+ * and `:443` key the same endpoint.
+ */
+export function formatHttpUrlHost(authority: HttpUrlAuthority): string {
+  const isDefaultPort =
+    authority.port === '' ||
+    (authority.protocol === 'http' && authority.port === '80') ||
+    (authority.protocol === 'https' && authority.port === '443');
+  return isDefaultPort ? authority.hostname : `${authority.hostname}:${authority.port}`;
 }
 
 /**

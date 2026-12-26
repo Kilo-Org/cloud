@@ -2,7 +2,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { GLANCEABLE_STALE_MS } from '@kilocode/app-shared/glanceable-agents-snapshot';
-import { sessionLiveActivityRelevance } from '@kilocode/notifications/schemas';
+import {
+  SESSION_CARD_QUIET_AFTER_MS,
+  sessionLiveActivityRelevance,
+} from '@kilocode/notifications/schemas';
 
 import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
 import {
@@ -1205,11 +1208,18 @@ describe('follow revision and card freshness', () => {
     expect(sessionCardStaleAfterSeconds({ statusKind: 'running' }, NOW)).toBe(
       SESSION_CARD_STALE_AFTER_SECONDS
     );
+    expect(
+      sessionCardStaleAfterSeconds({ statusKind: 'running', lastActivityAt: 'not a date' }, NOW)
+    ).toBe(SESSION_CARD_STALE_AFTER_SECONDS);
     // Just active: the card may not claim to be current past its quiet window.
     const active = { statusKind: 'running' as const, lastActivityAt: new Date(NOW).toISOString() };
-    expect(sessionCardStaleAfterSeconds(active, NOW)).toBeLessThanOrEqual(
-      SESSION_CARD_STALE_AFTER_SECONDS
-    );
+    expect(sessionCardStaleAfterSeconds(active, NOW)).toBe(SESSION_CARD_QUIET_AFTER_MS / 1000);
+    // Activity far enough ahead is capped by the shared stale window.
+    const future = {
+      statusKind: 'running' as const,
+      lastActivityAt: new Date(NOW + 60 * 60_000).toISOString(),
+    };
+    expect(sessionCardStaleAfterSeconds(future, NOW)).toBe(SESSION_CARD_STALE_AFTER_SECONDS);
     // Quiet long ago: it is stale now.
     expect(sessionCardStaleAfterSeconds(active, NOW + 60 * 60_000)).toBe(0);
   });

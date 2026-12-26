@@ -13,7 +13,9 @@ export async function run() {
   console.log('   This action cannot be undone and will nuke the production index from orbit.');
   console.log('');
 
-  await cliConfirm('Type "y" to confirm you want to proceed');
+  if (!(await cliConfirm('Type "y" to confirm you want to proceed'))) {
+    return;
+  }
 
   console.log('');
   console.log('🗑️  Deleting Milvus collection...');

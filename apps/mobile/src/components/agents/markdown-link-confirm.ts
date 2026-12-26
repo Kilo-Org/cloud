@@ -4,11 +4,35 @@ import { toast } from 'sonner-native';
 import { i18n } from '@/i18n';
 import { openExternalUrl } from '@/lib/external-link';
 import { getTrustedHostsHasLoaded, isTrustedHost, trustHost } from '@/lib/hooks/use-trusted-hosts';
+import { parseHttpUrlAuthority } from '@/lib/url-authority';
+import { canonicalizeHttpUrlHost } from '@/lib/url-host-canonical';
 
 type ParsedLink = {
-  url: URL;
+  href: string;
   host: string;
 };
+
+/**
+ * Rebuilds an HTTP(S) link with the canonical scheme, host, and port from the
+ * shared authority parser, preserving userinfo and the path, query, and
+ * fragment. The opened URL and its confirmed host therefore come from the same
+ * parsing, never from React Native's URL polyfill.
+ */
+function buildCanonicalHttpHref(href: string, scheme: string, host: string): string {
+  const schemeEnd = href.indexOf('://');
+  const remainder = href.slice(schemeEnd + 3);
+  const authorityEnd = remainder.search(/[/?#]/);
+  const authority = authorityEnd === -1 ? remainder : remainder.slice(0, authorityEnd);
+  const userInfoEnd = authority.lastIndexOf('@');
+  const userInfo = userInfoEnd === -1 ? '' : authority.slice(0, userInfoEnd + 1);
+  let suffix = authorityEnd === -1 ? '' : remainder.slice(authorityEnd);
+  if (suffix === '') {
+    suffix = '/';
+  } else if (!suffix.startsWith('/')) {
+    suffix = `/${suffix}`;
+  }
+  return `${scheme}://${userInfo}${host}${suffix}`;
+}
 
 /**
  * Parses an absolute link and normalizes its host for display. Rejects URLs
@@ -23,39 +47,46 @@ function parseLinkUrl(href: string): ParsedLink | null {
   }
   const scheme = (schemeMatch[1] ?? '').toLowerCase();
   const rest = href.slice(schemeMatch[0].length);
-  const isHttp = scheme === 'http' || scheme === 'https';
 
-  if (isHttp || rest.startsWith('//') || rest.startsWith('\\')) {
-    // HTTP(S) requires a well-formed "//" authority; a backslash anywhere in
-    // the scheme separator or before the first path/query/fragment delimiter
-    // is ambiguous between parsers.
-    if (isHttp && !rest.startsWith('//')) {
+  if (scheme === 'http' || scheme === 'https') {
+    // HTTP(S) requires a well-formed "//" authority; the shared authority
+    // parser rejects backslashes and malformed authorities. Canonicalize its
+    // host explicitly so IDNA, Unicode-dot, numeric-IPv4, and IPv6 spellings
+    // key the endpoint the browser reaches without trusting the URL polyfill.
+    const authority = parseHttpUrlAuthority(href);
+    if (authority === null) {
       return null;
     }
+    const host = canonicalizeHttpUrlHost(authority);
+    if (host === null) {
+      return null;
+    }
+    return { href: buildCanonicalHttpHref(href, authority.protocol, host), host };
+  }
+
+  if (rest.startsWith('//') || rest.startsWith('\\')) {
     const authorityStart = rest.startsWith('//') ? 2 : 0;
     const authority = /^[^/?#]*/.exec(rest.slice(authorityStart))?.[0] ?? '';
     if (authority.includes('\\')) {
-      return null;
-    }
-    if (isHttp && authority === '') {
       return null;
     }
   }
 
   try {
     const url = new URL(href);
-    const hostname = url.hostname.toLowerCase();
-    const port = url.port;
-    const isDefaultPort =
-      (url.protocol === 'http:' && (port === '' || port === '80')) ||
-      (url.protocol === 'https:' && (port === '' || port === '443'));
-    return {
-      url,
-      host: port !== '' && !isDefaultPort ? `${hostname}:${port}` : hostname,
-    };
+    return { href: url.href, host: formatParsedHost(url) };
   } catch {
     return null;
   }
+}
+
+/**
+ * Display and trust key for a parsed URL's canonical host: its lowercased
+ * hostname, plus ":port" only when the URL parser kept a non-default port.
+ */
+function formatParsedHost(url: URL): string {
+  const hostname = url.hostname.toLowerCase();
+  return url.port !== '' ? `${hostname}:${url.port}` : hostname;
 }
 
 /**
@@ -85,7 +116,7 @@ export function confirmAndOpenMarkdownLink(href: string, { label }: { label?: st
     return;
   }
   const { host } = parsed;
-  const canonicalHref = parsed.url.href;
+  const canonicalHref = parsed.href;
 
   // Never skip confirm before the trusted-host store has loaded: an untrusted
   // default must still show the Alert.
@@ -133,7 +164,7 @@ export function confirmAndOpenViewLink(href: string): void {
     return;
   }
   const { host } = parsed;
-  const canonicalHref = parsed.url.href;
+  const canonicalHref = parsed.href;
   if (viewLinkConfirmOpen) {
     return;
   }

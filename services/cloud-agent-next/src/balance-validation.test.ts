@@ -369,6 +369,61 @@ describe('balance-validation', () => {
       }
     );
 
+    it('routes array-audience control tokens to the cloud-agent-next balance endpoint', async () => {
+      const token = jwt.sign(
+        {
+          version: 3,
+          kiloUserId: 'user_123',
+          apiTokenPepper: 'current-pepper',
+          env: 'test',
+          aud: ['cloud-agent-next'],
+          tokenPurpose: 'human-api',
+          credentialExchange: false,
+        },
+        'test-secret',
+        { expiresIn: 60 }
+      );
+      fetchMock.mockResolvedValue(Response.json({ balance: 10, isDepleted: false }));
+
+      await expect(validateBalanceOnly(token, 'org_123', mockEnv)).resolves.toEqual({
+        success: true,
+      });
+      expect(fetchMock).toHaveBeenCalledWith(
+        'https://app.kilo.ai/api/cloud-agent-next/balance',
+        expect.objectContaining({ method: 'GET' })
+      );
+    });
+
+    it.each([
+      ['missing audience', {}],
+      ['empty audience array', { aud: [] }],
+      ['duplicate audience entries', { aud: ['cloud-agent-next', 'cloud-agent-next'] }],
+      ['non-control audience', { aud: ['kilo-api', 'kilo-gateway'] }],
+    ])('routes %s tokens to the profile balance endpoint', async (_label, audienceClaim) => {
+      const token = jwt.sign(
+        {
+          version: 3,
+          kiloUserId: 'user_123',
+          apiTokenPepper: 'current-pepper',
+          env: 'test',
+          tokenPurpose: 'human-api',
+          credentialExchange: false,
+          ...audienceClaim,
+        },
+        'test-secret',
+        { expiresIn: 60 }
+      );
+      fetchMock.mockResolvedValue(Response.json({ balance: 10, isDepleted: false }));
+
+      await expect(validateBalanceOnly(token, undefined, mockEnv)).resolves.toEqual({
+        success: true,
+      });
+      expect(fetchMock).toHaveBeenCalledWith(
+        'https://app.kilo.ai/api/profile/balance',
+        expect.objectContaining({ method: 'GET' })
+      );
+    });
+
     describe('balance validation', () => {
       it('returns 402 when balance is depleted', async () => {
         fetchMock.mockResolvedValue({

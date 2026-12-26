@@ -16,27 +16,16 @@ import {
   subscribeMarkdownImageLoadAllowed,
 } from './markdown-image-confirm';
 import { BlockedImageChip, UnconfirmedImageChip } from './markdown-image-chips';
-import { markdownImageFilename, resolveMarkdownImageSrc } from './markdown-image-src';
+import {
+  classifyMarkdownImageUri,
+  markdownImageFilename,
+  resolveMarkdownImageSrc,
+} from './markdown-image-src';
 import { getLinkAccessibilityActions } from './markdown-link';
 import {
   IMAGE_PREVIEW_FALLBACK_ASPECT_RATIO,
   resolveImagePreviewAspectRatio,
 } from './tool-card-attachments';
-
-type MarkdownImageKind = 'https' | 'http' | 'data' | null;
-
-function classifyUri(uri: string): MarkdownImageKind {
-  if (uri.startsWith('https://')) {
-    return 'https';
-  }
-  if (uri.startsWith('http://')) {
-    return 'http';
-  }
-  if (uri.startsWith('data:image/')) {
-    return 'data';
-  }
-  return null;
-}
 
 function FixedImageSlot({
   aspectRatio,
@@ -94,7 +83,7 @@ export function MarkdownImage({
     ? t('agentChat.filePart.viewImageWithAlt', { alt })
     : t('agentChat.filePart.viewImage');
 
-  const kind = classifyUri(uri);
+  const kind = classifyMarkdownImageUri(uri);
   // Only an HTTPS URI can ever auto-load, so a blocked http/data URI answers
   // from the kind alone. Parsing its URL in the snapshot would run on every
   // render of every inline data image, before the chip early-returns.

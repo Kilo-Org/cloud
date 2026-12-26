@@ -34,6 +34,7 @@ import {
 } from '@/lib/organizations/auto-model-change-log';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { buildOpenRouterSnapshot as buildSnapshot } from '@/tests/helpers/openrouter-snapshot.helper';
+import type { ScriptOutcome } from '@/scripts/lib/script-outcome';
 
 type Scenario = 'added' | 'removed' | 'mixed';
 
@@ -93,12 +94,12 @@ function parseScenario(raw: string | undefined): Scenario {
   throw new Error(`Unknown scenario "${raw}". Expected: added | removed | mixed.`);
 }
 
-export async function run(orgId?: string, scenarioArg?: string): Promise<void> {
+export async function run(orgId?: string, scenarioArg?: string): Promise<ScriptOutcome | void> {
   if (!orgId) {
     console.error(
       'Usage: pnpm script:run audit-logs simulate-auto-model-change <org_id> [added|removed|mixed]'
     );
-    process.exit(1);
+    return { exitCode: 1 };
   }
 
   const scenario = parseScenario(scenarioArg);
@@ -107,7 +108,7 @@ export async function run(orgId?: string, scenarioArg?: string): Promise<void> {
 
   if (!organization) {
     console.error(`Organization ${orgId} not found.`);
-    process.exit(1);
+    return { exitCode: 1 };
   }
 
   if (organization.plan !== 'enterprise') {
@@ -115,7 +116,7 @@ export async function run(orgId?: string, scenarioArg?: string): Promise<void> {
       `Organization ${orgId} is on plan "${organization.plan}", not "enterprise". ` +
         `Auto-change audit logs only fire for enterprise orgs. Change the plan and re-run.`
     );
-    process.exit(1);
+    return { exitCode: 1 };
   }
 
   const { slug: providerSlug, mode } = pickTargetProvider(organization.settings ?? {});
@@ -139,7 +140,7 @@ export async function run(orgId?: string, scenarioArg?: string): Promise<void> {
         `effective restrictions. Check settings.provider_allow_list / ` +
         `model_allow_list, then re-run.`
     );
-    process.exit(1);
+    return { exitCode: 1 };
   }
 
   const message = buildAutoChangeMessage(changes);

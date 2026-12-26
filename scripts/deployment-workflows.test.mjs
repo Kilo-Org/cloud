@@ -849,17 +849,15 @@ test('the deploy uses the coalesced 10-minute schedule and manual dispatch on ca
     assert.deepEqual(deployment.on.schedule, [{ cron: '3-59/10 * * * *' }]);
     assert.ok(Object.hasOwn(deployment.on, 'workflow_dispatch'));
     assert.equal(deployment.concurrency['cancel-in-progress'], false);
-    assert.equal(deployment.jobs['check-changes'].with.workflow_file, `deploy-${name}.yml`);
-    // One runner reservation per run: the admission guard lives on the job that
-    // does the candidate lookup, so no guard-only job reserves a runner first.
-    assert.equal(deployment.jobs['check-changes'].needs, undefined);
     assert.equal(
-      Object.hasOwn(deployment.jobs, 'admit'),
-      false,
-      `${name} must not reserve a runner to evaluate the guard`
+      deployment.concurrency.queue,
+      'max',
+      `${name} must keep waiting runs instead of replacing a pending one`
     );
+    assert.equal(deployment.jobs['check-changes'].with.workflow_file, `deploy-${name}.yml`);
+    assert.equal(deployment.jobs['check-changes'].needs, 'check-superseded');
     const admitted = (eventName, repository = 'Kilo-Org/cloud', vars = {}) =>
-      runInNewContext(deployment.jobs['check-changes'].if, {
+      runInNewContext(deployment.jobs['check-superseded'].if, {
         github: {
           repository,
           event_name: eventName,
@@ -883,8 +881,33 @@ test('the deploy uses the coalesced 10-minute schedule and manual dispatch on ca
         `${name} must skip a fork's ${eventName}`
       );
     }
-    // Every deploy job reaches the guarded job through `needs`, so a skipped
-    // admission skips the whole chain exactly as the separate job did.
+    const lookupAdmitted = (
+      eventName,
+      superseded = 'false',
+      { repository = 'Kilo-Org/cloud', vars = {}, cancelled = false } = {}
+    ) =>
+      runInNewContext(
+        deployment.jobs['check-changes'].if.replace(/needs\.([\w-]+)/g, 'needs["$1"]'),
+        {
+          github: { repository, event_name: eventName },
+          vars,
+          cancelled: () => cancelled,
+          needs: { 'check-superseded': { outputs: { superseded } } },
+        }
+      );
+    assert.equal(lookupAdmitted('schedule'), true);
+    assert.equal(lookupAdmitted('schedule', 'true'), false);
+    assert.equal(lookupAdmitted('schedule', ''), true, 'a failed lookup proceeds with the deploy');
+    assert.equal(lookupAdmitted('workflow_dispatch', 'false'), true);
+    assert.equal(
+      lookupAdmitted('workflow_dispatch', 'false', {
+        vars: { DEPLOY_RECONCILER_PAUSED: 'true' },
+      }),
+      true
+    );
+    assert.equal(lookupAdmitted('schedule', 'false', { repository: 'fork/cloud' }), false);
+    // The first job is the admission and supersession guard; every other job
+    // reaches the guarded candidate lookup through `needs`.
     const reachesCheckChanges = id => {
       const seen = new Set([id]);
       const pending = [deployment.jobs[id]];
@@ -902,16 +925,163 @@ test('the deploy uses the coalesced 10-minute schedule and manual dispatch on ca
       Object.entries(deployment.jobs)
         .filter(([, job]) => job.needs === undefined)
         .map(([id]) => id),
-      ['check-changes'],
-      `${name} must admit the trigger in the job that starts the candidate lookup`
+      ['check-superseded'],
+      `${name} must admit the trigger in the first guard job`
     );
-    for (const id of Object.keys(deployment.jobs).filter(id => id !== 'check-changes')) {
+    for (const id of Object.keys(deployment.jobs).filter(
+      id => !['check-changes', 'check-superseded'].includes(id)
+    )) {
       assert.ok(reachesCheckChanges(id), `${id} must run only after the guarded lookup`);
     }
     assert.doesNotMatch(
       JSON.stringify(deployment.jobs),
       /workflow_run\.head_sha/,
       `${name} must not deploy a SHA taken from the event payload`
+    );
+  }
+});
+
+test('production scheduled runs coalesce behind the deploy lock instead of deploying stale work', () => {
+  const jobs = production.jobs;
+  const guardId = 'check-superseded';
+  const guard = jobs[guardId];
+  assert.ok(guard, 'the supersession guard must exist');
+  assert.equal(guard.outputs.superseded, '${{ steps.lookup.outputs.superseded }}');
+  assert.deepEqual(guard.permissions, { contents: 'read', actions: 'read' });
+  const lookup = guard.steps.find(step => step.id === 'lookup');
+  assert.equal(lookup.env.GITHUB_TOKEN, '${{ github.token }}');
+  assert.equal(lookup.env.WORKFLOW_FILE, 'deploy-production.yml');
+  assert.match(lookup.run, /node scripts\/ci\/deploy-run-superseded\.mjs/);
+
+  const jobsBeforeGuard = [
+    'check-changes',
+    'decide-apps',
+    'db-gate',
+    'firewall-gate',
+    'vercel-cli',
+    'sync-vercel-env',
+    'stage-app',
+    'stage-ai-gateway',
+    'promote-app',
+    'promote-ai-gateway',
+    'detect-workers',
+    'deploy-github-app-relay',
+    'deploy-github-egress',
+    'deploy-workers',
+    'kilo-mcp-release',
+    'record-deployment',
+    'byoc-proxy-release',
+  ];
+
+  const evaluate = ({ eventName, vars = {}, superseded = false, outputs = {} }) => {
+    const pending = new Set(Object.keys(jobs));
+    const state = new Map();
+    while (pending.size > 0) {
+      let progressed = false;
+      for (const id of [...pending]) {
+        const job = jobs[id];
+        const needs = [job.needs ?? []].flat();
+        if (needs.some(dependency => !state.has(dependency))) continue;
+        pending.delete(id);
+        progressed = true;
+        const condition = String(job.if ?? 'success()')
+          .trim()
+          .replace(/^\$\{\{\s*|\s*\}\}$/g, '')
+          .replace(/needs\.([\w-]+)/g, 'needs["$1"]');
+        const hasStatus = /\b(?:always|cancelled|failure|success)\(/.test(condition);
+        const implicitSuccess = needs.every(
+          dependency => state.get(dependency).result === 'success'
+        );
+        const runs =
+          (hasStatus || implicitSuccess) &&
+          Boolean(
+            runInNewContext(condition, {
+              github: {
+                repository: 'Kilo-Org/cloud',
+                ref: 'refs/heads/main',
+                event_name: eventName,
+              },
+              vars,
+              cancelled: () => false,
+              needs: Object.fromEntries(
+                needs.map(dependency => [dependency, state.get(dependency)])
+              ),
+            })
+          );
+        if (!runs) {
+          state.set(id, { result: 'skipped', outputs: {} });
+        } else if (id === guardId) {
+          state.set(id, {
+            result: 'success',
+            outputs: { superseded: superseded ? 'true' : 'false' },
+          });
+        } else if (id === 'check-changes') {
+          state.set(id, { result: 'success', outputs });
+        } else if (id === 'decide-apps') {
+          state.set(id, { result: 'success', outputs: { app: 'true', ai_gateway: 'true' } });
+        } else {
+          state.set(id, { result: 'success', outputs: {} });
+        }
+      }
+      assert.ok(progressed, `unresolved job dependencies: ${[...pending].join(', ')}`);
+    }
+    return Object.fromEntries([...state].map(([id, value]) => [id, value.result]));
+  };
+
+  const vars = {
+    DEPLOY_RECONCILER_PAUSED: 'false',
+    ENV_SYNC_VERCEL_OIDC_POLICY_ID: 'policy',
+    BYOC_PROXY_RELEASE_ENABLED: 'true',
+  };
+  const deployOutputs = {
+    base_sha: 'a'.repeat(40),
+    target_sha: 'b'.repeat(40),
+    should_deploy: 'true',
+    github_app_relay_changed: 'true',
+    has_env_manifest: 'true',
+    github_egress_changed: 'true',
+  };
+  const running = results =>
+    Object.entries(results)
+      .filter(([, result]) => result === 'success')
+      .map(([id]) => id)
+      .sort();
+  const scheduled = running(
+    evaluate({ eventName: 'schedule', vars, superseded: false, outputs: deployOutputs })
+  );
+  const superseded = running(
+    evaluate({ eventName: 'schedule', vars, superseded: true, outputs: deployOutputs })
+  );
+  const paused = running(
+    evaluate({
+      eventName: 'schedule',
+      vars: { ...vars, DEPLOY_RECONCILER_PAUSED: 'true' },
+      superseded: false,
+      outputs: deployOutputs,
+    })
+  );
+  const dispatched = running(
+    evaluate({ eventName: 'workflow_dispatch', vars, superseded: false, outputs: deployOutputs })
+  );
+
+  const beforeGuard = [...jobsBeforeGuard].sort();
+  assert.deepEqual(
+    scheduled.filter(id => id !== guardId),
+    beforeGuard,
+    'a normal scheduled run runs exactly the jobs it ran before the guard'
+  );
+  assert.deepEqual(paused, [], 'a paused scheduled run runs nothing');
+  assert.deepEqual(
+    dispatched.filter(id => id !== guardId),
+    beforeGuard,
+    'a manual dispatch runs exactly the jobs it ran before the guard'
+  );
+  assert.deepEqual(superseded, [guardId], 'a superseded run runs only the guard job');
+  for (const id of jobsBeforeGuard) {
+    assert.equal(
+      superseded.includes(id),
+      false,
+      `${id} must not run after a newer waiting production deploy run supersedes this one`
     );
   }
 });

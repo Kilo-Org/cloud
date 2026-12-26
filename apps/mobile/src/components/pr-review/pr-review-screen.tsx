@@ -106,9 +106,7 @@ export function PrReviewScreen({ owner, repo, number }: PrReviewScreenProps) {
   useFocusEffect(
     useCallback(() => {
       const value = consumeMergePartialSuccess(queries.ref);
-      if (value) {
-        setPartialMergeReason(value.reason);
-      }
+      setPartialMergeReason(value?.reason ?? null);
     }, [queries.ref])
   );
 

@@ -274,6 +274,12 @@ describe('hosted list and search tenant scope', () => {
     await expect(
       caller.cliSessionsV2.list({ gitUrl: Array.from({ length: 101 }, () => 'https://a.test/b') })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.cliSessionsV2.search({ search_string: 'x', offset: 1.5 })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(caller.cliSessionsV2.list({ createdOnPlatform: '' })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
   });
 
   it('returns no rows for an empty search needle', async () => {

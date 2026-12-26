@@ -146,6 +146,7 @@ describe('resolveVoiceTranscriptDelta', () => {
       { base: 'hello ', transcript: 'world' },
       { base: 'hello\n', transcript: 'world' },
       { base: 'hello\t', transcript: 'world' },
+      { base: 'hello\r', transcript: 'world' },
       { base: 'hello', transcript: '  world again' },
       { base: 'hello', transcript: '' },
     ];
@@ -158,6 +159,11 @@ describe('resolveVoiceTranscriptDelta', () => {
 
   it('returns an empty delta when the merged draft no longer starts with the base', () => {
     expect(resolveVoiceTranscriptDelta('hello', 'different world')).toBe('');
+  });
+
+  it('treats carriage return as an existing separator when recovering the delta', () => {
+    expect(resolveVoiceTranscriptDelta('hello\r', 'hello\rworld')).toBe('world');
+    expect(resolveVoiceTranscriptDelta('hello', 'hello world')).toBe('world');
   });
 });
 
@@ -208,6 +214,20 @@ describe('resolveVoiceInsertion', () => {
 
     expect(result.draft).toBe('hello th world');
     expect(result.selection).toEqual({ start: 8, end: 8 });
+  });
+
+  it('treats space, newline, tab, and carriage return as existing separators around the caret', () => {
+    for (const whitespace of [' ', '\n', '\t', '\r']) {
+      const result = resolveVoiceInsertion({
+        baseDraft: `a${whitespace}${whitespace}b`,
+        baseSelection: { start: 2, end: 2 },
+        transcript: 'x',
+        maxLength: undefined,
+      });
+
+      expect(result.draft).toBe(`a${whitespace}x${whitespace}b`);
+      expect(result.selection).toEqual({ start: 3, end: 3 });
+    }
   });
 });
 

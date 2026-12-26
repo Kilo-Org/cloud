@@ -29,3 +29,5 @@ const rawOrganizationUuid = z.uuid();
 export const referencedInput = z.object({
   organizationId: rawOrganizationUuid.optional(), // reported
 });
+export const OrganizationIdsSchema = z.array(z.uuid()); // reported
+export const orgIdsSchema = z.array(z.string().uuid()); // reported

@@ -66,3 +66,5 @@ export const nonUuidOrganizationStrings = z.object({
 export const NonOrganizationSchema = z.uuid();
 export const OrganizationIdStringSchema = z.string();
 export const OrgIdTransformSchema = z.string().transform(value => value.trim());
+export const OrganizationIdsSchema = z.array(z.uuid().toLowerCase());
+export const orgIdsSchema = z.array(z.string().uuid().toLowerCase());

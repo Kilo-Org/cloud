@@ -8,7 +8,7 @@ const ORG_UUID_FIELD_NAMES = new Set([
   'targetOrganizationId',
 ]);
 const ORG_UUID_LIST_FIELD_NAMES = new Set(['organizationIds']);
-const ORG_SCHEMA_DECLARATION_NAME = /(?:organizationid|orgid)schema$/i;
+const ORG_SCHEMA_DECLARATION_NAME = /(?:organizationid|orgid)s?schema$/i;
 const LOWERCASE_METHODS = new Set(['toLowerCase', 'toLocaleLowerCase']);
 
 type VisitorKeys = Readonly<Record<string, readonly string[]>>;
@@ -108,7 +108,9 @@ function isZodImport(variable: Variable): boolean {
       return false;
     }
     const node = definition.node;
-    if (node.type === 'ImportNamespaceSpecifier') return true;
+    if (node.type === 'ImportNamespaceSpecifier' || node.type === 'ImportDefaultSpecifier') {
+      return true;
+    }
     if (node.type !== 'ImportSpecifier') return false;
     const imported = node.imported;
     const name = imported.type === 'Identifier' ? imported.name : imported.value;
@@ -543,6 +545,7 @@ export const requireLowercaseOrgUuidRule = defineRule({
         if (!ORG_SCHEMA_DECLARATION_NAME.test(node.id.name)) return;
         if (node.init === null) return;
         reportUnnormalized(node, node.init);
+        reportUnnormalizedArrayElement(node, node.init);
       },
       Property(node) {
         if (node.kind !== 'init') return;

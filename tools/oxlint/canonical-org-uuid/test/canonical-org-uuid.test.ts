@@ -68,7 +68,27 @@ test('reports every organization UUID schema without lowercase canonicalization'
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 14);
+  assert.equal(expected.length, 16);
+  assert.equal(exitCode, 1);
+});
+
+test('reports default-import Zod schemas without lowercase canonicalization', async () => {
+  const fixture = 'default-import-org-uuid.ts';
+  const source = readFileSync(path.join(fixtureDirectory, fixture), 'utf8');
+  const lines = source.split('\n');
+  const expected = lines.flatMap((line, index) =>
+    line.endsWith('// reported') ? [index + 1] : []
+  );
+  const { exitCode, stdout } = await runOxlint(fixture);
+  const report = JSON.parse(stdout) as OxlintOutput;
+
+  assert.deepEqual(
+    report.diagnostics
+      .map(diagnostic => source.slice(0, diagnostic.labels[0]?.span.offset).split('\n').length)
+      .sort((left, right) => left - right),
+    expected
+  );
+  assert.equal(expected.length, 2);
   assert.equal(exitCode, 1);
 });
 

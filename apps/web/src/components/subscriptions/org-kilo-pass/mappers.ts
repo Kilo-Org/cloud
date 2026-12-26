@@ -1,4 +1,8 @@
 import type { inferRouterOutputs } from '@trpc/server';
+import {
+  classifyKiloPassOrgProcessingCondition,
+  type KiloPassOrgConditionKind,
+} from '@kilocode/app-shared/commerce';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import type { RootRouter } from '@/routers/root-router';
 import type {
@@ -15,43 +19,35 @@ type ProcessingCondition =
 type CurrentAllocationResult =
   RouterOutputs['organizations']['kiloPass']['detail']['currentAllocations'][number];
 
+const CONDITION_COPY: Record<KiloPassOrgConditionKind, { title: string; description: string }> = {
+  manual: {
+    title: 'Pass processing needs attention',
+    description: 'Kilo is reviewing the next Credit period. Current Credits are unaffected.',
+  },
+  overallocated: {
+    title: 'Pass assignments exceed available passes',
+    description: 'Update the next pass assignments before the next Credit period can begin.',
+  },
+  blocked: {
+    title: 'Pass processing is blocked',
+    description: 'Review the next pass assignments before the next Credit period can begin.',
+  },
+  failed: {
+    title: 'Credit processing is delayed',
+    description: 'Kilo is retrying automatically. No action is needed right now.',
+  },
+  payment_review: {
+    title: 'Payment needs attention',
+    description: 'Complete the payment step to activate Kilo Pass for Organizations.',
+  },
+};
+
 export function toCondition(condition: ProcessingCondition): OrgKiloPassCondition | undefined {
-  if (condition === 'manual') {
-    return {
-      kind: 'manual',
-      title: 'Pass processing needs attention',
-      description: 'Kilo is reviewing the next Credit period. Current Credits are unaffected.',
-    };
+  const kind = classifyKiloPassOrgProcessingCondition(condition);
+  if (kind == null) {
+    return undefined;
   }
-  if (condition === 'overallocated') {
-    return {
-      kind: 'overallocated',
-      title: 'Pass assignments exceed available passes',
-      description: 'Update the next pass assignments before the next Credit period can begin.',
-    };
-  }
-  if (condition === 'blocked') {
-    return {
-      kind: 'blocked',
-      title: 'Pass processing is blocked',
-      description: 'Review the next pass assignments before the next Credit period can begin.',
-    };
-  }
-  if (condition === 'failed') {
-    return {
-      kind: 'failed',
-      title: 'Credit processing is delayed',
-      description: 'Kilo is retrying automatically. No action is needed right now.',
-    };
-  }
-  if (condition === 'suspended_for_review') {
-    return {
-      kind: 'payment_review',
-      title: 'Payment needs attention',
-      description: 'Complete the payment step to activate Kilo Pass for Organizations.',
-    };
-  }
-  return undefined;
+  return { kind, ...CONDITION_COPY[kind] };
 }
 
 /**

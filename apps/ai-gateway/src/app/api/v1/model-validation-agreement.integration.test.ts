@@ -77,6 +77,7 @@ const catalogModels = [makeModel(allowedModel), makeModel(deniedModel)];
 function validateRequest(modelId: string) {
   return new NextRequest('http://localhost:3000/api/openrouter/models/validate', {
     method: 'POST',
+    headers: currentHeaders,
     body: JSON.stringify({ modelId }),
   });
 }
@@ -87,7 +88,9 @@ async function validate(modelId: string) {
 }
 
 async function catalogModelIds(): Promise<string[]> {
-  const response = await catalog(new NextRequest('http://localhost:3000/api/openrouter/models'));
+  const response = await catalog(
+    new NextRequest('http://localhost:3000/api/openrouter/models', { headers: currentHeaders })
+  );
   expect(response.status).toBe(200);
   const body = (await response.json()) as { data: { id: string }[] };
   return body.data.map(model => model.id);

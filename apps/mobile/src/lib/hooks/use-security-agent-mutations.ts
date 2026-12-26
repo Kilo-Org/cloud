@@ -18,7 +18,9 @@ import {
   type SecurityAgentConfigPatch,
 } from '@/lib/security-agent';
 import {
+  createSecuritySyncWriteAbortedError,
   isSecuritySyncInProgress,
+  isSecuritySyncWriteAborted,
   isSecurityTrialRefusal,
   mapSecuritySyncOperationError,
   securityConfigMutationMessage,
@@ -313,12 +315,20 @@ export function useTriggerSecuritySync(scope: string) {
       // own operationKey: a stored row keeps its key, so the wire never POSTs
       // a fresh in-memory key over a crash row. The row carries the scope so
       // the dashboard shows only its own rows.
-      const operationKey = await writeReconcileFirst({
+      const written = await writeReconcileFirst({
         operationKey: vars.operationKey ?? getKey(fingerprint),
         fingerprint,
         scope,
         input: vars,
       });
+      if (!written.ok) {
+        // A fenced write is stale work: abort without claiming the pending
+        // syncs were unreadable, while a genuine read failure reports it.
+        throw written.reason === 'stale'
+          ? createSecuritySyncWriteAbortedError()
+          : new Error(i18n.t('securityAgent.mutations.couldNotReadPendingSyncs'));
+      }
+      const operationKey = written.operationKey;
       try {
         const result = isPersonalSecurityScope(scope)
           ? await trpcClient.securityAgent.triggerSync.mutate({ ...vars, operationKey })
@@ -342,10 +352,11 @@ export function useTriggerSecuritySync(scope: string) {
       }
     },
     onError: error => {
-      // The in-progress conflict is the sync already running, not a failed
-      // action: the dashboard shows it as progress, so an error toast would
-      // contradict the control the reader is looking at.
-      if (isSecuritySyncInProgress(error)) {
+      // A stale write was superseded by an auth/store transition, so it has no
+      // failure to announce. The in-progress conflict is the sync already
+      // running, not a failed action: the dashboard shows it as progress, so
+      // an error toast would contradict the control the reader is looking at.
+      if (isSecuritySyncWriteAborted(error) || isSecuritySyncInProgress(error)) {
         return;
       }
       // The mapped error already carries this reader's copy; only the trial

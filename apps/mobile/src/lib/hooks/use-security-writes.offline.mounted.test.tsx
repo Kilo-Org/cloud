@@ -27,7 +27,9 @@ const transport = vi.hoisted(() =>
 );
 const announceError = vi.hoisted(() => vi.fn());
 const outbox = vi.hoisted(() => ({
-  writeReconcileFirst: vi.fn((row: { operationKey: string }) => Promise.resolve(row.operationKey)),
+  writeReconcileFirst: vi.fn((row: { operationKey: string }) =>
+    Promise.resolve({ ok: true as const, operationKey: row.operationKey })
+  ),
   remove: vi.fn(() => Promise.resolve()),
   whenLoaded: vi.fn(() => Promise.resolve(true)),
 }));

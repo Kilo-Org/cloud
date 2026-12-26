@@ -1,6 +1,8 @@
 /* eslint-disable require-await, @typescript-eslint/require-await -- the fake deps settle immediately; the callbacks exist only to be asserted */
+/* eslint-disable max-lines -- the cleanup, key-preservation, environment, and auth-fencing suites share one prepare fixture */
 import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
+import { i18n } from '@/i18n';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import {
@@ -69,7 +71,13 @@ type CleanupSpies = {
   rotateKey: Mock<() => void>;
   getStoredOperationKey: Mock<(fingerprint: string) => string | null>;
   writeSafeRetry: Mock<
-    (row: { operationKey: string; fingerprint: string; input: unknown }) => Promise<void>
+    (row: {
+      operationKey: string;
+      fingerprint: string;
+      input: unknown;
+    }) => Promise<
+      { ok: true; operationKey: string } | { ok: false; reason: 'stale' | 'unreadable' }
+    >
   >;
   removeOutboxRow: Mock<(fingerprint: string) => Promise<boolean>>;
   whenLoaded: Mock<() => Promise<boolean>>;
@@ -81,7 +89,12 @@ function createDeps(): PrepareAgentSessionDeps & CleanupSpies {
     getKey: vi.fn(() => 'operation-key-1'),
     rotateKey: vi.fn(),
     getStoredOperationKey: vi.fn(() => null),
-    writeSafeRetry: vi.fn(async () => undefined),
+    writeSafeRetry: vi.fn(
+      async (row: { operationKey: string; fingerprint: string; input: unknown }) => ({
+        ok: true as const,
+        operationKey: row.operationKey,
+      })
+    ),
     removeOutboxRow: vi.fn(async () => true),
     whenLoaded: vi.fn(async () => true),
     invalidate: vi.fn(async () => undefined),
@@ -160,6 +173,22 @@ describe('prepareAgentSession post-create cleanup', () => {
       message: "Couldn't clone this session. Try again.",
     });
     expect(deps.rotateKey).toHaveBeenCalledOnce();
+  });
+});
+
+describe('prepareAgentSession safe-retry key preservation', () => {
+  it('sends the operationKey the outbox preserved instead of the fresh key', async () => {
+    const deps = createDeps();
+    deps.getKey.mockReturnValue('fresh-key');
+    deps.writeSafeRetry.mockResolvedValue({ ok: true, operationKey: 'stored-key' });
+
+    await expect(prepareAgentSession(INTENT, deps)).resolves.toEqual({
+      ok: true,
+      sessionId: SESSION_ID,
+    });
+    expect(prepareSessionMutate).toHaveBeenCalledWith(
+      expect.objectContaining({ operationKey: 'stored-key' })
+    );
   });
 });
 
@@ -257,9 +286,32 @@ describe('prepareAgentSession auth fencing', () => {
     const deps = createDeps();
     deps.writeSafeRetry.mockImplementation(async () => {
       setSignOutActive(true);
+      return { ok: false, reason: 'stale' };
     });
 
     await expect(prepareAgentSession(INTENT, deps)).resolves.toEqual(ABORTED);
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+  });
+
+  it('aborts silently when the safe-retry write was skipped as stale', async () => {
+    const deps = createDeps();
+    deps.writeSafeRetry.mockResolvedValue({ ok: false, reason: 'stale' });
+
+    await expect(prepareAgentSession(INTENT, deps)).resolves.toEqual(ABORTED);
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+  });
+
+  it('reports the unreadable outbox when the safe-retry write read fails', async () => {
+    const deps = createDeps();
+    deps.writeSafeRetry.mockResolvedValue({ ok: false, reason: 'unreadable' });
+
+    await expect(prepareAgentSession(INTENT, deps)).resolves.toEqual({
+      ok: false,
+      reason: 'outbox-unreadable',
+      retryable: false,
+      message: i18n.t('agentChat.newSession.couldNotReadPendingSessions'),
+      trialRefusal: false,
+    });
     expect(prepareSessionMutate).not.toHaveBeenCalled();
   });
 

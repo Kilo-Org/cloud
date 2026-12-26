@@ -15,6 +15,7 @@ import { formatGitUrlProject } from '@kilocode/app-shared/git-url-project';
 
 import { detectRepositoryPlatform } from '@/components/agents/new-session-repository-state';
 import { type ParsedActionRepository } from '@/lib/app-actions/app-action-contract';
+import { type SafeRetryWriteResult } from '@/lib/app-actions/prepare-agent-session';
 import { i18n } from '@/i18n';
 import { readStoredValue } from '@/lib/auth/secure-store-value';
 import {
@@ -63,11 +64,15 @@ export type StartAgentOutbox = {
    */
   whenLoaded: () => Promise<boolean>;
   getStoredOperationKey: (fingerprint: string) => string | null;
+  /**
+   * Persists the safe-retry row and resolves the `operationKey` the row owns
+   * (the stored key when one already exists), so the request sends that key.
+   */
   writeSafeRetry: (row: {
     operationKey: string;
     fingerprint: string;
     input: unknown;
-  }) => Promise<void>;
+  }) => Promise<SafeRetryWriteResult>;
   removeOutboxRow: (fingerprint: string) => Promise<boolean>;
 };
 
@@ -215,9 +220,13 @@ export function createOutbox(userId: string): StartAgentOutbox {
     getStoredOperationKey(fingerprint: string): string | null {
       return storedKeyFor(rows, fingerprint);
     },
-    async writeSafeRetry(row): Promise<void> {
+    async writeSafeRetry(row): Promise<SafeRetryWriteResult> {
+      if (rows === null) {
+        return { ok: false, reason: 'unreadable' };
+      }
       const operationKey = storedKeyFor(rows, row.fingerprint) ?? row.operationKey;
       await writeOutboxRow(userId, { ...row, operationKey, taxonomy: 'safe-retry' });
+      return { ok: true, operationKey };
     },
     removeOutboxRow(fingerprint: string): Promise<boolean> {
       return removeStoredOutboxRow(userId, fingerprint);

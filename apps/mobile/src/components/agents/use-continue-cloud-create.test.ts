@@ -24,7 +24,10 @@ const operationKeyMock = vi.hoisted(() => ({
 
 const outboxMock = vi.hoisted(() => ({
   getStoredOperationKey: vi.fn((_fingerprint: string): string | null => null),
-  writeSafeRetry: vi.fn(async (): Promise<void> => undefined),
+  writeSafeRetry: vi.fn(async (row: { operationKey: string }) => ({
+    ok: true as const,
+    operationKey: row.operationKey,
+  })),
   remove: vi.fn(async (): Promise<void> => undefined),
   whenLoaded: vi.fn(async (): Promise<boolean> => true),
 }));
@@ -189,7 +192,10 @@ beforeEach(() => {
   invalidateAgentSessionQueries.mockResolvedValue(undefined);
   operationKeyMock.getKey.mockReturnValue('op-key-1');
   outboxMock.getStoredOperationKey.mockReturnValue(null);
-  outboxMock.writeSafeRetry.mockResolvedValue(undefined);
+  outboxMock.writeSafeRetry.mockImplementation(async (row: { operationKey: string }) => ({
+    ok: true as const,
+    operationKey: row.operationKey,
+  }));
   outboxMock.remove.mockResolvedValue(undefined);
   outboxMock.whenLoaded.mockResolvedValue(true);
 });

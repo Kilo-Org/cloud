@@ -42,11 +42,17 @@ export {
   ManualAnalysisStartCommandSchema,
   ManualAnalysisStartRequestSchema,
   ManualAnalysisStartSuccessResponseSchema,
+  SecurityReviewOwnerSchema,
+  isOrgSecurityOwner,
+  isUserSecurityOwner,
+  toSecurityAgentCommandOwner,
 } from './security-auto-analysis-contracts';
 export type {
   ManualAnalysisStartCommand,
   ManualAnalysisStartRequest,
   ManualAnalysisStartSuccessResponse,
+  SecurityReviewOwner,
+  SecurityReviewOwnerInput,
 } from './security-auto-analysis-contracts';
 export {
   SUBMIT_TRIAGE_TOOL,

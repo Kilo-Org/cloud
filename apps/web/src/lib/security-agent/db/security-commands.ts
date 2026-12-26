@@ -4,20 +4,10 @@ import {
   getSecurityAgentCommandsForOwner,
   listActiveSecurityAgentCommandsForOwner,
   markSecurityAgentCommandQueueAdmissionFailed,
-  type SecurityAgentCommandOwner,
 } from '@kilocode/db';
 import type { SecurityAgentCommand } from '@kilocode/db/schema';
+import { toSecurityAgentCommandOwner } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import type { SecurityReviewOwner } from '../core/types';
-
-function toCommandOwner(owner: SecurityReviewOwner): SecurityAgentCommandOwner {
-  if ('organizationId' in owner && owner.organizationId) {
-    return { type: 'org', id: owner.organizationId };
-  }
-  if ('userId' in owner && owner.userId) {
-    return { type: 'user', id: owner.userId };
-  }
-  throw new Error('Invalid Security Agent owner');
-}
 
 function toIsoString(value: string | null): string | null {
   return value ? new Date(value).toISOString() : null;
@@ -47,7 +37,11 @@ export async function getSecurityAgentCommandStatus(
   owner: SecurityReviewOwner,
   commandId: string
 ): Promise<SecurityAgentCommandStatusResponse | null> {
-  const command = await getSecurityAgentCommandForOwner(db, toCommandOwner(owner), commandId);
+  const command = await getSecurityAgentCommandForOwner(
+    db,
+    toSecurityAgentCommandOwner(owner),
+    commandId
+  );
   return command ? serializeSecurityAgentCommand(command) : null;
 }
 
@@ -55,14 +49,21 @@ export async function getSecurityAgentCommandStatuses(
   owner: SecurityReviewOwner,
   commandIds: string[]
 ): Promise<SecurityAgentCommandStatusResponse[]> {
-  const commands = await getSecurityAgentCommandsForOwner(db, toCommandOwner(owner), commandIds);
+  const commands = await getSecurityAgentCommandsForOwner(
+    db,
+    toSecurityAgentCommandOwner(owner),
+    commandIds
+  );
   return commands.map(serializeSecurityAgentCommand);
 }
 
 export async function listActiveSecurityAgentCommands(
   owner: SecurityReviewOwner
 ): Promise<SecurityAgentCommandStatusResponse[]> {
-  const commands = await listActiveSecurityAgentCommandsForOwner(db, toCommandOwner(owner));
+  const commands = await listActiveSecurityAgentCommandsForOwner(
+    db,
+    toSecurityAgentCommandOwner(owner)
+  );
   return commands.map(serializeSecurityAgentCommand);
 }
 

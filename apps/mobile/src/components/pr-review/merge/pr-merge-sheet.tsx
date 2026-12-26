@@ -35,7 +35,7 @@ import { usePrMergeDraft } from '@/components/pr-review/merge/use-pr-merge-draft
 import { usePrMergeSubmit } from '@/components/pr-review/merge/use-pr-merge-submit';
 import { providerPrNounKey } from '@/components/pr-review/pr-review-provider-noun';
 import { defaultCommitTitle } from '@/lib/pr-review/merge/merge-commit-defaults';
-import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
+import { providerPrMergeRepoSettings, type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
 
 // flexGrow makes the ScrollView's content container at least the viewport
 // tall, so a short arm's spacer can push its footer to the sheet's bottom.
@@ -122,22 +122,14 @@ export function PrMergeSheet(props: PrMergeSheetProps) {
   } = props;
   const { t } = useTranslation();
   // Labels resolve through module i18n; rebuild so an open sheet follows language changes.
-  const providerMethodOptions = prRef
-    ? mergeMethodOptionsFor({
-        ...repoSettings,
-        allowMergeCommit: true,
-        allowSquashMerge: prRef.platform === 'gitlab',
-        allowRebaseMerge: false,
-        allowAutoMerge: prRef.platform === 'gitlab',
-      })
-    : null;
-  const methodOptions = providerMethodOptions ?? mergeMethodOptionsFor(repoSettings);
+  const effectiveRepoSettings: PrOverviewRepoSettings = prRef
+    ? { ...repoSettings, ...providerPrMergeRepoSettings(prRef.platform) }
+    : repoSettings;
+  const methodOptions = mergeMethodOptionsFor(effectiveRepoSettings);
   const gate = mergeGateFor({ prRef, mergeState, mode, autoMergeCapability });
   const fallbackMethod: AllowedMergeMethod =
     methodOptions.find(o => o.value === initialMethod)?.value ??
-    (providerMethodOptions
-      ? (providerMethodOptions[0]?.value ?? defaultMergeMethodOptionFor(repoSettings))
-      : defaultMergeMethodOptionFor(repoSettings));
+    defaultMergeMethodOptionFor(effectiveRepoSettings);
   const showDeleteBranchToggle = prRef ? true : !isCrossRepo;
   const [deleteBranch, setDeleteBranch] = useState<boolean>(repoSettings.deleteBranchOnMerge);
   const titleInputRef = useRef<TextInput>(null);

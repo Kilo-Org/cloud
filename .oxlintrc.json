@@ -507,10 +507,10 @@
       }
     },
     {
-      // Outbound fetch responses in the git-token-service must be read through
-      // bounded stream helpers so a large or slow upstream body cannot buffer
-      // unbounded bytes.
-      "files": ["services/git-token-service/src/**/*.ts"],
+      // Outbound fetch and service-binding responses in covered services must be
+      // read through bounded stream helpers so a large or slow upstream body
+      // cannot buffer unbounded bytes.
+      "files": ["services/git-token-service/src/**/*.ts", "services/uts/src/**/*.ts"],
       "excludeFiles": [
         "**/*.test.ts",
         "**/*.test.tsx",

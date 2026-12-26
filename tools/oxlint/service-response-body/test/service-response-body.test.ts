@@ -44,7 +44,7 @@ const runOxlint = (fixture: string) => {
   return promise;
 };
 
-test('reports every unbounded body read on a fetch response', async () => {
+test('reports unbounded body reads on outbound responses', async () => {
   const fixture = 'invalid.ts';
   const source = readFileSync(path.join(fixtureDirectory, fixture), 'utf8');
   const lines = source.split('\n');
@@ -67,11 +67,11 @@ test('reports every unbounded body read on a fetch response', async () => {
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 22);
+  assert.equal(expected.length, 30);
   assert.equal(exitCode, 1);
 });
 
-test('accepts bounded reads, cancellation, static constructors, and non-fetch objects', async () => {
+test('accepts bounded reads and non-response objects', async () => {
   const { exitCode, stdout } = await runOxlint('valid.ts');
   const report = JSON.parse(stdout) as OxlintOutput;
 

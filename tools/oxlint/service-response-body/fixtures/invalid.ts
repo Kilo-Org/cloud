@@ -1,3 +1,12 @@
+import { fetchWithTimeout } from '@kilocode/worker-utils';
+import { postWeb } from '../../../../services/uts/src/web-internal';
+
+declare const binding: { fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> };
+
+declare const env: {
+  API: { fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> };
+};
+
 export async function directFetchReads(url: string): Promise<unknown> {
   const response = await fetch(url);
   await response.json(); // reported
@@ -79,4 +88,59 @@ declare const fallbackResponse: Response;
 
 export async function defaultValuedThenParameter(url: string): Promise<unknown> {
   return fetch(url).then((response = fallbackResponse) => response.json()); // reported
+}
+
+export async function fetchWithTimeoutRead(url: string): Promise<unknown> {
+  const response = await fetchWithTimeout(fetch, url, {}, 1_000);
+  return response.json(); // reported
+}
+
+export async function serviceBindingFetchReads(url: string): Promise<unknown> {
+  const bound = await binding.fetch(url);
+  await bound.text(); // reported
+  const envBound = await env.API.fetch(url);
+  return envBound.bytes(); // reported
+}
+
+async function fetchFromBinding(url: string): Promise<Response> {
+  return binding.fetch(url);
+}
+
+export async function helperReturnedBindingResponse(url: string): Promise<unknown> {
+  const response = await fetchFromBinding(url);
+  return response.arrayBuffer(); // reported
+}
+
+export async function postWebResponseRead(): Promise<unknown> {
+  const posted = await postWeb(binding);
+  if (posted.status !== 'sent') return null;
+  const response = posted.response;
+  return response.json(); // reported
+}
+
+export async function postWebDirectResponseRead(): Promise<unknown> {
+  const posted = await postWeb(binding);
+  return posted.status === 'sent' ? posted.response.text() : null; // reported
+}
+
+async function requestWorkGrantLikeWeb(): Promise<Response | null> {
+  const posted = await postWeb(binding);
+  if (posted.status !== 'sent') return null;
+  return posted.response;
+}
+
+export async function helperReturnedPostWebResponse(): Promise<unknown> {
+  const response = await requestWorkGrantLikeWeb();
+  if (response === null) return null;
+  return response.formData(); // reported
+}
+
+async function fetchTimeoutHelper(url: string): Promise<Response> {
+  const response = await fetchWithTimeout(fetch, url, {}, 1_000);
+  return response;
+}
+
+export async function helperReturnedFetchWithTimeout(url: string): Promise<unknown> {
+  const response = await fetchTimeoutHelper(url);
+  return response.blob(); // reported
 }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
 import { type TrialRefusalAction } from '@/lib/trial-refusal';
 
 /**
@@ -8,7 +9,7 @@ import { type TrialRefusalAction } from '@/lib/trial-refusal';
  * deadline (`CONTROL_PLANE_DEADLINE_MS`), so the watchdog fires only when the
  * transport deadline has also run out or a slow response is still hanging.
  */
-export const MANUAL_REVIEW_START_DEADLINE_MS = 15_000;
+export const MANUAL_REVIEW_START_DEADLINE_MS = CONTROL_PLANE_DEADLINE_MS;
 
 /**
  * A settled failure of the watched start: the localized copy the screen

@@ -515,18 +515,23 @@ export class SandboxTerminals {
     }
   }
 
-  /** SIGHUP to the shell's session, then SIGKILL after a grace period. */
+  /** SIGHUP to the shell's session, then SIGKILL after a grace period from that delivery. */
   private kill(state: TerminalState): void {
     if (state.exit !== null || state.closing) return;
     state.closing = true;
-    this.signal(state, 'SIGHUP');
-    state.killTimer = setTimeout(
-      () => this.signal(state, 'SIGKILL'),
-      this.options.killGraceMs ?? 2_000
-    );
+    // The hang-up can be deferred while `setsid` creates the shell session. The grace period
+    // starts once the hang-up has actually been sent, so the escalation timer can never fire
+    // before the shell was hung up.
+    this.signal(state, 'SIGHUP', () => {
+      if (state.exit !== null || state.killTimer !== null) return;
+      state.killTimer = setTimeout(() => {
+        state.killTimer = null;
+        if (state.exit === null) this.signal(state, 'SIGKILL');
+      }, this.options.killGraceMs ?? 2_000);
+    });
   }
 
-  private signal(state: TerminalState, signal: NodeJS.Signals): void {
+  private signal(state: TerminalState, signal: NodeJS.Signals, onSent?: () => void): void {
     if (state.signalRetryTimer !== null) {
       clearTimeout(state.signalRetryTimer);
       state.signalRetryTimer = null;
@@ -537,6 +542,7 @@ export class SandboxTerminals {
       state.signalAttempts = 0;
       state.signalDeadline = 0;
       this.signalSession(session, signal);
+      onSent?.();
       return;
     }
     if (state.usesSetsid && HAS_PROC && signal !== 'SIGKILL') {
@@ -556,13 +562,14 @@ export class SandboxTerminals {
         const delay = Math.min(SESSION_DISCOVERY_POLL_MS, state.signalDeadline - now);
         state.signalRetryTimer = setTimeout(() => {
           state.signalRetryTimer = null;
-          if (state.closing && state.exit === null) this.signal(state, signal);
+          if (state.closing && state.exit === null) this.signal(state, signal, onSent);
         }, delay);
         state.signalRetryTimer.unref?.();
         return;
       }
     }
     this.signalChild(state, signal);
+    onSent?.();
   }
 
   /**

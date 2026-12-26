@@ -11,6 +11,7 @@ type FunctionState = {
   readonly queryPredicate: boolean;
   readonly envelopeAware: boolean;
   readonly eligibleNamedPredicate: boolean;
+  readonly checksTrpcClientError: boolean;
 };
 
 const PREDICATE_NAME = /^(?:is|has|should|can|must|are|was|were)[A-Z]/;
@@ -360,6 +361,99 @@ function isShapedDataRead(node: ESTree.MemberExpression): boolean {
   return isErrorExpression(shapeMember.object as ESTree.Expression);
 }
 
+function isReflectGetCall(node: ESTree.CallExpression): boolean {
+  const callee = unwrap(node.callee as ESTree.Expression);
+  return (
+    callee.type === 'MemberExpression' &&
+    callee.object.type === 'Identifier' &&
+    callee.object.name === 'Reflect' &&
+    memberPropertyName(callee) === 'get'
+  );
+}
+
+function reflectGetTarget(node: ESTree.CallExpression): ESTree.Expression | null {
+  if (!isReflectGetCall(node)) {
+    return null;
+  }
+  const [target] = node.arguments;
+  if (target === undefined || target.type === 'SpreadElement') {
+    return null;
+  }
+  return unwrap(target);
+}
+
+function reflectGetPropertyName(node: ESTree.CallExpression): string | null {
+  if (!isReflectGetCall(node)) {
+    return null;
+  }
+  const property = node.arguments[1];
+  if (property === undefined || property.type !== 'Literal') {
+    return null;
+  }
+  return typeof property.value === 'string' ? property.value : null;
+}
+
+function isReflectGetErrorDataRead(sourceCode: SourceCode, node: ESTree.CallExpression): boolean {
+  if (reflectGetPropertyName(node) !== 'data') {
+    return false;
+  }
+  const target = reflectGetTarget(node);
+  if (target === null || !isErrorExpression(target)) {
+    return false;
+  }
+  return !isSafeParseResult(sourceCode, target);
+}
+
+function isShapeValueExpression(
+  sourceCode: SourceCode,
+  expression: ESTree.Expression,
+  visitedVariables = new Set<Variable>()
+): boolean {
+  const target = unwrap(expression);
+  if (target.type === 'MemberExpression' && memberPropertyName(target) === 'shape') {
+    return true;
+  }
+  if (target.type === 'CallExpression') {
+    return reflectGetPropertyName(target) === 'shape';
+  }
+  if (target.type !== 'Identifier') {
+    return false;
+  }
+  const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
+  if (variable === null || visitedVariables.has(variable)) {
+    return false;
+  }
+  const declarator = variableDeclarator(variable);
+  if (declarator === null || declarator.init === null || !isStableVariable(variable, declarator)) {
+    return false;
+  }
+  visitedVariables.add(variable);
+  return isShapeValueExpression(sourceCode, declarator.init, visitedVariables);
+}
+
+function isShapedReflectDataRead(sourceCode: SourceCode, node: ESTree.CallExpression): boolean {
+  if (reflectGetPropertyName(node) !== 'data') {
+    return false;
+  }
+  const target = reflectGetTarget(node);
+  return target !== null && isShapeValueExpression(sourceCode, target);
+}
+
+function isTrpcClientErrorNameCheck(node: ESTree.BinaryExpression): boolean {
+  if (node.operator !== '===' && node.operator !== '!==') {
+    return false;
+  }
+  const left = unwrap(node.left as ESTree.Expression);
+  const right = unwrap(node.right as ESTree.Expression);
+  const isNameComparison = (member: ESTree.Expression, literal: ESTree.Expression): boolean =>
+    member.type === 'MemberExpression' &&
+    memberPropertyName(member) === 'name' &&
+    isErrorExpression(member.object as ESTree.Expression) &&
+    literal.type === 'Literal' &&
+    literal.value === 'TRPCClientError';
+  return isNameComparison(left, right) || isNameComparison(right, left);
+}
+
 function isTrpcClientErrorInstanceof(node: ESTree.BinaryExpression): boolean {
   if (node.operator !== 'instanceof') {
     return false;
@@ -455,27 +549,25 @@ function hasTrpcClientErrorReturnGuard(node: PredicateFunction): boolean {
   return isTrpcClientErrorType(returnType.typeAnnotation?.typeAnnotation);
 }
 
-function analyzeFunction(node: PredicateFunction): FunctionState {
+function analyzeFunction(node: PredicateFunction, sourceCode: SourceCode): FunctionState {
   const namedPredicate = isNamedPredicate(node);
   const queryPredicate = isQueryPredicateCallback(node);
-  if (!namedPredicate && !queryPredicate) {
-    return {
-      namedPredicate: false,
-      queryPredicate: false,
-      envelopeAware: false,
-      eligibleNamedPredicate: false,
-    };
-  }
   let envelopeAware = false;
   let checksTrpcClientError = false;
   walkNode(node, current => {
     if (current.type === 'CallExpression' && isEnvelopeHelperCall(current)) {
       envelopeAware = true;
     }
+    if (current.type === 'CallExpression' && isShapedReflectDataRead(sourceCode, current)) {
+      envelopeAware = true;
+    }
     if (current.type === 'MemberExpression' && isShapedDataRead(current)) {
       envelopeAware = true;
     }
     if (current.type === 'BinaryExpression' && isTrpcClientErrorInstanceof(current)) {
+      checksTrpcClientError = true;
+    }
+    if (current.type === 'BinaryExpression' && isTrpcClientErrorNameCheck(current)) {
       checksTrpcClientError = true;
     }
     if (current.type === 'CallExpression' && isTrpcClientErrorGuardCall(current)) {
@@ -490,7 +582,21 @@ function analyzeFunction(node: PredicateFunction): FunctionState {
     queryPredicate,
     envelopeAware,
     eligibleNamedPredicate,
+    checksTrpcClientError,
   };
+}
+
+function functionState(
+  states: WeakMap<PredicateFunction, FunctionState>,
+  node: PredicateFunction,
+  sourceCode: SourceCode
+): FunctionState {
+  let state = states.get(node);
+  if (state === undefined) {
+    state = analyzeFunction(node, sourceCode);
+    states.set(node, state);
+  }
+  return state;
 }
 
 /**
@@ -530,12 +636,31 @@ export const requireEnvelopeHelperRule = defineRule({
         if (fn === null) {
           return;
         }
-        let state = states.get(fn);
-        if (state === undefined) {
-          state = analyzeFunction(fn);
-          states.set(fn, state);
-        }
+        const state = functionState(states, fn, context.sourceCode);
         if ((!state.namedPredicate && !state.queryPredicate) || state.envelopeAware) {
+          return;
+        }
+        if (state.namedPredicate && !state.queryPredicate && !state.eligibleNamedPredicate) {
+          return;
+        }
+        context.report({
+          node,
+          messageId: 'requireEnvelopeHelper',
+        });
+      },
+      CallExpression(node) {
+        if (!isReflectGetErrorDataRead(context.sourceCode, node)) {
+          return;
+        }
+        const fn = enclosingFunction(node);
+        if (fn === null) {
+          return;
+        }
+        const state = functionState(states, fn, context.sourceCode);
+        if (
+          state.envelopeAware ||
+          (!state.namedPredicate && !state.queryPredicate && !state.checksTrpcClientError)
+        ) {
           return;
         }
         if (state.namedPredicate && !state.queryPredicate && !state.eligibleNamedPredicate) {

@@ -78,6 +78,42 @@ const errorHandlers = {
   },
 };
 
+function isReflectEnvelopeAware(error: unknown): boolean {
+  if (!(error instanceof TRPCClientError)) return false;
+  const data = Reflect.get(error, 'data');
+  if (typeof data === 'object' && data !== null && 'code' in data && data.code === 'CONFLICT') {
+    return true;
+  }
+  const shape = Reflect.get(error, 'shape');
+  if (typeof shape === 'object' && shape !== null) {
+    const shapeData = Reflect.get(shape, 'data');
+    if (
+      typeof shapeData === 'object' &&
+      shapeData !== null &&
+      'code' in shapeData &&
+      shapeData.code === 'CONFLICT'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function trpcErrorCodeHelper(error: Error): string | undefined {
+  if (error.name !== 'TRPCClientError') return undefined;
+  return getQueryErrorCode(error);
+}
+
+function isReflectSafeParseError(error: unknown): boolean {
+  if (!(error instanceof TRPCClientError)) return false;
+  const parsedError = schema.safeParse({});
+  return Reflect.get(parsedError, 'data') !== undefined;
+}
+
+function readPlainErrorData(error: { data?: { code?: string } }): string | undefined {
+  return Reflect.get(error, 'data')?.code;
+}
+
 const parsedError = schema.safeParse({});
 const safeParseCode = parsedError.data?.code;
 const nonErrorCode = record.data.code;
@@ -85,6 +121,9 @@ const shapedRead = query.state.error?.shape?.data?.code;
 
 export {
   errorHandlers,
+  isReflectEnvelopeAware,
+  readPlainErrorData,
+  trpcErrorCodeHelper,
   isAccessError,
   isAliasedError,
   isEnvelopeAwareError,

@@ -766,11 +766,28 @@ describe('redactSensitive', () => {
         '[email]#3': 2,
       }
     );
-    const many: Record<string, number> = {};
-    for (let i = 0; i < 4000; i += 1) many[`user${i}@example.com`] = i;
-    const started = performance.now();
-    const redacted = redactSensitiveDeep(many);
-    expect(performance.now() - started).toBeLessThan(200);
+    const makeColliding = (count: number) => {
+      const many: Record<string, number> = {};
+      for (let i = 0; i < count; i += 1) many[`user${i}@example.com`] = i;
+      return many;
+    };
+    const measure = (count: number) => {
+      let best = Number.POSITIVE_INFINITY;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const started = performance.now();
+        redactSensitiveDeep(makeColliding(count));
+        best = Math.min(best, performance.now() - started);
+      }
+      return best;
+    };
+    measure(1000);
+    const baseline = measure(1000);
+    const scaled = measure(4000);
+    // Linear work grows with input size; quadratic collision resolution grows ~16x for a 4x input.
+    // Compare scaling instead of a machine-dependent absolute budget, and keep a generous cap.
+    expect(scaled).toBeLessThan(baseline * 8 + 25);
+    expect(scaled).toBeLessThan(2_000);
+    const redacted = redactSensitiveDeep(makeColliding(4000));
     if (typeof redacted !== 'object' || redacted === null) throw new Error('expected an object');
     expect(Object.keys(redacted)).toHaveLength(4000);
     expect(redacted).toMatchObject({ '[email]': 0, '[email]#4000': 3999 });

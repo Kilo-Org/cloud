@@ -4,7 +4,9 @@ import { setAudioModeAsync } from 'expo-audio';
 import * as SecureStore from 'expo-secure-store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { writeOrganizationSelection } from '@/lib/organization-selection-storage';
 import { ProtectedDataUnavailableError } from '@/lib/protected-data';
+import { ORGANIZATION_PERSONAL_STORAGE_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
 import {
   gatewayVoiceInputNative,
@@ -29,15 +31,11 @@ vi.mock('expo-secure-store', () => ({
   setItemAsync: vi.fn(async (): Promise<void> => undefined),
   deleteItemAsync: vi.fn(async (): Promise<void> => undefined),
 }));
-const storedModel = vi.hoisted(() => ({
-  current: null as { id: string; name: string } | null,
-}));
+const storedModel = vi.hoisted(() => ({ current: null as { id: string; name: string } | null }));
 const writeTranscriptionModel = vi.hoisted(() =>
   vi.fn<(model: { id: string; name: string } | null) => void>()
 );
-const modelLoad = vi.hoisted(() => ({
-  whenLoaded: vi.fn(async (): Promise<void> => undefined),
-}));
+const modelLoad = vi.hoisted(() => ({ whenLoaded: vi.fn(async (): Promise<void> => undefined) }));
 vi.mock('./gateway-transcription-preference', () => ({
   readGatewayTranscriptionModel: vi.fn(() => storedModel.current),
   writeGatewayTranscriptionModel: writeTranscriptionModel,
@@ -50,9 +48,7 @@ vi.mock('@/lib/hooks/use-transcription-models', () => ({
   fetchTranscriptionModels: transcriptionModels.fetchTranscriptionModels,
   useTranscriptionModels: vi.fn(),
 }));
-const gatewayAuth = vi.hoisted(() => ({
-  gatewayAccessToken: vi.fn<() => Promise<string>>(),
-}));
+const gatewayAuth = vi.hoisted(() => ({ gatewayAccessToken: vi.fn<() => Promise<string>>() }));
 vi.mock('@/lib/auth/uts-api', () => ({
   gatewayAccessToken: gatewayAuth.gatewayAccessToken,
 }));
@@ -67,13 +63,7 @@ const HIGH_QUALITY = vi.hoisted(() => ({
   numberOfChannels: 2,
   bitRate: 128_000,
   android: { outputFormat: 'mpeg4', audioEncoder: 'aac' },
-  ios: {
-    outputFormat: 'aac ',
-    audioQuality: 127,
-    linearPCMBitDepth: 16,
-    linearPCMIsBigEndian: false,
-    linearPCMIsFloat: false,
-  },
+  ios: { outputFormat: 'aac ', audioQuality: 127, linearPCMBitDepth: 16 },
   web: { mimeType: 'audio/webm', bitsPerSecond: 128_000 },
 }));
 
@@ -93,24 +83,19 @@ vi.mock('expo-audio', () => {
     stopped = false;
     released = false;
     preparedWith: unknown = null;
-
     constructor(options: Record<string, unknown>) {
       recorderBox.calls.push(options);
       recorderBox.instances.push(this);
     }
-
     async prepareToRecordAsync(options?: Record<string, unknown>): Promise<void> {
       this.preparedWith = options ?? null;
     }
-
     record(): void {
       this.uri = 'file:///recordings/recording.m4a';
     }
-
     async stop(): Promise<void> {
       this.stopped = true;
     }
-
     release(): void {
       this.released = true;
     }
@@ -138,12 +123,7 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
   const promise = new Promise<void>(resolve => {
     storedResolve = resolve;
   });
-  return {
-    promise,
-    resolve: () => {
-      storedResolve?.();
-    },
-  };
+  return { promise, resolve: () => storedResolve?.() };
 }
 
 describe('gatewayVoiceInputNative recorder construction', () => {
@@ -229,31 +209,55 @@ describe('resolveGatewayTranscriptionModelId', () => {
     writeTranscriptionModel.mockReset();
     modelLoad.whenLoaded.mockReset();
     modelLoad.whenLoaded.mockImplementation(async () => undefined);
+    vi.mocked(SecureStore.getItemAsync).mockReset();
     vi.mocked(SecureStore.getItemAsync).mockResolvedValue(null);
   });
 
   it('returns the stored model without reading the catalogue', async () => {
     storedModel.current = { id: 'stored-model', name: 'Stored Model' };
 
-    await expect(resolveGatewayTranscriptionModelId()).resolves.toEqual({
-      id: 'stored-model',
-      name: 'Stored Model',
-    });
+    await expect(resolveGatewayTranscriptionModelId()).resolves.toEqual(storedModel.current);
     expect(transcriptionModels.fetchTranscriptionModels).not.toHaveBeenCalled();
     expect(writeTranscriptionModel).not.toHaveBeenCalled();
   });
 
-  it('scopes the catalogue read to the stored organization', async () => {
+  it('scopes the catalogue read to the stored organization and treats the legacy Personal marker as personal', async () => {
+    const orgModel = { id: 'org-model', name: 'Org Model' };
     vi.mocked(SecureStore.getItemAsync).mockResolvedValueOnce('org-42');
-    transcriptionModels.fetchTranscriptionModels.mockResolvedValue([
-      { id: 'org-model', name: 'Org Model' },
-    ]);
-
-    await expect(resolveGatewayTranscriptionModelId()).resolves.toEqual({
-      id: 'org-model',
-      name: 'Org Model',
-    });
+    transcriptionModels.fetchTranscriptionModels.mockResolvedValue([orgModel]);
+    await expect(resolveGatewayTranscriptionModelId()).resolves.toEqual(orgModel);
     expect(transcriptionModels.fetchTranscriptionModels).toHaveBeenCalledWith('org-42');
+
+    const personalModel = { id: 'personal-model', name: 'Personal Model' };
+    vi.mocked(SecureStore.getItemAsync).mockImplementation(async key =>
+      key === ORGANIZATION_PERSONAL_STORAGE_KEY ? 'personal' : null
+    );
+    transcriptionModels.fetchTranscriptionModels.mockResolvedValue([personalModel]);
+    await expect(resolveGatewayTranscriptionModelId()).resolves.toEqual(personalModel);
+    expect(transcriptionModels.fetchTranscriptionModels).toHaveBeenCalledWith(undefined);
+  });
+
+  it('waits for a queued organization switch before scoping the catalogue read', async () => {
+    const stored = new Map<string, string>([[ORGANIZATION_STORAGE_KEY, 'org-previous']]);
+    vi.mocked(SecureStore.getItemAsync).mockImplementation(async key => stored.get(key) ?? null);
+    const writeGate = deferred();
+    vi.mocked(SecureStore.setItemAsync).mockImplementationOnce(async (key, value) => {
+      await writeGate.promise;
+      stored.set(key, value);
+    });
+    const currentModel = { id: 'current-model', name: 'Current Model' };
+    transcriptionModels.fetchTranscriptionModels.mockResolvedValue([currentModel]);
+
+    const pendingWrite = writeOrganizationSelection('org-current', () => true);
+    const pendingResolve = resolveGatewayTranscriptionModelId();
+    await Promise.resolve();
+    expect(transcriptionModels.fetchTranscriptionModels).not.toHaveBeenCalled();
+
+    writeGate.resolve();
+    await pendingWrite;
+
+    await expect(pendingResolve).resolves.toEqual(currentModel);
+    expect(transcriptionModels.fetchTranscriptionModels).toHaveBeenCalledWith('org-current');
   });
 
   it('falls back to the first catalogue entry and persists it when none is stored', async () => {
@@ -270,14 +274,6 @@ describe('resolveGatewayTranscriptionModelId', () => {
       id: 'first-model',
       name: 'First Model',
     });
-  });
-
-  it('does not overwrite an existing stored model', async () => {
-    storedModel.current = { id: 'stored-model', name: 'Stored Model' };
-
-    await resolveGatewayTranscriptionModelId();
-
-    expect(writeTranscriptionModel).not.toHaveBeenCalled();
   });
 
   it('awaits the stored-model read before falling back, so a cold start cannot overwrite an existing choice', async () => {
@@ -300,16 +296,10 @@ describe('resolveGatewayTranscriptionModelId', () => {
     expect(writeTranscriptionModel).not.toHaveBeenCalled();
   });
 
-  it('reads an empty catalogue as no model and writes nothing', async () => {
-    transcriptionModels.fetchTranscriptionModels.mockResolvedValue([]);
-
+  it('reads an empty or unreachable catalogue as no model and writes nothing', async () => {
+    transcriptionModels.fetchTranscriptionModels.mockResolvedValueOnce([]);
     await expect(resolveGatewayTranscriptionModelId()).resolves.toBeNull();
-    expect(writeTranscriptionModel).not.toHaveBeenCalled();
-  });
-
-  it('reads an unreachable catalogue as no model and writes nothing', async () => {
-    transcriptionModels.fetchTranscriptionModels.mockRejectedValue(new Error('offline'));
-
+    transcriptionModels.fetchTranscriptionModels.mockRejectedValueOnce(new Error('offline'));
     await expect(resolveGatewayTranscriptionModelId()).resolves.toBeNull();
     expect(writeTranscriptionModel).not.toHaveBeenCalled();
   });
@@ -332,15 +322,14 @@ describe('gatewayVoiceInputNative auth token', () => {
     gatewayAuth.gatewayAccessToken.mockRejectedValueOnce(new ProtectedDataUnavailableError());
     let started = false;
     const events: { event: string; payload: unknown }[] = [];
+    const record = (event: string) => (payload: unknown) => {
+      events.push({ event, payload });
+    };
     const offStart = gatewayVoiceInputNative.addListener('start', () => {
       started = true;
     });
-    const offError = gatewayVoiceInputNative.addListener('error', payload => {
-      events.push({ event: 'error', payload });
-    });
-    const offEnd = gatewayVoiceInputNative.addListener('end', payload => {
-      events.push({ event: 'end', payload });
-    });
+    const offError = gatewayVoiceInputNative.addListener('error', record('error'));
+    const offEnd = gatewayVoiceInputNative.addListener('end', record('end'));
 
     try {
       gatewayVoiceInputNative.start(START_OPTIONS);

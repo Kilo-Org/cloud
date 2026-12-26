@@ -73,7 +73,7 @@ type InstallStateUserMismatch = {
 type UnusableInstallState = { status: 'unusable' };
 
 export type InstallStatePreflightResult =
-  | { status: 'valid' }
+  | { status: 'valid'; ownerType: 'org' | 'user'; ownerId: string }
   | InstallStateUserMismatch
   | UnusableInstallState;
 
@@ -121,7 +121,11 @@ export async function checkInstallState(
       organizationId: state.ownerType === 'org' ? state.ownerId : null,
     };
   }
-  return { status: 'valid' };
+  return {
+    status: 'valid',
+    ownerType: state.ownerType === 'org' ? 'org' : 'user',
+    ownerId: state.ownerId,
+  };
 }
 
 export async function consumeInstallState(

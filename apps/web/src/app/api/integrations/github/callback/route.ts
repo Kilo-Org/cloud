@@ -18,6 +18,8 @@ import {
   buildBrowserSsoContext,
   buildInteractiveOrganizationSsoContext,
   oauthCallbackRedirectPath,
+  signedOrganizationScopeMismatchResponse,
+  type SignedOrganizationScopeCredential,
 } from '@/lib/integrations/oauth/common';
 import { platform_integrations, type GitHubInstallState } from '@kilocode/db/schema';
 import { Octokit } from '@octokit/rest';
@@ -60,6 +62,7 @@ import { isOrganizationMember } from '@kilocode/worker-utils/account-access';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import {
+  checkInstallState,
   consumeInstallState,
   type InstallStateRejectionReason,
 } from '@/lib/integrations/github/install-state';
@@ -113,7 +116,8 @@ function htmlPage(title: string, message: string, status = 200): Response {
 async function handleGitHubBotLinkCallback(
   request: NextRequest,
   user: { id: string },
-  ssoContext: InteractiveOrganizationSsoContext
+  ssoContext: InteractiveOrganizationSsoContext,
+  credential: SignedOrganizationScopeCredential | undefined
 ) {
   const searchParams = request.nextUrl.searchParams;
   const code = searchParams.get('code');
@@ -146,6 +150,14 @@ async function handleGitHubBotLinkCallback(
 
   if (!integration) {
     return htmlPage('Link Failed', 'No matching GitHub integration was found.', 404);
+  }
+
+  if (credential) {
+    const scopeMismatch = signedOrganizationScopeMismatchResponse(
+      credential,
+      integration.owned_by_organization_id ?? undefined
+    );
+    if (scopeMismatch) return scopeMismatch;
   }
 
   if (integration.owned_by_organization_id) {
@@ -259,6 +271,7 @@ export async function GET(request: NextRequest) {
     const flow = rawState ? await verifyAppShellFlowToken(request, rawState) : null;
     let user;
     let ssoContext: InteractiveOrganizationSsoContext;
+    let credential: SignedOrganizationScopeCredential | undefined;
     if (flow) {
       const lookup = await loadAppShellUser(flow, { cookieHeader: request.headers.get('cookie') });
       if (lookup.status === 'restricted') {
@@ -276,11 +289,30 @@ export async function GET(request: NextRequest) {
       }
       user = auth.user;
       ssoContext = buildInteractiveOrganizationSsoContext(auth);
+      credential = auth;
     }
 
     // 3. Atomically consume a database-backed install state before attempting
     // bot-link parsing. Database tokens are opaque and unambiguous once found.
     if (rawState) {
+      // A tenant-bound credential is checked against the non-consuming state
+      // owner before consumption so a mismatch cannot burn the one-time state.
+      if (
+        !flow &&
+        credential &&
+        (credential.signedOrganizationId !== undefined ||
+          credential.utsSignedOrganizationId !== undefined ||
+          credential.utsPersonalScopeOnly === true)
+      ) {
+        const preflight = await checkInstallState(rawState, user.id);
+        if (preflight.status === 'valid') {
+          const scopeMismatch = signedOrganizationScopeMismatchResponse(
+            credential,
+            preflight.ownerType === 'org' ? preflight.ownerId : undefined
+          );
+          if (scopeMismatch) return scopeMismatch;
+        }
+      }
       const result = flow
         ? await consumeInstallState(rawState, user.id, 'shell')
         : await consumeInstallState(rawState, user.id);
@@ -291,7 +323,8 @@ export async function GET(request: NextRequest) {
           ssoContext,
           result.state,
           installationId,
-          setupAction
+          setupAction,
+          credential
         );
       }
       if (flow || (result.status === 'unusable' && result.reason === 'shell_required')) {
@@ -320,7 +353,7 @@ export async function GET(request: NextRequest) {
       // base64url (no dots).
       const botLinkState = await verifyGitHubBotLinkState(rawState);
       if (botLinkState) {
-        return await handleGitHubBotLinkCallback(request, user, ssoContext);
+        return await handleGitHubBotLinkCallback(request, user, ssoContext, credential);
       }
     }
 
@@ -377,12 +410,21 @@ async function handleNewInstallFlow(
   ssoContext: InteractiveOrganizationSsoContext,
   installRow: GitHubInstallState,
   installationId: string,
-  setupAction: string | null
+  setupAction: string | null,
+  credential: SignedOrganizationScopeCredential | undefined
 ): Promise<Response> {
   const ownerType = installRow.owner_type as Owner['type'];
   const ownerId = installRow.owner_id;
   const owner: Owner = { type: ownerType, id: ownerId };
   const returnTo = installRow.return_to;
+
+  if (credential) {
+    const scopeMismatch = signedOrganizationScopeMismatchResponse(
+      credential,
+      owner.type === 'org' ? owner.id : undefined
+    );
+    if (scopeMismatch) return scopeMismatch;
+  }
 
   return handleCoreInstallFlow({
     request,

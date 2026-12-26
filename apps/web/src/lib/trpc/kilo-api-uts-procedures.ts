@@ -106,6 +106,7 @@ function invokePolicy(info: ControlPlaneRequestInfo | undefined): KiloApiUtsPoli
     call?.getRawInput === undefined ||
     isGuardedMcpTarget(call.path) ||
     isDenylistedPath(call.path) ||
+    procedureMeta(call.path)?.mcpExcluded === true ||
     !Object.hasOwn(procedures, call.path)
   ) {
     return undefined;

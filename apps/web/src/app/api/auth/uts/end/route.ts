@@ -57,22 +57,8 @@ import {
   signOutEndedSession,
 } from '@/lib/auth/uts-sign-out-everywhere';
 import { SIGN_OUT_CLEAR_SITE_DATA } from '@/lib/auth/sign-out-scope';
+import * as utsEndContract from '@/lib/auth/uts-end-contract';
 
-const requestSchema = z.discriminatedUnion('action', [
-  z.strictObject({
-    action: z.literal('prepare'),
-    revokeAllBrowsers: z.boolean(),
-    /** The account the page rendered, when it knows it: a newer sign-in is refused, not ended. */
-    expectedUserId: z.string().min(1).max(255).optional(),
-    /**
-     * Finish only the sign-out this browser's authority still owes (`pendingBrowserEnd`). A page
-     * left open after another tab finished it and signed in again must not end the newer session,
-     * so a browser that owes none answers `nothing_pending` and nothing is stored or ended.
-     */
-    pendingEndOnly: z.literal(true).optional(),
-  }),
-  z.strictObject({ action: z.literal('commit'), receipt: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }),
-]);
 const scopeSchema = z.enum(['end', 'end_all']);
 
 const RECEIPT_LIFETIME_SECONDS = 120;
@@ -136,7 +122,7 @@ export async function POST(request: Request): Promise<Response> {
     }
     throw error;
   }
-  const body = requestSchema.safeParse(rawBody);
+  const body = utsEndContract.utsEndRequestSchema.safeParse(rawBody);
   if (!body.success)
     return browserSessionResponse({ status: 400, json: { status: 'invalid_request' } });
 
@@ -148,7 +134,7 @@ export async function POST(request: Request): Promise<Response> {
   const ended = (setCookies: readonly string[] = expiryCookies) => {
     const response = browserSessionResponse({
       status: 200,
-      json: { status: 'ended' },
+      json: { status: 'ended' } satisfies utsEndContract.UtsEndEndedResponse,
       setCookies: [...setCookies, ...expiredDbscCookies(cookieHeader)],
     });
     response.headers.set('Clear-Site-Data', SIGN_OUT_CLEAR_SITE_DATA);
@@ -174,7 +160,7 @@ export async function POST(request: Request): Promise<Response> {
   const nothingPending = () =>
     browserSessionResponse({
       status: 409,
-      json: { status: 'nothing_pending' },
+      json: { status: 'nothing_pending' } satisfies utsEndContract.UtsEndNothingPendingResponse,
       setCookies: expiryCookies,
     });
   const pendingEndOnly = body.data.action === 'prepare' && body.data.pendingEndOnly === true;
@@ -382,7 +368,7 @@ export async function POST(request: Request): Promise<Response> {
       if (!stored) return refused();
       return browserSessionResponse({
         status: 200,
-        json: { status: 'prepared', receipt },
+        json: { status: 'prepared', receipt } satisfies utsEndContract.UtsEndPreparedResponse,
         setCookies: expiryCookies,
       });
     }

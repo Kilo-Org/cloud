@@ -24,6 +24,11 @@ import { resolvePaidCreditPolicy } from './paidCreditPolicy';
 import { getPaidCreditTerms } from './paidCreditPolicy.server';
 import { recordRefundDebtRepayment } from '@kilocode/db/credit-refund-repayments';
 import { adminAuditErrorCode } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import {
+  isPromoRedemptionErrorCode,
+  PROMO_REDEMPTION_ERROR_CODES,
+  type PromoRedemptionErrorCode,
+} from '@kilocode/web-shared/lib/promo-redemption-error-codes';
 
 export type CreditEntity = { user: User; organization: Organization | null };
 
@@ -165,7 +170,7 @@ function cachePromoCapExhausted(promoCreditCategory: string, cap: number): void 
 
 type SelfServiceRedemptionResult = CustomResult<
   { message: string; creditAmount: number; expiryDate?: string },
-  { message: string }
+  { message: string; errorCode?: PromoRedemptionErrorCode }
 >;
 
 /**
@@ -186,18 +191,29 @@ export async function redeemSelfServicePromoCode(
     return {
       success: false,
       message: SELF_SERVICE_PROMO_REDEMPTION_DISABLED_MESSAGE,
+      errorCode: PROMO_REDEMPTION_ERROR_CODES.disabled,
     };
   }
   const promotion = await getPromoCreditCategory(credit_category);
   if (!promotion) {
-    return { success: false, message: `Category ${credit_category} not found` };
+    return {
+      success: false,
+      message: `Category ${credit_category} not found`,
+      errorCode: PROMO_REDEMPTION_ERROR_CODES.not_found,
+    };
   }
   const result = await grantCreditForCategoryConfig(
     { user, organization: null },
     { credit_category, counts_as_selfservice: true },
     promotion
   );
-  if (!result.success) return result;
+  if (!result.success) {
+    return {
+      success: false,
+      message: result.message,
+      errorCode: isPromoRedemptionErrorCode(result.errorCode) ? result.errorCode : undefined,
+    };
+  }
   return {
     success: true,
     message: result.message,
@@ -223,6 +239,7 @@ export async function grantEntityCreditForCategory(
     return {
       success: false,
       message: `Category ${options.credit_category} not found`,
+      errorCode: PROMO_REDEMPTION_ERROR_CODES.not_found,
     };
   }
   return await grantCreditForCategoryConfig(entity, options, promotion);
@@ -235,11 +252,19 @@ export async function grantCreditForCategoryConfig(
 ): Promise<GrantCreditResult> {
   const user = entity.user;
   if (options.counts_as_selfservice && !promotion.is_user_selfservicable) {
-    return { success: false, message: 'Invalid promotional code' };
+    return {
+      success: false,
+      message: 'Invalid promotional code',
+      errorCode: PROMO_REDEMPTION_ERROR_CODES.invalid,
+    };
   }
 
   if (promotion.promotion_ends_at && new Date() > promotion.promotion_ends_at) {
-    return { success: false, message: 'This promotional code has expired' };
+    return {
+      success: false,
+      message: 'This promotional code has expired',
+      errorCode: PROMO_REDEMPTION_ERROR_CODES.expired,
+    };
   }
 
   const amount_usd = options.amount_usd ?? promotion.amount_usd;
@@ -247,6 +272,7 @@ export async function grantCreditForCategoryConfig(
     return {
       success: false,
       message: `Missing required amount_usd for credit category ${promotion.credit_category}`,
+      errorCode: PROMO_REDEMPTION_ERROR_CODES.missing_amount,
     };
   }
 
@@ -256,6 +282,7 @@ export async function grantCreditForCategoryConfig(
     return {
       success: false,
       message: `This promotional code ${GRANT_MSG_CAP_REACHED}`,
+      errorCode: PROMO_REDEMPTION_ERROR_CODES.cap_reached,
     };
   }
   const useCapCache = !options.dbOrTx;
@@ -263,6 +290,7 @@ export async function grantCreditForCategoryConfig(
     return {
       success: false,
       message: `This promotional code ${GRANT_MSG_CAP_REACHED}`,
+      errorCode: PROMO_REDEMPTION_ERROR_CODES.cap_reached,
     };
   }
 
@@ -272,13 +300,18 @@ export async function grantCreditForCategoryConfig(
         return {
           success: false,
           message: `Promo ${promotion.credit_category} applies to organizations only.`,
+          errorCode: PROMO_REDEMPTION_ERROR_CODES.organization_only,
         };
       const requirementCheck = await promotion.organization_requirement(entity.organization);
       if (!requirementCheck.success) {
         logExceptInTest(
           `Organization requirement not met for ${promotion.credit_category}: ${requirementCheck.error}`
         );
-        return { success: false, message: requirementCheck.error };
+        return {
+          success: false,
+          message: requirementCheck.error,
+          errorCode: PROMO_REDEMPTION_ERROR_CODES.requirement_not_met,
+        };
       }
     }
 
@@ -287,11 +320,17 @@ export async function grantCreditForCategoryConfig(
         return {
           success: false,
           message: `Promo ${promotion.credit_category} applies to individuals only.`,
+          errorCode: PROMO_REDEMPTION_ERROR_CODES.individual_only,
         };
       const customerInfo = await getCustomerInfo(user, {});
 
       const requirementCheck = await promotion.customer_requirement(customerInfo);
-      if (!requirementCheck.success) return { success: false, message: requirementCheck.error };
+      if (!requirementCheck.success)
+        return {
+          success: false,
+          message: requirementCheck.error,
+          errorCode: PROMO_REDEMPTION_ERROR_CODES.requirement_not_met,
+        };
     }
 
     if (options.dbOrTx) {
@@ -325,7 +364,11 @@ export async function grantCreditForCategoryConfig(
         organization_id: entity.organization?.id ?? null,
       },
     });
-    return { success: false, message: GRANT_MSG_UNEXPECTED_FAILURE };
+    return {
+      success: false,
+      message: GRANT_MSG_UNEXPECTED_FAILURE,
+      errorCode: PROMO_REDEMPTION_ERROR_CODES.unexpected_failure,
+    };
   }
 }
 
@@ -768,12 +811,17 @@ async function executeGrant({
         tags: { source: 'promotional_credits_redemption_count' },
         extra: { promoCreditCategory: promotion.credit_category },
       });
-      return { success: false, message: 'Failed to apply promotional credit' };
+      return {
+        success: false,
+        message: 'Failed to apply promotional credit',
+        errorCode: PROMO_REDEMPTION_ERROR_CODES.failed_to_apply,
+      };
     }
     if (reachedCap) {
       return {
         success: false,
         message: `This promotional code ${GRANT_MSG_CAP_REACHED}`,
+        errorCode: PROMO_REDEMPTION_ERROR_CODES.cap_reached,
       };
     }
   }
@@ -828,6 +876,9 @@ async function executeGrant({
       message: promotion.is_idempotent
         ? `Code ${promotion.credit_category} ${GRANT_MSG_ALREADY_APPLIED} to ${entityName}.`
         : `FAIL: Code ${promotion.credit_category} not applied to ${entityName}.`,
+      errorCode: promotion.is_idempotent
+        ? PROMO_REDEMPTION_ERROR_CODES.already_applied
+        : PROMO_REDEMPTION_ERROR_CODES.failed_to_apply,
     };
   }
 

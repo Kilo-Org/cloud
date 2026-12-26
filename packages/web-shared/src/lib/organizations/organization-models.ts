@@ -22,7 +22,10 @@ import {
   findAvailableCustomLlm,
   listAvailableCustomLlms,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/listAvailableCustomLlms';
-import { getDirectByokModels } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
+import {
+  getDirectByokModels,
+  type DirectByokOwnerSnapshot,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import { getAllowedDirectByokCatalogServing } from '@kilocode/web-shared/lib/ai-gateway/byok/organization-inference-provider-user-byok';
 import { ORG_AUTO_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import { isOrganizationAutoEnabled } from '@kilocode/web-shared/lib/organizations/organization-auto-model';
@@ -130,11 +133,17 @@ export async function getAvailableModelsForOrganization(
     organizationBot = false,
     scopeProvidersToMember = false,
     includeEnkrypt = true,
+    preloadedCatalog,
+    preloadedDirectByok,
   }: {
     fromDb?: typeof db;
     /** Fold Enkrypt benchmarks into the returned models. Callers that publish
      * Enkrypt at a later composition boundary, or never need it, pass false. */
     includeEnkrypt?: boolean;
+    /** Already loaded base catalog without Enkrypt publication, reused instead of reloading. */
+    preloadedCatalog?: OpenRouterModelsResponse;
+    /** Already loaded organization keys and bespoke models, reused instead of reloading. */
+    preloadedDirectByok?: DirectByokOwnerSnapshot;
     /** Scope inference_provider_ids to the member's policy for the dashboard summary. */
     scopeProvidersToMember?: boolean;
     /** An organization bot key: shared-services connections only, never a member's. */
@@ -178,16 +187,17 @@ export async function getAvailableModelsForOrganization(
     chatGptEligibility,
     claudeEligibility,
   ] = await Promise.all([
-    getEnhancedOpenRouterModels({ countryCode, fromDb, includeEnkrypt: false }),
-    getEnabledByokProviders(readDb, { type: 'organization', id: organizationId }).then(
-      async byokKeys => {
-        const [directByokCatalogServing, directByokModels] = await Promise.all([
-          getAllowedDirectByokCatalogServing(organizationId, policy, byokKeys),
-          getDirectByokModels(byokKeys),
-        ]);
-        return { byokKeys, directByokCatalogServing, directByokModels };
-      }
-    ),
+    preloadedCatalog ?? getEnhancedOpenRouterModels({ countryCode, fromDb, includeEnkrypt: false }),
+    (async () => {
+      const byokKeys = preloadedDirectByok
+        ? preloadedDirectByok.enabledKeys
+        : await getEnabledByokProviders(readDb, { type: 'organization', id: organizationId });
+      const [directByokCatalogServing, directByokModels] = await Promise.all([
+        getAllowedDirectByokCatalogServing(organizationId, policy, byokKeys),
+        preloadedDirectByok ? preloadedDirectByok.models : getDirectByokModels(byokKeys),
+      ]);
+      return { byokKeys, directByokCatalogServing, directByokModels };
+    })(),
     listAvailableCustomLlms(
       organizationId,
       context.groups.map(group => group.id),

@@ -75,6 +75,7 @@ describe('getDefaultAllowedModel', () => {
     jest.mocked(getPreferredModels).mockReset();
     jest.mocked(getPreferredModels).mockResolvedValue(PREFERRED_MODELS);
     jest.mocked(getOrganizationById).mockResolvedValue(organization({}));
+    jest.mocked(resolveOrganizationDefaultModelPolicy).mockClear();
   });
 
   it('returns null when the policy allows none of the candidates', async () => {
@@ -100,9 +101,8 @@ describe('getDefaultAllowedModel', () => {
   });
 
   it('prefers the organization default model when the policy allows it', async () => {
-    jest
-      .mocked(getOrganizationById)
-      .mockResolvedValue(organization({ default_model: 'test/org-default' }));
+    const orgDefault = organization({ default_model: 'test/org-default' });
+    jest.mocked(getOrganizationById).mockResolvedValue(orgDefault);
     usePolicy({ default_model: 'test/org-default' }, [
       {
         type: 'model_access',
@@ -115,6 +115,10 @@ describe('getDefaultAllowedModel', () => {
     ]);
 
     await expect(getDefaultAllowedModel(ORGANIZATION_ID)).resolves.toBe('test/org-default');
+    expect(resolveOrganizationDefaultModelPolicy).toHaveBeenCalledWith({
+      organizationId: ORGANIZATION_ID,
+      organization: orgDefault,
+    });
   });
 
   it('returns the global default when the organization restricts nothing', async () => {

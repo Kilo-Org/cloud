@@ -17,7 +17,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => ({
   getDirectByokModelsForUser: jest.fn(),
-  getDirectByokModelsForOrganization: jest.fn(),
+  getDirectByokOwnerSnapshot: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-models', () => ({
   getAvailableModelsForOrganization: jest.fn(),
@@ -28,7 +28,7 @@ jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
 const { getEnhancedOpenRouterModels } = jest.requireMock(
   '@kilocode/web-shared/lib/ai-gateway/providers/openrouter'
 );
-const { getDirectByokModelsForUser, getDirectByokModelsForOrganization } = jest.requireMock(
+const { getDirectByokModelsForUser, getDirectByokOwnerSnapshot } = jest.requireMock(
   '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok'
 );
 const { getAvailableModelsForOrganization } = jest.requireMock(
@@ -42,7 +42,7 @@ const { getOrganizationById } = jest.requireMock(
 const mockedGetOrganization = jest.mocked(getOrganizationById);
 const mockedGetEnhanced = jest.mocked(getEnhancedOpenRouterModels);
 const mockedGetByokUser = jest.mocked(getDirectByokModelsForUser);
-const mockedGetByokOrg = jest.mocked(getDirectByokModelsForOrganization);
+const mockedGetByokOrg = jest.mocked(getDirectByokOwnerSnapshot);
 const mockedGetOrgModels = jest.mocked(getAvailableModelsForOrganization);
 const mockedTagPersonalByok = jest.mocked(tagPersonalByokAvailability);
 const mockedGetByokOnlyProvidersConfig = jest.mocked(getByokOnlyProvidersConfig);
@@ -55,7 +55,7 @@ describe('buildEligibleCatalog', () => {
   beforeEach(() => {
     jest.resetAllMocks();
     mockedGetByokUser.mockResolvedValue([]);
-    mockedGetByokOrg.mockResolvedValue([]);
+    mockedGetByokOrg.mockResolvedValue({ enabledKeys: [], models: [] });
     mockedGetByokOnlyProvidersConfig.mockResolvedValue({ rules: [] });
     mockedTagPersonalByok.mockImplementation(async (_userId, models) => models);
   });
@@ -108,18 +108,26 @@ describe('buildEligibleCatalog', () => {
   );
 
   test('resolves an organization against its own catalog while keeping managed ids', async () => {
-    mockedGetEnhanced.mockResolvedValue({
+    const enhanced = {
       data: [model('openai/gpt-4o'), model('anthropic/claude-sonnet-4')],
-    });
+    };
+    const organizationByok = {
+      enabledKeys: [{ providerId: 'openai', serveCatalogModels: false }],
+      models: [],
+    };
+    mockedGetEnhanced.mockResolvedValue(enhanced);
+    mockedGetByokOrg.mockResolvedValue(organizationByok);
     mockedGetOrgModels.mockResolvedValue({ data: [model('anthropic/claude-sonnet-4')] });
 
     const catalog = await buildEligibleCatalog({ userId: 'user-1', organizationId: 'org-1' });
 
-    expect(mockedGetByokOrg).toHaveBeenCalledWith('org-1');
+    expect(mockedGetByokOrg).toHaveBeenCalledWith({ type: 'organization', id: 'org-1' });
     expect(mockedGetByokUser).not.toHaveBeenCalled();
     expect(mockedTagPersonalByok).not.toHaveBeenCalled();
     expect(mockedGetOrgModels).toHaveBeenCalledWith('org-1', { type: 'defaultAccess' }, 'member', {
       countryCode: null,
+      preloadedCatalog: enhanced,
+      preloadedDirectByok: organizationByok,
     });
     expect([...catalog.byId.keys()]).toEqual(['anthropic/claude-sonnet-4']);
     expect([...catalog.managedIds]).toEqual(['openai/gpt-4o', 'anthropic/claude-sonnet-4']);
@@ -159,7 +167,7 @@ describe('buildEligibleCatalog', () => {
       data: [model('anthropic/claude-sonnet-4'), privateModel],
     });
     // Direct BYOK model lists include the organization's private provider models.
-    mockedGetByokOrg.mockResolvedValue([privateModel]);
+    mockedGetByokOrg.mockResolvedValue({ enabledKeys: [], models: [privateModel] });
 
     const catalog = await buildEligibleCatalog({ userId: 'user-1', organizationId: 'org-1' });
 

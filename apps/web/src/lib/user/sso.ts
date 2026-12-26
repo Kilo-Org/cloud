@@ -49,13 +49,16 @@ export async function verifyWorkOsSignInAuthority(
   if (!userDomain) {
     throw new Error('Invalid email address ' + args.google_user_email);
   }
+  const rawUserDomain = args.google_user_email
+    .slice(args.google_user_email.lastIndexOf('@') + 1)
+    .toLowerCase();
 
   // Both lookups depend only on the email domain. Start the authority lookup
   // alongside the WorkOS request so the happy path overlaps them, but attach
   // its rejection handler immediately and await it only after the WorkOS
   // checks so a failed sign-in does not wait on an unneeded query and a
   // rejection is never left unhandled.
-  const authorityResult = resolveSsoAuthorityForDomain(userDomain).then(
+  const authorityResult = resolveSsoAuthorityForDomain(rawUserDomain).then(
     authority => ({ status: 'fulfilled' as const, value: authority }),
     reason => ({ status: 'rejected' as const, reason })
   );

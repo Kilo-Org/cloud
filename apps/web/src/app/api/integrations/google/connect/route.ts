@@ -6,7 +6,10 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
-import { buildInteractiveOrganizationSsoContext } from '@/lib/integrations/oauth/common';
+import {
+  buildInteractiveOrganizationSsoContext,
+  signedOrganizationScopeMismatchResponse,
+} from '@/lib/integrations/oauth/common';
 import { requireKiloClawAccess } from '@/lib/kiloclaw/access-gate';
 import { requireOrganizationKiloClawComputeEntitlement } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { getActiveInstance, getActiveOrgInstance } from '@/lib/kiloclaw/instance-registry';
@@ -48,21 +51,13 @@ export async function GET(request: NextRequest) {
     if (auth.authFailedResponse) {
       return NextResponse.redirect(new URL('/users/sign_in', APP_URL));
     }
-    const { user, signedOrganizationId } = auth;
+    const { user } = auth;
 
     const capabilities = [...DEFAULT_GOOGLE_CAPABILITIES];
 
     const organizationIdParam = request.nextUrl.searchParams.get('organizationId');
-    if (
-      signedOrganizationId !== undefined &&
-      (!organizationIdParam ||
-        organizationIdParam.toLowerCase() !== signedOrganizationId.toLowerCase())
-    ) {
-      return NextResponse.json(
-        { error: 'org_mismatch' },
-        { status: 403, headers: { 'cache-control': 'no-store' } }
-      );
-    }
+    const scopeMismatch = signedOrganizationScopeMismatchResponse(auth, organizationIdParam);
+    if (scopeMismatch) return scopeMismatch;
     if (organizationIdParam) {
       const parsedOrgId = OrganizationIdSchema.safeParse(organizationIdParam);
       if (!parsedOrgId.success) {

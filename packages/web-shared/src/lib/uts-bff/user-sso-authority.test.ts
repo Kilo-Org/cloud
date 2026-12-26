@@ -72,4 +72,22 @@ describe('ssoAuthorityForUser domain fixtures', () => {
   test('no user decides nothing', () => {
     expect(ssoAuthorityForUser(null, [claim], 'acme.example')).toBe(undefined);
   });
+
+  test('a compatibility-spelled claim applies to its canonical ASCII domain', () => {
+    const legacyClaim: SsoAuthorityRow = {
+      id: 'org-compat',
+      domain: 'ｅｘａｍｐｌｅ.com',
+      matchedDomain: 'ｅｘａｍｐｌｅ.com',
+      parentOrganizationId: null,
+      workosOrganizationId: 'org_compat',
+    };
+    expect(
+      ssoAuthorityForUser(userWithEmail('someone@example.com'), [legacyClaim], 'example.com')
+    ).toEqual({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: 'org-compat',
+      workosOrganizationId: 'org_compat',
+    });
+  });
 });

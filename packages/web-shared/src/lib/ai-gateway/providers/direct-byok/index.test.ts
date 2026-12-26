@@ -244,14 +244,19 @@ describe('createAiSdkProvider resolved upstream', () => {
 
 async function loadDirectByokModule() {
   const directByokProviders = (await import('./direct-byok-definitions')).default;
-  const { getDirectByokModel, getDirectByokModelsForOrganization, getDirectByokModelsForUser } =
-    await import('.');
+  const {
+    getDirectByokModel,
+    getDirectByokModelsForOrganization,
+    getDirectByokModelsForUser,
+    getDirectByokOwnerSnapshot,
+  } = await import('.');
 
   return {
     directByokProviders,
     getDirectByokModel,
     getDirectByokModelsForOrganization,
     getDirectByokModelsForUser,
+    getDirectByokOwnerSnapshot,
   };
 }
 
@@ -436,6 +441,22 @@ describe('getDirectByokModel', () => {
       expect(model.hasUserByokAvailable).toBe(true);
       expect(model.isFree).toBe(false);
     }
+  });
+
+  test('returns the enabled keys alongside the bespoke models from one keys read', async () => {
+    const { getDirectByokOwnerSnapshot } = await loadDirectByokModule();
+    const { getEnabledByokProviders } = await import('@kilocode/web-shared/lib/ai-gateway/byok');
+    const keys = enabledKeys('chutes-byok');
+    jest.mocked(getEnabledByokProviders).mockResolvedValueOnce(keys);
+
+    const snapshot = await getDirectByokOwnerSnapshot({ type: 'organization', id: 'org-id' });
+
+    expect(getEnabledByokProviders).toHaveBeenCalledTimes(1);
+    expect(snapshot.enabledKeys).toEqual(keys);
+    expect(snapshot.models.map(model => model.id)).toEqual([
+      'chutes-byok/supported-model',
+      'chutes-byok/non-reasoning-model',
+    ]);
   });
 
   test('carries a provider description into the catalog entry and leaves others empty', async () => {

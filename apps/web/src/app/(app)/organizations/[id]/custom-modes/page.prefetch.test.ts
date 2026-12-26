@@ -1,7 +1,7 @@
 import React, { Suspense } from 'react';
-import { HydrationBoundary, QueryClient, hydrate } from '@tanstack/react-query';
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { collectElements, hydratedQueryData } from '@/tests/helpers/react-tree.helper';
 
 const ORG_ID = '00000000-0000-4000-8000-000000000008';
 const MODES_DATA = { modes: [{ id: 'mode-1', name: 'Review' }] };
@@ -61,27 +61,7 @@ jest.mock('@/components/organizations/custom-modes/CustomModesLayout', () => ({
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
-type PageElementProps = {
-  children?: React.ReactNode;
-  state?: unknown;
-} & Record<string, unknown>;
-type PageElement = React.ReactElement<PageElementProps>;
 type AsyncContent = (props: Record<string, unknown>) => Promise<React.ReactNode>;
-
-function collectElements(node: React.ReactNode): PageElement[] {
-  if (!React.isValidElement<PageElementProps>(node)) return [];
-  return [node, ...React.Children.toArray(node.props.children).flatMap(collectElements)];
-}
-
-function hydratedQueryData(node: React.ReactNode, key: readonly unknown[]): unknown {
-  const boundary = collectElements(node).find(element => element.type === HydrationBoundary);
-  if (!boundary) throw new Error('missing HydrationBoundary');
-  const client = new QueryClient();
-  hydrate(client, boundary.props.state as Parameters<typeof hydrate>[1]);
-  const data = client.getQueryData(key);
-  client.clear();
-  return data;
-}
 
 async function resolveContent(pageElement: React.ReactNode): Promise<React.ReactNode> {
   const layout = collectElements(pageElement).find(

@@ -1,5 +1,6 @@
 import React, { Suspense } from 'react';
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { collectElements, type TestElement } from '@/tests/helpers/react-tree.helper';
 
 const ORG_ID = '00000000-0000-4000-8000-000000000008';
 
@@ -39,8 +40,6 @@ type LayoutProps = {
   fullBleed?: boolean;
   render: (args: LayoutRenderArgs) => React.ReactNode;
 };
-type PageElementProps = { children?: React.ReactNode } & Record<string, unknown>;
-type PageElement = React.ReactElement<PageElementProps>;
 
 let mockLayoutAuth: {
   organization: LayoutRenderArgs['organization'];
@@ -60,11 +59,6 @@ const mockOrganizationByPageLayout = jest.fn((props: LayoutProps) => {
 });
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
-
-function collectElements(node: React.ReactNode): PageElement[] {
-  if (!React.isValidElement<PageElementProps>(node)) return [];
-  return [node, ...React.Children.toArray(node.props.children).flatMap(collectElements)];
-}
 
 jest.mock('@sentry/nextjs', () => ({ captureException: mockCaptureException }));
 jest.mock('next/headers', () => ({ headers: mockHeaders }));
@@ -143,7 +137,7 @@ describe('OrganizationUsageStatsPage', () => {
     expect(layoutProps.fullBleed).toBe(true);
 
     expect(React.isValidElement(output)).toBe(true);
-    const root = output as PageElement;
+    const root = output as TestElement;
     expect(root.type).toBe(Suspense);
 
     const elements = collectElements(root);

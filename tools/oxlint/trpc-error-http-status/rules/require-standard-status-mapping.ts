@@ -10,6 +10,7 @@ const TRPC_ERROR_CODES = new Set([
   'SERVICE_UNAVAILABLE',
   'GATEWAY_TIMEOUT',
   'UNAUTHORIZED',
+  'PAYMENT_REQUIRED',
   'FORBIDDEN',
   'NOT_FOUND',
   'METHOD_NOT_SUPPORTED',
@@ -19,6 +20,7 @@ const TRPC_ERROR_CODES = new Set([
   'PAYLOAD_TOO_LARGE',
   'UNSUPPORTED_MEDIA_TYPE',
   'UNPROCESSABLE_CONTENT',
+  'PRECONDITION_REQUIRED',
   'TOO_MANY_REQUESTS',
   'CLIENT_CLOSED_REQUEST',
 ]);
@@ -120,17 +122,34 @@ function annotationReferencesTrpcError(value: unknown, seen = new Set<unknown>()
   return false;
 }
 
+function identifierTypeAnnotation(value: unknown): unknown {
+  if (value === null || typeof value !== 'object') return undefined;
+  const record = value as Record<string, unknown>;
+  return record.typeAnnotation;
+}
+
 function definitionTypeAnnotation(definition: Variable['defs'][number]): unknown {
-  const node = definition.node as unknown as Record<string, unknown>;
-  const id = node.id;
-  if (id !== null && typeof id === 'object') {
-    const idRecord = id as Record<string, unknown>;
-    if (idRecord.typeAnnotation !== undefined) return idRecord.typeAnnotation;
+  const record = definition as unknown as Record<string, unknown>;
+  const nameAnnotation = identifierTypeAnnotation(record.name);
+  if (nameAnnotation !== undefined) return nameAnnotation;
+  const node = record.node;
+  if (node !== null && typeof node === 'object') {
+    const nodeRecord = node as Record<string, unknown>;
+    const idAnnotation = identifierTypeAnnotation(nodeRecord.id);
+    if (idAnnotation !== undefined) return idAnnotation;
+    return nodeRecord.typeAnnotation;
   }
-  return node.typeAnnotation;
+  return undefined;
 }
 
 function variableHasTrpcErrorType(variable: Variable): boolean {
+  if (
+    variable.identifiers.some(identifier =>
+      annotationReferencesTrpcError(identifierTypeAnnotation(identifier))
+    )
+  ) {
+    return true;
+  }
   return variable.defs.some(definition =>
     annotationReferencesTrpcError(definitionTypeAnnotation(definition))
   );
@@ -257,6 +276,43 @@ function isHttpStatusLiteral(expression: ESTree.Expression): boolean {
   );
 }
 
+function isResponseConstructionCallee(callee: ESTree.Expression): boolean {
+  const target = unwrap(callee);
+  if (target.type === 'Identifier') return /response/i.test(target.name);
+  if (target.type === 'MemberExpression') {
+    const object = unwrap(target.object as ESTree.Expression);
+    if (object.type === 'Identifier' && /response/i.test(object.name)) return true;
+    const property = memberPropertyName(target);
+    return property !== null && /response/i.test(property);
+  }
+  return false;
+}
+
+function statusConfigContainsHttpStatus(
+  sourceCode: SourceCode,
+  expression: ESTree.Expression,
+  seen = new Set<Variable>()
+): boolean {
+  const target = unwrap(expression);
+  if (target.type === 'ObjectExpression') {
+    return target.properties.some(
+      property =>
+        property.type === 'Property' &&
+        propertyKeyName(property) === 'status' &&
+        expressionContainsHttpStatus(sourceCode, property.value as ESTree.Expression, seen)
+    );
+  }
+  if (target.type === 'Identifier') {
+    const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
+    if (variable === null || seen.has(variable)) return false;
+    seen.add(variable);
+    return variableInitializers(variable).some(initializer =>
+      statusConfigContainsHttpStatus(sourceCode, initializer, new Set(seen))
+    );
+  }
+  return false;
+}
+
 function expressionContainsHttpStatus(
   sourceCode: SourceCode,
   expression: ESTree.Expression,
@@ -282,12 +338,14 @@ function expressionContainsHttpStatus(
     case 'AwaitExpression':
       return expressionContainsHttpStatus(sourceCode, target.argument, seen);
     case 'CallExpression':
-    case 'NewExpression':
-      return target.arguments.some(argument =>
-        argument.type === 'SpreadElement'
-          ? expressionContainsHttpStatus(sourceCode, argument.argument, seen)
-          : expressionContainsHttpStatus(sourceCode, argument, seen)
-      );
+    case 'NewExpression': {
+      const allowPositionalStatus = isResponseConstructionCallee(target.callee);
+      return target.arguments.some(argument => {
+        const argumentExpression = argument.type === 'SpreadElement' ? argument.argument : argument;
+        if (allowPositionalStatus && isHttpStatusLiteral(argumentExpression)) return true;
+        return statusConfigContainsHttpStatus(sourceCode, argumentExpression, seen);
+      });
+    }
     case 'ObjectExpression':
       return target.properties.some(
         property =>

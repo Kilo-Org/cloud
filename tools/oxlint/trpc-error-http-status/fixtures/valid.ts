@@ -6,6 +6,18 @@ import { trpcErrorResponse } from '@/lib/trpc/error-response';
 declare const outcome: { code: 'UNAUTHORIZED' | 'FORBIDDEN' };
 declare const error: TRPCError;
 declare const unknownError: unknown;
+declare function delay(ms: number): Promise<void>;
+
+export async function delayCallIsNotStatusMapping(error: TRPCError) {
+  if (error.code === 'UNAUTHORIZED') {
+    await delay(500);
+    console.warn('auth check delayed', { code: error.code });
+  }
+  if (error.code === 'FORBIDDEN') {
+    return NextResponse.json({ error: 'sso_required' }, { status: 403 });
+  }
+  return NextResponse.json({ error: error.message }, { status: 503 });
+}
 
 export function standardHelperUsage(error: TRPCError) {
   const response = trpcErrorResponse(error);

@@ -102,3 +102,15 @@ export function mapGetStatusMapping(error: TRPCError) {
 export function narrowedErrorStatusMapping(error: Error & { code?: string }) {
   return error.code === 'UNAUTHORIZED' ? 401 : error.code === 'FORBIDDEN' ? 403 : 500; // reported
 }
+
+export function parameterTypedStatusMapping(cause: TRPCError) {
+  return cause.code === 'BAD_REQUEST' ? 400 : cause.code === 'CONFLICT' ? 409 : 500; // reported
+}
+
+export function requiredCodesStatusMapping(error: TRPCError) {
+  return error.code === 'PAYMENT_REQUIRED' // reported
+    ? 402
+    : error.code === 'PRECONDITION_REQUIRED'
+      ? 428
+      : 500;
+}

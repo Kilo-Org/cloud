@@ -68,7 +68,7 @@ test('reports every hand-rolled multi-code status mapping at its error.code anch
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 13);
+  assert.equal(expected.length, 15);
   assert.equal(exitCode, 1);
 });
 

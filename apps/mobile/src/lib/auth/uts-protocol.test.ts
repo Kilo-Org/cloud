@@ -1,12 +1,20 @@
 import {
   KILO_API_AUDIENCE,
+  KILO_API_HOME_WIDGET_SCOPE,
   KILO_API_PROFILE_READ_SCOPE,
+  KILO_MOBILE_CLIENT_ID,
   type TokenResponse,
+  UTS_ACCESS_TOKEN_TYPE_URN,
 } from '@kilocode/uts-contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MobileUtsError } from './uts-error';
-import { readScopedTokens, requestUtsTicket, requestUtsTokens } from './uts-protocol';
+import {
+  exchangeHomeWidgetGrant,
+  readScopedTokens,
+  requestUtsTicket,
+  requestUtsTokens,
+} from './uts-protocol';
 
 const mocks = vi.hoisted(() => ({
   issuer: '',
@@ -234,4 +242,83 @@ it('stops after one native widget key retry when the issuer refuses the fresh no
 
   expect(mocks.fetch).toHaveBeenCalledTimes(2);
   expect(nativeProvedNonces()).toStrictEqual([undefined, 'nonce-1']);
+});
+
+describe('exchangeHomeWidgetGrant', () => {
+  const userId = 'user-1';
+  const widgetSid = '00000000-0000-4000-8000-000000000001';
+  const payload = (claims: Record<string, unknown>) =>
+    Buffer.from(JSON.stringify(claims)).toString('base64url');
+  const widgetToken = () => {
+    const now = Math.floor(Date.now() / 1000);
+    return `header.${payload({
+      iss: mocks.issuer,
+      sub: userId,
+      aud: KILO_API_AUDIENCE,
+      client_id: KILO_MOBILE_CLIENT_ID,
+      iat: now - 10,
+      exp: now + 300,
+      jti: '00000000-0000-4000-8000-000000000002',
+      scope: KILO_API_HOME_WIDGET_SCOPE,
+      sid: widgetSid,
+      grant_exp: now + 3600,
+      grant_rev: 1,
+      env: 'development',
+    })}.signature`;
+  };
+  const widgetResponse = (refreshToken: string) => {
+    const accessToken = widgetToken();
+    return {
+      access_token: accessToken,
+      issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
+      token_type: 'Bearer',
+      expires_in: 600,
+      scope: KILO_API_HOME_WIDGET_SCOPE,
+      issued_tokens: [
+        {
+          access_token: accessToken,
+          token_type: 'Bearer',
+          expires_in: 600,
+          audience: KILO_API_AUDIENCE,
+          scope: KILO_API_HOME_WIDGET_SCOPE,
+        },
+      ],
+      refresh_token: refreshToken,
+      refresh_token_expires_in: 3600,
+    };
+  };
+  const grantIdSegment = Buffer.from(widgetSid.replaceAll('-', ''), 'hex').toString('base64url');
+  const canonicalRefresh = `kilo_rt_${grantIdSegment}${'A'.repeat(43)}`;
+  const exchange = (refreshToken: string) => {
+    mocks.fetch.mockResolvedValueOnce(Response.json(widgetResponse(refreshToken)));
+    return exchangeHomeWidgetGrant({
+      key: NATIVE_KEY,
+      parentRefresh: `kilo_rt_${'C'.repeat(65)}`,
+      parentGrantId: '00000000-0000-4000-8000-000000000003',
+      userId,
+      organizationId: null,
+    });
+  };
+
+  it('accepts a canonical widget grant refresh token', async () => {
+    await expect(exchange(canonicalRefresh)).resolves.toMatchObject({
+      refreshToken: canonicalRefresh,
+      grantId: widgetSid,
+      userId,
+    });
+  });
+
+  it.each([
+    ['a short prefix-valid token', 'kilo_rt_malformed'],
+    [
+      'a non-canonical grant ID segment',
+      `kilo_rt_${grantIdSegment.slice(0, -1)}R${'A'.repeat(43)}`,
+    ],
+    ['a non-canonical secret segment', `kilo_rt_${grantIdSegment}${'A'.repeat(42)}B`],
+  ])('rejects %s as invalid_response', async (_label, refreshToken) => {
+    const request = exchange(refreshToken);
+
+    await expect(request).rejects.toBeInstanceOf(MobileUtsError);
+    await expect(request).rejects.toMatchObject({ code: 'invalid_response' });
+  });
 });

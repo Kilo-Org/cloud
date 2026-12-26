@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   _hydrateLastRouteForTests,
   _resetLastRouteForTests,
+  _setLastRouteForTests,
   _setSecureStoreForTests,
   clearLastRoute,
   consumeLastRouteForRepair,
@@ -162,6 +163,14 @@ describe('useRecordLastRoute (mounted)', () => {
         setTimeout(resolve, 0);
       });
     });
+
+    // Simulate a restart: clear the in-memory record and rehydrate from the
+    // durable mirror, rather than re-reading the state written during mount.
+    expect(mirroredRecord().href).toBe('/(app)/agent-chat/ses_gone');
+    _setLastRouteForTests(null);
+    expect(getLastRouteSnapshot()).toBeNull();
+    // The in-memory reset must not touch the durable mirror.
+    expect(mirroredRecord().href).toBe('/(app)/agent-chat/ses_gone');
     await _hydrateLastRouteForTests();
 
     expect(getLastRoute('u1')).toBe('/(app)/agent-chat/ses_gone');
@@ -226,5 +235,24 @@ describe('useRecordLastRoute with an explicit clear (mounted)', () => {
       await Promise.resolve();
     });
     expect(getLastRouteSnapshot()?.href).toBe('/(app)/(tabs)/(0_home)');
+  });
+
+  it('records the same route again after a clear when the layout commits again', async () => {
+    await mountProbe('u1');
+    expect(getLastRouteSnapshot()?.href).toBe('/(app)/agent-chat/ses_gone');
+
+    clearLastRoute();
+    expect(getLastRouteSnapshot()).toBeNull();
+
+    // A fresh commit on the same route (the router hands out a new segment
+    // array) must record the route again after the clear.
+    routerState.segments = [...routerState.segments];
+    rerenderProbe();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(getLastRouteSnapshot()?.href).toBe('/(app)/agent-chat/ses_gone');
+    expect(getLastRoute('u1')).toBe('/(app)/agent-chat/ses_gone');
   });
 });

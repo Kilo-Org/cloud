@@ -53,8 +53,13 @@ vi.mock('@/lib/hooks/use-security-findings', () => ({
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ foreground: '#000', mutedForeground: '#666' }),
 }));
-vi.mock('@/lib/utils', () => ({ cn: (...values: unknown[]) => values.filter(Boolean).join(' ') }));
-vi.mock('@kilocode/app-shared/security-agent', () => ({
+vi.mock('@/lib/utils', () => ({
+  cn: (...values: unknown[]) => values.filter(Boolean).join(' '),
+  lookup: (dictionary: Readonly<Record<string, unknown>>, key: string) =>
+    Object.hasOwn(dictionary, key) ? dictionary[key] : undefined,
+}));
+vi.mock('@kilocode/app-shared/security-agent', async importOriginal => ({
+  ...(await importOriginal<object>()),
   getSecurityAnalysisPresentation: () => ({ icon: 'scan', tone: 'muted', spinning: false }),
   getSecurityDeadlinePresentation: () => null,
   getSecurityFindingAnalysisState: () => 'not-analyzed',
@@ -207,7 +212,7 @@ describe('FindingRow quick action link routing', () => {
     pressQuickAction(renderRow('available', findingFixture(prOpened('ftp://example.com/pr/123'))));
 
     await vi.waitFor(() => {
-      expect(mocks.toastError).toHaveBeenCalledWith('common.couldNotOpen');
+      expect(mocks.toastError.mock.calls[0]?.[0]).toBe('common.couldNotOpen');
     });
     expect(mocks.routerPush).not.toHaveBeenCalled();
     expect(mocks.openBrowser).not.toHaveBeenCalled();

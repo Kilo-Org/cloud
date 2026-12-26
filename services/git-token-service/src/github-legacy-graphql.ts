@@ -1,7 +1,7 @@
 import { Kind, OperationTypeNode, type FieldNode, type SelectionSetNode } from 'graphql';
 import { z } from 'zod';
 import { MAX_GITHUB_LEGACY_GRAPHQL_BYTES } from '@kilocode/worker-utils/scm-capability-contract';
-import { decodePathnameIteratively } from './github-legacy-policy.js';
+import { normalizeSafePathname } from './github-legacy-policy.js';
 import { decodeGitHubGraphqlRequest } from './github-graphql-request.js';
 
 export type LegacyGitHubGraphqlFailureReason =
@@ -206,8 +206,8 @@ function isRepositoryResourceUrl(
   }
   if (url.protocol !== 'https:' || url.hostname !== 'github.com' || url.port !== '') return false;
   if (url.username || url.password || url.hash) return false;
-  const decoded = decodePathnameIteratively(url.pathname);
-  if (decoded === null || decoded.includes('\\') || /(?:^|\/)\.{1,2}(?:\/|$)/.test(decoded)) {
+  const decoded = normalizeSafePathname(url.pathname);
+  if (decoded === null) {
     return false;
   }
   const normalized = decoded.toLowerCase();

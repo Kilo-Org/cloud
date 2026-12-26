@@ -33,6 +33,12 @@ describe('normalizeProjectId', () => {
       expect(normalizeProjectId('https://github.com/Kilo-Org/handbook.GIT')).toBe('handbook');
     });
 
+    it('should strip only one .git suffix', () => {
+      expect(normalizeProjectId('https://github.com/Kilo-Org/handbook.git.git')).toBe(
+        'handbook.git'
+      );
+    });
+
     it('should handle HTTPS git URL with mixed case .Git extension', () => {
       expect(normalizeProjectId('https://github.com/Kilo-Org/handbook.Git')).toBe('handbook');
     });
@@ -56,6 +62,23 @@ describe('normalizeProjectId', () => {
     it('should handle deeply nested repository paths', () => {
       expect(normalizeProjectId('https://github.com/org/team/subteam/project.git')).toBe('project');
     });
+
+    it('should resolve nested GitLab resource URLs to the repository name', () => {
+      expect(normalizeProjectId('https://gitlab.com/group/project/-/tree/main')).toBe('project');
+      expect(
+        normalizeProjectId('https://gitlab.com/group/team/subteam/project/-/blob/main/README.md')
+      ).toBe('project');
+    });
+
+    it('should percent-decode repository names', () => {
+      expect(normalizeProjectId('https://github.com/org/%E5%B1%B1%E7%94%B0-API.git')).toBe(
+        '山田-API'
+      );
+    });
+
+    it('should keep malformed percent escapes raw', () => {
+      expect(normalizeProjectId('https://github.com/org/100%-repo.git')).toBe('100%-repo');
+    });
   });
 
   describe('SSH git URLs', () => {
@@ -69,6 +92,10 @@ describe('normalizeProjectId', () => {
 
     it('should handle GitLab SSH URLs', () => {
       expect(normalizeProjectId('git@gitlab.com:user/project.git')).toBe('project');
+    });
+
+    it('should percent-decode repository names in SSH URLs', () => {
+      expect(normalizeProjectId('git@github.com:org/%E5%B1%B1%E7%94%B0-API.git')).toBe('山田-API');
     });
 
     it('should handle Bitbucket SSH URLs', () => {
@@ -85,6 +112,21 @@ describe('normalizeProjectId', () => {
 
     it('should handle deeply nested SSH repository paths', () => {
       expect(normalizeProjectId('git@github.com:org/team/subteam/project.git')).toBe('project');
+    });
+
+    it('should handle ssh protocol URLs', () => {
+      expect(normalizeProjectId('ssh://git@github.com/Kilo-Org/handbook.git')).toBe('handbook');
+      expect(normalizeProjectId('ssh://git@github.com:22/Kilo-Org/handbook')).toBe('handbook');
+    });
+
+    it('should resolve nested GitLab resource URLs in ssh form to the repository name', () => {
+      expect(normalizeProjectId('git@gitlab.com:group/team/project/-/tree/main')).toBe('project');
+    });
+
+    it('should handle SSH URL with trailing space (not a valid git URL)', () => {
+      expect(normalizeProjectId('git@github.com:Kilo-Org/kilocode ')).toBe(
+        'git@github.com:Kilo-Org/kilocode '
+      );
     });
   });
 
@@ -109,6 +151,11 @@ describe('normalizeProjectId', () => {
 
     it('should return numeric project IDs as-is', () => {
       expect(normalizeProjectId('12345')).toBe('12345');
+    });
+
+    it('should return bare owner/repo identifiers as-is', () => {
+      expect(normalizeProjectId('owner/repo')).toBe('owner/repo');
+      expect(normalizeProjectId('owner/repo.git')).toBe('owner/repo.git');
     });
   });
 
@@ -144,16 +191,12 @@ describe('normalizeProjectId', () => {
   });
 
   describe('edge cases', () => {
-    it('should handle URLs with query parameters', () => {
-      expect(normalizeProjectId('https://github.com/user/repo.git?ref=main')).toBe(
-        'https://github.com/user/repo.git?ref=main'
-      );
+    it('should end the path at query parameters and extract the repository name', () => {
+      expect(normalizeProjectId('https://github.com/user/repo.git?ref=main')).toBe('repo');
     });
 
-    it('should handle URLs with fragments', () => {
-      expect(normalizeProjectId('https://github.com/user/repo.git#readme')).toBe(
-        'https://github.com/user/repo.git#readme'
-      );
+    it('should end the path at fragments and extract the repository name', () => {
+      expect(normalizeProjectId('https://github.com/user/repo.git#readme')).toBe('repo');
     });
 
     it('should extract repository name from any HTTPS URL with a path', () => {

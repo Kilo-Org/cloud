@@ -108,5 +108,8 @@ describe('restartAgentSession', () => {
     });
 
     expect(router.replace).toHaveBeenCalledTimes(1);
+    expect(router.replace).toHaveBeenCalledWith(
+      '/(app)/agent-chat/new-session-id?organizationId=org-123'
+    );
   });
 });

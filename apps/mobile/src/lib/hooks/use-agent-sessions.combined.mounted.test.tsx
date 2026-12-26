@@ -659,4 +659,43 @@ describe('combined and live refresh callers', () => {
 
     expect(combined().storedFetchedSinceMount).toBe(true);
   });
+
+  it.each([
+    ['direct', { data: { code: 'FORBIDDEN' } }],
+    ['shaped', { shape: { data: { code: 'FORBIDDEN' } } }],
+  ] as const)('reads a %s tRPC envelope code from a stored failure', async (_kind, envelope) => {
+    client.setQueryData(
+      STORED_KEY,
+      { pages: [history('Old history')], pageParams: [null] },
+      { updatedAt: Date.now() - 60_000 }
+    );
+    state.stored.mockRejectedValue(Object.assign(new Error('denied'), envelope));
+    await render();
+    await act(async () => {
+      await combined().refetch();
+      await flush();
+    });
+
+    expect(combined().storedIsError).toBe(true);
+    expect(combined().storedErrorCode).toBe('FORBIDDEN');
+  });
+
+  it('ignores a top-level code on a non-tRPC stored query failure', async () => {
+    client.setQueryData(
+      STORED_KEY,
+      { pages: [history('Old history')], pageParams: [null] },
+      { updatedAt: Date.now() - 60_000 }
+    );
+    state.stored.mockRejectedValue(
+      Object.assign(new Error('unauthorized'), { code: 'UNAUTHORIZED' })
+    );
+    await render();
+    await act(async () => {
+      await combined().refetch();
+      await flush();
+    });
+
+    expect(combined().storedIsError).toBe(true);
+    expect(combined().storedErrorCode).toBeUndefined();
+  });
 });

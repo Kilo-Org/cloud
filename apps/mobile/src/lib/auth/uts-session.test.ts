@@ -432,7 +432,7 @@ describe('mobile UTS grant ownership', () => {
         return Promise.reject(new MobileUtsError('invalid_scope'));
       }
       if (scopes[0] === PROFILE_SCOPE) {
-        return Promise.reject(new MobileUtsError('network_error'));
+        return Promise.reject(new MobileUtsError('server_error'));
       }
       return Promise.resolve(issued(scopes));
     });
@@ -445,7 +445,7 @@ describe('mobile UTS grant ownership', () => {
     if (originator.status !== 'rejected') {
       throw new Error('failing originator unexpectedly resolved');
     }
-    expect(originator.reason).toMatchObject({ code: 'network_error' });
+    expect(originator.reason).toMatchObject({ code: 'server_error' });
     if (sibling.status !== 'fulfilled') {
       throw new Error('independent sibling unexpectedly rejected');
     }
@@ -933,7 +933,7 @@ describe('mobile UTS grant ownership', () => {
     const replacement = {
       kind: 'grant',
       key,
-      refreshToken: `kilo_rt_${'B'.repeat(65)}`,
+      refreshToken: `kilo_rt_${'B'.repeat(21)}A${'B'.repeat(42)}A`,
     };
     deps.store.set(grantKey, JSON.stringify(replacement));
     revocation.resolve(undefined);
@@ -1147,7 +1147,7 @@ describe('mobile UTS grant ownership', () => {
       await retireMobileGrant();
       await vi.advanceTimersByTimeAsync(10_000);
 
-      const newerToken = `kilo_rt_${'B'.repeat(65)}`;
+      const newerToken = `kilo_rt_${'B'.repeat(21)}A${'B'.repeat(42)}A`;
       const newerSession = { ...newSession(), refreshToken: newerToken };
       deps.store.set(grantKey, JSON.stringify({ kind: 'grant', key, refreshToken: newerToken }));
       publishMobileGrant(newerSession, epoch);
@@ -1295,7 +1295,7 @@ describe('mobile UTS grant ownership', () => {
       expect(deps.store.has(grantKey)).toBe(false);
     });
     await persistMobileGrant(
-      { ...session, refreshToken: `kilo_rt_${'B'.repeat(65)}` },
+      { ...session, refreshToken: `kilo_rt_${'B'.repeat(21)}A${'B'.repeat(42)}A` },
       new AbortController().signal
     );
     expect(deps.revokeMobileGrant.mock.calls).toEqual([[refreshToken], [refreshToken]]);
@@ -1537,7 +1537,7 @@ describe('mobileUtsTicket', () => {
     });
   });
 
-  it.each(['access_denied', 'invalid_target', 'temporarily_unavailable'])(
+  it.each(['access_denied', 'invalid_target', 'temporarily_unavailable'] as const)(
     'keeps the grant when the issuer refuses the ticket with %s',
     async code => {
       const epoch = currentAuthEpoch();

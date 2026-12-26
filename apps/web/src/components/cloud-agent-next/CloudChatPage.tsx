@@ -53,6 +53,7 @@ import {
   resolveSendSelection,
   type CustomModeOption,
 } from './session-config';
+import { resolvePinnedAgentModel } from '@kilocode/app-shared/agent-profile';
 import { useCloudAgentEnvironment } from '@/hooks/useCloudAgentEnvironments';
 import {
   formatSessionTotalCost,
@@ -86,7 +87,7 @@ import { environmentBuildRecoveryOffered } from './environment-build-recovery';
 import {
   workspaceSnapshotRecoveryHint,
   workspaceSnapshotRecoveryOffered,
-} from './workspace-snapshot-recovery';
+} from '@kilocode/app-shared/cloud-agent';
 import { failedMessageRetryTarget, type FailedMessageRetryTarget } from './failed-message-retry';
 import { QuestionToolCard } from './QuestionToolCard';
 import { QuestionContextProvider } from './QuestionContext';
@@ -139,11 +140,8 @@ import { useLiveSessionPush } from './hooks/useLiveSessionPush';
 import { PreviewLinksContext } from './use-preview';
 import { ToolDetailScopeProvider } from './ToolPartDetail';
 import { usePreviewController } from './use-preview-controller';
-import {
-  createRemoteModelOverride,
-  useSessionModels,
-  validateRemoteModelOverride,
-} from './hooks/useSessionModels';
+import { createRemoteModelOverride, validateRemoteModelOverride } from '@kilocode/cloud-agent-sdk';
+import { useSessionModels } from './hooks/useSessionModels';
 import { resolveContextWindow } from './model-context-lengths';
 import type { KnownModel } from './known-models';
 import { useSlashCommandSets } from '@/hooks/useSlashCommandSets';
@@ -357,6 +355,7 @@ export default function CloudChatPage({
   const setupRunQuery = useEnvironmentSetupRunBySession(sessionId, { organizationId });
   const activity = useAtomValue(manager.atoms.activity);
   const cloudStatus = useAtomValue(manager.atoms.cloudStatus);
+  const startFailed = cloudStatus?.type === 'error';
   const preparationAttempts = useAtomValue(manager.atoms.preparationAttempts);
   const commits = useAtomValue(manager.atoms.commits);
   const activeQuestion = useAtomValue(manager.atoms.activeQuestion);
@@ -523,7 +522,7 @@ export default function CloudChatPage({
       : trpc.cloudAgentNext.getWorkspaceSnapshotRecovery.queryOptions({
           sessionId: workspaceCloudSessionId ?? '',
         })),
-    enabled: Boolean(workspaceCloudSessionId) && cloudStatus?.type === 'error',
+    enabled: Boolean(workspaceCloudSessionId) && startFailed,
     staleTime: 0,
     retry: false,
   });
@@ -549,7 +548,7 @@ export default function CloudChatPage({
     },
   });
   const workspaceSnapshotRecoveryState = workspaceSnapshotRecoveryOffered({
-    cloudStatus,
+    startFailed,
     recovery: workspaceSnapshotRecovery.data,
     recoveryIsFresh: workspaceSnapshotRecovery.isSuccess && !workspaceSnapshotRecovery.isFetching,
     isReadOnly,
@@ -699,13 +698,12 @@ export default function CloudChatPage({
   }, [changesViewOpen]);
 
   const selectedMode = modeControlValue(composerSettings?.mode);
-  const selectedRuntimeAgent = composerSettings?.runtimeAgents?.find(
-    agent => agent.slug === (selectedMode ?? 'code')
-  );
-  const agentModelOverride = selectedRuntimeAgent?.model?.trim() || undefined;
-  const agentVariantOverride = agentModelOverride
-    ? selectedRuntimeAgent?.variant?.trim() || undefined
-    : undefined;
+  const pinnedAgent = resolvePinnedAgentModel({
+    slug: selectedMode ?? 'code',
+    runtimeAgents: composerSettings?.runtimeAgents,
+  });
+  const agentModelOverride = pinnedAgent.model;
+  const agentVariantOverride = pinnedAgent.variant;
   const modelPickerLocked =
     (activeSessionType === 'cloud-agent' || localComposer !== null) && !!agentModelOverride;
 
@@ -1459,7 +1457,7 @@ export default function CloudChatPage({
   // time in AgentConfigSchema), so we surface it alongside the locked model.
   const displayModel = modelPickerLocked ? agentModelOverride : sessionModels.selectedValue;
   const lockTooltip = modelPickerLocked
-    ? `Locked by agent "${selectedRuntimeAgent?.name}"`
+    ? `Locked by agent "${pinnedAgent.agentName}"`
     : sessionModels.modelPickerDisabled
       ? 'Model changes are unavailable until this CLI model catalog is loaded.'
       : undefined;
@@ -2086,6 +2084,7 @@ export default function CloudChatPage({
                               {chatTabActive && showScrollButton && (
                                 <button
                                   type="button"
+                                  aria-label="Scroll to bottom"
                                   onClick={scrollToBottom}
                                   className="border-border bg-background absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full border p-2 shadow-md"
                                 >

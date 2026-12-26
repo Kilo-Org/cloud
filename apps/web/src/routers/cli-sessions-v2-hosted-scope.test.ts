@@ -266,6 +266,30 @@ describe('hosted list and search tenant scope', () => {
     }
   });
 
+  it('stops tenant hosted reads mid-flight when the caller aborts', async () => {
+    const controller = new AbortController();
+    const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+    const selectSpy = jest.spyOn(db, 'select');
+    let selectsAtAbort = 0;
+    mockCandidates.mockImplementationOnce(async () => {
+      selectsAtAbort = selectSpy.mock.calls.length;
+      controller.abort(abort);
+      return { ok: true, candidates: [personalCandidate()] };
+    });
+    try {
+      const caller = await createCallerForUser(user.id, { signal: controller.signal });
+      const rejection = await caller.cliSessionsV2
+        .list({ organizationId: undefined })
+        .catch(error => error);
+      expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+      expect((rejection as { cause?: unknown }).cause).toBe(abort);
+      expect(mockCandidates).toHaveBeenCalledTimes(1);
+      expect(selectSpy.mock.calls.length).toBe(selectsAtAbort);
+    } finally {
+      selectSpy.mockRestore();
+    }
+  });
+
   it('refuses unbounded search and filter input', async () => {
     const caller = await createCallerForUser(user.id);
     await expect(

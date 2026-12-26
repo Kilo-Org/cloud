@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  ANALYSIS_MODES,
+  AnalysisModeSchema,
   canManageSecurityAgent,
   getSecurityAgentAuditUrl,
   getSecurityRepositoriesInScope,
@@ -237,6 +239,21 @@ describe('isValidDayCount', () => {
     expect(SlaDayCountSchema.safeParse(0).success).toBe(false);
     expect(SlaDayCountSchema.safeParse(366).success).toBe(false);
     expect(SlaDayCountSchema.safeParse(1.5).success).toBe(false);
+  });
+});
+
+describe('canonical analysis modes', () => {
+  it('keeps the ordered analysis mode tuple', () => {
+    expect(ANALYSIS_MODES).toEqual(['auto', 'shallow', 'deep']);
+  });
+
+  it('derives the schema options from ANALYSIS_MODES', () => {
+    expect(AnalysisModeSchema.options).toEqual([...ANALYSIS_MODES]);
+
+    for (const mode of ANALYSIS_MODES) {
+      expect(AnalysisModeSchema.parse(mode)).toBe(mode);
+    }
+    expect(AnalysisModeSchema.safeParse('extended').success).toBe(false);
   });
 });
 

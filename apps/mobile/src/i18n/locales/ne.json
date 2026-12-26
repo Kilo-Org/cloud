@@ -263,14 +263,7 @@
     "continueInBrowser": "ब्राउजरमा जारी राख्नुहोस्",
     "startAgain": "फेरि सुरु गर्नुहोस्",
     "expired": "{{provider}} थप्ने यो अनुरोधको म्याद सकियो।",
-    "noMethods": "यो खातामा साइन इन गर्ने अर्को विधि छैन, त्यसैले {{provider}} थप्न सकिँदैन।",
-    "linked": "{{provider}} तपाईंको खातामा थपियो।",
-    "failedExpired": "अनुरोधको म्याद सकिएकाले {{provider}} थपिएन।",
-    "failedWrongAccount": "तपाईंले अर्कै खातामा साइन इन गर्नुभएकाले {{provider}} थपिएन।",
-    "failedAccountAlreadyLinked": "{{provider}} पहिले नै अर्को खातासँग जोडिएकाले थपिएन।",
-    "failedProviderAlreadyLinked": "तपाईंको खातामा पहिले नै फरक {{provider}} साइन इन भएकाले {{provider}} थपिएन।",
-    "failedLinking": "{{provider}} तपाईंको खातामा थप्न सकिएन।",
-    "notAdded": "तपाईं साइन इन हुनुभएको छ। {{provider}} तपाईंको खातामा थपिएन।"
+    "noMethods": "यो खातामा साइन इन गर्ने अर्को विधि छैन, त्यसैले {{provider}} थप्न सकिँदैन।"
   },
   "profile": {
     "creditHistorySubtitle": "खरिद, रसिद र क्रेडिट गतिविधि",
@@ -2370,9 +2363,6 @@
       "saveAsProfile": "प्रोफाइलको रूपमा बचत गर्नुहोस्",
       "saveProfileDescription": "पुन: प्रयोज्य प्रोफाइलको रूपमा हालको वातावरण चर र सेटअप आदेशहरू बचत गर्नुहोस्।",
       "profileSaved": "प्रोफाइल \"{{name}}\" बचत गरियो",
-      "organizationProfiles": "संगठन प्रोफाइल",
-      "personalProfiles": "व्यक्तिगत प्रोफाइलहरू",
-      "yourProfiles": "तपाईंको प्रोफाइलहरू",
       "nameTooLong": "प्रोफाइल नाम धेरै लामो छ",
       "descriptionTooLong": "वर्णन धेरै लामो छ",
       "secretsEncrypted": "गोप्यहरू भण्डारण गर्नु अघि गुप्तिकरण गरिएका छन्।",

@@ -26,6 +26,13 @@ import {
   isSessionIngestCredentialUnavailableError,
   type SessionIngestCredentialUnavailableError,
 } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
+import {
+  connectedInstancesResponseSchema,
+  interruptTicketResponseSchema,
+  producedConnectedInstancesResponseSchema,
+  scopedRosterResponseSchema,
+  webTicketResponseSchema,
+} from '@kilocode/session-ingest-contracts';
 
 let mockWorkerUrl = 'http://localhost:8821';
 const mockBrowserSessionSetup = jest.fn<(...args: unknown[]) => unknown>();
@@ -296,6 +303,28 @@ describe('active-sessions-router', () => {
         'Organization does not match the credential'
       );
       expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('resolves an interactive UTS SSO proof through the canonical signed-organization field', async () => {
+      const { organizationSsoProof } = await import('./active-sessions-router');
+      const canonical = randomUUID();
+      const legacy = { amr: ['sso'] };
+
+      expect(
+        organizationSsoProof({
+          userBearerFamily: 'uts',
+          utsSignedOrganizationId: testOrganization.id,
+          utsInteractiveSso: legacy,
+        })
+      ).toMatchObject({ kind: 'interactive', tokenOrganizationId: testOrganization.id });
+      expect(
+        organizationSsoProof({
+          userBearerFamily: 'uts',
+          signedOrganizationId: canonical,
+          utsSignedOrganizationId: testOrganization.id,
+          utsInteractiveSso: legacy,
+        })
+      ).toMatchObject({ kind: 'interactive', tokenOrganizationId: canonical });
     });
   });
 
@@ -2375,5 +2404,40 @@ describe('active-sessions-router', () => {
       expect(branchOnly).toBeDefined();
       expect(branchOnly).not.toHaveProperty('associatedPr');
     });
+  });
+});
+
+describe('Session Ingest wire contracts', () => {
+  it('keeps producer rows byte-compatible while the consumer applies legacy defaults', () => {
+    const producerRow = {
+      connectionId: 'cli-legacy',
+      name: 'laptop-legacy',
+      projectName: 'kilo',
+    };
+
+    expect(producedConnectedInstancesResponseSchema.parse({ instances: [producerRow] })).toEqual({
+      instances: [producerRow],
+    });
+    expect(connectedInstancesResponseSchema.parse({ instances: [producerRow] })).toEqual({
+      instances: [
+        {
+          ...producerRow,
+          kind: 'cli',
+          startedAt: null,
+          gitBranch: null,
+        },
+      ],
+    });
+  });
+
+  it('shares strict ticket and scoped roster response contracts', () => {
+    expect(webTicketResponseSchema.safeParse({ ticket: '', expiresAt: 1 }).success).toBe(false);
+    expect(webTicketResponseSchema.safeParse({ ticket: 't', expiresAt: 1 }).success).toBe(true);
+    expect(interruptTicketResponseSchema.safeParse({ ticket: '' }).success).toBe(false);
+    expect(interruptTicketResponseSchema.safeParse({ ticket: 't' }).success).toBe(true);
+    expect(scopedRosterResponseSchema.safeParse({ sessions: [] }).success).toBe(true);
+    expect(scopedRosterResponseSchema.safeParse({ sessions: [{ sessionId: 's' }] }).success).toBe(
+      false
+    );
   });
 });

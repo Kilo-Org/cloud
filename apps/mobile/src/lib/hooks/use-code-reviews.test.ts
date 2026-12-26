@@ -316,22 +316,16 @@ describe('useRetriggerReview wiring', () => {
 });
 
 describe('createManualReviewMutationFn', () => {
-  it('throws a typed error carrying the server error message on {success:false} (personal scope)', async () => {
-    personalCreateMutateMock.mockResolvedValue({
-      success: false,
-      error: 'Invalid pull request URL',
-    });
+  it('propagates a server rejection message (personal scope)', async () => {
+    personalCreateMutateMock.mockRejectedValue(new Error('Invalid pull request URL'));
 
     await expect(createManualReviewMutationFn('personal', CREATE_VARS)).rejects.toThrow(
       'Invalid pull request URL'
     );
   });
 
-  it('throws a typed error carrying the server error message on {success:false} (org scope)', async () => {
-    orgCreateMutateMock.mockResolvedValue({
-      success: false,
-      error: 'Provider not connected for organization',
-    });
+  it('propagates a server rejection message (org scope)', async () => {
+    orgCreateMutateMock.mockRejectedValue(new Error('Provider not connected for organization'));
 
     await expect(createManualReviewMutationFn('org_42', CREATE_VARS)).rejects.toThrow(
       'Provider not connected for organization'
@@ -405,24 +399,6 @@ describe('code-review refusal reporting', () => {
     expect(events[0]?.fingerprint).toEqual(['code-reviews-refusal', 'retrigger']);
   });
 
-  it('files one warning event for a refused manual create, preserving the Error and message', async () => {
-    personalCreateMutateMock.mockResolvedValueOnce({
-      success: false,
-      error: 'Invalid pull request URL',
-    });
-    const error = await captureRejection(() =>
-      createManualReviewMutationFn('personal', CREATE_VARS)
-    );
-
-    expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toBe('Invalid pull request URL');
-    reportAppError(error, { source: 'mutation' });
-
-    expect(events).toHaveLength(1);
-    expect(events[0]?.level).toBe('warning');
-    expect(events[0]?.fingerprint).toEqual(['code-reviews-refusal', 'createManualReview']);
-  });
-
   it('still reports a plain mutation error as an event', () => {
     reportAppError(new Error('boom'), { source: 'mutation' });
     expect(events).toHaveLength(1);
@@ -432,10 +408,7 @@ describe('code-review refusal reporting', () => {
 describe('useCreateManualReview wiring', () => {
   it('toasts the thrown error message via onError and does NOT invalidate queries', async () => {
     const opts = getOptions('create', 'personal');
-    personalCreateMutateMock.mockResolvedValue({
-      success: false,
-      error: 'Insufficient balance',
-    });
+    personalCreateMutateMock.mockRejectedValue(new Error('Insufficient balance'));
 
     let thrown: unknown = null;
     try {
@@ -463,10 +436,7 @@ describe('useCreateManualReview wiring', () => {
 
   it('stays silent in silent mode so a screen that renders the failure inline owns the channel', async () => {
     const opts = getOptions('create', 'personal', { silent: true });
-    personalCreateMutateMock.mockResolvedValue({
-      success: false,
-      error: 'Insufficient balance',
-    });
+    personalCreateMutateMock.mockRejectedValue(new Error('Insufficient balance'));
 
     await opts.mutationFn?.(CREATE_VARS).catch((error: unknown) => {
       opts.onError?.(error);

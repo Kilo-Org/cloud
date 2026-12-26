@@ -90,12 +90,13 @@ export function OrganizationBillingScreen({
   const seats = useOrgSeats(organizationId);
   const autoTopUp = useOrgAutoTopUpConfig(organizationId, hasBillingRole);
   const listParentLink = org?.parentOrganizationId;
-  // A parent id from the list is never stale, so it settles the row on the
-  // first frame. The list's `null` is authoritative only while its entry is
-  // fresh: a persisted entry written before an admin moved the organization
-  // under a parent still says `null`, and a legacy entry predates the field,
-  // so both need the membership fallback.
-  const listParentLinkTrusted = listParentLink != null || (listParentLink === null && isListFresh);
+  // A fresh list entry settles the row on the first frame, whether it reports a
+  // parent id or `null`. A stale entry is not authoritative in either
+  // direction: a persisted entry written before an admin moved the organization
+  // (under a parent or back to top level) still carries the old link, and a
+  // legacy entry predates the field, so all of them need the membership
+  // fallback to reconcile freshness.
+  const listParentLinkTrusted = listParentLink !== undefined && isListFresh;
   const needsParentLinkFallback = hasBillingRole && org != null && !listParentLinkTrusted;
   const {
     parentLink: resolvedParentLink,

@@ -4,6 +4,7 @@ import type * as ByocOwner from '../byoc/owner.js';
 import type * as KiloTokenAuthModule from '@kilocode/worker-utils/kilo-token-auth';
 import type * as OrganizationMembershipModule from '@kilocode/worker-utils/organization-membership';
 import type * as SandboxSelectionModule from '../sandbox-selection.js';
+import { logger } from '../logger.js';
 import { V1Failure } from './errors.js';
 
 const billingPolicyForOwner = vi.fn();
@@ -38,6 +39,7 @@ vi.mock('../byoc/aws-credential-resolver.js', async importOriginal => ({
 const {
   admitEnvironmentBuildTarget,
   admitLiveEnvironmentBuildTarget,
+  assertAccountHealthy,
   environmentBuildTargetPolicy,
 } = await import('./admission.js');
 
@@ -59,6 +61,77 @@ beforeEach(() => {
   enrolledByocOwner.mockReturnValue({ userId: 'enrolled-user' });
   findKiloUserPepper.mockResolvedValue({ pepper: null, blocked: false });
   hasEffectiveOrganizationAccess.mockResolvedValue(true);
+});
+
+describe('assertAccountHealthy', () => {
+  it('admits a healthy account without a lookup failure diagnostic', async () => {
+    const withFields = vi.spyOn(logger, 'withFields');
+    try {
+      await expect(assertAccountHealthy(env, 'user-healthy')).resolves.toBeUndefined();
+      expect(withFields).not.toHaveBeenCalled();
+    } finally {
+      withFields.mockRestore();
+    }
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['blocked', { pepper: null, blocked: true }],
+  ])('refuses a %s account without a lookup failure diagnostic', async (_label, account) => {
+    findKiloUserPepper.mockResolvedValue(account);
+    const warn = vi.fn();
+    const withFields = vi.spyOn(logger, 'withFields').mockReturnValue({ warn } as never);
+    try {
+      const error = await refusal(assertAccountHealthy(env, 'user-unhealthy'));
+      expect(error.status).toBe(403);
+      expect(error.code).toBe('account_blocked');
+      expect(error.options.retryable).toBeUndefined();
+      expect(withFields.mock.calls).toEqual([
+        [
+          {
+            reason: 'account_blocked',
+            logTag: 'sandbox_control',
+            diagnosticEvent: 'cloud_agent_sandbox_v1_admission_refused',
+          },
+        ],
+      ]);
+    } finally {
+      withFields.mockRestore();
+    }
+  });
+
+  it('attributes a wrapped database lookup failure without leaking details', async () => {
+    const databaseError = Object.assign(new Error('raw database detail marker alpha'), {
+      name: 'DatabaseError',
+      code: '08006',
+    });
+    findKiloUserPepper.mockRejectedValue(
+      new Error('synthetic lookup failure for user-direct', { cause: databaseError })
+    );
+    const warn = vi.fn();
+    const withFields = vi.spyOn(logger, 'withFields').mockReturnValue({ warn } as never);
+    try {
+      const error = await refusal(assertAccountHealthy(env, 'user-direct'));
+      expect(error.status).toBe(503);
+      expect(error.code).toBe('account_check_unavailable');
+      expect(error.message).toBe('Account status is unavailable');
+      expect(error.options).toEqual({ retryable: true, retryAfterSeconds: 2 });
+      expect(withFields).toHaveBeenCalledWith({
+        reason: 'account_check_unavailable',
+        errorName: 'Error',
+        sqlState: '08006',
+        logTag: 'sandbox_control',
+        diagnosticEvent: 'cloud_agent_account_check_unavailable',
+      });
+      expect(warn).toHaveBeenCalledWith('Sandbox control diagnostic');
+      const logged = JSON.stringify(withFields.mock.calls);
+      expect(logged).not.toContain('raw database detail marker');
+      expect(logged).not.toContain('synthetic lookup failure');
+      expect(logged).not.toContain('user-direct');
+    } finally {
+      withFields.mockRestore();
+    }
+  });
 });
 
 describe('admitEnvironmentBuildTarget', () => {
@@ -334,15 +407,41 @@ describe('admitLiveEnvironmentBuildTarget', () => {
   });
 
   it('treats an unavailable account lookup as retryable, not a denial', async () => {
-    findKiloUserPepper.mockRejectedValue(new Error('postgres unavailable'));
-    await expect(
-      admitLiveEnvironmentBuildTarget(
-        enrolledEnv,
-        principal('user-account-unavailable'),
-        { provider: 'cloudflare-containers', instance: 'standard-3' },
-        { recordedAdmission: true }
-      )
-    ).resolves.toEqual({ ok: false, reason: 'account_check_unavailable', retryable: true });
+    const databaseError = Object.assign(new Error('raw database detail marker beta'), {
+      name: 'DatabaseError',
+      code: '08006',
+    });
+    findKiloUserPepper.mockRejectedValue(
+      new Error('synthetic lookup failure for user-account-unavailable', {
+        cause: databaseError,
+      })
+    );
+    const warn = vi.fn();
+    const withFields = vi.spyOn(logger, 'withFields').mockReturnValue({ warn } as never);
+    try {
+      await expect(
+        admitLiveEnvironmentBuildTarget(
+          enrolledEnv,
+          principal('user-account-unavailable'),
+          { provider: 'cloudflare-containers', instance: 'standard-3' },
+          { recordedAdmission: true }
+        )
+      ).resolves.toEqual({ ok: false, reason: 'account_check_unavailable', retryable: true });
+      expect(withFields).toHaveBeenCalledWith({
+        reason: 'account_check_unavailable',
+        errorName: 'Error',
+        sqlState: '08006',
+        logTag: 'sandbox_control',
+        diagnosticEvent: 'cloud_agent_account_check_unavailable',
+      });
+      expect(warn).toHaveBeenCalledWith('Sandbox control diagnostic');
+      const logged = JSON.stringify(withFields.mock.calls);
+      expect(logged).not.toContain('raw database detail marker');
+      expect(logged).not.toContain('synthetic lookup failure');
+      expect(logged).not.toContain('user-account-unavailable');
+    } finally {
+      withFields.mockRestore();
+    }
   });
 
   it('stops a revoked organization member from renewing a recorded managed admission', async () => {

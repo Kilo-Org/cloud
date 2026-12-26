@@ -23,6 +23,7 @@ const feedBackfill = vi.hoisted(() => ({
   mode: 'real' as 'real' | 'succeed' | 'slow',
   delayMs: 0,
   entered: 0,
+  completed: 0,
 }));
 
 const feedAuth = vi.hoisted(() => ({ delayMs: 0, verifyCalls: 0 }));
@@ -64,6 +65,7 @@ vi.mock('../../src/revocation/store', async importOriginal => {
       if (feedBackfill.mode === 'slow') {
         feedBackfill.entered += 1;
         await new Promise(resolve => setTimeout(resolve, feedBackfill.delayMs));
+        feedBackfill.completed += 1;
         return { status: 'read' as const, entries: [], rev: 0 };
       }
       return await actual.readFeedEntries(...args);
@@ -107,6 +109,7 @@ afterEach(() => {
   feedBackfill.mode = 'real';
   feedBackfill.delayMs = 0;
   feedBackfill.entered = 0;
+  feedBackfill.completed = 0;
   feedAuth.delayMs = 0;
   feedAuth.verifyCalls = 0;
   vi.restoreAllMocks();
@@ -683,6 +686,7 @@ describe('feed object startup', () => {
     feedBackfill.mode = options.mode;
     feedBackfill.delayMs = options.delayMs ?? 0;
     feedBackfill.entered = 0;
+    feedBackfill.completed = 0;
     await runInDurableObject(stub, (_instance, state) => state.abort('test restart')).catch(
       () => undefined
     );
@@ -761,6 +765,23 @@ describe('feed object startup', () => {
     const logged = errors.mock.calls.map(call => String(call[0])).join('\n');
     expect(logged).toContain('"event":"uts_feed.head.startup_wait_timed_out"');
     await new Promise(resolve => setTimeout(resolve, feedBackfill.delayMs - elapsed + 100));
+  });
+
+  it('stops the head startup wait at a caller deadline before the backfill budget', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await restartFeed({ mode: 'slow', delayMs: HEAD_BACKFILL_WAIT_MS + 400 });
+    const startedAt = Date.now();
+    const answer = await feedStub(0).head(
+      { deadlineAt: startedAt + 150 },
+      fixtureRpcAuth('feed', 'head')
+    );
+    const elapsed = Date.now() - startedAt;
+    expect(answer).toEqual({ status: 'unavailable' });
+    expect(elapsed).toBeGreaterThanOrEqual(50);
+    expect(elapsed).toBeLessThan(HEAD_BACKFILL_WAIT_MS - 100);
+    const logged = errors.mock.calls.map(call => String(call[0])).join('\n');
+    expect(logged).toContain('"event":"uts_feed.head.startup_wait_timed_out"');
+    await vi.waitFor(() => expect(feedBackfill.completed).toBeGreaterThan(0), { timeout: 5000 });
   });
 
   it('returns unavailable through FeedReads when the first backfill exceeds the head budget', async () => {

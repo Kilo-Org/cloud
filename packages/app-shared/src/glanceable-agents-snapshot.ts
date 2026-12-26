@@ -4,6 +4,7 @@ import {
 } from '@kilocode/session-ingest-contracts/session-live-summary';
 import { z } from 'zod';
 
+import { CLOUD_AGENT_CONNECTION_ID, isAttentionStatusKind } from './active-session';
 import { approvalKeySchema } from './approval-key';
 import { epochMsToIso, timestampMs } from './utils';
 
@@ -455,6 +456,84 @@ export function primaryGlanceableStatusKind(counts: GlanceableCounts): Glanceabl
  */
 export function isApprovableGlanceableStatus(status: string): boolean {
   return status === 'permission';
+}
+
+/** The row shape the shared waiting and front-approval rankers read. */
+export type GlanceableRankableRow = GlanceableSessionRow & {
+  id?: string;
+  connectionId?: string | null;
+};
+
+/** True when the row came from the cloud-agent control plane. */
+export function isCloudAgentGlanceableRow(row: { connectionId?: string | null }): boolean {
+  return row.connectionId === CLOUD_AGENT_CONNECTION_ID;
+}
+
+/**
+ * The waiting session the action surfaces should name, or null when nothing
+ * waits. Only canonical attention rows (`question`/`permission`) with a session
+ * id qualify. A cloud-agent permission outranks every other wait; within one
+ * rank the oldest `statusUpdatedAt` wins, missing or unparseable times rank
+ * after every dated row, and list order breaks ties.
+ */
+export function selectGlanceableWaitingSession<T extends GlanceableRankableRow>(
+  rows: readonly T[]
+): (T & { id: string }) | null {
+  let chosen: (T & { id: string }) | null = null;
+  let chosenApprovable = false;
+  let chosenAt = Number.POSITIVE_INFINITY;
+  for (const row of rows) {
+    if (row.id === undefined || !isAttentionStatusKind(row.status)) {
+      continue;
+    }
+    const approvable = isApprovableGlanceableStatus(row.status) && isCloudAgentGlanceableRow(row);
+    const at = timestampMs(row.statusUpdatedAt) ?? Number.POSITIVE_INFINITY;
+    const ranksHigher = approvable && !chosenApprovable;
+    const sameRankOlder = approvable === chosenApprovable && at < chosenAt;
+    if (chosen === null || ranksHigher || sameRankOlder) {
+      chosen = row as T & { id: string };
+      chosenApprovable = approvable;
+      chosenAt = at;
+    }
+  }
+  return chosen;
+}
+
+/**
+ * Every permission row, front first. A cloud-agent permission outranks an
+ * older non-cloud permission; within one rank the earliest parseable
+ * `statusUpdatedAt` wins, missing or unparseable times rank last, and list
+ * order breaks ties. The mobile wrist control, the widget's approval
+ * candidates, and the web snapshot server's approval-key binding all read this
+ * one ranking.
+ */
+export function rankApprovableSessions<T extends GlanceableRankableRow>(rows: readonly T[]): T[] {
+  const ranked: { row: T; cloud: boolean; at: number; index: number }[] = [];
+  for (const [index, row] of rows.entries()) {
+    if (!isApprovableGlanceableStatus(row.status)) {
+      continue;
+    }
+    ranked.push({
+      row,
+      cloud: isCloudAgentGlanceableRow(row),
+      at: timestampMs(row.statusUpdatedAt) ?? Number.POSITIVE_INFINITY,
+      index,
+    });
+  }
+  // `ranked` is a local copy; Hermes does not implement Array.prototype.toSorted.
+  // eslint-disable-next-line unicorn/no-array-sort
+  ranked.sort(
+    (a, b) =>
+      Number(b.cloud) - Number(a.cloud) || (a.at === b.at ? 0 : a.at - b.at) || a.index - b.index
+  );
+  return ranked.map(entry => entry.row);
+}
+
+/** The first row of `rankApprovableSessions`, or null when no permission waits. */
+export function pickFrontApprovableSession<T extends GlanceableRankableRow>(
+  rows: readonly T[]
+): T | null {
+  return rankApprovableSessions(rows)[0] ?? null;
 }
 
 /**

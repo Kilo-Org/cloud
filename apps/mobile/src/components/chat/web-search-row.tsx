@@ -1,14 +1,11 @@
-import { useCallback, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
-import { toast } from 'sonner-native';
 
 import { Globe } from '@/components/ui/icons';
 import { PreferenceRow } from '@/components/ui/preference-row';
 import { RowGroup } from '@/components/ui/row-group';
 import { chatFlagValueOf } from '@/lib/chat/chat-flag';
-import { setChatFlag } from '@/lib/chat/registry';
 import { type ChatPlace } from '@/lib/chat/scope';
-import { snapshotOf, watch } from '@/lib/chat/state';
+import { useChatFlag } from '@/lib/chat/use-chat-flag';
 import { webSearchDefault } from '@/lib/chat/web-search-setting';
 
 export type WebSearchSetting = {
@@ -34,24 +31,7 @@ export function useWebSearchSetting(
   sessionId: string,
   model: string
 ): WebSearchSetting {
-  const { t } = useTranslation();
-  const flag = useSyncExternalStore(
-    useCallback(listener => watch(sessionId, listener), [sessionId]),
-    useCallback(() => snapshotOf(sessionId).webSearch, [sessionId])
-  );
-
-  const setEnabled = useCallback(
-    (next: boolean) => {
-      void (async () => {
-        try {
-          await setChatFlag({ sessionId, place, flag: 'webSearch', next });
-        } catch (error) {
-          toast.error(error instanceof Error ? error.message : t('common.somethingWentWrong'));
-        }
-      })();
-    },
-    [place, sessionId, t]
-  );
+  const { flag, setEnabled } = useChatFlag(place, sessionId, 'webSearch');
 
   return { enabled: chatFlagValueOf(flag, webSearchDefault(model)), setEnabled };
 }

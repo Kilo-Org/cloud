@@ -71,6 +71,24 @@ export type SecurityFindingAnalysis = {
   };
 };
 
+// Structural shapes for the remediation fields the row and analysis action
+// helpers read. Optional so both web's decorated DB row and mobile's tRPC
+// finding/analysis responses satisfy them.
+export type SecurityFindingRemediationSummary = {
+  status?: string | null;
+  prUrl?: string | null;
+  latestAttemptId?: string | null;
+  latestAttempt?: { id?: string | null } | null;
+};
+
+export type SecurityFindingRemediationCapability = {
+  canStart?: boolean | null;
+  canRetry?: boolean | null;
+  canCancel?: boolean | null;
+  startReason?: string | null;
+  retryReason?: string | null;
+};
+
 // Structural shape of a security finding — only the fields this module
 // reads, kept permissive so both web's DB row type and mobile's tRPC output
 // type satisfy it.
@@ -83,6 +101,8 @@ export type SecurityFinding = {
   fixed_at: string | null;
   sla_due_at: string | null;
   updated_at: string;
+  remediationSummary?: SecurityFindingRemediationSummary | null;
+  remediationCapability?: SecurityFindingRemediationCapability | null;
 };
 
 export type SecurityFindingAnalysisState =
@@ -525,137 +545,129 @@ export function getFindingSourceLabel(source: string): string {
 // Analysis panel (ported from FindingDetailDialog.tsx:985).
 // ---------------------------------------------------------------------------
 
-type SecurityAnalysisDetailPresentation = {
-  title: string;
-  description: string;
-  tone: FindingTone;
-  icon: FindingIconKey;
-  spinning?: boolean;
-};
-
 export function getSecurityAnalysisDetailPresentation(
   analysisStatus: string | null,
-  analysis: SecurityFinding['analysis'],
-  analysisError: string | null
-): SecurityAnalysisDetailPresentation {
-  const analysisState = getSecurityFindingAnalysisState(analysisStatus, analysis);
-  const sandbox = analysis?.sandboxAnalysis;
-  const triage = analysis?.triage;
+  analysis: SecurityFinding['analysis']
+): AnalysisStateVisual {
+  return ANALYSIS_STATE_VISUALS[getSecurityFindingAnalysisState(analysisStatus, analysis)];
+}
 
-  switch (analysisState) {
-    case 'queued': {
-      return {
-        ...ANALYSIS_STATE_VISUALS.queued,
-        title: 'Analysis queued',
-        description: 'Waiting for analysis capacity to become available.',
-      };
-    }
-    case 'analyzing': {
-      return {
-        ...ANALYSIS_STATE_VISUALS.analyzing,
-        title: 'Analyzing',
-        description: 'Checking whether application code can reach the affected feature.',
-      };
-    }
-    case 'failed': {
-      return {
-        ...ANALYSIS_STATE_VISUALS.failed,
-        title: 'Analysis failed',
-        description: firstNonEmpty(
-          analysisError,
-          'Security Agent could not complete the analysis.'
-        ),
-      };
-    }
-    case 'extraction-failed': {
-      return {
-        ...ANALYSIS_STATE_VISUALS['extraction-failed'],
-        title: 'Needs review',
-        description: 'The technical report could not be turned into a structured result.',
-      };
-    }
-    case 'exploitable': {
-      return {
-        ...ANALYSIS_STATE_VISUALS.exploitable,
-        title: 'Exploitable',
-        description: firstNonEmpty(
-          sandbox?.summary,
-          sandbox?.exploitabilityReasoning,
-          'Application code can reach the affected feature.'
-        ),
-      };
-    }
-    case 'not-exploitable': {
-      return {
-        ...ANALYSIS_STATE_VISUALS['not-exploitable'],
-        title: 'Unreachable',
-        description: firstNonEmpty(
-          sandbox?.summary,
-          sandbox?.exploitabilityReasoning,
-          'No reachable path was found in this repository.'
-        ),
-      };
-    }
-    case 'unknown': {
-      return {
-        ...ANALYSIS_STATE_VISUALS.unknown,
-        title: 'Needs review',
-        description: firstNonEmpty(
-          sandbox?.summary,
-          sandbox?.exploitabilityReasoning,
-          'Analysis could not confirm whether the vulnerable feature is reachable.'
-        ),
-      };
-    }
-    case 'safe-to-dismiss': {
-      return {
-        ...ANALYSIS_STATE_VISUALS['safe-to-dismiss'],
-        title: 'Safe to dismiss',
-        description: firstNonEmpty(
-          triage?.needsSandboxReasoning,
-          'Triage determined this can be safely dismissed without codebase analysis.'
-        ),
-      };
-    }
-    case 'manual-review': {
-      return {
-        ...ANALYSIS_STATE_VISUALS['manual-review'],
-        title: 'Needs manual review',
-        description: firstNonEmpty(
-          triage?.needsSandboxReasoning,
-          'Triage flagged this finding for manual review.'
-        ),
-      };
-    }
-    case 'analysis-required': {
-      return {
-        ...ANALYSIS_STATE_VISUALS['analysis-required'],
-        title: 'Codebase analysis required',
-        description: firstNonEmpty(
-          triage?.needsSandboxReasoning,
-          'Triage recommends analyzing the repository before deciding a response.'
-        ),
-      };
-    }
-    case 'completed': {
-      return {
-        ...ANALYSIS_STATE_VISUALS.completed,
-        title: 'Analyzed',
-        description: 'Analysis completed with no specific outcome recorded.',
-      };
-    }
-    case 'not-analyzed': {
-      return {
-        ...ANALYSIS_STATE_VISUALS['not-analyzed'],
-        title: 'Not analyzed',
-        description: 'Codebase analysis has not run for this finding yet.',
-      };
-    }
-    default: {
-      const exhaustiveCheck: never = analysisState;
-      throw new Error(`Unhandled security finding analysis state: ${String(exhaustiveCheck)}`);
-    }
+// ---------------------------------------------------------------------------
+// Finding row next action and analysis eligibility.
+// ---------------------------------------------------------------------------
+
+/**
+ * The URL of an opened remediation PR, or null when remediation has not opened
+ * a PR (or the summary has no URL yet). Shared so an open PR suppresses
+ * analysis start across row and detail surfaces.
+ */
+export function getOpenRemediationPrUrl(
+  finding: Pick<SecurityFinding, 'remediationSummary'>
+): string | null {
+  const summary = finding.remediationSummary;
+  return summary?.status === 'pr_opened' && summary.prUrl ? summary.prUrl : null;
+}
+
+export type SecurityFindingAnalysisEligibility = Pick<
+  SecurityFinding,
+  'status' | 'analysis_status' | 'remediationSummary'
+>;
+
+/**
+ * Whether the finding may start (or retry) codebase analysis: an open finding
+ * that was never analyzed or whose analysis failed, with no open remediation PR
+ * (those rows offer View PR instead).
+ */
+export function canStartSecurityAnalysis(finding: SecurityFindingAnalysisEligibility): boolean {
+  return (
+    !getOpenRemediationPrUrl(finding) &&
+    finding.status === 'open' &&
+    (!finding.analysis_status || finding.analysis_status === 'failed')
+  );
+}
+
+/**
+ * Whether a running analysis may be restarted: only an open finding's active
+ * analysis can be restarted.
+ */
+export function canRestartSecurityAnalysis(
+  findingStatus: string | null | undefined,
+  analysisStatus: string | null | undefined
+): boolean {
+  return findingStatus === 'open' && analysisStatus === 'running';
+}
+
+export type SecurityFindingNextActionInput = Pick<
+  SecurityFinding,
+  'status' | 'analysis_status' | 'analysis' | 'remediationSummary' | 'remediationCapability'
+>;
+
+export type SecurityFindingNextActionOptions = {
+  /** Defaults to true for every action; callers clear a flag when no handler is wired. */
+  canViewRemediationPr?: boolean;
+  canCancelRemediation?: boolean;
+  canRetryRemediation?: boolean;
+  canStartRemediation?: boolean;
+  canStartAnalysis?: boolean;
+  canManualReview?: boolean;
+  canViewDetails?: boolean;
+};
+
+export type SecurityFindingNextAction =
+  | { kind: 'view-pr'; prUrl: string }
+  | { kind: 'cancel-remediation' }
+  | { kind: 'retry-remediation' }
+  | { kind: 'start-remediation' }
+  | { kind: 'retry-analysis' }
+  | { kind: 'start-analysis' }
+  | { kind: 'manual-review' }
+  | { kind: 'view-details' };
+
+/**
+ * Single source of the finding row's next-action precedence. Runtime-neutral so
+ * web and mobile map the returned kind to their own controls and labels while
+ * keeping app-specific availability (transient states and handlers) local.
+ */
+export function getSecurityFindingNextAction(
+  finding: SecurityFindingNextActionInput,
+  options: SecurityFindingNextActionOptions = {}
+): SecurityFindingNextAction | null {
+  const prUrl = getOpenRemediationPrUrl(finding);
+  if ((options.canViewRemediationPr ?? true) && prUrl) {
+    return { kind: 'view-pr', prUrl };
   }
+
+  const capability = finding.remediationCapability;
+  if ((options.canCancelRemediation ?? true) && capability?.canCancel) {
+    return { kind: 'cancel-remediation' };
+  }
+  if ((options.canRetryRemediation ?? true) && capability?.canRetry) {
+    return { kind: 'retry-remediation' };
+  }
+  if ((options.canStartRemediation ?? true) && capability?.canStart) {
+    return { kind: 'start-remediation' };
+  }
+
+  if ((options.canStartAnalysis ?? true) && canStartSecurityAnalysis(finding)) {
+    return { kind: finding.analysis_status === 'failed' ? 'retry-analysis' : 'start-analysis' };
+  }
+
+  if (
+    (options.canManualReview ?? true) &&
+    finding.status === 'open' &&
+    finding.analysis?.triage?.suggestedAction === 'manual_review'
+  ) {
+    return { kind: 'manual-review' };
+  }
+
+  if (
+    (options.canViewDetails ?? true) &&
+    (finding.status === 'fixed' || finding.status === 'ignored')
+  ) {
+    return { kind: 'view-details' };
+  }
+
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -666,11 +678,8 @@ export function getSecurityAnalysisDetailPresentation(
  *  web's finding/analysis response and mobile's getAnalysis output satisfy it. */
 export type SecurityRemediationSignal = {
   remediationAttempts: readonly unknown[];
-  remediationCapability?: { startReason: string | null; retryReason: string | null } | null;
-  remediationSummary?: {
-    latestAttemptId?: string | null;
-    latestAttempt?: { id?: string | null } | null;
-  } | null;
+  remediationCapability?: SecurityFindingRemediationCapability | null;
+  remediationSummary?: SecurityFindingRemediationSummary | null;
 };
 
 /** The server's own record that a remediation attempt already exists. */

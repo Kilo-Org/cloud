@@ -41,10 +41,11 @@ import { listTtfbAlertingConfigs, type TtfbAlertingConfig } from './ttfb-config-
 import { evaluateContainerAllocations, queryContainerAllocations } from './container-allocations';
 import { evaluateQueueBacklogAlert } from './queue-backlog-evaluate';
 import { queryQueueBacklog } from './queue-backlog-query';
-import { queryUsageQueueBacklog } from './usage-queue-backlog-query';
+import { queryUsageQueueBacklog, USAGE_QUEUE_NAME } from './usage-queue-backlog-query';
 import { evaluateDeadLetterQueueAlert } from './dead-letter-queue-evaluate';
 import { queryDeadLetterQueue } from './dead-letter-queue-query';
 import { DEAD_LETTER_QUEUE_NAMES } from './dead-letter-queue';
+import { listQueueIds, selectQueueId } from './queue-lookup';
 
 /**
  * Compute the burn rate from an observed bad-event fraction and the SLO.
@@ -1066,6 +1067,12 @@ export async function evaluateAlerts(env: Env, ctx?: SecretsExecutionContext): P
   // Infrastructure page evaluators run before ticket queries, so a stalled
   // lower tier cannot delay a capacity, backlog or dead-letter page. Each runs
   // once per cron tick; the cron run's ctx keeps a bundle revalidation alive.
+  // Queue IDs are resolved once per tick on their own I/O slot, before any
+  // dependent task waits for a slot to query metrics, KV, or Slack.
+  const queueInventory = withIoSlot(ioLimiter, () => listQueueIds(env, fetch, ctx)).then(
+    queueIds => ({ ok: true as const, queueIds }),
+    (error: unknown) => ({ ok: false as const, error })
+  );
   const infrastructureErrors = await Promise.all([
     (async () => {
       try {
@@ -1091,8 +1098,11 @@ export async function evaluateAlerts(env: Env, ctx?: SecretsExecutionContext): P
     })(),
     (async () => {
       try {
+        const inventory = await queueInventory;
+        if (!inventory.ok) throw inventory.error;
+        const queueId = selectQueueId(inventory.queueIds, USAGE_QUEUE_NAME);
         await withIoSlot(ioLimiter, () =>
-          evaluateQueueBacklogAlert(env, e => queryUsageQueueBacklog(e, ctx))
+          evaluateQueueBacklogAlert(env, e => queryUsageQueueBacklog(e, ctx, queueId))
         );
       } catch (err) {
         return new Error('usage_queue_backlog evaluation', { cause: err });
@@ -1101,9 +1111,12 @@ export async function evaluateAlerts(env: Env, ctx?: SecretsExecutionContext): P
     ...DEAD_LETTER_QUEUE_NAMES.map(queueName =>
       (async () => {
         try {
+          const inventory = await queueInventory;
+          if (!inventory.ok) throw inventory.error;
+          const queueId = selectQueueId(inventory.queueIds, queueName);
           await withIoSlot(ioLimiter, () =>
             evaluateDeadLetterQueueAlert(env, queueName, (e, name) =>
-              queryDeadLetterQueue(e, fetch, name, ctx)
+              queryDeadLetterQueue(e, fetch, name, ctx, queueId)
             )
           );
         } catch (err) {

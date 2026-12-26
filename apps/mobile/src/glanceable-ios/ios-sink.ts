@@ -103,8 +103,9 @@ function aggregateRelevance(snapshot: GlanceableAgentsSnapshot): number {
  * The counts and times come from the tray rows the publisher built the
  * snapshot from, without the followed rows, so the card never shows a
  * followed session's wait or wake time. The rows describe the snapshot only
- * when their counts match it; otherwise (a pushed or a stale snapshot) the
- * followed counts are subtracted and a time stays only while its count does.
+ * when their row-derived aggregate identity matches it; otherwise (a pushed or
+ * a stale snapshot) the followed counts are subtracted and a time stays only
+ * while its count does.
  */
 function withoutFollowedSessions(snapshot: GlanceableAgentsSnapshot): GlanceableAgentsSnapshot {
   const followed = getFollowedSessionCounts();
@@ -120,17 +121,8 @@ function withoutFollowedSessions(snapshot: GlanceableAgentsSnapshot): Glanceable
 
 /** The snapshot's own rows without the followed sessions, or null when unknown. */
 function remainingRows(snapshot: GlanceableAgentsSnapshot): FollowableSessionRow[] | null {
-  const rows = getSnapshotRows(snapshot.scopeKey);
+  const rows = getSnapshotRows(snapshot);
   if (rows === null) {
-    return null;
-  }
-  const counts = countGlanceableSessions(rows);
-  const describes =
-    counts.running === snapshot.running &&
-    counts.needsInput === snapshot.needsInput &&
-    counts.idle === snapshot.idle &&
-    counts.scheduled === snapshot.scheduled;
-  if (!describes) {
     return null;
   }
   const followedIds = getFollowedSessionIds();
@@ -232,15 +224,24 @@ export { setGlanceableActionApproving, setGlanceableActionNotice };
  * The content-state one update carries: the counts, the Approve gate, and the
  * pending notice when there is one. Every Live Activity update goes through
  * this, so the notice cannot be dropped by one path and kept by another.
+ * Pruning reads the full snapshot because the shared action state also draws
+ * the Home widget, which keeps every session the aggregate card leaves out.
  */
-function liveActivityContentState(snapshot: GlanceableAgentsSnapshot): GlanceableLiveActivityProps {
-  pruneActionNotice(snapshot);
+function liveActivityContentState(
+  snapshot: GlanceableAgentsSnapshot,
+  fullSnapshot: GlanceableAgentsSnapshot
+): GlanceableLiveActivityProps {
+  pruneActionNotice(fullSnapshot);
+  const hasNeedsInput = snapshot.needsInput > 0;
   const contentState = buildGlanceableLiveActivityContentState(
     snapshot,
     isApprovableAskRecorded(),
-    getActionNotice() ?? undefined
+    hasNeedsInput ? (getActionNotice() ?? undefined) : undefined
   );
-  return isActionApproving() ? { ...contentState, approving: true } : contentState;
+  if (!hasNeedsInput || !isActionApproving()) {
+    return contentState;
+  }
+  return { ...contentState, approving: true };
 }
 
 /**
@@ -822,7 +823,7 @@ function updateLiveActivityFromSnapshot(
   // The Live Activity counts only the sessions this device does not follow.
   const card = withoutFollowedSessions(snapshot);
 
-  const contentState = liveActivityContentState(card);
+  const contentState = liveActivityContentState(card, snapshot);
   if (!isEligibleGlanceableWork(card)) {
     // ActivityKit owns removal after this call, even if JavaScript stops.
     // The after-date retains Lock Screen content, not the Dynamic Island.
@@ -854,19 +855,26 @@ function updateLiveActivityFromSnapshot(
   // replacement of a card that is still waiting out its dismissal, and retries
   // the native read when this one failed.
   if (ctx !== undefined && isStartableGlanceableWork(card)) {
-    startOrUpdateCard(card, ctx, instances ?? undefined);
+    startOrUpdateCard(card, ctx, { fullSnapshot: snapshot, prefetched: instances ?? undefined });
   }
 }
 
 /**
  * Start or update the aggregate card from an already-reconciled snapshot.
- * `prefetched` carries the native instances read earlier in the same
+ * `fullSnapshot` is the unfiltered snapshot used to prune the shared action
+ * state. `prefetched` carries the native instances read earlier in the same
  * synchronous publish so the start path does not enumerate them again.
  */
 function startOrUpdateCard(
   snapshot: GlanceableAgentsSnapshot,
   ctx: GlanceableSinkContext,
-  prefetched?: readonly NativeActivitySnapshot[]
+  {
+    fullSnapshot,
+    prefetched,
+  }: {
+    fullSnapshot: GlanceableAgentsSnapshot;
+    prefetched?: readonly NativeActivitySnapshot[];
+  }
 ): void {
   lastSinkContext = ctx;
   lastSinkScopeKey = snapshot.scopeKey;
@@ -888,7 +896,11 @@ function startOrUpdateCard(
     // work must not raise a card, so drop the waiting start instead.
     if (snapshot.revision >= pendingStartAt) {
       if (isStartableGlanceableWork(snapshot)) {
-        pendingStartInput = { contentState: liveActivityContentState(snapshot), snapshot, ctx };
+        pendingStartInput = {
+          contentState: liveActivityContentState(snapshot, fullSnapshot),
+          snapshot,
+          ctx,
+        };
         pendingStartAt = snapshot.revision;
       } else {
         cancelPendingStart();
@@ -912,7 +924,7 @@ function startOrUpdateCard(
     if (!isStartableGlanceableWork(snapshot)) {
       return;
     }
-    const contentState = liveActivityContentState(snapshot);
+    const contentState = liveActivityContentState(snapshot, fullSnapshot);
     // Work resumed inside an idle window, so the card it replaces is already
     // `ended` and waiting out its dismissal date. Native discovery hides an
     // ended card, and only a second, immediate end removes it: dismiss it
@@ -963,7 +975,7 @@ function startOrUpdateCard(
   if (snapshot.revision <= liveCard.revision) {
     return;
   }
-  const contentState = liveActivityContentState(snapshot);
+  const contentState = liveActivityContentState(snapshot, fullSnapshot);
   liveCard.revision = snapshot.revision;
   submitLiveCardUpdate(liveCard, contentState, snapshot);
 }
@@ -1026,7 +1038,7 @@ export const iosSink: GlanceableSink = {
 
   startOrUpdate(rawSnapshot, ctx) {
     // The Live Activity counts only the sessions this device does not follow.
-    startOrUpdateCard(withoutFollowedSessions(rawSnapshot), ctx);
+    startOrUpdateCard(withoutFollowedSessions(rawSnapshot), ctx, { fullSnapshot: rawSnapshot });
   },
 
   endImmediate() {

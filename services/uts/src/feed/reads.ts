@@ -27,7 +27,11 @@ import { readConfig, type Env, type UtsConfig } from '../env';
 import { admitFeedRpcCaller, planFeedRpcAdmission } from '../feed-rpc-auth';
 import type { UtsFeedDO } from './UtsFeedDO';
 
-/** Let a cold or cross-region head object use the full head budget. */
+/**
+ * Head object call budget ceiling, kept exported for existing callers and tests. It equals
+ * `FEED_HEAD_TOTAL_CALL_DEADLINE_MS`, so the head object uses the total deadline directly and
+ * preparation time is not re-granted as a fresh head call budget.
+ */
 export const FEED_HEAD_OBJECT_CALL_DEADLINE_MS = 1_350;
 
 /**
@@ -45,6 +49,20 @@ export const FEED_OBJECT_CALL_DEADLINE_MS = 950;
 
 /** Upper bound on the DO RPC bundle read a feed call may trigger before its own deadline. */
 export const FEED_DO_RPC_MINT_TIMEOUT_MS = 500;
+
+/**
+ * Minimum time reserved for the head object call and its cold startup backfill wait (`UtsFeedDO`'s
+ * 600 ms `HEAD_BACKFILL_WAIT_MS` plus its 50 ms deadline margin) before an uncached DO RPC token
+ * mint may consume the head budget.
+ */
+export const FEED_HEAD_MIN_OBJECT_CALL_RESERVE_MS = 650;
+
+/**
+ * Minimum time reserved for a list or lists object call and its native retry window
+ * (`MIN_STUB_RETRY_TIMEOUT_MS`) before an uncached DO RPC token mint may consume the object
+ * budget.
+ */
+export const FEED_OBJECT_MIN_OBJECT_CALL_RESERVE_MS = 500;
 
 type Refused = { status: 'refused' };
 
@@ -145,10 +163,15 @@ async function mintDoRpcToken(
   const cached = doRpcTokens.get(key, startedAt);
   if (cached !== undefined) return cached;
   const remainingMs = totalDeadlineAt - Date.now();
-  if (remainingMs <= 0) return 'unavailable';
+  const reserveMs =
+    target.method === 'head'
+      ? FEED_HEAD_MIN_OBJECT_CALL_RESERVE_MS
+      : FEED_OBJECT_MIN_OBJECT_CALL_RESERVE_MS;
+  const mintBudgetMs = remainingMs - reserveMs;
+  if (mintBudgetMs <= 0) return 'unavailable';
   const minted = await mintDoRpcAuth(env, config, ctx, target, {
     nowMs: startedAt,
-    bundleTimeoutMs: Math.min(FEED_DO_RPC_MINT_TIMEOUT_MS, remainingMs),
+    bundleTimeoutMs: Math.min(FEED_DO_RPC_MINT_TIMEOUT_MS, mintBudgetMs),
   });
   const auth = doRpcAuthParam(minted);
   if (auth !== 'unavailable') {
@@ -174,7 +197,7 @@ export async function feedCall<
   schema: Schema,
   name: string,
   method: 'head' | 'list' | 'lists',
-  call: (stub: DurableObjectStub<UtsFeedDO>, auth: string) => Promise<unknown>,
+  call: (stub: DurableObjectStub<UtsFeedDO>, auth: string, deadlineAt: number) => Promise<unknown>,
   feedAuth?: unknown
 ): Promise<z.output<Schema> | Refused | { status: 'misconfigured' } | { status: 'unavailable' }> {
   const startedAt = Date.now();
@@ -256,17 +279,14 @@ export async function feedCall<
     );
     if (prepared.kind === 'answer') return prepared.answer;
     const now = Date.now();
-    const deadlineAt =
-      method === 'head'
-        ? Math.min(totalDeadlineAt, now + FEED_HEAD_OBJECT_CALL_DEADLINE_MS)
-        : totalDeadlineAt;
+    const deadlineAt = totalDeadlineAt;
     if (deadlineAt <= now) return { status: 'unavailable' };
     return await withCallScope({ deadlineAt }, async signal => {
       if (signal.aborted) throw signal.reason;
       const stub = getFeedStub(env, config, prepared.feedIndex, {
         retry: stubRetryForDeadline(deadlineAt),
       });
-      const result = await call(stub, prepared.auth);
+      const result = await call(stub, prepared.auth, deadlineAt);
       return withRpcResult(result, raw => schema.parse(raw));
     });
   } catch (error) {
@@ -299,8 +319,10 @@ export class FeedReads extends WorkerEntrypoint<Env> implements FeedReadsBinding
       FeedReadsHeadSchema,
       'uts.feed_reads.head',
       'head',
-      (stub, doAuth) =>
-        withList ? stub.head({ list: true }, doAuth) : stub.head(undefined, doAuth),
+      (stub, doAuth, deadlineAt) =>
+        withList
+          ? stub.head({ list: true, deadlineAt }, doAuth)
+          : stub.head({ deadlineAt }, doAuth),
       auth
     );
   }

@@ -32,7 +32,7 @@ import {
   rememberSnapshotRows,
   setFollowedSessionsSource,
 } from '@/lib/glanceable/followed-sessions';
-import { setSurfaceExtras } from '@/lib/glanceable/surface-extras';
+import { getSurfaceExtras, setSurfaceExtras } from '@/lib/glanceable/surface-extras';
 import { writePrivacySnapshotAndEnd, writeSignedOutSnapshotAndEnd } from '@/lib/glanceable/cleanup';
 import { GlanceablePublisher } from '@/lib/glanceable/publisher';
 import {
@@ -1696,6 +1696,141 @@ describe('iosSink followed sessions', () => {
     expect(mockState.started[0]?.props).toMatchObject({ running: 1 });
     expect(counts).toHaveBeenCalledTimes(1);
     expect(ids).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not reuse cached rows when a same-count snapshot carries a different wait time', () => {
+    const cachedRows = [
+      {
+        id: 'followed',
+        status: 'permission',
+        statusUpdatedAt: new Date(NOW - 60 * 60_000).toISOString(),
+      },
+      {
+        id: 'other',
+        status: 'question',
+        statusUpdatedAt: new Date(NOW - 5 * 60_000).toISOString(),
+      },
+    ];
+    const deliveredRows = [
+      {
+        id: 'followed',
+        status: 'permission',
+        statusUpdatedAt: new Date(NOW - 30 * 60_000).toISOString(),
+      },
+      {
+        id: 'other',
+        status: 'question',
+        statusUpdatedAt: new Date(NOW - 5 * 60_000).toISOString(),
+      },
+    ];
+    setFollowedSessionsSource({
+      ids: () => ['followed'],
+      counts: () => ({ running: 0, needsInput: 1, needsApproval: 1, idle: 0, scheduled: 0 }),
+    });
+    const cached = buildGlanceableSnapshot({
+      sessions: cachedRows,
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+    });
+    rememberSnapshotRows(cached.scopeKey, cachedRows);
+    const delivered = buildGlanceableSnapshot({
+      sessions: deliveredRows,
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+      previousRevision: cached.revision,
+    });
+
+    iosSink.startOrUpdate(delivered, CTX);
+
+    expect(mockState.started[0]?.props).toMatchObject({
+      needsInput: 1,
+      needsInputSince: delivered.needsInputSince,
+    });
+  });
+
+  it('does not reuse cached rows when a same-count snapshot carries a different approval count', () => {
+    const cachedRows = [
+      {
+        id: 'followed',
+        status: 'question',
+        statusUpdatedAt: new Date(NOW - 60 * 60_000).toISOString(),
+      },
+      {
+        id: 'other',
+        status: 'question',
+        statusUpdatedAt: new Date(NOW - 5 * 60_000).toISOString(),
+      },
+    ];
+    const deliveredRows = [
+      {
+        id: 'followed',
+        status: 'permission',
+        statusUpdatedAt: new Date(NOW - 60 * 60_000).toISOString(),
+      },
+      {
+        id: 'other',
+        status: 'permission',
+        statusUpdatedAt: new Date(NOW - 5 * 60_000).toISOString(),
+      },
+    ];
+    setFollowedSessionsSource({
+      ids: () => ['followed'],
+      counts: () => ({ running: 0, needsInput: 1, needsApproval: 0, idle: 0, scheduled: 0 }),
+    });
+    const cached = buildGlanceableSnapshot({
+      sessions: cachedRows,
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+    });
+    rememberSnapshotRows(cached.scopeKey, cachedRows);
+    const delivered = buildGlanceableSnapshot({
+      sessions: deliveredRows,
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+      previousRevision: cached.revision,
+    });
+
+    iosSink.startOrUpdate(delivered, CTX);
+
+    expect(mockState.started[0]?.props).toMatchObject({
+      needsInput: 1,
+      needsApproval: 2,
+    });
+  });
+
+  it('keeps Home widget action feedback when the followed aggregate card has no needs-input work', () => {
+    const rows = [{ id: 'followed', status: 'permission' }];
+    setFollowedSessionsSource({
+      ids: () => ['followed'],
+      counts: () => ({ running: 0, needsInput: 1, needsApproval: 1, idle: 0, scheduled: 0 }),
+    });
+    const snapshot = buildGlanceableSnapshot({
+      sessions: rows,
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+    });
+    rememberSnapshotRows(snapshot.scopeKey, rows);
+    recordWaitingAsk({
+      kiloSessionId: 'followed',
+      status: 'permission',
+      isCloudAgent: true,
+      scopeKey: snapshot.scopeKey,
+      organizationId: null,
+      userId: 'u1',
+      recordedAt: NOW,
+      statusUpdatedAt: null,
+      boundPermissionId: 'perm_1',
+    });
+    setSurfaceExtras({ newestSessionTitle: null, actionFeedback: 'couldNotApprove' });
+
+    iosSink.publish(snapshot, CTX);
+
+    expect(getSurfaceExtras().actionFeedback).toBe('couldNotApprove');
   });
 });
 

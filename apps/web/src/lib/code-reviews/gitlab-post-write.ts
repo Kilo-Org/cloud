@@ -7,10 +7,12 @@ import type {
   upsertAgentConfigForOwner,
 } from '@/lib/agent-config/db/agent-configs';
 import {
+  getIntegrationForOrganization,
   getIntegrationForOwner,
   updateIntegrationMetadataForOwner,
 } from '@/lib/integrations/db/platform-integrations';
 import { PLATFORM } from '@/lib/integrations/core/constants';
+import { mutateGitLabMetadata } from '@/lib/integrations/platforms/gitlab/metadata-mutation';
 import {
   parseGitLabWebhookMetadata,
   syncWebhooksForRepositories,
@@ -51,6 +53,11 @@ export type GitLabReviewConfigPostWriteInput = {
   /** Repair an unchanged enabled connection whose forge binding is missing. */
   repairUnchangedEnabledConnection: boolean;
   authorizesScope: boolean;
+  /**
+   * Whether repair is gated on the request not authorizing scope (personal
+   * routers) or on enrolment not running (organization patch).
+   */
+  repairGuard?: 'no_scope' | 'no_enroll';
 };
 
 /**
@@ -122,11 +129,10 @@ export async function settleGitLabReviewConfigWrite(
     });
   }
   await writtenConfigRow.publishStagedRetirements(settlement.retirements);
-  if (
+  const shouldRepair =
     input.repairUnchangedEnabledConnection &&
-    !input.authorizesScope &&
-    writtenConfigRow.is_enabled
-  ) {
+    (input.repairGuard === 'no_enroll' ? !input.enroll : !input.authorizesScope);
+  if (shouldRepair && writtenConfigRow.is_enabled) {
     // The write changed no selection, but an enabled connection whose binding
     // the cutover left missing still needs one; the repair never fails the save.
     await repairGitLabForgeGrantEnrollment(owner, userId);
@@ -153,7 +159,10 @@ export async function synchronizeGitLabReviewWebhooks(
   if (!input.shouldSync) return null;
 
   const { owner, userId, logLabel } = input;
-  const integration = await getIntegrationForOwner(owner, PLATFORM.GITLAB);
+  const integration =
+    owner.type === 'org'
+      ? await getIntegrationForOrganization(owner.id, PLATFORM.GITLAB)
+      : await getIntegrationForOwner(owner, PLATFORM.GITLAB);
   if (!integration) return null;
 
   const { webhookSecret, instanceUrl, configuredWebhooks } = parseGitLabWebhookMetadata(
@@ -161,8 +170,13 @@ export async function synchronizeGitLabReviewWebhooks(
   );
   if (!webhookSecret) return null;
 
+  const logSuffix = owner.type === 'org' ? ' for organization' : '';
+
   try {
-    const accessToken = await getValidGitLabToken(integration, { userId });
+    const accessToken = await getValidGitLabToken(
+      integration,
+      owner.type === 'org' ? { userId, organizationId: owner.id } : { userId }
+    );
 
     const selectedRepositoryIds = input.selectedRepositoryIds.filter(
       (repositoryId): repositoryId is number => typeof repositoryId === 'number'
@@ -179,14 +193,22 @@ export async function synchronizeGitLabReviewWebhooks(
       instanceUrl
     );
 
-    await updateIntegrationMetadataForOwner(
-      owner,
-      PLATFORM.GITLAB,
-      {
-        configured_webhooks: updatedWebhooks,
-      },
-      integration.id
-    );
+    if (owner.type === 'org') {
+      // Merge the new webhook configuration, so a writer that changed
+      // another metadata key meanwhile keeps its value.
+      await mutateGitLabMetadata(integration.id, {
+        set: { configured_webhooks: updatedWebhooks },
+      });
+    } else {
+      await updateIntegrationMetadataForOwner(
+        owner,
+        PLATFORM.GITLAB,
+        {
+          configured_webhooks: updatedWebhooks,
+        },
+        integration.id
+      );
+    }
     const webhookSyncResult: GitLabWebhookSyncSummary = {
       created: result.created.length,
       updated: result.updated.length,
@@ -194,11 +216,11 @@ export async function synchronizeGitLabReviewWebhooks(
       errors: result.errors,
     };
 
-    logExceptInTest(`[${logLabel}] Webhook sync completed`, webhookSyncResult);
+    logExceptInTest(`[${logLabel}] Webhook sync completed${logSuffix}`, webhookSyncResult);
     return webhookSyncResult;
   } catch (webhookError) {
     // Log but don't fail the config save
-    logExceptInTest(`[${logLabel}] Webhook sync failed`, {
+    logExceptInTest(`[${logLabel}] Webhook sync failed${logSuffix}`, {
       error: webhookError instanceof Error ? webhookError.message : String(webhookError),
     });
     return {

@@ -1,3 +1,4 @@
+import { getInvoiceStatusTone, type InvoiceStatusTone } from '@kilocode/app-shared/commerce';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { Download } from '@/components/ui/icons';
 import { type TFunction } from 'i18next';
@@ -18,7 +19,7 @@ import {
   selectInvoiceRowState,
   shareInvoicePdf,
 } from '@/lib/invoice-download';
-import { cn, firstNonEmpty } from '@/lib/utils';
+import { cn, firstNonEmpty, lookup } from '@/lib/utils';
 
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
 
@@ -46,29 +47,28 @@ const NEUTRAL_BADGE = {
 } as const;
 
 const STATUS_META = {
-  paid: {
+  success: {
     pillClass: 'bg-good',
     textClass: 'text-good-foreground',
   },
-  open: {
+  warning: {
     pillClass: 'bg-warn',
     textClass: 'text-warn-foreground',
   },
-  void: NEUTRAL_BADGE,
-} as const satisfies Record<string, { pillClass: string; textClass: string }>;
-
-/** Looks up a possibly-unknown key in a literal dictionary without widening its type. */
-function lookup<V>(dictionary: Readonly<Record<string, V>>, key: string): V | undefined {
-  return (dictionary as Readonly<Record<string, V | undefined>>)[key];
-}
+  danger: {
+    pillClass: 'bg-destructive',
+    textClass: 'text-destructive-foreground',
+  },
+  neutral: NEUTRAL_BADGE,
+} satisfies Record<InvoiceStatusTone, { readonly pillClass: string; readonly textClass: string }>;
 
 function statusMeta(status: string, t: TFunction) {
-  const meta = lookup(STATUS_META, status);
+  const meta = STATUS_META[getInvoiceStatusTone(status)];
   const labelKey = lookup(STATUS_LABEL_KEYS, status);
   return {
     label: labelKey ? t(labelKey) : status,
-    pillClass: meta?.pillClass ?? NEUTRAL_BADGE.pillClass,
-    textClass: meta?.textClass ?? NEUTRAL_BADGE.textClass,
+    pillClass: meta.pillClass,
+    textClass: meta.textClass,
   };
 }
 

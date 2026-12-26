@@ -22,6 +22,13 @@ describe('deleteErrorMessage', () => {
     expect(deleteErrorMessage({ data: { code: 'PRECONDITION_FAILED' } })).toBe('blocked');
   });
 
+  it('reads a shaped or top-level tRPC error code', () => {
+    expect(deleteErrorMessage({ shape: { data: { code: 'PRECONDITION_FAILED' } } })).toBe(
+      'blocked'
+    );
+    expect(deleteErrorMessage({ code: 'PRECONDITION_FAILED' })).toBe('blocked');
+  });
+
   it('classifies a generic failure as failed', () => {
     expect(deleteErrorMessage(new Error('network down'))).toBe('failed');
     expect(deleteErrorMessage({ data: { code: 'INTERNAL_SERVER_ERROR' } })).toBe('failed');

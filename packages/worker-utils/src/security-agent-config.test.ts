@@ -1,3 +1,7 @@
+import {
+  ANALYSIS_MODES as CANONICAL_ANALYSIS_MODES,
+  AnalysisModeSchema as CanonicalAnalysisModeSchema,
+} from '@kilocode/app-shared/security-agent';
 import { describe, expect, it } from 'vitest';
 import {
   ANALYSIS_MODES,
@@ -50,6 +54,12 @@ describe('canonical security agent defaults', () => {
 });
 
 describe('canonical config enum schemas', () => {
+  it('reuses canonical analysis modes from app-shared by reference', () => {
+    expect(ANALYSIS_MODES).toBe(CANONICAL_ANALYSIS_MODES);
+    expect(AnalysisModeSchema).toBe(CanonicalAnalysisModeSchema);
+    expect(ANALYSIS_MODES).toEqual(['auto', 'shallow', 'deep']);
+  });
+
   it('derives every schema option list from its canonical tuple', () => {
     expect(RepositorySelectionModeSchema.options).toEqual([...REPOSITORY_SELECTION_MODES]);
     expect(AnalysisModeSchema.options).toEqual([...ANALYSIS_MODES]);

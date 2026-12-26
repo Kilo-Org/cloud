@@ -84,6 +84,7 @@ import {
   loadDraft,
   NEW_SESSION_DRAFT_KEY,
   newSessionRepositoryDraftKey,
+  parseSecurityDismissDraftKey,
   prCommentDraftKey,
   prConversationCommentDraftKey,
   prMergeDraftKey,
@@ -210,6 +211,23 @@ describe('draft scope and entity keys', () => {
     );
   });
 
+  it('parses security dismiss keys only for the matching scope', () => {
+    const key = securityDismissDraftKey('personal', 'finding-1');
+    expect(parseSecurityDismissDraftKey('personal', key)).toBe('finding-1');
+    expect(
+      parseSecurityDismissDraftKey('personal', securityDismissDraftKey('org', 'finding-1'))
+    ).toBe(null);
+    expect(parseSecurityDismissDraftKey('org', securityDismissDraftKey('org-1', 'finding-1'))).toBe(
+      null
+    );
+    expect(parseSecurityDismissDraftKey('personal', agentComposerDraftKey('sess-1'))).toBe(null);
+  });
+
+  it('preserves colons inside the parsed security dismiss finding id', () => {
+    const key = securityDismissDraftKey('personal', 'finding:sub:1');
+    expect(parseSecurityDismissDraftKey('personal', key)).toBe('finding:sub:1');
+  });
+
   it('scopes the new-session repository draft to the organization', () => {
     expect(newSessionRepositoryDraftKey(null)).toBe('agent-composer:new:repository:personal');
     expect(newSessionRepositoryDraftKey('org-1')).toBe('agent-composer:new:repository:org-1');
@@ -265,6 +283,8 @@ describe('draft scope and entity keys', () => {
     expect(resolvePrefillOverDraft(undefined, 'draft text')).toBe('draft text');
     expect(resolvePrefillOverDraft(null, 'draft text')).toBe('draft text');
     expect(resolvePrefillOverDraft('  ', 'draft text')).toBe('draft text');
+    expect(resolvePrefillOverDraft('\u200B', 'draft text')).toBe('draft text');
+    expect(resolvePrefillOverDraft('\u0001\u200B', 'draft text')).toBe('draft text');
     expect(resolvePrefillOverDraft(null, null)).toBeUndefined();
     expect(resolvePrefillOverDraft('', '')).toBeUndefined();
   });
@@ -274,6 +294,8 @@ describe('draft scope and entity keys', () => {
     expect(resolvePrefillOverDraft(undefined, '   ')).toBeUndefined();
     expect(resolvePrefillOverDraft(null, '\n')).toBeUndefined();
     expect(resolvePrefillOverDraft(null, ' \t\n ')).toBeUndefined();
+    expect(resolvePrefillOverDraft(null, '\u200B')).toBeUndefined();
+    expect(resolvePrefillOverDraft(undefined, '\u200B\u0001')).toBeUndefined();
     // Visible content keeps its surrounding whitespace untouched.
     expect(resolvePrefillOverDraft('  ', ' hi there \n')).toBe(' hi there \n');
   });

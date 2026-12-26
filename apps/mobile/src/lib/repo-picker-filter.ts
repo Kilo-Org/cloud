@@ -1,6 +1,6 @@
 import { foldForSearch } from '@/i18n/fold-for-search';
 
-type NamedRepository = { fullName: string };
+type NamedRepository = { fullName: string; foldedFullName?: string };
 
 /**
  * The rows a repository picker keeps for a query: a case- and diacritic-
@@ -23,5 +23,7 @@ export function filterRepoPickerOptions<T extends NamedRepository>({
   if (!query) {
     return repositories;
   }
-  return repositories.filter(repo => foldForSearch(repo.fullName).includes(query));
+  return repositories.filter(repo =>
+    (repo.foldedFullName ?? foldForSearch(repo.fullName)).includes(query)
+  );
 }

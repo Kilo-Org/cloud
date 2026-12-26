@@ -435,7 +435,7 @@ export async function startChat(
 ): Promise<string> {
   const { model, effort } = target;
   const runtime = await runtimeFor(place);
-  const toolsSupported = targetSupportsTools(model);
+  const toolsSupported = targetSupportsTools(model, organizationIdOf(place.org));
   if (toolsSupported) {
     await discoverServers(place, mcpEnabled);
   }
@@ -782,28 +782,40 @@ async function reopen(place: ChatPlace, sessionId: string): Promise<void> {
       tools: await chatToolNames(organizationIdOf(place.org), sessionId, storedModel ?? ''),
     });
     const moved = chats.get(current);
-    const history =
-      moved === undefined ? [] : await runtime.runPromise(moved.handle.history).catch(() => []);
-    const { asked, kept } = await openRecords(current, history);
-    const database = await open();
-    change(current, {
-      model: modelOfSession(database, current) ?? '',
-      effort: effortOfSession(database, current),
-      asked: asked?.text ?? null,
-      askedImages: asked?.images ?? [],
-      askedModel: asked?.model ?? null,
-      askedEffort: asked?.effort ?? null,
-      /* The slot's question names the kept record it asks again, when it is a
-         retry: that record is the bubble, so it stays in the transcript where
-         it was said and the slot draws no second one. */
-      askedFrom: asked?.from ?? null,
-      askedAnswer: asked?.answer ?? null,
-      displaced: kept,
-      status: 'idle',
-      failed: null,
-      failureKey: asked?.failureKey ?? null,
-      record: recordOfChat(database, current),
-    });
+    try {
+      const history = moved === undefined ? [] : await runtime.runPromise(moved.handle.history);
+      const { asked, kept } = await openRecords(current, history);
+      const database = await open();
+      change(current, {
+        model: modelOfSession(database, current) ?? '',
+        effort: effortOfSession(database, current),
+        asked: asked?.text ?? null,
+        askedImages: asked?.images ?? [],
+        askedModel: asked?.model ?? null,
+        askedEffort: asked?.effort ?? null,
+        /* The slot's question names the kept record it asks again, when it is a
+           retry: that record is the bubble, so it stays in the transcript where
+           it was said and the slot draws no second one. */
+        askedFrom: asked?.from ?? null,
+        askedAnswer: asked?.answer ?? null,
+        displaced: kept,
+        status: 'idle',
+        failed: null,
+        failureKey: asked?.failureKey ?? null,
+        record: recordOfChat(database, current),
+      });
+    } catch (error) {
+      /* A failure after the move installed its session leaves nothing holding
+         it: it is dropped from the live chats and its scope closed here, or the
+         session leaks and a later entry finds it live without retrying. The
+         move stays — the row and the pointer from the id it left — so entering
+         the chat again retries on the session it moved onto. */
+      chats.delete(current);
+      if (moved !== undefined) {
+        await bestEffort(() => runtime.runPromise(Scope.close(moved.scope, Exit.void)));
+      }
+      throw error;
+    }
     discoverInBackground(place, current);
     return;
   }
@@ -1836,7 +1848,7 @@ async function holdsTools(sessionId: string, names: readonly string[]): Promise<
 async function ontoForUse(sessionId: string, target: ChatTarget, chat: Chat): Promise<string> {
   const consumed = chat.tools;
   const marked = consumed.kind === 'pending';
-  const names = targetSupportsTools(target.model)
+  const names = targetSupportsTools(target.model, organizationIdOf(chat.org))
     ? await chatToolNames(organizationIdOf(chat.org), sessionId, target.model)
     : [];
   const stored = toolsOfSession(await open(), sessionId);
@@ -1870,7 +1882,7 @@ async function ontoForUse(sessionId: string, target: ChatTarget, chat: Chat): Pr
  */
 async function ontoTools(sessionId: string, place: ChatPlace): Promise<string> {
   const { model } = snapshotOf(sessionId);
-  const names = targetSupportsTools(model)
+  const names = targetSupportsTools(model, organizationIdOf(place.org))
     ? await chatToolNames(organizationIdOf(place.org), sessionId, model)
     : [];
   if (await holdsTools(sessionId, names)) {
@@ -2188,16 +2200,17 @@ export async function retryKiloMcp(sessionId: string): Promise<void> {
  * adds nothing.
  */
 export async function stopChat(sessionId: string): Promise<void> {
-  const chat = chats.get(sessionId);
+  const current = resolveSessionId(sessionId);
+  const chat = chats.get(current);
   if (chat === undefined) {
     return;
   }
-  const stopped = await halt(sessionId, chat);
+  const stopped = await halt(current, chat);
   if (stopped !== null) {
-    await keepPartialAnswer(sessionId, stopped);
+    await keepPartialAnswer(current, stopped);
     const runtime = await runtimeFor(chat);
-    await countCall(sessionId, chat, { total: await runtime.runPromise(chat.handle.usageByModel) });
-    await drain(sessionId, chat, false);
+    await countCall(current, chat, { total: await runtime.runPromise(chat.handle.usageByModel) });
+    await drain(current, chat, false);
   }
 }
 

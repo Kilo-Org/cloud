@@ -32,6 +32,7 @@ import { i18n } from '@/i18n';
 import { prIntentFingerprint } from '@kilocode/app-shared/pr-review';
 import type * as ProviderPrRefModule from '@/lib/pr-review/provider-pr-ref';
 import { type ProviderPrRef, type ProviderPrTriple } from '@/lib/pr-review/provider-pr-ref';
+import { buildProviderSubmitInput, formatPendingCommentBody } from './build-submit-review-input';
 import { PR_OPERATION_AMBIGUOUS_MESSAGE } from './merge/pr-operation-ledger';
 import { useCreateReviewCommentMutation, useSubmitReviewMutation } from './use-pr-review-mutations';
 
@@ -977,8 +978,7 @@ describe('submit_review fingerprint (P1-A-08c changed-input)', () => {
 });
 
 describe('provider pending-comment body builders (s6, c3)', () => {
-  it('formatPendingCommentBody anchors a single-line position like the pending list shows it', async () => {
-    const { formatPendingCommentBody } = await import('./use-pr-review-mutations');
+  it('formatPendingCommentBody anchors a single-line position like the pending list shows it', () => {
     expect(formatPendingCommentBody({ path: 'src/a.ts', line: 10, body: 'note' })).toBe(
       'src/a.ts:L10\n\nnote'
     );
@@ -986,8 +986,7 @@ describe('provider pending-comment body builders (s6, c3)', () => {
       formatPendingCommentBody({ path: 'src/a.ts', line: 12, startLine: 10, body: 'range' })
     ).toBe('src/a.ts:L10–L12\n\nrange');
   });
-  it('buildProviderSubmitInput sends anchored items as a real comments batch (c3)', async () => {
-    const { buildProviderSubmitInput } = await import('./use-pr-review-mutations');
+  it('buildProviderSubmitInput sends anchored items as a real comments batch (c3)', () => {
     expect(
       buildProviderSubmitInput('Looks good overall.', [
         { path: 'src/a.ts', side: 'RIGHT' as const, line: 10, body: 'first' },
@@ -1001,8 +1000,7 @@ describe('provider pending-comment body builders (s6, c3)', () => {
       ],
     });
   });
-  it('buildProviderSubmitInput keeps the text-anchored body for items without an anchor (c3)', async () => {
-    const { buildProviderSubmitInput } = await import('./use-pr-review-mutations');
+  it('buildProviderSubmitInput keeps the text-anchored body for items without an anchor (c3)', () => {
     expect(
       buildProviderSubmitInput('Summary.', [
         { path: 'src/a.ts', line: 10, body: 'folded' },
@@ -1013,8 +1011,7 @@ describe('provider pending-comment body builders (s6, c3)', () => {
       comments: [{ path: 'src/b.ts', side: 'RIGHT', line: 2, body: 'anchored' }],
     });
   });
-  it('buildProviderSubmitInput drops empty parts: a summary-only approve posts exactly the summary', async () => {
-    const { buildProviderSubmitInput } = await import('./use-pr-review-mutations');
+  it('buildProviderSubmitInput drops empty parts: a summary-only approve posts exactly the summary', () => {
     expect(buildProviderSubmitInput('  LGTM  ', [])).toEqual({ body: 'LGTM', comments: [] });
     expect(buildProviderSubmitInput('', [])).toEqual({ body: '', comments: [] });
   });

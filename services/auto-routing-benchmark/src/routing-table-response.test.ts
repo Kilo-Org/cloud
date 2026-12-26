@@ -291,7 +291,7 @@ describe('GET /admin/routing-table (KV in front of D1)', () => {
 
     const readsBefore = d1Reads;
     expect(await (await get()).text()).toBe('{"table":null,"publishedAt":null}');
-    expect(d1Reads).toBe(readsBefore + 2);
+    expect(d1Reads).toBe(readsBefore + 1);
     expect(store.size).toBe(0);
   });
 

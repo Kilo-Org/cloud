@@ -1,19 +1,10 @@
 import {
   type KiloSdkMessageHistory,
-  type KiloSdkMessageHistoryPage,
   type KiloSessionId,
-  type SessionSnapshotPage,
   type SessionSnapshotPageOutcome,
 } from '@kilocode/cloud-agent-sdk';
+import { sessionSnapshotPageOutcomeFromMessagesPage } from '@kilocode/cloud-agent-sdk/snapshot-page';
 import { trpcClient } from '@/lib/trpc';
-
-/**
- * Type guard to narrow KiloSdkMessageHistory to the page variant.
- * The shared union is discriminated by the presence of the `messages` array.
- */
-function isHistoryPage(history: KiloSdkMessageHistory): history is KiloSdkMessageHistoryPage {
-  return 'messages' in history && Array.isArray(history.messages);
-}
 
 /** A page read plus the parent id the same payload carried. */
 export type MobileSessionSnapshotRead = {
@@ -59,61 +50,12 @@ export async function readMobileSessionSnapshotPage(
   // The assignment widens `result` structurally; it is not an assertion.
   const payload: { parentSessionId?: string | null } = result;
   const parentSessionId = payload.parentSessionId;
-
-  // The goal lives in the session metadata, which the messages page carries
-  // alongside the bounded history. Rebuilding `info` from the page (instead
-  // of `{ id }`) keeps the fixed goal section across open and reconnect: the
-  // transport replays this `info` as `session.created`, which otherwise
-  // clobbers the goal held in the live session state.
-  const info: SessionSnapshotPage['info'] = {
-    id: result.kiloSessionId,
-    ...(result.sessionGoal ? { goal: result.sessionGoal } : {}),
-  };
-
   const history = result.history as KiloSdkMessageHistory | null;
-  // The rows a message page cannot carry, shared by both success arms. The
-  // preparation rows come first: a run whose sandbox preparation failed has no
-  // messages at all, and without them the open would paint an empty transcript
-  // instead of the run's own failure. Omitted when the router sends none, so
-  // the SDK's restore keeps the live rows it already holds.
-  // Mobile ships independently of the API: an older server omits the rows, so
-  // the page is read structurally rather than trusted.
-  const preparationAttempts = Array.isArray(result.preparationAttempts)
-    ? result.preparationAttempts
-    : [];
-  const pageState = {
-    ...(result.watermarkEventId != null ? { watermarkEventId: result.watermarkEventId } : {}),
-    ...(preparationAttempts.length > 0 ? { preparationAttempts } : {}),
+
+  return {
+    parentSessionId,
+    outcome: sessionSnapshotPageOutcomeFromMessagesPage({ ...result, history }),
   };
-  if (history === null) {
-    return {
-      parentSessionId,
-      outcome: {
-        kind: 'success',
-        info,
-        messages: [],
-        nextCursor: null,
-        omittedItemCount: 0,
-        ...pageState,
-      },
-    };
-  }
-
-  if (isHistoryPage(history)) {
-    return {
-      parentSessionId,
-      outcome: {
-        kind: 'success',
-        info,
-        messages: history.messages as SessionSnapshotPage['messages'],
-        nextCursor: history.nextCursor,
-        omittedItemCount: history.omittedItemCount,
-        ...pageState,
-      },
-    };
-  }
-
-  return { parentSessionId, outcome: history };
 }
 
 /** The page outcome alone, for callers that do not read the parent id. */

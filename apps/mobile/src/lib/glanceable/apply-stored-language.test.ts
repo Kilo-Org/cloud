@@ -7,15 +7,33 @@ import { sessionLiveActivityTitle } from '@kilocode/notifications/schemas';
 
 import { applyStoredLanguage } from './apply-stored-language';
 
-const order = vi.hoisted(() => ({ calls: [] as string[], language: 'en' }));
+const order = vi.hoisted(() => ({
+  calls: [] as string[],
+  language: 'en',
+  bundles: new Set(['en']),
+  failNextChange: false,
+}));
 
 vi.mock('@/i18n', () => ({
   i18n: {
-    changeLanguage: vi.fn(() => {
+    changeLanguage: vi.fn((language: string) => {
       order.calls.push('change');
+      if (order.failNextChange) {
+        order.failNextChange = false;
+        return Promise.resolve();
+      }
+      order.bundles.add(language);
+      order.language = language;
       return Promise.resolve();
     }),
-    language: 'en',
+    get language() {
+      return order.language;
+    },
+    hasResourceBundle: (language: string) => order.bundles.has(language),
+    addResourceBundle: (language: string) => {
+      order.calls.push('addBundle');
+      order.bundles.add(language);
+    },
   },
 }));
 vi.mock('@/lib/hooks/use-language-preference', () => ({
@@ -65,11 +83,43 @@ describe('applyStoredLanguage', () => {
     // that lands first leaves English's one/other pair for the process.
     order.calls = [];
     order.language = 'ru';
+    order.bundles = new Set(['en']);
     try {
       await applyStoredLanguage();
       expect(order.calls).toEqual(['prewarm', 'change']);
     } finally {
       order.language = 'en';
+      order.bundles = new Set(['en']);
+    }
+  });
+
+  it('recovers a language whose lazy catalog read failed', async () => {
+    order.calls = [];
+    order.language = 'ru';
+    order.bundles = new Set(['en']);
+    order.failNextChange = true;
+    try {
+      await applyStoredLanguage();
+      expect(order.calls).toEqual(['prewarm', 'change', 'addBundle', 'change']);
+      expect(order.bundles.has('ru')).toBe(true);
+      expect(order.language).toBe('ru');
+    } finally {
+      order.failNextChange = false;
+      order.language = 'en';
+      order.bundles = new Set(['en']);
+    }
+  });
+
+  it('keeps an already active language without changing it', async () => {
+    order.calls = [];
+    order.language = 'ru';
+    order.bundles = new Set(['en', 'ru']);
+    try {
+      await applyStoredLanguage();
+      expect(order.calls).toEqual(['prewarm']);
+    } finally {
+      order.language = 'en';
+      order.bundles = new Set(['en']);
     }
   });
 });

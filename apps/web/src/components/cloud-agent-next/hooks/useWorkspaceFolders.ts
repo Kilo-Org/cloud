@@ -9,10 +9,7 @@ import {
   SMART_FOLDER_WORKTREE_ORDER_LIMIT,
   type WorkspaceFolderColor,
 } from '@/lib/cloud-agent/workspace-folders';
-import {
-  controlPlaneSessionIdSchema,
-  getInitializedSmartDoneFoldersStorageKey,
-} from '../workspace-folders';
+import { controlPlaneSessionIdSchema } from '../workspace-folders';
 import { positionBetween } from '@/lib/todos/position';
 import { workspaceFoldersQueryKey } from './sidebar-queries';
 import { invalidateSidebarWorkspaceQueries } from './sidebar-query-scope';
@@ -20,13 +17,21 @@ import type { useSidebarPreferences } from './useSidebarPreferences';
 
 type CollapsedFolders = Pick<
   ReturnType<typeof useSidebarPreferences>,
-  'collapsedFolderIds' | 'setCollapsedFolderIds'
+  | 'collapsedFolderIds'
+  | 'setCollapsedFolderIds'
+  | 'initializedSmartDoneFolderIds'
+  | 'collapseSmartDoneFolders'
 >;
 
 export function useWorkspaceFolders(
   currentUserId: string,
   organizationId: string | undefined,
-  { collapsedFolderIds, setCollapsedFolderIds }: CollapsedFolders
+  {
+    collapsedFolderIds,
+    setCollapsedFolderIds,
+    initializedSmartDoneFolderIds,
+    collapseSmartDoneFolders,
+  }: CollapsedFolders
 ) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -59,35 +64,13 @@ export function useWorkspaceFolders(
   const savingRef = useRef(false);
 
   useEffect(() => {
-    const doneFolders =
-      foldersQuery.data?.folders.filter(
-        folder => folder.kind === 'smart' && folder.smartPreset === 'done'
-      ) ?? [];
-    if (doneFolders.length === 0 || typeof window === 'undefined') return;
-
-    const storageKey = getInitializedSmartDoneFoldersStorageKey(currentUserId, organizationId);
-    let initialized: string[] = [];
-    try {
-      const parsed: unknown = JSON.parse(window.localStorage.getItem(storageKey) ?? '[]');
-      if (Array.isArray(parsed)) {
-        initialized = parsed.filter((value): value is string => typeof value === 'string');
-      }
-    } catch {
-      initialized = [];
-    }
-    const unseen = doneFolders.filter(folder => !initialized.includes(folder.id));
+    const unseen = (foldersQuery.data?.folders ?? [])
+      .filter(folder => folder.kind === 'smart' && folder.smartPreset === 'done')
+      .map(folder => folder.id)
+      .filter(id => !initializedSmartDoneFolderIds.includes(id));
     if (unseen.length === 0) return;
-
-    try {
-      window.localStorage.setItem(
-        storageKey,
-        JSON.stringify([...initialized, ...unseen.map(folder => folder.id)])
-      );
-    } catch {
-      // A full or blocked storage still collapses the folders for this mount.
-    }
-    setCollapsedFolderIds(ids => [...new Set([...ids, ...unseen.map(folder => folder.id)])]);
-  }, [currentUserId, foldersQuery.data?.folders, organizationId, setCollapsedFolderIds]);
+    collapseSmartDoneFolders(unseen);
+  }, [collapseSmartDoneFolders, foldersQuery.data?.folders, initializedSmartDoneFolderIds]);
 
   const invalidateFolderList = useCallback(async () => {
     await queryClient.invalidateQueries({ queryKey });

@@ -1,11 +1,12 @@
 import { type ReviewEvent, type ReviewSide } from '@kilocode/app-shared/pr-review';
+import { type inferRouterInputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { i18n } from '@/i18n';
-import {
-  type SubmitReviewComment,
-  type SubmitReviewInput,
-} from '@/lib/pr-review/use-pr-review-mutations';
 
 export type { ReviewEvent } from '@kilocode/app-shared/pr-review';
+
+type RouterInputs = inferRouterInputs<MobileRouter>;
+export type SubmitReviewInput = RouterInputs['githubPrReview']['submitReview'];
+type SubmitReviewComment = NonNullable<SubmitReviewInput['comments']>[number];
 
 /**
  * GitHub rejects REQUEST_CHANGES and COMMENT reviews that carry neither a
@@ -73,4 +74,71 @@ export function buildSubmitReviewInput(args: BuildSubmitReviewInputArgs): Submit
     commitSha: args.commitSha,
     ...(comments.length > 0 ? { comments } : {}),
   };
+}
+
+/**
+ * The real diff position a provider comment anchors to (c3): the line the
+ * user tapped, with `startLine` marking the first line of a multi-line
+ * range ending at `line`. Absent, the comment is a top-level note.
+ */
+export type ProviderCommentAnchor = {
+  path: string;
+  side: ReviewSide;
+  line: number;
+  startLine?: number;
+};
+
+/** One anchored item in a provider `submitReview` batch (c3). */
+export type ProviderSubmitReviewComment = ProviderCommentAnchor & { body: string };
+
+/**
+ * The no-anchor fallback body: when the composer has no real diff position,
+ * the location rides in the text itself, in the same `path:L10–L20` format
+ * the pending list shows.
+ */
+export function formatPendingCommentBody(item: {
+  path: string;
+  line: number;
+  startLine?: number;
+  body: string;
+}): string {
+  const location =
+    item.startLine !== undefined && item.startLine !== item.line
+      ? `${item.path}:L${item.startLine}–L${item.line}`
+      : `${item.path}:L${item.line}`;
+  return `${location}\n\n${item.body}`;
+}
+
+/**
+ * The provider `submitReview` intent the submit sheet builds: every pending
+ * item with a side rides the real `comments` batch; an item without one
+ * keeps the text-anchored body (the no-anchor fallback). Empty body parts
+ * are dropped, so an approve with a summary alone posts exactly the summary
+ * and an approve with neither posts nothing. Comment items keep the router's
+ * field order (path, side, line, startLine, body): the server hashes the
+ * parsed batch into the `submit_review` fingerprint, and a key drift rotates
+ * the dedupe identity.
+ */
+export function buildProviderSubmitInput(
+  summary: string,
+  items: readonly {
+    path: string;
+    side?: ReviewSide;
+    line: number;
+    startLine?: number;
+    body: string;
+  }[]
+) {
+  const comments: ProviderSubmitReviewComment[] = [];
+  const folded: string[] = [];
+  for (const item of items) {
+    if (item.side === undefined) {
+      folded.push(formatPendingCommentBody(item));
+    } else {
+      const { path, side, line, startLine, body } = item;
+      comments.push({ path, side, line, ...(startLine !== undefined ? { startLine } : {}), body });
+    }
+  }
+  const body = [summary.trim(), ...folded].filter(part => part.length > 0).join('\n\n');
+  return { body, comments };
 }

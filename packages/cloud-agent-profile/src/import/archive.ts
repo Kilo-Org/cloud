@@ -1,4 +1,8 @@
 import { Inflate } from 'fflate';
+import {
+  isExcludedArchiveDirectoryName,
+  isExcludedArchiveMetadataName,
+} from './archive-exclusions';
 import { CONFIG_FILE_NAMES } from './config-file';
 import { IMPORT_CATEGORY_DIRECTORY_NAMES } from './directory-names';
 import {
@@ -37,9 +41,6 @@ export class ImportArchiveError extends Error {
   }
 }
 
-const JUNK_SEGMENT_NAMES = new Set(['__macosx', '.git', 'node_modules']);
-const JUNK_FILE_NAMES = new Set(['.ds_store', 'thumbs.db', 'desktop.ini']);
-
 const textDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
 
 function archiveIssue(
@@ -75,10 +76,9 @@ function normalizeEntryPath(rawName: string): NormalizedEntryPath {
 
 function isJunkPath(path: string): boolean {
   const segments = path.split('/');
-  const baseName = segments[segments.length - 1]?.toLowerCase() ?? '';
-  if (baseName.startsWith('._')) return true;
-  if (JUNK_FILE_NAMES.has(baseName)) return true;
-  return segments.some(segment => JUNK_SEGMENT_NAMES.has(segment.toLowerCase()));
+  const baseName = segments[segments.length - 1] ?? '';
+  if (isExcludedArchiveMetadataName(baseName)) return true;
+  return segments.some(segment => isExcludedArchiveDirectoryName(segment));
 }
 
 /**

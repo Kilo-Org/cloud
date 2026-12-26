@@ -3,7 +3,21 @@ import { createElement, type ReactElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, expect, it, vi } from 'vitest';
 
+import type * as ProfileRouteStackModule from '@/lib/profile-route-stack';
+import { profileStackRepairScreenOptions, TRIGGER_ROUTE_NAMES } from '@/lib/profile-route-stack';
+
 import ProfileLayout from './_layout';
+
+// A route the real contract does not name. The layout must register whatever
+// `TRIGGER_ROUTE_NAMES` exports, not a duplicated literal list.
+const triggerRouteSentinel = vi.hoisted(() => 'triggers/sentinel-route');
+vi.mock('@/lib/profile-route-stack', async importOriginal => {
+  const actual = (await importOriginal()) as typeof ProfileRouteStackModule;
+  return {
+    ...actual,
+    TRIGGER_ROUTE_NAMES: [...actual.TRIGGER_ROUTE_NAMES, triggerRouteSentinel],
+  };
+});
 
 // The tab's recovery boundary owns the error surface and its reads, which its
 // own suite covers. Here it must only still wrap the navigator: a screen throw
@@ -75,9 +89,16 @@ const scene = vi.hoisted(() => {
 });
 
 vi.mock('expo-router', () => ({
-  // The real Stack applies the scene layout it is given to each scene it keeps.
+  // The real Stack applies the scene layout it is given to each scene it keeps
+  // and mounts the screens it is given as children.
   Stack: Object.assign(
-    ({ screenLayout }: { screenLayout: (props: unknown) => ReactElement }) =>
+    ({
+      screenLayout,
+      children,
+    }: {
+      screenLayout: (props: unknown) => ReactElement;
+      children?: unknown;
+    }) =>
       createElement(
         'TabStack',
         null,
@@ -85,9 +106,13 @@ vi.mock('expo-router', () => ({
           navigation: scene.navigation,
           options: {},
           children: createElement('SceneBody'),
-        })
+        }),
+        children as ReactElement
       ),
-    { Screen: ({ name }: { name: string }) => createElement('RegisteredScreen', { name }) }
+    {
+      Screen: ({ name, options }: { name: string; options?: unknown }) =>
+        createElement('RegisteredScreen', { name, options }),
+    }
   ),
   // The tab root settles its switch-input window on focus.
   useFocusEffect: () => undefined,
@@ -149,6 +174,21 @@ it('foreground-refreshes its prefixes except security-owned and credit-activity 
   }
   expect(queryClient.getQueryState(securityKey)?.isInvalidated).not.toBe(true);
   expect(queryClient.getQueryState(creditKey)?.isInvalidated).not.toBe(true);
+  act(() => {
+    renderer.unmount();
+  });
+});
+
+it('registers every canonical trigger route with the stack-repair screen options', () => {
+  const renderer = mount();
+  const triggerScreens = renderer.root
+    .findAll(node => (node.type as string) === 'RegisteredScreen')
+    .filter(node => String(node.props.name).startsWith('triggers/'));
+  expect(triggerScreens.map(node => node.props.name)).toEqual([...TRIGGER_ROUTE_NAMES]);
+  expect(triggerScreens.map(node => node.props.name)).toContain(triggerRouteSentinel);
+  for (const screen of triggerScreens) {
+    expect(screen.props.options).toBe(profileStackRepairScreenOptions);
+  }
   act(() => {
     renderer.unmount();
   });

@@ -5,7 +5,6 @@ import {
   createTRPCRouter,
 } from '@kilocode/web-shared/lib/trpc/init';
 import { TRPCError } from '@trpc/server';
-import type { DeferredWorkGrantSettlement } from '@/lib/agent-config/db/agent-configs';
 import * as z from 'zod';
 import {
   organizationMemberProcedure,
@@ -58,25 +57,19 @@ import {
   loadSandboxCapabilities,
 } from '@/lib/cloud-agent-next/sandbox-allocation-offers';
 import { isCouncilActive } from '@kilocode/worker-utils/code-review-council';
-import { settleFailedCodeReviewWrite } from '@/lib/code-reviews/settle-failed-selection';
-import { toGitLabEnrollmentTRPCError } from '@/lib/integrations/platforms/gitlab/forge-grant';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
+import { parseGitLabWebhookMetadata } from '@/lib/integrations/platforms/gitlab/webhook-sync';
 import {
-  parseGitLabWebhookMetadata,
-  syncWebhooksForRepositories,
-} from '@/lib/integrations/platforms/gitlab/webhook-sync';
+  settleGitLabReviewConfigWrite,
+  synchronizeGitLabReviewWebhooks,
+} from '@/lib/code-reviews/gitlab-post-write';
 import {
   reconcileStoredGitLabWebhooks,
   rotateGitLabWebhookSecretAndReconcile,
 } from '@/lib/integrations/platforms/gitlab/reconcile-stored-webhooks';
 import { mutateGitLabMetadata } from '@/lib/integrations/platforms/gitlab/metadata-mutation';
-import {
-  enrollSelectedGitLabProjects,
-  getValidGitLabToken,
-  isGitLabCredentialConnected,
-  repairGitLabForgeGrantEnrollment,
-} from '@/lib/integrations/gitlab-service';
+import { isGitLabCredentialConnected } from '@/lib/integrations/gitlab-service';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   createManualCodeReviewJob,
@@ -721,140 +714,30 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           createdBy: ctx.user.id,
         });
         if (platform === PLATFORM.GITLAB) {
-          // Run the reviewer work-grant settlement inside enrolment's final fenced
-          // transaction, so the `runtime_state` swap and outbox retirements commit
-          // atomically with the forge binding; the previous reviewer grants stay active
-          // until the staged retirements publish after that commit. When enrolment never
-          // reaches its binding write (not eligible), settle standalone instead. Any
-          // failure before the atomic commit leaves the previous config, binding and
-          // grants in step: roll this write back and fail retryably — a repeat save of a
-          // half-settled selection would short-circuit consent and never recompute it.
-          let settlement: DeferredWorkGrantSettlement = { outcome: 'none', retirements: [] };
-          const settleAndThrow = async (error: unknown): Promise<never> => {
-            await writtenConfigRow?.discardPreEnrolledWorkGrants();
-            await settleFailedCodeReviewWrite({
-              owner: { type: 'org', id: input.organizationId },
-              platform,
-              previousConfig: writtenConfigRow?.predecessor ?? null,
-              writtenConfigRevision: writtenConfigRow?.config_revision,
-              writtenUpdatedAt: writtenConfigRow?.updated_at,
-              inserted: writtenConfigRow?.inserted ?? false,
-            });
-            throw toGitLabEnrollmentTRPCError(
-              error,
-              'Code review settings could not finish applying. Try saving again.'
-            );
-          };
-          try {
-            await enrollSelectedGitLabProjects(
-              { type: 'org', id: input.organizationId },
-              ctx.user.id,
-              async tx => {
-                settlement = await writtenConfigRow.runDeferredSettlement(tx);
-                return settlement.outcome !== 'superseded';
-              },
-              {
-                id: writtenConfigRow.id,
-                configRevision: writtenConfigRow.config_revision,
-                updatedAt: writtenConfigRow.updated_at,
-              }
-            );
-          } catch (error) {
-            await settleAndThrow(error);
-          }
-          if (settlement.outcome === 'none') {
-            try {
-              settlement = await writtenConfigRow.runDeferredSettlement();
-            } catch (error) {
-              await settleAndThrow(error);
-            }
-          }
-          if (settlement.outcome === 'superseded') {
-            await writtenConfigRow?.discardPreEnrolledWorkGrants();
-            throw new TRPCError({
-              code: 'CONFLICT',
-              message: 'Code review settings were changed by a newer save. Reload and try again.',
-            });
-          }
-          await writtenConfigRow.publishStagedRetirements(settlement.retirements);
+          await settleGitLabReviewConfigWrite({
+            owner: { type: 'org', id: input.organizationId },
+            userId: ctx.user.id,
+            platform,
+            previousConfig: null,
+            writtenConfigRow,
+            enroll: true,
+            repairUnchangedEnabledConnection: false,
+            authorizesScope,
+          });
         }
 
-        let webhookSyncResult = null;
-        if (
-          platform === PLATFORM.GITLAB &&
-          authorizesScope &&
-          input.autoConfigureWebhooks !== false &&
-          repositorySelectionMode === 'selected'
-        ) {
-          const integration = await getIntegrationForOrganization(
-            input.organizationId,
-            PLATFORM.GITLAB
-          );
-          if (integration) {
-            const { webhookSecret, instanceUrl, configuredWebhooks } = parseGitLabWebhookMetadata(
-              integration.metadata
-            );
-
-            if (webhookSecret) {
-              try {
-                const accessToken = await getValidGitLabToken(integration, {
-                  userId: ctx.user.id,
-                  organizationId: input.organizationId,
-                });
-
-                const selectedRepositoryIds = (input.selectedRepositoryIds ?? []).filter(
-                  (repositoryId): repositoryId is number => typeof repositoryId === 'number'
-                );
-                const previousSelectedRepositoryIds = previousRepoIds.filter(
-                  (repositoryId): repositoryId is number => typeof repositoryId === 'number'
-                );
-                const { result, updatedWebhooks } = await syncWebhooksForRepositories(
-                  accessToken,
-                  { secret: webhookSecret, integrationId: integration.id },
-                  selectedRepositoryIds,
-                  previousSelectedRepositoryIds,
-                  configuredWebhooks,
-                  instanceUrl
-                );
-
-                // Merge the new webhook configuration, so a writer that changed
-                // another metadata key meanwhile keeps its value.
-                await mutateGitLabMetadata(integration.id, {
-                  set: { configured_webhooks: updatedWebhooks },
-                });
-                webhookSyncResult = {
-                  created: result.created.length,
-                  updated: result.updated.length,
-                  deleted: result.deleted.length,
-                  errors: result.errors,
-                };
-
-                logExceptInTest(
-                  '[saveReviewConfig] Webhook sync completed for organization',
-                  webhookSyncResult
-                );
-              } catch (webhookError) {
-                // Log but don't fail the config save
-                logExceptInTest('[saveReviewConfig] Webhook sync failed for organization', {
-                  error:
-                    webhookError instanceof Error ? webhookError.message : String(webhookError),
-                });
-                webhookSyncResult = {
-                  created: 0,
-                  updated: 0,
-                  deleted: 0,
-                  errors: [
-                    {
-                      projectId: 0,
-                      error: webhookError instanceof Error ? webhookError.message : 'Unknown error',
-                      operation: 'sync' as const,
-                    },
-                  ],
-                };
-              }
-            }
-          }
-        }
+        const webhookSyncResult = await synchronizeGitLabReviewWebhooks({
+          owner: { type: 'org', id: input.organizationId },
+          userId: ctx.user.id,
+          shouldSync:
+            platform === PLATFORM.GITLAB &&
+            authorizesScope &&
+            input.autoConfigureWebhooks !== false &&
+            repositorySelectionMode === 'selected',
+          selectedRepositoryIds: input.selectedRepositoryIds ?? [],
+          previousRepositoryIds: previousRepoIds,
+          logLabel: 'saveReviewConfig',
+        });
 
         await createAuditLog({
           organization_id: input.organizationId,
@@ -1160,76 +1043,17 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           createdBy: ctx.user.id,
         });
         if (isGitLab) {
-          // Run the reviewer work-grant settlement inside enrolment's final fenced
-          // transaction, so the `runtime_state` swap and outbox retirements commit
-          // atomically with the forge binding; publish the retirements only after that
-          // commit. When enrolment never runs or never reaches its binding write, settle
-          // standalone instead. Any failure before the atomic commit leaves the previous
-          // config, binding and grants in step: roll this write back under its fence and
-          // fail retryably — a repeat save of a half-settled selection would
-          // short-circuit consent and never recompute it.
-          let settlement: DeferredWorkGrantSettlement = { outcome: 'none', retirements: [] };
-          const settleAndThrow = async (error: unknown): Promise<never> => {
-            await writtenConfigRow?.discardPreEnrolledWorkGrants();
-            await settleFailedCodeReviewWrite({
-              owner: { type: 'org', id: input.organizationId },
-              platform,
-              previousConfig: writtenConfigRow?.predecessor ?? null,
-              writtenConfigRevision: writtenConfigRow?.config_revision,
-              writtenUpdatedAt: writtenConfigRow?.updated_at,
-              inserted: writtenConfigRow?.inserted ?? false,
-            });
-            throw toGitLabEnrollmentTRPCError(
-              error,
-              'Code review settings could not finish applying. Try saving again.'
-            );
-          };
-          if (patchesSelection || input.manuallyAddedRepositories !== undefined) {
-            try {
-              await enrollSelectedGitLabProjects(
-                { type: 'org', id: input.organizationId },
-                ctx.user.id,
-                async tx => {
-                  settlement = await writtenConfigRow.runDeferredSettlement(tx);
-                  return settlement.outcome !== 'superseded';
-                },
-                {
-                  id: writtenConfigRow.id,
-                  configRevision: writtenConfigRow.config_revision,
-                  updatedAt: writtenConfigRow.updated_at,
-                }
-              );
-            } catch (error) {
-              await settleAndThrow(error);
-            }
-          }
-          if (settlement.outcome === 'none') {
-            try {
-              settlement = await writtenConfigRow.runDeferredSettlement();
-            } catch (error) {
-              await settleAndThrow(error);
-            }
-          }
-          if (settlement.outcome === 'superseded') {
-            await writtenConfigRow?.discardPreEnrolledWorkGrants();
-            throw new TRPCError({
-              code: 'CONFLICT',
-              message: 'Code review settings were changed by a newer save. Reload and try again.',
-            });
-          }
-          await writtenConfigRow.publishStagedRetirements(settlement.retirements);
-          if (
-            !patchesSelection &&
-            input.manuallyAddedRepositories === undefined &&
-            writtenConfigRow.is_enabled
-          ) {
-            // The save changed no selection, but an enabled connection whose binding the
-            // cutover left missing still needs one; the repair never fails the save.
-            await repairGitLabForgeGrantEnrollment(
-              { type: 'org', id: input.organizationId },
-              ctx.user.id
-            );
-          }
+          await settleGitLabReviewConfigWrite({
+            owner: { type: 'org', id: input.organizationId },
+            userId: ctx.user.id,
+            platform,
+            previousConfig: null,
+            writtenConfigRow,
+            enroll: patchesSelection || input.manuallyAddedRepositories !== undefined,
+            repairUnchangedEnabledConnection: true,
+            authorizesScope,
+            repairGuard: 'no_enroll',
+          });
         }
 
         // GitLab webhook sync runs ONLY when the patch actually carries
@@ -1237,79 +1061,18 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         // doesn't touch selection (e.g. mobile updating `focusAreas`) must
         // not mutate integration metadata. Auto-configure is honored when
         // present, defaulting to true to match the full-save default.
-        let webhookSyncResult = null;
-        if (
-          isGitLab &&
-          patchesSelection &&
-          (input.autoConfigureWebhooks ?? true) &&
-          repositorySelectionMode === 'selected'
-        ) {
-          const integration = await getIntegrationForOrganization(
-            input.organizationId,
-            PLATFORM.GITLAB
-          );
-          if (integration) {
-            const { webhookSecret, instanceUrl, configuredWebhooks } = parseGitLabWebhookMetadata(
-              integration.metadata
-            );
-
-            if (webhookSecret) {
-              try {
-                const accessToken = await getValidGitLabToken(integration, {
-                  userId: ctx.user.id,
-                  organizationId: input.organizationId,
-                });
-
-                const selectedRepositoryIds = effectiveSelectedRepositoryIds.filter(
-                  (repositoryId): repositoryId is number => typeof repositoryId === 'number'
-                );
-                const previousSelectedRepositoryIds = previousRepoIds.filter(
-                  (repositoryId): repositoryId is number => typeof repositoryId === 'number'
-                );
-                const { result, updatedWebhooks } = await syncWebhooksForRepositories(
-                  accessToken,
-                  { secret: webhookSecret, integrationId: integration.id },
-                  selectedRepositoryIds,
-                  previousSelectedRepositoryIds,
-                  configuredWebhooks,
-                  instanceUrl
-                );
-
-                await mutateGitLabMetadata(integration.id, {
-                  set: { configured_webhooks: updatedWebhooks },
-                });
-                webhookSyncResult = {
-                  created: result.created.length,
-                  updated: result.updated.length,
-                  deleted: result.deleted.length,
-                  errors: result.errors,
-                };
-
-                logExceptInTest(
-                  '[patchReviewConfig] Webhook sync completed for organization',
-                  webhookSyncResult
-                );
-              } catch (webhookError) {
-                logExceptInTest('[patchReviewConfig] Webhook sync failed for organization', {
-                  error:
-                    webhookError instanceof Error ? webhookError.message : String(webhookError),
-                });
-                webhookSyncResult = {
-                  created: 0,
-                  updated: 0,
-                  deleted: 0,
-                  errors: [
-                    {
-                      projectId: 0,
-                      error: webhookError instanceof Error ? webhookError.message : 'Unknown error',
-                      operation: 'sync' as const,
-                    },
-                  ],
-                };
-              }
-            }
-          }
-        }
+        const webhookSyncResult = await synchronizeGitLabReviewWebhooks({
+          owner: { type: 'org', id: input.organizationId },
+          userId: ctx.user.id,
+          shouldSync:
+            isGitLab &&
+            patchesSelection &&
+            (input.autoConfigureWebhooks ?? true) &&
+            repositorySelectionMode === 'selected',
+          selectedRepositoryIds: effectiveSelectedRepositoryIds,
+          previousRepositoryIds: previousRepoIds,
+          logLabel: 'patchReviewConfig',
+        });
 
         // Audit log identifies this as a PATCH action so reviewers can tell
         // it apart from the full-save audit message.

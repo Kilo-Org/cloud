@@ -62,7 +62,7 @@ export const LOCK_READABLE_METADATA_KEYS = [ACTIVE_USER_ID_KEY, ORGANIZATION_STO
  */
 export const WIDGET_STORE_CLASS_MARKER = {
   key: 'widget-store-accessibility',
-  value: 'after-first-unlock-v3',
+  value: 'after-first-unlock-v4',
 } as const;
 
 /**
@@ -97,6 +97,20 @@ export type NativeWidgetStore = GatedSecureStore & {
   readonly AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY?: number;
 };
 
+/** The write+delete SecureStore surface a caller supplies; the native module satisfies it. */
+export type GatedDeletableSecureStore = GatedSecureStore & {
+  deleteItemAsync(key: string): Promise<void>;
+};
+
+/**
+ * The native module plus the constants it resolves at load, including delete.
+ * `deleteItemAsync` carries no class option, so a delete removes the item of
+ * either class.
+ */
+export type NativeDeletableWidgetStore = NativeWidgetStore & {
+  deleteItemAsync(key: string): Promise<void>;
+};
+
 /**
  * Bind the widget accessibility to a store. Every write lands
  * `AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY`, which an unlocked-once device hands
@@ -121,6 +135,16 @@ export function withWidgetAccessibility(store: NativeWidgetStore): GatedSecureSt
 export function widgetSecureStore(): GatedSecureStore {
   // eslint-disable-next-line typescript-eslint/no-require-imports, typescript-eslint/no-var-requires, unicorn/prefer-module -- headless-safe lazy native load: the pure suites that import this module must not load expo-modules-core
   return withWidgetAccessibility(require('expo-secure-store') as NativeWidgetStore);
+}
+
+/** The widget store with delete, for mirrors that also clear their record. */
+export function widgetDeletableSecureStore(): GatedDeletableSecureStore {
+  // eslint-disable-next-line typescript-eslint/no-require-imports, typescript-eslint/no-var-requires, unicorn/prefer-module -- headless-safe lazy native load: the pure suites that import this module must not load expo-modules-core
+  const native = require('expo-secure-store') as NativeDeletableWidgetStore;
+  return {
+    ...withWidgetAccessibility(native),
+    deleteItemAsync: key => native.deleteItemAsync(key),
+  };
 }
 
 /**
@@ -172,24 +196,43 @@ export async function widgetStoreClassApplied(
 // rewrite have to land whole and in order.
 const queues = new Map<string, Promise<unknown>>();
 
-function serialized<T>(key: string, task: () => Promise<T>): Promise<T> {
-  const previous = queues.get(key) ?? Promise.resolve();
-  const next = (async (): Promise<T> => {
-    await previous;
-    return task();
-  })();
-  queues.set(
-    key,
-    (async (): Promise<void> => {
-      try {
-        await next;
-      } catch {
-        // A step the caller sees rejected still releases the queue behind it;
-        // the rejection itself reaches the caller through `next`.
+function trackQueue<T>(key: string, next: Promise<T>): Promise<T> {
+  const done = Promise.withResolvers<undefined>();
+  queues.set(key, done.promise);
+  void (async () => {
+    try {
+      await next;
+    } catch {
+      // The caller observes the failure through `next`.
+    } finally {
+      if (queues.get(key) === done.promise) {
+        queues.delete(key);
       }
+      done.resolve(undefined);
+    }
+  })();
+  return next;
+}
+
+async function runTask<T>(task: () => Promise<T>): Promise<T> {
+  const result = await task();
+  return result;
+}
+
+function serialized<T>(key: string, task: () => Promise<T>): Promise<T> {
+  const previous = queues.get(key);
+  if (previous === undefined) {
+    // Start the first operation synchronously, so a mirror write begins before
+    // its caller returns; only a queued operation waits behind its predecessor.
+    return trackQueue(key, runTask(task));
+  }
+  return trackQueue(
+    key,
+    (async () => {
+      await previous;
+      return task();
     })()
   );
-  return next;
 }
 
 async function setGatedValue(
@@ -257,6 +300,30 @@ export function writeGatedValue(
   value: string
 ): Promise<boolean> {
   return serialized(key, () => setGatedValue(resolveStore, key, value));
+}
+
+async function deleteGatedValueRaw(
+  resolveStore: () => GatedDeletableSecureStore,
+  key: string
+): Promise<boolean> {
+  try {
+    await resolveStore().deleteItemAsync(key);
+    return true;
+  } catch (error) {
+    reportSecureStoreFailure('delete', error);
+    return false;
+  }
+}
+
+/**
+ * Total delete: `false` when the delete failed, in the same per-key queue as
+ * writes and the class upgrade.
+ */
+export function deleteGatedValue(
+  resolveStore: () => GatedDeletableSecureStore,
+  key: string
+): Promise<boolean> {
+  return serialized(key, () => deleteGatedValueRaw(resolveStore, key));
 }
 
 /** Test-only helper: forget one key's queue, as a fresh process would. */

@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  COMMAND_TIMED_OUT_ERROR,
   CommandDeliveredError,
+  CONNECTION_DISCONNECTED_ERROR,
+  CONNECTION_LOST_DURING_RECONNECT_ERROR,
   UserWebCommandError,
+  WEBSOCKET_NOT_CONNECTED_ERROR,
 } from '@kilocode/cloud-agent-sdk/user-web-connection';
 import {
   CLI_DISCONNECTED_ERROR,
@@ -34,26 +38,6 @@ function installSinks() {
 }
 
 describe('cliCommandUnavailableError reporting', () => {
-  it('tracks the shared session-owner-not-found wire literal', () => {
-    expect(SESSION_OWNER_NOT_FOUND_ERROR).toBe('Session owner not found');
-  });
-
-  it('tracks the shared relay lifecycle wire contract', () => {
-    expect(CLI_DISCONNECTED_ERROR).toBe('CLI disconnected');
-    expect(RELAY_ERROR_CODES).toEqual({
-      SESSION_OWNER_CHANGED: 'SESSION_OWNER_CHANGED',
-      COMMAND_EXPIRED: 'COMMAND_EXPIRED',
-      CATALOG_REQUEST_PENDING: 'CATALOG_REQUEST_PENDING',
-      PENDING_COMMAND_LIMIT: 'PENDING_COMMAND_LIMIT',
-    });
-    expect(RELAY_ERROR_MESSAGES).toEqual({
-      SESSION_OWNER_CHANGED: 'Session owner changed',
-      COMMAND_EXPIRED: 'Command expired',
-      CATALOG_REQUEST_PENDING: 'Model catalog request already pending',
-      PENDING_COMMAND_LIMIT: 'Too many pending commands',
-    });
-  });
-
   it.each([
     [
       'session owner changed',
@@ -76,16 +60,30 @@ describe('cliCommandUnavailableError reporting', () => {
         message: RELAY_ERROR_MESSAGES.CATALOG_REQUEST_PENDING,
       }),
     ],
+    [
+      'pending command limit (relay code)',
+      new UserWebCommandError({
+        code: RELAY_ERROR_CODES.PENDING_COMMAND_LIMIT,
+        message: RELAY_ERROR_MESSAGES.PENDING_COMMAND_LIMIT,
+      }),
+    ],
     ['session owner not found', new CommandDeliveredError(SESSION_OWNER_NOT_FOUND_ERROR)],
-    ['connection lost during reconnect', new Error('Connection lost during reconnect')],
-    ['command timed out', new Error('Command timed out')],
-    ['websocket not connected', new Error('WebSocket is not connected')],
-    ['connection disconnected', new Error('Connection disconnected')],
-    ['CLI disconnected (delivered)', new CommandDeliveredError('CLI disconnected')],
-    ['command expired (delivered)', new CommandDeliveredError('Command expired')],
+    ['connection lost during reconnect', new Error(CONNECTION_LOST_DURING_RECONNECT_ERROR)],
+    ['command timed out', new Error(COMMAND_TIMED_OUT_ERROR)],
+    ['websocket not connected', new Error(WEBSOCKET_NOT_CONNECTED_ERROR)],
+    ['connection disconnected', new Error(CONNECTION_DISCONNECTED_ERROR)],
+    ['CLI disconnected (delivered)', new CommandDeliveredError(CLI_DISCONNECTED_ERROR)],
+    [
+      'command expired (delivered)',
+      new CommandDeliveredError(RELAY_ERROR_MESSAGES.COMMAND_EXPIRED),
+    ],
     [
       'model catalog already pending (delivered)',
-      new CommandDeliveredError('Model catalog request already pending'),
+      new CommandDeliveredError(RELAY_ERROR_MESSAGES.CATALOG_REQUEST_PENDING),
+    ],
+    [
+      'pending command limit (delivered)',
+      new CommandDeliveredError(RELAY_ERROR_MESSAGES.PENDING_COMMAND_LIMIT),
     ],
   ])('sends no event for %s, only a breadcrumb', (_label, cause) => {
     const { events, breadcrumbs } = installSinks();

@@ -1,5 +1,8 @@
+/* eslint-disable max-lines -- one contract suite pins the native widget refresh store, timeline policy, revocation and storage boundaries together */
 // eslint-disable-next-line import/no-nodejs-modules -- vitest-only contract check, runs in node, never bundled into the app
 import { readFileSync } from 'node:fs';
+// eslint-disable-next-line import/no-nodejs-modules -- vitest-only contract check, runs in node, never bundled into the app
+import { createRequire } from 'node:module';
 
 import { expect, it } from 'vitest';
 
@@ -9,6 +12,24 @@ const STORE_SOURCE = readFileSync(
   new URL('ios/HomeWidgetRefreshStore.swift', import.meta.url),
   'utf8'
 );
+const CONTRACT_SOURCE = readFileSync(
+  new URL('ios/HomeWidgetContract.swift', import.meta.url),
+  'utf8'
+);
+const CONTRACT = JSON.parse(
+  readFileSync(new URL('../../plugins/home-widget-contract.json', import.meta.url), 'utf8')
+) as {
+  widgetName: string;
+  press: {
+    keys: { action: string; approval: string; at: string };
+    actions: { approve: string; newAgent: string };
+    ttlMs: number;
+  };
+};
+const require = createRequire(import.meta.url);
+const { generateHomeWidgetContractSwift } = require('../../plugins/withHomeWidgetRefresh.js') as {
+  generateHomeWidgetContractSwift: () => string;
+};
 const UTS_SOURCE = readFileSync(new URL('ios/HomeWidgetUts.swift', import.meta.url), 'utf8');
 const PROVIDER_SOURCE = readFileSync(
   new URL('ios/WidgetExtension/HomeWidgetTimelineProvider.swift', import.meta.url),
@@ -50,6 +71,41 @@ const refreshSnapshotBody = swiftBlock(
   STORE_SOURCE,
   'private static func refreshSnapshot() async {'
 );
+
+it('pins the shared widget press-marker wire contract', () => {
+  expect(CONTRACT).toEqual({
+    widgetName: 'ActiveAgentsWidget',
+    press: {
+      keys: {
+        action: 'pendingAction',
+        approval: 'pendingApprovalKey',
+        at: 'pendingActionAt',
+      },
+      actions: { approve: 'approve', newAgent: 'new-agent' },
+      ttlMs: 300_000,
+    },
+  });
+});
+
+it('keeps the checked-in Swift contract in sync with the shared JSON contract', () => {
+  expect(CONTRACT_SOURCE).toBe(generateHomeWidgetContractSwift());
+  expect(STORE_SOURCE).toContain('HomeWidgetContract.widgetName');
+  expect(STORE_SOURCE).not.toContain('"ActiveAgentsWidget"');
+  expect(STORE_SOURCE).toContain('HomeWidgetContract.pendingActionKey');
+  expect(STORE_SOURCE).toContain('HomeWidgetContract.pendingApprovalKey');
+  expect(STORE_SOURCE).toContain('HomeWidgetContract.pendingActionAtKey');
+  expect(STORE_SOURCE).toContain('HomeWidgetContract.approveAction');
+  expect(STORE_SOURCE).toContain('HomeWidgetContract.newAgentAction');
+  expect(STORE_SOURCE).toContain('HomeWidgetContract.pendingActionTTL');
+});
+
+it('speaks stale status in the native label without changing the visual status line', () => {
+  expect(refreshSnapshotBody).toContain(
+    '!expired, status == "content", presentation["stale"] as? Bool == true'
+  );
+  expect(refreshSnapshotBody).toContain('if let stale = copy["stale"]');
+  expect(refreshSnapshotBody).toContain('labelInput["statusLine"] = props["statusLine"]');
+});
 
 it('awaits the bounded revocation batch before refresh returns on every path', () => {
   // No unstructured fire-and-forget task: WidgetKit may suspend the extension
@@ -255,4 +311,101 @@ it('revokes queued grants concurrently and rewrites the queue once per batch', (
   const writeIndex = revokeBody.indexOf('writeProtected(revocationQuery');
   expect(writeIndex).toBeGreaterThan(groupEnd);
   expect(revokeBody.match(/writeProtected\(revocationQuery/g) ?? []).toHaveLength(1);
+});
+
+it('keeps Android mutable widget state only in dedicated preferences', () => {
+  const mutableKeys =
+    /private val MUTABLE_CONFIG_KEYS = setOf\(([^)]*)\)/.exec(ANDROID_STORE_SOURCE)?.[1] ?? '';
+  expect(mutableKeys).not.toBe('');
+  expect(
+    [...mutableKeys.matchAll(/"([^"]+)"/g)]
+      .map(match => match[1] ?? '')
+      .sort((a, b) => a.localeCompare(b))
+  ).toEqual(['data', 'refreshAt', 'refreshDelay']);
+
+  const readBody = swiftBlock(ANDROID_STORE_SOURCE, 'private fun readProtected(');
+  expect(readBody).toContain(
+    'val value = if (name == "protectedContext") sanitizedConfig(parsed) else parsed'
+  );
+  expect(readBody).toContain('store.edit().putString(name, protect(value)).commit()');
+
+  const sanitizeBody = swiftBlock(ANDROID_STORE_SOURCE, 'private fun sanitizedConfig(');
+  expect(sanitizeBody).toMatch(
+    /if \(key !in MUTABLE_CONFIG_KEYS\) sanitized\.put\(key, config\.get\(key\)\)/
+  );
+  expect(ANDROID_STORE_SOURCE).toContain(
+    'private fun protectConfig(config: JSONObject): String = protect(sanitizedConfig(config))'
+  );
+
+  const configureBody = swiftBlock(ANDROID_STORE_SOURCE, 'fun configure(');
+  // The snapshot and timing stay in the dedicated preferences that background
+  // refresh writes, while the protected config never carries a stale copy.
+  expect(configureBody).toContain('putString("protectedContext", protectConfig(config))');
+  expect(configureBody).not.toMatch(/\bprotect\s*\(/);
+  expect(configureBody).toContain('putString("data", config.getJSONObject("data").toString())');
+  expect(configureBody).toContain('putLong("refreshAt", refreshAt)');
+  expect(configureBody).toContain(
+    'putLong("refreshDelay", delayFrom(refreshAt, System.currentTimeMillis()))'
+  );
+
+  const tokenBody = swiftBlock(ANDROID_STORE_SOURCE, 'private fun widgetToken(');
+  expect(tokenBody).toContain(
+    'putString("protectedContext", protectConfig(latest.put("uts", renewed)))'
+  );
+  expect(tokenBody).not.toMatch(/\bprotect\s*\(/);
+});
+
+it('keeps iOS mutable widget state only in App Group defaults', () => {
+  const mutableKeys =
+    /private static let mutableConfigKeys\s*=\s*\[([^\]]*)\]/.exec(STORE_SOURCE)?.[1] ?? '';
+  expect(mutableKeys).not.toBe('');
+  expect(
+    [...mutableKeys.matchAll(/"([^"]+)"/g)]
+      .map(match => match[1] ?? '')
+      .sort((a, b) => a.localeCompare(b))
+  ).toEqual(['data', 'home', 'locale', 'presentationTimeline', 'refreshAt', 'refreshDelay']);
+
+  const sanitizeBody = swiftBlock(STORE_SOURCE, 'private static func sanitizedConfig(');
+  expect(sanitizeBody).toMatch(
+    /for key in mutableConfigKeys \{\s*sanitized\.removeValue\(forKey: key\)\s*\}/
+  );
+  const readBody = swiftBlock(STORE_SOURCE, 'private static func readContext()');
+  expect(readBody).toContain('try protectedJSON(keyQuery).map(sanitizedConfig)');
+  const writeBody = swiftBlock(STORE_SOURCE, 'private static func writeContext(');
+  expect(writeBody).toContain('try writeProtected(keyQuery, sanitizedConfig(config))');
+
+  const configureBody = swiftBlock(STORE_SOURCE, 'static func configure(');
+  // Canonical defaults receive the full payload only at configure time; the
+  // Keychain config stores credentials and configuration without mutable copies.
+  expect(configureBody).toContain('try writeContext(config)');
+  expect(configureBody).not.toMatch(/writeProtected\s*\(\s*keyQuery/);
+  expect(configureBody).toMatch(/saveJSON\(defaults, config\["data"\], key: "homeWidgetData"\)/);
+  expect(configureBody).toMatch(
+    /saveJSON\(defaults, config\["home"\], key: "homeWidgetPresentation"\)/
+  );
+  expect(configureBody).toContain(
+    'defaults.set(config["refreshAt"], forKey: "homeWidgetRefreshAt")'
+  );
+  expect(configureBody).toContain('defaults.set(config["locale"], forKey: "homeWidgetLocale")');
+  expect(configureBody).toContain('forKey: "homeWidgetRefreshDelay"');
+
+  const tokenBody = swiftBlock(STORE_SOURCE, 'static func widgetToken(');
+  expect(tokenBody).toContain('try writeContext(latest)');
+  expect(tokenBody).not.toMatch(/writeProtected\s*\(\s*keyQuery/);
+
+  // Widget readers and background refresh use only the canonical defaults.
+  const layoutBody = swiftBlock(STORE_SOURCE, 'static var layoutDirection:');
+  expect(layoutBody).toContain('defaults?.string(forKey: "homeWidgetLocale")');
+  const policyBody = swiftBlock(STORE_SOURCE, 'static func timelinePolicy(');
+  expect(policyBody).toContain('defaults.double(forKey: "homeWidgetRefreshAt")');
+  expect(policyBody).toContain('defaults.double(forKey: "homeWidgetRefreshDelay")');
+  expect(refreshSnapshotBody).toContain(
+    'saveJSON(defaults, ["snapshot": snapshot, "details": details], key: "homeWidgetData")'
+  );
+  expect(refreshSnapshotBody).toContain('saveJSON(defaults, home, key: "homeWidgetPresentation")');
+  expect(refreshSnapshotBody).toContain('defaults.set(refreshAt, forKey: "homeWidgetRefreshAt")');
+  expect(refreshSnapshotBody).toContain('forKey: "homeWidgetRefreshDelay"');
+  expect(refreshSnapshotBody).not.toContain('writeContext(');
+  expect(refreshSnapshotBody).not.toMatch(/writeProtected\s*\(\s*keyQuery/);
+  expect(MODULE_SOURCE).toContain('HomeWidgetRefreshStore.readJSON($0, "homeWidgetData")');
 });

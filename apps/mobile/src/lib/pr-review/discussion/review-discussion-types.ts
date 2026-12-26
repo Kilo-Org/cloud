@@ -194,6 +194,30 @@ function discussionItemIdentity(item: DiscussionListItem): string {
 }
 
 /**
+ * Kind/identity tie-break for the A2.2 total order, used once timestamps are
+ * known to tie (including when both items lack a usable timestamp).
+ */
+export function compareDiscussionListItemsTieBreak(
+  a: DiscussionListItem,
+  b: DiscussionListItem
+): number {
+  const aKind = a.kind === 'thread' ? 0 : 1;
+  const bKind = b.kind === 'thread' ? 0 : 1;
+  if (aKind !== bKind) {
+    return aKind - bKind;
+  }
+  const aId = discussionItemIdentity(a);
+  const bId = discussionItemIdentity(b);
+  if (aId < bId) {
+    return -1;
+  }
+  if (aId > bId) {
+    return 1;
+  }
+  return 0;
+}
+
+/**
  * A2.2 total order over every DTO-legal input:
  *   1. `createdAt` ascending (usable timestamps before missing/unparseable)
  *   2. threads before conversation comments on a tie
@@ -210,20 +234,7 @@ export function compareDiscussionListItems(a: DiscussionListItem, b: DiscussionL
   if (aHas !== bHas) {
     return aHas ? -1 : 1;
   }
-  const aKind = a.kind === 'thread' ? 0 : 1;
-  const bKind = b.kind === 'thread' ? 0 : 1;
-  if (aKind !== bKind) {
-    return aKind - bKind;
-  }
-  const aId = discussionItemIdentity(a);
-  const bId = discussionItemIdentity(b);
-  if (aId < bId) {
-    return -1;
-  }
-  if (aId > bId) {
-    return 1;
-  }
-  return 0;
+  return compareDiscussionListItemsTieBreak(a, b);
 }
 
 /**

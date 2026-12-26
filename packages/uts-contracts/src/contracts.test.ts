@@ -40,6 +40,7 @@ import {
   UTS_SERVICE_NAME_PATTERN,
 } from '@kilocode/sts-contracts/service-names';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { z } from 'zod';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from './work-grants';
 import {
   UTS_ENDPOINTS,
@@ -95,6 +96,7 @@ import {
   BFF_RESOURCE_SCOPES,
   BROWSER_SESSION_COALESCABLE_SCOPES,
   BROWSER_SESSION_MINT_SCOPES,
+  CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE,
   EVENT_SERVICE_SUBSCRIBE_SCOPE,
   UTS_SCOPE_REGISTRY,
   bffAttributionResourceScopes,
@@ -402,6 +404,17 @@ describe('event-service subscribe scope', () => {
     expect(EVENT_SERVICE_SUBSCRIBE_SCOPE).toBe('event-service:events.subscribe');
     const entry = UTS_SCOPE_REGISTRY[EVENT_SERVICE_SUBSCRIBE_SCOPE];
     expect(entry?.audience).toBe('event-service');
+    expect(entry?.requiresSession).toBe(true);
+    expect(entry?.browserSessionMint).toBe(true);
+    expect(entry?.browserSessionCoalescable).toBe(true);
+  });
+});
+
+describe('cloud-agent-next sessions.read scope', () => {
+  it('keeps the canonical wire value and registry metadata on the shared constant', () => {
+    expect(CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE).toBe('cloud-agent-next:sessions.read');
+    const entry = UTS_SCOPE_REGISTRY[CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE];
+    expect(entry?.audience).toBe('cloud-agent-next');
     expect(entry?.requiresSession).toBe(true);
     expect(entry?.browserSessionMint).toBe(true);
     expect(entry?.browserSessionCoalescable).toBe(true);
@@ -3513,6 +3526,46 @@ describe('client vs server UTS access-token claim schemas', () => {
         },
       }).success
     ).toBe(false);
+  });
+
+  it('derives the secret-CRUD decision binding branches from sts-contracts', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/sts-contracts', async importOriginal => {
+      const actual = await importOriginal<typeof StsContracts>();
+      return {
+        ...actual,
+        SecretCrudDecisionBindingSchema: z.discriminatedUnion('action', [
+          z.strictObject({
+            action: z.enum(['secret_crud_approve', 'secret_crud_reject']),
+            request_id: z.string().min(1),
+            nonce: z.string().min(1),
+          }),
+          z.strictObject({
+            action: z.literal('secret_crud_execute_write'),
+            request_id: z.string().min(1),
+            value_sha256: z.string().min(1),
+          }),
+        ]),
+      };
+    });
+    try {
+      const { UtsAccessTokenClaimsSchema: tokenSchema } = await import('./token');
+      const approve = {
+        ...baseClaims,
+        aud: 'sts',
+        client_id: 'kilo-web',
+        scope: 'sts:secret-crud.approve',
+        decision_binding: {
+          action: 'secret_crud_approve',
+          request_id: 'relaxed-request-id',
+          nonce: 'n',
+        },
+      };
+      expect(tokenSchema.safeParse(approve).success).toBe(true);
+    } finally {
+      vi.doUnmock('@kilocode/sts-contracts');
+      vi.resetModules();
+    }
   });
 
   it('validates the secret_crud_write browser-mint target schema and confines its binding to sts:secret-crud', () => {

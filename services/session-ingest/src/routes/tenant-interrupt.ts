@@ -1,5 +1,9 @@
 import { getWorkerDb } from '@kilocode/db/client';
-import { rosterSelectionSchema, type RosterSelection } from '@kilocode/session-ingest-contracts';
+import {
+  rosterSelectionSchema,
+  type InterruptTicketResponse,
+  type RosterSelection,
+} from '@kilocode/session-ingest-contracts';
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
@@ -122,7 +126,8 @@ tenantInterruptApi.post(ticketPath, interruptBodyLimit, async c => {
       grant: { ...session, sub: userId, organizationId: selection.organizationId },
       target: { ...selection, instanceId: resolved.instanceId },
     });
-    return c.json({ ticket }, 201);
+    const body: InterruptTicketResponse = { ticket };
+    return c.json(body, 201);
   } catch (error) {
     reportInterruptFailure(stage, error);
     return c.json({ error: 'Roster unavailable' }, 503);

@@ -601,6 +601,76 @@ describe('GitLabCredentialService workflow grant reads', () => {
     ).resolves.toMatchObject({ status: 'available' });
   });
 
+  it.each([
+    [
+      'an explicit retired binding',
+      { forgeGrant: null, hasForgeGrantKey: true, forgeGrantState: 'tombstone' },
+    ],
+    ['an implicit retired binding', { forgeGrant: null, hasForgeGrantKey: true }],
+    [
+      'a malformed binding',
+      { forgeGrant: null, hasForgeGrantKey: true, forgeGrantState: 'invalid' },
+    ],
+    [
+      'a contradictory absent state with a grant key',
+      { forgeGrant: null, hasForgeGrantKey: true, forgeGrantState: 'absent' },
+    ],
+    ['a deselected project', { forgeGrant: null, hasForgeGrantKey: false, projectSelected: false }],
+    [
+      'a live binding for a different account',
+      { forgeGrant: { ...grant, provider_account_id: '78' } },
+    ],
+    [
+      'a live binding for a different organization',
+      { forgeGrant: { ...grant, organization_id: otherOrg } },
+    ],
+  ] as const)('refuses a non-workflow project read for %s', async (_name, parent) => {
+    await expect(serviceFor(parent).getCredential({ userId: 'user-1' }, project)).resolves.toEqual({
+      status: 'reconnect_required',
+    });
+  });
+
+  it('refuses an expired non-workflow project credential', async () => {
+    const service = serviceFor(
+      { forgeGrant: null, hasForgeGrantKey: false },
+      async () => true,
+      '2026-01-01'
+    );
+    await expect(service.getCredential({ userId: 'user-1' }, project)).resolves.toEqual({
+      status: 'reconnect_required',
+    });
+  });
+
+  it('attaches the absent-binding fence to a never-enrolled non-workflow project read', async () => {
+    const fences: GitLabCredentialFence[] = [];
+    const service = serviceFor({ forgeGrant: null, hasForgeGrantKey: false }, async fence => {
+      fences.push(fence);
+      return true;
+    });
+    await expect(service.getCredential({ userId: 'user-1' }, project)).resolves.toMatchObject({
+      status: 'available',
+    });
+    expect(fences[0]?.projectExactForgeGrant).toEqual({
+      providerAccountId: '77',
+      binding: null,
+    });
+  });
+
+  it('attaches the live-binding fence to an enrolled non-workflow project read', async () => {
+    const fences: GitLabCredentialFence[] = [];
+    const service = serviceFor({}, async fence => {
+      fences.push(fence);
+      return true;
+    });
+    await expect(service.getCredential({ userId: 'user-1' }, project)).resolves.toMatchObject({
+      status: 'available',
+    });
+    expect(fences[0]?.projectExactForgeGrant).toEqual({
+      providerAccountId: '77',
+      binding: grant,
+    });
+  });
+
   it('releases an enrolled project credential for an older enrollment read when the binding matches', async () => {
     const fences: GitLabCredentialFence[] = [];
     const service = serviceFor({ hasForgeGrantKey: true, projectSelected: true }, async fence => {

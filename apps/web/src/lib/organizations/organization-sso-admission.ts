@@ -1,4 +1,8 @@
-import { admitsSsoPolicy, type SsoProof } from '@kilocode/app-shared/organizations/sso-policy';
+import {
+  admitsSsoPolicy,
+  type EffectiveOrganizationSsoPolicy,
+  type SsoProof,
+} from '@kilocode/app-shared/organizations/sso-policy';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { NextResponse } from 'next/server';
 
@@ -10,10 +14,13 @@ export async function enforceOrganizationSsoPolicy(args: {
   proof: SsoProof;
   deniedError: string;
   onPolicyError?: (error: unknown) => void;
+  /** Override policy resolution; the default reads the live primary policy. */
+  resolvePolicy?: (organizationId: string) => Promise<EffectiveOrganizationSsoPolicy>;
 }): Promise<NextResponse<{ error: string }> | null> {
-  let policy: Awaited<ReturnType<typeof resolveEffectiveOrganizationSsoPolicy>>;
+  let policy: EffectiveOrganizationSsoPolicy;
   try {
-    policy = await resolveEffectiveOrganizationSsoPolicy(args.organizationId.toLowerCase());
+    const resolvePolicy = args.resolvePolicy ?? resolveEffectiveOrganizationSsoPolicy;
+    policy = await resolvePolicy(args.organizationId.toLowerCase());
   } catch (error) {
     args.onPolicyError?.(error);
     return refusal('Organization SSO policy is unavailable', 503);

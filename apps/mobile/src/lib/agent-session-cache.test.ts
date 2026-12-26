@@ -1,5 +1,5 @@
 import { InfiniteQueryObserver, QueryClient } from '@tanstack/react-query';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, expectTypeOf, it } from 'vitest';
 
 import { SESSION_HISTORY_MAX_PAGES, sessionNextPageParam } from '@/lib/agent-session-pages';
 
@@ -150,5 +150,13 @@ describe('session mutations refresh active search results', () => {
 
     expect(calls).toEqual([]);
     expect(client.getQueryCache().find({ queryKey: key, exact: true })).toBeUndefined();
+  });
+});
+
+describe('agent session query client contract', () => {
+  it('narrows the client to the methods page-one reconciliation calls', () => {
+    expectTypeOf<keyof Parameters<typeof invalidateAgentSessionQueries>[0]>().toEqualTypeOf<
+      'getQueryCache' | 'invalidateQueries' | 'removeQueries'
+    >();
   });
 });

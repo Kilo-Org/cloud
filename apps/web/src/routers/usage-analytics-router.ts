@@ -841,7 +841,10 @@ export const usageAnalyticsRouter = createTRPCRouter({
               }
             },
           },
-          {
+        ];
+
+        if (input.includeProjectBreakdown) {
+          tasks.push({
             task: async () => {
               try {
                 project = await computeBreakdownValues(
@@ -854,8 +857,10 @@ export const usageAnalyticsRouter = createTRPCRouter({
                 recordError('projectBreakdown', error);
               }
             },
-          },
-          {
+          });
+        }
+        if (input.includeBenchmarkCharges) {
+          tasks.push({
             task: async () => {
               try {
                 benchmarkCharges = await computeBenchmarkCharges(
@@ -869,8 +874,8 @@ export const usageAnalyticsRouter = createTRPCRouter({
                 recordError('benchmarkCharges', error);
               }
             },
-          },
-        ];
+          });
+        }
         if (includeTimeseries) {
           const metric = input.metric;
           if (metric !== undefined) {

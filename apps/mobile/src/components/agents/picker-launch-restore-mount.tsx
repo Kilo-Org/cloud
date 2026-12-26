@@ -55,6 +55,9 @@ export function PickerLaunchRestoreMount(): null {
       // record in the background so no start waits on a delete, and a delete
       // that fails leaves a record the TTL retires.
       const record = await consumePickerRestoreRecord();
+      if (cancelled) {
+        return;
+      }
       const path = resolvePickerLaunchRestorePath({
         context: record,
         userId,

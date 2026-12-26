@@ -43,20 +43,17 @@
 // uses `listPatchFilePaths`, a cheap header scan, instead of this parser.
 
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
-import { z } from 'zod';
 
 import { type ParsedDiffLine } from '@/lib/pr-review/diff/parse-patch';
 import { languageForPath } from '@/lib/pr-review/diff/highlight';
 
-import { toolPartInput } from './tool-part-input';
+import { toolInputFields } from './tool-input-fields';
 
 const PATCH_FILE_CAP = 50;
 const PATCH_FILE_LINE_CAP = 500;
 const PATCH_TOTAL_LINE_CAP = 2000;
 
 const PATCH_FILE_HEADER_RE = /^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm;
-
-const optionalStringSchema = z.string().optional();
 
 /** First-character → row type for a chunk body line. */
 // oxlint-disable-next-line anti-slop/no-known-value-widening -- looked up by an arbitrary character from patch text, not a closed key set
@@ -197,7 +194,7 @@ export function buildToolPatchModel(part: ToolPart): ToolPatchModel | null {
   if (part.tool !== 'patch' && part.tool !== 'apply_patch') {
     return null;
   }
-  const patchText = optionalStringSchema.safeParse(toolPartInput(part).patchText).data ?? '';
+  const patchText = toolInputFields(part).patchText ?? '';
   if (!patchText) {
     return null;
   }

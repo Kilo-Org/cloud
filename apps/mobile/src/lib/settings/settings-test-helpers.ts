@@ -69,6 +69,10 @@ const notificationMutation = vi.hoisted(() => {
 });
 vi.mock('@/lib/trpc', () => ({
   trpcClient: {
+    [Symbol.for('trpc_untypedClient')]: {
+      query: notificationMutation.query,
+      mutate: notificationMutation.mutate,
+    },
     user: {
       getNotificationPreferences: { query: notificationMutation.query },
       setNotificationPreferences: { mutate: notificationMutation.mutate },
@@ -78,10 +82,18 @@ vi.mock('@/lib/trpc', () => ({
 
 const queryClientMock = vi.hoisted(() => ({
   getQueryData: vi.fn(),
-  query: vi.fn(async ({ queryFn }: { queryFn: () => Promise<unknown> }) => {
-    const result = await queryFn();
-    return result;
-  }),
+  query: vi.fn(
+    async ({
+      queryFn,
+      queryKey,
+    }: {
+      queryFn: (context: { queryKey: unknown }) => Promise<unknown>;
+      queryKey: unknown;
+    }) => {
+      const result = await queryFn({ queryKey });
+      return result;
+    }
+  ),
   invalidateQueries: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock('@/lib/query-client', () => ({ queryClient: queryClientMock }));

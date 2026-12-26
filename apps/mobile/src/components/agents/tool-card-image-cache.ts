@@ -2,6 +2,7 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import { useCallback, useSyncExternalStore } from 'react';
 
+import { base64DecodedByteLength, stripDataUrlBase64Prefix } from '@/lib/base64-data-url';
 import { getSafeCacheFilename } from '@/lib/share-remote-file';
 import { truncateUtf8, utf8ByteLength } from '@/lib/utf8-utils';
 
@@ -15,20 +16,17 @@ const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 const MAX_CACHE_BYTES = 200 * 1024 * 1024;
 export const MAX_CACHED_ATTACHMENTS = 300;
 
-/** part ids currently writing or already written this process lifetime */
-const inFlightOrDone = new Set<string>();
-/** part ids whose write attempt failed on this device and may not be
- *  re-attempted until the next cache reset clears the latch. */
-const failedPartIds = new Set<string>();
-/** part ids whose write is in flight; the card shows a loading surface instead
- *  of reporting the attachment unavailable. */
-const pendingPartIds = new Set<string>();
+/**
+ * Single per-part lifecycle entry: `pending` while writing, `ready` once a
+ * file is published (URI, dedupe mark, and LRU position derive from it), or
+ * `failed` until a reset. Iteration order is least-recently-used first.
+ */
+type PartState =
+  | { status: 'pending' }
+  | { status: 'ready'; file: File; bytes: number }
+  | { status: 'failed' };
 
-/** Reactive map of partId → file:// URI, updated only after a successful write. */
-const urisByPartId = new Map<string, string>();
-/** The recorded files, least recently used first, with the bytes each one holds. */
-const cachedFiles = new Map<string, { file: File; bytes: number }>();
-let cachedBytes = 0;
+const partStates = new Map<string, PartState>();
 const subscriptions = createPartSubscriptions();
 /** Bumped by every reset; a write that started before a reset mutates nothing
  *  into the next generation — no URI, no pending or dedupe marks, no failure
@@ -141,11 +139,11 @@ const SNAPSHOT_PENDING = 'pending';
 const SNAPSHOT_URI_PREFIX = 'u:';
 
 function snapshotForPart(partId: string): string {
-  const uri = urisByPartId.get(partId);
-  if (uri !== undefined) {
-    return `${SNAPSHOT_URI_PREFIX}${uri}`;
+  const state = partStates.get(partId);
+  if (state?.status === 'ready') {
+    return `${SNAPSHOT_URI_PREFIX}${state.file.uri}`;
   }
-  return pendingPartIds.has(partId) ? SNAPSHOT_PENDING : SNAPSHOT_NONE;
+  return state?.status === 'pending' ? SNAPSHOT_PENDING : SNAPSHOT_NONE;
 }
 
 /** Wake the subscribers of one part whose state changed. */
@@ -230,30 +228,45 @@ async function dropOversizedLeftovers(directory: Directory, generation: number):
   }
 }
 
-/** Record one file and drop the least recently used ones past the cache's caps. */
+/** Record one ready file and evict least-recently-used ones past the caps. */
 function recordCachedFile(partId: string, file: File, bytes: number): void {
-  cachedFiles.set(partId, { file, bytes });
-  cachedBytes += bytes;
-  for (const [oldId, old] of cachedFiles) {
-    if (cachedFiles.size <= MAX_CACHED_ATTACHMENTS && cachedBytes <= MAX_CACHE_BYTES) {
-      return;
+  partStates.delete(partId);
+  partStates.set(partId, { status: 'ready', file, bytes });
+  let readyCount = 0;
+  let readyBytes = 0;
+  for (const state of partStates.values()) {
+    if (state.status === 'ready') {
+      readyCount += 1;
+      readyBytes += state.bytes;
     }
-    cachedFiles.delete(oldId);
-    cachedBytes -= old.bytes;
-    urisByPartId.delete(oldId);
-    // The part may be cached again when a later pass delivers its payload.
-    inFlightOrDone.delete(oldId);
-    bestEffortDelete(old.file);
+  }
+  if (readyCount <= MAX_CACHED_ATTACHMENTS && readyBytes <= MAX_CACHE_BYTES) {
+    return;
+  }
+  const evicted: string[] = [];
+  for (const [oldId, old] of partStates) {
+    if (readyCount <= MAX_CACHED_ATTACHMENTS && readyBytes <= MAX_CACHE_BYTES) {
+      break;
+    }
+    if (old.status === 'ready') {
+      partStates.delete(oldId);
+      readyCount -= 1;
+      readyBytes -= old.bytes;
+      bestEffortDelete(old.file);
+      evicted.push(oldId);
+    }
+  }
+  for (const oldId of evicted) {
     emitChange(oldId);
   }
 }
 
 /** Move a part a card just mounted for to the recently used end. */
 function touchCachedFile(partId: string): void {
-  const cached = cachedFiles.get(partId);
-  if (cached !== undefined) {
-    cachedFiles.delete(partId);
-    cachedFiles.set(partId, cached);
+  const state = partStates.get(partId);
+  if (state?.status === 'ready') {
+    partStates.delete(partId);
+    partStates.set(partId, state);
   }
 }
 
@@ -280,38 +293,6 @@ export function extensionForMime(mime: string): string {
  */
 export function extensionForImageMime(mime: string): string {
   return extensionForMime(mime);
-}
-
-/** Decoded byte count of a base64 payload, from its length and padding.
- *  `apps/mobile/src/lib/artifacts/artifact-crawl.ts` carries the same
- *  arithmetic; duplicated locally because importing that module would pull an
- *  unrelated heavy dependency into this import graph. */
-export function base64DecodedByteLength(payload: string): number {
-  let padding = 0;
-  if (payload.endsWith('==')) {
-    padding = 2;
-  } else if (payload.endsWith('=')) {
-    padding = 1;
-  }
-  return Math.floor((payload.length * 3) / 4) - padding;
-}
-
-/**
- * Strip the `data:<mime>;base64,` prefix from a data URL. Returns undefined
- * when the payload is not a base64 data URL for the given mime.
- */
-export function stripDataUrlBase64Prefix(dataUrl: string, mime: string): string | undefined {
-  const prefix = `data:${mime};base64,`;
-  if (!dataUrl.startsWith(prefix)) {
-    // Tolerant fallback: any data URL with a base64 payload.
-    const generic = /^data:[^;]+;base64,/;
-    const match = generic.exec(dataUrl);
-    if (!match) {
-      return undefined;
-    }
-    return dataUrl.slice(match[0].length);
-  }
-  return dataUrl.slice(prefix.length);
 }
 
 /** Marker inserted before the extension so `getSafeCacheFilename`-processed
@@ -394,29 +375,24 @@ export function cacheToolAttachment(
   partId: string,
   { mime, dataUrl, filename }: Readonly<{ mime: string; dataUrl: string; filename?: string }>
 ): void {
-  if (failedPartIds.has(partId)) {
+  // Any entry (pending, ready, or failed) locks the part id out until a reset.
+  if (partStates.has(partId)) {
     return;
   }
-  if (inFlightOrDone.has(partId)) {
-    return;
-  }
-  // Mark synchronously so a live-stream pass and a history-replay pass cannot
-  // double-write the same part.
-  inFlightOrDone.add(partId);
 
   const payload = stripDataUrlBase64Prefix(dataUrl, mime);
   if (payload === undefined || payload.length === 0) {
-    inFlightOrDone.delete(partId);
     return;
   }
   const expectedBytes = base64DecodedByteLength(payload);
   if (expectedBytes > MAX_ATTACHMENT_BYTES) {
-    inFlightOrDone.delete(partId);
     return;
   }
 
+  // Mark synchronously so a live-stream pass and a history-replay pass cannot
+  // double-write the same part.
   const generation = cacheGeneration;
-  pendingPartIds.add(partId);
+  partStates.set(partId, { status: 'pending' });
   emitChange(partId);
   probeQueue.push({ partId, mime, filename, payload, expectedBytes, generation });
   scheduleProbeDrain();
@@ -460,9 +436,7 @@ function startAttachmentProbe(job: ProbeJob): void {
         // because the reset may have run while the move was in flight.
         return;
       }
-      pendingPartIds.delete(partId);
-      // The dedupe mark stays: a written part is never written again.
-      urisByPartId.set(partId, file.uri);
+      // A ready entry carries the dedupe mark, the file, and its URI.
       recordCachedFile(partId, file, expectedBytes);
       emitChange(partId);
     } catch {
@@ -486,9 +460,7 @@ function startAttachmentProbe(job: ProbeJob): void {
       // handle. `create` is called with `idempotent: true`, so recreating the
       // directory on the next attempt costs nothing.
       cacheDirectory = undefined;
-      pendingPartIds.delete(partId);
-      failedPartIds.add(partId);
-      inFlightOrDone.delete(partId);
+      partStates.set(partId, { status: 'failed' });
       emitChange(partId);
     }
   })();
@@ -507,12 +479,13 @@ function bestEffortDelete(file: File): void {
 
 /** Synchronous lookup used by the hook and by tests. */
 export function getToolCardImageUri(partId: string): string | undefined {
-  return urisByPartId.get(partId);
+  const state = partStates.get(partId);
+  return state?.status === 'ready' ? state.file.uri : undefined;
 }
 
 /** True while the part's body is being written and no URI is recorded yet. */
 export function isToolCardImagePending(partId: string): boolean {
-  return pendingPartIds.has(partId);
+  return partStates.get(partId)?.status === 'pending';
 }
 
 /**
@@ -523,7 +496,7 @@ export function isToolCardImagePending(partId: string): boolean {
  *
  * The snapshot is the URI itself, never a counter that a reader turns into a
  * map lookup afterwards: the app compiles this module with the React Compiler,
- * which caches a `urisByPartId.get(partId)` expression inside the hook on
+ * which caches a `partStates.get(partId)` expression inside the hook on
  * `partId` alone. It does not know that expression depends on the external
  * store, so a read beside the subscription returns the value from the first
  * render forever and a card mounted before its write lands never shows the
@@ -573,14 +546,9 @@ export function clearToolCardImageCache(): void {
     drainTimer = undefined;
   }
   probeQueue.length = 0;
-  inFlightOrDone.clear();
-  pendingPartIds.clear();
-  failedPartIds.clear();
   // `tempWriteCounter` stays process-monotonic: temp names are unique per
   // attempt, so a leftover temp can never collide with a later one.
-  urisByPartId.clear();
-  cachedFiles.clear();
-  cachedBytes = 0;
+  partStates.clear();
   cacheDirectory = undefined;
   directoryPromise = undefined;
   leftoversChecked = false;
@@ -595,12 +563,7 @@ export function __resetToolCardImageCacheForTests(): void {
     drainTimer = undefined;
   }
   probeQueue.length = 0;
-  inFlightOrDone.clear();
-  pendingPartIds.clear();
-  failedPartIds.clear();
-  urisByPartId.clear();
-  cachedFiles.clear();
-  cachedBytes = 0;
+  partStates.clear();
   cacheDirectory = undefined;
   directoryPromise = undefined;
   leftoversChecked = false;

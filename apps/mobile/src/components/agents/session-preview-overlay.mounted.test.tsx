@@ -17,7 +17,12 @@ import {
   targetWith,
   textWith,
 } from './session-preview-overlay.test-helpers';
-import { getSessionPreviewSnapshot } from './session-preview-state';
+import {
+  clearSessionPreviewStore,
+  closeSessionPreviewStore,
+  getSessionPreviewSnapshot,
+  releaseSessionPreviewStore,
+} from './session-preview-state';
 import { isModalSurfacePresented } from '@/lib/modal-surface-veil';
 
 beforeEach(resetPreviewHolder);
@@ -210,7 +215,7 @@ describe('SessionPreviewOverlay', () => {
       total_cost_microdollars: null,
     };
     const renderer = mountOverlay();
-    openPreview(targetWith({ live: true, statusKind: 'running', needsInput: false }));
+    openPreview(targetWith({ live: true, status: 'running' }));
 
     expect(textWith(renderer, i18n.t('agents.sessionRow.needsInput'))).toHaveLength(1);
   });
@@ -341,14 +346,52 @@ describe('SessionPreviewOverlay', () => {
     openPreview(
       targetWith({
         live: false,
-        statusKind: 'running',
-        needsInput: false,
+        status: 'completed',
         totalCostMicrodollars: 120_000,
       })
     );
 
     expect(textWith(renderer, `${i18n.t('common.working')} · $0.12`)).toHaveLength(0);
     expect(textWith(renderer, '\u2066$0.12\u2069')).toHaveLength(1);
+  });
+
+  it('shows Scheduled for a scheduled live preview instead of Working or Idle', () => {
+    const renderer = mountOverlay();
+    openPreview(
+      targetWith({
+        live: true,
+        status: 'scheduled',
+      })
+    );
+
+    expect(textWith(renderer, i18n.t('common.scheduled'))).toHaveLength(1);
+    expect(textWith(renderer, i18n.t('common.working'))).toHaveLength(0);
+    expect(textWith(renderer, i18n.t('common.idle'))).toHaveLength(0);
+  });
+
+  it('shows Scheduled for a stored scheduled preview', () => {
+    const renderer = mountOverlay();
+    openPreview(
+      targetWith({
+        live: false,
+        status: 'scheduled',
+      })
+    );
+
+    expect(textWith(renderer, i18n.t('common.scheduled'))).toHaveLength(1);
+  });
+
+  it('lets a polled needs-input row override a scheduled open-time status', () => {
+    previewState.row.data = {
+      status: 'question',
+      status_updated_at: '2026-07-01T00:00:00.000Z',
+      total_cost_microdollars: null,
+    };
+    const renderer = mountOverlay();
+    openPreview(targetWith({ live: true, status: 'scheduled' }));
+
+    expect(textWith(renderer, i18n.t('agents.sessionRow.needsInput'))).toHaveLength(1);
+    expect(textWith(renderer, i18n.t('common.scheduled'))).toHaveLength(0);
   });
 
   it('contains VoiceOver in the card and menu column on open', () => {
@@ -394,20 +437,19 @@ describe('SessionPreviewOverlay', () => {
 
   it('derives a stored preview state from the row status it was opened with', () => {
     const renderer = mountOverlay();
-    // A stored (non-live) target: no polled row, so the header decides from the
-    // status the preview carries. The flag it was opened with is the `false` a
-    // held ack store reports, and the header must not keep it.
+    // A stored (non-live) target: no polled row, so the header derives its
+    // state from the raw status the preview carries.
     attentionPhase.current = 'loading';
-    openPreview(targetWith({ live: false, status: 'question', needsInput: false }));
+    openPreview(targetWith({ live: false, status: 'question' }));
 
     // Held: an unloaded store is not an answer, so no state label is drawn.
     expect(textWith(renderer, i18n.t('agents.sessionRow.needsInput'))).toHaveLength(0);
 
     // Settled with no ack for this raise: the header re-derives from the status
-    // it carries, so the label appears even though the opened flag was false.
+    // it carries, so the label appears once the store answers.
     attentionPhase.current = 'ready';
     attentionPhase.acked = false;
-    openPreview(targetWith({ live: false, status: 'question', needsInput: false }));
+    openPreview(targetWith({ live: false, status: 'question' }));
 
     expect(textWith(renderer, i18n.t('agents.sessionRow.needsInput')).length).toBeGreaterThan(0);
   });
@@ -423,11 +465,88 @@ describe('SessionPreviewOverlay', () => {
     const renderer = mountOverlay();
     attentionPhase.current = 'ready';
     attentionPhase.acked = false;
-    openPreview(
-      targetWith({ live: true, status: 'question', statusUpdatedAt: 'R1', needsInput: true })
-    );
+    openPreview(targetWith({ live: true, status: 'question', statusUpdatedAt: 'R1' }));
 
     expect(textWith(renderer, i18n.t('agents.sessionRow.needsInput'))).toHaveLength(0);
+  });
+
+  it('shows cost only when a live row reports a terminal status', () => {
+    previewState.row.data = {
+      status: 'completed',
+      status_updated_at: '2026-01-01T00:00:00.000Z',
+      total_cost_microdollars: 150_000,
+    };
+    const renderer = mountOverlay();
+    openPreview(
+      targetWith({
+        live: true,
+        status: 'idle',
+        totalCostMicrodollars: 100_000,
+      })
+    );
+
+    expect(textWith(renderer, i18n.t('common.working'))).toHaveLength(0);
+    expect(textWith(renderer, i18n.t('common.idle'))).toHaveLength(0);
+    expect(textWith(renderer, i18n.t('common.scheduled'))).toHaveLength(0);
+    expect(textWith(renderer, i18n.t('agents.sessionRow.needsInput'))).toHaveLength(0);
+    expect(textWith(renderer, '\u2066$0.15\u2069')).toHaveLength(1);
+  });
+
+  it('shows cost only when a live row reports a null status', () => {
+    previewState.row.data = {
+      status: null,
+      status_updated_at: null,
+      total_cost_microdollars: 150_000,
+    };
+    const renderer = mountOverlay();
+    openPreview(
+      targetWith({
+        live: true,
+        status: 'question',
+        statusUpdatedAt: 'R1',
+        totalCostMicrodollars: 100_000,
+      })
+    );
+
+    expect(textWith(renderer, i18n.t('common.working'))).toHaveLength(0);
+    expect(textWith(renderer, i18n.t('common.idle'))).toHaveLength(0);
+    expect(textWith(renderer, i18n.t('common.scheduled'))).toHaveLength(0);
+    expect(textWith(renderer, i18n.t('agents.sessionRow.needsInput'))).toHaveLength(0);
+    expect(textWith(renderer, '\u2066$0.15\u2069')).toHaveLength(1);
+  });
+
+  it('derives Idle from a non-terminal live row status', () => {
+    previewState.row.data = {
+      status: 'idle',
+      status_updated_at: '2026-01-01T00:00:00.000Z',
+      total_cost_microdollars: null,
+    };
+    const renderer = mountOverlay();
+    openPreview(
+      targetWith({
+        live: true,
+        status: 'running',
+        totalCostMicrodollars: 120_000,
+      })
+    );
+
+    expect(textWith(renderer, `${i18n.t('common.idle')} · \u2066$0.12\u2069`)).toHaveLength(1);
+    expect(textWith(renderer, `${i18n.t('common.working')} · \u2066$0.12\u2069`)).toHaveLength(0);
+  });
+
+  it('keeps a stored non-live preview without Working or Idle even with a raw status', () => {
+    const renderer = mountOverlay();
+    openPreview(
+      targetWith({
+        live: false,
+        status: 'idle',
+        totalCostMicrodollars: 120_000,
+      })
+    );
+
+    expect(textWith(renderer, i18n.t('common.idle'))).toHaveLength(0);
+    expect(textWith(renderer, i18n.t('common.working'))).toHaveLength(0);
+    expect(textWith(renderer, '\u2066$0.12\u2069')).toHaveLength(1);
   });
 
   it('moves accessibility focus to the first menu row once the portal mounts it', () => {
@@ -445,5 +564,108 @@ describe('SessionPreviewOverlay', () => {
     // focus again.
     pressByLabel(renderer, i18n.t('common.cancel'));
     expect(previewState.requestA11yFocus).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns focus to the invoking row after a dismissal unmounts the overlay', async () => {
+    const observed: { veilPresented: boolean | null; targetPresent: boolean | null } = {
+      veilPresented: null,
+      targetPresent: null,
+    };
+    const restoreFocus = vi.fn(() => {
+      observed.veilPresented = isModalSurfacePresented();
+      observed.targetPresent = getSessionPreviewSnapshot().target !== null;
+    });
+    const renderer = mountOverlay();
+    openPreview(targetWith({ restoreFocus }));
+
+    pressByLabel(renderer, i18n.t('common.cancel'));
+    expect(restoreFocus).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    expect(restoreFocus).toHaveBeenCalledTimes(1);
+    expect(observed).toEqual({ veilPresented: false, targetPresent: false });
+  });
+
+  it('does not return focus when a menu action navigates away', async () => {
+    const onOpen = vi.fn<() => void>();
+    const restoreFocus = vi.fn<() => void>();
+    const renderer = mountOverlay();
+    openPreview(targetWith({ onOpen, restoreFocus }));
+
+    pressByLabel(renderer, i18n.t('glanceable.openSession'));
+    await act(async () => {
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(restoreFocus).not.toHaveBeenCalled();
+  });
+
+  it('ignores a pending restore after another preview opened and released', async () => {
+    const restoreFocus = vi.fn<() => void>();
+    const renderer = mountOverlay();
+    openPreview(targetWith({ sessionId: 'ses-1', restoreFocus }));
+
+    pressByLabel(renderer, i18n.t('common.cancel'));
+    openPreview(targetWith({ sessionId: 'ses-2' }));
+    // Release ses-2 too: the snapshot target is null again, so only the epoch
+    // mismatch can keep the stale restore from firing.
+    act(() => {
+      closeSessionPreviewStore();
+      releaseSessionPreviewStore();
+    });
+    await act(async () => {
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    expect(getSessionPreviewSnapshot().target).toBeNull();
+    expect(restoreFocus).not.toHaveBeenCalled();
+  });
+
+  it('ignores a pending restore when the account boundary clears the preview', async () => {
+    const restoreFocus = vi.fn<() => void>();
+    const renderer = mountOverlay();
+    openPreview(targetWith({ restoreFocus }));
+
+    pressByLabel(renderer, i18n.t('common.cancel'));
+    clearSessionPreviewStore();
+    await act(async () => {
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    expect(restoreFocus).not.toHaveBeenCalled();
+  });
+
+  it('does not restore focus when a menu action runs during the exit animation', async () => {
+    const onOpen = vi.fn<() => void>();
+    const restoreFocus = vi.fn<() => void>();
+    const renderer = mountOverlay();
+    previewState.deferCloseAnimation = true;
+    openPreview(targetWith({ onOpen, restoreFocus }));
+
+    pressByLabel(renderer, i18n.t('common.cancel'));
+    // The overlay stays mounted through the close animation, so its menu rows
+    // are still pressable; the action takes over and cancels the restore.
+    pressByLabel(renderer, i18n.t('glanceable.openSession'));
+    await act(async () => {
+      previewState.pendingAnimationCallbacks.shift()?.();
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(restoreFocus).not.toHaveBeenCalled();
   });
 });

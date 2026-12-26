@@ -194,4 +194,15 @@ describe('compileGlob', () => {
     // 1000 matches of a 4004-character path by a 17-token glob (headroom for 36 parallel CI workers).
     expect(performance.now() - started).toBeLessThan(5000);
   });
+
+  test('reuses its matcher across paths of different lengths without crossing segments', () => {
+    const { matches } = compileGlob('*a/*b');
+    const long = 'x'.repeat(500);
+    expect(matches(`${long}a/${long}b`)).toBe(true);
+    expect(matches(`${long}a/${long}c`)).toBe(false);
+    expect(matches(`${long}a/${long}b/extra`)).toBe(false);
+    expect(matches('a/b')).toBe(true);
+    expect(matches('a/xb')).toBe(true);
+    expect(matches('a/b/c')).toBe(false);
+  });
 });

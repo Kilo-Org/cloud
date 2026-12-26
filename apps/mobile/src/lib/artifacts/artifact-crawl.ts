@@ -1,9 +1,9 @@
 /* eslint-disable max-lines -- the crawl reads the session tree, bounds and materializes bytes, and assembles the mirror entries as one cohesive module */
+import { shouldEmitToolAttachment } from '@kilocode/cloud-agent-sdk';
 import { type File } from 'expo-file-system';
 import { fetch } from 'expo/fetch';
 
 import { parseCloudAgentAttachmentUrl } from '@/components/agents/file-part-preview';
-import { stripDataUrlBase64Prefix } from '@/components/agents/tool-card-image-cache';
 import {
   type ArtifactMirrorFile,
   type ArtifactMirrorSession,
@@ -11,6 +11,7 @@ import {
   safeArtifactSessionName,
   uniqueArtifactDisplayNames,
 } from '@/lib/artifacts/artifact-mirror-manifest';
+import { base64DecodedByteLength, stripDataUrlBase64Prefix } from '@/lib/base64-data-url';
 import { sessionDisplayTitle } from '@/lib/session-display-title';
 import { trpcClient } from '@/lib/trpc';
 import { isAllowedArtifactUrl, resolveAllowedRedirectTarget } from '@/lib/url-authority';
@@ -20,11 +21,12 @@ import { isAllowedArtifactUrl, resolveAllowedRedirectTarget } from '@/lib/url-au
  * entries: the session rows, the file artifacts each session produced, and the
  * bytes those artifacts hold.
  *
- * The artifact predicate is the app's live chat sink, copied here so the mirror
- * shows exactly the files the chat shows: a top-level `file` part with a URL,
- * and a completed `tool` part's attachment when it is an image or came from
- * `send_file`. Everything else about the session (ordering, paging, byte
- * eviction) is the caller's; this module only reads and materializes.
+ * The artifact predicate mirrors the live chat sink via the shared
+ * `shouldEmitToolAttachment` rule so the mirror shows exactly the files the chat
+ * shows: a top-level `file` part with a URL, and a completed `tool` part's
+ * attachment when it is an image or came from `send_file`. Everything else
+ * about the session (ordering, paging, byte eviction) is the caller's; this
+ * module only reads and materializes.
  */
 
 /** Sessions read in one list page. Matches the mobile history page size. */
@@ -484,8 +486,7 @@ type LooseMessage = { parts?: LoosePart[] };
 
 /**
  * Walk stored session messages and collect the artifacts the mirror should
- * show. Mirrors the live sink's predicate exactly
- * (`packages/cloud-agent-sdk/src/chat-processor.ts`).
+ * show. Mirrors the live sink's predicate via `shouldEmitToolAttachment`.
  */
 export function extractSessionArtifacts(messages: unknown[]): CrawledArtifact[] {
   const artifacts: CrawledArtifact[] = [];
@@ -709,7 +710,7 @@ function collectPartArtifacts(part: LoosePart, artifacts: CrawledArtifact[]): vo
 }
 
 function keepsAttachment(part: LoosePart, attachment: LooseAttachment): boolean {
-  return attachment.mime.startsWith('image/') || part.tool === 'send_file';
+  return shouldEmitToolAttachment(part.tool ?? '', attachment.mime);
 }
 
 async function writeDataUrlArtifact(
@@ -745,17 +746,6 @@ function toMirrorFile(artifact: MaterializedArtifact): ArtifactMirrorFile {
     mime: artifact.mime,
     size: artifact.size,
   };
-}
-
-/** Decoded byte count of a base64 payload, from its length and padding. */
-function base64DecodedByteLength(payload: string): number {
-  let padding = 0;
-  if (payload.endsWith('==')) {
-    padding = 2;
-  } else if (payload.endsWith('=')) {
-    padding = 1;
-  }
-  return Math.floor((payload.length * 3) / 4) - padding;
 }
 
 function deleteQuietly(file: File): void {

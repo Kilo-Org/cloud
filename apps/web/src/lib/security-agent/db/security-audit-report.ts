@@ -11,7 +11,7 @@ import {
   isDisallowedAuditJsonKey,
   REPORTABLE_SECURITY_FINDING_AUDIT_ACTIONS,
 } from '@kilocode/worker-utils/security-finding-audit';
-import { and, asc, eq, gt, gte, inArray, isNotNull, lt, lte, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, isNotNull, lt, lte, or, sql } from 'drizzle-orm';
 import * as z from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 
@@ -55,6 +55,11 @@ export type SecurityAgentAuditReportTimeouts = {
 type AuditReportBudget = {
   readonly requestDeadlineAt: number;
   readonly queryTimeoutMs: number;
+  /**
+   * The statement timeout currently active for this transaction. `SET LOCAL` only needs
+   * to be re-issued when the shrinking request budget drops below this value.
+   */
+  appliedTimeoutMs: number | null;
 };
 
 function createAuditReportBudget(
@@ -72,7 +77,11 @@ function createAuditReportBudget(
     }
   }
 
-  return { requestDeadlineAt: Date.now() + requestMs, queryTimeoutMs: queryMs };
+  return {
+    requestDeadlineAt: Date.now() + requestMs,
+    queryTimeoutMs: queryMs,
+    appliedTimeoutMs: null,
+  };
 }
 
 const SecurityAgentAuditReportStateFilterSchema = z.enum([
@@ -212,11 +221,6 @@ type AuditReportRow = {
   source_occurred_at: string | null;
   finding_snapshot: Record<string, unknown> | null;
   effective_at: string;
-};
-
-type AuditReportCursor = {
-  effectiveAt: string;
-  id: string;
 };
 
 type AuditReportCurrentFinding = {
@@ -745,8 +749,13 @@ async function runAuditReportQuery<T>(
 
   try {
     // PostgreSQL rejects a parameterized SET. The guard above proves timeoutMs is a
-    // positive integer, so the interpolated value cannot carry SQL.
-    await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${timeoutMs}'`));
+    // positive integer, so the interpolated value cannot carry SQL. The timeout only
+    // ever shrinks within a transaction, so re-issue SET LOCAL only when the request
+    // deadline tightens below the timeout already active for this transaction.
+    if (budget.appliedTimeoutMs === null || timeoutMs < budget.appliedTimeoutMs) {
+      await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${timeoutMs}'`));
+      budget.appliedTimeoutMs = timeoutMs;
+    }
     return await run();
   } catch (error) {
     if (error instanceof SecurityAgentAuditReportQueryError) throw error;
@@ -771,51 +780,8 @@ async function scanReportRows(
   budget: AuditReportBudget,
   onEventCount: (eventCount: number) => void
 ): Promise<AuditReportRow[]> {
-  const rows: AuditReportRow[] = [];
-  let cursor: AuditReportCursor | null = null;
-
-  while (true) {
-    const remaining = SECURITY_AGENT_AUDIT_REPORT_MAX_EVENTS - rows.length;
-    const pageLimit = Math.min(SECURITY_AGENT_AUDIT_REPORT_PAGE_SIZE, remaining) + 1;
-    const page = await scanReportPage(tx, owner, period, cursor, pageLimit, budget);
-    rows.push(...page);
-
-    if (rows.length > SECURITY_AGENT_AUDIT_REPORT_MAX_EVENTS) {
-      onEventCount(rows.length);
-      throw new SecurityAgentAuditReportQueryError(
-        'Report event count exceeds v1 tested budget',
-        'budget'
-      );
-    }
-
-    if (page.length < pageLimit) {
-      onEventCount(rows.length);
-      return rows;
-    }
-    const last = page[page.length - 1];
-    cursor = { effectiveAt: last.effective_at, id: last.id };
-  }
-}
-
-async function scanReportPage(
-  tx: DrizzleTransaction,
-  owner: SecurityAgentAuditReportOwner,
-  period: NormalizedAuditReportPeriod,
-  cursor: AuditReportCursor | null,
-  pageLimit: number,
-  budget: AuditReportBudget
-): Promise<AuditReportRow[]> {
   const effectiveAt = reportEffectiveAtSql();
-  const whereConditions = baseReportConditions(owner, period);
-  if (cursor) {
-    const cursorCondition = or(
-      gt(effectiveAt, cursor.effectiveAt),
-      and(eq(effectiveAt, cursor.effectiveAt), gt(security_audit_log.id, cursor.id))
-    );
-    if (cursorCondition) whereConditions.push(cursorCondition);
-  }
-
-  return await runAuditReportQuery(tx, budget, 'scan', () =>
+  const rows = await runAuditReportQuery(tx, budget, 'scan', () =>
     tx
       .select({
         id: security_audit_log.id,
@@ -836,10 +802,20 @@ async function scanReportPage(
         effective_at: effectiveAt,
       })
       .from(security_audit_log)
-      .where(and(...whereConditions))
+      .where(and(...baseReportConditions(owner, period)))
       .orderBy(asc(effectiveAt), asc(security_audit_log.id))
-      .limit(pageLimit)
+      .limit(SECURITY_AGENT_AUDIT_REPORT_MAX_EVENTS + 1)
   );
+
+  if (rows.length > SECURITY_AGENT_AUDIT_REPORT_MAX_EVENTS) {
+    onEventCount(rows.length);
+    throw new SecurityAgentAuditReportQueryError(
+      'Report event count exceeds v1 tested budget',
+      'budget'
+    );
+  }
+  onEventCount(rows.length);
+  return rows;
 }
 
 type ReportFindingContextRow = {
@@ -879,10 +855,10 @@ async function loadReportFindingContext(
   const effectiveAt = reportEffectiveAtSql();
   const cutoffFindingId = reportFindingIdSql();
   const findingIdentityCondition = or(
-    inArray(security_audit_log.finding_id, findingIds),
+    sql`${security_audit_log.finding_id} = ANY(${sql.param(findingIds)}::uuid[])`,
     and(
       eq(security_audit_log.resource_type, 'security_finding'),
-      inArray(security_audit_log.resource_id, findingIds)
+      sql`${security_audit_log.resource_id} = ANY(${sql.param(findingIds)}::text[])`
     )
   );
   if (!findingIdentityCondition) {
@@ -899,7 +875,7 @@ async function loadReportFindingContext(
     findingIdentityCondition,
   ];
   const currentFindingConditions = [
-    inArray(security_findings.id, findingIds),
+    sql`${security_findings.id} = ANY(${sql.param(findingIds)}::uuid[])`,
     owner.type === 'user'
       ? eq(security_findings.owned_by_user_id, owner.id)
       : eq(security_findings.owned_by_organization_id, owner.id),

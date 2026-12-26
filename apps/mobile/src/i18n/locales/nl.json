@@ -263,14 +263,7 @@
     "continueInBrowser": "Doorgaan in de browser",
     "startAgain": "Opnieuw beginnen",
     "expired": "Dit verzoek om {{provider}} toe te voegen is verlopen.",
-    "noMethods": "Dit account heeft geen andere aanmeldmethode, dus {{provider}} kan niet worden toegevoegd.",
-    "linked": "{{provider}} is toegevoegd aan je account.",
-    "failedExpired": "{{provider}} is niet toegevoegd omdat het verzoek is verlopen.",
-    "failedWrongAccount": "{{provider}} is niet toegevoegd omdat je bij een ander account bent aangemeld.",
-    "failedAccountAlreadyLinked": "{{provider}} is niet toegevoegd omdat het al aan een ander account is gekoppeld.",
-    "failedProviderAlreadyLinked": "{{provider}} is niet toegevoegd omdat je account al een andere {{provider}}-aanmelding heeft.",
-    "failedLinking": "{{provider}} kon niet aan je account worden toegevoegd.",
-    "notAdded": "Je bent aangemeld. {{provider}} is niet aan je account toegevoegd."
+    "noMethods": "Dit account heeft geen andere aanmeldmethode, dus {{provider}} kan niet worden toegevoegd."
   },
   "profile": {
     "creditHistorySubtitle": "Aankopen, bonnen en tegoedactiviteit",
@@ -1808,9 +1801,6 @@
       "saveAsProfile": "Opslaan als profiel",
       "saveProfileDescription": "Sla de huidige omgevingsvariabelen en installatieopdrachten op als een herbruikbaar profiel.",
       "profileSaved": "Profiel \"{{name}}\" opgeslagen",
-      "organizationProfiles": "Organisatieprofielen",
-      "personalProfiles": "Persoonlijke profielen",
-      "yourProfiles": "Jouw profielen",
       "nameTooLong": "Profielnaam is te lang",
       "descriptionTooLong": "Beschrijving is te lang",
       "secretsEncrypted": "Geheimen worden gecodeerd voordat ze worden opgeslagen.",

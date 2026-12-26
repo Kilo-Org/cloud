@@ -4,7 +4,7 @@
 // bitbucket-overview.test-helpers.ts. The token-connection surface lives in
 // bitbucket-overview.mounted.test.tsx.
 
-import { act, type TestRenderer } from '@/test/renderer';
+import { type TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { i18n } from '@/i18n';
@@ -16,24 +16,13 @@ import {
   renderScreen,
   resetHarness,
   status,
+  unmountMountedRenderers,
 } from './bitbucket-overview.test-helpers';
-
-const mounted: TestRenderer.ReactTestRenderer[] = [];
-
-async function mount() {
-  const renderer = await renderScreen();
-  mounted.push(renderer);
-  return renderer;
-}
 
 beforeEach(resetHarness);
 
 afterEach(() => {
-  act(() => {
-    for (const renderer of mounted.splice(0)) {
-      renderer.unmount();
-    }
-  });
+  unmountMountedRenderers();
 });
 
 /** The OAuth connected shape; a case changes the fields its state differs in. */
@@ -71,7 +60,7 @@ describe('BitbucketOverview OAuth connection', () => {
     readiness.integrationId = null;
     status.data = oauthStatus();
 
-    const renderer = await mount();
+    const renderer = await renderScreen();
 
     // The card states the connection itself at row-title size — the workspace
     // the authorization granted — over the muted line that says where it is
@@ -104,7 +93,7 @@ describe('BitbucketOverview OAuth connection', () => {
     readiness.integrationId = null;
     status.data = oauthStatus({ workspace: null });
 
-    const renderer = await mount();
+    const renderer = await renderScreen();
 
     expect(texts(renderer)).toContain(i18n.t('common.connected'));
     expect(texts(renderer)).toContain(i18n.t('codeReviewer.bitbucketConnect.managedOnWebShort'));
@@ -115,7 +104,7 @@ describe('BitbucketOverview OAuth connection', () => {
     readiness.integrationId = null;
     status.data = oauthStatus({ status: 'workspace_selection_required', workspace: null });
 
-    const renderer = await mount();
+    const renderer = await renderScreen();
 
     const expected = i18n.t('codeReviewer.bitbucketConnect.managedOnWebShort');
     expect(texts(renderer)).toContain(expected);
@@ -127,7 +116,7 @@ describe('BitbucketOverview OAuth connection', () => {
     readiness.integrationId = null;
     status.data = oauthStatus({ status: 'reconnect_required', workspace: null });
 
-    const secondRenderer = await mount();
+    const secondRenderer = await renderScreen();
 
     expect(texts(secondRenderer)).toContain(expected);
     expect(texts(secondRenderer).some(text => text.includes('{{'))).toBe(false);
@@ -138,7 +127,7 @@ describe('BitbucketOverview OAuth connection', () => {
   it('still paints the editable surface for a token connection', async () => {
     config.data = makeConfig();
 
-    const renderer = await mount();
+    const renderer = await renderScreen();
 
     expect(renderer.root.findAllByType('Switch')).toHaveLength(1);
   });
@@ -150,7 +139,7 @@ describe('BitbucketOverview OAuth connection', () => {
     status.isError = true;
     status.error = { data: { code: 'INTERNAL_SERVER_ERROR' } };
 
-    await mount();
+    await renderScreen();
 
     expect(queryError.variants).toEqual(['server']);
     expect(queryError.retries).toHaveLength(1);

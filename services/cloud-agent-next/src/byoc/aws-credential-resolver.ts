@@ -10,6 +10,7 @@ import {
   withAwsSetupOwner,
 } from '@kilocode/worker-utils/aws-onboarding';
 import { AWS_BYOC_ENVELOPE_KEY_ID } from '@kilocode/worker-utils/aws-byoc';
+import { ByocSetupStatusSchema } from '@kilocode/db/schema-types';
 import { z } from 'zod';
 import { byocOwnerKey, type ByocOwner, type ByocSource } from './owner.js';
 import type { Env } from '../types.js';
@@ -25,7 +26,7 @@ export { assumeAwsKiloRole } from './aws-account-access.js';
 
 const connectionSchema = withAwsSetupOwner({
   credentialId: z.uuid(),
-  setupStatus: z.enum(['pending', 'building', 'ready', 'failed']),
+  setupStatus: ByocSetupStatusSchema,
   credentialsEncrypted: z.unknown(),
 });
 
@@ -87,8 +88,14 @@ export async function fetchAwsByocConnection(
   } catch {
     throw lookupFailure('request');
   }
-  if (response.status === 404) throw new ByocAwsProviderError('byoc_credential_missing');
-  if (!response.ok) throw lookupFailure('response', { httpStatus: response.status });
+  if (response.status === 404) {
+    void response.body?.cancel().catch(() => undefined);
+    throw new ByocAwsProviderError('byoc_credential_missing');
+  }
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => undefined);
+    throw lookupFailure('response', { httpStatus: response.status });
+  }
   let connection: z.infer<typeof connectionSchema>;
   try {
     const parsed = connectionSchema.safeParse(JSON.parse(await readAwsResponse(response)));

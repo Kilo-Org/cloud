@@ -3,7 +3,6 @@ import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { type ImageResult } from 'expo-image-manipulator';
-import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
 import { AGENT_ATTACHMENT_MAX_BYTES } from './constants';
@@ -54,6 +53,7 @@ const hoisted = vi.hoisted(() => {
     releasePendingUploads: vi.fn(() => undefined),
     announceForA11y: vi.fn(),
     announcingToastError: vi.fn(),
+    announcingToastWarning: vi.fn(),
     measureLocalSize: vi.fn(),
     // Contextual image API: `manipulate` records the decode request and hands
     // back the context whose `renderAsync` resolves `rendered`; every rendered
@@ -86,7 +86,11 @@ vi.mock('sonner-native', () => ({
 }));
 vi.mock('@/lib/a11y/announce', () => ({ announceForA11y: hoisted.announceForA11y }));
 vi.mock('@/lib/a11y/announcing-toast', () => ({
-  announcingToast: { error: hoisted.announcingToastError, success: vi.fn(), warning: vi.fn() },
+  announcingToast: {
+    error: hoisted.announcingToastError,
+    success: vi.fn(),
+    warning: hoisted.announcingToastWarning,
+  },
 }));
 vi.mock('@/lib/agent-attachments/upload-task', () => ({
   normalizeFilename: (name: string) => name,
@@ -191,6 +195,23 @@ describe('classifyUploadFailure — terminal (presign policy rejections)', () =>
       reason: 'gone',
     });
   });
+
+  it('marks CONFLICT as terminal', () => {
+    expect(classifyUploadFailure({ data: { code: 'CONFLICT', message: 'name taken' } })).toEqual({
+      retryable: false,
+      reason: 'name taken',
+    });
+  });
+
+  it('reads shaped envelopes and falls back to the generic reason without a message', () => {
+    expect(
+      classifyUploadFailure({ shape: { data: { code: 'BAD_REQUEST', message: 'too large' } } })
+    ).toEqual({ retryable: false, reason: 'too large' });
+    expect(classifyUploadFailure({ shape: { data: { code: 'CONFLICT' } } })).toEqual({
+      retryable: false,
+      reason: i18n.t('chat.attachment.cantUpload'),
+    });
+  });
 });
 
 describe('classifyUploadFailure — retryable (network/timeout/408/429/5xx/PUT)', () => {
@@ -198,6 +219,24 @@ describe('classifyUploadFailure — retryable (network/timeout/408/429/5xx/PUT)'
     expect(classifyUploadFailure(new TypeError('Network request failed'))).toEqual({
       retryable: true,
       reason: 'Network error',
+    });
+  });
+
+  it('marks a non-terminal tRPC code as retryable', () => {
+    expect(
+      classifyUploadFailure({ data: { code: 'TOO_MANY_REQUESTS', message: 'slow down' } })
+    ).toEqual({ retryable: true, reason: 'Upload failed' });
+  });
+
+  it('treats a bare top-level terminal code outside a tRPC envelope as retryable', () => {
+    expect(classifyUploadFailure({ code: 'NOT_FOUND', message: 'file missing' })).toEqual({
+      retryable: true,
+      reason: 'Upload failed',
+    });
+    const nativeError = Object.assign(new Error('file missing'), { code: 'CONFLICT' });
+    expect(classifyUploadFailure(nativeError)).toEqual({
+      retryable: true,
+      reason: 'Upload failed',
     });
   });
 
@@ -541,7 +580,7 @@ describe('addCandidates uploads documents at selection (Step 2)', () => {
       );
       await settle();
     });
-    vi.mocked(toast.warning).mockClear();
+    hoisted.announcingToastWarning.mockClear();
     const translate = vi.spyOn(i18n, 't');
     await act(async () => {
       await hookApi().addCandidates([
@@ -558,7 +597,7 @@ describe('addCandidates uploads documents at selection (Step 2)', () => {
       'agentChat.attachmentPicker.onlyAddingFiles',
       expect.objectContaining({ count: 1 })
     );
-    expect(toast.warning).toHaveBeenCalledWith('Only adding 1 of 2 files (max 5)');
+    expect(hoisted.announcingToastWarning).toHaveBeenCalledWith('Only adding 1 of 2 files (max 5)');
     translate.mockRestore();
     renderer.unmount();
   });
@@ -570,13 +609,12 @@ describe('addCandidates — capacity and stored names', () => {
     hoisted.releasePendingUploads.mockClear();
     hoisted.announceForA11y.mockReset();
     hoisted.announcingToastError.mockReset();
+    hoisted.announcingToastWarning.mockReset();
     hoisted.measureLocalSize.mockReset();
     hoisted.measureLocalSize.mockResolvedValue(1024);
     hoisted.cancel.mockReset();
     hoisted.fileDelete.mockReset();
     hoisted.deletedUris.clear();
-    vi.mocked(toast.error).mockClear();
-    vi.mocked(toast.warning).mockClear();
     resolveUpload = undefined;
     rejectUpload = undefined;
     const controlled = new Promise<{ key: string }>((resolve, reject) => {
@@ -603,7 +641,7 @@ describe('addCandidates — capacity and stored names', () => {
       await hookApi().addCandidates(documentCandidates(3, 'b'));
     });
     expect(hookApi().attachments).toHaveLength(2);
-    expect(toast.warning).toHaveBeenCalledWith('Only adding 2 of 3 files (max 5)');
+    expect(hoisted.announcingToastWarning).toHaveBeenCalledWith('Only adding 2 of 3 files (max 5)');
 
     await act(async () => {
       firstMeasure.resolve(1024);
@@ -668,7 +706,7 @@ describe('addCandidates — capacity and stored names', () => {
     // The chip that never reached the strip releases its copied file, and the
     // user is told how many of the selection fit.
     expect(hoisted.fileDelete).toHaveBeenCalledWith('file:///cache/a1.pdf');
-    expect(toast.warning).toHaveBeenCalledWith('Only adding 1 of 2 files (max 5)');
+    expect(hoisted.announcingToastWarning).toHaveBeenCalledWith('Only adding 1 of 2 files (max 5)');
     renderer.unmount();
   });
 
@@ -709,7 +747,7 @@ describe('addCandidates — capacity and stored names', () => {
     expect(hoisted.uploadOne).not.toHaveBeenCalled();
     expect(hoisted.fileDelete).toHaveBeenCalledWith('file:///cache/a0.pdf');
     expect(hoisted.fileDelete).toHaveBeenCalledWith('file:///cache/a1.pdf');
-    expect(toast.error).toHaveBeenCalledWith('Maximum 5 files allowed');
+    expect(hoisted.announcingToastError).toHaveBeenCalledWith('Maximum 5 files allowed');
     renderer.unmount();
   });
 
@@ -739,7 +777,7 @@ describe('addCandidates — capacity and stored names', () => {
       await hookApi().addCandidates(documentCandidates(5, 'b'));
     });
     expect(hookApi().attachments).toHaveLength(5);
-    expect(toast.warning).not.toHaveBeenCalled();
+    expect(hoisted.announcingToastWarning).not.toHaveBeenCalled();
     renderer.unmount();
   });
 
@@ -1108,6 +1146,28 @@ describe('restoreFileParts — cancel/restore re-send admission', () => {
     // The re-send must reuse the canceled message's path, not the rotated one.
     expect(result.wire?.path).toBe(messageUuid);
     expect(result.submission?.files.map(file => file.remoteName)).toEqual([remoteName]);
+    renderer.unmount();
+  });
+
+  it('derives restored chip kinds from the filename extension instead of the part MIME', async () => {
+    const renderer = await mountHook();
+    await act(async () => {
+      hookApi().restoreFileParts([
+        {
+          filename: 'photo.png',
+          mime: '',
+          url: 'cloud-agent://00000000-0000-4000-8000-000000000001/photo.png',
+        },
+        {
+          filename: 'doc.pdf',
+          mime: 'image/png',
+          url: 'cloud-agent://00000000-0000-4000-8000-000000000001/doc.pdf',
+        },
+      ]);
+      await settle();
+    });
+
+    expect(hookApi().attachments.map(chip => chip.kind)).toEqual(['image', 'document']);
     renderer.unmount();
   });
 
@@ -2108,14 +2168,13 @@ describe('selection-time image metadata strip pool', () => {
     hoisted.uploadOne.mockReturnValue(new Promise<{ key: string }>(() => undefined));
     hoisted.announceForA11y.mockReset();
     hoisted.announcingToastError.mockReset();
+    hoisted.announcingToastWarning.mockReset();
     hoisted.measureLocalSize.mockReset();
     hoisted.measureLocalSize.mockResolvedValue(1024);
     hoisted.cancel.mockReset();
     hoisted.fileDelete.mockReset();
     hoisted.captureException.mockReset();
     hoisted.deletedUris.clear();
-    vi.mocked(toast.error).mockClear();
-    vi.mocked(toast.warning).mockClear();
     armStrip();
   });
 
@@ -2366,7 +2425,6 @@ describe('local delivery', () => {
     hoisted.measureLocalSize.mockResolvedValue(1024);
     armStrip();
     hoisted.encodeLocalImage.mockReset();
-    vi.mocked(toast.error).mockClear();
   });
 
   it('keeps a picked image on the device and reads it at send time', async () => {
@@ -2448,7 +2506,9 @@ describe('local delivery', () => {
     });
 
     expect(local().attachments).toEqual([]);
-    expect(toast.error).toHaveBeenCalledWith(i18n.t('agentChat.composer.imagesOnly'));
+    expect(hoisted.announcingToastError).toHaveBeenCalledWith(
+      i18n.t('agentChat.composer.imagesOnly')
+    );
     expect(hoisted.uploadOne).not.toHaveBeenCalled();
     renderer.unmount();
   });

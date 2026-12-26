@@ -29,7 +29,6 @@ import { useLiveSessionQuery } from '@/components/agents/use-live-session-query'
 import { usePullRefresh } from '@/components/agents/use-pull-refresh';
 import { SessionListFab } from '@/components/agents/session-list-fab';
 import { RemoteSessionRow } from '@/components/agents/remote-session-row';
-import { FAB_MARGIN, FAB_SIZE } from '@/components/ui/fab';
 import {
   useAgentsBottomBands,
   useSessionListInsets,
@@ -42,13 +41,13 @@ import { IconButton } from '@/components/ui/icon-button';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
 import { getRevisionSnapshot } from '@/lib/session-attention';
+import { AGENTS_SESSIONS_HISTORY_HREF } from '@/lib/agents-sessions-route';
 import { holdSessionListTouch } from '@/lib/session-list-touch-gate';
 import { useEffectiveTabBarHeight } from '@/lib/tab-bar-clearance';
 import { type ActiveSession, useLiveAgentSessions } from '@/lib/hooks/use-agent-sessions';
 import { useSessionMutations } from '@/lib/hooks/use-session-mutations';
 
 import {
-  type Href,
   useFocusEffect,
   useLocalSearchParams,
   useNavigation,
@@ -128,7 +127,7 @@ export function AgentSessionListScreen({ tabHeader }: Readonly<AgentSessionListS
   // up. Both read the same value in the same render, so the reserved band
   // cannot fall a commit behind the pad.
   const keyboardLift = useKeyboardLiftPad(keyboard.occlusion);
-  const { surfaceBand, rowsFrameBand } = useAgentsBottomBands(
+  const { fabBand, rowsFrameBand, keyboardUp } = useAgentsBottomBands(
     tabBarHeight,
     showFab,
     keyboardLift.pad
@@ -243,7 +242,7 @@ export function AgentSessionListScreen({ tabHeader }: Readonly<AgentSessionListS
   // one destination keeps one name.
   const historyLabel = t('agents.sessionList.pastSessions');
   const openHistory = () => {
-    router.push('/(app)/(tabs)/(2_agents)/history' as Href);
+    router.push(AGENTS_SESSIONS_HISTORY_HREF);
   };
   const historyAction = (
     <IconButton
@@ -276,9 +275,9 @@ export function AgentSessionListScreen({ tabHeader }: Readonly<AgentSessionListS
 
   // The FAB style, the side padding, the body measurement, and the centered
   // states' reserve and presentation come from the list-chrome owner (see
-  // `useAgentsListChrome`). The rows list's bottom split stays here: the FAB
-  // clearance rides on the list's content, so the frame keeps only the tab bar
-  // (see `listInsets` below).
+  // `useAgentsListChrome`). The rows list's keyboard-down split stays here: the
+  // FAB clearance rides on the list's content, so the frame keeps only the tab
+  // bar (see `listInsets` below).
   const {
     onBodyLayout,
     fabStyle,
@@ -305,22 +304,13 @@ export function AgentSessionListScreen({ tabHeader }: Readonly<AgentSessionListS
   // plus content padding together match the screen's `StateSurfaceInsets`. The
   // landscape side insets keep row text clear of the sensor housing; portrait
   // insets are 0, keeping the geometry unchanged.
-  const listInsets = useMemo(() => {
-    const fabPad = showFab ? FAB_SIZE + FAB_MARGIN : 0;
-    return {
+  const listInsets = useMemo(
+    () => ({
       frame: { marginBottom: tabBarHeight },
-      content: { paddingTop: 0, paddingBottom: fabPad, paddingLeft: left, paddingRight: right },
-    };
-  }, [showFab, tabBarHeight, left, right]);
-
-  // The rows list's total band, mirroring `useAgentsBottomBands`'s `listBand`
-  // (the hook keeps that value private): while the FAB is admitted its overlay
-  // band joins the surface band, otherwise the surface band stands alone. The
-  // keyboard container's padding is exactly what `rowsFrameBand` falls short of
-  // the total, so `rowsFrameBand < rowsListBand` holds exactly while the IME is
-  // up.
-  const rowsListBand = Math.max(surfaceBand, showFab ? tabBarHeight + FAB_SIZE + FAB_MARGIN : 0);
-  const keyboardUp = rowsFrameBand < rowsListBand;
+      content: { paddingTop: 0, paddingBottom: fabBand, paddingLeft: left, paddingRight: right },
+    }),
+    [fabBand, tabBarHeight, left, right]
+  );
 
   // The rows list's frame and content insets. While the keyboard is down the
   // screen's own split owns them: the frame ends at the tab bar (no bare band)

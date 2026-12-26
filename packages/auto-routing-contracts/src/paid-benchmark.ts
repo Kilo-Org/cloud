@@ -110,7 +110,7 @@ export const PaidBenchmarkProgressSchema = z.discriminatedUnion('status', [
 ]);
 export type PaidBenchmarkProgress = z.infer<typeof PaidBenchmarkProgressSchema>;
 
-export const PaidBenchmarkStartResultSchema = z.discriminatedUnion('status', [
+const PaidBenchmarkStartResultCanonicalSchema = z.discriminatedUnion('status', [
   z.object({
     status: z.literal('started'),
     request: PaidBenchmarkProgressSchema,
@@ -122,17 +122,10 @@ export const PaidBenchmarkStartResultSchema = z.discriminatedUnion('status', [
      *
      * Deploy order is not relied on in either direction: `deploy-workers` and the Vercel
      * stage-and-promote chain run side by side (`promote-app` does not need `deploy-workers`),
-     * so either side can be older. See the tolerated legacy alias below for the reverse window.
+     * so either side can be older.
      */
     alreadyInProgress: z.boolean().optional(),
   }),
-  /**
-   * Tolerated for one release: a worker that predates `alreadyInProgress` answers a second
-   * start with this status. A newer web must still show the live request instead of reporting
-   * the worker's answer as invalid while the worker rollout is in progress, so it parses to the
-   * same meaning. Remove once no deployed worker can answer it.
-   */
-  z.object({ status: z.literal('already_in_progress'), request: PaidBenchmarkProgressSchema }),
   z.object({
     status: z.literal('insufficient_balance'),
     requiredMicrodollars: BenchmarkMicrodollarsSchema.optional(),
@@ -142,7 +135,24 @@ export const PaidBenchmarkStartResultSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('quote_mismatch'), reason: z.string() }),
   z.object({ status: z.literal('blocked'), reason: z.string(), retryable: z.boolean() }),
 ]);
-export type PaidBenchmarkStartResult = z.infer<typeof PaidBenchmarkStartResultSchema>;
+export type PaidBenchmarkStartResult = z.infer<typeof PaidBenchmarkStartResultCanonicalSchema>;
+
+/**
+ * Tolerated for one release: a worker that predates `alreadyInProgress` answers a second start
+ * with `status: 'already_in_progress'`. Canonicalize it here to `started` with
+ * `alreadyInProgress: true` so every consumer handles one shape while the worker rollout is in
+ * progress. Remove once no deployed worker can answer the legacy status.
+ */
+export const PaidBenchmarkStartResultSchema = z
+  .union([
+    PaidBenchmarkStartResultCanonicalSchema,
+    z.object({ status: z.literal('already_in_progress'), request: PaidBenchmarkProgressSchema }),
+  ])
+  .transform((result): PaidBenchmarkStartResult =>
+    result.status === 'already_in_progress'
+      ? { status: 'started', request: result.request, alreadyInProgress: true }
+      : result
+  );
 
 export const PaidBenchmarkRouterRefSchema = z.object({
   slug: CustomRouterSlugSchema,

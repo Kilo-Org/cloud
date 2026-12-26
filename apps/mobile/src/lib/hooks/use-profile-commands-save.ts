@@ -1,94 +1,160 @@
-import { type RefObject, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner-native';
 
+import {
+  readStoredCommandsDraft,
+  updateStoredCommandsDraft,
+  useCommandsDraftSaving,
+} from '@/components/profiles/profile-commands-draft';
 import { nonBlankCommands, sameCommands } from '@/components/profiles/profile-commands-model';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { AccountChangedError, chainAccountSave } from '@/lib/hooks/account-save-chain';
 import { useAgentProfileMutations } from '@/lib/hooks/use-agent-profiles';
+import { hasUsableMessage } from '@/lib/usable-error-message';
 
-export type ProfileCommandsSaveQueue = Readonly<{
-  /** The list the server confirmed, for refetch reconciliation. */
-  persistedRef: RefObject<string[]>;
+type ProfileCommandsSaveQueue = Readonly<{
   /** True from enqueue until the last queued write settles. */
   isSaving: boolean;
   /** Persist the whole list after any earlier write. */
   save: (commands: readonly string[]) => Promise<boolean>;
 }>;
 
-function hasUsableMessage(error: unknown): boolean {
-  return error instanceof Error && error.message.trim().length > 0;
-}
+type SaveOutcome = 'saved' | 'skipped' | 'failed';
 
 /**
  * Serialized whole-list saves for one profile's Setup commands. `setCommands`
  * replaces every command, so overlapping writes could land out of order and
  * resurrect a superseded list; `chainAccountSave` keeps them FIFO per
- * profile and drops the ones still waiting when the account leaves.
+ * profile and drops the ones still waiting when the account leaves. The
+ * canonical draft record owns the baseline these writes advance on success and
+ * the pending count every consumer sees while a write is in flight.
  */
 export function useProfileCommandsSave({
   profileId,
   organizationId,
-  initialCommands,
+  draftScope,
 }: Readonly<{
   profileId: string;
   organizationId?: string;
-  initialCommands: string[];
+  draftScope: string;
 }>): ProfileCommandsSaveQueue {
   const { t } = useTranslation();
   const { setCommands: saveCommands } = useAgentProfileMutations(organizationId);
-  const persistedRef = useRef(initialCommands);
-  const pendingRef = useRef(0);
-  const [isSaving, setIsSaving] = useState(false);
+  const isSaving = useCommandsDraftSaving(draftScope);
   const chainKey = `profile-commands:${organizationId ?? 'personal'}:${profileId}`;
 
-  const send = async (payload: string[]): Promise<boolean> => {
-    // An unchanged payload — a reverted edit, or a moved draft row with no
-    // text — has nothing to send.
-    if (sameCommands(payload, persistedRef.current)) {
-      return true;
+  const send = async (nextCommands: string[]): Promise<SaveOutcome> => {
+    const current = readStoredCommandsDraft(draftScope);
+    // A missing record means the account boundary cleared it or the list is
+    // already server truth; never seed one back from an empty fallback.
+    if (current === undefined) {
+      return 'failed';
     }
-    const previous = persistedRef.current;
-    persistedRef.current = payload;
+    // An unchanged list — a reverted edit, or a moved draft row with no
+    // text — has nothing to send.
+    if (sameCommands(nextCommands, current.baseline)) {
+      return 'skipped';
+    }
+    const epoch = currentAuthEpoch();
     try {
-      await saveCommands.mutateAsync({ profileId, commands: payload });
-      return true;
+      await saveCommands.mutateAsync({ profileId, commands: nextCommands });
+      if (!isCurrentAuthEpoch(epoch)) {
+        return 'skipped';
+      }
+      // Advance the baseline only once the server confirms this payload, so a
+      // remounted consumer keeps seeing unsaved work until the write settles.
+      // The record may already be cleared by a completed account boundary, in
+      // which case there is no draft left to update.
+      const updated = updateStoredCommandsDraft(draftScope, draft => ({
+        ...draft,
+        baseline: nextCommands,
+      }));
+      return updated === undefined ? 'skipped' : 'saved';
     } catch (error) {
-      persistedRef.current = previous;
+      // The account boundary may have cleared the session while the write was
+      // in flight: do not recreate its draft or toast into the next account.
+      if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+        return 'failed';
+      }
+      if (readStoredCommandsDraft(draftScope) === undefined) {
+        return 'failed';
+      }
       if (!hasUsableMessage(error)) {
         toast.error(t('profiles.commandsSaveFailed'));
       }
-      return false;
+      return 'failed';
     }
   };
 
-  const write = async (payload: string[]): Promise<boolean> => {
+  const write = async (nextCommands: string[]): Promise<SaveOutcome> => {
     try {
-      return await chainAccountSave(chainKey, async () => {
-        const sent = await send(payload);
-        return sent;
-      });
+      return await chainAccountSave(chainKey, () => send(nextCommands));
     } catch (error) {
       // The person who edited the list has left, so nobody reads a failure.
       if (error instanceof AccountChangedError) {
-        return false;
+        return 'failed';
       }
       throw error;
     }
   };
 
   const save = async (commands: readonly string[]): Promise<boolean> => {
-    const saved = write(nonBlankCommands(commands));
-    pendingRef.current += 1;
-    setIsSaving(true);
+    const nextCommands = nonBlankCommands(commands);
+    const current = readStoredCommandsDraft(draftScope);
+    // No stored record means there is no unsaved draft to persist.
+    if (current === undefined) {
+      return true;
+    }
+    // While an earlier write is still in flight its baseline has not advanced
+    // yet, so a list matching the old baseline may be a revert that must queue
+    // behind that write; send() rechecks the baseline when it runs.
+    if (current.pendingSaves === 0 && sameCommands(nextCommands, current.baseline)) {
+      return true;
+    }
+    const epoch = currentAuthEpoch();
+    updateStoredCommandsDraft(draftScope, draft => ({
+      ...draft,
+      pendingSaves: draft.pendingSaves + 1,
+    }));
+    let outcome: SaveOutcome = 'failed';
     try {
-      return await saved;
+      outcome = await write(nextCommands);
+      return outcome !== 'failed';
     } finally {
-      pendingRef.current -= 1;
-      if (pendingRef.current === 0) {
-        setIsSaving(false);
+      // The auth epoch is the durable account fence: a transient sign-out or
+      // sign-in fence that aborts keeps the epoch, so the record still belongs
+      // to the active session and the pending count must settle. A completed
+      // boundary advances the epoch and clears the record, so a late save
+      // cannot touch the next account's draft.
+      if (isCurrentAuthEpoch(epoch)) {
+        updateStoredCommandsDraft(draftScope, draft => {
+          const pendingSaves = Math.max(0, draft.pendingSaves - 1);
+          // A snapshot observed while the write was pending may predate the
+          // write that succeeded, so mark the latest one observed rather than
+          // letting reconciliation roll the saved list back. A failed or
+          // skipped write leaves the snapshot for reconciliation to apply.
+          const next =
+            outcome === 'saved' && draft.pendingServer !== null
+              ? {
+                  ...draft,
+                  observedServer: draft.pendingServer,
+                  observedServerUpdatedAt: draft.pendingServerUpdatedAt,
+                }
+              : draft;
+          if (pendingSaves > 0) {
+            return { ...next, pendingSaves };
+          }
+          return {
+            ...next,
+            pendingSaves,
+            pendingServer: null,
+            pendingServerUpdatedAt: undefined,
+          };
+        });
       }
     }
   };
 
-  return { persistedRef, isSaving, save };
+  return { isSaving, save };
 }

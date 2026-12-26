@@ -82,6 +82,22 @@ export const MODERATION_APPEAL_STATUSES = [
 ] as const;
 export type ModerationAppealStatus = (typeof MODERATION_APPEAL_STATUSES)[number];
 
+/**
+ * Whether a moderation report can still be appealed: it has no appeal yet and
+ * triage has reached a decision. Shared by the receipt UI and the appeal
+ * mutation so the button and the server accept the same states.
+ */
+export function isModerationReportAppealable(report: {
+  appealStatus: string;
+  triageStatus: string;
+}): boolean {
+  return (
+    report.appealStatus === MODERATION_APPEAL_STATUS.none &&
+    (report.triageStatus === MODERATION_TRIAGE_STATUS.actioned ||
+      report.triageStatus === MODERATION_TRIAGE_STATUS.rejected)
+  );
+}
+
 /** Current UGC Terms version. Bump only when the legal copy changes. */
 export const CURRENT_UGC_TERMS_VERSION = 'ugc-2026-08-17';
 

@@ -205,6 +205,15 @@ describe('answerSessionPermission', () => {
     expect(answerPermissionMutate).not.toHaveBeenCalled();
     expect(orgAnswerPermissionMutate).not.toHaveBeenCalled();
   });
+
+  it('throws NOT_APPROVABLE when the row has a whitespace-only cloud-agent session id', async () => {
+    getSessionQuery.mockResolvedValue({ cloud_agent_session_id: '   ' });
+    await expect(
+      answerSessionPermission({ kiloSessionId: 'ses_4', requestId: 'perm_4', response: 'once' })
+    ).rejects.toBeInstanceOf(NotApprovableError);
+    expect(answerPermissionMutate).not.toHaveBeenCalled();
+    expect(orgAnswerPermissionMutate).not.toHaveBeenCalled();
+  });
 });
 
 describe('resolvePendingPermissionId', () => {

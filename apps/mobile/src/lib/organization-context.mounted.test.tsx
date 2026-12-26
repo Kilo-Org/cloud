@@ -35,7 +35,7 @@ vi.mock('@/lib/a11y/announcing-toast', () => ({
 }));
 
 vi.mock('@/lib/auth/auth-context', () => ({
-  useAuth: () => ({ ...auth, hasSession: auth.token != null, utsUserId: 'user-1' }),
+  useAuth: () => ({ ...auth, hasSession: auth.token != null, utsUserId: auth.token }),
 }));
 vi.mock('@/lib/auth/logout-cleanup', () => ({ unregisterActivityTokensAndTombstone: vi.fn() }));
 vi.mock('expo-secure-store', () => ({
@@ -480,6 +480,44 @@ describe('OrganizationProvider persistence', () => {
     await waitFor(() => savedMetadata.get(ORG_KEY) === 'org-a' && !scope().isSaving);
     expect(scope()).toMatchObject({ organizationId: 'org-a', error: null });
     expect(savedMetadata.has(MARKER_KEY)).toBe(false);
+  });
+
+  it('retries a failed Personal choice during an account switch with the Personal sentinel', async () => {
+    savedMetadata.set(ORG_KEY, 'org-a');
+    await mount();
+    await waitFor(() => scope().isLoaded);
+    expect(scope()).toMatchObject({ organizationId: 'org-a' });
+
+    // Switching accounts re-runs restore and publishes `reading` while the
+    // stored pair is re-read; hold that read open so Personal can be chosen
+    // before the restore settles.
+    const read = Promise.withResolvers<string | null>();
+    storage.read.mockReturnValueOnce(read.promise);
+    auth.token = 'token-b';
+    await rerender();
+    expect(scope().selection).toEqual({ status: 'reading' });
+
+    storage.write.mockRejectedValueOnce(new Error('write failed'));
+    await act(() => {
+      scope().setOrganizationId(null);
+    });
+    await waitFor(() => scope().error === 'save');
+    expect(savedMetadata.get(ORG_KEY)).toBe('org-a');
+
+    await act(() => {
+      scope().retry();
+    });
+    await waitFor(() => !scope().isSaving);
+    expect(savedMetadata.get(ORG_KEY)).toBe(PERSONAL_ORGANIZATION_SELECTION_MARKER);
+    expect(scope()).toMatchObject({
+      organizationId: null,
+      selection: { status: 'personal-chosen' },
+      error: null,
+    });
+
+    await act(() => {
+      read.resolve('org-a');
+    });
   });
 
   it('keeps a save busy until storage settles', async () => {

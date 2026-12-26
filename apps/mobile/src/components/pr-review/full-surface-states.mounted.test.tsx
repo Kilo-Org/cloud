@@ -56,6 +56,7 @@ const routeParams = vi.hoisted(() => {
 vi.mock('expo-router', () => ({
   useRouter: () => ({ back: vi.fn(), push: vi.fn(), replace: vi.fn() }),
   useLocalSearchParams: () => routeParams.current,
+  useSegments: () => ['(app)', 'pr-review', '[owner]', '[repo]', '[number]', 'merge'],
 }));
 vi.mock('react-native', () => ({
   View: 'View',

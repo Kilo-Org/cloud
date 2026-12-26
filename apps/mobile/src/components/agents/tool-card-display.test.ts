@@ -897,3 +897,13 @@ describe('getToolRowIcon mapping', () => {
     }
   );
 });
+
+describe('getToolDisplay tolerant input projection', () => {
+  it('keeps valid sibling fields when another field has the wrong type', () => {
+    const part = makeToolPart('bash', completed({ command: 42, description: 'List files' }));
+    expect(getDisplay(part)).toMatchObject({
+      title: 'bash',
+      subtitle: 'List files',
+    });
+  });
+});

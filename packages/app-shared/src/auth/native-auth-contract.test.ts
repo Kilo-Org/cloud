@@ -4,16 +4,23 @@ import {
   ADMISSION_PLATFORMS,
   ADMISSION_RECOVERY_HINTS,
   ADMISSION_RECOVERY_UNKNOWN_KEY,
+  ADMISSION_REQUIRED,
   AdmissionChallengeRequestSchema,
   AdmissionChallengeResponseSchema,
   DEV_SENTINEL_PAYLOAD,
   PENDING_LINK_FAILURE_FALLBACK,
   PENDING_LINK_FAILURE_REASONS,
+  REFRESH_REFUSAL_CODES,
+  RefreshRefusalBodySchema,
   parseAdmissionRecoveryHint,
   parsePendingLinkFailureReason,
 } from './native-auth-contract';
 
 describe('admission wire contract', () => {
+  it('keeps the admission-required wire error code literal', () => {
+    expect(ADMISSION_REQUIRED).toBe('ADMISSION_REQUIRED');
+  });
+
   it('keeps the wire dev sentinel literal', () => {
     expect(DEV_SENTINEL_PAYLOAD).toBe('native-admission-dev-sentinel');
   });
@@ -91,5 +98,27 @@ describe('pending link failure reasons', () => {
   ])('coerces %s to the generic failure', (_label, value) => {
     expect(parsePendingLinkFailureReason(value)).toBe(PENDING_LINK_FAILURE_FALLBACK);
     expect(parsePendingLinkFailureReason(value)).toBe('LINKING-FAILED');
+  });
+});
+
+describe('native refresh refusal bodies', () => {
+  it('keeps the exact frozen wire codes', () => {
+    expect(REFRESH_REFUSAL_CODES).toEqual([
+      'INVALID_REFRESH_TOKEN',
+      'SESSION_REVOKED',
+      'USER_BLOCKED',
+    ]);
+  });
+
+  it.each(REFRESH_REFUSAL_CODES)('accepts %s', code => {
+    expect(RefreshRefusalBodySchema.parse({ error: code })).toEqual({ error: code });
+  });
+
+  it.each([
+    ['unknown code', { error: 'INVALID_REQUEST' }],
+    ['missing error', {}],
+    ['non-string code', { error: 42 }],
+  ])('rejects %s', (_label, body) => {
+    expect(RefreshRefusalBodySchema.safeParse(body).success).toBe(false);
   });
 });

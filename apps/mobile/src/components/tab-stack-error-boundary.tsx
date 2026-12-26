@@ -6,11 +6,8 @@ import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
 import { TabScreenScrollView } from '@/components/tab-screen';
 import { useRefetchBeforeRemount } from '@/lib/hooks/use-refetch-before-remount';
-import { captureTelemetry } from '@/lib/telemetry/error-sink';
+import { captureTelemetry, truncateComponentStack } from '@/lib/telemetry/error-sink';
 import { errorFingerprintParts } from '@/lib/telemetry/sentry-scrub';
-
-/** Cap the React component stack before it rides in `extra`. */
-const MAX_COMPONENT_STACK_LENGTH = 2000;
 
 type TabStackBoundaryProps = {
   titleKey: string;
@@ -39,13 +36,6 @@ export type TabStackErrorBoundaryProps = {
   queryPrefixes: readonly (readonly unknown[])[];
   children?: ReactNode;
 };
-
-function truncateComponentStack(componentStack: string): string {
-  if (componentStack.length <= MAX_COMPONENT_STACK_LENGTH) {
-    return componentStack;
-  }
-  return `${componentStack.slice(0, MAX_COMPONENT_STACK_LENGTH)}…`;
-}
 
 /**
  * The fallback keeps the screen chrome the root boundary would otherwise take

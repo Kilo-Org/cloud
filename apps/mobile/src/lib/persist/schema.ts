@@ -1,3 +1,4 @@
+import { SSH_AUTH_METHODS, SSH_FORWARD_DIRECTIONS } from '@kilocode/app-shared/analytics';
 import { sql } from 'drizzle-orm';
 import {
   type AnySQLiteColumn,
@@ -66,8 +67,7 @@ export const chats = sqliteTable(
 
 export const SSH_KEY_ALGORITHMS = ['ed25519', 'rsa', 'ecdsa'] as const;
 export const SSH_KEY_SOURCES = ['generated', 'imported'] as const;
-export const SSH_AUTH_METHODS = ['password', 'key', 'keyboard_interactive'] as const;
-export const SSH_FORWARD_DIRECTIONS = ['local', 'remote'] as const;
+export { SSH_AUTH_METHODS, SSH_FORWARD_DIRECTIONS };
 
 /**
  * The keys the user can authenticate with. The private key is here, in the

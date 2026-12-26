@@ -23,10 +23,7 @@ import {
   type QueryKey,
 } from '@tanstack/react-query';
 
-import {
-  type CachedActiveSession,
-  type CachedActiveSessionsData,
-} from '@/lib/active-sessions-live';
+import { type CachedActiveSessionsData } from '@/lib/active-sessions-live';
 import { useAuth } from '@/lib/auth/auth-context';
 import { isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { raiseBlockedAccountFromRefusal } from '@/lib/auth/blocked-account-raise';
@@ -79,105 +76,57 @@ export function isLiveAgentsSurfaceSegments(segments: readonly string[]): boolea
 }
 
 /**
- * Scalar fields compared with `Object.is`; the payload differs when any of them
- * differs. `capabilities` and `associatedPr` are the nested objects and are
- * compared field-by-field one level deep.
+ * Recursive structural equality over every field present in either value:
+ * arrays compare by length and element order, plain objects compare by the
+ * union of their keys, and an absent key matches an explicitly `undefined`
+ * value. Key order never decides equality, and inputs are never mutated or
+ * serialized.
  */
-const ACTIVE_SESSION_SCALAR_FIELDS = [
-  'id',
-  'status',
-  'title',
-  'connectionId',
-  'gitUrl',
-  'gitBranch',
-  'createdOnPlatform',
-  'createdAt',
-  'updatedAt',
-  'lastActivityAt',
-  'statusUpdatedAt',
-  'platform',
-  'totalCostMicrodollars',
-  'organizationId',
-] as const;
-
-function areCapabilitiesEqual(
-  current: CachedActiveSession['capabilities'],
-  next: CachedActiveSession['capabilities']
-): boolean {
-  return (
-    current === next ||
-    (current !== undefined &&
-      next !== undefined &&
-      Object.is(current.attachments, next.attachments))
-  );
-}
-
-function areAssociatedPrEqual(
-  current: CachedActiveSession['associatedPr'],
-  next: CachedActiveSession['associatedPr']
-): boolean {
-  if (current === undefined || next === undefined) {
-    return current === next;
-  }
-  return (
-    Object.is(current.url, next.url) &&
-    Object.is(current.number, next.number) &&
-    Object.is(current.state, next.state) &&
-    Object.is(current.title, next.title) &&
-    Object.is(current.headSha, next.headSha) &&
-    Object.is(current.lastSyncedAt, next.lastSyncedAt) &&
-    Object.is(current.reviewDecision, next.reviewDecision) &&
-    Object.is(current.reviewDecisionPending, next.reviewDecisionPending) &&
-    Object.is(current.platform, next.platform)
-  );
-}
-
-function areActiveSessionsEqual(current: CachedActiveSession, next: CachedActiveSession): boolean {
-  if (current === next) {
+function areStructuredValuesEqual(current: unknown, next: unknown): boolean {
+  if (Object.is(current, next)) {
     return true;
   }
-  for (const field of ACTIVE_SESSION_SCALAR_FIELDS) {
-    if (!Object.is(current[field], next[field])) {
+  // oxlint-disable anti-slop/no-runtime-typeof -- generic structural walker over decoded payloads; no static shape to narrow against at each depth
+  if (
+    current === null ||
+    next === null ||
+    typeof current !== 'object' ||
+    typeof next !== 'object'
+  ) {
+    // oxlint-enable anti-slop/no-runtime-typeof
+    return false;
+  }
+  if (Array.isArray(current) || Array.isArray(next)) {
+    if (!Array.isArray(current) || !Array.isArray(next) || current.length !== next.length) {
+      return false;
+    }
+    for (let index = 0; index < current.length; index += 1) {
+      if (!areStructuredValuesEqual(current[index], next[index])) {
+        return false;
+      }
+    }
+    return true;
+  }
+  const currentRecord = current as Record<string, unknown>;
+  const nextRecord = next as Record<string, unknown>;
+  const keys = new Set([...Object.keys(currentRecord), ...Object.keys(nextRecord)]);
+  for (const key of keys) {
+    if (!areStructuredValuesEqual(currentRecord[key], nextRecord[key])) {
       return false;
     }
   }
-  return (
-    areCapabilitiesEqual(current.capabilities, next.capabilities) &&
-    areAssociatedPrEqual(current.associatedPr, next.associatedPr)
-  );
+  return true;
 }
 
 /**
- * Field-by-field equality of two `activeSessions.list` payloads, same length
- * and same order. Key order must never decide equality, so this never
- * serializes to JSON.
+ * Structural equality of two `activeSessions.list` payloads over every field
+ * in the shared contract, current and future, at any nesting depth.
  */
 export function areActiveSessionsPayloadsEqual(
   current: CachedActiveSessionsData,
   next: CachedActiveSessionsData
 ): boolean {
-  if (current === next) {
-    return true;
-  }
-  const currentSessions = current.sessions;
-  const nextSessions = next.sessions;
-  if (currentSessions === nextSessions) {
-    return true;
-  }
-  if (currentSessions.length !== nextSessions.length) {
-    return false;
-  }
-  for (let index = 0; index < currentSessions.length; index += 1) {
-    const currentSession = currentSessions[index];
-    const nextSession = nextSessions[index];
-    if (currentSession === undefined || nextSession === undefined) {
-      return false;
-    }
-    if (!areActiveSessionsEqual(currentSession, nextSession)) {
-      return false;
-    }
-  }
-  return true;
+  return areStructuredValuesEqual(current, next);
 }
 
 type PermissionDeniedPublishOutcome = 'published' | 'skipped-in-flight' | 'skipped-stale';

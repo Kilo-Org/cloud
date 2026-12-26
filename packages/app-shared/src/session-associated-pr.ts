@@ -209,47 +209,54 @@ export type SessionPrFields = {
   pr_link_verified_at: string | null;
 };
 
+const GITHUB_PR_SSH_SCP_URL_PATTERN = /^git@([^:/\s]+):(.+)$/i;
+const GITHUB_PR_URL_PATTERN = /^(https?|ssh):\/\/([^/?#\s]+)([^?#\s]*)(?:[?#]\S*)?$/i;
+const GITHUB_PR_NUMBER_PATTERN = /^\d+$/;
+
+/** Extract the lower-cased host from a `[user@]host[:port]` authority. */
+function githubPrUrlHost(authority: string): string | null {
+  const hostPort = authority.slice(authority.lastIndexOf('@') + 1);
+  const match = /^([^:]+)(?::\d*)?$/.exec(hostPort);
+  return match?.[1]?.toLowerCase() ?? null;
+}
+
 /**
  * Parse a GitHub pull-request URL into `{ owner, repo, number }`. Returns
  * `null` for non-GitHub hosts, URLs that do not resolve to
  * `owner/repo/pull/N`, and owner or repo values outside GitHub's name charset.
- * Accepts a trailing subpath (e.g. `/files`), query
- * string, and fragment, matching the mobile parser so a pasted PR URL is
- * never skipped during refresh. A PR URL has more than two path segments,
- * so `parseGitHubOwnerRepo` cannot parse it.
+ * Accepts HTTP(S) and SSH (`git@host:path` and `ssh://[user@]host[:port]/path`)
+ * URLs plus a trailing subpath (e.g. `/files`), query string, and fragment,
+ * without relying on `new URL` so the parser stays Hermes-safe. A PR URL has
+ * more than two path segments, so `parseGitHubOwnerRepo` cannot parse it.
  */
 export function parseGitHubPrUrl(
   url: string
 ): { owner: string; repo: string; number: number } | null {
-  const sshMatch = url.match(/^git@([^:]+):(.+)$/);
-  let host: string;
-  let path: string;
-  if (sshMatch) {
-    const sshHost = sshMatch[1];
-    const sshPath = sshMatch[2];
-    if (!sshHost || !sshPath) {
-      return null;
-    }
-    host = sshHost.toLowerCase();
-    path = sshPath;
+  const candidate = url.trim();
+  if (candidate.length === 0 || /\s/.test(candidate)) {
+    return null;
+  }
+
+  let host: string | null = null;
+  let rawPath = '';
+  const scpMatch = GITHUB_PR_SSH_SCP_URL_PATTERN.exec(candidate);
+  if (scpMatch) {
+    host = scpMatch[1]?.toLowerCase() ?? null;
+    rawPath = scpMatch[2] ?? '';
   } else {
-    let parsed: URL;
-    try {
-      parsed = new URL(url);
-    } catch {
+    const urlMatch = GITHUB_PR_URL_PATTERN.exec(candidate);
+    if (!urlMatch) {
       return null;
     }
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:' && parsed.protocol !== 'ssh:') {
-      return null;
-    }
-    host = parsed.hostname.toLowerCase();
-    path = parsed.pathname.replace(/^\/+/, '');
+    host = githubPrUrlHost(urlMatch[2] ?? '');
+    rawPath = urlMatch[3] ?? '';
   }
 
   if (host !== 'github.com' && host !== 'www.github.com') {
     return null;
   }
 
+  const path = rawPath.replace(/[?#].*$/, '');
   const segments = path.replace(/\/+$/, '').split('/').filter(Boolean);
   if (segments.length < 4 || segments[2] !== 'pull') {
     return null;
@@ -257,13 +264,19 @@ export function parseGitHubPrUrl(
   const owner = segments[0];
   const repo = segments[1];
   const numberStr = segments[3];
-  if (!owner || !repo || !numberStr) {
+  if (
+    !owner ||
+    !repo ||
+    !numberStr ||
+    !isGitHubOwnerName(owner) ||
+    !isGitHubRepositoryName(repo) ||
+    repo === '.' ||
+    repo === '..' ||
+    !GITHUB_PR_NUMBER_PATTERN.test(numberStr)
+  ) {
     return null;
   }
-  const number = Number(numberStr);
-  if (!isGitHubOwnerName(owner) || !isGitHubRepositoryName(repo)) {
-    return null;
-  }
+  const number = Number.parseInt(numberStr, 10);
   if (!Number.isInteger(number) || number <= 0) {
     return null;
   }

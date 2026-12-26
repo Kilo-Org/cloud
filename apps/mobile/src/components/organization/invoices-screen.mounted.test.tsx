@@ -137,6 +137,8 @@ vi.mock('@/lib/utils', () => ({
   cn: (...args: unknown[]) => args.filter(Boolean).join(' '),
   firstNonEmpty: (...args: (string | null | undefined)[]) =>
     args.find(value => value != null && value !== '') ?? '',
+  lookup: (dictionary: Readonly<Record<string, unknown>>, key: string) =>
+    Object.hasOwn(dictionary, key) ? dictionary[key] : undefined,
 }));
 
 vi.mock('@/components/empty-state', () => ({
@@ -335,8 +337,8 @@ describe('OrganizationInvoicesScreen foreground refresh', () => {
 });
 
 describe('OrganizationInvoicesScreen status badges', () => {
-  it('gives the void status a band the row card does not already paint', async () => {
-    pageHook.entries = [{ ...INVOICE, id: 'inv-void', status: 'void' }];
+  it('gives a neutral status a band the row card does not already paint', async () => {
+    pageHook.entries = [{ ...INVOICE, id: 'inv-draft', status: 'draft' }];
 
     const { renderer } = await renderWithProviders(createElement(OrganizationInvoicesScreen));
 

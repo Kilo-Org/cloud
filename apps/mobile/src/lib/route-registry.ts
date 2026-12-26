@@ -67,25 +67,54 @@ const slots: RegistrySlots = {
   prDiffSelection: new Map<RouteKey, DiffSelection>(),
 };
 
+const slotListeners = {
+  modelPicker: new Set<() => void>(),
+  modePicker: new Set<() => void>(),
+  contextPicker: new Set<() => void>(),
+  repoPicker: new Set<() => void>(),
+  branchPicker: new Set<() => void>(),
+  instancePicker: new Set<() => void>(),
+  folderPicker: new Set<() => void>(),
+  profilePicker: new Set<() => void>(),
+  prFileNav: new Set<() => void>(),
+  prDiffSelection: new Set<() => void>(),
+} satisfies Record<SlotKind, Set<() => void>>;
+
 export type RouteSlot<K extends SlotKind> = {
   get: (routeKey: RouteKey) => SlotValue[K] | undefined;
   set: (routeKey: RouteKey, value: SlotValue[K]) => void;
   clear: (routeKey: RouteKey) => void;
   clearAll: () => void;
+  subscribe: (listener: () => void) => () => void;
 };
 
 function createSlot<K extends SlotKind>(kind: K): RouteSlot<K> {
   const map = slots[kind];
+  const listeners = slotListeners[kind];
+  const emit = () => {
+    for (const listener of listeners) {
+      listener();
+    }
+  };
   return {
     get: routeKey => map.get(routeKey),
     set: (routeKey, value) => {
       map.set(routeKey, value);
+      emit();
     },
     clear: routeKey => {
       map.delete(routeKey);
+      emit();
     },
     clearAll: () => {
       map.clear();
+      emit();
+    },
+    subscribe: listener => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
     },
   };
 }
@@ -101,18 +130,15 @@ export const profilePickerSlot = createSlot('profilePicker');
 export const prFileNavSlot = createSlot('prFileNav');
 export const prDiffSelectionSlot = createSlot('prDiffSelection');
 
-/**
- * Canonical route key for a PR review flow. Owner and repo are lowercased so
- * a selection or request made for one casing is never lost to another.
- */
-export function prRouteKey(pr: { owner: string; repo: string; number: number }): RouteKey {
-  return `${pr.owner.toLowerCase()}/${pr.repo.toLowerCase()}#${pr.number}`;
-}
-
 /** Drop every route slot, e.g. at an account boundary. */
 export function clearAllRouteSlots(): void {
   for (const slotMap of Object.values(slots)) {
     slotMap.clear();
+  }
+  for (const listeners of Object.values(slotListeners)) {
+    for (const listener of listeners) {
+      listener();
+    }
   }
 }
 
@@ -125,6 +151,11 @@ export function useRouteRegistry(routeKey: RouteKey): void {
     () => () => {
       for (const slotMap of Object.values(slots)) {
         slotMap.delete(routeKey);
+      }
+      for (const listeners of Object.values(slotListeners)) {
+        for (const listener of listeners) {
+          listener();
+        }
       }
     },
     [routeKey]

@@ -17,8 +17,9 @@ import {
 } from '@kilocode/app-shared/commerce';
 import { isStoreDeadlineError, withStoreDeadline } from '@/lib/iap/store-call-deadline';
 import { readTrpcErrorField } from '@/lib/trpc-error';
+import { type CreditStorefront } from './storefront';
 import { type StoreCreditProduct } from './store-products';
-import { STORE_TIMEOUT_KEY, STORE_TIMEOUT_PLAY_KEY } from './store-products-loader';
+import { getStoreUnavailableCopyKeys } from './store-products-loader';
 
 /**
  * The purchase's outcome as the owner publishes it. `messageKey` is a catalog
@@ -62,8 +63,8 @@ export type CreditPurchaseCompletion =
  * store-unavailable card shows, chosen from the storefront this device buys
  * from, so one place decides which store the copy names.
  */
-export function creditStoreTimeoutKey(storefront: 'app_store' | 'play'): string {
-  return storefront === 'play' ? STORE_TIMEOUT_PLAY_KEY : STORE_TIMEOUT_KEY;
+export function creditStoreTimeoutKey(storefront: CreditStorefront): string {
+  return getStoreUnavailableCopyKeys(storefront).timeoutBodyKey;
 }
 
 /**
@@ -117,7 +118,7 @@ export type StoreCreditPurchaseActionsDeps = {
   // Which storefront this device buys from — the store the platform actually
   // has (see `storefront.ts`). The owner injects it so this module never
   // imports `react-native`.
-  storefront: 'app_store' | 'play';
+  storefront: CreditStorefront;
   // The account token the app attaches to the store purchase. It comes from the
   // backend catalog response (never from a store-fetched product), so recovery
   // and live purchase agree on the token even when the store fetch failed.
@@ -351,7 +352,7 @@ export function isStorePendingPurchaseError(error: unknown): boolean {
  */
 export function getStoreCreditPurchaseErrorMessageKey(
   error: unknown,
-  storefront: 'app_store' | 'play'
+  storefront: CreditStorefront
 ): string | null {
   if (userCancelledPurchaseErrorSchema.safeParse(error).success) {
     return null;

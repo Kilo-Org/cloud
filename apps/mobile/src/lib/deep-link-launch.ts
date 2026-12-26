@@ -627,6 +627,15 @@ export function wasLaunchLinkHandled(): string | null {
   return launchCapturedHref;
 }
 
+/**
+ * Whether an arriving deep link should be stashed into the pending slot. Warm
+ * arrivals always stash; a cold (`initial`) arrival skips only when the
+ * synchronous launch capture already stashed the exact same href.
+ */
+export function shouldStashPendingDeepLink(href: string, initial: boolean): boolean {
+  return !initial || wasLaunchLinkHandled() !== href;
+}
+
 /** Whether the launch opened one of the app's own routes, which the relaunch
  *  repair must leave to the pending consumer. */
 export function wasLaunchAppRouteCaptured(): boolean {

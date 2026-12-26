@@ -1,14 +1,11 @@
 import { z } from 'zod';
+import { PASSKEY_MANAGEMENT_ERROR_CODES } from '@kilocode/app-shared/auth';
 
 import { buildAuthHeaders } from '@/lib/auth/auth-header';
 import { postAuth } from '@/lib/auth/auth-fetch';
 import { kiloApiAccessToken } from '@/lib/auth/uts-api';
 import { ACCOUNT_SECURITY_WRITE_SCOPE } from '@/lib/auth/uts-config';
-
-/** The one route that mints options and verifies the assertion, both server-side. */
-const AUTHENTICATE_ROUTE = '/api/auth/passkey/authenticate';
-/** The one route that mints registration options and verifies the attestation. */
-const REGISTER_ROUTE = '/api/auth/passkey/register';
+import { PASSKEY_ROUTES } from '@/lib/auth/passkey-routes';
 
 /**
  * The ceremony options the server minted. `@simplewebauthn/server` produces them
@@ -175,7 +172,7 @@ export async function mintPasskeyTicket(
     return { status: 'error', failure: 'unsupported' };
   }
 
-  const optionsResult = await postAuth(AUTHENTICATE_ROUTE, { action: 'options' });
+  const optionsResult = await postAuth(PASSKEY_ROUTES.authenticate, { action: 'options' });
   if (!optionsResult.ok) {
     // Minting options opens no sheet, so nothing about the credential was
     // refused: the same button is a working retry.
@@ -197,7 +194,7 @@ export async function mintPasskeyTicket(
     return { status: 'error', failure: 'cancelled' };
   }
 
-  const verifyResult = await postAuth(AUTHENTICATE_ROUTE, {
+  const verifyResult = await postAuth(PASSKEY_ROUTES.authenticate, {
     action: 'verify',
     challengeId: ceremony.data.challengeId,
     response: assertion,
@@ -280,13 +277,13 @@ function registrationRefusal(
   const unknownRefusal: PasskeyRegistrationFailure =
     step === 'options' && failure.httpStatus === 401 ? 'session-ended' : 'failed';
   switch (failure.errorCode) {
-    case 'PASSKEY_MANAGEMENT_REQUIRED': {
+    case PASSKEY_MANAGEMENT_ERROR_CODES.required: {
       return 'management-required';
     }
-    case 'PASSKEY_MANAGEMENT_AUTHORIZATION_INVALID': {
+    case PASSKEY_MANAGEMENT_ERROR_CODES.authorizationInvalid: {
       return 'authorization-invalid';
     }
-    case 'PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED': {
+    case PASSKEY_MANAGEMENT_ERROR_CODES.deviceUnsupported: {
       return 'device-unsupported';
     }
     case 'Unauthorized':
@@ -357,7 +354,7 @@ export async function registerPasskey(
   const authHeaders = buildAuthHeaders(await kiloApiAccessToken(ACCOUNT_SECURITY_WRITE_SCOPE));
   const authorization = { managementAuthorization: options.managementAuthorization };
   const optionsResult = await postAuth(
-    REGISTER_ROUTE,
+    PASSKEY_ROUTES.register,
     { action: 'options', ...authorization },
     authHeaders
   );
@@ -380,7 +377,7 @@ export async function registerPasskey(
   }
 
   const verifyResult = await postAuth(
-    REGISTER_ROUTE,
+    PASSKEY_ROUTES.register,
     {
       action: 'verify',
       challengeId: ceremony.data.challengeId,

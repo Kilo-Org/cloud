@@ -2,8 +2,25 @@ import {
   CLOUD_AGENT_PATH_ID_PREFIX_PATTERN,
   CLOUD_AGENT_WORKSPACE_KIND_PATTERN,
   KILO_SESSION_ID_PREFIX_PATTERN,
+  agentVisibilityModeSchema,
+  type AgentVisibilityMode,
 } from '@kilocode/session-ingest-contracts';
 import * as z from 'zod';
+
+export {
+  AGENT_PERMISSION_ACTIONS,
+  AGENT_VISIBILITY_MODES,
+  PERMISSION_RESPONSES,
+  agentPermissionActionSchema,
+  agentVisibilityModeSchema,
+  isAgentPermissionAction,
+  permissionResponseSchema,
+} from '@kilocode/session-ingest-contracts';
+export type {
+  AgentPermissionAction,
+  AgentVisibilityMode,
+  PermissionResponse,
+} from '@kilocode/session-ingest-contracts';
 
 /** Wire shape of a Cloud Agent MCP server configuration. */
 export type MCPServerConfig = {
@@ -30,7 +47,7 @@ export type RuntimeAgentInput = {
   slug: string;
   name: string;
   config: {
-    mode?: 'subagent' | 'primary' | 'all';
+    mode?: AgentVisibilityMode;
     model?: string | null;
     variant?: string;
     prompt?: string;
@@ -42,7 +59,7 @@ export const RuntimeAgentInputSchema = z.looseObject({
   slug: z.string(),
   name: z.string(),
   config: z.looseObject({
-    mode: z.enum(['subagent', 'primary', 'all']).optional(),
+    mode: agentVisibilityModeSchema.optional(),
     model: z.string().nullable().optional(),
     variant: z.string().optional(),
     prompt: z.string().optional(),
@@ -263,4 +280,5 @@ export * from './cloud-agent-attachments';
 export * from './cloud-agent-commits';
 export * from './pr-observations';
 export * from './session-associated-pr';
+export * from './workspace-snapshot-recovery';
 export * from './worktree-changes';

@@ -954,6 +954,7 @@ class SwiftRuntime {
           ? value
           : null,
       Int: (value: unknown) => (typeof value === 'number' ? Math.trunc(value) : Number(value)),
+      Int64: (value: unknown) => (typeof value === 'number' ? Math.trunc(value) : Number(value)),
       String,
       ...globals,
     };
@@ -1574,8 +1575,26 @@ function createChannel(closed = false) {
   };
 }
 
+let validateShellSizeCalls: [number, number][] = [];
+
+function validateShellSize(cols: number, rows: number) {
+  validateShellSizeCalls.push([cols, rows]);
+  if (
+    !Number.isInteger(cols) ||
+    !Number.isInteger(rows) ||
+    cols <= 0 ||
+    rows <= 0 ||
+    cols > 4_294_967_295 ||
+    rows > 4_294_967_295
+  ) {
+    throw new TestSshError('cols and rows must be positive integers');
+  }
+  return { cols, rows };
+}
+
 function createRuntime(): SwiftRuntime {
-  return new SwiftRuntime(source, { SshError: TestSshError });
+  validateShellSizeCalls = [];
+  return new SwiftRuntime(source, { SshError: TestSshError, validateShellSize });
 }
 
 it('keeps the first close event and ignores racing closes in SinkDelivery.onClosed', () => {
@@ -1689,6 +1708,38 @@ it('reports write and resize channel errors on an open shell with the Swift erro
   expect(resizeSink.events).toEqual(['close:nil:resize on closed channel', 'terminated']);
   expect(resizeRuntime.getProperty(resizeSource, 'terminated')).toBe(true);
   expect(resizeTerminations).toBe(1);
+});
+
+it('ignores invalid resize dimensions without reaching the channel or terminating the shell', () => {
+  const runtime = createRuntime();
+  const timeline: string[] = [];
+  let terminations = 0;
+  const delivery = createDelivery(runtime, () => {
+    timeline.push('terminated');
+    terminations += 1;
+  });
+  const channel = createChannel();
+  const sshSource = createSource(runtime, delivery, channel);
+  const sink = createSink(timeline);
+
+  runtime.callMethod(sshSource, 'setSink', [sink]);
+  runtime.callMethod(sshSource, 'resize', [0, 24]);
+  runtime.callMethod(sshSource, 'resize', [80, 0]);
+  runtime.callMethod(sshSource, 'resize', [-1, 24]);
+  runtime.callMethod(sshSource, 'resize', [80, -1]);
+  runtime.callMethod(sshSource, 'resize', [4_294_967_296, 24]);
+
+  expect(channel.calls).toEqual([]);
+  expect(sink.events).toEqual([]);
+  expect(validateShellSizeCalls).toEqual([
+    [0, 24],
+    [80, 0],
+    [-1, 24],
+    [80, -1],
+    [4_294_967_296, 24],
+  ]);
+  expect(runtime.getProperty(sshSource, 'terminated')).toBe(false);
+  expect(terminations).toBe(0);
 });
 
 it('reports non-SshError channel failures with a distinguishable description', () => {

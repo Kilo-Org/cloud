@@ -5,6 +5,10 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { eq, and, desc, lt, or, ilike, sql, isNull, type SQL } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { isValidGitUrl, sanitizeGitUrl } from '@kilocode/worker-utils/git-url';
+import {
+  DEFAULT_SESSION_SORT,
+  timestampSessionSortBySchema,
+} from '@kilocode/session-ingest-contracts';
 import { cliSessions, sharedCliSessions, type CliSession } from '@kilocode/db/schema';
 import { CliSessionSharedState } from '@/types/cli-session-shared-state';
 import {
@@ -13,6 +17,7 @@ import {
   getBlobContent,
   type FolderName,
 } from '@/lib/r2/cli-sessions';
+import { escapeLikePattern } from '@/lib/sql-like';
 import {
   blobUrlColumns,
   copySessionBlobs,
@@ -172,7 +177,7 @@ const ListSessionsInputSchema = z.object({
   cursor: ListSessionsCursorSchema.optional(),
   limit: sessionListLimitSchema,
   createdOnPlatform: createdOnPlatformFilter.optional(),
-  orderBy: z.enum(['created_at', 'updated_at']).optional().default('updated_at'),
+  orderBy: timestampSessionSortBySchema.optional().default(DEFAULT_SESSION_SORT),
   organizationId: z.uuid().nullable().optional(),
   gitUrl: gitUrlFilter.optional(),
 });
@@ -654,12 +659,13 @@ export const cliSessionsRouter = createTRPCRouter({
   search: baseProcedure.input(SearchInputSchema).query(async ({ ctx, input }) => {
     const { search_string, limit, offset, createdOnPlatform, gitUrl } = input;
     const tenants = await resolveCliSessionListTenants(ctx, input.organizationId);
+    const escapedSearch = escapeLikePattern(search_string);
 
     const whereCondition = and(
       eq(cliSessions.kilo_user_id, ctx.user.id),
       or(
-        ilike(cliSessions.title, `%${search_string}%`),
-        sql`${cliSessions.session_id}::text ILIKE ${`%${search_string}%`}`
+        ilike(cliSessions.title, `%${escapedSearch}%`),
+        sql`${cliSessions.session_id}::text ILIKE ${`%${escapedSearch}%`}`
       ),
       ...buildScopeConditions({ tenants, createdOnPlatform, gitUrl })
     );

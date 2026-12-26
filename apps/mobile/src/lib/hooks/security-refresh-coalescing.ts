@@ -1,9 +1,25 @@
-import { isPersonalSecurityScope } from '@kilocode/app-shared/security-agent';
+import {
+  isPersonalSecurityScope,
+  type SecurityQueryScope,
+} from '@kilocode/app-shared/security-agent';
 import { type QueryClient } from '@tanstack/react-query';
 
+import { invalidateSecurityQueryScopes } from '@/lib/hooks/use-security-agent-commands';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { scheduleCacheMaintenance } from '@/lib/query/schedule-cache-maintenance';
 import { type useTRPC } from '@/lib/trpc';
+
+const SECURITY_SCOPE_QUERY_SCOPES = [
+  'findings',
+  'findingDetails',
+  'analysis',
+  'stats',
+  'dashboardStats',
+  'lastSyncTime',
+  'repositories',
+  'permissionStatus',
+  'config',
+] as const satisfies readonly SecurityQueryScope[];
 
 type SecurityRefreshDeps = {
   trpc: ReturnType<typeof useTRPC>;
@@ -90,17 +106,9 @@ export function resetSecurityRefreshCoalescing(queryClient: QueryClient): void {
   state.allExcludedScopes.clear();
 }
 
-function personalMetadataKeys(trpc: ReturnType<typeof useTRPC>): (readonly unknown[])[] {
+function personalRecoveryMetadataKeys(trpc: ReturnType<typeof useTRPC>): (readonly unknown[])[] {
   const agent = trpc.securityAgent;
   return [
-    agent.getFinding.queryKey(),
-    agent.getAnalysis.queryKey(),
-    agent.getStats.queryKey(),
-    agent.getDashboardStats.queryKey(),
-    agent.getLastSyncTime.queryKey(),
-    agent.getRepositories.queryKey(),
-    agent.getPermissionStatus.queryKey(),
-    agent.getConfig.queryKey(),
     agent.getCommandStatuses.queryKey(),
     agent.getCommandStatus.queryKey(),
     agent.listActiveCommands.queryKey(),
@@ -109,20 +117,12 @@ function personalMetadataKeys(trpc: ReturnType<typeof useTRPC>): (readonly unkno
   ];
 }
 
-function organizationMetadataKeys(
+function organizationRecoveryMetadataKeys(
   trpc: ReturnType<typeof useTRPC>,
   ownerInput: { organizationId: string }
 ): (readonly unknown[])[] {
   const agent = trpc.organizations.securityAgent;
   return [
-    agent.getFinding.queryKey(ownerInput),
-    agent.getAnalysis.queryKey(ownerInput),
-    agent.getStats.queryKey(ownerInput),
-    agent.getDashboardStats.queryKey(ownerInput),
-    agent.getLastSyncTime.queryKey(ownerInput),
-    agent.getRepositories.queryKey(ownerInput),
-    agent.getPermissionStatus.queryKey(ownerInput),
-    agent.getConfig.queryKey(ownerInput),
     agent.getCommandStatuses.queryKey(ownerInput),
     agent.getCommandStatus.queryKey(ownerInput),
     agent.listActiveCommands.queryKey(ownerInput),
@@ -162,20 +162,12 @@ function invalidateKeys(
 
 function invalidateSecurityScope(deps: SecurityRefreshDeps, scope: string): void {
   const { trpc, queryClient } = deps;
+  void invalidateSecurityQueryScopes(deps, scope, SECURITY_SCOPE_QUERY_SCOPES);
   if (isPersonalSecurityScope(scope)) {
-    const findingsKey = trpc.securityAgent.listFindings.queryKey();
-    scheduleCacheMaintenance(() => {
-      void reconcileFirstPage(queryClient, findingsKey);
-    });
-    invalidateKeys(queryClient, personalMetadataKeys(trpc));
+    invalidateKeys(queryClient, personalRecoveryMetadataKeys(trpc));
     return;
   }
-  const ownerInput = { organizationId: scope };
-  const findingsKey = trpc.organizations.securityAgent.listFindings.queryKey(ownerInput);
-  scheduleCacheMaintenance(() => {
-    void reconcileFirstPage(queryClient, findingsKey);
-  });
-  invalidateKeys(queryClient, organizationMetadataKeys(trpc, ownerInput));
+  invalidateKeys(queryClient, organizationRecoveryMetadataKeys(trpc, { organizationId: scope }));
 }
 
 function keyTargetsExcludedOrganization(
@@ -228,11 +220,8 @@ function invalidateAllSecurityScopesInternal(
 ): void {
   const { trpc, queryClient } = deps;
   if (!exclusions?.personal) {
-    const findingsKey = trpc.securityAgent.listFindings.queryKey();
-    scheduleCacheMaintenance(() => {
-      void reconcileFirstPage(queryClient, findingsKey);
-    });
-    invalidateKeys(queryClient, personalMetadataKeys(trpc));
+    void invalidateSecurityQueryScopes(deps, 'personal', SECURITY_SCOPE_QUERY_SCOPES);
+    invalidateKeys(queryClient, personalRecoveryMetadataKeys(trpc));
   }
 
   const excludedOrganizations = exclusions?.organizations ?? new Set<string>();

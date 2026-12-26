@@ -1,6 +1,7 @@
 import { Fragment, type ReactElement } from 'react';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
+import { CODE_REVIEW_PLATFORM_CAPABILITIES } from '@kilocode/app-shared/code-review';
 
 import { Text } from '@/components/ui/text';
 import { Card } from '@/components/ui/card';
@@ -21,6 +22,7 @@ import {
 } from '@/components/agents/repository-card-actions';
 import { connectCardOffer, PROVIDER_COPY } from '@/components/agents/repository-provider-copy';
 import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';
+import { findRepositoryBySelectionKey, parseRepositorySelectionKey } from '@/lib/repo-key';
 import {
   type NewSessionRepository,
   type RepositoryGroup,
@@ -74,32 +76,33 @@ function resolveSelectedRepository({
   repositories,
   groups,
   settled,
+  organizationId,
 }: {
   value: string;
   repositories: readonly NewSessionRepository[];
   groups: readonly RepositoryGroup[];
   settled: boolean;
+  organizationId: string | undefined;
 }): NewSessionRepository | null {
-  const selected =
-    repositories.find(repository => `${repository.platform}:${repository.fullName}` === value) ??
-    null;
+  const selected = findRepositoryBySelectionKey(repositories, value) ?? null;
   if (selected !== null || settled) {
     return selected;
   }
-  const separator = value.indexOf(':');
-  if (separator <= 0) {
+  const parsed = parseRepositorySelectionKey(value);
+  if (parsed === null) {
     return null;
   }
-  const platform = value.slice(0, separator);
-  const fullName = value.slice(separator + 1);
-  if ((platform !== 'github' && platform !== 'gitlab') || fullName === '') {
+  if (
+    CODE_REVIEW_PLATFORM_CAPABILITIES[parsed.platform].scopes === 'org' &&
+    organizationId === undefined
+  ) {
     return null;
   }
-  const providerGroup = groups.find(group => group.key === platform);
+  const providerGroup = groups.find(group => group.key === parsed.platform);
   if (providerGroup?.status !== 'loading') {
     return null;
   }
-  return { platform, fullName, isPrivate: false };
+  return { platform: parsed.platform, fullName: parsed.fullName, isPrivate: false };
 }
 
 /**
@@ -144,6 +147,7 @@ export function NewSessionRepositorySection({
     repositories,
     groups,
     settled,
+    organizationId,
   });
 
   return (

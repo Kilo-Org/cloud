@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
-import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { StytchClient } from './StytchClient';
+import { installLinkedom } from '@/tests/setup/installLinkedom';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -15,21 +15,13 @@ jest.mock('next/script', () => ({
   },
 }));
 
-type LinkedomModule = {
-  parseHTML: (html: string) => { window: Record<string, any>; document: Document };
-};
-
 type Mounted = { root: Root; cleanup: () => void; replace: jest.Mock; getHref: () => string };
 
 let mounted: Mounted | undefined;
 const mockFetch = jest.fn();
 
 function installDom(href: string) {
-  const requireFromHere = createRequire(__filename);
-  const linkedom = requireFromHere('linkedom') as LinkedomModule;
-  const { window, document } = linkedom.parseHTML(
-    `<!doctype html><html><body><div id="root"></div></body></html>`
-  );
+  const { window, container, cleanup } = installLinkedom();
   const replace = jest.fn();
   const location = { href, origin: 'https://app.kilo.ai', replace };
   Object.defineProperty(window, 'location', {
@@ -38,43 +30,7 @@ function installDom(href: string) {
     writable: true,
   });
   window.GetTelemetryID = jest.fn().mockResolvedValue('telemetry-123');
-
-  const installed = {
-    window,
-    document,
-    HTMLElement: window.HTMLElement,
-    Element: window.Element,
-    Node: window.Node,
-    Text: window.Text,
-    Comment: window.Comment,
-    DocumentFragment: window.DocumentFragment,
-    Document: window.Document,
-    SVGElement: window.SVGElement,
-    Event: window.Event,
-    CustomEvent: window.CustomEvent,
-    navigator: window.navigator,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  };
-  const saved = Object.keys(installed).map(
-    name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
-  );
-  for (const [name, value] of Object.entries(installed)) {
-    Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
-  }
-
-  const container = document.getElementById('root');
-  if (!container) throw new Error('linkedom root missing');
-  return {
-    container: container as HTMLElement,
-    location,
-    replace,
-    cleanup: () => {
-      for (const [name, descriptor] of saved) {
-        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
-        else Reflect.deleteProperty(globalThis, name);
-      }
-    },
-  };
+  return { container, location, replace, cleanup };
 }
 
 async function flushPromises() {

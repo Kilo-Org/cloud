@@ -263,14 +263,7 @@
     "continueInBrowser": "બ્રાઉઝરમાં ચાલુ રાખો",
     "startAgain": "ફરી શરૂ કરો",
     "expired": "{{provider}} ઉમેરવાની આ વિનંતીની સમયમર્યાદા પૂરી થઈ ગઈ છે.",
-    "noMethods": "આ એકાઉન્ટમાં સાઇન ઇનની બીજી કોઈ પદ્ધતિ નથી, તેથી {{provider}} ઉમેરી શકાતું નથી.",
-    "linked": "{{provider}} તમારા એકાઉન્ટમાં ઉમેરાયું.",
-    "failedExpired": "વિનંતીની સમયમર્યાદા પૂરી થઈ ગઈ હોવાથી {{provider}} ઉમેરાયું નથી.",
-    "failedWrongAccount": "તમે બીજા એકાઉન્ટમાં સાઇન ઇન કર્યું હોવાથી {{provider}} ઉમેરાયું નથી.",
-    "failedAccountAlreadyLinked": "{{provider}} પહેલેથી બીજા એકાઉન્ટ સાથે લિંક થયેલું હોવાથી ઉમેરાયું નથી.",
-    "failedProviderAlreadyLinked": "તમારા એકાઉન્ટમાં પહેલેથી અલગ {{provider}} સાઇન ઇન હોવાથી {{provider}} ઉમેરાયું નથી.",
-    "failedLinking": "{{provider}} તમારા એકાઉન્ટમાં ઉમેરી શકાયું નથી.",
-    "notAdded": "તમે સાઇન ઇન કરેલું છે. {{provider}} તમારા એકાઉન્ટમાં ઉમેરાયું નથી."
+    "noMethods": "આ એકાઉન્ટમાં સાઇન ઇનની બીજી કોઈ પદ્ધતિ નથી, તેથી {{provider}} ઉમેરી શકાતું નથી."
   },
   "profile": {
     "creditHistorySubtitle": "ખરીદીઓ, રસીદો અને ક્રેડિટ પ્રવૃત્તિ",
@@ -2370,9 +2363,6 @@
       "saveAsProfile": "પ્રોફાઇલ તરીકે સાચવો",
       "saveProfileDescription": "વર્તમાન પર્યાવરણ ચલો અને સેટઅપ આદેશોને ફરીથી વાપરી શકાય તેવી પ્રોફાઇલ તરીકે સાચવો.",
       "profileSaved": "પ્રોફાઇલ \"{{name}}\" સાચવી",
-      "organizationProfiles": "સંસ્થા પ્રોફાઇલ્સ",
-      "personalProfiles": "વ્યક્તિગત પ્રોફાઇલ્સ",
-      "yourProfiles": "તમારી પ્રોફાઇલ્સ",
       "nameTooLong": "પ્રોફાઇલ નામ ખૂબ લાંબુ છે",
       "descriptionTooLong": "વર્ણન ખૂબ લાંબુ છે",
       "secretsEncrypted": "સંગ્રહ કરતાં પહેલાં સિક્રેટ્સ એનક્રિપ્ટ થાય છે.",

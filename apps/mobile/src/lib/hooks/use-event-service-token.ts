@@ -4,11 +4,6 @@ import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { EVENT_SCOPE } from '@/lib/auth/uts-config';
 import { EVENT_SERVICE_URL } from '@/lib/config';
 
-/** The Event Service carries no cached credential: every connection asks for a fresh token. */
-export function clearEventServiceTokenCache(): void {
-  // The UTS access token lives in the grant store and expires on its own.
-}
-
 export function useEventServiceTokenGetter(): () => Promise<string> {
   return useCallback(async () => {
     const epoch = currentAuthEpoch();

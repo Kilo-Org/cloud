@@ -62,7 +62,6 @@ import {
   type KiloSessionId,
   type SessionActivity,
 } from '@kilocode/cloud-agent-sdk';
-import { createUserWebConnection } from '@kilocode/cloud-agent-sdk/user-web-connection';
 
 import { createMobileAgentSessionManager } from '@/components/agents/mobile-session-manager';
 import {
@@ -73,7 +72,6 @@ import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { readStoredValue } from '@/lib/auth/secure-store-value';
 import { subscribeSignOutActive } from '@/lib/auth/sign-out-state';
 import { hasVisibleComposerText } from '@/lib/composer-text';
-import { SESSION_INGEST_WS_URL } from '@/lib/config';
 import {
   getAuthenticatedOwner,
   isAuthFenceCurrent,
@@ -81,6 +79,7 @@ import {
   subscribeAuthenticatedOwner,
 } from '@/lib/context-scope';
 import {
+  attentionKindForAction,
   presentedRaiseGate,
   presentedRaiseStaleChecker,
   readPendingRequestId,
@@ -92,7 +91,7 @@ import { ackSessionAttention } from '@/lib/session-attention';
 import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
 import { trpcClient } from '@/lib/trpc';
 import { readTrpcErrorField } from '@/lib/trpc-error';
-import { createNativeUserWebConnectionLifecycleHooks } from '@/lib/user-web-connection-lifecycle';
+import { createMobileUserWebConnection } from '@/lib/user-web-connection-factory';
 
 export type NeedsInputAction = 'approve' | 'reply';
 
@@ -272,14 +271,11 @@ export async function runNeedsInputInteraction({
     }
   };
 
-  // The raise the notification offered. A card's Approve answers a permission
-  // and a Reply answers a question; the status the answer names is the action's
-  // kind. The raise itself is named by the payload's `raiseId` — the waiting
-  // row's own status time — which both actions of one card share, because a
-  // payload posted without an `attentionKind` offers both for the same raise.
-  // A payload without an id falls back to the stored row's own status time,
-  // which names the raise only while the row still reads that status.
-  const answeredStatus = action === 'approve' ? 'permission' : 'question';
+  // The status an answer acks comes from the canonical action mapping shared
+  // with the presented-raise gate. `raiseId` names the raise both actions share;
+  // without one, the row's own status time names it only while the row still
+  // reads that status.
+  const answeredStatus = attentionKindForAction(action);
   let organizationId: string | undefined = undefined;
   let ackRaiseId: string | null = raiseId ?? null;
   // A payload that names its raise skips this read: the manager resolves its
@@ -614,20 +610,13 @@ function defaultCreateManager(options: ManagerFactoryOptions): NeedsInputSession
   const isCurrent = () =>
     !tornDown &&
     isAuthFenceCurrent(capturedEpoch, capturedOwner) &&
-    ownerMatchesUserId(capturedOwner, options.userId);
-  const connection = createUserWebConnection({
-    websocketUrl: `${SESSION_INGEST_WS_URL}/api/user/web`,
-    getAuthToken: async () => {
-      if (!isCurrent()) {
-        throw new Error('Authenticated owner changed');
-      }
-      const result = await trpcClient.activeSessions.createWebTicket.mutate();
-      if (!isCurrent()) {
-        throw new Error('Authenticated owner changed');
-      }
-      return result.token;
-    },
-    lifecycleHooks: createNativeUserWebConnectionLifecycleHooks(),
+    ownerMatchesUserId(getAuthenticatedOwner(), options.userId);
+  const connection = createMobileUserWebConnection({
+    owner: capturedOwner,
+    isOwnerCurrent: isCurrent,
+    // A headless launch has no React provider to restore the grant: adopt it
+    // before getMe or createWebTicket can mint under the epoch fence.
+    restoreGrant: true,
   });
   const manager = createMobileAgentSessionManager({
     store: options.store,

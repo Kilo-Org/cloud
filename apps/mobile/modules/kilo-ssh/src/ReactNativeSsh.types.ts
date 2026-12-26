@@ -13,6 +13,9 @@ export type GeneratedKey = {
 /**
  * Stable failure categories of the Rust core. A rejected call carries one of
  * these as its `code`, so callers branch on the category instead of text.
+ *
+ * The canonical list lives in `../ssh-error-codes.json`; keep this tuple and
+ * the native bindings in sync with it (`error-codes.test.ts` enforces parity).
  */
 export const SSH_ERROR_CODES = [
   'Network',

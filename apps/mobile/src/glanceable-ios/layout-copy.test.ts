@@ -4,11 +4,14 @@ import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { SESSION_CARD_QUIET_AFTER_MS } from '@kilocode/notifications/schemas';
+
 import { i18n } from '@/i18n';
 
 import { formatPrefixedMoney } from '@/lib/format';
 import { LAUNCHER_SESSION_URL_PREFIX } from '@/lib/launcher-surfaces';
 
+import { GLANCEABLE_APPROVE_TARGET } from './approve-target';
 import { glanceableLayoutCopy, withGlanceableCopy } from './layout-copy';
 
 const PLACEHOLDER = '__KILO_GLANCEABLE_COPY__';
@@ -133,6 +136,10 @@ describe('withGlanceableCopy', () => {
     expect(copy.approve).not.toBe('common.approve');
   });
 
+  it('bakes the Live Activity Approve target from the shared constant', () => {
+    expect(glanceableLayoutCopy().approveTarget).toBe(GLANCEABLE_APPROVE_TARGET);
+  });
+
   it('bakes the plan-progress and finished-in templates, not bare separators', () => {
     // Both used to be bare fragments the layout placed itself; they are whole
     // patterns now, so the layout can hand each language's word order back.
@@ -145,6 +152,10 @@ describe('withGlanceableCopy', () => {
 
   it('bakes the session deep-link prefix from the shared launcher contract', () => {
     expect(glanceableLayoutCopy().sessionUrlPrefix).toBe(LAUNCHER_SESSION_URL_PREFIX);
+  });
+
+  it('bakes the session card quiet window from the shared constant', () => {
+    expect(glanceableLayoutCopy().quietAfterMs).toBe(SESSION_CARD_QUIET_AFTER_MS);
   });
 
   it('bakes the scheduled row label from the reviewed key', () => {

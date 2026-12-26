@@ -1,6 +1,7 @@
 package ai.kilo.reactnativessh
 
 import ai.kilo.reactnativessh.background.BackgroundSessions
+import ai.kilo.reactnativessh.background.IdleNotificationRegistry
 import ai.kilo.reactnativessh.background.IdleNotifications
 import ai.kilo.reactnativessh.terminal.TerminalSourceRegistry
 import ai.kilo.reactnativessh.uniffi.CancelToken
@@ -36,9 +37,65 @@ internal class ForwardEntry(
   val handle: ForwardHandle,
 )
 
+internal class SftpEntry(val sessionId: String, val client: SftpClient)
+
 /** The event channel of whichever module instance is attached, if any. */
 internal fun interface SshEventSink {
   fun emit(name: String, payload: Map<String, Any?>)
+}
+
+/** Routes events to whichever module instance is currently attached. */
+internal class SshEventChannel {
+  @Volatile private var sink: SshEventSink? = null
+
+  fun attach(next: SshEventSink) {
+    sink = next
+  }
+
+  fun detach(old: SshEventSink) {
+    if (sink === old) {
+      sink = null
+    }
+  }
+
+  fun emit(name: String, payload: Map<String, Any?>) {
+    val current = sink
+    if (current != null) {
+      current.emit(name, payload)
+    }
+  }
+
+  fun emitCommandFinished(shellId: String) {
+    emit(EVENT_COMMAND_FINISHED, mapOf("shellId" to shellId))
+  }
+}
+
+/**
+ * Arms an idle watch whose completion belongs to the process rather than to
+ * the module that created it, so a reload still delivers it to the next sink.
+ */
+internal class IdleNotify<C>(
+  private val events: SshEventChannel,
+  private val watches: IdleNotificationRegistry<C>,
+) {
+  fun watch(
+    context: C,
+    shellId: String,
+    quietMs: Long,
+    activity: ShellActivity,
+    title: String,
+    body: String?,
+  ) {
+    watches.watch(
+      context = context,
+      shellId = shellId,
+      quietMs = quietMs,
+      activity = activity,
+      title = title,
+      body = body,
+      onFinished = { events.emitCommandFinished(shellId) },
+    )
+  }
 }
 
 /**
@@ -65,8 +122,7 @@ internal object SshRegistry {
   private val sessions = ConcurrentHashMap<String, SshSession>()
   private val targets = ConcurrentHashMap<String, SessionTarget>()
   private val shells = ConcurrentHashMap<String, SshShellSource>()
-  private val sftps = ConcurrentHashMap<String, SftpClient>()
-  private val sftpSessions = ConcurrentHashMap<String, String>()
+  private val sftps = ConcurrentHashMap<String, SftpEntry>()
   private val forwards = ConcurrentHashMap<String, ForwardEntry>()
   private val cancels = ConcurrentHashMap<String, CancelToken>()
   private val hostKeyRequests = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
@@ -77,23 +133,21 @@ internal object SshRegistry {
   /** Shutdowns the transport's own disconnect callback cannot wait on. */
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-  /** The module instance currently attached to JavaScript, if one is alive. */
-  @Volatile private var events: SshEventSink? = null
+  private val events = SshEventChannel()
+  private val idleNotify by lazy { IdleNotify(events, IdleNotifications.registry) }
 
   fun attach(context: Context, sink: SshEventSink) {
     appContext = context.applicationContext
-    events = sink
+    events.attach(sink)
   }
 
   /** Drops a module that is going away, keeping every session it opened. */
   fun detach(sink: SshEventSink) {
-    if (events === sink) {
-      events = null
-    }
+    events.detach(sink)
   }
 
   fun emit(name: String, payload: Map<String, Any?>) {
-    events?.emit(name, payload)
+    events.emit(name, payload)
   }
 
   fun sessionCount(): Int = sessions.size
@@ -138,24 +192,35 @@ internal object SshRegistry {
     return shells.remove(shellId)
   }
 
+  fun notifyWhenIdle(
+    context: Context,
+    shellId: String,
+    quietMs: Long,
+    title: String,
+    body: String?,
+  ): Boolean {
+    val source = shell(shellId)
+    if (source == null || source.terminated) {
+      return false
+    }
+
+    idleNotify.watch(context, shellId, quietMs, source.activity, title, body)
+    return true
+  }
+
   fun shellIdsOf(sessionId: String): List<String> =
     shells.filterValues { it.sessionId == sessionId }.keys.toList()
 
   fun putSftp(sftpId: String, sessionId: String, client: SftpClient) {
-    sftpSessions[sftpId] = sessionId
-    sftps[sftpId] = client
+    sftps[sftpId] = SftpEntry(sessionId, client)
   }
 
-  fun sftp(sftpId: String): SftpClient? = sftps[sftpId]
+  fun sftp(sftpId: String): SftpClient? = sftps[sftpId]?.client
 
-  fun removeSftp(sftpId: String): SftpClient? {
-    sftpSessions.remove(sftpId)
-
-    return sftps.remove(sftpId)
-  }
+  fun removeSftp(sftpId: String): SftpClient? = sftps.remove(sftpId)?.client
 
   fun sftpIdsOf(sessionId: String): List<String> =
-    sftpSessions.filterValues { it == sessionId }.keys.toList()
+    sftps.filterValues { it.sessionId == sessionId }.keys.toList()
 
   fun putForward(forwardId: String, entry: ForwardEntry) {
     forwards[forwardId] = entry

@@ -12,6 +12,8 @@ import {
   type SignerState,
 } from '../../src/keys/lifecycle';
 
+const retryableMarks = vi.hoisted(() => [] as unknown[]);
+
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class {
     ctx: unknown;
@@ -20,6 +22,12 @@ vi.mock('cloudflare:workers', () => ({
       this.ctx = ctx;
       this.env = env;
     }
+  },
+}));
+
+vi.mock('cloudflare:durable-objects', () => ({
+  retryable: (fn: unknown) => {
+    retryableMarks.push(fn);
   },
 }));
 
@@ -237,6 +245,24 @@ afterEach(() => {
   fetchMock.mockRestore();
   errors.mockRestore();
   logs.mockRestore();
+});
+
+describe('UtsSignerDO native retries', () => {
+  it('marks exactly publicKeys and the stateless signing RPCs retryable', () => {
+    const descriptors = Object.getOwnPropertyDescriptors(UtsSignerDO.prototype);
+    const names = retryableMarks.map(mark => {
+      const entry = Object.entries(descriptors).find(([, descriptor]) => descriptor.value === mark);
+      return entry?.[0];
+    });
+    expect(names).toEqual([
+      'publicKeys',
+      'sign',
+      'signMany',
+      'signIdToken',
+      'signManyWithIdToken',
+      'signLogoutToken',
+    ]);
+  });
 });
 
 describe('UtsSignerDO cold start', () => {

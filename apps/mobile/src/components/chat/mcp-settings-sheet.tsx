@@ -15,10 +15,10 @@ import { Text } from '@/components/ui/text';
 import { useSheetHost } from '@/components/ui/use-sheet-host';
 import { kiloMcpState, watchKiloMcp } from '@/lib/chat/kilo-mcp';
 import { chatFlagBehind } from '@/lib/chat/chat-flag';
-import { refreshChatTools, retryChatFlag, retryKiloMcp, setChatFlag } from '@/lib/chat/registry';
+import { refreshChatTools, retryChatFlag, retryKiloMcp } from '@/lib/chat/registry';
 import { type RemoteMcpServerDraft, type StoredRemoteMcpServer } from '@/lib/chat/remote-mcp-store';
 import { type ChatPlace } from '@/lib/chat/scope';
-import { snapshotOf, watch } from '@/lib/chat/state';
+import { useChatFlag } from '@/lib/chat/use-chat-flag';
 import {
   isSettingsToolsEnabled,
   setSettingsToolsEnabled,
@@ -95,10 +95,9 @@ export type McpSettings = {
  * Subscribes to the connection and the stores, and reads the chat's setting.
  *
  * The connection is the module's snapshot, so a discovery that lands while the
- * screen is open redraws the dot and the sheet. The setting is read once per
- * session and followed across a model switch, because the registry carries it
- * to the new session id. The server list and what each server answered are
- * read the same way, so an agent's write is on screen without a reopen.
+ * screen is open redraws the dot and the sheet. The server list and what each
+ * server answered are read the same way, so an agent's write is on screen
+ * without a reopen.
  */
 export function useMcpSettings(place: ChatPlace | null, sessionId: string): McpSettings {
   const { t } = useTranslation();
@@ -108,27 +107,8 @@ export function useMcpSettings(place: ChatPlace | null, sessionId: string): McpS
     isSettingsToolsEnabled
   );
   const remote = useRemoteMcpServers(place);
-  /* The flag is the chat's own: it carries the choice and whether this session
-     is on it, and the registry publishes it with everything else about the
-     chat. Reading it here means no second boolean can disagree with it. */
-  const kiloTools = useSyncExternalStore(
-    useCallback(listener => watch(sessionId, listener), [sessionId]),
-    useCallback(() => snapshotOf(sessionId).kiloTools, [sessionId])
-  );
+  const { flag: kiloTools, setEnabled } = useChatFlag(place, sessionId, 'kiloTools');
   const [retrying, setRetrying] = useState(false);
-
-  const setEnabled = useCallback(
-    (next: boolean) => {
-      void (async () => {
-        try {
-          await setChatFlag({ sessionId, place, flag: 'kiloTools', next });
-        } catch (error) {
-          toast.error(error instanceof Error ? error.message : t('common.somethingWentWrong'));
-        }
-      })();
-    },
-    [place, sessionId, t]
-  );
 
   const retry = useCallback(() => {
     setRetrying(true);

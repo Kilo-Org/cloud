@@ -1,7 +1,7 @@
 import 'server-only';
 import {
   buildGlanceableSnapshot,
-  isApprovableGlanceableStatus,
+  pickFrontApprovableSession,
   type GlanceableAgentsSnapshot,
   type SessionCardSource,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
@@ -19,13 +19,19 @@ import { createSessionAssociatedPr } from '@kilocode/db';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { SESSION_LIVE_ACTIVITY_MAX_AGE_MS } from '@kilocode/notifications/schemas';
 import {
+  sessionIdSchema as kiloSessionIdSchema,
   sessionLiveSummarySchema,
   type SessionLiveSummary,
 } from '@kilocode/session-ingest-contracts';
+import { SESSION_ID_RE } from '@cloud-agent-shared/protocol';
 import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 
 import { type ActiveSession, listActiveSessions } from '@/lib/active-sessions-list';
-import { readCloudAgentWidgetApprovalKey } from '@/lib/cloud-agent-next/cloud-agent-internal-api';
+import {
+  readCloudAgentWidgetApprovalKey,
+  readCloudAgentWidgetApprovalKeys,
+  type CloudAgentWidgetApprovalTarget,
+} from '@/lib/cloud-agent-next/cloud-agent-internal-api';
 
 type HomeWidgetScope = { userId: string; organizationId: string | null };
 
@@ -42,29 +48,6 @@ const joinedOrganizationSessionAssociatedPr = createSessionAssociatedPr({
   workspaceMatch: 'joined',
   tenant: 'organization',
 });
-
-/**
- * The permission row the widget offers Approve for: the `permission` row with
- * the earliest usable `statusUpdatedAt`, timestamp-less rows last, list order
- * breaking ties. Mirrors mobile `pickFrontApprovableSession`, so the key binds
- * the row the app re-validates against. The eligibility test is the shared
- * `isApprovableGlanceableStatus` rule, so this picker, the `needsApproval`
- * count and the Home widget's approving row cannot drift.
- */
-function pickFrontPermissionRow(sessions: readonly ActiveSession[]): ActiveSession | null {
-  let front: ActiveSession | null = null;
-  let frontAt: number | null = null;
-  for (const row of sessions) {
-    if (!isApprovableGlanceableStatus(row.status)) continue;
-    const parsed = row.statusUpdatedAt === undefined ? Number.NaN : Date.parse(row.statusUpdatedAt);
-    const at = Number.isNaN(parsed) ? null : parsed;
-    if (front === null || (at !== null && (frontAt === null || at < frontAt))) {
-      front = row;
-      frontAt = at;
-    }
-  }
-  return front;
-}
 
 function logApprovalIdentityUnavailable(error: unknown): void {
   console.warn(
@@ -160,7 +143,7 @@ async function readScope(
     requireCompleteSnapshot: true,
     signal,
   });
-  const front = pickFrontPermissionRow(sessions);
+  const front = pickFrontApprovableSession(sessions);
   const frontApproval =
     front === null
       ? { approvalKey: null, command: null }
@@ -295,6 +278,12 @@ async function readStoredFollowedSessions(
     );
 }
 
+type PendingSessionCard = {
+  sessionId: string;
+  row: GlanceableSessionCardSource['row'];
+  approvalTargetKey: string | null;
+};
+
 async function readSessionCards(
   scope: HomeWidgetScope,
   followed: ReadonlySet<string>,
@@ -305,78 +294,140 @@ async function readSessionCards(
   const ids = [...followed];
   const listed = new Map(read.sessions.map(row => [row.id, row]));
   const storedById = new Map(stored.map(row => [row.sessionId, row]));
+  const targets = new Map<string, CloudAgentWidgetApprovalTarget>();
+  const cards: PendingSessionCard[] = [];
 
-  return Promise.all(
-    ids.map(async (sessionId): Promise<GlanceableSessionCardSource> => {
-      const row = listed.get(sessionId);
-      const kept = storedById.get(sessionId);
-      if (row === undefined && kept === undefined) return { sessionId, row: null };
-      const summary = liveSummaryOrNull(kept?.summary);
-      const lastActivityAt = timestampToIso(row?.lastActivityAt ?? kept?.lastActivityAt ?? null);
-      const costMicrodollars = row?.totalCostMicrodollars ?? kept?.costMicrodollars ?? null;
-      const startedAt = timestampToIso(row?.createdAt ?? kept?.createdAt ?? null);
-      // A listed row's `associatedPr` is present only for a verified link.
-      const prOpened =
-        row?.associatedPr === undefined
-          ? isSessionCardPrOpened({
-              verified: (kept?.prVerifiedAt ?? null) !== null || kept?.prFromWorkspace === true,
-              state: kept?.prState ?? null,
-            })
-          : isSessionCardPrOpened({ verified: true, state: row.associatedPr.state });
-      if (row === undefined) {
-        // No open run or live connection holds it any more: the agent finished.
-        return {
-          sessionId,
-          row: {
-            title: kept?.title ?? null,
-            status: 'idle',
-            statusUpdatedAt:
-              timestampToIso(kept?.statusUpdatedAt ?? null) ??
-              timestampToIso(kept?.updatedAt ?? null),
-            scheduledAt: null,
-            approvalKey: null,
-            summary,
-            permissionCommand: null,
-            lastActivityAt,
-            costMicrodollars,
-            startedAt,
-            prOpened,
-          },
-        };
-      }
-      // The approval identity is read only on a waiting permission and the
-      // command comes from that same request the key binds.
-      const approval =
-        row.status !== 'permission'
-          ? { approvalKey: null, command: null }
-          : row === read.front
-            ? read.frontApproval
-            : await readApprovalForKey(
-                scope,
-                row.id,
-                row.cloudAgentSessionId ?? kept?.cloudAgentSessionId,
-                signal
-              );
-      return {
+  for (const sessionId of ids) {
+    const row = listed.get(sessionId);
+    const kept = storedById.get(sessionId);
+    if (row === undefined && kept === undefined) {
+      cards.push({ sessionId, row: null, approvalTargetKey: null });
+      continue;
+    }
+    const summary = liveSummaryOrNull(kept?.summary);
+    const lastActivityAt = timestampToIso(row?.lastActivityAt ?? kept?.lastActivityAt ?? null);
+    const costMicrodollars = row?.totalCostMicrodollars ?? kept?.costMicrodollars ?? null;
+    const startedAt = timestampToIso(row?.createdAt ?? kept?.createdAt ?? null);
+    // A listed row's `associatedPr` is present only for a verified link.
+    const prOpened =
+      row?.associatedPr === undefined
+        ? isSessionCardPrOpened({
+            verified: (kept?.prVerifiedAt ?? null) !== null || kept?.prFromWorkspace === true,
+            state: kept?.prState ?? null,
+          })
+        : isSessionCardPrOpened({ verified: true, state: row.associatedPr.state });
+    if (row === undefined) {
+      // No open run or live connection holds it any more: the agent finished.
+      cards.push({
         sessionId,
         row: {
-          title: row.title,
-          status: row.status,
+          title: kept?.title ?? null,
+          status: 'idle',
           statusUpdatedAt:
-            timestampToIso(row.statusUpdatedAt ?? null) ??
-            timestampToIso(kept?.statusUpdatedAt ?? null),
-          scheduledAt: row.scheduledAt ?? null,
-          approvalKey: approval.approvalKey,
+            timestampToIso(kept?.statusUpdatedAt ?? null) ??
+            timestampToIso(kept?.updatedAt ?? null),
+          scheduledAt: null,
+          approvalKey: null,
           summary,
-          permissionCommand: approval.command,
+          permissionCommand: null,
           lastActivityAt,
           costMicrodollars,
           startedAt,
           prOpened,
         },
-      };
-    })
-  );
+        approvalTargetKey: null,
+      });
+      continue;
+    }
+
+    // The approval identity is read only on a waiting permission and the
+    // command comes from that same request the key binds. The front card's
+    // identity was already read alongside the scope; every other followed
+    // permission card is resolved together in one batch below.
+    let approval: { approvalKey: string | null; command: string | null } = {
+      approvalKey: null,
+      command: null,
+    };
+    let approvalTargetKey: string | null = null;
+    if (row.status === 'permission') {
+      if (row === read.front) {
+        approval = read.frontApproval;
+      } else {
+        const cloudAgentSessionId = row.cloudAgentSessionId ?? kept?.cloudAgentSessionId;
+        // The Worker rejects a whole batch when any entry fails its session-id
+        // schema, so retired or malformed ids stay out of the shared request
+        // instead of dropping every sibling identity with a 400.
+        if (
+          cloudAgentSessionId &&
+          SESSION_ID_RE.test(cloudAgentSessionId) &&
+          kiloSessionIdSchema.safeParse(row.id).success
+        ) {
+          approvalTargetKey = `${row.id}\u0000${cloudAgentSessionId}`;
+          if (!targets.has(approvalTargetKey)) {
+            targets.set(approvalTargetKey, { kiloSessionId: row.id, cloudAgentSessionId });
+          }
+        }
+      }
+    }
+    cards.push({
+      sessionId,
+      row: {
+        title: row.title,
+        status: row.status,
+        statusUpdatedAt:
+          timestampToIso(row.statusUpdatedAt ?? null) ??
+          timestampToIso(kept?.statusUpdatedAt ?? null),
+        scheduledAt: row.scheduledAt ?? null,
+        approvalKey: approval.approvalKey,
+        summary,
+        permissionCommand: approval.command,
+        lastActivityAt,
+        costMicrodollars,
+        startedAt,
+        prOpened,
+      },
+      approvalTargetKey,
+    });
+  }
+
+  const approvalsByTarget = new Map<
+    string,
+    { approvalKey: string | null; command: string | null }
+  >();
+  if (targets.size > 0) {
+    try {
+      const approvals = await readCloudAgentWidgetApprovalKeys(
+        { ...scope, sessions: [...targets.values()] },
+        signal
+      );
+      const targetKeys = [...targets.keys()];
+      for (let index = 0; index < targetKeys.length; index += 1) {
+        const targetKey = targetKeys[index];
+        const approval = approvals[index];
+        if (targetKey !== undefined && approval !== undefined) {
+          approvalsByTarget.set(targetKey, approval);
+        }
+      }
+    } catch (error) {
+      // The batch is optional enrichment: dropping only non-front approval
+      // identities keeps counts, titles, and card rows valid.
+      logApprovalIdentityUnavailable(error);
+    }
+  }
+
+  return cards.map(({ sessionId, row, approvalTargetKey }) => {
+    if (row === null || approvalTargetKey === null) return { sessionId, row };
+    const approval = approvalsByTarget.get(approvalTargetKey);
+    if (approval === undefined) return { sessionId, row };
+    return {
+      sessionId,
+      row: {
+        ...row,
+        approvalKey: approval.approvalKey,
+        permissionCommand: approval.command,
+      },
+    };
+  });
 }
 
 /**

@@ -142,7 +142,6 @@ beforeEach(() => {
   routerMock.push.mockReset();
   flashListHandle.scrollToOffset.mockReset();
   repoPickerSlot.set(UNFENCED_ROUTE_KEY, {
-    repositories: rows,
     sections,
     organizationId: 'org-1',
     currentValue: '',
@@ -249,7 +248,6 @@ describe('repository picker header dismissal', () => {
 describe('repository picker empty state', () => {
   beforeEach(() => {
     repoPickerSlot.set(UNFENCED_ROUTE_KEY, {
-      repositories: [],
       sections: [],
       organizationId: 'org-1',
       currentValue: '',
@@ -309,7 +307,6 @@ describe('repository picker virtualization', () => {
       isPrivate: false,
     }));
     repoPickerSlot.set(UNFENCED_ROUTE_KEY, {
-      repositories: largeRows,
       sections: [{ key: 'github', titleKey: 'common.github', repos: largeRows }],
       organizationId: 'org-1',
       currentValue: '',
@@ -410,7 +407,6 @@ describe('repository picker row layout', () => {
 
   it('keeps the provider cell on recently used rows, which mix providers under one header', async () => {
     repoPickerSlot.set(UNFENCED_ROUTE_KEY, {
-      repositories: rows,
       sections: [{ key: 'recents', titleKey: 'agentChat.newSession.recentlyUsed', repos: rows }],
       organizationId: 'org-1',
       currentValue: '',
@@ -433,12 +429,42 @@ describe('repository picker row layout', () => {
   });
 });
 
+describe('repository picker search canonical rows', () => {
+  it('finds a recently used row that the grouped view shows only under recents', async () => {
+    const recentOnly: RepoOption[] = [
+      { platform: 'github', fullName: 'kilo-org/recent-only', isPrivate: false },
+    ];
+    repoPickerSlot.set(UNFENCED_ROUTE_KEY, {
+      sections: [
+        {
+          key: 'recents',
+          titleKey: 'agentChat.newSession.recentlyUsed',
+          repos: recentOnly,
+        },
+      ],
+      organizationId: 'org-1',
+      currentValue: '',
+      onSelect: slotBridge.onSelect,
+    });
+    const renderer = await mount();
+    expect(rowFor(renderer, 'kilo-org/recent-only')).toBeDefined();
+
+    await search(renderer, 'recent-only');
+
+    const matches = renderer.root.findAll(
+      node =>
+        String(node.type) === 'Pressable' &&
+        node.props.accessibilityLabel === 'GitHub kilo-org/recent-only'
+    );
+    expect(matches).toHaveLength(1);
+  });
+});
+
 describe('repository picker Bitbucket note', () => {
   // A personal scope lists no Bitbucket rows, so the note explains the gap under
   // the provider sections.
   beforeEach(() => {
     repoPickerSlot.set(UNFENCED_ROUTE_KEY, {
-      repositories: rows,
       sections,
       organizationId: null,
       currentValue: '',

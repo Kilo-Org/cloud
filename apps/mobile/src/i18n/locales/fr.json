@@ -264,14 +264,7 @@
     "continueInBrowser": "Continuer dans le navigateur",
     "startAgain": "Recommencer",
     "expired": "Cette demande d'ajout de {{provider}} a expiré.",
-    "noMethods": "Ce compte n'a aucune autre méthode de connexion, {{provider}} ne peut donc pas être ajouté.",
-    "linked": "{{provider}} a été ajouté à votre compte.",
-    "failedExpired": "{{provider}} n'a pas été ajouté, car la demande a expiré.",
-    "failedWrongAccount": "{{provider}} n'a pas été ajouté, car vous vous êtes connecté à un autre compte.",
-    "failedAccountAlreadyLinked": "{{provider}} n'a pas été ajouté, car il est déjà lié à un autre compte.",
-    "failedProviderAlreadyLinked": "{{provider}} n'a pas été ajouté, car votre compte possède déjà une autre connexion {{provider}}.",
-    "failedLinking": "Impossible d'ajouter {{provider}} à votre compte.",
-    "notAdded": "Vous êtes connecté. {{provider}} n'a pas été ajouté à votre compte."
+    "noMethods": "Ce compte n'a aucune autre méthode de connexion, {{provider}} ne peut donc pas être ajouté."
   },
   "profile": {
     "creditHistorySubtitle": "Achats, reçus et activité des crédits",
@@ -1723,9 +1716,6 @@
       "saveAsProfile": "Enregistrer en tant que profil",
       "saveProfileDescription": "Enregistrez les variables d'environnement et les commandes de configuration actuelles en tant que profil réutilisable.",
       "profileSaved": "Profil \"{{name}}\" enregistré",
-      "organizationProfiles": "Profils d'organisation",
-      "personalProfiles": "Profils personnels",
-      "yourProfiles": "Vos profils",
       "nameTooLong": "Le nom du profil est trop long",
       "descriptionTooLong": "La description est trop longue",
       "secretsEncrypted": "Les secrets sont cryptés avant stockage.",

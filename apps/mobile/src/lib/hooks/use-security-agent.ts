@@ -1,10 +1,8 @@
-import {
-  canManageSecurityAgent,
-  isPersonalSecurityScope,
-} from '@kilocode/app-shared/security-agent';
+import { isPersonalSecurityScope } from '@kilocode/app-shared/security-agent';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { useCallback, useState } from 'react';
 
+import { classifyPermission } from '@/lib/code-reviewer-status';
 import { type SecurityAgentConfig } from '@/lib/security-agent';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { retryPausedRead, usePausedReadRetry } from '@/lib/query/retry-paused-read';
@@ -168,8 +166,8 @@ export function useSecurityAgentLastSyncTime(scope: string, repoFullName?: strin
   return isPersonalSecurityScope(scope) ? personal : organization;
 }
 
-// Personal scope always has full access; `canManageSecurityAgent` owns the
-// organization role policy. `organizations.list` is already fetched
+// Personal scope always has full access; the shared permission classifier owns
+// the organization role policy. `organizations.list` is already fetched
 // app-wide for the org switcher, so this reuses that cache rather than adding
 // a new procedure (mirrors useCanEditReviewer in use-code-reviewer.ts:234).
 //
@@ -224,26 +222,22 @@ type SecurityAgentCapabilityStatus = 'loading' | 'error' | 'denied' | 'allowed';
 export function useSecurityAgentCapability(scope: string) {
   const { role, error, isLoading, isError, isFetching, refetch, hasData, isPending, fetchStatus } =
     useSecurityAgentOrgRoleQuery(scope);
-  const canManage = canManageSecurityAgent(scope, role);
+  const permission = classifyPermission({
+    isPersonal: isPersonalSecurityScope(scope),
+    isLoading,
+    isError,
+    isFetching,
+    hasData,
+    role,
+    refetch: () => void refetch(),
+  });
+  const canManage = permission.status === 'ready' && permission.canEdit;
   let status: SecurityAgentCapabilityStatus = 'loading';
-  if (isPersonalSecurityScope(scope)) {
-    status = 'allowed';
-  } else if (isError && (!hasData || role === undefined)) {
-    // Mirrors `classifyPermission`: a settled role stays authoritative, but
-    // only a role for THIS scope. A cached list that cannot answer for this
-    // scope plus a failed refetch is a retryable failure, not "no access" — a
-    // denial would disable the controls with no Retry offered.
-    status = 'error';
-  } else if (hasData) {
-    // A settled role stays authoritative: a failed background refetch must
-    // never demote an already-resolved capability to 'error'.
-    status = canManage ? 'allowed' : 'denied';
-  } else if (isPending) {
-    // Covers a cold launch whose read is still in flight: pending with no
-    // data yet.
-    status = 'loading';
+  if (permission.status === 'ready') {
+    status = permission.canEdit ? 'allowed' : 'denied';
+  } else {
+    status = permission.status;
   }
-  // Any other unresolved combination keeps the initial 'loading'.
 
   return {
     canManage,
@@ -279,7 +273,11 @@ export function useSecurityAnalysisCapacity(
   // so re-read the counters until a slot frees up, then stop.
   const refetchInterval = (query: {
     state: {
-      data?: { runningCount?: number; concurrencyLimit?: number };
+      data?: {
+        runningCount?: number;
+        concurrencyLimit?: number;
+        canStartAnalysis?: boolean;
+      };
       error?: unknown;
       dataUpdatedAt?: number;
       errorUpdatedAt?: number;
@@ -291,9 +289,16 @@ export function useSecurityAnalysisCapacity(
     const failed = Boolean(query.state.error);
     const runningCount = query.state.data?.runningCount;
     const concurrencyLimit = query.state.data?.concurrencyLimit;
-    const hasCounters = runningCount !== undefined && concurrencyLimit !== undefined;
+    const canStartAnalysis = query.state.data?.canStartAnalysis;
+    const hasCapacityData =
+      canStartAnalysis !== undefined ||
+      (runningCount !== undefined && concurrencyLimit !== undefined);
     const stamp = failed ? (query.state.errorUpdatedAt ?? 0) : (query.state.dataUpdatedAt ?? 0);
-    if ((failed || hasCounters) && referenceUpdatedAt !== undefined && referenceUpdatedAt > stamp) {
+    if (
+      (failed || hasCapacityData) &&
+      referenceUpdatedAt !== undefined &&
+      referenceUpdatedAt > stamp
+    ) {
       // A newer delivered findings page supersedes a cached probe answer, so
       // the probe re-reads instead of serving stale counters.
       return SECURITY_ANALYSIS_CAPACITY_POLL_MS;
@@ -303,6 +308,7 @@ export function useSecurityAnalysisCapacity(
     return getSecurityAnalysisCapacityState({
       runningCount,
       concurrencyLimit,
+      canStartAnalysis,
       isLoading: false,
       isError: failed,
     }) === 'full'
@@ -325,12 +331,15 @@ export function useSecurityAnalysisCapacity(
   const active = isPersonalSecurityScope(scope) ? personal : organization;
   const runningCount = active.data?.runningCount;
   const concurrencyLimit = active.data?.concurrencyLimit;
+  const canStartAnalysis = active.data?.canStartAnalysis;
   return {
     runningCount,
     concurrencyLimit,
+    canStartAnalysis,
     state: getSecurityAnalysisCapacityState({
       runningCount,
       concurrencyLimit,
+      canStartAnalysis,
       isLoading: active.isLoading,
       isError: active.isError,
     }),

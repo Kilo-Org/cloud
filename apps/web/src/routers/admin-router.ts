@@ -25,11 +25,16 @@ import {
 import { revokeOpenSupportGrants } from '@/lib/admin/support-access-revocation';
 import { userCanManageCredits } from '@/lib/admin/credit-management';
 import { isEligibleForPlatformAdmin } from '@/lib/admin/platform-admin';
+import { escapeLikePattern } from '@/lib/sql-like';
 import { CORPORATE_EMAIL_DOMAINS } from '@kilocode/web-shared/lib/auth/constants';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { adminSessionViewAuditRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
-import { insertKiloClawSubscriptionChangeLog, type KiloClawSubscription } from '@kilocode/db';
+import {
+  insertKiloClawSubscriptionChangeLog,
+  unblockedAccountSql,
+  type KiloClawSubscription,
+} from '@kilocode/db';
 import {
   user_admin_notes,
   kilocode_users,
@@ -557,8 +562,7 @@ async function assertNotLastUnblockedSuperadmin(
       and(
         eq(kilocode_users.is_admin, true),
         eq(kilocode_users.is_super_admin, true),
-        isNull(kilocode_users.blocked_at),
-        isNull(kilocode_users.blocked_reason)
+        unblockedAccountSql()
       )
     );
 
@@ -1473,7 +1477,7 @@ export const adminRouter = createTRPCRouter({
                 blocked_by_kilo_user_id: null,
               })
               .where(eq(kilocode_users.id, input.userId));
-            if (current?.blocked_reason || current?.blocked_at) {
+            if (current && isBlockedAccount(current)) {
               await enqueueUserAuthority(tx, input.userId, {
                 kind: 'unblock',
                 body: { actor: `admin:${ctx.user.id}`, reason: 'access_unblock' },
@@ -3097,11 +3101,12 @@ export const adminRouter = createTRPCRouter({
       const conditions = [];
 
       if (search) {
+        const escapedSearch = escapeLikePattern(search);
         conditions.push(
           or(
-            ilike(modelStats.name, `%${search}%`),
-            ilike(modelStats.openrouterId, `%${search}%`),
-            ilike(modelStats.slug, `%${search}%`)
+            ilike(modelStats.name, `%${escapedSearch}%`),
+            ilike(modelStats.openrouterId, `%${escapedSearch}%`),
+            ilike(modelStats.slug, `%${escapedSearch}%`)
           )
         );
       }

@@ -675,7 +675,7 @@ describe('NotificationHistoryScreen', () => {
     });
 
     await waitFor(() => mocks.toastError.mock.calls.length > 0);
-    expect(mocks.toastError).toHaveBeenCalledWith("Couldn't refresh. Pull down to try again.");
+    expect(mocks.toastError.mock.calls[0]?.[0]).toBe("Couldn't refresh. Pull down to try again.");
   });
 
   it('keeps the tab-bar clearance under the next-page retry', async () => {

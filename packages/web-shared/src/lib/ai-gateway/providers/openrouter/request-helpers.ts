@@ -307,22 +307,24 @@ export function addCacheBreakpoints(request: GatewayRequest) {
       breakpoints.push(`responses.last.${lastMessage.type}`);
       setPromptCacheBreakpointOnResponsesMessage(lastMessage);
     }
-  } else if (
-    request.kind === 'messages' &&
-    !containsCacheControl(request.body.system) &&
-    !containsCacheControl(request.body.messages)
-  ) {
-    // Vercel AI Gateway does not honor top-level cache_control on Messages API requests.
+  } else if (request.kind === 'messages') {
+    // Vercel AI Gateway does not honor top-level cache_control on Messages API requests, so
+    // never forward it, even when nested breakpoints are already present.
     const cacheControl = request.body.cache_control ?? { type: 'ephemeral' };
     delete request.body.cache_control;
-    if (request.body.system) {
-      breakpoints.push('messages.system');
-      request.body.system = setCacheControlOnMessagesSystem(request.body.system, cacheControl);
-    }
-    const lastMessage = request.body.messages.findLast(hasCacheableMessagesContent);
-    if (lastMessage) {
-      breakpoints.push('messages.last');
-      setCacheControlOnMessagesMessage(lastMessage, cacheControl);
+    if (
+      !containsCacheControl(request.body.system) &&
+      !containsCacheControl(request.body.messages)
+    ) {
+      if (request.body.system) {
+        breakpoints.push('messages.system');
+        request.body.system = setCacheControlOnMessagesSystem(request.body.system, cacheControl);
+      }
+      const lastMessage = request.body.messages.findLast(hasCacheableMessagesContent);
+      if (lastMessage) {
+        breakpoints.push('messages.last');
+        setCacheControlOnMessagesMessage(lastMessage, cacheControl);
+      }
     }
   }
 

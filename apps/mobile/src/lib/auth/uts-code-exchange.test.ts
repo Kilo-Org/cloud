@@ -52,6 +52,7 @@ describe('exchangeMobileCode refresh token validation', () => {
     ['too short', `kilo_rt_${'A'.repeat(64)}`],
     ['too long', `kilo_rt_${'A'.repeat(66)}`],
     ['invalid characters', `kilo_rt_${'!'.repeat(65)}`],
+    ['non-canonical base64url padding', `kilo_rt_${'B'.repeat(65)}`],
   ])('rejects a %s refresh token as an invalid response', async (_label, refreshToken) => {
     mocks.requestTokens.mockReset().mockResolvedValue(tokenResponse(refreshToken));
     mocks.readScopedTokens.mockReset();

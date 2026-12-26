@@ -14,6 +14,7 @@ import { useTRPC } from '@/lib/trpc';
 
 import {
   clampWindowToCoverage,
+  endOfUtcDay,
   fillDailySeries,
   isSameUtcDay,
   type UsageRange,
@@ -31,6 +32,7 @@ export type UsageMetric = 'cost' | 'requests' | 'tokens';
 const COVERAGE_STALE_MS = 5 * 60 * 1000;
 
 const EMPTY_SUGGESTION_KEYS: readonly string[] = [];
+const EMPTY_FILTER_INPUT: ReturnType<typeof toUsageAnalyticsFilterInput> = {};
 
 /**
  * Which usage the screen reads. A personal scope is the caller's own usage with
@@ -68,6 +70,19 @@ function scopeFilters(scope: UsageScope, window: UsageWindow) {
   };
 }
 
+type DashboardWidgetFailure = { code: string; message: string };
+
+/**
+ * Wrap a per-widget failure from the consolidated dashboard response in the
+ * tRPC client error envelope the usage error selector reads.
+ */
+function dashboardWidgetError(failure: DashboardWidgetFailure | undefined) {
+  if (failure === undefined) {
+    return null;
+  }
+  return { data: { code: failure.code, message: failure.message } };
+}
+
 function coverageHistoryPartial(
   window: UsageWindow,
   coverage: { startDate: string | null; historyIncomplete: boolean } | undefined
@@ -93,10 +108,10 @@ function coverageHistoryPartial(
  */
 export function useUsageNow(): Date {
   const { isActive } = useAppLifecycle();
-  const [now, setNow] = useState(() => new Date());
+  const [now, setNow] = useState(() => endOfUtcDay(new Date()));
 
   const moveToCurrentDay = useCallback(() => {
-    setNow(previous => (isSameUtcDay(previous, new Date()) ? previous : new Date()));
+    setNow(previous => (isSameUtcDay(previous, new Date()) ? previous : endOfUtcDay(new Date())));
   }, []);
 
   // A resume can cross the day boundary while the midnight timer was suspended.
@@ -132,6 +147,45 @@ export function useUsageNow(): Date {
   return now;
 }
 
+function useUsageFiltersContext(
+  scope: UsageScope,
+  range: UsageRange,
+  activeFilters?: UsageFilters
+) {
+  const now = useUsageNow();
+  // The window is memoized on the range and the moment it was measured: a
+  // window rebuilt on every render would change the query key and refetch
+  // without end, while a window pinned at mount would keep yesterday as its end.
+  const window = useMemo(() => usageRangeWindow(range, now), [range, now]);
+  const filters = useMemo(() => {
+    const filterInput =
+      activeFilters === undefined ? EMPTY_FILTER_INPUT : toUsageAnalyticsFilterInput(activeFilters);
+    return { ...scopeFilters(scope, window), ...filterInput };
+  }, [scope, window, activeFilters]);
+  return { window, filters };
+}
+
+function useUsageCoverage(scope: UsageScope, window: UsageWindow, enabled = true) {
+  const trpc = useTRPC();
+  // The built history is shorter than the longest range. Without it the
+  // screen cannot tell a day with no usage from a day that was never built.
+  const coverage = useQuery({
+    ...trpc.usageAnalytics.getCoverage.queryOptions(
+      scope.kind === 'personal' ? undefined : { organizationId: scope.organizationId }
+    ),
+    ...SETTLE_WHILE_OFFLINE,
+    staleTime: COVERAGE_STALE_MS,
+    enabled,
+  });
+  // A coverage read that has not answered, or failed, is unknown: the series
+  // keeps the whole window and no notice shows, as before coverage existed.
+  const coverageStart = coverage.data?.startDate ?? null;
+  const coveredWindow =
+    coverage.data === undefined ? window : clampWindowToCoverage(window, coverageStart);
+  const historyPartial = coverageHistoryPartial(window, coverage.data);
+  return { coverage, coverageStart, coveredWindow, historyPartial };
+}
+
 /**
  * One request set behind the usage screen: totals, the daily series for the
  * selected metric, and the cost leaders by model and by feature. Every call
@@ -141,88 +195,63 @@ export function useUsageNow(): Date {
  * is built yet) is likely missing from the totals; the daily series then leaves
  * the uncovered days out instead of filling them with zero.
  */
-// eslint-disable-next-line max-params -- the optional fourth activeFilters argument preserves the existing call contract
+// eslint-disable-next-line max-params -- the optional activeFilters and enabled arguments preserve the existing call contract
 export function useUsageAnalytics(
   scope: UsageScope,
   range: UsageRange,
   metric: UsageMetric,
-  activeFilters?: UsageFilters
+  activeFilters?: UsageFilters,
+  enabled = true
 ) {
   const trpc = useTRPC();
-  const now = useUsageNow();
-  // The window is memoized on the range and the moment it was measured: a
-  // window rebuilt on every render would change the query key and refetch
-  // without end, while a window pinned at mount would keep yesterday as its end.
-  const window = useMemo(() => usageRangeWindow(range, now), [range, now]);
-  const filterInput = useMemo(
-    () => (activeFilters === undefined ? {} : toUsageAnalyticsFilterInput(activeFilters)),
-    [activeFilters]
-  );
-  const filters = useMemo(
-    () => ({ ...scopeFilters(scope, window), ...filterInput }),
-    [scope, window, filterInput]
-  );
+  const { window, filters } = useUsageFiltersContext(scope, range, activeFilters);
 
-  const summary = useQuery({
-    ...trpc.usageAnalytics.getSummary.queryOptions(filters),
-    ...SETTLE_WHILE_OFFLINE,
-  });
-  const timeseries = useQuery({
-    ...trpc.usageAnalytics.getTimeseries.queryOptions({ ...filters, metric }),
-    ...SETTLE_WHILE_OFFLINE,
-  });
-  const models = useQuery({
-    ...trpc.usageAnalytics.getBreakdown.queryOptions({
+  const dashboard = useQuery({
+    ...trpc.usageAnalytics.getDashboard.queryOptions({
       ...filters,
-      dimension: 'model',
-      metric: 'cost',
-      limit: 10,
+      metric,
+      modelLimit: 10,
+      featureLimit: 20,
+      includeProjectBreakdown: false,
+      includeBenchmarkCharges: false,
     }),
     ...SETTLE_WHILE_OFFLINE,
-  });
-  const features = useQuery({
-    ...trpc.usageAnalytics.getBreakdown.queryOptions({
-      ...filters,
-      dimension: 'feature',
-      metric: 'cost',
-      limit: 20,
-    }),
-    ...SETTLE_WHILE_OFFLINE,
+    enabled,
   });
 
-  // The built history is shorter than the longest range. Without it the
-  // screen cannot tell a day with no usage from a day that was never built.
-  const coverage = useQuery({
-    ...trpc.usageAnalytics.getCoverage.queryOptions(
-      scope.kind === 'personal' ? undefined : { organizationId: scope.organizationId }
-    ),
-    ...SETTLE_WHILE_OFFLINE,
-    staleTime: COVERAGE_STALE_MS,
-  });
-
-  const queries = [summary, timeseries, models, features, coverage];
-
-  // A coverage read that has not answered, or failed, is unknown: the series
-  // keeps the whole window and no notice shows, as before coverage existed.
-  const coverageStart = coverage.data?.startDate ?? null;
-  const coveredWindow =
-    coverage.data === undefined ? window : clampWindowToCoverage(window, coverageStart);
-  const historyPartial = coverageHistoryPartial(window, coverage.data);
+  const { coverage, coverageStart, coveredWindow, historyPartial } = useUsageCoverage(
+    scope,
+    window,
+    enabled
+  );
+  const queries = [dashboard, coverage];
+  const data = dashboard.data;
+  const errors = data?.errors;
+  // A widget that failed carries empty placeholder data in the consolidated
+  // response; surface it as absent so each section shows its own error state.
+  const summary = errors?.summary === undefined ? data?.summary : undefined;
+  const timeseries = errors?.timeseries === undefined ? data?.timeseries : undefined;
+  const models = errors?.modelBreakdown === undefined ? data?.modelBreakdown.breakdown : undefined;
+  const features =
+    errors?.featureBreakdown === undefined ? data?.featureBreakdown.breakdown : undefined;
 
   return {
-    summary: summary.data,
+    summary,
     // The chart, and the sum of the two lists' failures, each report on their
     // own: a screen whose totals loaded can still say which section failed.
     points:
-      timeseries.data &&
-      (coveredWindow === null ? [] : fillDailySeries(coveredWindow, timeseries.data.timeseries)),
+      timeseries &&
+      (coveredWindow === null ? [] : fillDailySeries(coveredWindow, timeseries.timeseries)),
     coverageStart,
     historyPartial,
-    models: models.data?.breakdown,
-    features: features.data?.breakdown,
-    summaryError: summary.error,
-    seriesError: timeseries.error,
-    breakdownError: models.error ?? features.error,
+    models,
+    features,
+    summaryError: dashboard.error ?? dashboardWidgetError(errors?.summary) ?? null,
+    seriesError: dashboard.error ?? dashboardWidgetError(errors?.timeseries) ?? null,
+    breakdownError:
+      dashboard.error ??
+      dashboardWidgetError(errors?.modelBreakdown ?? errors?.featureBreakdown) ??
+      null,
     isFetching: queries.some(query => query.isFetching),
     refetch: () => {
       for (const query of queries) {
@@ -245,16 +274,7 @@ export function useUsageTable(
   activeFilters?: UsageFilters
 ) {
   const trpc = useTRPC();
-  const now = useUsageNow();
-  const window = useMemo(() => usageRangeWindow(range, now), [range, now]);
-  const filterInput = useMemo(
-    () => (activeFilters === undefined ? {} : toUsageAnalyticsFilterInput(activeFilters)),
-    [activeFilters]
-  );
-  const filters = useMemo(
-    () => ({ ...scopeFilters(scope, window), ...filterInput }),
-    [scope, window, filterInput]
-  );
+  const { window, filters } = useUsageFiltersContext(scope, range, activeFilters);
   const dimension = usageTableGrouping(groupBy);
   const grouping = useMemo(() => (dimension === null ? [] : [dimension]), [dimension]);
   const query = useQuery({
@@ -265,15 +285,7 @@ export function useUsageTable(
     }),
     ...SETTLE_WHILE_OFFLINE,
   });
-  const coverage = useQuery({
-    ...trpc.usageAnalytics.getCoverage.queryOptions(
-      scope.kind === 'personal' ? undefined : { organizationId: scope.organizationId }
-    ),
-    ...SETTLE_WHILE_OFFLINE,
-    staleTime: COVERAGE_STALE_MS,
-  });
-  const coverageStart = coverage.data?.startDate ?? null;
-  const historyPartial = coverageHistoryPartial(window, coverage.data);
+  const { coverage, coverageStart, historyPartial } = useUsageCoverage(scope, window);
   const rows = query.data?.rows;
   return {
     data: query.data,
@@ -303,9 +315,7 @@ export function useUsageFilterSuggestions(
   enabled: boolean
 ) {
   const trpc = useTRPC();
-  const now = useUsageNow();
-  const window = useMemo(() => usageRangeWindow(range, now), [range, now]);
-  const filters = useMemo(() => scopeFilters(scope, window), [scope, window]);
+  const { filters } = useUsageFiltersContext(scope, range);
   const query = useQuery({
     ...trpc.usageAnalytics.getBreakdown.queryOptions({
       ...filters,

@@ -256,8 +256,8 @@ export function parseGitHubCapabilityRequest(
   if (url.protocol !== 'https:') return { failure: 'invalid_upstream_url' };
   if (url.username || url.password || url.hash) return { failure: 'invalid_upstream_url' };
   if (url.port !== '') return { failure: 'upstream_host_not_allowed' };
-  const path = decodePathnameIteratively(url.pathname);
-  if (path === null || path.includes('\\') || /(?:^|\/)\.{1,2}(?:\/|$)/.test(path)) {
+  const path = normalizeSafePathname(url.pathname);
+  if (path === null) {
     return { failure: 'invalid_upstream_url' };
   }
   return {
@@ -426,4 +426,11 @@ export function decodePathnameIteratively(pathname: string): string | null {
     decoded = next;
   }
   return null;
+}
+
+export function normalizeSafePathname(pathname: string): string | null {
+  const decoded = decodePathnameIteratively(pathname);
+  return decoded === null || decoded.includes('\\') || /(?:^|\/)\.{1,2}(?:\/|$)/.test(decoded)
+    ? null
+    : decoded;
 }

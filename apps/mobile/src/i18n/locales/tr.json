@@ -263,14 +263,7 @@
     "continueInBrowser": "Tarayıcıda devam et",
     "startAgain": "Baştan başla",
     "expired": "{{provider}} ekleme isteğinin süresi doldu.",
-    "noMethods": "Bu hesabın başka bir oturum açma yöntemi olmadığından {{provider}} eklenemiyor.",
-    "linked": "{{provider}} hesabına eklendi.",
-    "failedExpired": "İsteğin süresi dolduğu için {{provider}} eklenmedi.",
-    "failedWrongAccount": "Farklı bir hesapta oturum açtığın için {{provider}} eklenmedi.",
-    "failedAccountAlreadyLinked": "{{provider}} zaten başka bir hesaba bağlı olduğu için eklenmedi.",
-    "failedProviderAlreadyLinked": "Hesabında zaten farklı bir {{provider}} oturum açma yöntemi olduğu için {{provider}} eklenmedi.",
-    "failedLinking": "{{provider}} hesabına eklenemedi.",
-    "notAdded": "Oturum açtın. {{provider}} hesabına eklenmedi."
+    "noMethods": "Bu hesabın başka bir oturum açma yöntemi olmadığından {{provider}} eklenemiyor."
   },
   "profile": {
     "creditHistorySubtitle": "Satın alımlar, makbuzlar ve kredi hareketleri",
@@ -1808,9 +1801,6 @@
       "saveAsProfile": "Profil olarak kaydet",
       "saveProfileDescription": "Geçerli ortam değişkenlerini ve kurulum komutlarını yeniden kullanılabilir bir profil olarak kaydedin.",
       "profileSaved": "\"{{name}}\" profili kaydedildi",
-      "organizationProfiles": "Organizasyon Profilleri",
-      "personalProfiles": "Kişisel Profiller",
-      "yourProfiles": "Profilleriniz",
       "nameTooLong": "Profil adı çok uzun",
       "descriptionTooLong": "Açıklama çok uzun",
       "secretsEncrypted": "Sırlar saklanmadan önce şifrelenir.",

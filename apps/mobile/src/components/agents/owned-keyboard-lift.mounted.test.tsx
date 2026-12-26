@@ -67,6 +67,14 @@ function rotateWindow(renderer: LiftRenderer, height: number) {
   });
 }
 
+/** Raise or drop the screen's keyboard band and run the render it produces. */
+function setOcclusion(renderer: LiftRenderer, occlusion: number) {
+  screenState.occlusion = occlusion;
+  act(() => {
+    renderer.update(createElement(Harness));
+  });
+}
+
 /** Report a laid-out frame height, the way the native layout pass does. */
 function layout(renderer: LiftRenderer, height: number) {
   // The lift's only host view is the body frame it pads.
@@ -169,6 +177,10 @@ describe('useKeyboardLiftPad', () => {
     const renderer = mountLift();
     layout(renderer, 253);
 
+    setOcclusion(renderer, 336);
+    expect(liftPad(renderer)).toBeGreaterThan(0);
+
+    setOcclusion(renderer, 0);
     expect(liftPad(renderer)).toBe(0);
   });
 

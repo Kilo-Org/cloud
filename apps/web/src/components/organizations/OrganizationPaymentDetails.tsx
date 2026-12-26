@@ -115,6 +115,7 @@ export function OrganizationPaymentDetails({ organizationId, role }: Props) {
                         <TooltipTrigger asChild>
                           <button
                             type="button"
+                            aria-label="Configure Low Balance Alert"
                             onClick={() => setIsSpendingAlertsModalOpen(true)}
                             className="hover:bg-muted inline-flex cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none"
                           >

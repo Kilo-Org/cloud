@@ -4,7 +4,7 @@ import { Pressable, View } from 'react-native';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
 import { TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
-import { captureTelemetry } from '@/lib/telemetry/error-sink';
+import { captureTelemetry, truncateComponentStack } from '@/lib/telemetry/error-sink';
 import { errorFingerprintParts } from '@/lib/telemetry/sentry-scrub';
 import { cn } from '@/lib/utils';
 
@@ -18,8 +18,6 @@ type Props = {
 type State = {
   hasError: boolean;
 };
-
-const MAX_COMPONENT_STACK_LENGTH = 2000;
 
 /**
  * Keeps one attachment from taking the composer down with it. A chip that
@@ -50,7 +48,7 @@ export class AttachmentChipErrorBoundary extends Component<Props, State> {
           'error.operation': 'render_chip',
         },
         ...(componentStack.length > 0
-          ? { extra: { componentStack: componentStack.slice(0, MAX_COMPONENT_STACK_LENGTH) } }
+          ? { extra: { componentStack: truncateComponentStack(componentStack) } }
           : {}),
         fingerprint: ['agent-attachments', 'render_chip', ...errorFingerprintParts(error)],
       });

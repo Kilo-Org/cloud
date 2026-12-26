@@ -54,6 +54,51 @@ function autoLocalForwards(): SshForward[] {
   return [{ ...localForward('row'), autoStart: true }];
 }
 
+function waitForLocalStart(): Promise<void> {
+  return vi.waitFor(() => {
+    expect(native.startLocalForward).toHaveBeenCalled();
+  });
+}
+
+it('stops the previous native listener when adopting a different listener over it', async () => {
+  adoptForwards('a', 'native-a', [
+    { forwardId: 'row', nativeForwardId: 'listener-old', port: 8080 },
+  ]);
+  adoptForwards('a', 'native-a', [
+    { forwardId: 'row', nativeForwardId: 'listener-new', port: 8081 },
+  ]);
+
+  await vi.waitFor(() => {
+    expect(native.stopForwardById).toHaveBeenCalledWith('listener-old');
+  });
+  expect(native.stopForwardById).not.toHaveBeenCalledWith('listener-new');
+  expect(forwardsSnapshot().get('a')?.get('row')).toEqual({ kind: 'listening', port: 8081 });
+});
+
+it('keeps a locally started listener running when adopting the same listener', async () => {
+  const stop = vi.fn().mockResolvedValue(undefined);
+  native.startLocalForward.mockResolvedValueOnce({
+    forwardId: 'listener-a',
+    port: 8080,
+    stop,
+  });
+  await startForward('a', 'native-a', localForward('row'));
+
+  adoptForwards('a', 'native-a', [{ forwardId: 'row', nativeForwardId: 'listener-a', port: 8080 }]);
+
+  expect(stop).not.toHaveBeenCalled();
+  expect(native.stopForwardById).not.toHaveBeenCalled();
+  expect(forwardsSnapshot().get('a')?.get('row')).toEqual({ kind: 'listening', port: 8080 });
+});
+
+it('keeps an adopted native listener running when the same listener is adopted again', () => {
+  adoptForwards('a', 'native-a', [{ forwardId: 'row', nativeForwardId: 'listener-a', port: 8080 }]);
+  adoptForwards('a', 'native-a', [{ forwardId: 'row', nativeForwardId: 'listener-a', port: 8080 }]);
+
+  expect(native.stopForwardById).not.toHaveBeenCalled();
+  expect(forwardsSnapshot().get('a')?.get('row')).toEqual({ kind: 'listening', port: 8080 });
+});
+
 it('stops a deleted forward on every live session for its host', async () => {
   adoptForwards('a', 'native-a', [{ forwardId: 'row', nativeForwardId: 'listener-a', port: 8080 }]);
   adoptForwards('b', 'native-b', [{ forwardId: 'row', nativeForwardId: 'listener-b', port: 8081 }]);
@@ -66,21 +111,8 @@ it('stops a deleted forward on every live session for its host', async () => {
 it('stops a listener that finishes starting after its row was deleted', async () => {
   const opening = Promise.withResolvers<{ port: number; stop: () => Promise<void> }>();
   native.startLocalForward.mockReturnValueOnce(opening.promise);
-  const forward: SshForward = {
-    id: 'row',
-    hostId: 'host',
-    direction: 'local',
-    bindHost: '127.0.0.1',
-    bindPort: 8080,
-    destinationHost: 'localhost',
-    destinationPort: 80,
-    autoStart: false,
-    label: null,
-  };
-  const started = startForward('a', 'native-a', forward);
-  await vi.waitFor(() => {
-    expect(native.startLocalForward).toHaveBeenCalled();
-  });
+  const started = startForward('a', 'native-a', localForward('row'));
+  await waitForLocalStart();
   await stopForwardEverywhere('row');
   const stop = vi.fn().mockResolvedValue(undefined);
   opening.resolve({ port: 8080, stop });
@@ -132,9 +164,7 @@ it('stops a starting forward when its native listener resolves after a forward e
   const opening = Promise.withResolvers<{ port: number; stop: () => Promise<void> }>();
   native.startLocalForward.mockReturnValueOnce(opening.promise);
   const started = startForward('a', 'native-a', localForward('row'));
-  await vi.waitFor(() => {
-    expect(native.startLocalForward).toHaveBeenCalled();
-  });
+  await waitForLocalStart();
 
   await handleForwardError('native-a');
   expect(forwardsSnapshot().get('a')?.get('row')).toEqual({ kind: 'failed', code: 'Forwarding' });
@@ -209,9 +239,7 @@ it('does not record a forward that rejects after account teardown', async () => 
   const opening = Promise.withResolvers<{ port: number; stop: () => Promise<void> }>();
   native.startLocalForward.mockReturnValueOnce(opening.promise);
   const started = startForward('a', 'native-a', localForward('row'));
-  await vi.waitFor(() => {
-    expect(native.startLocalForward).toHaveBeenCalled();
-  });
+  await waitForLocalStart();
 
   await clearAllSessionForwards();
   opening.reject(new Error('denied'));
@@ -226,9 +254,7 @@ it('does not record an auto-started forward that rejects after account teardown'
   const opening = Promise.withResolvers<{ port: number; stop: () => Promise<void> }>();
   native.startLocalForward.mockReturnValueOnce(opening.promise);
   const autoStarted = autoStartForwards('a', 'native-a', autoLocalForwards());
-  await vi.waitFor(() => {
-    expect(native.startLocalForward).toHaveBeenCalled();
-  });
+  await waitForLocalStart();
 
   await clearAllSessionForwards();
   opening.reject(new Error('denied'));
@@ -243,9 +269,7 @@ it('stops a directly started listener that resolves after account teardown', asy
   const opening = Promise.withResolvers<{ port: number; stop: () => Promise<void> }>();
   native.startLocalForward.mockReturnValueOnce(opening.promise);
   const started = startForward('a', 'native-a', localForward('row'));
-  await vi.waitFor(() => {
-    expect(native.startLocalForward).toHaveBeenCalled();
-  });
+  await waitForLocalStart();
 
   await clearAllSessionForwards();
   const stop = vi.fn().mockResolvedValue(undefined);
@@ -258,7 +282,7 @@ it('stops a directly started listener that resolves after account teardown', asy
   expect(captureEvent).not.toHaveBeenCalled();
 });
 
-it('keeps a reused session forward listening when a pre-clear start resolves late', async () => {
+async function startFreshOverStale() {
   const staleOpening = Promise.withResolvers<{ port: number; stop: () => Promise<void> }>();
   const freshOpening = Promise.withResolvers<{ port: number; stop: () => Promise<void> }>();
   native.startLocalForward
@@ -277,6 +301,12 @@ it('keeps a reused session forward listening when a pre-clear start resolves lat
   const freshStop = vi.fn().mockResolvedValue(undefined);
   freshOpening.resolve({ port: 8081, stop: freshStop });
   await freshStarted;
+
+  return { staleOpening, staleStarted, freshStop };
+}
+
+it('keeps a reused session forward listening when a pre-clear start resolves late', async () => {
+  const { staleOpening, staleStarted, freshStop } = await startFreshOverStale();
 
   const staleStop = vi.fn().mockResolvedValue(undefined);
   staleOpening.resolve({ port: 8080, stop: staleStop });
@@ -291,24 +321,7 @@ it('keeps a reused session forward listening when a pre-clear start resolves lat
 });
 
 it('keeps a reused session forward listening when a pre-clear start rejects late', async () => {
-  const staleOpening = Promise.withResolvers<{ port: number; stop: () => Promise<void> }>();
-  const freshOpening = Promise.withResolvers<{ port: number; stop: () => Promise<void> }>();
-  native.startLocalForward
-    .mockReturnValueOnce(staleOpening.promise)
-    .mockReturnValueOnce(freshOpening.promise);
-  const staleStarted = startForward('a', 'native-a', localForward('row'));
-  await vi.waitFor(() => {
-    expect(native.startLocalForward).toHaveBeenCalledTimes(1);
-  });
-
-  await clearAllSessionForwards();
-  const freshStarted = startForward('a', 'native-a', localForward('row'));
-  await vi.waitFor(() => {
-    expect(native.startLocalForward).toHaveBeenCalledTimes(2);
-  });
-  const freshStop = vi.fn().mockResolvedValue(undefined);
-  freshOpening.resolve({ port: 8081, stop: freshStop });
-  await freshStarted;
+  const { staleOpening, staleStarted, freshStop } = await startFreshOverStale();
 
   staleOpening.reject(new Error('denied'));
   await staleStarted;
@@ -335,9 +348,7 @@ it('stops an auto-started listener that resolves after account teardown', async 
   const opening = Promise.withResolvers<{ port: number; stop: () => Promise<void> }>();
   native.startLocalForward.mockReturnValueOnce(opening.promise);
   const autoStarted = autoStartForwards('a', 'native-a', autoLocalForwards());
-  await vi.waitFor(() => {
-    expect(native.startLocalForward).toHaveBeenCalled();
-  });
+  await waitForLocalStart();
 
   await clearAllSessionForwards();
   expect(forwardsSnapshot().size).toBe(0);

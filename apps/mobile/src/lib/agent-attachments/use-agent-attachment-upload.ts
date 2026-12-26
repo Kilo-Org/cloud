@@ -3,7 +3,6 @@ import * as Crypto from 'expo-crypto';
 import * as Sentry from '@sentry/react-native';
 import { File, Paths } from 'expo-file-system';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { toast } from 'sonner-native';
 
 import { cloudAgentAttachmentKey } from '@kilocode/app-shared/cloud-agent';
 import { i18n } from '@/i18n';
@@ -16,6 +15,7 @@ import {
   type AgentAttachmentExtension,
 } from '@/lib/agent-attachments/constants';
 import {
+  attachmentKindForExtension,
   canAddAttachments,
   classifyAttachment,
   describeClassificationFailure,
@@ -197,7 +197,7 @@ function buildAttachmentChip(input: {
 
 /** Announce that the composer holds its full complement of attachments. */
 function announceComposerFull(): void {
-  toast.error(
+  announcingToast.error(
     // i18n-dup-ok: 'agentChat.attachmentPicker.maxFilesAllowed_other' is this message's plural other category — the bare key carries that copy by i18next convention, so the family is one message, not two keys for the same copy.
     i18n.t('agentChat.attachmentPicker.maxFilesAllowed', {
       count: AGENT_ATTACHMENT_MAX_FILES,
@@ -582,9 +582,9 @@ export function useAgentAttachmentUpload(
       for (const [index, { candidate, size }] of measured.entries()) {
         const classified = classifyAttachment({ name: candidate.name, size });
         if (!classified.ok) {
-          toast.error(describeClassificationFailure(classified.reason));
+          announcingToast.error(describeClassificationFailure(classified.reason));
         } else if (delivery === 'local' && classified.kind !== 'image') {
-          toast.error(i18n.t('agentChat.composer.imagesOnly'));
+          announcingToast.error(i18n.t('agentChat.composer.imagesOnly'));
         } else if (classified.kind === 'image') {
           pendingImages.push({
             index,
@@ -703,7 +703,7 @@ export function useAgentAttachmentUpload(
       // noun in every category, so the sentence still reads "1 of 2 files".
       // i18n-dup-ok: 'agentChat.attachmentPicker.onlyAddingFiles_one' and 'agentChat.attachmentPicker.onlyAddingFiles_other' are this counted message's plural categories, not two keys for one string — English reads the same at every count, but fr and zu inflect the one-form, so the family stays.
       if (selection.capacityTruncated || kept.length < additions.length) {
-        toast.warning(
+        announcingToast.warning(
           i18n.t('agentChat.attachmentPicker.onlyAddingFiles', {
             count: kept.length,
             accepted: formatNumber(kept.length, i18n.language),
@@ -1049,7 +1049,7 @@ export function useAgentAttachmentUpload(
         const rawName = part.filename ?? 'file';
         const extension = normalizeAttachmentExtension(rawName);
         const filename = storedAttachmentFilename(rawName, extension);
-        const kind = part.mime.startsWith('image/') ? 'image' : 'document';
+        const kind = attachmentKindForExtension(extension);
         const { remoteKey, remoteFilename } = resolveRestoredAttachmentReference(part);
         return {
           id: Crypto.randomUUID(),

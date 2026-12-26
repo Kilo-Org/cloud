@@ -12,12 +12,14 @@ import {
   SILENT_ANDROID_NOTIFICATION_CHANNEL_IDS,
 } from '../src/lib/android-notification-channels.js';
 import { ANDROID_PACKAGE_NAME } from '../src/lib/android-app-identity.js';
+import { APP_HOST } from '../src/lib/url-contract.js';
 import IOS_APP_CONTRACT from '../plugins/ios-app-contract.json' with { type: 'json' };
 import {
   SPLASH_BACKGROUND_COLOR,
   SPLASH_LOGO_IMAGE,
   SPLASH_LOGO_SIZE,
 } from '../src/lib/splash-branding.js';
+import { PERMISSION_PROMPT_PLIST_KEYS } from '../src/i18n/permission-prompt-locales.ts';
 
 // Contract values mirrored from app.config.ts (bundle id, package, scheme,
 // orientation, associated domain, blocked and requested permissions, and
@@ -31,9 +33,8 @@ const BUNDLE_IDENTIFIER = 'com.kilocode.kiloapp';
 const LEGACY_SCHEME = 'kiloapp';
 const UTS_CALLBACK_SCHEME = 'com.kilocode.kiloapp';
 // The one host this app claims on the web. The universal-link claim, the
-// passkey relying-party claim and the Expo Head origin below derive from it, so
-// the three forms cannot name different hosts.
-const APP_HOST = 'app.kilo.ai';
+// passkey relying-party claim and the Expo Head origin below derive from the
+// shared APP_HOST constant, so the forms cannot name different hosts.
 const ASSOCIATED_DOMAIN = `applinks:${APP_HOST}`;
 // The passkey relying-party claim on iOS. The claim is split by platform: iOS
 // carries its half here (the Associated Domains entitlement the platform
@@ -145,15 +146,6 @@ const DEV_CLIENT_PLUGIN_OPTIONS = {
   showMenuAtLaunch: false,
   skipOnboarding: true,
 };
-const PERMISSION_PROMPT_PLIST_KEYS = [
-  'NSCameraUsageDescription',
-  'NSPhotoLibraryUsageDescription',
-  'NSLocalNetworkUsageDescription',
-  'NSMicrophoneUsageDescription',
-  'NSSpeechRecognitionUsageDescription',
-  'NSFaceIDUsageDescription',
-  'NSUserTrackingUsageDescription',
-];
 
 const mobileDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -332,6 +324,29 @@ check(
 check(
   associatedDomains.includes(PASSKEY_ASSOCIATED_DOMAIN),
   `ios.associatedDomains must contain "${PASSKEY_ASSOCIATED_DOMAIN}"`
+);
+
+// Android App Links must claim the same https host as the iOS association and
+// the handoff origin. Expo emits one verified VIEW intent filter per host; the
+// BROWSABLE and DEFAULT categories are required for a link to open the app.
+const intentFilters = config.android?.intentFilters ?? [];
+check(
+  Array.isArray(intentFilters) &&
+    intentFilters.some(
+      filter =>
+        filter?.action === 'VIEW' &&
+        filter?.autoVerify === true &&
+        ['BROWSABLE', 'DEFAULT'].every(category => filter?.category?.includes(category)) &&
+        Array.isArray(filter?.data) &&
+        filter.data.length > 0 &&
+        filter.data.every(
+          entry =>
+            entry?.scheme === 'https' &&
+            entry?.host === APP_HOST &&
+            typeof entry?.pathPattern === 'string'
+        )
+    ),
+  `android.intentFilters must include a verified VIEW App Link for https://${APP_HOST} with BROWSABLE and DEFAULT categories`
 );
 
 // Session handoff: expo-router's Head builds the advertised NSUserActivity URL

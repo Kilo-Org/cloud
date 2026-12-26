@@ -34,14 +34,14 @@ const mockRouterReplace = jest.fn();
 
 function mockQueryResponse(key: string): unknown {
   switch (key) {
-    case 'creditBlocks':
+    case 'creditSummary':
       return {
-        creditBlocks: [],
-        deductions: [],
         totalBalance_mUsd: 0,
+        expiringCreditGroups: [],
         isFirstPurchase: false,
-        autoTopUpEnabled: false,
       };
+    case 'creditDeductions':
+      return { deductions: [], hasMore: false, nextCursor: null };
     case 'purchaseHistory':
       return { entries: [], previousCursor: null, nextCursor: null };
     case 'creditGrants':
@@ -87,7 +87,8 @@ jest.mock('@/lib/trpc/utils', () => ({
     });
     return {
       user: {
-        getCreditBlocks: { queryOptions: queryOptions('creditBlocks') },
+        getCreditSummary: { queryOptions: queryOptions('creditSummary') },
+        getCreditDeductionHistory: { queryOptions: queryOptions('creditDeductions') },
         getCreditPurchaseHistory: { queryOptions: queryOptions('purchaseHistory') },
         getCreditGrantHistory: { queryOptions: queryOptions('creditGrants') },
         getCreditPurchaseConfirmation: { queryOptions: queryOptions('confirmation') },
@@ -115,8 +116,21 @@ jest.mock('@/components/PageLayout', () => ({
 
 jest.mock('@/components/payment/CreditPurchaseOptions', () => ({
   __esModule: true,
-  default: ({ showExpiryNotice }: { showExpiryNotice?: boolean }) =>
-    createElement('div', { 'data-show-expiry-notice': String(showExpiryNotice) }, 'Buy credits'),
+  default: ({
+    showExpiryNotice,
+    isFirstPurchase,
+  }: {
+    showExpiryNotice?: boolean;
+    isFirstPurchase?: boolean;
+  }) =>
+    createElement(
+      'div',
+      {
+        'data-show-expiry-notice': String(showExpiryNotice),
+        'data-first-purchase': String(isFirstPurchase),
+      },
+      'Buy credits'
+    ),
 }));
 
 jest.mock('@/components/payment/AutoTopUpToggle', () => ({
@@ -161,7 +175,8 @@ const deductions = [
 ];
 
 type PageOverrides = {
-  creditBlocks?: Partial<QueryResult>;
+  creditSummary?: Partial<QueryResult>;
+  creditDeductions?: Partial<QueryResult>;
   purchaseHistory?: Partial<QueryResult>;
   creditGrants?: Partial<QueryResult>;
   policy?: Partial<QueryResult>;
@@ -172,19 +187,25 @@ function renderPage(
   overrides: PageOverrides = {}
 ): string {
   queryResults = {
-    creditBlocks: {
+    creditSummary: {
       data: {
-        creditBlocks: [],
-        deductions,
         totalBalance_mUsd: 0,
+        expiringCreditGroups: [],
         isFirstPurchase: false,
-        autoTopUpEnabled: false,
       },
       isLoading: false,
       isError: false,
       error: undefined,
       refetch: () => {},
-      ...overrides.creditBlocks,
+      ...overrides.creditSummary,
+    },
+    creditDeductions: {
+      data: { deductions, hasMore: false, nextCursor: null },
+      isLoading: false,
+      isError: false,
+      error: undefined,
+      refetch: () => {},
+      ...overrides.creditDeductions,
     },
     purchaseHistory: {
       data: { entries: [], previousCursor: null, nextCursor: null },
@@ -327,7 +348,8 @@ function buildHydratedState(
   staleMs = 0
 ): DehydratedState {
   const server = new QueryClient();
-  server.setQueryData(['creditBlocks', {}], mockQueryResponse('creditBlocks'));
+  server.setQueryData(['creditSummary', {}], mockQueryResponse('creditSummary'));
+  server.setQueryData(['creditDeductions', {}], mockQueryResponse('creditDeductions'));
   server.setQueryData(['purchaseHistory', { cursor: 0 }], mockQueryResponse('purchaseHistory'));
   server.setQueryData(['creditGrants', {}], mockQueryResponse('creditGrants'));
   server.setQueryData(['policy', undefined], mockQueryResponse('policy'));
@@ -383,7 +405,8 @@ describe('CreditsPage top-up return', () => {
     );
     await flush();
 
-    expect(fetchedKeys()).not.toContain('creditBlocks');
+    expect(fetchedKeys()).not.toContain('creditSummary');
+    expect(fetchedKeys()).not.toContain('creditDeductions');
     expect(fetchedKeys()).not.toContain('purchaseHistory');
     expect(entry.container.textContent).toContain('in credits added');
   });
@@ -397,7 +420,8 @@ describe('CreditsPage top-up return', () => {
     );
     await flush();
 
-    expect(fetchedKeys()).not.toContain('creditBlocks');
+    expect(fetchedKeys()).not.toContain('creditSummary');
+    expect(fetchedKeys()).not.toContain('creditDeductions');
     expect(fetchedKeys()).not.toContain('purchaseHistory');
     expect(entry.container.textContent).toContain('Payment is still processing');
   });
@@ -410,9 +434,10 @@ describe('CreditsPage top-up return', () => {
       buildHydratedState()
     );
     await flush();
-    expect(latestRefetchInterval('creditBlocks')).toBe(5000);
+    expect(latestRefetchInterval('creditSummary')).toBe(5000);
     expect(latestRefetchInterval('purchaseHistory')).toBe(5000);
-    expect(fetchedKeys()).not.toContain('creditBlocks');
+    expect(fetchedKeys()).not.toContain('creditSummary');
+    expect(fetchedKeys()).not.toContain('creditDeductions');
     expect(fetchedKeys()).not.toContain('purchaseHistory');
 
     const dismiss = entry.container.querySelector(
@@ -423,7 +448,7 @@ describe('CreditsPage top-up return', () => {
       dismiss?.click();
     });
     await flush();
-    expect(latestRefetchInterval('creditBlocks')).toBe(false);
+    expect(latestRefetchInterval('creditSummary')).toBe(false);
     expect(latestRefetchInterval('purchaseHistory')).toBe(false);
   });
 
@@ -432,7 +457,8 @@ describe('CreditsPage top-up return', () => {
     mountCreditsPage('?topup-status=pending', createQueryClient(), buildHydratedState([], 120_000));
     await flush();
 
-    expect(fetchedKeys()).toContain('creditBlocks');
+    expect(fetchedKeys()).toContain('creditSummary');
+    expect(fetchedKeys()).toContain('creditDeductions');
     expect(fetchedKeys()).toContain('purchaseHistory');
   });
 
@@ -444,7 +470,8 @@ describe('CreditsPage top-up return', () => {
     });
     await flush();
 
-    expect(fetchedKeys()).toContain('creditBlocks');
+    expect(fetchedKeys()).toContain('creditSummary');
+    expect(fetchedKeys()).toContain('creditDeductions');
     expect(fetchedKeys()).toContain('purchaseHistory');
   });
 });
@@ -508,14 +535,8 @@ describe('CreditsPage', () => {
     const html = renderPage(
       { creditExpiryPolicy: 'one_year' },
       {
-        creditBlocks: {
-          data: {
-            creditBlocks: [],
-            deductions: [],
-            totalBalance_mUsd: 0,
-            isFirstPurchase: false,
-            autoTopUpEnabled: false,
-          },
+        creditDeductions: {
+          data: { deductions: [], hasMore: false, nextCursor: null },
         },
       }
     );
@@ -539,7 +560,7 @@ describe('CreditsPage', () => {
 
   it('renders loading skeletons for the page before data arrives', () => {
     const html = renderPage(undefined, {
-      creditBlocks: { data: undefined, isLoading: true },
+      creditSummary: { data: undefined, isLoading: true },
       purchaseHistory: { data: undefined, isLoading: true },
     });
 
@@ -589,14 +610,8 @@ describe('CreditsPage', () => {
     const html = renderPage(
       { creditExpiryPolicy: 'one_year' },
       {
-        creditBlocks: {
-          data: {
-            creditBlocks: [],
-            deductions: [],
-            totalBalance_mUsd: 0,
-            isFirstPurchase: false,
-            autoTopUpEnabled: false,
-          },
+        creditDeductions: {
+          data: { deductions: [], hasMore: false, nextCursor: null },
         },
         purchaseHistory: {
           data: {
@@ -632,14 +647,8 @@ describe('CreditsPage', () => {
     const html = renderPage(
       { creditExpiryPolicy: 'one_year' },
       {
-        creditBlocks: {
-          data: {
-            creditBlocks: [],
-            deductions: [],
-            totalBalance_mUsd: 0,
-            isFirstPurchase: false,
-            autoTopUpEnabled: false,
-          },
+        creditDeductions: {
+          data: { deductions: [], hasMore: false, nextCursor: null },
         },
         purchaseHistory: {
           data: undefined,
@@ -671,9 +680,50 @@ describe('CreditsPage', () => {
     expect(retryTerms).toContain('focus-visible:ring');
   });
 
+  it('shows the earliest positive expiring credit group as the next expiry', () => {
+    const html = renderPage(
+      { creditExpiryPolicy: 'one_year' },
+      {
+        creditSummary: {
+          data: {
+            totalBalance_mUsd: 12_000_000,
+            isFirstPurchase: false,
+            expiringCreditGroups: [
+              { expiry_date: '2027-03-01T00:00:00.000Z', balance_mUsd: 4_000_000 },
+              { expiry_date: '2026-12-01T00:00:00.000Z', balance_mUsd: 0 },
+              { expiry_date: '2027-01-15T12:00:00.000Z', balance_mUsd: 8_000_000 },
+            ],
+          },
+        },
+      }
+    );
+
+    expect(html).toContain('Jan 15, 2027');
+    expect(html).not.toContain('Dec 1, 2026');
+    expect(html).not.toContain('Mar 1, 2027');
+    expect(html).not.toContain('None scheduled');
+  });
+
+  it('passes the summary first-purchase flag to the purchase options', () => {
+    const html = renderPage(
+      { creditExpiryPolicy: 'one_year' },
+      {
+        creditSummary: {
+          data: {
+            totalBalance_mUsd: 0,
+            expiringCreditGroups: [],
+            isFirstPurchase: true,
+          },
+        },
+      }
+    );
+
+    expect(html).toContain('data-first-purchase="true"');
+  });
+
   it('renders a retryable error state with an alert and retry action', () => {
     const html = renderPage(undefined, {
-      creditBlocks: { data: undefined, error: new Error('Credits are unavailable') },
+      creditSummary: { data: undefined, error: new Error('Credits are unavailable') },
     });
 
     expect(html).toContain('role="alert"');
@@ -758,6 +808,68 @@ describe('CreditsPage', () => {
     expect(grantCard).toContain('Try again');
   });
 
+  it('renders a loading skeleton for credit deductions independently of other cards', () => {
+    const html = renderPage(
+      { creditExpiryPolicy: 'one_year' },
+      {
+        creditDeductions: {
+          data: undefined,
+          isLoading: true,
+        },
+      }
+    );
+
+    const cardStart = html.indexOf('Credit deductions and adjustments');
+    const card = html.slice(cardStart, html.indexOf('Credits are non-refundable', cardStart));
+    expect(card).toContain('data-slot="skeleton"');
+    expect(card).toContain('Date');
+    expect(card).not.toContain('No credit deductions or adjustments yet.');
+  });
+
+  it('renders a retryable credit deductions error with a retry action', () => {
+    const html = renderPage(
+      { creditExpiryPolicy: 'one_year' },
+      {
+        creditDeductions: {
+          data: undefined,
+          isError: true,
+          error: new Error('Deduction history unavailable'),
+        },
+      }
+    );
+
+    const cardStart = html.indexOf('Credit deductions and adjustments');
+    const card = html.slice(cardStart, html.indexOf('Credits are non-refundable', cardStart));
+    expect(card).toContain('role="alert"');
+    expect(card).toContain('Could not load credit deductions.');
+    expect(card).toContain('Try again');
+    expect(card).not.toContain('No credit deductions or adjustments yet.');
+  });
+
+  it('renders a non-retryable credit deductions error without a retry action', () => {
+    const { TRPCClientError } = require('@trpc/client') as {
+      TRPCClientError: new (message: string) => Error;
+    };
+    const forbidden = new TRPCClientError('Forbidden');
+    Object.defineProperty(forbidden, 'data', { value: { code: 'FORBIDDEN' } });
+    const html = renderPage(
+      { creditExpiryPolicy: 'one_year' },
+      {
+        creditDeductions: {
+          data: undefined,
+          isError: true,
+          error: forbidden,
+        },
+      }
+    );
+
+    const cardStart = html.indexOf('Credit deductions and adjustments');
+    const card = html.slice(cardStart, html.indexOf('Credits are non-refundable', cardStart));
+    expect(card).toContain('role="alert"');
+    expect(card).toContain('Could not load credit deductions.');
+    expect(card).not.toContain('Try again');
+  });
+
   it('renders a non-retryable credit grants error without a retry action', () => {
     const { TRPCClientError } = require('@trpc/client') as {
       TRPCClientError: new (message: string) => Error;
@@ -785,6 +897,75 @@ describe('CreditsPage', () => {
     expect(grantCard).not.toContain('Try again');
   });
 
+  it('pages deductions with Previous and Next cursor-stack controls', async () => {
+    mockUseRealQueries = true;
+    const nextCursor = { createdAt: '2026-09-15T00:00:00.000000Z', id: 'usage-1' };
+    const firstPageDeduction = {
+      id: 'usage-1',
+      date: '2026-09-15T00:00:00Z',
+      description: 'First page usage',
+      amount_mUsd: -1_000_000,
+      kind: 'deduction',
+      purchase: null,
+    };
+    const secondPageDeduction = {
+      id: 'usage-2',
+      date: '2026-09-14T00:00:00Z',
+      description: 'Second page usage',
+      amount_mUsd: -2_000_000,
+      kind: 'deduction',
+      purchase: null,
+    };
+    const state = buildHydratedState([
+      {
+        key: ['creditDeductions', {}],
+        data: {
+          deductions: [firstPageDeduction],
+          hasMore: true,
+          nextCursor,
+        },
+      },
+      {
+        key: ['creditDeductions', { cursor: nextCursor }],
+        data: {
+          deductions: [secondPageDeduction],
+          hasMore: false,
+          nextCursor: null,
+        },
+      },
+    ]);
+    const entry = mountCreditsPage('', createQueryClient(), state);
+    await flush();
+
+    const findButton = (label: string) =>
+      [...entry.container.querySelectorAll('button')].find(
+        button => button.textContent === label
+      ) as HTMLButtonElement | undefined;
+
+    expect(entry.container.textContent).toContain('First page usage');
+    expect(findButton('Previous')?.disabled).toBe(true);
+    expect(findButton('Next')?.disabled).toBe(false);
+
+    act(() => {
+      findButton('Next')?.click();
+    });
+    await flush();
+
+    expect(entry.container.textContent).toContain('Second page usage');
+    expect(entry.container.textContent).not.toContain('First page usage');
+    expect(findButton('Previous')?.disabled).toBe(false);
+    expect(findButton('Next')?.disabled).toBe(true);
+
+    act(() => {
+      findButton('Previous')?.click();
+    });
+    await flush();
+
+    expect(entry.container.textContent).toContain('First page usage');
+    expect(findButton('Previous')?.disabled).toBe(true);
+    expect(findButton('Next')?.disabled).toBe(false);
+  });
+
   it('renders a non-retryable unauthorized state without a retry action', () => {
     // The page checks instanceof TRPCClientError and error.data.code.
     const { TRPCClientError } = require('@trpc/client') as {
@@ -793,7 +974,7 @@ describe('CreditsPage', () => {
     const unauthorized = new TRPCClientError('Unauthorized');
     Object.defineProperty(unauthorized, 'data', { value: { code: 'UNAUTHORIZED' } });
     const html = renderPage(undefined, {
-      creditBlocks: { data: undefined, error: unauthorized },
+      creditSummary: { data: undefined, error: unauthorized },
     });
 
     expect(html).toContain('Redirecting to sign in...');

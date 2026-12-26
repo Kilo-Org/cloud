@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- one suite pins the plan's publish/dismiss decisions */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { makeCached } from '@/lib/active-sessions-live-sync.test-helpers';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
@@ -1011,5 +1011,82 @@ describe('reconcileNotifiedAfterApply', () => {
         result: { published: [], dismissed: [identifier] },
       })
     ).toEqual([]);
+  });
+});
+
+describe('notification locale catalog loading', () => {
+  afterEach(() => {
+    vi.doUnmock('@kilocode/notifications/i18n');
+    vi.resetModules();
+  });
+
+  it('defers loading the push catalogs until generic previews are published', async () => {
+    let evaluated = false;
+    vi.resetModules();
+    vi.doMock('@kilocode/notifications/i18n', () => {
+      evaluated = true;
+      return {
+        genericPushContentForPushData: vi.fn(() => ({
+          title: 'Generic title',
+          body: 'Generic body',
+        })),
+      };
+    });
+
+    const module = await import('./needs-input-notification');
+    expect(evaluated).toBe(false);
+
+    await module.dismissNeedsInputNotification('ses_1');
+    expect(evaluated).toBe(false);
+
+    await module.applyNeedsInputNotifications({
+      publish: [notifiedRow({ title: 'Fix the bug', previews: 'full' })],
+      dismiss: [],
+      updates: [],
+    });
+    expect(evaluated).toBe(false);
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.objectContaining({ title: 'Fix the bug', body: 'Agent needs input' }),
+      })
+    );
+
+    mocks.scheduleNotificationAsync.mockClear();
+    await module.applyNeedsInputNotifications({
+      publish: [notifiedRow({ title: 'Fix the bug', previews: 'generic' })],
+      dismiss: [],
+      updates: [],
+    });
+    expect(evaluated).toBe(true);
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.objectContaining({ title: 'Generic title', body: 'Generic body' }),
+      })
+    );
+  });
+
+  it('reports and swallows a failed push catalog load so the post is skipped', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/notifications/i18n', () => {
+      throw new Error('catalog missing');
+    });
+    const sink = await import('@/lib/telemetry/error-sink');
+    const events: TelemetryEvent[] = [];
+    sink.setTelemetrySink(event => {
+      events.push(event);
+    });
+    mocks.scheduleNotificationAsync.mockClear();
+
+    const module = await import('./needs-input-notification');
+    await expect(
+      module.applyNeedsInputNotifications({
+        publish: [notifiedRow({ title: 'Fix the bug', previews: 'generic' })],
+        dismiss: [],
+        updates: [],
+      })
+    ).resolves.toEqual({ published: [], dismissed: [] });
+    expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
+    expect(events).toHaveLength(1);
+    expect(events[0]?.tags?.['error.operation']).toBe('needs_input_publish');
   });
 });

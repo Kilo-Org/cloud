@@ -23,6 +23,7 @@ import { TRIAL_ENDED_BILLING_COPY_KEY, TRIAL_ENDED_COPY_KEY } from '@/lib/trial-
 import {
   mapSecuritySyncOperationError,
   SECURITY_AMBIGUOUS_MESSAGE,
+  SECURITY_LEDGER_PERSISTENCE_FAILED_MESSAGE,
   SECURITY_SERVICE_UNAVAILABLE_MESSAGE,
 } from '@/lib/security-agent-ledger';
 import { buildLocalizedMetrics, DashboardLoadingView, DashboardScreen } from './dashboard-screen';
@@ -1978,6 +1979,16 @@ describe('DashboardScreen dismiss failure card states', () => {
     expect(retryCards.cards).toHaveLength(1);
     expect(retryCards.cards[0]?.lastError).toBe('Security service is not configured');
     expect(retryCards.cards[0]?.retryable).toBe(false);
+  });
+
+  it.each([
+    ['marker with retryable false', SECURITY_LEDGER_PERSISTENCE_FAILED_MESSAGE, false],
+    ['legacy null retryable', 'Network error', null],
+  ] as const)('matches the sheet retry rule for a %s failure', (_label, lastError, retryable) => {
+    dismissFailures.failures = [{ findingId: 'f1', lastError, lastErrorKey: null, retryable }];
+    renderScreen();
+
+    expect(retryCards.cards[0]?.retryable).toBe(true);
   });
 
   it('drops the card after accept by clearing the failure', () => {

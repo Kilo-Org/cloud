@@ -3,17 +3,19 @@ export * from './terminal';
 export { default } from './ReactNativeSshModule';
 export { BACKGROUND_SESSION_COUNT_TOKEN } from './ReactNativeSsh.types';
 export type { GeneratedKey } from './ReactNativeSsh.types';
-export { SshError, isRetryableError } from './errors';
+export { SshError, isRetryableCode, isRetryableError } from './errors';
 export {
   addSshListener,
   answerHostKey,
   answerPrompts,
+  cancelIdleNotify,
   closeShell,
   configureBackgroundSessions,
   connect,
   connectVia,
   disconnect,
   exec,
+  isIdleNotifyArmed,
   notifyWhenIdle,
   openShell,
   parsePrivateKey,

@@ -2,7 +2,12 @@ import { describe, expect, test } from 'vitest';
 import {
   decodeConfigArchive,
   decodeSkillBundleArchive,
+  EXCLUDED_ARCHIVE_DIRECTORIES,
+  EXCLUDED_ARCHIVE_METADATA_PATTERNS,
+  EXCLUDED_ARCHIVE_ROOT_FILES,
   ImportArchiveError,
+  isExcludedArchiveDirectoryName,
+  isExcludedArchiveMetadataName,
   resolveConfigRoot,
   resolveSkillBundleRoot,
   type ImportArchiveErrorCode,
@@ -120,11 +125,29 @@ describe('decodeConfigArchive', () => {
     expect(decoded.entries.map(entry => entry.path)).toEqual(['agent/reviewer.md']);
   });
 
+  test('shares canonical archive exclusion definitions across consumers', () => {
+    expect(EXCLUDED_ARCHIVE_DIRECTORIES).toEqual(['node_modules', '.git', '__MACOSX']);
+    expect(EXCLUDED_ARCHIVE_METADATA_PATTERNS).toEqual([
+      '.DS_Store',
+      '._*',
+      'Thumbs.db',
+      'desktop.ini',
+    ]);
+    expect(EXCLUDED_ARCHIVE_ROOT_FILES).toContain('package.json');
+    expect(EXCLUDED_ARCHIVE_ROOT_FILES).toContain('.bash-permission-migrated');
+    expect(isExcludedArchiveDirectoryName('NODE_MODULES')).toBe(true);
+    expect(isExcludedArchiveMetadataName('._SKILL.md')).toBe(true);
+    expect(isExcludedArchiveMetadataName('THUMBS.DB')).toBe(true);
+    expect(isExcludedArchiveDirectoryName('skills')).toBe(false);
+  });
+
   test('skips junk entries and directory members', () => {
     const decoded = decodeConfigArchive(
       buildZip({
         'agent/reviewer.md': 'Review.',
         '__MACOSX/agent/._reviewer.md': 'junk',
+        'node_modules/pkg/index.js': 'junk',
+        '.git/HEAD': 'junk',
         '.DS_Store': 'junk',
         'agent/': '',
       })

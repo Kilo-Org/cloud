@@ -19,6 +19,7 @@ import { unregisterActivityTokensAndTombstone } from '@/lib/auth/logout-cleanup'
 import { writePrivacySnapshotAndEnd } from '@/lib/glanceable/cleanup';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { type OrgListEntry } from '@/lib/hooks/use-organization-queries';
+import { resolveDefaultOrganizationId } from '@/lib/organization-default';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { i18n } from '@/i18n';
 import {
@@ -168,7 +169,6 @@ export function OrganizationProvider({ children }: { readonly children: ReactNod
   // not bump it: a token rotation re-runs `restore` for the same account, and
   // that must not cancel the save of a selection the user just made.
   const saveGeneration = useRef(0);
-  const activeId = useRef<string | null>(null);
   // Set while the provider switches away from a membership the fetched list no
   // longer contains. The recovery effect owns the switch; the toast copy names
   // the target context, so the target is carried beside the flag.
@@ -204,7 +204,6 @@ export function OrganizationProvider({ children }: { readonly children: ReactNod
       const stored = await readOrganizationSelection();
       if (generation.current === operation && isCurrentAuthEpoch(epoch)) {
         if (stored.kind === 'organization') {
-          activeId.current = stored.organizationId;
           // The list has not confirmed this membership yet, so it publishes as
           // `restored`: the consumers keep it pending instead of loading it.
           setState({
@@ -214,7 +213,6 @@ export function OrganizationProvider({ children }: { readonly children: ReactNod
             error: null,
           });
         } else if (stored.kind === 'personal') {
-          activeId.current = null;
           setState({
             token,
             selection: { status: 'personal-chosen' },
@@ -283,7 +281,6 @@ export function OrganizationProvider({ children }: { readonly children: ReactNod
       return;
     }
     if (organizationsError) {
-      activeId.current = null;
       setState({
         token,
         selection: { status: 'personal-defaulted' },
@@ -292,8 +289,9 @@ export function OrganizationProvider({ children }: { readonly children: ReactNod
       });
       return;
     }
-    const defaultId = organizations?.[0]?.organizationId ?? null;
-    activeId.current = defaultId;
+    const defaultId = resolveDefaultOrganizationId(
+      (organizations ?? []).map(entry => entry.organizationId)
+    );
     setState({
       token,
       selection: defaultId
@@ -410,7 +408,10 @@ export function OrganizationProvider({ children }: { readonly children: ReactNod
       selectionListSeen.current = snapshot;
       return;
     }
-    recoveringRef.current = snapshot[0]?.organizationId ?? null;
+    recoveringRef.current = resolveDefaultOrganizationId(
+      snapshot.map(entry => entry.organizationId),
+      organizationId
+    );
   }, [
     state.selection,
     state.error,
@@ -430,7 +431,6 @@ export function OrganizationProvider({ children }: { readonly children: ReactNod
       // A signed-out account owns no stored selection: a save still in flight
       // must not write the pair after the sign-out cleanup deleted it.
       saveGeneration.current += 1;
-      activeId.current = null;
       recoveringRef.current = undefined;
       selectionListSeen.current = undefined;
       confirmationAsked.current = null;
@@ -506,7 +506,6 @@ export function OrganizationProvider({ children }: { readonly children: ReactNod
       // Same-account switch: never revokes the device session or unregisters
       // the Expo push token (logout-only).
       void unregisterActivityTokensAndTombstone();
-      activeId.current = id;
       setState(current => ({
         token,
         selection:
@@ -586,7 +585,7 @@ export function OrganizationProvider({ children }: { readonly children: ReactNod
     if (state.error === 'restore') {
       void retryRestore();
     } else if (state.error === 'save') {
-      void persist(activeId.current);
+      void persist(publishedOrganizationId(state.selection));
     }
   }, [state.selection, state.error, retryRestore, persist, refetchOrganizations]);
 

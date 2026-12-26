@@ -29,7 +29,7 @@ import { getSurfaceExtras, type GlanceableActionFeedback } from '@/lib/glanceabl
 import { glanceableTranslate } from '@/lib/glanceable/translate';
 
 import { renderActiveAgentsWidget, WIDGET_NAME } from './active-agents-widget';
-import { formatGlanceableAgo, formatGlanceableClock, isWidgetRtl } from './count-format';
+import { formatGlanceableClock, isWidgetRtl } from './count-format';
 import {
   getLastWrittenWidgetSnapshot,
   getStoredWidgetSnapshot,
@@ -114,7 +114,6 @@ function buildPropsForSnapshot(snapshot: GlanceableAgentsSnapshot) {
       snapshot,
       translate,
       formatGlanceableCount,
-      formatGlanceableAgo,
       formatGlanceableClock,
       homeData
     ),

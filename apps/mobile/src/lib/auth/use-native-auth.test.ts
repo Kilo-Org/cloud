@@ -12,15 +12,7 @@ import { type EmailCodeVerifyResult } from '@/lib/auth/use-native-auth';
 import { type MobileUtsSession } from '@/lib/auth/uts-session';
 import { type UtsNativeChallengeResponse } from '@kilocode/uts-contracts';
 
-import {
-  buildChallengeEntry,
-  type ChallengeEntry,
-  parseEmailCodeResponse,
-  parseTokenPair,
-  parseTokenResponse,
-  type PendingLinkOffer,
-  selectChallengeId,
-} from '@/lib/auth/native-auth-contract';
+import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
 
 // The hook's sign-in call is the observable end of every provider path.
 const authMock = vi.hoisted(() => ({ signInWithUts: vi.fn(), signInWithUtsSession: vi.fn() }));
@@ -165,76 +157,6 @@ describe('Google sign-in configuration', () => {
   });
 });
 
-// ── Contract utility tests ───────────────────────────────────────────────
-
-describe('native-auth-contract (used by use-native-auth)', () => {
-  describe('parseEmailCodeResponse', () => {
-    it('accepts a response without challengeId (backward-compatible with older servers)', () => {
-      const result = parseEmailCodeResponse({ success: true });
-      expect(result).toEqual({ success: true, challengeId: undefined });
-    });
-
-    it('accepts a response with a valid challengeId', () => {
-      const result = parseEmailCodeResponse({
-        success: true,
-        challengeId: 'abcd1234-5678-4def-8123-456789abcdef',
-      });
-      expect(result).toEqual({
-        success: true,
-        challengeId: 'abcd1234-5678-4def-8123-456789abcdef',
-      });
-    });
-
-    it('rejects an invalid challengeId format', () => {
-      expect(parseEmailCodeResponse({ success: true, challengeId: 'not-a-uuid' })).toBeNull();
-    });
-
-    it('rejects a non-success response', () => {
-      expect(parseEmailCodeResponse({ success: false })).toBeNull();
-    });
-
-    it('rejects null/undefined', () => {
-      expect(parseEmailCodeResponse(null)).toBeNull();
-      expect(parseEmailCodeResponse(undefined)).toBeNull();
-    });
-  });
-
-  describe('parseTokenResponse', () => {
-    it('parses a valid token', () => {
-      expect(parseTokenResponse({ token: 'jwt-token' })).toEqual({ token: 'jwt-token' });
-    });
-
-    it('rejects missing token', () => {
-      expect(parseTokenResponse({})).toBeNull();
-    });
-
-    it('rejects null', () => {
-      expect(parseTokenResponse(null)).toBeNull();
-    });
-  });
-
-  describe('parseTokenPair', () => {
-    it('parses a full token pair with refresh (Apple/Google/Email after supportsRefresh:true)', () => {
-      const result = parseTokenPair({ token: 'at', refreshToken: 'rt', expiresIn: 3600 });
-      expect(result).toEqual({ token: 'at', refreshToken: 'rt', expiresIn: 3600 });
-    });
-
-    it('parses a token-only response (legacy server without refresh)', () => {
-      const result = parseTokenPair({ token: 'at' });
-      expect(result).toEqual({ token: 'at' });
-    });
-
-    it('returns null when token is missing', () => {
-      expect(parseTokenPair({ refreshToken: 'rt' })).toBeNull();
-    });
-
-    it('returns null for non-objects', () => {
-      expect(parseTokenPair(null)).toBeNull();
-      expect(parseTokenPair(undefined)).toBeNull();
-    });
-  });
-});
-
 // ── Production error mapping ────────────────────────────────────────────
 
 describe('use-native-auth error mapping', () => {
@@ -329,41 +251,6 @@ describe('resolveAdmission', () => {
 
     await expect(resolveAdmission()).rejects.toThrow('admission_challenge_failed');
     expect(toast.error).toHaveBeenCalledWith(retryableAdmissionError());
-  });
-});
-
-// ── Challenge binding ───────────────────────────────────────────────────
-
-describe('challenge binding', () => {
-  const email = 'user@example.com';
-  const challengeId = 'c0000000-0000-4000-8000-000000000001';
-
-  describe('buildChallengeEntry', () => {
-    it('stores the challenge for the email after OTP success', () => {
-      const entry = buildChallengeEntry({ success: true, challengeId }, email);
-      expect(entry).toEqual({ email, challengeId });
-    });
-
-    it('returns null when the server returns no challengeId', () => {
-      const entry = buildChallengeEntry({ success: true, challengeId: undefined }, email);
-      expect(entry).toBeNull();
-    });
-  });
-
-  describe('selectChallengeId', () => {
-    const entry: ChallengeEntry = { email, challengeId };
-
-    it('returns the challengeId when the email matches', () => {
-      expect(selectChallengeId(entry, email)).toBe(challengeId);
-    });
-
-    it('returns undefined when the email changed', () => {
-      expect(selectChallengeId(entry, 'other@example.com')).toBeUndefined();
-    });
-
-    it('returns undefined when the entry is null (no server challenge)', () => {
-      expect(selectChallengeId(null, email)).toBeUndefined();
-    });
   });
 });
 

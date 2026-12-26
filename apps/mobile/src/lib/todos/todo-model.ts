@@ -1,12 +1,20 @@
 import { glanceableStatusKind } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import {
+  TODO_LIST_EMOJI_MAX_LENGTH,
+  TODO_LIST_NAME_MAX_LENGTH,
+  TODO_NOTES_MAX_LENGTH,
+  TODO_TITLE_MAX_LENGTH,
+} from '@kilocode/app-shared/utils';
 
 import { projectOptionKey } from '@/components/agents/session-list-helpers';
 import { parseGitHubPrUrl } from '@/lib/github-pr-url';
 
-export const TODO_TITLE_MAX_LENGTH = 500;
-export const TODO_NOTES_MAX_LENGTH = 10_000;
-export const TODO_LIST_NAME_MAX_LENGTH = 100;
-export const TODO_LIST_EMOJI_MAX_LENGTH = 16;
+export {
+  TODO_LIST_EMOJI_MAX_LENGTH,
+  TODO_LIST_NAME_MAX_LENGTH,
+  TODO_NOTES_MAX_LENGTH,
+  TODO_TITLE_MAX_LENGTH,
+};
 
 type StatusSession = { status: string | null; prUrl: string | null };
 

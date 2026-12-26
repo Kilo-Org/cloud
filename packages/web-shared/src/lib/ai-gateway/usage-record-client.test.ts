@@ -212,6 +212,15 @@ describe('recordUsageInPrimaryRegion', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
+  test('never retries a DOMException timeout', async () => {
+    mockFetch.mockRejectedValue(new DOMException('The operation timed out', 'TimeoutError'));
+
+    const outcome = await recordUsageInPrimaryRegion(payload);
+
+    expect(outcome).toEqual({ kind: 'unavailable', reason: 'TimeoutError' });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
   test('keeps the attempt timeout above the observed p95 and below maxDuration', () => {
     expect(ATTEMPT_TIMEOUT_MS).toBeGreaterThan(50_000);
     expect(ATTEMPT_TIMEOUT_MS).toBeLessThan(150_000);

@@ -454,9 +454,15 @@ export function ServiceAccountCredentialsPanel({
 
   async function copyMintedToken() {
     if (!mintedToken) return;
-    await navigator.clipboard.writeText(mintedToken);
-    setCopiedToken(true);
-    setTimeout(() => setCopiedToken(false), 2000);
+    try {
+      await navigator.clipboard.writeText(mintedToken);
+      setKeysError(null);
+      setCopiedToken(true);
+      setTimeout(() => setCopiedToken(false), 2000);
+    } catch {
+      setCopiedToken(false);
+      setKeysError('Failed to copy API key to clipboard.');
+    }
   }
 
   return (
@@ -575,6 +581,7 @@ export function ServiceAccountCredentialsPanel({
                     type="button"
                     size="sm"
                     variant="ghost"
+                    aria-label="Revoke bot key"
                     onClick={() => void handleRevokeKey(k.id)}
                   >
                     <Trash2 className="h-3.5 w-3.5 text-destructive" />
@@ -730,6 +737,7 @@ export function ServiceAccountCredentialsPanel({
                     size="sm"
                     variant="ghost"
                     className="px-2"
+                    aria-label="Remove extra claim"
                     onClick={() => setExtraClaimRows(rows => rows.filter((_, i) => i !== idx))}
                   >
                     <Trash2 className="h-3.5 w-3.5 text-muted-foreground" />
@@ -772,6 +780,7 @@ export function ServiceAccountCredentialsPanel({
                     type="button"
                     size="sm"
                     variant="ghost"
+                    aria-label="Revoke OIDC trust policy"
                     onClick={() => void handleRevokePolicy(p.id)}
                   >
                     <Trash2 className="h-3.5 w-3.5 text-destructive" />

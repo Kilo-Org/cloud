@@ -714,6 +714,26 @@ describe('mcp-catalog catalog', () => {
       });
     });
 
+    it('publishes the optional profileId filter for agentProfiles.listRepoBindings', () => {
+      const catalog = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8')) as Record<
+        string,
+        | {
+            inputSchema?: { properties?: Record<string, unknown>; required?: string[] };
+            tags?: string[];
+            searchBlob?: string;
+          }
+        | undefined
+      >;
+      const row = catalog['agentProfiles.listRepoBindings'];
+      expect(row?.inputSchema?.properties?.['profileId']).toMatchObject({
+        type: 'string',
+        format: 'uuid',
+      });
+      expect(row?.inputSchema?.required ?? []).not.toContain('profileId');
+      expect(row?.tags).toContain('profileid');
+      expect(row?.searchBlob).toContain('profileId');
+    });
+
     it('publishes the bounded excludePushTypes notification-history contract', () => {
       const catalog = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8')) as Record<
         string,

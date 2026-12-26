@@ -1,4 +1,6 @@
 /* eslint-disable max-lines -- one suite owns every member the account boundary clears */
+// eslint-disable-next-line import/no-nodejs-modules -- vitest-only graph guard, runs in node, never bundled into the app
+import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const nativeSearchMock = vi.hoisted(() => ({
@@ -38,6 +40,10 @@ const shareMock = vi.hoisted(() => ({
 
 const mergeOperationKeyMock = vi.hoisted(() => ({
   clearMergeOperationKeys: vi.fn(),
+}));
+
+const startAgentRuntimeMock = vi.hoisted(() => ({
+  rotateKey: vi.fn(),
 }));
 
 const sshNativeMock = vi.hoisted(() => ({
@@ -125,6 +131,11 @@ vi.mock('@/lib/form-draft', () => formDraftMock);
 // `lib/operation-key-store.test.ts`.
 vi.mock('@/lib/pr-review/merge/pr-merge-operation-key', () => mergeOperationKeyMock);
 
+// The headless start-agent runtime's native module graph is loaded lazily on
+// the action path; its operation key lives in a dependency-light module the
+// boundary imports directly.
+vi.mock('@/lib/app-actions/start-agent-operation-key', () => startAgentRuntimeMock);
+
 /* eslint-disable import/first */
 // vi.mock is hoisted by Vitest before the real import resolves.
 import {
@@ -153,8 +164,6 @@ import { setCreatedKeyId, takeCreatedKeyId } from '@/lib/ssh/created-key';
 import { livePreviewUris } from '@/lib/ssh/files/cache-cleanup';
 import {
   clearAllTransfers,
-  calls,
-  jobs,
   publishTransfers,
   transfers,
   transfersSnapshot,
@@ -553,7 +562,7 @@ describe('clearSessionScopedState', () => {
       selectedText: 'const privateToken = "acct-a";',
     });
     setMergePartialSuccess(
-      { owner: 'acme', repo: 'private', number: 1 },
+      { platform: 'github', owner: 'acme', repo: 'private', number: 1 },
       { reason: 'branch delete failed' }
     );
 
@@ -564,7 +573,14 @@ describe('clearSessionScopedState', () => {
     expect(prLinkDraft.text).toBe('');
     expect(getSelectedBranchOverride(repository)).toBeNull();
     expect(prDiffSelectionSlot.get('acme/private#1')).toBeUndefined();
-    expect(consumeMergePartialSuccess({ owner: 'acme', repo: 'private', number: 1 })).toBeNull();
+    expect(
+      consumeMergePartialSuccess({
+        platform: 'github',
+        owner: 'acme',
+        repo: 'private',
+        number: 1,
+      })
+    ).toBeNull();
   });
 
   it('drops cached accepted UGC Terms status at the account boundary', () => {
@@ -675,14 +691,13 @@ describe('clearSessionScopedState', () => {
   });
 
   it('drops the open preview, the typed PR link and the merge results', () => {
-    const ref = { owner: 'octocat', repo: 'hello', number: 1 };
+    const ref = { platform: 'github', owner: 'octocat', repo: 'hello', number: 1 } as const;
     openSessionPreviewStore({
       sessionId: 'ses_1',
       title: 'Private title',
       initialRenameValue: '',
       live: false,
-      statusKind: null,
-      needsInput: false,
+      status: null,
       totalCostMicrodollars: null,
       onOpen: () => undefined,
     });
@@ -1200,25 +1215,33 @@ describe('clearSessionScopedState', () => {
     expect(mergeOperationKeyMock.clearMergeOperationKeys).toHaveBeenCalled();
   });
 
+  it('rotates the headless start-agent operation key, so no start replays across accounts', () => {
+    void clearSessionScopedState();
+
+    expect(startAgentRuntimeMock.rotateKey).toHaveBeenCalledTimes(1);
+  });
+
+  it('imports the headless key without loading the native start-agent runtime at startup', () => {
+    const source = readFileSync(new URL('session-scoped-state.ts', import.meta.url), 'utf8');
+
+    expect(source).not.toMatch(/from '@\/lib\/app-actions\/start-agent-runtime'/);
+  });
+
   it('clears failed SFTP transfer retry metadata synchronously at sign-out', async () => {
     transfers.set('transfer-failed', {
-      id: 'transfer-failed',
-      sessionId: 'ssh-app-1',
-      kind: 'upload',
-      name: 'file',
-      remotePath: '/tmp/file',
-      bytes: 0,
-      total: null,
-      status: 'failed',
-      code: null,
-    });
-    calls.set('transfer-failed', {
-      sessionId: 'ssh-app-1',
-      kind: 'upload',
-      name: 'file',
-      remotePath: '/tmp/file',
-      sftpId: 'sftp-old',
-      localUri: 'file://upload',
+      transfer: {
+        id: 'transfer-failed',
+        sessionId: 'ssh-app-1',
+        kind: 'upload',
+        name: 'file',
+        remotePath: '/tmp/file',
+        bytes: 0,
+        total: null,
+        status: 'failed',
+        code: null,
+      },
+      target: { sftpId: 'sftp-old', localUri: 'file://upload' },
+      controller: null,
     });
     publishTransfers();
 
@@ -1310,17 +1333,20 @@ describe('clearSessionScopedState', () => {
       await recordSshSessionOwner('user-a');
       expect(secureStoreMock.items.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
       transfers.set('transfer-1', {
-        id: 'transfer-1',
-        sessionId: entry.id,
-        kind: 'upload',
-        name: 'file',
-        remotePath: '/tmp/file',
-        bytes: 0,
-        total: null,
-        status: 'active',
-        code: null,
+        transfer: {
+          id: 'transfer-1',
+          sessionId: entry.id,
+          kind: 'upload',
+          name: 'file',
+          remotePath: '/tmp/file',
+          bytes: 0,
+          total: null,
+          status: 'active',
+          code: null,
+        },
+        target: { sftpId: 'sftp-active', localUri: 'file://upload' },
+        controller: transferAbort,
       });
-      jobs.set('transfer-1', { controller: transferAbort });
       publishTransfers();
       fakeFs.state.cacheDirs.add('file:///cache/ssh-files');
       fakeFs.state.cacheDirs.add('file:///cache/ssh-file-previews');

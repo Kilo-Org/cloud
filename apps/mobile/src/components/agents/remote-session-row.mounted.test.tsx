@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Haptics from 'expo-haptics';
 
 import { RemoteSessionRow } from './remote-session-row';
+import { requestA11yFocus } from '@/lib/a11y/announce';
 import { prefetchSessionTranscript } from '@/lib/agent-session-cache';
 import {
   closeSessionPreviewStore,
@@ -39,6 +40,9 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock('@/lib/organization-context', () => ({
   useOrganization: () => ({ organizationId: state.organizationId, isLoaded: true }),
+}));
+vi.mock('@/lib/a11y/announce', () => ({
+  requestA11yFocus: vi.fn(),
 }));
 vi.mock('@/lib/agent-session-cache', () => ({
   prefetchSessionTranscript: vi.fn(),
@@ -165,6 +169,7 @@ beforeEach(() => {
   state.renameSession.mockReset();
   vi.mocked(Haptics.impactAsync).mockClear();
   vi.mocked(prefetchSessionTranscript).mockClear();
+  vi.mocked(requestA11yFocus).mockClear();
   closeSessionPreviewStore();
   releaseSessionPreviewStore();
   client = createKiloAppQueryClient();
@@ -233,14 +238,14 @@ describe('row exit refresh caller', () => {
     }
   );
 
-  it('does not launch another refresh after a handled owner failure', async () => {
+  it('falls back to its exact query after a handled owner failure', async () => {
     attach();
     state.request.mockRejectedValue(new Error('offline'));
     await render();
     await exit();
     expect(client.getQueryData(QUERY_KEY)).toEqual(cached);
     expect(owner?.getPendingReasons()).toContain('manual');
-    expect(state.request.mock.calls).toHaveLength(1);
+    expect(state.request.mock.calls).toHaveLength(2);
   });
 
   it.each(['context', 'account', 'sign-out', 'reattach', 'unmount'] as const)(
@@ -355,9 +360,10 @@ describe('RemoteSessionRow long-press preview', () => {
       title: 'test',
       initialRenameValue: 'test',
       live: true,
-      statusKind: 'running',
-      needsInput: false,
+      status: 'running',
     });
+    expect(snapshot.target).not.toHaveProperty('statusKind');
+    expect(snapshot.target).not.toHaveProperty('needsInput');
     expect(snapshot.target?.onDelete).toBeUndefined();
     expect(snapshot.target?.onExit).toEqual(expect.any(Function));
     expect(Haptics.impactAsync).not.toHaveBeenCalled();
@@ -428,5 +434,22 @@ describe('RemoteSessionRow long-press preview', () => {
     });
     expect(getSessionPreviewSnapshot().target?.sessionId).toBe('a1');
     expect(Haptics.impactAsync).not.toHaveBeenCalled();
+  });
+
+  it('supplies a focus restore callback targeting the row Pressable', async () => {
+    await render();
+    act(() => {
+      pressableProps().onLongPress?.();
+    });
+    const restoreFocus = getSessionPreviewSnapshot().target?.restoreFocus;
+    expect(restoreFocus).toBeTypeOf('function');
+
+    act(() => {
+      restoreFocus?.();
+    });
+
+    expect(requestA11yFocus).toHaveBeenCalledTimes(1);
+    const focusRef = vi.mocked(requestA11yFocus).mock.calls[0]?.[0];
+    expect(focusRef?.current).not.toBeNull();
   });
 });

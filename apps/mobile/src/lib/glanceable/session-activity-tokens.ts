@@ -1,3 +1,5 @@
+import { Platform } from 'react-native';
+
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
@@ -237,7 +239,9 @@ export async function collectSessionScopeTokens(): Promise<void> {
   }
   let instances: GlanceableActivity[] = [];
   try {
-    instances = getSessionLiveActivity().getInstances(true);
+    if (Platform.OS === 'ios') {
+      instances = getSessionLiveActivity().getInstances(true);
+    }
   } catch {
     // The recorded tokens still cover every card this process observed.
   }

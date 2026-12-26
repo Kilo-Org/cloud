@@ -14,6 +14,8 @@ import {
   briefingMaxDurationSecondsSchema,
   briefingPreferencesSchema,
   briefingReportSchema,
+  briefingTimezoneSchema,
+  briefingWallClockSchema,
   DEFAULT_BRIEFING_SCHEDULE,
   type BriefingContext,
 } from '@kilocode/app-shared/agent-briefing';
@@ -49,22 +51,10 @@ import { nextBriefingTime } from '@/lib/agent-briefing/schedule';
 import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
+  signedOrganizationIdFromContext,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 
-const timezoneSchema = z
-  .string()
-  .min(1)
-  .max(100)
-  .refine(value => {
-    try {
-      new Intl.DateTimeFormat('en', { timeZone: value }).format();
-      return true;
-    } catch {
-      return false;
-    }
-  }, 'Invalid timezone');
-const timeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 const reportInput = z.object({ reportId: z.uuid() });
 const safeguardInput = {
   model: z.string().min(1).max(200).optional(),
@@ -119,7 +109,7 @@ async function authorizeBriefingMutation(ctx: TRPCContext, reportId: string): Pr
 /** The preferences tenant a credential may see, from its signed scope. */
 function briefingTenant(ctx: TRPCContext): BriefingTenantScope | undefined {
   if (ctx.utsPersonalScopeOnly === true) return { kind: 'personal' };
-  const signed = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+  const signed = signedOrganizationIdFromContext(ctx);
   return signed === undefined ? undefined : { kind: 'organization', organizationId: signed };
 }
 
@@ -130,7 +120,7 @@ function briefingSsoProof(ctx: TRPCContext): SsoProof {
     if (ctx.utsInteractiveSso === undefined) return NO_SSO_PROOF;
     return interactiveSsoProof({
       amr: ctx.utsInteractiveSso.amr,
-      tokenOrganizationId: ctx.signedOrganizationId,
+      tokenOrganizationId: signedOrganizationIdFromContext(ctx),
       workosOrganizationId: ctx.utsInteractiveSso.ssoOrganizationId,
     });
   }
@@ -183,7 +173,7 @@ export const agentBriefingRouter = createTRPCRouter({
     .input(
       z
         .object({
-          timezone: timezoneSchema.optional(),
+          timezone: briefingTimezoneSchema.optional(),
           language: z.string().min(1).max(35).optional(),
         })
         .optional()
@@ -196,11 +186,11 @@ export const agentBriefingRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingWrite })
     .input(
       z.object({
-        timezone: timezoneSchema.optional(),
+        timezone: briefingTimezoneSchema.optional(),
         language: z.string().min(1).max(35).optional(),
-        nightStart: timeSchema.optional(),
-        morningStart: timeSchema.optional(),
-        morningEnd: timeSchema.optional(),
+        nightStart: briefingWallClockSchema.optional(),
+        morningStart: briefingWallClockSchema.optional(),
+        morningEnd: briefingWallClockSchema.optional(),
         notificationsEnabled: z.boolean().optional(),
       })
     )
@@ -220,7 +210,7 @@ export const agentBriefingRouter = createTRPCRouter({
       z.object({
         organizationId: z.uuid().optional(),
         enabled: z.boolean(),
-        timezone: timezoneSchema.optional(),
+        timezone: briefingTimezoneSchema.optional(),
         language: z.string().min(1).max(35).optional(),
         ...safeguardInput,
         estimateToken: z.string().optional(),
@@ -403,7 +393,7 @@ export const agentBriefingRouter = createTRPCRouter({
           organizationId: undefined,
         });
       }
-      const signedOrganizationId = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+      const signedOrganizationId = signedOrganizationIdFromContext(ctx);
       if (signedOrganizationId !== undefined) {
         if (scope === 'personal') {
           throw new TRPCError({

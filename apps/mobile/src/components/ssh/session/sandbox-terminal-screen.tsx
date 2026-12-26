@@ -1,10 +1,14 @@
 import { type TerminalViewHandle } from '../../../../modules/kilo-ssh/src';
 import { useRouter } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 
+import {
+  namedSessionTitle,
+  useUserSessionTitlesRevision,
+} from '@/components/agents/session-detail-rename-state';
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { ScreenHeader } from '@/components/screen-header';
 import { SnippetsSheet } from '@/components/ssh/snippets/snippets-sheet';
@@ -17,12 +21,15 @@ import { Button } from '@/components/ui/button';
 import { DirectionalArrowLeft } from '@/components/ui/directional-icons';
 import { RefreshCw, Terminal, WifiOff } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
+import { CLOUD_AGENT_CONNECTION_ID } from '@/lib/active-sessions-live';
+import { useActiveSessions } from '@/lib/active-sessions-query';
 import { openExternalUrl } from '@/lib/external-link';
 import { useTerminalFontSize } from '@/lib/hooks/use-terminal-font-size';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { type TerminalFailureReason } from '@/lib/ssh/cloud-agent/terminal-connection';
 import { useSandboxTerminal } from '@/lib/ssh/cloud-agent/use-sandbox-terminal';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
+import { useOrganization } from '@/lib/organization-context';
 import { SSH_HOSTS_ROUTE, SSH_SNIPPETS_ROUTE } from '@/lib/ssh/routes';
 import { type SshSnippet } from '@/lib/ssh/snippets';
 
@@ -46,11 +53,38 @@ export function SandboxTerminalScreen({
   sessionTitle,
 }: SandboxTerminalScreenProps) {
   const { t } = useTranslation();
+  const titlesRevision = useUserSessionTitlesRevision();
   const router = useRouter();
   const stackSafeRouter = useStackSafeReplace();
   const colors = useThemeColors();
   const { fontSize, setFontSize } = useTerminalFontSize();
-  const { sourceId, state, retry } = useSandboxTerminal({ cloudAgentSessionId, organizationId });
+  const { organizationId: selectedOrganizationId } = useOrganization();
+  // Match the selected context's cache, which is the scope the app-level live
+  // sync attaches to, so the header follows socket updates and floor polls. A
+  // route opened outside that context falls back to its route props below.
+  const activeSessions = useActiveSessions({ organizationId: selectedOrganizationId });
+  const liveSession = activeSessions.data?.sessions.find(
+    session =>
+      session.connectionId === CLOUD_AGENT_CONNECTION_ID &&
+      session.cloudAgentSessionId === cloudAgentSessionId
+  );
+  // A live row is authoritative for both scope and name. The route props stay
+  // accepted as fallbacks for deep links and sessions that have ended.
+  const effectiveOrganizationId = liveSession
+    ? (liveSession.organizationId ?? undefined)
+    : organizationId;
+  const title = useMemo(
+    () =>
+      liveSession
+        ? (namedSessionTitle(liveSession.title, liveSession.id) ?? t('ssh.sandboxes.unnamed'))
+        : (sessionTitle ?? t('ssh.sandboxes.unnamed')),
+    // eslint-disable-next-line react/exhaustive-deps -- the titles revision is a real input: `namedSessionTitle` reads the recorded-titles store, so the header must re-derive when it ticks.
+    [liveSession, sessionTitle, t, titlesRevision]
+  );
+  const { sourceId, state, retry } = useSandboxTerminal({
+    cloudAgentSessionId,
+    organizationId: effectiveOrganizationId,
+  });
   const terminalRef = useRef<TerminalViewHandle>(null);
   const [shellTitle, setShellTitle] = useState<string | null>(null);
   const [snippetsOpen, setSnippetsOpen] = useState(false);
@@ -94,7 +128,7 @@ export function SandboxTerminalScreen({
   return (
     <View className="flex-1 bg-background">
       <ScreenHeader
-        title={sessionTitle ?? t('ssh.sandbox.title')}
+        title={title}
         subtitle={shellTitle ?? t('ssh.sandbox.subtitle')}
         backFallback={SSH_HOSTS_ROUTE}
       />

@@ -25,13 +25,12 @@ import {
   APP_ACTION_IDS,
   APP_ACTION_SLUGS,
   type AppActionId,
-  type AppActionRequest,
   appActionUrl,
   parseAppActionUrl,
 } from '../../src/lib/app-actions/app-action-contract';
 import { SUPPORTED_LANGUAGES } from '../../src/i18n/languages';
 import { swiftToolchain, type SwiftToolchain } from '../../src/test/swift-toolchain';
-import { readSource } from './action-contract.test-helpers';
+import { readSource, REPRESENTATIVE, swiftBlock } from './action-contract.test-helpers';
 
 // The native module is not built on this host, so this suite reads the sources
 // it ships. Each check is a contract between two files that must not drift: the
@@ -75,25 +74,6 @@ const URL_ACTIONS = ['OpenNeedsInput', 'OpenSession', 'OpenPullRequest'] as cons
 /** The lines that hand a label to the App Intents metadata extractor. */
 const LABEL_LINE =
   /static var title: LocalizedStringResource|@Parameter\(title:|shortTitle:|String\(localized:/;
-
-/** The body of the braced block `declaration` opens in `source`, braces balanced. */
-function swiftBlock(source: string, declaration: string): string {
-  const start = source.indexOf(declaration);
-  expect(start, `${declaration} is not declared`).toBeGreaterThanOrEqual(0);
-  const open = source.indexOf('{', start);
-  let depth = 0;
-  for (let index = open; index < source.length; index += 1) {
-    if (source[index] === '{') {
-      depth += 1;
-    } else if (source[index] === '}') {
-      depth -= 1;
-      if (depth === 0) {
-        return source.slice(open, index + 1);
-      }
-    }
-  }
-  throw new Error(`${declaration} is never closed`);
-}
 
 /** The body of `struct <name>: … { … }` in the intents source. */
 function swiftStruct(name: string): string {
@@ -211,17 +191,6 @@ describe('the four App Intents', () => {
 
 describe('the Swift action URLs', () => {
   const literals = [...intents.matchAll(/kiloapp:\/\/\/actions\/[a-z-]+/g)].map(match => match[0]);
-
-  /** One request per action, used to compare the Swift slug against the grammar. */
-  const REPRESENTATIVE: Record<AppActionId, AppActionRequest> = {
-    StartAgent: { action: 'StartAgent', prompt: 'Summarize the open pull request' },
-    OpenNeedsInput: { action: 'OpenNeedsInput' },
-    OpenSession: { action: 'OpenSession', sessionId: 'session-under-test' },
-    OpenPullRequest: {
-      action: 'OpenPullRequest',
-      pullRequest: 'https://github.com/Kilo-Org/cloud/pull/1',
-    },
-  };
 
   function actionOf(literal: string): AppActionId {
     const slug = literal.slice(literal.lastIndexOf('/') + 1);
@@ -393,6 +362,7 @@ describe('the session entity catalog', () => {
   });
 
   it('declares the new intent without a new slug or a new provider entry', () => {
+    expect(intents).toContain('struct OpenNamedSessionIntent: AppIntent {');
     const intent = swiftStruct('OpenNamedSessionIntent');
     expect(intent).toContain('@Parameter(title: "Session")');
     expect(intent).toContain('var session: KiloSessionEntity');

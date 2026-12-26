@@ -264,19 +264,19 @@ async function apply(name: GlanceableFixtureName, ctx: GlanceablePublisherContex
     fixture.status === 'stale' || fixture.status === 'expired' ? homeSnapshot : snapshot;
   rememberHomeWidgetData({ snapshot: retained, details });
   const eligible = isEligibleGlanceableWork(snapshot);
-  setSurfaceExtras({
-    newestSessionTitle: newestSessionTitle(rows),
-    actionFeedback: fixture.actionFeedback ?? null,
-  });
   const selectedAsk = eligible ? selectWaitingAsk(rows, ctx, now) : null;
-  // The fixture row is drawn as the request it names, the state production
-  // reaches once its binding lands: a fixture session has no control-plane row
-  // to read one from.
+  // Record the ask before the surface extras: action feedback is keyed to the
+  // waiting ask identity, so it must bind to this fixture's ask, not the
+  // previous one.
   recordWaitingAsk(
     selectedAsk?.status === 'permission' && selectedAsk.isCloudAgent
       ? { ...selectedAsk, boundPermissionId: FIXTURE_PERMISSION_ID }
       : selectedAsk
   );
+  setSurfaceExtras({
+    newestSessionTitle: newestSessionTitle(rows),
+    actionFeedback: fixture.actionFeedback ?? null,
+  });
   // Before the frame: the aggregate card counts a followed row out.
   if (Platform.OS === 'ios' || Platform.OS === 'android') {
     await applySessionCardFixture({ fixture, rows, ctx, now });

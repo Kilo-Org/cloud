@@ -57,7 +57,7 @@ describe('useManageRepositoryAccess', () => {
       expect(onReturn).toHaveBeenCalledWith(true);
     });
     expect(requireHook(resultRef).pending).toBe(false);
-    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(mocks.announcingToastError).not.toHaveBeenCalled();
   });
 
   it('is busy while the launch is pending', async () => {
@@ -102,7 +102,7 @@ describe('useManageRepositoryAccess', () => {
         vi.advanceTimersByTime(20_000);
       });
       expect(requireHook(resultRef).pending).toBe(false);
-      expect(mocks.toastError).not.toHaveBeenCalled();
+      expect(mocks.announcingToastError).not.toHaveBeenCalled();
 
       // And it is genuinely usable again, not just painted that way.
       await act(async () => {
@@ -182,7 +182,7 @@ describe('useManageRepositoryAccess', () => {
     });
 
     await vi.waitFor(() => {
-      expect(mocks.toastError).toHaveBeenCalledWith('common.couldNotOpen');
+      expect(mocks.announcingToastError).toHaveBeenCalledWith('common.couldNotOpen');
     });
     // The caller still resyncs: the page may have been changed earlier. It is
     // told the page never opened, so a fix-in-place surface can keep it up.
@@ -203,7 +203,7 @@ describe('useManageRepositoryAccess', () => {
     });
 
     await vi.waitFor(() => {
-      expect(mocks.toastError).toHaveBeenCalledWith('common.couldNotOpen');
+      expect(mocks.announcingToastError).toHaveBeenCalledWith('common.couldNotOpen');
     });
   });
 
@@ -216,7 +216,9 @@ describe('useManageRepositoryAccess', () => {
     });
 
     await vi.waitFor(() => {
-      expect(mocks.toastError).toHaveBeenCalledWith('prReview.couldNotOpenGitHubAppSettings');
+      expect(mocks.announcingToastError).toHaveBeenCalledWith(
+        'prReview.couldNotOpenGitHubAppSettings'
+      );
     });
     expect(mocks.launch).not.toHaveBeenCalled();
     expect(requireHook(resultRef).pending).toBe(false);
@@ -253,7 +255,7 @@ describe('useManageRepositoryAccess', () => {
     });
     expect(mocks.handoffUrl).toHaveBeenCalledWith({ page: 'integration', platform: 'gitlab' });
     expect(mocks.launch).toHaveBeenCalledWith(HANDOFF_URL);
-    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(mocks.announcingToastError).not.toHaveBeenCalled();
   });
 
   it('reports a failed GitLab mint instead of leaving the tap unanswered', async () => {
@@ -266,7 +268,7 @@ describe('useManageRepositoryAccess', () => {
     });
 
     await vi.waitFor(() => {
-      expect(mocks.toastError).toHaveBeenCalledWith('common.couldNotOpen');
+      expect(mocks.announcingToastError).toHaveBeenCalledWith('common.couldNotOpen');
     });
     expect(onReturn).toHaveBeenCalledWith(false);
     expect(mocks.launch).not.toHaveBeenCalled();

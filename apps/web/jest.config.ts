@@ -6,6 +6,15 @@ import type { Config } from 'jest';
 const useBlacksmithTestSelection =
   process.env.BLACKSMITH_TEST_SELECTION === '1' ||
   (process.env.GITHUB_ACTIONS === 'true' && process.env.BLACKSMITH_TEST_SELECTION !== '0');
+const isDevLocalTestRun = process.argv.some(arg => arg.includes('/dev/local/'));
+// Only node:test files that use the subset emulated by the Jest node:test mock.
+const devLocalJestCompatibleTests = [
+  '<rootDir>/../../dev/local/env-sync/parse.test.ts',
+  '<rootDir>/../../dev/local/mobile-android-build.test.ts',
+  '<rootDir>/../../dev/local/mobile-env.test.ts',
+  '<rootDir>/../../dev/local/runner-compose-env.test.ts',
+  '<rootDir>/../../dev/local/tunnel-health.test.ts',
+];
 
 const config: Config = {
   testEnvironment: 'node',
@@ -58,6 +67,7 @@ const config: Config = {
     '<rootDir>/../../packages/db/src',
     '<rootDir>/../../tools/oxlint/credentialed-fetch/test',
     '<rootDir>/../../dev/seed/lib',
+    ...(isDevLocalTestRun ? ['<rootDir>/../../dev/local'] : []),
   ],
   testMatch: [
     '**/src/**/*.test.ts',
@@ -71,6 +81,7 @@ const config: Config = {
     '<rootDir>/../../packages/db/src/{schema,kiloclaw-commit-switch-qualification-repository,webhook-events-partitioning,device-session-realtime-outbox}.test.ts',
     '<rootDir>/../../tools/oxlint/credentialed-fetch/test/*.test.ts',
     '<rootDir>/../../dev/seed/lib/coding-plan-fingerprint.test.ts',
+    ...(isDevLocalTestRun ? devLocalJestCompatibleTests : []),
   ],
   testPathIgnorePatterns: [
     '<rootDir>/../../.kilocode/',
@@ -83,9 +94,10 @@ const config: Config = {
     '<rootDir>/../../packages/encryption/',
     '<rootDir>/../../packages/worker-utils/',
     // Script tests are DB-backed and run via `pnpm script`, not jest — except
-    // the mcp-catalog, script-outcome, script-entry-guard, managed-indexing smoke, stripe trust backfill,
-    // and fix-failed-top-ups tests, which only exercise pure library code.
-    '<rootDir>/src/scripts/(?!mcp-catalog/|lib/script-outcome\\.test\\.ts$|lib/script-entry-guard\\.test\\.ts$|managed-indexing/smoke\\.test\\.ts$|d2025-07-15_fix-failed-top-ups\\.test\\.ts$|d2026-12-02_backfill-organization-stripe-trust-metadata\\.test\\.ts$)',
+    // the mcp-catalog, script-outcome, script-entry-guard, managed-indexing smoke,
+    // stripe trust backfill, and fix-failed-top-ups tests, which only exercise pure library code,
+    // plus managed-indexing garbage-collect, a DB-backed test with a mocked Milvus client.
+    '<rootDir>/src/scripts/(?!mcp-catalog/|lib/script-outcome\\.test\\.ts$|lib/script-entry-guard\\.test\\.ts$|managed-indexing/smoke\\.test\\.ts$|managed-indexing/garbage-collect\\.test\\.ts$|d2025-07-15_fix-failed-top-ups\\.test\\.ts$|d2026-12-02_backfill-organization-stripe-trust-metadata\\.test\\.ts$)',
     '<rootDir>/../../.worktrees/',
   ],
   modulePathIgnorePatterns: ['<rootDir>/../../.worktrees/'],

@@ -4931,21 +4931,29 @@ async function loadLatestRoutingTable(
   router: AutoRouter
 ): Promise<LatestRoutingTableRecord | null> {
   const orm = drizzle(db);
-  const tableRow = await orm
-    .select()
+  const latestRunId = orm
+    .select({ run_id: routingTables.run_id })
     .from(routingTables)
     .where(eq(routingTables.router, router))
     .orderBy(desc(routingTables.published_at))
-    .limit(1)
-    .get();
-
+    .limit(1);
+  // One D1 batch instead of two sequential round trips: candidates derive the
+  // latest publication's run_id in the same router-scoped ordering.
+  const [tableRows, candidateRows] = await orm.batch([
+    orm
+      .select()
+      .from(routingTables)
+      .where(eq(routingTables.router, router))
+      .orderBy(desc(routingTables.published_at))
+      .limit(1),
+    orm
+      .select()
+      .from(routingTableCandidates)
+      .where(inArray(routingTableCandidates.run_id, latestRunId))
+      .orderBy(routingTableCandidates.route_key, routingTableCandidates.rank),
+  ]);
+  const tableRow = tableRows[0];
   if (!tableRow) return null;
-
-  const candidateRows = await orm
-    .select()
-    .from(routingTableCandidates)
-    .where(eq(routingTableCandidates.run_id, tableRow.run_id))
-    .orderBy(routingTableCandidates.route_key, routingTableCandidates.rank);
 
   const parsed = parseRoutingTable(tableRow, candidateRows);
   if (parsed === null) return null;

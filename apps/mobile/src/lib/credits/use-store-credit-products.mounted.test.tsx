@@ -6,6 +6,7 @@ import { act } from '@/test/renderer';
 import { createTestQueryClient, renderWithProviders, waitFor } from '@/test/render-with-providers';
 
 import { type StoreCreditProductListing } from './store-products';
+import { STORE_FAILURE_KEY, STORE_FAILURE_PLAY_KEY } from './store-products-loader';
 import { useStoreCreditProducts } from './use-store-credit-products';
 
 const mockedPlatform = vi.hoisted(() => ({ OS: 'ios' }));
@@ -159,6 +160,31 @@ describe('useStoreCreditProducts store-connection timeout', () => {
       unmount();
     }
   });
+});
+
+describe('useStoreCreditProducts store-unavailable copy', () => {
+  it.each([
+    ['ios', STORE_FAILURE_KEY],
+    ['android', STORE_FAILURE_PLAY_KEY],
+  ] as const)(
+    'uses the %s storefront failure copy when the store connection times out',
+    async (os, expectedKey) => {
+      mockedPlatform.OS = os;
+      vi.useFakeTimers();
+      fetchStoreProducts.mockImplementation(() => new Promise(() => undefined));
+      const { api, unmount } = await mountHook();
+      try {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(8000);
+        });
+        expect(api().storeUnavailable).toBe(true);
+        expect(api().errorMessageKey).toBe(expectedKey);
+      } finally {
+        vi.useRealTimers();
+        unmount();
+      }
+    }
+  );
 });
 
 describe('useStoreCreditProducts retry reconnect', () => {

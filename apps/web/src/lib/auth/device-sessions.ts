@@ -20,6 +20,7 @@ import {
   ssoClaimsLateral,
   userEmailDomain,
 } from '@kilocode/web-shared/lib/uts-bff/user-sso-authority';
+import type { RefreshRefusalCode } from '@kilocode/app-shared/auth';
 import * as z from 'zod';
 
 const REFRESH_TOKEN_BYTES = 32;
@@ -440,10 +441,7 @@ async function mintSessionCredentials(
  */
 export async function rotateRefreshToken(
   refreshToken: string
-): Promise<
-  | ({ ok: true } & SessionCredentialPair)
-  | { ok: false; error: 'INVALID_REFRESH_TOKEN' | 'SESSION_REVOKED' | 'USER_BLOCKED' }
-> {
+): Promise<({ ok: true } & SessionCredentialPair) | { ok: false; error: RefreshRefusalCode }> {
   const tokenHash = hashToken(refreshToken);
   const now = new Date().toISOString();
 

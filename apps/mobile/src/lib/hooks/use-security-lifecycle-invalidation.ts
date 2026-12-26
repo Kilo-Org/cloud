@@ -36,7 +36,7 @@ export function invalidateSecurityLifecycleScope(
 ): void {
   const { trpc, queryClient } = deps;
 
-  invalidateSecurityQueryScopes({ trpc, queryClient }, scope, [
+  void invalidateSecurityQueryScopes({ trpc, queryClient }, scope, [
     'findings',
     'findingDetails',
     'analysis',

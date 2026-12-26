@@ -14,6 +14,11 @@ import {
   MAX_AGENT_DESCRIPTION_LENGTH,
   RESERVED_AGENT_SLUGS,
 } from '@kilocode/app-shared/agent-profile';
+import {
+  agentPermissionActionSchema,
+  agentVisibilityModeSchema,
+  type AgentPermissionAction,
+} from '@kilocode/session-ingest-contracts';
 import { DependabotAlertState, SecuritySeverity } from '@kilocode/app-shared/security-agent';
 import {
   AUDIT_REGION_TAGS,
@@ -612,6 +617,8 @@ export const UserDeletionStepKey = {
   Posthog: 'posthog',
   Substack: 'substack',
   Iterable: 'iterable',
+  ApiRequestLogs: 'api_request_logs',
+  KfactoryData: 'kfactory_data',
   Anonymize: 'anonymize',
   PylonReply: 'pylon_reply',
   PylonFinalize: 'pylon_finalize',
@@ -2116,7 +2123,7 @@ export type OrganizationGroupModelAccessPolicy = {
     | { mode: 'selected'; model_allow_list: string[]; provider_allow_list: string[] };
 };
 
-type OrganizationPermissionAction = 'allow' | 'ask' | 'deny';
+type OrganizationPermissionAction = AgentPermissionAction;
 type OrganizationPermissionRule = { pattern: string; action: OrganizationPermissionAction };
 
 export type OrganizationGroupAgentPermissionsPolicy = {
@@ -2181,7 +2188,7 @@ export type EditGroupConfig = z.infer<typeof EditGroupConfigSchema>;
 // almost verbatim; no runtime migration is needed.
 
 /** Permission action — `null` is the CLI's "delete" sentinel. */
-const PermissionActionSchema = z.enum(['allow', 'ask', 'deny']);
+const PermissionActionSchema = agentPermissionActionSchema;
 const PermissionActionOrNullSchema = z.union([PermissionActionSchema, z.null()]);
 
 export const MAX_PERMISSION_TOOL_ENTRIES = 64;
@@ -2411,7 +2418,7 @@ export type PermissionAction = z.infer<typeof PermissionActionSchema>;
 export type PermissionRule = z.infer<typeof PermissionRuleSchema>;
 export type PermissionConfig = z.infer<typeof PermissionConfigSchema>;
 
-const AgentVisibilitySchema = z.enum(['subagent', 'primary', 'all']);
+const AgentVisibilitySchema = agentVisibilityModeSchema;
 
 /** Hex `#RRGGBB` or one of the CLI's theme literals. */
 const AgentColorSchema = z.union([
@@ -2630,7 +2637,9 @@ export type GcpKmsCredentialEnvelope = {
  */
 export type ByocCredentialEnvelope = KeyedEncryptedEnvelope | GcpKmsCredentialEnvelope;
 
-export type ByocSetupStatus = 'pending' | 'building' | 'ready' | 'failed';
+export const BYOC_SETUP_STATUSES = ['pending', 'building', 'ready', 'failed'] as const;
+export type ByocSetupStatus = (typeof BYOC_SETUP_STATUSES)[number];
+export const ByocSetupStatusSchema = z.enum(BYOC_SETUP_STATUSES);
 export type ByocUpgradeStatus = 'pending' | 'building' | 'failed';
 
 // --- AuthProviderId ---

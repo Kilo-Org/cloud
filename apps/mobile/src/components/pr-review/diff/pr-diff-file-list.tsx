@@ -25,7 +25,7 @@
 // makes cold match warm.
 
 import { FlashList, type FlashListRef } from '@shopify/flash-list';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { RefreshControl } from '@/components/ui/refresh-control';
@@ -40,7 +40,11 @@ import { PrDiffFileListState } from '@/components/pr-review/diff/pr-diff-file-li
 import { PrDiffFileListLoading } from '@/components/pr-review/diff/pr-diff-file-list-loading';
 import { PrDiffFloatingActions } from '@/components/pr-review/diff/pr-diff-floating-actions';
 import { usePrDiffStateCopy } from '@/components/pr-review/diff/pr-diff-state-copy';
-import { providerPrRefKey, useProviderPrScope } from '@/lib/pr-review/provider-pr-ref';
+import {
+  isProviderRecoveryPlatform,
+  providerPrRefKey,
+  useProviderPrScope,
+} from '@/lib/pr-review/provider-pr-ref';
 import { useDiffRenderItem } from '@/components/pr-review/diff/pr-diff-file-list-render';
 import { useDiffSelection } from '@/components/pr-review/diff/use-diff-selection';
 import { EmptyFilesView } from '@/components/pr-review/diff/pr-diff-rows';
@@ -54,8 +58,8 @@ import {
 } from '@/lib/pr-review/diff/pr-review-file-list-state';
 import { usePrDiffListScroll } from '@/lib/pr-review/diff/use-pr-diff-list-scroll';
 import { usePrDiffListContentPadding } from '@/lib/pr-review/diff/use-pr-diff-list-content-padding';
+import { isPrReviewFileListTruncated } from '@/lib/pr-review/diff/pr-review-truncation';
 import { usePrDiffPageGate } from '@/lib/pr-review/diff/use-pr-diff-page-gate';
-import { clearDiffSelection } from '@/lib/pr-review/diff-selection-bridge';
 import { useIsTablet } from '@/lib/hooks/use-is-tablet';
 
 type PrReviewFileListProps = {
@@ -113,18 +117,6 @@ export function PrReviewFileList({
     viewMode,
     isTablet,
   });
-
-  // When the component unmounts (user navigates away from the PR or
-  // pops the PR screen off the stack), drop the bridge so a stale
-  // selection can never leak into the next mount. Re-mounting this
-  // list always starts with no selection. The identity rule 17 ref
-  // keeps the clear under the same provider-scoped key the writes use.
-  useEffect(
-    () => () => {
-      clearDiffSelection({ owner, repo, number, ref: scope.ref });
-    },
-    [owner, repo, number, scope.ref]
-  );
 
   // The write bar renders on every provider (s6): its two routes — the
   // comment composer and the review-submit sheet — are siblings of the
@@ -262,7 +254,7 @@ export function PrReviewFileList({
       <PrDiffFileListState
         state={firstPageErrorState}
         copy={copy}
-        isProviderScope={scope.ref.platform !== 'github'}
+        isProviderScope={isProviderRecoveryPlatform(scope.ref.platform)}
         isRetrying={query.isFetching}
         onRetry={() => {
           void query.refetch();
@@ -291,7 +283,12 @@ export function PrReviewFileList({
     );
   }
 
-  const isTruncated = query.hasNextPage || fetchToCompletion.failure !== null;
+  const isTruncated = isPrReviewFileListTruncated({
+    hasNextPage: query.hasNextPage,
+    fetchAllFailed: fetchToCompletion.failure !== null,
+    changedFiles,
+    listedCount: files.length,
+  });
   // First page still in flight: keep FlashList unmounted. A list that first
   // lays out a single loading pagination-row and later receives the real file
   // rows can measure full content height without mounting cells until scroll.

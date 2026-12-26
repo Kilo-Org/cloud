@@ -1,4 +1,6 @@
 /* eslint-disable max-lines -- one cohesive sweep suite sharing the expo-widgets mock harness */
+import { mockComponent, mockModifier } from './swift-ui-test-utils';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -40,18 +42,6 @@ const widgetState = vi.hoisted(() => ({
    */
   timelineReadGate: null as Promise<unknown> | null,
 }));
-
-/** A swift-ui primitive stand-in: the kind tag rides on the function itself. */
-function mockComponent(kind: string) {
-  const fn = (props: Record<string, unknown>) => ({ kind, props });
-  (fn as unknown as { kind: string }).kind = kind;
-  return fn;
-}
-
-/** A recording swift-ui modifier stub. */
-function mockModifier(name: string) {
-  return (args?: unknown) => ({ $type: name, args });
-}
 
 vi.mock('expo-widgets', () => ({
   widgetsDirectory: 'file:///app-group/ExpoWidgets/',

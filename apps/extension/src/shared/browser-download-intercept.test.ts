@@ -14,6 +14,7 @@ import { isDownloadBody } from './browser-download-body-sniff';
 import type { DownloadResponsePause } from './browser-download-intercept';
 import {
   INTERCEPT_POLL_MS,
+  INTERCEPT_START_GRACE_MS,
   INTERCEPT_WAIT_MS,
   interceptWait,
 } from './browser-download-intercept-wait';
@@ -394,15 +395,18 @@ describe('the settle that keeps the pause armed', () => {
     ...overrides,
   });
 
-  it('releases at once for a call that started no Document, after one confirming poll', () => {
+  it('releases after the start grace for a call that started no Document', () => {
     const start: InterceptWaitState = { kind: 'entered', since: 1000 };
 
-    // The very first read confirms: the call's own navigation request can be recorded after the tool answered.
+    // The call's own navigation request can be recorded after the tool answered: hold for the start grace.
     expect(interceptWait(start, reading({ now: 1000 }))).toStrictEqual({
       state: start,
       step: 'hold',
     });
-    expect(interceptWait(start, reading({ now: 1000 + INTERCEPT_POLL_MS }))).toStrictEqual({
+    expect(interceptWait(start, reading({ now: 1000 + INTERCEPT_START_GRACE_MS - 1 })).step).toBe(
+      'hold'
+    );
+    expect(interceptWait(start, reading({ now: 1000 + INTERCEPT_START_GRACE_MS }))).toStrictEqual({
       state: { kind: 'armed' },
       step: 'keep_armed',
     });

@@ -1,9 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import {
-  agentProfileMutationErrorMessage,
-  ORGANIZATION_ROLE_DENIED_MESSAGE,
-} from '@/lib/agent-profile-error-copy';
+import { BITBUCKET_REQUIRED_ROLE_DENIAL_MESSAGE } from '@kilocode/app-shared/integrations-errors';
+
+import { agentProfileMutationErrorMessage } from '@/lib/agent-profile-error-copy';
 import { i18n } from '@/i18n';
 
 const ENGLISH_REFUSAL = 'Only organization owners and admins can change organization profiles.';
@@ -12,15 +11,15 @@ const PORTUGUESE_REFUSAL =
 
 describe('agentProfileMutationErrorMessage', () => {
   it('explains the organization-role denial instead of relaying the server sentence', () => {
-    const message = agentProfileMutationErrorMessage(ORGANIZATION_ROLE_DENIED_MESSAGE);
+    const message = agentProfileMutationErrorMessage(BITBUCKET_REQUIRED_ROLE_DENIAL_MESSAGE);
     expect(message).toBe(ENGLISH_REFUSAL);
-    expect(message).not.toBe(ORGANIZATION_ROLE_DENIED_MESSAGE);
+    expect(message).not.toBe(BITBUCKET_REQUIRED_ROLE_DENIAL_MESSAGE);
   });
 
   it('renders that explanation in the active language', async () => {
     await i18n.changeLanguage('pt-BR');
     try {
-      expect(agentProfileMutationErrorMessage(ORGANIZATION_ROLE_DENIED_MESSAGE)).toBe(
+      expect(agentProfileMutationErrorMessage(BITBUCKET_REQUIRED_ROLE_DENIAL_MESSAGE)).toBe(
         PORTUGUESE_REFUSAL
       );
     } finally {

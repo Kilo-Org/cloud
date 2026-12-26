@@ -33,6 +33,7 @@ const readMobileFile = (relativePath: string): string =>
   readFileSync(fileURLToPath(new URL(`../../${relativePath}`, import.meta.url)), 'utf8');
 
 const pluginSource = readMobileFile('plugins/withAndroidAlertDialogButtonCase.js');
+const helperSource = readMobileFile('plugins/android-style-helpers.js');
 const appConfigSource = readMobileFile('app.config.ts');
 
 const PLUGIN_PATH = './plugins/withAndroidAlertDialogButtonCase';
@@ -102,6 +103,11 @@ function captureStylesMod(): { mod: StylesMod; apiAccesses: string[]; requiredId
     module: pluginModule,
     require: (id: string) => {
       requiredIds.push(id);
+      if (id === './android-style-helpers') {
+        const helperModule = { exports: {} };
+        runInNewContext(helperSource, { module: helperModule });
+        return helperModule.exports;
+      }
       return pluginApi;
     },
   });
@@ -176,7 +182,7 @@ describe('Android alert-dialog button case plugin', () => {
     // One platform-specific piece: the plugin reads withAndroidStyles only, so
     // there is no iOS mod and no other mod type on this path.
     expect(apiAccesses).toEqual(['withAndroidStyles']);
-    expect(requiredIds).toEqual(['expo/config-plugins']);
+    expect(requiredIds).toEqual(['expo/config-plugins', './android-style-helpers']);
   });
 
   it('is registered in the evaluated app config exactly once', () => {

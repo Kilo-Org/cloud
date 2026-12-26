@@ -81,17 +81,6 @@ export function selectLine(
   };
 }
 
-export function clearSelection(): null {
-  return null;
-}
-
-export function isLineInSelection(state: SelectionState | null, tap: { line: number }): boolean {
-  if (!state) {
-    return false;
-  }
-  return tap.line >= state.startLine && tap.line <= state.line;
-}
-
 /**
  * Producer-side classification: which side of the diff a commentable line
  * lives on. `del` lines are on the LEFT; `add` and `context` lines are on

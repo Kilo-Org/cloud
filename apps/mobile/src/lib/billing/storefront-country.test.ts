@@ -97,3 +97,51 @@ describe('readStorefrontCountry', () => {
     expect(store.calls).toBe(1);
   });
 });
+
+describe('subscribeStorefrontCountry', () => {
+  it('notifies active listeners when a retried read succeeds and honors unsubscribe', async () => {
+    store.answers = [{ country: 'USA' }];
+    store.failure = new Error('storefront unavailable');
+    store.hang = false;
+    store.calls = 0;
+    const { readStorefrontCountry, subscribeStorefrontCountry } = await load();
+    const listener = vi.fn<() => void>();
+    const removedListener = vi.fn<() => void>();
+    subscribeStorefrontCountry(listener);
+    const unsubscribeRemoved = subscribeStorefrontCountry(removedListener);
+    unsubscribeRemoved();
+
+    expect(await readStorefrontCountry()).toBeNull();
+    expect(listener).not.toHaveBeenCalled();
+    expect(removedListener).not.toHaveBeenCalled();
+
+    store.failure = null;
+    expect(await readStorefrontCountry()).toBe('USA');
+    expect(listener).toHaveBeenCalledOnce();
+    expect(removedListener).not.toHaveBeenCalled();
+  });
+
+  it('does not notify subscribers when a read misses the deadline', async () => {
+    store.answers = [{ country: 'USA' }];
+    store.failure = null;
+    store.hang = false;
+    store.calls = 0;
+    const { readStorefrontCountry, subscribeStorefrontCountry } = await load();
+    const listener = vi.fn<() => void>();
+    subscribeStorefrontCountry(listener);
+
+    vi.useFakeTimers();
+    try {
+      store.hang = true;
+      const hungRead = readStorefrontCountry();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await hungRead).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+
+    store.hang = false;
+    expect(await readStorefrontCountry()).toBeNull();
+    expect(listener).not.toHaveBeenCalled();
+  });
+});

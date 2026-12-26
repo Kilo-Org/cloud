@@ -6,6 +6,7 @@ import { type ConsentMode, getConsentActions } from '@/components/consent/consen
 import { type ConsentLoadStatus } from '@/components/consent/consent-load-status';
 import { useConfirmDialog } from '@/components/ui/dialog';
 import { useAuth } from '@/lib/auth/auth-context';
+import { CONSENT_DETAILS_ROUTE_HREF } from '@/lib/gate-routes';
 import { acceptConsent, readConsent, revokeConsent, setOptionalConsent } from '@/lib/consent';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
@@ -104,8 +105,8 @@ export function useConsentCardState(mode: ConsentMode) {
   const stackSafeRouter = useStackSafeReplace();
   const { t } = useTranslation();
   const { confirm, dialog } = useConfirmDialog();
-  const { signOut, token, utsUserId } = useAuth();
-  const { userId } = useCurrentUserId({ enabled: token != null || utsUserId != null });
+  const { signOut, hasSession } = useAuth();
+  const { userId } = useCurrentUserId({ enabled: hasSession });
   const scope: ConsentScope = { mode, userId };
   const [state, setState] = useState<ConsentCardState>(() => createState(scope));
   // A new account or mode drops the previous scope's readiness, choice and
@@ -290,8 +291,8 @@ export function useConsentCardState(mode: ConsentMode) {
   const handleOpenDetails = () => {
     router.push(
       mode === 'review'
-        ? ('/(app)/consent-details?mode=review' as Href)
-        : ('/(app)/consent-details' as Href)
+        ? (`${CONSENT_DETAILS_ROUTE_HREF}?mode=review` as Href)
+        : (CONSENT_DETAILS_ROUTE_HREF as Href)
     );
   };
 

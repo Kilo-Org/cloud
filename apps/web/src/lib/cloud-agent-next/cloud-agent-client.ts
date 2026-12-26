@@ -817,7 +817,10 @@ type CloudAgentNextTRPCClient = {
     mutate: (input: DeleteWorktreeInput) => Promise<DeleteWorktreeOutput>;
   };
   authorizeWorkspaceSidebar: {
-    mutate: (input: { operation: SidebarOperation; proof?: string }) => Promise<unknown>;
+    mutate: (
+      input: { operation: SidebarOperation; proof?: string },
+      options?: { signal?: AbortSignal }
+    ) => Promise<unknown>;
   };
   workspaceSidebarStatus: {
     mutate: (input: Record<string, never>, options?: { signal?: AbortSignal }) => Promise<unknown>;
@@ -1072,11 +1075,13 @@ export class CloudAgentNextClient {
   private async request<T>(
     endpoint: string,
     operation: () => Promise<T>,
-    extra?: Record<string, unknown>
+    extra?: Record<string, unknown>,
+    signal?: AbortSignal
   ): Promise<T> {
     try {
       return await operation();
     } catch (error) {
+      if (signal?.aborted === true) throw error;
       const expectedTerminalSleep =
         (endpoint === 'createTerminal' ||
           endpoint === 'resizeTerminal' ||
@@ -1207,7 +1212,7 @@ export class CloudAgentNextClient {
       if (
         error instanceof TRPCClientError &&
         error.message === WORKTREE_MEMBERSHIP_CHANGED &&
-        (error.data?.code === 'CONFLICT' || error.shape?.data?.code === 'CONFLICT')
+        readCloudAgentErrorFields(error).code === 'CONFLICT'
       ) {
         throw error;
       }
@@ -1424,8 +1429,7 @@ export class CloudAgentNextClient {
       );
     } catch (error) {
       if (error instanceof TRPCClientError) {
-        const code = error.data?.code ?? error.shape?.data?.code;
-        const httpStatus = error.data?.httpStatus ?? error.shape?.data?.httpStatus;
+        const { code, httpStatus } = readCloudAgentErrorFields(error);
         if (code === 'UNAUTHORIZED' || httpStatus === 401) {
           throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Authentication required' });
         }
@@ -1561,12 +1565,21 @@ export class CloudAgentNextClient {
     });
   }
 
-  authorizeWorkspaceSidebar(input: {
-    operation: SidebarOperation;
-    proof?: string;
-  }): Promise<unknown> {
-    return this.request('authorizeWorkspaceSidebar', () =>
-      this.client.authorizeWorkspaceSidebar.mutate(input)
+  authorizeWorkspaceSidebar(
+    input: {
+      operation: SidebarOperation;
+      proof?: string;
+    },
+    options?: { signal?: AbortSignal }
+  ): Promise<unknown> {
+    return this.request(
+      'authorizeWorkspaceSidebar',
+      () =>
+        options?.signal === undefined
+          ? this.client.authorizeWorkspaceSidebar.mutate(input)
+          : this.client.authorizeWorkspaceSidebar.mutate(input, { signal: options.signal }),
+      undefined,
+      options?.signal
     );
   }
 
@@ -1795,7 +1808,7 @@ export class CloudAgentNextClient {
       if (unavailable) throw unavailable;
       if (
         error instanceof TRPCClientError &&
-        (error.data?.code === 'NOT_FOUND' || error.shape?.data?.code === 'NOT_FOUND') &&
+        readCloudAgentErrorFields(error).code === 'NOT_FOUND' &&
         error.message === 'Message not found'
       ) {
         return null;

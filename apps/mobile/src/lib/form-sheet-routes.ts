@@ -1,16 +1,21 @@
 /**
  * Every route the app presents with `useFormSheetScreenOptions()`, as the
- * trailing segments of its route path (`[id]` and `[scope]` are the dynamic
- * patterns `useSegments` reports). The tab layer consults this so a press on
- * the tab that owns a sheet keeps the sheet and the stack under it instead of
- * resetting the tab to its root over the sheet's typed state.
+ * trailing segments of its route path (`[id]` and `[session-id]` are the
+ * dynamic patterns `useSegments` reports), grouped by the layout that declares
+ * them.
+ *
+ * The app-stack group is the one canonical manifest for the app stack's
+ * sheets: `picker-routes.ts` derives its route metadata from it instead of
+ * keeping a second list that can drift from `apps/mobile/src/app/(app)/_layout.tsx`.
+ * The newer nested stacks keep their own group because they declare their
+ * sheets relative to their own layout directories.
  *
  * Lives apart from the `react-native`-importing `form-sheet.ts` so the pure
  * node test project can read it. The `form sheet route declarations` suite in
  * `tab-press.test.ts` reads every layout that passes the options hook to a
  * screen and fails when a declared sheet route is missing here.
  */
-export const FORM_SHEET_ROUTE_SUFFIXES: readonly (readonly string[])[] = [
+export const APP_STACK_FORM_SHEET_ROUTE_SUFFIXES = [
   ['agent-chat', 'model-picker'],
   ['agent-chat', 'repo-picker'],
   ['agent-chat', 'branch-picker'],
@@ -26,6 +31,9 @@ export const FORM_SHEET_ROUTE_SUFFIXES: readonly (readonly string[])[] = [
   ['language-picker'],
   ['transcription-model-picker'],
   ['voice-language-picker'],
+] as const satisfies readonly (readonly string[])[];
+
+const NESTED_LAYOUT_FORM_SHEET_ROUTE_SUFFIXES = [
   ['organization', 'invite-member'],
   ['organization', 'member-limit'],
   ['dismiss', '[id]'],
@@ -36,11 +44,30 @@ export const FORM_SHEET_ROUTE_SUFFIXES: readonly (readonly string[])[] = [
   ['review-submit'],
   ['merge'],
   ['file-navigator'],
+] as const satisfies readonly (readonly string[])[];
+
+export const FORM_SHEET_ROUTE_SUFFIXES: readonly (readonly string[])[] = [
+  ...APP_STACK_FORM_SHEET_ROUTE_SUFFIXES,
+  ...NESTED_LAYOUT_FORM_SHEET_ROUTE_SUFFIXES,
 ];
 
 /** Is the route these segments point at presented as a form sheet? */
 export function isFormSheetRoute(segments: readonly string[]): boolean {
   return FORM_SHEET_ROUTE_SUFFIXES.some(suffix => matchesSuffix(segments, suffix));
+}
+
+/**
+ * Is a route name (or path) one of the app stack's form sheets? Dynamic
+ * segments in the manifest match both the pattern expo-router registers and a
+ * concrete value in the navigation state.
+ */
+export function isAppStackFormSheetRouteName(name: string | null | undefined): boolean {
+  if (name === null || name === undefined) {
+    return false;
+  }
+  const queryStart = name.indexOf('?');
+  const path = queryStart === -1 ? name : name.slice(0, queryStart);
+  return APP_STACK_FORM_SHEET_ROUTE_SUFFIXES.some(suffix => matchesSuffix(path.split('/'), suffix));
 }
 
 /**

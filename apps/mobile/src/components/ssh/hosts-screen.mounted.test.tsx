@@ -4,6 +4,9 @@ import { CLOUD_AGENT_CONNECTION_ID } from '@kilocode/app-shared/cloud-agent';
 import { createElement, Fragment, type ReactNode } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 
+import { rememberUserSessionTitle } from '@/components/agents/session-detail-rename-state';
+import { __resetUserSessionTitlesForTests } from '@/components/agents/session-user-titles';
+import { type SshAuthMethod } from '@/lib/ssh/host-form';
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 
 import { SshHostsScreen } from './hosts-screen';
@@ -14,7 +17,7 @@ type Host = {
   hostname: string;
   port: number;
   username: string;
-  authMethod: 'password' | 'key';
+  authMethod: SshAuthMethod;
   password: string | null;
   keyId: string | null;
   jumpHostId: string | null;
@@ -46,6 +49,8 @@ const state = vi.hoisted(() => ({
   activeSessions: {
     data: { sessions: [] as Sandbox[] },
   },
+  activeSessionsOptions: undefined as { organizationId?: string | null } | undefined,
+  organization: { organizationId: null as string | null },
   pressableRenders: new Map<string, number>(),
   router: { push: vi.fn() },
   confirm: vi.fn(),
@@ -112,9 +117,12 @@ vi.mock('react-native', () => ({
 }));
 vi.mock('expo-router', () => ({ useRouter: () => state.router }));
 vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({
-    t: (key: string, options?: { label?: string }) =>
-      options?.label === undefined ? key : `${key}:${options.label}`,
+    t: (key: string, options?: { label?: string; title?: string }) => {
+      const value = options?.label ?? options?.title;
+      return value === undefined ? key : `${key}:${value}`;
+    },
   }),
 }));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
@@ -123,7 +131,13 @@ vi.mock('@/lib/active-sessions-live', async () => {
   return { CLOUD_AGENT_CONNECTION_ID: shared.CLOUD_AGENT_CONNECTION_ID };
 });
 vi.mock('@/lib/active-sessions-query', () => ({
-  useActiveSessions: () => state.activeSessions,
+  useActiveSessions: (options?: { organizationId?: string | null }) => {
+    state.activeSessionsOptions = options;
+    return state.activeSessions;
+  },
+}));
+vi.mock('@/lib/organization-context', () => ({
+  useOrganization: () => state.organization,
 }));
 vi.mock('@/lib/ssh/use-ssh', () => ({
   useSshHosts: () => state.hosts,
@@ -179,6 +193,7 @@ afterEach(() => {
     mounted?.unmount();
   });
   mounted = null;
+  __resetUserSessionTitlesForTests();
   state.hosts = {
     data: [],
     isPending: false,
@@ -188,6 +203,8 @@ afterEach(() => {
     refetch: vi.fn(),
   };
   state.activeSessions = { data: { sessions: [] } };
+  state.activeSessionsOptions = undefined;
+  state.organization = { organizationId: null };
   state.pressableRenders.clear();
   state.router.push.mockReset();
   state.confirm.mockReset();
@@ -334,6 +351,50 @@ it('keeps loading, storage error and fully empty states outside the list', () =>
   expect(empty.props.title).toBe('ssh.hosts.emptyTitle');
   const emptyAction = empty.props.action as { props: { children: unknown[] } };
   expect(emptyAction.props.children).toHaveLength(2);
+});
+
+it('derives the sandbox row label and route title from namedSessionTitle', () => {
+  const placeholder = 'New session - 2026-09-22T02:05:22.778Z';
+  state.organization = { organizationId: 'org-1' };
+  state.activeSessions = {
+    data: {
+      sessions: [{ ...sandbox('s1', placeholder), organizationId: 'org-1' }],
+    },
+  };
+  const renderer = renderScreen();
+
+  expect(state.activeSessionsOptions).toEqual({ organizationId: 'org-1' });
+  let row = renderer.root.findByType('SandboxListRow');
+  expect(row.props.accessibilityLabel).toBe('ssh.sandboxes.open:ssh.sandboxes.unnamed');
+  act(() => {
+    (row.props.onPress as () => void)();
+  });
+  expect(state.router.push).toHaveBeenLastCalledWith({
+    pathname: '/(app)/ssh/sandbox/[session-id]',
+    params: {
+      'session-id': 'cloud-s1',
+      title: 'ssh.sandboxes.unnamed',
+      organizationId: 'org-1',
+    },
+  });
+
+  state.activeSessions = {
+    data: { sessions: [{ ...sandbox('s1', 'Live name'), organizationId: 'org-1' }] },
+  };
+  act(() => {
+    renderer.update(<SshHostsScreen />);
+  });
+  row = renderer.root.findByType('SandboxListRow');
+  expect(row.props.accessibilityLabel).toBe('ssh.sandboxes.open:Live name');
+
+  state.activeSessions = {
+    data: { sessions: [{ ...sandbox('s1', placeholder), organizationId: 'org-1' }] },
+  };
+  act(() => {
+    rememberUserSessionTitle('s1', placeholder);
+  });
+  row = renderer.root.findByType('SandboxListRow');
+  expect(row.props.accessibilityLabel).toBe(`ssh.sandboxes.open:${placeholder}`);
 });
 
 it('keeps live sandboxes with the empty state and mounts the list only once hosts exist', () => {

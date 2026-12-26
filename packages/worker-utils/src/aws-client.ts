@@ -1,6 +1,7 @@
 import { AwsClient } from 'aws4fetch';
 import { z } from 'zod';
 import { awsRoleArnAccountId, awsRoleArnSchema } from './aws-role-arn';
+import { fetchWithTimeout } from './fetch-timeout';
 
 export { awsRoleArnAccountId, awsRoleArnSchema };
 
@@ -53,14 +54,18 @@ export function createAwsClient(input: {
     async request(url: string | URL, init: RequestInit = {}): Promise<Response> {
       let response: Response;
       try {
-        const request = await signer.sign(url.toString(), {
-          ...init,
-          redirect: 'manual',
-          signal: init.signal
-            ? AbortSignal.any([init.signal, AbortSignal.timeout(15_000)])
-            : AbortSignal.timeout(15_000),
-        });
-        response = await fetcher(request);
+        response = await fetchWithTimeout(
+          async (_input, requestInit) => {
+            const request = await signer.sign(url.toString(), {
+              ...requestInit,
+              redirect: 'manual',
+            });
+            return fetcher(request);
+          },
+          url.toString(),
+          init,
+          15_000
+        );
       } catch {
         throw new AwsRequestError(0, 'TransportError');
       }
@@ -101,7 +106,7 @@ export async function checkAwsResponse(
   const candidate = header ?? (await readErrorCode?.(response).catch(() => undefined));
   const code =
     candidate && /^[A-Za-z][A-Za-z0-9_.-]{0,80}$/.test(candidate) ? candidate : 'RequestRejected';
-  if (!response.bodyUsed) await response.body?.cancel();
+  if (!response.bodyUsed) await response.body?.cancel().catch(() => undefined);
   throw new AwsRequestError(response.status, code);
 }
 

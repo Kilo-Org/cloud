@@ -37,6 +37,7 @@ import {
   OPERATION_PERSISTENCE_FAILED_MESSAGE as PROVIDER_LEDGER_PERSISTENCE_FAILED_MESSAGE,
   OPERATION_REPLAY_FAILED_MESSAGE as PROVIDER_REPLAY_FAILED_MESSAGE,
   OPERATION_SETTLE_FAILED_MESSAGE as PROVIDER_LEDGER_SETTLE_FAILED_MESSAGE,
+  CommentAnchorSchema,
   operationAmbiguousMessage,
   prIntentFingerprint,
   type PrLedgerIntent,
@@ -111,36 +112,25 @@ const pageCursor = z.string().min(1).max(2048).optional();
 // becomes retry-safe; when absent, the write runs unledgered (older clients).
 const operationKeySchema = z.string().min(1).max(128).optional();
 
-// The diff position an inline comment anchors to — the same shape the
-// GitHub createReviewComment input carries (minus startSide/commitSha, which
-// GitLab positions and Bitbucket inline blocks do not use). A `startLine`
-// marks the first line of a multi-line range ending at `line`.
-const inlineAnchorShape = {
-  path: z.string().min(1).max(1024),
-  side: z.enum(['LEFT', 'RIGHT']),
-  line: z.number().int().positive(),
-  startLine: z.number().int().positive().optional(),
-};
-const startLineOrderIssue = {
-  message: 'startLine must be <= line',
-  path: ['startLine'],
-};
+// The diff position an inline comment anchors to — the shared comment anchor
+// (minus startSide/commitSha, which GitLab positions and Bitbucket inline
+// blocks do not use). A `startLine` marks the first line of a multi-line range
+// ending at `line`.
+const providerInlineAnchorInput = CommentAnchorSchema;
 
-const providerInlineAnchorInput = z
-  .object(inlineAnchorShape)
+const providerInlineCommentInput = CommentAnchorSchema.extend({
+  body: z.string().min(1).max(65_535),
+})
   .strict()
-  .refine(
-    value => value.startLine === undefined || value.startLine <= value.line,
-    startLineOrderIssue
-  );
-
-const providerInlineCommentInput = z
-  .object({ ...inlineAnchorShape, body: z.string().min(1).max(65_535) })
-  .strict()
-  .refine(
-    value => value.startLine === undefined || value.startLine <= value.line,
-    startLineOrderIssue
-  );
+  // Keep the legacy comment key order so the submitReview batch fingerprint
+  // bytes stay stable for in-flight operation keys.
+  .transform(comment => ({
+    path: comment.path,
+    side: comment.side,
+    line: comment.line,
+    ...(comment.startLine !== undefined ? { startLine: comment.startLine } : {}),
+    body: comment.body,
+  }));
 
 const gitlabIdentityShape = {
   platform: z.literal('gitlab'),

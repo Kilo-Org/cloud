@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   decodePathnameIteratively,
+  normalizeSafePathname,
   parseGitHubCapabilityRequest,
   validateLegacyGitHubRequest,
 } from './github-legacy-policy.js';
@@ -436,5 +437,13 @@ describe('frozen legacy GitHub request policy', () => {
     expect(decodePathnameIteratively('/acme%252frepo')).toBe('/acme/repo');
     expect(decodePathnameIteratively('/acme%2525252frepo')).toBeNull();
     expect(decodePathnameIteratively('/%GG')).toBeNull();
+  });
+
+  it('rejects decoded backslashes and dot segments after iterative decoding', () => {
+    expect(normalizeSafePathname('/acme%252frepo')).toBe('/acme/repo');
+    expect(normalizeSafePathname('/acme%5crepo')).toBeNull();
+    expect(normalizeSafePathname('/acme/%252e%252e/repo')).toBeNull();
+    expect(normalizeSafePathname('/acme/%2525252frepo')).toBeNull();
+    expect(normalizeSafePathname('/%GG')).toBeNull();
   });
 });

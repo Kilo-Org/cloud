@@ -1,42 +1,41 @@
-import { type SecurityCommandFailureResultCode } from '@kilocode/app-shared/security-agent';
+import {
+  getSecurityCommandFailureCategory,
+  type SecurityCommandFailureCategory,
+} from '@kilocode/app-shared/security-agent';
 
 import { i18n } from '@/i18n';
 import { type SecurityCommand } from '@/lib/security-agent';
 
-// Failure copy is chosen from a stable result code. Web still reads the
+// Failure copy is chosen from the shared failure category. Web reads the
 // shared English strings in packages/app-shared/src/security-agent/commands.ts,
-// so mobile maps each code to a catalog key and translates at toast time.
-const FAILURE_MESSAGE_KEY_BY_RESULT_CODE = {
-  OWNER_CAP_REACHED: 'securityAgent.commandFailure.ownerCapReached',
-  GITHUB_TOKEN_UNAVAILABLE: 'securityAgent.commandFailure.githubAuthInvalid',
-  GITHUB_AUTH_INVALID: 'securityAgent.commandFailure.githubAuthInvalid',
-  FINDING_UNAVAILABLE: 'securityAgent.commandFailure.findingUnavailable',
-  REPOSITORY_UNAVAILABLE: 'securityAgent.commandFailure.repositoryUnavailable',
-  INVALID_DISMISS_TARGET: 'securityAgent.commandFailure.invalidDismissTarget',
-  COMMAND_STALLED: 'securityAgent.commandFailure.commandStalled',
-  QUEUE_RETRIES_EXHAUSTED: 'securityAgent.commandFailure.queueRetriesExhausted',
-  // Codes the workers fail with whose curated sentence names the GitHub App
-  // authorization, a stale alert, or the credit balance: each reuses the
-  // closest existing catalog translation instead of adding a key that 86
-  // catalogs would have to translate for one code.
-  GITHUB_DISMISSAL_PERMISSION_REQUIRED: 'securityAgent.commandFailure.githubAuthInvalid',
-  GITHUB_DISMISSAL_PERMISSION_DENIED: 'securityAgent.commandFailure.githubAuthInvalid',
-  GITHUB_ALERT_UNAVAILABLE: 'securityAgent.commandFailure.findingUnavailable',
-  GITHUB_DISMISSAL_REQUEST_REJECTED: 'securityAgent.commandFailure.findingUnavailable',
-  INSUFFICIENT_CREDITS: 'agentChat.session.notEnoughCredits',
-  QUEUE_ADMISSION_FAILED: 'securityAgent.commandFailure.queueAdmissionFailed',
-} satisfies Record<SecurityCommandFailureResultCode, string>;
+// so mobile maps each category to a catalog key and translates at toast time.
+// Codes whose curated sentence names the GitHub App authorization, a stale
+// alert, or the credit balance share categories with the closest existing
+// catalog translation instead of adding keys that 86 catalogs would have to
+// translate for one code.
+const FAILURE_MESSAGE_KEY_BY_CATEGORY = {
+  owner_cap_reached: 'securityAgent.commandFailure.ownerCapReached',
+  github_auth_invalid: 'securityAgent.commandFailure.githubAuthInvalid',
+  finding_unavailable: 'securityAgent.commandFailure.findingUnavailable',
+  repository_unavailable: 'securityAgent.commandFailure.repositoryUnavailable',
+  invalid_dismiss_target: 'securityAgent.commandFailure.invalidDismissTarget',
+  command_stalled: 'securityAgent.commandFailure.commandStalled',
+  queue_retries_exhausted: 'securityAgent.commandFailure.queueRetriesExhausted',
+  insufficient_credits: 'agentChat.session.notEnoughCredits',
+  queue_admission_failed: 'securityAgent.commandFailure.queueAdmissionFailed',
+} satisfies Record<SecurityCommandFailureCategory, string>;
 
 const GENERIC_FAILURE_KEY = 'securityAgent.commandFailure.generic';
 
-// Mirrors getSecurityCommandFailureMessage in packages/app-shared: a known
-// result code translates to its catalog copy and everything else to the
-// generic one. The backend's lastErrorRedacted stays diagnostics-only — it
-// can carry raw backend wording, so it never becomes the toast text.
+// Uses the shared category lookup so a known result code translates to its
+// catalog copy and everything else (including inherited prototype keys) to the
+// generic one. The backend's lastErrorRedacted stays diagnostics-only — it can
+// carry raw backend wording, so it never becomes the toast text.
 export function getSecurityCommandFailureMessage(command: SecurityCommand): string {
+  const category = getSecurityCommandFailureCategory(command);
   const knownKey =
-    command.resultCode && command.resultCode in FAILURE_MESSAGE_KEY_BY_RESULT_CODE
-      ? FAILURE_MESSAGE_KEY_BY_RESULT_CODE[command.resultCode as SecurityCommandFailureResultCode]
+    category && Object.hasOwn(FAILURE_MESSAGE_KEY_BY_CATEGORY, category)
+      ? FAILURE_MESSAGE_KEY_BY_CATEGORY[category]
       : undefined;
   return i18n.t(knownKey ?? GENERIC_FAILURE_KEY);
 }

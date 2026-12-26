@@ -154,7 +154,9 @@ vi.mock('@/lib/hooks/use-trusted-image-hosts', () => ({
 }));
 vi.mock('@/components/ui/image-viewer', () => ({ ImageViewer: 'ImageViewer' }));
 vi.mock('./markdown-code-fence', () => ({ MarkdownCodeFence: 'MarkdownCodeFence' }));
-vi.mock('./markdown-mermaid', () => ({ MarkdownMermaid: 'MarkdownMermaid' }));
+vi.mock('./markdown-mermaid', () => ({
+  MarkdownMermaid: (props: Record<string, unknown>) => createElement('MarkdownMermaid', props),
+}));
 vi.mock('./markdown-image', () => ({ MarkdownImage: 'MarkdownImage' }));
 vi.mock('./markdown-image-confirm', () => ({
   isMarkdownImageLoadAllowed: vi.fn(() => false),

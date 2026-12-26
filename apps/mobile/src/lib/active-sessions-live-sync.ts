@@ -20,6 +20,7 @@ import {
 import { currentAuthEpoch, isCurrentAuthEpoch } from './auth/auth-epoch';
 import { isSignOutActive } from './auth/sign-out-state';
 import {
+  type ActiveSessionsStormReason,
   buildActiveSessionsStormReasons,
   reportActiveSessionsRefreshStorm,
 } from './telemetry/active-sessions-storm';
@@ -43,13 +44,12 @@ const MAX_UNACCEPTED_CANCELS = 2;
  * reconnect, stay quiet.
  */
 const REFRESH_STORM_MIN_TRIGGERS = 3;
-type LiveSyncReason = 'enrichment' | 'cli-connected' | 'cli-disconnected' | 'reconnect' | 'manual';
 /**
  * `reconcile` is not a refresh trigger of its own: it records that this scope
  * still has no server outcome, so the attempt a socket write's cancel would
  * otherwise kill must be replaced.
  */
-type RefreshReason = LiveSyncReason | 'reconcile' | 'foreground';
+type RefreshReason = ActiveSessionsStormReason;
 type WriteUpdater = (current: CachedActiveSession[]) => CachedActiveSession[];
 type QueuedWrite = {
   attachmentEpoch: number;
@@ -613,4 +613,32 @@ export async function refreshActiveSessionsNow(
   queryKey: QueryKey
 ): Promise<false | { accepted: boolean; canceled?: true }> {
   return (await attachedSync?.refreshNow(queryKey)) ?? false;
+}
+
+type ActiveSessionsFallbackRefresh = {
+  isCurrent: () => boolean;
+  fallback: () => Promise<void>;
+};
+
+/**
+ * Refresh one exact key through the live owner, falling back to the caller's
+ * query refresh when no owner handles the key or the owner settles without an
+ * accepted result and was not canceled. A stale scope never falls back.
+ */
+export async function refreshActiveSessionsWithFallback(
+  queryKey: QueryKey,
+  { isCurrent, fallback }: ActiveSessionsFallbackRefresh
+): Promise<boolean> {
+  if (!isCurrent()) {
+    return false;
+  }
+  const handled = await refreshActiveSessionsNow(queryKey);
+  if (!isCurrent()) {
+    return false;
+  }
+  if (handled === false || (!handled.accepted && !handled.canceled)) {
+    await fallback();
+    return isCurrent();
+  }
+  return handled.accepted;
 }

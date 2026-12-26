@@ -55,37 +55,7 @@ export function creditPurchaseChannel(creditSource: string | null): CreditPurcha
   }
 }
 
-/** The grant line's type on a ledger row, keyed for the row to localize. */
-export type CreditGrantKind = 'purchase' | 'pass' | 'grant';
-
-/**
- * Mirrors the web credits page: a recorded channel decides first, and only a
- * grant with no channel falls back to its free flag.
- */
-export function creditGrantKind(grant: {
-  creditSource: string | null;
-  isFree: boolean;
-}): CreditGrantKind {
-  switch (grant.creditSource) {
-    case 'stripe':
-    case 'google_play':
-    case 'apple': {
-      return 'purchase';
-    }
-    case 'pass': {
-      return 'pass';
-    }
-    case 'admin': {
-      return 'grant';
-    }
-    case null: {
-      return grant.isFree ? 'grant' : 'purchase';
-    }
-    default: {
-      return grant.isFree ? 'grant' : 'purchase';
-    }
-  }
-}
+export { type CreditGrantKind, creditGrantKind } from '@kilocode/app-shared/commerce';
 
 /**
  * One row of the personal credit history.

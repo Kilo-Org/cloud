@@ -77,15 +77,15 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
 
   // The literal, not an imported constant: see the note at the top of the file.
   // eslint-disable-next-line typescript-eslint/no-inferrable-types -- replaced source literal
-  // The quiet window is a literal, because the stringified layout cannot
-  // import it; `session-live-activity.test.ts` holds it to the shared
-  // `SESSION_CARD_QUIET_AFTER_MS` export of `@kilocode/notifications`.
-  // eslint-disable-next-line typescript-eslint/no-inferrable-types -- replaced source literal alongside the copy
-  const QUIET_AFTER_MS: number = 5 * 60 * 1000;
-  // eslint-disable-next-line typescript-eslint/no-inferrable-types -- replaced source literal
   const copySource: string = '__KILO_GLANCEABLE_COPY__';
-  const COPY = JSON.parse(copySource.startsWith('{') ? copySource : '{}') as Record<string, string>;
+  type Copy = Record<string, string> & { quietAfterMs?: number };
+  const COPY = JSON.parse(copySource.startsWith('{') ? copySource : '{}') as Copy;
+  // The quiet window arrives through the baked copy, which `layout-copy.ts`
+  // sources from the shared `SESSION_CARD_QUIET_AFTER_MS`; the fallback matches
+  // it when no copy is baked.
+  const QUIET_AFTER_MS = COPY.quietAfterMs ?? 5 * 60 * 1000;
   const locale = COPY.locale ?? 'en';
+  const approveTarget = COPY.approveTarget ?? 'approve';
   const digits = COPY.digits ?? '';
   const kind = props.statusKind ?? 'running';
   const failureKind = props.failure?.kind ?? null;
@@ -789,8 +789,8 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
     </ZStack>
   );
   // Approve (or the muted Approving… pill while the press runs) and Open. The
-  // target literal must stay equal to `GLANCEABLE_APPROVE_TARGET` in
-  // `interaction.ts`, which `session-live-activity.test.ts` holds it to.
+  // target comes from the baked `approveTarget` copy, which `layout-copy.ts`
+  // sources from `GLANCEABLE_APPROVE_TARGET` in `approve-target.ts`.
   const actions = (scheme: Scheme) => {
     const open =
       openUrl === null ? null : (
@@ -819,7 +819,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
           })
         ) : (
           <Button
-            target="approve"
+            target={approveTarget}
             modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
           >
             {pill(COPY.approve ?? 'Approve', { fill: scheme.primary, color: scheme.primaryFg })}
@@ -1075,7 +1075,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
           <Spacer minLength={4} />
           {canApprove && !approving ? (
             <Button
-              target="approve"
+              target={approveTarget}
               modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
             >
               <Text

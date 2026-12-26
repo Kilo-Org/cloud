@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   classifyPrReviewMutationError,
   classifyPrReviewQueryState,
+  resolvePrReviewQueryFailure,
 } from './classify-pr-review-query-state';
 
 function makeTrpcError(code: string): unknown {
@@ -100,6 +101,48 @@ describe('classifyPrReviewQueryState', () => {
       kind: 'retryable',
     });
     expect(classifyPrReviewQueryState(makeTrpcError('TIMEOUT'))).toEqual({ kind: 'retryable' });
+  });
+});
+
+describe('resolvePrReviewQueryFailure', () => {
+  it('keeps cached data for recoverable failures', () => {
+    for (const error of [
+      makeTrpcError('INTERNAL_SERVER_ERROR'),
+      makeTrpcError('BAD_GATEWAY'),
+      new Error('network down'),
+    ]) {
+      expect(resolvePrReviewQueryFailure(error, true)).toMatchObject({
+        keepsCachedData: true,
+        loadFailed: false,
+      });
+    }
+  });
+
+  it('treats recoverable failures without cached data as load failures', () => {
+    for (const error of [
+      makeTrpcError('INTERNAL_SERVER_ERROR'),
+      makeTrpcError('BAD_GATEWAY'),
+      new Error('network down'),
+    ]) {
+      expect(resolvePrReviewQueryFailure(error, false)).toMatchObject({
+        keepsCachedData: true,
+        loadFailed: true,
+      });
+    }
+  });
+
+  it('treats terminal failures as load failures even with cached data', () => {
+    for (const error of [
+      makeTrpcError('NOT_FOUND'),
+      makeTrpcError('FORBIDDEN'),
+      makeTrpcError('PRECONDITION_FAILED'),
+      makeTrpcError('UNAUTHORIZED'),
+    ]) {
+      expect(resolvePrReviewQueryFailure(error, true)).toMatchObject({
+        keepsCachedData: false,
+        loadFailed: true,
+      });
+    }
   });
 });
 

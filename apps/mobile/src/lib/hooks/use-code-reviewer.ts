@@ -9,6 +9,8 @@ import {
   type UseQueryResult,
 } from '@tanstack/react-query';
 
+import { isPersonalReviewPlatform } from '@kilocode/app-shared/code-review';
+
 import { i18n } from '@/i18n';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
@@ -150,9 +152,46 @@ export function useGitLabRepositories(scope: string, enabled: boolean) {
 }
 
 /**
- * `enabled: false` sends no request. A disabled personal query keeps a
- * placeholder input, so it can still return data cached for that placeholder:
- * read `data` only while the query is enabled.
+ * Single source for both getReviewConfig query-options branches. Keeping the
+ * real personal platform while disabled lets reads, cache readers, and writes
+ * share one query key on supported platforms; only the unsupported personal
+ * Bitbucket combination falls back to a placeholder so a disabled read stays
+ * non-throwing.
+ */
+function buildReviewConfigQueryOptions({
+  trpc,
+  scope,
+  platform,
+  enabled,
+}: {
+  trpc: ReturnType<typeof useTRPC>;
+  scope: string;
+  platform: ReviewerPlatform;
+  enabled: boolean;
+}) {
+  const personalEnabled = enabled && isPersonal(scope);
+  const personalPlatform =
+    personalEnabled || isPersonalReviewPlatform(platform) ? toPersonalPlatform(platform) : 'github';
+  return {
+    personal: {
+      ...trpc.personalReviewAgent.getReviewConfig.queryOptions({ platform: personalPlatform }),
+      enabled: personalEnabled,
+    },
+    org: {
+      ...trpc.organizations.reviewAgent.getReviewConfig.queryOptions({
+        organizationId: scope,
+        platform,
+      }),
+      enabled: enabled && !isPersonal(scope),
+    },
+  };
+}
+
+/**
+ * `enabled: false` sends no request. A disabled personal query on a supported
+ * platform observes the same cache key as readers and mutations, while a
+ * disabled personal Bitbucket read falls back to a placeholder input. Read
+ * `data` only while the query is enabled.
  */
 export function useReviewConfig(
   scope: string,
@@ -160,23 +199,14 @@ export function useReviewConfig(
   { enabled = true }: { enabled?: boolean } = {}
 ): UseQueryResult<ReviewConfigData> {
   const trpc = useTRPC();
-  const personalEnabled = enabled && isPersonal(scope);
-  const personal = useQuery({
-    ...trpc.personalReviewAgent.getReviewConfig.queryOptions({
-      // toPersonalPlatform throws on bitbucket, so only invoke it for an
-      // enabled personal query. A disabled personal query is never sent; its
-      // input is a harmless default.
-      platform: personalEnabled ? toPersonalPlatform(platform) : 'github',
-    }),
-    enabled: personalEnabled,
+  const { personal: personalOptions, org: orgOptions } = buildReviewConfigQueryOptions({
+    trpc,
+    scope,
+    platform,
+    enabled,
   });
-  const org = useQuery({
-    ...trpc.organizations.reviewAgent.getReviewConfig.queryOptions({
-      organizationId: scope,
-      platform,
-    }),
-    enabled: enabled && !isPersonal(scope),
-  });
+  const personal = useQuery(personalOptions);
+  const org = useQuery(orgOptions);
   // The org procedure's inferred type carries a few org/Bitbucket-only
   // fields (manuallyAddedRepositories, reviewMemoryEnabled) beyond our
   // shared ReviewConfigData contract — a strict structural superset, so
@@ -187,12 +217,8 @@ export function useReviewConfig(
 
 export function useReviewConfigQueryKey(scope: string, platform: ReviewerPlatform) {
   const trpc = useTRPC();
-  return isPersonal(scope)
-    ? trpc.personalReviewAgent.getReviewConfig.queryKey({ platform: toPersonalPlatform(platform) })
-    : trpc.organizations.reviewAgent.getReviewConfig.queryKey({
-        organizationId: scope,
-        platform,
-      });
+  const options = buildReviewConfigQueryOptions({ trpc, scope, platform, enabled: true });
+  return isPersonal(scope) ? options.personal.queryKey : options.org.queryKey;
 }
 
 // Reads the cached config at call time rather than render time, so two

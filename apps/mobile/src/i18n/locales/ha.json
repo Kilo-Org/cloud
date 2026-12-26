@@ -263,14 +263,7 @@
     "continueInBrowser": "Ci gaba a burauza",
     "startAgain": "Sake farawa",
     "expired": "Wannan buƙatar ƙara {{provider}} ta ƙare.",
-    "noMethods": "Wannan asusun ba shi da wata hanyar shiga, don haka ba za a iya ƙara {{provider}} ba.",
-    "linked": "An ƙara {{provider}} zuwa asusunka.",
-    "failedExpired": "Ba a ƙara {{provider}} ba saboda buƙatar ta ƙare.",
-    "failedWrongAccount": "Ba a ƙara {{provider}} ba saboda ka shiga wani asusu daban.",
-    "failedAccountAlreadyLinked": "Ba a ƙara {{provider}} ba saboda an riga an haɗa shi da wani asusu.",
-    "failedProviderAlreadyLinked": "Ba a ƙara {{provider}} ba saboda asusunka yana da wata shigar {{provider}} daban tuni.",
-    "failedLinking": "An kasa ƙara {{provider}} zuwa asusunka.",
-    "notAdded": "Ka shiga. Ba a ƙara {{provider}} zuwa asusunka ba."
+    "noMethods": "Wannan asusun ba shi da wata hanyar shiga, don haka ba za a iya ƙara {{provider}} ba."
   },
   "profile": {
     "creditHistorySubtitle": "Sayayya, rasitai, da ayyukan kiredit",
@@ -2370,9 +2363,6 @@
       "saveAsProfile": "Ajiye azaman bayanan martaba",
       "saveProfileDescription": "Ajiye masu canjin yanayi na yanzu da saitin umarni azaman bayanin martaba mai sake amfani da shi.",
       "profileSaved": "An adana bayanan martaba \"{{name}}\".",
-      "organizationProfiles": "Bayanan martaba na ƙungiya",
-      "personalProfiles": "Bayanan sirri",
-      "yourProfiles": "Bayanan martaba",
       "nameTooLong": "Sunan bayanin martaba ya yi tsayi da yawa",
       "descriptionTooLong": "Bayanin ya yi tsayi da yawa",
       "secretsEncrypted": "Ana rufaffen sirri kafin ajiya.",

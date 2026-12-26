@@ -46,7 +46,7 @@ let usesSegmenterPolyfill = false;
  * user would read Latin copy beside a Cyrillic month name. Name the script or
  * the region so every Intl surface agrees with the catalog.
  */
-function localeOrEnglish(locale: string): string {
+export function localeOrEnglish(locale: string): string {
   if (!locale) {
     return 'en';
   }

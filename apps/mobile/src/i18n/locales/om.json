@@ -263,14 +263,7 @@
     "continueInBrowser": "Biraawzarii keessatti itti fufi",
     "startAgain": "Irra deebi'ii jalqabi",
     "expired": "Gaaffiin {{provider}} dabaluu kun yeroon isaa darbeera.",
-    "noMethods": "Herregni kun mala seensaa biraa hin qabu, kanaaf {{provider}} dabaluun hin danda'amu.",
-    "linked": "{{provider}} herrega keetti dabalameera.",
-    "failedExpired": "Gaaffiin yeroon isaa waan darbeef {{provider}} hin dabalamne.",
-    "failedWrongAccount": "Herrega biraatti waan seenteef {{provider}} hin dabalamne.",
-    "failedAccountAlreadyLinked": "{{provider}} duraanuu herrega biraa waliin waan walqabateef hin dabalamne.",
-    "failedProviderAlreadyLinked": "Herregni kee duraanuu seensa {{provider}} biraa waan qabuuf {{provider}} hin dabalamne.",
-    "failedLinking": "{{provider}} herrega keetti dabaluun hin danda'amne.",
-    "notAdded": "Seentee jirta. {{provider}} herrega keetti hin dabalamne."
+    "noMethods": "Herregni kun mala seensaa biraa hin qabu, kanaaf {{provider}} dabaluun hin danda'amu."
   },
   "profile": {
     "creditHistorySubtitle": "Bittaa, nagahee fi sochii kireeditii",
@@ -2370,9 +2363,6 @@
       "saveAsProfile": "Akka profile tti saagi",
       "saveProfileDescription": "Jijjiiramoota naannoo ammaa fi ajajoota saaguu akka piroofaayilii irra deebi'amee fayyadamuu danda'utti saagi.",
       "profileSaved": "Profaayilii \"{{name}}\" qusatameera",
-      "organizationProfiles": "Profaayilii Jaarmiyaa",
-      "personalProfiles": "Profaayilii Dhuunfaa",
-      "yourProfiles": "Profaayilii Keessan",
       "nameTooLong": "Maqaan piroofaayilii baayyee dheeraa dha",
       "descriptionTooLong": "Ibsi baay'ee dheeraa dha",
       "secretsEncrypted": "Iccitiin osoo hin kuufamin dura icciitii ta'a.",

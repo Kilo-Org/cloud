@@ -4,6 +4,7 @@ import { sql } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import type { SecurityReviewOwner } from '../core/types';
 import type { Owner } from '@/lib/owner';
+import { toOwner } from './owner';
 import {
   SecurityFindingStatus,
   SecuritySeverity,
@@ -81,16 +82,6 @@ export type DashboardStats = {
   }>;
   repositoryCount: number;
 };
-
-function toOwner(owner: SecurityReviewOwner): Owner {
-  if ('organizationId' in owner && owner.organizationId) {
-    return { type: 'org', id: owner.organizationId };
-  }
-  if ('userId' in owner && owner.userId) {
-    return { type: 'user', id: owner.userId };
-  }
-  throw new Error('Invalid owner: must have either organizationId or userId');
-}
 
 function buildWhereClause(owner: Owner, repoFullName?: string) {
   const ownerCondition =

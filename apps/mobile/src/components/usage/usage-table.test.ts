@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { type UsageTableRow } from '@/lib/hooks/use-usage-analytics';
+import { USAGE_RANGE_OPTIONS } from '@/lib/hooks/usage-window';
 
 import {
   buildUsageBreakdownHref,
@@ -210,6 +211,9 @@ describe('usage breakdown query params', () => {
     for (const current of [params, providerParams]) {
       expect(parseSerialized(serializeUsageBreakdownQuery(current))).toEqual(current);
     }
+    for (const option of USAGE_RANGE_OPTIONS) {
+      expect(parseSerialized(`range=${option.value}`).range).toBe(option.value);
+    }
     const href = buildUsageBreakdownHref({ kind: 'personal' }, providerParams);
     expect(href).toContain('dimension=inferenceProvider');
   });
@@ -241,11 +245,7 @@ describe('usage breakdown query params', () => {
     const pctFilters = { ...clearUsageFilters(), models: ['100%'], excludedModels: ['50%20off'] };
     const filtersJson = JSON.stringify({ models: ['100%'], excludedModels: ['50%20off'] });
     expect(parseUsageBreakdownQuery({ filters: filtersJson }).filters).toEqual(pctFilters);
-    const query = serializeUsageBreakdownQuery({
-      range: '7d',
-      dimension: 'model',
-      filters: pctFilters,
-    });
+    const query = serializeUsageBreakdownQuery({ ...params, filters: pctFilters });
     expect(parseSerialized(query)).toEqual({ ...params, filters: pctFilters });
     for (const filters of ['%', '%E0%A4%A']) {
       expect(() => parseUsageBreakdownQuery({ filters })).not.toThrow();

@@ -487,6 +487,37 @@ describe('tool summary translation runtime', () => {
       expect(mod.getTranslation('part-1', 'summary-0', 'de', MODEL.id)).toBe('translated');
     });
   });
+
+  it('discards a stale auth-epoch success without deleting the queued replacement', async () => {
+    const mod = await loadRuntime();
+    const { bumpAuthEpoch } = await import('@/lib/auth/auth-epoch');
+    mod.setConfig({ enabled: true, model: MODEL });
+    const resolvers = pendingBatches();
+
+    mod.ensureTranslation({ itemId: 'part-1', text: 'summary-0', language: 'de', model: MODEL });
+    await vi.waitFor(() => {
+      expect(requestMock).toHaveBeenCalledTimes(1);
+    });
+
+    // The account epoch moves while the first request is still on the wire,
+    // and the mounted row re-asks under the new epoch.
+    bumpAuthEpoch();
+    mod.ensureTranslation({ itemId: 'part-1', text: 'summary-0', language: 'de', model: MODEL });
+
+    // The stale request answers successfully before the replacement dispatches.
+    // Its translation belongs to the previous account and must neither cache
+    // nor delete the queued replacement's record.
+    resolvers[0]?.(['stale']);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mod.getTranslation('part-1', 'summary-0', 'de', MODEL.id)).toBeUndefined();
+
+    // The queued replacement still dispatches and resolves the row.
+    await flushBatch();
+    expect(requestMock).toHaveBeenCalledTimes(2);
+    resolvers[1]?.(['translated']);
+    await flushBatch();
+    expect(mod.getTranslation('part-1', 'summary-0', 'de', MODEL.id)).toBe('translated');
+  });
 });
 
 describe('tool summary translation hydration', () => {
@@ -1366,6 +1397,26 @@ describe('translation failure exhaustion', () => {
     expect(requestMock).toHaveBeenCalledTimes(3);
   });
 
+  it('reaches exhaustion when a mounted row duplicates its ensure before each batch', async () => {
+    const mod = await loadRuntime();
+    requestMock.mockRejectedValue(new Error('gateway down'));
+
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      // A mounted row can ask again while its work is already queued; the
+      // duplicate call must reuse the canonical pending item so the failed
+      // batch can still charge the row's failure budget.
+      mod.ensureTranslation({ itemId: 'part-1', text: 'hello', language: 'de', model: MODEL });
+      mod.ensureTranslation({ itemId: 'part-1', text: 'hello', language: 'de', model: MODEL });
+      // eslint-disable-next-line no-await-in-loop -- each batch depends on the previous round's outcome.
+      await flushBatch();
+      if (attempt < 3) {
+        expect(mod.isTranslationFailed('part-1', 'hello', 'de', MODEL.id)).toBe(false);
+      }
+    }
+    expect(mod.isTranslationFailed('part-1', 'hello', 'de', MODEL.id)).toBe(true);
+    expect(requestMock).toHaveBeenCalledTimes(3);
+  });
+
   it('counts a null-entry batch outcome as a failure too', async () => {
     const mod = await loadRuntime();
     requestMock.mockResolvedValue([null]);
@@ -1455,6 +1506,40 @@ describe('translation failure exhaustion', () => {
     }
     expect(mod.isTranslationFailed('part-1', 'hello', 'de', MODEL.id)).toBe(false);
     expect(requestMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('publishes a same-scope success to a row that remounted mid-flight', async () => {
+    const mod = await loadRuntime();
+    const resolvers = pendingBatches();
+
+    // The attempt is in flight when the row unmounts and immediately
+    // remounts: the release drops the pending record and the re-ask inserts a
+    // fresh item for the same key while the old attempt is still pending.
+    mod.ensureTranslation({ itemId: 'part-1', text: 'hello', language: 'de', model: MODEL });
+    await vi.waitFor(() => {
+      expect(requestMock).toHaveBeenCalledTimes(1);
+    });
+    mod.releaseTranslationInterest({
+      itemId: 'part-1',
+      text: 'hello',
+      language: 'de',
+      model: MODEL,
+    });
+    mod.ensureTranslation({ itemId: 'part-1', text: 'hello', language: 'de', model: MODEL });
+    // A retry re-queues the remount's replacement while the old attempt still
+    // owns the key; it must wait rather than dispatch a duplicate request.
+    mod.retryUnresolvedTranslations();
+    await flushBatch();
+    expect(requestMock).toHaveBeenCalledTimes(1);
+
+    // The old attempt succeeds under the same scope: its translation belongs
+    // to the remounted row too, and the queued replacement is dropped as
+    // already resolved instead of sending a redundant request.
+    resolvers[0]?.(['de:hello']);
+    await waitForTranslations(mod, [{ itemId: 'part-1', text: 'hello' }]);
+
+    expect(requestMock).toHaveBeenCalledTimes(1);
+    expect(mod.getQueueSize()).toBe(0);
   });
 
   it('does not charge a stale attempt to the budget of a row that remounted mid-flight', async () => {
@@ -1623,6 +1708,69 @@ describe('translation failure exhaustion', () => {
     await flushBatch();
     expect(requestMock).toHaveBeenCalledTimes(4);
     await waitForTranslations(mod, [{ itemId: 'part-1', text: 'hello' }]);
+  });
+
+  it('keeps an exhausted mounted summary failed after eviction from the retry memory', async () => {
+    const mod = await loadRuntime();
+    requestMock.mockRejectedValue(new Error('gateway down'));
+
+    mod.ensureTranslation({ itemId: 'part-1', text: 'hello', language: 'de', model: MODEL });
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      // eslint-disable-next-line no-await-in-loop -- each batch depends on the previous round's outcome.
+      await flushBatch();
+      if (attempt < 3) {
+        mod.retryUnresolvedTranslations();
+      }
+    }
+    expect(mod.isTranslationFailed('part-1', 'hello', 'de', MODEL.id)).toBe(true);
+    expect(requestMock).toHaveBeenCalledTimes(3);
+
+    // 200 other unresolved summaries fill the bounded retry memory, evicting
+    // the exhausted record while its surface still asks for it.
+    for (let index = 0; index < 200; index += 1) {
+      mod.ensureTranslation({
+        itemId: `part-other-${index}`,
+        text: `summary ${index}`,
+        language: 'de',
+        model: MODEL,
+      });
+    }
+    await vi.waitFor(
+      () => {
+        // The 200 texts arrive in 10 batches; all fail.
+        expect(requestMock).toHaveBeenCalledTimes(13);
+      },
+      { timeout: 3000, interval: 20 }
+    );
+    await flushBatch();
+
+    expect(mod.isTranslationFailed('part-1', 'hello', 'de', MODEL.id)).toBe(true);
+
+    // The exhausted row stays parked on both a re-ask and a reconnect retry.
+    mod.ensureTranslation({ itemId: 'part-1', text: 'hello', language: 'de', model: MODEL });
+    mod.retryUnresolvedTranslations();
+    await flushBatch();
+    const retried = requestCalls()
+      .slice(13)
+      .flatMap(call => call.texts);
+    expect(retried).not.toContain('hello');
+
+    // Releasing the surface still clears the retained failure state. The
+    // re-ask above paired with its own release, like the hook effect's cleanup.
+    mod.releaseTranslationInterest({
+      itemId: 'part-1',
+      text: 'hello',
+      language: 'de',
+      model: MODEL,
+    });
+    expect(mod.isTranslationFailed('part-1', 'hello', 'de', MODEL.id)).toBe(true);
+    mod.releaseTranslationInterest({
+      itemId: 'part-1',
+      text: 'hello',
+      language: 'de',
+      model: MODEL,
+    });
+    expect(mod.isTranslationFailed('part-1', 'hello', 'de', MODEL.id)).toBe(false);
   });
 
   it('does not count stale-generation outcomes toward the budget', async () => {

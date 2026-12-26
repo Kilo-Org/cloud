@@ -490,43 +490,38 @@ export async function resumePostHog(): Promise<void> {
  * Resolve one flag for this build. A registered flag whose minimum app version
  * is above this build's version is never applied — the build predates the
  * flag, so it falls back to the definition's default whatever PostHog returns.
- * Keys without a definition keep the legacy behavior (apply the remote value).
+ * Unregistered keys keep the legacy behavior (apply the remote value, false
+ * fallback).
  */
-function isFeatureEnabled(key: string, defaultValue: boolean): boolean {
+function isFeatureEnabled(key: string): boolean {
   const definition = getFeatureFlagDefinition(key);
   if (definition && !isAppVersionAtLeast(currentAppVersion(), definition.minAppVersion)) {
     return definition.defaultValue;
   }
   const value = client?.getFeatureFlag(key);
-  return value === undefined ? defaultValue : value === true;
+  if (value !== undefined) {
+    return value === true;
+  }
+  return definition?.defaultValue ?? false;
 }
 
 /**
  * Reactively read a boolean feature flag. Fails open: while the client is
  * disabled (dev builds), uninitialized, or flags have not loaded yet, returns
- * `defaultValue`. Flags only ever flip UI off on an explicit `false`.
+ * the registry definition's `defaultValue` (false for unregistered keys).
+ * Flags only ever flip UI off on an explicit `false`.
  *
  * Version-gated: a registered flag (see `@/lib/feature-flags`) applies its
  * remote value only when this build is at or above the flag's minimum app
  * version; older builds get the flag's default instead.
  */
-export function useFeatureFlag(key: FeatureFlagKey, defaultValue = false): boolean {
+export function useFeatureFlag(key: FeatureFlagKey): boolean {
   const subscribe = useCallback((onChange: () => void) => {
     flagListeners.add(onChange);
     return () => {
       flagListeners.delete(onChange);
     };
   }, []);
-  const getSnapshot = useCallback(() => isFeatureEnabled(key, defaultValue), [key, defaultValue]);
+  const getSnapshot = useCallback(() => isFeatureEnabled(key), [key]);
   return useSyncExternalStore(subscribe, getSnapshot);
-}
-
-/**
- * Read a boolean feature flag once, outside React. One-shot actions (a
- * long-press menu item, a sheet's PR tap) need the current value at press time,
- * not a subscription. Same fail-open contract as `useFeatureFlag`: an
- * uninitialized client or unloaded flag returns `defaultValue`.
- */
-export function isFeatureFlagEnabled(key: FeatureFlagKey, defaultValue = false): boolean {
-  return isFeatureEnabled(key, defaultValue);
 }

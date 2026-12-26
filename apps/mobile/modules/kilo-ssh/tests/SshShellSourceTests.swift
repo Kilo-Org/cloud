@@ -9,6 +9,38 @@ struct SshError: Error {
   let detail: String
 }
 
+struct ShellSize {
+  let cols: UInt32
+  let rows: UInt32
+}
+
+final class ValidationCalls: @unchecked Sendable {
+  private let lock = NSLock()
+  private var value = 0
+
+  func record() {
+    lock.lock()
+    defer { lock.unlock() }
+    value += 1
+  }
+
+  var count: Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return value
+  }
+}
+
+let validationCalls = ValidationCalls()
+
+func validateShellSize(cols: Int64, rows: Int64) throws -> ShellSize {
+  validationCalls.record()
+  guard cols > 0, rows > 0, cols <= Int64(UInt32.max), rows <= Int64(UInt32.max) else {
+    throw SshError(detail: "cols and rows must be positive integers")
+  }
+  return ShellSize(cols: UInt32(cols), rows: UInt32(rows))
+}
+
 final class ShellChannel {
   var writeError: Error?
   var resizeError: Error?
@@ -270,6 +302,27 @@ final class RecordingSink: TerminalSink {
       let rebound = RecordingSink()
       delivery.bind(rebound)
       precondition(rebound.events.isEmpty, "live data delivered to a bound sink is not buffered")
+    }
+
+    // Invalid resize dimensions are ignored before they reach the channel.
+    do {
+      let channel = ShellChannel()
+      let terminations = CountedTerminations()
+      let delivery = SinkDelivery(onTerminated: { terminations.increment() })
+      let source = SshShellSource(sessionId: "shell-5", channel: channel, delivery: delivery)
+      let callsBefore = validationCalls.count
+
+      source.resize(cols: 0, rows: 24)
+      source.resize(cols: 80, rows: 0)
+      source.resize(cols: -1, rows: 24)
+      source.resize(cols: 80, rows: -1)
+      precondition(channel.resizeCalls == 0, "invalid resize dimensions are ignored")
+      precondition(
+        validationCalls.count - callsBefore == 4,
+        "invalid resize dimensions are rejected by the shared validator"
+      )
+      precondition(!source.terminated, "an ignored resize does not terminate the shell")
+      precondition(terminations.count == 0, "an ignored resize does not terminate")
     }
 
     print("SshShellSource: all checks passed")

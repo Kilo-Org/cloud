@@ -263,14 +263,7 @@
     "continueInBrowser": "బ్రౌజర్‌లో కొనసాగించండి",
     "startAgain": "మళ్లీ ప్రారంభించండి",
     "expired": "{{provider}}‌ను జోడించే ఈ అభ్యర్థన గడువు ముగిసింది.",
-    "noMethods": "ఈ ఖాతాకు వేరే సైన్ ఇన్ పద్ధతి లేదు, కాబట్టి {{provider}}‌ను జోడించలేము.",
-    "linked": "{{provider}} మీ ఖాతాకు జోడించబడింది.",
-    "failedExpired": "అభ్యర్థన గడువు ముగిసినందున {{provider}} జోడించబడలేదు.",
-    "failedWrongAccount": "మీరు వేరే ఖాతాకు సైన్ ఇన్ చేసినందున {{provider}} జోడించబడలేదు.",
-    "failedAccountAlreadyLinked": "{{provider}} ఇప్పటికే మరొక ఖాతాకు లింక్ అయి ఉన్నందున జోడించబడలేదు.",
-    "failedProviderAlreadyLinked": "మీ ఖాతాలో ఇప్పటికే వేరే {{provider}} సైన్ ఇన్ ఉన్నందున {{provider}} జోడించబడలేదు.",
-    "failedLinking": "{{provider}} మీ ఖాతాకు జోడించబడలేదు.",
-    "notAdded": "మీరు సైన్ ఇన్ చేశారు. {{provider}} మీ ఖాతాకు జోడించబడలేదు."
+    "noMethods": "ఈ ఖాతాకు వేరే సైన్ ఇన్ పద్ధతి లేదు, కాబట్టి {{provider}}‌ను జోడించలేము."
   },
   "profile": {
     "creditHistorySubtitle": "కొనుగోళ్లు, రసీదులు మరియు క్రెడిట్ కార్యకలాపాలు",
@@ -2372,9 +2365,6 @@
       "saveAsProfile": "ప్రొఫైల్‌గా సేవ్ చేయండి",
       "saveProfileDescription": "ప్రస్తుత ఎన్విరాన్మెంట్ వేరియబుల్స్ మరియు సెటప్ ఆదేశాలను పునర్వినియోగ ప్రొఫైల్‌గా సేవ్ చేయండి.",
       "profileSaved": "ప్రొఫైల్ \"{{name}}\" సేవ్ చేయబడింది",
-      "organizationProfiles": "సంస్థ ప్రొఫైల్‌లు",
-      "personalProfiles": "వ్యక్తిగత ప్రొఫైల్‌లు",
-      "yourProfiles": "మీ ప్రొఫైల్‌లు",
       "nameTooLong": "ప్రొఫైల్ పేరు చాలా పొడవుగా ఉంది",
       "descriptionTooLong": "వివరణ చాలా పొడవుగా ఉంది",
       "secretsEncrypted": "నిల్వకు ముందు రహస్యాలు గుప్తీకరించబడతాయి.",

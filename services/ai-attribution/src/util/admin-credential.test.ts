@@ -142,17 +142,53 @@ describe('environment', () => {
     expect(unmapped.status).toBe(401);
   });
 
-  it('stands in front of every admin route the worker serves', () => {
-    for (const path of READ_ROUTES) expect(adminRouteFor('GET', path)).toBe(ADMIN_READ_ROUTE);
-    expect(adminRouteFor('DELETE', DELETE)).toBe(ADMIN_WRITE_ROUTE);
-    expect(adminRouteFor('POST', '/admin/attributions/track')).toBe(ADMIN_WRITE_ROUTE);
-    expect(adminRouteFor('GET', '/admin/attributions/track')).toBeNull();
-    expect(adminRouteFor('DELETE', READ)).toBeNull();
-    expect(adminRouteFor('GET', DELETE)).toBeNull();
-    expect(adminRouteFor('GET', '/admin/unknown')).toBeNull();
+  function workerAdminRoutes(probe: Hono<HonoContext>) {
+    const registered = app.routes.filter(
+      route =>
+        route.path.startsWith('/admin/') &&
+        !route.path.endsWith('/*') &&
+        (route.method === 'GET' || route.method === 'POST' || route.method === 'DELETE')
+    );
+    expect(registered.length).toBeGreaterThan(0);
+    for (const route of registered) {
+      probe.on(route.method, route.path, c => c.json({}));
+    }
+    return registered;
+  }
+
+  async function resolveRoute(
+    configure: (probe: Hono<HonoContext>) => void,
+    method: string,
+    path: string
+  ) {
+    const probe = new Hono<HonoContext>();
+    let contract: ReturnType<typeof adminRouteFor> = null;
+    probe.use('*', async (c, next) => {
+      contract = adminRouteFor(c);
+      await next();
+    });
+    configure(probe);
+    await probe.request(`${ORIGIN}${path}`, { method });
+    return contract;
+  }
+
+  async function resolveWorkerRoute(method: string, path: string) {
+    return await resolveRoute(workerAdminRoutes, method, path);
+  }
+
+  it('stands in front of every admin route the worker serves', async () => {
+    for (const path of READ_ROUTES) {
+      expect(await resolveWorkerRoute('GET', path)).toBe(ADMIN_READ_ROUTE);
+    }
+    expect(await resolveWorkerRoute('DELETE', DELETE)).toBe(ADMIN_WRITE_ROUTE);
+    expect(await resolveWorkerRoute('POST', '/admin/attributions/track')).toBe(ADMIN_WRITE_ROUTE);
+    expect(await resolveWorkerRoute('GET', '/admin/attributions/track')).toBeNull();
+    expect(await resolveWorkerRoute('DELETE', READ)).toBeNull();
+    expect(await resolveWorkerRoute('GET', DELETE)).toBeNull();
+    expect(await resolveWorkerRoute('GET', '/admin/unknown')).toBeNull();
   });
 
-  it('derives a contract for every admin route registered on the worker', () => {
+  it('derives a contract for every admin route registered on the worker', async () => {
     const registered = app.routes.filter(
       route =>
         route.path.startsWith('/admin/') &&
@@ -165,7 +201,7 @@ describe('environment', () => {
       expect({
         path: route.path,
         method: route.method,
-        contract: adminRouteFor(route.method, pathname),
+        contract: await resolveWorkerRoute(route.method, pathname),
       }).toEqual({
         path: route.path,
         method: route.method,
@@ -174,24 +210,29 @@ describe('environment', () => {
     }
   });
 
-  it('records the contract when a route is registered and compiles its path matcher', () => {
-    const isolated = new Hono<HonoContext>();
-    registerAdminRoute(isolated, 'GET', '/admin/registered-check/:id', ADMIN_READ_ROUTE, c =>
-      c.json({})
+  it('records the contract when a route is registered and matches through Hono', async () => {
+    let isolated: Hono<HonoContext> | undefined;
+    const configure = (probe: Hono<HonoContext>) => {
+      isolated = probe;
+      registerAdminRoute(probe, 'GET', '/admin/registered-check/:id', ADMIN_READ_ROUTE, c =>
+        c.json({})
+      );
+      registerAdminRoute(probe, 'POST', '/admin/literal.v1/meta', ADMIN_WRITE_ROUTE, c =>
+        c.json({})
+      );
+    };
+    expect(await resolveRoute(configure, 'GET', '/admin/registered-check/42')).toBe(
+      ADMIN_READ_ROUTE
     );
-    registerAdminRoute(isolated, 'POST', '/admin/literal.v1/meta', ADMIN_WRITE_ROUTE, c =>
-      c.json({})
-    );
+    expect(await resolveRoute(configure, 'GET', '/admin/registered-check/42/extra')).toBeNull();
+    expect(await resolveRoute(configure, 'POST', '/admin/registered-check/42')).toBeNull();
+    expect(await resolveRoute(configure, 'POST', '/admin/literal.v1/meta')).toBe(ADMIN_WRITE_ROUTE);
+    expect(await resolveRoute(configure, 'POST', '/admin/literalXv1/meta')).toBeNull();
     expect(
-      isolated.routes.some(
+      isolated?.routes.some(
         route => route.method === 'GET' && route.path === '/admin/registered-check/:id'
       )
     ).toBe(true);
-    expect(adminRouteFor('GET', '/admin/registered-check/42')).toBe(ADMIN_READ_ROUTE);
-    expect(adminRouteFor('GET', '/admin/registered-check/42/extra')).toBeNull();
-    expect(adminRouteFor('POST', '/admin/registered-check/42')).toBeNull();
-    expect(adminRouteFor('POST', '/admin/literal.v1/meta')).toBe(ADMIN_WRITE_ROUTE);
-    expect(adminRouteFor('POST', '/admin/literalXv1/meta')).toBeNull();
   });
 
   it('does not read the shared secret for a refused STS token', async () => {

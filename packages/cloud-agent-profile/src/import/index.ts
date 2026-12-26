@@ -23,6 +23,14 @@ export {
 } from './types';
 
 export {
+  EXCLUDED_ARCHIVE_DIRECTORIES,
+  EXCLUDED_ARCHIVE_METADATA_PATTERNS,
+  EXCLUDED_ARCHIVE_ROOT_FILES,
+  isExcludedArchiveDirectoryName,
+  isExcludedArchiveMetadataName,
+} from './archive-exclusions';
+
+export {
   decodeConfigArchive,
   decodeSkillBundleArchive,
   resolveConfigRoot,
@@ -46,6 +54,8 @@ export {
   MAX_IMPORT_REQUEST_BODY_BYTES,
   MAX_IMPORT_ZIP_BYTES,
 } from './limits';
+
+export { CONFIG_ARCHIVE_FILE_NAME } from '@kilocode/app-shared/agent-profile';
 
 export { parseLocalConfigArchive } from './parse';
 

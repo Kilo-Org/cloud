@@ -1,4 +1,5 @@
 import { printParseErrorCode, visit, type JSONVisitor, type ParseError } from 'jsonc-parser';
+import { CONFIG_ARCHIVE_FILE_NAME } from '@kilocode/app-shared/agent-profile';
 import type { ArchiveEntry } from './archive';
 import {
   MAX_IMPORT_CONFIG_DUPLICATE_ISSUES,
@@ -17,7 +18,7 @@ export type ConfigSections = {
 };
 
 /** Config file names that mark a real config root, so a bare config file is not treated as a wrapper. */
-export const CONFIG_FILE_NAMES = new Set(['kilo.json', 'kilo.jsonc']);
+export const CONFIG_FILE_NAMES = new Set([CONFIG_ARCHIVE_FILE_NAME, 'kilo.jsonc']);
 
 const AGENT_SECTION_KEYS = ['agent', 'agents'] as const;
 const COMMAND_SECTION_KEYS = ['command', 'commands'] as const;

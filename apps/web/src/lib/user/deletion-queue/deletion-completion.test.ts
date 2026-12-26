@@ -70,6 +70,30 @@ describe('deletion completion gates', () => {
     expect(request?.status).toBe(UserDeletionRequestStatus.Completed);
   });
 
+  it('holds finalizing until the API request log and KFactory teardown steps succeed', async () => {
+    const requestId = await enqueueEmailOnly(USER_DELETION_CATALOG_VERSION);
+    await setRequestStatus(requestId, UserDeletionRequestStatus.InProgress);
+    const otherTeardown = teardownStepKeys(USER_DELETION_CATALOG_VERSION).filter(
+      stepKey =>
+        stepKey !== UserDeletionStepKey.ApiRequestLogs &&
+        stepKey !== UserDeletionStepKey.KfactoryData
+    );
+    await setStepsStatus(requestId, [...otherTeardown, UserDeletionStepKey.Anonymize], {
+      status: UserDeletionStepStatus.NotApplicable,
+    });
+
+    await advanceDeletionGates(requestId);
+    expect((await loadRequest(requestId))?.status).toBe(UserDeletionRequestStatus.InProgress);
+
+    await setStepsStatus(
+      requestId,
+      [UserDeletionStepKey.ApiRequestLogs, UserDeletionStepKey.KfactoryData],
+      { status: UserDeletionStepStatus.Succeeded }
+    );
+    await advanceDeletionGates(requestId);
+    expect((await loadRequest(requestId))?.status).toBe(UserDeletionRequestStatus.Finalizing);
+  });
+
   it('completes a current-catalog request after Iterable and every catalog task is persisted', async () => {
     const requestId = await enqueueEmailOnly(USER_DELETION_CATALOG_VERSION);
     await setRequestStatus(requestId, UserDeletionRequestStatus.Finalizing);

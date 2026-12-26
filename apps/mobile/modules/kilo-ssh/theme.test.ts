@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { checkDefaultTerminalTheme } from '../../scripts/generate-default-terminal-theme.mjs';
+import defaultTerminalTheme from './default-terminal-theme.json';
 import { DEFAULT_TERMINAL_THEME, parseColor, resolveTheme } from './src/terminal/theme';
 
 describe('parseColor', () => {
@@ -24,6 +26,24 @@ describe('parseColor', () => {
       expect(() => parseColor(value)).toThrow();
     }
   );
+});
+
+describe('default terminal theme source', () => {
+  it('reads the 20 palette colours from default-terminal-theme.json', () => {
+    expect(defaultTerminalTheme).toEqual(DEFAULT_TERMINAL_THEME);
+    expect(defaultTerminalTheme.ansi).toHaveLength(16);
+    expect(Object.keys(defaultTerminalTheme).sort()).toEqual([
+      'ansi',
+      'background',
+      'cursor',
+      'foreground',
+      'selection',
+    ]);
+  });
+
+  it('keeps the generated native themes aligned with default-terminal-theme.json', () => {
+    expect(checkDefaultTerminalTheme()).toEqual([]);
+  });
 });
 
 describe('resolveTheme', () => {

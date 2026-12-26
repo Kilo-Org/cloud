@@ -10,8 +10,8 @@
 // returns null unless the requested PR matches the stored selection.
 
 import { type ReviewSide } from '@kilocode/app-shared/pr-review';
-import { providerPrScopedKey } from '@kilocode/app-shared/provider-review';
-import { prDiffSelectionSlot, prRouteKey, type RouteKey } from '../route-registry';
+import { providerPrIdentityKey } from '@kilocode/app-shared/provider-review';
+import { prDiffSelectionSlot, type RouteKey } from '../route-registry';
 import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
 
 type DiffSelectionSide = ReviewSide;
@@ -35,6 +35,8 @@ export type DiffSelection = PrIdentity & {
   side: DiffSelectionSide;
   line: number;
   startLine?: number;
+  /** Hunk identity for extending a selection range across taps. */
+  hunkKey?: string;
   selectedText: string;
 };
 
@@ -44,8 +46,7 @@ export type DiffSelection = PrIdentity & {
  * the full provider identity (rule 17).
  */
 export function prBridgeRouteKey(pr: PrIdentity): RouteKey {
-  const legacy = prRouteKey(pr);
-  return pr.ref ? providerPrScopedKey(pr.ref, legacy) : legacy;
+  return providerPrIdentityKey(pr, pr.ref);
 }
 
 export function setDiffSelection(next: DiffSelection) {
@@ -63,4 +64,12 @@ export function getDiffSelection(pr: PrIdentity): DiffSelection | null {
  */
 export function clearDiffSelection(pr: PrIdentity) {
   prDiffSelectionSlot.clear(prBridgeRouteKey(pr));
+}
+
+/**
+ * Observe changes to any diff selection slot. Consumers re-read their own
+ * selection with `getDiffSelection`, so unrelated PR updates are harmless.
+ */
+export function subscribeDiffSelection(listener: () => void): () => void {
+  return prDiffSelectionSlot.subscribe(listener);
 }

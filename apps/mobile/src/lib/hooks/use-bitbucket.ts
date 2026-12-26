@@ -8,38 +8,41 @@ import { trpcClient, useTRPC } from '@/lib/trpc';
 // Bitbucket is org-only, so unlike the GitHub/GitLab status hooks there is no
 // personal-vs-org split here.
 
+type BitbucketTrpc = ReturnType<typeof useTRPC>;
+
 /**
- * Every read a Bitbucket connection change can make stale: the reviewer
- * readiness the code-reviewer screens show, the repository lists the new
- * session form picks from (both the cached and force-fresh keys), the
+ * Every read an organization's Bitbucket connection change can make stale: the
+ * reviewer readiness the code-reviewer screens show, the repository lists the
+ * new session form picks from (both the cached and force-fresh keys), the
  * integration status the manage surfaces read, and the hub's setup rows.
  */
+export function bitbucketInvalidationKeys(
+  trpc: BitbucketTrpc,
+  organizationId: string,
+  { includeSetupStatus = true }: { includeSetupStatus?: boolean } = {}
+) {
+  return [
+    trpc.organizations.reviewAgent.getBitbucketReadiness.queryKey({ organizationId }),
+    trpc.organizations.cloudAgentNext.listBitbucketRepositories.queryKey({
+      organizationId,
+      forceRefresh: false,
+    }),
+    trpc.organizations.cloudAgentNext.listBitbucketRepositories.queryKey({
+      organizationId,
+      forceRefresh: true,
+    }),
+    trpc.organizations.bitbucket.getStatus.queryKey({ organizationId }),
+    ...(includeSetupStatus
+      ? [trpc.platformIntegrations.listSetupStatus.queryKey({ organizationId })]
+      : []),
+  ];
+}
+
 function useBitbucketRefresh(scope: string) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const readinessKey = trpc.organizations.reviewAgent.getBitbucketReadiness.queryKey({
-    organizationId: scope,
-  });
-  const cachedRepositoriesKey =
-    trpc.organizations.cloudAgentNext.listBitbucketRepositories.queryKey({
-      organizationId: scope,
-      forceRefresh: false,
-    });
-  const freshRepositoriesKey = trpc.organizations.cloudAgentNext.listBitbucketRepositories.queryKey(
-    { organizationId: scope, forceRefresh: true }
-  );
-  const statusKey = trpc.organizations.bitbucket.getStatus.queryKey({ organizationId: scope });
-  const setupStatusKey = trpc.platformIntegrations.listSetupStatus.queryKey({
-    organizationId: scope,
-  });
-  return () =>
-    Promise.all([
-      queryClient.invalidateQueries({ queryKey: readinessKey }),
-      queryClient.invalidateQueries({ queryKey: cachedRepositoriesKey }),
-      queryClient.invalidateQueries({ queryKey: freshRepositoriesKey }),
-      queryClient.invalidateQueries({ queryKey: statusKey }),
-      queryClient.invalidateQueries({ queryKey: setupStatusKey }),
-    ]);
+  const keys = bitbucketInvalidationKeys(trpc, scope);
+  return () => Promise.all(keys.map(queryKey => queryClient.invalidateQueries({ queryKey })));
 }
 
 export function useBitbucketReadiness(scope: string, enabled = true) {

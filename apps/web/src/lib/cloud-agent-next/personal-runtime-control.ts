@@ -6,6 +6,7 @@ import {
   PERSONAL_RUNTIME_CONTROL_SCOPES,
   type PersonalRuntimeControl,
 } from '@kilocode/uts-contracts';
+import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { z, type ZodType } from 'zod';
 import {
@@ -84,7 +85,9 @@ export async function controlPersonalRuntime<T>(
     reply = await client.mutation(operation, input);
   } catch (cause) {
     if (!(cause instanceof TRPCClientError)) throw cause;
-    const refused = workerErrorSchema.safeParse(cause.data);
+    const refused = workerErrorSchema.safeParse({
+      code: readCloudAgentErrorFields(cause).code,
+    });
     if (!refused.success) throw new TRPCError({ ...unavailable, cause });
     throw new TRPCError({ code: refused.data.code, message: cause.message, cause });
   }

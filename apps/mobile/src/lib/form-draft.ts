@@ -33,7 +33,8 @@ function draftKey(scope: string, name: string): string {
   return `${scope}/${name}`;
 }
 
-function writeDraft(scope: string, name: string, value: unknown): void {
+/** Write one field's stored draft synchronously, for updates that outlive a render. */
+export function writeFormDraft(scope: string, name: string, value: unknown): void {
   drafts.set(draftKey(scope, name), value);
 }
 
@@ -97,7 +98,7 @@ export function useFormDraftState<T>(
   }
   useEffect(() => {
     if (scope !== undefined) {
-      writeDraft(scope, name, nextValue);
+      writeFormDraft(scope, name, nextValue);
     }
   }, [scope, name, nextValue]);
   return [nextValue, setValue] as const;
@@ -124,7 +125,7 @@ export function useFormDraftRef<T>(
         return stored ?? initial;
       },
       set current(value: T) {
-        writeDraft(scope, name, value);
+        writeFormDraft(scope, name, value);
       },
     };
   }, [local, scope, name, initial]);

@@ -49,6 +49,8 @@ function folderController(): WorkspaceFolderController {
     controller = useWorkspaceFolders('oauth/github|folder-order-test', undefined, {
       collapsedFolderIds: [],
       setCollapsedFolderIds: jest.fn(),
+      initializedSmartDoneFolderIds: [],
+      collapseSmartDoneFolders: jest.fn(),
     });
     return null;
   }

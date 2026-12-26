@@ -6,6 +6,9 @@ import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organ
 import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
+import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import { POST } from './route';
 
 const admits = jest.mocked(admitsInteractiveOrganizationCredential);
@@ -50,19 +53,37 @@ const payer = {
   totalMicrodollarsAcquired: 2_000_000,
 };
 
-function post(organizationId: string | null = ORG, requiresBalance = true, modelId?: string) {
+function post(
+  organizationId: string | null = ORG,
+  requiresBalance = true,
+  modelId?: string,
+  input: Record<string, unknown> = {
+    cloudAgentSessionId: SESSION,
+    organizationId,
+    requiresBalance,
+    modelId,
+  }
+) {
   return POST(
     new Request('http://localhost/api/cloud-agent-next/write-admission', {
       method: 'POST',
       headers: { Authorization: 'Bearer synthetic' },
-      body: JSON.stringify({
-        cloudAgentSessionId: SESSION,
-        organizationId,
-        requiresBalance,
-        modelId,
-      }),
+      body: JSON.stringify(input),
     })
   );
+}
+
+function postPrepare(
+  organizationId: string | null = ORG,
+  requiresBalance = true,
+  modelId?: string
+) {
+  return post(organizationId, requiresBalance, modelId, {
+    operation: 'prepare',
+    organizationId,
+    requiresBalance,
+    modelId,
+  });
 }
 
 beforeEach(() => {
@@ -236,4 +257,132 @@ test('enforces organization entitlement even when no new turn is billed', async 
     .mockRejectedValueOnce(new TRPCError({ code: 'FORBIDDEN' }));
   expect((await post(ORG, false)).status).toBe(403);
   expect(getBalanceAndOrgSettings).not.toHaveBeenCalled();
+});
+
+test('requires the prepare operation for a session-less admission request', async () => {
+  jest.mocked(utsSignedOrganizationId).mockResolvedValue(ORG);
+
+  expect(
+    (await post(ORG, true, undefined, { organizationId: ORG, requiresBalance: true })).status
+  ).toBe(400);
+  expect(getBalanceAndOrgSettings).not.toHaveBeenCalled();
+});
+
+test('admits a session-less prepare under the signed organization payer', async () => {
+  jest.mocked(utsSignedOrganizationId).mockResolvedValue(ORG);
+
+  expect((await postPrepare()).status).toBe(204);
+  expect(getUserFromAuth).toHaveBeenCalledWith({
+    adminOnly: false,
+    requestHeaders: expect.any(Headers),
+    uts: { scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, organizationId: ORG },
+  });
+  expect(queryAccessibleCloudAgentSession).not.toHaveBeenCalled();
+  expect(getBalanceAndOrgSettings).toHaveBeenCalledWith(
+    ORG,
+    expect.objectContaining({ id: 'fixture-user' })
+  );
+  expect(requireActiveSubscriptionOrTrial).toHaveBeenCalledWith(ORG);
+  expect(admits).toHaveBeenCalledWith(expect.anything(), {
+    organizationId: ORG,
+    amr: ['sso'],
+    ssoOrganizationId: 'org_target',
+  });
+});
+
+test('rejects a session-less prepare without credits', async () => {
+  jest.mocked(utsSignedOrganizationId).mockResolvedValue(ORG);
+  jest.mocked(getBalanceAndOrgSettings).mockResolvedValueOnce({ balance: 0.5, payer });
+
+  expect((await postPrepare()).status).toBe(402);
+});
+
+test('applies free and BYOK eligibility to a session-less prepare model', async () => {
+  jest.mocked(utsSignedOrganizationId).mockResolvedValue(ORG);
+  jest.mocked(getBalanceAndOrgSettings).mockResolvedValueOnce({ balance: 0, payer });
+  jest
+    .mocked(computeCloudAgentNextBalanceCheckEligibility)
+    .mockResolvedValueOnce({ isFree: true, hasUserByokAvailable: false });
+
+  expect((await postPrepare(ORG, true, 'kilo/fixture')).status).toBe(204);
+  expect(computeCloudAgentNextBalanceCheckEligibility).toHaveBeenCalledWith(
+    expect.objectContaining({
+      modelId: 'kilo/fixture',
+      organizationId: ORG,
+      user: { id: 'fixture-user' },
+    })
+  );
+});
+
+test('does not permit a session-less prepare to name another organization than the credential', async () => {
+  jest.mocked(utsSignedOrganizationId).mockResolvedValue(OTHER);
+
+  expect((await postPrepare(ORG)).status).toBe(403);
+  expect(getBalanceAndOrgSettings).not.toHaveBeenCalled();
+  expect(requireActiveSubscriptionOrTrial).not.toHaveBeenCalled();
+});
+
+test('does not permit a personal credential to prepare an organization session', async () => {
+  jest.mocked(utsSignedOrganizationId).mockResolvedValue(undefined);
+
+  expect((await postPrepare(ORG)).status).toBe(403);
+  expect(getBalanceAndOrgSettings).not.toHaveBeenCalled();
+  expect(queryAccessibleCloudAgentSession).not.toHaveBeenCalled();
+});
+
+test('admits a personal session-less prepare against the personal payer', async () => {
+  jest.mocked(utsSignedOrganizationId).mockResolvedValue(undefined);
+
+  expect((await postPrepare(null)).status).toBe(204);
+  expect(getBalanceAndOrgSettings).toHaveBeenCalledWith(
+    undefined,
+    expect.objectContaining({ id: 'fixture-user' })
+  );
+  expect(requireActiveSubscriptionOrTrial).not.toHaveBeenCalled();
+  expect(admits).not.toHaveBeenCalled();
+});
+
+function expectBearerChallenge(response: Response) {
+  expect(response.status).toBe(401);
+  expect(response.headers.get('www-authenticate')).toBe('Bearer');
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  expect(response.body).toBeNull();
+}
+
+test.each([
+  { label: 'missing', headers: undefined },
+  {
+    label: 'overlong',
+    headers: { Authorization: `Bearer ${'a'.repeat(MAX_AUTHORIZATION_LENGTH)}` },
+  },
+])(
+  'returns a Bearer challenge without reading auth on a $label Authorization header',
+  async ({ headers }) => {
+    const response = await POST(
+      new Request('https://example.test/api/cloud-agent-next/write-admission', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ operation: 'prepare', organizationId: ORG, requiresBalance: false }),
+      })
+    );
+
+    expectBearerChallenge(response);
+    expect(getUserFromAuth).not.toHaveBeenCalled();
+    expect(getBalanceAndOrgSettings).not.toHaveBeenCalled();
+    expect(queryAccessibleCloudAgentSession).not.toHaveBeenCalled();
+  }
+);
+
+test('returns a Bearer challenge when the credential is not a UTS bearer', async () => {
+  jest.mocked(getUserFromAuth).mockResolvedValueOnce({
+    user: { id: 'fixture-user' },
+    userBearerFamily: 'pat',
+  } as never);
+
+  const response = await postPrepare();
+
+  expectBearerChallenge(response);
+  expect(requireActiveSubscriptionOrTrial).not.toHaveBeenCalled();
+  expect(getBalanceAndOrgSettings).not.toHaveBeenCalled();
+  expect(queryAccessibleCloudAgentSession).not.toHaveBeenCalled();
 });

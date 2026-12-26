@@ -9,14 +9,16 @@
 // SQLCipher outbox into their React tree (the same lazy-import rule as
 // `session-attention.ts`).
 
-import * as Crypto from 'expo-crypto';
-
 import { formatGitUrlProject } from '@kilocode/app-shared/git-url-project';
 
 import { detectRepositoryPlatform } from '@/components/agents/new-session-repository-state';
-import { type ParsedActionRepository } from '@/lib/app-actions/app-action-contract';
 import { i18n } from '@/i18n';
-import { readStoredValue } from '@/lib/auth/secure-store-value';
+import { type ParsedActionRepository } from '@/lib/app-actions/app-action-contract';
+import { getKey, rotateKey } from '@/lib/app-actions/start-agent-operation-key';
+import {
+  readStoredAgentModelPreference,
+  type StoredModelPreference,
+} from '@/lib/hooks/use-persisted-agent-model';
 import {
   type ModelOption,
   OpenRouterModelsResponseSchema,
@@ -28,7 +30,6 @@ import {
   removeOutboxRow as removeStoredOutboxRow,
   writeOutboxRow,
 } from '@/lib/persist/mutation-outbox';
-import { AGENT_MODEL_PREFERENCE_KEY } from '@/lib/storage-keys';
 import { trpcClient } from '@/lib/trpc';
 
 /** How far back the "most recent repository" lookup searches, in days. */
@@ -42,7 +43,7 @@ const RECENT_REPOSITORY_DAYS = 30;
  */
 export type StartAgentRuntime = {
   mostRecentRepository: () => Promise<ParsedActionRepository | null>;
-  storedModelPreferenceRaw: () => Promise<string | null>;
+  storedModelPreference: () => Promise<StoredModelPreference>;
   modelCatalog: () => Promise<ModelOption[] | null>;
   currentUserId: () => Promise<string | null>;
   getKey: (fingerprint: string) => string;
@@ -67,34 +68,13 @@ export type StartAgentOutbox = {
     operationKey: string;
     fingerprint: string;
     input: unknown;
-  }) => Promise<void>;
+  }) => Promise<string>;
   removeOutboxRow: (fingerprint: string) => Promise<boolean>;
 };
 
-// ── Operation key ─────────────────────────────────────────────────────
-
-/**
- * In-process hoisted key, mirroring `useHoistedOperationKey`: one key per
- * intent fingerprint, kept across a retryable failure so a second action run
- * in the same process replays the same key. The persisted safe-retry row is
- * what carries the key across launches.
- */
-const intentKeys = new Map<string, string>();
-
-export function getKey(fingerprint: string): string {
-  const stored = intentKeys.get(fingerprint);
-  if (stored !== undefined) {
-    return stored;
-  }
-  const key = Crypto.randomUUID();
-  intentKeys.set(fingerprint, key);
-  return key;
-}
-
-/** Ends the current intent, so the next submit mints a fresh key. */
-export function rotateKey(): void {
-  intentKeys.clear();
-}
+// The operation key lives in `start-agent-operation-key.ts`, which the account
+// boundary also imports without loading this runtime's native graph.
+export { getKey, rotateKey };
 
 // ── Identity ──────────────────────────────────────────────────────────
 
@@ -107,21 +87,18 @@ export async function currentUserId(): Promise<string | null> {
 // ── Model ─────────────────────────────────────────────────────────────
 
 /**
- * The raw persisted model preference, or null when nothing is stored (or the
- * read failed — a missing preference only costs the model fallback, never the
- * start).
- *
- * The read goes through the app's cross-platform entry point for a plain
- * SecureStore read (`secure-store-value.ts`), which the other headless callers
- * use too: `expo-secure-store` exists on iOS and Android alike, so one
- * implementation serves both and this path keeps no per-platform storage
- * branch.
+ * The persisted model preference map from the canonical preference store,
+ * after its initial disk read settles. The store owns merge-on-load, pending
+ * writes and clears, and clear/marker reconciliation, so this headless path
+ * sees the same reconciled state as the in-app picker. Unreadable or absent
+ * reads yield the empty default: a missing preference only costs the model
+ * fallback, never the start.
  */
-export async function storedModelPreferenceRaw(): Promise<string | null> {
+export async function storedModelPreference(): Promise<StoredModelPreference> {
   try {
-    return await readStoredValue(AGENT_MODEL_PREFERENCE_KEY);
+    return await readStoredAgentModelPreference();
   } catch {
-    return null;
+    return {};
   }
 }
 
@@ -215,9 +192,10 @@ export function createOutbox(userId: string): StartAgentOutbox {
     getStoredOperationKey(fingerprint: string): string | null {
       return storedKeyFor(rows, fingerprint);
     },
-    async writeSafeRetry(row): Promise<void> {
+    async writeSafeRetry(row): Promise<string> {
       const operationKey = storedKeyFor(rows, row.fingerprint) ?? row.operationKey;
       await writeOutboxRow(userId, { ...row, operationKey, taxonomy: 'safe-retry' });
+      return operationKey;
     },
     removeOutboxRow(fingerprint: string): Promise<boolean> {
       return removeStoredOutboxRow(userId, fingerprint);

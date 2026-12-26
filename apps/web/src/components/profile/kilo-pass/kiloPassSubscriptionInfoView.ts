@@ -2,7 +2,12 @@ import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/st
 
 import { formatIsoDateLabel } from './nextBonusCreditsLabels';
 import type { KiloPassSubscription } from './kiloPassSubscription';
-import { getKiloPassTierDisplayName } from '@kilocode/app-shared/commerce';
+import {
+  canCancelKiloPassSubscription,
+  canResumeCancelledKiloPassSubscription,
+  canResumePausedKiloPassSubscription,
+  getKiloPassTierDisplayName,
+} from '@kilocode/app-shared/commerce';
 import { formatKiloPassCadenceLabel } from '@/components/subscriptions/helpers';
 
 type BadgeVariant = 'default' | 'secondary' | 'destructive';
@@ -265,13 +270,9 @@ export function deriveKiloPassSubscriptionInfoView(
       ? { accessActiveUntilLabel: nextBillingDateLabel }
       : null;
 
-  const canCancelSubscription =
-    (subscription.status === 'active' ||
-      subscription.status === 'paused' ||
-      subscription.status === 'past_due') &&
-    !subscription.cancelAtPeriodEnd;
-  const canResumeSubscription = !status.isEnded && subscription.cancelAtPeriodEnd;
-  const canResumePausedSubscription = subscription.status === 'paused';
+  const canCancelSubscription = canCancelKiloPassSubscription(subscription);
+  const canResumeSubscription = canResumeCancelledKiloPassSubscription(subscription);
+  const canResumePausedSubscription = canResumePausedKiloPassSubscription(subscription);
 
   return {
     header: {

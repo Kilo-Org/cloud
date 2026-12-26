@@ -1,4 +1,4 @@
-import { PENDING_LINK_FAILURES } from './native-auth-contract';
+import { ADMISSION_REQUIRED, PENDING_LINK_FAILURES } from './native-auth-contract';
 import { SIGN_IN_METHOD_SSO_REQUIRED_ERROR } from './sign-in-methods';
 
 /**
@@ -29,7 +29,7 @@ export const AUTH_ERROR_CODES = [
   'SIGNUP-UNAVAILABLE',
   'EMAIL-ALREADY-USED',
   'EMAIL-SIGNUP-DISABLED',
-  'ADMISSION_REQUIRED',
+  ADMISSION_REQUIRED,
   'SSO_ERROR',
   'EMAIL-REQUIRED',
   SIGN_IN_METHOD_SSO_REQUIRED_ERROR,

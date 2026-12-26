@@ -2,8 +2,10 @@ import { describe, expect, test } from 'vitest';
 
 import {
   clampWindowToCoverage,
+  endOfUtcDay,
   fillDailySeries,
   isSameUtcDay,
+  USAGE_RANGE_OPTIONS,
   usageRangeWindow,
 } from './usage-window';
 
@@ -23,6 +25,18 @@ describe('usageRangeWindow', () => {
     expect(window.startDate).toBe('2026-10-14T00:00:00.000Z');
   });
 
+  test('every registered range maps to its declared day count', () => {
+    for (const option of USAGE_RANGE_OPTIONS) {
+      const window = usageRangeWindow(option.value, NOW);
+      const days =
+        Math.floor(
+          (new Date(window.endDate).getTime() - new Date(window.startDate).getTime()) /
+            (24 * 60 * 60 * 1000)
+        ) + 1;
+      expect(days).toBe(option.days);
+    }
+  });
+
   test('90 days spans a quarter of whole days', () => {
     const window = usageRangeWindow('90d', NOW);
     expect(window.startDate).toBe('2026-08-15T00:00:00.000Z');
@@ -34,6 +48,30 @@ describe('usageRangeWindow', () => {
           (24 * 60 * 60 * 1000)
       ) + 1;
     expect(days).toBe(90);
+  });
+});
+
+describe('endOfUtcDay', () => {
+  test('snaps a moment to the last millisecond of its UTC day', () => {
+    expect(endOfUtcDay(NOW).toISOString()).toBe('2026-11-12T23:59:59.999Z');
+  });
+
+  test('does not mutate the input moment', () => {
+    const original = new Date(NOW);
+    endOfUtcDay(original);
+    expect(original.toISOString()).toBe(NOW.toISOString());
+  });
+
+  test('keeps moments on the same UTC day identical', () => {
+    expect(endOfUtcDay(new Date('2026-11-12T00:00:00.000Z')).toISOString()).toBe(
+      endOfUtcDay(new Date('2026-11-12T23:59:59.999Z')).toISOString()
+    );
+  });
+
+  test('moves to the next UTC day after midnight', () => {
+    expect(endOfUtcDay(new Date('2026-11-13T00:00:00.000Z')).toISOString()).toBe(
+      '2026-11-13T23:59:59.999Z'
+    );
   });
 });
 

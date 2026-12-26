@@ -61,11 +61,13 @@ function binding(repoFullName: string): RepoBindingLike {
 function BindingsProbe({
   holder,
   organizationId,
+  profileId,
 }: {
   holder: { current: BindingsResult | null };
   organizationId?: string;
+  profileId?: string;
 }) {
-  holder.current = useRepoBindings(organizationId);
+  holder.current = useRepoBindings(organizationId, profileId);
   return null;
 }
 
@@ -129,6 +131,28 @@ describe('useRepoBindings', () => {
 
     await waitFor(() => mocks.listRepoBindings.mock.calls.length > 0);
     expect(mocks.inputs).toEqual({});
+    unmount();
+  });
+
+  it('passes profileId alongside organizationId when filtering by profile', async () => {
+    const holder: { current: BindingsResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      createElement(BindingsProbe, { holder, organizationId: 'org-1', profileId: 'profile-1' })
+    );
+
+    await waitFor(() => mocks.listRepoBindings.mock.calls.length > 0);
+    expect(mocks.inputs).toEqual({ organizationId: 'org-1', profileId: 'profile-1' });
+    unmount();
+  });
+
+  it('passes profileId for the personal context without an organizationId', async () => {
+    const holder: { current: BindingsResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      createElement(BindingsProbe, { holder, profileId: 'profile-1' })
+    );
+
+    await waitFor(() => mocks.listRepoBindings.mock.calls.length > 0);
+    expect(mocks.inputs).toEqual({ profileId: 'profile-1' });
     unmount();
   });
 });

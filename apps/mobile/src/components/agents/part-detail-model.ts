@@ -1,5 +1,4 @@
 import { type Part, type StoredMessage } from '@kilocode/cloud-agent-sdk';
-import { z } from 'zod';
 
 import { i18n } from '@/i18n';
 
@@ -8,9 +7,8 @@ import { isMarkdownPath, resolveReadCodeBody } from './read-tool-markdown';
 import { getToolFileAttachments, getToolImageAttachments } from './tool-card-attachments';
 import { getToolDisplay } from './tool-card-display';
 import { buildResultRowsModel, buildTodoListModel, type ResultRowsModel } from './tool-list-model';
+import { toolInputFields } from './tool-input-fields';
 import { toolPartInput } from './tool-part-input';
-
-const stringSchema = z.string();
 
 export type ShouldCenterPartDetailOptions = {
   imageFailed?: boolean;
@@ -38,20 +36,21 @@ export function shouldCenterPartDetail(
 
   const { state, tool } = part;
   const input = toolPartInput(part);
+  const fields = toolInputFields(part);
   const output = state.status === 'completed' ? state.output : '';
   const hasState = hasAttachments || (state.status === 'error' && Boolean(state.error));
 
   switch (tool) {
     case 'read': {
       const body = resolveReadCodeBody(part);
-      const filePath = stringSchema.safeParse(input.filePath).data ?? '';
+      const filePath = fields.filePath ?? '';
       if (body && (!hasImages || isMarkdownPath(filePath))) {
         return body.text === '';
       }
       return hasState && (hasImages || !output);
     }
     case 'write': {
-      const content = stringSchema.safeParse(input.content).data ?? '';
+      const content = fields.content ?? '';
       return content === '' && (state.status === 'completed' || state.status === 'error');
     }
     case 'todoread':
@@ -68,14 +67,10 @@ export function shouldCenterPartDetail(
         : hasState;
     }
     case 'edit': {
-      return (
-        hasState &&
-        !stringSchema.safeParse(input.oldString).data &&
-        !stringSchema.safeParse(input.newString).data
-      );
+      return hasState && !fields.oldString && !fields.newString;
     }
     case 'bash': {
-      return hasState && !stringSchema.safeParse(input.command).data && !output;
+      return hasState && !fields.command && !output;
     }
     case 'task':
     case 'websearch':

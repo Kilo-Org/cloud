@@ -32,7 +32,11 @@ describe('selectKiloPassManagementAction', () => {
     }
   );
 
-  it.each(['trialing', 'past_due', 'incomplete'])(
+  it('offers cancellation for a past_due pass, matching the console and server', () => {
+    expect(selectKiloPassManagementAction({ ...base, status: 'past_due' })).toBe('cancel');
+  });
+
+  it.each(['trialing', 'incomplete'])(
     'offers nothing for the %s state, which the console resolves first',
     status => {
       expect(selectKiloPassManagementAction({ ...base, status })).toBe('none');

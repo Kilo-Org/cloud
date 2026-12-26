@@ -180,11 +180,6 @@ export function AgentSessionListContent({
   // an empty-history pull must keep its empty state while the refresh is pending.
   const errorPullBusy = pullStartedFromHistoryError.current && pullBusy;
   const errorPullFailed = pullStartedFromHistoryError.current && pull.failed;
-  const handleRefresh = () => {
-    pullStartedFromHistoryError.current =
-      (isError || errorPullFailed) && !hasActiveQuery && !hasFreshHistory;
-    pull.startPull();
-  };
   const handlePullRetry = () => {
     pull.startRetry();
   };
@@ -231,6 +226,13 @@ export function AgentSessionListContent({
     hasActiveQuery,
     hasFreshHistory,
   });
+  // Preserve the surface the pull began on: starting a pull from the
+  // full-screen error must keep that error while the pull is busy and after
+  // it fails, while pulls from any other surface never preserve it.
+  const handleRefresh = () => {
+    pullStartedFromHistoryError.current = surface.kind === 'full-screen-error';
+    pull.startPull();
+  };
 
   // One control per active narrowing input, each naming exactly what it clears.
   // A search and a filter can both hide the session, so the body would otherwise

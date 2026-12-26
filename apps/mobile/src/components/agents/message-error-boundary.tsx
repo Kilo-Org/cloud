@@ -3,7 +3,7 @@ import { View } from 'react-native';
 
 import { i18n } from '@/i18n';
 import { Text } from '@/components/ui/text';
-import { captureTelemetry } from '@/lib/telemetry/error-sink';
+import { captureTelemetry, truncateComponentStack } from '@/lib/telemetry/error-sink';
 import { errorFingerprintParts } from '@/lib/telemetry/sentry-scrub';
 
 type Props = {
@@ -20,19 +20,6 @@ type State = {
   hasError: boolean;
   resetKey: unknown;
 };
-
-/**
- * Cap the React component stack before it rides in `extra`: a pathological
- * render tree must not bloat the telemetry event.
- */
-const MAX_COMPONENT_STACK_LENGTH = 2000;
-
-function truncateComponentStack(componentStack: string): string {
-  if (componentStack.length <= MAX_COMPONENT_STACK_LENGTH) {
-    return componentStack;
-  }
-  return `${componentStack.slice(0, MAX_COMPONENT_STACK_LENGTH)}…`;
-}
 
 export class MessageErrorBoundary extends Component<Props, State> {
   constructor(props: Props) {

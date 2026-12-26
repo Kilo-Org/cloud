@@ -1,3 +1,5 @@
+import { APP_UPDATE_REQUIRED_UPSTREAM_CODE } from '@kilocode/app-shared/app-version';
+
 import { readTrpcErrorField } from '@/lib/trpc-error';
 
 const recheckListeners = new Set<() => void>();
@@ -10,7 +12,7 @@ const recheckListeners = new Set<() => void>();
  * no-op.
  */
 export function reportTrpcError(error: unknown): void {
-  if (readTrpcErrorField(error, 'upstreamCode') !== 'app_update_required') {
+  if (readTrpcErrorField(error, 'upstreamCode') !== APP_UPDATE_REQUIRED_UPSTREAM_CODE) {
     return;
   }
   for (const listener of recheckListeners) {

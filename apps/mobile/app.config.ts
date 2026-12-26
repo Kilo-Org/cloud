@@ -19,6 +19,9 @@ import APP_INTENT_COPY from './plugins/app-intent-copy.json';
 // The iOS app group and File Provider testing-mode contract shared by the app
 // config, prebuild plugins, JS mirror paths and build assertions.
 import IOS_APP_CONTRACT from './plugins/ios-app-contract.json';
+// The Home widget name and press-marker contract shared by the iOS and Android
+// widget targets, the prebuild plugins, and runtime press handling.
+import HOME_WIDGET_CONTRACT from './plugins/home-widget-contract.json';
 // The Android widget name and derived resource naming contract shared by the
 // expo config, prebuild plugins, and runtime widget code.
 import { ANDROID_WIDGET_NAME } from './plugins/android-widget-contract.js';
@@ -30,6 +33,7 @@ import {
 } from './src/lib/splash-branding';
 import { UNIVERSAL_LINK_PATH_PATTERNS } from './src/lib/universal-link-paths';
 import {
+  APP_HOST,
   assertProductionHost,
   assertUrlScheme,
   PRODUCTION_HOSTS,
@@ -225,7 +229,7 @@ const config: ExpoConfig = {
     // share the one relying-party id, the one hosted association, and the one
     // credential set; only the declaration's location differs. `applinks` keeps
     // universal links.
-    associatedDomains: ['applinks:app.kilo.ai', 'webcredentials:app.kilo.ai'],
+    associatedDomains: [`applinks:${APP_HOST}`, `webcredentials:${APP_HOST}`],
     entitlements: {
       // App Attest, used by @expo/app-integrity for native admission. `production`
       // is required for App Store builds; a development build against the
@@ -324,7 +328,7 @@ const config: ExpoConfig = {
         autoVerify: true,
         data: UNIVERSAL_LINK_PATH_PATTERNS.map(pathPattern => ({
           scheme: 'https',
-          host: 'app.kilo.ai',
+          host: APP_HOST,
           pathPattern,
         })),
         category: ['BROWSABLE', 'DEFAULT'],
@@ -384,9 +388,8 @@ const config: ExpoConfig = {
     [
       'expo-speech-recognition',
       {
-        microphonePermission: 'Allow Kilo to use your microphone to turn speech into text.',
-        speechRecognitionPermission:
-          'Allow Kilo to use speech recognition to turn your voice into text.',
+        microphonePermission: PERMISSION_PROMPT_COPY.en.NSMicrophoneUsageDescription,
+        speechRecognitionPermission: PERMISSION_PROMPT_COPY.en.NSSpeechRecognitionUsageDescription,
       },
     ],
     'expo-router',
@@ -408,7 +411,7 @@ const config: ExpoConfig = {
     ['expo-secure-store', { configureAndroidBackup: false }],
     [
       'expo-local-authentication',
-      { faceIDPermission: 'Allow Kilo to use Face ID to unlock the app.' },
+      { faceIDPermission: PERMISSION_PROMPT_COPY.en.NSFaceIDUsageDescription },
     ],
     'expo-sharing',
     // Encrypts the local persistence database (kilo-persist.db) with SQLCipher.
@@ -475,8 +478,7 @@ const config: ExpoConfig = {
     [
       'expo-tracking-transparency',
       {
-        userTrackingPermission:
-          'This identifier is used to measure the effectiveness of advertising campaigns.',
+        userTrackingPermission: PERMISSION_PROMPT_COPY.en.NSUserTrackingUsageDescription,
       },
     ],
     ['react-native-appsflyer', { shouldUsePurchaseConnector: true }],
@@ -568,7 +570,7 @@ const config: ExpoConfig = {
         enablePushNotifications: true,
         widgets: [
           {
-            name: 'ActiveAgentsWidget',
+            name: HOME_WIDGET_CONTRACT.widgetName,
             displayName: WIDGET_GALLERY_COPY.en.displayName,
             description: WIDGET_GALLERY_COPY.en.description,
             contentMarginsDisabled: false,
@@ -639,7 +641,7 @@ const config: ExpoConfig = {
     // domain in `ios.associatedDomains`, asserted in
     // scripts/assert-expo-config.mjs so the requirement is checked rather than
     // remembered.
-    router: { headOrigin: 'https://app.kilo.ai' },
+    router: { headOrigin: `https://${APP_HOST}` },
     isProductionBuild,
     eas: {
       projectId: '2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4',

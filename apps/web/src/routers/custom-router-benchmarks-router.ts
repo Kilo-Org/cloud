@@ -1,6 +1,8 @@
 import {
   canManageOrganization,
   canManageOrganizationBilling,
+  canonicalOrganizationIdSchema,
+  normalizeOrganizationId,
 } from '@kilocode/app-shared/organizations';
 import {
   AutoRouterSchema,
@@ -48,7 +50,7 @@ import {
 
 const BenchmarkRouterScopeInput = z.object({
   slug: CustomRouterSlugSchema,
-  organizationId: z.uuid().toLowerCase().optional(),
+  organizationId: canonicalOrganizationIdSchema.optional(),
 });
 
 const StartBenchmarkInput = BenchmarkRouterScopeInput.extend({ quoteId: PaidBenchmarkIdSchema });
@@ -68,7 +70,7 @@ const BlockedModelsInput = z.object({
     .min(1)
     .max(MAX_CUSTOM_ROUTER_ENTRIES),
   baseRouter: AutoRouterSchema,
-  organizationId: z.uuid().toLowerCase().optional(),
+  organizationId: canonicalOrganizationIdSchema.optional(),
 });
 
 /**
@@ -84,7 +86,8 @@ async function resolveOwner(
   organizationId: string | undefined,
   action: 'read' | 'start' | 'pause'
 ): Promise<CustomRouterOwner> {
-  const canonicalOrganizationId = organizationId?.toLowerCase();
+  const canonicalOrganizationId =
+    organizationId === undefined ? undefined : normalizeOrganizationId(organizationId);
   assertSignedOrganizationScope(ctx, canonicalOrganizationId);
   if (!canonicalOrganizationId) return { type: 'user', id: ctx.user.id };
   const role = await ensureOrganizationAccess(ctx, canonicalOrganizationId);
@@ -245,9 +248,8 @@ export const customRouterBenchmarksRouter = createTRPCRouter({
    * (an unusual constructor) is also refused. Quotes, reads and pause keep their authority.
    *
    * A pool holds one live request, so a second confirmation answers with that request's
-   * progress (`status: 'started'` with `alreadyInProgress: true`, plus the tolerated legacy
-   * `already_in_progress` during a worker rollout) rather than an error: the UI shows the run in
-   * flight and no second request, quote consumption or charge happens.
+   * progress (`status: 'started'` with `alreadyInProgress: true`) rather than an error: the UI
+   * shows the run in flight and no second request, quote consumption or charge happens.
    */
   start: baseProcedure
     .input(StartBenchmarkInput)

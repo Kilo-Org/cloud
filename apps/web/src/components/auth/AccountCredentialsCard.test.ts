@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { SANDBOX_V1_SCOPES } from '@kilocode/uts-contracts';
 import type * as CardModule from './AccountCredentialsCard';
 import type * as ReactQuery from '@tanstack/react-query';
+import { installLinkedom, loadLinkedom } from '@/tests/setup/installLinkedom';
 
 // @swc/jest compiles the card's JSX for the classic runtime, which reads React from scope.
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
@@ -151,75 +151,9 @@ const ROW = {
   last_used_at: hoursAgo(2),
 };
 
-type LinkedomModule = {
-  parseHTML: (html: string) => { window: Record<string, any>; document: Document };
-};
-
-function linkedomModule(): LinkedomModule {
-  const requireFromHere = createRequire(__filename);
-  try {
-    return requireFromHere('linkedom') as LinkedomModule;
-  } catch {
-    return requireFromHere(
-      '../../../../node_modules/.pnpm/linkedom@0.18.12/node_modules/linkedom'
-    ) as LinkedomModule;
-  }
-}
-
 /** Parses a rendered fragment so assertions can read attributes and per-row text. */
 function documentOf(markup: string): Document {
-  return linkedomModule().parseHTML(markup).document;
-}
-
-function installDom(): { container: HTMLElement; cleanup: () => void } {
-  const { window, document } = linkedomModule().parseHTML(
-    '<!doctype html><html><body><div id="root"></div></body></html>'
-  );
-  const globals = globalThis as typeof globalThis & Record<string, unknown>;
-  const previous = new Map<string, unknown>();
-  const names = [
-    'window',
-    'document',
-    'HTMLElement',
-    'HTMLInputElement',
-    'Element',
-    'Node',
-    'Text',
-    'Comment',
-    'DocumentFragment',
-    'Document',
-    'SVGElement',
-    'Event',
-    'CustomEvent',
-    'navigator',
-  ];
-  for (const name of names) previous.set(name, globals[name]);
-  Object.assign(globals, {
-    window,
-    document,
-    HTMLElement: window.HTMLElement,
-    HTMLInputElement: window.HTMLInputElement,
-    Element: window.Element,
-    Node: window.Node,
-    Text: window.Text,
-    Comment: window.Comment,
-    DocumentFragment: window.DocumentFragment,
-    Document: window.Document,
-    SVGElement: window.SVGElement,
-    Event: window.Event,
-    CustomEvent: window.CustomEvent,
-    navigator: window.navigator,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  });
-
-  const container = document.getElementById('root');
-  if (!container) throw new Error('linkedom root missing');
-  return {
-    container: container as HTMLElement,
-    cleanup: () => {
-      for (const [name, value] of previous) globals[name] = value;
-    },
-  };
+  return loadLinkedom().parseHTML(markup).document;
 }
 
 function mountCard(props: Record<string, unknown> = {}): {
@@ -227,7 +161,7 @@ function mountCard(props: Record<string, unknown> = {}): {
   root: Root;
   cleanup: () => void;
 } {
-  const dom = installDom();
+  const dom = installLinkedom();
   let root!: Root;
   act(() => {
     root = createRoot(dom.container);
@@ -331,7 +265,7 @@ describe('AccountCredentialsCard server-rendered list', () => {
     const { QueryClient, QueryClientProvider } =
       jest.requireActual<typeof ReactQuery>('@tanstack/react-query');
     const client = new QueryClient();
-    const dom = installDom();
+    const dom = installLinkedom();
     let root!: Root;
     act(() => {
       root = createRoot(dom.container);

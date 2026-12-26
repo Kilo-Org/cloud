@@ -61,7 +61,6 @@ type DeleteCachedFile = (uri: string) => void | Promise<void>;
 export type StagedSharePayload = { payload: SharePayload; stagedUserId: string | null };
 
 const payloads = new Map<ShareId, StagedSharePayload>();
-const insertionOrder: ShareId[] = [];
 
 /**
  * Listeners the account boundary notifies after it dropped staged payloads,
@@ -144,11 +143,11 @@ export function discardUnstoredSharePayload(payload: SharePayload): void {
  * (DEC-01), so it can never be restored under an account that did not stage it.
  */
 function sharePayloadsDraftSnapshot(userId: string): DraftsModule.SharePayloadsDraft {
-  const order = insertionOrder.filter(id => payloads.get(id)?.stagedUserId === userId);
+  const order: ShareId[] = [];
   const entries: DraftsModule.SharePayloadsDraft['entries'] = {};
-  for (const id of order) {
-    const entry = payloads.get(id);
-    if (entry !== undefined) {
+  for (const [id, entry] of payloads) {
+    if (entry.stagedUserId === userId) {
+      order.push(id);
       entries[id] = {
         text: entry.payload.text,
         files: entry.payload.files.map(file => ({ name: file.name, uri: file.uri })),
@@ -220,14 +219,15 @@ export async function loadPendingShareIdDraft(userId: string): Promise<ShareId |
 }
 
 function evictOldestIfNeeded(): void {
-  while (payloads.size > SHARE_PAYLOAD_MAX_ENTRIES && insertionOrder.length > 0) {
-    const oldest = insertionOrder.shift();
-    if (oldest !== undefined) {
-      const evicted = payloads.get(oldest);
-      payloads.delete(oldest);
-      if (evicted) {
-        discardPayloadCacheFiles(evicted.payload);
-      }
+  while (payloads.size > SHARE_PAYLOAD_MAX_ENTRIES) {
+    const oldest = payloads.keys().next().value;
+    if (oldest === undefined) {
+      return;
+    }
+    const evicted = payloads.get(oldest);
+    payloads.delete(oldest);
+    if (evicted) {
+      discardPayloadCacheFiles(evicted.payload);
     }
   }
 }
@@ -236,7 +236,6 @@ function evictOldestIfNeeded(): void {
 export function putSharePayload(payload: SharePayload): ShareId {
   const id = Crypto.randomUUID();
   payloads.set(id, { payload, stagedUserId: sharePersistUserId });
-  insertionOrder.push(id);
   evictOldestIfNeeded();
   void persistSharePayloadsNow();
   return id;
@@ -257,10 +256,6 @@ export function takeSharePayload(id: ShareId): StagedSharePayload | null {
     return null;
   }
   payloads.delete(id);
-  const index = insertionOrder.indexOf(id);
-  if (index !== -1) {
-    insertionOrder.splice(index, 1);
-  }
   void persistSharePayloadsNow();
   void clearPendingShareIdDraft(id);
   return entry;
@@ -293,7 +288,6 @@ export function restoreSharePayload(
     return;
   }
   payloads.set(id, { payload, stagedUserId });
-  insertionOrder.push(id);
   evictOldestIfNeeded();
   void persistSharePayloadsNow();
 }
@@ -310,10 +304,6 @@ export function clearSharePayload(id: ShareId): void {
     return;
   }
   payloads.delete(id);
-  const index = insertionOrder.indexOf(id);
-  if (index !== -1) {
-    insertionOrder.splice(index, 1);
-  }
   discardPayloadCacheFiles(entry.payload);
   void persistSharePayloadsNow();
   void clearPendingShareIdDraft(id);
@@ -339,6 +329,22 @@ function reconcilePayloadFiles(payload: SharePayload): SharePayload {
   return { text: payload.text, files: kept, failedFiles: failed };
 }
 
+/** Selects the matching hint first, then the newest others up to `free` candidates. */
+export function selectBoundedRestoreEntries<T>(
+  candidates: readonly T[],
+  isHint: (candidate: T) => boolean,
+  free: number
+): T[] {
+  const room = Math.max(free, 0);
+  if (room === 0) {
+    return [];
+  }
+  const hinted = candidates.find(c => isHint(c));
+  const spare = room - (hinted === undefined ? 0 : 1);
+  const newest = spare > 0 ? candidates.filter(c => c !== hinted).slice(-spare) : [];
+  return hinted === undefined ? newest : [hinted, ...newest];
+}
+
 /**
  * Restores the payloads map from the durable draft for `userId`. Merges the
  * draft in beside whatever the store already holds: an entry this process
@@ -350,12 +356,7 @@ function reconcilePayloadFiles(payload: SharePayload): SharePayload {
  * is dropped from `files`. A restored id that is already staged is left alone.
  *
  * `pendingShareId` is the durable pending-share hint the cold-start restore
- * reads to re-open the gate, and it is the only thing that restore reads after
- * this fill. The hint is therefore selected first: when it is retained at all,
- * the selection keeps it, and only the room that is left goes to the newest
- * other entries. Without that rule a newer retained entry (a composer handoff
- * staged after the share) takes the last slot the hint needs, and the account's
- * staged share is lost with no gate to show it again.
+ * uses to re-open the gate, so a retained hint always keeps its slot.
  */
 export async function restoreSharePayloads(
   userId: string,
@@ -388,24 +389,17 @@ export async function restoreSharePayloads(
   }
 
   // Merge in recorded order, never clearing an entry staged by another owner.
-  // The store is one bounded FIFO, so the restore fills only the room that is
-  // left instead of evicting: what this process already staged stays readable
-  // to the delivery that is about to consume it. The hint is selected first so
-  // a retained hint always fits when any room exists; the newest other retained
-  // entries then take the rest, which is the drop-oldest order of the store.
+  // The restore fills only the room that is left instead of evicting, and the
+  // selected set iterates in recorded order.
   const free = SHARE_PAYLOAD_MAX_ENTRIES - payloads.size;
   const retained = draft.order.filter(id => draft.entries[id] !== undefined && !payloads.has(id));
-  // `slice(-0)` is `slice(0)`, so no room must select nothing explicitly.
-  const room = Math.max(free, 0);
-  const selected = new Set<ShareId>();
-  if (room > 0 && pendingShareId !== null && retained.includes(pendingShareId)) {
-    selected.add(pendingShareId);
-  }
-  const spare = room - selected.size;
-  const others = retained.filter(id => !selected.has(id));
-  for (const id of spare > 0 ? others.slice(-spare) : []) {
-    selected.add(id);
-  }
+  const selected = new Set(
+    selectBoundedRestoreEntries(
+      retained,
+      id => pendingShareId !== null && id === pendingShareId,
+      free
+    )
+  );
   for (const id of retained) {
     const entry = draft.entries[id];
     if (selected.has(id) && entry !== undefined) {
@@ -419,7 +413,6 @@ export async function restoreSharePayloads(
       };
       const payload = reconcilePayloadFiles(restored);
       payloads.set(id, { payload, stagedUserId: userId });
-      insertionOrder.push(id);
     }
   }
 }
@@ -451,10 +444,6 @@ export function clearAccountStagedSharePayloads(): void {
   const droppedIds: ShareId[] = [];
   for (const [id, entry] of dropped) {
     payloads.delete(id);
-    const index = insertionOrder.indexOf(id);
-    if (index !== -1) {
-      insertionOrder.splice(index, 1);
-    }
     discardPayloadCacheFiles(entry.payload);
     droppedIds.push(id);
   }
@@ -536,7 +525,6 @@ export function subscribeAccountStagedShareClear(
 /** Test-only: wipe the module store between cases. */
 export function __resetSharePayloadStoreForTests(): void {
   payloads.clear();
-  insertionOrder.length = 0;
   accountStagedClearListeners.clear();
   deleteCachedFile = defaultDeleteCachedFile;
   checkFileExists = defaultFileExists;

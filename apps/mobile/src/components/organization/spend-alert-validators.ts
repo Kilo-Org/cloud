@@ -1,6 +1,7 @@
 import {
   SPEND_ALERT_MAX_MULTIPLIER_BASIS_POINTS,
   SPEND_ALERT_MAX_THRESHOLD_USD,
+  SPEND_ALERT_MIN_MULTIPLIER_BASIS_POINTS,
   SPEND_ALERT_MIN_THRESHOLD_USD,
   SPEND_ALERT_WINDOW_HOURS,
   type SpendAlertWindowHours,
@@ -17,19 +18,19 @@ export type { SpendAlertWindowHours };
 
 /**
  * Bounds the save payload's schema enforces, mirrored here so the form shows an
- * inline error instead of a rejected save: one million dollars and 50x (the
- * wire's basis-point cap of 5000) are the schema's own limits.
+ * inline error instead of a rejected save: the shared schema's own limits,
+ * including its basis-point multiplier range converted to multipliers.
  */
-const MAX_THRESHOLD_USD = SPEND_ALERT_MAX_THRESHOLD_USD;
-const MAX_MULTIPLIER = SPEND_ALERT_MAX_MULTIPLIER_BASIS_POINTS / 100;
-
-/**
- * Smallest limit that survives the wire's conversion to microdollars. The
- * router stores `round(threshold * 1_000_000)`, so a smaller positive value
- * would round to a zero-microdollar threshold: the rule then fires on any
- * spend and its 95% hysteresis band is zero, so it never clears.
- */
-const MIN_THRESHOLD_USD = SPEND_ALERT_MIN_THRESHOLD_USD;
+const THRESHOLD_BOUNDS: AmountBounds = {
+  // Below one microdollar `round(threshold * 1_000_000)` stores a zero limit,
+  // so the rule would fire on any spend and never clear its 95% band.
+  minimum: SPEND_ALERT_MIN_THRESHOLD_USD,
+  maximum: SPEND_ALERT_MAX_THRESHOLD_USD,
+};
+const MULTIPLIER_BOUNDS: AmountBounds = {
+  minimum: SPEND_ALERT_MIN_MULTIPLIER_BASIS_POINTS / 100,
+  maximum: SPEND_ALERT_MAX_MULTIPLIER_BASIS_POINTS / 100,
+};
 
 /** A scope that has never chosen a window alerts on the trailing 24 hours. */
 export const DEFAULT_WINDOW_HOURS: SpendAlertWindowHours = SPEND_ALERT_WINDOW_HOURS[0];
@@ -44,11 +45,7 @@ export const DEFAULT_MULTIPLIER = 2;
  * than making the owner fill in a field for an alert that will not fire.
  */
 export const DISABLED_THRESHOLD_USD = 1;
-export const DISABLED_MULTIPLIER = 1;
-
-/** The inclusive bounds a field's value must sit inside to be submittable. */
-const THRESHOLD_BOUNDS: AmountBounds = { minimum: MIN_THRESHOLD_USD, maximum: MAX_THRESHOLD_USD };
-const MULTIPLIER_BOUNDS: AmountBounds = { minimum: 1, maximum: MAX_MULTIPLIER };
+export const DISABLED_MULTIPLIER = MULTIPLIER_BOUNDS.minimum;
 
 /** Parse a USD limit: out-of-range values are `null` (no limit), never clamped. */
 export function parseThreshold(value: string): number | null {
@@ -81,7 +78,7 @@ export function toWindowHours(value: number | null | undefined): SpendAlertWindo
 /** The reserve set for `FormField`'s `reserveErrorMessages`: every message the limit rule can show. */
 export function thresholdErrorMessages(): readonly [aboveMaximum: string, unusable: string] {
   return [
-    aboveMaximumError(MAX_THRESHOLD_USD),
+    aboveMaximumError(SPEND_ALERT_MAX_THRESHOLD_USD),
     // Empty, unparsable, and below the smallest storable amount share the billing
     // alert's copy: the same sentence, so the two fields can never drift apart in
     // a translation.
@@ -103,7 +100,7 @@ export function thresholdError(value: string): string | null {
 export function multiplierErrorMessages(): readonly [aboveMaximum: string, unusable: string] {
   return [
     i18n.t('spendAlerts.multiplierMaxError', {
-      max: formatNumber(MAX_MULTIPLIER, i18n.language),
+      max: formatNumber(MULTIPLIER_BOUNDS.maximum, i18n.language),
     }),
     i18n.t('spendAlerts.multiplierError'),
   ];

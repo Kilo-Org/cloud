@@ -36,6 +36,7 @@ import type * as AnnounceModule from '@/lib/a11y/announce';
 import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-review-query-state';
 import { PR_OPERATION_AMBIGUOUS_MESSAGE } from '@/lib/pr-review/merge/pr-operation-ledger';
 import { prIntentFingerprint } from '@kilocode/app-shared/pr-review';
+import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import {
   type BitbucketPrRef,
   type GitHubPrRef,
@@ -107,6 +108,7 @@ let updateBranchOptions: MutationOptions | null = null;
 const mutateMock = vi.fn();
 const providerMergeMutateMock = vi.fn();
 const providerEnableAutoMergeMutateMock = vi.fn();
+const providerDisableAutoMergeMutateMock = vi.fn();
 const invalidateQueriesMock = vi.fn();
 const removeQueriesMock = vi.fn();
 const toastErrorMock = vi.fn();
@@ -152,6 +154,8 @@ vi.mock('@/lib/trpc', () => ({
       mergePullRequest: { mutate: (vars: unknown) => providerMergeMutateMock(vars) },
       // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
       enableAutoMerge: { mutate: (vars: unknown) => providerEnableAutoMergeMutateMock(vars) },
+      // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
+      disableAutoMerge: { mutate: (vars: unknown) => providerDisableAutoMergeMutateMock(vars) },
     },
   },
 }));
@@ -227,6 +231,7 @@ function resetMocks() {
   mutateMock.mockReset();
   providerMergeMutateMock.mockReset();
   providerEnableAutoMergeMutateMock.mockReset();
+  providerDisableAutoMergeMutateMock.mockReset();
   invalidateQueriesMock.mockReset();
   removeQueriesMock.mockReset();
   toastErrorMock.mockReset();
@@ -804,6 +809,51 @@ describe('useDisableAutoMergeMutation (auto-merge overview invalidation)', () =>
     vi.clearAllMocks();
   });
 
+  it('gitlab: disable sends the fenced payload with its hoisted key and rotates on success', async () => {
+    scopeOverride = { ref: GITLAB_REF, organizationId: 'org-9' };
+    providerDisableAutoMergeMutateMock.mockResolvedValueOnce({
+      supported: true,
+      reason: '',
+      done: true,
+      replayed: false,
+    });
+    useDisableAutoMergeMutation(GITLAB_REF);
+
+    await expect(
+      lastCapturedOptions?.mutationFn?.({ expectedHeadSha: 'a'.repeat(40) })
+    ).resolves.toMatchObject({ supported: true });
+    expect(providerDisableAutoMergeMutateMock).toHaveBeenCalledWith({
+      ...GITLAB_IDENTITY,
+      expectedHeadSha: 'a'.repeat(40),
+      operationKey: 'hoisted-op-key',
+    });
+    expect(hoistedKeys.getKey).toHaveBeenCalledWith(
+      '{"resource":["gitlab","https://gl.example.com","group/sub/app",12],"expectedHeadSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}'
+    );
+    expect(hoistedKeys.rotateKey).toHaveBeenCalledTimes(1);
+  });
+
+  it('gitlab: disable keeps the hoisted key on a retryable failure and rotates it on a terminal failure', async () => {
+    scopeOverride = { ref: GITLAB_REF, organizationId: 'org-9' };
+    providerDisableAutoMergeMutateMock.mockRejectedValueOnce(new Error('operation_in_progress'));
+    useDisableAutoMergeMutation(GITLAB_REF);
+
+    await expect(
+      lastCapturedOptions?.mutationFn?.({ expectedHeadSha: 'a'.repeat(40) })
+    ).rejects.toMatchObject({ message: 'Could not merge pull request.' });
+    expect(hoistedKeys.rotateKey).not.toHaveBeenCalled();
+
+    const badRequest = new Error('Auto-merge is unavailable');
+    Object.assign(badRequest, { data: { code: 'BAD_REQUEST' } });
+    providerDisableAutoMergeMutateMock.mockRejectedValueOnce(badRequest);
+    useDisableAutoMergeMutation(GITLAB_REF);
+
+    await expect(
+      lastCapturedOptions?.mutationFn?.({ expectedHeadSha: 'a'.repeat(40) })
+    ).rejects.toMatchObject({ message: 'Auto-merge is unavailable' });
+    expect(hoistedKeys.rotateKey).toHaveBeenCalledTimes(1);
+  });
+
   it('github: disable onSuccess invalidates only the PR overview cache', async () => {
     useDisableAutoMergeMutation(REF);
 
@@ -950,6 +1000,34 @@ describe('useUpdateBranchMutation (github-only arm)', () => {
     expectTypeOf<GitLabMrRef>().not.toExtend<UpdateBranchRef>();
     expectTypeOf<BitbucketPrRef>().not.toExtend<UpdateBranchRef>();
     expectTypeOf<ProviderPrTriple>().not.toExtend<UpdateBranchRef>();
+  });
+});
+
+describe('provider merge and auto-merge client contract (derived from router)', () => {
+  type RouterOutputs = inferRouterOutputs<MobileRouter>;
+  type ExpectedAutoMergeOutcome =
+    | RouterOutputs['githubPrReview']['enableAutoMerge']
+    | RouterOutputs['githubPrReview']['disableAutoMerge']
+    | RouterOutputs['providerReview']['enableAutoMerge']
+    | RouterOutputs['providerReview']['disableAutoMerge'];
+
+  it('keeps the disable fence optional on providers while enable requires it', () => {
+    type EnableVars = Parameters<ReturnType<typeof useEnableAutoMergeMutation>['mutateAsync']>[0];
+    type DisableVars = Parameters<ReturnType<typeof useDisableAutoMergeMutation>['mutateAsync']>[0];
+    expectTypeOf<{ expectedHeadSha?: string }>().toExtend<DisableVars>();
+    expectTypeOf<{ expectedHeadSha: string }>().toExtend<EnableVars>();
+    expectTypeOf<{ expectedHeadSha?: string }>().not.toExtend<EnableVars>();
+  });
+
+  it('keeps the auto-merge outcome as the concrete union of router outputs', () => {
+    type EnableResult = Awaited<
+      ReturnType<ReturnType<typeof useEnableAutoMergeMutation>['mutateAsync']>
+    >;
+    type DisableResult = Awaited<
+      ReturnType<ReturnType<typeof useDisableAutoMergeMutation>['mutateAsync']>
+    >;
+    expectTypeOf<EnableResult>().toEqualTypeOf<ExpectedAutoMergeOutcome>();
+    expectTypeOf<DisableResult>().toEqualTypeOf<ExpectedAutoMergeOutcome>();
   });
 });
 

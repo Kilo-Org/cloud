@@ -2,25 +2,22 @@
 import {
   buildGlanceableSnapshot,
   type GlanceableAgentsSnapshot,
+  selectGlanceableWaitingSession,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { deriveApprovalKey } from '@kilocode/app-shared/approval-key';
 import { buildHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
 import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
 
 import { isDeviceLocked } from '@/glanceable-android/live-update';
-import { buildActiveSessionsTrayInput, isAttentionStatus } from '@/lib/active-sessions-live';
+import { buildActiveSessionsTrayInput } from '@/lib/active-sessions-live';
 import { readAppUnlockPreference } from '@/lib/auth/app-unlock-preference';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
-import { readStoredValue } from '@/lib/auth/secure-store-value';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import { isUnauthorizedTrpcError } from '@/lib/auth/trpc-unauthorized';
 import { dismissNeedsInputNotification } from '@/lib/needs-input-notification';
-import { organizationIdFromStoredSelection } from '@/lib/organization-selection-value';
 import { ackSessionAttention } from '@/lib/session-attention';
-import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
-import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
 import { trpcClient } from '@/lib/trpc';
-import { parseTimestamp } from '@/lib/utils';
 
 import { whenGlanceableAckHydrationSettled } from './ack-hydration';
 import { getTerminalBlankEpoch, isGlanceableOrgLost } from './cleanup';
@@ -29,6 +26,7 @@ import { setHomeWidgetDetails } from './home-widget-data';
 import { resolveAnsweredRaises } from './attention-rows';
 import { newestSessionTitle } from './newest-session';
 import { getLastGlanceableSnapshot } from './persist';
+import { readSignedInScope } from './scope';
 import { getGlanceableSinks, writeGlanceableFrame } from './sink-registry';
 import { getSurfaceExtras, setSurfaceExtras } from './surface-extras';
 
@@ -40,14 +38,12 @@ import { getSurfaceExtras, setSurfaceExtras } from './surface-extras';
  * an in-place action: it needs the composer, so both platforms open the app on
  * the new-session screen instead.
  *
- * The scope (personal vs organization) comes from SecureStore, exactly as
- * `components/agents/mobile-session-manager.ts` picks org-scoped procedures
- * from the selected organization. `expo-secure-store` exists on both iOS and
- * Android, so neither platform lacks the capability and no per-platform storage
- * branch is kept: every read goes through `readStoredValue`, the app's one
- * cross-platform entry point, the same one `lib/glanceable/scope` reads.
- * `trpcClient` reads the grant's token headlessly through the UTS grant
- * store, so a task with no Activity can authenticate.
+ * The scope (personal vs organization) comes from the shared glanceable
+ * resolver `readSignedInScope()`, exactly as the widget sink and the session
+ * cards resolve it: the approving surface and the sink cannot disagree about
+ * which account is current, and a locked or unconfirmed keychain is never read
+ * as the personal scope. `trpcClient` reads the grant's token headlessly
+ * through the UTS grant store, so a task with no Activity can authenticate.
  */
 
 /**
@@ -104,6 +100,8 @@ export type WaitingSessionRow = {
   statusUpdatedAt?: string | null;
   /** ISO 8601; when the session row was created. */
   createdAt?: string | null;
+  /** Sentinel connection id for a cloud-agent row. */
+  connectionId?: string | null;
 };
 
 type WidgetScope = {
@@ -136,48 +134,14 @@ const hasUserId = (scope: WidgetScope): boolean =>
 const STALE_APPROVAL: ApproveOutcome = { kind: 'stale', answeredSessionId: null };
 
 /**
- * The current wait, as the tray carries it: `statusUpdatedAt` first (when the
- * wait itself started), then `createdAt`. Null when no row stands in a
- * permission/question state.
- */
-function waitingSince(row: WaitingSessionRow): number | null {
-  const value = row.statusUpdatedAt ?? row.createdAt;
-  if (value === undefined || value === null) {
-    return null;
-  }
-  // `parseTimestamp`, not `Date`: `createdAt` reaches the client as raw
-  // PostgreSQL text, which Hermes cannot parse on its own.
-  const at = parseTimestamp(value).getTime();
-  return Number.isNaN(at) ? null : at;
-}
-
-/**
- * The oldest row the user has to act on: the attention statuses in
- * `lib/active-sessions-live.ts` (`question`/`permission`), ranked by
- * `statusUpdatedAt` then `createdAt`. An untimed row ranks after every timed
- * one, and a tie keeps the earlier row. Used to tell a tray with a wait the
- * widget cannot answer from one with nothing waiting; the row the widget
- * approves is `pickFrontApprovableSession`'s oldest `permission`. Pure, so the
- * decision is unit-tested without tRPC.
+ * The waiting row the user has to act on. Delegates to the shared selector so
+ * the tray decision, the waiting ask, and the widget's approval candidates use
+ * the same attention membership and oldest-wait ranking.
  */
 export function resolveWaitingSession(
   rows: readonly WaitingSessionRow[]
 ): WaitingSessionRow | null {
-  let waiting: WaitingSessionRow | null = null;
-  let waitingAt: number | null = null;
-  for (const row of rows) {
-    if (isAttentionStatus(row.status)) {
-      const at = waitingSince(row);
-      // The earliest wait wins; a row with no usable timestamp ranks after
-      // every timed one, and a tie keeps the row that came first.
-      const isEarlier = waiting === null || (at !== null && (waitingAt === null || at < waitingAt));
-      if (isEarlier) {
-        waiting = row;
-        waitingAt = at;
-      }
-    }
-  }
-  return waiting;
+  return selectGlanceableWaitingSession(rows);
 }
 
 /**
@@ -197,32 +161,6 @@ function permissionIdOf(permission: unknown): string | null {
 }
 
 /**
- * One read whose failure must stay observable: reported at warning level and
- * rethrown, so the widget action settles on `failed` rather than acting on a
- * value it could not read — the same report-and-rethrow shape
- * `writeStoredValue` has for the write side.
- */
-async function readStoredValueReported(key: string): Promise<string | null> {
-  try {
-    return await readStoredValue(key);
-  } catch (error) {
-    reportSecureStoreFailure('read', error);
-    throw error;
-  }
-}
-
-async function readStoredScope(): Promise<WidgetScope> {
-  const [storedOrganization, userId] = await Promise.all([
-    readStoredValueReported(ORGANIZATION_STORAGE_KEY),
-    readStoredValueReported(ACTIVE_USER_ID_KEY),
-  ]);
-  return {
-    organizationId: organizationIdFromStoredSelection(storedOrganization),
-    userId: userId ?? null,
-  };
-}
-
-/**
  * The first pending permission on `sessionId` whose hashed ids equal the key
  * the widget displayed, or null when none matches. Every valid id's digest is
  * computed in parallel, then matched in the original permission order so the
@@ -238,7 +176,9 @@ async function findVisiblePermissionId(
     .filter((permissionId): permissionId is string => permissionId !== null);
   const approvalKeys = await Promise.all(
     permissionIds.map(permissionId =>
-      digestStringAsync(CryptoDigestAlgorithm.SHA256, JSON.stringify([sessionId, permissionId]))
+      deriveApprovalKey(sessionId, permissionId, payload =>
+        digestStringAsync(CryptoDigestAlgorithm.SHA256, payload)
+      )
     )
   );
   return permissionIds.find((_, index) => approvalKeys[index] === expectedApprovalKey) ?? null;
@@ -535,11 +475,25 @@ export async function runWidgetApprove(
     if (isApproveFenceActive(fence)) {
       return { kind: 'stale' };
     }
-    // The scope read is a storage call, so it belongs inside the container: a
-    // rejection must settle the widget on its failure line instead of leaving
-    // the progress line up with nothing driving it.
-    const scope = await readStoredScope();
-    if (isApproveFenceActive(fence) || !hasUserId(scope)) {
+    // The scope read goes through the shared resolver, so it belongs inside
+    // the container: an unreadable or unconfirmed keychain must settle the
+    // widget on its failure line rather than act on a guessed scope, and a
+    // fence that trips during the read still owns the surface.
+    const signedInScope = await readSignedInScope();
+    if (isApproveFenceActive(fence)) {
+      return { kind: 'stale' };
+    }
+    if (signedInScope.status === 'unavailable') {
+      return { kind: 'failed' };
+    }
+    if (signedInScope.status !== 'known') {
+      return { kind: 'stale' };
+    }
+    const scope: WidgetScope = {
+      organizationId: signedInScope.organizationId,
+      userId: signedInScope.userId,
+    };
+    if (!hasUserId(scope)) {
       return { kind: 'stale' };
     }
     const outcome = await approveVisiblePermission(

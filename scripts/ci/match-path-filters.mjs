@@ -199,11 +199,12 @@ export function loadFilters() {
 }
 
 // Jest test files apps/web/jest.config.ts can run: `**/src/**/*.test.ts(x)` under
-// apps/web, minus the ignored `src/scripts/**` tree (mcp-catalog and
-// script-outcome tests excepted). Playwright specs under apps/web/tests never
-// run in Jest.
+// apps/web, minus the ignored `src/scripts/**` tree (mcp-catalog,
+// script-outcome, script-entry-guard, managed-indexing smoke and garbage-collect,
+// stripe trust backfill, and fix-failed-top-ups tests excepted). Playwright specs
+// under apps/web/tests never run in Jest.
 const WEB_JEST_TEST_RE =
-  /^apps\/web\/src\/(?!scripts\/(?!mcp-catalog\/|lib\/script-outcome\.test\.ts$)).+\.test\.tsx?$/;
+  /^apps\/web\/src\/(?!scripts\/(?!mcp-catalog\/|lib\/script-outcome\.test\.ts$|lib\/script-entry-guard\.test\.ts$|managed-indexing\/(?:smoke|garbage-collect)\.test\.ts$|d2025-07-15_fix-failed-top-ups\.test\.ts$|d2026-12-02_backfill-organization-stripe-trust-metadata\.test\.ts$)).+\.test\.tsx?$/;
 
 // Whether a Jest `web-test` file is among the test-only files the affected
 // detector attributed to the web workspace. A change outside apps/web (for

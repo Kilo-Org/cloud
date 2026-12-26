@@ -24,6 +24,12 @@ import { alias, type PgSelect } from 'drizzle-orm/pg-core';
 import {
   activeOrganizationJoinCondition,
   directOrganizationMembershipCondition,
+  liveOrganizationCondition,
+  organizationMembershipJoinCondition,
+  parentOrganizationJoinCondition,
+  parentOrganizationMembershipJoinCondition,
+  parentOrganizationMembershipsTable,
+  parentOrganizationsTable,
 } from './organization-membership';
 
 // Account access rules shared by the Next.js gateway and Workers that authenticate Kilo users.
@@ -387,6 +393,127 @@ export async function findOrganizationMemberDisplayBalanceRow(
     userId
   );
   return row ?? null;
+}
+
+export type OrganizationMemberDisplayBalanceWithAccess = {
+  /** The caller reaches the live organization directly or through a permitted parent role. */
+  hasAccess: boolean;
+  /**
+   * The member-balance row when the caller holds an active direct membership that may spend
+   * organization credits, or `null` for a billing manager or an inherited-only parent member.
+   */
+  displayBalanceRow: OrganizationMemberDisplayBalanceRow | null;
+};
+
+/**
+ * Reads effective organization access together with the profile display-balance row in ONE
+ * replica statement. Reuses the shared organization-membership join predicates and the already
+ * loaded `isBot`, so it needs neither a second membership query nor a `kilocode_users` join. The
+ * monthly allowance joins are omitted for human members, whose balance ignores them.
+ */
+export async function findOrganizationMemberDisplayBalanceWithAccessRow(
+  db: AccountDb,
+  organizationId: string,
+  userId: string,
+  isBot: boolean
+): Promise<OrganizationMemberDisplayBalanceWithAccess> {
+  const select = {
+    directRole: organization_memberships.role,
+    inheritedRole: parentOrganizationMembershipsTable.role,
+    microdollar_limit: organization_user_limits.microdollar_limit,
+    microdollar_usage: organization_user_usage.microdollar_usage,
+    monthly_microdollar_limit: isBot
+      ? monthlyUserLimits.microdollar_limit
+      : sql<number | null>`null`,
+    monthly_microdollar_usage: isBot
+      ? monthlyUserUsage.microdollar_usage
+      : sql<number | null>`null`,
+    total_microdollars_acquired: organizations.total_microdollars_acquired,
+    microdollars_used: organizations.microdollars_used,
+    require_seats: organizations.require_seats,
+    next_credit_expiration_at: organizations.next_credit_expiration_at,
+  };
+
+  const base = db
+    .select(select)
+    .from(organizations)
+    .leftJoin(
+      organization_memberships,
+      organizationMembershipJoinCondition({
+        kiloUserId: userId,
+        organizationIdColumn: organizations.id,
+      })
+    )
+    .leftJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
+    .leftJoin(parentOrganizationMembershipsTable, parentOrganizationMembershipJoinCondition(userId))
+    .leftJoin(
+      organization_user_limits,
+      and(
+        eq(organization_user_limits.organization_id, organizations.id),
+        eq(organization_user_limits.kilo_user_id, userId),
+        eq(organization_user_limits.limit_type, 'daily')
+      )
+    )
+    .leftJoin(
+      organization_user_usage,
+      and(
+        eq(organization_user_usage.organization_id, organizations.id),
+        eq(organization_user_usage.kilo_user_id, userId),
+        eq(organization_user_usage.limit_type, 'daily'),
+        eq(organization_user_usage.usage_date, sql`(now() AT TIME ZONE 'UTC')::date`)
+      )
+    )
+    .$dynamic();
+
+  const query = isBot
+    ? base
+        .leftJoin(
+          monthlyUserLimits,
+          and(
+            eq(monthlyUserLimits.organization_id, organizations.id),
+            eq(monthlyUserLimits.kilo_user_id, userId),
+            eq(monthlyUserLimits.limit_type, 'monthly')
+          )
+        )
+        .leftJoin(
+          monthlyUserUsage,
+          and(
+            eq(monthlyUserUsage.organization_id, organizations.id),
+            eq(monthlyUserUsage.kilo_user_id, userId),
+            eq(monthlyUserUsage.limit_type, 'monthly'),
+            eq(
+              monthlyUserUsage.usage_date,
+              sql`date_trunc('month', now() AT TIME ZONE 'UTC')::date`
+            )
+          )
+        )
+    : base;
+
+  const [row] = await query
+    .where(and(eq(organizations.id, organizationId), liveOrganizationCondition(organizations)))
+    .limit(1);
+  if (!row) return { hasAccess: false, displayBalanceRow: null };
+
+  const hasAccess = row.directRole !== null || row.inheritedRole !== null;
+  if (!hasAccess) return { hasAccess: false, displayBalanceRow: null };
+
+  const hasDisplayBalance = row.directRole !== null && row.directRole !== 'billing_manager';
+  if (!hasDisplayBalance) return { hasAccess: true, displayBalanceRow: null };
+
+  return {
+    hasAccess: true,
+    displayBalanceRow: {
+      microdollar_limit: row.microdollar_limit,
+      microdollar_usage: row.microdollar_usage,
+      monthly_microdollar_limit: row.monthly_microdollar_limit,
+      monthly_microdollar_usage: row.monthly_microdollar_usage,
+      is_bot: isBot,
+      total_microdollars_acquired: row.total_microdollars_acquired,
+      microdollars_used: row.microdollars_used,
+      require_seats: row.require_seats,
+      next_credit_expiration_at: row.next_credit_expiration_at,
+    },
+  };
 }
 
 export type OrganizationMemberBalance = {

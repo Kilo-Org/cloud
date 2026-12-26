@@ -21,12 +21,14 @@ import {
   resetHarness,
   skeletonRenders,
   status,
+  unmountMountedRenderers,
 } from './bitbucket-overview.test-helpers';
 import { ReviewerHeader } from '@/components/code-reviewer/reviewer-header';
 
 beforeEach(resetHarness);
 
 afterEach(() => {
+  unmountMountedRenderers();
   vi.useRealTimers();
 });
 

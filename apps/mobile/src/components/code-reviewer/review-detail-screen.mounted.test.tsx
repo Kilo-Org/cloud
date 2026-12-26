@@ -20,7 +20,7 @@ const detail = vi.hoisted(() => ({
   isLoading: false,
   isError: false,
   isFetching: false,
-  error: null as { data?: { code?: string } } | null,
+  error: null as unknown,
   data: null as unknown,
   refetch: vi.fn(),
 }));
@@ -66,7 +66,6 @@ const viewRenders = vi.hoisted(() => ({
 }));
 const nativePlatform = vi.hoisted(() => ({ OS: 'ios' }));
 const sessionListRenders = vi.hoisted(() => ({ list: [] as Record<string, unknown>[] }));
-const composerRenders = vi.hoisted(() => ({ list: [] as Record<string, unknown>[] }));
 const spectatorQueries = vi.hoisted(() => ({
   streamInfo: {
     isLoading: false,
@@ -379,12 +378,6 @@ vi.mock('@/components/agents/session-message-list', () => ({
 vi.mock('@/components/agents/session-detail-skeleton', () => ({
   SessionSkeletonMessages: () => null,
 }));
-vi.mock('@/components/agents/chat-composer', () => ({
-  ChatComposer: (props: Record<string, unknown>) => {
-    composerRenders.list.push(props);
-    return null;
-  },
-}));
 
 function collectText(node: unknown): string[] {
   if (node == null) {
@@ -491,7 +484,6 @@ beforeEach(() => {
   nativePlatform.OS = 'ios';
   appState.listeners.clear();
   sessionListRenders.list = [];
-  composerRenders.list = [];
   statusHelpers.cancellable = false;
   statusHelpers.retriggerable = false;
   retrigger.isPending = false;
@@ -1306,6 +1298,33 @@ describe('ReviewDetailScreen error states', () => {
     expect(queryErrors.errors[0]?.onRetry).toBeUndefined();
   });
 
+  it('shows the same permanent not-found state for a server-shaped NOT_FOUND', () => {
+    detail.isError = true;
+    detail.error = { shape: { data: { code: 'NOT_FOUND' } } };
+    detail.data = null;
+
+    renderScreen();
+
+    expect(queryErrors.errors).toHaveLength(1);
+    expect(queryErrors.errors[0]?.variant).toBe('not-found');
+    expect(queryErrors.errors[0]?.onRetry).toBeUndefined();
+  });
+
+  it.each(['BAD_REQUEST', 'CONFLICT', 'UNPROCESSABLE_CONTENT'])(
+    'hides Retry and uses the unavailable copy for terminal %s',
+    code => {
+      detail.isError = true;
+      detail.error = { data: { code } };
+      detail.data = null;
+
+      renderScreen();
+
+      expect(queryErrors.errors).toHaveLength(1);
+      expect(queryErrors.errors[0]?.variant).toBe('not-found');
+      expect(queryErrors.errors[0]?.onRetry).toBeUndefined();
+    }
+  );
+
   it('shows a transient error with Retry for an unknown code', () => {
     detail.isError = true;
     detail.error = { data: { code: 'INTERNAL_SERVER_ERROR' } };
@@ -1484,7 +1503,6 @@ describe('ReviewDetailScreen transcript sheet', () => {
       expect(sheet?.props.snapPoints).toEqual(['100%']);
       expect(collectText(renderer.toJSON())).toContain('Done');
       expect(connection.connect).toHaveBeenCalledTimes(1);
-      expect(composerRenders.list).toHaveLength(0);
 
       // Android expands the sheet over the status bar, so the surface pads the
       // top inset; iOS presents below it and pads nothing.
@@ -1569,18 +1587,6 @@ describe('ReviewDetailScreen transcript sheet', () => {
 });
 
 describe('ReviewDetailScreen spectator transcript', () => {
-  it('renders no composer (no reply controls) beside the transcript', () => {
-    detail.data = {
-      success: true,
-      review: makeReview({ status: 'running' }),
-      tokenUsage: { input: 0, output: 0 },
-    };
-
-    renderScreen(true);
-
-    expect(composerRenders.list).toHaveLength(0);
-  });
-
   it('keeps cancel and retry mounted when the status helpers allow them', () => {
     statusHelpers.cancellable = true;
     statusHelpers.retriggerable = true;

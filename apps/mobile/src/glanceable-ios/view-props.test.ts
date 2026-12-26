@@ -324,6 +324,21 @@ describe('Home-only presentation and timeline', () => {
     expect(afterRetry.home).toMatchObject({ scheduledAt: wake, awaitingUpdate: false });
   });
 
+  it('expires later timeline frames when expiresAt cannot be parsed', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const snapshot = { ...snapshotFor([{ status: 'busy' }]), expiresAt: 'not-a-timestamp' };
+    const data = { snapshot, details: emptyHomeWidgetDetails() };
+    const props = toWidgetProps(buildGlanceableViewProps(snapshot, {}, translate, data, NOW));
+    const frames = widgetTimelineFrames(snapshot, props, translate, data) ?? [];
+    expect(frames.length).toBeGreaterThan(1);
+    for (const frame of frames.slice(1)) {
+      expect(frame.props.statusLine).toBe('glanceable.expired');
+      expect(frame.props.countLines).toEqual([]);
+      expect(frame.props.primaryCount).toBe(0);
+    }
+  });
+
   it('omits nested nulls at the UserDefaults boundary, without deleting list entries', () => {
     const snapshot = snapshotFor([{ status: 'scheduled' }]);
     const data = {

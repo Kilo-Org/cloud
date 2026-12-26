@@ -1,17 +1,8 @@
-const EXCLUDED_DIRECTORIES = ['node_modules', '.git', '__MACOSX'];
-const EXCLUDED_METADATA = ['.DS_Store', '._*', 'Thumbs.db', 'desktop.ini'];
-const EXCLUDED_ROOT_FILES = [
-  'package.json',
-  'package-lock.json',
-  'pnpm-lock.yaml',
-  'yarn.lock',
-  'bun.lock',
-  'bun.lockb',
-  'tui.json',
-  'tui.jsonc',
-  '.argus-kilo-integration.lock',
-  '.bash-permission-migrated',
-];
+import {
+  EXCLUDED_ARCHIVE_DIRECTORIES,
+  EXCLUDED_ARCHIVE_METADATA_PATTERNS,
+  EXCLUDED_ARCHIVE_ROOT_FILES,
+} from '@kilocode/cloud-agent-profile/import';
 
 export type ConfigImportOs = 'windows' | 'macos' | 'linux';
 
@@ -24,18 +15,18 @@ export function detectConfigImportOs(userAgent: string): ConfigImportOs | null {
 }
 
 const zipExclusions = [
-  ...EXCLUDED_DIRECTORIES.flatMap(name => [`${name}/*`, `*/${name}/*`]),
-  ...EXCLUDED_METADATA.flatMap(name => [name, `*/${name}`]),
-  ...EXCLUDED_ROOT_FILES,
+  ...EXCLUDED_ARCHIVE_DIRECTORIES.flatMap(name => [`${name}/*`, `*/${name}/*`]),
+  ...EXCLUDED_ARCHIVE_METADATA_PATTERNS.flatMap(name => [name, `*/${name}`]),
+  ...EXCLUDED_ARCHIVE_ROOT_FILES,
 ]
   .map(pattern => `'${pattern}'`)
   .join(' ');
 
 const tarExclusions = [
-  ...EXCLUDED_DIRECTORIES,
-  ...EXCLUDED_METADATA,
+  ...EXCLUDED_ARCHIVE_DIRECTORIES,
+  ...EXCLUDED_ARCHIVE_METADATA_PATTERNS,
   // bsdtar's ^ anchor preserves files with the same name inside skill bundles.
-  ...EXCLUDED_ROOT_FILES.map(name => `^${name}`),
+  ...EXCLUDED_ARCHIVE_ROOT_FILES.map(name => `^${name}`),
 ]
   .map(pattern => `--exclude '${pattern}'`)
   .join(' ');

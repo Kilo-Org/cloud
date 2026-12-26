@@ -427,10 +427,20 @@ export function _setGlanceableSinksLoaderForTests(loader: (() => void) | null): 
 }
 
 /**
+ * Register the platform-independent sinks (badge + persist). The foreground
+ * setup calls this without touching platform register files: the root layout's
+ * mount effect owns the iOS widget/Live Activity registration, and the Android
+ * module entry owns its platform sink.
+ */
+function registerGlanceableBaseSinks(): void {
+  registerGlanceableSink(appBadgeSink);
+  registerGlanceableSink(persistGlanceableSink);
+}
+
+/**
  * Register the persist sink and the platform sinks so a headless apply has
- * somewhere to publish. The root layout imports the platform register files in
- * the foreground; the headless task context loads only this module, so the
- * sinks must be registered here before `applyGlanceablePushData` runs.
+ * somewhere to publish. The headless task context loads only this module, so
+ * the sinks must be registered here before `applyGlanceablePushData` runs.
  */
 function ensureGlanceableSinksLoaded(): void {
   registerGlanceableSink(appBadgeSink);
@@ -439,9 +449,12 @@ function ensureGlanceableSinksLoaded(): void {
     return;
   }
   registerGlanceableSink(persistGlanceableSink);
-  // Side-effect imports register the platform sinks.
-  // eslint-disable-next-line typescript-eslint/no-require-imports, typescript-eslint/no-var-requires, unicorn/prefer-module -- lazy platform sink load
-  require('@/glanceable-ios/register');
+  // Side-effect imports register the platform sinks. Each register module is
+  // empty-stubbed on the opposite platform, so only require the matching one.
+  if (Platform.OS === 'ios') {
+    // eslint-disable-next-line typescript-eslint/no-require-imports, typescript-eslint/no-var-requires, unicorn/prefer-module -- lazy platform sink load
+    require('@/glanceable-ios/register');
+  }
   if (Platform.OS === 'android') {
     // eslint-disable-next-line typescript-eslint/no-require-imports, typescript-eslint/no-var-requires, unicorn/prefer-module -- lazy platform sink load
     require('@/glanceable-android/register');
@@ -795,7 +808,7 @@ async function registerBackgroundNotificationTask(): Promise<void> {
  * the native registration is idempotent.
  */
 export function setupNotificationBackgroundHandler(): void {
-  ensureGlanceableSinksLoaded();
+  registerGlanceableBaseSinks();
   TaskManager.defineTask<Notifications.NotificationTaskPayload>(
     BACKGROUND_NOTIFICATION_TASK,
     handleBackgroundNotificationTask

@@ -177,6 +177,7 @@ import {
   CodeReviewFindingCategory,
   CodeReviewFindingSecurityClass,
   EnkryptBenchmarkSchema,
+  BYOC_SETUP_STATUSES,
 } from './schema-types';
 import type {
   AnthropicUserProfileDeletionReason,
@@ -522,6 +523,12 @@ export const credit_transactions = pgTable(
       table.coinbase_credit_block_id
     ),
     index('IDX_credit_transactions_organization_id').on(table.organization_id),
+    index('IDX_credit_transactions_org_visible_created_id')
+      .on(table.organization_id, table.created_at, table.id)
+      .where(
+        sql`${table.organization_id} IS NOT NULL AND (${table.credit_category} IS NULL OR ${table.credit_category} NOT LIKE 'kpo:consumption:%')`
+      )
+      .concurrently(),
     index('IDX_credit_transactions_source_transaction_id')
       .on(table.source_transaction_id)
       .concurrently(),
@@ -773,6 +780,10 @@ export const kilocode_users = pgTable(
     index('IDX_kilocode_users_blocked_reason')
       .on(table.blocked_reason)
       .where(sql`${table.blocked_reason} IS NOT NULL`)
+      .concurrently(),
+    index('IDX_kilocode_users_hosted_domain')
+      .on(table.hosted_domain)
+      .where(sql`${table.hosted_domain} IS NOT NULL`)
       .concurrently(),
     index('IDX_kilocode_users_external_id')
       .on(table.external_id)
@@ -2465,6 +2476,10 @@ export const impact_advocate_reward_redemptions = pgTable(
       table.beneficiary_user_id
     ),
     index('IDX_impact_advocate_reward_redemptions_state').on(table.state),
+    index('IDX_impact_advocate_reward_redemptions_active_created_at_id')
+      .on(table.created_at, table.id)
+      .where(sql`${table.state} IN ('queued', 'retrying')`)
+      .concurrently(),
     enumCheck(
       'impact_advocate_reward_redemptions_state_check',
       table.state,
@@ -2513,6 +2528,10 @@ export const impact_conversion_reports = pgTable(
     unique('UQ_impact_conversion_reports_dedupe_key').on(table.dedupe_key),
     index('IDX_impact_conversion_reports_conversion_id').on(table.conversion_id),
     index('IDX_impact_conversion_reports_state').on(table.state),
+    index('IDX_impact_conversion_reports_active_created_at_id')
+      .on(table.created_at, table.id)
+      .where(sql`${table.state} IN ('queued', 'retrying')`)
+      .concurrently(),
     enumCheck('impact_conversion_reports_state_check', table.state, ImpactConversionReportState),
     check(
       'impact_conversion_reports_attempt_count_non_negative_check',
@@ -5037,7 +5056,10 @@ export const byoc_connections = pgTable(
     check('byoc_connections_runtime_check', sql`jsonb_typeof(${table.runtime}) = 'object'`),
     check(
       'byoc_connections_status_check',
-      sql`${table.setup_status} IN ('pending', 'building', 'ready', 'failed')`
+      sql`${table.setup_status} IN (${sql.join(
+        BYOC_SETUP_STATUSES.map(value => sql.raw(`'${value}'`)),
+        sql.raw(', ')
+      )})`
     ),
     check(
       'byoc_connections_ready_fields_check',
@@ -6439,6 +6461,9 @@ export const platform_access_token_credentials = pgTable(
       foreignColumns: [platform_integrations.id],
       name: 'FK_platform_access_token_credentials_parent',
     }).onDelete('cascade'),
+    index('IDX_platform_access_token_credentials_platform_integration_id')
+      .on(table.platform_integration_id)
+      .concurrently(),
     index('IDX_platform_access_token_credentials_authorized_by_user_id').on(
       table.authorized_by_user_id
     ),
@@ -8289,9 +8314,21 @@ export const cliSessions = pgTable(
   },
   table => [
     index('IDX_cli_sessions_kilo_user_id').on(table.kilo_user_id),
+    // Supports per-owner fork accounting (`reserveForkedSession`) while holding
+    // the owner copy lock, keeping non-fork sessions out of the probe scan.
+    index('IDX_cli_sessions_kilo_user_forks')
+      .on(table.kilo_user_id)
+      .where(sql`${table.is_fork} = true`)
+      .concurrently(),
     index('IDX_cli_sessions_created_at').on(table.created_at),
     index('IDX_cli_sessions_updated_at').on(table.updated_at),
     index('IDX_cli_sessions_organization_id').on(table.organization_id),
+    // Supports organization adoption probes that test for any Cloud Agent
+    // session in the organization without scanning CLI-only session history.
+    index('IDX_cli_sessions_org_cloud_agent')
+      .on(table.organization_id)
+      .where(sql`${table.cloud_agent_session_id} IS NOT NULL`)
+      .concurrently(),
     index('IDX_cli_sessions_user_updated').on(table.kilo_user_id, table.updated_at),
     index('idx_cli_sessions_forked_from').on(table.forked_from),
     index('idx_cli_sessions_parent_session_id').on(table.parent_session_id),
@@ -8663,6 +8700,14 @@ export const cli_sessions_v2 = pgTable(
       .on(table.cloud_agent_session_id)
       .where(isNotNull(table.cloud_agent_session_id)),
     index('IDX_cli_sessions_v2_organization_id').on(table.organization_id),
+    // Supports organization adoption probes that test for any Cloud Agent
+    // session in the organization without scanning organization session
+    // history, including rows the standalone index excludes. Built
+    // concurrently — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_org_cloud_agent')
+      .on(table.organization_id)
+      .where(sql`${table.cloud_agent_session_id} IS NOT NULL`)
+      .concurrently(),
     index('IDX_cli_sessions_v2_user_updated').on(table.kilo_user_id, table.updated_at),
     // Supports the user deletion leaf-session batch query
     // (`loadLeafSessions`), which filters by `kilo_user_id`, excludes child
@@ -8696,6 +8741,12 @@ export const cli_sessions_v2 = pgTable(
       .on(table.kilo_user_id, table.cloud_agent_worktree_id, table.updated_at)
       .concurrently()
       .where(isNotNull(table.cloud_agent_worktree_id)),
+    index('IDX_cli_sessions_v2_org_worktree_updated')
+      .on(table.organization_id, table.cloud_agent_worktree_id, table.updated_at)
+      .concurrently()
+      .where(
+        sql`${table.organization_id} IS NOT NULL AND ${table.cloud_agent_worktree_id} IS NOT NULL`
+      ),
     index('IDX_cli_sessions_v2_workspace_activity')
       .on(
         table.kilo_user_id,
@@ -10230,6 +10281,18 @@ export const security_findings = pgTable(
       .where(
         sql`${table.status} = 'open' AND ${table.sla_due_at} IS NOT NULL AND ${table.owned_by_user_id} IS NOT NULL`
       ),
+    index('idx_security_findings_org_auto_dismiss_candidates')
+      .on(table.owned_by_organization_id, table.id)
+      .concurrently()
+      .where(
+        sql`${table.status} = 'open' AND ${table.analysis_status} = 'completed' AND (${table.analysis}->'triage'->>'suggestedAction') = 'dismiss' AND ${table.owned_by_organization_id} IS NOT NULL`
+      ),
+    index('idx_security_findings_user_auto_dismiss_candidates')
+      .on(table.owned_by_user_id, table.id)
+      .concurrently()
+      .where(
+        sql`${table.status} = 'open' AND ${table.analysis_status} = 'completed' AND (${table.analysis}->'triage'->>'suggestedAction') = 'dismiss' AND ${table.owned_by_user_id} IS NOT NULL`
+      ),
     // Agent session indexes
     index('idx_security_findings_session_id').on(table.session_id),
     index('idx_security_findings_cli_session_id').on(table.cli_session_id),
@@ -10951,6 +11014,22 @@ export const security_audit_log = pgTable(
     index('IDX_security_audit_log_finding_occurred')
       .on(table.finding_id, sql`COALESCE(${table.occurred_at}, ${table.created_at})`)
       .where(sql`${table.finding_id} IS NOT NULL`)
+      .concurrently(),
+    index('IDX_security_audit_log_org_effective_at')
+      .on(
+        table.owned_by_organization_id,
+        sql`COALESCE(${table.occurred_at}, ${table.created_at})`,
+        table.id
+      )
+      .where(sql`${table.owned_by_organization_id} IS NOT NULL`)
+      .concurrently(),
+    index('IDX_security_audit_log_user_effective_at')
+      .on(
+        table.owned_by_user_id,
+        sql`COALESCE(${table.occurred_at}, ${table.created_at})`,
+        table.id
+      )
+      .where(sql`${table.owned_by_user_id} IS NOT NULL`)
       .concurrently(),
   ]
 );

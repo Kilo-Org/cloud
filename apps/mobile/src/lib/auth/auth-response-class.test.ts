@@ -7,6 +7,7 @@ import {
   reportAuthTerminalFailure,
   resetAuthTerminalReports,
 } from '@/lib/auth/auth-response-class';
+import { PASSKEY_ROUTES } from '@/lib/auth/passkey-routes';
 import {
   setBreadcrumbSink,
   setTelemetrySink,
@@ -229,7 +230,7 @@ describe('terminal failure reporting', () => {
       events.push(event);
     });
 
-    reportAuthTerminalFailure('/api/auth/passkey/authenticate', 401);
+    reportAuthTerminalFailure(PASSKEY_ROUTES.authenticate, 401);
 
     expect(events.map(event => event.level)).toEqual(['warning']);
     expect(events.map(event => event.fingerprint)).toEqual([
@@ -350,8 +351,7 @@ describe('terminal failure reporting', () => {
   });
 
   it('reports nothing when no sink is installed', () => {
-    expect(() => {
-      reportAuthTerminalFailure('/api/auth/native/token', 401);
-    }).not.toThrow();
+    // oxlint-disable-next-line typescript/no-confusing-void-expression -- the arrow only observes that reporting does not throw.
+    expect(() => reportAuthTerminalFailure('/api/auth/native/token', 401)).not.toThrow();
   });
 });

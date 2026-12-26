@@ -3,7 +3,11 @@ import { type Href } from 'expo-router';
 import { z } from 'zod';
 
 import { type UsageScope, type UsageTableRow } from '@/lib/hooks/use-usage-analytics';
-import { type UsageRange } from '@/lib/hooks/usage-window';
+import {
+  DEFAULT_USAGE_RANGE,
+  USAGE_RANGE_OPTIONS,
+  type UsageRange,
+} from '@/lib/hooks/usage-window';
 import { collator } from '@/lib/intl-cache';
 
 import {
@@ -59,8 +63,6 @@ const USAGE_DIMENSIONS: readonly UsageDimension[] = [
   'project',
 ];
 
-const USAGE_RANGES: readonly UsageRange[] = ['7d', '30d', '90d'];
-
 const EncodedUsageFiltersSchema = z.record(z.string(), z.array(z.string()));
 
 function firstQueryValue(value: string | string[] | undefined): string | undefined {
@@ -69,7 +71,9 @@ function firstQueryValue(value: string | string[] | undefined): string | undefin
 }
 
 function parseRange(value: string | undefined): UsageRange {
-  return USAGE_RANGES.find(candidate => candidate === value) ?? '30d';
+  return (
+    USAGE_RANGE_OPTIONS.find(candidate => candidate.value === value)?.value ?? DEFAULT_USAGE_RANGE
+  );
 }
 
 function parseDimension(value: string | undefined): UsageBreakdownDimension {

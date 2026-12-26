@@ -12,9 +12,13 @@ import {
   type AppHeaderList,
 } from '@kilocode/web-shared/lib/app-headers';
 import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
-import { isVersionBelow } from '@kilocode/app-shared/app-version';
+import {
+  APP_UPDATE_REQUIRED_UPSTREAM_CODE,
+  isVersionBelow,
+  type AppMinimumVersions,
+} from '@kilocode/app-shared/app-version';
 
-export type MinimumVersions = { ios: string; android: string };
+export type MinimumVersions = AppMinimumVersions;
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
 // A "no row" read is a missing configuration, so it must not outlive a fix to
@@ -249,6 +253,6 @@ export function appUpdateRequiredError(): TRPCError {
   return new TRPCError({
     code: 'FORBIDDEN',
     message: 'App update required',
-    cause: new UpstreamApiError('app_update_required'),
+    cause: new UpstreamApiError(APP_UPDATE_REQUIRED_UPSTREAM_CODE),
   });
 }

@@ -20,7 +20,12 @@ import { Textarea } from '@/components/ui/textarea';
 import { useUrlOrganizationId } from '@/hooks/useUrlOrganizationId';
 import { CloudReadOnlyThread } from '@/components/cloud-agent-next/assistant-ui/CloudThread';
 import { QuestionUnreadableNotice } from '@/components/cloud-agent-next/QuestionUnreadableNotice';
-import { commandResult, commandRunner, sendNativePrompt } from './native-remote-events';
+import {
+  commandResult,
+  commandRunner,
+  createdSession,
+  sendNativePrompt,
+} from './native-remote-events';
 
 const tokenSchema = z.object({ token: z.string() });
 const directoriesSchema = z.object({
@@ -28,7 +33,6 @@ const directoriesSchema = z.object({
   directories: z.array(z.object({ name: z.string(), directory: z.string() })),
 });
 const agentsSchema = z.object({ agents: z.array(z.object({ id: z.string(), name: z.string() })) });
-const createdSchema = z.object({ sessionID: z.string() });
 type NativeSelection = { id: string; organizationID?: string };
 
 async function getCredential(organizationID: string | undefined, signal?: AbortSignal) {
@@ -158,11 +162,11 @@ function NativeRemoteScope({ organizationID }: { organizationID: string | undefi
       });
       if (reply.status === 'unknown')
         throw new Error('Creation outcome unknown. Refresh sessions before retrying.');
-      return createdSchema.parse(commandResult(reply.body));
+      return createdSession(reply.body);
     },
-    onSuccess: result => {
+    onSuccess: sessionID => {
       setSession({
-        id: result.sessionID,
+        id: sessionID,
         organizationID: selected?.tenant.type === 'organization' ? selected.tenant.id : undefined,
       });
       void sessions.refetch();

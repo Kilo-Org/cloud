@@ -613,11 +613,13 @@ export const INFRA_PLAN_POLICIES = [
     events: ['workflow_dispatch'],
     secrets: [
       'BOUNCER_INFRA_AXIOM_TOKEN',
+      'BOUNCER_INFRA_INFISICAL_TOKEN',
       'BOUNCER_INFRA_STRIPE_KEY',
       'BOUNCER_INFRA_SUPABASE_TOKEN',
     ],
     localOnlySecrets: [
       'BOUNCER_INFRA_AXIOM_TOKEN',
+      'BOUNCER_INFRA_INFISICAL_TOKEN',
       'BOUNCER_INFRA_STRIPE_KEY',
       'BOUNCER_INFRA_SUPABASE_TOKEN',
     ],
@@ -636,11 +638,13 @@ export const INFRA_PLAN_POLICIES = [
     secrets: [
       'KWF_SLACK_ALERT_WEBHOOK_URL',
       'BOUNCER_INFRA_AXIOM_TOKEN',
+      'BOUNCER_INFRA_INFISICAL_TOKEN',
       'BOUNCER_INFRA_STRIPE_KEY',
       'BOUNCER_INFRA_SUPABASE_TOKEN',
     ],
     localOnlySecrets: [
       'BOUNCER_INFRA_AXIOM_TOKEN',
+      'BOUNCER_INFRA_INFISICAL_TOKEN',
       'BOUNCER_INFRA_STRIPE_KEY',
       'BOUNCER_INFRA_SUPABASE_TOKEN',
     ],
@@ -982,12 +986,9 @@ export const KWF_PUBLISHER_PERMISSION_CAPS: Readonly<Record<string, 'read' | 'wr
   checks: 'read',
   statuses: 'read',
 };
-export const KWF_PUBLISHER_WRITE_PERMISSIONS: readonly string[] = [
-  'contents',
-  'pull_requests',
-  'issues',
-  'workflows',
-];
+export const KWF_PUBLISHER_WRITE_PERMISSIONS: readonly string[] = Object.keys(
+  KWF_PUBLISHER_PERMISSION_CAPS
+).filter(name => KWF_PUBLISHER_PERMISSION_CAPS[name] === 'write');
 export const KWF_PUBLISHER_WORKFLOWS_WRITE_REPOS: readonly string[] = [
   'Kilo-Org/cloud',
   'Kilo-Org/bouncer',

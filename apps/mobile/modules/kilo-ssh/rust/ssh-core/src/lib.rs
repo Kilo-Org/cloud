@@ -13,6 +13,7 @@ mod session;
 mod sftp;
 mod shell;
 mod transfer;
+mod validation;
 
 pub use error::SshError;
 pub use export::{decrypt_export, encrypt_export};
@@ -21,6 +22,10 @@ pub use key::{GeneratedKey, ParsedKey, generate_ed25519_key, parse_private_key};
 pub use session::{AuthMethod, ConnectConfig, ExecResult, Prompt, SessionHandler, SshSession};
 pub use sftp::{CancelToken, Entry, EntryKind, SftpClient, TransferProgress};
 pub use shell::{ByteSink, ShellChannel};
+pub use validation::{
+    ConnectConfigInput, ShellSize, validate_connect_config, validate_forward_config,
+    validate_shell_size,
+};
 
 #[uniffi::export]
 pub fn core_version() -> String {

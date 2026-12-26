@@ -1,6 +1,6 @@
 import { i18n } from '@/i18n';
 import { getShareFailureKind, shareRemoteFile } from '@/lib/share-remote-file';
-import { assertSurfaceFailureHandled } from '@/lib/surface-feedback';
+import { selectShareFailureMessage } from '@/lib/share-failure-message';
 
 const DATA_EXPORT_CACHE_DIRECTORY = 'data-exports';
 
@@ -21,22 +21,9 @@ const DATA_EXPORT_FILENAME = 'kilo-data-export.jsonl.gz';
  * Neither is something the reader can fix from this screen.
  */
 export function getDataExportFailureMessage(error: unknown): string {
-  const kind = getShareFailureKind(error);
-  switch (kind) {
-    case 'sharing-unavailable': {
-      return i18n.t('organization.invoices.sharingUnavailable');
-    }
-    case 'file-unavailable': {
-      return i18n.t('common.fileUnavailable');
-    }
-    case 'retry':
-    case 'general': {
-      return i18n.t('profile.dataExport.downloadFailed');
-    }
-    default: {
-      return assertSurfaceFailureHandled(kind);
-    }
-  }
+  return selectShareFailureMessage(getShareFailureKind(error), () =>
+    i18n.t('profile.dataExport.downloadFailed')
+  );
 }
 
 /**

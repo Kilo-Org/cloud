@@ -3,6 +3,7 @@ import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { BackHandler, Pressable, ScrollView, View } from 'react-native';
 
+import { getNewAgentSessionPath } from '@/components/agents/session-list-routes';
 import { ScreenHeader } from '@/components/screen-header';
 import { TourStepHeader } from '@/components/tour/tour-step-header';
 import { Button } from '@/components/ui/button';
@@ -172,15 +173,9 @@ export function TourScreen() {
   const handOff = useCallback(
     (runOn?: string) => {
       recordCompleted();
-      const params = new URLSearchParams();
-      if (organizationId) {
-        params.set('organizationId', organizationId);
-      }
-      if (runOn) {
-        params.set('preselectRunOn', runOn);
-      }
-      const search = params.toString();
-      stackSafeRouter.replace(`/(app)/agent-chat/new${search ? `?${search}` : ''}` as Href);
+      stackSafeRouter.replace(
+        getNewAgentSessionPath(organizationId, { preselectRunOn: runOn }) as Href
+      );
     },
     [organizationId, recordCompleted, stackSafeRouter]
   );

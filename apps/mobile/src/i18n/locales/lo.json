@@ -262,14 +262,7 @@
     "continueInBrowser": "ສືບຕໍ່ໃນບຣາວເຊີ",
     "startAgain": "ເລີ່ມໃໝ່",
     "expired": "ຄຳຂໍເພີ່ມ {{provider}} ນີ້ໝົດອາຍຸແລ້ວ.",
-    "noMethods": "ບັນຊີນີ້ບໍ່ມີວິທີເຂົ້າສູ່ລະບົບອື່ນ, ສະນັ້ນຈຶ່ງບໍ່ສາມາດເພີ່ມ {{provider}} ໄດ້.",
-    "linked": "ເພີ່ມ {{provider}} ໃສ່ບັນຊີຂອງທ່ານແລ້ວ.",
-    "failedExpired": "ບໍ່ໄດ້ເພີ່ມ {{provider}} ເພາະຄຳຂໍໝົດອາຍຸແລ້ວ.",
-    "failedWrongAccount": "ບໍ່ໄດ້ເພີ່ມ {{provider}} ເພາະທ່ານເຂົ້າສູ່ລະບົບບັນຊີອື່ນ.",
-    "failedAccountAlreadyLinked": "ບໍ່ໄດ້ເພີ່ມ {{provider}} ເພາະມັນເຊື່ອມຕໍ່ກັບບັນຊີອື່ນຢູ່ແລ້ວ.",
-    "failedProviderAlreadyLinked": "ບໍ່ໄດ້ເພີ່ມ {{provider}} ເພາະບັນຊີຂອງທ່ານມີການເຂົ້າສູ່ລະບົບ {{provider}} ອື່ນຢູ່ແລ້ວ.",
-    "failedLinking": "ບໍ່ສາມາດເພີ່ມ {{provider}} ໃສ່ບັນຊີຂອງທ່ານໄດ້.",
-    "notAdded": "ທ່ານເຂົ້າສູ່ລະບົບແລ້ວ. ບໍ່ໄດ້ເພີ່ມ {{provider}} ໃສ່ບັນຊີຂອງທ່ານ."
+    "noMethods": "ບັນຊີນີ້ບໍ່ມີວິທີເຂົ້າສູ່ລະບົບອື່ນ, ສະນັ້ນຈຶ່ງບໍ່ສາມາດເພີ່ມ {{provider}} ໄດ້."
   },
   "profile": {
     "creditHistorySubtitle": "ການຊື້, ໃບຮັບເງິນ ແລະ ການເຄື່ອນໄຫວເຄຣດິດ",
@@ -2329,9 +2322,6 @@
       "saveAsProfile": "ບັນທຶກເປັນໂປຣໄຟລ໌",
       "saveProfileDescription": "ບັນທຶກຕົວແປສະພາບແວດລ້ອມປັດຈຸບັນ ແລະຄຳສັ່ງຕັ້ງຄ່າເປັນໂປຣໄຟລ໌ທີ່ສາມາດໃຊ້ຄືນໄດ້.",
       "profileSaved": "ບັນທຶກໂປຣໄຟລ໌ \"{{name}}\" ແລ້ວ",
-      "organizationProfiles": "ໂປຣໄຟລ໌ອົງການຈັດຕັ້ງ",
-      "personalProfiles": "ໂປຣໄຟລ໌ສ່ວນຕົວ",
-      "yourProfiles": "ໂປຣໄຟລ໌ຂອງເຈົ້າ",
       "nameTooLong": "ຊື່ໂປຣໄຟລ໌ຍາວເກີນໄປ",
       "descriptionTooLong": "ຄຳອະທິບາຍຍາວເກີນໄປ",
       "secretsEncrypted": "ຄວາມລັບຖືກເຂົ້າລະຫັດກ່ອນທີ່ຈະເກັບຮັກສາ.",

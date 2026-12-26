@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { TRPCClientError } from '@trpc/client';
+import { readTrpcErrorEnvelopeField } from '@kilocode/app-shared/control-plane';
 import { useTRPC } from '@/lib/trpc/utils';
 import {
   isWorkspaceOpenRunStatus,
@@ -19,6 +20,7 @@ import {
 
 export const PR_LINK_ATTEMPT_HISTORY_LIMIT = 1000;
 export const PR_LINK_RETRY_COOLDOWN_MS = 60_000;
+export const PR_LINK_REFRESH_COALESCE_MS = 100;
 
 const RETRYABLE_PR_LINK_ERROR_CODES = new Set([
   'INTERNAL_SERVER_ERROR',
@@ -27,6 +29,16 @@ const RETRYABLE_PR_LINK_ERROR_CODES = new Set([
   'GATEWAY_TIMEOUT',
   'TIMEOUT',
 ]);
+
+type PrRefreshScope = {
+  callback: () => void;
+  active: boolean;
+};
+
+type PendingPrRefresh = {
+  scope: PrRefreshScope;
+  timer: ReturnType<typeof setTimeout>;
+};
 
 function rememberPrLinkEntry<V>(entries: Map<string, V>, sessionId: string, value: V) {
   entries.delete(sessionId);
@@ -47,32 +59,26 @@ export function recordPrLinkVerificationAttempt(
 
 export function isRetryablePrLinkError(error: unknown): boolean {
   if (error instanceof TRPCClientError) {
-    const code: unknown = error.data?.code;
+    const code = readTrpcErrorEnvelopeField(error, 'code');
     if (typeof code === 'string') return RETRYABLE_PR_LINK_ERROR_CODES.has(code);
     return code === undefined && error.cause instanceof TypeError;
   }
   if (error !== null && typeof error === 'object') {
     const code = (error as { code?: unknown }).code;
     if (typeof code === 'string' && RETRYABLE_PR_LINK_ERROR_CODES.has(code)) return true;
-    const data = (error as { data?: unknown }).data;
-    if (data !== null && typeof data === 'object') {
-      const dataCode = (data as { code?: unknown }).code;
-      return typeof dataCode === 'string' && RETRYABLE_PR_LINK_ERROR_CODES.has(dataCode);
-    }
+    const envelopeCode = readTrpcErrorEnvelopeField(error, 'code');
+    return typeof envelopeCode === 'string' && RETRYABLE_PR_LINK_ERROR_CODES.has(envelopeCode);
   }
   return false;
 }
 
 export function isThrottledPrLinkError(error: unknown): boolean {
-  if (error instanceof TRPCClientError) return error.data?.code === 'TOO_MANY_REQUESTS';
+  if (error instanceof TRPCClientError) {
+    return readTrpcErrorEnvelopeField(error, 'code') === 'TOO_MANY_REQUESTS';
+  }
   if (error !== null && typeof error === 'object') {
     if ((error as { code?: unknown }).code === 'TOO_MANY_REQUESTS') return true;
-    const data = (error as { data?: unknown }).data;
-    return (
-      data !== null &&
-      typeof data === 'object' &&
-      (data as { code?: unknown }).code === 'TOO_MANY_REQUESTS'
-    );
+    return readTrpcErrorEnvelopeField(error, 'code') === 'TOO_MANY_REQUESTS';
   }
   return false;
 }
@@ -291,11 +297,72 @@ export function useStandaloneSessions({
   const deferred = useRef(new Map<string, string>());
   const cooldowns = useRef(new Map<string, number>());
   const [resumeTick, setResumeTick] = useState(0);
+  const [verificationTick, setVerificationTick] = useState(0);
+  const verificationInFlight = useRef(false);
+  const scopeKey = useMemo(
+    () => JSON.stringify([listInput, searchInput, isSearchActive, userId ?? null]),
+    [listInput, searchInput, isSearchActive, userId]
+  );
+  const scope = useMemo<PrRefreshScope>(
+    () => ({
+      callback: () => {},
+      active: true,
+    }),
+    [scopeKey]
+  );
+  const scopeRef = useRef<PrRefreshScope>(scope);
+  const pendingPrRefresh = useRef<PendingPrRefresh | null>(null);
+  const activeBatchScope = useRef<PrRefreshScope | null>(null);
+  const flushPendingPrRefresh = useCallback((scope?: PrRefreshScope) => {
+    const pending = pendingPrRefresh.current;
+    if (!pending || (scope && pending.scope !== scope)) return;
+    pendingPrRefresh.current = null;
+    clearTimeout(pending.timer);
+    pending.scope.callback();
+  }, []);
+  const requestPrRefresh = useCallback(
+    (scope: PrRefreshScope) => {
+      const pending = pendingPrRefresh.current;
+      if (!scope.active) {
+        if (pending?.scope === scope) {
+          pendingPrRefresh.current = null;
+          clearTimeout(pending.timer);
+        }
+        scope.callback();
+        return;
+      }
+      if (pending) {
+        if (pending.scope === scope) return;
+        flushPendingPrRefresh();
+      }
+      const timer = setTimeout(() => {
+        const current = pendingPrRefresh.current;
+        if (!current || current.timer !== timer) return;
+        pendingPrRefresh.current = null;
+        current.scope.callback();
+      }, PR_LINK_REFRESH_COALESCE_MS);
+      pendingPrRefresh.current = { scope, timer };
+    },
+    [flushPendingPrRefresh]
+  );
+  useEffect(() => {
+    scope.callback = onPrChanged;
+  }, [onPrChanged, scope]);
+  useEffect(() => {
+    scopeRef.current = scope;
+    scope.active = true;
+    return () => {
+      scope.active = false;
+      flushPendingPrRefresh(scope);
+    };
+  }, [flushPendingPrRefresh, scope]);
   const { mutate: verifyPrLinks, isPending } = useMutation({
     ...trpc.cliSessionsV2.refreshAssociatedPullRequests.mutationOptions(),
     retry: false,
     onSuccess: result => {
-      if (result.results.some(item => item.associatedPr)) onPrChanged();
+      if (result.results.some(item => item.associatedPr)) {
+        requestPrRefresh(activeBatchScope.current ?? scopeRef.current);
+      }
       for (const item of result.results) {
         if (!item.error) continue;
         if (isRetryablePrLinkError(item.error)) {
@@ -337,6 +404,10 @@ export function useStandaloneSessions({
         }
       }
     },
+    onSettled: () => {
+      verificationInFlight.current = false;
+      setVerificationTick(tick => tick + 1);
+    },
   });
   const rows = isSearchActive ? search.data?.results : list.data?.cliSessions;
   const dataUpdatedAt = isSearchActive ? search.dataUpdatedAt : list.dataUpdatedAt;
@@ -361,7 +432,7 @@ export function useStandaloneSessions({
       cooldowns.current,
       now
     );
-    if (isPending) return;
+    if (isPending || verificationInFlight.current) return;
     const batch = nextPrLinkVerificationBatch(rows, attempted.current);
     if (batch.length === 0) return;
     for (const candidate of batch) {
@@ -371,8 +442,10 @@ export function useStandaloneSessions({
         candidate.prLinkVerificationKey
       );
     }
+    verificationInFlight.current = true;
+    activeBatchScope.current = scopeRef.current;
     verifyPrLinks({ sessionIds: batch.map(candidate => candidate.session_id) });
-  }, [dataUpdatedAt, isPending, resumeTick, rows, verifyPrLinks]);
+  }, [dataUpdatedAt, isPending, resumeTick, rows, verificationTick, verifyPrLinks]);
   useEffect(() => {
     if (!rows) return;
     const now = Date.now();

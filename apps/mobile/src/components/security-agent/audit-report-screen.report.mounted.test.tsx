@@ -4,7 +4,7 @@
 // use-security-agent.ts).
 
 import { act } from '@/test/renderer';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import {
   findByType,
@@ -14,8 +14,11 @@ import {
   renderScreen,
   resetQueryMocks,
   setQueryState,
+  unmountScreens,
   useQueryEnabledFlags,
 } from './audit-report-screen.test-helpers';
+
+afterEach(unmountScreens);
 
 describe('AuditReportScreen cached report', () => {
   beforeEach(resetQueryMocks);

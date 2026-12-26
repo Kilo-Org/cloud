@@ -515,6 +515,7 @@ function createKmsTransport(options: GcpKmsCommonOptions): KmsTransport {
       }
 
       if (response.status >= 300 && response.status < 400) {
+        void response.body?.cancel().catch(() => undefined);
         throw new GcpKmsRejectedError(
           `Cloud KMS ${operation} redirected the request`,
           response.status
@@ -526,6 +527,7 @@ function createKmsTransport(options: GcpKmsCommonOptions): KmsTransport {
         try {
           text = await response.text();
         } catch {
+          void response.body?.cancel().catch(() => undefined);
           if (attempt < maxAttempts) {
             await sleep(retryDelayMs(undefined, attempt, baseRetryDelayMs));
             continue;
@@ -534,6 +536,8 @@ function createKmsTransport(options: GcpKmsCommonOptions): KmsTransport {
         }
         return parseJsonText(text, operation);
       }
+
+      void response.body?.cancel().catch(() => undefined);
 
       if (response.status === 401 || response.status === 403) {
         throw new GcpKmsAuthError(`Cloud KMS ${operation} was refused`, response.status);
@@ -986,16 +990,59 @@ export function classifyEnvelope(value: unknown): EnvelopeClassification {
   return 'unknown';
 }
 
+export type EncryptedEnvelopeSchemaOptions = {
+  minLength?: number;
+  maxEncryptedDataLength?: number;
+  maxEncryptedDekLength?: number;
+  encryptedDataDescription?: string;
+  encryptedDekDescription?: string;
+};
+
+function encryptedEnvelopeFieldSchema(
+  minLength: number | undefined,
+  maxLength: number | undefined,
+  description: string | undefined
+) {
+  let schema = z.string();
+  if (minLength !== undefined) schema = schema.min(minLength);
+  if (maxLength !== undefined) schema = schema.max(maxLength);
+  if (description !== undefined) schema = schema.describe(description);
+  return schema;
+}
+
+/**
+ * Builds the legacy RSA envelope schema with per-consumer bounds and descriptions.
+ * Callers that validate stored rows leave fields unbounded; request schemas cap them.
+ */
+export function createEncryptedEnvelopeSchema(options: EncryptedEnvelopeSchemaOptions = {}) {
+  const {
+    minLength,
+    maxEncryptedDataLength,
+    maxEncryptedDekLength,
+    encryptedDataDescription,
+    encryptedDekDescription,
+  } = options;
+  return z.object({
+    encryptedData: encryptedEnvelopeFieldSchema(
+      minLength,
+      maxEncryptedDataLength,
+      encryptedDataDescription
+    ),
+    encryptedDEK: encryptedEnvelopeFieldSchema(
+      minLength,
+      maxEncryptedDekLength,
+      encryptedDekDescription
+    ),
+    algorithm: z.literal('rsa-aes-256-gcm'),
+    version: z.literal(1),
+  });
+}
+
 /**
  * The raw legacy RSA envelope `encryptWithPublicKey` writes. Field emptiness is left to
  * `assertEncryptedEnvelope` at decryption, as the readers that parse stored rows always did.
  */
-export const encryptedEnvelopeSchema = z.object({
-  encryptedData: z.string(),
-  encryptedDEK: z.string(),
-  algorithm: z.literal('rsa-aes-256-gcm'),
-  version: z.literal(1),
-});
+export const encryptedEnvelopeSchema = createEncryptedEnvelopeSchema();
 
 /** Either stored format of a migrating column: a legacy RSA envelope or a GCP KMS envelope. */
 export const anyEncryptedEnvelopeSchema = z.union([encryptedEnvelopeSchema, gcpKmsEnvelopeSchema]);

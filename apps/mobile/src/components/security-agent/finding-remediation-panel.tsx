@@ -46,7 +46,7 @@ import { isReadPausedBeforeData } from '@/lib/query/read-failure-variant';
 import { type SecurityAnalysis } from '@/lib/security-agent';
 import { getRemediationUnavailableKey } from '@/lib/security-agent-copy';
 import { openFindingLink } from '@/lib/security-agent-link';
-import { firstNonEmpty, parseTimestamp, timeAgo } from '@/lib/utils';
+import { firstNonEmpty, lookup, parseTimestamp, timeAgo } from '@/lib/utils';
 
 type FindingRemediationPanelProps = {
   scope: string;
@@ -70,11 +70,6 @@ const REMEDIATION_TIMELINE_LABELS = {
   'security.remediation.no_changes_needed': 'securityAgent.remediationStatus.noChangesNeeded',
   'security.remediation.cancelled': 'common.cancelled',
 } as const satisfies Record<string, string>;
-
-/** Looks up a possibly-unknown key in a literal dictionary without widening its type. */
-function lookup<V>(dictionary: Readonly<Record<string, V>>, key: string): V | undefined {
-  return (dictionary as Readonly<Record<string, V | undefined>>)[key];
-}
 
 // Catalog keys for every remediation status kind, mapped exhaustively from
 // getRemediationStatusKind in packages/app-shared. Icon, tone, and spinning

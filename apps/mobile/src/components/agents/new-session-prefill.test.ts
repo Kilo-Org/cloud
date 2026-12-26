@@ -445,6 +445,22 @@ describe('resolveStoredRepoSelection', () => {
       resolveStoredRepoSelection({ prefill: { mode: 'code' }, selectedRepo: '', storedRepo: '' })
     ).toBeNull();
   });
+
+  it.each([
+    { storedRepo: 'drain-team/kilo-backend', desc: 'unqualified' },
+    { storedRepo: ':drain-team/kilo-backend', desc: 'empty provider prefix' },
+    { storedRepo: 'gitea:drain-team/kilo-backend', desc: 'unknown provider' },
+    { storedRepo: 'GitHub:drain-team/kilo-backend', desc: 'non-canonical provider casing' },
+    { storedRepo: 'github:', desc: 'empty repository name' },
+  ])('drops a stored selection that is $desc', ({ storedRepo: invalidStoredRepo }) => {
+    expect(
+      resolveStoredRepoSelection({
+        prefill: { mode: 'code' },
+        selectedRepo: '',
+        storedRepo: invalidStoredRepo,
+      })
+    ).toBeNull();
+  });
 });
 
 // ════════════════════════════════════════════════════════════════

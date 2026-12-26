@@ -3,7 +3,7 @@ import { appSceneLayout } from '@/components/app-screen-layout';
 
 import { TabStackErrorBoundary } from '@/components/tab-stack-error-boundary';
 import { getProfileRouteNames } from '@/lib/profile-agent-navigation';
-import { profileStackRepairScreenOptions } from '@/lib/profile-route-stack';
+import { profileStackRepairScreenOptions, TRIGGER_ROUTE_NAMES } from '@/lib/profile-route-stack';
 import { settleTabSwitchInput } from '@/lib/tab-switch-input-gate';
 
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
@@ -100,7 +100,7 @@ export default function ProfileLayout() {
         {getProfileRouteNames('profileTab').map(name => (
           <Stack.Screen key={name} name={name} options={profileStackRepairScreenOptions} />
         ))}
-        {['triggers/index', 'triggers/new', 'triggers/[trigger-id]'].map(name => (
+        {TRIGGER_ROUTE_NAMES.map(name => (
           <Stack.Screen key={name} name={name} options={profileStackRepairScreenOptions} />
         ))}
       </Stack>

@@ -2,7 +2,9 @@ import 'server-only';
 import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
 import type { z } from 'zod';
+import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
 import { sessionReadUnavailableError } from '@/lib/session-trpc-errors';
+import { CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE } from '@kilocode/uts-contracts';
 import {
   PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
   type PersonalEnvironmentBuildRead,
@@ -22,7 +24,7 @@ import {
 type BrowserReadContext = ScopedBrowserContext;
 
 type BrowserReadProcedures = {
-  'cloud-agent-next:sessions.read': 'getSession' | 'getPreparationAttempts';
+  [CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE]: 'getSession' | 'getPreparationAttempts';
   'cloud-agent-next:pending-interactions.read': 'getPendingInteractions';
   'cloud-agent-next:org-message-result.read': 'getMessageResult';
   'cloud-agent-next:allocation-offers.read': 'getSandboxSelectionOptions';
@@ -64,8 +66,9 @@ async function createScopedBrowserQuery<Target extends ReadTarget>(
       return await client.query(procedure, input, { signal: outerSignal });
     } catch (error) {
       if (error instanceof TRPCClientError) {
-        if (error.data?.code === 'UNAUTHORIZED') throw staleBrowserSession();
-        if (error.data?.code === 'FORBIDDEN') {
+        const { code } = readCloudAgentErrorFields(error);
+        if (code === 'UNAUTHORIZED') throw staleBrowserSession();
+        if (code === 'FORBIDDEN') {
           throw new TRPCError({
             code: 'FORBIDDEN',
             message:
@@ -88,7 +91,7 @@ export async function createScopedSessionQueries(
 ) {
   const query = await createScopedBrowserQuery(
     ctx,
-    { scope: 'cloud-agent-next:sessions.read' },
+    { scope: CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE },
     unavailable,
     signal
   );
@@ -154,7 +157,7 @@ export async function queryScopedMessageResult(
   } catch (error) {
     if (
       error instanceof TRPCClientError &&
-      error.data?.code === 'NOT_FOUND' &&
+      readCloudAgentErrorFields(error).code === 'NOT_FOUND' &&
       error.message === 'Message not found'
     ) {
       return null;

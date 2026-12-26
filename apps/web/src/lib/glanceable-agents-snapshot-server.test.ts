@@ -1,7 +1,10 @@
 import type { ActiveSession } from '@/lib/active-sessions-list';
 import { normalizePullRequestState } from '@kilocode/app-shared/cloud-agent';
 import { listActiveSessions } from '@/lib/active-sessions-list';
-import { readCloudAgentWidgetApprovalKey } from '@/lib/cloud-agent-next/cloud-agent-internal-api';
+import {
+  readCloudAgentWidgetApprovalKey,
+  readCloudAgentWidgetApprovalKeys,
+} from '@/lib/cloud-agent-next/cloud-agent-internal-api';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { SESSION_LIVE_ACTIVITY_MAX_AGE_MS } from '@kilocode/notifications/schemas';
 import type { SQL } from 'drizzle-orm';
@@ -12,6 +15,7 @@ jest.mock('@/lib/active-sessions-list', () => ({
 }));
 jest.mock('@/lib/cloud-agent-next/cloud-agent-internal-api', () => ({
   readCloudAgentWidgetApprovalKey: jest.fn(),
+  readCloudAgentWidgetApprovalKeys: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: { select: jest.fn() } }));
 
@@ -25,6 +29,7 @@ const mockedListActiveSessions = listActiveSessions as jest.MockedFunction<
   typeof listActiveSessions
 >;
 const mockedReadApprovalKey = jest.mocked(readCloudAgentWidgetApprovalKey);
+const mockedReadApprovalKeys = jest.mocked(readCloudAgentWidgetApprovalKeys);
 const limit = jest.fn(
   async (_count: number): Promise<{ cloudAgentSessionId: string | null }[]> => []
 );
@@ -37,6 +42,7 @@ describe('buildHomeWidgetResponseForUser', () => {
   beforeEach(() => {
     mockedListActiveSessions.mockReset();
     mockedReadApprovalKey.mockReset();
+    mockedReadApprovalKeys.mockReset();
     limit.mockReset();
     limit.mockResolvedValue([]);
     jest.mocked(db.select).mockReset();
@@ -275,6 +281,88 @@ describe('buildHomeWidgetResponseForUser', () => {
       expect(mockedReadApprovalKey).not.toHaveBeenCalled();
       expect(response.home.canApprove).toBe(false);
     });
+
+    it('binds the cloud-agent permission over an older non-cloud permission', async () => {
+      mockedListActiveSessions.mockResolvedValue({
+        sessions: [
+          {
+            id: 'ses_old_cli',
+            status: 'permission',
+            title: 'Old CLI approval',
+            connectionId: 'cli-1',
+            statusUpdatedAt: '2026-10-09T07:00:00.000Z',
+          },
+          {
+            id: 'ses_new_cloud',
+            status: 'permission',
+            title: 'New cloud approval',
+            connectionId: 'cloud-agent',
+            statusUpdatedAt: '2026-10-09 08:00:00+00',
+          },
+        ],
+      });
+      limit.mockResolvedValue([{ cloudAgentSessionId: CLOUD_SESSION }]);
+      mockedReadApprovalKey.mockResolvedValue({ approvalKey: KEY, command: 'npm test' });
+
+      const response = await buildHomeWidgetResponseForUser({
+        userId: 'oauth/user-1',
+        organizationId: 'org-9',
+      });
+
+      expect(mockedReadApprovalKey).toHaveBeenCalledWith(
+        {
+          userId: 'oauth/user-1',
+          organizationId: 'org-9',
+          kiloSessionId: 'ses_new_cloud',
+          cloudAgentSessionId: CLOUD_SESSION,
+        },
+        undefined
+      );
+      expect(response.home).toMatchObject({
+        approvalKey: KEY,
+        canApprove: true,
+        primaryTitle: 'New cloud approval',
+      });
+    });
+
+    it('ranks a non-existent calendar date last', async () => {
+      mockedListActiveSessions.mockResolvedValue({
+        sessions: [
+          {
+            id: 'ses_rollover',
+            status: 'permission',
+            title: 'Invalid date',
+            connectionId: 'cloud-agent',
+            statusUpdatedAt: '2026-02-30',
+          },
+          {
+            id: 'ses_dated',
+            status: 'permission',
+            title: 'Dated',
+            connectionId: 'cloud-agent',
+            statusUpdatedAt: '2026-03-05T00:00:00.000Z',
+          },
+        ],
+      });
+      limit.mockResolvedValue([{ cloudAgentSessionId: CLOUD_SESSION }]);
+      mockedReadApprovalKey.mockResolvedValue({ approvalKey: KEY, command: 'npm test' });
+
+      const response = await buildHomeWidgetResponseForUser({
+        userId: 'oauth/user-1',
+        organizationId: 'org-9',
+      });
+
+      expect(mockedReadApprovalKey).toHaveBeenCalledWith(
+        {
+          userId: 'oauth/user-1',
+          organizationId: 'org-9',
+          kiloSessionId: 'ses_dated',
+          cloudAgentSessionId: CLOUD_SESSION,
+        },
+        undefined
+      );
+      expect(response.home).toMatchObject({ primaryTitle: 'Dated' });
+    });
   });
 });
 
@@ -303,6 +391,7 @@ describe('buildGlanceableDeliveryForUser', () => {
   beforeEach(() => {
     mockedListActiveSessions.mockReset();
     mockedReadApprovalKey.mockReset();
+    mockedReadApprovalKeys.mockReset();
     followedRows = [];
     storedRows = [];
     cloudRows = [];
@@ -601,22 +690,43 @@ describe('buildGlanceableDeliveryForUser', () => {
   });
 
   it('uses one scoped batch for multiple followed permission identities', async () => {
+    const otherKiloSession = 'ses_00000000000000000000000002';
+    const thirdKiloSession = 'ses_00000000000000000000000003';
     const other: ActiveSession = {
-      id: 'ses_waiting_other',
+      id: otherKiloSession,
       status: 'permission',
       title: 'Second followed approval',
       connectionId: 'cloud-agent',
       statusUpdatedAt: '2026-10-12T09:40:00.000Z',
     };
-    const SECOND_CLOUD_SESSION = 'workspace_bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
-    mockedListActiveSessions.mockResolvedValue({ sessions: [waiting, other] });
-    followedRows = [{ sessionId: 'ses_waiting' }, { sessionId: 'ses_waiting_other' }];
+    const SECOND_CLOUD_SESSION = 'workspace_00000000-0000-4000-8000-000000000002';
+    const third: ActiveSession = {
+      id: thirdKiloSession,
+      status: 'permission',
+      title: 'Third followed approval',
+      connectionId: 'cloud-agent',
+      statusUpdatedAt: '2026-10-12T09:50:00.000Z',
+    };
+    const THIRD_CLOUD_SESSION = 'workspace_00000000-0000-4000-8000-000000000003';
+    const SECOND_KEY = 'b'.repeat(64);
+    const THIRD_KEY = 'c'.repeat(64);
+    mockedListActiveSessions.mockResolvedValue({ sessions: [waiting, other, third] });
+    followedRows = [
+      { sessionId: 'ses_waiting' },
+      { sessionId: otherKiloSession },
+      { sessionId: thirdKiloSession },
+    ];
     storedRows = [
       { sessionId: 'ses_waiting', cloudAgentSessionId: CLOUD_SESSION },
-      { sessionId: 'ses_waiting_other', cloudAgentSessionId: SECOND_CLOUD_SESSION },
+      { sessionId: otherKiloSession, cloudAgentSessionId: SECOND_CLOUD_SESSION },
+      { sessionId: thirdKiloSession, cloudAgentSessionId: THIRD_CLOUD_SESSION },
     ];
     cloudRows = [{ cloudAgentSessionId: CLOUD_SESSION }];
-    mockedReadApprovalKey.mockResolvedValue({ approvalKey: KEY, command: 'npm test' });
+    mockedReadApprovalKey.mockResolvedValue({ approvalKey: KEY, command: 'front command' });
+    mockedReadApprovalKeys.mockResolvedValue([
+      { approvalKey: SECOND_KEY, command: 'second command' },
+      { approvalKey: THIRD_KEY, command: 'third command' },
+    ]);
 
     const delivery = await buildGlanceableDeliveryForUser({
       userId: 'oauth/user-1',
@@ -626,7 +736,7 @@ describe('buildGlanceableDeliveryForUser', () => {
     expect(tokenSelectCalls).toBe(1);
     expect(identitySelectCalls).toBe(1);
     expect(storedSelectCalls).toBe(1);
-    expect(mockedReadApprovalKey).toHaveBeenCalledTimes(2);
+    expect(mockedReadApprovalKey).toHaveBeenCalledTimes(1);
     expect(mockedReadApprovalKey).toHaveBeenCalledWith(
       {
         userId: 'oauth/user-1',
@@ -636,16 +746,157 @@ describe('buildGlanceableDeliveryForUser', () => {
       },
       undefined
     );
-    expect(mockedReadApprovalKey).toHaveBeenCalledWith(
+    expect(mockedReadApprovalKeys).toHaveBeenCalledTimes(1);
+    expect(mockedReadApprovalKeys).toHaveBeenCalledWith(
       {
         userId: 'oauth/user-1',
         organizationId: null,
-        kiloSessionId: 'ses_waiting_other',
-        cloudAgentSessionId: SECOND_CLOUD_SESSION,
+        sessions: [
+          { kiloSessionId: otherKiloSession, cloudAgentSessionId: SECOND_CLOUD_SESSION },
+          { kiloSessionId: thirdKiloSession, cloudAgentSessionId: THIRD_CLOUD_SESSION },
+        ],
       },
       undefined
     );
-    expect(delivery.sessionCards.map(card => card.row?.approvalKey)).toEqual([KEY, KEY]);
+    expect(
+      delivery.sessionCards.map(card => [card.row?.approvalKey, card.row?.permissionCommand])
+    ).toEqual([
+      [KEY, 'front command'],
+      [SECOND_KEY, 'second command'],
+      [THIRD_KEY, 'third command'],
+    ]);
+  });
+
+  it('keeps card rows and counts when the followed approval batch fails', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const otherKiloSession = 'ses_00000000000000000000000002';
+    const other: ActiveSession = {
+      id: otherKiloSession,
+      status: 'permission',
+      title: 'Second followed approval',
+      connectionId: 'cloud-agent',
+      statusUpdatedAt: '2026-10-12T09:40:00.000Z',
+    };
+    const SECOND_CLOUD_SESSION = 'workspace_00000000-0000-4000-8000-000000000002';
+    mockedListActiveSessions.mockResolvedValue({ sessions: [waiting, other] });
+    followedRows = [{ sessionId: 'ses_waiting' }, { sessionId: otherKiloSession }];
+    storedRows = [
+      { sessionId: 'ses_waiting', cloudAgentSessionId: CLOUD_SESSION },
+      { sessionId: otherKiloSession, cloudAgentSessionId: SECOND_CLOUD_SESSION },
+    ];
+    cloudRows = [{ cloudAgentSessionId: CLOUD_SESSION }];
+    mockedReadApprovalKey.mockResolvedValue({ approvalKey: KEY, command: 'front command' });
+    mockedReadApprovalKeys.mockRejectedValue(
+      new Error(`batch failed ${SECOND_CLOUD_SESSION} per_widget_secret`)
+    );
+
+    try {
+      const delivery = await buildGlanceableDeliveryForUser({
+        userId: 'oauth/user-1',
+        organizationId: null,
+      });
+
+      expect(delivery.response.snapshot).toMatchObject({ needsInput: 2 });
+      expect(delivery.liveActivitySnapshot).toMatchObject({ status: 'empty' });
+      expect(delivery.sessionCards).toMatchObject([
+        {
+          sessionId: 'ses_waiting',
+          row: { title: 'Followed approval', approvalKey: KEY, permissionCommand: 'front command' },
+        },
+        {
+          sessionId: otherKiloSession,
+          row: { title: 'Second followed approval', approvalKey: null, permissionCommand: null },
+        },
+      ]);
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).not.toContain(SECOND_CLOUD_SESSION);
+      expect(logged).not.toContain('per_widget_secret');
+      expect(logged).not.toContain(otherKiloSession);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('excludes non-control and malformed targets from the shared batch', async () => {
+    const validKiloSession = 'ses_00000000000000000000000004';
+    const retiredKiloSession = 'ses_00000000000000000000000005';
+    const malformedKiloSession = 'legacy_session';
+    const validCloudSession = 'workspace_00000000-0000-4000-8000-000000000004';
+    const RETIRED_CLOUD_SESSION = 'agent_00000000-0000-4000-8000-000000000005';
+    const MALFORMED_CLOUD_SESSION = 'not-a-workspace-session';
+    const VALID_KEY = 'd'.repeat(64);
+    const valid: ActiveSession = {
+      id: validKiloSession,
+      status: 'permission',
+      title: 'Valid followed approval',
+      connectionId: 'cloud-agent',
+      statusUpdatedAt: '2026-10-12T09:40:00.000Z',
+    };
+    const retired: ActiveSession = {
+      id: retiredKiloSession,
+      status: 'permission',
+      title: 'Retired followed approval',
+      connectionId: 'cloud-agent',
+      statusUpdatedAt: '2026-10-12T09:45:00.000Z',
+    };
+    const malformedCloud: ActiveSession = {
+      id: 'ses_00000000000000000000000006',
+      status: 'permission',
+      title: 'Malformed cloud approval',
+      connectionId: 'cloud-agent',
+      statusUpdatedAt: '2026-10-12T09:46:00.000Z',
+    };
+    const malformedKilo: ActiveSession = {
+      id: malformedKiloSession,
+      status: 'permission',
+      title: 'Malformed Kilo approval',
+      connectionId: 'cloud-agent',
+      statusUpdatedAt: '2026-10-12T09:47:00.000Z',
+    };
+    mockedListActiveSessions.mockResolvedValue({
+      sessions: [waiting, valid, retired, malformedCloud, malformedKilo],
+    });
+    followedRows = [
+      { sessionId: 'ses_waiting' },
+      { sessionId: validKiloSession },
+      { sessionId: retiredKiloSession },
+      { sessionId: malformedCloud.id },
+      { sessionId: malformedKiloSession },
+    ];
+    storedRows = [
+      { sessionId: 'ses_waiting', cloudAgentSessionId: CLOUD_SESSION },
+      { sessionId: validKiloSession, cloudAgentSessionId: validCloudSession },
+      { sessionId: retiredKiloSession, cloudAgentSessionId: RETIRED_CLOUD_SESSION },
+      { sessionId: malformedCloud.id, cloudAgentSessionId: MALFORMED_CLOUD_SESSION },
+      { sessionId: malformedKiloSession, cloudAgentSessionId: validCloudSession },
+    ];
+    cloudRows = [{ cloudAgentSessionId: CLOUD_SESSION }];
+    mockedReadApprovalKey.mockResolvedValue({ approvalKey: KEY, command: 'front command' });
+    mockedReadApprovalKeys.mockResolvedValue([
+      { approvalKey: VALID_KEY, command: 'valid command' },
+    ]);
+
+    const delivery = await buildGlanceableDeliveryForUser({
+      userId: 'oauth/user-1',
+      organizationId: null,
+    });
+
+    expect(mockedReadApprovalKeys).toHaveBeenCalledTimes(1);
+    expect(mockedReadApprovalKeys).toHaveBeenCalledWith(
+      {
+        userId: 'oauth/user-1',
+        organizationId: null,
+        sessions: [{ kiloSessionId: validKiloSession, cloudAgentSessionId: validCloudSession }],
+      },
+      undefined
+    );
+    expect(delivery.sessionCards.map(card => [card.sessionId, card.row?.approvalKey])).toEqual([
+      ['ses_waiting', KEY],
+      [validKiloSession, VALID_KEY],
+      [retiredKiloSession, null],
+      [malformedCloud.id, null],
+      [malformedKiloSession, null],
+    ]);
   });
 
   it('loads followed facts while the front approval is pending', async () => {

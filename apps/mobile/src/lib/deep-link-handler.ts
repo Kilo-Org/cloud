@@ -1,18 +1,16 @@
 import { resolveIncomingResume } from '@kilocode/app-shared/universal-links';
 
+import { AGENTS_SESSIONS_PATH } from './agents-sessions-route';
 import { opensAppRoutePath, opensDestination, shellRouteHref } from './deep-link-destination';
 import {
   admitsSessionBoundDestination,
   resumeDeepLinkHref,
   setPendingDeepLink,
-  wasLaunchLinkHandled,
+  shouldStashPendingDeepLink,
 } from './deep-link-launch';
 import { isRemovedMobileDeepLink } from './deep-link-policy';
 import { parseGitHubReturnParams, setGitHubInstallReturnOutcome } from './github-install-return';
 import { isSystemSearchFamilyLink } from './system-search-families';
-
-/** Target app path for the /cloud/sessions universal-link route. */
-const AGENTS_TAB_HREF = '/(app)/(tabs)/(2_agents)';
 
 /**
  * Extract the query portion of a raw URL so C13 return-outcome params can be
@@ -75,7 +73,7 @@ export function redirectSystemPath({
         // The cold-launch capture may have stashed this very launch URL
         // already; only a later arrival restashes, so consuming the slot once
         // is enough and the durable mirror is not rewritten for the same link.
-        if (!initial || wasLaunchLinkHandled() !== shellRoute) {
+        if (shouldStashPendingDeepLink(shellRoute, initial)) {
           setPendingDeepLink(shellRoute, 'universal-link');
         }
         return null;
@@ -100,14 +98,14 @@ export function redirectSystemPath({
     }
     // A resume link carries `?at=<message id>`: stash it on the href so the
     // session screen can land on the recorded position. Links without an
-    // anchor keep their href byte-identical (the AGENTS_TAB_HREF check below
+    // anchor keep their href byte-identical (the AGENTS_SESSIONS_PATH check below
     // compares against the un-suffixed href on purpose). The synchronous
     // launch capture formats its stash through the same helper.
     const stashHref = resumeDeepLinkHref({ href, anchorMessageId });
 
     // C13 return-outcome: extract query params before resolveIncomingResume
     // strips them.  Store so the agents tab can show the outcome state.
-    if (href === AGENTS_TAB_HREF) {
+    if (href === AGENTS_SESSIONS_PATH) {
       const query = getQueryFromRaw(path);
       if (query) {
         const outcome = parseGitHubReturnParams(query);
@@ -130,7 +128,7 @@ export function redirectSystemPath({
       // URL: expo-router's cold path can land AFTER the gate effect consumed
       // the slot, and a restash would surface as a duplicate navigation on a
       // later, unrelated effect re-run (e.g. token refresh).
-      if (!wasLaunchLinkHandled()) {
+      if (shouldStashPendingDeepLink(stashHref, initial)) {
         setPendingDeepLink(stashHref, 'universal-link', { sessionBound });
       }
     } else {

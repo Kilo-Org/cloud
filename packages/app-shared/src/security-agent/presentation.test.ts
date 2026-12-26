@@ -4,12 +4,15 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  canRestartSecurityAnalysis,
+  canStartSecurityAnalysis,
   formatRemediationOrigin,
   formatValidationEvidenceEntry,
   getDismissalReasonLabel,
   getFindingLifecycleStatusPresentation,
   getFindingSeverityPresentation,
   getFindingSourceLabel,
+  getOpenRemediationPrUrl,
   getRemediationStatusKind,
   getRemediationStatusPresentation,
   getRemediationUnavailableCopy,
@@ -17,6 +20,7 @@ import {
   getSecurityAnalysisPresentation,
   getSecurityDeadlinePresentation,
   getSecurityFindingAnalysisState,
+  getSecurityFindingNextAction,
   getSupersedingFindingId,
   hasRegisteredRemediationAttempt,
   isActiveRemediationStatus,
@@ -597,45 +601,35 @@ describe('getFindingSourceLabel', () => {
   });
 });
 
-// Ported from FindingDetailDialog.tsx:985 (getAnalysisPresentation) — a
-// single title/description/tone/icon object per analysis state instead of
-// the web hero/summary/action/steps narrative (Task 7 owns action buttons).
+// Ported from FindingDetailDialog.tsx:985 (getAnalysisPresentation) — the
+// visual fields per analysis state; each surface supplies its own copy.
 describe('getSecurityAnalysisDetailPresentation', () => {
   it('presents queued analysis', () => {
-    expect(getSecurityAnalysisDetailPresentation('pending', null, null)).toMatchObject({
-      title: 'Analysis queued',
+    expect(getSecurityAnalysisDetailPresentation('pending', null)).toMatchObject({
       tone: 'warning',
       icon: 'loader',
+      spinning: true,
     });
   });
 
   it('presents running analysis', () => {
-    expect(getSecurityAnalysisDetailPresentation('running', null, null)).toMatchObject({
-      title: 'Analyzing',
+    expect(getSecurityAnalysisDetailPresentation('running', null)).toMatchObject({
       tone: 'warning',
       icon: 'loader',
+      spinning: true,
     });
   });
 
-  it('presents a failed analysis with the recorded error', () => {
-    expect(
-      getSecurityAnalysisDetailPresentation('failed', null, 'sandbox timed out')
-    ).toMatchObject({
-      title: 'Analysis failed',
+  it('presents a failed analysis', () => {
+    expect(getSecurityAnalysisDetailPresentation('failed', null)).toMatchObject({
       tone: 'danger',
       icon: 'x-circle',
-      description: 'sandbox timed out',
     });
-  });
-
-  it('falls back to a default description when a failure has no recorded error', () => {
-    expect(getSecurityAnalysisDetailPresentation('failed', null, null).description).not.toBe('');
   });
 
   it('presents an extraction failure', () => {
     const analysis = makeAnalysis({ sandboxAnalysis: makeSandbox({ extractionStatus: 'failed' }) });
-    expect(getSecurityAnalysisDetailPresentation('completed', analysis, null)).toMatchObject({
-      title: 'Needs review',
+    expect(getSecurityAnalysisDetailPresentation('completed', analysis)).toMatchObject({
       tone: 'warning',
       icon: 'eye',
     });
@@ -645,18 +639,15 @@ describe('getSecurityAnalysisDetailPresentation', () => {
     const analysis = makeAnalysis({
       sandboxAnalysis: makeSandbox({ isExploitable: true, summary: 'Reachable from public API' }),
     });
-    expect(getSecurityAnalysisDetailPresentation('completed', analysis, null)).toMatchObject({
-      title: 'Exploitable',
+    expect(getSecurityAnalysisDetailPresentation('completed', analysis)).toMatchObject({
       tone: 'danger',
       icon: 'shield-alert',
-      description: 'Reachable from public API',
     });
   });
 
   it('presents ruled-out exploitability', () => {
     const analysis = makeAnalysis({ sandboxAnalysis: makeSandbox({ isExploitable: false }) });
-    expect(getSecurityAnalysisDetailPresentation('completed', analysis, null)).toMatchObject({
-      title: 'Unreachable',
+    expect(getSecurityAnalysisDetailPresentation('completed', analysis)).toMatchObject({
       tone: 'success',
       icon: 'shield-check',
     });
@@ -664,8 +655,7 @@ describe('getSecurityAnalysisDetailPresentation', () => {
 
   it('presents unresolved exploitability', () => {
     const analysis = makeAnalysis({ sandboxAnalysis: makeSandbox({ isExploitable: 'unknown' }) });
-    expect(getSecurityAnalysisDetailPresentation('completed', analysis, null)).toMatchObject({
-      title: 'Needs review',
+    expect(getSecurityAnalysisDetailPresentation('completed', analysis)).toMatchObject({
       tone: 'warning',
       icon: 'eye',
     });
@@ -673,8 +663,7 @@ describe('getSecurityAnalysisDetailPresentation', () => {
 
   it('presents a safe-to-dismiss triage', () => {
     const analysis = makeAnalysis({ triage: makeTriage({ suggestedAction: 'dismiss' }) });
-    expect(getSecurityAnalysisDetailPresentation('completed', analysis, null)).toMatchObject({
-      title: 'Safe to dismiss',
+    expect(getSecurityAnalysisDetailPresentation('completed', analysis)).toMatchObject({
       tone: 'success',
       icon: 'shield-check',
     });
@@ -682,8 +671,7 @@ describe('getSecurityAnalysisDetailPresentation', () => {
 
   it('presents a manual-review triage', () => {
     const analysis = makeAnalysis({ triage: makeTriage({ suggestedAction: 'manual_review' }) });
-    expect(getSecurityAnalysisDetailPresentation('completed', analysis, null)).toMatchObject({
-      title: 'Needs manual review',
+    expect(getSecurityAnalysisDetailPresentation('completed', analysis)).toMatchObject({
       tone: 'warning',
       icon: 'eye',
     });
@@ -691,24 +679,21 @@ describe('getSecurityAnalysisDetailPresentation', () => {
 
   it('presents a triage requiring codebase analysis', () => {
     const analysis = makeAnalysis({ triage: makeTriage({ suggestedAction: 'analyze_codebase' }) });
-    expect(getSecurityAnalysisDetailPresentation('completed', analysis, null)).toMatchObject({
-      title: 'Codebase analysis required',
+    expect(getSecurityAnalysisDetailPresentation('completed', analysis)).toMatchObject({
       tone: 'warning',
       icon: 'brain',
     });
   });
 
   it('presents a finished analysis with no outcome', () => {
-    expect(getSecurityAnalysisDetailPresentation('completed', null, null)).toMatchObject({
-      title: 'Analyzed',
+    expect(getSecurityAnalysisDetailPresentation('completed', null)).toMatchObject({
       tone: 'neutral',
       icon: 'shield',
     });
   });
 
   it('presents an unanalyzed finding', () => {
-    expect(getSecurityAnalysisDetailPresentation(null, null, null)).toMatchObject({
-      title: 'Not analyzed',
+    expect(getSecurityAnalysisDetailPresentation(null, null)).toMatchObject({
       tone: 'neutral',
       icon: 'brain',
     });
@@ -1022,6 +1007,203 @@ describe('remediationNeedsAnalysisRefresh', () => {
 
   it('stays quiet when the capability is missing', () => {
     expect(remediationNeedsAnalysisRefresh(makeRemediationSignal())).toBe(false);
+  });
+});
+
+function remediationCapability(
+  overrides: Partial<NonNullable<SecurityFinding['remediationCapability']>> = {}
+): NonNullable<SecurityFinding['remediationCapability']> {
+  return { canStart: false, canRetry: false, canCancel: false, ...overrides };
+}
+
+describe('getOpenRemediationPrUrl', () => {
+  it('returns the prUrl only for an opened remediation PR', () => {
+    expect(
+      getOpenRemediationPrUrl({
+        remediationSummary: { status: 'pr_opened', prUrl: 'https://github.com/kilo/demo/pull/1' },
+      })
+    ).toBe('https://github.com/kilo/demo/pull/1');
+  });
+
+  it('ignores a stale prUrl on a non-opened status', () => {
+    expect(
+      getOpenRemediationPrUrl({
+        remediationSummary: { status: 'failed', prUrl: 'https://github.com/kilo/demo/pull/1' },
+      })
+    ).toBeNull();
+  });
+
+  it('ignores an opened summary without a url or a missing summary', () => {
+    expect(
+      getOpenRemediationPrUrl({ remediationSummary: { status: 'pr_opened', prUrl: null } })
+    ).toBeNull();
+    expect(getOpenRemediationPrUrl({ remediationSummary: null })).toBeNull();
+    expect(getOpenRemediationPrUrl({})).toBeNull();
+  });
+});
+
+describe('canStartSecurityAnalysis', () => {
+  it('allows an open finding with no analysis yet', () => {
+    expect(canStartSecurityAnalysis(makeFinding())).toBe(true);
+  });
+
+  it('allows retrying a failed analysis', () => {
+    expect(canStartSecurityAnalysis(makeFinding({ analysis_status: 'failed' }))).toBe(true);
+  });
+
+  it.each(['pending', 'running', 'completed'])('rejects a %s analysis', status => {
+    expect(canStartSecurityAnalysis(makeFinding({ analysis_status: status }))).toBe(false);
+  });
+
+  it('rejects a closed finding', () => {
+    expect(canStartSecurityAnalysis(makeFinding({ status: 'fixed' }))).toBe(false);
+  });
+
+  it('rejects an open finding whose remediation already opened a PR', () => {
+    expect(
+      canStartSecurityAnalysis(
+        makeFinding({
+          remediationSummary: {
+            status: 'pr_opened',
+            prUrl: 'https://github.com/kilo/demo/pull/1',
+          },
+        })
+      )
+    ).toBe(false);
+  });
+
+  it('allows analysis when the opened summary has no url yet', () => {
+    expect(
+      canStartSecurityAnalysis(
+        makeFinding({ remediationSummary: { status: 'pr_opened', prUrl: null } })
+      )
+    ).toBe(true);
+  });
+});
+
+describe('canRestartSecurityAnalysis', () => {
+  it('restarts only an open finding whose analysis is running', () => {
+    expect(canRestartSecurityAnalysis('open', 'running')).toBe(true);
+  });
+
+  it.each([
+    ['fixed', 'running'],
+    ['ignored', 'running'],
+    ['open', 'pending'],
+    ['open', 'completed'],
+    ['open', null],
+  ] as const)('rejects a %s finding with %s analysis', (status, analysisStatus) => {
+    expect(canRestartSecurityAnalysis(status, analysisStatus)).toBe(false);
+  });
+});
+
+describe('getSecurityFindingNextAction', () => {
+  const openPrUrl = 'https://github.com/kilo/demo/pull/1';
+  const openSummary = { status: 'pr_opened', prUrl: openPrUrl };
+
+  it('prefers viewing an open remediation PR over every other action', () => {
+    expect(
+      getSecurityFindingNextAction(
+        makeFinding({
+          analysis_status: null,
+          remediationSummary: openSummary,
+          remediationCapability: remediationCapability({
+            canStart: true,
+            canRetry: true,
+            canCancel: true,
+          }),
+        })
+      )
+    ).toEqual({ kind: 'view-pr', prUrl: openPrUrl });
+  });
+
+  it('orders cancel, retry, and start remediation ahead of analysis', () => {
+    const finding = makeFinding({ analysis_status: null });
+    expect(
+      getSecurityFindingNextAction({
+        ...finding,
+        remediationCapability: remediationCapability({
+          canStart: true,
+          canRetry: true,
+          canCancel: true,
+        }),
+      })
+    ).toEqual({ kind: 'cancel-remediation' });
+    expect(
+      getSecurityFindingNextAction({
+        ...finding,
+        remediationCapability: remediationCapability({ canStart: true, canRetry: true }),
+      })
+    ).toEqual({ kind: 'retry-remediation' });
+    expect(
+      getSecurityFindingNextAction({
+        ...finding,
+        remediationCapability: remediationCapability({ canStart: true }),
+      })
+    ).toEqual({ kind: 'start-remediation' });
+  });
+
+  it('returns retry-analysis for a failed analysis and start-analysis otherwise', () => {
+    expect(getSecurityFindingNextAction(makeFinding({ analysis_status: 'failed' }))).toEqual({
+      kind: 'retry-analysis',
+    });
+    expect(getSecurityFindingNextAction(makeFinding({ analysis_status: null }))).toEqual({
+      kind: 'start-analysis',
+    });
+  });
+
+  it('suppresses analysis when a remediation PR is already open', () => {
+    const finding = makeFinding({ analysis_status: null, remediationSummary: openSummary });
+    expect(getSecurityFindingNextAction(finding)).toEqual({
+      kind: 'view-pr',
+      prUrl: openPrUrl,
+    });
+    expect(getSecurityFindingNextAction(finding, { canViewRemediationPr: false })).toBeNull();
+  });
+
+  it('falls through to manual review and view details', () => {
+    expect(
+      getSecurityFindingNextAction(
+        makeFinding({
+          analysis_status: 'completed',
+          analysis: { triage: makeTriage({ suggestedAction: 'manual_review' }) },
+        })
+      )
+    ).toEqual({ kind: 'manual-review' });
+    expect(
+      getSecurityFindingNextAction(makeFinding({ status: 'fixed', analysis_status: 'completed' }))
+    ).toEqual({ kind: 'view-details' });
+  });
+
+  it('returns null when no action applies', () => {
+    expect(getSecurityFindingNextAction(makeFinding({ analysis_status: 'completed' }))).toBeNull();
+  });
+
+  it('honors caller-side availability flags', () => {
+    const finding = makeFinding({
+      analysis_status: null,
+      remediationCapability: remediationCapability({
+        canStart: true,
+        canRetry: true,
+        canCancel: true,
+      }),
+    });
+
+    expect(
+      getSecurityFindingNextAction(finding, {
+        canCancelRemediation: false,
+        canRetryRemediation: false,
+        canStartRemediation: false,
+      })
+    ).toEqual({ kind: 'start-analysis' });
+    expect(
+      getSecurityFindingNextAction(finding, {
+        canCancelRemediation: false,
+        canRetryRemediation: false,
+        canStartRemediation: false,
+        canStartAnalysis: false,
+      })
+    ).toBeNull();
   });
 });
 

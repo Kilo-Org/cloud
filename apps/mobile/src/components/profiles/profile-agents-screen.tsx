@@ -33,14 +33,10 @@ import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useSheetRowTapGuard } from '@/lib/hooks/use-sheet-row-tap-guard';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { readTrpcErrorField } from '@/lib/trpc-error';
+import { hasUsableMessage } from '@/lib/usable-error-message';
 
 /** Stable empty fallback so the derived list is not a new array each render. */
 const NO_AGENTS: AgentProfileDetail['agents'] = [];
-
-/** The mutation hook toasts `error.message`; the screen supplies a fallback otherwise. */
-function hasUsableMessage(error: unknown): boolean {
-  return error instanceof Error && error.message.trim().length > 0;
-}
 
 export function ProfileAgentsScreen({
   profileId,
@@ -265,6 +261,11 @@ export function ProfileAgentsScreen({
           organizationId={organizationId}
           isSaving={createAgent.isPending || updateAgent.isPending}
           saveFailure={form.notes}
+          onFieldEdited={() => {
+            if (form.notes?.kind === 'slug-conflict') {
+              form.setNotes(null);
+            }
+          }}
           onClose={handleClose}
           onSave={payload => saveAgent(form.editing, payload)}
         />

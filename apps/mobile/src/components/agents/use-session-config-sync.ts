@@ -51,8 +51,6 @@ type UseSessionConfigSyncResult = {
   currentModel: string;
   currentVariant: string;
   setCurrentMode: (mode: AgentMode) => void;
-  setCurrentModel: (model: string) => void;
-  setCurrentVariant: (variant: string) => void;
 };
 
 export function resolveSessionConfigSelection({
@@ -120,7 +118,7 @@ export function useSessionConfigSync({
   sessionId,
   spawnedMode,
 }: UseSessionConfigSyncOptions): UseSessionConfigSyncResult {
-  const initialSelection = resolveSessionConfigSelection({
+  const selection = resolveSessionConfigSelection({
     activeSessionType,
     fetchedData,
     sessionConfig,
@@ -134,8 +132,6 @@ export function useSessionConfigSync({
     kind: 'session',
     mode: resolveInitialMode(sessionMode, spawnedMode),
   }));
-  const [currentModel, setCurrentModel] = useState(initialSelection.model);
-  const [currentVariant, setCurrentVariant] = useState(initialSelection.variant);
 
   useEffect(() => {
     if (sessionMode) {
@@ -158,45 +154,10 @@ export function useSessionConfigSync({
     [sessionId]
   );
 
-  useEffect(() => {
-    const selection = resolveSessionConfigSelection({
-      activeSessionType,
-      fetchedData,
-      sessionConfig,
-      modelOptions,
-      selectedModel,
-      selectedVariant,
-      cloudAgentModelOverride,
-    });
-    const storedModel = (sessionConfig ?? fetchedData)?.model;
-    const isAutoSelectingFirstModel =
-      activeSessionType === 'cloud-agent' &&
-      fetchedData !== null &&
-      !storedModel &&
-      !cloudAgentModelOverride?.model &&
-      selection.model === modelOptions[0]?.id;
-    if (isAutoSelectingFirstModel && currentModel) {
-      return;
-    }
-    setCurrentModel(selection.model);
-    setCurrentVariant(selection.variant);
-  }, [
-    activeSessionType,
-    sessionConfig,
-    fetchedData,
-    modelOptions,
-    selectedModel,
-    selectedVariant,
-    cloudAgentModelOverride,
-    currentModel,
-  ]);
-
   return {
     currentMode: modeChoice.mode,
-    currentModel,
-    currentVariant,
+    currentModel: selection.model,
+    currentVariant: selection.variant,
     setCurrentMode,
-    setCurrentModel,
-    setCurrentVariant,
   };
 }

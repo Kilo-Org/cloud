@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { parseEnvFile } from '../../packages/env-config/src/index';
 import {
   applyEnvValues,
   buildMobileEnvValues,
@@ -95,6 +96,16 @@ test('upserts quoted web app URL values in root env', () => {
   );
 });
 
+test('upsertRootEnv escapes special characters onto one line and round-trips them', () => {
+  const specialValue = 'line1\nline2\rline3 "quoted" \\ tab\t#hash';
+  const result = upsertRootEnv('', new Map([['SPECIAL', specialValue]]));
+  const specialLine = result.split('\n').find(line => line.startsWith('SPECIAL='));
+
+  assert.ok(specialLine);
+  assert.equal(specialLine.includes('\r'), false);
+  assert.equal(parseEnvFile(`${specialLine}\n`).get('SPECIAL'), specialValue);
+});
+
 test('validates IPv4-looking host values', () => {
   assert.equal(isUsableIpv4('192.168.1.10'), true);
   assert.equal(isUsableIpv4('999.999.999.999'), false);
@@ -131,12 +142,11 @@ test('prepares loopback URLs when the dev host is localhost', () => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('requires a root env in this worktree before preparing mobile development', t => {
+test('requires a root env in this worktree before preparing mobile development', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kilo-mobile-env-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-
   assert.throws(() => ensureRootEnv(root), /Run pnpm dev:setup-env/);
   assert.equal(fs.existsSync(path.join(root, '.env.local')), false);
+  fs.rmSync(root, { recursive: true, force: true });
 });
 
 test('prepares mobile URLs before returning values for the Metro tmux environment', () => {

@@ -8,7 +8,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 /* eslint-enable import/no-nodejs-modules */
 import * as Sentry from '@sentry/react-native';
 import * as Crypto from 'expo-crypto';
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // The native modules cannot run in a node test, so they are mocked. Drizzle's
 // expo driver drives the *synchronous* expo-sqlite API (`openDatabaseSync`,
@@ -1282,6 +1282,10 @@ describe('migration failure keeps the database', () => {
 });
 
 describe('busy open failure keeps the database', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('a_locked_probe_does_not_delete_the_file_or_regenerate_the_key', async () => {
     // A healthy open stores a value and the key it opened with.
     await setItem('draft:u1', 'k', 'v');
@@ -1368,7 +1372,6 @@ describe('busy open failure keeps the database', () => {
     vi.advanceTimersByTime(11_000);
     await expect(getItem('draft:u1', 'k')).resolves.toBe('v');
     expect(SQLite.deleteDatabaseAsync).not.toHaveBeenCalled();
-    vi.useRealTimers();
   });
 
   it('concurrent_callers_share_one_reopen_after_the_cooldown_window', async () => {
@@ -1404,7 +1407,6 @@ describe('busy open failure keeps the database', () => {
     await expect(Promise.all([first, second])).resolves.toEqual(['v', 'v']);
     expect(vi.mocked(SQLite.openDatabaseSync).mock.calls.length).toBe(3);
     expect(SQLite.deleteDatabaseAsync).not.toHaveBeenCalled();
-    vi.useRealTimers();
   });
 
   it('the_stored_value_survives_a_locked_probe_to_a_later_launch', async () => {
@@ -1458,8 +1460,6 @@ describe('busy open failure keeps the database', () => {
     expect(vi.mocked(SQLite.openDatabaseSync).mock.calls.length).toBe(opensBefore + 1);
     await expect(getItem('draft:u1', 'k')).rejects.toThrow('database is locked');
     expect(vi.mocked(SQLite.openDatabaseSync).mock.calls.length).toBe(opensBefore + 2);
-
-    vi.useRealTimers();
   });
 
   it('a_wall_clock_step_backwards_does_not_stretch_the_cooldown', async () => {
@@ -1488,8 +1488,6 @@ describe('busy open failure keeps the database', () => {
     await expect(getItem('draft:u1', 'k')).rejects.toThrow('database is locked');
     expect(vi.mocked(SQLite.openDatabaseSync).mock.calls.length).toBeGreaterThan(opensInsideWindow);
     expect(SQLite.deleteDatabaseAsync).not.toHaveBeenCalled();
-
-    vi.useRealTimers();
   });
 
   it('an_engine_limit_drops_the_open_memo_and_retries_like_a_lock', async () => {
@@ -1537,8 +1535,6 @@ describe('busy open failure keeps the database', () => {
     await expect(getItem('draft:u1', 'k')).resolves.toBe('v');
     expect(SQLite.deleteDatabaseAsync).not.toHaveBeenCalled();
     expect(Crypto.getRandomBytesAsync).toHaveBeenCalledTimes(1);
-
-    vi.useRealTimers();
   });
 });
 

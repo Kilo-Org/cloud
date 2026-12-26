@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- one suite per repository-state helper: provider status, grouping, and branch state share the same fixtures */
+import { CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -195,6 +196,14 @@ describe('dedupeRepositoriesByPlatformAndFullName', () => {
     ]);
     expect(deduped).toHaveLength(1);
   });
+
+  it('collapses duplicates that differ only by fullName casing', () => {
+    const deduped = dedupeRepositoriesByPlatformAndFullName([
+      github('Owner/Repo'),
+      github('owner/repo'),
+    ]);
+    expect(deduped).toHaveLength(1);
+  });
 });
 
 const group = (
@@ -222,7 +231,20 @@ describe('resolveRepositoryGroups', () => {
       bitbucket: group('bitbucket'),
       recents: [],
     });
-    expect(groups.map(g => g.key)).toEqual(['github', 'gitlab']);
+    expect(groups.map(g => g.key)).toEqual(
+      CODE_REVIEW_PLATFORMS.filter(platform => platform !== 'bitbucket')
+    );
+  });
+
+  it('orders provider groups in CODE_REVIEW_PLATFORMS order', () => {
+    const { groups } = resolveRepositoryGroups({
+      organizationId: 'org-1',
+      github: group('github'),
+      gitlab: group('gitlab'),
+      bitbucket: group('bitbucket'),
+      recents: [],
+    });
+    expect(groups.map(g => g.key)).toEqual([...CODE_REVIEW_PLATFORMS]);
   });
 
   it('keeps GitHub rows when the GitLab group errors', () => {

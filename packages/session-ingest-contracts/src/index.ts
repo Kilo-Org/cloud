@@ -27,6 +27,7 @@ export * from './public-worktree-projection';
 export * from './hosted-workspace-pull-request';
 export * from './session-share';
 export * from './session-fields';
+export * from './session-sort';
 export * from './latest-run-failure-kind';
 export * from './session-title';
 export * from './message-id';
@@ -37,17 +38,12 @@ export * from './kilo2-conversation';
 export * from './background-activity';
 export * from './agent-board';
 export * from './sandbox-id';
+export * from './agent-permissions';
 export * from './cloud-agent-task-contracts';
 
 export const ACTIVE_SESSIONS_REFUSAL_ID_HEADER = 'x-kilo-active-sessions-refusal-id';
 
-/**
- * Maximum length of a one-use session-ingest connection ticket, shared by its producer
- * and consumers. The current form is an object id, expiry, authenticity tag, and secret,
- * optionally subscription-marked; valid tickets fit well inside this bound.
- */
-export const CONNECTION_TICKET_MAX_LENGTH = 256;
-
+export * from './session-ingest-wire';
 export * from './session-snapshot';
 export * from './tenant-roster-selection';
 export * from './worktree-session-manifest';

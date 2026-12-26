@@ -1,4 +1,5 @@
 const { withAndroidStyles } = require('expo/config-plugins');
+const { setStyleItem: setItem } = require('./android-style-helpers');
 
 /**
  * Renders Android alert-dialog actions in the app's sentence case.
@@ -64,16 +65,6 @@ const BUTTON_BAR_STYLE_ITEMS = [
   'buttonBarNeutralButtonStyle',
 ];
 const TEXT_ALL_CAPS_ITEM = 'android:textAllCaps';
-
-function setItem(theme, name, value) {
-  theme.item ??= [];
-  const existing = theme.item.find(item => item.$?.name === name);
-  if (existing) {
-    existing._ = value;
-    return;
-  }
-  theme.item.push({ $: { name }, _: value });
-}
 
 function withAlertDialogButtonCaseStyles(config) {
   return withAndroidStyles(config, config => {

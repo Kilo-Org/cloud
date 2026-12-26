@@ -14,10 +14,6 @@ export const GUARDRAIL_TYPE_LABELS = {
   mcp: 'MCP server',
 } satisfies Record<OrganizationGuardrailType, string>;
 
-export const GUARDRAIL_TYPE_OPTIONS = (
-  Object.entries(GUARDRAIL_TYPE_LABELS) as [OrganizationGuardrailType, string][]
-).map(([value, label]) => ({ value, label }));
-
 const SOURCE_LABELS = {
   kilo_marketplace: 'Kilo registry',
   mcp_registry: 'MCP registry',

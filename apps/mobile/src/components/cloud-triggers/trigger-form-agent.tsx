@@ -8,6 +8,11 @@
  * `ModelSelector`, which carries the reasoning effort in the same pick.
  */
 
+import {
+  BUILTIN_AGENT_MODES,
+  isBuiltinAgentMode,
+  normalizeLegacyAgentMode,
+} from '@kilocode/app-shared/agent-profile';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -15,7 +20,6 @@ import {
   getBuiltinModeDescriptionKey,
   getBuiltinModeLabelKey,
 } from '@/components/agents/mode-options';
-import { BUILTIN_AGENT_MODES } from '@/components/agents/mode-normalize';
 import { ModelSelector } from '@/components/agents/model-selector';
 import { QueryError } from '@/components/query-error';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
@@ -56,12 +60,21 @@ export function TriggerFormAgent({
 }: TriggerFormAgentProps) {
   const { t } = useTranslation();
   const models = useAvailableModels(organizationId, 'shared_services');
-  const environments = useTriggerEnvironments(organizationId, draft.repository);
+  // Each list is only rendered inside its picker; the closed row needs it just
+  // to resolve an already saved selection's name.
+  const environments = useTriggerEnvironments(
+    organizationId,
+    draft.repository,
+    draft.environmentId !== null || openSheet === 'environment'
+  );
   // The server checks a profile against the run's owner: a trigger that runs as
   // its creator takes the caller's own profiles, never the organization's.
-  // Loaded up front so a saved profile's name shows before the sheet is opened.
-  const profiles = useTriggerProfiles(draft.runAsCreator ? undefined : organizationId, true);
-  const isCustomAgent = !BUILTIN_AGENT_MODES.some(mode => mode === draft.agent);
+  const profiles = useTriggerProfiles(
+    draft.runAsCreator ? undefined : organizationId,
+    draft.profileId !== null || openSheet === 'profile'
+  );
+  const normalizedAgent = normalizeLegacyAgentMode(draft.agent);
+  const isCustomAgent = !isBuiltinAgentMode(normalizedAgent);
   const { markTouched, shownProblem } = useTouchedProblems(problems);
   // TanStack Query v5 resets a no-data query to `pending` when it refetches,
   // clearing `error`, so `isError` alone would unmount the failure row (and its
@@ -82,7 +95,7 @@ export function TriggerFormAgent({
   ];
   const agentValue = isCustomAgent
     ? t('cloudAgent.triggers.customAgent')
-    : t(getBuiltinModeLabelKey(draft.agent) ?? draft.agent);
+    : t(getBuiltinModeLabelKey(normalizedAgent) ?? normalizedAgent);
   const selectedEnvironment = environments.environments.find(
     environment => environment.id === draft.environmentId
   );
@@ -173,7 +186,7 @@ export function TriggerFormAgent({
         visible={openSheet === 'agent'}
         title={t('common.agent')}
         options={agentOptions}
-        selected={isCustomAgent ? null : draft.agent}
+        selected={isCustomAgent ? null : normalizedAgent}
         onSelect={value => {
           onDraftChange({ ...draft, agent: value ?? '' });
         }}
@@ -198,6 +211,11 @@ export function TriggerFormAgent({
         onClose={() => {
           onOpenSheetChange(null);
         }}
+        isLoading={environments.isLoading}
+        isError={environments.isError}
+        onRetry={() => {
+          environments.refetch();
+        }}
       />
       <TriggerChoiceSheet
         visible={openSheet === 'profile'}
@@ -215,6 +233,11 @@ export function TriggerFormAgent({
         }}
         onClose={() => {
           onOpenSheetChange(null);
+        }}
+        isLoading={profiles.isLoading}
+        isError={profiles.isError}
+        onRetry={() => {
+          profiles.refetch();
         }}
       />
     </View>

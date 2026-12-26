@@ -7,7 +7,6 @@ import {
   isValidElement,
   type ReactElement,
   type ReactNode,
-  useEffect,
 } from 'react';
 import { createStore, Provider } from 'jotai';
 import { QueryClientProvider } from '@tanstack/react-query';
@@ -16,6 +15,7 @@ import { type Pressable } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
+  type AssistantMessage,
   type AssociatedPrData,
   type CloudAgentSessionId,
   type CloudStatus,
@@ -68,6 +68,7 @@ import {
 import { AGENT_SESSION_NAV_GUARD_MS } from '@/components/agents/agent-session-nav-guard';
 import { SessionContextMetrics } from '@/components/agents/session-context-metrics';
 import { SESSION_TITLE_MAX_LENGTH } from '@/components/agents/session-detail-rename-state';
+import { SESSION_TITLE_MAX_LENGTH as SHARED_SESSION_TITLE_MAX_LENGTH } from '@kilocode/session-ingest-contracts';
 import { SessionContextSheet } from '@/components/agents/session-context-sheet';
 import { formatSessionCostBadge } from '@/components/agents/session-list-helpers';
 import { SessionGoalSection } from '@/components/agents/session-goal-section';
@@ -81,6 +82,7 @@ import { SESSION_SLOW_LOAD_MS } from '@/components/agents/session-slow-load';
 import { SessionMessageList } from '@/components/agents/session-message-list';
 import type * as SessionTranscript from '@/components/agents/session-transcript';
 import { type SessionTranscriptItem } from '@/components/agents/session-transcript';
+import type * as SessionListOpenSettle from '@/components/agents/use-session-list-open-settle';
 import type * as UseEffectiveAgentProfileModule from '@/components/agents/use-effective-agent-profile';
 import type * as UseEffectiveProfileCustomModesModule from '@/components/agents/use-effective-profile-custom-modes';
 import { createAndNavigateAgentSession } from '@/components/agents/create-and-navigate-agent-session';
@@ -113,10 +115,35 @@ import {
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 
 const managerSlot = vi.hoisted(() => ({ current: null as SessionManager | null }));
-// The open gate's verdict the list mock publishes. `true` is the settled open
-// these cases describe; a test that needs the still-measuring window sets it to
-// `false`, and `null` models a list that never reports.
-const openSettledReport = vi.hoisted(() => ({ value: true as boolean | null }));
+// The open-settle verdict the mocked host hook reports for the transcript list.
+// `true` is the settled open these cases describe; a test that needs the
+// still-measuring window sets it to `false`. The hook owns the timing —
+// including the cap that reveals a list that never reports measurements — and
+// the list's mounted tests exercise that.
+const openSettledReport = vi.hoisted(() => {
+  let value = true;
+  const listeners = new Set<() => void>();
+  return {
+    get value() {
+      return value;
+    },
+    set value(next: boolean) {
+      value = next;
+      for (const listener of listeners) {
+        listener();
+      }
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+});
+// The `visible` flag the screen hands the open-settle hook, so a case can
+// assert the hook stays settled while the body is not the mounted list.
+const openSettleVisible = vi.hoisted(() => ({ current: true }));
 // The props the host hands the transcript list, so the bottom inset it reserves
 // for the composer's growth is readable even though the stub renders nothing.
 const listPropsSlot = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
@@ -460,20 +487,32 @@ vi.mock('@/components/agents/tool-cards', () => ({
   TodoToolCard: 'TodoToolCard',
 }));
 vi.mock('@/components/agents/suggest-tool-card', () => ({ SuggestToolCard: 'SuggestToolCard' }));
+vi.mock('@/components/agents/use-session-list-open-settle', async importOriginal => {
+  const { useSyncExternalStore } = await import('react');
+  const actual = await importOriginal<typeof SessionListOpenSettle>();
+  return {
+    ...actual,
+    // The screen under test only reads the verdict; the real timing lives in
+    // the hook and is exercised by the list's own mounted tests. Here the
+    // verdict follows the test-controlled report so the chrome assertions stay
+    // deterministic without waiting on the quiet window.
+    useSessionListOpenSettleState: ({ visible = true }: { visible?: boolean }) => {
+      openSettleVisible.current = visible;
+      const report = useSyncExternalStore(
+        listener => openSettledReport.subscribe(listener),
+        () => openSettledReport.value
+      );
+      return {
+        openSettled: !visible || report,
+        reportContentSizeChange: () => undefined,
+        reportListLayout: () => undefined,
+      };
+    },
+  };
+});
 vi.mock('@/components/agents/session-message-list', () => ({
   SessionMessageList: function MessageList<T>(props: ComponentProps<typeof SessionMessageList<T>>) {
-    // The real list publishes its open gate's verdict to the host. These cases
-    // describe an open that has settled, so the mock reports it; a test that
-    // needs the still-measuring window sets `openSettledReport.value = false`.
-    const { onOpenSettledChange, sessionId } = props;
     listPropsSlot.current = props as unknown as Record<string, unknown>;
-    useEffect(() => {
-      const report = openSettledReport.value;
-      if (report === null) {
-        return;
-      }
-      onOpenSettledChange?.(sessionId, report);
-    }, [onOpenSettledChange, sessionId]);
     return createElement(
       'MessageList',
       null,
@@ -1061,6 +1100,7 @@ beforeEach(() => {
   currentUserId.value = 'test-user';
   sessionConfigSync.currentModel = '';
   openSettledReport.value = true;
+  openSettleVisible.current = true;
   connectionHealth.isConnected = true;
   connectionHealth.reconnectExhausted = false;
   connectionHealth.retryConnection.mockClear();
@@ -2057,8 +2097,12 @@ describe('SessionDetailContent header title', () => {
     expect(modal?.props).toMatchObject({
       maxLength: SESSION_TITLE_MAX_LENGTH,
       initialValue: renameModalState.initialValue,
+      // The shared rename mutation toasts and announces the failure; the
+      // inline line stays visible without a second announcement.
+      announceError: false,
     });
     expect(SESSION_TITLE_MAX_LENGTH).toBe(200);
+    expect(SESSION_TITLE_MAX_LENGTH).toBe(SHARED_SESSION_TITLE_MAX_LENGTH);
   });
 
   it('shows the localized unnamed name instead of the backend placeholder cached title', async () => {
@@ -3148,12 +3192,8 @@ describe('session detail slow load', () => {
       0
     );
 
-    const list = view.renderer.root.findByType(SessionMessageList);
     act(() => {
-      (list.props as ComponentProps<typeof SessionMessageList>).onOpenSettledChange?.(
-        ROOT_ID,
-        true
-      );
+      openSettledReport.value = true;
     });
     expect(view.renderer.root.findAllByType(SessionComposerSkeleton)).toHaveLength(0);
     expect(view.renderer.root.findAll(node => Object.is(node.type, 'ChatComposer'))).toHaveLength(
@@ -4034,6 +4074,49 @@ describe('session detail per-session auto-approve', () => {
     const contextSheet = view.renderer.root.findByType(SessionContextSheet);
     expect(contextSheet.props.info).toBeUndefined();
     expect(contextSheet.props.modelDisplay).toBe('DeepSeek V4.1 Flash 1017');
+    expect(contextSheet.props.providerDisplay).toBe('Kilo');
+  });
+
+  it('cleans an unmatched date-suffixed reported model id on the sheet', async () => {
+    goalMountOptions = { resolvedType: 'remote' };
+    const usageInfo: AssistantMessage = {
+      id: 'msg-usage',
+      sessionID: ROOT_ID,
+      role: 'assistant',
+      time: { created: 1_761_000_000_000 },
+      parentID: 'msg-usage-parent',
+      modelID: 'claude-sonnet-4-20260101',
+      providerID: 'kilo',
+      mode: 'code',
+      agent: 'build',
+      path: { cwd: '/', root: '/' },
+      cost: 0,
+      tokens: {
+        total: 1024,
+        input: 1000,
+        output: 24,
+        reasoning: 0,
+        cache: { read: 0, write: 0 },
+      },
+    };
+    const usageMessage: StoredMessage = {
+      info: usageInfo,
+      parts: [],
+    };
+    const view = await mountDetails([usageMessage]);
+    await act(async () => {
+      view.store.set(view.manager.atoms.activeSessionType, 'remote');
+      view.store.set(view.manager.atoms.isReadOnly, false);
+      await Promise.resolve();
+    });
+    const metrics = view.renderer.root.findByProps({ testID: 'session-context-metrics' });
+    const metricsProps = metrics.props as { onPress: () => void };
+    await act(async () => {
+      metricsProps.onPress();
+      await Promise.resolve();
+    });
+    const contextSheet = view.renderer.root.findByType(SessionContextSheet);
+    expect(contextSheet.props.modelDisplay).toBe('claude-sonnet-4');
     expect(contextSheet.props.providerDisplay).toBe('Kilo');
   });
 
@@ -5758,6 +5841,39 @@ describe('SessionDetailContent transcript entrance', () => {
   });
 });
 
+describe('SessionDetailContent transcript open settle', () => {
+  it('keeps the host open-settle state unmeasuring until the list actually mounts', async () => {
+    // A running preparation attempt gives the transcript an item before the
+    // first page arrives, so the view resolves to `list` while the loading
+    // skeleton still owns the body. The hook must not see the list as visible
+    // there: its cap could otherwise fire before any list exists and reveal the
+    // rows immediately once the list does mount.
+    openSettledReport.value = false;
+    const view = await mountDetails(null);
+    const runningAttempt: PreparationAttempt = {
+      id: 'attempt-running-open',
+      triggerMessageId: 'msg-orphan-running',
+      status: 'running',
+      startedAt: 0,
+      revision: 1,
+      steps: [],
+    };
+    act(() => {
+      view.store.set<readonly PreparationAttempt[], [readonly PreparationAttempt[]], unknown>(
+        view.manager.atoms.preparationAttempts,
+        [runningAttempt]
+      );
+    });
+
+    expect(view.renderer.root.findAllByType(SessionSkeletonMessages)).toHaveLength(1);
+    expect(openSettleVisible.current).toBe(false);
+
+    await view.respond(ROOT_ID, [childMessage(ROOT_ID, 'shown row')]);
+    expect(view.renderer.root.findAllByType(SessionMessageList)).toHaveLength(1);
+    expect(openSettleVisible.current).toBe(true);
+  });
+});
+
 describe('SessionDetailContent last-opened record', () => {
   it('records the viewed session when the identity resolves after the first render', async () => {
     // A cold start: the session renders before `user.getMe` answers, so the
@@ -6333,30 +6449,14 @@ describe('session detail read-only composer', () => {
     ).toHaveLength(1);
 
     // The rows settle, and the footer is the same slot with the live control.
-    const list = view.renderer.root.findByType(SessionMessageList);
     act(() => {
-      (list.props as ComponentProps<typeof SessionMessageList>).onOpenSettledChange?.(
-        ROOT_ID,
-        true
-      );
+      openSettledReport.value = true;
     });
     expect(view.renderer.root.findAllByType(SessionReadOnlyFooterPlaceholder)).toHaveLength(0);
     expect(renderedTextOutsideSheet(view.renderer.root)).toContain(
       i18n.t('agentChat.session.readOnly')
     );
     expect(metrics.findAll(node => Object.is(node.type, 'Skeleton'))).toHaveLength(0);
-  });
-
-  it('keeps the footer live when the mounted list never reports its open state', async () => {
-    openSettledReport.value = null;
-    const view = await mountDetails([childMessage(ROOT_ID, 'shown row')]);
-
-    // A list that stays silent must not leave the bottom slot in its reserve:
-    // the session's own footer replaces the placeholder.
-    expect(view.renderer.root.findAllByType(SessionReadOnlyFooterPlaceholder)).toHaveLength(0);
-    expect(renderedTextOutsideSheet(view.renderer.root)).toContain(
-      i18n.t('agentChat.session.readOnly')
-    );
   });
 
   it('replaces the composer on an empty read-only transcript too', async () => {

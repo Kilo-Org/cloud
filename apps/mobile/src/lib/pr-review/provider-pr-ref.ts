@@ -44,6 +44,19 @@ export function isProviderPrPlatform(value: string | null): value is ProviderPrP
   return value !== null && (CODE_REVIEW_PLATFORMS as readonly string[]).includes(value);
 }
 
+/**
+ * Whether a provider scope offers provider recovery actions (read retry and
+ * connection check) for its NOT_FOUND states. GitLab and Bitbucket fold
+ * connection failures into NOT_FOUND, so they recover; GitHub has its own
+ * terminal not-found copy and install CTA, and a missing scope has no provider
+ * connection to re-check.
+ */
+export function isProviderRecoveryPlatform(
+  platform: ProviderPrPlatform | null | undefined
+): platform is 'gitlab' | 'bitbucket' {
+  return platform === 'gitlab' || platform === 'bitbucket';
+}
+
 /** The GitHub arm of the ref, from the triple the existing route already parses. */
 export function githubPrRef(owner: string, repo: string, number: number): GitHubPrRef {
   return { platform: 'github', owner, repo, number };
@@ -390,6 +403,30 @@ export function useProviderPrWebUrl(): string | null {
 
 export function providerPrCapabilities(platform: ProviderPrPlatform): ProviderReviewCapabilities {
   return PROVIDER_REVIEW_CAPABILITIES[platform];
+}
+
+/**
+ * The provider's merge repo settings, projected once from the shared
+ * capability table so overview normalization and the merge sheet agree on
+ * which methods (and auto-merge) the provider accepts.
+ */
+export type ProviderPrMergeRepoSettings = Readonly<{
+  allowMergeCommit: boolean;
+  allowSquashMerge: boolean;
+  allowRebaseMerge: boolean;
+  allowAutoMerge: boolean;
+}>;
+
+export function providerPrMergeRepoSettings(
+  platform: ProviderPrPlatform
+): ProviderPrMergeRepoSettings {
+  const { mergeMethods, autoMerge } = providerPrCapabilities(platform);
+  return {
+    allowMergeCommit: mergeMethods.includes('merge'),
+    allowSquashMerge: mergeMethods.includes('squash'),
+    allowRebaseMerge: mergeMethods.includes('rebase'),
+    allowAutoMerge: autoMerge.supported,
+  };
 }
 
 /**

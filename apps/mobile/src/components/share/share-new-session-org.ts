@@ -1,3 +1,5 @@
+import { resolveDefaultOrganizationId } from '@/lib/organization-default';
+
 /**
  * The organization a share gate's New-session commit carries.
  *
@@ -37,5 +39,5 @@ export function resolveShareNewSessionOrganization(input: {
   if (membershipsFailed || !membershipsSettled || membershipIds === undefined) {
     return organizationId;
   }
-  return membershipIds.find(id => id !== organizationId) ?? null;
+  return resolveDefaultOrganizationId(membershipIds, organizationId);
 }

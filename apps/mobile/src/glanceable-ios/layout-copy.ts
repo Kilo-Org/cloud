@@ -1,3 +1,5 @@
+import { SESSION_CARD_QUIET_AFTER_MS } from '@kilocode/notifications/schemas';
+
 import { i18n } from '@/i18n';
 import { glanceableDigits, glanceableGroupSeparator } from '@/lib/glanceable/count-format';
 import { LAUNCHER_SESSION_URL_PREFIX } from '@/lib/launcher-surfaces';
@@ -6,7 +8,10 @@ import {
   glanceableStatusLabelKey,
 } from '@/lib/glanceable/presentation';
 import { formatPrefixedMoney } from '@/lib/format';
-import { numberFormat } from '@/lib/intl-cache';
+import { localeOrEnglish, numberFormat } from '@/lib/intl-cache';
+
+import HOME_WIDGET_CONTRACT from '../../plugins/home-widget-contract.json';
+import { GLANCEABLE_APPROVE_TARGET } from './approve-target';
 
 /**
  * Translated copy for the stringified `'widget'` layouts.
@@ -72,6 +77,7 @@ export function glanceableLayoutCopy() {
     // same copy. The action copy is baked, not pushed through props: a card
     // started by a server push carries no copy at all.
     approve: i18n.t('common.approve'),
+    approveTarget: GLANCEABLE_APPROVE_TARGET,
     newAgent: i18n.t('glanceable.newAgent'),
     checked: i18n.t('glanceable.checked'),
     lastKnown: i18n.t('glanceable.lastKnown'),
@@ -118,30 +124,25 @@ export function glanceableLayoutCopy() {
     locale: resolveGlanceableLocale(i18n.language),
     digits: glanceableDigits(),
     sessionUrlPrefix: LAUNCHER_SESSION_URL_PREFIX,
+    // Press-marker wire keys and actions come from the shared widget contract so
+    // the stringified layout, JS sweep, and Swift refresh cannot drift apart.
+    widgetPressActionKey: HOME_WIDGET_CONTRACT.press.keys.action,
+    widgetPressApprovalKey: HOME_WIDGET_CONTRACT.press.keys.approval,
+    widgetPressActionAtKey: HOME_WIDGET_CONTRACT.press.keys.at,
+    widgetApproveAction: HOME_WIDGET_CONTRACT.press.actions.approve,
+    widgetNewAgentAction: HOME_WIDGET_CONTRACT.press.actions.newAgent,
+    quietAfterMs: SESSION_CARD_QUIET_AFTER_MS,
   };
-}
-
-/**
- * App languages whose catalog script differs from the script a bare language
- * tag makes SwiftUI pick. Serbian ships a Latin catalog here, but a bare `sr`
- * tag formats the relative wait in Cyrillic ("мин"), beside Latin labels. The
- * override names the script; `resolveGlanceableLocale` normalizes it.
- */
-function glanceableLocaleScriptOverride(language: string): string | undefined {
-  if (language === 'sr') {
-    return 'sr-Latn';
-  }
-  return undefined;
 }
 
 /**
  * The SwiftUI locale tag for an app language, in the underscore form the
  * `@expo/ui` locale modifier accepts (see the note on `glanceableLayoutCopy`).
- * Languages that write a non-default script for their tag are mapped so the
- * relative wait uses the same script as the baked labels.
+ * The mapping comes from `intl-cache` so the widget and the app's formatters
+ * resolve a bare tag to the same script and region.
  */
 export function resolveGlanceableLocale(language: string): string {
-  return (glanceableLocaleScriptOverride(language) ?? language).replace('-', '_');
+  return localeOrEnglish(language).replaceAll('-', '_');
 }
 
 /** A sample amount whose localized number part the cost template replaces. */

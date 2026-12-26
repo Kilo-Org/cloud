@@ -342,10 +342,6 @@ export function ggufDownloads({
         publish();
       }
     },
-    dismissFailure: () => {
-      failure = null;
-      publish();
-    },
     remove: async (fileId: string) => {
       // Same list, same rule: a removal rewrites the index it could not read.
       if (loadFailed) {

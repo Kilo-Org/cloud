@@ -33,6 +33,34 @@ describe('Home-only widget policy', () => {
     expect(details.scheduledAgents[0]?.scheduledAt).toBe('2026-10-09T11:00:00.000Z');
   });
 
+  it('ranks a cloud permission ahead of an older non-cloud wait to match the approval front', () => {
+    const details = buildHomeWidgetDetails([
+      {
+        status: 'question',
+        title: 'Older question',
+        statusUpdatedAt: '2026-10-09T07:00:00Z',
+      },
+      {
+        status: 'permission',
+        title: 'Old CLI approval',
+        connectionId: 'cli-1',
+        statusUpdatedAt: '2026-10-09T08:00:00Z',
+      },
+      {
+        status: 'permission',
+        title: 'New cloud approval',
+        connectionId: 'cloud-agent',
+        statusUpdatedAt: '2026-10-09T09:00:00Z',
+      },
+    ]);
+    expect(details.primaryTitle).toBe('New cloud approval');
+    expect(details.waitingAgents.map(row => row.title)).toEqual([
+      'New cloud approval',
+      'Older question',
+      'Old CLI approval',
+    ]);
+  });
+
   it('parses PostgreSQL session times for the wait order, scheduled rows, and the wake', () => {
     const details = buildHomeWidgetDetails([
       { status: 'question', title: 'Later', statusUpdatedAt: '2026-10-09 09:30:00.957+00' },

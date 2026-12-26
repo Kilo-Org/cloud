@@ -8,7 +8,7 @@
 // "you just did this thing and one part of it did not complete"
 // feedback, not durable state. A cold reload can safely drop it.
 
-import { type ProviderPrTriple } from '@/lib/pr-review/provider-pr-ref';
+import { type ProviderPrRef, providerPrRefKey } from '@/lib/pr-review/provider-pr-ref';
 
 type PartialMergeSuccess = {
   /** Human-readable branch-delete failure reason from the server. */
@@ -17,15 +17,15 @@ type PartialMergeSuccess = {
 
 const store = new Map<string, PartialMergeSuccess>();
 
-function key(ref: ProviderPrTriple): string {
-  return `${ref.owner.toLowerCase()}/${ref.repo.toLowerCase()}#${ref.number}`;
+function key(ref: ProviderPrRef): string {
+  return providerPrRefKey(ref);
 }
 
-export function setMergePartialSuccess(ref: ProviderPrTriple, value: PartialMergeSuccess): void {
+export function setMergePartialSuccess(ref: ProviderPrRef, value: PartialMergeSuccess): void {
   store.set(key(ref), value);
 }
 
-export function consumeMergePartialSuccess(ref: ProviderPrTriple): PartialMergeSuccess | null {
+export function consumeMergePartialSuccess(ref: ProviderPrRef): PartialMergeSuccess | null {
   const k = key(ref);
   const value = store.get(k) ?? null;
   // Consume-on-read: the screen MUST render exactly once and then clear
@@ -34,10 +34,6 @@ export function consumeMergePartialSuccess(ref: ProviderPrTriple): PartialMergeS
     store.delete(k);
   }
   return value;
-}
-
-export function clearMergePartialSuccess(ref: ProviderPrTriple): void {
-  store.delete(key(ref));
 }
 
 /** Drop every entry at the account boundary: a result belongs to the account that merged. */

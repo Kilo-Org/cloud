@@ -1,7 +1,9 @@
 import { z } from 'zod';
 
+import { CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
 import {
   gitlabInstanceOrigin,
+  providerPrLegacyKey,
   type ProviderPrPlatform,
   type ProviderPrRef,
 } from '@kilocode/app-shared/provider-review';
@@ -51,7 +53,7 @@ const recentPrSchema = z.object({
   title: z.string(),
   lastOpenedAt: z.number(),
   lastResult: z.enum(['ok', 'failed']).optional(),
-  platform: z.enum(['github', 'gitlab', 'bitbucket']).optional(),
+  platform: z.enum(CODE_REVIEW_PLATFORMS).optional(),
   instanceHint: z.string().optional(),
 });
 
@@ -102,7 +104,7 @@ export type RecentPrRef = {
 export function recentPrKey(item: RecentPrRef): string {
   const platform = item.platform ?? 'github';
   const instance = platform === 'gitlab' ? gitlabInstanceOrigin(item.instanceHint) : '';
-  return `${platform}|${instance}|${item.owner.toLowerCase()}/${item.repo.toLowerCase()}#${item.number}`;
+  return `${platform}|${instance}|${providerPrLegacyKey(item)}`;
 }
 
 /**

@@ -403,9 +403,8 @@ describe('IdleAuth provider chrome parity', () => {
     expect(String(findButton(renderer.root, 'Continue with email').props.className)).toContain(
       'bg-muted'
     );
-    expect(String(more.props.className).split(/\s+/)).toEqual(
-      expect.arrayContaining(['bg-secondary', 'dark:bg-transparent'])
-    );
+    expect(String(more.props.className).split(/\s+/)).toContain('bg-transparent');
+    expect(String(more.props.className).split(/\s+/)).not.toContain('bg-secondary');
 
     act(() => {
       renderer.unmount();
@@ -503,14 +502,9 @@ describe('IdleAuth text action affordance', () => {
     // default size supplies the 44px minimum height.
     expect(more.props.variant).toBe('ghost');
     expect(String(more.props.className).split(/\s+/)).toEqual(
-      expect.arrayContaining([
-        'border',
-        'border-border',
-        'bg-secondary',
-        'active:opacity-80',
-        'dark:bg-transparent',
-      ])
+      expect.arrayContaining(['border', 'border-border', 'bg-transparent', 'active:opacity-80'])
     );
+    expect(String(more.props.className).split(/\s+/)).not.toContain('bg-secondary');
     const label = more.findAll(n => typeof n.type === 'string' && (n.type as string) === 'Text')[0];
     const labelClass = String(label?.props.className);
     expect(labelClass).toContain('text-ink2');
@@ -528,7 +522,7 @@ describe('IdleAuth text action affordance', () => {
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
     const more = findButton(renderer.root, 'More sign-in options');
 
-    expect(String(more.props.className)).toContain('bg-secondary');
+    expect(String(more.props.className)).toContain('bg-transparent');
     expect(more.findAll(n => Object.is(n.type, 'ChevronLeft'))).toHaveLength(1);
     expect(more.findAll(n => Object.is(n.type, 'ChevronRight'))).toHaveLength(0);
 
@@ -1524,8 +1518,8 @@ describe('IdleAuth sign-in hierarchy', () => {
     expect(continueButton.props.className).toBe('bg-muted shadow-none');
 
     const moreButton = findButton(renderer.root, 'More sign-in options');
-    expect(String(moreButton.props.className)).toContain('bg-secondary');
-    expect(String(moreButton.props.className)).toContain('dark:bg-transparent');
+    expect(String(moreButton.props.className)).toContain('bg-transparent');
+    expect(String(moreButton.props.className)).not.toContain('bg-secondary');
     const moreLabel = moreButton.find(
       n => typeof n.type === 'string' && (n.type as string) === 'Text'
     );
@@ -1725,7 +1719,7 @@ describe('IdleAuth sign-in hierarchy', () => {
 
     const more = findButton(renderer.root, 'More sign-in options');
     expect(String(more.props.className).split(/\s+/)).toEqual(
-      expect.arrayContaining(['border', 'border-border', 'bg-secondary'])
+      expect.arrayContaining(['border', 'border-border', 'bg-transparent'])
     );
     expect(more.findAll(n => Object.is(n.type, 'ChevronLeft'))).toHaveLength(1);
     expect(more.findAll(n => Object.is(n.type, 'ChevronRight'))).toHaveLength(0);

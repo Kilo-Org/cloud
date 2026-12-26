@@ -17,6 +17,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { queryOrgPendingInteractionsTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
+import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { stsEnvironmentOfRuntime } from '@kilocode/web-shared/lib/sts-deployment';
 import { stsCallerToken, stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
@@ -142,10 +143,11 @@ export async function queryOrgPendingInteractions(
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     if (error instanceof TRPCClientError) {
-      if (error.data?.code === 'UNAUTHORIZED') {
+      const { code } = readCloudAgentErrorFields(error);
+      if (code === 'UNAUTHORIZED') {
         throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Credential is no longer current' });
       }
-      if (error.data?.code === 'FORBIDDEN') {
+      if (code === 'FORBIDDEN') {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
       }
     }

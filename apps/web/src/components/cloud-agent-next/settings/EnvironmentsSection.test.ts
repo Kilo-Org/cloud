@@ -2,12 +2,18 @@
 import { act } from 'react';
 import * as React from 'react';
 import type { ReactNode } from 'react';
-import type { createRoot as createReactRoot, Root } from 'react-dom/client';
-import { createRequire } from 'node:module';
 import type { EnvironmentResponse, EnvironmentSummary } from '@kilocode/cloud-agent-profile';
 import type * as EnvironmentHooks from '@/hooks/useCloudAgentEnvironments';
 import type { EnvironmentRepositoryChoice } from '@/hooks/useEnvironmentRepositoryChoices';
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import {
+  click,
+  clickButton,
+  findButton,
+  installLinkedomDom,
+  mount as mountDom,
+  type InstalledLinkedomDom,
+} from '../linkedom-test-utils';
 
 Object.assign(globalThis, { React });
 
@@ -452,108 +458,26 @@ beforeEach(() => {
   mockRefetchDetail.mockClear();
 });
 
-type LinkedomModule = {
-  parseHTML: (
-    html: string,
-    options: {
-      setTimeout: typeof setTimeout;
-      clearTimeout: typeof clearTimeout;
-      location: URL;
-    }
-  ) => {
-    window: typeof globalThis & {
-      HTMLElement: typeof HTMLElement;
-      HTMLInputElement: typeof HTMLInputElement;
-      HTMLButtonElement: typeof HTMLButtonElement;
-      Element: typeof Element;
-      Node: typeof Node;
-      Text: typeof Text;
-      Comment: typeof Comment;
-      DocumentFragment: typeof DocumentFragment;
-      Document: typeof Document;
-      SVGElement: typeof SVGElement;
-      Event: typeof Event;
-      CustomEvent: typeof CustomEvent;
-      navigator: Navigator;
-    };
-    document: Document;
-  };
+const linkedomParseHtmlOptions = {
+  setTimeout,
+  clearTimeout,
+  location: new URL('https://example.test/'),
 };
 
-const requireFromHere = createRequire(__filename);
-
-function loadLinkedom(): LinkedomModule {
-  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
-  return requireFromNext('linkedom') as LinkedomModule;
+function configureSectionDom(dom: InstalledLinkedomDom): void {
+  dom.document.oninput = null;
+  Object.assign(dom.window, { confirm: mockConfirm });
 }
 
-function installLinkedomDom(): { cleanup: () => void; container: HTMLElement } {
-  const { parseHTML } = loadLinkedom();
-  const { window, document } = parseHTML(
-    '<!doctype html><html><body><div id="root"></div></body></html>',
-    { setTimeout, clearTimeout, location: new URL('http://localhost/') }
-  );
-  document.oninput = null;
-  Object.assign(window, { confirm: mockConfirm });
-
-  const previous = {
-    window: globalThis.window,
-    document: globalThis.document,
-    HTMLElement: globalThis.HTMLElement,
-    HTMLInputElement: globalThis.HTMLInputElement,
-    HTMLButtonElement: globalThis.HTMLButtonElement,
-    Element: globalThis.Element,
-    Node: globalThis.Node,
-    Text: globalThis.Text,
-    Comment: globalThis.Comment,
-    DocumentFragment: globalThis.DocumentFragment,
-    Document: globalThis.Document,
-    SVGElement: globalThis.SVGElement,
-    Event: globalThis.Event,
-    CustomEvent: globalThis.CustomEvent,
-    navigator: globalThis.navigator,
-    requestAnimationFrame: globalThis.requestAnimationFrame,
-    cancelAnimationFrame: globalThis.cancelAnimationFrame,
-    getComputedStyle: globalThis.getComputedStyle,
-    IS_REACT_ACT_ENVIRONMENT: (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
-      .IS_REACT_ACT_ENVIRONMENT,
-  };
-
-  Object.assign(globalThis, {
-    window,
-    document,
-    HTMLElement: window.HTMLElement,
-    HTMLInputElement: window.HTMLInputElement,
-    HTMLButtonElement: window.HTMLButtonElement,
-    Element: window.Element,
-    Node: window.Node,
-    Text: window.Text,
-    Comment: window.Comment,
-    DocumentFragment: window.DocumentFragment,
-    Document: window.Document,
-    SVGElement: window.SVGElement,
-    Event: window.Event,
-    CustomEvent: window.CustomEvent,
-    navigator: window.navigator,
-    requestAnimationFrame: (callback: FrameRequestCallback) =>
-      setTimeout(() => callback(Date.now()), 0),
-    cancelAnimationFrame: (id: number) => clearTimeout(id),
-    getComputedStyle: (() => ({ animationName: 'none' })) as unknown as typeof getComputedStyle,
-    IS_REACT_ACT_ENVIRONMENT: true,
+function mount(element: React.ReactElement) {
+  return mountDom(element, {
+    parseHTML: linkedomParseHtmlOptions,
+    configure: configureSectionDom,
   });
-
-  const container = document.getElementById('root');
-  if (!container) throw new Error('linkedom root missing');
-
-  return {
-    container: container as unknown as HTMLElement,
-    cleanup: () => {
-      Object.assign(globalThis, previous);
-    },
-  };
 }
 
-const bootstrapDom = installLinkedomDom();
+const bootstrapDom = installLinkedomDom(linkedomParseHtmlOptions);
+configureSectionDom(bootstrapDom);
 const { EnvironmentsSection } = require('./EnvironmentsSection') as {
   EnvironmentsSection: React.ComponentType<{
     organizationId?: string;
@@ -564,50 +488,8 @@ const { EnvironmentsSection } = require('./EnvironmentsSection') as {
 };
 bootstrapDom.cleanup();
 
-function mount(element: React.ReactElement): {
-  container: HTMLElement;
-  rerender: (element: React.ReactElement) => void;
-  cleanup: () => void;
-} {
-  const dom = installLinkedomDom();
-  const { createRoot } = require('react-dom/client') as { createRoot: typeof createReactRoot };
-  let root!: Root;
-  act(() => {
-    root = createRoot(dom.container);
-    root.render(element);
-  });
-
-  return {
-    container: dom.container,
-    rerender: (nextElement: React.ReactElement) => {
-      act(() => {
-        root.render(nextElement);
-      });
-    },
-    cleanup: () => {
-      act(() => {
-        root.unmount();
-      });
-      dom.cleanup();
-    },
-  };
-}
-
-function findButton(container: ParentNode, text: string): HTMLButtonElement | undefined {
-  return Array.from(container.querySelectorAll('button')).find(button =>
-    button.textContent?.includes(text)
-  ) as HTMLButtonElement | undefined;
-}
-
 function selectedLabel(container: ParentNode): string | null {
   return container.querySelector('button[aria-pressed="true"]')?.getAttribute('aria-label') ?? null;
-}
-
-function click(element: Element | null | undefined): void {
-  if (!element) throw new Error('element not found');
-  act(() => {
-    (element as HTMLElement).click();
-  });
 }
 
 async function clickAndFlush(element: Element | null | undefined): Promise<void> {
@@ -616,12 +498,6 @@ async function clickAndFlush(element: Element | null | undefined): Promise<void>
     (element as HTMLElement).click();
     await Promise.resolve();
   });
-}
-
-function clickButton(container: ParentNode, text: string): void {
-  const button = findButton(container, text);
-  if (!button) throw new Error(`button not found: ${text}`);
-  click(button);
 }
 
 function chooseNewEnvironment(container: ParentNode, label = 'Kilo-Org/new-repo'): void {

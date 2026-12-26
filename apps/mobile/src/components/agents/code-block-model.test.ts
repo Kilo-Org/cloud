@@ -5,34 +5,8 @@ import {
   createFencePrefixFingerprint,
   FENCE_PREFIX_FINGERPRINT_MAX_CHARS,
   matchesFencePrefixFingerprint,
-  normalizeFenceLanguage,
   tokenizeCodeLines,
 } from './code-block-model';
-
-describe('normalizeFenceLanguage', () => {
-  it('returns null for undefined, empty, and whitespace-only info strings', () => {
-    expect(normalizeFenceLanguage(undefined)).toBeNull();
-    expect(normalizeFenceLanguage('')).toBeNull();
-    expect(normalizeFenceLanguage('   ')).toBeNull();
-    expect(normalizeFenceLanguage('\t\n ')).toBeNull();
-  });
-
-  it('takes only the first word of the info string', () => {
-    expect(normalizeFenceLanguage('TS extra')).toBe('ts');
-    expect(normalizeFenceLanguage('python3.11 with mocks')).toBe('python3.11');
-  });
-
-  it('lower-cases the resolved language', () => {
-    expect(normalizeFenceLanguage('TypeScript')).toBe('typescript');
-    expect(normalizeFenceLanguage('PYTHON')).toBe('python');
-    expect(normalizeFenceLanguage('  Ruby  ')).toBe('ruby');
-  });
-
-  it('passes single-word languages through unchanged', () => {
-    expect(normalizeFenceLanguage('ts')).toBe('ts');
-    expect(normalizeFenceLanguage('diff')).toBe('diff');
-  });
-});
 
 describe('tokenizeCodeLines', () => {
   it('returns one token line per source line', () => {

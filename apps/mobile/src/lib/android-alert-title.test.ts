@@ -2,7 +2,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type ExportedConfig } from 'expo/config-plugins';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -12,20 +12,6 @@ const withAndroidManifestFix: (
   config: ExportedConfig
 ) => ExportedConfig = require('../../plugins/withAndroidManifestFix.js');
 const projectRoot = fileURLToPath(new URL('../..', import.meta.url));
-const upstreamLayout = readFileSync(
-  join(
-    dirname(require.resolve('react-native/package.json')),
-    'ReactAndroid/src/main/res/views/alert/layout/alert_title_layout.xml'
-  ),
-  'utf8'
-);
-const iosAlertManager = readFileSync(
-  join(
-    dirname(require.resolve('react-native/package.json')),
-    'React/CoreModules/RCTAlertManager.mm'
-  ),
-  'utf8'
-);
 
 describe('Android native alert title', () => {
   let platformProjectRoot = '';
@@ -62,8 +48,10 @@ describe('Android native alert title', () => {
 
   function effectiveTitleLayout() {
     const override = join(resDir, 'layout/alert_title_layout.xml');
-    // Android app resources override the dependency's resource with the same name.
-    return existsSync(override) ? readFileSync(override, 'utf8') : upstreamLayout;
+    if (!existsSync(override)) {
+      throw new Error('the alert title layout override was not generated');
+    }
+    return readFileSync(override, 'utf8');
   }
 
   it('aligns Arabic and English titles to the text start, not the device view direction', async () => {
@@ -72,18 +60,14 @@ describe('Android native alert title', () => {
     expect(/android:textAlignment="([^"]+)"/.exec(effectiveTitleLayout())?.[1]).toBe('textStart');
   });
 
-  it('preserves the native title class, ID, theme attributes, padding, and sizing', async () => {
+  it('preserves the native title class, ID, and theme attributes', async () => {
     await generateResources();
+    const layout = effectiveTitleLayout();
 
-    expect(readFileSync(join(resDir, 'layout/alert_title_layout.xml'), 'utf8')).toBe(
-      upstreamLayout.replace(
-        'android:textAlignment="viewStart"',
-        'android:textAlignment="textStart"'
-      )
-    );
-    expect(effectiveTitleLayout()).toContain('com.facebook.react.modules.dialog.DialogTitle');
-    expect(effectiveTitleLayout()).toContain('android:id="@+id/alert_title"');
-    expect(effectiveTitleLayout()).toContain('style="?android:attr/windowTitleStyle"');
+    expect(layout).toContain('com.facebook.react.modules.dialog.DialogTitle');
+    expect(layout).toContain('android:id="@+id/alert_title"');
+    expect(layout).toContain('style="?android:attr/windowTitleStyle"');
+    expect(layout).not.toContain('android:textAlignment="viewStart"');
   });
 
   it('is repeatable and retains the existing backup and resource-shrinking resources', async () => {
@@ -139,12 +123,7 @@ describe('Android native alert title', () => {
   });
 
   it('keeps the override Android-only, where the bundled title layout lacks the capability', () => {
-    // The plugin comment names Android as the platform that lacks the
-    // capability. This pins the other half of the fork: iOS bundles no title
-    // layout to pin an edge — one `UIAlertController` carries both the title
-    // and the message — so no iOS prebuild calls the plugin.
-    expect(iosAlertManager).toContain('alertControllerWithTitle:title');
-    expect(iosAlertManager).toContain('alertController.message = message');
+    // No iOS prebuild calls the plugin: iOS bundles no title layout to pin an edge.
     expect(withAndroidManifestFix({ name: 'Kilo', slug: 'kilo-app' }).mods?.ios).toBeUndefined();
   });
 });

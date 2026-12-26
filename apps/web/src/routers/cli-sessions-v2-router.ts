@@ -90,13 +90,16 @@ import {
   unshareSession as unshareSessionIngest,
 } from '@/lib/session-ingest-client';
 import {
+  DEFAULT_SESSION_SORT,
   cloudAgentWorktreeIdSchema,
   WORKSPACE_REQUIRES_ROOT_SESSION,
   isDefaultSessionTitle,
   latestRunFailureKindSchema,
   latestRunFailureKindSqlCase,
   type LatestRunFailureKind,
+  type SessionSortBy,
   sessionShareOptionsSchema,
+  sessionSortBySchema,
   projectPrivateWorktreePaths,
   projectKnownCloudAgentPath,
   getSessionMessagesPageInputSchema,
@@ -104,6 +107,7 @@ import {
   isControlPlaneSessionId,
   hostedWorkspacePullRequestRefreshFailureCause as failureCause,
   hostedWorkspacePullRequestRefreshFailureReason as failureReason,
+  sessionTitleSchema,
 } from '@kilocode/session-ingest-contracts';
 import { baseGetSessionNextOutputSchema } from './cloud-agent-next-schemas';
 import { validatedRootManifestEntries } from './worktree-session-manifest';
@@ -1240,7 +1244,7 @@ export async function readCliSessionMessagesPageForSession(
 
 const sessionActivityTime = sql<string>`coalesce(${cli_sessions_v2.last_activity_at}, ${cli_sessions_v2.created_at})`;
 
-function sessionOrderColumn(orderBy: 'created_at' | 'updated_at' | 'activity'): SQL<string> {
+function sessionOrderColumn(orderBy: SessionSortBy): SQL<string> {
   if (orderBy === 'activity') return sessionActivityTime;
   if (orderBy === 'created_at') return sql<string>`${cli_sessions_v2.created_at}`;
   return sql<string>`${cli_sessions_v2.updated_at}`;
@@ -1288,7 +1292,7 @@ const WorkspaceChatsInputSchema = WorktreeInputSchema.extend({
 const ListSessionsInputSchema = z.object({
   cursor: z.iso.datetime().optional(),
   limit: z.number().min(1).max(RECENT_DAYS_LIMIT).optional().default(PAGE_SIZE),
-  orderBy: z.enum(['created_at', 'updated_at', 'activity']).optional().default('updated_at'),
+  orderBy: sessionSortBySchema.optional().default(DEFAULT_SESSION_SORT),
   includeChildren: z.boolean().optional().default(false),
   standaloneOnly: z.boolean().optional().default(false),
   sharedOnly: z.boolean().optional().default(false),
@@ -1311,7 +1315,7 @@ const SearchInputSchema = z.object({
    * name it that. Takes precedence over `offset` when both arrive.
    */
   cursor: z.number().int().min(0).max(MAX_SEARCH_OFFSET).optional(),
-  orderBy: z.enum(['created_at', 'updated_at', 'activity']).optional().default('updated_at'),
+  orderBy: sessionSortBySchema.optional().default(DEFAULT_SESSION_SORT),
   createdOnPlatform: createdOnPlatformFilter.optional(),
   organizationId: z.uuid().nullable().optional(),
   worktreeId: cloudAgentWorktreeIdSchema.optional(),
@@ -1341,7 +1345,7 @@ const DeleteSessionInputSchema = z.object({
 
 const RenameSessionInputSchema = z.object({
   session_id: sessionIdField,
-  title: z.string().trim().min(1).max(200),
+  title: sessionTitleSchema,
 });
 
 const UnshareSessionInputSchema = z.object({
@@ -1426,11 +1430,13 @@ async function resolveSessionTenants(
 async function readTenantHostedSessionCandidates(
   userId: string,
   tenants: readonly (string | null)[],
-  search?: string
+  { search, signal }: { search?: string; signal?: AbortSignal } = {}
 ): Promise<{ ok: boolean; candidates: HostedSessionCandidate[] }> {
+  throwIfCallerAborted(signal);
   const deadlineAt = Date.now() + HOSTED_CANDIDATES_READ_BUDGET_MS;
   const candidates = new Map<string, HostedSessionCandidate>();
   for (const organizationId of tenants) {
+    throwIfCallerAborted(signal);
     const read = await readHostedSessionCandidates(db, {
       userId,
       organizationId,
@@ -1438,6 +1444,7 @@ async function readTenantHostedSessionCandidates(
       deadlineAt,
       ...(search === undefined ? {} : { search }),
     });
+    throwIfCallerAborted(signal);
     if (!read.ok) return read;
     for (const candidate of read.candidates) {
       candidates.set(candidate.summary.sessionID, candidate);
@@ -1583,10 +1590,7 @@ function hostedSessionRow(candidate: HostedSessionCandidate) {
   };
 }
 
-function hostedOrderValue(
-  candidate: HostedSessionCandidate,
-  orderBy: 'created_at' | 'updated_at' | 'activity'
-): string {
+function hostedOrderValue(candidate: HostedSessionCandidate, orderBy: SessionSortBy): string {
   const summary = candidate.summary;
   if (orderBy === 'created_at') return new Date(summary.createdAt).toISOString();
   if (orderBy === 'updated_at') return new Date(summary.updatedAt).toISOString();
@@ -1595,7 +1599,7 @@ function hostedOrderValue(
 
 function rowOrderValue(
   row: { created_at: string; updated_at: string; last_activity_at: string | null },
-  orderBy: 'created_at' | 'updated_at' | 'activity'
+  orderBy: SessionSortBy
 ): string {
   const value =
     orderBy === 'created_at'
@@ -2600,13 +2604,18 @@ export const cliSessionsV2Router = createTRPCRouter({
     };
   }),
 
-  listWorkspaces: baseProcedure.input(WorkspaceListInputSchema).query(async ({ ctx, input }) => {
-    await assertWorktreeScope(ctx, input.organizationId);
-    return listWorkspaceSummaries(
-      { userId: ctx.user.id, organizationId: input.organizationId },
-      input
-    );
-  }),
+  listWorkspaces: baseProcedure
+    .input(WorkspaceListInputSchema)
+    .query(async ({ ctx, input, signal }) => {
+      throwIfCallerAborted(signal);
+      await assertWorktreeScope(ctx, input.organizationId);
+      throwIfCallerAborted(signal);
+      return listWorkspaceSummaries(
+        { userId: ctx.user.id, organizationId: input.organizationId },
+        input,
+        signal
+      );
+    }),
 
   workspaceSummaries: baseProcedure
     .input(WorkspaceSummariesInputSchema)
@@ -2781,7 +2790,8 @@ export const cliSessionsV2Router = createTRPCRouter({
   list: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(ListSessionsInputSchema)
-    .query(async ({ ctx, input }) => {
+    .query(async ({ ctx, input, signal }) => {
+      throwIfCallerAborted(signal);
       const {
         cursor,
         limit,
@@ -2800,6 +2810,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       const matchesGitUrl = createGitUrlMatcher(gitUrl);
 
       const tenants = await resolveSessionTenants(ctx, organizationId);
+      throwIfCallerAborted(signal);
       const whereConditions: SQL[] = [
         eq(cli_sessions_v2.kilo_user_id, ctx.user.id),
         tenantCondition(cli_sessions_v2.organization_id, tenants),
@@ -2849,8 +2860,9 @@ export const cliSessionsV2Router = createTRPCRouter({
       // Session Sync is authoritative for hosted sessions whenever it answers; the legacy arm then
       // lists only the local CLI rows, so a hosted session is never counted twice.
       const hosted = hostedAvailable
-        ? await readTenantHostedSessionCandidates(ctx.user.id, tenants)
+        ? await readTenantHostedSessionCandidates(ctx.user.id, tenants, { signal })
         : null;
+      throwIfCallerAborted(signal);
       if (hostedAvailable && hosted !== null && !hosted.ok) {
         logHostedSummaryFallback('session_list', {
           userId: ctx.user.id,
@@ -2875,6 +2887,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         .where(and(...whereConditions))
         .orderBy(desc(orderColumn))
         .limit(effectiveLimit + 1);
+      throwIfCallerAborted(signal);
 
       const hostedRows =
         hosted?.ok === true
@@ -2909,11 +2922,13 @@ export const cliSessionsV2Router = createTRPCRouter({
         row => rowOrderValue(row, orderBy),
         { offset: 0, limit: effectiveLimit }
       );
+      throwIfCallerAborted(signal);
 
       // A UTS read grant lists only. The caller-controlled refresh claims tenant rows, calls GitHub
       // and writes the results, so it needs its own authorization; it never runs under this scope.
       if (input.fetchReviewDecision && ctx.userBearerFamily !== 'uts') {
         const hasPendingPrRows = merged.page.some(r => r.review_decision_pending === true);
+        throwIfCallerAborted(signal);
         after(() =>
           triggerBatchReviewDecisionFetchIfNeeded(hasPendingPrRows, {
             userId: ctx.user.id,
@@ -2923,6 +2938,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       }
 
       const resultSessions = merged.page.map(projectAssociatedPr);
+      throwIfCallerAborted(signal);
       const lastRow = merged.page.at(-1);
       const nextCursor = lastRow === undefined ? null : rowOrderValue(lastRow, orderBy);
 
@@ -3033,7 +3049,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       // legacy arm then holds only local CLI rows. A failed read falls back to the full legacy
       // search with a counted fallback event.
       const hosted = hostedAvailable
-        ? await readTenantHostedSessionCandidates(ctx.user.id, tenants, needle)
+        ? await readTenantHostedSessionCandidates(ctx.user.id, tenants, { search: needle })
         : null;
       if (hostedAvailable && hosted !== null && !hosted.ok) {
         logHostedSummaryFallback('session_search', {

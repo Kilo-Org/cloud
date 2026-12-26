@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "no-request-origin-redirect", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "no-request-origin-redirect/no-request-origin-redirect": "error"
+  }
+}

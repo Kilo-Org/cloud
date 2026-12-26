@@ -30,6 +30,7 @@
           "web:usage.region-handoff.record",
           "web:bot-link.validate",
           "auto-routing:decide",
+          "auto-routing:classify",
           "auto-routing-benchmark:routing-tables.read",
           "auto-routing-benchmark:case-inference",
           "notifications:low-balance.dispatch",
@@ -1784,6 +1785,7 @@
     },
     "localOnlySecrets": [
       "BOUNCER_INFRA_AXIOM_TOKEN",
+      "BOUNCER_INFRA_INFISICAL_TOKEN",
       "BOUNCER_INFRA_STRIPE_KEY",
       "BOUNCER_INFRA_SUPABASE_TOKEN"
     ],
@@ -1873,6 +1875,7 @@
     ],
     "localOnlySecrets": [
       "BOUNCER_INFRA_AXIOM_TOKEN",
+      "BOUNCER_INFRA_INFISICAL_TOKEN",
       "BOUNCER_INFRA_STRIPE_KEY",
       "BOUNCER_INFRA_SUPABASE_TOKEN"
     ],

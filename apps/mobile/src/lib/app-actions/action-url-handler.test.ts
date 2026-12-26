@@ -12,6 +12,7 @@ import { handleAppActionPath } from './action-url-handler';
 import { getPendingAppAction, takePendingAppAction } from './pending-app-action';
 
 const SESSION_ID = 'ses_0123456789abcdefghijklmnop';
+const OTHER_SESSION_ID = 'ses_fedcba9876543210ponmlkji';
 
 vi.mock('@sentry/react-native', () => ({ captureException: vi.fn() }));
 
@@ -133,6 +134,19 @@ describe('handleAppActionPath', () => {
       action: 'OpenPullRequest',
       pullRequest: 'https://example.com/x',
     });
+  });
+
+  it('stashes a cold action destination that differs from the launch capture', () => {
+    _setGetLinkingURLForTests(() => `https://app.kilo.ai/cloud/sessions/${SESSION_ID}`);
+    captureLaunchDeepLink();
+    expect(getPendingDeepLink()).toBe(`/(app)/agent-chat/${SESSION_ID}`);
+    expect(
+      handleAppActionPath({
+        path: `kiloapp:///actions/open-session?sessionId=${OTHER_SESSION_ID}`,
+        initial: true,
+      })
+    ).toBe(true);
+    expect(getPendingDeepLink()).toBe(`/(app)/agent-chat/${OTHER_SESSION_ID}`);
   });
 
   it('does not re-stash a cold action when the launch capture already stashed', () => {

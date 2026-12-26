@@ -47,6 +47,7 @@ import { useProfileFormDraft } from '@/lib/hooks/use-profile-form-draft';
 import { useSheetRowTapGuard } from '@/lib/hooks/use-sheet-row-tap-guard';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { readTrpcErrorField } from '@/lib/trpc-error';
+import { hasUsableMessage } from '@/lib/usable-error-message';
 
 /** Stable empty fallback so the derived list is not a new array each render. */
 const NO_INSTRUCTIONS: AgentProfileInstructionRow[] = [];
@@ -65,14 +66,6 @@ type InstructionRowProps = Readonly<{
   /** Opens the read-only detail sheet. The row uses it only while it is read-only. */
   onView?: () => void;
 }>;
-
-/**
- * The mutation hook toasts `error.message`; the screen only supplies a
- * fallback when the server sent nothing readable.
- */
-function hasUsableMessage(error: unknown): boolean {
-  return error instanceof Error && error.message.trim().length > 0;
-}
 
 /**
  * One instruction row: the rules file name in mono, the enabled switch and

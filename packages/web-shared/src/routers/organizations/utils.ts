@@ -13,6 +13,8 @@ import {
   ORGANIZATION_BILLING_ROLES,
   ORGANIZATION_MANAGE_ROLES,
   ORGANIZATION_ROLE_PRIORITY,
+  canonicalOrganizationIdSchema,
+  normalizeOrganizationId,
 } from '@kilocode/app-shared/organizations';
 import { baseProcedure, requireStaffAuthority } from '@kilocode/web-shared/lib/trpc/init';
 
@@ -39,6 +41,7 @@ import {
 import { runOrganizationMutationAudit } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import {
   findSupportAllowEntry,
+  SUPPORT_GRANT_LOOKUP_FAILED_REASON,
   supportStandInRole,
   type OrganizationAccess,
   type SupportDecision,
@@ -83,7 +86,7 @@ import {
 const warnSupportLookupFailure = sentryLogger('support_access_lookup', 'error');
 
 export const OrganizationIdInputSchema = z.object({
-  organizationId: z.uuid().toLowerCase(),
+  organizationId: canonicalOrganizationIdSchema,
 });
 
 /** The allowed-roles default: an absent or empty filter means the full priority order. */
@@ -165,6 +168,7 @@ export type OrganizationAccessContext = Pick<
   | 'userBearerFamily'
   | 'organizationId'
   | 'signedOrganizationId'
+  | 'utsSignedOrganizationId'
   | 'utsPersonalScopeOnly'
   | 'utsInteractiveSso'
   | 'browserSso'
@@ -384,7 +388,7 @@ function supportLookupFailedError(): TRPCError {
   return new TRPCError({
     code: 'FORBIDDEN',
     message: 'Support access could not be verified; retry the request',
-    cause: { supportAccessReason: 'support_grant_lookup_failed' },
+    cause: { supportAccessReason: SUPPORT_GRANT_LOOKUP_FAILED_REASON },
   });
 }
 
@@ -869,7 +873,7 @@ export async function getOrganizationsAccessRoles(
 ): Promise<Map<string, OrganizationRole>> {
   // The same organization may arrive in either UUID case; one canonical spelling keys the
   // returned role map, so every caller that canonicalizes the id it supplied finds its role.
-  const uniqueIds = Array.from(new Set(organizationIds.map(id => id.toLowerCase())));
+  const uniqueIds = Array.from(new Set(organizationIds.map(normalizeOrganizationId)));
   const result = new Map<string, OrganizationRole>();
   if (uniqueIds.length === 0) {
     return result;
@@ -902,7 +906,7 @@ export async function ensureOrganizationsAccessWithRoles(
 ): Promise<Map<string, OrganizationRole>> {
   // One canonical UUID spelling drives the tenant check, the role map and the SSO policy, so the
   // same organization arrives as one id however the caller spelled it.
-  const uniqueIds = [...new Set(organizationIds.map(id => id.toLowerCase()))];
+  const uniqueIds = [...new Set(organizationIds.map(normalizeOrganizationId))];
   // The credential's own tenant constraints decide before membership: a signed organization must
   // be the one the batch names, and every organization in the batch answers to its live SSO
   // policy for an interactive bearer. A non-SSO organization admits every interactive credential.
@@ -959,6 +963,19 @@ export async function ensureOrganizationAccessAndFetchOrg(
 
 // Custom procedure that ensures user has access to the organization (any role)
 /**
+ * Resolves the signed organization a credential binds. Runtime contexts carry only
+ * `signedOrganizationId`; `utsSignedOrganizationId` remains accepted from direct
+ * callers that still pass the deprecated field, with the canonical field taking
+ * precedence.
+ */
+export function signedOrganizationIdFromContext(ctx: {
+  signedOrganizationId?: string;
+  utsSignedOrganizationId?: string;
+}): string | undefined {
+  return ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+}
+
+/**
  * A signed credential names the organization its target-bound procedure may act in. The input
  * target must equal it before membership or trial middleware runs, so a credential bound by a
  * legacy API token or a UTS bearer never acts in another organization. A personal credential
@@ -980,9 +997,12 @@ export function assertSignedOrganizationTarget(
       message: 'Organization does not match the credential',
     });
   }
-  const signed = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+  const signed = signedOrganizationIdFromContext(ctx);
   // The same organization may arrive in either UUID case; canonical spelling decides.
-  if (signed !== undefined && signed.toLowerCase() !== organizationId.toLowerCase()) {
+  if (
+    signed !== undefined &&
+    normalizeOrganizationId(signed) !== normalizeOrganizationId(organizationId)
+  ) {
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'Organization does not match the credential',
@@ -1015,7 +1035,7 @@ export function assertSignedOrganizationScope(
     }
     return;
   }
-  const signed = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+  const signed = signedOrganizationIdFromContext(ctx);
   if (signed === undefined) return;
   if (organizationId === undefined || organizationId === null) {
     throw new TRPCError({
@@ -1057,7 +1077,7 @@ export async function assertOrganizationsSso(
       workosOrganizationId: ctx.browserSso.workosOrganizationId,
     });
   }
-  const canonicalIds = organizationIds.map(organizationId => organizationId.toLowerCase());
+  const canonicalIds = organizationIds.map(normalizeOrganizationId);
   let policies: Map<string, EffectiveOrganizationSsoPolicy>;
   try {
     policies = await resolveEffectiveOrganizationSsoPolicies(canonicalIds);

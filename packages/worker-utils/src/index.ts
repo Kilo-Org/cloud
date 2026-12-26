@@ -422,3 +422,5 @@ export {
   validateFeatureHeader,
 } from '@kilocode/app-shared/platforms';
 export type { FeatureValue } from '@kilocode/app-shared/platforms';
+
+export { KILO_WEB_ORIGIN } from '@kilocode/app-shared/universal-links';

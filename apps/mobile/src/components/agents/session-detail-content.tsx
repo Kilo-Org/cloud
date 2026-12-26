@@ -897,9 +897,12 @@ export function SessionDetailContent({
       ? { sessionId, ownerConnectionId: remoteModelState.ownerConnectionId }
       : null
   );
+  // Pass the session's own recorded id, never the list-derived fallback default,
+  // so the effective-agents query key does not churn when the profile list
+  // resolves. With no recorded id the server resolves the effective default.
   const { profileAgents: effectiveProfileAgents } = useEffectiveProfileCustomModes(
     organizationId,
-    activeSessionProfileId,
+    recordedSessionProfileId,
     { enabled: sessionDataLoaded }
   );
   const roleView = useMemo(

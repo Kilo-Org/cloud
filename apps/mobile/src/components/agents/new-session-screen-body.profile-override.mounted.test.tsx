@@ -62,6 +62,10 @@ const fixture = vi.hoisted(() => {
   };
 });
 
+const effectiveAgentReads = vi.hoisted(
+  () => [] as { profileId: string | null | undefined; organizationId: string | undefined }[]
+);
+
 function idleQuery(data?: unknown) {
   return {
     data,
@@ -108,15 +112,22 @@ vi.mock('@/lib/trpc', () => ({
 }));
 
 vi.mock('@/lib/hooks/use-agent-profiles', () => ({
-  useEffectiveAgentProfileAgents: (profileId = 'profile-default') => ({
-    data: {
-      profileId,
-      ownerType: 'user',
-      agents: fixture.agentsByProfile[profileId] ?? [],
-    },
-    isLoading: false,
-    isSuccess: true,
-  }),
+  useEffectiveAgentProfileAgents: (
+    profileId: string | null | undefined,
+    organizationId: string | undefined
+  ) => {
+    effectiveAgentReads.push({ profileId, organizationId });
+    const resolvedProfileId = profileId ?? 'profile-default';
+    return {
+      data: {
+        profileId: resolvedProfileId,
+        ownerType: 'user',
+        agents: fixture.agentsByProfile[resolvedProfileId] ?? [],
+      },
+      isLoading: false,
+      isSuccess: true,
+    };
+  },
 }));
 
 vi.mock('@/components/agents/new-session-configure-form', () => ({
@@ -518,6 +529,7 @@ afterEach(() => {
   formProps.current = null;
   fixture.initialMode = 'code';
   fixture.cliAgents = [];
+  effectiveAgentReads.length = 0;
 });
 
 describe('NewSessionScreenBody profile override', () => {
@@ -529,12 +541,22 @@ describe('NewSessionScreenBody profile override', () => {
     expect(formProps.current?.selectedProfileId).toBeNull();
     expect(formProps.current?.customOptions.map(option => option.value)).toEqual(['default-agent']);
     expect(formProps.current?.modelLocked).toBe(false);
+    // The default is resolved by the server, so the query key does not change
+    // when the profile list resolves.
+    expect(effectiveAgentReads.at(-1)).toEqual({
+      profileId: undefined,
+      organizationId: undefined,
+    });
 
     act(() => {
       formProps.current?.onSelectProfile('profile-override');
     });
 
     expect(formProps.current?.selectedProfileId).toBe('profile-override');
+    expect(effectiveAgentReads.at(-1)).toEqual({
+      profileId: 'profile-override',
+      organizationId: undefined,
+    });
     expect(formProps.current?.customOptions.map(option => option.value)).toEqual([
       'override-agent',
     ]);
@@ -576,6 +598,10 @@ describe('NewSessionScreenBody profile override', () => {
     expect(formProps.current?.selectedProfileId).toBeNull();
     expect(formProps.current?.customOptions.map(option => option.value)).toEqual(['default-agent']);
     expect(formProps.current?.mode).toBe('code');
+    expect(effectiveAgentReads.at(-1)).toEqual({
+      profileId: undefined,
+      organizationId: undefined,
+    });
   });
 
   it('keeps an inherited custom slug when the override profile changes', () => {

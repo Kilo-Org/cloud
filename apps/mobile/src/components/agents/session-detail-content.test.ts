@@ -193,6 +193,10 @@ const profileRowsState = vi.hoisted(() => {
       effectiveDefaultId: null as string | null,
     },
     agentsById,
+    effectiveReads: [] as {
+      profileId: string | undefined;
+      organizationId: string | undefined;
+    }[],
   };
 });
 const routerSetParams = vi.hoisted(() => vi.fn());
@@ -861,6 +865,10 @@ vi.mock('@/lib/trpc', () => ({
       },
       effectiveAgents: {
         queryOptions: (input: { profileId?: string; organizationId?: string } = {}) => {
+          profileRowsState.effectiveReads.push({
+            profileId: input.profileId,
+            organizationId: input.organizationId,
+          });
           const personalDefault = profileRowsState.personal.find(
             profile => (profile as { isDefault?: boolean }).isDefault === true
           ) as { id?: string } | undefined;
@@ -1113,6 +1121,7 @@ beforeEach(() => {
   profileRowsState.personal = [];
   profileRowsState.combined = { orgProfiles: [], personalProfiles: [], effectiveDefaultId: null };
   profileRowsState.agentsById = {};
+  profileRowsState.effectiveReads = [];
   openRenameModal.mockClear();
   renameModalState.isOpen = false;
   renameModalState.initialValue = '';
@@ -2025,6 +2034,7 @@ describe('session detail role picker profile source', () => {
     const values = composerCustomValues(view.renderer);
     expect(values).toContain('session-role');
     expect(values).not.toContain('default-role');
+    expect(profileRowsState.effectiveReads.at(-1)?.profileId).toBe('p-recorded');
   });
 
   it("falls back to the effective default profile's agents when the session recorded none", async () => {
@@ -2037,6 +2047,9 @@ describe('session detail role picker profile source', () => {
     const view = await mountDetails([], { sessionProfileId: null });
 
     await waitFor(() => composerCustomValues(view.renderer).includes('default-role'));
+    // No explicit profileId: the server resolves the default in the same read,
+    // so the query key does not change when the profile list resolves.
+    expect(profileRowsState.effectiveReads.at(-1)?.profileId).toBeUndefined();
   });
 });
 

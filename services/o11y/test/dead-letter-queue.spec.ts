@@ -179,6 +179,18 @@ describe('queryDeadLetterQueue', () => {
     );
     expect(calls).toBe(0);
   });
+
+  it('reuses a pre-resolved queue id without another lookup request', async () => {
+    const urls: string[] = [];
+    const fetchFn = async (url: string) => {
+      urls.push(url);
+      return metrics(4);
+    };
+    await expect(
+      queryDeadLetterQueue(makeEnv(), fetchFn, DEAD_LETTER_QUEUE_NAME, undefined, DLQ_ID)
+    ).resolves.toMatchObject({ queueId: DLQ_ID, backlogCount: 4 });
+    expect(urls).toEqual([`${BASE}/${DLQ_ID}/metrics`]);
+  });
 });
 
 describe('evaluateDeadLetterQueueAlert', () => {

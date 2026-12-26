@@ -1,5 +1,6 @@
+import { requireNativeModule } from 'expo';
+
 import { SSH_ERROR_CODES, type SshErrorCode } from './ReactNativeSsh.types';
-import ReactNativeSsh from './ReactNativeSshModule';
 
 /** A failed SSH call, categorised by [`SshErrorCode`]. */
 export class SshError extends Error {
@@ -12,12 +13,32 @@ export class SshError extends Error {
   }
 }
 
+/** The slice of the native module needed to ask about retryability. */
+type RetryabilityContract = {
+  isRetryableCode(code: SshErrorCode): boolean;
+};
+
+let retryability: RetryabilityContract | null = null;
+
+function retryabilityContract(): RetryabilityContract {
+  retryability ??= requireNativeModule<RetryabilityContract>('ReactNativeSsh');
+  return retryability;
+}
+
+/**
+ * Whether repeating a call that failed with `code` can succeed without changing
+ * its inputs. Delegates to the Rust core's canonical contract.
+ */
+export function isRetryableCode(code: SshErrorCode): boolean {
+  return retryabilityContract().isRetryableCode(code);
+}
+
 /**
  * Whether repeating the call that failed can succeed without changing its
  * inputs. Only transient transport failures are retryable.
  */
 export function isRetryableError(error: SshError): boolean {
-  return ReactNativeSsh.isRetryableCode(error.code);
+  return isRetryableCode(error.code);
 }
 
 export async function guard<T>(call: () => Promise<T>): Promise<T> {

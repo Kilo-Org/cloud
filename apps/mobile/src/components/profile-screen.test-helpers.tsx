@@ -127,7 +127,6 @@ vi.mock('@/lib/trpc', () => ({
 vi.mock('@/lib/auth/auth-context', () => ({
   useAuth: () => ({
     signOut: signOutFn,
-    token: authState.token,
     hasSession: authState.hasSession,
   }),
 }));

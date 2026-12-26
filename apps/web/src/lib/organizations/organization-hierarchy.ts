@@ -5,6 +5,7 @@ import { enforceOrganizationCreationLimit } from '@kilocode/web-shared/lib/organ
 import { TRPCError } from '@trpc/server';
 import { and, eq, isNull } from 'drizzle-orm';
 import { lockOrganizationHierarchyMutations } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
+import { defaultOrganizationSettings } from '@kilocode/web-shared/lib/organizations/organizations';
 
 export async function lockCurrentOrganizationHierarchy(
   tx: DrizzleTransaction,
@@ -203,10 +204,7 @@ export async function createChildOrganization(
         free_trial_end_at: null,
         parent_organization_id: parentOrganizationId,
         anthropic_user_profile_id: parentOrganization.anthropic_user_profile_id,
-        settings: {
-          enable_usage_limits: false,
-          code_indexing_enabled: true,
-        },
+        settings: defaultOrganizationSettings(),
         ...(typeof parent === 'string' ? undefined : parent.directoryBinding),
       })
       .returning();

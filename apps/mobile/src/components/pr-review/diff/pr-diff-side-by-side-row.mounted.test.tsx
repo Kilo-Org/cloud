@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
 import { HunkSideBySideHeader, SideBySideRow } from './pr-diff-side-by-side-row';
+import { escapeBidiControls } from '@/lib/bidi';
 import { MUTED_COLOR, tokenColorFor } from '@/lib/pr-review/diff/syntax-colors';
 import { type ParsedDiffLine, type ParsedHunk } from '@/lib/pr-review/diff/parse-patch';
 import { type SideBySideRow as SideBySideRowData } from '@/lib/pr-review/diff/side-by-side';
@@ -28,6 +29,9 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
     mutedForeground: '#777777',
   }),
 }));
+vi.mock('@/components/ui/icons', () => ({}));
+vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
+vi.mock('@/components/centered-state', () => ({ CenteredState: 'CenteredState' }));
 
 function line(overrides: Partial<ParsedDiffLine> = {}): ParsedDiffLine {
   return {
@@ -216,20 +220,9 @@ describe('SideBySideRow gutter alignment', () => {
   });
 });
 
-const BIDI_CASES: readonly [string, string][] = [
-  ['\u061C', '<U+061C>'],
-  ['\u200E', '<U+200E>'],
-  ['\u200F', '<U+200F>'],
-  ['\u202A', '<U+202A>'],
-  ['\u202B', '<U+202B>'],
-  ['\u202C', '<U+202C>'],
-  ['\u202D', '<U+202D>'],
-  ['\u202E', '<U+202E>'],
-  ['\u2066', '<U+2066>'],
-  ['\u2067', '<U+2067>'],
-  ['\u2068', '<U+2068>'],
-  ['\u2069', '<U+2069>'],
-];
+const BIDI_CHARS = '\u061C\u200E\u200F\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069'.split(
+  ''
+);
 const RAW_BIDI = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
 
 function renderedStrings(node: unknown): string[] {
@@ -258,8 +251,8 @@ function a11yLabels(root: TestRenderer.ReactTestInstance): string[] {
 
 describe('SideBySideRow bidi controls', () => {
   it('escapes every bidi control in plain code, single-sided rows, and accessibility labels', () => {
-    const source = BIDI_CASES.map(([ch], i) => `a${ch}${i}`).join('');
-    const expected = BIDI_CASES.map(([, marker], i) => `a${marker}${i}`).join('');
+    const source = BIDI_CHARS.map((ch, i) => `a${ch}${i}`).join('');
+    const expected = escapeBidiControls(source);
     const both = mountRow(row({ text: source }), null);
     expect(codeStrings(both.root)).toEqual([expected, expected]);
     expect(

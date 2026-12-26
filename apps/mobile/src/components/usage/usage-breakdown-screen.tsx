@@ -43,7 +43,7 @@ import {
   type UsageTableRow,
   useUsageTable,
 } from '@/lib/hooks/use-usage-analytics';
-import { type UsageRange } from '@/lib/hooks/usage-window';
+import { USAGE_RANGE_OPTIONS, type UsageRange } from '@/lib/hooks/usage-window';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { ORGANIZATION_HUB_PATH } from '@/lib/organization-navigation';
 import {
@@ -80,12 +80,6 @@ import {
   type UsageTableSort,
   type UsageTableSortKey,
 } from './usage-table';
-
-const RANGE_OPTIONS = [
-  { value: '7d', labelKey: 'spendAlerts.window7d' },
-  { value: '30d', labelKey: 'spendAlerts.window30d' },
-  { value: '90d', labelKey: 'usage.range90d' },
-] as const;
 
 const DATETIME_LABEL_KEYS = {
   hour: 'usage.breakdown.columnHour',
@@ -275,7 +269,7 @@ export function UsageBreakdownView({
     [filters]
   );
 
-  const rangeOptions = RANGE_OPTIONS.map(option => ({
+  const rangeOptions = USAGE_RANGE_OPTIONS.map(option => ({
     value: option.value,
     label: t(option.labelKey),
   }));

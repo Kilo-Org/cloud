@@ -266,14 +266,7 @@
     "continueInBrowser": "Kompli fil-browser",
     "startAgain": "Erġa' ibda",
     "expired": "Din it-talba biex jiżdied {{provider}} skadiet.",
-    "noMethods": "Dan il-kont m'għandux metodu ieħor tad-dħul, għalhekk {{provider}} ma jistax jiżdied.",
-    "linked": "{{provider}} żdied mal-kont tiegħek.",
-    "failedExpired": "{{provider}} ma żdiedx għax it-talba skadiet.",
-    "failedWrongAccount": "{{provider}} ma żdiedx għax dħalt f'kont differenti.",
-    "failedAccountAlreadyLinked": "{{provider}} ma żdiedx għax diġà marbut ma' kont ieħor.",
-    "failedProviderAlreadyLinked": "{{provider}} ma żdiedx għax il-kont tiegħek diġà għandu dħul ieħor b'{{provider}}.",
-    "failedLinking": "{{provider}} ma setax jiżdied mal-kont tiegħek.",
-    "notAdded": "Dħalt. {{provider}} ma żdiedx mal-kont tiegħek."
+    "noMethods": "Dan il-kont m'għandux metodu ieħor tad-dħul, għalhekk {{provider}} ma jistax jiżdied."
   },
   "profile": {
     "creditHistorySubtitle": "Xiri, irċevuti u attività tal-krediti",

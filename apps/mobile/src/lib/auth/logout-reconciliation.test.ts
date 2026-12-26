@@ -34,7 +34,7 @@ const cleanupMock = vi.hoisted(() => {
     readLogoutCleanupStore: vi.fn(),
     writeLogoutCleanupRecords: vi.fn().mockResolvedValue(undefined),
     hasLogoutCleanupObligation: (record: LogoutCleanupRecord) =>
-      record.pushLookupPending || record.pushTokens.length > 0 || record.needsActivityUnregister,
+      record.pushLookupPending || record.pushTokens.length > 0 || record.activityTokens.length > 0,
   };
 });
 
@@ -78,7 +78,6 @@ function makeRecord(overrides: Partial<LogoutCleanupRecord> = {}): LogoutCleanup
     userId: 'u1',
     pushTokens: [],
     pushLookupPending: true,
-    needsActivityUnregister: false,
     activityTokens: [],
     activityRegistrations: [],
     failedAt: RECENT_FAILED_AT,
@@ -337,7 +336,6 @@ describe('attemptLogoutReconciliation', () => {
     cleanupMock.readState.records = [
       makeRecord({
         pushLookupPending: false,
-        needsActivityUnregister: true,
         activityTokens: ['activity-1', 'activity-2'],
         activityRegistrations: [],
       }),
@@ -376,7 +374,6 @@ describe('attemptLogoutReconciliation', () => {
     cleanupMock.readState.records = [
       makeRecord({
         pushLookupPending: false,
-        needsActivityUnregister: true,
         activityTokens: ['activity-1', 'activity-2'],
         activityRegistrations: [],
       }),
@@ -397,7 +394,6 @@ describe('attemptLogoutReconciliation', () => {
     expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([
       makeRecord({
         pushLookupPending: false,
-        needsActivityUnregister: true,
         activityTokens: ['activity-1', 'activity-2'],
         activityRegistrations: [],
       }),
@@ -409,7 +405,6 @@ describe('attemptLogoutReconciliation', () => {
     cleanupMock.readState.records = [
       makeRecord({
         pushLookupPending: false,
-        needsActivityUnregister: true,
         activityTokens: tokens,
         activityRegistrations: [],
       }),
@@ -435,7 +430,6 @@ describe('attemptLogoutReconciliation', () => {
     cleanupMock.readState.records = [
       makeRecord({
         pushLookupPending: false,
-        needsActivityUnregister: true,
         activityTokens: tokens,
         activityRegistrations: [],
       }),
@@ -454,7 +448,6 @@ describe('attemptLogoutReconciliation', () => {
     expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([
       makeRecord({
         pushLookupPending: false,
-        needsActivityUnregister: true,
         activityTokens: tokens.slice(0, 100),
         activityRegistrations: [],
       }),
@@ -465,7 +458,6 @@ describe('attemptLogoutReconciliation', () => {
     cleanupMock.readState.records = [
       makeRecord({
         pushLookupPending: false,
-        needsActivityUnregister: true,
         activityTokens: ['activity-1', 'activity-2'],
         activityRegistrations: [],
       }),
@@ -488,7 +480,6 @@ describe('attemptLogoutReconciliation', () => {
     expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([
       makeRecord({
         pushLookupPending: false,
-        needsActivityUnregister: true,
         activityTokens: ['activity-2'],
         activityRegistrations: [
           { token: 'activity-2', sessionId: null, id: 'registration-2', updatedAt: '20' },
@@ -506,7 +497,6 @@ describe('attemptLogoutReconciliation', () => {
       cleanupMock.readState.records = [
         makeRecord({
           pushLookupPending: false,
-          needsActivityUnregister: true,
           activityTokens: [requestedToken],
           activityRegistrations: [],
         }),
@@ -526,7 +516,6 @@ describe('attemptLogoutReconciliation', () => {
       expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([
         makeRecord({
           pushLookupPending: false,
-          needsActivityUnregister: true,
           activityTokens: [requestedToken],
           activityRegistrations: [
             { token: requestedToken, sessionId: null, id: 'registration-1', updatedAt: '10' },
@@ -542,7 +531,6 @@ describe('attemptLogoutReconciliation', () => {
       makeRecord({
         pushTokens: ['push-stored'],
         pushLookupPending: false,
-        needsActivityUnregister: true,
         activityTokens: ['activity-1'],
         activityRegistrations: [],
         failedAt,
@@ -575,7 +563,6 @@ describe('attemptLogoutReconciliation', () => {
         userId: 'u1',
         pushTokens: ['push-stored'],
         pushLookupPending: false,
-        needsActivityUnregister: false,
         activityTokens: [],
         activityRegistrations: [],
         failedAt,
@@ -599,7 +586,6 @@ describe('attemptLogoutReconciliation', () => {
         userId: 'u2',
         pushTokens: ['other-push'],
         pushLookupPending: false,
-        needsActivityUnregister: true,
         activityTokens: ['other-activity'],
         activityRegistrations: [],
       }),
@@ -615,7 +601,6 @@ describe('attemptLogoutReconciliation', () => {
         userId: 'u2',
         pushTokens: ['other-push'],
         pushLookupPending: false,
-        needsActivityUnregister: true,
         activityTokens: ['other-activity'],
         activityRegistrations: [],
       }),
@@ -692,7 +677,6 @@ describe('attemptLogoutReconciliation', () => {
           { id: 'activity-row', sessionId: null, token: 'activity-1', updatedAt: '5' },
         ],
         activityTokens: ['activity-1'],
-        needsActivityUnregister: true,
         pushLookupPending: false,
         pushTokens: ['push-1'],
       }),
@@ -729,9 +713,7 @@ describe('attemptLogoutReconciliation', () => {
   });
 
   it('reports a pending activity unregister while the record still needs it', async () => {
-    cleanupMock.readState.records = [
-      makeRecord({ needsActivityUnregister: true, activityTokens: ['activity-1'] }),
-    ];
+    cleanupMock.readState.records = [makeRecord({ activityTokens: ['activity-1'] })];
 
     await expect(hasPendingActivityUnregister('u1')).resolves.toBe(true);
   });
@@ -745,7 +727,6 @@ describe('attemptLogoutReconciliation', () => {
       makeRecord({
         userId: null,
         pushLookupPending: false,
-        needsActivityUnregister: true,
         activityTokens: ['activity-9'],
         activityRegistrations: [],
       }),
@@ -759,7 +740,6 @@ describe('attemptLogoutReconciliation', () => {
     expect(cleanupMock.writeLogoutCleanupRecords).toHaveBeenCalledWith([
       expect.objectContaining({
         userId: null,
-        needsActivityUnregister: true,
         activityTokens: ['activity-9'],
       }),
     ]);
@@ -776,7 +756,6 @@ describe('attemptLogoutReconciliation', () => {
       cleanupMock.readState.records = [
         makeRecord({
           userId: owner,
-          needsActivityUnregister: true,
           activityTokens: ['activity-1'],
           activityRegistrations: [],
         }),
@@ -787,9 +766,7 @@ describe('attemptLogoutReconciliation', () => {
   );
 
   it('does not block a new account when the other record survives and the retry is spacing-skipped', async () => {
-    cleanupMock.readState.records = [
-      makeRecord({ needsActivityUnregister: true, activityTokens: ['activity-1'] }),
-    ];
+    cleanupMock.readState.records = [makeRecord({ activityTokens: ['activity-1'] })];
 
     await attemptLogoutReconciliation('u2');
     expect(await attemptLogoutReconciliation('u2')).toEqual({ kind: 'spacing-skipped' });
@@ -797,9 +774,7 @@ describe('attemptLogoutReconciliation', () => {
   });
 
   it('reports no pending activity unregister when the record needs only the push part', async () => {
-    cleanupMock.readState.records = [
-      makeRecord({ needsActivityUnregister: false, pushLookupPending: true }),
-    ];
+    cleanupMock.readState.records = [makeRecord({ pushLookupPending: true })];
 
     await expect(hasPendingActivityUnregister('u1')).resolves.toBe(false);
   });
@@ -809,9 +784,7 @@ describe('attemptLogoutReconciliation', () => {
   });
 
   it('reports a pending activity unregister while the store cannot be read', async () => {
-    cleanupMock.readState.records = [
-      makeRecord({ needsActivityUnregister: true, activityTokens: ['activity-1'] }),
-    ];
+    cleanupMock.readState.records = [makeRecord({ activityTokens: ['activity-1'] })];
     cleanupMock.readState.unreadable = true;
 
     // A failed read says nothing about what the store holds, so registration
@@ -836,9 +809,7 @@ describe('attemptLogoutReconciliation', () => {
 
   it('still reports the recorded obligation once the store is readable again', async () => {
     cleanupMock.readState.unreadable = true;
-    cleanupMock.readState.records = [
-      makeRecord({ needsActivityUnregister: true, activityTokens: ['activity-1'] }),
-    ];
+    cleanupMock.readState.records = [makeRecord({ activityTokens: ['activity-1'] })];
     await expect(hasPendingActivityUnregister('u1')).resolves.toBe(true);
 
     cleanupMock.readState.unreadable = false;
@@ -947,7 +918,6 @@ describe('attemptLogoutReconciliation', () => {
         userId: 'u1',
         pushTokens: ['push-1'],
         pushLookupPending: false,
-        needsActivityUnregister: true,
         activityTokens: ['activity-1', 'activity-2'],
         activityRegistrations: [
           { token: 'activity-1', sessionId: null, id: 'old-activity-1', updatedAt: '1' },
@@ -1007,7 +977,6 @@ describe('attemptLogoutReconciliation', () => {
         userId: 'u1',
         pushTokens: ['push-1', 'push-concurrent'],
         pushLookupPending: true,
-        needsActivityUnregister: true,
         activityTokens: ['activity-1', 'activity-2', 'activity-concurrent'],
         activityRegistrations: [
           { token: 'activity-1', sessionId: null, id: 'stale-activity-1', updatedAt: '3' },
@@ -1029,7 +998,6 @@ describe('attemptLogoutReconciliation', () => {
         userId: 'u1',
         pushTokens: ['push-concurrent'],
         pushLookupPending: true,
-        needsActivityUnregister: true,
         activityTokens: ['activity-1', 'activity-concurrent'],
         activityRegistrations: [concurrentRegistration, serverPendingRegistration],
         failedAt,

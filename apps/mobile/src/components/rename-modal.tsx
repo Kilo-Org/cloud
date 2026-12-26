@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Platform, type TextInput, type TextInputProps, View } from 'react-native';
 
+import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Button } from '@/components/ui/button';
 import { DialogCard } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -40,6 +41,13 @@ type RenameModalProps<TSaveResult> = {
    * `hasVisibleText` instead.
    */
   isAcceptableValue?: (trimmed: string) => boolean;
+  /**
+   * Whether the inline failure line announces itself. Defaults to true so the
+   * line is the single announcement. A caller whose mutation already announces
+   * the same failure through a toast passes false to keep the visible line
+   * without a second announcement.
+   */
+  announceError?: boolean;
 };
 
 // Mount this component only while the dialog should be open (e.g. `{visible && <RenameModal ... />}`)
@@ -54,6 +62,7 @@ export function RenameModal<TSaveResult>({
   multiline = false,
   errorCopy,
   isAcceptableValue = trimmed => trimmed.length > 0,
+  announceError = true,
 }: Readonly<RenameModalProps<TSaveResult>>) {
   const colors = useThemeColors();
   const { t } = useTranslation();
@@ -186,7 +195,11 @@ export function RenameModal<TSaveResult>({
         returnKeyType={multiline ? undefined : 'done'}
         accessibilityState={{ disabled: pending }}
       />
-      {errorText ? <Text className="text-sm text-destructive">{errorText}</Text> : null}
+      {announceError || errorText === null ? (
+        <AccessibleStatus message={errorText} className="text-sm" />
+      ) : (
+        <Text className="text-sm text-destructive">{errorText}</Text>
+      )}
       <View className="flex-row justify-end gap-3">
         <Button variant="outline" onPress={handleClose} disabled={pending}>
           <Text>{t('common.cancel')}</Text>

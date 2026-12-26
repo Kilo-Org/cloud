@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type GlanceableAgentsSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { digestStringAsync } from 'expo-crypto';
 
-import { readStoredValue } from '@/lib/auth/secure-store-value';
+import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
 import {
   __hydrateSessionAttentionForTests,
   __resetSessionAttentionForTests,
@@ -19,6 +19,7 @@ import {
   seedSessionAttentionKvFake,
 } from '@/test/session-attention-fake';
 
+import { _setScopeStoreForTests } from './scope';
 import {
   type GlanceableSink,
   registerGlanceableSink,
@@ -34,6 +35,7 @@ const mocks = vi.hoisted(() => {
   const trpc: Record<string, unknown> = {};
   return {
     secure: new Map<string, string>(),
+    scopeGetItemAsync: vi.fn<(key: string) => Promise<string | null>>(),
     appUnlock: vi.fn<() => Promise<'enabled' | 'disabled' | 'unreadable'>>(),
     trpc,
     // The raise's app-owned notification, retired by an approve. Mocked because
@@ -78,12 +80,6 @@ vi.mock('@/lib/auth/sign-out-state', () => ({
   subscribeSignOutActive: () => () => undefined,
 }));
 
-vi.mock('@/lib/auth/secure-store-value', () => ({
-  readStoredValue: vi.fn(async (key: string) => {
-    await Promise.resolve();
-    return mocks.secure.get(key) ?? null;
-  }),
-}));
 vi.mock('@/lib/auth/app-unlock-preference', () => ({
   readAppUnlockPreference: mocks.appUnlock,
 }));
@@ -258,6 +254,15 @@ describe('runWidgetApprove', () => {
   beforeEach(async () => {
     mocks.secure.clear();
     mocks.secure.set(USER_KEY, 'user-1');
+    mocks.scopeGetItemAsync.mockReset();
+    mocks.scopeGetItemAsync.mockImplementation(async key => {
+      await Promise.resolve();
+      if (key === WIDGET_STORE_CLASS_MARKER.key) {
+        return WIDGET_STORE_CLASS_MARKER.value;
+      }
+      return mocks.secure.get(key) ?? null;
+    });
+    _setScopeStoreForTests({ getItemAsync: mocks.scopeGetItemAsync });
     mocks.appUnlock.mockResolvedValue('disabled');
     mocks.dismissNeedsInputNotification.mockReset();
     mocks.blankEpoch = 0;
@@ -276,6 +281,7 @@ describe('runWidgetApprove', () => {
   });
 
   afterEach(() => {
+    _setScopeStoreForTests(null);
     setSurfaceExtras({ newestSessionTitle: null, actionFeedback: null });
     // Open any read a case gated, so its hydration cannot resolve into a later
     // case.
@@ -290,24 +296,39 @@ describe('runWidgetApprove', () => {
 
   it('reports failed, not a rejection, when the stored scope cannot be read', async () => {
     wireTrpc({ sessions: [{ id: 'waiting', status: 'permission' }] });
-    const defaultImpl = vi.mocked(readStoredValue).getMockImplementation();
-    vi.mocked(readStoredValue).mockImplementation(key => {
+    mocks.scopeGetItemAsync.mockImplementation(async key => {
+      await Promise.resolve();
       if (key === ORGANIZATION_KEY) {
-        return Promise.reject(new Error('keychain locked'));
+        throw new Error('keychain locked');
       }
-      return defaultImpl ? defaultImpl(key) : Promise.resolve(null);
+      if (key === WIDGET_STORE_CLASS_MARKER.key) {
+        return WIDGET_STORE_CLASS_MARKER.value;
+      }
+      return mocks.secure.get(key) ?? null;
     });
-    try {
-      // A rejected read used to escape the container and leave the widget on its
-      // progress line, because nothing settled the action's own line.
-      await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
-        kind: 'failed',
-      });
-    } finally {
-      if (defaultImpl) {
-        vi.mocked(readStoredValue).mockImplementation(defaultImpl);
+
+    // An unreadable scope must settle the widget on its failure line rather
+    // than act on a guessed personal scope.
+    await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
+      kind: 'failed',
+    });
+  });
+
+  it('reports failed when the widget store class marker does not confirm the scope', async () => {
+    wireTrpc({ sessions: [{ id: 'waiting', status: 'permission' }] });
+    mocks.scopeGetItemAsync.mockImplementation(async key => {
+      await Promise.resolve();
+      if (key === WIDGET_STORE_CLASS_MARKER.key) {
+        return null;
       }
-    }
+      return mocks.secure.get(key) ?? null;
+    });
+
+    // A personal scope is only proven once the class marker reads back; a
+    // locked or un-upgraded keychain must not be mistaken for it.
+    await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
+      kind: 'failed',
+    });
   });
 
   it('returns locked without approving when the device is locked', async () => {
@@ -318,13 +339,13 @@ describe('runWidgetApprove', () => {
       permissions: [{ id: 'perm-1' }],
     });
     const { snapshots, release } = collectSink();
-    vi.mocked(readStoredValue).mockClear();
+    mocks.scopeGetItemAsync.mockClear();
 
     await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
       kind: 'locked',
     });
 
-    expect(readStoredValue).not.toHaveBeenCalled();
+    expect(mocks.scopeGetItemAsync).not.toHaveBeenCalled();
     expect(rpc.activeSessions.list.query).not.toHaveBeenCalled();
     expect(rpc.cliSessionsV2.get.query).not.toHaveBeenCalled();
     expect(rpc.getPendingInteractions.query).not.toHaveBeenCalled();

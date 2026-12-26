@@ -4,6 +4,7 @@ import { act, TestRenderer } from '@/test/renderer';
 import { type Mock, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import type * as SessionAttentionModule from '@/lib/session-attention';
 
 import { SessionPreviewOverlay } from './session-preview-overlay';
 import {
@@ -299,17 +300,21 @@ const attentionPhaseHolder = vi.hoisted(
 );
 export const attentionPhase = attentionPhaseHolder;
 
-// The fake's rule lives in its own module so it cannot drift into a second
-// hand-written copy. A `vi.mock` factory is hoisted above this file's imports,
-// so the module is imported inside the factory: this is the test-boundary case
-// where a static import cannot work, because the factory runs before it.
+// The real ack store's hydration read runs against the in-memory KV double, so
+// importing the real visibility rule never loads the native SQLCipher chain.
+vi.mock('@/lib/persist/encrypted-kv', async () => {
+  const { sessionAttentionKvFake } = await import('@/test/session-attention-fake');
+  return sessionAttentionKvFake;
+});
+
+// Use the shipped needs-input visibility rule and only override the store's
+// phase hooks the case controls. A `vi.mock` factory is hoisted above this
+// file's imports, so the modules are imported inside the factory.
 vi.mock('@/lib/session-attention', async () => {
-  const fake = await import('@/test/session-attention-fake');
+  const actual = await vi.importActual<typeof SessionAttentionModule>('@/lib/session-attention');
   return {
+    ...actual,
     isAttentionAcked: () => attentionPhase.acked,
-    needsInputVisibility: fake.fakeNeedsInputVisibility,
-    sessionNeedsInput: fake.fakeSessionNeedsInput,
-    shouldShowNeedsInput: fake.fakeShouldShowNeedsInput,
     useSessionAttentionHydration: () => attentionPhase.current,
     useSessionAttentionRevision: () => 0,
   };

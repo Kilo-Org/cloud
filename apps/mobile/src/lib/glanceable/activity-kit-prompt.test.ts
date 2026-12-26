@@ -9,6 +9,7 @@ import { type GlanceableLiveActivityContentState } from '@kilocode/notifications
 
 import { _resetIosSinkForTests, getActivityKitDenied, iosSink } from '@/glanceable-ios/ios-sink';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
 import { writePrivacySnapshotAndEnd, writeSignedOutSnapshotAndEnd } from '@/lib/glanceable/cleanup';
 import {
   _resetGlanceablePersistForTests,
@@ -19,6 +20,7 @@ import {
   setNotificationPermissionGrantedValue,
 } from '@/lib/glanceable/live-activity-switch';
 import { GlanceablePublisher } from '@/lib/glanceable/publisher';
+import { _setScopeStoreForTests } from '@/lib/glanceable/scope';
 import {
   type GlanceableSink,
   type GlanceableSinkContext,
@@ -146,10 +148,36 @@ function deferred() {
   return { promise, resolve: () => release?.() };
 }
 
+/**
+ * Answer stored identity hints with the class marker present unless a test
+ * models an unconfirmed keychain.
+ */
+function storedIdentity(
+  userId: string | null,
+  organizationId: string | null = null,
+  { upgraded = true }: { upgraded?: boolean } = {}
+): void {
+  mocks.getItemAsync.mockImplementation((key: string) => {
+    if (key === WIDGET_STORE_CLASS_MARKER.key) {
+      return upgraded ? WIDGET_STORE_CLASS_MARKER.value : null;
+    }
+    if (key === ACTIVE_USER_ID_KEY) {
+      return userId;
+    }
+    if (key === ORGANIZATION_STORAGE_KEY) {
+      return organizationId;
+    }
+    return null;
+  });
+}
+
 function delayIdentityRead(delayedKey: string) {
   const started = deferred();
   const gate = deferred();
   mocks.getItemAsync.mockImplementation(async (key: string) => {
+    if (key === WIDGET_STORE_CLASS_MARKER.key) {
+      return WIDGET_STORE_CLASS_MARKER.value;
+    }
     const value = key === ACTIVE_USER_ID_KEY ? 'u1' : null;
     if (key === delayedKey) {
       started.resolve();
@@ -175,9 +203,8 @@ beforeEach(() => {
   registerGlanceableSink(iosSink);
   mocks.platform.OS = 'ios';
   mocks.systemAllowed = true;
-  mocks.getItemAsync.mockImplementation((key: string) =>
-    key === ACTIVE_USER_ID_KEY ? 'u1' : null
-  );
+  storedIdentity('u1');
+  _setScopeStoreForTests({ getItemAsync: mocks.getItemAsync });
   mocks.instancesError = Object.assign(new Error('ActivityKit unavailable'), {
     code: 'ERR_LIVE_ACTIVITIES_NOT_SUPPORTED',
   });
@@ -186,6 +213,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  _setScopeStoreForTests(null);
   unregisterGlanceableSink(sink);
   unregisterGlanceableSink(iosSink);
 });
@@ -205,9 +233,7 @@ describe('replayGlanceableLiveActivity', () => {
 
   it('replays nothing for a snapshot another account owns', async () => {
     _resetIosSinkForTests();
-    mocks.getItemAsync.mockImplementation((key: string) =>
-      key === ACTIVE_USER_ID_KEY ? 'someone-else' : null
-    );
+    storedIdentity('someone-else');
 
     await replayGlanceableLiveActivity();
 
@@ -263,9 +289,7 @@ describe('recoverGlanceableActivityKit', () => {
     async organizationId => {
       const snapshot = emptySnapshot(organizationId);
       _setLastGlanceableSnapshotForTests(snapshot);
-      mocks.getItemAsync.mockImplementation((key: string) =>
-        key === ACTIVE_USER_ID_KEY ? 'u1' : organizationId
-      );
+      storedIdentity('u1', organizationId);
 
       await recoverGlanceableActivityKit();
 
@@ -292,9 +316,7 @@ describe('recoverGlanceableActivityKit', () => {
   it.each([null, 'org-9'])('recovers authorized work in scope %s', async organizationId => {
     const snapshot = eligibleSnapshot(organizationId);
     _setLastGlanceableSnapshotForTests(snapshot);
-    mocks.getItemAsync.mockImplementation((key: string) =>
-      key === ACTIVE_USER_ID_KEY ? 'u1' : organizationId
-    );
+    storedIdentity('u1', organizationId);
 
     await recoverGlanceableActivityKit();
 
@@ -302,10 +324,25 @@ describe('recoverGlanceableActivityKit', () => {
     expect(surface.context).toEqual({ userId: 'u1', organizationId });
   });
 
-  it.each([null, 'u2'])('rejects the unavailable or mismatched user hint %s', async userId => {
-    mocks.getItemAsync.mockImplementation((key: string) =>
-      key === ACTIVE_USER_ID_KEY ? userId : null
-    );
+  it.each([null, '', 'u2'])(
+    'rejects the unavailable, blank, or mismatched user hint %j',
+    async userId => {
+      if (userId === null) {
+        // A closed keychain answers nothing for the hints or the class marker.
+        mocks.getItemAsync.mockResolvedValue(null);
+      } else {
+        storedIdentity(userId);
+      }
+
+      await recoverGlanceableActivityKit();
+
+      expect(surface.activity).toBeNull();
+      expect(getActivityKitDenied()).toBe(true);
+    }
+  );
+
+  it('replays nothing when the widget store class marker does not confirm the scope', async () => {
+    storedIdentity('u1', null, { upgraded: false });
 
     await recoverGlanceableActivityKit();
 
@@ -315,9 +352,7 @@ describe('recoverGlanceableActivityKit', () => {
 
   it.each([null, 'org-10'])('rejects the mismatched organization hint %s', async organizationId => {
     _setLastGlanceableSnapshotForTests(eligibleSnapshot('org-9'));
-    mocks.getItemAsync.mockImplementation((key: string) =>
-      key === ACTIVE_USER_ID_KEY ? 'u1' : organizationId
-    );
+    storedIdentity('u1', organizationId);
 
     await recoverGlanceableActivityKit();
 
@@ -340,6 +375,9 @@ describe('recoverGlanceableActivityKit', () => {
         _setLastGlanceableSnapshotForTests(snapshotFor(organizationId));
         mocks.getItemAsync.mockImplementation(async (requestedKey: string) => {
           await Promise.resolve();
+          if (requestedKey === WIDGET_STORE_CLASS_MARKER.key) {
+            return WIDGET_STORE_CLASS_MARKER.value;
+          }
           if (requestedKey === key) {
             throw new Error('storage unavailable');
           }
@@ -353,9 +391,7 @@ describe('recoverGlanceableActivityKit', () => {
 
         const latest = eligibleSnapshot(organizationId);
         _setLastGlanceableSnapshotForTests(latest);
-        mocks.getItemAsync.mockImplementation((requestedKey: string) =>
-          requestedKey === ACTIVE_USER_ID_KEY ? 'u1' : organizationId
-        );
+        storedIdentity('u1', organizationId);
         await recoverGlanceableActivityKit();
 
         expect(surface.activity).toEqual(latest);
@@ -411,9 +447,7 @@ describe.each([ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY])(
       expect(surface.activity).toBeNull();
       expect(getActivityKitDenied()).toBe(true);
 
-      mocks.getItemAsync.mockImplementation((key: string) =>
-        key === ACTIVE_USER_ID_KEY ? 'u1' : 'org-10'
-      );
+      storedIdentity('u1', 'org-10');
       await recoverGlanceableActivityKit();
 
       expect(surface.activity).toEqual(latest);

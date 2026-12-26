@@ -2,14 +2,13 @@ import { type NativeSessionConnection } from '@kilocode/cloud-agent-sdk';
 import {
   isNativeCommand,
   nativeCommandOutcomeSchema,
+  nativeCreateSessionResultSchema,
 } from '@kilocode/cloud-agent-sdk/native-command';
 import { z } from 'zod';
 import { i18n } from '@/i18n';
 
 const record = z.record(z.string(), z.unknown());
 const stringSchema = z.string();
-
-const createdSchema = z.object({ sessionID: z.string().min(1) });
 
 export function createdSession(body: unknown) {
   const outcome = nativeCommandOutcomeSchema.safeParse(body);
@@ -22,7 +21,7 @@ export function createdSession(body: unknown) {
   if (outcome.data.status === 'unknown') {
     throw new Error(i18n.t('nativeRemote.creationUnknown'));
   }
-  const created = createdSchema.safeParse(outcome.data.result);
+  const created = nativeCreateSessionResultSchema.safeParse(outcome.data.result);
   if (!created.success) {
     throw new Error(i18n.t('nativeRemote.invalidReply'));
   }

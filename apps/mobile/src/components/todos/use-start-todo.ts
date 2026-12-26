@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner-native';
 
 import { appendNewSessionPrefill } from '@/components/agents/new-session-prefill';
+import { NEW_SESSION_PATH } from '@/components/agents/session-list-routes';
 import { useAgentSessionNavigator } from '@/components/agents/use-agent-session-navigator';
 import { useNewSessionNavigator } from '@/components/agents/use-new-session-navigator';
 import { i18n } from '@/i18n';
@@ -41,8 +42,8 @@ export type StartTodoControls = {
 /** The new-session route prefilled from a to-do and its list's defaults. */
 function todoNewSessionHref(todo: StartableTodo, list: StartDefaults): Href {
   const base = list.organizationId
-    ? `/(app)/agent-chat/new?organizationId=${encodeURIComponent(list.organizationId)}`
-    : '/(app)/agent-chat/new';
+    ? `${NEW_SESSION_PATH}?organizationId=${encodeURIComponent(list.organizationId)}`
+    : NEW_SESSION_PATH;
   return appendNewSessionPrefill(base, {
     repo: list.gitUrl ?? undefined,
     mode: list.mode ?? undefined,

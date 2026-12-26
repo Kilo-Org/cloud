@@ -4,6 +4,7 @@ import {
   clampWindowToCoverage,
   fillDailySeries,
   isSameUtcDay,
+  USAGE_RANGE_OPTIONS,
   usageRangeWindow,
 } from './usage-window';
 
@@ -21,6 +22,18 @@ describe('usageRangeWindow', () => {
   test('30 days starts on the same weekday 29 days back', () => {
     const window = usageRangeWindow('30d', NOW);
     expect(window.startDate).toBe('2026-10-14T00:00:00.000Z');
+  });
+
+  test('every registered range maps to its declared day count', () => {
+    for (const option of USAGE_RANGE_OPTIONS) {
+      const window = usageRangeWindow(option.value, NOW);
+      const days =
+        Math.floor(
+          (new Date(window.endDate).getTime() - new Date(window.startDate).getTime()) /
+            (24 * 60 * 60 * 1000)
+        ) + 1;
+      expect(days).toBe(option.days);
+    }
   });
 
   test('90 days spans a quarter of whole days', () => {

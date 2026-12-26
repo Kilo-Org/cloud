@@ -1,6 +1,6 @@
 const HEADERS = {
   'Cache-Control': 'no-store',
-  Vary: 'RSC, Sec-Fetch-Site',
+  Vary: 'RSC, Sec-Fetch-Site, Referer',
 };
 
 export function GET(): Response {

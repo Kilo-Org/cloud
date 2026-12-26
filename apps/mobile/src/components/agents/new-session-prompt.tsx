@@ -259,9 +259,6 @@ export function NewSessionPrompt({
   const voiceBaseDraftRef = useRef('');
   const voiceBaseSelectionRef = useRef<VoiceInputSelection | null>(null);
   const voiceExpectedDraftRef = useRef('');
-  // RN 0.86 exposes no IME composition event, so this stays false; the draft
-  // divergence above is what aborts dictation when an IME session edits text.
-  const isComposingRef = useRef(false);
   const abortVoiceInputRef = useRef<(() => Promise<boolean>) | null>(null);
   const promptLineHeight = NEW_SESSION_PROMPT_LINE_HEIGHT * fontScale;
   // The band's extra reach past the hidden part, in points at this font scale.
@@ -426,14 +423,13 @@ export function NewSessionPrompt({
         currentDraft: promptRef.current,
         expectedDraft: voiceExpectedDraftRef.current,
         mergedDraft: draft,
-        isComposing: isComposingRef.current,
         input: promptInputRef.current,
         maxLength: PROMPT_INPUT_MAX_CHARS,
         onChangeText: handlePromptChange,
       });
       if (result.kind === 'aborted') {
-        // The user edited the live speech range or an IME session is composing:
-        // keep their text, stop recognition, and announce the stop once.
+        // The user edited the live speech range: keep their text, stop
+        // recognition, and announce the stop once.
         AccessibilityInfo.announceForAccessibility(t('voiceInput.listeningStopped'));
         void abortVoiceInputRef.current?.();
         return;

@@ -770,6 +770,7 @@ export function OrganizationAdminMembers({
                                 onClick={() => setEditingMemberId(memberId)}
                                 className="h-8 w-8 p-0"
                                 title="Edit member"
+                                aria-label="Edit member"
                               >
                                 <UserPen className="h-4 w-4" />
                               </Button>
@@ -803,6 +804,7 @@ export function OrganizationAdminMembers({
                               onClick={() => setEditingMemberId(null)}
                               className="h-8 w-8 p-0"
                               title="Cancel editing"
+                              aria-label="Cancel editing"
                             >
                               <ChevronRight className="h-4 w-4" />
                             </Button>

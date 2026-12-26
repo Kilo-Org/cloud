@@ -423,6 +423,12 @@ export type LockedEnvironmentDraftInput = {
   forEnvironmentId: string | null;
   egressRequiredHosts: string[] | null;
   copiedSecrets: readonly { key: string; value: string }[];
+  copiedNetworkSecrets?: readonly {
+    key: string;
+    value: string;
+    allowedHosts: string[] | null;
+    injectionLocations: string[] | null;
+  }[];
 };
 
 export type LockedEnvironmentCreateInput = DistributiveOmit<
@@ -451,8 +457,14 @@ async function createEnvironmentInternal(
   const plainVars = validateEnvironmentPlainVars(input.plainVars);
   const secrets = validateEnvironmentSecrets(input.secrets);
   const copiedSecrets = draft?.copiedSecrets ?? [];
+  const copiedNetworkSecrets = draft?.copiedNetworkSecrets ?? [];
   const networkSecrets = networkSecretsInput ?? [];
-  const networkStore = networkSecretAllocationStore(networkSecrets.length, input.sandboxAllocation);
+  // Copied rows keep their stored form, so the destination allocation must be able to read them.
+  const networkStore = networkSecretAllocationStore(
+    networkSecrets.length + copiedNetworkSecrets.length,
+    input.sandboxAllocation,
+    copiedNetworkSecrets.map(secret => parseStoredNetworkValue(secret.value))
+  );
   validateNetworkSecretChanges(networkSecrets);
   assertNetworkSecretKeySpace(
     [
@@ -460,7 +472,7 @@ async function createEnvironmentInternal(
       ...Object.keys(secrets),
       ...copiedSecrets.map(secret => secret.key),
     ],
-    networkSecrets.map(secret => secret.key)
+    [...networkSecrets.map(secret => secret.key), ...copiedNetworkSecrets.map(secret => secret.key)]
   );
   const commands = validateEnvironmentCommands(input.commands);
   const startCommands = validateEnvironmentCommands(input.startCommands, 'Start');
@@ -472,6 +484,7 @@ async function createEnvironmentInternal(
     Object.keys(plainVars).length +
       Object.keys(secrets).length +
       copiedSecrets.length +
+      copiedNetworkSecrets.length +
       networkSecrets.length
   );
   const egress = resolveEnvironmentEgressPolicy(input);
@@ -523,6 +536,15 @@ async function createEnvironmentInternal(
 
   const variableValues = [
     ...networkRows.map(row => ({ environment_id: environment.id, ...row })),
+    ...copiedNetworkSecrets.map(secret => ({
+      environment_id: environment.id,
+      key: secret.key,
+      value: secret.value,
+      is_secret: true,
+      delivery: 'network' as const,
+      allowed_hosts: secret.allowedHosts,
+      injection_locations: secret.injectionLocations,
+    })),
     ...Object.entries(plainVars).map(([key, value]) => ({
       environment_id: environment.id,
       key,

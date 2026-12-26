@@ -90,7 +90,6 @@ vi.mock('@/lib/use-github-repos-refresh', () => ({
     openGitHubIntegration: vi.fn(),
     refreshReposForceFresh: vi.fn(),
     isRefreshingRepos: false,
-    connectCheckFailed: false,
   }),
 }));
 

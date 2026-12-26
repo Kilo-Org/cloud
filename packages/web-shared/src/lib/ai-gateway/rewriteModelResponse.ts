@@ -29,6 +29,7 @@ import {
   type ResponseUsageContext,
   type StreamObserver,
 } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
+import type { ChatCompletionsUsageTap } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import type { AiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
 import type { ChatGptSharingLimitCode } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
 import { rewriteModelResponse_ChatCompletions } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.chatCompletions';
@@ -73,6 +74,11 @@ export type RewriteModelResponseParams = {
   onUsageLimit?: (code: ChatGptSharingLimitCode) => void;
   /** Only for the Cloud Agent runtime proxy caller; see `startFirstByteKeepAlive`. */
   keepAliveUntilFirstByte?: boolean;
+  /** Usage accounting fed from the response body decoded and parsed by the rewriter. */
+  usageTap?: ChatCompletionsUsageTap;
+  requestStartedAt?: number;
+  /** Requested streaming mode, used with the response content type to pick the rewrite branch. */
+  isStreaming?: boolean;
 };
 
 type CapturedResponseBody =
@@ -298,6 +304,9 @@ export async function rewriteModelResponse({
   onUsageLimit,
   streamObserver,
   keepAliveUntilFirstByte,
+  usageTap,
+  requestStartedAt,
+  isStreaming,
 }: RewriteModelResponseParams): Promise<NextResponse> {
   const capture = await createRequestLogCapture(response, model, logging, null);
   const usageContext: ResponseUsageContext = {
@@ -307,6 +316,7 @@ export async function rewriteModelResponse({
     is_free: isFree,
     user_byok: userByok,
     pricing,
+    isStreaming: isStreaming ?? logging.request.body.stream === true,
   };
   const responseIds: ResponseIdRewrite = {
     usageId: logging.usage_id,
@@ -327,6 +337,8 @@ export async function rewriteModelResponse({
       vercelRequestId,
       responseTransforms,
       keepAliveUntilFirstByte,
+      usageTap,
+      requestStartedAt,
     });
   }
   if (kind === 'responses') {

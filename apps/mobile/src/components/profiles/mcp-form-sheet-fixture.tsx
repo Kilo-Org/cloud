@@ -16,6 +16,7 @@ export function McpFormSheetFixture() {
       server={null}
       existingNames={[]}
       isSaving={false}
+      onFieldEdited={() => undefined}
       onClose={() => {
         router.back();
       }}

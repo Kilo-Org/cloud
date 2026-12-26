@@ -12,6 +12,10 @@ import {
   briefingScorecardSchema,
   briefingSourceSchema,
   briefingSummarySchema,
+  briefingTimezoneSchema,
+  briefingTimesRefusal,
+  briefingWallClockSchema,
+  isBriefingTimezoneValid,
   redactBriefingExcerpt,
   redactBriefingExcerptOrDrop,
   redactBriefingTitle,
@@ -255,6 +259,41 @@ describe('scheduled briefing contracts', () => {
         }).success
       ).toBe(false);
     }
+  });
+
+  it('classifies briefing schedule times and validates shared schedule fields', () => {
+    const valid = {
+      nightStart: '23:00',
+      morningStart: '08:00',
+      morningEnd: '12:00',
+    };
+    expect(briefingTimesRefusal(valid)).toBeNull();
+    expect(briefingTimesRefusal({ ...valid, nightStart: '0:00' })).toBe('format');
+    // A malformed wall clock is refused before any empty-window or full-day check.
+    expect(briefingTimesRefusal({ ...valid, nightStart: '7:00', morningStart: '7:00' })).toBe(
+      'format'
+    );
+    expect(briefingTimesRefusal({ ...valid, morningStart: '23:00' })).toBe('emptyNight');
+    expect(briefingTimesRefusal({ ...valid, morningEnd: '08:00' })).toBe('emptyMorning');
+    expect(
+      briefingTimesRefusal({ nightStart: '08:00', morningStart: '06:00', morningEnd: '09:00' })
+    ).toBe('fullDay');
+    expect(
+      briefingTimesRefusal({
+        nightStart: '06:00',
+        morningStart: '06:00',
+        morningEnd: '06:00',
+      })
+    ).toBe('emptyNight');
+    expect(briefingWallClockSchema.safeParse('23:59').success).toBe(true);
+    expect(briefingWallClockSchema.safeParse('24:00').success).toBe(false);
+    expect(briefingWallClockSchema.safeParse('7:00').success).toBe(false);
+    expect(isBriefingTimezoneValid('America/Los_Angeles')).toBe(true);
+    expect(isBriefingTimezoneValid('Mitteleuropa/Berlin')).toBe(false);
+    expect(isBriefingTimezoneValid('')).toBe(false);
+    expect(briefingTimezoneSchema.safeParse('Europe/Berlin').success).toBe(true);
+    expect(briefingTimezoneSchema.safeParse('Mitteleuropa/Berlin').success).toBe(false);
+    expect(briefingTimezoneSchema.safeParse('x'.repeat(101)).success).toBe(false);
   });
 
   it('budgets a title in UTF-8 bytes by default', () => {

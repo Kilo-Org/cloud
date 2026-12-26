@@ -263,14 +263,7 @@
     "continueInBrowser": "ბრაუზერში გაგრძელება",
     "startAgain": "თავიდან დაწყება",
     "expired": "{{provider}}-ის დამატების ეს მოთხოვნა ვადაგასულია.",
-    "noMethods": "ამ ანგარიშს შესვლის სხვა მეთოდი არ აქვს, ამიტომ {{provider}}-ის დამატება შეუძლებელია.",
-    "linked": "{{provider}} დაემატა შენს ანგარიშს.",
-    "failedExpired": "{{provider}} არ დაემატა, რადგან მოთხოვნას ვადა გაუვიდა.",
-    "failedWrongAccount": "{{provider}} არ დაემატა, რადგან სხვა ანგარიშში შეხვედი.",
-    "failedAccountAlreadyLinked": "{{provider}} არ დაემატა, რადგან ის უკვე დაკავშირებულია სხვა ანგარიშთან.",
-    "failedProviderAlreadyLinked": "{{provider}} არ დაემატა, რადგან შენს ანგარიშს უკვე აქვს სხვა {{provider}}-ით შესვლა.",
-    "failedLinking": "{{provider}}-ის დამატება შენს ანგარიშზე ვერ მოხერხდა.",
-    "notAdded": "შესული ხარ. {{provider}} არ დაემატა შენს ანგარიშს."
+    "noMethods": "ამ ანგარიშს შესვლის სხვა მეთოდი არ აქვს, ამიტომ {{provider}}-ის დამატება შეუძლებელია."
   },
   "profile": {
     "creditHistorySubtitle": "შენაძენები, ქვითრები და კრედიტების აქტივობა",

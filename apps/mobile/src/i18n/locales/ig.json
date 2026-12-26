@@ -262,14 +262,7 @@
     "continueInBrowser": "Gaa n'ihu na ihe nchọgharị",
     "startAgain": "Malite ọzọ",
     "expired": "Arịrịọ a iji tinye {{provider}} agwụla.",
-    "noMethods": "Akaụntụ a enweghị ụzọ nbanye ọzọ, ya mere enweghị ike itinye {{provider}}.",
-    "linked": "Etinyela {{provider}} na akaụntụ gị.",
-    "failedExpired": "Etinyeghị {{provider}} n'ihi na arịrịọ ahụ agwụla.",
-    "failedWrongAccount": "Etinyeghị {{provider}} n'ihi na ị banyere n'akaụntụ ọzọ.",
-    "failedAccountAlreadyLinked": "Etinyeghị {{provider}} n'ihi na ejikọọla ya na akaụntụ ọzọ.",
-    "failedProviderAlreadyLinked": "Etinyeghị {{provider}} n'ihi na akaụntụ gị nwereworị nbanye {{provider}} ọzọ.",
-    "failedLinking": "Enweghị ike itinye {{provider}} na akaụntụ gị.",
-    "notAdded": "Ị banyela. Etinyeghị {{provider}} na akaụntụ gị."
+    "noMethods": "Akaụntụ a enweghị ụzọ nbanye ọzọ, ya mere enweghị ike itinye {{provider}}."
   },
   "profile": {
     "creditHistorySubtitle": "Ịzụ ahịa, rịsịt, na ihe omume kredit",

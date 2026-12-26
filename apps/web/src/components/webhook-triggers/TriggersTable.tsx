@@ -280,6 +280,7 @@ const TriggerRow = memo(function TriggerRow({
                 size="icon"
                 onClick={() => onDelete(trigger.triggerId, trigger.githubRepo ?? '')}
                 title="Delete Trigger"
+                aria-label="Delete Trigger"
               >
                 <Trash2 className="text-destructive h-4 w-4" />
               </Button>

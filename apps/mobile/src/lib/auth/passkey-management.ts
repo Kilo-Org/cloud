@@ -1,6 +1,9 @@
 import * as z from 'zod';
 
-import { type PasskeyManagementOperation } from '@kilocode/app-shared/auth';
+import {
+  PASSKEY_MANAGEMENT_ERROR_CODES,
+  type PasskeyManagementOperation,
+} from '@kilocode/app-shared/auth';
 
 import { buildAuthHeaders } from '@/lib/auth/auth-header';
 import { postAuth } from '@/lib/auth/auth-fetch';
@@ -93,7 +96,7 @@ function proofFailure(
       // client parses: both are retried by asking again.
       return 'retryable';
     }
-    case 'PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED': {
+    case PASSKEY_MANAGEMENT_ERROR_CODES.deviceUnsupported: {
       return 'device-unsupported';
     }
     case 'INVALID_CODE': {
@@ -337,7 +340,7 @@ function ssoFailure(errorCode: string | undefined): SsoApprovalFailure {
     case 'SSO_NOT_REQUIRED': {
       return 'sso-not-required';
     }
-    case 'PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED': {
+    case PASSKEY_MANAGEMENT_ERROR_CODES.deviceUnsupported: {
       return 'device-unsupported';
     }
     case 'UNAUTHORIZED':

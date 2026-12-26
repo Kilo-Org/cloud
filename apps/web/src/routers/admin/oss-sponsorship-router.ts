@@ -25,6 +25,7 @@ import {
   sendOssExistingOrgProvisionedEmail,
 } from '@kilocode/web-shared/lib/email';
 import {
+  defaultOrganizationSettings,
   getAcceptInviteUrl,
   hashOrganizationInviteToken,
 } from '@kilocode/web-shared/lib/organizations/organizations';
@@ -161,8 +162,7 @@ async function processOssRow(
           require_seats: false,
           free_trial_end_at: oneYearFromNow.toISOString(),
           settings: {
-            enable_usage_limits: false,
-            code_indexing_enabled: true,
+            ...defaultOrganizationSettings(),
             suppress_trial_messaging: true,
             oss_sponsorship_tier: tier,
             oss_monthly_credit_amount_microdollars: creditsMicrodollars,

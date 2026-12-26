@@ -22,7 +22,9 @@ import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { AnimatedDollars } from './AnimatedDollars';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { formatDollars } from '@/lib/utils';
-import CreditPurchaseOptions from '@/components/payment/CreditPurchaseOptions';
+import CreditPurchaseOptions, {
+  DEFAULT_ORG_AMOUNTS,
+} from '@/components/payment/CreditPurchaseOptions';
 import { PiggyBank, Bell, Clock, ChevronRight } from 'lucide-react';
 import Link from 'next/link';
 import { useExpiringCredits } from './useExpiringCredits';
@@ -128,7 +130,10 @@ export function OrganizationPaymentDetails({ organizationId, role }: Props) {
                 </div>
               </div>
               <LockableContainer>
-                <CreditPurchaseOptions amounts={[100, 500, 1000]} organizationId={organizationId} />
+                <CreditPurchaseOptions
+                  amounts={DEFAULT_ORG_AMOUNTS}
+                  organizationId={organizationId}
+                />
               </LockableContainer>
             </CardContent>
           </Card>

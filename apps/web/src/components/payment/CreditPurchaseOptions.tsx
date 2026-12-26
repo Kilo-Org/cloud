@@ -56,6 +56,7 @@ const OrgPurchasWarning = () => {
 
 const DEFAULT_AMOUNTS = [20, 50, 100];
 const FIRST_TOPUP_AMOUNTS = [10, 20, 100];
+export const DEFAULT_ORG_AMOUNTS = [100, 500, 1000];
 
 export default function CreditPurchaseOptions({
   amounts = DEFAULT_AMOUNTS,

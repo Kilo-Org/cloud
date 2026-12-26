@@ -4969,6 +4969,15 @@
     "rangePicker": "Time range",
     "range90d": "90 days",
     "viewPicker": "Usage view",
+    "scope": {
+      "title": "Scope",
+      "allUsage": "All Usage",
+      "myUsage": "My Usage",
+      "allOrganizations": "All Organizations",
+      "myUsageNotice": "You're viewing My Usage in {{organization}}.",
+      "thisOrganization": "this organization",
+      "viewOrgWide": "View organization-wide usage"
+    },
     "metricPicker": "Chart metric",
     "chartA11y": "{{metric}} per day",
     "avgCostPerRequest": "Avg cost / req",
@@ -5026,6 +5035,7 @@
       "payerPersonal": "Personal account",
       "payerNotice": "Paid by: {{payer}}. Model charges are listed separately. Dates use UTC.",
       "emptyTitle": "No compute charges in this period.",
+      "selectOneOrg": "Select one organization to inspect its compute charges.",
       "truncated": "More charges are available. Choose a shorter date range to view them.",
       "sharedSession": "Shared or unassigned compute",
       "unassignedMember": "Unassigned",

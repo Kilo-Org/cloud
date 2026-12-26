@@ -4974,7 +4974,8 @@
       "unassignedMember": "Tsy voatendry",
       "page": "Pejy {{page}} · Hatramin'ny 100 andalana",
       "previous": "Teo aloha",
-      "next": "Manaraka"
+      "next": "Manaraka",
+      "selectOneOrg": "Safidio ny fikambanana iray hijerena ny sara amin'ny kajy azy."
     },
     "filters": {
       "title": "Sivana ny fampiasana",
@@ -5013,6 +5014,15 @@
       "csvCost": "Sara (USD)",
       "rowSummary": "{{requests}} fangatahana · {{tokens}}",
       "emptyTitle": "Tsy misy angona fampiasana"
+    },
+    "scope": {
+      "title": "Sehatra",
+      "allUsage": "Fampiasana rehetra",
+      "myUsage": "Ny fampiasanao",
+      "allOrganizations": "Fikambanana rehetra",
+      "myUsageNotice": "Mijery ny fampiasanao ao amin'ny {{organization}} ianao.",
+      "thisOrganization": "ity fikambanana ity",
+      "viewOrgWide": "Hijery ny fampiasana manerana ny fikambanana"
     }
   },
   "integrations": {

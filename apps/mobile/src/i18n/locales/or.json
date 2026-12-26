@@ -4974,7 +4974,8 @@
       "unassignedMember": "ଅବଣ୍ଟିତ",
       "page": "ପୃଷ୍ଠା {{page}} · ସର୍ବାଧିକ 100 ଧାଡ଼ି",
       "previous": "ପୂର୍ବବର୍ତ୍ତୀ",
-      "next": "ପରବର୍ତ୍ତୀ"
+      "next": "ପରବର୍ତ୍ତୀ",
+      "selectOneOrg": "ଏହାର କମ୍ପ୍ୟୁଟ୍ ଚାର୍ଜ ଦେଖିବା ପାଇଁ ଗୋଟିଏ ସଂସ୍ଥା ବାଛନ୍ତୁ।"
     },
     "filters": {
       "title": "ବ୍ୟବହାର ଫିଲ୍ଟର୍ କରନ୍ତୁ",
@@ -5013,6 +5014,15 @@
       "csvCost": "ଖର୍ଚ୍ଚ (USD)",
       "rowSummary": "{{requests}} ଅନୁରୋଧ · {{tokens}}",
       "emptyTitle": "କୌଣସି ବ୍ୟବହାର ତଥ୍ୟ ନାହିଁ"
+    },
+    "scope": {
+      "title": "ପରିସର",
+      "allUsage": "ସମସ୍ତ ବ୍ୟବହାର",
+      "myUsage": "ମୋର ବ୍ୟବହାର",
+      "allOrganizations": "ସମସ୍ତ ସଂସ୍ଥା",
+      "myUsageNotice": "ଆପଣ {{organization}}ରେ ମୋର ବ୍ୟବହାର ଦେଖୁଛନ୍ତି।",
+      "thisOrganization": "ଏହି ସଂସ୍ଥା",
+      "viewOrgWide": "ସଂସ୍ଥା-ବ୍ୟାପୀ ବ୍ୟବହାର ଦେଖନ୍ତୁ"
     }
   },
   "integrations": {

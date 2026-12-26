@@ -284,6 +284,30 @@ describe('UsageContent dimension filters', () => {
     unmount();
   });
 
+  it('drops user filters for all organizations because it is not a single-org view', async () => {
+    usage.calls = [];
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, {
+        scope: {
+          kind: 'all-organizations',
+          organizationIds: ['org-1', 'org-child-1'],
+        },
+      })
+    );
+    const sheet = renderer.root.findByType('UsageFilterSheet');
+    act(() => {
+      (sheet.props.onAddFilter as (dimension: string, direction: string, value: string) => void)(
+        'user',
+        'include',
+        'user-1'
+      );
+    });
+    expect((usage.calls.at(-1)?.[3] as { userIds: string[] } | undefined)?.userIds).toEqual([]);
+    const bar = renderer.root.findByType('UsageFiltersBar');
+    expect((bar.props.filters as { userIds: string[] }).userIds).toEqual([]);
+    unmount();
+  });
+
   it('offers clear all on an empty filtered result and clears the filters', async () => {
     usage.calls = [];
     const originalSummary = usage.summary;
@@ -355,6 +379,33 @@ describe('UsageContent detailed breakdown entry', () => {
 });
 
 describe('UsageContent view switcher', () => {
+  it('shows the select-one-organization notice instead of compute charges for all organizations', async () => {
+    usage.calls = [];
+    const ui = await renderWithProviders(
+      createElement(UsageContent, {
+        scope: {
+          kind: 'all-organizations',
+          organizationIds: ['org-1', 'org-child-1'],
+        },
+      })
+    );
+    const viewTabs = ui.renderer.root.find(
+      node =>
+        Object.is(node.type, 'SegmentedControl') &&
+        node.props.accessibilityLabel === i18n.t('usage.viewPicker')
+    );
+    act(() => {
+      (viewTabs.props.onChange as (value: string) => void)('compute');
+    });
+
+    expect(
+      ui.renderer.root.findAll(node => Object.is(node.type, 'ComputeChargesSection'))
+    ).toHaveLength(0);
+    const texts = ui.renderer.root.findAllByType('Text').map(node => node.props.children);
+    expect(texts).toContain(i18n.t('usage.compute.selectOneOrg'));
+    ui.unmount();
+  });
+
   it('mounts compute charges only after its tab is chosen', async () => {
     usage.calls = [];
     const { renderer, unmount } = await renderWithProviders(

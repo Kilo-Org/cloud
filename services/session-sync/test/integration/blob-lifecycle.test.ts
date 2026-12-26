@@ -731,8 +731,29 @@ it('retains R2 cleanup backoff across mutations and early alarm invocations', as
     ).ok
   ).toBe(true);
   expect(await runDurableObjectAlarm(stub)).toBe(true);
+  const summaryDue = await runInDurableObject(stub, (_instance, state) =>
+    state.storage.get<number>('summaryDueAt')
+  );
+  if (summaryDue === undefined) throw new Error('Expected a deferred summary deadline');
+  expect(summaryDue).toBeLessThan(retryAt!);
   await runInDurableObject(stub, async (instance, state) => {
     expect('deleteAttempts' in instance && instance.deleteAttempts).toBe(1);
+    expect(await state.storage.getAlarm()).toBe(summaryDue);
+    expect(await state.storage.get('purgeRetryAt')).toBe(retryAt);
+  });
+  // Reaching the deferred summary deadline delivers it without waking cleanup early; the alarm
+  // then returns to the retained purge backoff.
+  await runInDurableObject(stub, async instance => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(summaryDue);
+    try {
+      await instance.alarm();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+  await runInDurableObject(stub, async (instance, state) => {
+    expect('deleteAttempts' in instance && instance.deleteAttempts).toBe(1);
+    expect(await state.storage.get<number>('summaryDueAt')).toBeUndefined();
     expect(await state.storage.getAlarm()).toBeGreaterThanOrEqual(retryAt!);
     expect(await state.storage.get('purgeRetryAt')).toBe(retryAt);
   });

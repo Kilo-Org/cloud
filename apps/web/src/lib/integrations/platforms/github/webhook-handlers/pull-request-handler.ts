@@ -677,7 +677,7 @@ export async function handlePullRequestCodeReview(
     const purpose =
       integration.github_connection_role === 'agent_only' ? 'code_review' : 'workflow';
 
-    const createCheck = (async () => {
+    const createCheck = async () => {
       if (appType === 'lite') return;
       let checkRunId: number | undefined;
       try {
@@ -727,9 +727,9 @@ export async function handlePullRequestCodeReview(
           }
         }
       }
-    })();
+    };
 
-    const addEyesReaction = (async () => {
+    const addEyesReaction = async () => {
       try {
         await addReactionToPR(
           integration.platform_installation_id as string,
@@ -747,12 +747,11 @@ export async function handlePullRequestCodeReview(
         // Non-blocking - log but don't fail the review
         logExceptInTest('Failed to add eyes reaction:', reactionError);
       }
-    })();
-
-    await Promise.all([createCheck, addEyesReaction]);
+    };
 
     await runAfterResponse(
       async () => {
+        await Promise.all([createCheck(), addEyesReaction()]);
         const dispatchResult = await tryDispatchPendingReviews(owner);
         logExceptInTest(`Dispatch attempt for ${repository.full_name}#${pull_request.number}`, {
           reviewId,

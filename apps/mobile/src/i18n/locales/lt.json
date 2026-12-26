@@ -5162,7 +5162,8 @@
       "unassignedMember": "Nepriskirtas",
       "page": "Puslapis {{page}} · Iki 100 eilučių",
       "previous": "Ankstesnis",
-      "next": "Kitas"
+      "next": "Kitas",
+      "selectOneOrg": "Pasirinkite vieną organizaciją, kad peržiūrėtumėte jos skaičiavimo išlaidas."
     },
     "filters": {
       "title": "Filtruoti naudojimą",
@@ -5201,6 +5202,15 @@
       "csvCost": "Kaina (USD)",
       "rowSummary": "{{requests}} užklausos · {{tokens}}",
       "emptyTitle": "Naudojimo duomenų nėra"
+    },
+    "scope": {
+      "title": "Aprėptis",
+      "allUsage": "Visas naudojimas",
+      "myUsage": "Mano naudojimas",
+      "allOrganizations": "Visos organizacijos",
+      "myUsageNotice": "Matote savo naudojimą organizacijoje {{organization}}.",
+      "thisOrganization": "ši organizacija",
+      "viewOrgWide": "Peržiūrėti visos organizacijos naudojimą"
     }
   },
   "integrations": {

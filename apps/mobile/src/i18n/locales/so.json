@@ -4974,7 +4974,8 @@
       "unassignedMember": "Aan la qoondayn",
       "page": "Bogga {{page}} · Ilaa 100 oo saf",
       "previous": "Hore",
-      "next": "Xiga"
+      "next": "Xiga",
+      "selectOneOrg": "Dooro hal urur si aad u baarto kharashkiisa xisaabinta."
     },
     "filters": {
       "title": "Sifee isticmaalka",
@@ -5013,6 +5014,15 @@
       "csvCost": "Kharash (USD)",
       "rowSummary": "{{requests}} codsi · {{tokens}}",
       "emptyTitle": "Xog isticmaalka ma jirto"
+    },
+    "scope": {
+      "title": "Baaxadda",
+      "allUsage": "Isticmaalka oo dhan",
+      "myUsage": "Isticmaalkayga",
+      "allOrganizations": "Ururrada oo dhan",
+      "myUsageNotice": "Waxaad arkaysaa Isticmaalkayga gudaha {{organization}}.",
+      "thisOrganization": "ururkan",
+      "viewOrgWide": "Eeg isticmaalka ururka oo dhan"
     }
   },
   "integrations": {

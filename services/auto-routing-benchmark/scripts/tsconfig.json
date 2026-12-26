@@ -9,13 +9,5 @@
       "../worker-configuration.d.ts"
     ]
   },
-  "include": [
-    "../src/bindings.d.ts",
-    "router-runtime.ts",
-    "router-snapshot.ts",
-    "capture-probe-templates.ts",
-    "router-isolated-worker.ts",
-    "render-deployed-custom-table.ts",
-    "screen-candidates.ts"
-  ]
+  "include": ["../src/bindings.d.ts", "*.ts"]
 }

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  API_METRICS_BLOB_COLUMNS,
+  API_METRICS_BLOB_FIELDS,
+  API_METRICS_DOUBLE_COLUMNS,
+  API_METRICS_DOUBLE_FIELDS,
   API_METRICS_INGEST_PATH,
   ApiMetricsParamsSchema,
   STREAM_OUTCOMES,
@@ -54,6 +58,48 @@ describe('api metrics wire contract', () => {
   it('derives stream outcome schema values and order from STREAM_OUTCOMES', () => {
     expect(StreamOutcomeSchema.options).toEqual(STREAM_OUTCOMES);
     expect(StreamOutcomeSchema.safeParse('unknown').success).toBe(false);
+  });
+
+  it('pins the Analytics Engine field order and column names', () => {
+    expect(API_METRICS_BLOB_FIELDS.map(([field]) => field)).toEqual([
+      'provider',
+      'resolvedModel',
+      'clientName',
+      'isError',
+      'inferenceProvider',
+      'userByok',
+      'kiloUserId',
+      'streamOutcome',
+      'organizationId',
+      'requestedModel',
+      'mode',
+      'isStreaming',
+      'isAnonymous',
+      'toolsAvailable',
+      'toolsUsed',
+    ]);
+    expect(API_METRICS_DOUBLE_FIELDS.map(([field]) => field)).toEqual([
+      'ttfbMs',
+      'completeRequestMs',
+      'statusCode',
+      'toolsAvailableCount',
+      'toolsUsedCount',
+      'inputTokens',
+      'outputTokens',
+      'cacheWriteTokens',
+      'cacheHitTokens',
+      'totalTokens',
+    ]);
+    API_METRICS_BLOB_FIELDS.forEach(([field, column], index) => {
+      expect(column).toBe(`blob${index + 1}`);
+      expect(API_METRICS_BLOB_COLUMNS[field]).toBe(column);
+    });
+    API_METRICS_DOUBLE_FIELDS.forEach(([field, column], index) => {
+      expect(column).toBe(`double${index + 1}`);
+      expect(API_METRICS_DOUBLE_COLUMNS[field]).toBe(column);
+    });
+    expect(API_METRICS_BLOB_COLUMNS.resolvedModel).toBe('blob2');
+    expect(API_METRICS_DOUBLE_COLUMNS.ttfbMs).toBe('double1');
   });
 
   it('rejects invalid provider names and status codes', () => {

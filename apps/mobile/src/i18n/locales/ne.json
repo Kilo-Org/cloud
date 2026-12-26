@@ -4974,7 +4974,8 @@
       "unassignedMember": "नतोकिएको",
       "page": "पृष्ठ {{page}} · बढीमा १०० पङ्क्तिहरू",
       "previous": "अघिल्लो",
-      "next": "अर्को"
+      "next": "अर्को",
+      "selectOneOrg": "यसका कम्प्युट शुल्कहरू हेर्न एक संगठन छान्नुहोस्।"
     },
     "filters": {
       "title": "प्रयोग फिल्टर गर्नुहोस्",
@@ -5013,6 +5014,15 @@
       "csvCost": "लागत (USD)",
       "rowSummary": "{{requests}} अनुरोध · {{tokens}}",
       "emptyTitle": "कुनै प्रयोग डेटा छैन"
+    },
+    "scope": {
+      "title": "दायरा",
+      "allUsage": "सबै प्रयोग",
+      "myUsage": "मेरो प्रयोग",
+      "allOrganizations": "सबै संगठनहरू",
+      "myUsageNotice": "तपाईं {{organization}} मा मेरो प्रयोग हेर्दै हुनुहुन्छ।",
+      "thisOrganization": "यो संगठन",
+      "viewOrgWide": "संगठनभरिको प्रयोग हेर्नुहोस्"
     }
   },
   "integrations": {

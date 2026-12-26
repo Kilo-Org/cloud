@@ -5162,7 +5162,8 @@
       "unassignedMember": "Nepriradený",
       "page": "Strana {{page}} · až 100 riadkov",
       "previous": "Predchádzajúca",
-      "next": "Ďalšia"
+      "next": "Ďalšia",
+      "selectOneOrg": "Vyberte jednu organizáciu a zobrazte jej poplatky za výpočet."
     },
     "filters": {
       "title": "Filtrovať využitie",
@@ -5201,6 +5202,15 @@
       "csvCost": "Náklady (USD)",
       "rowSummary": "{{requests}} požiadaviek · {{tokens}}",
       "emptyTitle": "Žiadne údaje o využití"
+    },
+    "scope": {
+      "title": "Rozsah",
+      "allUsage": "Celkové využitie",
+      "myUsage": "Moje využitie",
+      "allOrganizations": "Všetky organizácie",
+      "myUsageNotice": "Zobrazujete Moje využitie v organizácii {{organization}}.",
+      "thisOrganization": "táto organizácia",
+      "viewOrgWide": "Zobraziť využitie celej organizácie"
     }
   },
   "integrations": {

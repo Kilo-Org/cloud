@@ -1,5 +1,6 @@
 """Offline tests for host-side container audit in modern_panel."""
 
+import hashlib
 import importlib.util
 import io
 import json
@@ -19,8 +20,23 @@ sys.path.insert(0, str(HERE))
 
 import census
 import census_panel
+import modern_eval
 import modern_panel
 import study
+
+
+class RuntimeImplementationHashes(unittest.TestCase):
+    def test_all_helpers_share_canonical_runtime_module_hashes(self):
+        expected_modules = {"study.py", "text_tariffs.py", "modern_panel.py", "modern_eval.py", "census_panel.py", "census.py"}
+        hashes = study.implementation_hashes()
+        self.assertEqual(set(hashes), expected_modules)
+        for name, digest in hashes.items():
+            self.assertEqual(digest, hashlib.sha256((HERE / name).read_bytes()).hexdigest())
+        self.assertEqual(modern_panel.implementation_hashes(), hashes)
+        self.assertEqual(census_panel.implementation_hashes(), hashes)
+        self.assertEqual(modern_eval.source_hashes(), hashes)
+        self.assertEqual(set(modern_eval.SOURCE_FILES), expected_modules)
+
 
 PATCH_LINES = [
     "def leaked_alpha_function_name(argument_one, argument_two):",

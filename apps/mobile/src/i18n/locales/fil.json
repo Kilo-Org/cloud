@@ -4974,7 +4974,8 @@
       "unassignedMember": "Hindi nakatalaga",
       "page": "Pahina {{page}} · Hanggang 100 row",
       "previous": "Nakaraan",
-      "next": "Susunod"
+      "next": "Susunod",
+      "selectOneOrg": "Pumili ng isang organisasyon upang suriin ang mga singil nito sa compute."
     },
     "filters": {
       "title": "I-filter ang paggamit",
@@ -5013,6 +5014,15 @@
       "csvCost": "Gastos (USD)",
       "rowSummary": "{{requests}} kahilingan · {{tokens}}",
       "emptyTitle": "Walang data ng paggamit"
+    },
+    "scope": {
+      "title": "Saklaw",
+      "allUsage": "Lahat ng paggamit",
+      "myUsage": "Paggamit ko",
+      "allOrganizations": "Lahat ng organisasyon",
+      "myUsageNotice": "Nakikita mo ang sarili mong paggamit sa {{organization}}.",
+      "thisOrganization": "organisasyong ito",
+      "viewOrgWide": "Tingnan ang paggamit sa buong organisasyon"
     }
   },
   "integrations": {

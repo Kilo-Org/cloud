@@ -4974,7 +4974,8 @@
       "unassignedMember": "ನಿಯೋಜಿಸದ",
       "page": "ಪುಟ {{page}} · ಗರಿಷ್ಠ 100 ಸಾಲುಗಳು",
       "previous": "ಹಿಂದಿನ",
-      "next": "ಮುಂದಿನ"
+      "next": "ಮುಂದಿನ",
+      "selectOneOrg": "ಅದರ ಕಂಪ್ಯೂಟ್ ಶುಲ್ಕಗಳನ್ನು ಪರಿಶೀಲಿಸಲು ಒಂದು ಸಂಸ್ಥೆಯನ್ನು ಆಯ್ಕೆಮಾಡಿ."
     },
     "filters": {
       "title": "ಬಳಕೆಯನ್ನು ಫಿಲ್ಟರ್ ಮಾಡಿ",
@@ -5013,6 +5014,15 @@
       "csvCost": "ವೆಚ್ಚ (USD)",
       "rowSummary": "{{requests}} ವಿನಂತಿಗಳು · {{tokens}}",
       "emptyTitle": "ಯಾವುದೇ ಬಳಕೆಯ ಡೇಟಾ ಇಲ್ಲ"
+    },
+    "scope": {
+      "title": "ವ್ಯಾಪ್ತಿ",
+      "allUsage": "ಎಲ್ಲಾ ಬಳಕೆ",
+      "myUsage": "ನನ್ನ ಬಳಕೆ",
+      "allOrganizations": "ಎಲ್ಲಾ ಸಂಸ್ಥೆಗಳು",
+      "myUsageNotice": "ನೀವು {{organization}} ನಲ್ಲಿ ನನ್ನ ಬಳಕೆಯನ್ನು ನೋಡುತ್ತಿದ್ದೀರಿ.",
+      "thisOrganization": "ಈ ಸಂಸ್ಥೆ",
+      "viewOrgWide": "ಸಂಸ್ಥೆಯಾದ್ಯಂತ ಬಳಕೆಯನ್ನು ನೋಡಿ"
     }
   },
   "integrations": {

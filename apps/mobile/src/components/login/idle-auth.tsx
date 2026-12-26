@@ -540,13 +540,14 @@ export function IdleAuth({
           </View>
           <Button
             // A secondary disclosure that opens the browser sign-in options.
-            // The bordered Focus surface and direction-aware chevron give it
-            // a tappable affordance without an underline that clips RTL
-            // diacritics, while its secondary ink keeps it quieter than the
-            // primary Continue action. Button's default size carries the 44px
+            // The transparent bordered surface and direction-aware chevron
+            // give it a tappable affordance without an underline that clips
+            // RTL diacritics, while its secondary ink keeps it quieter than
+            // the primary Continue action and distinct from the receded
+            // bg-muted Continue fill. Button's default size carries the 44px
             // minimum touch target.
             variant="ghost"
-            className="border border-border bg-secondary active:opacity-80 dark:bg-transparent"
+            className="border border-border bg-transparent active:opacity-80"
             disabled={authBusy}
             onPress={() => {
               void startBrowserAuth();

@@ -203,6 +203,11 @@ function Inner(props: InnerProps) {
     }
   };
 
+  const handleStartEdit = () => {
+    setEditedName(name);
+    setIsEditing(true);
+  };
+
   const handleCancel = () => {
     setEditedName(name);
     setIsEditing(false);
@@ -242,6 +247,12 @@ function Inner(props: InnerProps) {
       console.error('Failed to update company domain:', error);
       setEditedDomain(info.company_domain ?? '');
     }
+  };
+
+  const handleStartDomainEdit = () => {
+    setEditedDomain(info.company_domain ?? '');
+    setDomainError(null);
+    setIsEditingDomain(true);
   };
 
   const handleDomainCancel = () => {
@@ -374,7 +385,7 @@ function Inner(props: InnerProps) {
               <p className="text-lg font-semibold">{name}</p>
               {canManageBilling && (
                 <button
-                  onClick={() => setIsEditing(true)}
+                  onClick={handleStartEdit}
                   className="hover:bg-muted inline-flex cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none"
                   title="Edit organization name"
                 >
@@ -431,7 +442,7 @@ function Inner(props: InnerProps) {
               </p>
               {canManageBilling && (
                 <button
-                  onClick={() => setIsEditingDomain(true)}
+                  onClick={handleStartDomainEdit}
                   className="hover:bg-muted inline-flex cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none"
                   title="Edit company domain"
                 >

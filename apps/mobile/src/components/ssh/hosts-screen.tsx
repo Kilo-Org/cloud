@@ -5,6 +5,10 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { toast } from 'sonner-native';
 
+import {
+  namedSessionTitle,
+  useUserSessionTitlesRevision,
+} from '@/components/agents/session-detail-rename-state';
 import { DetailScreenScrollView } from '@/components/detail-screen';
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { ScreenHeader } from '@/components/screen-header';
@@ -43,6 +47,9 @@ export function SshHostsScreen() {
   const { t } = useTranslation();
   const router = useRouter();
   const { confirm, dialog } = useConfirmDialog();
+  // The row, its spoken label and the terminal route all derive from one
+  // canonical title, and repaint when the user-title store changes.
+  useUserSessionTitlesRevision();
   const hosts = useSshHosts();
   const activeSessions = useActiveSessions();
   const { remove } = useSshHostMutations();
@@ -151,7 +158,7 @@ export function SshHostsScreen() {
   );
 
   const sandboxRows = sandboxes.map(({ session, cloudAgentSessionId }) => {
-    const title = session.title.length > 0 ? session.title : session.id;
+    const title = namedSessionTitle(session.title, session.id) ?? t('ssh.sandboxes.unnamed');
     return (
       <SandboxListRow
         key={session.id}

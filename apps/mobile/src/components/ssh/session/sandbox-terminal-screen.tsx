@@ -5,6 +5,10 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 
+import {
+  namedSessionTitle,
+  useUserSessionTitlesRevision,
+} from '@/components/agents/session-detail-rename-state';
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { ScreenHeader } from '@/components/screen-header';
 import { SnippetsSheet } from '@/components/ssh/snippets/snippets-sheet';
@@ -17,6 +21,8 @@ import { Button } from '@/components/ui/button';
 import { DirectionalArrowLeft } from '@/components/ui/directional-icons';
 import { RefreshCw, Terminal, WifiOff } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
+import { CLOUD_AGENT_CONNECTION_ID } from '@/lib/active-sessions-live';
+import { useActiveSessions } from '@/lib/active-sessions-query';
 import { openExternalUrl } from '@/lib/external-link';
 import { useTerminalFontSize } from '@/lib/hooks/use-terminal-font-size';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -46,11 +52,31 @@ export function SandboxTerminalScreen({
   sessionTitle,
 }: SandboxTerminalScreenProps) {
   const { t } = useTranslation();
+  useUserSessionTitlesRevision();
   const router = useRouter();
   const stackSafeRouter = useStackSafeReplace();
   const colors = useThemeColors();
   const { fontSize, setFontSize } = useTerminalFontSize();
-  const { sourceId, state, retry } = useSandboxTerminal({ cloudAgentSessionId, organizationId });
+  // Match the cache the SSH hosts screen reads from: it queries with the route
+  // organization scope, so the live row for this cloud session is found here.
+  const activeSessions = useActiveSessions({ organizationId });
+  const liveSession = activeSessions.data?.sessions.find(
+    session =>
+      session.connectionId === CLOUD_AGENT_CONNECTION_ID &&
+      session.cloudAgentSessionId === cloudAgentSessionId
+  );
+  // A live row is authoritative for both scope and name. The route props stay
+  // accepted as fallbacks for deep links and sessions that have ended.
+  const effectiveOrganizationId = liveSession
+    ? (liveSession.organizationId ?? undefined)
+    : organizationId;
+  const title = liveSession
+    ? (namedSessionTitle(liveSession.title, liveSession.id) ?? t('ssh.sandboxes.unnamed'))
+    : (sessionTitle ?? t('ssh.sandboxes.unnamed'));
+  const { sourceId, state, retry } = useSandboxTerminal({
+    cloudAgentSessionId,
+    organizationId: effectiveOrganizationId,
+  });
   const terminalRef = useRef<TerminalViewHandle>(null);
   const [shellTitle, setShellTitle] = useState<string | null>(null);
   const [snippetsOpen, setSnippetsOpen] = useState(false);
@@ -94,7 +120,7 @@ export function SandboxTerminalScreen({
   return (
     <View className="flex-1 bg-background">
       <ScreenHeader
-        title={sessionTitle ?? t('ssh.sandbox.title')}
+        title={title}
         subtitle={shellTitle ?? t('ssh.sandbox.subtitle')}
         backFallback={SSH_HOSTS_ROUTE}
       />

@@ -4,6 +4,8 @@ import { CLOUD_AGENT_CONNECTION_ID } from '@kilocode/app-shared/cloud-agent';
 import { createElement, Fragment, type ReactNode } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 
+import { rememberUserSessionTitle } from '@/components/agents/session-detail-rename-state';
+import { __resetUserSessionTitlesForTests } from '@/components/agents/session-user-titles';
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 
 import { SshHostsScreen } from './hosts-screen';
@@ -112,9 +114,12 @@ vi.mock('react-native', () => ({
 }));
 vi.mock('expo-router', () => ({ useRouter: () => state.router }));
 vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({
-    t: (key: string, options?: { label?: string }) =>
-      options?.label === undefined ? key : `${key}:${options.label}`,
+    t: (key: string, options?: { label?: string; title?: string }) => {
+      const value = options?.label ?? options?.title;
+      return value === undefined ? key : `${key}:${value}`;
+    },
   }),
 }));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
@@ -179,6 +184,7 @@ afterEach(() => {
     mounted?.unmount();
   });
   mounted = null;
+  __resetUserSessionTitlesForTests();
   state.hosts = {
     data: [],
     isPending: false,
@@ -334,6 +340,48 @@ it('keeps loading, storage error and fully empty states outside the list', () =>
   expect(empty.props.title).toBe('ssh.hosts.emptyTitle');
   const emptyAction = empty.props.action as { props: { children: unknown[] } };
   expect(emptyAction.props.children).toHaveLength(2);
+});
+
+it('derives the sandbox row label and route title from namedSessionTitle', () => {
+  const placeholder = 'New session - 2026-09-22T02:05:22.778Z';
+  state.activeSessions = {
+    data: {
+      sessions: [{ ...sandbox('s1', placeholder), organizationId: 'org-1' }],
+    },
+  };
+  const renderer = renderScreen();
+
+  let row = renderer.root.findByType('SandboxListRow');
+  expect(row.props.accessibilityLabel).toBe('ssh.sandboxes.open:ssh.sandboxes.unnamed');
+  act(() => {
+    (row.props.onPress as () => void)();
+  });
+  expect(state.router.push).toHaveBeenLastCalledWith({
+    pathname: '/(app)/ssh/sandbox/[session-id]',
+    params: {
+      'session-id': 'cloud-s1',
+      title: 'ssh.sandboxes.unnamed',
+      organizationId: 'org-1',
+    },
+  });
+
+  state.activeSessions = {
+    data: { sessions: [{ ...sandbox('s1', 'Live name'), organizationId: 'org-1' }] },
+  };
+  act(() => {
+    renderer.update(<SshHostsScreen />);
+  });
+  row = renderer.root.findByType('SandboxListRow');
+  expect(row.props.accessibilityLabel).toBe('ssh.sandboxes.open:Live name');
+
+  state.activeSessions = {
+    data: { sessions: [{ ...sandbox('s1', placeholder), organizationId: 'org-1' }] },
+  };
+  act(() => {
+    rememberUserSessionTitle('s1', placeholder);
+  });
+  row = renderer.root.findByType('SandboxListRow');
+  expect(row.props.accessibilityLabel).toBe(`ssh.sandboxes.open:${placeholder}`);
 });
 
 it('keeps live sandboxes with the empty state and mounts the list only once hosts exist', () => {

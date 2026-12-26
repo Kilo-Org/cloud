@@ -13,7 +13,7 @@ import { type ProviderReviewEvent } from '@kilocode/app-shared/provider-review';
  * Canonical metadata for every review event the submit sheet offers: the
  * GitHub `ReviewEvent` value, the provider submit event, and its label key.
  */
-export type ReviewEventOption = {
+type ReviewEventOption = {
   readonly event: ReviewEvent;
   readonly providerEvent: ProviderReviewEvent;
   readonly labelKey: string;
@@ -40,8 +40,9 @@ const REVIEW_EVENT_OPTIONS_BY_EVENT = {
 const DEFAULT_REVIEW_EVENT_ORDER = ['COMMENT', 'REQUEST_CHANGES', 'APPROVE'] as const;
 
 /** The fixed chip row when the caller supplies no provider capability list. */
-export const DEFAULT_REVIEW_EVENT_OPTIONS: readonly ReviewEventOption[] =
-  DEFAULT_REVIEW_EVENT_ORDER.map(event => REVIEW_EVENT_OPTIONS_BY_EVENT[event]);
+const DEFAULT_REVIEW_EVENT_OPTIONS: readonly ReviewEventOption[] = DEFAULT_REVIEW_EVENT_ORDER.map(
+  event => REVIEW_EVENT_OPTIONS_BY_EVENT[event]
+);
 
 /** The options to render, preserving a supplied provider list's order. */
 export function selectReviewEventOptions(

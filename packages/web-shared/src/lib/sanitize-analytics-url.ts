@@ -1,3 +1,5 @@
+import { redactSharePaths } from '@kilocode/app-shared/universal-links';
+
 export const SENSITIVE_QUERY_PARAMS = new Set([
   'actoremail',
   'callbackurl',
@@ -38,10 +40,10 @@ function routeName(name: string): string {
   }).join('');
 }
 
-const SHARE_PATH_SEGMENT = new RegExp(
-  `(^|${CAPABILITY_SLASH})(?:(${routeName('s')})|(${routeName('share')}))(${CAPABILITY_SLASH})${CAPABILITY_SEGMENT}`,
-  'g'
-);
+const SHARE_PATH_PLACEHOLDERS = {
+  shareToken: ':share_token',
+  shareId: ':share_id',
+} as const;
 // The legacy device-auth poll path carries the user code, which returns the
 // device token once a person approves it.
 const DEVICE_AUTH_CODE_SEGMENT = new RegExp(
@@ -84,20 +86,7 @@ function isSensitivePath(path: string): boolean {
 }
 
 function redactCapabilityPaths(value: string): string {
-  return value
-    .replace(
-      SHARE_PATH_SEGMENT,
-      (
-        _match,
-        prefix: string,
-        current: string | undefined,
-        legacy: string | undefined,
-        slash: string
-      ) =>
-        current === undefined
-          ? `${prefix}${legacy}${slash}:share_id`
-          : `${prefix}${current}${slash}:share_token`
-    )
+  return redactSharePaths(value, SHARE_PATH_PLACEHOLDERS)
     .replace(DEVICE_AUTH_CODE_SEGMENT, '$1:code')
     .replace(INVITE_TOKEN_SEGMENT, '$1:token');
 }

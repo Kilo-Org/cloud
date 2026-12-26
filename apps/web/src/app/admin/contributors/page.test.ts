@@ -75,6 +75,8 @@ const mockQueryKeys: Array<unknown[] | undefined> = [];
 const mockSearchKiloUserCalls: Array<{ query?: string }> = [];
 const mockSearchKiloUserQueryStates: Array<{ enabled?: boolean; query?: string }> = [];
 const mockInvalidateQueries = jest.fn();
+const mockMutateCalls: unknown[] = [];
+const mockMutateAsyncCalls: unknown[] = [];
 
 jest.mock('sonner', () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock('@tanstack/react-query', () => ({
@@ -93,8 +95,14 @@ jest.mock('@tanstack/react-query', () => ({
   },
   useMutation: (options: { onSuccess?: (value?: unknown) => void }) => ({
     isPending: false,
-    mutate: (value?: unknown) => options?.onSuccess?.(value),
-    mutateAsync: async (value?: unknown) => options?.onSuccess?.(value),
+    mutate: (value?: unknown) => {
+      mockMutateCalls.push(value);
+      options?.onSuccess?.(value);
+    },
+    mutateAsync: async (value?: unknown) => {
+      mockMutateAsyncCalls.push(value);
+      options?.onSuccess?.(value);
+    },
   }),
   useQueryClient: () => ({ invalidateQueries: mockInvalidateQueries }),
 }));
@@ -207,6 +215,8 @@ describe('ContributorChampionsAdminPage credit grants', () => {
     mockSearchKiloUserCalls.length = 0;
     mockSearchKiloUserQueryStates.length = 0;
     mockInvalidateQueries.mockClear();
+    mockMutateCalls.length = 0;
+    mockMutateAsyncCalls.length = 0;
     const requireFromNext = createRequire(require.resolve('next/package.json'));
     const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
       '<!doctype html><html><body><div id="root"></div></body></html>'
@@ -395,6 +405,8 @@ describe('ContributorChampionsAdminPage credit grants', () => {
     expect(mockInvalidateQueries).toHaveBeenCalledWith({
       queryKey: ['contributor-leaderboard'],
     });
+    expect(mockMutateCalls).toHaveLength(1);
+    expect(mockMutateAsyncCalls).toHaveLength(0);
   });
 
   it('keeps the read-only views and selected-tier control available to a plain admin', () => {

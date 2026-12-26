@@ -1,6 +1,7 @@
 import 'server-only';
-import { and, asc, eq, ilike, isNull, ne, notLike, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, ilike, ne, notLike, or, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
+import { unblockedAccountSql } from '@kilocode/db';
 import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
@@ -39,7 +40,7 @@ export type OrganizationMemberMatch = {
 export type OrganizationMemberLookup = { query: string } | { email: string } | { memberId: string };
 
 /** Not blocked in either column, matching `isBlockedAccount`. */
-const isUnblocked = and(isNull(kilocode_users.blocked_at), isNull(kilocode_users.blocked_reason));
+const isUnblocked = unblockedAccountSql();
 
 const isActivePerson = and(eq(kilocode_users.is_bot, false), isUnblocked);
 

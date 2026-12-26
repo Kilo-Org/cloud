@@ -112,4 +112,5 @@ export {
   pushRegistrationVersionMatchesSql,
   pushRegistrationVersionSql,
 } from './push-registration-version';
+export { unblockedAccountSql, type AccountBlockRelation } from './account-blocked';
 export { and, eq, inArray, like, lt, ne, or, sql } from 'drizzle-orm';

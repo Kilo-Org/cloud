@@ -1,10 +1,8 @@
-import { useCallback, useRef } from 'react';
+import { useCallback } from 'react';
 import { useFocusEffect, useRouter } from 'expo-router';
 
-import {
-  type AgentSessionNavGuardState,
-  pushAgentSessionOnce,
-} from '@/components/agents/agent-session-nav-guard';
+import { pushAgentSessionOnce } from '@/components/agents/agent-session-nav-guard';
+import { useAgentSessionNavGuardState } from '@/components/agents/agent-session-nav-guard-context';
 
 /**
  * Single-push navigation to a session's agent-chat route. Every session row
@@ -21,18 +19,18 @@ export function useAgentSessionNavigator(): (
   title?: string
 ) => void {
   const router = useRouter();
-  const guardRef = useRef<AgentSessionNavGuardState>({ lastPushAt: 0 });
+  const guardState = useAgentSessionNavGuardState();
 
   useFocusEffect(
     useCallback(() => {
-      guardRef.current.lastPushAt = 0;
-    }, [])
+      guardState.lastPushAt = 0;
+    }, [guardState])
   );
 
   return useCallback(
     (sessionId: string, organizationId?: string | null, title?: string) => {
       pushAgentSessionOnce({
-        state: guardRef.current,
+        state: guardState,
         router,
         now: Date.now(),
         sessionId,
@@ -40,6 +38,6 @@ export function useAgentSessionNavigator(): (
         title,
       });
     },
-    [router]
+    [router, guardState]
   );
 }

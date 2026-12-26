@@ -151,6 +151,17 @@ async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<voi
   }
 }
 
+/** A descendant that records its PID, waits for a gate file, then touches a marker. */
+function writeGatedMarkerScript(): string {
+  const script = path.join(workspace, 'gated-marker.sh');
+  fsSync.writeFileSync(
+    script,
+    ['echo $$ > "$1"', 'while [ ! -f "$2" ]; do sleep 0.02; done', 'touch "$3"', ''].join('\n'),
+    { mode: 0o755 }
+  );
+  return script;
+}
+
 describe('workload environment', () => {
   it('strips platform, git credential and git config names', () => {
     const env = workloadEnvironment(
@@ -321,22 +332,51 @@ describe('processes', () => {
 
   it('stops background descendants that close their output pipes', async () => {
     const test = harness();
-    expect(
-      start(test, ['sh', '-c', '(sleep 0.6; touch background) </dev/null >/dev/null 2>&1 &']).ok
-    ).toBe(true);
-    await waitFor(() => test.exits.length === 1);
+    const script = writeGatedMarkerScript();
+    const pidFile = path.join(workspace, 'background-pid');
+    const gate = path.join(workspace, 'background-gate');
+    const marker = path.join(workspace, 'background');
+    let descendant: number | undefined;
     try {
-      await new Promise(resolve => setTimeout(resolve, 800));
-      expect(fsSync.existsSync(path.join(workspace, 'background'))).toBe(false);
+      expect(
+        start(test, [
+          'sh',
+          '-c',
+          'sh "$1" "$2" "$3" "$4" </dev/null >/dev/null 2>&1 & while [ ! -s "$2" ]; do sleep 0.01; done; exit 0',
+          'sh',
+          script,
+          pidFile,
+          gate,
+          marker,
+        ]).ok
+      ).toBe(true);
+      await waitFor(() => test.exits.length === 1);
+      const pid = Number(fsSync.readFileSync(pidFile, 'utf8').trim());
+      descendant = pid;
+      expect(pid).toBeGreaterThan(1);
+      await waitFor(() => !processLive(pid), 10_000);
+      fsSync.writeFileSync(gate, '');
+      await Bun.sleep(100);
+      expect(fsSync.existsSync(marker)).toBe(false);
     } finally {
+      if (descendant !== undefined && processLive(descendant)) {
+        try {
+          process.kill(descendant, 'SIGKILL');
+        } catch {
+          // Already gone.
+        }
+      }
       await test.exec.abortAll();
     }
-  });
+  }, 15_000);
 
   it.skipIf(process.platform !== 'linux')(
     'terminates a new-session descendant on root exit without signaling the root group',
     async () => {
       const test = harness();
+      const script = writeGatedMarkerScript();
+      const pidFile = path.join(workspace, 'escaped-pid');
+      const gate = path.join(workspace, 'escaped-gate');
       const marker = path.join(workspace, 'escaped');
       const negativeKills: number[] = [];
       const realKill = process.kill.bind(process);
@@ -344,21 +384,37 @@ describe('processes', () => {
         if (typeof pid === 'number' && pid < 0) negativeKills.push(pid);
         return realKill(pid, signal);
       });
+      let descendant: number | undefined;
       try {
         expect(
           start(test, [
             'sh',
             '-c',
-            'setsid sh -c \'sleep 0.6; touch "$1"\' sh "$1" </dev/null >/dev/null 2>&1 & exit 0',
+            'setsid sh "$1" "$2" "$3" "$4" </dev/null >/dev/null 2>&1 & while [ ! -s "$2" ]; do sleep 0.01; done; exit 0',
             'sh',
+            script,
+            pidFile,
+            gate,
             marker,
           ]).ok
         ).toBe(true);
         await waitFor(() => test.exits.length === 1);
-        await Bun.sleep(800);
+        const pid = Number(fsSync.readFileSync(pidFile, 'utf8').trim());
+        descendant = pid;
+        expect(pid).toBeGreaterThan(1);
+        await waitFor(() => !processLive(pid), 10_000);
+        fsSync.writeFileSync(gate, '');
+        await Bun.sleep(100);
         expect(fsSync.existsSync(marker)).toBe(false);
         expect(negativeKills).toEqual([]);
       } finally {
+        if (descendant !== undefined && processLive(descendant)) {
+          try {
+            process.kill(descendant, 'SIGKILL');
+          } catch {
+            // Already gone.
+          }
+        }
         killSpy.mockRestore();
         await test.exec.abortAll();
       }
@@ -434,21 +490,40 @@ describe('processes', () => {
     'terminates a descendant that cleared its token in the root group on root exit',
     async () => {
       const test = harness();
+      const script = writeGatedMarkerScript();
+      const pidFile = path.join(workspace, 'cleared-pid');
+      const gate = path.join(workspace, 'cleared-gate');
       const marker = path.join(workspace, 'cleared');
+      let descendant: number | undefined;
       try {
         expect(
           start(test, [
             'sh',
             '-c',
-            'env -i PATH=/usr/bin:/bin sh -c \'sleep 0.6; touch "$1"\' sh "$1" </dev/null >/dev/null 2>&1 & exit 0',
+            'env -i PATH=/usr/bin:/bin sh "$1" "$2" "$3" "$4" </dev/null >/dev/null 2>&1 & while [ ! -s "$2" ]; do sleep 0.01; done; exit 0',
             'sh',
+            script,
+            pidFile,
+            gate,
             marker,
           ]).ok
         ).toBe(true);
         await waitFor(() => test.exits.length === 1);
-        await Bun.sleep(800);
+        const pid = Number(fsSync.readFileSync(pidFile, 'utf8').trim());
+        descendant = pid;
+        expect(pid).toBeGreaterThan(1);
+        await waitFor(() => !processLive(pid), 10_000);
+        fsSync.writeFileSync(gate, '');
+        await Bun.sleep(100);
         expect(fsSync.existsSync(marker)).toBe(false);
       } finally {
+        if (descendant !== undefined && processLive(descendant)) {
+          try {
+            process.kill(descendant, 'SIGKILL');
+          } catch {
+            // Already gone.
+          }
+        }
         await test.exec.abortAll();
       }
     },
@@ -465,10 +540,17 @@ describe('processes', () => {
         stderr: 'ignore',
       });
       try {
-        const identity = processIdentity(
-          outsider.pid,
-          fsSync.readFileSync(`/proc/${outsider.pid}/stat`, 'utf8')
-        );
+        const readIdentity = () =>
+          processIdentity(outsider.pid, fsSync.readFileSync(`/proc/${outsider.pid}/stat`, 'utf8'));
+        let identity = readIdentity();
+        for (
+          let attempt = 0;
+          attempt < 500 && (identity.group !== outsider.pid || identity.session !== outsider.pid);
+          attempt += 1
+        ) {
+          await Bun.sleep(10);
+          identity = readIdentity();
+        }
         expect(identity.group).toBe(outsider.pid);
         expect(identity.session).toBe(outsider.pid);
         const scan = {
@@ -580,6 +662,9 @@ describe('processes', () => {
     'uses a fresh fallback scan before concluding descendants are gone',
     async () => {
       const test = harness();
+      const script = writeGatedMarkerScript();
+      const pidFile = path.join(workspace, 'stale-pid');
+      const gate = path.join(workspace, 'stale-gate');
       const marker = path.join(workspace, 'stale-marker');
       const go = path.join(workspace, 'go');
       let descendant: number | undefined;
@@ -592,15 +677,26 @@ describe('processes', () => {
           start(test, [
             'sh',
             '-c',
-            'env -i PATH=/usr/bin:/bin sh -c \'sleep 0.6; touch "$1"\' sh "$1" </dev/null >/dev/null 2>&1 & echo "$!"; while [ ! -f "$2" ]; do sleep 0.02; done; exit 0',
+            'env -i PATH=/usr/bin:/bin sh "$1" "$2" "$3" "$4" </dev/null >/dev/null 2>&1 & while [ ! -s "$2" ]; do sleep 0.01; done; while [ ! -f "$5" ]; do sleep 0.02; done; exit 0',
             'sh',
+            script,
+            pidFile,
+            gate,
             marker,
             go,
           ]).ok
         ).toBe(true);
-        await waitFor(() => /^\d+\n/.test(test.text()));
-        descendant = Number(test.text().trim().split('\n')[0]);
-        expect(processLive(descendant)).toBe(true);
+        await waitFor(() => {
+          try {
+            return fsSync.readFileSync(pidFile, 'utf8').trim() !== '';
+          } catch {
+            return false;
+          }
+        });
+        const pid = Number(fsSync.readFileSync(pidFile, 'utf8').trim());
+        descendant = pid;
+        expect(pid).toBeGreaterThan(1);
+        expect(processLive(pid)).toBe(true);
         const token = access.processes.get('p1')?.execToken;
         expect(typeof token).toBe('string');
         access.fallbackSnapshot = {
@@ -613,7 +709,9 @@ describe('processes', () => {
         };
         fsSync.writeFileSync(go, '');
         await waitFor(() => test.exits.length === 1);
-        await Bun.sleep(800);
+        await waitFor(() => !processLive(pid), 10_000);
+        fsSync.writeFileSync(gate, '');
+        await Bun.sleep(100);
         expect(fsSync.existsSync(marker)).toBe(false);
         expect(access.fallbackSnapshot).toBeNull();
       } finally {

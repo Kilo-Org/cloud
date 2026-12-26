@@ -74,8 +74,9 @@ import { PREVIEW_PORT_MAX, PREVIEW_PORT_MIN } from '@cloud-agent-shared/preview-
 import { previewTargetSchema, type PreviewTarget } from '@cloud-agent-shared/preview-target';
 import { SessionMessageCompletionSourceSchema } from '@cloud-agent-shared/session-message-state';
 import {
-  CloudAgentExecutionStatusSchema,
-  CloudAgentMessageResultStatusSchema,
+  CloudAgentExecutionStatusProjectionSchema,
+  CloudAgentMessageResultBaseOutputSchema,
+  CloudAgentSessionOutputSchema,
 } from '@kilocode/session-ingest-contracts';
 
 export {
@@ -653,29 +654,16 @@ export const baseGetMessageResultNextSchema = z.object({
 // Mirrors the Worker's public result contract without duplicating its strict
 // validation. Non-strict here keeps a rolling deploy's reads forward
 // compatible; the Worker remains the authority for the full shape.
-export const baseGetMessageResultNextOutputSchema = z.object({
+export const baseGetMessageResultNextOutputSchema = CloudAgentMessageResultBaseOutputSchema.extend({
   cloudAgentSessionId: controlPlaneSessionIdNextSchema,
   messageId: messageIdNextSchema,
-  status: CloudAgentMessageResultStatusSchema,
-  createdAt: z.number(),
-  queuedAt: z.number().optional(),
-  acceptedAt: z.number().optional(),
-  terminalAt: z.number().optional(),
   completionSource: SessionMessageCompletionSourceSchema.optional(),
   failure: CloudAgentSafeFailureSchema.extend({ retryable: z.boolean() }).optional(),
-  gateResult: z.enum(['pass', 'fail']).optional(),
-  branch: z.string().optional(),
   preparation: z
     .object({
       status: z.enum(['running', 'completed', 'failed']),
       failedStepLabel: z.string().optional(),
       reason: z.string().max(CLOUD_AGENT_SAFE_FAILURE_MESSAGE_MAX_LENGTH).optional(),
-    })
-    .optional(),
-  assistant: z
-    .object({
-      messageId: z.string(),
-      text: z.string().optional(),
     })
     .optional(),
 });
@@ -855,112 +843,22 @@ export const basePreviewOptionsNextOutputSchema = z.discriminatedUnion('enabled'
 ]);
 
 // Execution status schema for getSession response
-export const executionStatusNextSchema = z
-  .object({
-    id: z.string(),
-    status: CloudAgentExecutionStatusSchema,
-    startedAt: z.number(),
-    lastHeartbeat: z.number().nullable(),
-    processId: z.string().nullable(),
-    error: z.string().nullable(),
-    health: z.enum(['healthy', 'stale', 'unknown']),
-  })
-  .nullable();
+export const executionStatusNextSchema = CloudAgentExecutionStatusProjectionSchema;
 
 // Output schema for getSession (sanitized, no secrets)
-export const baseGetSessionNextOutputSchema = z.object({
-  // Session identifiers
-  sessionId: z.string(),
+export const baseGetSessionNextOutputSchema = CloudAgentSessionOutputSchema.extend({
   kiloSessionId: kiloSessionIdSchema.optional(),
-  userId: z.string(),
-  orgId: z.string().optional(),
-  sandboxId: z.string().optional(),
-  environmentId: z.string().uuid().optional(),
   title: cloudSessionMetadataSchema.shape.title,
   associatedPr: cloudSessionMetadataSchema.shape.associatedPr,
   totalCostMicrodollars: cloudSessionMetadataSchema.shape.totalCostMicrodollars,
   createdOnPlatform: cloudSessionMetadataSchema.shape.createdOnPlatform,
   profileId: cloudSessionMetadataSchema.shape.profileId,
 
-  // Worktree ownership (present only for worktree sessions)
-  worktreeId: z.string().nullable().optional(),
-  parentSessionId: z.string().nullable().optional(),
-  cloudAgentSessionScopeId: z.string().nullable().optional(),
-  parentCloudAgentSessionId: z.string().optional(),
-
-  // Repository info (no tokens)
-  githubRepo: z.string().optional(),
-  gitUrl: z.string().optional(),
-  platform: z.enum(['github', 'gitlab', 'bitbucket']).optional(),
-  /** The GitHub connection this session's repository was prepared with. */
-  githubIntegrationId: z.string().optional(),
-  /** The Bitbucket workspace that owns this session's repository. */
-  bitbucketWorkspaceUuid: z.string().optional(),
-  /** The Bitbucket repository this session was prepared for. */
-  bitbucketRepositoryUuid: z.string().optional(),
-
-  // Execution params
-  prompt: z.string().optional(),
-  mode: z.string().optional(),
-  model: z.string().optional(),
-  variant: z.string().optional(),
-  autoCommit: z.boolean().optional(),
-  upstreamBranch: z.string().optional(),
-  branchName: z.string().optional(),
-
   /** Custom agents stored on this session, including agents excluded from the chat picker. */
   runtimeAgents: cloudRuntimeAgentsSchema,
 
-  // Execution status (grouped for cleaner API)
-  execution: executionStatusNextSchema,
-
-  // Setup authority facts read back from a session. Mirrors
-  // cloud-agent-next/router/schemas.ts.
-  environment: z
-    .object({ environmentId: z.string(), configurationRevision: z.number().int() })
-    .optional(),
-  latestPreparation: z
-    .object({
-      status: z.enum(['running', 'completed', 'failed']),
-      startedAt: z.number(),
-      completedAt: z.number().optional(),
-      setupDurationMs: z.number().int().nonnegative().optional(),
-      safeError: z.string().optional(),
-    })
-    .optional(),
-  egress: z
-    .object({
-      mode: z.enum(['unrestricted', 'allowlist']),
-      allowlist: z.array(z.string()).optional(),
-      audit: z.boolean(),
-    })
-    .optional(),
-
-  // Lifecycle timestamps
-  preparedAt: z.number().optional(),
-  initiatedAt: z.number().optional(),
-
-  // Route readiness for terminal ownership. Mirrors cloud-agent-next/router/schemas.ts.
-  routeReady: z.boolean().optional(),
-
-  // Session Sync refused hosted storage for this chat, so its history cannot be saved.
-  // Mirrors cloud-agent-next/router/schemas.ts.
-  hostedStorageLimit: z.boolean().optional(),
-
-  // Callback configuration is intentionally NOT exposed: the stored target
-  // may carry service-to-service auth headers (e.g. X-Internal-Secret used
-  // by Worker callback ingresses), and `getSession` is reachable by the
-  // session's owning user. Mirrors cloud-agent-next/router/schemas.ts.
-
   // Initial message ID for correlation
   initialMessageId: messageIdNextSchema.optional(),
-
-  // Versioning
-  timestamp: z.number(),
-  version: z.number(),
-
-  /** Durability watermark: newest persisted event ID from the session event log. */
-  latestEventId: z.number().int().positive().nullable().optional(),
 
   // `updateCursor` from the Worker's event log is deliberately NOT projected:
   // no web consumer reads it, and it is an internal log offset.

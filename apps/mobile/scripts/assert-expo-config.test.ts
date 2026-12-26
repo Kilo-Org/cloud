@@ -29,6 +29,14 @@ type AppExtension = { targetName: string; entitlements: Record<string, unknown> 
 type MutableFixture = {
   scheme: string | string[];
   ios: { entitlements: Record<string, unknown>; infoPlist: Record<string, unknown> };
+  android: {
+    intentFilters?: Array<{
+      action?: string;
+      autoVerify?: boolean;
+      category?: string[];
+      data?: Array<{ scheme?: string; host?: string; pathPattern?: string }>;
+    }>;
+  };
   extra: {
     [key: string]: unknown;
     eas: { build: { experimental: { ios: { appExtensions: AppExtension[] } } } };
@@ -139,6 +147,38 @@ describe('assert-expo-config', () => {
   it('allows the File Provider testing-mode extension entitlement under development', () => {
     const { status } = run(['--config', withExtensionTestingMode(), '--profile', 'development']);
     expect(status).toBe(0);
+  });
+
+  it('fails when an Android App Link host drifts from the canonical host', () => {
+    const path = writeVariant(config => {
+      const data = config.android.intentFilters?.[0]?.data?.[0];
+      if (data === undefined) throw new Error('the fixture must carry an Android App Link');
+      data.host = 'drifted.kilo.example';
+    });
+    const { status, output } = run(['--config', path]);
+    expect(status).toBe(1);
+    expect(output).toContain('android.intentFilters');
+  });
+
+  it('fails when Android intentFilters is unverified or missing required categories', () => {
+    const unverified = writeVariant(config => {
+      const filter = config.android.intentFilters?.[0];
+      if (filter === undefined) throw new Error('the fixture must carry an Android App Link');
+      filter.autoVerify = false;
+    });
+    const missingCategory = writeVariant(config => {
+      const filter = config.android.intentFilters?.[0];
+      if (filter === undefined) throw new Error('the fixture must carry an Android App Link');
+      filter.category = ['BROWSABLE'];
+    });
+    const missing = writeVariant(config => {
+      delete config.android.intentFilters;
+    });
+    for (const path of [unverified, missingCategory, missing]) {
+      const { status, output } = run(['--config', path]);
+      expect(status).toBe(1);
+      expect(output).toContain('android.intentFilters');
+    }
   });
 
   it('fails when ITSAppUsesNonExemptEncryption is false', () => {

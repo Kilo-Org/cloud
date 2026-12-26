@@ -36,6 +36,8 @@ vi.mock('./newest-session', () => ({
   newestSessionTitle: () => 'Session title',
 }));
 
+const signOutState = await import('@/lib/auth/sign-out-state');
+
 const { publishTrayOnce } = await import('./tray-refresh');
 const askBinding = await import('./ask-binding');
 const { writeSignedOutSnapshotAndEnd } = await import('./cleanup');
@@ -308,6 +310,19 @@ describe('publishTrayOnce', () => {
     terminal.resolve(undefined);
     await run;
     expect(settled).toBe(true);
+  });
+
+  it('leaves no sign-out listener behind after a run, failed or not', async () => {
+    const before = signOutState._signOutActiveListenerCountForTests();
+    queryActiveSessions.mockRejectedValueOnce(new Error('offline'));
+    await expect(publishTrayOnce(CTX)).rejects.toThrow('offline');
+    expect(signOutState._signOutActiveListenerCountForTests()).toBe(before);
+
+    queryActiveSessions.mockResolvedValue({ sessions: [CLOUD_PERMISSION_ROW] });
+    const { sink } = makeRecordingSink();
+    register(sink);
+    await publishTrayOnce(CTX);
+    expect(signOutState._signOutActiveListenerCountForTests()).toBe(before);
   });
 
   it('rejects on a native failure and leaves no ask-bound listener behind', async () => {

@@ -522,8 +522,10 @@ export async function refreshGlanceableSnapshot(
         // Skip the answered session's row so a stale status sync does not
         // re-surface Approve while leaving other waiting sessions eligible.
         skipWaitingAskSessionId: input.askEnded ? input.answeredKiloSessionId : undefined,
-        // One-shot refresh publisher: redraws explicitly after binding settles.
+        // One-shot refresh publisher: redraws explicitly after binding settles,
+        // and its own subscriptions must not outlive the run.
         redrawOnAskBound: false,
+        replayOnSignOutCleared: false,
       });
   // Armed once before the loop so a fresh headless process waits once for KV hydration.
   const hydrationSettled = whenGlanceableAckHydrationSettled();

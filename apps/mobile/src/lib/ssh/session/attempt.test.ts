@@ -259,6 +259,36 @@ it.each(['close', 'failure'] as const)(
   }
 );
 
+it('projects an edited host label and target as soon as a reconnect reloads it', async () => {
+  const editedHost: SshHost = {
+    ...state.host,
+    label: 'renamed',
+    hostname: 'renamed.test',
+    port: 2222,
+  };
+  state.getHost.mockReturnValue(editedHost);
+  entry.nativeSessionId = null;
+  entry.jumpSessionIds = [];
+  patchSession('app', {
+    phase: { kind: 'reconnecting', attempt: 1, reason: 'disconnected' },
+  });
+  state.app.currentState = 'background';
+  const reconnect = attempt(entry);
+  await vi.waitFor(() => {
+    expect(state.app.addEventListener).toHaveBeenCalledOnce();
+  });
+
+  expect(sessionById('app')?.hostId).toBe(editedHost.id);
+  expect(sessionById('app')?.label).toBe('renamed');
+  expect(sessionById('app')?.target).toBe('user@renamed.test:2222');
+
+  state.app.currentState = 'active';
+  state.app.addEventListener.mock.calls[0]?.[1]('active');
+  await reconnect;
+  expect(sessionById('app')?.label).toBe('renamed');
+  expect(sessionById('app')?.target).toBe('user@renamed.test:2222');
+});
+
 it('does not queue an auto-attach command when the stored tmux name contains control characters', async () => {
   const unsafeHost = { ...state.host, tmuxAttach: true, tmuxSessionName: 'work\u0003session' };
   state.getHost.mockReturnValue(unsafeHost);

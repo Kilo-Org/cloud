@@ -2239,7 +2239,7 @@ replace the pin. For a lasting rollback, also revert the responsible code or con
 `main`. This workflow does not roll back external state such as database or Durable Object
 migrations.
 
-**Calling it.** Cloud CI uses `scripts/ci/sts-deploy-token.sh mint` to wait up to 30 seconds for
+**Calling it.** Cloud CI uses `scripts/ci/sts-deploy-token.sh mint` to wait up to 90 seconds for
 Cloudflare to verify the new account token as active before exposing it to deploy steps.
 Verification never retries minting. If it times out, the token ID remains available to the revoke
 step. The job sends `{"script":"<worker>"}` with the Worker its `wrangler.jsonc` names (mapped

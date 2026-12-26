@@ -970,25 +970,6 @@ export const organizationMcpGuardrailsRouter = createTRPCRouter({
           : configForTarget(target, versionSpec);
         identityKey = identityKeyForAllowList(target);
         defaultName = defaultCustomName(target);
-        if (identityKey !== guardrail.identity_key) {
-          const [duplicate] = await db
-            .select({ id: organization_guardrails.id })
-            .from(organization_guardrails)
-            .where(
-              and(
-                eq(organization_guardrails.organization_id, input.organizationId),
-                eq(organization_guardrails.type, guardrail.type),
-                eq(organization_guardrails.identity_key, identityKey)
-              )
-            )
-            .limit(1);
-          if (duplicate) {
-            throw new TRPCError({
-              code: 'CONFLICT',
-              message: 'This MCP server is already allowed.',
-            });
-          }
-        }
       } else if (
         versionRequest.provided &&
         !resubmitsCurrentFloor(versionRequest, existingConfig)

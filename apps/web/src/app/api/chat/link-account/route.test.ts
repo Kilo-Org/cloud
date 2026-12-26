@@ -99,11 +99,17 @@ const authenticatedUser = {
   personal_account_disabled: false,
 };
 
-function verifiedToken(identity: PlatformIdentity = slackIdentity) {
+function verifiedToken(
+  identity: PlatformIdentity = slackIdentity,
+  installation: { id: string; organizationId: string | null } = {
+    id: 'integration-1',
+    organizationId: null,
+  }
+) {
   return {
     contextKey: 'context-key',
     identity,
-    installation: { id: 'integration-1', organizationId: null },
+    installation,
     thread: {
       _type: 'chat:Thread' as const,
       adapterName: 'slack',
@@ -260,6 +266,32 @@ describe('GET /api/chat/link-account', () => {
     expect(mockedLinkKiloUser).not.toHaveBeenCalled();
     expect(mockedConsumeLinkAccountContext).not.toHaveBeenCalled();
   });
+
+  test('rejects a token bound to a different Slack installation', async () => {
+    mockedVerifyLinkToken.mockResolvedValue(
+      verifiedToken(slackIdentity, { id: 'integration-2', organizationId: null })
+    );
+
+    const response = await GET(getRequest(`${LINK_PATH}?token=signed`) as never);
+
+    expect(response.status).toBe(400);
+    await expect(response.text()).resolves.toContain('Link Expired');
+    expect(mockedLinkKiloUser).not.toHaveBeenCalled();
+    expect(mockedAfter).not.toHaveBeenCalled();
+  });
+
+  test('rejects a token bound to a different Slack organization', async () => {
+    mockedVerifyLinkToken.mockResolvedValue(
+      verifiedToken(slackIdentity, { id: 'integration-1', organizationId: 'org-2' })
+    );
+
+    const response = await GET(getRequest(`${LINK_PATH}?token=signed`) as never);
+
+    expect(response.status).toBe(400);
+    await expect(response.text()).resolves.toContain('Link Expired');
+    expect(mockedLinkKiloUser).not.toHaveBeenCalled();
+    expect(mockedAfter).not.toHaveBeenCalled();
+  });
 });
 
 describe('POST /api/chat/link-account', () => {
@@ -412,5 +444,33 @@ describe('POST /api/chat/link-account', () => {
     expect(response.headers.get('location')).toContain('/users/sign_in');
     expect(mockedLinkKiloUser).not.toHaveBeenCalled();
     expect(mockedConsumeLinkAccountContext).not.toHaveBeenCalled();
+  });
+
+  test('does not consume a token bound to a different Slack installation', async () => {
+    mockedVerifyLinkToken.mockResolvedValue(
+      verifiedToken(slackIdentity, { id: 'integration-2', organizationId: null })
+    );
+
+    const response = await POST(postRequest({ secFetchSite: 'same-origin' }) as never);
+
+    expect(response.status).toBe(400);
+    await expect(response.text()).resolves.toContain('Link Expired');
+    expect(mockedConsumeLinkAccountContext).not.toHaveBeenCalled();
+    expect(mockedLinkKiloUser).not.toHaveBeenCalled();
+    expect(mockedAfter).not.toHaveBeenCalled();
+  });
+
+  test('does not consume a token bound to a different Slack organization', async () => {
+    mockedVerifyLinkToken.mockResolvedValue(
+      verifiedToken(slackIdentity, { id: 'integration-1', organizationId: 'org-2' })
+    );
+
+    const response = await POST(postRequest({ secFetchSite: 'same-origin' }) as never);
+
+    expect(response.status).toBe(400);
+    await expect(response.text()).resolves.toContain('Link Expired');
+    expect(mockedConsumeLinkAccountContext).not.toHaveBeenCalled();
+    expect(mockedLinkKiloUser).not.toHaveBeenCalled();
+    expect(mockedAfter).not.toHaveBeenCalled();
   });
 });

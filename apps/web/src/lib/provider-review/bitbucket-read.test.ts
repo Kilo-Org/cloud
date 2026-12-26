@@ -5,7 +5,6 @@ import { createSignedToken } from '@/lib/signed-token';
 import {
   getMergeRestrictions,
   getPullRequest,
-  getReviewStatus,
   getFileLines,
   invalidateTaskEvidenceCache,
   listChangedFiles,
@@ -2948,58 +2947,5 @@ describe('getMergeRestrictions', () => {
     expect(state.conflicts).toBe(true);
     expect(conflictRequests).toBe(0);
     expect(statusRequests).toBe(1);
-  });
-});
-
-describe('getReviewStatus', () => {
-  it('returns participants with approval state and REVIEWER role', async () => {
-    const status = await getReviewStatus(ORG_OWNER, 'acme', 'repo', 12);
-
-    expect(status.participants).toEqual([
-      {
-        login: 'bob',
-        avatarUrl: null,
-        approved: true,
-        reviewer: true,
-      },
-      {
-        login: 'alice',
-        avatarUrl: null,
-        approved: false,
-        reviewer: false,
-      },
-    ]);
-  });
-
-  it('carries the avatar link when the provider supplies one', async () => {
-    fetchMock.mockImplementation(async (url: string | URL) => {
-      const full = url.toString();
-      if (full.includes('token-service.example.com')) {
-        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
-      }
-      if (new URL(full).pathname.endsWith('/pullrequests/12')) {
-        return jsonResponse({
-          ...prDetail,
-          participants: [
-            {
-              user: {
-                uuid: '{reviewer-uuid}',
-                nickname: 'bob',
-                display_name: 'Bob',
-                links: { avatar: { href: 'https://bitbucket.org/account/bob/avatar/32' } },
-              },
-              role: 'REVIEWER',
-              approved: true,
-              state: 'approved',
-            },
-          ],
-        });
-      }
-      return jsonResponse({ pagelen: 50, values: [], next: null });
-    });
-
-    const status = await getReviewStatus(ORG_OWNER, 'acme', 'repo', 12);
-
-    expect(status.participants[0].avatarUrl).toBe('https://bitbucket.org/account/bob/avatar/32');
   });
 });

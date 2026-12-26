@@ -201,33 +201,25 @@ describe('adoptPushStartedActivity', () => {
   });
 
   it('issues the stored context reads together before any of them settles', async () => {
-    let resolveUserId: (value: string | null) => void = () => undefined;
-    let resolveOrganization: (value: string | null) => void = () => undefined;
-    let resolveGrant: (value: boolean | undefined) => void = () => undefined;
-    const userIdRead = new Promise<string | null>(resolve => {
-      resolveUserId = resolve;
-    });
-    const organizationRead = new Promise<string | null>(resolve => {
-      resolveOrganization = resolve;
-    });
-    const grantRead = new Promise<boolean | undefined>(resolve => {
-      resolveGrant = resolve;
-    });
+    const user = Promise.withResolvers<string | null>();
+    const organization = Promise.withResolvers<string | null>();
+    const grant = Promise.withResolvers<boolean | undefined>();
     mocks.getItemAsync.mockImplementation((key: string) =>
-      key === ACTIVE_USER_ID_KEY ? userIdRead : organizationRead
+      key === ACTIVE_USER_ID_KEY ? user.promise : organization.promise
     );
-    mocks.hasStoredMobileGrant.mockReturnValue(grantRead);
+    mocks.hasStoredMobileGrant.mockReturnValue(grant.promise);
 
     await restoreStoredSessionCards();
     const pendingScope = restoredScope();
 
     expect(mocks.getItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY);
     expect(mocks.getItemAsync).toHaveBeenCalledWith(ORGANIZATION_STORAGE_KEY);
-    expect(mocks.hasStoredMobileGrant).toHaveBeenCalledTimes(1);
-
-    resolveUserId('user-1');
-    resolveOrganization('org-9');
-    resolveGrant(true);
+    await vi.waitFor(() => {
+      expect(mocks.hasStoredMobileGrant).toHaveBeenCalledTimes(1);
+    });
+    user.resolve('user-1');
+    organization.resolve('org-9');
+    grant.resolve(true);
 
     expect(await pendingScope).toEqual(ACCOUNT_ORG);
   });

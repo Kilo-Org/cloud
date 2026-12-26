@@ -4,7 +4,6 @@ import {
   WIDGET_STORE_CLASS_MARKER,
   widgetSecureStore,
 } from '@/lib/auth/secure-store-gated';
-import { hasStoredMobileGrant } from '@/lib/auth/uts-session';
 import { organizationIdFromStoredSelection } from '@/lib/organization-selection-value';
 import { isProtectedDataAvailable } from '@/lib/protected-data';
 import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
@@ -112,7 +111,9 @@ export type SessionRestoreScope =
  * an item still on the old class answers `null` on a locked device, which would
  * otherwise derive a personal scope for an organization account.
  */
-export async function readSignedInScope(keychain: ScopeKeychain): Promise<SignedInScope> {
+export async function readSignedInScope(
+  keychain: ScopeKeychain = readStore()
+): Promise<SignedInScope> {
   // Both hint reads verify a `null` through the class marker. Share one lookup
   // within this call so two absent hints do not read the same marker twice.
   let classMarkerRead: Promise<string | null> | null = null;
@@ -193,7 +194,11 @@ export async function readStoredSessionRestoreScope(): Promise<SessionRestoreSco
     return { kind: 'unreadable' };
   }
   try {
-    const [scope, grant] = await Promise.all([readSignedInScope(keychain), hasStoredMobileGrant()]);
+    const [scope, grant] = await Promise.all([
+      readSignedInScope(keychain),
+      // Lazy: the grant store loads `expo-secure-store`, which widget suites must not import.
+      import('@/lib/auth/uts-session').then(({ hasStoredMobileGrant }) => hasStoredMobileGrant()),
+    ]);
     return classifySessionRestoreScope(scope, grant);
   } catch {
     return { kind: 'unreadable' };

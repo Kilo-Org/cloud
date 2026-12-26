@@ -259,6 +259,12 @@ import { uninstallGitHubOrganizationInstallation } from '@/lib/admin/github-inst
 const SyncResponseSchema = z.object({
   success: z.boolean(),
   message: z.string().optional(),
+  duration: z.string().optional(),
+  newModels: z.number().optional(),
+  updatedModels: z.number().optional(),
+  totalProcessed: z.number().optional(),
+  newModelIds: z.array(z.string()).optional(),
+  timestamp: z.string().optional(),
 });
 
 const AdminGitHubReposSchema = z.array(z.enum(ALL_REPO_IDS as [RepoId, ...RepoId[]]));

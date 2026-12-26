@@ -1432,6 +1432,31 @@ describe('admin.syncProviders manual sync', () => {
   });
 });
 
+describe('admin.modelStats.triggerSync', () => {
+  test('preserves summary fields returned by the sync endpoint', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const caller = await createSessionCallerForUser(admin.id);
+    const summary = {
+      success: true,
+      duration: '42ms',
+      newModels: 2,
+      updatedModels: 3,
+      totalProcessed: 5,
+      newModelIds: ['model-a', 'model-b'],
+      timestamp: '2026-01-01T00:00:00.000Z',
+    };
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue(Response.json(summary, { status: 200 }));
+
+    try {
+      await expect(caller.admin.modelStats.triggerSync()).resolves.toEqual(summary);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+});
+
 describe('admin.users.addNote', () => {
   test('returns the note author without credential or token columns', async () => {
     const appStoreAccountToken = crypto.randomUUID();

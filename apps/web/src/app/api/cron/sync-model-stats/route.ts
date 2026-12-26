@@ -47,7 +47,10 @@ export async function GET(request: NextRequest) {
 
     // Fetch all models from OpenRouter (raw, unfiltered data)
     const openRouterResponse = await getRawOpenRouterModels();
-    const enhancedOpenRouterResponse = await getEnhancedOpenRouterModels({ countryCode: null });
+    const enhancedOpenRouterResponse = await getEnhancedOpenRouterModels({
+      countryCode: null,
+      includeEnkrypt: false,
+    });
 
     const enhancedModelsMap = new Map(
       enhancedOpenRouterResponse.data.map(model => [model.id, model])

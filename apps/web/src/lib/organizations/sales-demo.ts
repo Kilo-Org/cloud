@@ -21,7 +21,6 @@ import { deleteUsageRows } from '@kilocode/db/microdollar-usage-v2';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 
 import {
-  defaultOrganizationOrderBy,
   demoOrganizationSettings,
   isSalesDemoOrganizationSettings,
   isSalesDemoSettings,
@@ -161,30 +160,6 @@ export async function findLiveSalesDemoOwnedBy(
   return row ?? null;
 }
 
-/**
- * Finds the first live sales demo org the given user is a member of.
- */
-export async function findLiveSalesDemoForUser(
-  userId: string,
-  txn?: DrizzleTransaction
-): Promise<Organization | null> {
-  const dbOrTx = txn ?? db;
-  const rows = await dbOrTx
-    .select({ org: organizations })
-    .from(organization_memberships)
-    .innerJoin(organizations, eq(organization_memberships.organization_id, organizations.id))
-    .where(
-      and(
-        eq(organization_memberships.kilo_user_id, userId),
-        isNull(organizations.deleted_at),
-        isSalesDemoSettings(sql`${organizations.settings}`)
-      )
-    )
-    .orderBy(...defaultOrganizationOrderBy())
-    .limit(1);
-  return rows[0]?.org ?? null;
-}
-
 export async function createSalesDemoOrganization(args: {
   targetUser: User;
   adminUser: User;
@@ -254,7 +229,7 @@ export async function restoreSalesDemoOrganization(args: {
   organizationId: string;
   actorUser: User;
   txn: DrizzleTransaction;
-}): Promise<string> {
+}): Promise<{ organizationId: string; organizationName: string }> {
   const { organizationId, actorUser, txn } = args;
 
   if (!actorUser) {
@@ -343,5 +318,5 @@ export async function restoreSalesDemoOrganization(args: {
     now,
   });
 
-  return organizationId;
+  return { organizationId: reloadedOrg.id, organizationName: reloadedOrg.name };
 }

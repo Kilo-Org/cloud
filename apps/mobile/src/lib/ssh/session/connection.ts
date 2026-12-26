@@ -1,7 +1,7 @@
 import { resetSessionForwards } from '../forwards-runtime';
 import { sshPackage } from '../native';
 import { type LiveSession } from './live';
-import { patchSession, sessionById } from './session-store';
+import { patchSession, refreshSession, sessionById } from './session-store';
 
 /** Lets go of the shell and the native connection an attempt had open. */
 export function releaseShell(entry: LiveSession): void {
@@ -20,7 +20,7 @@ export function releaseShell(entry: LiveSession): void {
   if (session !== null && (session.shellId !== null || session.pendingCommand !== null)) {
     patchSession(entry.id, { shellId: null, pendingCommand: null });
   }
-  patchSession(entry.id, { nativeSessionId: null });
+  refreshSession(entry.id);
   void resetSessionForwards(entry.id);
 }
 

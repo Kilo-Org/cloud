@@ -35,6 +35,8 @@ function answers(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.getItemAsync.mockReset();
+  mocks.hasStoredMobileGrant.mockReset();
   _setStoredContextReaderForTests(null);
   _setScopeStoreForTests(keychain);
   mocks.hasStoredMobileGrant.mockResolvedValue(false);
@@ -61,12 +63,12 @@ describe('readStoredContext', () => {
 
     await vi.waitFor(() => {
       expect(getItemAsync).toHaveBeenCalledTimes(2);
+      expect(mocks.hasStoredMobileGrant).toHaveBeenCalledTimes(1);
     });
     expect(getItemAsync.mock.calls.map(([key]) => key)).toEqual([
       ACTIVE_USER_ID_KEY,
       ORGANIZATION_STORAGE_KEY,
     ]);
-    expect(mocks.hasStoredMobileGrant).toHaveBeenCalledTimes(1);
 
     user.resolve('user-1');
     organization.resolve('org-1');
@@ -92,6 +94,13 @@ describe('readStoredContext', () => {
   it('keeps an unnamed but signed-in keychain as unavailable', async () => {
     answers();
     mocks.hasStoredMobileGrant.mockResolvedValue(true);
+
+    await expect(readStoredContext()).resolves.toBe('unavailable');
+  });
+
+  it('keeps an unnamed keychain as unavailable when the grant read is unknown', async () => {
+    answers();
+    mocks.hasStoredMobileGrant.mockResolvedValue(undefined);
 
     await expect(readStoredContext()).resolves.toBe('unavailable');
   });

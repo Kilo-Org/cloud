@@ -26,7 +26,6 @@ const state = vi.hoisted(() => ({
   stillOpen: vi.fn<() => boolean>(),
   signOutActive: false,
   canProceedWithSessionWork: vi.fn<() => boolean>(),
-  setPhase: vi.fn(),
   openingNativeSessionIds: new Map<string, { appSessionId: string; authEpoch: number }>(),
   answerHostKey: vi.fn<(requestId: string, accept: boolean) => boolean>(),
   answerPrompts: vi.fn<(requestId: string, answers: string[] | null) => boolean>(),
@@ -71,7 +70,6 @@ vi.mock('./connection', () => ({ forgetSession: vi.fn() }));
 vi.mock('./live', () => ({
   live: state.live,
   clearTimer: vi.fn(),
-  setPhase: state.setPhase,
   stillOpen: state.stillOpen,
   canProceedWithSessionWork: state.canProceedWithSessionWork,
   openingNativeSessionIds: state.openingNativeSessionIds,
@@ -286,7 +284,7 @@ describe('account boundary guards in SSH session manager', () => {
     });
     expect(state.answerHostKey).not.toHaveBeenCalledWith('decision-hk', true);
     expect(entry.hostKey).toBeNull();
-    expect(state.setPhase).not.toHaveBeenCalled();
+    expect(sessionById('session')?.phase).toEqual({ kind: 'connected' });
   });
 
   it('cancels keyboard-interactive answers during sign-out even while the session is still open', async () => {
@@ -307,7 +305,7 @@ describe('account boundary guards in SSH session manager', () => {
     });
     expect(state.answerPrompts).not.toHaveBeenCalledWith('decision-prompts', ['1234']);
     expect(entry.prompts).toBeNull();
-    expect(state.setPhase).not.toHaveBeenCalled();
+    expect(sessionById('session')?.phase).toEqual({ kind: 'connected' });
   });
 
   it('does not resume reconnecting sessions during sign-out or after epoch change', () => {

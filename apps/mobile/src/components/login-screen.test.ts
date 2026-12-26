@@ -15,6 +15,7 @@ import { persistLoginDrafts, restoreLoginDrafts } from '@/lib/login-draft';
 import LoginRoute from '@/app/(auth)/login';
 import { TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { LoginScreen } from './login-screen';
+import { SCREEN_GUTTER_CLASS } from '@/lib/layout';
 import {
   errorMessage,
   resolveBottomChromePadding,
@@ -333,8 +334,16 @@ describe('login-screen language globe', () => {
     if (!headerRow) {
       throw new Error('language globe parent not found');
     }
+    expect(headerRow.props.className).toBe('w-full max-w-sm flex-row justify-end');
 
-    const screen = headerRow.parent;
+    const headerGutter = headerRow.parent;
+    if (!headerGutter) {
+      throw new Error('language globe header gutter parent not found');
+    }
+    expect(String(headerGutter.props.className)).toContain(SCREEN_GUTTER_CLASS);
+    expect(String(headerGutter.props.className)).toContain('items-center');
+
+    const screen = headerGutter.parent;
     if (!screen) {
       throw new Error('language globe header row parent not found');
     }
@@ -343,9 +352,10 @@ describe('login-screen language globe', () => {
     );
     // The row comes first and the scroller after it, so the scroll content
     // starts below the control instead of running under an absolute overlay.
-    expect(screen.children.indexOf(headerRow)).toBeLessThan(scrollViewIndex);
+    expect(screen.children.indexOf(headerGutter)).toBeLessThan(scrollViewIndex);
     // The row clears the status bar before the pill's own 44dp box.
-    expect(headerRow.props.style).toMatchObject({ paddingTop: 24 + 8, paddingEnd: 16 });
+    expect(headerGutter.props.style).toMatchObject({ paddingTop: 24 + 8 });
+    expect(headerGutter.props.style).not.toHaveProperty('paddingEnd');
     expect(globe.props.className).not.toMatch(/\bz-/);
     expect(String(globe.props.className)).toContain(TOUCH_TARGET_CLASS);
     // The scroller keeps room under the focused field for whatever the form
@@ -819,7 +829,11 @@ describe('login-screen sign-in layout hierarchy', () => {
     expect(content).not.toMatch(/\bjustify-/);
 
     const globe = findGlobe(renderer.root);
-    expect(globe.parent?.props.style).toMatchObject({ paddingTop: 24 + 4, paddingEnd: 16 });
+    const headerGutter = globe.parent?.parent;
+    expect(headerGutter?.props.style).toMatchObject({ paddingTop: 24 + 4 });
+    expect(headerGutter?.props.style).not.toHaveProperty('paddingEnd');
+    expect(String(headerGutter?.props.className)).toContain(SCREEN_GUTTER_CLASS);
+    expect(globe.parent?.props.className).toBe('w-full max-w-sm flex-row justify-end');
 
     const idle = findByType(renderer.root, 'IdleAuth')[0];
     expect(idle?.props.compact).toBe(true);

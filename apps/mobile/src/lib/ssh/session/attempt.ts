@@ -24,12 +24,11 @@ import {
   clearTimer,
   type LiveSession,
   openingNativeSessionIds,
-  setPhase,
   stillOpen,
 } from './live';
 import { closeShellQuietlySync, trackInFlightConnect, waitForSshClear } from './native-teardown';
 import { passwordFor } from './password';
-import { patchSession, sessionById } from './session-store';
+import { patchSession, refreshSession, sessionById, setPhase } from './session-store';
 import { type SshCloseReason } from './types';
 
 const TERMINAL_TYPE = 'xterm-256color';
@@ -76,7 +75,7 @@ async function abandonOpened(entry: LiveSession, opened: readonly string[]): Pro
   entry.nativeSessionId = null;
   entry.jumpSessionIds = [];
   forgetOpeningIds(opened);
-  patchSession(entry.id, { nativeSessionId: null });
+  refreshSession(entry.id);
   await disconnectAll(opened);
 }
 
@@ -168,6 +167,7 @@ export async function attempt(entry: LiveSession): Promise<void> {
       return;
     }
     entry.host = host;
+    refreshSession(entry.id);
     if (reconnecting && chain.some(hop => usesStoredCredential(entry, hop))) {
       const foreground = waitForForeground(cancellation.signal);
       if (foreground !== null && !(await foreground)) {
@@ -206,7 +206,7 @@ export async function attempt(entry: LiveSession): Promise<void> {
     entry.jumpSessionIds = opened.slice(0, -1);
     entry.nativeSessionId = targetSessionId;
     forgetOpeningIds(opened);
-    patchSession(entry.id, { nativeSessionId: targetSessionId });
+    refreshSession(entry.id);
     if (!canProceedWithSessionWork(entry)) {
       const interrupted = isSignOutActive();
       await abandonOpened(entry, opened);

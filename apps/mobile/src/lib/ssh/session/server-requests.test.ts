@@ -49,12 +49,12 @@ vi.mock('../known-hosts', () => ({
 vi.mock('./fail', () => ({ fail: vi.fn() }));
 vi.mock('./connection', () => ({ forgetSession: vi.fn() }));
 vi.mock('./session-store', () => ({
-  patchSession: vi.fn(),
+  refreshSession: vi.fn(),
   sessionById: state.sessionById,
+  setPhase: state.setPhase,
 }));
 vi.mock('./live', () => ({
   live: state.live,
-  setPhase: state.setPhase,
   stillOpen: state.stillOpen,
   canProceedWithSessionWork: state.canProceedWithSessionWork,
 }));

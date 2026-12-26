@@ -160,8 +160,6 @@ const localInput: z.ZodType<LocalInput> = z.lazy(() =>
 
 const isolatedBody = z.strictObject({
   model: z.literal(ISOLATED_INFERENCE_MODEL),
-  messages: z.array(localInput).optional(),
-  input: z.union([z.string(), z.array(localInput)]).optional(),
   instructions: z.string().optional(),
   system: localInput.optional(),
   tools: z.array(clientTool).optional(),
@@ -216,6 +214,11 @@ const isolatedBody = z.strictObject({
   truncation: z.enum(['auto', 'disabled']).optional(),
   verbosity: z.enum(['low', 'medium', 'high']).optional(),
   user: z.string().optional(),
+  cache_control: cacheControl.optional(),
+  // Keep the turn-varying conversation payload last so the serialized system/tool prefix
+  // stays byte-identical across turns.
+  input: z.union([z.string(), z.array(localInput)]).optional(),
+  messages: z.array(localInput).optional(),
 });
 
 function hasOnlyLocalReferences(value: unknown, depth = 0): boolean {

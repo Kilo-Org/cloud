@@ -53,6 +53,7 @@ import {
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
   settle,
+  signedOrganizationIdFromContext,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import {
   activeSessionSchema,
@@ -356,10 +357,11 @@ type SessionIngestBrowserContext = {
   utsBrowserSession?: RequestSessionMintSession;
 };
 
-type OrganizationSsoContext = {
+export type OrganizationSsoContext = {
   userBearerFamily?: 'uts';
   utsInteractiveSso?: { amr: readonly string[] | undefined; ssoOrganizationId?: string };
   signedOrganizationId?: string;
+  utsSignedOrganizationId?: string;
   browserSso?: { ssoOrganizationId?: string; workosOrganizationId?: string };
 };
 
@@ -393,14 +395,14 @@ function failClosedOrganizationSsoContext<T extends OrganizationSsoContext>(ctx:
   return { ...ctx, browserSso: {} };
 }
 
-function organizationSsoProof(ctx: OrganizationSsoContext): SsoProof {
+export function organizationSsoProof(ctx: OrganizationSsoContext): SsoProof {
   if (ctx.userBearerFamily === 'uts') {
     // A UTS bearer never borrows browser-session proof; only an interactive UTS
     // bearer carries SSO provenance, and its absence is no proof at all.
     if (ctx.utsInteractiveSso === undefined) return NO_SSO_PROOF;
     return interactiveSsoProof({
       amr: ctx.utsInteractiveSso.amr,
-      tokenOrganizationId: ctx.signedOrganizationId,
+      tokenOrganizationId: signedOrganizationIdFromContext(ctx),
       workosOrganizationId: ctx.utsInteractiveSso.ssoOrganizationId,
     });
   }
@@ -793,7 +795,7 @@ export const activeSessionsRouter = createTRPCRouter({
       const requestedOrganizationId = input?.organizationId;
       const includeCloudAgentSessions = input?.includeCloudAgentSessions === true;
       const sessionId = input?.sessionId;
-      const signedOrganizationId = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+      const signedOrganizationId = signedOrganizationIdFromContext(ctx);
       // A tenant-bound credential never reads a personal or foreign context.
       if (signedOrganizationId !== undefined) {
         if (requestedOrganizationId === null) {

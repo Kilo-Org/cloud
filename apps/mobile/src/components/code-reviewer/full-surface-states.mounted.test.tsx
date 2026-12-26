@@ -171,7 +171,7 @@ vi.mock('react-native-reanimated', () => ({
   default: { View: 'Animated.View' },
   FadeOut: { duration: vi.fn() },
 }));
-vi.mock('sonner-native', () => ({ toast: { error: state.toastError } }));
+vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: { error: state.toastError } }));
 vi.mock('@/components/centered-state', () => ({ CenteredState: 'CenteredState' }));
 // The token recovery card is a host node here, so a read-only case can assert
 // its absence; an unmocked component's source text never matches a node name.

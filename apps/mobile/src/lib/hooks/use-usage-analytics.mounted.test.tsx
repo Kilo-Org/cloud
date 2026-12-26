@@ -182,8 +182,16 @@ function SuggestionProbe({
   return null;
 }
 
-function Probe({ holder }: { holder: { current: ProbeState | undefined } }) {
-  const usage = useUsageAnalytics(probeScope.current, '7d', 'cost');
+function Probe({
+  holder,
+  range = '7d',
+  enabled = true,
+}: {
+  holder: { current: ProbeState | undefined };
+  range?: '7d' | '30d' | '90d';
+  enabled?: boolean;
+}) {
+  const usage = useUsageAnalytics(probeScope.current, range, 'cost', undefined, enabled);
   holder.current = {
     summary: usage.summary,
     isFetching: usage.isFetching,
@@ -319,6 +327,76 @@ describe('useUsageAnalytics window across a foreground resume', () => {
 
     expect(state.inputs.summary[1]?.startDate).toBe('2026-11-07T00:00:00.000Z');
     expect(String(state.inputs.summary[1]?.endDate)).toMatch(/^2026-11-13T00:00:/);
+  });
+});
+
+describe('useUsageAnalytics enabled gating', () => {
+  it('does not fetch analytics queries while disabled, across range changes', async () => {
+    const holder: { current: ProbeState | undefined } = { current: undefined };
+    const { renderer, queryClient, unmount } = await renderWithProviders(
+      createElement(Probe, { holder, enabled: false })
+    );
+    mountedRenderers.push({ unmount });
+    await settle();
+
+    act(() => {
+      renderer.update(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(Probe, { holder, range: '30d', enabled: false })
+        )
+      );
+    });
+    await settle();
+
+    expect(state.requests).toEqual({
+      summary: 0,
+      timeseries: 0,
+      models: 0,
+      features: 0,
+      table: 0,
+    });
+    expect(state.coverage.inputs).toEqual([]);
+  });
+
+  it('skips refetching disabled queries on invalidation and refreshes when re-enabled', async () => {
+    const holder: { current: ProbeState | undefined } = { current: undefined };
+    const { renderer, queryClient, unmount } = await renderWithProviders(
+      createElement(Probe, { holder, enabled: true })
+    );
+    mountedRenderers.push({ unmount });
+    await settle();
+    expect(state.requests).toMatchObject({ summary: 1, timeseries: 1, models: 1, features: 1 });
+    expect(state.coverage.inputs).toHaveLength(1);
+
+    const updateEnabled = (enabled: boolean) => {
+      act(() => {
+        renderer.update(
+          createElement(
+            QueryClientProvider,
+            { client: queryClient },
+            createElement(Probe, { holder, enabled })
+          )
+        );
+      });
+    };
+
+    updateEnabled(false);
+    await settle();
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['usageAnalytics'] });
+    });
+    await settle();
+
+    // Hidden queries are marked stale but do not refetch while disabled.
+    expect(state.requests).toMatchObject({ summary: 1, timeseries: 1, models: 1, features: 1 });
+    expect(state.coverage.inputs).toHaveLength(1);
+
+    updateEnabled(true);
+    await settle();
+    expect(state.requests).toMatchObject({ summary: 2, timeseries: 2, models: 2, features: 2 });
+    expect(state.coverage.inputs).toHaveLength(2);
   });
 });
 

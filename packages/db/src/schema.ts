@@ -781,6 +781,10 @@ export const kilocode_users = pgTable(
       .on(table.blocked_reason)
       .where(sql`${table.blocked_reason} IS NOT NULL`)
       .concurrently(),
+    index('IDX_kilocode_users_hosted_domain')
+      .on(table.hosted_domain)
+      .where(sql`${table.hosted_domain} IS NOT NULL`)
+      .concurrently(),
     index('IDX_kilocode_users_external_id')
       .on(table.external_id)
       .where(sql`${table.external_id} IS NOT NULL`)

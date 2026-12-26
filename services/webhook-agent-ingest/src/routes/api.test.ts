@@ -283,7 +283,7 @@ function createRouteHarness(
   const env = {
     STS_ENVIRONMENT: 'production',
     STS_RESOURCE_ORIGIN: 'https://webhook-agent.test',
-    HYPERDRIVE: { connectionString: 'postgres://test' },
+    HYPERDRIVE: { connectionString: 'unused' },
     TRIGGER_DO: {
       idFromName,
       get,

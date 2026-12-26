@@ -17,8 +17,6 @@ import {
 import { buildClientMetadataHeaders } from '@/lib/client-metadata';
 import { reportAppAttestPostFailure } from '@/lib/telemetry/app-attest-events';
 
-const stringCodeErrorSchema = z.object({ code: z.string() });
-
 /**
  * Routes whose 403 `IOS_ASSERTION_UNKNOWN_KEY` refusal is repaired once with a
  * fresh attestation. The other auth routes have no such repair contract.
@@ -295,8 +293,4 @@ export async function postAuth(
     return retried.failure;
   }
   return retried;
-}
-
-export function hasStringCode(error: unknown): error is { code: string } {
-  return stringCodeErrorSchema.safeParse(error).success;
 }

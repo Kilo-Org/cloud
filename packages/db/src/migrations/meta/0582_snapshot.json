@@ -11393,90 +11393,6 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
-        },
-        "execution_user_id": {
-          "name": "execution_user_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "uts_work_grant_id": {
-          "name": "uts_work_grant_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "mode": {
-          "name": "mode",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "model": {
-          "name": "model",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "variant": {
-          "name": "variant",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "sandbox_allocation": {
-          "name": "sandbox_allocation",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "environment_id": {
-          "name": "environment_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "prompt_template": {
-          "name": "prompt_template",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "body_schema": {
-          "name": "body_schema",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "auto_commit": {
-          "name": "auto_commit",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "condense_on_complete": {
-          "name": "condense_on_complete",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "skip_if_running": {
-          "name": "skip_if_running",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "webhook_auth_header": {
-          "name": "webhook_auth_header",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "webhook_auth_secret_hash": {
-          "name": "webhook_auth_secret_hash",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
         }
       },
       "indexes": {
@@ -28480,6 +28396,22 @@
           ],
           "isUnique": false,
           "where": "\"kilocode_users\".\"blocked_reason\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_kilocode_users_hosted_domain": {
+          "name": "IDX_kilocode_users_hosted_domain",
+          "columns": [
+            {
+              "expression": "hosted_domain",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"kilocode_users\".\"hosted_domain\" IS NOT NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}

@@ -1,5 +1,5 @@
 import { parseTree, type Node, type ParseError } from 'jsonc-parser';
-import * as z from 'zod';
+import { agentPermissionActionSchema } from '@kilocode/app-shared/cloud-agent';
 import { MAX_PERMISSION_POLICY_RULES } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
 import {
   NAMED_POLICY_EXECUTION_OSES,
@@ -200,7 +200,7 @@ export function parseAgentPermissionsV2(text: string): Result<AgentPermissionsV2
   return { ok: true, value: parsed.data.document };
 }
 
-const kiloAction = z.enum(['allow', 'ask', 'deny']);
+const kiloAction = agentPermissionActionSchema;
 
 export function parseKiloPermissions(text: string): Result<V2PermissionSet> {
   let parsed: ReturnType<typeof parseObject>;

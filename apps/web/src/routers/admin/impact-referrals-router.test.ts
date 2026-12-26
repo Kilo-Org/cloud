@@ -447,7 +447,7 @@ describe('admin impact referrals investigation', () => {
     expect(firstNextCursor?.createdAt).toContain('123456');
   });
 
-  it('returns every referral when no page limit is supplied', async () => {
+  it('defaults to one page when no page limit is supplied', async () => {
     const referees = Array.from({ length: 51 }, (_, index) =>
       defineTestUserInsert({
         google_user_email: `all-referrals-${index}-${Math.random()}@example.com`,
@@ -464,13 +464,26 @@ describe('admin impact referrals investigation', () => {
     );
 
     const caller = await createSessionCallerForUser(admin.id);
-    const result = await caller.admin.impactReferrals.investigateReferrer({
+    const firstPage = await caller.admin.impactReferrals.investigateReferrer({
       search: referrer.id,
       product: 'kiloclaw',
     });
 
-    expect(result.referrals).toHaveLength(51);
-    expect(result.nextCursor).toBeNull();
+    expect(firstPage.referrals).toHaveLength(50);
+    expect(firstPage.nextCursor).not.toBeNull();
+
+    const secondPage = await caller.admin.impactReferrals.investigateReferrer({
+      search: referrer.id,
+      product: 'kiloclaw',
+      cursor: firstPage.nextCursor ?? undefined,
+    });
+
+    expect(secondPage.referrals).toHaveLength(1);
+    expect(secondPage.nextCursor).toBeNull();
+    const seenReferralIds = [...firstPage.referrals, ...secondPage.referrals].map(
+      item => item.referral.id
+    );
+    expect(new Set(seenReferralIds).size).toBe(51);
   });
 
   it('rejects malformed referral cursor timestamps', async () => {

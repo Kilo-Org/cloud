@@ -11,6 +11,10 @@
       "name": "cloned-upstream-response",
       "specifier": "./tools/oxlint/cloned-upstream-response/index.ts"
     },
+    {
+      "name": "error-narrowing",
+      "specifier": "./tools/oxlint/error-narrowing/index.ts"
+    },
     { "name": "a11y-button-name", "specifier": "./tools/oxlint/a11y-button-name/index.ts" },
     {
       "name": "new-tab-noopener",
@@ -21,12 +25,24 @@
       "specifier": "./tools/oxlint/service-fetch-deadline/index.ts"
     },
     {
+      "name": "service-response-body",
+      "specifier": "./tools/oxlint/service-response-body/index.ts"
+    },
+    {
+      "name": "fetch-response-body",
+      "specifier": "./tools/oxlint/fetch-response-body/index.ts"
+    },
+    {
       "name": "no-abort-signal-timeout",
       "specifier": "./tools/oxlint/no-abort-signal-timeout/index.ts"
     },
     {
       "name": "no-unguarded-parse-in-math",
       "specifier": "./tools/oxlint/no-unguarded-parse-in-math/index.ts"
+    },
+    {
+      "name": "no-nested-component",
+      "specifier": "./tools/oxlint/no-nested-component/index.ts"
     }
   ],
   "options": {
@@ -266,6 +282,24 @@
       }
     },
     {
+      // An Error-only instanceof guard misses DOMException timeout and abort errors
+      // where DOMException is not an Error subclass, so name checks must accept both.
+      "files": ["packages/web-shared/src/lib/ai-gateway/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "error-narrowing/no-error-only-abort-timeout-check": "error"
+      }
+    },
+    {
       // New-tab links and popups must keep noopener and noreferrer so opened
       // pages cannot reach window.opener. Tests and fixtures exercise invalid
       // shapes and stay outside this rule.
@@ -303,6 +337,32 @@
       }
     },
     {
+      // Components defined inside another function get a new identity on every
+      // render, so React unmounts and remounts them instead of updating. Tests,
+      // fixtures, and end-of-life Kiloclaw trees stay outside this rule.
+      "files": ["apps/web/src/**/*.tsx"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx",
+        "apps/web/src/app/(app)/claw/**/*.tsx",
+        "apps/web/src/app/admin/components/Kiloclaw*/**/*.tsx",
+        "apps/web/src/app/admin/components/Kiloclaw*.tsx"
+      ],
+      "rules": {
+        "no-nested-component/no-nested-component": "error"
+      }
+    },
+    {
       // Outbound fetch calls in the git-token-service must carry an unconditional
       // abort deadline signal so an unresponsive upstream cannot hang the Worker.
       "files": ["services/git-token-service/src/**/*.ts"],
@@ -318,6 +378,43 @@
       ],
       "rules": {
         "service-fetch-deadline/require-abort-deadline": "error"
+      }
+    },
+    {
+      // Outbound fetch responses in the git-token-service must be read through
+      // bounded stream helpers so a large or slow upstream body cannot buffer
+      // unbounded bytes.
+      "files": ["services/git-token-service/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "service-response-body/no-unbounded-body-read": "error"
+      }
+    },
+    {
+      // Fetch response bodies in cloud-agent-next must be canceled, consumed, or
+      // returned before an early exit so unread response streams do not leak.
+      "files": ["services/cloud-agent-next/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "fetch-response-body/require-cancel-on-early-exit": "error"
       }
     },
     {

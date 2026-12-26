@@ -11,7 +11,6 @@ import {
   type WorktreeReviewComment,
 } from './worktree-review';
 import type { WorktreeReviewScope } from './worktree-review-state';
-import { resolveWorktreeRenderedDiff } from './worktree-file-diff';
 
 export type WorktreeReviewVerification =
   | { status: 'applied'; comment: WorktreeReviewComment }
@@ -233,6 +232,7 @@ export async function verifyWorktreeReviewComments({
       fileResult.file.revision !== group.revision
     )
       return;
+    const { resolveWorktreeRenderedDiff } = await import('./worktree-file-diff');
     const diff = resolveWorktreeRenderedDiff(fileResult.file);
     if (!diff) return;
     const groupComments = group.entries.map(entry => entry.comment);

@@ -41,6 +41,27 @@ type CustomTooltipProps = {
   payload?: TooltipPayload[];
 };
 
+function CustomTooltip({ active, payload }: CustomTooltipProps) {
+  if (!active || !payload || !payload.length) return null;
+
+  const data = payload[0]?.payload;
+
+  return (
+    <div
+      className="rounded-lg border border-gray-700 p-3 shadow-lg backdrop-blur-sm"
+      style={{
+        backgroundColor: 'rgba(17, 24, 39, 0.95)',
+        backdropFilter: 'blur(8px)',
+      }}
+    >
+      <p className="mb-1 text-xs font-medium text-gray-400">Score Range: {data?.range}%</p>
+      <p className="text-sm font-bold text-gray-100">
+        {data?.count} {data?.count === 1 ? 'user' : 'users'}
+      </p>
+    </div>
+  );
+}
+
 export function AIAdoptionDistribution({ userScores, isLoading }: AIAdoptionDistributionProps) {
   // Create histogram buckets in 5% increments
   const histogramData = useMemo(() => {
@@ -75,28 +96,6 @@ export function AIAdoptionDistribution({ userScores, isLoading }: AIAdoptionDist
 
     return buckets;
   }, [userScores]);
-
-  // Custom tooltip
-  const CustomTooltip = ({ active, payload }: CustomTooltipProps) => {
-    if (!active || !payload || !payload.length) return null;
-
-    const data = payload[0]?.payload;
-
-    return (
-      <div
-        className="rounded-lg border border-gray-700 p-3 shadow-lg backdrop-blur-sm"
-        style={{
-          backgroundColor: 'rgba(17, 24, 39, 0.95)',
-          backdropFilter: 'blur(8px)',
-        }}
-      >
-        <p className="mb-1 text-xs font-medium text-gray-400">Score Range: {data?.range}%</p>
-        <p className="text-sm font-bold text-gray-100">
-          {data?.count} {data?.count === 1 ? 'user' : 'users'}
-        </p>
-      </div>
-    );
-  };
 
   if (isLoading) {
     return (

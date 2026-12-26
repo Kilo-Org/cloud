@@ -4080,7 +4080,14 @@
       "idx": 582,
       "version": "7",
       "when": 1798238000000,
-      "tag": "0582_cloud_agent_webhook_triggers_config_columns",
+      "tag": "0582_kilocode_users_hosted_domain_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 583,
+      "version": "7",
+      "when": 1798239000000,
+      "tag": "0583_cloud_agent_webhook_triggers_config_columns",
       "breakpoints": true
     }
   ]

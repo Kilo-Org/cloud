@@ -9,7 +9,10 @@ import { timingSafeEqual } from '@kilocode/encryption';
 import { Hono, type Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { createMiddleware } from 'hono/factory';
-import { sessionIdSchema } from '@kilocode/session-ingest-contracts';
+import {
+  createPublicShareTextProjector,
+  sessionIdSchema,
+} from '@kilocode/session-ingest-contracts';
 import type { Env } from './env';
 import { readSessionIngestSecret } from './secrets';
 import {
@@ -325,12 +328,14 @@ async function resolveSharedSessionForRequest(
   }
 }
 
+const projectPublicMetadataText = createPublicShareTextProjector([]);
+
 function sharedSessionMetadataPayload(
   sharedSession: NonNullable<Awaited<ReturnType<typeof resolveSessionShareToken>>>
 ) {
   return {
     success: true as const,
-    title: sharedSession.title,
+    title: sharedSession.title === null ? null : projectPublicMetadataText(sharedSession.title),
     owner_name: sharedSession.ownerName,
     git_url: sharedSession.gitUrl,
     git_branch: sharedSession.gitBranch,

@@ -953,6 +953,131 @@ describe('public session route', () => {
     });
   });
 
+  it.each([
+    [
+      'worktree',
+      '/workspace/33c8c114-791f-463c-9f7f-fe74b284cfcf/oauth-google-1234/worktrees/worktree_420ae020-e3c4-4e67-878b-66672c3d997e',
+    ],
+    [
+      'code-review session',
+      '/workspace/33c8c114-791f-463c-9f7f-fe74b284cfcf/bot-code-review-33c8c114-791f-463c-9f7f-fe74b284cfcf/sessions/agent_420ae020-e3c4-4e67-878b-66672c3d997e',
+    ],
+  ])(
+    'redacts private %s workspace directory on direct GET /session/:shareToken?include_metadata=1',
+    async (_kind, privateDir) => {
+      const sessionId = 'ses_12345678901234567890123456';
+      const publicId = '11111111-1111-4111-8111-111111111111';
+      const cloudAgentSessionId = 'agent_420ae020-e3c4-4e67-878b-66672c3d997e';
+      const binding = {
+        fetch: async (input: RequestInfo | URL) => {
+          const url = new URL(String(input instanceof Request ? input.url : input));
+          if (url.pathname === `/v1/sessions/${sessionId}`) {
+            return Response.json({
+              version: 1,
+              sessionID: sessionId,
+              deleted: false,
+              position: 2,
+              revision: 4,
+            });
+          }
+          if (url.pathname === `/v1/sessions/${sessionId}/entities`) {
+            return Response.json({
+              version: 1,
+              sessionID: sessionId,
+              revision: 4,
+              position: 2,
+              next: null,
+              entities: [
+                {
+                  kind: 'session',
+                  id: sessionId,
+                  revision: 1,
+                  value: {
+                    id: sessionId,
+                    origin: { directory: privateDir },
+                    title: 'Hosted chat',
+                    time: { created: 1, updated: 2 },
+                  },
+                },
+                {
+                  kind: 'message',
+                  id: 'msg_1',
+                  revision: 2,
+                  value: {
+                    seq: 0,
+                    message: {
+                      id: 'msg_1',
+                      type: 'assistant',
+                      time: { created: 10 },
+                      content: [{ type: 'text', text: `Edited ${privateDir}/src/app.ts` }],
+                    },
+                  },
+                },
+              ],
+            });
+          }
+          return Response.json({ error: { code: 'not_found' } }, { status: 404 });
+        },
+      } as unknown as Fetcher;
+      const env = { ...defaultEnv, SESSION_SYNC: binding };
+      const sharedRow = {
+        sessionId,
+        kiloUserId: 'usr_123',
+        organizationId: null,
+        cloudAgentSessionId,
+        title: `Inspect ${privateDir}/src/app.ts`,
+        ownerName: 'Shared owner',
+        createdAt: '2026-08-19T09:00:00.000Z',
+      };
+      const token = await signSessionShareToken(defaultEnv, {
+        sessionId,
+        publicId,
+        include_new_messages: true,
+        nativePublication: true,
+      });
+
+      const contentDb = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue(contentDb.db as never);
+      contentDb.selectResult
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([sharedRow])
+        .mockResolvedValueOnce([]);
+
+      const response = await app.request(
+        `/session/${encodeURIComponent(token)}?include_metadata=1`,
+        {},
+        env
+      );
+      expect(response.status).toBe(200);
+      const raw = await response.text();
+      expect(raw).not.toContain(privateDir);
+      expect(raw).not.toContain('33c8c114-791f-463c-9f7f-fe74b284cfcf');
+      expect(raw).not.toContain('oauth-google-1234');
+      expect(raw).not.toContain('bot-code-review-');
+      expect(raw).toContain('/cloud-agent/workspace/src/app.ts');
+      const parsed = JSON.parse(raw) as {
+        snapshot: {
+          messages: Array<{ info: { path?: { cwd: string; root: string } } }>;
+        };
+      };
+      expect(parsed.snapshot.messages[0]?.info.path).toEqual({
+        cwd: '/cloud-agent/workspace',
+        root: '/cloud-agent/workspace',
+      });
+
+      const metaDb = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue(metaDb.db as never);
+      metaDb.selectResult
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([sharedRow])
+        .mockResolvedValueOnce([]);
+      const metaRes = await app.request(`/session/${encodeURIComponent(token)}/metadata`, {}, env);
+      expect(metaRes.status).toBe(200);
+      const metaBody = (await metaRes.json()) as { title: string | null };
+      expect(metaBody.title).toBe('Inspect /cloud-agent/workspace/src/app.ts');
+    }
+  );
+
   it('serves a pre-cutover frozen hosted share from its captured ingest snapshot', async () => {
     const { db, selectResult } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db as never);

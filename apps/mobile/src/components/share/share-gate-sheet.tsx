@@ -393,7 +393,7 @@ export function ShareGateSheet({ shareId }: Readonly<ShareGateSheetProps>) {
           const action = resolveRemoteSubmitOutcome({
             outcome,
             refetchedInstances: [],
-            selectedConnectionId: instance.connectionId,
+            selectedInstance: instance,
           });
 
           if (action.kind === 'navigate') {

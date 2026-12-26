@@ -4,6 +4,7 @@ import { i18n } from '@/i18n';
 
 import { type InstancePickerInstance } from '@/lib/picker-bridge';
 import { type CreateSessionOutcome } from '@/lib/hooks/use-remote-instance-spawn';
+import { resolveLiveInstance } from '@/lib/resolve-live-instance';
 
 /**
  * The fixed string copy surfaced in the toast when the spawn hook returns
@@ -96,10 +97,11 @@ export type RemoteSubmitOutcomeAction =
  * effects (toast, `refetch()`, `setRunOnInstance(null)`,
  * `router.replace`).
  *
- * The membership check (`is the previously-selected connectionId
- * still in the refetched list?`) runs HERE, against the
- * `selectedConnectionId` + `refetchedInstances` pair the caller hands
- * in. That's the only place that knows both — the hook's
+ * The liveness check (`is the previously-selected instance still
+ * live in the refetched list?`) runs HERE, against the
+ * `selectedInstance` + `refetchedInstances` pair the caller hands
+ * in, using the same live-instance matcher as the spawn dispatch and
+ * picker. That's the only place that knows both — the hook's
  * `CreateSessionOutcome` does not carry the connectionId (it carries
  * the per-spawner `creationKey`, which is a different opaque
  * identifier). Keeping the check in this helper means the contract
@@ -110,18 +112,17 @@ export type RemoteSubmitOutcomeAction =
 export function resolveRemoteSubmitOutcome({
   outcome,
   refetchedInstances,
-  selectedConnectionId,
+  selectedInstance,
 }: {
   outcome: CreateSessionOutcome;
   refetchedInstances: InstancePickerInstance[];
   /**
-   * The `connectionId` of the instance the user had selected at the
-   * moment the spawn call started. Required for the retryable
-   * branch (where we use it to decide whether to reset
-   * `runOnInstance` to `null`); ignored for `ready` /
-   * `nonRetryable`.
+   * The instance the user had selected at the moment the spawn call
+   * started. Required for the retryable branch (where we use it to
+   * decide whether to reset `runOnInstance` to `null`); ignored for
+   * `ready` / `nonRetryable`.
    */
-  selectedConnectionId: string | null;
+  selectedInstance: InstancePickerInstance | null;
 }): RemoteSubmitOutcomeAction {
   if (outcome.status === 'ready') {
     return { kind: 'navigate', sessionID: outcome.sessionID };
@@ -131,8 +132,7 @@ export function resolveRemoteSubmitOutcome({
   }
   // outcome.status === 'retryable'
   const stillPresent =
-    selectedConnectionId !== null &&
-    refetchedInstances.some(instance => instance.connectionId === selectedConnectionId);
+    selectedInstance !== null && resolveLiveInstance(selectedInstance, refetchedInstances) !== null;
   const shouldReset = !stillPresent;
   return {
     kind: 'retryable',

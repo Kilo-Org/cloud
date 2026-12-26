@@ -173,11 +173,7 @@ export function ProfileOverviewScreen({
       <QueryError
         variant={errorView.variant}
         placement={errorOwnsSurface ? 'center' : 'top'}
-        title={
-          errorView.variant === 'not-found' || errorView.variant === 'permission'
-            ? undefined
-            : t('profiles.loadFailed')
-        }
+        title={errorView.titleKey ? t(errorView.titleKey) : undefined}
         message={errorView.descriptionKey ? t(errorView.descriptionKey) : undefined}
         onRetry={errorView.showRetry ? () => void profileQuery.refetch() : undefined}
         isRetrying={profileQuery.isRefetching}

@@ -11,6 +11,7 @@ describe('selectProfileOverviewErrorView', () => {
       variant: 'not-found',
       showRetry: false,
       staleRow: true,
+      titleKey: null,
       descriptionKey: null,
     });
   });
@@ -22,6 +23,7 @@ describe('selectProfileOverviewErrorView', () => {
       variant: 'not-found',
       showRetry: false,
       staleRow: true,
+      titleKey: null,
       descriptionKey: null,
     });
   });
@@ -33,6 +35,7 @@ describe('selectProfileOverviewErrorView', () => {
       variant: 'permission',
       showRetry: false,
       staleRow: false,
+      titleKey: null,
       descriptionKey: 'organization.boundary.accessDeniedDescription',
     });
   });
@@ -44,6 +47,7 @@ describe('selectProfileOverviewErrorView', () => {
       variant: 'permission',
       showRetry: false,
       staleRow: false,
+      titleKey: null,
       descriptionKey: 'organization.boundary.accessDeniedDescription',
     });
   });
@@ -55,6 +59,7 @@ describe('selectProfileOverviewErrorView', () => {
       variant: 'not-found',
       showRetry: false,
       staleRow: false,
+      titleKey: null,
       descriptionKey: null,
     });
   });
@@ -64,6 +69,7 @@ describe('selectProfileOverviewErrorView', () => {
       variant: 'server',
       showRetry: true,
       staleRow: false,
+      titleKey: 'profiles.loadFailed',
       descriptionKey: null,
     });
   });
@@ -73,6 +79,7 @@ describe('selectProfileOverviewErrorView', () => {
       variant: 'offline',
       showRetry: true,
       staleRow: false,
+      titleKey: 'profiles.loadFailed',
       descriptionKey: null,
     });
   });
@@ -82,6 +89,7 @@ describe('selectProfileOverviewErrorView', () => {
       variant: 'timeout',
       showRetry: true,
       staleRow: false,
+      titleKey: null,
       descriptionKey: null,
     });
   });
@@ -93,12 +101,14 @@ describe('selectProfileOverviewErrorView', () => {
       variant: 'server',
       showRetry: true,
       staleRow: false,
+      titleKey: 'profiles.loadFailed',
       descriptionKey: null,
     });
     expect(selectProfileOverviewErrorView(undefined, 'unknown')).toEqual({
       variant: 'server',
       showRetry: true,
       staleRow: false,
+      titleKey: 'profiles.loadFailed',
       descriptionKey: null,
     });
   });

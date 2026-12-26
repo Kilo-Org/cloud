@@ -1,3 +1,4 @@
+import { RequestDeadlineError } from '@kilocode/event-service';
 import {
   h,
   resetProfileOverview,
@@ -99,6 +100,24 @@ describe('ProfileOverviewScreen terminal error states', () => {
     expect(props.onRetry).toBeUndefined();
     expect(props.action).toBeUndefined();
     expect(findAll(renderer.root, 'FormField')).toHaveLength(0);
+
+    unmount();
+  });
+
+  it('timeout: a slow response leaves the title to the timeout variant copy', async () => {
+    Object.assign(h.query, {
+      data: testProfile(),
+      isError: true,
+      isPending: false,
+      error: new RequestDeadlineError(15_000),
+    });
+
+    const { renderer, unmount } = await mountScreen();
+
+    const props = queryErrorProps(renderer.root);
+    expect(props.variant).toBe('timeout');
+    expect(props.title).toBeUndefined();
+    expect(props.onRetry).toBeDefined();
 
     unmount();
   });

@@ -2514,10 +2514,15 @@ export const createBrowserRuntime = ({
       try {
         await interceptHydration.promise;
 
-        while (interceptWriteDirty && !interceptHydrationFailed) {
+        while (interceptWriteDirty) {
           interceptWriteDirty = false;
 
+          if (interceptHydrationFailed) {
+            break;
+          }
+
           try {
+            // eslint-disable-next-line no-await-in-loop -- each retry saves the latest snapshot after the last settled
             await responseInterceptPersistence.write(snapshotInterceptState());
           } catch {
             // A write that fails leaves the previous record: a later change retries the whole record.

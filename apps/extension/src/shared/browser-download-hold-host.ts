@@ -182,6 +182,7 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
           writeDirty = false;
 
           try {
+            // eslint-disable-next-line no-await-in-loop -- each retry saves the latest whole state after the last settled
             await writeState(storageOf(), state);
           } catch {
             // A record that cannot be written leaves the live hold: the next write saves the whole state again.

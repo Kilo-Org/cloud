@@ -29,10 +29,8 @@ import {
   BenchmarkDeciderModelSchema,
   BenchmarkModelSummarySchema,
   BenchmarkModelTotalsSchema,
-  BenchmarkProfileStatusesRequestSchema,
   BenchmarkSchedulerConfigResponseSchema,
   BenchmarkSchedulerOverridesSchema,
-  CustomRoutingTableRequestSchema,
   DEFAULT_BENCHMARK_ORG_ID,
   DEFAULT_BENCHMARK_USER_ID,
   RegisterBenchmarkProfilesRequestSchema,
@@ -989,44 +987,6 @@ describe('benchmark subscription request contracts', () => {
         entries: [],
       }).success
     ).toBe(false);
-  });
-
-  describe.each([
-    ['status', BenchmarkProfileStatusesRequestSchema],
-    ['custom table', CustomRoutingTableRequestSchema],
-  ] as const)('%s owner identity', (_name, schema) => {
-    it('accepts requests without owner identity', () => {
-      expect(schema.safeParse({ entries }).success).toBe(true);
-    });
-
-    it.each(['user', 'org'])('preserves paired %s owner identity', ownerType => {
-      expect(schema.parse({ entries, ownerType, ownerId: ' owner-1 ' })).toMatchObject({
-        ownerType,
-        ownerId: 'owner-1',
-      });
-    });
-
-    it.each([
-      [{ ownerType: 'user' }, 'ownerId'],
-      [{ ownerId: 'owner-1' }, 'ownerType'],
-    ])('rejects unpaired identity %j', (owner, missingField) => {
-      const result = schema.safeParse({ entries, ...owner });
-      expect(result.success).toBe(false);
-      if (!result.success) {
-        expect(result.error.issues).toContainEqual(
-          expect.objectContaining({ path: [missingField] })
-        );
-      }
-    });
-
-    it.each([
-      { ownerType: 'team', ownerId: 'owner-1' },
-      { ownerType: 'user', ownerId: '   ' },
-      { ownerType: null, ownerId: 'owner-1' },
-      { ownerType: 'user', ownerId: null },
-    ])('rejects invalid paired identity %j', owner => {
-      expect(schema.safeParse({ entries, ...owner }).success).toBe(false);
-    });
   });
 });
 

@@ -16,11 +16,16 @@ export {
   isNativeCommand,
   nativeCommandOutcomeSchema,
   nativeCreateSessionResultSchema,
+  commandResult,
+  createdSession,
+  transcriptText,
+  sendNativePrompt,
 } from './native-command';
 export type {
   NativeCommand,
   NativeCommandOutcome,
   NativeCreateSessionResult,
+  NativeCommandErrorMessages,
 } from './native-command';
 export { listNativeModels } from './native-sync-discovery';
 export type { NativeDiscoveredModel } from './native-sync-discovery';

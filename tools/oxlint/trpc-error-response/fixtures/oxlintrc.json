@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "trpc-error-response", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "trpc-error-response/require-standard-status-mapping": "error"
+  }
+}

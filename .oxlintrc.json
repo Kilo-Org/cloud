@@ -14,6 +14,10 @@
     {
       "name": "service-fetch-deadline",
       "specifier": "./tools/oxlint/service-fetch-deadline/index.ts"
+    },
+    {
+      "name": "trpc-error-response",
+      "specifier": "./tools/oxlint/trpc-error-response/index.ts"
     }
   ],
   "options": {
@@ -267,6 +271,18 @@
       ],
       "rules": {
         "service-fetch-deadline/require-abort-deadline": "error"
+      }
+    },
+    {
+      // API route handlers that already delegate to the shared tRPC error
+      // response helper must not regress into hand-rolled status mappings.
+      "files": [
+        "apps/web/src/app/api/cloud-agent-next/sessions/stream-ticket/route.ts",
+        "apps/web/src/app/api/auto-routing/mode/route.ts",
+        "apps/web/src/app/api/upload-cli-session-blob-v2/route.ts"
+      ],
+      "rules": {
+        "trpc-error-response/require-standard-status-mapping": "error"
       }
     },
     {

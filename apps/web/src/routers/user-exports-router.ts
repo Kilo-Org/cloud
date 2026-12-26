@@ -44,15 +44,9 @@ import {
   assertSignedOrganizationTarget,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import {
-  resolveEffectiveOrganizationSsoPolicies,
-  type EffectiveOrganizationSsoPolicy,
-} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import {
-  admitsSsoPolicy,
-  browserSsoProof,
-  interactiveSsoProof,
-  type SsoProof,
-} from '@kilocode/app-shared/organizations/sso-policy';
+  filterOrganizationIdsBySsoPolicy,
+  ssoProofFromContext,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-context';
 
 const ExportIdSchema = z.object({ exportId: z.string().uuid() });
 const OrganizationExportSchema = z.object({ organizationId: z.string().uuid() });
@@ -198,40 +192,19 @@ async function filterOrganizationsBySsoPolicy(
 ): Promise<{ id: string; name: string }[]> {
   if (organizations.length === 0) return organizations;
 
-  // Mirrors assertOrganizationSso / assertOrganizationsSso: an interactive UTS bearer
-  // proves SSO through its own provenance; a browser session through its browser
-  // provenance; credentials with neither carry no SSO proof and are not filtered here.
-  let proof: SsoProof;
-  if (ctx.userBearerFamily === 'uts' && ctx.utsInteractiveSso !== undefined) {
-    proof = interactiveSsoProof({
-      amr: ctx.utsInteractiveSso.amr,
-      tokenOrganizationId: ctx.signedOrganizationId,
-      workosOrganizationId: ctx.utsInteractiveSso.ssoOrganizationId,
-    });
-  } else if (ctx.browserSso !== undefined) {
-    proof = browserSsoProof({
-      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
-      workosOrganizationId: ctx.browserSso.workosOrganizationId,
-    });
-  } else {
-    return organizations;
-  }
+  // Mirrors assertOrganizationSso / assertOrganizationsSso: credentials with no
+  // interactive UTS SSO and no browser SSO provenance keep grant-based admission.
+  const proof = ssoProofFromContext(ctx);
+  if (proof.kind === 'none' && ctx.browserSso === undefined) return organizations;
 
-  const canonicalIds = organizations.map(organization => organization.id.toLowerCase());
-  let policies: Map<string, EffectiveOrganizationSsoPolicy>;
-  try {
-    policies = await resolveEffectiveOrganizationSsoPolicies(canonicalIds);
-  } catch {
-    throw new TRPCError({
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'Organization SSO policy is unavailable',
-    });
-  }
-
-  return organizations.filter(organization => {
-    const policy = policies.get(organization.id.toLowerCase());
-    return policy !== undefined && admitsSsoPolicy(policy, proof);
-  });
+  const admittedOrganizationIds = await filterOrganizationIdsBySsoPolicy(
+    ctx,
+    organizations.map(organization => organization.id)
+  );
+  const admittedIds = new Set(
+    admittedOrganizationIds.map(organizationId => organizationId.toLowerCase())
+  );
+  return organizations.filter(organization => admittedIds.has(organization.id.toLowerCase()));
 }
 
 /**

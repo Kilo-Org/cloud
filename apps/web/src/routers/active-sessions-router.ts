@@ -15,14 +15,11 @@ import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signi
 import { controlPlaneReadBudgetMs } from '@/lib/control-plane-read-budget';
 import {
   admitsSsoPolicy,
-  browserSsoProof,
-  interactiveSsoProof,
-  NO_SSO_PROOF,
   personalUtsBearerSsoContext,
   resolveEffectiveOrganizationSsoPolicies,
   type EffectiveOrganizationSsoPolicy,
-  type SsoProof,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { ssoProofFromContext } from '@kilocode/web-shared/lib/organizations/organization-sso-context';
 import { loadEffectiveMembershipRowsForUser } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
@@ -435,26 +432,6 @@ function failClosedOrganizationSsoContext<T extends OrganizationSsoContext>(ctx:
   return { ...ctx, browserSso: {} };
 }
 
-function organizationSsoProof(ctx: OrganizationSsoContext): SsoProof {
-  if (ctx.userBearerFamily === 'uts') {
-    // A UTS bearer never borrows browser-session proof; only an interactive UTS
-    // bearer carries SSO provenance, and its absence is no proof at all.
-    if (ctx.utsInteractiveSso === undefined) return NO_SSO_PROOF;
-    return interactiveSsoProof({
-      amr: ctx.utsInteractiveSso.amr,
-      tokenOrganizationId: ctx.signedOrganizationId,
-      workosOrganizationId: ctx.utsInteractiveSso.ssoOrganizationId,
-    });
-  }
-  if (ctx.browserSso !== undefined) {
-    return browserSsoProof({
-      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
-      workosOrganizationId: ctx.browserSso.workosOrganizationId,
-    });
-  }
-  return NO_SSO_PROOF;
-}
-
 const ORGANIZATION_SSO_UNAVAILABLE_MESSAGE = 'Organization SSO policy is unavailable';
 
 function organizationSsoUnavailable(cause?: unknown): TRPCError {
@@ -556,7 +533,7 @@ async function assertAccountWideOrganizationSso(
     }
     return { organizationIds, policies: await resolveSsoPolicies(organizationIds) };
   });
-  const proof = organizationSsoProof(ctx);
+  const proof = ssoProofFromContext(ctx);
   // Iterate the membership ids, not the policy map's keys: an organization
   // omitted from the map must fail closed instead of being skipped.
   for (const organizationId of accountWide.organizationIds) {
@@ -610,7 +587,7 @@ async function filterActiveSessionsByOrganizationSso(
     }
   }
   const resolvedPolicies = policies ?? new Map<string, EffectiveOrganizationSsoPolicy>();
-  const proof = organizationSsoProof(ctx);
+  const proof = ssoProofFromContext(ctx);
   return sessions.filter(session => {
     if (typeof session.organizationId !== 'string') return true;
     const policy = resolvedPolicies.get(session.organizationId.toLowerCase());

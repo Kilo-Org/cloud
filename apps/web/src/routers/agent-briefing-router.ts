@@ -19,13 +19,6 @@ import {
 } from '@kilocode/app-shared/agent-briefing';
 import type { OrganizationRole } from '@kilocode/app-shared/organizations';
 import {
-  admitsSsoPolicy,
-  browserSsoProof,
-  interactiveSsoProof,
-  NO_SSO_PROOF,
-  type SsoProof,
-} from '@kilocode/app-shared/organizations/sso-policy';
-import {
   briefingContextSettingFromState,
   briefingContexts,
   formatBriefingPreferences,
@@ -39,11 +32,8 @@ import {
   type BriefingPreferencesRow,
   type BriefingTenantScope,
 } from '@/lib/agent-briefing/store';
-import {
-  assertOrganizationSso,
-  resolveEffectiveOrganizationSsoPolicies,
-  type EffectiveOrganizationSsoPolicy,
-} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { filterOrganizationIdsBySsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-context';
 import { estimateBriefingSummary, verifyBriefingEstimate } from '@/lib/agent-briefing/summary';
 import { nextBriefingTime } from '@/lib/agent-briefing/schedule';
 import {
@@ -123,26 +113,6 @@ function briefingTenant(ctx: TRPCContext): BriefingTenantScope | undefined {
   return signed === undefined ? undefined : { kind: 'organization', organizationId: signed };
 }
 
-function briefingSsoProof(ctx: TRPCContext): SsoProof {
-  if (ctx.userBearerFamily === 'uts') {
-    // A UTS bearer never borrows browser-session proof; only an interactive UTS
-    // bearer carries SSO provenance, and its absence is no proof at all.
-    if (ctx.utsInteractiveSso === undefined) return NO_SSO_PROOF;
-    return interactiveSsoProof({
-      amr: ctx.utsInteractiveSso.amr,
-      tokenOrganizationId: ctx.signedOrganizationId,
-      workosOrganizationId: ctx.utsInteractiveSso.ssoOrganizationId,
-    });
-  }
-  if (ctx.browserSso !== undefined) {
-    return browserSsoProof({
-      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
-      workosOrganizationId: ctx.browserSso.workosOrganizationId,
-    });
-  }
-  return NO_SSO_PROOF;
-}
-
 /**
  * Drops organization contexts whose live effective SSO policy does not admit
  * the caller's verified SSO proof. Personal contexts stay untouched.
@@ -156,24 +126,17 @@ async function filterBriefingContextsBySso(
       contexts
         .map(context => context.organizationId)
         .filter((organizationId): organizationId is string => organizationId !== null)
-        .map(organizationId => organizationId.toLowerCase())
     ),
   ];
   if (organizationIds.length === 0) return [...contexts];
-  let policies: Map<string, EffectiveOrganizationSsoPolicy>;
-  try {
-    policies = await resolveEffectiveOrganizationSsoPolicies(organizationIds);
-  } catch {
-    throw new TRPCError({
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'Organization SSO policy is unavailable',
-    });
-  }
-  const proof = briefingSsoProof(ctx);
+  const admittedIds = new Set(
+    (await filterOrganizationIdsBySsoPolicy(ctx, organizationIds)).map(organizationId =>
+      organizationId.toLowerCase()
+    )
+  );
   return contexts.filter(context => {
     if (context.organizationId === null) return true;
-    const policy = policies.get(context.organizationId.toLowerCase());
-    return policy !== undefined && admitsSsoPolicy(policy, proof);
+    return admittedIds.has(context.organizationId.toLowerCase());
   });
 }
 

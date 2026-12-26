@@ -16,12 +16,12 @@ import { emptySummary } from '@/lib/agent-briefing/store';
 import { verifyBriefingEstimate } from '@/lib/agent-briefing/summary';
 import { agentBriefingRouter } from './agent-briefing-router';
 
-const mockResolveEffectiveOrganizationSsoPolicies = jest.fn<Promise<unknown>, unknown[]>();
-
 jest.mock('@/lib/agent-briefing/summary', () => ({
   estimateBriefingSummary: jest.fn().mockResolvedValue({ canGenerate: true }),
   verifyBriefingEstimate: jest.fn().mockResolvedValue(undefined),
 }));
+
+const mockResolveEffectiveOrganizationSsoPolicies = jest.fn<Promise<unknown>, unknown[]>();
 
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => {
   const actual = jest.requireActual<Record<string, unknown>>(

@@ -1,15 +1,6 @@
 import 'server-only';
 import { inArray, isNull, or, sql, type AnyColumn, type SQL } from 'drizzle-orm';
-import { TRPCError } from '@trpc/server';
-import {
-  admitsSsoPolicy,
-  browserSsoProof,
-  interactiveSsoProof,
-  NO_SSO_PROOF,
-  type EffectiveOrganizationSsoPolicy,
-  type SsoProof,
-} from '@kilocode/app-shared/organizations/sso-policy';
-import { resolveEffectiveOrganizationSsoPolicies } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { filterOrganizationIdsBySsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-context';
 import {
   callerRoleFields,
   selectCallerRoleRows,
@@ -21,23 +12,6 @@ export type AccessibleOrganizationsContext = Parameters<typeof ensureOrganizatio
   utsPersonalScopeOnly?: true;
 };
 
-function ssoProofFromContext(ctx: AccessibleOrganizationsContext): SsoProof {
-  if (ctx.userBearerFamily === 'uts' && ctx.utsInteractiveSso !== undefined) {
-    return interactiveSsoProof({
-      amr: ctx.utsInteractiveSso.amr,
-      tokenOrganizationId: ctx.signedOrganizationId,
-      workosOrganizationId: ctx.utsInteractiveSso.ssoOrganizationId,
-    });
-  }
-  if (ctx.browserSso !== undefined) {
-    return browserSsoProof({
-      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
-      workosOrganizationId: ctx.browserSso.workosOrganizationId,
-    });
-  }
-  return NO_SSO_PROOF;
-}
-
 /**
  * Live organizations an unfiltered query may read beyond personal rows: the
  * caller's direct and inherited memberships whose effective SSO policy admits
@@ -48,25 +22,7 @@ export async function resolveAccessibleOrganizationIds(
 ): Promise<string[]> {
   const rows = await selectCallerRoleRows(ctx.user.id, () => sql`true`, callerRoleFields);
   const candidateIds = [...new Set(rows.map(row => row.organizationId.toLowerCase()))];
-  if (candidateIds.length === 0) {
-    return [];
-  }
-
-  let policies: Map<string, EffectiveOrganizationSsoPolicy>;
-  try {
-    policies = await resolveEffectiveOrganizationSsoPolicies(candidateIds);
-  } catch {
-    throw new TRPCError({
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'Organization SSO policy is unavailable',
-    });
-  }
-
-  const proof = ssoProofFromContext(ctx);
-  return candidateIds.filter(organizationId => {
-    const policy = policies.get(organizationId);
-    return policy !== undefined && admitsSsoPolicy(policy, proof);
-  });
+  return filterOrganizationIdsBySsoPolicy(ctx, candidateIds);
 }
 
 /** Matches rows of the named tenants, where `null` is the personal tenant. */

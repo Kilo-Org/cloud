@@ -27,14 +27,9 @@ import {
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { loadEffectiveMembershipRowsForUser } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import {
-  admitsSsoPolicy,
-  browserSsoProof,
-  interactiveSsoProof,
-  NO_SSO_PROOF,
-  resolveEffectiveOrganizationSsoPolicies,
-  type EffectiveOrganizationSsoPolicy,
-  type SsoProof,
-} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+  filterOrganizationIdsBySsoPolicy,
+  ssoProofFromContext,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-context';
 import { isConfirmedVercelProduction } from '@kilocode/web-shared/lib/sts-deployment';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 import { timedUsageQuery } from '@/lib/usage-query';
@@ -273,27 +268,6 @@ export type UsagePlan =
       canSeeAllMembers: boolean;
     };
 
-/** The caller's verified SSO provenance, as the SSO policy admits it. */
-function ssoProof(ctx: TRPCContext): SsoProof {
-  if (ctx.userBearerFamily === 'uts') {
-    // A UTS bearer never borrows browser-session proof; only an interactive UTS
-    // bearer carries SSO provenance, and its absence is no proof at all.
-    if (ctx.utsInteractiveSso === undefined) return NO_SSO_PROOF;
-    return interactiveSsoProof({
-      amr: ctx.utsInteractiveSso.amr,
-      tokenOrganizationId: ctx.signedOrganizationId,
-      workosOrganizationId: ctx.utsInteractiveSso.ssoOrganizationId,
-    });
-  }
-  if (ctx.browserSso !== undefined) {
-    return browserSsoProof({
-      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
-      workosOrganizationId: ctx.browserSso.workosOrganizationId,
-    });
-  }
-  return NO_SSO_PROOF;
-}
-
 /**
  * The caller's live effective memberships (direct and inherited) whose
  * effective SSO policy admits their verified SSO provenance. Fails closed when
@@ -311,22 +285,7 @@ async function resolveAccessibleOrganizationIds(ctx: TRPCContext): Promise<strin
   }
   const organizationIds = [...new Set(memberships.map(row => row.organizationId))];
   if (organizationIds.length === 0) return [];
-  let policies: Map<string, EffectiveOrganizationSsoPolicy>;
-  try {
-    policies = await resolveEffectiveOrganizationSsoPolicies(
-      organizationIds.map(id => id.toLowerCase())
-    );
-  } catch {
-    throw new TRPCError({
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'Organization SSO policy is unavailable',
-    });
-  }
-  const proof = ssoProof(ctx);
-  return organizationIds.filter(organizationId => {
-    const policy = policies.get(organizationId.toLowerCase());
-    return policy !== undefined && admitsSsoPolicy(policy, proof);
-  });
+  return filterOrganizationIdsBySsoPolicy(ctx, organizationIds);
 }
 
 function canonicalIds(ids: readonly string[]): string[] {
@@ -346,7 +305,7 @@ function botIdsKey(organizationIds: readonly string[]): string {
 }
 
 function accessibleOrganizationsKey(ctx: TRPCContext): string {
-  return `accessible:${JSON.stringify([ctx.user.id, ssoProof(ctx)])}`;
+  return `accessible:${JSON.stringify([ctx.user.id, ssoProofFromContext(ctx)])}`;
 }
 
 /**

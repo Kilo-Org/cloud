@@ -403,6 +403,21 @@ describe('unifiedSessionsRouter unfiltered SSO policy enforcement', () => {
     });
     await expectUnfilteredScope(nonSsoAmr, ['personal', 'nonSso']);
   });
+
+  it('excludes SSO-enforced organizations for a non-interactive UTS bearer with browser SSO provenance', async () => {
+    const caller = unifiedSessionsRouter.createCaller({
+      user,
+      userBearerFamily: 'uts',
+      credential: 'human_bearer',
+      authViaToken: true,
+      browserSso: {
+        ssoOrganizationId: parentSsoOrganization.id,
+        workosOrganizationId: parentSsoOrganization.external_org_id ?? undefined,
+      },
+      headersList: new Headers(),
+    });
+    await expectUnfilteredScope(caller, ['personal', 'nonSso']);
+  });
 });
 
 describe('unifiedSessionsRouter filter parity', () => {

@@ -9,4 +9,5 @@ export * from './config-conflict';
 export * from './stable-error-messages';
 export * from './security-lifecycle-events';
 export * from './security-finding-notification-kinds';
+export * from './audit-log-actions';
 export * from './supersession';

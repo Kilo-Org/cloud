@@ -703,7 +703,9 @@ async function recordRemediationAudit(params: {
   finding: SecurityFindingRecord;
   remediationId: string;
   attemptId: string;
-  action: SecurityAuditLogAction.RemediationStarted | SecurityAuditLogAction.RemediationRetried;
+  action:
+    | typeof SecurityAuditLogAction.RemediationStarted
+    | typeof SecurityAuditLogAction.RemediationRetried;
   actorId?: string | null;
   metadata?: Record<string, unknown>;
 }): Promise<void> {
@@ -728,7 +730,9 @@ function logNonReportableRemediationAuditWriteFailure(
   params: {
     remediationId: string;
     attemptId: string;
-    action: SecurityAuditLogAction.RemediationStarted | SecurityAuditLogAction.RemediationRetried;
+    action:
+      | typeof SecurityAuditLogAction.RemediationStarted
+      | typeof SecurityAuditLogAction.RemediationRetried;
   },
   error: unknown
 ): void {

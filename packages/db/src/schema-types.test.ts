@@ -8,6 +8,7 @@ import {
 } from '@kilocode/app-shared/commerce';
 import {
   SECURITY_FINDING_NOTIFICATION_KINDS as APP_SHARED_SECURITY_FINDING_NOTIFICATION_KINDS,
+  SecurityAuditLogAction as APP_SHARED_SECURITY_AUDIT_LOG_ACTION,
   SecurityFindingNotificationKind as APP_SHARED_SECURITY_FINDING_NOTIFICATION_KIND,
   securityFindingNotificationKindSchema as APP_SHARED_SECURITY_FINDING_NOTIFICATION_KIND_SCHEMA,
 } from '@kilocode/app-shared/security-agent';
@@ -106,6 +107,7 @@ import {
   SANDBOX_SUGGESTED_ACTIONS,
   SandboxSuggestedActionSchema,
   SECURITY_FINDING_NOTIFICATION_KINDS,
+  SecurityAuditLogAction,
   SecurityFindingNotificationKind,
   securityFindingNotificationKindSchema,
   SecurityFindingAnalysisSchema,
@@ -148,6 +150,12 @@ describe('security analysis queue failure code constraint', () => {
     const rendered = new PgDialect().sqlToQuery(constraint!.value as SQL).sql;
     const expected = `"security_analysis_queue"."failure_code" IS NULL OR "security_analysis_queue"."failure_code" IN (\n        ${AUTO_ANALYSIS_FAILURE_CODES.map(code => `'${code}'`).join(',\n        ')}\n      )`;
     expect(rendered).toBe(expected);
+  });
+});
+
+describe('security audit log action contract', () => {
+  it('re-exports the canonical action object by reference', () => {
+    expect(SecurityAuditLogAction).toBe(APP_SHARED_SECURITY_AUDIT_LOG_ACTION);
   });
 });
 

@@ -1,6 +1,9 @@
 /* eslint-disable max-lines -- the audit report screen keeps its query branching, report header/summary, finding sections, and error and empty states together */
 import { FlashList } from '@shopify/flash-list';
-import { isPersonalSecurityScope } from '@kilocode/app-shared/security-agent';
+import {
+  isPersonalSecurityScope,
+  SecurityAuditLogAction,
+} from '@kilocode/app-shared/security-agent';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { useQuery } from '@tanstack/react-query';
 import { type TFunction } from 'i18next';
@@ -76,25 +79,34 @@ function actorLabel(actor: SecurityAgentAuditReportActor, t: TFunction): string 
 // keys a lookup passes on, and a computed key is invisible to it. An action
 // the server adds before this app learns it falls back to the server label.
 const EVENT_ACTION_LABEL_KEYS: Record<string, string> = Object.freeze({
-  'security.finding.created': 'securityAgent.auditReport.eventActions.findingCreated',
-  'security.finding.severity_changed':
+  [SecurityAuditLogAction.FindingCreated]: 'securityAgent.auditReport.eventActions.findingCreated',
+  [SecurityAuditLogAction.FindingSeverityChanged]:
     'securityAgent.auditReport.eventActions.findingSeverityChanged',
-  'security.finding.status_change': 'securityAgent.auditReport.eventActions.findingStatusChange',
-  'security.finding.dismissed': 'securityAgent.auditReport.eventActions.findingDismissed',
-  'security.finding.auto_dismissed': 'securityAgent.auditReport.eventActions.findingAutoDismissed',
-  'security.finding.superseded': 'securityAgent.auditReport.eventActions.findingSuperseded',
-  'security.finding.analysis_completed':
+  [SecurityAuditLogAction.FindingStatusChange]:
+    'securityAgent.auditReport.eventActions.findingStatusChange',
+  [SecurityAuditLogAction.FindingDismissed]:
+    'securityAgent.auditReport.eventActions.findingDismissed',
+  [SecurityAuditLogAction.FindingAutoDismissed]:
+    'securityAgent.auditReport.eventActions.findingAutoDismissed',
+  [SecurityAuditLogAction.FindingSuperseded]:
+    'securityAgent.auditReport.eventActions.findingSuperseded',
+  [SecurityAuditLogAction.FindingAnalysisCompleted]:
     'securityAgent.auditReport.eventActions.findingAnalysisCompleted',
-  'security.finding.analysis_failed':
+  [SecurityAuditLogAction.FindingAnalysisFailed]:
     'securityAgent.auditReport.eventActions.findingAnalysisFailed',
-  'security.remediation.queued': 'securityAgent.auditReport.eventActions.remediationQueued',
-  'security.remediation.pr_opened': 'securityAgent.auditReport.eventActions.remediationPrOpened',
-  'security.remediation.failed': 'securityAgent.auditReport.eventActions.remediationFailed',
-  'security.remediation.blocked': 'securityAgent.auditReport.eventActions.remediationBlocked',
-  'security.remediation.no_changes_needed':
+  [SecurityAuditLogAction.RemediationQueued]:
+    'securityAgent.auditReport.eventActions.remediationQueued',
+  [SecurityAuditLogAction.RemediationPrOpened]:
+    'securityAgent.auditReport.eventActions.remediationPrOpened',
+  [SecurityAuditLogAction.RemediationFailed]:
+    'securityAgent.auditReport.eventActions.remediationFailed',
+  [SecurityAuditLogAction.RemediationBlocked]:
+    'securityAgent.auditReport.eventActions.remediationBlocked',
+  [SecurityAuditLogAction.RemediationNoChangesNeeded]:
     'securityAgent.auditReport.eventActions.remediationNoChangesNeeded',
-  'security.remediation.cancelled': 'securityAgent.auditReport.eventActions.remediationCancelled',
-  'security.finding.deleted': 'securityAgent.auditReport.eventActions.findingDeleted',
+  [SecurityAuditLogAction.RemediationCancelled]:
+    'securityAgent.auditReport.eventActions.remediationCancelled',
+  [SecurityAuditLogAction.FindingDeleted]: 'securityAgent.auditReport.eventActions.findingDeleted',
 });
 
 function eventLabel(action: string, serverLabel: string): string {

@@ -2143,6 +2143,7 @@ describe('upsertSlackInstallation', () => {
   it('maps Slack workspace unique violations to a helpful install error', async () => {
     mockLimit.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
     mockInsertReturning.mockRejectedValue({
+      code: '23505',
       constraint: 'UQ_platform_integrations_slack_platform_inst',
     });
 
@@ -2154,6 +2155,69 @@ describe('upsertSlackInstallation', () => {
 
     await expect(upsertSlackInstallation({ owner, teamId: 'T123', installation })).rejects.toThrow(
       'Kilo Team is already connected to another Kilo account or organization'
+    );
+  });
+
+  it('maps a wrapped Slack workspace unique violation to a helpful install error', async () => {
+    mockLimit.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+    mockInsertReturning.mockRejectedValue(
+      new Error('Failed query', {
+        cause: {
+          code: '23505',
+          constraint: 'UQ_platform_integrations_slack_platform_inst',
+        },
+      })
+    );
+
+    const installation = {
+      botToken: 'test-bot-token',
+      botUserId: 'U_NEW_BOT',
+      teamName: 'Kilo Team',
+    } satisfies SlackInstallation;
+
+    await expect(upsertSlackInstallation({ owner, teamId: 'T123', installation })).rejects.toThrow(
+      'Kilo Team is already connected to another Kilo account or organization'
+    );
+  });
+
+  it('maps a wrapped unique-violation message when the driver omits the constraint field', async () => {
+    mockLimit.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+    mockInsertReturning.mockRejectedValue(
+      new Error('Failed query', {
+        cause: {
+          code: '23505',
+          message:
+            'duplicate key value violates unique constraint "UQ_platform_integrations_slack_platform_inst"',
+        },
+      })
+    );
+
+    const installation = {
+      botToken: 'test-bot-token',
+      botUserId: 'U_NEW_BOT',
+      teamName: 'Kilo Team',
+    } satisfies SlackInstallation;
+
+    await expect(upsertSlackInstallation({ owner, teamId: 'T123', installation })).rejects.toThrow(
+      'Kilo Team is already connected to another Kilo account or organization'
+    );
+  });
+
+  it('does not map index-name messages without SQLSTATE 23505', async () => {
+    mockLimit.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+    const original = new Error(
+      'duplicate key value violates unique constraint "UQ_platform_integrations_slack_platform_inst"'
+    );
+    mockInsertReturning.mockRejectedValue(original);
+
+    const installation = {
+      botToken: 'test-bot-token',
+      botUserId: 'U_NEW_BOT',
+      teamName: 'Kilo Team',
+    } satisfies SlackInstallation;
+
+    await expect(upsertSlackInstallation({ owner, teamId: 'T123', installation })).rejects.toBe(
+      original
     );
   });
 

@@ -1,12 +1,26 @@
 declare function getUniqueViolationConstraint(error: unknown): string | null;
-declare function getPostgresErrorCode(error: unknown): string | null;
+
+const SLACK_UNIQUE_CONSTRAINT = 'UQ_platform_integrations_slack_platform_inst';
 
 export function loopTraversal(error: unknown): boolean {
   let current: unknown = error;
   for (let depth = 0; depth < 5 && typeof current === 'object' && current !== null; depth++) {
+    if ('constraint' in current && current.constraint === SLACK_UNIQUE_CONSTRAINT) {
+      return true;
+    }
+    current = 'cause' in current ? current.cause : null;
+  }
+  return false;
+}
+
+export function loopMessageTraversal(error: unknown): boolean {
+  const localConstraint = 'UQ_platform_integrations_lin_platform_inst';
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && typeof current === 'object' && current !== null; depth++) {
     if (
-      'constraint' in current &&
-      current.constraint === 'UQ_platform_integrations_slack_platform_inst'
+      'message' in current &&
+      typeof current.message === 'string' &&
+      current.message.includes(localConstraint)
     ) {
       return true;
     }
@@ -35,12 +49,16 @@ export function destructuredTraversal(error: unknown): boolean {
   return destructuredTraversal(cause);
 }
 
-export function helperDelegation(error: { message?: string }): boolean {
-  return (
-    getUniqueViolationConstraint(error) === 'UQ_platform_integrations_slack_platform_inst' ||
-    (getPostgresErrorCode(error) === '23505' &&
-      error.message?.includes('UQ_platform_integrations_slack_platform_inst') === true)
-  );
+export function destructuredConstraintAlias(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const { cause } = error as { cause?: unknown };
+  if (typeof cause !== 'object' || cause === null) return false;
+  const { constraint } = cause as { constraint?: string };
+  return constraint === 'UQ_platform_integrations_slack_platform_inst';
+}
+
+export function helperDelegation(error: unknown): boolean {
+  return getUniqueViolationConstraint(error) === 'UQ_platform_integrations_slack_platform_inst';
 }
 
 export function nonConstraintProperties(error: { detail?: string; message?: string }): boolean {

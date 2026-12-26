@@ -3,6 +3,7 @@ import {
   getPostgresErrorCode,
   getUniqueViolationConstraint,
   isUniqueViolation,
+  isUniqueViolationConstraint,
 } from '@/lib/db-errors';
 
 describe('getPostgresErrorCode', () => {
@@ -92,5 +93,39 @@ describe('getUniqueViolationConstraint', () => {
   it('returns null for a bare error', () => {
     expect(getUniqueViolationConstraint(new Error('boom'))).toBeNull();
     expect(getUniqueViolationConstraint(null)).toBeNull();
+  });
+});
+
+describe('isUniqueViolationConstraint', () => {
+  it('matches a wrapped driver error by constraint name', () => {
+    const error = new Error('Failed query', {
+      cause: { code: '23505', constraint: 'UQ_platform_integrations_slack_platform_inst' },
+    });
+    expect(isUniqueViolationConstraint(error, 'UQ_platform_integrations_slack_platform_inst')).toBe(
+      true
+    );
+    expect(
+      isUniqueViolationConstraint(error, 'UQ_platform_integrations_linear_platform_inst')
+    ).toBe(false);
+  });
+
+  it('matches a message fallback only for SQLSTATE 23505', () => {
+    const unique = new Error('Failed query', {
+      cause: {
+        code: '23505',
+        message:
+          'duplicate key value violates unique constraint "UQ_platform_integrations_slack_platform_inst"',
+      },
+    });
+    const notUnique = new Error(
+      'duplicate key value violates unique constraint "UQ_platform_integrations_slack_platform_inst"'
+    );
+
+    expect(
+      isUniqueViolationConstraint(unique, 'UQ_platform_integrations_slack_platform_inst')
+    ).toBe(true);
+    expect(
+      isUniqueViolationConstraint(notUnique, 'UQ_platform_integrations_slack_platform_inst')
+    ).toBe(false);
   });
 });

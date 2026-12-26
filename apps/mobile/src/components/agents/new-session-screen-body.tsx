@@ -395,14 +395,25 @@ export function NewSessionScreenBody() {
   } = usePersistedRunOnDestination();
   const attachments = useAgentAttachmentUpload({ organizationId });
 
-  // Custom modes and the pinned model come from the effective default profile.
-  // The lock applies only to the Cloud Agent target; a remote target keeps the
-  // unlocked model view and never sends a gateway pin.
+  const {
+    profile,
+    profileId,
+    resolvedOverrideProfileId,
+    isLoading: isProfileLoading,
+    isError: isProfileError,
+    overrideNeedsAttention: profileOverrideNeedsAttention,
+    refetch: refetchProfile,
+  } = useEffectiveAgentProfile(organizationId, overrideProfileId);
+
+  // Custom modes and the pinned model come from the same profile this session
+  // submits: the selected override when it resolves, otherwise the effective
+  // default profile. The lock applies only to the Cloud Agent target; a remote
+  // target keeps the unlocked model view and never sends a gateway pin.
   const {
     customOptions,
     profileAgents,
     settled: profileSettled,
-  } = useEffectiveProfileCustomModes(organizationId);
+  } = useEffectiveProfileCustomModes(organizationId, profileId);
   // A computer also offers the agents its CLI loads for the selected launch
   // folder, including project agents from `.kilo/agents`.
   const { agents: cliAgents, settled: cliAgentsSettled } = useCliAgents(
@@ -615,16 +626,6 @@ export function NewSessionScreenBody() {
     seedPending: repoSeedPending,
     storedSelectionGone: dropUnresolvedRepo,
   });
-
-  const {
-    profile,
-    profileId,
-    resolvedOverrideProfileId,
-    isLoading: isProfileLoading,
-    isError: isProfileError,
-    overrideNeedsAttention: profileOverrideNeedsAttention,
-    refetch: refetchProfile,
-  } = useEffectiveAgentProfile(organizationId, overrideProfileId);
 
   // One state for the profile read's share of the Start gate. Built once here:
   // the Start gate and the blocked-reason helper read the same value, so an

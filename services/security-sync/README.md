@@ -28,7 +28,7 @@ pnpm --filter cloudflare-security-sync exec wrangler queues create security-dism
 pnpm --filter cloudflare-security-sync exec wrangler queues create security-dismiss-jobs-dlq-dev
 ```
 
-The sync consumer calls `syncOwner`. A scheduled owner run stops at an 8-minute budget, persists progress on `agent_configs.runtime_state.sync_run`, and enqueues a continuation. Owner freshness and config pruning run only after every selected repository has a terminal outcome for that run.
+The sync consumer calls `syncOwner`. A scheduled owner run stops at a 2-minute budget, persists progress on `agent_configs.runtime_state.sync_run`, and enqueues a continuation. Owner freshness and config pruning run only after every selected repository has a terminal outcome for that run.
 
 The dismiss consumer is isolated from scheduled sync occupancy. The sync consumer still accepts leftover dismiss messages during deploy drain.
 

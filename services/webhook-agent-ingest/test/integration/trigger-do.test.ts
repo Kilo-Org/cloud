@@ -3109,6 +3109,7 @@ describe('enqueue pending recovery', () => {
       expect(await readRow(stub, manualRequestId)).toMatchObject({
         process_status: 'captured',
         enqueue_pending: 1,
+        manual_invocation: 1,
         trigger_source: 'scheduled',
       });
       expect(sendSpy).toHaveBeenCalledTimes(1);
@@ -3128,6 +3129,7 @@ describe('enqueue pending recovery', () => {
     expect(rows.find(row => row.id === manualRequestId)).toMatchObject({
       process_status: 'captured',
       enqueue_pending: 0,
+      manual_invocation: 1,
     });
     const alarmRow = rows.find(row => row.id !== manualRequestId);
     expect(alarmRow).toMatchObject({
@@ -3135,7 +3137,61 @@ describe('enqueue pending recovery', () => {
       trigger_source: 'scheduled',
       process_status: 'captured',
       enqueue_pending: 0,
+      manual_invocation: null,
     });
     expect((await stub.getConfig())?.lastScheduledAt).toBe(alarmRow?.timestamp);
+  });
+
+  it('does not leave manual invocation markers in Durable Object storage after a manual request is claimed', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'scheduled-manual-claim';
+    const stub = await configuredTrigger(namespace, triggerId, {
+      activationMode: 'scheduled',
+      cronExpression: '* * * * *',
+    });
+
+    const sendSpy = vi.spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send').mockImplementation(async () => {});
+    try {
+      const captured = await runInDurableObject(stub, async instance => {
+        const db = (instance as unknown as { db: { update: (...args: unknown[]) => unknown } }).db;
+        const updateSpy = vi.spyOn(db, 'update').mockImplementation(() => {
+          throw new Error('sqlite busy');
+        });
+        try {
+          return await instance.invokeScheduled();
+        } finally {
+          updateSpy.mockRestore();
+        }
+      });
+      expect(captured).toMatchObject({ success: true });
+      if (!captured.success) throw new Error('Expected manual invocation to succeed');
+      expect(await readRow(stub, captured.requestId)).toMatchObject({
+        process_status: 'captured',
+        enqueue_pending: 1,
+        manual_invocation: 1,
+      });
+
+      await runInDurableObject(stub, async instance => {
+        const claim = await instance.claimDispatch(captured.requestId, {
+          cloudAgentSessionId: 'manual-session',
+          capabilityHash: 'manual-capability-hash',
+          capabilityExpiresAt: Date.now() + 60_000,
+          startedAt: new Date().toISOString(),
+        });
+        expect(claim).toEqual({ outcome: 'claimed' });
+      });
+      expect(await readRow(stub, captured.requestId)).toMatchObject({
+        process_status: 'inprogress',
+        enqueue_pending: 0,
+        manual_invocation: 1,
+      });
+    } finally {
+      sendSpy.mockRestore();
+    }
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const staleMarkers = await state.storage.list({ prefix: 'manualScheduledRequest:' });
+      expect(staleMarkers.size).toBe(0);
+    });
   });
 });

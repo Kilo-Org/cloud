@@ -472,3 +472,68 @@ describe('requests enqueue_pending column', () => {
     }
   });
 });
+
+describe('requests manual_invocation column', () => {
+  it('defines a nullable manual_invocation column in the Drizzle schema', () => {
+    const column = getTableConfig(requests).columns.find(
+      tableColumn => tableColumn.name === 'manual_invocation'
+    );
+    expect(column).toBeDefined();
+    expect(column?.notNull).toBe(false);
+  });
+
+  it('adds nullable manual_invocation while preserving existing rows', async () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      for (const filename of [
+        '0000_lumpy_loners.sql',
+        '0001_dear_tombstone.sql',
+        '0002_first_mephisto.sql',
+        '0003_sparkling_kate_bishop.sql',
+        '0004_bumpy_firebird.sql',
+        '0005_open_morph.sql',
+        '0006_noisy_daredevil.sql',
+        '0007_fresh_manta.sql',
+        '0008_existing_chat_target.sql',
+        '0009_callback_capability.sql',
+        '0010_automation_runtime_claim.sql',
+        '0011_skip_if_running.sql',
+        '0012_requests_created_at_index.sql',
+        '0013_requests_status_created_at_id_index.sql',
+        '0014_requests_idempotency_key.sql',
+        '0015_requests_enqueue_pending.sql',
+      ]) {
+        await executeMigration(db, filename);
+      }
+      db.prepare(
+        `INSERT INTO requests (
+          id, timestamp, method, path, headers, body, process_status, created_at, idempotency_key,
+          enqueue_pending
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        'req-legacy',
+        '2026-01-01T00:00:00.000Z',
+        'POST',
+        '/',
+        '{}',
+        '{}',
+        'captured',
+        1700000000,
+        'legacy-key',
+        1
+      );
+      const before = db.prepare('SELECT * FROM requests ORDER BY id').all() as Row[];
+
+      await executeMigration(db, '0016_requests_manual_invocation.sql');
+      const after = db.prepare('SELECT * FROM requests ORDER BY id').all() as Row[];
+      expect(after).toEqual(before.map(row => ({ ...row, manual_invocation: null })));
+
+      db.prepare('UPDATE requests SET manual_invocation = ? WHERE id = ?').run(1, 'req-legacy');
+      expect(
+        db.prepare('SELECT manual_invocation FROM requests WHERE id = ?').get('req-legacy')
+      ).toMatchObject({ manual_invocation: 1 });
+    } finally {
+      db.close();
+    }
+  });
+});

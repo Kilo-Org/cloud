@@ -5,6 +5,7 @@ import {
   BENCHMARK_CASE_PROTOCOL_ENV,
   BENCHMARK_CASE_STOP_HEADER,
   BENCHMARK_CASE_TTL_MS,
+  BENCHMARK_CONTAINER_DELIVERY_WINDOW_MS,
   BENCHMARK_CONTROL_TOKEN_HEADER,
   BENCHMARK_DELIVERY_STATE_HEADER,
   BENCHMARK_MODEL_REQUEST_ID_HEADER,
@@ -59,8 +60,8 @@ const UNSCOPED_CONTAINER_SCOPE = 'unscoped';
 // Matches the worker's delivery window and bounds a background result delivery that is still
 // retrying after `/run` answered. Work that started before a caller disappeared can also run
 // for the CLI timeout plus that delivery window, so its recycle guard lasts at least that long.
-const CONTAINER_DELIVERY_WINDOW_MS = 420_000;
-const CONTAINER_ABORTED_WORK_WINDOW_MS = DECIDER_CLI_TIMEOUT_MS + CONTAINER_DELIVERY_WINDOW_MS;
+const CONTAINER_ABORTED_WORK_WINDOW_MS =
+  DECIDER_CLI_TIMEOUT_MS + BENCHMARK_CONTAINER_DELIVERY_WINDOW_MS;
 const CONTAINER_WORK_UNTIL_STORAGE_KEY = 'container-work-until';
 const PERSISTED_WORK_DEADLINE_ID = 0;
 const BACKGROUND_WORK_DEADLINE_ID = 1;
@@ -584,7 +585,7 @@ export class BenchRunnerContainer extends Container<Env> {
 
   private async recordCancelResponse(response: Response): Promise<void> {
     if (this.deliveryWorkPending(response)) {
-      await this.markContainerWorkPending(CONTAINER_DELIVERY_WINDOW_MS);
+      await this.markContainerWorkPending(BENCHMARK_CONTAINER_DELIVERY_WINDOW_MS);
     }
   }
 
@@ -598,7 +599,7 @@ export class BenchRunnerContainer extends Container<Env> {
   // leaves any deadline from earlier work untouched.
   private async recordRunDeliveryWork(lease: number, response: Response): Promise<void> {
     if (this.deliveryWorkPending(response)) {
-      await this.settleContainerWork(lease, CONTAINER_DELIVERY_WINDOW_MS);
+      await this.settleContainerWork(lease, BENCHMARK_CONTAINER_DELIVERY_WINDOW_MS);
     } else {
       await this.settleContainerWork(lease, null);
     }
@@ -807,7 +808,7 @@ export class BenchRunnerContainer extends Container<Env> {
       return response;
     } catch (error) {
       const notReached = error instanceof Error && isContainerNotReachedBody(error.message);
-      if (!notReached) await this.markContainerWorkPending(CONTAINER_DELIVERY_WINDOW_MS);
+      if (!notReached) await this.markContainerWorkPending(BENCHMARK_CONTAINER_DELIVERY_WINDOW_MS);
       throw error;
     }
   }

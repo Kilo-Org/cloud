@@ -158,6 +158,37 @@ describe('pending send confirmations', () => {
     expect(ids.map(entry => entry.messageId)).not.toContain('msg-1');
   });
 
+  it('evicts only pending-send entries beyond the session cap', async () => {
+    const scope = readCacheScope(USER_ID);
+    kvMock.scopes.set(
+      scope,
+      new Map([
+        ['read-cache', { v: '{"blob":true}', updatedAt: 0 }],
+        ['transcript:ses-1', { v: '{"page":true}', updatedAt: 0 }],
+        ['resolved-delivery:ses-1', { v: '["msg-1"]', updatedAt: 0 }],
+      ])
+    );
+
+    for (let index = 0; index <= 20; index += 1) {
+      // eslint-disable-next-line no-await-in-loop -- eviction order depends on write order.
+      await persistPendingSendConfirmation({
+        owner: OWNER,
+        sessionId: `ses-${index}`,
+        messageId: 'msg-1',
+        text: 'hello',
+      });
+    }
+
+    const keys = [...(kvMock.scopes.get(scope)?.keys() ?? [])];
+    expect(keys).toContain('read-cache');
+    expect(keys).toContain('transcript:ses-1');
+    expect(keys).toContain('resolved-delivery:ses-1');
+    const pending = [...keys].filter(key => key.startsWith('pending-send:'));
+    expect(pending).toHaveLength(20);
+    expect(pending).not.toContain('pending-send:ses-0');
+    expect(pending).toContain('pending-send:ses-20');
+  });
+
   it('keeps the other entries readable when a send carried only attachments', async () => {
     await persistPendingSendConfirmation({
       owner: OWNER,

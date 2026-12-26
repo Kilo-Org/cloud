@@ -73,6 +73,7 @@ export function AnimatedSplashOverlay() {
   const exitStartedRef = useRef(false);
   const mountedRef = useRef(true);
   const hideSafetyRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const hideSafetyResolveRef = useRef<(() => void) | undefined>(undefined);
   const revealSafetyRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const frameCallbackRef = useRef<ReturnType<typeof useFrameCallback> | undefined>(undefined);
   const { reducedMotion } = useMotionPolicy();
@@ -146,12 +147,15 @@ export function AnimatedSplashOverlay() {
 
     async function hideAndExit() {
       let hideSafetyTimer: ReturnType<typeof setTimeout> | undefined = undefined;
+      let hideSafetyResolve: (() => void) | undefined = undefined;
       try {
         // Same fire-and-forget contract as the old `void hideAsync()`; the race
         // bounds a wedged native call.
         await Promise.race([
           SplashScreen.hideAsync(),
-          new Promise(resolve => {
+          new Promise<void>(resolve => {
+            hideSafetyResolve = resolve;
+            hideSafetyResolveRef.current = resolve;
             hideSafetyTimer = setTimeout(resolve, HIDE_SAFETY_MS);
             hideSafetyRef.current = hideSafetyTimer;
           }),
@@ -162,6 +166,9 @@ export function AnimatedSplashOverlay() {
         clearTimeout(hideSafetyTimer);
         if (hideSafetyRef.current === hideSafetyTimer) {
           hideSafetyRef.current = undefined;
+        }
+        if (hideSafetyResolveRef.current === hideSafetyResolve) {
+          hideSafetyResolveRef.current = undefined;
         }
       }
       if (!mountedRef.current) {
@@ -216,8 +223,13 @@ export function AnimatedSplashOverlay() {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      const resolveHideSafety = hideSafetyResolveRef.current;
+      hideSafetyResolveRef.current = undefined;
       clearTimeout(hideSafetyRef.current);
       hideSafetyRef.current = undefined;
+      // Resolve the race's safety promise too: if `hideAsync()` is wedged, its
+      // continuation would otherwise stay suspended and retain component state.
+      resolveHideSafety?.();
       clearTimeout(revealSafetyRef.current);
       revealSafetyRef.current = undefined;
       frameCallbackRef.current?.setActive(false);

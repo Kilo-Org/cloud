@@ -250,4 +250,50 @@ describe.each(['ios', 'android'])('AnimatedSplashOverlay on %s', os => {
     });
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it('settles the hide-safety race on unmount when hideAsync never resolves', async () => {
+    const raceSpy = vi.spyOn(Promise, 'race');
+    const hidePromise = new Promise<void>(() => undefined);
+    vi.mocked(SplashScreen.hideAsync).mockImplementationOnce(() => hidePromise);
+    const renderer = await mountOverlay();
+    const image = findByType(renderer.root, 'Image')[0];
+    if (!image) {
+      throw new Error('expected one Image host');
+    }
+    act(() => {
+      (image.props.onLoad as () => void)();
+      startup.markStartupComplete('app');
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(SplashScreen.hideAsync).toHaveBeenCalledTimes(1);
+
+    const raceCall = raceSpy.mock.calls.find(([promises]) => {
+      const entries = promises as unknown as unknown[];
+      return Array.isArray(entries) && entries.includes(hidePromise);
+    });
+    const safetyPromise = (raceCall?.[0] as unknown as Promise<unknown>[] | undefined)?.find(
+      promise => promise !== hidePromise
+    );
+    raceSpy.mockRestore();
+    if (!safetyPromise) {
+      throw new Error('expected a hide-safety race promise');
+    }
+
+    act(() => {
+      renderer.unmount();
+    });
+
+    let settled = false;
+    void (async () => {
+      await safetyPromise;
+      settled = true;
+    })();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(settled).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });

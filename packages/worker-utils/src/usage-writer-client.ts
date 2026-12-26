@@ -24,6 +24,7 @@ import {
   type UsageWriterAdmissionRejectionReason,
 } from '@kilocode/usage-contracts';
 import { readBoundedStream } from './bounded-stream-reader';
+import { createTimeoutSignal } from './fetch-timeout';
 
 type AdmissionReason = UsageWriterAdmissionRejectionReason;
 
@@ -139,7 +140,8 @@ async function sendUsageWrite<Result, Status extends WriterStatus>(
   const credential = bearer ? config.serviceToken : config.secret;
   if (!credential || (bearer && config.secret !== undefined)) return unavailable('missing_config');
 
-  const signal = AbortSignal.timeout(USAGE_WRITER_TIMEOUT_MS);
+  const timeout = createTimeoutSignal(USAGE_WRITER_TIMEOUT_MS);
+  const signal = timeout.signal;
   let response: Response | undefined;
   try {
     response = await fetchWriter(config.url, {
@@ -214,6 +216,7 @@ async function sendUsageWrite<Result, Status extends WriterStatus>(
       errorName(error)
     );
   } finally {
+    timeout.clear();
     // Release unread error bodies without letting cleanup alter the write outcome. A read body is
     // already closed, cancelled or errored, and cancelling an errored stream rejects again.
     if (response && !response.bodyUsed)

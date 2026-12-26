@@ -21,6 +21,10 @@
       "specifier": "./tools/oxlint/service-fetch-deadline/index.ts"
     },
     {
+      "name": "no-abort-signal-timeout",
+      "specifier": "./tools/oxlint/no-abort-signal-timeout/index.ts"
+    },
+    {
       "name": "no-unguarded-parse-in-math",
       "specifier": "./tools/oxlint/no-unguarded-parse-in-math/index.ts"
     }
@@ -314,6 +318,25 @@
       ],
       "rules": {
         "service-fetch-deadline/require-abort-deadline": "error"
+      }
+    },
+    {
+      // AbortSignal.timeout timers cannot be cancelled in workerd, so they stay
+      // pinned open after the bounded work settles. Use fetchWithTimeout or
+      // withTimeoutSignal from worker-utils instead.
+      "files": ["packages/worker-utils/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "no-abort-signal-timeout/no-abort-signal-timeout": "error"
       }
     },
     {

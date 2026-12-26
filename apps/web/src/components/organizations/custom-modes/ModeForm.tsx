@@ -70,7 +70,6 @@ type ModeFormProps = {
   disableSlug?: boolean;
   existingModes?: OrganizationMode[];
   onCancel?: () => void;
-  renderButtons?: (props: { isDirty: boolean; isSubmitting: boolean }) => React.ReactNode;
 };
 
 // Helper to normalize groups from config to internal state
@@ -120,7 +119,6 @@ export function ModeForm({
   disableSlug = false,
   existingModes = [],
   onCancel,
-  renderButtons,
 }: ModeFormProps) {
   const [formData, setFormData] = useState({
     name: mode?.name || '',
@@ -681,10 +679,7 @@ export function ModeForm({
         </div>
       </div>
 
-      {/* Render buttons if custom renderer provided, otherwise use default */}
-      {!renderButtons && (
-        <div className="mt-6 flex items-center justify-end gap-4">{defaultButtons}</div>
-      )}
+      <div className="mt-6 flex items-center justify-end gap-4">{defaultButtons}</div>
     </form>
   );
 }

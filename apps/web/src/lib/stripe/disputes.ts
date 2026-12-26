@@ -1248,7 +1248,4 @@ export async function acceptStripeDisputeCase(params: {
   return { status: 'accepted', failures: [] };
 }
 
-export function stripeDisputeDashboardUrl(stripeDisputeId: string): string {
-  const envPrefix = process.env.NODE_ENV === 'development' ? 'test/' : '';
-  return `https://dashboard.stripe.com/${envPrefix}disputes/${encodeURIComponent(stripeDisputeId)}`;
-}
+export { stripeDisputeDashboardUrl } from './dashboard-urls';

@@ -319,9 +319,7 @@ function serialize(row: ExportRow, asOf: string) {
   };
 }
 
-const healthSql = buildExportHealthSql(sql`now()`, {
-  hasPersistedParts: sql`lp.export_id IS NOT NULL`,
-});
+const healthSql = buildExportHealthSql(sql`now()`);
 
 const canonicalUuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -346,10 +344,6 @@ export function listConditions(input: z.infer<typeof ListInputSchema>) {
   }
   return conditions.length === 0 ? sql`` : sql`WHERE ${sql.join(conditions, sql` AND `)}`;
 }
-
-const persistedPartsJoin = sql`
-  LEFT JOIN (SELECT DISTINCT export_id FROM user_data_export_parts) lp ON lp.export_id = e.id
-`;
 
 // Keep these fragments clause-free; callers append their own SELECT and WHERE/ORDER/LIMIT clauses.
 const baseSelectColumns = sql`
@@ -406,7 +400,6 @@ export const adminUserDataExportsRouter = createTRPCRouter({
         count(*) FILTER (WHERE ${healthSql.emailUnhealthy})::text AS email_unhealthy,
         min(o.available_at) FILTER (WHERE ${healthSql.pendingDispatch}) AS oldest_pending_at
       FROM user_data_exports e
-      ${persistedPartsJoin}
       LEFT JOIN user_data_export_outbox o
         ON o.export_id = e.id
         AND o.generation = e.dispatch_generation
@@ -439,7 +432,6 @@ export const adminUserDataExportsRouter = createTRPCRouter({
     const needsAttention = input.health === 'needs_attention';
     const countJoins = needsAttention
       ? sql`
-          ${persistedPartsJoin}
           LEFT JOIN user_data_export_outbox o
             ON o.export_id = e.id
             AND o.generation = e.dispatch_generation
@@ -461,12 +453,19 @@ export const adminUserDataExportsRouter = createTRPCRouter({
     const page = totalPages === 0 || input.page > totalPages ? 1 : input.page;
     const offset = (page - 1) * input.limit;
     const rowsResult = await readDb.execute<ExportRow>(sql`
-      SELECT ${baseSelectColumns}, lp.export_id IS NOT NULL AS has_persisted_parts
-      ${baseFrom}
-      ${persistedPartsJoin}
-      ${where}
-      ORDER BY e.created_at DESC, e.id DESC
-      LIMIT ${input.limit} OFFSET ${offset}
+      SELECT narrowed.*,
+        EXISTS (
+          SELECT 1 FROM user_data_export_parts persisted_parts
+          WHERE persisted_parts.export_id = narrowed.id
+        ) AS has_persisted_parts
+      FROM (
+        SELECT ${baseSelectColumns}
+        ${baseFrom}
+        ${where}
+        ORDER BY e.created_at DESC, e.id DESC
+        LIMIT ${input.limit} OFFSET ${offset}
+      ) narrowed
+      ORDER BY narrowed.created_at DESC, narrowed.id DESC
     `);
     return {
       asOf,

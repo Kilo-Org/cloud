@@ -217,21 +217,18 @@ export function classifyExportHealth(input: ExportHealthInput, asOf: string): Ex
 
 const activeStatusesSql = sql.raw(USER_DATA_EXPORT_ACTIVE_STATUS_SQL);
 
-export function buildExportHealthSql(asOf: SQL, options?: { hasPersistedParts?: SQL }) {
+export function buildExportHealthSql(asOf: SQL) {
   const active = sql`(e.status IN (${activeStatusesSql}))`;
   const staleLease = sql`(e.status IN ('processing', 'finalizing') AND e.lease_expires_at IS NOT NULL AND e.lease_expires_at < ${asOf})`;
   const pendingDispatch = sql`(e.status IN (${activeStatusesSql}) AND o.id IS NOT NULL AND o.sent_at IS NULL AND o.available_at IS NOT NULL AND o.available_at <= ${asOf})`;
   const failed = sql`(e.status = 'failed')`;
   const failedMultipartCleanupDue = sql`(e.status = 'failed' AND e.multipart_upload_id IS NOT NULL)`;
   const expiryCleanupDue = sql`(e.status = 'ready' AND (e.expires_at IS NULL OR e.expires_at <= ${asOf}) AND e.r2_object_key IS NOT NULL)`;
-  const hasPersistedParts =
-    options?.hasPersistedParts ??
-    sql`e.id IN (SELECT legacy_parts.export_id FROM user_data_export_parts legacy_parts)`;
   const legacyGeneratorState = sql`(
     e.current_source IS NOT NULL
     OR e.source_cursor IS NOT NULL
     OR COALESCE(e.next_part_number <> 1, false)
-    OR ${hasPersistedParts}
+    OR EXISTS (SELECT 1 FROM user_data_export_parts legacy_parts WHERE legacy_parts.export_id = e.id)
   )`;
   const emailUnhealthy = sql`(
     e.status = 'ready' AND e.expires_at IS NOT NULL AND e.expires_at > ${asOf} AND (

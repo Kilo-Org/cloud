@@ -518,6 +518,13 @@ describe('adminUserDataExportsRouter', () => {
     expect(listed.rows).toHaveLength(1);
     expect(listed.rows[0]?.health.reasons).toContain('retired_generator_state');
 
+    const listedAll = await caller.admin.userDataExports.list({
+      health: 'all',
+      search: target.id,
+    });
+    expect(listedAll.rows).toHaveLength(1);
+    expect(listedAll.rows[0]?.health.reasons).toContain('retired_generator_state');
+
     const detail = await caller.admin.userDataExports.detail({ exportId: target.id });
     expect(detail.health.reasons).toContain('retired_generator_state');
     expect(detail.integrityWarnings).toContain('retired_generator_state');
@@ -1091,7 +1098,7 @@ describe('adminUserDataExportsRouter', () => {
     expect(mockDispatchUserDataExport).not.toHaveBeenCalled();
   });
 
-  it('builds SARGable search predicates and non-correlated health SQL', () => {
+  it('builds SARGable search predicates and indexed health SQL', () => {
     const dialect = new PgDialect();
     const query = (search: string) =>
       dialect.sqlToQuery(listConditions({ page: 1, limit: 25, health: 'all', search }));
@@ -1130,17 +1137,23 @@ describe('adminUserDataExportsRouter', () => {
     expect(searchWork(emailQuery.sql)).toBeLessThan(10);
     expect(searchWork(otherQuery.sql)).toBeLessThan(10);
 
+    // A correlated EXISTS probes the (export_id, part_number) primary key per
+    // export; an uncorrelated DISTINCT scan reads and deduplicates the whole
+    // parts table before applying outer filters or pagination.
+    const persistedPartsLookup =
+      /EXISTS\s*\(\s*SELECT 1 FROM user_data_export_parts legacy_parts WHERE legacy_parts\.export_id = e\.id\s*\)/;
     const healthSql = buildExportHealthSql(sql`now()`);
     const defaultHealthSql = dialect.sqlToQuery(healthSql.needsAttention).sql;
-    expect(defaultHealthSql).toContain(
-      'e.id IN (SELECT legacy_parts.export_id FROM user_data_export_parts legacy_parts)'
-    );
-    expect(defaultHealthSql).not.toMatch(/EXISTS\s*\(\s*SELECT 1 FROM user_data_export_parts/);
+    expect(defaultHealthSql).toMatch(persistedPartsLookup);
+    expect(defaultHealthSql).not.toContain('SELECT DISTINCT export_id FROM user_data_export_parts');
 
     const needsAttentionWhere = listConditions({ page: 1, limit: 25, health: 'needs_attention' });
     const needsAttentionSql = dialect.sqlToQuery(needsAttentionWhere).sql;
-    expect(needsAttentionSql).toContain('lp.export_id IS NOT NULL');
-    expect(needsAttentionSql).not.toMatch(/EXISTS\s*\(\s*SELECT 1 FROM user_data_export_parts/);
+    expect(needsAttentionSql).toMatch(persistedPartsLookup);
+    expect(needsAttentionSql).not.toContain(
+      'SELECT DISTINCT export_id FROM user_data_export_parts'
+    );
+    expect(needsAttentionSql).not.toContain('lp.export_id');
   });
 
   it('keeps SQL export-health predicates in exact parity with classifyExportHealth', async () => {

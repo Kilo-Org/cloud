@@ -1,10 +1,12 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 
 import {
+  SSH_AUTH_METHODS,
   SSH_CONNECT_FAILED_EVENT,
   SSH_CONNECT_SUCCEEDED_EVENT,
   SSH_EXPORT_EVENT,
   SSH_FAILURE_CATEGORIES,
+  SSH_FORWARD_DIRECTIONS,
   SSH_FORWARD_FAILED_EVENT,
   SSH_FORWARD_STARTED_EVENT,
   SSH_IMPORT_EVENT,
@@ -12,6 +14,11 @@ import {
   SSH_SANDBOX_TERMINAL_EVENT,
   SSH_SFTP_TRANSFER_EVENT,
 } from '@kilocode/app-shared/analytics';
+
+import {
+  SSH_AUTH_METHODS as SCHEMA_SSH_AUTH_METHODS,
+  SSH_FORWARD_DIRECTIONS as SCHEMA_SSH_FORWARD_DIRECTIONS,
+} from '@/lib/persist/schema';
 
 import {
   sshFailureCategory,
@@ -35,6 +42,11 @@ beforeEach(() => {
 });
 
 const allowlisted = new Set<string>(SSH_FAILURE_CATEGORIES);
+
+it('stores the same SSH auth and forward direction enums as analytics', () => {
+  expect(SCHEMA_SSH_AUTH_METHODS).toBe(SSH_AUTH_METHODS);
+  expect(SCHEMA_SSH_FORWARD_DIRECTIONS).toBe(SSH_FORWARD_DIRECTIONS);
+});
 
 it('reports connection establishment with the credential kind only', () => {
   trackSshConnectSucceeded('key');

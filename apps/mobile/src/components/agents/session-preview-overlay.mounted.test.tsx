@@ -575,4 +575,62 @@ describe('SessionPreviewOverlay', () => {
     pressByLabel(renderer, i18n.t('common.cancel'));
     expect(previewState.requestA11yFocus).toHaveBeenCalledTimes(1);
   });
+
+  it('returns focus to the invoking row after a dismissal unmounts the overlay', async () => {
+    const observed: { veilPresented: boolean | null; targetPresent: boolean | null } = {
+      veilPresented: null,
+      targetPresent: null,
+    };
+    const restoreFocus = vi.fn(() => {
+      observed.veilPresented = isModalSurfacePresented();
+      observed.targetPresent = getSessionPreviewSnapshot().target !== null;
+    });
+    const renderer = mountOverlay();
+    openPreview(targetWith({ restoreFocus }));
+
+    pressByLabel(renderer, i18n.t('common.cancel'));
+    expect(restoreFocus).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    expect(restoreFocus).toHaveBeenCalledTimes(1);
+    expect(observed).toEqual({ veilPresented: false, targetPresent: false });
+  });
+
+  it('does not return focus when a menu action navigates away', async () => {
+    const onOpen = vi.fn<() => void>();
+    const restoreFocus = vi.fn<() => void>();
+    const renderer = mountOverlay();
+    openPreview(targetWith({ onOpen, restoreFocus }));
+
+    pressByLabel(renderer, i18n.t('glanceable.openSession'));
+    await act(async () => {
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(restoreFocus).not.toHaveBeenCalled();
+  });
+
+  it('ignores a pending restore when another preview opens first', async () => {
+    const restoreFocus = vi.fn<() => void>();
+    const renderer = mountOverlay();
+    openPreview(targetWith({ sessionId: 'ses-1', restoreFocus }));
+
+    pressByLabel(renderer, i18n.t('common.cancel'));
+    openPreview(targetWith({ sessionId: 'ses-2' }));
+    await act(async () => {
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    expect(restoreFocus).not.toHaveBeenCalled();
+  });
 });

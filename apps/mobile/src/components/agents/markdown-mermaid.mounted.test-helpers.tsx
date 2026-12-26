@@ -3,10 +3,94 @@
 // place when these imports evaluate; the split keeps each suite under the
 // max-lines budget (same pattern as chat-composer-input-row.mounted.test-helpers).
 
-import { createElement } from 'react';
+import { createElement, forwardRef, useImperativeHandle } from 'react';
+import { vi } from 'vitest';
+
 import { act, TestRenderer } from '@/test/renderer';
 
 import { darkPieThemeVariables, lightPieThemeVariables } from './mermaid-pie-theme';
+
+const rnStub = vi.hoisted(() => ({
+  Platform: { OS: 'android', select: (values: Record<string, unknown>) => values.android },
+  View: 'View',
+  // Mutable so a case can flip the color scheme under a mounted diagram.
+  scheme: { current: 'light' as 'light' | 'dark' },
+  useColorScheme: () => rnStub.scheme.current,
+}));
+
+// The only awaited host-preparation step is the vendored script's asset
+// download, so this is what a case makes fail or succeed. `exists` is false, so
+// the copy path runs on every preparation.
+const hostMock = vi.hoisted(() => {
+  const downloadAsync = vi.fn(async () => {
+    await Promise.resolve();
+  });
+  const roots = { cache: 'file:///cache' };
+  const Directory = vi.fn(function DirectoryMock(_cache: unknown, name: string) {
+    return { uri: `${roots.cache}/${name}`, create: vi.fn() };
+  });
+  const File = vi.fn(function FileMock(parent: unknown, name: string) {
+    const base =
+      typeof parent === 'string'
+        ? parent
+        : ((parent as { uri?: string } | null)?.uri ?? roots.cache);
+    return {
+      uri: `${base}/${name}`,
+      exists: false,
+      write: vi.fn(),
+      copy: vi.fn(async () => {
+        await Promise.resolve();
+      }),
+    };
+  });
+  return { downloadAsync, Directory, File, roots };
+});
+
+// The imperative surface the component draws a diagram through. Every call is
+// recorded so a case can see how many times the page was asked to render.
+const webViewMock = vi.hoisted(() => ({ injectJavaScript: vi.fn(), renders: 0 }));
+export { rnStub, hostMock, webViewMock };
+
+vi.mock('react-native', () => rnStub);
+vi.mock('react-native-webview', () => {
+  const WebView = forwardRef(function WebViewMock(props: Record<string, unknown>, ref: unknown) {
+    webViewMock.renders += 1;
+    useImperativeHandle(
+      ref as never,
+      () => ({ injectJavaScript: webViewMock.injectJavaScript }),
+      []
+    );
+    return createElement('WebView', props);
+  });
+  return { WebView };
+});
+vi.mock('./markdown-code-fence', () => ({ MarkdownCodeFence: 'MarkdownCodeFence' }));
+vi.mock('expo-asset', () => ({
+  Asset: {
+    fromModule: () => ({
+      downloadAsync: hostMock.downloadAsync,
+      uri: 'asset://mermaid.js',
+      localUri: 'asset://mermaid.js',
+    }),
+  },
+}));
+vi.mock('expo-file-system', () => ({
+  Directory: hostMock.Directory,
+  File: hostMock.File,
+  Paths: { cache: 'file:///cache' },
+}));
+
+export function resetMermaidHarness(): void {
+  hostMock.downloadAsync.mockReset();
+  hostMock.downloadAsync.mockImplementation(async () => {
+    await Promise.resolve();
+  });
+  webViewMock.injectJavaScript.mockReset();
+  webViewMock.renders = 0;
+  rnStub.scheme.current = 'light';
+  rnStub.Platform.OS = 'android';
+  hostMock.roots.cache = 'file:///cache';
+}
 
 // The two surfaces deliberately differ, so a case proves which one the diagram
 // page paints: only `diagramSurface` reaches the page and picks the theme, while

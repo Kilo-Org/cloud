@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the persistence, key-switch, and in-flight edit contracts share one mounted hook harness */
 import { act, TestRenderer } from '@/test/renderer';
 import { type ComponentType, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -416,5 +417,221 @@ describe('usePersistedAgentSessionFilters persistence', () => {
     });
     await flush();
     expect(store.write).toHaveBeenCalledTimes(1);
+  });
+
+  it('records a superseded successful write so Apply retries after the newer write fails', async () => {
+    const stored = { platformFilter: ['cli'], projectFilter: [] };
+    const edited = { platformFilter: ['web'], projectFilter: [] };
+    const firstWrite = Promise.withResolvers<undefined>();
+    const secondWrite = Promise.withResolvers<undefined>();
+    const thirdWrite = Promise.withResolvers<undefined>();
+    const writeGates = [firstWrite, secondWrite, thirdWrite];
+    let writeIndex = 0;
+    store.write.mockImplementation(async () => {
+      const gate = writeGates[writeIndex];
+      writeIndex += 1;
+      if (gate === undefined) {
+        throw new Error('unexpected write');
+      }
+      await gate.promise;
+    });
+    store.read.mockResolvedValue(JSON.stringify(stored));
+    const { api } = mount();
+    await flush();
+
+    act(() => {
+      api().setFilters(edited);
+    });
+    await flush();
+    act(() => {
+      api().setFilters(stored);
+    });
+    await flush();
+    expect(writeIndex).toBe(1);
+
+    firstWrite.resolve(undefined);
+    await flush();
+    expect(writeIndex).toBe(2);
+
+    secondWrite.reject(new Error('the keychain is locked'));
+    await flush();
+    expect(announced.error).toHaveBeenCalledExactlyOnceWith('common.couldNotSaveSetting');
+
+    act(() => {
+      api().setFilters(stored);
+    });
+    await flush();
+    expect(writeIndex).toBe(3);
+    expect(store.write.mock.lastCall?.[1]).toBe(JSON.stringify(stored));
+
+    thirdWrite.resolve(undefined);
+    await flush();
+  });
+
+  it('ignores a stale Apply callback after returning to the same storage key', async () => {
+    const keyA = 'agent-session-filters-live';
+    const keyB = 'agent-session-filters-history';
+    let aReads = 0;
+    store.read.mockImplementation(key => {
+      if (key === keyA) {
+        aReads += 1;
+        return Promise.resolve(
+          JSON.stringify({ platformFilter: [aReads === 1 ? 'cli' : 'app'], projectFilter: [] })
+        );
+      }
+      if (key === keyB) {
+        return Promise.resolve(JSON.stringify({ platformFilter: ['web'], projectFilter: [] }));
+      }
+      throw new Error(`unexpected storage key ${key}`);
+    });
+
+    const { api, switchStorageKey } = mount(keyA);
+    await flush();
+    expect(api().platformFilter).toEqual(['cli']);
+    const staleClearFilters = api().clearFilters;
+
+    switchStorageKey(keyB);
+    await flush();
+    expect(api().platformFilter).toEqual(['web']);
+
+    switchStorageKey(keyA);
+    await flush();
+    expect(api().platformFilter).toEqual(['app']);
+
+    act(() => {
+      staleClearFilters();
+    });
+    await flush();
+
+    expect(api().platformFilter).toEqual(['app']);
+    expect(api().projectFilter).toEqual([]);
+    expect(store.write).not.toHaveBeenCalled();
+  });
+
+  it('keeps an edit applied while the read is pending and saves it', async () => {
+    const read = Promise.withResolvers<string | null>();
+    store.read.mockReturnValue(read.promise);
+    const { api } = mount();
+    const selection = { platformFilter: ['cli'], projectFilter: [] };
+
+    act(() => {
+      api().setFilters(selection);
+    });
+    await flush();
+    expect(store.write).not.toHaveBeenCalled();
+    expect(api().platformFilter).toEqual(['cli']);
+
+    read.resolve(JSON.stringify({ platformFilter: ['web'], projectFilter: [] }));
+    await flush();
+
+    expect(api().hasLoaded).toBe(true);
+    expect(api().platformFilter).toEqual(['cli']);
+    expect(store.write).toHaveBeenCalledTimes(1);
+    expect(store.write.mock.calls[0]?.[1]).toBe(JSON.stringify(selection));
+    pendingWrites.shift()?.();
+    await flush();
+  });
+
+  it('keeps an edit applied while a failing read is pending and saves it', async () => {
+    const read = Promise.withResolvers<string | null>();
+    store.read.mockReturnValue(read.promise);
+    const { api } = mount();
+    const selection = { platformFilter: ['cli'], projectFilter: [] };
+
+    act(() => {
+      api().setFilters(selection);
+    });
+    await flush();
+    expect(store.write).not.toHaveBeenCalled();
+
+    read.reject(new Error('the keychain is locked'));
+    await flush();
+
+    expect(api().hasLoaded).toBe(true);
+    expect(api().platformFilter).toEqual(['cli']);
+    expect(announced.error).toHaveBeenCalledExactlyOnceWith('common.couldNotLoad');
+    expect(store.write).toHaveBeenCalledTimes(1);
+    expect(store.write.mock.calls[0]?.[1]).toBe(JSON.stringify(selection));
+    pendingWrites.shift()?.();
+    await flush();
+  });
+
+  it('does not treat Apply of the defaults shown while loading as an edit', async () => {
+    const read = Promise.withResolvers<string | null>();
+    store.read.mockReturnValue(read.promise);
+    const { api } = mount();
+
+    act(() => {
+      api().setFilters({ platformFilter: [], projectFilter: [] });
+    });
+    await flush();
+    read.resolve(JSON.stringify({ platformFilter: ['web'], projectFilter: [] }));
+    await flush();
+
+    expect(api().platformFilter).toEqual(['web']);
+    expect(store.write).not.toHaveBeenCalled();
+  });
+
+  it('does not announce a read failure from a replaced storage key', async () => {
+    const keyA = 'agent-session-filters-live';
+    const keyB = 'agent-session-filters-history';
+    const readA = Promise.withResolvers<string | null>();
+    const readB = Promise.withResolvers<string | null>();
+    store.read.mockImplementation(key => {
+      if (key === keyA) {
+        return readA.promise;
+      }
+      if (key === keyB) {
+        return readB.promise;
+      }
+      throw new Error(`unexpected storage key ${key}`);
+    });
+
+    const { api, switchStorageKey } = mount(keyA);
+    await flush();
+    switchStorageKey(keyB);
+
+    readA.reject(new Error('the keychain is locked'));
+    await flush();
+    expect(announced.error).not.toHaveBeenCalled();
+
+    readB.resolve(null);
+    await flush();
+    expect(api().hasLoaded).toBe(true);
+    expect(store.write).not.toHaveBeenCalled();
+  });
+
+  it('does not announce a failed write from a replaced storage key', async () => {
+    const keyA = 'agent-session-filters-live';
+    const keyB = 'agent-session-filters-history';
+    const write = Promise.withResolvers<undefined>();
+    store.read.mockImplementation(key => {
+      if (key === keyA) {
+        return Promise.resolve(JSON.stringify({ platformFilter: ['cli'], projectFilter: [] }));
+      }
+      if (key === keyB) {
+        return Promise.resolve(JSON.stringify({ platformFilter: ['web'], projectFilter: [] }));
+      }
+      throw new Error(`unexpected storage key ${key}`);
+    });
+    store.write.mockImplementation(async () => {
+      await write.promise;
+    });
+
+    const { api, switchStorageKey } = mount(keyA);
+    await flush();
+    act(() => {
+      api().setFilters({ platformFilter: ['app'], projectFilter: [] });
+    });
+    await flush();
+    expect(store.write).toHaveBeenCalledTimes(1);
+
+    switchStorageKey(keyB);
+    await flush();
+    write.reject(new Error('the keychain is locked'));
+    await flush();
+
+    expect(announced.error).not.toHaveBeenCalled();
+    expect(api().platformFilter).toEqual(['web']);
   });
 });

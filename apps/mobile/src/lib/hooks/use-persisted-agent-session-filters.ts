@@ -1,5 +1,5 @@
 import * as SecureStore from '@/lib/auth/secure-store';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { i18n } from '@/i18n';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
@@ -36,6 +36,9 @@ type SavedFilters =
  */
 type FilterState = {
   readonly storageKey: string;
+  // Incremented whenever a key switch resets the state so callbacks captured
+  // during an earlier visit to the same key cannot apply to a newer visit.
+  readonly epoch: number;
   readonly filters: AgentSessionFilters;
   readonly saved: SavedFilters;
   // Bumped by an edit or a retry Apply so the save effect writes the latest
@@ -43,9 +46,10 @@ type FilterState = {
   readonly writeRequest: number;
 };
 
-function createFilterState(storageKey: string): FilterState {
+function createFilterState(storageKey: string, epoch = 0): FilterState {
   return {
     storageKey,
+    epoch,
     filters: createDefaultAgentSessionFilters(),
     saved: { kind: 'loading' },
     writeRequest: 0,
@@ -59,22 +63,39 @@ function createFilterState(storageKey: string): FilterState {
  */
 export function usePersistedAgentSessionFilters(storageKey: string) {
   const [state, setState] = useState<FilterState>(() => createFilterState(storageKey));
-  // Bumped by the load effect's cleanup so in-flight work for the old key can
-  // never publish into the new key, even before the new load settles.
+  // Bumped during commit so in-flight work for the old key can never publish
+  // or announce once a key switch has committed.
   const keyGenerationRef = useRef(0);
-  // Owns one save at a time: each edit, Apply retry, key change, or newer effect
-  // run invalidates the completion of the save it supersedes.
+  // Owns one save at a time: each edit or Apply retry bumps the attempt id so a
+  // superseded completion cannot announce its failure.
   const saveAttemptRef = useRef(0);
   const startedRequestRef = useRef(0);
+  // The newest write request that has committed, so a save failure cannot
+  // announce after a newer edit already superseded it.
+  const latestRequestRef = useRef(0);
 
   let current = state;
   if (state.storageKey !== storageKey) {
-    current = createFilterState(storageKey);
+    current = createFilterState(storageKey, state.epoch + 1);
     setState(current);
   }
+  const keyEpoch = current.epoch;
+  const latestRequest = current.writeRequest;
+
+  useLayoutEffect(() => {
+    keyGenerationRef.current += 1;
+    return () => {
+      keyGenerationRef.current += 1;
+    };
+  }, [storageKey]);
+
+  useLayoutEffect(() => {
+    latestRequestRef.current = latestRequest;
+  }, [latestRequest]);
 
   useEffect(() => {
     const generation = keyGenerationRef.current;
+    const epoch = keyEpoch;
     startedRequestRef.current = 0;
 
     const loadFilters = async () => {
@@ -83,30 +104,54 @@ export function usePersistedAgentSessionFilters(storageKey: string) {
         if (keyGenerationRef.current !== generation) {
           return;
         }
-        setState(prev =>
-          prev.storageKey !== storageKey
-            ? prev
-            : {
-                storageKey,
-                filters: loadedFilters,
-                saved: { kind: 'ready', stored: loadedFilters },
-                writeRequest: 0,
-              }
-        );
+        setState(prev => {
+          if (prev.storageKey !== storageKey || prev.epoch !== epoch) {
+            return prev;
+          }
+          if (prev.writeRequest !== 0) {
+            // An edit landed while the read was in flight: keep it and record
+            // what the read found as the stored snapshot so the save effect
+            // writes the person's selection.
+            return {
+              ...prev,
+              saved: { kind: 'ready', stored: loadedFilters },
+              writeRequest: sameAgentSessionFilters(prev.filters, loadedFilters)
+                ? 0
+                : prev.writeRequest,
+            };
+          }
+          return {
+            storageKey,
+            epoch,
+            filters: loadedFilters,
+            saved: { kind: 'ready', stored: loadedFilters },
+            writeRequest: 0,
+          };
+        });
       } catch {
         if (keyGenerationRef.current !== generation) {
           return;
         }
-        setState(prev =>
-          prev.storageKey !== storageKey
-            ? prev
-            : {
-                storageKey,
-                filters: createDefaultAgentSessionFilters(),
-                saved: { kind: 'unreadable', edited: false },
-                writeRequest: 0,
-              }
-        );
+        setState(prev => {
+          if (prev.storageKey !== storageKey || prev.epoch !== epoch) {
+            return prev;
+          }
+          if (prev.writeRequest !== 0) {
+            // An edit landed while the failed read was in flight: keep it, and
+            // mark it edited so the save effect writes it.
+            return {
+              ...prev,
+              saved: { kind: 'unreadable', edited: true },
+            };
+          }
+          return {
+            storageKey,
+            epoch,
+            filters: createDefaultAgentSessionFilters(),
+            saved: { kind: 'unreadable', edited: false },
+            writeRequest: 0,
+          };
+        });
         // The defaults on screen are not what is stored: say the read failed
         // instead of blaming the write that follows it.
         announcingToast.error(i18n.t('common.couldNotLoad'));
@@ -114,20 +159,17 @@ export function usePersistedAgentSessionFilters(storageKey: string) {
     };
 
     void loadFilters();
-
-    return () => {
-      keyGenerationRef.current += 1;
-    };
-  }, [storageKey]);
+  }, [storageKey, keyEpoch]);
 
   useEffect(() => {
+    const epoch = current.epoch;
     const canSave =
       current.storageKey === storageKey &&
       current.saved.kind !== 'loading' &&
       (current.saved.kind !== 'unreadable' || current.saved.edited) &&
       current.writeRequest !== startedRequestRef.current;
     if (!canSave) {
-      return () => undefined;
+      return;
     }
 
     const generation = keyGenerationRef.current;
@@ -136,20 +178,25 @@ export function usePersistedAgentSessionFilters(storageKey: string) {
     const attempt = saveAttemptRef.current;
     startedRequestRef.current = request;
     const { filters } = current;
+    const ownsKey = () => keyGenerationRef.current === generation;
     const ownsAttempt = () =>
+      ownsKey() &&
       saveAttemptRef.current === attempt &&
       startedRequestRef.current === request &&
-      keyGenerationRef.current === generation;
+      latestRequestRef.current === request;
 
     const saveFilters = async () => {
       try {
         // `setAccountMetadata` already serializes its writes per key.
         await setAccountMetadata(storageKey, JSON.stringify(filters));
-        if (!ownsAttempt()) {
+        if (!ownsKey()) {
           return;
         }
+        // A superseded write still changed the store when it succeeded, so
+        // record its value: a later Apply must not trust a pre-write snapshot
+        // and skip retrying a newer write that failed.
         setState(prev => {
-          if (prev.storageKey !== storageKey || !ownsAttempt()) {
+          if (prev.storageKey !== storageKey || prev.epoch !== epoch) {
             return prev;
           }
           return { ...prev, saved: { kind: 'ready', stored: filters } };
@@ -167,12 +214,6 @@ export function usePersistedAgentSessionFilters(storageKey: string) {
     };
 
     void saveFilters();
-
-    return () => {
-      if (saveAttemptRef.current === attempt) {
-        saveAttemptRef.current += 1;
-      }
-    };
   }, [current, storageKey]);
 
   /*
@@ -184,9 +225,10 @@ export function usePersistedAgentSessionFilters(storageKey: string) {
    */
   const applyFilters = useCallback(
     (next: AgentSessionFilters) => {
+      const epoch = current.epoch;
       if (!sameAgentSessionFilters(next, current.filters)) {
         setState(prev => {
-          if (prev.storageKey !== storageKey) {
+          if (prev.storageKey !== storageKey || prev.epoch !== epoch) {
             return prev;
           }
           return {
@@ -199,21 +241,22 @@ export function usePersistedAgentSessionFilters(storageKey: string) {
         });
         return;
       }
+      if (current.saved.kind === 'loading') {
+        /* Repeating what is already on screen while the read is pending is not
+           an edit; the pending read still owns what comes next. */
+        return;
+      }
       /* The draft is what is already on screen. That is only a no-op when the
          store is known to hold it: a write that failed leaves the value it was
          meant to replace, and Apply is the person asking to try again. */
-      const known =
-        current.saved.kind === 'ready' || current.saved.kind === 'unreadable'
-          ? current.saved
-          : undefined;
+      const known = current.saved;
       const storeHoldsThem =
-        known !== undefined &&
-        (known.kind === 'ready' ? sameAgentSessionFilters(known.stored, next) : !known.edited);
+        known.kind === 'ready' ? sameAgentSessionFilters(known.stored, next) : !known.edited;
       if (storeHoldsThem) {
         return;
       }
       setState(prev => {
-        if (prev.storageKey !== storageKey) {
+        if (prev.storageKey !== storageKey || prev.epoch !== epoch) {
           return prev;
         }
         return { ...prev, writeRequest: prev.writeRequest + 1 };

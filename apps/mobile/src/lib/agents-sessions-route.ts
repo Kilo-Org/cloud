@@ -13,6 +13,8 @@ export const AGENTS_SESSIONS_PATH = '/(app)/(tabs)/(2_agents)';
  * group's own path is its `index` route, so this names the sessions list
  * itself rather than wherever the `(2_agents)` stack happens to sit (its other
  * route is the stored-session history page).
+ *
+ * @alias AGENTS_SESSIONS_PATH
  */
 export const AGENTS_SESSIONS_HREF: Href = AGENTS_SESSIONS_PATH;
 

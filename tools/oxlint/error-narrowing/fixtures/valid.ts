@@ -37,6 +37,8 @@ export const acceptsNegatedConditional =
 export const acceptsSiblingDOMExceptionBranch =
   (error instanceof DOMException && error.name === 'TimeoutError') ||
   (error instanceof Error ? error.name : '') === 'TimeoutError';
+export const acceptsUnconditionalDOMExceptionBranch =
+  (error instanceof Error && error.name === 'TimeoutError') || error instanceof DOMException;
 
 export function shadowedError(error: { name?: string }) {
   class Error {

@@ -319,7 +319,7 @@ function evaluateValue(
   const target = unwrap(expression);
   if (target.type === 'LogicalExpression') {
     if (target.operator !== '&&' && target.operator !== '||') {
-      return scenario.values.get(target) ?? false;
+      return scenario.values.get(target);
     }
     const left = toBoolean(
       evaluateValue(sourceCode, target.left as ESTree.Expression, targetKey, scenario)
@@ -339,12 +339,12 @@ function evaluateValue(
     if (typeof target.value === 'string' || typeof target.value === 'boolean') {
       return target.value;
     }
-    return scenario.values.get(target) ?? false;
+    return scenario.values.get(target);
   }
   if (target.type === 'TemplateLiteral') {
     const value = stringLiteralValue(target as unknown as ESTree.Expression);
     if (value !== null) return value;
-    return scenario.values.get(target) ?? false;
+    return scenario.values.get(target);
   }
   if (target.type === 'ConditionalExpression') {
     const test = toBoolean(
@@ -360,15 +360,16 @@ function evaluateValue(
   if (target.type === 'MemberExpression') {
     const access = getNameAccess(sourceCode, target as unknown as ESTree.Expression);
     if (access !== null && access.targetKey === targetKey) return scenario.nameValue;
-    return scenario.values.get(target) ?? false;
+    return scenario.values.get(target);
   }
   if (target.type === 'BinaryExpression') {
     const check = getInstanceofCheck(sourceCode, target as unknown as ESTree.Expression);
     if (check !== null) {
-      if (check.targetKey !== targetKey) return scenario.values.get(target) ?? false;
+      if (check.targetKey !== targetKey) return scenario.values.get(target);
       return check.constructorName === 'Error' ? scenario.errorValue : scenario.domValue;
     }
     if (EQUALITY_OPERATORS.has(target.operator)) {
+      if (scenario.values.has(target)) return scenario.values.get(target);
       const left = evaluateValue(sourceCode, target.left as ESTree.Expression, targetKey, scenario);
       const right = evaluateValue(
         sourceCode,
@@ -385,9 +386,9 @@ function evaluateValue(
       }
       return scenario.values.get(target) ?? false;
     }
-    return scenario.values.get(target) ?? false;
+    return scenario.values.get(target);
   }
-  return scenario.values.get(target) ?? false;
+  return scenario.values.get(target);
 }
 
 function evaluateBooleanScenario(
@@ -417,6 +418,7 @@ function expressionHasErrorOnlyNameCheck(
   if (atoms.nameLiterals.size === 0) return false;
   if (atoms.opaqueNodes.length > MAX_TRUTH_TABLE_ATOMS) return false;
   const nameValues = [...atoms.nameLiterals];
+  const actualNameCount = nameValues.length;
   let otherName = '';
   while (atoms.nameLiterals.has(otherName)) otherName += '_';
   nameValues.push(otherName);
@@ -442,7 +444,7 @@ function expressionHasErrorOnlyNameCheck(
         )
       );
       if (errorResults.every(result => result === errorResults[0])) continue;
-      for (let index = 0; index < nameValues.length; index += 1) {
+      for (let index = 0; index < actualNameCount; index += 1) {
         if (errorResults[index] !== domResults[index]) return true;
       }
     }

@@ -1,4 +1,6 @@
 declare const error: { name?: string };
+declare const a: string;
+declare const b: string;
 
 export const v1 = error instanceof Error && error.name === 'TimeoutError'; // reported
 export const v2 = error instanceof Error && error.name === 'AbortError'; // reported
@@ -29,3 +31,6 @@ export const v18 =
   error instanceof Error && // reported
   !(error instanceof DOMException) &&
   error.name === 'TimeoutError';
+export const v19 =
+  error instanceof Error && // reported
+  (error.name === 'TimeoutError' || a === b);

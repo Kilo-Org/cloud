@@ -29,6 +29,7 @@ type BrowserReadProcedures = {
   [PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE]: PersonalEnvironmentBuildRead;
   'cloud-agent-next:message-result.read': 'getMessageResult';
   'cloud-agent-next:session-history.hydrate': 'getSessionMessagesPage';
+  'cloud-agent-next:org-session-history.hydrate': 'getSessionMessagesPage';
   'cloud-agent-next:preview-options.read': 'getPreviewOptions';
 };
 
@@ -39,6 +40,7 @@ export type ScopedPreviewOptionsReader = (
 
 type OrgReadScope =
   | 'cloud-agent-next:org-message-result.read'
+  | 'cloud-agent-next:org-session-history.hydrate'
   | 'cloud-agent-next:allocation-offers.read';
 type ReadTarget = {
   [S in keyof BrowserReadProcedures]: S extends OrgReadScope
@@ -112,9 +114,10 @@ export async function queryScopedPendingInteractions(
 export function createScopedOrganizationQuery<Target extends Extract<ReadTarget, { org: string }>>(
   ctx: BrowserReadContext,
   target: Target,
-  unavailable: () => TRPCError
+  unavailable: () => TRPCError,
+  signal?: AbortSignal
 ) {
-  return createScopedBrowserQuery(ctx, target, unavailable);
+  return createScopedBrowserQuery(ctx, target, unavailable, signal);
 }
 
 export async function queryScopedEnvironmentBuild(
@@ -179,6 +182,30 @@ export async function queryScopedSessionMessagesPage(
   );
   return baseGetSessionMessagesPageNextOutputSchema.parse(
     await query('getSessionMessagesPage', input)
+  );
+}
+
+/**
+ * One history page of an organization's session. The Worker may import stored history on this
+ * read, so it runs under its own organization-bound hydration scope: the grant names the
+ * organization and so does the request.
+ */
+export async function queryScopedOrganizationSessionMessagesPage(
+  ctx: BrowserReadContext,
+  input: object,
+  organizationId: string,
+  unavailable: () => TRPCError,
+  signal?: AbortSignal
+) {
+  const organization = organizationId.toLowerCase();
+  const query = await createScopedOrganizationQuery(
+    ctx,
+    { scope: 'cloud-agent-next:org-session-history.hydrate', org: organization },
+    unavailable,
+    signal
+  );
+  return baseGetSessionMessagesPageNextOutputSchema.parse(
+    await query('getSessionMessagesPage', { ...input, organizationId: organization })
   );
 }
 

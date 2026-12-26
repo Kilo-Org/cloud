@@ -1,4 +1,4 @@
-import { extractLegalMainHtml, loadLegalMainHtml } from '@/app/legal-page-source';
+import { createLegalPageSource } from '@/app/legal-page-source';
 
 export const PRIVACY_POLICY_SOURCE_URL = 'https://kilo.ai/privacy';
 
@@ -10,26 +10,21 @@ export const PRIVACY_POLICY_FALLBACK_HTML = `
 <p>For privacy questions or requests, contact <a href="mailto:${PRIVACY_CONTACT_EMAIL}">${PRIVACY_CONTACT_EMAIL}</a>.</p>
 `.trim();
 
+const privacyPolicySource = createLegalPageSource({
+  sourceUrl: PRIVACY_POLICY_SOURCE_URL,
+  missingMessage: 'Could not find privacy policy content.',
+  fallbackHtml: PRIVACY_POLICY_FALLBACK_HTML,
+});
+
 export function extractPrivacyPolicyMainHtml(html: string): string {
-  return extractLegalMainHtml({
-    html,
-    sourceUrl: PRIVACY_POLICY_SOURCE_URL,
-    missingMessage: 'Could not find privacy policy content.',
-  });
+  return privacyPolicySource.extractMainHtml(html);
 }
 
 /** The live privacy policy, sanitized. Throws when the source cannot be read. */
 export async function loadPrivacyPolicyMainHtml(): Promise<string> {
-  return loadLegalMainHtml({
-    sourceUrl: PRIVACY_POLICY_SOURCE_URL,
-    extract: extractPrivacyPolicyMainHtml,
-  });
+  return privacyPolicySource.loadMainHtml();
 }
 
 export async function fetchPrivacyPolicyMainHtml(): Promise<string> {
-  try {
-    return await loadPrivacyPolicyMainHtml();
-  } catch {
-    return PRIVACY_POLICY_FALLBACK_HTML;
-  }
+  return privacyPolicySource.fetchMainHtml();
 }

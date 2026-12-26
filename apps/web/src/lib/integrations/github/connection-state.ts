@@ -2,7 +2,12 @@ import 'server-only';
 
 import { z } from 'zod';
 import { githubConnectionPkceRedisKey } from '@kilocode/web-shared/lib/redis-keys';
-import { consumeGitHubPkceOAuthState, createGitHubPkceOAuthState } from './pkce-oauth-state';
+import {
+  consumeGitHubPkceOAuthState,
+  createGitHubPkceOAuthState,
+  verifyGitHubPkceOAuthState,
+  type GitHubPkceOAuthStateFailure,
+} from './pkce-oauth-state';
 
 const PREFIX = 'github-connection:';
 const Payload = z.object({
@@ -30,14 +35,33 @@ export async function createGitHubConnectionOAuthState(input: {
   });
 }
 
-export async function consumeGitHubConnectionOAuthState(state: string | null, userId: string) {
-  const result = await consumeGitHubPkceOAuthState({
-    prefix: PREFIX,
-    state,
-    userId,
-    redisKey: githubConnectionPkceRedisKey,
-    parse: value => Payload.safeParse(value).data ?? null,
-  });
-  if (result.status !== 'consumed') return null;
-  return { ...result.payload, codeVerifier: result.codeVerifier };
+const connectionStateOptions = (state: string | null, userId: string) => ({
+  prefix: PREFIX,
+  state,
+  userId,
+  redisKey: githubConnectionPkceRedisKey,
+  parse: (value: unknown) => Payload.safeParse(value).data ?? null,
+});
+
+/**
+ * Verifies the signed state payload without deleting its PKCE verifier, so
+ * callers can reject a mismatched tenant before any side effect.
+ */
+export async function verifyGitHubConnectionOAuthState(state: string | null, userId: string) {
+  const result = await verifyGitHubPkceOAuthState(connectionStateOptions(state, userId));
+  if (result.status !== 'verified') return null;
+  return result.payload;
+}
+
+export type GitHubConnectionOAuthStateResult =
+  | ({ status: 'consumed'; codeVerifier: string } & z.infer<typeof Payload>)
+  | GitHubPkceOAuthStateFailure;
+
+export async function consumeGitHubConnectionOAuthState(
+  state: string | null,
+  userId: string
+): Promise<GitHubConnectionOAuthStateResult> {
+  const result = await consumeGitHubPkceOAuthState(connectionStateOptions(state, userId));
+  if (result.status !== 'consumed') return result;
+  return { status: 'consumed', ...result.payload, codeVerifier: result.codeVerifier };
 }

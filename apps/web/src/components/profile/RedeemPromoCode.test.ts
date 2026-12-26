@@ -4,12 +4,14 @@ import { createRequire } from 'node:module';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { RedeemPromoCode as RedeemPromoCodeComponent } from './RedeemPromoCode';
+import { PROMO_REDEMPTION_ERROR_CODES } from '@kilocode/web-shared/lib/promo-redemption-error-codes';
 
 type LinkedomModule = {
   parseHTML: (html: string) => { window: Record<string, any>; document: Document };
 };
 
 type MutationOptions = {
+  mutationFn?: (creditCategory: string) => Promise<unknown>;
   onSuccess?: (data: { message: string; creditAmount: number; expiryDate?: string }) => void;
 };
 
@@ -48,6 +50,7 @@ jest.mock('@/lib/trpc/utils', () => ({
 Object.assign(globalThis, { React });
 
 let RedeemPromoCode!: typeof RedeemPromoCodeComponent;
+let getErrorGuidance!: (error: { message: string; errorCode?: unknown }) => string;
 
 function installDom(): { container: HTMLElement; cleanup: () => void } {
   const requireFromHere = createRequire(__filename);
@@ -118,7 +121,7 @@ function installDom(): { container: HTMLElement; cleanup: () => void } {
 let mounted: { container: HTMLElement; root: Root; cleanup: () => void } | undefined;
 
 beforeAll(async () => {
-  ({ RedeemPromoCode } = await import('./RedeemPromoCode'));
+  ({ RedeemPromoCode, getErrorGuidance } = await import('./RedeemPromoCode'));
 });
 
 beforeEach(() => {
@@ -134,6 +137,57 @@ afterEach(() => {
 });
 
 describe('RedeemPromoCode', () => {
+  it('uses the typed error code for guidance before matching message text', () => {
+    expect(
+      getErrorGuidance({
+        message: 'This promotional code is invalid',
+        errorCode: PROMO_REDEMPTION_ERROR_CODES.expired,
+      })
+    ).toBe(
+      'This promo code has expired. Check our Discord server for current promotions and deals!'
+    );
+  });
+
+  it('falls back to legacy message matching when errorCode is omitted', () => {
+    expect(getErrorGuidance({ message: 'This promotional code has expired' })).toBe(
+      'This promo code has expired. Check our Discord server for current promotions and deals!'
+    );
+  });
+
+  it('preserves the typed errorCode on mutation errors and exposes it to callers', async () => {
+    const dom = installDom();
+    let root!: Root;
+    act(() => {
+      root = createRoot(dom.container);
+      root.render(React.createElement(RedeemPromoCode));
+    });
+    mounted = {
+      container: dom.container,
+      root,
+      cleanup: () => {
+        act(() => root.unmount());
+        dom.cleanup();
+      },
+    };
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = jest.fn(async () => ({
+      ok: false,
+      json: async () => ({
+        error: 'Reward window closed',
+        errorCode: PROMO_REDEMPTION_ERROR_CODES.expired,
+      }),
+    })) as unknown as typeof fetch;
+    try {
+      await expect(capturedMutationOptions?.mutationFn?.('PROMO')).rejects.toMatchObject({
+        message: 'Reward window closed',
+        errorCode: PROMO_REDEMPTION_ERROR_CODES.expired,
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it('invalidates both the personal credit summary and credit-blocks queries after redemption', () => {
     const dom = installDom();
     let root!: Root;

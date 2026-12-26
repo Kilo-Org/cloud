@@ -330,6 +330,7 @@ describe('the UTS scope registry', () => {
       'kilo-api:exa.search',
       'kilo-api:cloud-agent.sessions.read',
       'kilo-api:cloud-agent.session-history.hydrate',
+      'kilo-api:cloud-agent.org-session-history.hydrate',
       'kilo-api:cloud-agent.sessions.write',
       'kilo-api:cloud-agent.repositories.read',
       'latency-ingest:telemetry.write',
@@ -361,6 +362,7 @@ describe('the UTS scope registry', () => {
     ['kilo-api:model-preferences.write', ['kilo-extension', 'kilo-mobile']],
     ['kilo-api:exa.search', ['kilo-extension', 'kilo-mobile']],
     ['kilo-api:cloud-agent.sessions.read', ['kilo-extension', 'kilo-mobile', 'kilo-cli']],
+    ['kilo-api:cloud-agent.org-session-history.hydrate', ['kilo-mobile', 'kilo-extension']],
     ['kilo-api:cloud-agent.sessions.write', ['kilo-extension', 'kilo-mobile']],
   ] as const)(
     'lists %s for %j with a session, 10 minutes, and no PAT carries it',
@@ -614,6 +616,7 @@ describe('the UTS scope registry', () => {
     ['kilo-api:home-widget.use', ['kilo-mobile'], null],
     ['cloud-agent-next:allocation-offers.read', ['kilo-web'], 'any'],
     ['cloud-agent-next:org-message-result.read', ['kilo-web'], 'any'],
+    ['cloud-agent-next:org-session-history.hydrate', ['kilo-web'], 'any'],
   ] as const)(
     'lists %s for %j with a session for 10 minutes, org roles %j, no PAT and no delegation',
     (scope, clients, roles) => {
@@ -988,6 +991,7 @@ describe('Wave 1 resource and grant closure', () => {
       'cloud-agent-next:hosted-workspace-sessions.delete-personal',
       'cloud-agent-next:message-result.read',
       'cloud-agent-next:org-message-result.read',
+      'cloud-agent-next:org-session-history.hydrate',
       'cloud-agent-next:pending-interactions.read',
       'cloud-agent-next:permissions.answer',
       'cloud-agent-next:preview-options.read',

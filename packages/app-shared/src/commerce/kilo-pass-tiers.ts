@@ -1,6 +1,15 @@
-import { KiloPassTier } from './purchase-presentation';
+import { KiloPassCadence, KiloPassTier } from './kilo-pass-literals';
+
+export {
+  KILO_PASS_CADENCES,
+  KILO_PASS_PURCHASE_KINDS,
+  KiloPassCadence,
+  type KiloPassCadenceValue,
+  type KiloPassPurchaseKind,
+} from './kilo-pass-literals';
 
 export type KiloPassTierConfig = {
+  displayName: string;
   monthlyPriceUsd: number;
   monthlyBaseBonusPercent: number;
   monthlyStepBonusPercent: number;
@@ -14,18 +23,21 @@ export const KILO_PASS_MONTHLY_RAMP_CAP_BONUS_PERCENT = 0.4;
 
 export const KILO_PASS_TIER_CONFIG = {
   [KiloPassTier.Tier19]: {
+    displayName: 'Starter',
     monthlyPriceUsd: 19,
     monthlyBaseBonusPercent: KILO_PASS_MONTHLY_RAMP_BASE_BONUS_PERCENT,
     monthlyStepBonusPercent: KILO_PASS_MONTHLY_RAMP_STEP_BONUS_PERCENT,
     monthlyCapBonusPercent: KILO_PASS_MONTHLY_RAMP_CAP_BONUS_PERCENT,
   },
   [KiloPassTier.Tier49]: {
+    displayName: 'Pro',
     monthlyPriceUsd: 49,
     monthlyBaseBonusPercent: KILO_PASS_MONTHLY_RAMP_BASE_BONUS_PERCENT,
     monthlyStepBonusPercent: KILO_PASS_MONTHLY_RAMP_STEP_BONUS_PERCENT,
     monthlyCapBonusPercent: KILO_PASS_MONTHLY_RAMP_CAP_BONUS_PERCENT,
   },
   [KiloPassTier.Tier199]: {
+    displayName: 'Expert',
     monthlyPriceUsd: 199,
     monthlyBaseBonusPercent: KILO_PASS_MONTHLY_RAMP_BASE_BONUS_PERCENT,
     monthlyStepBonusPercent: KILO_PASS_MONTHLY_RAMP_STEP_BONUS_PERCENT,
@@ -33,10 +45,8 @@ export const KILO_PASS_TIER_CONFIG = {
   },
 } satisfies Record<KiloPassTier, KiloPassTierConfig>;
 
-export enum KiloPassCadence {
-  Monthly = 'monthly',
-  Yearly = 'yearly',
-}
+export const getKiloPassTierDisplayName = (tier: KiloPassTier): string =>
+  KILO_PASS_TIER_CONFIG[tier].displayName;
 
 export const KILO_PASS_ORDERED_TIERS: readonly KiloPassTier[] = Object.freeze(
   (Object.keys(KILO_PASS_TIER_CONFIG) as KiloPassTier[]).sort(

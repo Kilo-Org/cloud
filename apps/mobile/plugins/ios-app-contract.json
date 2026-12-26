@@ -1,0 +1,5 @@
+{
+  "appGroupIdentifier": "group.com.kilocode.kiloapp",
+  "fileProviderTestingModeEntitlement": "com.apple.developer.fileprovider.testing-mode",
+  "fileProviderTestingInfoPlistKey": "KiloArtifactsFileProviderTesting"
+}

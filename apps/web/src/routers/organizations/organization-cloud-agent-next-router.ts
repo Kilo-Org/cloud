@@ -140,7 +140,10 @@ import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bear
 import { verifyOrgOwnsSessionV2ByCloudAgentId } from '@/lib/cloud-agent/session-ownership';
 import { TRPCError } from '@trpc/server';
 import { TRPCClientError } from '@trpc/client';
-import { createScopedOrganizationQuery } from '@/lib/cloud-agent-next/scoped-browser-read';
+import {
+  createScopedOrganizationQuery,
+  queryScopedOrganizationSessionMessagesPage,
+} from '@/lib/cloud-agent-next/scoped-browser-read';
 import { queryOrgPendingInteractions } from '@/lib/cloud-agent-next/org-pending-interactions';
 import { normalizeGitLabInstanceUrl } from '@kilocode/worker-utils/gitlab-url';
 import { getBalanceForOrganizationUser } from '@kilocode/web-shared/lib/organizations/organization-usage';
@@ -616,6 +619,14 @@ const artifactProcedure = organizationMemberProcedure.use(async ({ getRawInput, 
  */
 type OrganizationSessionMessagesPageInput = z.infer<typeof GetSessionMessagesPageInput>;
 
+function isScopedOrganizationBrowserRead(ctx: TRPCContext): boolean {
+  return (
+    ctx.scopedUtsBrowserSession === true &&
+    ctx.authViaToken !== true &&
+    ctx.cloudAgentAuthority === undefined
+  );
+}
+
 /**
  * Reads one organization Cloud Agent transcript page for a session whose
  * ownership and organization access were already verified.
@@ -626,39 +637,53 @@ export async function readOrganizationCloudAgentSessionMessagesPage(
   signal?: AbortSignal,
   authToken?: string
 ) {
-  const resolvedAuthToken =
-    authToken ??
-    (await createCloudAgentControlToken(ctx.user, ctx.headersList, input.organizationId));
-  const client = createCloudAgentNextClient(resolvedAuthToken);
-
   const readStartedAt = performance.now();
+  const scopedBrowser = isScopedOrganizationBrowserRead(ctx);
   try {
     return await withControlPlaneReadBudget({
       clock: ctx,
       message: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
-      read: budget =>
-        signal === undefined
-          ? client.getSessionMessagesPage(
-              {
-                sessionId: input.sessionId,
-                kiloSessionId: input.kiloSessionId,
-                cursor: input.cursor,
-                limit: input.limit,
-                toolDisplay: input.toolDisplay,
-              },
-              ctx.cloudAgentAuthority ? input.organizationId : undefined
-            )
-          : client.getSessionMessagesPage(
-              {
-                sessionId: input.sessionId,
-                kiloSessionId: input.kiloSessionId,
-                cursor: input.cursor,
-                limit: input.limit,
-                toolDisplay: input.toolDisplay,
-              },
-              ctx.cloudAgentAuthority ? input.organizationId : undefined,
-              { signal: AbortSignal.any([signal, budget]) }
-            ),
+      read: async budget => {
+        if (scopedBrowser) {
+          return queryScopedOrganizationSessionMessagesPage(
+            ctx,
+            {
+              sessionId: input.sessionId,
+              kiloSessionId: input.kiloSessionId,
+              cursor: input.cursor,
+              limit: input.limit,
+              toolDisplay: input.toolDisplay,
+            },
+            input.organizationId,
+            () =>
+              new TRPCError({
+                code: 'SERVICE_UNAVAILABLE',
+                message: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
+              }),
+            signal === undefined ? budget : AbortSignal.any([signal, budget])
+          );
+        }
+        const resolvedAuthToken =
+          authToken ??
+          (await createCloudAgentControlToken(ctx.user, ctx.headersList, input.organizationId));
+        // A forwarded UTS bearer goes only to the canonical Worker, with no internal key.
+        const client =
+          ctx.userBearerFamily === 'uts'
+            ? createCloudAgentNextClient(resolvedAuthToken, { forwardedUtsBearer: true })
+            : createCloudAgentNextClient(resolvedAuthToken);
+        const request = {
+          sessionId: input.sessionId,
+          kiloSessionId: input.kiloSessionId,
+          cursor: input.cursor,
+          limit: input.limit,
+          toolDisplay: input.toolDisplay,
+        };
+        return signal === undefined
+          ? client.getSessionMessagesPage(request, input.organizationId)
+          : client.getSessionMessagesPage(request, input.organizationId, {
+              signal: AbortSignal.any([signal, budget]),
+            });
+      },
     });
   } catch (error) {
     throwIfCallerAborted(signal, error);
@@ -1905,10 +1930,21 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
    * Returns sanitized session info (no secrets).
    */
   getSessionMessagesPage: organizationMemberProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
+    .meta({
+      uts: KILO_API_UTS_SCOPES.cloudAgentOrgSessionHistoryHydrate,
+      utsOrganizationBound: true,
+    })
     .input(GetSessionMessagesPageInput)
     .output(baseGetSessionMessagesPageNextOutputSchema)
     .query(async ({ ctx, input, signal }) => {
+      if (isScopedOrganizationBrowserRead(ctx)) {
+        await assertOrganizationOwnsSession({
+          organizationId: input.organizationId,
+          userId: ctx.user.id,
+          cloudAgentSessionId: input.sessionId,
+        });
+        return readOrganizationCloudAgentSessionMessagesPage(ctx, input, signal);
+      }
       const { authToken } = await authorizeOrganizationSessionWithControlToken({
         organizationId: input.organizationId,
         userId: ctx.user.id,

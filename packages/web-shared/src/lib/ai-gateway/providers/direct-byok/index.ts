@@ -792,9 +792,23 @@ export async function getDirectByokModel(
   return model ? { provider, model } : null;
 }
 
+/** The owner's enabled keys and the bespoke models they serve. */
+export type DirectByokOwnerSnapshot = {
+  enabledKeys: EnabledByokProvider[];
+  models: DirectByokModelListing[];
+};
+
+/** Reads the owner's enabled keys once and lists the bespoke models they serve. */
+export async function getDirectByokOwnerSnapshot(
+  owner: ByokOwner
+): Promise<DirectByokOwnerSnapshot> {
+  const enabledKeys = await getEnabledByokProviders(readDb, owner);
+  return { enabledKeys, models: await getDirectByokModels(enabledKeys) };
+}
+
 /** Models the owner's enabled keys serve. */
 export async function getDirectByokModelsForOwner(owner: ByokOwner) {
-  return getDirectByokModels(await getEnabledByokProviders(readDb, owner));
+  return (await getDirectByokOwnerSnapshot(owner)).models;
 }
 
 export async function getDirectByokModelsForOrganization(organizationId: string) {

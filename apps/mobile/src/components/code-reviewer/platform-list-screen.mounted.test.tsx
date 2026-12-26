@@ -6,7 +6,7 @@ import { type ComponentType, createElement, type ReactNode } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import '@/i18n';
+import { i18n } from '@/i18n';
 import { _resetScopeNamesForTests } from '@/lib/code-reviewer-scope-name';
 import { PlatformListScreen } from './platform-list-screen';
 
@@ -20,7 +20,12 @@ const refetchMocks = vi.hoisted(() => ({
 const membership = vi.hoisted(() => ({
   organizations: [] as { organizationId: string; organizationName: string }[],
 }));
-const status = vi.hoisted(() => ({ error: undefined as unknown }));
+const status = vi.hoisted(() => ({
+  error: undefined as unknown,
+  data: undefined as { connected: boolean } | undefined,
+  isLoading: false,
+  isFetching: false,
+}));
 /** The connected value the Bitbucket readiness read answers; GitHub and GitLab never read it. */
 const bitbucketReadiness = vi.hoisted(() => ({ connected: false }));
 /** The Bitbucket integration-status read, which only the Bitbucket row reads. */
@@ -35,13 +40,18 @@ const router = vi.hoisted(() => ({ push: vi.fn() }));
 const denial = { data: { code: 'UNAUTHORIZED', httpStatus: 401 } };
 
 function statusResult(refetch: () => void) {
+  const data = status.data;
   return {
-    data: status.error
-      ? undefined
-      : { connected: refetch === refetchMocks.bitbucket ? bitbucketReadiness.connected : false },
-    isLoading: false,
+    data:
+      data === undefined
+        ? undefined
+        : {
+            connected:
+              refetch === refetchMocks.bitbucket ? bitbucketReadiness.connected : data.connected,
+          },
+    isLoading: status.isLoading,
     isError: status.error !== undefined,
-    isFetching: false,
+    isFetching: status.isFetching,
     error: status.error,
     refetch,
   };
@@ -154,6 +164,9 @@ beforeEach(() => {
   // earlier test would title the next one's scope.
   _resetScopeNamesForTests();
   status.error = undefined;
+  status.data = { connected: false };
+  status.isLoading = false;
+  status.isFetching = false;
   // The default readiness answers "no token integration" and the default
   // status read answers "no integration" the way the server does for an
   // organization with none, so the Bitbucket row reads Not connected.
@@ -230,6 +243,44 @@ describe('PlatformListScreen organization access', () => {
     const header = findByType(renderer.root, 'ScreenHeaderMock')[0];
     expect(header?.props.title).toBe('Code Reviewer');
     expect(header?.props.subtitle).toBe('Drain Labs');
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  const statusCases: (readonly [
+    string,
+    { data?: { connected: boolean }; error?: unknown },
+    string,
+  ])[] = [
+    [
+      'a paused query with no cached data',
+      { data: undefined, error: undefined },
+      'codeReviewer.platformList.checking',
+    ],
+    [
+      'a background refetch failure with cached data',
+      { data: { connected: true }, error: { data: { code: 'INTERNAL_SERVER_ERROR' } } },
+      'common.connected',
+    ],
+    [
+      'an initial-load error with no cached data',
+      { data: undefined, error: { data: { code: 'INTERNAL_SERVER_ERROR' } } },
+      'codeReviewer.platformList.statusUnavailable',
+    ],
+  ];
+  it.each(statusCases)('shows the expected subtitle for %s', (_label, override, key) => {
+    status.data = override.data;
+    status.error = override.error;
+    status.isFetching = false;
+
+    const renderer = mountScreen();
+    const github = findByType(renderer.root, 'ConfigureRowMock').find(
+      candidate => candidate.props.title === 'GitHub'
+    );
+
+    expect(github?.props.subtitle).toBe(i18n.t(key));
 
     act(() => {
       renderer.unmount();

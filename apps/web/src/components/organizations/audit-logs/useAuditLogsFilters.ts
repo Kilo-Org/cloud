@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import type { AuditLogAction } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import { AuditLogAction } from '@kilocode/web-shared/lib/organizations/audit-log-actions';
 
 export type AuditLogsFilters = {
   action?: AuditLogAction[];
@@ -48,7 +48,12 @@ function deserializeFiltersFromParams(searchParams: URLSearchParams): AuditLogsF
 
   const actionParam = searchParams.get('action');
   if (actionParam) {
-    filters.action = actionParam.split(',') as AuditLogAction[];
+    const actions = actionParam
+      .split(',')
+      .filter((action): action is AuditLogAction => AuditLogAction.safeParse(action).success);
+    if (actions.length > 0) {
+      filters.action = actions;
+    }
   }
 
   const actorEmailParam = searchParams.get('actorEmail');

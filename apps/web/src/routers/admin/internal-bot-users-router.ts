@@ -9,6 +9,7 @@ import {
 } from '@kilocode/db/schema';
 import {
   ensurableInternalBotAccount,
+  type EnsurableInternalBot,
   FixedInternalBotInputSchema,
   GATEWAY_CI_BOT_SLUGS,
   type GatewayCiBot,
@@ -93,8 +94,21 @@ export const ProvisionCiBotsInputSchema = z.strictObject({
   overwriteLimits: z.boolean().optional(),
 });
 
-async function ensureUtsBotAccount(bot: z.infer<typeof FixedInternalBotInputSchema>['bot']) {
-  const response = await requestBotAccount(UTS_INTERNAL_BOT_ACCOUNT_PATH, { bot });
+async function ensureUtsBotAccount(bot: EnsurableInternalBot) {
+  const token = await stsServiceToken('production', {
+    audience: 'uts',
+    scope: UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
+  });
+  const response = await fetch(
+    new URL(UTS_INTERNAL_BOT_ACCOUNT_PATH, UTS_ENDPOINTS.production.issuer),
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bot }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(8000),
+    }
+  );
   if (response.status === 409) {
     throw new TRPCError({
       code: 'CONFLICT',
@@ -112,20 +126,6 @@ async function ensureUtsBotAccount(bot: z.infer<typeof FixedInternalBotInputSche
     });
   }
   return uts.data;
-}
-
-async function requestBotAccount(path: string, input: object) {
-  const token = await stsServiceToken('production', {
-    audience: 'uts',
-    scope: UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
-  });
-  return fetch(new URL(path, UTS_ENDPOINTS.production.issuer), {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify(input),
-    redirect: 'error',
-    signal: AbortSignal.timeout(8000),
-  });
 }
 
 export const adminInternalBotUsersRouter = createTRPCRouter({
@@ -214,25 +214,14 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
           continue;
         }
         try {
-          const response = await requestBotAccount(UTS_INTERNAL_BOT_ACCOUNT_PATH, {
-            bot: bot.slug,
-          });
-          const uts =
-            response.status === 200
-              ? InternalBotAccountResponseSchema.safeParse(await response.json().catch(() => null))
-              : null;
-          if (uts?.success) {
-            result.uts = 'ensured';
-          } else {
-            result.uts = 'error';
-            result.error =
-              response.status === 409
-                ? 'CI bot account is unusable in UTS'
-                : 'UTS did not confirm CI bot provisioning';
-          }
-        } catch {
+          await ensureUtsBotAccount(bot.slug);
+          result.uts = 'ensured';
+        } catch (error) {
           result.uts = 'error';
-          result.error = 'UTS did not confirm CI bot provisioning';
+          result.error =
+            error instanceof TRPCError && error.code === 'CONFLICT'
+              ? 'CI bot account is unusable in UTS'
+              : 'UTS did not confirm CI bot provisioning';
         }
         bots.push(result);
       }

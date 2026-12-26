@@ -33,7 +33,7 @@ import {
   setFollowedSessionsSource,
 } from '@/lib/glanceable/followed-sessions';
 import { setSurfaceExtras } from '@/lib/glanceable/surface-extras';
-import { writeSignedOutSnapshotAndEnd } from '@/lib/glanceable/cleanup';
+import { writePrivacySnapshotAndEnd, writeSignedOutSnapshotAndEnd } from '@/lib/glanceable/cleanup';
 import { GlanceablePublisher } from '@/lib/glanceable/publisher';
 import {
   registerGlanceableSink,
@@ -55,6 +55,7 @@ import {
   getActivityKitDenied,
   iosSink,
   renderStoredSnapshotWithNotice,
+  republishAggregateCard,
   setGlanceableActionApproving,
   setGlanceableActionNotice,
   sweepStrayActivities,
@@ -1494,6 +1495,132 @@ describe('iosSink widget publish', () => {
 describe('iosSink followed sessions', () => {
   afterEach(() => {
     setFollowedSessionsSource(null);
+  });
+
+  const ACCOUNT_A = { userId: 'u1', organizationId: 'org-a' };
+
+  function startableSnapshotForAccount(userId: string, organizationId: string, revision = 0) {
+    return buildGlanceableSnapshot({
+      sessions: [{ status: 'busy' }],
+      userId,
+      organizationId,
+      now: NOW,
+      previousRevision: revision,
+    });
+  }
+
+  it.each([
+    ['sign-out', writeSignedOutSnapshotAndEnd],
+    ['privacy switch', writePrivacySnapshotAndEnd],
+  ] as const)(
+    'does not reuse the ended account context when a follow change republishes after %s',
+    async (_label, endForTerminal) => {
+      iosSink.startOrUpdate(startableSnapshotForAccount('u1', 'org-a', 0), ACCOUNT_A);
+      endForTerminal();
+      await iosSink.waitForNativeTerminal?.();
+
+      const accountB = startableSnapshotForAccount('u2', 'org-b', 1);
+      _setLastGlanceableSnapshotForTests(accountB);
+      republishAggregateCard();
+
+      expect(mockState.started).toHaveLength(1);
+      expect(delivery.registerTokens).toHaveBeenCalledTimes(1);
+      expect(delivery.registerTokens).not.toHaveBeenCalledWith(
+        accountB,
+        expect.anything(),
+        expect.anything(),
+        expect.anything()
+      );
+    }
+  );
+
+  it('does not reuse the account context when a terminal publish clears the card without endImmediate', async () => {
+    iosSink.startOrUpdate(startableSnapshotForAccount('u1', 'org-a', 0), ACCOUNT_A);
+    iosSink.publish(snapshotFor([], 1, 'privacy'));
+    await iosSink.waitForNativeTerminal?.();
+
+    const accountB = startableSnapshotForAccount('u2', 'org-b', 2);
+    _setLastGlanceableSnapshotForTests(accountB);
+    republishAggregateCard();
+
+    expect(mockState.started).toHaveLength(1);
+    expect(delivery.registerTokens).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not reuse the account context after endImmediate', async () => {
+    iosSink.startOrUpdate(startableSnapshotForAccount('u1', 'org-a', 0), ACCOUNT_A);
+    iosSink.endImmediate();
+    await iosSink.waitForNativeTerminal?.();
+
+    const accountB = startableSnapshotForAccount('u2', 'org-b', 1);
+    _setLastGlanceableSnapshotForTests(accountB);
+    republishAggregateCard();
+
+    expect(mockState.started).toHaveLength(1);
+    expect(delivery.registerTokens).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the same-scope context across endImmediate so a follow republish after switch-off can raise the card', async () => {
+    iosSink.startOrUpdate(startableSnapshotForAccount('u1', 'org-a', 0), ACCOUNT_A);
+    iosSink.endImmediate();
+    await iosSink.waitForNativeTerminal?.();
+
+    const sameScope = startableSnapshotForAccount('u1', 'org-a', 1);
+    _setLastGlanceableSnapshotForTests(sameScope);
+    republishAggregateCard();
+    await iosSink.waitForNativeTerminal?.();
+
+    expect(mockState.started).toHaveLength(2);
+    expect(delivery.registerTokens).toHaveBeenLastCalledWith(
+      sameScope,
+      'org-a',
+      'u1',
+      expect.anything()
+    );
+  });
+
+  it('drops the context on a terminal publish even when updateSnapshot throws', async () => {
+    iosSink.startOrUpdate(startableSnapshotForAccount('u1', 'org-a', 0), ACCOUNT_A);
+    // End the card first so a retained context would let the republish raise
+    // a new one.
+    iosSink.publish(snapshotFor([], 1));
+    await iosSink.waitForNativeTerminal?.();
+    const updateSpy = vi.spyOn(ActiveAgentsWidget, 'updateSnapshot').mockImplementationOnce(() => {
+      throw new Error('UpdatedTimelineWithoutLayout');
+    });
+    try {
+      expect(() => {
+        iosSink.publish(snapshotFor([], 2, 'privacy'));
+      }).toThrow('UpdatedTimelineWithoutLayout');
+    } finally {
+      updateSpy.mockRestore();
+    }
+
+    const sameScope = startableSnapshotForAccount('u1', 'org-a', 3);
+    _setLastGlanceableSnapshotForTests(sameScope);
+    republishAggregateCard();
+
+    expect(mockState.started).toHaveLength(1);
+    expect(delivery.registerTokens).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the current scope context after a non-terminal dismissal for a same-scope republish', async () => {
+    iosSink.startOrUpdate(startableSnapshotForAccount('u1', 'org-a', 0), ACCOUNT_A);
+    iosSink.publish(snapshotFor([], 1));
+    await iosSink.waitForNativeTerminal?.();
+
+    const sameScope = startableSnapshotForAccount('u1', 'org-a', 2);
+    _setLastGlanceableSnapshotForTests(sameScope);
+    republishAggregateCard();
+    await iosSink.waitForNativeTerminal?.();
+
+    expect(mockState.started).toHaveLength(2);
+    expect(delivery.registerTokens).toHaveBeenLastCalledWith(
+      sameScope,
+      'org-a',
+      'u1',
+      expect.anything()
+    );
   });
 
   it('draws the wait and wake times of the sessions it still counts, not the followed ones', () => {

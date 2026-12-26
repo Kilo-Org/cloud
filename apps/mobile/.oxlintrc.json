@@ -40,8 +40,16 @@
       "specifier": "../../tools/oxlint/no-date-parse/index.ts"
     },
     {
+      "name": "mobile-tap-target",
+      "specifier": "../../tools/oxlint/mobile-tap-target/index.ts"
+    },
+    {
       "name": "mobile-auth-boundary",
       "specifier": "../../tools/oxlint/mobile-auth-boundary/index.ts"
+    },
+    {
+      "name": "sheet-safe-area",
+      "specifier": "../../tools/oxlint/sheet-safe-area/index.ts"
     }
   ],
   "options": {
@@ -382,6 +390,8 @@
     "validated-route-params/require-parsed-param": "error",
     "hermes-compat/no-es2023-array-methods": "error",
     "no-date-parse/no-date-parse": "error",
+    "sheet-safe-area/require-bottom-inset": "error",
+    "mobile-tap-target/no-subminimum-pressable-height": "error",
     // Prose lives in comments; code whitespace is still reported.
     "no-irregular-whitespace": ["error", { "skipComments": true }],
 
@@ -545,6 +555,7 @@
         "no-literal-copy/no-literal-copy": "off",
         "no-restricted-globals": "off",
         "no-restricted-imports": "off",
+        "sheet-safe-area/require-bottom-inset": "off",
         "zod-utils/no-inline-zod-schema": "off"
       }
     },
@@ -581,6 +592,14 @@
       ],
       "rules": {
         "max-lines": ["error", { "max": 650, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The shared-session viewer suite pins the header, failure faces, and
+      // paginated transcript boundary together over one test setup.
+      "files": ["src/components/shared-session/shared-session-screen.mounted.test.tsx"],
+      "rules": {
+        "max-lines": ["error", { "max": 480, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {

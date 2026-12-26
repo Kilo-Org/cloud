@@ -17,12 +17,21 @@ const preparationOutputTailSchema = z
     { message: `Output tail cannot exceed ${PREPARATION_OUTPUT_TAIL_MAX_BYTES} UTF-8 bytes` }
   );
 
+export const preparationStepKindSchema = z.enum(['phase', 'setup_command']);
+export type PreparationStepKind = z.infer<typeof preparationStepKindSchema>;
+
+export const preparationStepStatusSchema = z.enum(['running', 'completed', 'failed']);
+export type PreparationStepStatus = z.infer<typeof preparationStepStatusSchema>;
+
+export const preparationAttemptStatusSchema = z.enum(['running', 'completed', 'failed']);
+export type PreparationAttemptStatus = z.infer<typeof preparationAttemptStatusSchema>;
+
 export const preparationStepSchema = z.object({
   id: z.string(),
   key: z.string(),
-  kind: z.enum(['phase', 'setup_command']),
+  kind: preparationStepKindSchema,
   label: z.string(),
-  status: z.enum(['running', 'completed', 'failed']),
+  status: preparationStepStatusSchema,
   startedAt: z.number(),
   startedRevision: z.number().optional(),
   parentStepId: z.string().optional(),
@@ -43,3 +52,28 @@ export const preparationStepSchema = z.object({
   outputTruncated: z.boolean().optional(),
   exitCode: z.number().optional(),
 });
+export type PreparationStepSnapshot = z.infer<typeof preparationStepSchema>;
+
+/**
+ * The page's copy of one preparation attempt, steps included, so the page
+ * transform can carry them through. Each step is validated with the exact
+ * schema the live `preparing` event uses, so the two boundaries cannot drift:
+ * the rows the page carries are already inside the live bounds (the
+ * control-plane route caps each detail line, ingest guards the capture time to
+ * an integer, and the page strips output tails).
+ */
+export const preparationAttemptBaseSchema = z.object({
+  id: z.string(),
+  triggerMessageId: z.string(),
+  status: preparationAttemptStatusSchema,
+  startedAt: z.number(),
+  completedAt: z.number().optional(),
+  safeError: z.string().optional(),
+  revision: z.number(),
+});
+export type PreparationAttemptBase = z.infer<typeof preparationAttemptBaseSchema>;
+
+export const preparationAttemptPageSchema = preparationAttemptBaseSchema.extend({
+  steps: z.array(preparationStepSchema),
+});
+export type PreparationAttempt = z.infer<typeof preparationAttemptPageSchema>;

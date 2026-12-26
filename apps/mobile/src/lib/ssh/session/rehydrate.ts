@@ -26,7 +26,7 @@ import {
   snapshotPreReadNativeIds,
   stopOrphans,
 } from './rehydrate-cleanup';
-import { type ForwardTarget, nativeTarget, planForwards, planSessions } from './rehydrate-plan';
+import { type ForwardTarget, planForwards, planSessions } from './rehydrate-plan';
 import { markSessionsRehydrated, sessionsRehydrated, writeSession } from './session-store';
 
 export type Rehydration = {
@@ -294,13 +294,9 @@ async function adoptRegistrySessions(
     });
     writeSession({
       id,
-      hostId: item.host.id,
-      label: item.host.label,
-      target: nativeTarget(item.native),
       startedAt: Date.now(),
       phase: { kind: 'connected' },
       shellId: item.shellId,
-      nativeSessionId: item.native.sessionId,
       pendingCommand: null,
     });
   }

@@ -17,9 +17,11 @@ import {
   flushLastPostHogEvent,
   LOGOUT_EVENT,
 } from '@/lib/analytics/posthog';
-import { clearChatsForSignOut, releaseChatsForAccountSwitch } from '@/lib/chat/sign-out';
-import { forgetRemoteMcp } from '@/lib/chat/remote-mcp';
-import { clearRemoteMcpServers } from '@/lib/chat/remote-mcp-store';
+import {
+  clearChatsForSignOut,
+  forgetMcpState,
+  releaseChatsForAccountSwitch,
+} from '@/lib/chat/sign-out';
 import { clearPendingConsentOutcome } from '@/lib/consent';
 import { resetAppsFlyerState } from '@/lib/appsflyer';
 import {
@@ -648,8 +650,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           setToken(undefined);
           setUtsUserId(undefined);
           clearAccountPreferences();
-          forgetRemoteMcp();
-          clearRemoteMcpServers();
+          forgetMcpState();
 
           const analyticsTeardown = (async () => {
             try {

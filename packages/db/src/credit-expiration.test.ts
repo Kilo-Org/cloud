@@ -2,8 +2,10 @@ import { describe, expect, it, jest } from '@jest/globals';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import {
+  closedCreditGrantIds,
   computeCreditLotAllocations,
   computeExpiration,
+  CREDIT_EXPIRATION_CLOSURE_CATEGORIES,
   earliestUnexpiredExpiry,
   ORGANIZATION_CREDIT_ACTOR,
   reconcileCreditExpirationsInTransaction,
@@ -153,6 +155,23 @@ function refEarliestUnexpiredExpiry(
 }
 
 const NOW = new Date('2026-05-01T00:00:00.000Z');
+
+describe('closedCreditGrantIds', () => {
+  it('collects grant ids closed by every shared closure category and ignores open lots', () => {
+    const transactions = [
+      ...CREDIT_EXPIRATION_CLOSURE_CATEGORIES.map((credit_category, index) => ({
+        original_transaction_id: `closed-${index}`,
+        credit_category,
+      })),
+      { original_transaction_id: 'open', credit_category: 'promotional' },
+      { original_transaction_id: null, credit_category: CREDIT_EXPIRATION_CLOSURE_CATEGORIES[0] },
+    ];
+
+    expect(closedCreditGrantIds(transactions)).toEqual(
+      new Set(CREDIT_EXPIRATION_CLOSURE_CATEGORIES.map((_, index) => `closed-${index}`))
+    );
+  });
+});
 
 describe('earliestUnexpiredExpiry', () => {
   it('ignores fully consumed and retired lots when selecting the next expiration', () => {

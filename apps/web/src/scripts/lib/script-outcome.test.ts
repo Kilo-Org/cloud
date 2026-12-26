@@ -1,4 +1,39 @@
+jest.mock('@/scripts/lib/local-database', () => ({
+  localDb: {
+    delete: jest.fn(),
+    query: {
+      organizations: {
+        findFirst: jest.fn(),
+      },
+    },
+  },
+  localPool: {
+    end: jest.fn().mockResolvedValue(undefined),
+  },
+}));
+
+import { localDb, localPool } from '@/scripts/lib/local-database';
+import { run as runCreateTrialTestOrgs } from '@/scripts/db/create-trial-test-orgs';
+import { run as runSeedFakeUsage } from '@/scripts/db/seed-fake-usage-for-org';
 import { exitCodeForOutcome } from '@/scripts/lib/script-outcome';
+
+beforeEach(() => {
+  jest.clearAllMocks();
+});
+
+test('create-trial-test-orgs closes the local pool when a database call fails', async () => {
+  (localDb.delete as jest.Mock).mockReturnValue({
+    where: jest.fn().mockRejectedValue(new Error('database unavailable')),
+  });
+
+  await expect(runCreateTrialTestOrgs()).rejects.toThrow('database unavailable');
+  expect(localPool.end).toHaveBeenCalledTimes(1);
+});
+
+test('seed-fake-usage-for-org closes the local pool when validation fails', async () => {
+  await expect(runSeedFakeUsage()).rejects.toThrow('Organization ID is required');
+  expect(localPool.end).toHaveBeenCalledTimes(1);
+});
 
 test('resolving nothing exits 0', () => {
   expect(exitCodeForOutcome(undefined)).toBe(0);

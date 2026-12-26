@@ -8,6 +8,7 @@ import {
   mkdir,
   mkdtemp,
   readdir,
+  readFile,
   rm,
   writeFile,
 } from 'node:fs/promises';
@@ -260,6 +261,11 @@ function pendingRestackPath(directory: string, env: NodeJS.ProcessEnv): string {
   );
 }
 
+async function copyGitDirectory(source: string, destination: string): Promise<void> {
+  await mkdir(destination, { recursive: true });
+  execFileSync('cp', ['-a', `${path.join(source, '.git')}/.`, destination], { stdio: 'ignore' });
+}
+
 function isRemoteBranchInspection(args: string[], branch: string): boolean {
   const invocation = gitInvocation(args);
   return (
@@ -458,6 +464,27 @@ describe('worktree Restack', () => {
     expect(run(child, ['show', 'HEAD:child.txt'], fixture.env)).toBe('child');
     expect(tryRun(child, ['merge-base', '--is-ancestor', parent, 'HEAD'], fixture.env)).toBeNull();
     expect(remoteTip(fixture, 'child')).toBe(result.headSha);
+  });
+
+  it('ignores caller-supplied repository selection variables during restack', async () => {
+    const setup = await makeRestackFaultFixture();
+    const target = path.join(setup.fixture.root, 'outside-state-target');
+    await writeFile(target, 'original\n');
+    const missingApply = path.join(setup.fixture.root, 'missing-rebase-apply');
+    const gitDirValue = `../state\n${missingApply}\n${target}\nREPO`;
+    await copyGitDirectory(setup.child, path.resolve(setup.child, gitDirValue));
+
+    const executor = createWorktreeGitExecutor({
+      directory: setup.child,
+      env: { ...setup.fixture.env, GIT_DIR: gitDirValue, GIT_WORK_TREE: setup.child },
+    });
+    const result = await runWorktreeRestack(executor, {
+      baseBranch: 'main',
+      upstreamSha: setup.parent,
+    });
+
+    expect(result.status).toBe('changed');
+    expect(await readFile(target, 'utf8')).toBe('original\n');
   });
 
   it('reports conflict, aborts, retains HEAD, and repeats safely', async () => {
@@ -2085,6 +2112,44 @@ describe('prepared credential environment wiring', () => {
     }
   });
 
+  it('removes repository selection variables from every git command environment', async () => {
+    const calls: Array<Parameters<typeof git>[1]> = [];
+    const executor = createWorktreeGitExecutor({
+      directory: '/tmp/kilo-worktree',
+      env: {
+        PATH: process.env.PATH,
+        HOME: '/tmp/kilo-worktree-home',
+        SAFE_VAR: 'kept',
+        GIT_DIR: '/tmp/other-repository',
+        GIT_WORK_TREE: '/tmp/other-worktree',
+        GIT_INDEX_FILE: '/tmp/other-index',
+        GIT_COMMON_DIR: '/tmp/other-common',
+        GIT_OBJECT_DIRECTORY: '/tmp/other-objects',
+        GIT_ALTERNATE_OBJECT_DIRECTORIES: '/tmp/other-alternates',
+      },
+      runGit: async (_args, options) => {
+        calls.push(options);
+        return { exitCode: 0, stdout: 'main\n', stderr: '' };
+      },
+    });
+
+    await executor.currentBranch();
+
+    expect(calls).toHaveLength(1);
+    const env = calls[0]?.env;
+    expect(env?.SAFE_VAR).toBe('kept');
+    for (const name of [
+      'GIT_DIR',
+      'GIT_WORK_TREE',
+      'GIT_INDEX_FILE',
+      'GIT_COMMON_DIR',
+      'GIT_OBJECT_DIRECTORY',
+      'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+    ]) {
+      expect(env).not.toHaveProperty(name);
+    }
+  });
+
   it('drops git invocations to the workload identity with hardened flags and neutralizes malicious .git/config', async () => {
     const currentUid = process.getuid?.() ?? 0;
     const workloadUid = currentUid === 10001 ? 10002 : 10001;
@@ -2494,4 +2559,105 @@ describe('worktree git work counts', () => {
     expect(result.status).toBe('unchanged');
     expect(maxActive).toBeGreaterThanOrEqual(4);
   });
+});
+
+describe('worktree git state path validation', () => {
+  function executorWithRevParseOutput(directory: string, stdout: string) {
+    return createWorktreeGitExecutor({
+      directory,
+      runGit: async () => ({ stdout, stderr: '', exitCode: 0 }),
+    });
+  }
+
+  const directory = '/tmp/kilo-repo';
+  const gitDirectory = path.join(directory, '.git');
+
+  it('accepts four state paths contained in the repository git directory', async () => {
+    const executor = executorWithRevParseOutput(
+      directory,
+      [
+        gitDirectory,
+        path.join(gitDirectory, 'rebase-merge'),
+        path.join(gitDirectory, 'rebase-apply'),
+        path.join(gitDirectory, 'kilo-pending-restack.json'),
+      ].join('\n') + '\n'
+    );
+
+    expect(await executor.resolveStatePaths()).toEqual({
+      rebaseMerge: path.join(gitDirectory, 'rebase-merge'),
+      rebaseApply: path.join(gitDirectory, 'rebase-apply'),
+      pendingRestack: path.join(gitDirectory, 'kilo-pending-restack.json'),
+    });
+  });
+
+  it('accepts state paths inside a linked worktree git directory', async () => {
+    const linkedGitDirectory = path.join(gitDirectory, 'worktrees', 'feature');
+    const executor = executorWithRevParseOutput(
+      directory,
+      [
+        linkedGitDirectory,
+        path.join(linkedGitDirectory, 'rebase-merge'),
+        path.join(linkedGitDirectory, 'rebase-apply'),
+        path.join(linkedGitDirectory, 'kilo-pending-restack.json'),
+      ].join('\n') + '\n'
+    );
+
+    expect(await executor.resolveStatePaths()).toEqual({
+      rebaseMerge: path.join(linkedGitDirectory, 'rebase-merge'),
+      rebaseApply: path.join(linkedGitDirectory, 'rebase-apply'),
+      pendingRestack: path.join(linkedGitDirectory, 'kilo-pending-restack.json'),
+    });
+  });
+
+  it('returns null when rev-parse reports extra non-empty lines', async () => {
+    const executor = executorWithRevParseOutput(
+      directory,
+      [
+        gitDirectory,
+        path.join(gitDirectory, 'rebase-merge'),
+        path.join(gitDirectory, 'rebase-apply'),
+        path.join(gitDirectory, 'kilo-pending-restack.json'),
+        '/tmp/extra',
+      ].join('\n') + '\n'
+    );
+
+    expect(await executor.resolveStatePaths()).toBeNull();
+  });
+
+  it.each([
+    [
+      'rebase-merge',
+      path.join(directory, 'rebase-merge'),
+      path.join(gitDirectory, 'rebase-apply'),
+      path.join(gitDirectory, 'kilo-pending-restack.json'),
+    ],
+    [
+      'rebase-apply',
+      path.join(gitDirectory, 'rebase-merge'),
+      '/tmp/outside-rebase-apply',
+      path.join(gitDirectory, 'kilo-pending-restack.json'),
+    ],
+    [
+      'pending restack',
+      path.join(gitDirectory, 'rebase-merge'),
+      path.join(gitDirectory, 'rebase-apply'),
+      path.join(directory, 'kilo-pending-restack.json'),
+    ],
+    [
+      'pending restack',
+      path.join(gitDirectory, 'rebase-merge'),
+      path.join(gitDirectory, 'rebase-apply'),
+      gitDirectory,
+    ],
+  ] as const)(
+    'returns null when the %s path leaves the git directory',
+    async (_label, first, second, third) => {
+      const executor = executorWithRevParseOutput(
+        directory,
+        [gitDirectory, first, second, third].join('\n') + '\n'
+      );
+
+      expect(await executor.resolveStatePaths()).toBeNull();
+    }
+  );
 });

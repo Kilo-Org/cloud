@@ -1029,7 +1029,7 @@ it('preserves admission precedence over later worker failures and rejections', a
   expect((await postAdmission(body)).status).toBe(503);
 });
 
-it('skips balance-check eligibility when the model is unavailable and keeps precedence', async () => {
+it('runs model admission checks concurrently and keeps model refusal precedence', async () => {
   authorizeRuntimeAdmission();
   const userId = `oauth/model-${randomUUID()}`;
   await insertTestUser({ id: userId });
@@ -1048,15 +1048,48 @@ it('skips balance-check eligibility when the model is unavailable and keeps prec
     modelId: 'anthropic/claude',
   };
 
-  mockIsGatewayModelAvailable.mockResolvedValueOnce(false);
-  mockComputeBalanceCheckEligibility.mockResolvedValue({
+  let resolveModel!: (available: boolean) => void;
+  let resolveEligibility!: (eligibility: {
+    isFree: boolean;
+    hasUserByokAvailable: boolean;
+  }) => void;
+  const modelGate = new Promise<boolean>(resolve => {
+    resolveModel = resolve;
+  });
+  const eligibilityGate = new Promise<{
+    isFree: boolean;
+    hasUserByokAvailable: boolean;
+  }>(resolve => {
+    resolveEligibility = resolve;
+  });
+  let markModelCalled!: () => void;
+  let markEligibilityCalled!: () => void;
+  const modelCalled = new Promise<void>(resolve => {
+    markModelCalled = resolve;
+  });
+  const eligibilityCalled = new Promise<void>(resolve => {
+    markEligibilityCalled = resolve;
+  });
+  mockIsGatewayModelAvailable.mockImplementationOnce(() => {
+    markModelCalled();
+    return modelGate;
+  });
+  mockComputeBalanceCheckEligibility.mockImplementationOnce(() => {
+    markEligibilityCalled();
+    return eligibilityGate;
+  });
+
+  const pending = postAdmission(body);
+  await Promise.all([modelCalled, eligibilityCalled]);
+  resolveModel(false);
+  resolveEligibility({ isFree: true, hasUserByokAvailable: false });
+  expect((await pending).status).toBe(403);
+
+  mockIsGatewayModelAvailable.mockResolvedValueOnce(true);
+  mockComputeBalanceCheckEligibility.mockResolvedValueOnce({
     isFree: true,
     hasUserByokAvailable: false,
   });
-  expect((await postAdmission(body)).status).toBe(403);
-  expect(mockComputeBalanceCheckEligibility).not.toHaveBeenCalled();
-
-  mockIsGatewayModelAvailable.mockResolvedValueOnce(true);
   expect((await postAdmission(body)).status).toBe(204);
 
   mockIsGatewayModelAvailable.mockResolvedValueOnce(true);

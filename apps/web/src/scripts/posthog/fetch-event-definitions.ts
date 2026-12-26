@@ -140,4 +140,6 @@ export async function run(): Promise<void> {
   }
 }
 
-run().then(console.log, console.error);
+if (require.main === module) {
+  run().then(console.log, console.error);
+}

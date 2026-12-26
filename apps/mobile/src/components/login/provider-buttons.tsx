@@ -13,7 +13,8 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
  * stays legible in both schemes without the heavier `--input` control border,
  * applied identically to Apple, Google and passkey.
  */
-const PROVIDER_BUTTON_CLASS = 'w-full border-neutral-300 dark:border-neutral-700';
+const PROVIDER_BUTTON_CLASS =
+  'w-full border-neutral-300 dark:border-neutral-700 dark:bg-secondary-fill';
 
 /**
  * The Apple, Google and passkey rows, shared by the sign-in landing and the

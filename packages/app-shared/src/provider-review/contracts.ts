@@ -95,6 +95,47 @@ export function gitlabInstanceOrigin(instanceHint?: string): string {
   return (rest.split('/')[0] ?? '').split('?')[0] ?? '';
 }
 
+/**
+ * Fold a provider ref into a legacy persistence key. GitHub refs keep the
+ * legacy bytes unchanged, while GitLab and Bitbucket refs append
+ * `@<providerPrRefKey>` exactly once so the same repository/number on another
+ * provider or GitLab instance can never share a key. The ONE implementation
+ * every persistence surface (viewed files, drafts, route bridges) uses.
+ */
+export function providerPrScopedKey(ref: ProviderPrRef, legacyKey: string): string {
+  return ref.platform === 'github' ? legacyKey : `${legacyKey}@${providerPrRefKey(ref)}`;
+}
+
+/**
+ * The fingerprint input the server hashes into `resource_key`: the provider
+ * identity fields (`platform`, project path/workspace, the number, and the
+ * GitLab instance hint) plus the intent-defining fields. Field names, values
+ * and insertion order are part of the ledger contract — mobile callers and the
+ * server combine provider fields through this ONE builder so a same-key retry
+ * on either side hashes the identical bytes.
+ */
+export function providerFingerprintInput(
+  ref: GitLabMrRef | BitbucketPrRef,
+  fields: Record<string, unknown>
+): Record<string, unknown> {
+  if (ref.platform === 'gitlab') {
+    return {
+      platform: 'gitlab',
+      projectPath: ref.projectPath,
+      instanceHint: ref.instanceHint,
+      number: ref.mrIid,
+      ...fields,
+    };
+  }
+  return {
+    platform: 'bitbucket',
+    workspace: ref.workspace,
+    repoSlug: ref.repoSlug,
+    number: ref.prId,
+    ...fields,
+  };
+}
+
 /** An author or reviewer identity. `login` is the provider username. */
 export type ProviderPrAuthor = {
   login: string;

@@ -26,6 +26,7 @@ import {
   COMPACT_CONTROL_HIT_SLOP_DP,
   FIELD_TRIGGER_BODY_CLASS,
   FIELD_TRIGGER_FRAME_CLASS,
+  TOUCH_TARGET_CLASS,
 } from '@/lib/a11y/tap-target';
 import { autoModelLabel } from '@/lib/auto-model-name';
 import { formatDate, formatList } from '@/lib/format';
@@ -511,8 +512,14 @@ export function ModelPickerOptionRow({
   return (
     <View className="border-b-[0.5px] border-hair-soft">
       <View className="flex-row items-center gap-3 pr-4">
+        {/* The row wrapper is only as tall as its tallest child, so vertical
+         * hitSlop would be clipped at its bounds; the row pressable carries the
+         * 44pt target on its own box. */}
         <Pressable
-          className="min-h-9 min-w-0 flex-1 flex-row items-center ps-4 py-3 active:bg-secondary"
+          className={cn(
+            TOUCH_TARGET_CLASS,
+            'min-w-0 flex-1 flex-row items-center ps-4 py-3 active:bg-secondary'
+          )}
           onPress={() => {
             onSelectModel(option);
           }}

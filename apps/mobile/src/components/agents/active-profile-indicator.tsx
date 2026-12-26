@@ -1,4 +1,4 @@
-import { Pressable } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
 import {
@@ -7,6 +7,7 @@ import {
 } from '@/components/agents/active-profile-indicator-model';
 import { SlidersHorizontal } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
+import { TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { cn } from '@/lib/utils';
 
@@ -48,31 +49,36 @@ export function ActiveProfileIndicator({
 
   return (
     <Pressable
-      className={cn(
-        'min-h-8 flex-row items-center gap-1.5 self-start rounded-full border px-2.5 py-1 active:opacity-70',
-        state.needsAttention
-          ? 'border-warn-tile-border bg-warn-tile-bg'
-          : 'border-border bg-secondary',
-        className
-      )}
+      className={cn('self-start justify-center active:opacity-70', TOUCH_TARGET_CLASS, className)}
       onPress={onPress}
-      hitSlop={8}
       accessibilityRole="button"
       accessibilityLabel={accessibleLabel}
     >
-      <SlidersHorizontal
-        size={14}
-        color={state.needsAttention ? colors.warn : colors.mutedForeground}
-      />
-      <Text
+      {/* The pressable carries the 44pt touch-target box itself: its parent
+       * wrapper has no top padding, so slop above this compact pill would be
+       * clipped at the parent's edge and the delivered target would fall short. */}
+      <View
         className={cn(
-          'text-sm font-medium',
-          state.needsAttention ? 'text-warn' : 'text-foreground'
+          'min-h-8 flex-row items-center gap-1.5 rounded-full border px-2.5 py-1',
+          state.needsAttention
+            ? 'border-warn-tile-border bg-warn-tile-bg'
+            : 'border-border bg-secondary'
         )}
-        numberOfLines={1}
       >
-        {t(state.labelKey)}
-      </Text>
+        <SlidersHorizontal
+          size={14}
+          color={state.needsAttention ? colors.warn : colors.mutedForeground}
+        />
+        <Text
+          className={cn(
+            'text-sm font-medium',
+            state.needsAttention ? 'text-warn' : 'text-foreground'
+          )}
+          numberOfLines={1}
+        >
+          {t(state.labelKey)}
+        </Text>
+      </View>
     </Pressable>
   );
 }

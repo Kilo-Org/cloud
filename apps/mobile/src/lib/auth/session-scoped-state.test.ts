@@ -148,6 +148,7 @@ import {
 import { createLauncherSurfacesPublisher } from '@/lib/launcher-surfaces-publish';
 import { type ConversationComment } from '@/lib/pr-review/discussion/review-discussion-types';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { beginTodoStart, getTodoStartsSnapshot } from '@/lib/todos/todo-start-store';
 import { setCreatedKeyId, takeCreatedKeyId } from '@/lib/ssh/created-key';
 import { livePreviewUris } from '@/lib/ssh/files/cache-cleanup';
 import {
@@ -280,7 +281,8 @@ const mocks = vi.hoisted(() => ({
   clearClipboardImages: vi.fn(),
   clearLiveSessionFilterCache: vi.fn(),
   clearChatBackends: vi.fn(),
-  waitForChatBackendsClear: vi.fn<() => Promise<void>>(),
+  forgetMcpState: vi.fn(),
+  waitForMcpStateClears: vi.fn<() => Promise<void>>(),
   clearFilePartCache: vi.fn(),
   clearCondenseTranscriptCache: vi.fn(),
   clearMarkdownImageConfirmMemory: vi.fn(),
@@ -288,12 +290,9 @@ const mocks = vi.hoisted(() => ({
   clearUserSessionTitles: vi.fn(),
   clearToolCardImageCache: vi.fn(),
   clearRemoteMcpServers: vi.fn(),
-  waitForRemoteMcpServersClear: vi.fn<() => Promise<void>>(),
   clearSettingsToolsEnabled: vi.fn(),
-  waitForSettingsToolsClear: vi.fn<() => Promise<void>>(),
   clearTrustedHosts: vi.fn(),
   waitForTrustedHostsClear: vi.fn<() => Promise<void>>(),
-  forgetRemoteMcp: vi.fn(),
   clearTrustedImageHosts: vi.fn(),
   waitForTrustedImageHostsClear: vi.fn<() => Promise<void>>(),
   clearRepoSelectionSenders: vi.fn(),
@@ -359,22 +358,23 @@ vi.mock('@/lib/hooks/use-trusted-image-hosts', () => ({
   waitForTrustedImageHostsClear: mocks.waitForTrustedImageHostsClear,
 }));
 vi.mock('@/lib/temp-file-registry', () => ({ reapTempFiles: mocks.reapTempFiles }));
-// The remote MCP connection, its stored servers and the settings-tools group
-// switch are account-scoped; their own suites cover what each clear resets.
-vi.mock('@/lib/chat/remote-mcp', () => ({ forgetRemoteMcp: mocks.forgetRemoteMcp }));
+// Account-boundary MCP teardown is centralized in sign-out; its own suite pins
+// the full set of caches and stores it clears, while the cold-launch test below
+// still observes the individual durable clears it re-runs.
+vi.mock('@/lib/chat/sign-out', () => ({
+  forgetMcpState: mocks.forgetMcpState,
+  waitForMcpStateClears: mocks.waitForMcpStateClears,
+}));
 vi.mock('@/lib/chat/remote-mcp-store', () => ({
   clearRemoteMcpServers: mocks.clearRemoteMcpServers,
-  waitForRemoteMcpServersClear: mocks.waitForRemoteMcpServersClear,
 }));
 // The backend store reaches native crypto and SecureStore. Its own tests cover
 // credential removal across account changes.
 vi.mock('@/lib/chat/backend-store', () => ({
   clearChatBackends: mocks.clearChatBackends,
-  waitForChatBackendsClear: mocks.waitForChatBackendsClear,
 }));
 vi.mock('@/lib/chat/settings-tools-switch', () => ({
   clearSettingsToolsEnabled: mocks.clearSettingsToolsEnabled,
-  waitForSettingsToolsClear: mocks.waitForSettingsToolsClear,
 }));
 // The debounced repository-selection send state is a separate module, so the
 // boundary suite observes the clear through this spy.
@@ -423,10 +423,7 @@ const SESSION_MEMBERS = [
   mocks.clearClipboardImages,
   mocks.clearSessionAutoApprove,
   mocks.clearUserSessionTitles,
-  mocks.forgetRemoteMcp,
-  mocks.clearRemoteMcpServers,
-  mocks.clearChatBackends,
-  mocks.clearSettingsToolsEnabled,
+  mocks.forgetMcpState,
   mocks.clearRepoSelectionSenders,
   mocks.clearCouncilSaveSenders,
   mocks.clearReviewConfigSaveSenders,
@@ -461,9 +458,7 @@ beforeEach(async () => {
   notificationsMock.dismissAllNotificationsAsync.mockResolvedValue(undefined);
   notificationsMock.dismissNotificationAsync.mockResolvedValue(undefined);
   notificationsMock.getPresentedNotificationsAsync.mockResolvedValue([]);
-  mocks.waitForChatBackendsClear.mockResolvedValue(undefined);
-  mocks.waitForRemoteMcpServersClear.mockResolvedValue(undefined);
-  mocks.waitForSettingsToolsClear.mockResolvedValue(undefined);
+  mocks.waitForMcpStateClears.mockResolvedValue(undefined);
   mocks.waitForTrustedHostsClear.mockResolvedValue(undefined);
   mocks.waitForTrustedImageHostsClear.mockResolvedValue(undefined);
   mocks.waitForLastOpenedSessionClear.mockResolvedValue(undefined);
@@ -664,14 +659,13 @@ describe('clearSessionScopedState', () => {
     for (const wait of [
       mocks.waitForTrustedHostsClear,
       mocks.waitForTrustedImageHostsClear,
-      mocks.waitForRemoteMcpServersClear,
-      mocks.waitForChatBackendsClear,
-      mocks.waitForSettingsToolsClear,
+      mocks.waitForMcpStateClears,
       mocks.waitForLastOpenedSessionClear,
       mocks.waitForLastRouteClear,
     ]) {
       expect(wait).toHaveBeenCalledTimes(1);
     }
+    expect(mocks.forgetMcpState).toHaveBeenCalledTimes(1);
   });
 
   it('drops the stored PR recents the index folds into every document set', () => {
@@ -1172,6 +1166,26 @@ describe('clearSessionScopedState', () => {
       platform: 'github',
       period: 30,
     });
+  });
+
+  it('drops in-flight to-do start admissions and invalidates their tokens on sign-out', async () => {
+    const attempt = beginTodoStart('session-scoped-todo');
+    expect(attempt).not.toBeNull();
+    if (attempt === null) {
+      return;
+    }
+    expect(getTodoStartsSnapshot().states.get('session-scoped-todo')?.status).toBe('pending');
+
+    await clearSessionScopedState();
+
+    expect(getTodoStartsSnapshot().states.size).toBe(0);
+    expect(attempt.owns()).toBe(false);
+    const newer = beginTodoStart('session-scoped-todo');
+    expect(newer).not.toBeNull();
+    expect(attempt.abandon()).toBe(false);
+    expect(newer?.owns()).toBe(true);
+    newer?.abandon();
+    expect(getTodoStartsSnapshot().states.size).toBe(0);
   });
 
   it('drops the typed profile form drafts, including their secrets', () => {

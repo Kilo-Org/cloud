@@ -991,38 +991,10 @@ function GitHubIntegrationDetailsContent({
         </CardContent>
       </Card>
 
-      {!organizationId ? (
+      {!organizationId && !appReturnPath && (
         // The identity link round trip completes on the full web app (its
         // callback requires a web session), so the shell does not offer it.
-        appReturnPath ? null : (
-          <GitHubIdentityCard key="github-identity" isInstalled={Boolean(isInstalled)} />
-        )
-      ) : (
-        !appReturnPath && (
-          <Card>
-            <CardHeader>
-              <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <CardTitle className="flex items-center gap-2">
-                    <UserRound className="h-5 w-5" />
-                    Use your GitHub identity
-                  </CardTitle>
-                  <Badge variant="outline">Optional</Badge>
-                </div>
-                <CardDescription>
-                  Your GitHub identity is personal, not owned by this organization. Manage it from
-                  your personal integration to let eligible Cloud Agent sessions act as you where
-                  supported repository access is available.
-                </CardDescription>
-              </div>
-            </CardHeader>
-            <CardContent>
-              <Button asChild variant="outline">
-                <Link href="/integrations/github#github-identity">Manage GitHub identity</Link>
-              </Button>
-            </CardContent>
-          </Card>
-        )
+        <GitHubIdentityCard key="github-identity" isInstalled={Boolean(isInstalled)} />
       )}
 
       {/* App-initiated flow: show outcome and "Return to Kilo App" after install
@@ -1030,11 +1002,11 @@ function GitHubIntegrationDetailsContent({
           route) but a server redirect does not always open the app.  This fallback
           stays visible so the user can tap the button — a user-initiated navigation
           reliably triggers the universal link. */}
-      {fromApp && (isInstalled || isPendingApproval || hasAppOutcome) && (
+      {fromApp && (isInstalled || isPendingApproval) && (
         <Card className="border-primary/30 bg-primary/5">
           <CardContent className="pt-6">
             <div className="flex flex-col items-center gap-4 text-center">
-              {success || isInstalled ? (
+              {isInstalled ? (
                 <>
                   <CheckCircle2 className="h-8 w-8 text-green-500" />
                   <div className="space-y-1">
@@ -1055,7 +1027,7 @@ function GitHubIntegrationDetailsContent({
                     </Link>
                   </Button>
                 </>
-              ) : pendingApproval || isPendingApproval ? (
+              ) : (
                 <>
                   <RefreshCw className="h-8 w-8 text-amber-500" />
                   <div className="space-y-1">
@@ -1076,77 +1048,6 @@ function GitHubIntegrationDetailsContent({
                       Done
                     </Link>
                   </Button>
-                </>
-              ) : error === 'install_state_user_mismatch' ? (
-                <>
-                  <UserRound className="h-8 w-8 text-amber-500" />
-                  <div className="space-y-1">
-                    <h3 className="text-lg font-semibold">Account mismatch</h3>
-                    <p className="text-muted-foreground text-sm">
-                      This connection was started from the Kilo App signed in as a different
-                      account. Sign in to the web with that account, or start again from the app.
-                    </p>
-                  </div>
-                  <Button asChild variant="outline" className="mt-2">
-                    <Link
-                      href={buildAppReturnHref(
-                        'error=install_state_user_mismatch',
-                        organizationId,
-                        appBasePath
-                      )}
-                    >
-                      Back
-                    </Link>
-                  </Button>
-                </>
-              ) : error === 'not_installation_admin' || error === 'installation_already_claimed' ? (
-                <>
-                  <XCircle className="h-8 w-8 text-destructive" />
-                  <div className="space-y-1">
-                    <h3 className="text-lg font-semibold">Cannot complete installation</h3>
-                    <p className="text-muted-foreground text-sm">
-                      {error === 'not_installation_admin'
-                        ? 'Only a GitHub admin of that account can connect it. Ask an organization admin to install Kilo.'
-                        : 'That GitHub installation is already connected to another Kilo account. Disconnect it there first.'}
-                    </p>
-                  </div>
-                  <Button asChild variant="outline" className="mt-2">
-                    <Link
-                      href={buildAppReturnHref(
-                        `error=${encodeURIComponent(error)}`,
-                        organizationId,
-                        appBasePath
-                      )}
-                    >
-                      Back
-                    </Link>
-                  </Button>
-                </>
-              ) : (
-                <>
-                  <XCircle className="h-8 w-8 text-destructive" />
-                  <div className="space-y-1">
-                    <h3 className="text-lg font-semibold">Installation failed</h3>
-                    <p className="text-muted-foreground text-sm">
-                      The installation did not complete. Try again or return to the Kilo App.
-                    </p>
-                  </div>
-                  <div className="flex gap-2">
-                    <Button variant="outline" asChild>
-                      <Link
-                        href={buildAppReturnHref(
-                          `error=${encodeURIComponent(error ?? 'installation_failed')}`,
-                          organizationId,
-                          appBasePath
-                        )}
-                      >
-                        Back
-                      </Link>
-                    </Button>
-                    <Button onClick={handleAppRetry} disabled={mintInstallState.isPending}>
-                      Try again
-                    </Button>
-                  </div>
                 </>
               )}
             </div>

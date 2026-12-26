@@ -227,21 +227,22 @@ export async function POST(request: Request): Promise<Response> {
       return outcome(204);
     const organizationId = source.organizationId;
     if (modelId !== undefined) {
-      if (
-        !(await isGatewayModelAvailable({
+      const [modelResult, eligibilityResult] = await Promise.allSettled([
+        isGatewayModelAvailable({
           fromDb: db,
           modelId,
           countryCode: null,
           payer: { kiloUserId: source.subject, organizationId },
-        }))
-      )
-        return outcome(403);
-      const eligibility = await computeCloudAgentNextBalanceCheckEligibility({
-        fromDb: db,
-        user: payer,
-        modelId,
-        organizationId: organizationId ?? undefined,
-      });
+        }),
+        computeCloudAgentNextBalanceCheckEligibility({
+          fromDb: db,
+          user: payer,
+          modelId,
+          organizationId: organizationId ?? undefined,
+        }),
+      ]);
+      if (!unwrapSettled(modelResult)) return outcome(403);
+      const eligibility = unwrapSettled(eligibilityResult);
       if (eligibility.reconnectRequired) return outcome(403);
       if (eligibility.isFree || eligibility.hasUserByokAvailable) return outcome(204);
     }

@@ -1,15 +1,5 @@
 import { githubTaskGraphqlShapes as shapes } from './github-task-graphql-shapes.js';
-import { parseGitHubGraphqlDocument } from './github-graphql-parse-cache.js';
-import {
-  Kind,
-  OperationTypeNode,
-  valueFromASTUntyped,
-  type ArgumentNode,
-  type FragmentDefinitionNode,
-  type SelectionSetNode,
-  type ValueNode,
-} from 'graphql';
-import { z } from 'zod';
+import { Kind, OperationTypeNode, type SelectionSetNode } from 'graphql';
 import {
   graphqlCommentSchema,
   graphqlCreateIssueSchema,
@@ -20,6 +10,7 @@ import {
   graphqlUpdateIssueSchema,
   graphqlUpdatePullRequestSchema,
 } from './github-task-mutations.js';
+import { decodeGitHubGraphqlRequest } from './github-graphql-request.js';
 import {
   allowGitHubTaskRequest as allow,
   allowGitHubTaskRead,
@@ -28,14 +19,6 @@ import {
   type GitHubTaskDecision,
   type GitHubTaskGrant,
 } from '@kilocode/worker-utils/github-task-grant';
-
-const requestSchema = z
-  .object({
-    query: z.string().min(1).max(65_536),
-    variables: z.record(z.string(), z.unknown()).nullable().optional(),
-    operationName: z.string().min(1).nullable().optional(),
-  })
-  .strict();
 
 function authorizeMutation(
   name: string,
@@ -91,69 +74,10 @@ export function authorizeGitHubTaskGraphql(
   body: unknown,
   grant: GitHubTaskGrant
 ): GitHubTaskDecision {
-  const request = requestSchema.safeParse(body);
-  if (!request.success) return deny('invalid_upstream_request');
   try {
-    const document = parseGitHubGraphqlDocument(request.data.query);
-    const operations = document.definitions.filter(
-      definition => definition.kind === Kind.OPERATION_DEFINITION
-    );
-    if (operations.length !== 1) return deny('operation_not_allowed');
-    const operation = operations[0];
-    if (
-      operation.operation === OperationTypeNode.SUBSCRIPTION ||
-      (request.data.operationName && request.data.operationName !== operation.name?.value)
-    )
-      return deny('operation_not_allowed');
-    const fragments = new Map<string, FragmentDefinitionNode>();
-    for (const definition of document.definitions) {
-      if (definition.kind === Kind.FRAGMENT_DEFINITION) {
-        if (fragments.has(definition.name.value)) return deny('invalid_upstream_request');
-        fragments.set(definition.name.value, definition);
-      } else if (definition.kind !== Kind.OPERATION_DEFINITION)
-        return deny('invalid_upstream_request');
-    }
-    const variables: Record<string, unknown> = { __proto__: null };
-    const declared = new Set<string>();
-    for (const definition of operation.variableDefinitions ?? []) {
-      const name = definition.variable.name.value;
-      if (declared.has(name)) return deny('invalid_upstream_request');
-      declared.add(name);
-      variables[name] = Object.hasOwn(request.data.variables ?? {}, name)
-        ? request.data.variables?.[name]
-        : definition.defaultValue
-          ? valueFromASTUntyped(definition.defaultValue)
-          : undefined;
-    }
-    const readValue = (node: ValueNode): unknown => {
-      if (node.kind === Kind.VARIABLE && !declared.has(node.name.value))
-        throw new Error('undeclared variable');
-      if (node.kind === Kind.OBJECT) {
-        const names = node.fields.map(field => field.name.value);
-        if (new Set(names).size !== names.length) throw new Error('duplicate input field');
-        for (const field of node.fields) readValue(field.value);
-      }
-      if (node.kind === Kind.LIST) for (const value of node.values) readValue(value);
-      return valueFromASTUntyped(node, variables);
-    };
-    const readArguments = (
-      nodes: readonly ArgumentNode[],
-      allowed: string[]
-    ): Record<string, unknown> => {
-      const values: Record<string, unknown> = { __proto__: null };
-      for (const node of nodes) {
-        if (!allowed.includes(node.name.value) || Object.hasOwn(values, node.name.value))
-          throw new Error('unsupported argument');
-        const value = readValue(node.value);
-        if (
-          ['first', 'last'].includes(node.name.value) &&
-          (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 100)
-        )
-          throw new Error('pagination limit');
-        values[node.name.value] = value;
-      }
-      return values;
-    };
+    const decoded = decodeGitHubGraphqlRequest(body, { singleOperation: true });
+    if (!decoded.ok) return deny(decoded.reason);
+    const { operation, fragments, readArguments } = decoded.value;
     let fields = 0;
     let mutations = 0;
     const checks: GitHubTaskCheck[] = [];

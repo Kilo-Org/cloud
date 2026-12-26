@@ -1,6 +1,8 @@
-import { decryptWithSymmetricKey, encryptWithSymmetricKey } from '@kilocode/encryption';
-import { Buffer } from 'node:buffer';
 import { z } from 'zod';
+import {
+  decodeCapabilityEnvelope,
+  encodeCapabilityEnvelope,
+} from './lib/session-capability-envelope.js';
 import {
   CURRENT_CAPABILITY_PREFIX,
   GITHUB_TASK_CAPABILITY_PREFIX,
@@ -150,23 +152,6 @@ export class GitHubSessionCapabilityError extends Error {
   }
 }
 
-export function hasCanonicalEncryptedValueFormat(encrypted: string): boolean {
-  const parts = encrypted.split(':');
-  if (parts.length !== 3) return false;
-  const [iv, authTag, ciphertext] = parts;
-  if (!iv || !authTag || !ciphertext) return false;
-  return [
-    [iv, 16],
-    [authTag, 16],
-    [ciphertext, null],
-  ].every(([encoded, expectedLength]) => {
-    if (typeof encoded !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) return false;
-    const decoded = Buffer.from(encoded, 'base64');
-    if (decoded.toString('base64') !== encoded) return false;
-    return expectedLength === null || decoded.length === expectedLength;
-  });
-}
-
 export function normalizeGitHubRepository(
   githubRepo: string
 ): { owner: string; repo: string } | null {
@@ -290,23 +275,21 @@ export class GitHubSessionCapabilityCodec {
     const issuedAt = Date.now();
     const { taskGrant, signing, ...boundSubject } = subject;
     const version = taskGrant ? 3 : 2;
-    const parsed = GitHubSessionCapabilityClaimsSchema.safeParse({
-      purpose: CAPABILITY_PURPOSE,
-      version,
-      ...boundSubject,
-      ...(taskGrant ? { taskGrant } : {}),
-      ...(!taskGrant && signing !== undefined ? { signing } : {}),
-      issuedAt,
-      expiresAt: issuedAt + MAX_GITHUB_SCM_SESSION_CAPABILITY_LIFETIME_MS,
+    return encodeCapabilityEnvelope({
+      prefix: version === 3 ? TASK_CAPABILITY_PREFIX : BOUND_CAPABILITY_PREFIX,
+      claims: {
+        purpose: CAPABILITY_PURPOSE,
+        version,
+        ...boundSubject,
+        ...(taskGrant ? { taskGrant } : {}),
+        ...(!taskGrant && signing !== undefined ? { signing } : {}),
+        issuedAt,
+        expiresAt: issuedAt + MAX_GITHUB_SCM_SESSION_CAPABILITY_LIFETIME_MS,
+      },
+      claimsSchema: GitHubSessionCapabilityClaimsSchema,
+      createError: reason => new GitHubSessionCapabilityError(reason),
+      encryptionKey: this.encryptionKey,
     });
-    if (!parsed.success) throw new GitHubSessionCapabilityError('invalid_capability');
-
-    try {
-      const prefix = version === 3 ? TASK_CAPABILITY_PREFIX : BOUND_CAPABILITY_PREFIX;
-      return `${prefix}${encryptWithSymmetricKey(JSON.stringify(parsed.data), this.encryptionKey)}`;
-    } catch {
-      throw new GitHubSessionCapabilityError('capability_configuration_error');
-    }
   }
 
   decode(capability: string): GitHubSessionCapabilityClaims {
@@ -317,37 +300,26 @@ export class GitHubSessionCapabilityCodec {
         : null;
     if (!format) throw new GitHubSessionCapabilityError('invalid_capability');
 
-    const encrypted = capability.slice(format.prefix.length);
-    if (!hasCanonicalEncryptedValueFormat(encrypted)) {
-      throw new GitHubSessionCapabilityError('invalid_capability');
-    }
-    const cached = this.capabilityCache.get(capability, this.encryptionKey);
-    if (cached.state === 'hit') return cached.claims;
-    if (cached.state === 'expired') {
-      throw new GitHubSessionCapabilityError('expired_capability');
-    }
-    let serialized: string;
-    try {
-      serialized = decryptWithSymmetricKey(encrypted, this.encryptionKey);
-    } catch {
-      throw new GitHubSessionCapabilityError('invalid_capability');
-    }
-
-    let value: unknown;
-    try {
-      value = JSON.parse(serialized);
-    } catch {
-      throw new GitHubSessionCapabilityError('invalid_capability');
-    }
-    const parsed = GitHubSessionCapabilityClaimsSchema.safeParse(value);
-    if (!parsed.success || parsed.data.version !== format.version) {
-      throw new GitHubSessionCapabilityError('invalid_capability');
-    }
-    if (parsed.data.expiresAt <= Date.now()) {
-      throw new GitHubSessionCapabilityError('expired_capability');
-    }
-    const frozenClaims = deepFreeze(parsed.data);
-    this.capabilityCache.set(capability, this.encryptionKey, frozenClaims);
-    return frozenClaims;
+    return decodeCapabilityEnvelope({
+      capability,
+      prefix: format.prefix,
+      claimsSchema: GitHubSessionCapabilityClaimsSchema,
+      createError: reason => new GitHubSessionCapabilityError(reason),
+      encryptionKey: this.encryptionKey,
+      beforeDecrypt: () => {
+        const cached = this.capabilityCache.get(capability, this.encryptionKey);
+        if (cached.state === 'hit') return cached.claims;
+        if (cached.state === 'expired') {
+          throw new GitHubSessionCapabilityError('expired_capability');
+        }
+        return undefined;
+      },
+      validateClaims: claims => claims.version === format.version,
+      onDecoded: claims => {
+        const frozenClaims = deepFreeze(claims);
+        this.capabilityCache.set(capability, this.encryptionKey, frozenClaims);
+        return frozenClaims;
+      },
+    });
   }
 }

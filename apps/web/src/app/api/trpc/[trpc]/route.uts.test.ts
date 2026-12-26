@@ -814,6 +814,123 @@ describe('/api/trpc managed personal history', () => {
   );
 });
 
+describe('/api/trpc managed organization history', () => {
+  const origin = 'https://cloud-agent-next.kilosessions.ai';
+  const cloud = 'workspace_00000000-0000-4000-8000-000000000003';
+  const kilo = 'ses_uts_route_org_history_01';
+  const path = 'organizations.cloudAgentNext.getSessionMessagesPage';
+  const readScope = KILO_API_UTS_SCOPES.cloudAgentSessionsRead;
+  const orgHydrateScope = KILO_API_UTS_SCOPES.cloudAgentOrgSessionHistoryHydrate;
+  let owner: User;
+  let organization: { id: string };
+  let upstream: jest.SpiedFunction<typeof fetch>;
+
+  beforeAll(async () => {
+    owner = await insertTestUser();
+    organization = await createTestOrganization(`org-history-${crypto.randomUUID()}`, owner.id, 0);
+    await db.insert(cli_sessions_v2).values({
+      session_id: kilo,
+      kilo_user_id: owner.id,
+      organization_id: organization.id,
+      title: 'UTS organization history forwarding',
+      created_on_platform: 'cloud-agent',
+      cloud_agent_session_id: cloud,
+    });
+  });
+
+  afterAll(async () => {
+    await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.kilo_user_id, owner.id));
+  });
+
+  beforeEach(() => {
+    useRegisteredPolicy();
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      CLOUD_AGENT_NEXT_API_URL: origin,
+    });
+    upstream = jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const { pathname } = new URL(String(input));
+      if (pathname === '/trpc/getSessionMessagesPage') {
+        return Response.json({ result: { data: null } });
+      }
+      throw new Error('Unexpected forwarding request');
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function token(scope: KiloApiUtsScope, bound: boolean) {
+    return policyFixture.token({
+      sub: owner.id,
+      scope,
+      client_id: KILO_EXTENSION_CLIENT_ID,
+      sid: crypto.randomUUID(),
+      ...(bound && { org: organization.id }),
+    });
+  }
+
+  test('forwards an organization-bound extension grant under its organization hydration scope', async () => {
+    const bearer = await token(orgHydrateScope, true);
+    const response = await trpcBatch(
+      [path],
+      bearer,
+      {},
+      { 0: { organizationId: organization.id, sessionId: cloud } }
+    );
+    expect(response.status).toBe(200);
+    expect(upstream).toHaveBeenCalledTimes(1);
+    const [input, init] = upstream.mock.calls[0]!;
+    const request = new Request(input, init);
+    expect(request.headers.get('authorization')).toBe(`Bearer ${bearer}`);
+    expect(request.headers.has('x-internal-api-key')).toBe(false);
+    expect(request.redirect).toBe('error');
+    const url = new URL(request.url);
+    expect(url.origin + url.pathname).toBe(`${origin}/trpc/getSessionMessagesPage`);
+    const forwarded = JSON.parse(url.searchParams.get('input') ?? '{}') as Record<string, unknown>;
+    expect(forwarded).toMatchObject({
+      sessionId: cloud,
+      organizationId: organization.id,
+    });
+  });
+
+  test('refuses the passive read scope on the organization hydration procedure', async () => {
+    const bearer = await token(readScope, true);
+    const response = await trpcBatch(
+      [path],
+      bearer,
+      {},
+      { 0: { organizationId: organization.id, sessionId: cloud } }
+    );
+    expect(response.status).toBe(403);
+    const [item] = (await response.json()) as BatchItem[];
+    expect(item?.error?.data?.bearerRefusal).toEqual({
+      error: 'insufficient_scope',
+      scope: orgHydrateScope,
+    });
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  test('refuses an organization grant whose signed organization differs from the request', async () => {
+    const bearer = await policyFixture.token({
+      sub: owner.id,
+      scope: orgHydrateScope,
+      client_id: KILO_EXTENSION_CLIENT_ID,
+      sid: crypto.randomUUID(),
+      org: '77777777-7777-4777-8777-777777777777',
+    });
+    const response = await trpcBatch(
+      [path],
+      bearer,
+      {},
+      { 0: { organizationId: organization.id, sessionId: cloud } }
+    );
+    expect(response.status).toBe(403);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+});
+
 describe('/api/trpc with a UTS token', () => {
   test('an approved procedure answers for the token subject', async () => {
     const user = await insertTestUser();
@@ -3552,6 +3669,131 @@ describe('/api/trpc delivery registrations under a mobile UTS grant', () => {
           retiredAt: null,
         },
       ]);
+    });
+
+    test('a legacy widget claim refuses a retired row owned by a grant even with a higher sequence', async () => {
+      const owner = await insertTestUser();
+      const activity = hexToken();
+      const grantId = crypto.randomUUID();
+      const grantExpiresAt = Math.floor(Date.now() / 1000) + 3600;
+      await db.insert(user_activity_tokens).values({
+        user_id: owner.id,
+        token: activity,
+        kind: 'ios_widget',
+        platform: 'ios',
+        organization_id: null,
+        session_id: widgetRetirementSession(owner.id),
+        grant_id: grantId,
+        grant_revision: 3,
+        grant_expires_at: new Date(grantExpiresAt * 1000).toISOString(),
+        operation_sequence: 1,
+        retired_at: '2026-11-28T00:00:01.000Z',
+      });
+
+      expect((await widgetRegister(owner.id, activity, { sequence: 5 })).status).toBe(409);
+      expect(await rowState(activity)).toEqual([
+        {
+          userId: owner.id,
+          token: activity,
+          kind: 'ios_widget',
+          platform: 'ios',
+          organizationId: null,
+          sessionId: null,
+          grantId,
+          grantRevision: 3,
+          grantExpiresAt: expect.any(String),
+          operationSequence: 1,
+          retiredAt: expect.any(String),
+          utsSid: null,
+          supersededAt: null,
+        },
+      ]);
+    });
+
+    test('a stale widget grant claim refuses a retired row owned by another grant with a higher sequence', async () => {
+      const owner = await insertTestUser();
+      const activity = hexToken();
+      const grantId = crypto.randomUUID();
+      const staleGrantId = crypto.randomUUID();
+      const grantExpiresAt = Math.floor(Date.now() / 1000) + 3600;
+      await db.insert(user_activity_tokens).values({
+        user_id: owner.id,
+        token: activity,
+        kind: 'ios_widget',
+        platform: 'ios',
+        organization_id: null,
+        session_id: widgetRetirementSession(owner.id),
+        grant_id: grantId,
+        grant_revision: 3,
+        grant_expires_at: new Date(grantExpiresAt * 1000).toISOString(),
+        operation_sequence: 1,
+        retired_at: '2026-11-28T00:00:01.000Z',
+      });
+
+      expect(
+        (
+          await widgetRegister(
+            owner.id,
+            activity,
+            { sequence: 5 },
+            { grantId: staleGrantId, grantRevision: 3, grantExpiresAt }
+          )
+        ).status
+      ).toBe(409);
+      expect(await rowState(activity)).toEqual([
+        {
+          userId: owner.id,
+          token: activity,
+          kind: 'ios_widget',
+          platform: 'ios',
+          organizationId: null,
+          sessionId: null,
+          grantId,
+          grantRevision: 3,
+          grantExpiresAt: expect.any(String),
+          operationSequence: 1,
+          retiredAt: expect.any(String),
+          utsSid: null,
+          supersededAt: null,
+        },
+      ]);
+    });
+
+    test('a widget claim refuses a retired row from the same grant at the same sequence', async () => {
+      const owner = await insertTestUser();
+      const activity = hexToken();
+      const grantId = crypto.randomUUID();
+      const grantExpiresAt = Math.floor(Date.now() / 1000) + 3600;
+      await db.insert(user_activity_tokens).values({
+        user_id: owner.id,
+        token: activity,
+        kind: 'ios_widget',
+        platform: 'ios',
+        organization_id: null,
+        session_id: widgetRetirementSession(owner.id),
+        grant_id: grantId,
+        grant_revision: 3,
+        grant_expires_at: new Date(grantExpiresAt * 1000).toISOString(),
+        operation_sequence: 2,
+        retired_at: '2026-11-28T00:00:01.000Z',
+      });
+
+      expect(
+        (
+          await widgetRegister(
+            owner.id,
+            activity,
+            { sequence: 2 },
+            { grantId, grantRevision: 3, grantExpiresAt }
+          )
+        ).status
+      ).toBe(409);
+      const [row] = await rowState(activity);
+      expect(row).toMatchObject({
+        grantId,
+        operationSequence: 2,
+        retiredAt: expect.any(String),
+      });
     });
 
     test("a sequenced widget disable leaves another account's session activity untouched and records its retirement", async () => {

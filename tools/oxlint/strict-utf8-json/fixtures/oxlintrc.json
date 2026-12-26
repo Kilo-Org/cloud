@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "strict-utf8-json", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "strict-utf8-json/require-fatal-utf8-decoder": "error"
+  }
+}

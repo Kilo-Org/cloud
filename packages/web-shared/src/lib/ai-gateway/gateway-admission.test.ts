@@ -1,6 +1,7 @@
 import {
   ORGANIZATION_BOT_ID,
   organizationBotUsageUserId,
+  resolveGatewayPrincipalUserId,
 } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import { NextRequest, NextResponse } from 'next/server';
@@ -871,5 +872,29 @@ describe('the organization bot principal', () => {
       kind: 'account',
       kiloUserId: organizationBotUsageUserId('org-1'),
     });
+  });
+
+  it('resolves the principal user id from the bot and organization state', () => {
+    expect(
+      resolveGatewayPrincipalUserId({
+        userId: 'user-1',
+        organizationId: 'org-1',
+        botId: ORGANIZATION_BOT_ID,
+      })
+    ).toBe(organizationBotUsageUserId('org-1'));
+    expect(
+      resolveGatewayPrincipalUserId({
+        userId: 'user-1',
+        organizationId: 'org-1',
+        botId: undefined,
+      })
+    ).toBe('user-1');
+    expect(
+      resolveGatewayPrincipalUserId({
+        userId: 'user-1',
+        organizationId: undefined,
+        botId: ORGANIZATION_BOT_ID,
+      })
+    ).toBe('user-1');
   });
 });

@@ -1,8 +1,6 @@
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
-import { organizations } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
 import * as z from 'zod';
 import { TRPCError } from '@trpc/server';
 import { findUserByNormalizedEmail } from '@/lib/user';
@@ -82,24 +80,13 @@ export const salesDemoRouter = createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       setAdminAuditTarget(organizationActionTarget(input.organizationId));
       try {
-        const result = await db.transaction(async tx => {
-          const organizationId = await restoreSalesDemoOrganization({
+        const result = await db.transaction(async tx =>
+          restoreSalesDemoOrganization({
             organizationId: input.organizationId,
             actorUser: ctx.user,
             txn: tx,
-          });
-
-          const [org] = await tx
-            .select({ name: organizations.name })
-            .from(organizations)
-            .where(eq(organizations.id, organizationId))
-            .limit(1);
-
-          return {
-            organizationId,
-            organizationName: org?.name ?? '',
-          };
-        });
+          })
+        );
 
         invalidateOrganizationEntitlementCache(result.organizationId);
         await recordAdminAction(ctx, {

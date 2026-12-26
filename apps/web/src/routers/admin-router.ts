@@ -211,8 +211,7 @@ import {
 import { readAdminKiloPassUsageMicrodollars } from '@/lib/kilo-pass/admin-period-usage';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { revalidatePath } from 'next/cache';
-import { invalidateModelStatsCache } from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
+import { invalidateAndRevalidateModelStats } from '@/lib/model-stats/invalidate-model-stats';
 import { recomputeUserBalances } from '@/lib/user/recompute-balances';
 import { getStripeInvoices } from '@/lib/stripe';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
@@ -259,6 +258,12 @@ import { uninstallGitHubOrganizationInstallation } from '@/lib/admin/github-inst
 const SyncResponseSchema = z.object({
   success: z.boolean(),
   message: z.string().optional(),
+  duration: z.string().optional(),
+  newModels: z.number().optional(),
+  updatedModels: z.number().optional(),
+  totalProcessed: z.number().optional(),
+  newModelIds: z.array(z.string()).optional(),
+  timestamp: z.string().optional(),
 });
 
 const AdminGitHubReposSchema = z.array(z.enum(ALL_REPO_IDS as [RepoId, ...RepoId[]]));
@@ -3188,8 +3193,7 @@ export const adminRouter = createTRPCRouter({
           .returning();
 
         if (newModel) setAdminAuditTarget({ type: 'model', id: newModel.id });
-        invalidateModelStatsCache();
-        revalidatePath('/api/models/stats');
+        invalidateAndRevalidateModelStats();
 
         return newModel;
       }),
@@ -3219,8 +3223,7 @@ export const adminRouter = createTRPCRouter({
           });
         }
 
-        invalidateModelStatsCache();
-        revalidatePath('/api/models/stats');
+        invalidateAndRevalidateModelStats();
 
         return updatedModel;
       }),
@@ -3251,9 +3254,7 @@ export const adminRouter = createTRPCRouter({
     bustCache: adminProcedure
       .meta({ adminAudit: { kind: 'declarative', action: 'model_stats.cache.bust' } })
       .mutation(() => {
-        invalidateModelStatsCache();
-        revalidatePath('/api/models/stats');
-        revalidatePath('/api/models/stats/[slug]', 'page');
+        invalidateAndRevalidateModelStats();
         return { success: true, message: 'Cache busted successfully' };
       }),
   }),

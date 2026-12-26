@@ -1,18 +1,55 @@
 import 'server-only';
 
+import { z } from 'zod';
 import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
 import { generateGitHubInstallationToken } from '@/lib/integrations/platforms/github/adapter';
 import { gitHubEgressFetchForInstallation } from '@/lib/integrations/platforms/github/egress';
 import { createGitHubOctokit } from '@/lib/integrations/platforms/github/octokit';
+import { encodeGitHubPath } from '@/lib/integrations/platforms/github/safe-paths';
 
 const GITHUB_BRANCH_OPS_TIMEOUT_MS = 10_000;
 
+const GitHubBranchHeadSchema = z.object({
+  commit: z.object({ sha: z.string().min(1) }),
+});
+
 function splitRepository(repositoryFullName: string): { owner: string; repo: string } {
-  const [owner, repo] = repositoryFullName.split('/');
-  if (!owner || !repo) {
+  const parts = repositoryFullName.split('/');
+  const [owner, repo] = parts;
+  if (
+    parts.length !== 2 ||
+    owner === undefined ||
+    repo === undefined ||
+    owner === '' ||
+    repo === '' ||
+    owner === '.' ||
+    repo === '.' ||
+    owner === '..' ||
+    repo === '..' ||
+    owner.includes('\\') ||
+    repo.includes('\\')
+  ) {
     throw new Error('Expected a GitHub repository as owner/repo');
   }
   return { owner, repo };
+}
+
+/**
+ * Encodes a branch as literal slash-separated path segments so the shared egress never refuses an
+ * encoded separator or dot segment. A malformed branch is a missing branch, not an error: the
+ * caller only needs to know GitHub does not hold it.
+ */
+function encodeGitHubBranchPath(branch: string): string | null {
+  for (const character of branch) {
+    const code = character.charCodeAt(0);
+    if (code < 0x20 || code === 0x7f || character === '\\') return null;
+  }
+  if (branch.includes('..')) return null;
+  try {
+    return encodeGitHubPath(branch, 'ref');
+  } catch {
+    return null;
+  }
 }
 
 function isNotFound(error: unknown): boolean {
@@ -33,6 +70,8 @@ export async function fetchGitHubBranchHead(params: {
   purpose: 'workflow' | 'agent';
 }): Promise<{ sha: string } | null> {
   const { owner, repo } = splitRepository(params.repositoryFullName);
+  const branchPath = encodeGitHubBranchPath(params.branch);
+  if (branchPath === null) return null;
   const signal = AbortSignal.timeout(GITHUB_BRANCH_OPS_TIMEOUT_MS);
   const egress = await gitHubEgressFetchForInstallation(params.installationId);
   const token = await generateGitHubInstallationToken(
@@ -44,12 +83,14 @@ export async function fetchGitHubBranchHead(params: {
   );
   const octokit = createGitHubOctokit({ auth: token.token, egress, signal });
   try {
-    const { data } = await octokit.repos.getBranch({
-      owner,
-      repo,
-      branch: params.branch,
-    });
-    return { sha: data.commit.sha };
+    const { data } = await octokit.request(
+      `GET /repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches/${branchPath}`
+    );
+    const parsed = GitHubBranchHeadSchema.safeParse(data);
+    if (!parsed.success) {
+      throw new Error('GitHub returned no commit SHA for the branch head');
+    }
+    return { sha: parsed.data.commit.sha };
   } catch (error) {
     if (isNotFound(error)) return null;
     throw error;

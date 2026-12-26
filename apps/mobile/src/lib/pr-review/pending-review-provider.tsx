@@ -11,7 +11,7 @@ import {
 } from 'react';
 import { z } from 'zod';
 
-import { type ProviderPrRef, providerPrRefKey } from '@kilocode/app-shared/provider-review';
+import { type ProviderPrRef, providerPrScopedKey } from '@kilocode/app-shared/provider-review';
 
 import { clearDraft, loadDraft, prReviewDraftKey, saveDraft } from '@/lib/persist/drafts';
 import { providerPrTriple } from '@/lib/pr-review/provider-pr-ref';
@@ -94,10 +94,7 @@ export function pendingReviewDraftKey(owner: string, repo: string, number: numbe
 export function providerPendingReviewDraftKey(ref: ProviderPrRef): string {
   const triple = providerPrTriple(ref);
   const legacy = pendingReviewDraftKey(triple.owner, triple.repo, triple.number);
-  if (ref.platform === 'github') {
-    return legacy;
-  }
-  return `${legacy}@${providerPrRefKey(ref)}`;
+  return providerPrScopedKey(ref, legacy);
 }
 
 type PendingReviewContextValue = {

@@ -17,10 +17,8 @@ import {
   type TriggerFormProps,
 } from '@/components/webhook-triggers/TriggerForm';
 import { useInvokeWebhookTrigger } from '@/components/webhook-triggers';
+import { useWebhookTriggerModelOptions } from '@/components/webhook-triggers/hooks/useWebhookTriggerModelOptions';
 import type { RepositoryOption } from '@/components/shared/RepositoryCombobox';
-import type { ModelOption } from '@/components/shared/ModelCombobox';
-import { catalogModelToOption } from '@/components/shared/model-option';
-import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import { Badge } from '@/components/ui/badge';
 import { ArrowLeft, Webhook, ExternalLink, RefreshCw } from 'lucide-react';
 
@@ -111,16 +109,9 @@ export function EditWebhookTriggerContent({
   }, [refetchCapabilities, triggerData]);
 
   // Fetch models only for triggers that render the editable form
-  const { data: modelsData, isLoading: isLoadingModels } = useModelSelectorList(
+  const { modelOptions, isLoading: isLoadingModels } = useWebhookTriggerModelOptions(
     organizationId,
-    isEditableTrigger,
-    'shared_services'
-  );
-
-  // Transform models to ModelOption format
-  const modelOptions = useMemo<ModelOption[]>(
-    () => (modelsData?.data || []).map(catalogModelToOption),
-    [modelsData?.data]
+    isEditableTrigger
   );
 
   // Transform trigger data to form initial data

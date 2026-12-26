@@ -1,13 +1,37 @@
-import { type SshSession } from './types';
+import { hostTarget } from '../host-target';
+import { live, type LiveSession } from './live';
+import { type SshSession, type SshSessionPhase } from './types';
 
 /**
- * The open sessions, outside React: the native connections outlive any one
- * screen, so the screen reads a snapshot instead of owning the state.
- *
- * Every write replaces the whole session object, so a subscriber that compares
- * by identity sees exactly the sessions that changed.
+ * UI-owned state for an open session. Everything a screen reads from the host
+ * and connection (`hostId`, `label`, `target`, `nativeSessionId`, and the
+ * awaiting prompt/host-key payloads) is projected from the live runtime entry
+ * so there is one source of truth for it.
  */
-const sessions = new Map<string, SshSession>();
+type StoredPhase =
+  | Exclude<SshSessionPhase, { kind: 'awaiting-host-key' | 'awaiting-prompts' }>
+  | { readonly kind: 'awaiting-host-key' }
+  | { readonly kind: 'awaiting-prompts' };
+
+type StoredSession = {
+  readonly id: string;
+  readonly startedAt: number;
+  phase: StoredPhase;
+  shellId: string | null;
+  pendingCommand: string | null;
+};
+
+/** The UI-owned part of a session accepted by {@link writeSession}. */
+export type SshSessionSeed = Pick<
+  SshSession,
+  'id' | 'startedAt' | 'phase' | 'shellId' | 'pendingCommand'
+>;
+
+/** Patchable UI-owned session fields. */
+export type SshSessionPatch = Partial<Omit<SshSessionSeed, 'id'>>;
+
+const sessions = new Map<string, StoredSession>();
+const projections = new Map<string, SshSession>();
 const listeners = new Set<() => void>();
 let snapshot: readonly SshSession[] = [];
 let rehydrated = false;
@@ -41,24 +65,38 @@ export function markSessionsRehydrated(): void {
     return;
   }
   rehydrated = true;
-  publish();
+  publish(true);
 }
 
 export function sessionById(id: string): SshSession | null {
-  return sessions.get(id) ?? null;
+  return projections.get(id) ?? null;
 }
 
-export function writeSession(session: SshSession): void {
-  sessions.set(session.id, session);
+export function writeSession(session: SshSessionSeed | SshSession): void {
+  sessions.set(session.id, {
+    id: session.id,
+    startedAt: session.startedAt,
+    phase: toStoredPhase(session.phase),
+    shellId: session.shellId,
+    pendingCommand: session.pendingCommand,
+  });
   publish();
 }
 
-export function patchSession(id: string, patch: Partial<Omit<SshSession, 'id'>>): void {
+export function patchSession(id: string, patch: SshSessionPatch): void {
   const current = sessions.get(id);
   if (!current) {
     return;
   }
-  sessions.set(id, { ...current, ...patch });
+  const next: StoredSession = {
+    ...current,
+    ...patch,
+    phase: patch.phase === undefined ? current.phase : toStoredPhase(patch.phase),
+  };
+  if (sameStoredSession(current, next)) {
+    return;
+  }
+  sessions.set(id, next);
   publish();
 }
 
@@ -66,6 +104,17 @@ export function dropSession(id: string): void {
   if (sessions.delete(id)) {
     publish();
   }
+}
+
+/** Republish a session after its live runtime state changed. */
+export function refreshSession(_id: string): void {
+  publish();
+}
+
+/** Update a session's phase while keeping its payload on the live entry. */
+export function setPhase(entry: LiveSession, phase: SshSessionPhase): void {
+  patchSession(entry.id, { phase });
+  refreshSession(entry.id);
 }
 
 /**
@@ -78,12 +127,180 @@ export function clearSessions(): void {
   }
   sessions.clear();
   rehydrated = false;
-  publish();
+  publish(true);
 }
 
-function publish(): void {
-  snapshot = [...sessions.values()];
-  for (const listener of listeners) {
-    listener();
+function toStoredPhase(phase: SshSessionPhase): StoredPhase {
+  if (phase.kind === 'awaiting-host-key' || phase.kind === 'awaiting-prompts') {
+    return { kind: phase.kind };
+  }
+  return phase;
+}
+
+function sameStoredSession(a: StoredSession, b: StoredSession): boolean {
+  return (
+    a.startedAt === b.startedAt &&
+    a.shellId === b.shellId &&
+    a.pendingCommand === b.pendingCommand &&
+    sameStoredPhase(a.phase, b.phase)
+  );
+}
+
+function sameStoredPhase(a: StoredPhase, b: StoredPhase): boolean {
+  switch (a.kind) {
+    case 'awaiting-host-key':
+    case 'awaiting-prompts': {
+      return b.kind === a.kind;
+    }
+    case 'connecting': {
+      return b.kind === 'connecting' && a.attempt === b.attempt;
+    }
+    case 'reconnecting': {
+      return b.kind === 'reconnecting' && a.attempt === b.attempt && a.reason === b.reason;
+    }
+    case 'awaiting-password': {
+      return b.kind === 'awaiting-password' && a.failed === b.failed && a.label === b.label;
+    }
+    case 'awaiting-passphrase': {
+      return b.kind === 'awaiting-passphrase' && a.failed === b.failed;
+    }
+    case 'closed': {
+      return b.kind === 'closed' && a.reason === b.reason && a.retryable === b.retryable;
+    }
+    case 'connected': {
+      return b.kind === 'connected';
+    }
+    default: {
+      return false;
+    }
+  }
+}
+
+function project(entry: LiveSession, stored: StoredSession): SshSession {
+  const phase = projectPhase(entry, stored.phase);
+  return {
+    id: stored.id,
+    hostId: entry.host.id,
+    label: entry.host.label,
+    target: hostTarget(entry.host),
+    startedAt: stored.startedAt,
+    phase,
+    shellId: stored.shellId,
+    nativeSessionId: entry.nativeSessionId,
+    pendingCommand: stored.pendingCommand,
+  };
+}
+
+function projectPhase(entry: LiveSession, phase: StoredPhase): SshSessionPhase {
+  if (phase.kind === 'awaiting-host-key') {
+    return entry.hostKey === null
+      ? { kind: 'connecting', attempt: entry.attempt }
+      : { kind: 'awaiting-host-key', hostKey: entry.hostKey };
+  }
+  if (phase.kind === 'awaiting-prompts') {
+    return entry.prompts === null
+      ? { kind: 'connecting', attempt: entry.attempt }
+      : { kind: 'awaiting-prompts', prompts: entry.prompts };
+  }
+  return phase;
+}
+
+function samePhase(a: SshSessionPhase, b: SshSessionPhase): boolean {
+  switch (a.kind) {
+    case 'awaiting-host-key': {
+      return b.kind === 'awaiting-host-key' && a.hostKey === b.hostKey;
+    }
+    case 'awaiting-prompts': {
+      return b.kind === 'awaiting-prompts' && a.prompts === b.prompts;
+    }
+    case 'connecting': {
+      return b.kind === 'connecting' && a.attempt === b.attempt;
+    }
+    case 'reconnecting': {
+      return b.kind === 'reconnecting' && a.attempt === b.attempt && a.reason === b.reason;
+    }
+    case 'awaiting-password': {
+      return b.kind === 'awaiting-password' && a.failed === b.failed && a.label === b.label;
+    }
+    case 'awaiting-passphrase': {
+      return b.kind === 'awaiting-passphrase' && a.failed === b.failed;
+    }
+    case 'closed': {
+      return b.kind === 'closed' && a.reason === b.reason && a.retryable === b.retryable;
+    }
+    case 'connected': {
+      return b.kind === 'connected';
+    }
+    default: {
+      return false;
+    }
+  }
+}
+
+function sameSession(a: SshSession, b: SshSession): boolean {
+  return (
+    a.id === b.id &&
+    a.hostId === b.hostId &&
+    a.label === b.label &&
+    a.target === b.target &&
+    a.startedAt === b.startedAt &&
+    samePhase(a.phase, b.phase) &&
+    a.shellId === b.shellId &&
+    a.nativeSessionId === b.nativeSessionId &&
+    a.pendingCommand === b.pendingCommand
+  );
+}
+
+function publish(forceNotify = false): void {
+  const nextProjections = new Map<string, SshSession>();
+  const nextList: SshSession[] = [];
+  let changed = false;
+
+  for (const [id, stored] of sessions) {
+    const entry = live.get(id);
+    if (entry !== undefined) {
+      const previous = projections.get(id);
+      const candidate = project(entry, stored);
+      if (previous !== undefined && sameSession(previous, candidate)) {
+        nextProjections.set(id, previous);
+        nextList.push(previous);
+      } else {
+        nextProjections.set(id, candidate);
+        nextList.push(candidate);
+        changed = true;
+      }
+    }
+  }
+
+  if (!changed) {
+    if (nextList.length !== snapshot.length) {
+      changed = true;
+    } else {
+      for (let index = 0; index < nextList.length; index += 1) {
+        if (nextList[index] !== snapshot[index]) {
+          changed = true;
+          break;
+        }
+      }
+    }
+  }
+
+  if (changed) {
+    for (const [id, projected] of nextProjections) {
+      if (projections.get(id) !== projected) {
+        projections.set(id, projected);
+      }
+    }
+    for (const id of projections.keys()) {
+      if (!nextProjections.has(id)) {
+        projections.delete(id);
+      }
+    }
+    snapshot = nextList;
+  }
+  if (changed || forceNotify) {
+    for (const listener of listeners) {
+      listener();
+    }
   }
 }

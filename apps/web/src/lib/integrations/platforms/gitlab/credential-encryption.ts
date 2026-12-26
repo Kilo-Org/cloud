@@ -1,12 +1,8 @@
 import 'server-only';
 
-import { createPublicKey } from 'node:crypto';
-import {
-  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID,
-  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY,
-} from '@kilocode/web-shared/lib/config.server';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
 import { resolveWebKmsEncrypter, type WebKmsEncrypter } from '@/lib/gcp/kms-envelope';
+import { requirePlatformCredentialEncryptionKey } from '../credential-encryption-key';
 import {
   GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
   GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME,
@@ -19,39 +15,11 @@ import {
   type GitLabProjectAccessTokenAadInput,
 } from '@kilocode/worker-utils/gitlab-credential';
 
-type CredentialEncryptionKey = {
-  keyId: string;
-  publicKeyPem: Buffer;
-};
-
 export class GitLabCredentialEncryptionError extends Error {
   constructor() {
     super('GitLab credential encryption is not configured');
     this.name = 'GitLabCredentialEncryptionError';
   }
-}
-
-function requireCredentialEncryptionKey(): CredentialEncryptionKey {
-  const keyId = BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID;
-  const encodedPublicKey = BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY;
-  if (!keyId || keyId.trim() !== keyId || !encodedPublicKey) {
-    throw new GitLabCredentialEncryptionError();
-  }
-
-  const publicKeyPem = Buffer.from(encodedPublicKey, 'base64');
-  try {
-    if (publicKeyPem.toString('utf8').includes('PRIVATE KEY')) {
-      throw new Error('Private key material is not allowed');
-    }
-    const publicKey = createPublicKey(publicKeyPem);
-    if (publicKey.asymmetricKeyType !== 'rsa') {
-      throw new Error('RSA public key is required');
-    }
-  } catch {
-    throw new GitLabCredentialEncryptionError();
-  }
-
-  return { keyId, publicKeyPem };
 }
 
 /**
@@ -65,7 +33,9 @@ function gitLabCredentialSealer(
 ): (value: string, aad: string) => Promise<string> {
   const kms = resolveWebKmsEncrypter('scm-oauth', kmsEncrypter);
   if (kms) return (value, aad) => kms.encrypt(value, aad);
-  const encryptionKey = requireCredentialEncryptionKey();
+  const encryptionKey = requirePlatformCredentialEncryptionKey(
+    () => new GitLabCredentialEncryptionError()
+  );
   return async (value, aad) => encryptKeyedEnvelope(value, scheme, encryptionKey, aad);
 }
 

@@ -1664,9 +1664,19 @@ function validateReleasePathCoverage(workflow, ciWorkflow) {
   assert.ok(detect, 'kilo-app CI must detect the mobile changes');
   for (const pattern of releasePathPrefixes(workflow)) {
     const prefix = pattern.replace(/\/$/, '');
-    assert.match(
-      detect.run,
-      new RegExp(`\\^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/`),
+    const explicit = new RegExp(`\\^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/`).test(
+      detect.run
+    );
+    if (explicit) continue;
+    if (prefix === 'packages/trpc') {
+      assert.ok(
+        detect.run.includes('scripts/affected-workspaces.mjs') &&
+          detect.run.includes('--omit-reader-edge apps/mobile:packages/trpc'),
+        'packages/trpc/ must select the app through the workspace selector; its trpc_only push run skips every shard, so the release is not reused and runs its own suite'
+      );
+      continue;
+    }
+    assert.fail(
       `kilo-app CI must run the suite for ${pattern}: the release reuses that run instead of executing the suite`
     );
   }
@@ -1714,6 +1724,13 @@ test('the release path coverage check rejects an uncovered or unparseable pathsp
   );
   // A covered path injected the same way passes: the check can both fail and pass.
   assert.doesNotThrow(() => validateReleasePathCoverage(inject('packages/trpc/'), ci));
+  const withoutProbe = load(readFileSync(new URL(`../${ciWorkflowPath}`, import.meta.url), 'utf8'));
+  const detect = withoutProbe.jobs['mobile-changes'].steps.find(item => item.id === 'detect');
+  detect.run = detect.run.replace('--omit-reader-edge apps/mobile:packages/trpc', '');
+  assert.throws(
+    () => validateReleasePathCoverage(readWorkflow(), withoutProbe),
+    /packages\/trpc\/ must select the app through the workspace selector; its trpc_only push run skips every shard, so the release is not reused/
+  );
 });
 
 test('the mobile build tooling runs the EAS CLI the workspace installs', () => {

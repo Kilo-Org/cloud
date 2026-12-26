@@ -56,7 +56,6 @@ import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import {
   applyAgentPushOptimistic,
   deriveAgentPushEditable,
-  deriveGateSettled,
   deriveShowEnableCta,
   NOTIFICATION_CATEGORY_KEYS,
   type NotificationCategoryKey,
@@ -64,6 +63,11 @@ import {
   readAgentPushPreference,
   rollbackAgentPushOptimistic,
 } from '@/lib/hooks/agent-push-preference';
+import {
+  NOTIFICATION_PERMISSION_QUERY_KEY,
+  type PushTokenEntry,
+  useNotificationMasterGate,
+} from '@/lib/hooks/use-notification-master-gate';
 import { useAppLifecycle } from '@/lib/hooks/use-app-lifecycle';
 import {
   isLatestMutationGeneration,
@@ -75,7 +79,6 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import {
   emitNotificationPermissionResponded,
   emitNotificationTokenUpdated,
-  getDevicePushToken,
   getNotificationPermissionStatus,
   getPlatform,
   registerForPushNotifications,
@@ -91,8 +94,6 @@ import {
 } from '@/lib/settings-search/notification-sources';
 import { type SettingsTargetProps } from '@/lib/settings-search/definitions';
 import { cn } from '@/lib/utils';
-
-const permissionQueryKey = ['notificationPermission'] as const;
 
 /**
  * Opens the page where this app's notifications are turned on and off.
@@ -145,7 +146,6 @@ function glanceableSubtitleKey(allowed: boolean, isIos: boolean): string {
   }
   return isIos ? 'notifications.liveActivitySubtitle' : 'notifications.liveUpdateSubtitle';
 }
-const deviceTokenQueryKey = ['devicePushToken'] as const;
 
 /**
  * Resolve which category a `setNotificationPreferences` mutation invocation was
@@ -390,52 +390,19 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
   );
 
   const {
-    data: permissionGranted = false,
-    isLoading: permissionLoading,
-    isError: permissionError,
-    isFetched: permissionFetched,
-    refetch: refetchPermission,
-  } = useQuery({
-    queryKey: permissionQueryKey,
-    queryFn: async () => {
-      const status = await getNotificationPermissionStatus();
-      return status === 'granted';
-    },
-  });
-
-  const {
-    data: deviceToken,
-    isError: deviceTokenError,
-    isFetched: deviceTokenFetched,
-    refetch: refetchDeviceToken,
-  } = useQuery({
-    queryKey: deviceTokenQueryKey,
-    queryFn: getDevicePushToken,
-    enabled: permissionGranted,
-  });
-
-  const {
-    data: pushTokens,
-    isError: pushTokensError,
-    isFetched: pushTokensFetched,
-    refetch: refetchPushTokens,
-  } = useQuery({
-    ...trpc.user.getMyPushTokens.queryOptions(),
-    enabled: isAuthenticated,
-  });
-  const pushTokensQueryKey = trpc.user.getMyPushTokens.queryOptions().queryKey;
-  const serverRegistered =
-    deviceToken != null && (pushTokens ?? []).some(pushToken => pushToken.token === deviceToken);
-
-  // Each *Settled is isFetched || isError for the enabled query. Do not invent
-  // a "disabled → settled" mapping for deviceToken — deriveGateSettled
-  // short-circuits when permission is denied so disabled flags are never read.
-  const gateSettled = deriveGateSettled({
-    permissionSettled: permissionFetched || permissionError,
+    settled: gateSettled,
     permissionGranted,
-    pushTokensSettled: pushTokensFetched || pushTokensError,
-    deviceTokenSettled: deviceTokenFetched || deviceTokenError,
-  });
+    pushEnabled: notificationsEnabled,
+    permissionLoading,
+    permissionError,
+    refetchPermission,
+    deviceToken,
+    deviceTokenError,
+    refetchDeviceToken,
+    pushTokensError,
+    refetchPushTokens,
+    pushTokensQueryKey,
+  } = useNotificationMasterGate();
 
   const {
     data: preferences,
@@ -449,7 +416,6 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
   const preferencesQueryKey = trpc.user.getNotificationPreferences.queryOptions().queryKey;
 
   // Master gate: OS permission granted AND device push token registered on backend.
-  const notificationsEnabled = permissionGranted && serverRegistered;
   const showEnableCta = deriveShowEnableCta(notificationsEnabled);
 
   const {
@@ -477,7 +443,7 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
   const wasActiveRef = useRef(isActive);
   useEffect(() => {
     if (!wasActiveRef.current && isActive) {
-      void queryClient.invalidateQueries({ queryKey: permissionQueryKey });
+      void queryClient.invalidateQueries({ queryKey: NOTIFICATION_PERMISSION_QUERY_KEY });
       setSystemAllowsLiveActivities(liveActivitiesAllowedBySystem());
     }
     wasActiveRef.current = isActive;
@@ -490,9 +456,9 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
       onMutate: async () => {
         await queryClient.cancelQueries({ queryKey: pushTokensQueryKey });
         const generation = nextMutationGeneration(hashKey(pushTokensQueryKey));
-        const previous = queryClient.getQueryData(pushTokensQueryKey);
+        const previous = queryClient.getQueryData<PushTokenEntry[]>(pushTokensQueryKey);
         if (deviceToken) {
-          queryClient.setQueryData(pushTokensQueryKey, (old: typeof pushTokens) => [
+          queryClient.setQueryData<PushTokenEntry[]>(pushTokensQueryKey, old => [
             ...(old ?? []),
             {
               token: deviceToken,
@@ -669,7 +635,7 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
       if (currentStatus !== 'granted') {
         emitNotificationPermissionResponded(granted);
       }
-      void queryClient.invalidateQueries({ queryKey: permissionQueryKey });
+      void queryClient.invalidateQueries({ queryKey: NOTIFICATION_PERMISSION_QUERY_KEY });
       if (!granted) {
         return;
       }

@@ -16,13 +16,10 @@ import { clearArtifactMirror } from '@/lib/artifacts/artifact-mirror';
 import { resetArtifactMirrorSyncState } from '@/lib/artifacts/artifact-mirror-sync';
 import { notifyArtifactsChanged } from '@/lib/artifacts/artifact-provider-native';
 import { trackDeviceClear } from '@/lib/auth/device-clear-gate';
-import { clearChatBackends, waitForChatBackendsClear } from '@/lib/chat/backend-store';
-import { forgetRemoteMcp } from '@/lib/chat/remote-mcp';
-import { clearRemoteMcpServers, waitForRemoteMcpServersClear } from '@/lib/chat/remote-mcp-store';
-import {
-  clearSettingsToolsEnabled,
-  waitForSettingsToolsClear,
-} from '@/lib/chat/settings-tools-switch';
+import { clearChatBackends } from '@/lib/chat/backend-store';
+import { clearRemoteMcpServers } from '@/lib/chat/remote-mcp-store';
+import { forgetMcpState, waitForMcpStateClears } from '@/lib/chat/sign-out';
+import { clearSettingsToolsEnabled } from '@/lib/chat/settings-tools-switch';
 import { clearScopeNames, waitForScopeNamesClear } from '@/lib/code-reviewer-scope-name';
 import { clearFormDrafts } from '@/lib/form-draft';
 import { clearCouncilSaveSenders } from '@/lib/hooks/council-save-senders';
@@ -60,6 +57,7 @@ import { clearRecentPrsCollectionCache } from '@/lib/system-search-collect';
 import { reportSystemSearchFailure } from '@/lib/system-search-telemetry';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
 import { reapTempFiles } from '@/lib/temp-file-registry';
+import { clearTodoStarts } from '@/lib/todos/todo-start-store';
 
 /**
  * Dismiss every delivered OS notification. The call starts at once and never
@@ -260,10 +258,7 @@ export async function clearSessionScopedState(): Promise<void> {
     clearAllRouteSlots,
     clearSessionAutoApprove,
     clearSessionPreviewStore,
-    forgetRemoteMcp,
-    durableClear(clearRemoteMcpServers, waitForRemoteMcpServersClear),
-    durableClear(clearChatBackends, waitForChatBackendsClear),
-    durableClear(clearSettingsToolsEnabled, waitForSettingsToolsClear),
+    durableClear(forgetMcpState, waitForMcpStateClears),
     // The debounced repository selection keeps a pending toggle, its timer, and
     // the server baseline it diffs against, so the account boundary drops them
     // with the other account-scoped members.
@@ -299,6 +294,9 @@ export async function clearSessionScopedState(): Promise<void> {
     // even when the durable delete is behind a locked keychain.
     clearRecentPrsCollectionCache,
     clearViewedFiles,
+    // An in-flight to-do start must not keep its admission or publish a stale
+    // toast, haptic, or navigation to the next account or a signing-out user.
+    clearTodoStarts,
     // Cross-account separation for the retained PR discussion conversation: the
     // sign-in account switch and the sign-out clear it with the other
     // account-scoped members. Within one account, the organization component of

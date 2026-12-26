@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto';
+import packageJson from '../../../../package.json';
 
-const swaggerUiAssetBaseUrl = '/api-docs/swagger-ui/5.32.6';
+const swaggerUiVersion = packageJson.dependencies['swagger-ui-dist'];
+const swaggerUiAssetBaseUrl = `/api-docs/swagger-ui/${swaggerUiVersion}`;
 
 function swaggerUiHtml(nonce: string) {
   return `<!doctype html>

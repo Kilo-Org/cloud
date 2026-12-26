@@ -33,7 +33,9 @@ public final class ArtifactsProviderModule: Module {
   private static let domainDisplayName = "Kilo"
 
   /** App group shared with the File Provider extension. */
-  private static let appGroupIdentifier = "group.com.kilocode.kiloapp"
+  private static let appGroupIdentifier = Bundle.main.object(
+    forInfoDictionaryKey: "KiloAppGroupIdentifier"
+  ) as? String
 
   // Keys read by `ArtifactLockState.isWithheld()` in the extension.
   private static let lockEnabledKey = "artifactsLockEnabled"
@@ -49,11 +51,13 @@ public final class ArtifactsProviderModule: Module {
   private var visibleLockDescriptor: Int32 = -1
 
   private static var sharedDefaults: UserDefaults? {
-    UserDefaults(suiteName: appGroupIdentifier)
+    guard let appGroupIdentifier else { return nil }
+    return UserDefaults(suiteName: appGroupIdentifier)
   }
 
   private static var visibleLockURL: URL? {
-    FileManager.default.containerURL(
+    guard let appGroupIdentifier else { return nil }
+    return FileManager.default.containerURL(
       forSecurityApplicationGroupIdentifier: appGroupIdentifier
     )?.appendingPathComponent(visibleLockFileName, isDirectory: false)
   }

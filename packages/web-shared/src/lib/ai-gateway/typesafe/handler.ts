@@ -30,7 +30,7 @@ import { extractHeaderAndLimitLength } from '@kilocode/web-shared/lib/ai-gateway
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import {
   isOrganizationBot,
-  organizationBotUsageUserId,
+  resolveGatewayPrincipalUserId as resolveGatewayPrincipal,
 } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import {
   dataCollectionPolicyRejection,
@@ -194,7 +194,7 @@ export async function handleSystemOneRequest(request: NextRequest) {
     passThroughAuthFailure: true,
   });
   if (caller.kind === 'rejected') return withGatewayOAuthChallenge(request, caller.response);
-  const { user, organizationId } = caller;
+  const { user, organizationId, botId } = caller;
 
   const requestBodyRead = await readRequestJson(request, INFERENCE_BODY_LIMIT);
   if (!requestBodyRead.ok) {
@@ -225,9 +225,8 @@ export async function handleSystemOneRequest(request: NextRequest) {
   if (rejection) return rejection;
   const { isFree, resolvedModel } = model;
 
-  const organizationBot = caller.kind === 'signed-in' && isOrganizationBot(caller.botId);
-  const providerHashUser =
-    organizationBot && organizationId ? organizationBotUsageUserId(organizationId) : user.id;
+  const organizationBot = isOrganizationBot(botId);
+  const providerHashUser = resolveGatewayPrincipal({ userId: user.id, organizationId, botId });
   const account = await readGatewayBalance(user, organizationId, requestedModel, {
     organizationBot,
   });

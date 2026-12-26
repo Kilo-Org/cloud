@@ -128,6 +128,35 @@ it('reads one snapshot from Web and preserves mailbox spelling, verified subject
   }
 });
 
+it('treats a compatibility-spelled claim as SSO authority for the canonical address', async () => {
+  const suffix = randomUUID();
+  const canonicalDomain = `snapshot-sso-${suffix}.example.com`;
+  const compatibilityDomain = `snapshot-sso-${suffix}.ｅｘａｍｐｌｅ.com`;
+  const user = await insertTestUserAndGoogleAuth({
+    google_user_email: `member@${canonicalDomain}`,
+    normalized_email: `member@${canonicalDomain}`,
+    hosted_domain: canonicalDomain,
+  });
+  const [organization] = await db
+    .insert(organizations)
+    .values({ name: `Compatibility SSO ${suffix}` })
+    .returning({ id: organizations.id });
+  try {
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: compatibilityDomain,
+    });
+    expect(await loadUtsAccountSnapshot(user.id)).toEqual({
+      outcome: 'unsupported_snapshot',
+      reason: 'sso_domain_required',
+    });
+  } finally {
+    await db.delete(organizations).where(eq(organizations.id, organization.id));
+    await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
+});
+
 it('drops AAGUID metadata the strict parser rejects and keeps the rest of the passkey', async () => {
   const user = await insertTestUserAndGoogleAuth({
     google_user_email: 'aaguid.fixture@example.test',

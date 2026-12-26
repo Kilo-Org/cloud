@@ -304,4 +304,25 @@ describe('useAuditLogsFilters debouncing', () => {
       action: ['organization.user.login'],
     });
   });
+
+  it('drops invalid action values when hydrating filters from searchParams', () => {
+    mountHook('action=organization.user.login,not.a.real.action&fuzzySearch=login');
+
+    expect(hookResult.filters).toEqual({
+      action: ['organization.user.login'],
+      fuzzySearch: 'login',
+    });
+    expect(hookResult.debouncedFilters).toEqual({
+      action: ['organization.user.login'],
+      fuzzySearch: 'login',
+    });
+
+    mockSearchParams = new URLSearchParams('action=not.a.real.action');
+    act(() => {
+      mounted?.root.render(createElement(Probe));
+    });
+
+    expect(hookResult.filters).toEqual({});
+    expect(hookResult.debouncedFilters).toEqual({});
+  });
 });

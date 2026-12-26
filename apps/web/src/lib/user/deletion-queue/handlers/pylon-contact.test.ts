@@ -92,6 +92,68 @@ describe('handlePylonContact', () => {
     expect(deletedContacts(fetchSpy)).toHaveLength(0);
   });
 
+  it('blocks without partial writes when another contact has a shared identity', async () => {
+    await insertTestUser({ google_user_email: 'second@example.com' });
+    const { request, step, context } = await setupContactRequest();
+    const fetchSpy = mockPylon({
+      contacts: [
+        { id: 'contact-1', email: TARGET_EMAIL, emails: [TARGET_EMAIL, EXTRA_EMAIL] },
+        { id: 'contact-2', email: TARGET_EMAIL, emails: [TARGET_EMAIL, 'second@example.com'] },
+      ],
+    });
+
+    const outcome = await handlePylonContact({ request, step, context });
+    expect(outcome).toEqual({
+      kind: 'needs_attention',
+      errorCode: 'pylon_contact_shared_identity',
+    });
+    expect(deletedContacts(fetchSpy)).toHaveLength(0);
+    const activities = await db
+      .select()
+      .from(user_deletion_activity)
+      .where(eq(user_deletion_activity.request_id, request.id));
+    expect(activities).toHaveLength(0);
+  });
+
+  it('batches extra email lookup and audit writes across contacts', async () => {
+    const { request, step, context } = await setupContactRequest();
+    const selectSpy = jest.spyOn(db, 'select');
+    const transactionSpy = jest.spyOn(db, 'transaction');
+    const fetchSpy = mockPylon({
+      contacts: [
+        { id: 'contact-1', email: TARGET_EMAIL, emails: [TARGET_EMAIL, EXTRA_EMAIL] },
+        { id: 'contact-2', email: TARGET_EMAIL, emails: [TARGET_EMAIL, 'third@example.com'] },
+      ],
+    });
+
+    const outcome = await handlePylonContact({ request, step, context });
+    expect(outcome).toEqual({
+      kind: 'continue',
+      progress: { processed_count: 2, clean_pass: false },
+    });
+    expect(deletedContacts(fetchSpy)).toEqual(expect.arrayContaining(['contact-1', 'contact-2']));
+    expect(selectSpy).toHaveBeenCalledTimes(1);
+    expect(transactionSpy).toHaveBeenCalledTimes(1);
+
+    const activities = await db
+      .select()
+      .from(user_deletion_activity)
+      .where(eq(user_deletion_activity.request_id, request.id));
+    expect(activities).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          event_type: 'pylon_contact_extra_email',
+          details_json: { resource_hmac: await hmacDeletionEmail(EXTRA_EMAIL) },
+        }),
+        expect.objectContaining({
+          event_type: 'pylon_contact_extra_email',
+          details_json: { resource_hmac: await hmacDeletionEmail('third@example.com') },
+        }),
+      ])
+    );
+    expect(activities).toHaveLength(2);
+  });
+
   it('deletes when an extra email has no Kilo user', async () => {
     const { request, step, context } = await setupContactRequest();
     const fetchSpy = mockPylon({

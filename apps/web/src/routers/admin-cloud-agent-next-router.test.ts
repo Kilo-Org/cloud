@@ -7,7 +7,7 @@ import {
   kilocode_users,
   type User,
 } from '@kilocode/db/schema';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 
 const START_DATE = '2035-01-10T00:00:00.000Z';
 const END_DATE = '2035-01-11T00:00:00.000Z';
@@ -333,6 +333,97 @@ describe('adminCloudAgentNextRouter', () => {
     );
     expect(JSON.stringify(health.topErrors)).not.toContain('user_interrupt');
     expect(JSON.stringify(health.topErrors)).not.toContain('wrapper_start_failed');
+  });
+
+  it('normalizes unrecognized non-null failure responsibilities to unknown', async () => {
+    await db
+      .update(cloud_agent_sessions)
+      .set({ failure_responsibility: sql`'legacy_setup_responsibility'::text` })
+      .where(eq(cloud_agent_sessions.cloud_agent_session_id, ids.setupFailedLater));
+    await db.insert(cloud_agent_session_runs).values({
+      ...matchingRun,
+      cloud_agent_session_id: ids.mapped,
+      message_id: 'msg_admin_unrecognized_responsibility',
+      terminal_at: at(9),
+      failure_stage: 'agent_activity',
+      failure_code: 'assistant_error',
+      failure_responsibility: sql`'legacy_run_responsibility'::text`,
+      failure_reason: 'provider_unavailable',
+      error_message_redacted: 'Legacy classification diagnostic',
+      error_expires_at: DIAGNOSTIC_EXPIRES_AT,
+    });
+    const caller = await createSessionCallerForUser(adminUser.id);
+    const health = await caller.admin.cloudAgentNext.getHealthOverview(interval());
+    const unknownHealth = await caller.admin.cloudAgentNext.getHealthOverview({
+      ...interval(),
+      responsibility: 'unknown',
+    });
+    const runSessions = await caller.admin.cloudAgentNext.listHealthErrorSessions({
+      ...interval(),
+      source: 'run',
+      stage: 'agent_activity',
+      code: 'assistant_error',
+      responsibility: 'unknown',
+      reason: 'provider_unavailable',
+    });
+    const setupSessions = await caller.admin.cloudAgentNext.listHealthErrorSessions({
+      ...interval(),
+      source: 'setup',
+      stage: 'initial_admission',
+      code: 'invalid_initial_intent',
+      responsibility: 'unknown',
+      reason: 'initial_request_invalid',
+    });
+
+    expect(health.summary).toMatchObject({
+      failedRuns: 3,
+      userFailures: 1,
+      unknownFailures: 3,
+    });
+    const unrecognizedRunError = {
+      source: 'run',
+      stage: 'agent_activity',
+      code: 'assistant_error',
+      responsibility: 'unknown',
+      reason: 'provider_unavailable',
+    } as const;
+    const unrecognizedSetupError = {
+      source: 'setup',
+      stage: 'initial_admission',
+      code: 'invalid_initial_intent',
+      responsibility: 'unknown',
+      reason: 'initial_request_invalid',
+    } as const;
+    expect(health.topErrors).toContainEqual({
+      ...unrecognizedRunError,
+      count: 1,
+      affectedSessions: 1,
+      knownSandboxes: 1,
+      sessionsWithoutSandbox: 0,
+      latestDiagnostic: 'Legacy classification diagnostic',
+    });
+    expect(health.topErrors).toContainEqual({
+      ...unrecognizedSetupError,
+      count: 1,
+      affectedSessions: 1,
+      knownSandboxes: 0,
+      sessionsWithoutSandbox: 1,
+      latestDiagnostic: null,
+    });
+    expect(unknownHealth.topErrors).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining(unrecognizedRunError),
+        expect.objectContaining(unrecognizedSetupError),
+      ])
+    );
+    expect(runSessions).toMatchObject({
+      totalSessions: 1,
+      rows: [expect.objectContaining({ cloudAgentSessionId: ids.mapped, matchingEvents: 1 })],
+    });
+    expect(setupSessions).toMatchObject({
+      totalSessions: 1,
+      rows: [expect.objectContaining({ cloudAgentSessionId: ids.setupFailedLater })],
+    });
   });
 
   it('counts provider failures and filters to provider groups without changing the global summary', async () => {

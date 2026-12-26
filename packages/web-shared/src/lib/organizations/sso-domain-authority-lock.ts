@@ -55,15 +55,29 @@ export function ssoDomainAuthorityDomains(
   return [...normalized].sort();
 }
 
+async function lockSortedAdvisoryKeys(
+  tx: DrizzleTransaction,
+  keys: readonly string[],
+  prefix: 'sso-domain:' | 'org-hierarchy:'
+): Promise<void> {
+  if (keys.length === 0) return;
+  const prefixSql = prefix === 'sso-domain:' ? sql`'sso-domain:'` : sql`'org-hierarchy:'`;
+  await tx.execute(sql`
+    WITH ordered_locks AS MATERIALIZED (
+      SELECT lock_key
+      FROM unnest(${sql.param(keys)}::text[]) WITH ORDINALITY AS u(lock_key, ord)
+      ORDER BY ord
+    )
+    SELECT pg_advisory_xact_lock(hashtextextended(${prefixSql} || lock_key, 0))
+    FROM ordered_locks
+  `);
+}
+
 export async function lockSsoDomainAuthorities(
   tx: DrizzleTransaction,
   domains: readonly (string | null | undefined)[]
 ): Promise<void> {
-  for (const domain of ssoDomainAuthorityDomains(domains)) {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtextextended('sso-domain:' || ${domain}, 0))`
-    );
-  }
+  await lockSortedAdvisoryKeys(tx, ssoDomainAuthorityDomains(domains), 'sso-domain:');
 }
 
 // Hierarchy writers take these keys before billing agreements, organization rows or domain keys.
@@ -74,9 +88,5 @@ export async function lockOrganizationHierarchyMutations(
   const ordered = [
     ...new Set(organizationIds.filter(id => id != null).map(id => id.toLowerCase())),
   ].sort();
-  for (const id of ordered) {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtextextended('org-hierarchy:' || ${id}, 0))`
-    );
-  }
+  await lockSortedAdvisoryKeys(tx, ordered, 'org-hierarchy:');
 }

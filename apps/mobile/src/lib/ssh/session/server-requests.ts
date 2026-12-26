@@ -11,8 +11,8 @@ import { sshDatabase } from '../store';
 import { forgetSession } from './connection';
 import { fail } from './fail';
 import { type HostKeyVerdict, judgeHostKey } from './host-key';
-import { canProceedWithSessionWork, live, type LiveSession, setPhase } from './live';
-import { patchSession, sessionById } from './session-store';
+import { canProceedWithSessionWork, live, type LiveSession } from './live';
+import { refreshSession, sessionById, setPhase } from './session-store';
 import { type SshHostKeyAwaiting, type SshHostKeyDecision } from './types';
 
 /** A host key was offered: judge it against the store and ask if it is new. */
@@ -44,7 +44,7 @@ export function handleDisconnect(notice: DisconnectNotice): void {
   for (const entry of live.values()) {
     if (entry.nativeSessionId === notice.sessionId) {
       entry.nativeSessionId = null;
-      patchSession(entry.id, { nativeSessionId: null });
+      refreshSession(entry.id);
       // The core reports a disconnect before it has released the session, and
       // a session left in its registry keeps the connection state the next
       // attempt to the same host waits on. Closing it is what lets a retry

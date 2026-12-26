@@ -52,6 +52,7 @@ export const wiringSuites = [
   'scripts/ci/run-with-flake-telemetry.test.mjs',
   'scripts/ci/ci-quarantine.test.mjs',
   'scripts/ci/oxfmt-cache.test.mjs',
+  'scripts/ci/trpc-program-probe.test.mjs',
 ];
 
 export const wiringCommand = `node --test ${wiringSuites.join(' ')}`;

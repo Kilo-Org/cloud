@@ -11,6 +11,7 @@
 
 import {
   CODE_REVIEW_CANCELLATION_MESSAGES,
+  CODE_REVIEW_DISPATCH_SERVICE_UNAVAILABLE_MESSAGE,
   REVIEW_SUMMARY_MARKER,
 } from '@kilocode/app-shared/code-review';
 import { gitLabPublicationMarker } from '../summary/gitlab-publication-marker';
@@ -1202,9 +1203,7 @@ async function handleWorkerStatusRequestFailure(
       outcome: 'failed',
       reason: CODE_REVIEW_DISPATCH_REASONS.ConnectionRefused,
     });
-    const errorMessage =
-      'Dispatch failed: could not reach the code review service. ' +
-      'It may be offline — retry the review once it is running.';
+    const errorMessage = CODE_REVIEW_DISPATCH_SERVICE_UNAVAILABLE_MESSAGE;
     try {
       await failReservedQueuedReview(
         review.id,

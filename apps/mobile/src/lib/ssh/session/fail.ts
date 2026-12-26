@@ -5,7 +5,8 @@ import { type SshHost } from '../hosts';
 import { attempt } from './attempt';
 import { MAX_RECONNECT_ATTEMPTS, reconnectDelayMs } from './backoff';
 import { releaseShell } from './connection';
-import { clearTimer, type LiveSession, setPhase, stillOpen } from './live';
+import { clearTimer, type LiveSession, stillOpen } from './live';
+import { setPhase } from './session-store';
 import { isRetryableReason, type SshCloseReason } from './types';
 
 type FailOptions = Readonly<{

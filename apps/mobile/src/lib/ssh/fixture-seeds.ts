@@ -1,12 +1,13 @@
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { queryClient } from '@/lib/query-client';
 
 import { requireAccountId } from './database';
 import { createForward } from './forwards';
-import { hostTarget } from './host-target';
 import { createHost, type SshHost } from './hosts';
 import { createKey } from './keys';
 import { trustHostKey } from './known-hosts';
 import { sshPackage } from './native';
+import { createLiveSession, live } from './session/live';
 import { writeSession } from './session/session-store';
 import { type SshSessionPhase } from './session/types';
 import { createSnippet } from './snippets';
@@ -204,6 +205,40 @@ function fixturePhase(name: string): SshSessionPhase | null {
   }
 }
 
+function registerFixtureLiveSession(id: string, host: SshHost, phase: SshSessionPhase): void {
+  const reconnecting = phase.kind === 'reconnecting';
+  live.set(
+    id,
+    createLiveSession({
+      id,
+      authEpoch: currentAuthEpoch(),
+      host,
+      attempt: reconnecting ? phase.attempt : 0,
+      reconnecting,
+      hostKey: phase.kind === 'awaiting-host-key' ? phase.hostKey : null,
+      prompts: phase.kind === 'awaiting-prompts' ? phase.prompts : null,
+    })
+  );
+}
+
+const SECOND_SESSION_HOST: SshHost = {
+  id: 'fixture-host-second',
+  label: 'db-primary',
+  hostname: '10.0.0.12',
+  port: 22,
+  username: 'igor',
+  authMethod: 'password',
+  password: null,
+  keyId: null,
+  jumpHostId: null,
+  tmuxAttach: false,
+  tmuxSessionName: null,
+  sortOrder: 0,
+  createdAt: 0,
+  updatedAt: 0,
+  lastConnectedAt: null,
+};
+
 /** Connected and reconnecting fixtures retain a terminal with sample output. */
 export async function seedSession(name: string): Promise<string> {
   const db = await sshDatabase();
@@ -214,16 +249,12 @@ export async function seedSession(name: string): Promise<string> {
     phase.kind === 'connected' || phase.kind === 'reconnecting'
       ? await openSampleShell(host.label)
       : null;
-
+  registerFixtureLiveSession(sessionId, host, phase);
   writeSession({
     id: sessionId,
-    hostId: host.id,
-    label: host.label,
-    target: hostTarget(host),
     startedAt: Date.now(),
     phase,
     shellId,
-    nativeSessionId: null,
     pendingCommand: null,
   });
   return sessionId;
@@ -242,15 +273,13 @@ async function openSampleShell(label: string): Promise<string> {
   };
   const stopListening = source.onResize(feedOnce);
   // A second session beside it, so the switcher has more than one row.
+  const secondPhase: SshSessionPhase = { kind: 'closed', reason: 'disconnected', retryable: true };
+  registerFixtureLiveSession('fixture-session-second', SECOND_SESSION_HOST, secondPhase);
   writeSession({
     id: 'fixture-session-second',
-    hostId: 'fixture-host-second',
-    label: 'db-primary',
-    target: 'igor@10.0.0.12:22',
     startedAt: Date.now() - 60_000,
-    phase: { kind: 'closed', reason: 'disconnected', retryable: true },
+    phase: secondPhase,
     shellId: null,
-    nativeSessionId: null,
     pendingCommand: null,
   });
   return source.sourceId;
@@ -293,15 +322,13 @@ export async function seedFilesSurfaces(): Promise<{ sessionId: string; hostId: 
     label: 'Postgres',
   });
   const sessionId = 'fixture-files-session';
+  const phase: SshSessionPhase = { kind: 'connected' };
+  registerFixtureLiveSession(sessionId, host, phase);
   writeSession({
     id: sessionId,
-    hostId: host.id,
-    label: host.label,
-    target: hostTarget(host),
     startedAt: Date.now(),
-    phase: { kind: 'connected' },
+    phase,
     shellId: null,
-    nativeSessionId: null,
     pendingCommand: null,
   });
   return { sessionId, hostId: host.id };

@@ -1,7 +1,5 @@
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { organizations } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { NOT_LIVE_SALES_DEMO, restoreSalesDemoOrganization } from '@/lib/organizations/sales-demo';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
@@ -28,22 +26,11 @@ export const organizationSalesDemoRouter = createTRPCRouter({
 
     try {
       const result = await db.transaction(async tx => {
-        const organizationId = await restoreSalesDemoOrganization({
+        return restoreSalesDemoOrganization({
           organizationId: input.organizationId,
           actorUser: ctx.user,
           txn: tx,
         });
-
-        const [org] = await tx
-          .select({ name: organizations.name })
-          .from(organizations)
-          .where(eq(organizations.id, organizationId))
-          .limit(1);
-
-        return {
-          organizationId,
-          organizationName: org?.name ?? '',
-        };
       });
       invalidateOrganizationEntitlementCache(result.organizationId);
       if (elevated) await recordAdminAction(ctx, audit);

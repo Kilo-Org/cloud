@@ -6,6 +6,7 @@ import {
   UsageRecordBatchResponseSchema,
   UsageRecordResponseSchema,
   USAGE_CLASS_LIMIT_HEADER,
+  USAGE_CLASS_LIMIT_NON_LLM,
   USAGE_WRITE_SOURCE_HEADER,
   USAGE_WRITE_SOURCES,
   UsageWriterAdmissionRejectionSchema,
@@ -181,7 +182,7 @@ async function sendUsageWrite<Result, Status extends WriterStatus>(
       if (
         request.usageKind !== undefined &&
         admissionReason === 'queue_limit' &&
-        response.headers.get(USAGE_CLASS_LIMIT_HEADER) === 'non_llm'
+        response.headers.get(USAGE_CLASS_LIMIT_HEADER) === USAGE_CLASS_LIMIT_NON_LLM
       )
         return { ...rejection, classOnly: true };
       return rejection;

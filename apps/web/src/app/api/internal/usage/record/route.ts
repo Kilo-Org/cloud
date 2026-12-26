@@ -1,4 +1,5 @@
 import { authorizeUsageRecordRequest } from '@/lib/usage-record-auth';
+import { acquireQueueUsageAdmission, readUsageWriteSource } from '@/lib/usage-record-admission';
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 
@@ -8,9 +9,6 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import {
   LLM_USAGE_WRITE_PATH,
-  USAGE_WRITE_SOURCE_HEADER,
-  USAGE_WRITE_SOURCES,
-  USAGE_WRITER_OVERLOADED_ERROR,
   UsageRecordBatchRequestSchema,
   UsageRecordRequestSchema,
   isUsageWriteSource,
@@ -50,7 +48,6 @@ import {
 export const maxDuration = 150;
 
 const POOL_WAITING_SAMPLE_INTERVAL_MS = 100;
-const QUEUE_ADMISSION_MAX_WAIT_MS = 250;
 const DEPENDENCY_UNAVAILABLE_RETRY_AFTER_SECONDS = 30;
 
 export async function POST(request: NextRequest): Promise<Response> {
@@ -144,20 +141,14 @@ export async function POST(request: NextRequest): Promise<Response> {
   const first = records[0];
   const { core, metadata, prior_microdollar_usage, posthog_distinct_id, bouncer_usage_event } =
     first;
-  const source = request.headers.get(USAGE_WRITE_SOURCE_HEADER);
-  const admission =
-    source === USAGE_WRITE_SOURCES.QUEUE
-      ? await queueWriterAdmission.acquire(source, core.id, {
-          maxWaitMs: QUEUE_ADMISSION_MAX_WAIT_MS,
-          signal: request.signal,
-        })
-      : null;
-  if (admission && !admission.admitted) {
-    return NextResponse.json(
-      { error: USAGE_WRITER_OVERLOADED_ERROR, reason: admission.reason },
-      { status: 429 }
-    );
-  }
+  const source = readUsageWriteSource(request);
+  const admission = await acquireQueueUsageAdmission(
+    request,
+    queueWriterAdmission,
+    core.id,
+    source
+  );
+  if (admission && !admission.admitted) return admission.response;
   if (admission) timer.mark('admission');
 
   // Redelivery is handled inside the write, not by a lookup here.

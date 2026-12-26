@@ -1,3 +1,4 @@
+import { readApplyPatchPaths } from '@kilocode/session-ingest-contracts';
 import * as z from 'zod';
 
 export const MAX_TOOL_DIFF_CHARACTERS = 100_000;
@@ -118,14 +119,7 @@ export function readApplyPatchFiles(value: unknown) {
 }
 
 export function readApplyPatchInputPaths(patchText: unknown): string[] {
-  if (typeof patchText !== 'string') return [];
-  return [
-    ...new Set(
-      [...patchText.matchAll(/^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)\r?$/gm)]
-        .map(match => match[1].trim())
-        .filter(Boolean)
-    ),
-  ];
+  return typeof patchText === 'string' ? readApplyPatchPaths(patchText) : [];
 }
 
 export function getUnifiedPatch(value: unknown): string | undefined {

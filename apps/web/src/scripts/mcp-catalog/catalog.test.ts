@@ -271,6 +271,26 @@ describe('mcp-catalog catalog', () => {
       }
     });
 
+    it('withholds paid auto-routing decide and eval-result from the MCP catalog', () => {
+      const withheld = ['autoRouting.customRouterDecide', 'autoRouting.customRouterEvalResult'];
+      const leaves = collectCatalogLeaves(rootRouter);
+      for (const path of withheld) {
+        expect(leaves).toContainEqual(expect.objectContaining({ path, mcpExcluded: true }));
+      }
+      const { rows, missing } = buildCatalogRows(
+        leaves,
+        new Map(leaves.map(leaf => [leaf.path, 'Auto-routing procedure.']))
+      );
+      const paths = [...rows, ...missing].map(row => row.path);
+      for (const path of withheld) expect(paths).not.toContain(path);
+      expect(paths).toEqual(
+        expect.arrayContaining([
+          'autoRouting.customRouterEvalPlan',
+          'autoRouting.customRouterEvalCase',
+        ])
+      );
+    });
+
     it('withholds paid benchmark confirmation while keeping reads and pause', () => {
       const leaves = collectCatalogLeaves(rootRouter).filter(leaf =>
         leaf.path.startsWith('customRouterBenchmarks.')
@@ -655,7 +675,10 @@ describe('mcp-catalog catalog', () => {
         { kind?: string; searchBlob?: string } | undefined
       >;
       const expected = collectCatalogLeaves(rootRouter)
-        .filter(leaf => leaf.type === 'mutation' && !isDenylistedPath(leaf.path))
+        .filter(
+          leaf =>
+            leaf.type === 'mutation' && !isDenylistedPath(leaf.path) && leaf.mcpExcluded !== true
+        )
         .map(leaf => leaf.path);
       expect(expected.length).toBeGreaterThan(0);
       for (const path of expected) {

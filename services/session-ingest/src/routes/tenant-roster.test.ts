@@ -31,6 +31,7 @@ vi.mock('../dos/TenantConnectionDO', () => ({
 
 import { tenantRosterApi } from './tenant-roster';
 import { rosterGrantSchema } from '../types/tenant-roster';
+import { invalidateKiloUserPepperCache } from '../services/kilo-user-pepper';
 
 const ORGANIZATION = '11111111-1111-4111-8111-111111111111';
 const SESSION = crypto.randomUUID();
@@ -81,6 +82,7 @@ async function roster(
 }
 
 beforeEach(() => {
+  invalidateKiloUserPepperCache();
   decide.mockReset();
   tenantConnectionFetch.mockReset().mockResolvedValue(new Response('roster', { status: 200 }));
   hasEffectiveOrganizationAccess.mockReset().mockResolvedValue(true);

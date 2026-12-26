@@ -10,6 +10,7 @@ import {
   loadLiveDomainAuthorities,
   organizationSsoAuthorityRowsSql,
   organizationSsoDomainsSql,
+  readInteractiveOrganizationAccess,
   ssoDomainClaimProjection,
 } from './organization-sso';
 
@@ -40,6 +41,17 @@ function fakeDb(batches: unknown[][], onSelect?: () => void): OrganizationSsoDb 
       return chain;
     },
   } as unknown as OrganizationSsoDb;
+}
+
+function thenableChain(rows: unknown[]): Record<string, unknown> {
+  const chain: Record<string, unknown> = {};
+  chain.from = () => chain;
+  chain.leftJoin = () => chain;
+  chain.where = () => chain;
+  chain.limit = () => chain;
+  chain.then = (resolve: (rows: unknown[]) => unknown, reject?: (error: unknown) => unknown) =>
+    Promise.resolve(rows).then(resolve, reject);
+  return chain;
 }
 
 function organizationRow(overrides: Record<string, unknown> = {}) {
@@ -241,6 +253,86 @@ describe('the interactive organization SSO admission', () => {
   });
 });
 
+describe('readInteractiveOrganizationAccess', () => {
+  it('preloads member domain authorities in the single access query', async () => {
+    const authority = {
+      id: ORG,
+      domain: 'example.test',
+      matchedDomain: 'example.test',
+      parentOrganizationId: null,
+      workosOrganizationId: 'org_workos',
+    };
+    const memberRow = organizationRow({
+      domains: ['example.test'],
+      workosOrganizationId: 'org_workos',
+      directMember: true,
+      inheritedMember: false,
+    });
+    let selects = 0;
+    let captured: Record<string, unknown> = {};
+    const db = {
+      select(selection: Record<string, unknown>) {
+        const isOrganizationQuery = selects === 0;
+        selects += 1;
+        if (isOrganizationQuery) captured = selection;
+        const rows = isOrganizationQuery
+          ? [
+              {
+                ...memberRow,
+                ...('domainAuthorities' in selection ? { domainAuthorities: [authority] } : {}),
+              },
+            ]
+          : [authority];
+        return thenableChain(rows);
+      },
+    } as unknown as OrganizationSsoDb;
+
+    await expect(
+      readInteractiveOrganizationAccess(db, {
+        kiloUserId: '00000000-0000-4000-8000-000000000001',
+        organizationId: ORG,
+        amr: ['sso'],
+        tokenOrganizationId: ORG,
+      })
+    ).resolves.toBe('admitted');
+    expect(selects).toBe(1);
+
+    const authoritySql = compiledSql(
+      captured.domainAuthorities as Parameters<PgDialect['sqlToQuery']>[0]
+    );
+    expect(authoritySql).toMatch(/case\s+when/i);
+    expect(authoritySql).toMatch(/deleted_at"?\s+is\s+null/i);
+    expect(authoritySql).toMatch(/organization_memberships"?\."?id"?\s+is\s+not\s+null/i);
+    expect(authoritySql).toMatch(/parent_organization_memberships/i);
+  });
+
+  it('returns not_member for a non-member in a single query', async () => {
+    let selects = 0;
+    const db = {
+      select() {
+        selects += 1;
+        return thenableChain([
+          organizationRow({
+            domains: ['example.test'],
+            directMember: false,
+            inheritedMember: false,
+          }),
+        ]);
+      },
+    } as unknown as OrganizationSsoDb;
+
+    await expect(
+      readInteractiveOrganizationAccess(db, {
+        kiloUserId: '00000000-0000-4000-8000-000000000001',
+        organizationId: ORG,
+        amr: ['sso'],
+        tokenOrganizationId: ORG,
+      })
+    ).resolves.toBe('not_member');
+    expect(selects).toBe(1);
+  });
+});
+
 describe('the shared organization SSO domain helpers', () => {
   const authority = (id: string, domain: string) => ({
     id,
@@ -260,6 +352,7 @@ describe('the shared organization SSO domain helpers', () => {
     const authoritySql = compiledSql(organizationSsoAuthorityRowsSql(organizations.id));
     expect(authoritySql).toMatch(/authority_org\."?deleted_at"?\s+is\s+null/i);
     expect(authoritySql).toMatch(/lower\(claimed\.domain\)/i);
+    expect(authoritySql).toMatch(/\[\^\[:ascii:\]\]/i);
 
     const projection = ssoDomainClaimProjection();
     expect(compiledSql(projection.matchedDomain)).toMatch(/lower\(/i);
@@ -290,6 +383,54 @@ describe('the shared organization SSO domain helpers', () => {
       'example.com',
       'parent.example.test',
     ]);
+  });
+
+  it('reads stored non-ASCII rows for every requested domain', () => {
+    const collected = collectOrganizationSsoDomains([
+      {
+        domains: ['münchen.de'],
+        parentDomains: ['xn--mnchen-3ya.de'],
+      },
+    ]);
+    const aLabel = 'xn--mnchen-3ya.de';
+    expect([...collected.normalizedDomains]).toEqual([aLabel]);
+    expect([...collected.edgeNormalizedDomains]).toEqual([aLabel]);
+
+    const asciiPredicate = compiledSql(liveSsoDomainClaimPredicate(['example.test'])!);
+    expect(asciiPredicate).toMatch(/\[\^\[:ascii:\]\]/i);
+
+    const idnPredicate = compiledSql(liveSsoDomainClaimPredicate([aLabel])!);
+    expect(idnPredicate).toMatch(/\[\^\[:ascii:\]\]/i);
+  });
+
+  it('routes a compatibility spelling with an ASCII canonical form through stored non-ASCII rows', () => {
+    const collected = collectOrganizationSsoDomains([
+      {
+        domains: ['idn-1-ｅｘａｍｐｌｅ.com'],
+        parentDomains: [],
+      },
+    ]);
+    expect([...collected.normalizedDomains]).toEqual(['idn-1-example.com']);
+    expect([...collected.edgeNormalizedDomains]).toEqual(['idn-1-example.com']);
+
+    const asciiPredicate = compiledSql(liveSsoDomainClaimPredicate(['idn-1-example.com'])!);
+    expect(asciiPredicate).toMatch(/\[\^\[:ascii:\]\]/i);
+  });
+
+  it('canonicalizes matched legacy U-label authorities under the requested A-label', () => {
+    const legacy = {
+      id: 'id-legacy-unmatched',
+      domain: 'münchen.de',
+      matchedDomain: 'münchen.de',
+      parentOrganizationId: null,
+      workosOrganizationId: null,
+    };
+    const byDomain = buildSsoAuthoritiesByDomain(
+      [{ authorityRows: [legacy] }],
+      new Set(['xn--mnchen-3ya.de']),
+      []
+    );
+    expect(byDomain.get('xn--mnchen-3ya.de')).toEqual([legacy]);
   });
 
   it('buckets inline and fallback authorities with deduplication', () => {

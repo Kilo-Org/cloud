@@ -6,7 +6,10 @@ import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
-import { buildInteractiveOrganizationSsoContext } from '@/lib/integrations/oauth/common';
+import {
+  buildInteractiveOrganizationSsoContext,
+  signedOrganizationScopeMismatchResponse,
+} from '@/lib/integrations/oauth/common';
 import { requireKiloClawAccess } from '@/lib/kiloclaw/access-gate';
 import { requireOrganizationKiloClawComputeEntitlement } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { getInstanceById } from '@/lib/kiloclaw/instance-registry';
@@ -133,7 +136,7 @@ export async function GET(request: NextRequest) {
     if (auth.authFailedResponse) {
       return NextResponse.redirect(new URL('/users/sign_in', APP_URL));
     }
-    const { user, signedOrganizationId } = auth;
+    const { user } = auth;
 
     const searchParams = request.nextUrl.searchParams;
     const state = searchParams.get('state');
@@ -164,16 +167,11 @@ export async function GET(request: NextRequest) {
       return NextResponse.redirect(new URL('/claw/settings?error=unauthorized', APP_URL));
     }
 
-    if (
-      signedOrganizationId !== undefined &&
-      (verifiedState.owner.type !== 'org' ||
-        verifiedState.owner.id.toLowerCase() !== signedOrganizationId.toLowerCase())
-    ) {
-      return NextResponse.json(
-        { error: 'org_mismatch' },
-        { status: 403, headers: { 'cache-control': 'no-store' } }
-      );
-    }
+    const scopeMismatch = signedOrganizationScopeMismatchResponse(
+      auth,
+      verifiedState.owner.type === 'org' ? verifiedState.owner.id : undefined
+    );
+    if (scopeMismatch) return scopeMismatch;
 
     if (verifiedState.owner.type === 'org') {
       await ensureMemberOrganizationAccess(user, verifiedState.owner.id);

@@ -150,8 +150,9 @@ export type WrapperEventTruncatedData = {
  * Preparation step identifiers for async preparation progress events.
  *
  * This module goes into the isolated wrapper bundle, which cannot resolve a
- * workspace package, so the list stays local. `protocol.preparation-steps.parity.test.ts`
- * holds it equal to the canonical contract in `@kilocode/cloud-agent-sdk`.
+ * workspace package, so the step list and preparation wire types stay local.
+ * `protocol.preparation-steps.parity.test.ts` holds the list and wire type
+ * shapes equal to the canonical contract in `@kilocode/cloud-agent-sdk`.
  */
 export const PREPARING_STEPS = [
   'disk_check',

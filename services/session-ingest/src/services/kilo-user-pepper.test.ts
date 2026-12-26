@@ -8,7 +8,7 @@ vi.mock('@kilocode/worker-utils/kilo-token-auth', () => ({
   queryKiloUserPepperWithDeviceSession,
 }));
 
-const { readKiloUserAuthWithDeviceSession, readKiloUserPepper } =
+const { invalidateKiloUserPepperCache, readKiloUserAuthWithDeviceSession, readKiloUserPepper } =
   await import('./kilo-user-pepper');
 
 const connectionString = 'postgres://test';
@@ -114,6 +114,7 @@ describe('readKiloUserPepper', () => {
 
   beforeEach(() => {
     findKiloUserPepper.mockReset();
+    invalidateKiloUserPepperCache();
     warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   });
@@ -131,6 +132,130 @@ describe('readKiloUserPepper', () => {
     expect(findKiloUserPepper).toHaveBeenCalledWith(connectionString, user);
     expect(warn).not.toHaveBeenCalled();
     expect(error).not.toHaveBeenCalled();
+  });
+
+  it('caches an active account until the TTL expires', async () => {
+    let now = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    findKiloUserPepper.mockResolvedValue(account);
+
+    await expect(readKiloUserPepper(connectionString, user)).resolves.toEqual(account);
+    now += 1_999;
+    await expect(readKiloUserPepper(connectionString, user)).resolves.toEqual(account);
+    expect(findKiloUserPepper).toHaveBeenCalledTimes(1);
+
+    now += 1;
+    await expect(readKiloUserPepper(connectionString, user)).resolves.toEqual(account);
+    expect(findKiloUserPepper).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache missing, blocked, or failed lookups', async () => {
+    const blocked = { pepper: null, blocked: true };
+    const failure = failedQuery({ code: '57014' });
+    findKiloUserPepper
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(blocked)
+      .mockRejectedValueOnce(failure)
+      .mockResolvedValueOnce(account);
+
+    await expect(readKiloUserPepper(connectionString, user)).resolves.toBeUndefined();
+    await expect(readKiloUserPepper(connectionString, user)).resolves.toEqual(blocked);
+    await expect(readKiloUserPepper(connectionString, user)).rejects.toBe(failure);
+    await expect(readKiloUserPepper(connectionString, user)).resolves.toEqual(account);
+    await expect(readKiloUserPepper(connectionString, user)).resolves.toEqual(account);
+
+    expect(findKiloUserPepper).toHaveBeenCalledTimes(4);
+  });
+
+  async function expectInvalidatedInFlightLookupNotCached(invalidate: () => void): Promise<void> {
+    let resolveLookup!: (value: typeof account) => void;
+    const pendingLookup = new Promise<typeof account>(resolve => {
+      resolveLookup = resolve;
+    });
+    findKiloUserPepper.mockReturnValueOnce(pendingLookup).mockResolvedValueOnce(account);
+
+    const pendingRead = readKiloUserPepper(connectionString, user);
+    expect(findKiloUserPepper).toHaveBeenCalledTimes(1);
+    invalidate();
+    resolveLookup(account);
+
+    await expect(pendingRead).resolves.toEqual(account);
+    await expect(readKiloUserPepper(connectionString, user)).resolves.toEqual(account);
+    expect(findKiloUserPepper).toHaveBeenCalledTimes(2);
+  }
+
+  it('does not cache an in-flight lookup invalidated for the user while pending', async () => {
+    await expectInvalidatedInFlightLookupNotCached(() => invalidateKiloUserPepperCache(user));
+  });
+
+  it('does not cache an in-flight lookup cleared globally while pending', async () => {
+    await expectInvalidatedInFlightLookupNotCached(() => invalidateKiloUserPepperCache());
+  });
+
+  it('keeps cache entries separate by connection string', async () => {
+    findKiloUserPepper.mockResolvedValue(account);
+
+    await expect(readKiloUserPepper('postgres://a', user)).resolves.toEqual(account);
+    await expect(readKiloUserPepper('postgres://b', user)).resolves.toEqual(account);
+    await expect(readKiloUserPepper('postgres://a', user)).resolves.toEqual(account);
+
+    expect(findKiloUserPepper).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates only the named user and clears all entries when omitted', async () => {
+    const otherUser = '00000000-0000-4000-8000-000000000002';
+    findKiloUserPepper.mockImplementation(async (_connectionString, userId) => ({
+      pepper: `pepper-${userId}`,
+      blocked: false,
+    }));
+
+    await expect(readKiloUserPepper(connectionString, user)).resolves.toEqual({
+      pepper: `pepper-${user}`,
+      blocked: false,
+    });
+    await expect(readKiloUserPepper(connectionString, otherUser)).resolves.toEqual({
+      pepper: `pepper-${otherUser}`,
+      blocked: false,
+    });
+    expect(findKiloUserPepper).toHaveBeenCalledTimes(2);
+
+    invalidateKiloUserPepperCache(user);
+    await expect(readKiloUserPepper(connectionString, user)).resolves.toEqual({
+      pepper: `pepper-${user}`,
+      blocked: false,
+    });
+    await expect(readKiloUserPepper(connectionString, otherUser)).resolves.toEqual({
+      pepper: `pepper-${otherUser}`,
+      blocked: false,
+    });
+    expect(findKiloUserPepper).toHaveBeenCalledTimes(3);
+
+    invalidateKiloUserPepperCache();
+    await expect(readKiloUserPepper(connectionString, otherUser)).resolves.toEqual({
+      pepper: `pepper-${otherUser}`,
+      blocked: false,
+    });
+    expect(findKiloUserPepper).toHaveBeenCalledTimes(4);
+  });
+
+  it('evicts the least recently used entry beyond the entry bound', async () => {
+    const userId = (index: number) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+    findKiloUserPepper.mockImplementation(async (_connectionString, id) => ({
+      pepper: `pepper-${id}`,
+      blocked: false,
+    }));
+
+    for (let index = 0; index < 1_024; index += 1) {
+      await readKiloUserPepper(connectionString, userId(index));
+    }
+    await readKiloUserPepper(connectionString, userId(0));
+    await readKiloUserPepper(connectionString, userId(1024));
+    expect(findKiloUserPepper).toHaveBeenCalledTimes(1_025);
+
+    await readKiloUserPepper(connectionString, userId(0));
+    expect(findKiloUserPepper).toHaveBeenCalledTimes(1_025);
+    await readKiloUserPepper(connectionString, userId(1));
+    expect(findKiloUserPepper).toHaveBeenCalledTimes(1_026);
   });
 
   it('returns a missing account and a blocked account unchanged', async () => {

@@ -712,6 +712,141 @@ describe('hosted share production transcript credentials', () => {
   );
 });
 
+describe('hosted share workspace path redaction', () => {
+  it.each([
+    [
+      'worktree',
+      '/workspace/33c8c114-791f-463c-9f7f-fe74b284cfcf/oauth-google-1234/worktrees/worktree_420ae020-e3c4-4e67-878b-66672c3d997e',
+    ],
+    [
+      'code-review session',
+      '/workspace/33c8c114-791f-463c-9f7f-fe74b284cfcf/bot-code-review-33c8c114-791f-463c-9f7f-fe74b284cfcf/sessions/agent_420ae020-e3c4-4e67-878b-66672c3d997e',
+    ],
+    [
+      'personal session',
+      '/workspace/oauth-google-1234/sessions/workspace_420ae020-e3c4-4e67-878b-66672c3d997e',
+    ],
+  ])(
+    'redacts private %s workspace directory from hosted share assistant and user-only transcripts',
+    async (_kind, privateDir) => {
+      const sessionWithPrivateDir = entity('session', SESSION_ID, 1, {
+        id: SESSION_ID,
+        origin: { directory: privateDir },
+        title: 'Hosted chat',
+        time: { created: 1, updated: 2 },
+      });
+      const userMsg = entity('message', 'msg_user', 2, {
+        seq: 0,
+        message: {
+          id: 'msg_user',
+          type: 'user',
+          time: { created: 10 },
+          text: `Inspect ${privateDir}/src/index.ts`,
+        },
+      });
+      const userPart = entity('message-part', 'msg_user/0', 2, {
+        messageID: 'msg_user',
+        ordinal: 0,
+        position: 1,
+        part: { type: 'text', text: `Inspect ${privateDir}/src/index.ts` },
+      });
+      const assistantMsg = entity('message', 'msg_asst', 3, {
+        seq: 1,
+        message: {
+          id: 'msg_asst',
+          type: 'assistant',
+          time: { created: 20 },
+          content: [{ type: 'text', text: `Edited ${privateDir}/src/index.ts` }],
+        },
+      });
+
+      const { binding } = sessionSyncBinding({
+        withLateBatch: false,
+        session: sessionWithPrivateDir,
+        extraEntities: [userMsg, userPart, assistantMsg],
+      });
+
+      const result = await readHostedShareTranscript(envWith(binding), {
+        ...identity,
+        includeNewMessages: true,
+        syncRevision: null,
+        title: 'Hosted chat',
+        createdAt: CREATED_AT,
+        sharedAtMs: SHARED_AT,
+      });
+
+      expect(result.kind).toBe('snapshot');
+      if (result.kind !== 'snapshot') return;
+      expect(result.body).not.toContain(privateDir);
+      expect(result.body).not.toContain('33c8c114-791f-463c-9f7f-fe74b284cfcf');
+      expect(result.body).not.toContain('oauth-google-1234');
+      expect(result.body).not.toContain('bot-code-review-');
+      expect(result.body).not.toContain('worktrees/worktree_');
+      expect(result.body).toContain('/cloud-agent/workspace/src/index.ts');
+
+      const parsed = JSON.parse(result.body) as {
+        messages: Array<{ info: { role: string; path?: { cwd: string; root: string } } }>;
+      };
+      const assistant = parsed.messages.find(message => message.info.role === 'assistant');
+      expect(assistant?.info.path).toEqual({
+        cwd: '/cloud-agent/workspace',
+        root: '/cloud-agent/workspace',
+      });
+    }
+  );
+
+  it('redacts private workspace directory even when a hosted share has only user messages', async () => {
+    const privateDir =
+      '/workspace/33c8c114-791f-463c-9f7f-fe74b284cfcf/bot-code-review-33c8c114-791f-463c-9f7f-fe74b284cfcf/sessions/agent_420ae020-e3c4-4e67-878b-66672c3d997e';
+    const sessionWithPrivateDir = entity('session', SESSION_ID, 1, {
+      id: SESSION_ID,
+      origin: { directory: privateDir },
+      title: 'User only',
+      time: { created: 1, updated: 2 },
+    });
+    const userMsg = entity('message', 'msg_user_only', 2, {
+      seq: 0,
+      message: {
+        id: 'msg_user_only',
+        type: 'user',
+        time: { created: 10 },
+        text: `Check ${privateDir}/README.md`,
+      },
+    });
+    const userPart = entity('message-part', 'msg_user_only/0', 2, {
+      messageID: 'msg_user_only',
+      ordinal: 0,
+      position: 1,
+      part: { type: 'text', text: `Check ${privateDir}/README.md` },
+    });
+
+    const binding = {
+      fetch: async (input: RequestInfo | URL) => {
+        const url = new URL(String(input instanceof Request ? input.url : input));
+        if (url.pathname.endsWith('/entities')) {
+          return Response.json(page([sessionWithPrivateDir, userMsg, userPart], 2, 1));
+        }
+        return Response.json(state(2, 1));
+      },
+    } as unknown as Fetcher;
+
+    const result = await readHostedShareTranscript(envWith(binding), {
+      ...identity,
+      includeNewMessages: true,
+      syncRevision: null,
+      title: 'User only',
+      createdAt: CREATED_AT,
+      sharedAtMs: SHARED_AT,
+    });
+
+    expect(result.kind).toBe('snapshot');
+    if (result.kind !== 'snapshot') return;
+    expect(result.body).not.toContain(privateDir);
+    expect(result.body).not.toContain('33c8c114-791f-463c-9f7f-fe74b284cfcf');
+    expect(result.body).toContain('/cloud-agent/workspace/README.md');
+  });
+});
+
 describe('hosted share revision', () => {
   it('reads the committed revision from Session Sync', async () => {
     const { binding } = sessionSyncBinding({ withLateBatch: false });

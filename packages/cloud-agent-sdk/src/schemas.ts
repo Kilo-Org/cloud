@@ -10,7 +10,11 @@ import {
 export { customerBillingFailureSchema, type CustomerBillingFailure };
 import type { QuestionInfo } from '@kilocode/app-shared/opencode';
 import { PREPARATION_OUTPUT_MAX_LENGTH, PREPARATION_SNAPSHOT_TIMESTAMP_MAX } from './limits';
-import { PREPARATION_MAX_DETAIL_LENGTH, preparationStepSchema } from './preparation-step';
+import {
+  PREPARATION_MAX_DETAIL_LENGTH,
+  preparationStepKindSchema,
+  preparationStepSchema,
+} from './preparation-step';
 import {
   cloudMessageFailedPayloadSchema,
   mutationCursorSchema,
@@ -1087,7 +1091,7 @@ export const preparingDataSchema = z
       .optional(),
     stepId: z.string().optional(),
     parentStepId: z.string().optional(),
-    kind: z.enum(['phase', 'setup_command']).optional(),
+    kind: preparationStepKindSchema.optional(),
     label: z.string().optional(),
     command: z.string().optional(),
     commandIndex: z.number().optional(),

@@ -355,6 +355,50 @@ describe('SupportAccessContent', () => {
     expect(input.getAttribute('aria-describedby')).toBeNull();
   });
 
+  it('shows an inline error for too-short trimmed revocation reasons', () => {
+    mockMine.data = [writeRow({ id: requestId, actorKiloUserId: approverId, status: 'active' })];
+    render();
+
+    const input = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Revocation reason"]'
+    );
+    if (!input) throw new Error('Revocation reason input missing');
+    const revoke = rowFor('Customer organization').find('Revoke');
+    const setReason = (value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      if (!setter) throw new Error('Input value setter missing');
+      act(() => {
+        setter.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    };
+
+    expect(revoke.disabled).toBe(true);
+    expect(input.getAttribute('aria-invalid')).toBeNull();
+    expect(input.getAttribute('aria-describedby')).toBeNull();
+
+    setReason('   short   ');
+    expect(revoke.disabled).toBe(true);
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    const describedBy = input.getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    expect(container.querySelector(`#${describedBy}`)?.textContent).toBe(
+      'Reason needs at least 10 characters (5/10)'
+    );
+
+    setReason('          ');
+    expect(revoke.disabled).toBe(true);
+    expect(container.querySelector(`#${describedBy}`)?.textContent).toBe(
+      'Reason needs at least 10 characters (0/10)'
+    );
+
+    setReason('Investigating a customer incident');
+    expect(revoke.disabled).toBe(false);
+    expect(input.getAttribute('aria-invalid')).toBeNull();
+    expect(input.getAttribute('aria-describedby')).toBeNull();
+    expect(container.querySelector(`#${describedBy}`)).toBeNull();
+  });
+
   it('disables Mark reviewed for the issuer’s own grant', () => {
     mockEmergencies.data = [
       writeRow({

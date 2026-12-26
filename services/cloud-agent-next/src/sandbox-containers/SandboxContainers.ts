@@ -38,8 +38,8 @@ import { CONTROL_PROCESS_MATCH } from '../sandbox-control/container-paths.js';
 import { CONTROL_WRAPPER_LOG_READ_PATHS } from '../sandbox-control/control-wrapper-log.js';
 import { DEADLINE_MS } from '../sandbox-control/deadlines.js';
 import {
-  diagnosticCause,
   logControlDiagnostic,
+  sanitizeDiagnosticToken,
   type ControlDiagnosticFields,
 } from '../sandbox-control/diagnostics.js';
 import { fetchPreviewPort, previewNotRunningResponse } from '../preview/container-port-fetch.js';
@@ -869,8 +869,8 @@ export class SandboxContainers extends DurableObject<Env> {
           source: diagnostic?.source ?? 'image',
           failureStage: 'provider_snapshot',
           reason: snapshotFailureReason,
-          errorName: error instanceof Error ? diagnosticCause(error.name) : 'unknown',
-          cause: error instanceof Error ? diagnosticCause(error.message) : 'unknown',
+          errorName: error instanceof Error ? sanitizeDiagnosticToken(error.name) : 'unknown',
+          cause: error instanceof Error ? sanitizeDiagnosticToken(error.message) : 'unknown',
           attempt: diagnostic?.attempt ?? 1,
           elapsedMs: Math.max(0, Date.now() - startedAt),
         });
@@ -1706,8 +1706,8 @@ export class SandboxContainers extends DurableObject<Env> {
       return stopPath('destroy_failed', 'retryable', {
         destroyMs: Date.now() - destroyStartedAt,
         running: container.running,
-        errorName: error instanceof Error ? diagnosticCause(error.name) : 'unknown',
-        cause: error instanceof Error ? diagnosticCause(error.message) : 'unknown',
+        errorName: error instanceof Error ? sanitizeDiagnosticToken(error.name) : 'unknown',
+        cause: error instanceof Error ? sanitizeDiagnosticToken(error.message) : 'unknown',
       });
     }
     const current = await this.readRecord();

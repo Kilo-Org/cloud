@@ -12,7 +12,10 @@ import {
   hashSandboxCredential,
   mintSandboxLaunchCredential,
 } from '../../sandbox-control/credential.js';
-import { diagnosticCause, logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
+import {
+  logControlDiagnostic,
+  sanitizeDiagnosticToken,
+} from '../../sandbox-control/diagnostics.js';
 import {
   factoryProviderCallUnsettled,
   recordFactoryAllocationDispatch,
@@ -786,8 +789,8 @@ export async function runCreate(
               source: launch.selection?.source ?? 'image',
               failureStage: 'launch_deadline',
               reason: 'launch_deadline',
-              errorName: diagnosticCause(error.name),
-              cause: diagnosticCause(error.message),
+              errorName: sanitizeDiagnosticToken(error.name),
+              cause: sanitizeDiagnosticToken(error.message),
               attempt: 1,
               elapsedMs: 0,
             },
@@ -947,8 +950,8 @@ export async function runCreate(
             allocationName: owners.provider.allocationName(),
             stage: createdRef === null ? 'create' : 'launch',
             permanentReason: 'invalid_configuration',
-            errorName: diagnosticCause(error.name),
-            cause: diagnosticCause(error.message),
+            errorName: sanitizeDiagnosticToken(error.name),
+            cause: sanitizeDiagnosticToken(error.message),
           },
           'warn'
         );
@@ -1007,8 +1010,8 @@ export async function runCreate(
           permanentReason:
             providerFailure ??
             (error instanceof ProviderCreationError ? (error.permanentReason ?? 'none') : 'none'),
-          errorName: error instanceof Error ? diagnosticCause(error.name) : 'unknown',
-          cause: error instanceof Error ? diagnosticCause(error.message) : 'unknown',
+          errorName: error instanceof Error ? sanitizeDiagnosticToken(error.name) : 'unknown',
+          cause: error instanceof Error ? sanitizeDiagnosticToken(error.message) : 'unknown',
           awsCode: awsRequestCode(error),
         },
         'warn'

@@ -80,12 +80,17 @@ const renderCount = { value: 0 };
 function Probe({
   queryKeys,
   onRefresh,
+  excludeQueryKeys,
 }: {
   queryKeys: readonly (readonly unknown[])[];
   onRefresh?: () => void | Promise<void>;
+  excludeQueryKeys?: readonly (readonly unknown[])[];
 }) {
   renderCount.value += 1;
-  useRouteForegroundRefresh(queryKeys, onRefresh === undefined ? {} : { onRefresh });
+  useRouteForegroundRefresh(queryKeys, {
+    ...(onRefresh === undefined ? {} : { onRefresh }),
+    ...(excludeQueryKeys === undefined ? {} : { excludeQueryKeys }),
+  });
   return createElement('ProbeText', null, 'probe');
 }
 
@@ -118,7 +123,8 @@ async function renderProbe(
 
 async function renderProbeWithProvider(
   queryClient: QueryClient,
-  queryKeys: readonly (readonly unknown[])[]
+  queryKeys: readonly (readonly unknown[])[],
+  excludeQueryKeys?: readonly (readonly unknown[])[]
 ): Promise<TestRenderer.ReactTestRenderer> {
   const rendererRef: { current: TestRenderer.ReactTestRenderer | undefined } = {
     current: undefined,
@@ -129,7 +135,7 @@ async function renderProbeWithProvider(
       createElement(
         QueryClientProvider,
         { client: queryClient },
-        createElement(Probe, { queryKeys })
+        createElement(Probe, { queryKeys, excludeQueryKeys })
       )
     );
   });
@@ -349,5 +355,29 @@ describe('useRouteForegroundRefresh key matching with a real QueryClient', () =>
     backgroundThenActive();
 
     expect(queryClient.getQueryState([['user', 'getMe']])?.isInvalidated).toBe(false);
+  });
+
+  it('skips excluded prefixes while invalidating the rest of a matching prefix', async () => {
+    const queryClient = new QueryClient();
+    const queryFn = vi.fn().mockResolvedValue('sentinel');
+    const creditKey = [
+      ['organizations', 'creditTransactionsPage'],
+      { input: { organizationId: 'org-1' }, type: 'query' },
+    ] as const;
+    const listKey = [['organizations', 'list'], { input: {}, type: 'query' }] as const;
+    await queryClient.query({ queryKey: creditKey, queryFn });
+    await queryClient.query({ queryKey: listKey, queryFn });
+
+    await renderProbeWithProvider(
+      queryClient,
+      [[['organizations']]],
+      [[['organizations', 'creditTransactionsPage']]]
+    );
+
+    backgroundThenActive();
+
+    expect(queryClient.getQueryState(creditKey)?.isInvalidated).not.toBe(true);
+    expect(queryClient.getQueryState(listKey)?.isInvalidated).toBe(true);
+    expect(getRouteRecoveryScope(navigation.current)).toEqual([[['organizations']]]);
   });
 });

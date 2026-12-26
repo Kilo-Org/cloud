@@ -1,4 +1,5 @@
-import { byocOwnerSchema, type ByocOwner, type ByocSource } from './byoc/owner.js';
+import { withAwsSetupOwner } from '@kilocode/worker-utils/aws-onboarding';
+import { type ByocOwner, type ByocSource } from './byoc/owner.js';
 import { z } from 'zod';
 
 import type { AgentSandboxProvider } from './types.js';
@@ -17,7 +18,10 @@ export const SandboxProviderBindingSchema: z.ZodType<SandboxProviderBinding> = z
     z
       .object({
         kind: z.literal('aws-ec2'),
-        source: z.object({ kind: z.literal('byoc'), credentialId: z.uuid() }).and(byocOwnerSchema),
+        source: withAwsSetupOwner({
+          kind: z.literal('byoc'),
+          credentialId: z.uuid(),
+        }),
       })
       .strict(),
     z.object({ kind: z.literal('cloudflare') }).strict(),

@@ -1,15 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { adminFetch } from '@/lib/admin/admin-fetch';
-
-type User = {
-  id: string;
-  google_user_email: string;
-  google_user_name: string | null;
-};
-
-type SearchUsersResponse = {
-  users: User[];
-};
+import { DEFAULT_SEARCH_USERS_LIMIT, type SearchUsersResponse } from './search/contract';
 
 export function useSearchUsers(searchTerm: string) {
   const trimmedSearchTerm = searchTerm.trim();
@@ -18,7 +9,7 @@ export function useSearchUsers(searchTerm: string) {
     queryKey: ['search-users', trimmedSearchTerm],
     queryFn: async ({ signal }): Promise<SearchUsersResponse> => {
       const response = await adminFetch(
-        `/admin/api/users/search?search=${encodeURIComponent(trimmedSearchTerm)}&limit=10`,
+        `/admin/api/users/search?search=${encodeURIComponent(trimmedSearchTerm)}&limit=${DEFAULT_SEARCH_USERS_LIMIT}`,
         { signal }
       );
       if (!response.ok) {

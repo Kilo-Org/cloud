@@ -47,8 +47,12 @@ import {
 import type {
   fetchSessionDiff as FetchSessionDiffType,
   fetchSessionMessagesPage as FetchSessionMessagesPageType,
+  fetchSharedSession as FetchSharedSessionType,
 } from '@/lib/session-ingest-client';
-import { SessionIngestUnavailableError } from '@/lib/session-ingest-client';
+import {
+  SessionIngestUnavailableError,
+  sessionIngestResponseHeaders,
+} from '@/lib/session-ingest-client';
 import { notifyCliSessionRenamed } from '@/lib/cloud-agent/session-events';
 import type * as ResourceDelegation from '@/lib/auth/resource-delegation';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
@@ -182,6 +186,7 @@ jest.mock('@/lib/session-ingest-client', () => {
     ...actual,
     fetchSessionMessagesPage: jest.fn(),
     fetchSessionDiff: jest.fn(),
+    fetchSharedSession: jest.fn(),
   };
 });
 
@@ -3497,7 +3502,10 @@ describe('cli-sessions-v2-router', () => {
       const caller = await createCallerForUser(otherUser.id);
       await expect(
         caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId })
-      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      ).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+        message: 'You do not have access to this session',
+      });
       expect(mockGetSession).not.toHaveBeenCalled();
     });
   });
@@ -3728,11 +3736,19 @@ describe('cli-sessions-v2-router', () => {
       }
     });
 
-    it('throws NOT_FOUND when the session is owned by another user', async () => {
+    it('distinguishes a session owned by another user from a missing one', async () => {
       const caller = await createCallerForUser(otherUser.id);
       await expect(
         caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionWithPr })
-      ).rejects.toThrow('Session not found');
+      ).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+        message: 'You do not have access to this session',
+      });
+      await expect(
+        caller.cliSessionsV2.getWithRuntimeState({
+          session_id: 'ses_never_ingested_unknown_id',
+        })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Session not found' });
     });
 
     it('rejects org-scoped reads for a user who is no longer an org member', async () => {
@@ -5581,6 +5597,49 @@ describe('cli-sessions-v2-router', () => {
       } finally {
         fetchSpy.mockRestore();
       }
+    });
+  });
+
+  describe('getSharedSession', () => {
+    let fetchSharedSession: jest.MockedFunction<typeof FetchSharedSessionType>;
+
+    beforeEach(() => {
+      const { fetchSharedSession: imported } = jest.requireMock('@/lib/session-ingest-client') as {
+        fetchSharedSession: jest.MockedFunction<typeof FetchSharedSessionType>;
+      };
+      fetchSharedSession = imported;
+      fetchSharedSession.mockReset();
+    });
+
+    it('maps retryable unavailability to SERVICE_UNAVAILABLE with its Retry-After', async () => {
+      fetchSharedSession.mockRejectedValueOnce(new SessionIngestUnavailableError(7));
+      const caller = await createCallerForUser(regularUser.id);
+
+      const rejection = await caller.cliSessionsV2
+        .getSharedSession({ share_token: 'share.jwt.token' })
+        .catch(caught => caught);
+
+      expect(rejection).toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Failed to fetch shared session',
+      });
+      expect(rejection.cause).toBeInstanceOf(SessionIngestUnavailableError);
+      expect(sessionIngestResponseHeaders([rejection])).toEqual({ 'Retry-After': '7' });
+    });
+
+    it('maps an upstream timeout to SERVICE_UNAVAILABLE', async () => {
+      fetchSharedSession.mockRejectedValueOnce(new ServiceFetchTimeoutError(8000));
+      const caller = await createCallerForUser(regularUser.id);
+
+      const rejection = await caller.cliSessionsV2
+        .getSharedSession({ share_token: 'share.jwt.token' })
+        .catch(caught => caught);
+
+      expect(rejection).toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Failed to fetch shared session',
+      });
+      expect(rejection.cause).toBeInstanceOf(ServiceFetchTimeoutError);
     });
   });
 

@@ -23,6 +23,7 @@ import {
   sourceLabel,
 } from './guardrail-display';
 import type { OrganizationGuardrailRow } from './guardrail-types';
+import { invalidateMcpAllowListQueries } from './invalidate-mcp-guardrails';
 
 export function McpGuardrailsTable({
   organizationId,
@@ -37,10 +38,7 @@ export function McpGuardrailsTable({
   const queryClient = useQueryClient();
   const confirm = useConfirm();
 
-  const invalidate = () =>
-    queryClient.invalidateQueries({
-      queryKey: trpc.organizations.mcpGuardrails.list.queryKey({ organizationId }),
-    });
+  const invalidate = () => invalidateMcpAllowListQueries(queryClient, trpc, organizationId);
 
   const deleteMutation = useMutation(
     trpc.organizations.mcpGuardrails.delete.mutationOptions({

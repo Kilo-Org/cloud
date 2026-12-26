@@ -43,8 +43,9 @@ import {
   STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
 } from '@kilocode/sts-contracts';
 import {
+  createPublicShareTextProjector,
   kiloSdkMessageHistorySchema,
-  projectPrivateWorktreePaths,
+  projectPublicSharedSnapshot,
   sessionDiffReadSchema,
   sessionShareOptionsSchema,
   SessionSnapshotSchema,
@@ -695,11 +696,13 @@ const LegacySharedSessionTranscriptUnavailableResponseSchema = z
   })
   .strict();
 
+const projectPublicMetadataText = createPublicShareTextProjector([]);
+
 function toSharedSessionMetadata(
   metadata: z.infer<typeof SharedSessionMetadataResponseSchema>
 ): SharedSessionMetadata {
   return {
-    title: metadata.title,
+    title: metadata.title === null ? null : projectPublicMetadataText(metadata.title),
     ownerName: metadata.owner_name,
     gitUrl: metadata.git_url ?? null,
     gitBranch: metadata.git_branch ?? null,
@@ -825,11 +828,26 @@ export async function fetchSharedSessionMetadata(
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
+  // One upstream budget covers the headers and the body: a worker that sends
+  // the metadata headers and then stalls the body must not hold a cache-hit
+  // revalidation past the shared control-plane deadline.
+  const startedAt = Date.now();
+  const totalBudgetMs = budgetMs ?? CONTROL_PLANE_UPSTREAM_BUDGET_MS;
+  const remainingBudgetMs = (): number => Math.max(0, totalBudgetMs - (Date.now() - startedAt));
+
   const url = `${SESSION_INGEST_WORKER_URL}/session/${encodeURIComponent(shareToken)}/metadata`;
-  const response = await fetchSessionIngest(url, { cache: 'no-store' }, budgetMs);
+  const response = await fetchSessionIngest(url, { cache: 'no-store' }, remainingBudgetMs());
 
   if (response.status === 404) {
     return null;
+  }
+
+  if (response.status === 503) {
+    // The metadata route's lookup unavailability is retryable upstream
+    // unavailability, not a defect here. Never read its body: an idle upstream
+    // could trickle it past the budget.
+    void response.body?.cancel().catch(() => undefined);
+    throw new SessionIngestUnavailableError(retryAfterSecondsOf(response));
   }
 
   if (!response.ok) {
@@ -843,9 +861,16 @@ export async function fetchSharedSessionMetadata(
     throw error;
   }
 
-  const parsed = SharedSessionMetadataResponseSchema.safeParse(
-    await response.json().catch(() => undefined)
-  );
+  let body: unknown;
+  try {
+    body = await readJsonWithinBudget(response, remainingBudgetMs(), totalBudgetMs);
+  } catch (error) {
+    // A stalled body is the same retryable upstream failure as a stalled
+    // header read, not a malformed answer.
+    if (error instanceof ServiceFetchTimeoutError) throw error;
+    body = undefined;
+  }
+  const parsed = SharedSessionMetadataResponseSchema.safeParse(body);
   if (!parsed.success) {
     const error = new Error('Session ingest metadata response was malformed');
     captureException(error, {
@@ -897,19 +922,7 @@ export async function fetchSharedSessionSnapshot(
     throw error;
   }
 
-  return toPublicSharedSnapshot(parsed.data);
-}
-
-/**
- * A share is public, so the private directory of a Cloud Agent worktree is replaced
- * with a fixed one everywhere the transcript names it.
- */
-function toPublicSharedSnapshot(snapshot: SessionSnapshot): SessionSnapshot {
-  return projectPrivateWorktreePaths(
-    snapshot,
-    [snapshot.info, ...snapshot.messages.map(message => message.info)],
-    '/cloud-agent/workspace'
-  );
+  return projectPublicSharedSnapshot(parsed.data);
 }
 
 export type SharedSessionWithMetadata = {
@@ -1036,7 +1049,7 @@ export async function fetchSharedSessionWithMetadata(
     }
     return {
       metadata: toSharedSessionMetadata(parsed.data.metadata),
-      snapshot: toPublicSharedSnapshot(parsed.data.snapshot),
+      snapshot: projectPublicSharedSnapshot(parsed.data.snapshot),
       transcriptUnavailable: false,
     };
   }
@@ -1056,10 +1069,28 @@ export async function fetchSharedSessionWithMetadata(
   if (!metadata) return null;
   return {
     metadata,
-    snapshot: toPublicSharedSnapshot(parsedSnapshot.data),
+    snapshot: projectPublicSharedSnapshot(parsedSnapshot.data),
     transcriptUnavailable: false,
   };
 }
+
+/** How many messages a paginated shared-session read returns by default. */
+export const DEFAULT_SHARED_SESSION_PAGE_LIMIT = 50;
+
+/** Upper bound on one shared-session transcript page. */
+export const MAX_SHARED_SESSION_PAGE_LIMIT = 200;
+
+/** Maximum number of cached shared-session transcripts. */
+export const SHARED_SESSION_CACHE_MAX_ENTRIES = 64;
+
+/** Largest single converted transcript retained in the cache, in bytes. */
+export const SHARED_SESSION_CACHE_MAX_ENTRY_BYTES = 8 * 1024 * 1024;
+
+/** Total approximate memory the cached transcripts may retain, in bytes. */
+export const SHARED_SESSION_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+
+/** How long a cached shared-session transcript stays fresh, in milliseconds. */
+export const SHARED_SESSION_CACHE_TTL_MS = 60_000;
 
 /** A public share as the read-only viewer needs it: who shared it, and what it says. */
 export type SharedSessionRead = {
@@ -1071,7 +1102,135 @@ export type SharedSessionRead = {
    * exactly like the public web page does.
    */
   transcriptUnavailable: boolean;
+  /**
+   * Id of the oldest message in this page when older messages exist, otherwise
+   * null. Passing it as `options.cursor` reads the next older page. Always null
+   * for a full (unpaginated) transcript.
+   */
+  nextCursor: string | null;
+  /** True when an older page can be requested with `nextCursor`. */
+  hasMore: boolean;
+  /**
+   * How many older messages remain after this page. 0 for a full transcript, an
+   * unavailable transcript, or the oldest page. Lets a bounded pager say how
+   * much history it stopped short of.
+   */
+  olderMessageCount: number;
 };
+
+export type SharedSessionPageOptions = {
+  /** Message id returned as `nextCursor` by the previous older page read. */
+  cursor?: string;
+  /** Page size, clamped to 1..{@link MAX_SHARED_SESSION_PAGE_LIMIT}; default 50. */
+  limit?: number;
+};
+
+type CachedSharedSession = {
+  metadata: SharedSessionMetadata;
+  messages: SharedTranscriptMessage[];
+  transcriptUnavailable: boolean;
+};
+
+type SharedSessionCacheEntry = {
+  value: CachedSharedSession;
+  expiresAt: number;
+  bytes: number;
+};
+
+const sharedSessionCache = new Map<string, SharedSessionCacheEntry>();
+let sharedSessionCacheBytes = 0;
+
+function deleteCachedSharedSession(shareToken: string): void {
+  const entry = sharedSessionCache.get(shareToken);
+  if (!entry) return;
+  sharedSessionCache.delete(shareToken);
+  sharedSessionCacheBytes = Math.max(0, sharedSessionCacheBytes - entry.bytes);
+}
+
+function sweepExpiredSharedSessionCache(now: number): void {
+  for (const [shareToken, entry] of sharedSessionCache) {
+    if (now >= entry.expiresAt) {
+      deleteCachedSharedSession(shareToken);
+    }
+  }
+}
+
+function estimateSharedSessionBytes(value: CachedSharedSession): number {
+  let bytes = 0;
+  const stack: unknown[] = [value.metadata, value.messages];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (typeof current === 'string') {
+      bytes += Buffer.byteLength(current, 'utf8');
+    } else if (current === null || current === undefined) {
+      bytes += 4;
+    } else if (typeof current === 'number' || typeof current === 'boolean') {
+      bytes += 8;
+    } else if (Array.isArray(current)) {
+      bytes += 16;
+      for (const item of current) stack.push(item);
+    } else if (typeof current === 'object') {
+      bytes += 32;
+      for (const item of Object.values(current as Record<string, unknown>)) stack.push(item);
+    }
+  }
+  return bytes;
+}
+
+function readCachedSharedSession(shareToken: string): CachedSharedSession | null {
+  const now = Date.now();
+  // Sweep every expired entry, not only the one being looked up, so idle shares
+  // cannot keep occupying the byte budget after their TTL.
+  sweepExpiredSharedSessionCache(now);
+  const entry = sharedSessionCache.get(shareToken);
+  if (!entry) return null;
+  // Refresh recency so the least-recently-used entry is evicted first.
+  sharedSessionCache.delete(shareToken);
+  sharedSessionCache.set(shareToken, entry);
+  return entry.value;
+}
+
+function writeCachedSharedSession(shareToken: string, value: CachedSharedSession): void {
+  deleteCachedSharedSession(shareToken);
+  const bytes = estimateSharedSessionBytes(value);
+  // A single oversized transcript is still served for this request, but never
+  // retained: one huge session must not evict every other warm transcript.
+  if (bytes > SHARED_SESSION_CACHE_MAX_ENTRY_BYTES) return;
+  sharedSessionCache.set(shareToken, {
+    value,
+    expiresAt: Date.now() + SHARED_SESSION_CACHE_TTL_MS,
+    bytes,
+  });
+  sharedSessionCacheBytes += bytes;
+  while (
+    sharedSessionCache.size > SHARED_SESSION_CACHE_MAX_ENTRIES ||
+    sharedSessionCacheBytes > SHARED_SESSION_CACHE_MAX_BYTES
+  ) {
+    const oldestKey = sharedSessionCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    deleteCachedSharedSession(oldestKey);
+  }
+}
+
+/**
+ * Drop cached shared-session transcripts. Omit `shareToken` to clear every
+ * entry; pass one to invalidate just that share.
+ */
+export function invalidateSharedSessionCache(shareToken?: string): void {
+  if (shareToken === undefined) {
+    sharedSessionCache.clear();
+    sharedSessionCacheBytes = 0;
+  } else {
+    deleteCachedSharedSession(shareToken);
+  }
+}
+
+function normalizeSharedSessionLimit(limit: number | undefined): number {
+  if (limit === undefined || !Number.isFinite(limit)) {
+    return DEFAULT_SHARED_SESSION_PAGE_LIMIT;
+  }
+  return Math.min(MAX_SHARED_SESSION_PAGE_LIMIT, Math.max(1, Math.trunc(limit)));
+}
 
 /**
  * Read a publicly shared session by its share token.
@@ -1083,8 +1242,91 @@ export type SharedSessionRead = {
  * The snapshot is validated into renderable messages here, so every client of
  * this capability receives the same transcript the public web page shows. The
  * token is intentionally never included in errors or Sentry context.
+ *
+ * Without `options` the full transcript is returned with `nextCursor: null` and
+ * `hasMore: false`. With `limit` (or `cursor`) messages are returned in
+ * chronological order, walking backwards from the newest message or from just
+ * before `cursor`, and `nextCursor` names the oldest message in the page when an
+ * older page remains. Converted transcripts are cached in a byte- and
+ * entry-bounded LRU+TTL map, but every read re-resolves the share capability
+ * with the worker so revocation, rotation, expiry, and blocked accounts take
+ * effect immediately on every instance. An unavailable transcript is never
+ * cached, so Retry re-reads the snapshot.
  */
-export async function fetchSharedSession(shareToken: string): Promise<SharedSessionRead | null> {
+export async function fetchSharedSession(
+  shareToken: string,
+  options?: SharedSessionPageOptions
+): Promise<SharedSessionRead | null> {
+  const cached = await resolveSharedSession(shareToken);
+  if (!cached) {
+    return null;
+  }
+
+  const messages = cached.messages;
+  const paginated =
+    options !== undefined && (options.cursor !== undefined || options.limit !== undefined);
+  if (!paginated) {
+    return {
+      metadata: cached.metadata,
+      messages: messages.slice(),
+      transcriptUnavailable: cached.transcriptUnavailable,
+      nextCursor: null,
+      hasMore: false,
+      olderMessageCount: 0,
+    };
+  }
+
+  const limit = normalizeSharedSessionLimit(options.limit);
+  let end = messages.length;
+  if (options.cursor !== undefined) {
+    const cursorIndex = messages.findIndex(message => message.info.id === options.cursor);
+    if (cursorIndex === -1) {
+      return {
+        metadata: cached.metadata,
+        messages: [],
+        transcriptUnavailable: cached.transcriptUnavailable,
+        nextCursor: null,
+        hasMore: false,
+        olderMessageCount: 0,
+      };
+    }
+    end = cursorIndex;
+  }
+
+  const start = Math.max(0, end - limit);
+  const page = messages.slice(start, end);
+  const nextCursor = start > 0 ? (page[0]?.info.id ?? null) : null;
+  return {
+    metadata: cached.metadata,
+    messages: page,
+    transcriptUnavailable: cached.transcriptUnavailable,
+    nextCursor,
+    hasMore: nextCursor !== null,
+    olderMessageCount: start,
+  };
+}
+
+/**
+ * Resolve the capability on every read. A cached transcript is never a cached
+ * capability: the worker's metadata read enforces `public_id` generation,
+ * revocation, blocked accounts, and JWT expiry, so a revoked link stops
+ * resolving immediately even on a warm instance. A null answer evicts the
+ * cached transcript; other failures propagate without serving stale data.
+ */
+async function resolveSharedSession(shareToken: string): Promise<CachedSharedSession | null> {
+  const cached = readCachedSharedSession(shareToken);
+  if (!cached) {
+    return loadSharedSession(shareToken);
+  }
+  const metadata = await fetchSharedSessionMetadata(shareToken);
+  if (!metadata) {
+    deleteCachedSharedSession(shareToken);
+    return null;
+  }
+  return { ...cached, metadata };
+}
+
+async function loadSharedSession(shareToken: string): Promise<CachedSharedSession | null> {
   const shared = await fetchSharedSessionWithMetadata(shareToken);
   if (!shared) {
     return null;
@@ -1093,15 +1335,18 @@ export async function fetchSharedSession(shareToken: string): Promise<SharedSess
   if (shared.transcriptUnavailable || shared.snapshot === null) {
     // A valid capability whose snapshot read failed is not a dead link: the
     // metadata above resolved, so the viewer keeps the session and reports the
-    // transcript as unavailable rather than claiming the link expired.
+    // transcript as unavailable rather than claiming the link expired. Do not
+    // cache the unavailable state: a Retry must re-read the snapshot instead of
+    // replaying the failure for the cache TTL.
     return { metadata: shared.metadata, messages: [], transcriptUnavailable: true };
   }
-
-  return {
+  const value: CachedSharedSession = {
     metadata: shared.metadata,
     messages: toSharedTranscriptMessages(shared.snapshot.messages),
     transcriptUnavailable: false,
   };
+  writeCachedSharedSession(shareToken, value);
+  return value;
 }
 
 export async function invalidateOrganizationSessionAccess(

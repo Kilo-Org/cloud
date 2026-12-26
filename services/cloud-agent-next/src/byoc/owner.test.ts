@@ -1,5 +1,51 @@
 import { describe, expect, it } from 'vitest';
-import { ALL_ORGANIZATIONS, enrolledByocOwner } from './owner.js';
+import {
+  awsEc2ConfigurationEnvelope,
+  awsSetupOwnerKey,
+  awsSetupOwnerSchema,
+} from '@kilocode/worker-utils/aws-onboarding';
+import {
+  ALL_ORGANIZATIONS,
+  byocOwnerKey,
+  byocOwnerSchema,
+  enrolledByocOwner,
+  type ByocOwner,
+} from './owner.js';
+
+describe('BYOC owner contract', () => {
+  it('matches the AWS onboarding owner schema and key encoding', () => {
+    expect(byocOwnerSchema).toBe(awsSetupOwnerSchema);
+
+    const owners: ByocOwner[] = [
+      { organizationId: '00000000-0000-4000-8000-000000000001' },
+      { userId: 'oauth/provider/user' },
+    ];
+    for (const owner of owners) {
+      expect(byocOwnerKey(owner)).toBe(awsSetupOwnerKey(owner));
+    }
+
+    const personal = { userId: 'oauth/provider/user' };
+    const credentialId = '11111111-1111-4111-8111-111111111111';
+    expect(byocOwnerKey(personal)).toBe('user:oauth/provider/user');
+    expect(awsEc2ConfigurationEnvelope(personal, credentialId).aad).toBe(
+      `byoc-aws-ec2-configuration:v1:${byocOwnerKey(personal)}:${credentialId}`
+    );
+    expect(
+      awsEc2ConfigurationEnvelope(
+        { organizationId: '00000000-0000-4000-8000-000000000001' },
+        credentialId
+      ).aad
+    ).toBe(`byoc-aws-ec2-configuration:v1:00000000-0000-4000-8000-000000000001:${credentialId}`);
+
+    expect(
+      byocOwnerSchema.safeParse({
+        organizationId: '00000000-0000-4000-8000-000000000001',
+        userId: 'user-1',
+      }).success
+    ).toBe(false);
+    expect(byocOwnerSchema.safeParse({ userId: 'user-1', extra: true }).success).toBe(false);
+  });
+});
 
 describe('enrolledByocOwner', () => {
   it('enrolls every organization from the organization-only token', () => {

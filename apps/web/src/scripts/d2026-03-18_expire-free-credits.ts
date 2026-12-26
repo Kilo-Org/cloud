@@ -39,7 +39,11 @@ import pLimit from 'p-limit';
 import { db, closeAllDrizzleConnections } from '@kilocode/web-shared/lib/drizzle';
 import { credit_transactions, kilocode_users } from '@kilocode/db/schema';
 import { and, eq, gt, isNull, sql, inArray } from 'drizzle-orm';
-import { computeExpiration, type ExpiringTransaction } from '@kilocode/db/credit-expiration';
+import {
+  closedCreditGrantIds,
+  computeExpiration,
+  type ExpiringTransaction,
+} from '@kilocode/db/credit-expiration';
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -251,17 +255,7 @@ async function processUser(
     );
 
   // 3. Build already-processed set (expiration records that exist)
-  const processedOriginalIds = new Set(
-    allTransactions
-      .filter(
-        t =>
-          t.original_transaction_id != null &&
-          (t.credit_category === 'credits_expired' ||
-            t.credit_category === 'orb_credit_expired' ||
-            t.credit_category === 'orb_credit_voided')
-      )
-      .map(t => t.original_transaction_id)
-  );
+  const processedOriginalIds = closedCreditGrantIds(allTransactions);
 
   // 4. Build simulation input: existing unprocessed expiring credits + modified affected credits
   const existingExpiring: ExpiringTransaction[] = allTransactions

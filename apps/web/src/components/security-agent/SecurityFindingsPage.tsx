@@ -8,15 +8,14 @@ import { AlertTriangle, ExternalLink } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import {
-  isStatusImplyingOutcome,
+  parseSecurityFindingFilters,
+  SORT_OPTIONS,
+  toSecurityFindingParams,
+  type SecurityFindingFilters,
+  type SecurityFindingRouteParams,
   type SecurityFindingSortBy,
 } from '@kilocode/app-shared/security-agent';
 import { useTRPC } from '@/lib/trpc/utils';
-import {
-  OutcomeFilterSchema,
-  SecurityFindingStatusSchema,
-  SecuritySeveritySchema,
-} from '@/lib/security-agent/core/schemas';
 import { EMPTY_SECURITY_FINDINGS_SUMMARY } from '@/lib/security-agent/core/types';
 import { DismissFindingDialog, type DismissReason } from './DismissFindingDialog';
 import { FindingDetailDialog } from './FindingDetailDialog';
@@ -38,7 +37,7 @@ const CAPACITY_POLL_INTERVAL_MS = 5000;
 const CAPACITY_QUERY_PARAMS = { status: 'open' as const, limit: 1, offset: 0 };
 const EMPTY_FINDINGS: SecurityFindingWithRemediation[] = [];
 
-type Filters = {
+type CardFilters = {
   status?: string;
   severity?: string;
   repoFullName?: string;
@@ -46,10 +45,18 @@ type Filters = {
   overdue?: boolean;
 };
 
+const FILTER_URL_KEYS = [
+  'status',
+  'severity',
+  'outcomeFilter',
+  'repoFullName',
+  'sortBy',
+  'overdue',
+] as const;
+
 type PageState = {
   page: number;
-  filters: Filters;
-  sortBy: SecurityFindingSortBy;
+  filterKey: string | null;
   selectedFinding: SecurityFindingWithRemediation | null;
   detailDialogOpen: boolean;
   dismissDialogOpen: boolean;
@@ -57,9 +64,8 @@ type PageState = {
 };
 
 type PageAction =
-  | { type: 'set-page'; page: number }
-  | { type: 'set-filters'; filters: Filters }
-  | { type: 'set-sort'; sortBy: SecurityFindingSortBy }
+  | { type: 'set-page'; page: number; filterKey: string }
+  | { type: 'sync-filter-key'; filterKey: string }
   | { type: 'open-detail'; finding: SecurityFindingWithRemediation }
   | { type: 'open-deep-link' }
   | { type: 'set-detail-open'; open: boolean }
@@ -68,26 +74,10 @@ type PageAction =
   | { type: 'close-deep-link'; findingId: string }
   | { type: 'finish-dismiss' };
 
-type SearchParamsReader = {
-  get: (name: string) => string | null;
-};
-
-function createInitialPageState(searchParams: SearchParamsReader): PageState {
-  const statusParam = searchParams.get('status') ?? undefined;
-  const outcomeFilter = searchParams.get('outcomeFilter') ?? undefined;
-  const overdue = searchParams.get('overdue') === 'true';
-  const outcomeImpliesStatus = isStatusImplyingOutcome(outcomeFilter);
-
+function createInitialPageState(): PageState {
   return {
     page: 1,
-    filters: {
-      status: overdue ? 'open' : outcomeImpliesStatus ? undefined : (statusParam ?? 'open'),
-      severity: searchParams.get('severity') ?? undefined,
-      repoFullName: searchParams.get('repoFullName') ?? undefined,
-      outcomeFilter,
-      overdue: overdue || undefined,
-    },
-    sortBy: overdue ? 'sla_due_at_asc' : 'severity_desc',
+    filterKey: null,
     selectedFinding: null,
     detailDialogOpen: false,
     dismissDialogOpen: false,
@@ -98,11 +88,10 @@ function createInitialPageState(searchParams: SearchParamsReader): PageState {
 function pageReducer(state: PageState, action: PageAction): PageState {
   switch (action.type) {
     case 'set-page':
-      return { ...state, page: action.page };
-    case 'set-filters':
-      return { ...state, filters: action.filters, page: 1 };
-    case 'set-sort':
-      return { ...state, sortBy: action.sortBy, page: 1 };
+      return { ...state, page: action.page, filterKey: action.filterKey };
+    case 'sync-filter-key':
+      if (state.filterKey === action.filterKey) return state;
+      return { ...state, filterKey: action.filterKey, page: 1 };
     case 'open-detail':
       return { ...state, selectedFinding: action.finding, detailDialogOpen: true };
     case 'open-deep-link':
@@ -169,11 +158,39 @@ export function SecurityFindingsPage() {
   const queryClient = useQueryClient();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const [state, dispatch] = useReducer(pageReducer, searchParams, createInitialPageState);
+  const [state, dispatch] = useReducer(pageReducer, undefined, createInitialPageState);
   const localAnalysisReservationIdsRef = useRef<Set<string> | null>(null);
   const findingsEnabled = isEnabled === true;
   const slaEnabled = configData?.slaEnabled ?? true;
-  const effectiveSortBy = slaEnabled ? state.sortBy : 'severity_desc';
+
+  const overdueParam = searchParams.get('overdue') ?? undefined;
+  const rawSortBy = searchParams.get('sortBy');
+  const validRawSortBy =
+    rawSortBy && (SORT_OPTIONS as readonly string[]).includes(rawSortBy) ? rawSortBy : undefined;
+  const filters = parseSecurityFindingFilters({
+    status: searchParams.get('status') ?? undefined,
+    severity: searchParams.get('severity') ?? undefined,
+    outcomeFilter: searchParams.get('outcomeFilter') ?? undefined,
+    repoFullName: searchParams.get('repoFullName') ?? undefined,
+    sortBy: validRawSortBy ?? (overdueParam === 'true' ? 'sla_due_at_asc' : undefined),
+    overdue: overdueParam,
+  });
+  const effectiveSortBy = slaEnabled ? filters.sortBy : 'severity_desc';
+  const filterKey = JSON.stringify([
+    filters.status,
+    filters.severity,
+    filters.outcome,
+    filters.repoFullName,
+    effectiveSortBy,
+    filters.overdue ?? false,
+  ]);
+  const page = state.filterKey === filterKey ? state.page : 1;
+
+  useEffect(() => {
+    if (state.filterKey !== filterKey) {
+      dispatch({ type: 'sync-filter-key', filterKey });
+    }
+  }, [state.filterKey, filterKey]);
 
   const findingIdParam = searchParams.get('findingId');
   const { data: deepLinkedFinding } = useQuery({
@@ -186,18 +203,15 @@ export function SecurityFindingsPage() {
     enabled: findingsEnabled && Boolean(findingIdParam),
   });
 
-  const parsedStatus = SecurityFindingStatusSchema.safeParse(state.filters.status);
-  const parsedSeverity = SecuritySeveritySchema.safeParse(state.filters.severity);
-  const parsedOutcome = OutcomeFilterSchema.safeParse(state.filters.outcomeFilter);
   const findingsQueryParams = {
-    status: parsedStatus.success ? parsedStatus.data : undefined,
-    severity: parsedSeverity.success ? parsedSeverity.data : undefined,
-    outcomeFilter: parsedOutcome.success ? parsedOutcome.data : undefined,
-    overdue: slaEnabled ? state.filters.overdue : undefined,
+    status: filters.status === 'all' ? undefined : filters.status,
+    severity: filters.severity === 'all' ? undefined : filters.severity,
+    outcomeFilter: filters.outcome === 'all' ? undefined : filters.outcome,
+    overdue: slaEnabled ? filters.overdue : undefined,
     sortBy: effectiveSortBy,
-    repoFullName: state.filters.repoFullName,
+    repoFullName: filters.repoFullName ?? undefined,
     limit: PAGE_SIZE,
-    offset: (state.page - 1) * PAGE_SIZE,
+    offset: (page - 1) * PAGE_SIZE,
   };
 
   const {
@@ -226,10 +240,10 @@ export function SecurityFindingsPage() {
     ...(isOrg
       ? trpc.organizations.securityAgent.getLastSyncTime.queryOptions({
           organizationId: organizationId ?? '',
-          repoFullName: state.filters.repoFullName,
+          repoFullName: filters.repoFullName ?? undefined,
         })
       : trpc.securityAgent.getLastSyncTime.queryOptions({
-          repoFullName: state.filters.repoFullName,
+          repoFullName: filters.repoFullName ?? undefined,
         })),
     enabled: findingsEnabled,
   });
@@ -372,17 +386,50 @@ export function SecurityFindingsPage() {
     handleDismiss(activeFinding, reason, comment, () => dispatch({ type: 'finish-dismiss' }));
   };
 
-  const handleFiltersChange = (filters: Filters) => {
+  const basePath = getSecurityAgentBasePath(isOrg, organizationId);
+
+  const replaceFindingsUrl = (nextFilters: SecurityFindingFilters) => {
+    const params = new URLSearchParams(searchParams.toString());
+    const serialized: SecurityFindingRouteParams = toSecurityFindingParams(nextFilters);
+    // An overdue deep link defaults to the SLA sort when no sortBy parameter is
+    // present, so switching to severity_desc has to persist it explicitly or it
+    // would snap back to the SLA default on the next render.
+    if (nextFilters.overdue && nextFilters.sortBy === 'severity_desc') {
+      serialized.sortBy = 'severity_desc';
+    }
+    for (const key of FILTER_URL_KEYS) {
+      const value = serialized[key];
+      if (value === undefined) {
+        params.delete(key);
+      } else {
+        params.set(key, value);
+      }
+    }
+    const query = params.toString();
+    router.replace(query ? `${basePath}/findings?${query}` : `${basePath}/findings`, {
+      scroll: false,
+    });
+  };
+
+  const handleFiltersChange = (next: CardFilters) => {
     trackUiInteraction('findings_filtered');
-    dispatch({ type: 'set-filters', filters });
+    replaceFindingsUrl(
+      parseSecurityFindingFilters({
+        status: next.status ?? 'all',
+        severity: next.severity ?? 'all',
+        outcomeFilter: next.outcomeFilter ?? 'all',
+        repoFullName: next.repoFullName,
+        sortBy: filters.sortBy,
+        overdue: next.overdue ? 'true' : undefined,
+      })
+    );
   };
 
   const handleSortByChange = (sortBy: SecurityFindingSortBy) => {
     trackUiInteraction('findings_filtered');
-    dispatch({ type: 'set-sort', sortBy });
+    replaceFindingsUrl({ ...filters, sortBy });
   };
 
-  const basePath = getSecurityAgentBasePath(isOrg, organizationId);
   const handleOpenFinding = (findingId: string) => {
     const params = new URLSearchParams(searchParams.toString());
     params.set('findingId', findingId);
@@ -438,9 +485,9 @@ export function SecurityFindingsPage() {
         repositories={filteredRepositories}
         stats={stats}
         totalCount={findingsData?.totalCount ?? 0}
-        page={state.page}
+        page={page}
         pageSize={PAGE_SIZE}
-        onPageChange={page => dispatch({ type: 'set-page', page })}
+        onPageChange={nextPage => dispatch({ type: 'set-page', page: nextPage, filterKey })}
         onFindingClick={finding => dispatch({ type: 'open-detail', finding })}
         onSync={handleSync}
         state={{
@@ -449,7 +496,13 @@ export function SecurityFindingsPage() {
           isEnabled: isEnabled ?? false,
           hasIntegration,
         }}
-        filters={state.filters}
+        filters={{
+          status: filters.status === 'all' ? undefined : filters.status,
+          severity: filters.severity === 'all' ? undefined : filters.severity,
+          outcomeFilter: filters.outcome === 'all' ? undefined : filters.outcome,
+          repoFullName: filters.repoFullName ?? undefined,
+          overdue: filters.overdue,
+        }}
         onFiltersChange={handleFiltersChange}
         installUrl={installUrl}
         onEnableClick={() => router.push(`${basePath}/config`)}

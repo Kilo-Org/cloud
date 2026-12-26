@@ -88,6 +88,9 @@ function request(headers?: Record<string, string>, method = 'GET') {
   return new Request('https://example.test', { method, headers });
 }
 
+/** A browser session: a request without any credential is never checked for an account. */
+const SESSION = { cookie: 'session=fixture' };
+
 const snapshot = {
   providers: [
     {
@@ -188,7 +191,7 @@ describe('handleModelsByProviderRequest', () => {
     mockGetUserFromAuth.mockResolvedValue({ user: { id: 'user-1' }, organizationId: null });
     const { handleModelsByProviderRequest } = await loadHandler();
 
-    const response = await handleModelsByProviderRequest(request());
+    const response = await handleModelsByProviderRequest(request(SESSION));
 
     expect(response.headers.get('Cache-Control')).toBe('private, no-store');
     expect(response.headers.get('Vary')).toBeNull();
@@ -212,7 +215,7 @@ describe('handleModelsByProviderRequest', () => {
     });
     const { handleModelsByProviderRequest } = await loadHandler();
 
-    const response = await handleModelsByProviderRequest(new Request('https://example.test'));
+    const response = await handleModelsByProviderRequest(request(SESSION));
 
     expect(response.headers.get('Cache-Control')).toBe('private, no-store');
     expect(mockResolvePolicy).toHaveBeenCalledTimes(1);
@@ -265,7 +268,7 @@ describe('handleModelsByProviderRequest', () => {
     mockGetUserFromAuth.mockResolvedValue({ user: { id: 'user-1' }, organizationId: 'org-1' });
     const { handleModelsByProviderRequest } = await loadHandler();
 
-    const response = await handleModelsByProviderRequest(new Request('https://example.test'));
+    const response = await handleModelsByProviderRequest(request(SESSION));
 
     // `routed/model` is not served by `synthetic` in the Kilo route index; the key's provider decides.
     await expect(response.json()).resolves.toEqual({
@@ -290,7 +293,7 @@ describe('handleModelsByProviderRequest', () => {
     mockGetUserFromAuth.mockResolvedValue({ user: { id: 'user-1' }, organizationId: 'org-1' });
     const { handleModelsByProviderRequest } = await loadHandler();
 
-    const response = await handleModelsByProviderRequest(new Request('https://example.test'));
+    const response = await handleModelsByProviderRequest(request(SESSION));
 
     expect(response.headers.get('Cache-Control')).toBe('private, no-store');
     expect(mockProviderLookupMany).not.toHaveBeenCalled();

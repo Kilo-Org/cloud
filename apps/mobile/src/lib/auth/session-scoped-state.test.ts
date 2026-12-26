@@ -148,6 +148,7 @@ import {
 import { createLauncherSurfacesPublisher } from '@/lib/launcher-surfaces-publish';
 import { type ConversationComment } from '@/lib/pr-review/discussion/review-discussion-types';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { beginTodoStart, getTodoStartsSnapshot } from '@/lib/todos/todo-start-store';
 import { setCreatedKeyId, takeCreatedKeyId } from '@/lib/ssh/created-key';
 import { livePreviewUris } from '@/lib/ssh/files/cache-cleanup';
 import {
@@ -1172,6 +1173,26 @@ describe('clearSessionScopedState', () => {
       platform: 'github',
       period: 30,
     });
+  });
+
+  it('drops in-flight to-do start admissions and invalidates their tokens on sign-out', async () => {
+    const attempt = beginTodoStart('session-scoped-todo');
+    expect(attempt).not.toBeNull();
+    if (attempt === null) {
+      return;
+    }
+    expect(getTodoStartsSnapshot().states.get('session-scoped-todo')?.status).toBe('pending');
+
+    await clearSessionScopedState();
+
+    expect(getTodoStartsSnapshot().states.size).toBe(0);
+    expect(attempt.owns()).toBe(false);
+    const newer = beginTodoStart('session-scoped-todo');
+    expect(newer).not.toBeNull();
+    expect(attempt.abandon()).toBe(false);
+    expect(newer?.owns()).toBe(true);
+    newer?.abandon();
+    expect(getTodoStartsSnapshot().states.size).toBe(0);
   });
 
   it('drops the typed profile form drafts, including their secrets', () => {

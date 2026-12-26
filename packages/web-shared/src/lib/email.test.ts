@@ -27,6 +27,7 @@ import {
   sendNewSignInMethodEmail,
   sendKiloPassDuplicateCardCanceledEmail,
   sendKiloPassOrgBlockedEmail,
+  sendMagicLinkEmail,
   sendMaintenanceNoticeEmail,
   sendOrganizationInviteEmail,
   sendPasskeyAddedEmail,
@@ -434,6 +435,25 @@ describe('store credit web tip rendering', () => {
     expect(html).not.toContain('<img src=x');
     expect(html).toContain('href="%tag_unsubscribe_url%"');
     expect(html).not.toMatch(/\{\{\s*\w+\s*\}\}/);
+  });
+});
+
+describe('magic link email', () => {
+  it('advertises the shared 30-minute magic-link expiry', async () => {
+    jest.clearAllMocks();
+    await sendMagicLinkEmail({
+      token_hash: 'fixture-hash',
+      email: 'user@example.com',
+      expires_at: new Date().toISOString(),
+      consumed_at: null,
+      created_at: new Date().toISOString(),
+      purpose: 'magic_link',
+      plaintext_token: 'fixture-token',
+    });
+
+    const html = jest.mocked(sendViaMailgun).mock.calls[0]?.[0].html;
+    expect(html).toMatch(/link\s+will expire in\s+30 minutes/);
+    expect(html).not.toContain('24 hours');
   });
 });
 

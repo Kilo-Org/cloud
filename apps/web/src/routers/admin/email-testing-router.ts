@@ -23,6 +23,7 @@ import * as z from 'zod';
 import { getLowerDomainFromEmail, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { recordAdminAction } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { format } from 'date-fns';
+import { MAGIC_LINK_EXPIRY_MINUTES } from '@kilocode/web-shared/lib/auth/email-code-policy';
 import { getPaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy.server';
 import { addCalendarYearUtc } from '@kilocode/web-shared/lib/paidCreditPolicy';
 import { enforceProcedureRateLimit } from '../procedure-rate-limit';
@@ -88,8 +89,8 @@ export function fixtureTemplateVars(template: TemplateName): Record<string, stri
         // fixture URL — non-functional by design (no real token in DB)
         magic_link_url: `${NEXTAUTH_URL}/auth/magic?token=fixture-token`,
         email: 'user@example.com',
-        expires_in: '24 hours',
-        expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+        expires_in: `${MAGIC_LINK_EXPIRY_MINUTES} minutes`,
+        expires_at: new Date(Date.now() + MAGIC_LINK_EXPIRY_MINUTES * 60 * 1000).toISOString(),
         app_url: NEXTAUTH_URL,
       };
     case 'signInCode':

@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, describe, expect, it, jest } from '@jest/globals';
 import { createRequire } from 'node:module';
+import { MAX_PERMISSION_POLICY_RULES } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
 import React, { act, createElement, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { McpCustomToolsEditor as McpCustomToolsEditorComponent } from './McpCustomToolsEditor';
@@ -550,7 +551,10 @@ describe('McpCustomToolsEditor', () => {
         linux: {
           mcp_tools: {
             fallback: 'ask',
-            rules: Array.from({ length: 100 }, () => ({ pattern: '*', action: 'deny' })),
+            rules: Array.from({ length: MAX_PERMISSION_POLICY_RULES }, () => ({
+              pattern: '*',
+              action: 'deny',
+            })),
           },
         },
       },

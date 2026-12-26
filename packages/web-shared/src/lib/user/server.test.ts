@@ -32,6 +32,12 @@ jest.mock('next/navigation', () => ({
   redirect: (url: string) => mockRedirect(url),
 }));
 
+// Wrapped so a test can prove a request without a credential never reads a signing secret.
+jest.mock('@kilocode/web-shared/lib/tokens', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/tokens');
+  return { ...actual, readKiloBearerSecret: jest.fn(actual.readKiloBearerSecret) };
+});
+
 // Wrapped so one test can present a stale replica row for the token admission read.
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/user/find-user-by-id');
@@ -83,6 +89,7 @@ import {
 } from '@kilocode/web-shared/tests/helpers/api-token.helper';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { readKiloBearerSecret } from '@kilocode/web-shared/lib/tokens';
 import { eq } from 'drizzle-orm';
 import { v5 as uuidv5 } from 'uuid';
 import jwt from 'jsonwebtoken';
@@ -619,6 +626,44 @@ describe('getUserFromAuth', () => {
     expect(result.user).toBeNull();
     expect(result.credentialsRejected).toBe(false);
     expect(result.authorizationRefused).toBe(false);
+  });
+
+  test.each(['Bearer anonymous', 'bEaReR anonymous'])(
+    'answers %j as no credential without decoding it or reading a signing secret',
+    async header => {
+      mockHeaders.mockResolvedValue(
+        new Headers({ authorization: header, cookie: 'next-auth.session-token=session' })
+      );
+      jest.mocked(readKiloBearerSecret).mockClear();
+      const decode = jest.spyOn(jwt, 'decode');
+
+      const result = await getUserFromAuth({
+        adminOnly: false,
+        expectedAudience: KILO_GATEWAY_AUDIENCE,
+      });
+
+      expect(result.user).toBeNull();
+      expect(result.authFailedResponse?.status).toBe(401);
+      await expect(result.authFailedResponse?.json()).resolves.toEqual({
+        success: false,
+        error: 'Unauthorized - authentication required',
+      });
+      expect(result.credentialsRejected).toBe(false);
+      expect(result.authorizationRefused).toBe(false);
+      expect(readKiloBearerSecret).not.toHaveBeenCalled();
+      expect(decode).not.toHaveBeenCalled();
+      expect(mockGetServerSession).not.toHaveBeenCalled();
+    }
+  );
+
+  test('refuses an anonymous bearer padded by an extra space as a presented credential', async () => {
+    mockHeaders.mockResolvedValue(new Headers({ authorization: 'Bearer  anonymous' }));
+
+    const result = await getUserFromAuth({ adminOnly: false });
+
+    expect(result.user).toBeNull();
+    expect(result.authFailedResponse?.status).toBe(401);
+    expect(result.credentialsRejected).toBe(true);
   });
 
   test('returns 401 when the session read throws on malformed cookies', async () => {

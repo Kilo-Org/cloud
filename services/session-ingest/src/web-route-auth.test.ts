@@ -9,6 +9,7 @@ import { cli_sessions_v2, cloud_agent_worktrees, kilocode_users } from '@kilocod
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { app } from './app';
+import { invalidateKiloUserPepperCache } from './services/kilo-user-pepper';
 import { getUserConnectionDO, type UserConnectionDO } from './dos/UserConnectionDO';
 import { getSessionAccessCacheDO, type SessionAccessCacheDO } from './dos/SessionAccessCacheDO';
 import { createUtsFixture, type UtsFixture } from '@kilocode/worker-uts-auth/testing';
@@ -101,6 +102,7 @@ function makeUnionBranch(rows: object[], priority: 0 | 1) {
 
 beforeEach(() => {
   clearSecretCacheForTest();
+  invalidateKiloUserPepperCache();
   vi.clearAllMocks();
   vi.stubGlobal('fetch', jwksFetch);
   accountBlocked = false;

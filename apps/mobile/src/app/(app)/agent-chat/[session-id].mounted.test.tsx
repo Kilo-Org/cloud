@@ -46,8 +46,11 @@ const useQueryMock = vi.hoisted(() => vi.fn());
 const queryOptionsMock = vi.hoisted(() => vi.fn());
 const queryClientMock = vi.hoisted(() => ({ invalidateQueries: vi.fn() }));
 // The route builds its narrowed foreground key from this session-scoped input.
-const cliSessionGetQueryKeyMock = vi.hoisted(() =>
-  vi.fn((input: { session_id: string }) => [['cliSessionsV2', 'get'], { input, type: 'query' }])
+const cliSessionGetWithRuntimeStateQueryKeyMock = vi.hoisted(() =>
+  vi.fn((input: { session_id: string }) => [
+    ['cliSessionsV2', 'getWithRuntimeState'],
+    { input, type: 'query' },
+  ])
 );
 const organizations = vi.hoisted(() => [
   {
@@ -258,9 +261,9 @@ vi.mock('@/lib/trpc', () => ({
       },
     },
     cliSessionsV2: {
-      get: {
+      getWithRuntimeState: {
         queryOptions: queryOptionsMock,
-        queryKey: cliSessionGetQueryKeyMock,
+        queryKey: cliSessionGetWithRuntimeStateQueryKeyMock,
       },
     },
   }),
@@ -573,7 +576,7 @@ beforeEach(() => {
   useRouterMock.mockReset();
   useRouteForegroundRefreshMock.mockClear();
   queryClientMock.invalidateQueries.mockReset();
-  cliSessionGetQueryKeyMock.mockClear();
+  cliSessionGetWithRuntimeStateQueryKeyMock.mockClear();
   navigationRoutes.splice(0, navigationRoutes.length, 'session-detail');
   routerBack.mockClear();
   useRouterMock.mockReturnValue({
@@ -1223,14 +1226,14 @@ describe('SessionDetailScreen foreground refresh scope', () => {
 
     // The key is built from the opened session's own input, not a procedure-wide
     // prefix and not the empty-id fallback.
-    expect(cliSessionGetQueryKeyMock).toHaveBeenCalledWith({
+    expect(cliSessionGetWithRuntimeStateQueryKeyMock).toHaveBeenCalledWith({
       session_id: 'ses_12345678901234567890123456',
     });
     expect(useRouteForegroundRefreshMock).toHaveBeenCalled();
     const keys = useRouteForegroundRefreshMock.mock.calls.at(-1)?.[0];
     expect(keys).toEqual([
       [
-        ['cliSessionsV2', 'get'],
+        ['cliSessionsV2', 'getWithRuntimeState'],
         {
           input: { session_id: 'ses_12345678901234567890123456' },
           type: 'query',
@@ -1257,7 +1260,7 @@ describe('SessionDetailScreen foreground refresh scope', () => {
     });
     expect(queryClientMock.invalidateQueries).toHaveBeenCalledWith({
       queryKey: [
-        ['cliSessionsV2', 'get'],
+        ['cliSessionsV2', 'getWithRuntimeState'],
         {
           input: { session_id: 'ses_12345678901234567890123456' },
           type: 'query',
@@ -1286,7 +1289,7 @@ describe('SessionDetailScreen foreground refresh scope', () => {
     });
     expect(queryClientMock.invalidateQueries).not.toHaveBeenCalledWith({
       queryKey: [
-        ['cliSessionsV2', 'get'],
+        ['cliSessionsV2', 'getWithRuntimeState'],
         {
           input: { session_id: 'ses_12345678901234567890123456' },
           type: 'query',
@@ -1298,7 +1301,7 @@ describe('SessionDetailScreen foreground refresh scope', () => {
   it('re-arms the rendered-session guard when the open identity changes on the same route', async () => {
     const sessionId = 'ses_12345678901234567890123456';
     const metadataKey = [
-      ['cliSessionsV2', 'get'],
+      ['cliSessionsV2', 'getWithRuntimeState'],
       { input: { session_id: sessionId }, type: 'query' },
     ];
     useLocalSearchParamsMock.mockReturnValue({ 'session-id': sessionId });
@@ -1654,7 +1657,7 @@ describe('SessionDetailScreen owner-scoped metadata and recovery', () => {
     useQueryMock.mockImplementation(actual.useQuery);
     const metadata = Promise.withResolvers<{ organization_id: string }>();
     queryOptionsMock.mockImplementation(() => ({
-      queryKey: [['cliSessionsV2', 'get']],
+      queryKey: [['cliSessionsV2', 'getWithRuntimeState']],
       queryFn: async () => {
         const account = requestAccount;
         await Promise.resolve();
@@ -2099,7 +2102,7 @@ describe.each([
       const identity = Promise.withResolvers<{ id: string }>();
       confirmationRequests.getMe.mockReturnValueOnce(identity.promise);
       queryOptionsMock.mockImplementation(() => ({
-        queryKey: [['cliSessionsV2', 'get']],
+        queryKey: [['cliSessionsV2', 'getWithRuntimeState']],
         queryFn: async () => {
           const account = requestAccount;
           await Promise.resolve();

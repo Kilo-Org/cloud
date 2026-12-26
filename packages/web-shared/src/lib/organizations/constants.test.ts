@@ -1,6 +1,14 @@
 import { describe, it, expect } from '@jest/globals';
 import type { OrganizationPlan } from './organization-types';
-import { SEAT_PRICING, annualDiscountPercent, seatPrice } from './constants';
+import {
+  MAX_ORGANIZATION_SEATS,
+  MAX_ORGANIZATION_SEATS_MESSAGE,
+  MIN_ORGANIZATION_SEATS,
+  SEAT_PRICING,
+  annualDiscountPercent,
+  clampOrganizationSeatCount,
+  seatPrice,
+} from './constants';
 
 describe('annualDiscountPercent', () => {
   it.each<OrganizationPlan>(['teams', 'enterprise'])(
@@ -17,5 +25,23 @@ describe('annualDiscountPercent', () => {
     expect(SEAT_PRICING.enterprise).toEqual({ monthly: 72, annual: 60 });
     expect(annualDiscountPercent('teams')).toBe(17);
     expect(annualDiscountPercent('enterprise')).toBe(17);
+  });
+});
+
+describe('organization seat-count bounds', () => {
+  it('exposes the shared minimum and maximum bounds', () => {
+    expect(MIN_ORGANIZATION_SEATS).toBe(1);
+    expect(MAX_ORGANIZATION_SEATS).toBe(100);
+    expect(MAX_ORGANIZATION_SEATS_MESSAGE).toBe(
+      'If you want to create more than 100 seats please contact our enterprise support team.'
+    );
+  });
+
+  it('clamps seat counts to the shared bounds', () => {
+    expect(clampOrganizationSeatCount(0)).toBe(MIN_ORGANIZATION_SEATS);
+    expect(clampOrganizationSeatCount(MIN_ORGANIZATION_SEATS)).toBe(MIN_ORGANIZATION_SEATS);
+    expect(clampOrganizationSeatCount(42)).toBe(42);
+    expect(clampOrganizationSeatCount(MAX_ORGANIZATION_SEATS)).toBe(MAX_ORGANIZATION_SEATS);
+    expect(clampOrganizationSeatCount(101)).toBe(MAX_ORGANIZATION_SEATS);
   });
 });

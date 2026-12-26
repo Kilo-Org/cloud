@@ -51,6 +51,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { MAX_PERMISSION_POLICY_RULES } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
 import { cn } from '@/lib/utils';
 import {
   permissionScopeLabels as osLabels,
@@ -1350,6 +1351,7 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
       </TableHead>
     </TableRow>
   ) : undefined;
+  const addAtLimit = rulesFor(addScope).length >= MAX_PERMISSION_POLICY_RULES;
 
   return (
     <div className={cn('grid min-w-0', embedded ? 'gap-0' : 'mt-2 gap-1')}>
@@ -1405,7 +1407,7 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
             'justify-self-start hover:bg-surface-hover pointer-coarse:h-11',
             embedded ? 'm-2' : 'mt-1'
           )}
-          disabled={disabled || addDisabled || rulesFor(addScope).length >= 100}
+          disabled={disabled || addDisabled || addAtLimit}
           onClick={() => {
             const rule = createRule();
             inputToFocus.current = rule;

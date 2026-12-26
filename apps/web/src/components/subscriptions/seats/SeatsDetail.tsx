@@ -20,7 +20,10 @@ import {
 import { useConfirm } from '@/components/ui/confirm';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 import { capitalize } from '@/lib/utils';
-import { SEAT_PRICING } from '@kilocode/web-shared/lib/organizations/constants';
+import {
+  MIN_ORGANIZATION_SEATS,
+  SEAT_PRICING,
+} from '@kilocode/web-shared/lib/organizations/constants';
 import { DetailPageHeader } from '@/components/subscriptions/DetailPageHeader';
 import { BillingHistoryTable } from '@/components/subscriptions/BillingHistoryTable';
 import { formatDateLabel, isSeatsTerminal } from '@/components/subscriptions/helpers';
@@ -365,8 +368,10 @@ export function SeatsDetail({
             <Button
               variant="outline"
               size="icon"
-              onClick={() => setSeatCount(String(Math.max(1, Number(seatCount) - 1)))}
-              disabled={isUpdatingSeats || Number(seatCount) <= 1}
+              onClick={() =>
+                setSeatCount(String(Math.max(MIN_ORGANIZATION_SEATS, Number(seatCount) - 1)))
+              }
+              disabled={isUpdatingSeats || Number(seatCount) <= MIN_ORGANIZATION_SEATS}
             >
               <Minus className="h-4 w-4" />
             </Button>

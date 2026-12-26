@@ -21,6 +21,7 @@ import { toast } from 'sonner';
 import type { Stripe } from '@stripe/stripe-js';
 import { loadStripe } from '@stripe/stripe-js';
 import { STRIPE_PUBLISHABLE_KEY } from '@kilocode/web-shared/lib/constants';
+import { MIN_ORGANIZATION_SEATS } from '@kilocode/web-shared/lib/organizations/constants';
 import {
   CreditExpiryNotice,
   usePaidCreditPolicyReady,
@@ -88,8 +89,8 @@ export function SeatChangeModal({
       return { isValid: false, error: 'Seat count must be a whole number', count: null };
     }
 
-    // Backend requires at least 1 seat (UpdateSeatCountInputSchema min(1))
-    const minimumSeats = Math.max(1, activeSeatCount);
+    // Backend requires at least MIN_ORGANIZATION_SEATS (UpdateSeatCountInputSchema)
+    const minimumSeats = Math.max(MIN_ORGANIZATION_SEATS, activeSeatCount);
 
     if (count < minimumSeats) {
       return {
@@ -97,7 +98,7 @@ export function SeatChangeModal({
         error:
           activeSeatCount > 0
             ? `Seat count must be at least ${activeSeatCount} (current active members and invites)`
-            : 'Seat count must be at least 1',
+            : `Seat count must be at least ${MIN_ORGANIZATION_SEATS}`,
         count: null,
       };
     }
@@ -138,7 +139,7 @@ export function SeatChangeModal({
 
   const handleDecrement = () => {
     const currentValue = parseInt(inputValue, 10);
-    if (!isNaN(currentValue) && currentValue > Math.max(1, activeSeatCount)) {
+    if (!isNaN(currentValue) && currentValue > Math.max(MIN_ORGANIZATION_SEATS, activeSeatCount)) {
       const newValue = currentValue - 1;
       const newValueString = newValue.toString();
       setInputValue(newValueString);
@@ -283,7 +284,10 @@ export function SeatChangeModal({
                     variant="outline"
                     size="sm"
                     onClick={handleDecrement}
-                    disabled={isLoading || parseInt(inputValue, 10) <= Math.max(1, activeSeatCount)}
+                    disabled={
+                      isLoading ||
+                      parseInt(inputValue, 10) <= Math.max(MIN_ORGANIZATION_SEATS, activeSeatCount)
+                    }
                     className="h-10 w-10 p-0"
                   >
                     <Minus className="h-4 w-4" />

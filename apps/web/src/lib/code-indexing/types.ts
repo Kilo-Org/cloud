@@ -39,15 +39,19 @@ export type SearchParams = {
   excludeFiles: string[];
 };
 
-export type SearchResult = {
-  id: string;
-  filePath: string;
-  startLine: number;
-  endLine: number;
-  score: number;
-  gitBranch: string;
-  fromPreferredBranch: boolean;
-};
+export const CodebaseIndexingSearchResultSchema = z.object({
+  id: z.string(),
+  filePath: z.string(),
+  startLine: z.number().min(1),
+  endLine: z.number().min(1),
+  score: z.number(),
+  gitBranch: z.string(),
+  fromPreferredBranch: z.boolean(),
+});
+
+export const CodebaseIndexingSearchResponseSchema = z.array(CodebaseIndexingSearchResultSchema);
+
+export type SearchResult = z.infer<typeof CodebaseIndexingSearchResultSchema>;
 
 export type GetManifestParams = {
   organizationId: string;

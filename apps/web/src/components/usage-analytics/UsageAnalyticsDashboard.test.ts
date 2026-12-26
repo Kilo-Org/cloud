@@ -6,6 +6,7 @@ import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/or
 import type { UsageTableColumn, UsageTableRow } from '@/components/usage/UsageTableBase';
 import type { Dimension } from './types';
 import type * as DashboardModule from './UsageAnalyticsDashboard';
+import { MAX_USER_LABEL_LOOKUP_IDS } from '@/routers/usage-analytics-schemas';
 
 const mockEmptyFilters = {
   features: [],
@@ -30,7 +31,13 @@ const mockRefetchTable = jest.fn();
 const mockUseUsageDashboard = jest.fn();
 const mockUseUsageTimeseries = jest.fn();
 const mockUseUsageTable = jest.fn();
-const mockDashboardUsers: { id: string; name: string | null; email: string | null }[] = [];
+let mockDashboardUsers: { id: string; name: string | null; email: string | null }[] = [];
+let mockTimeseriesData:
+  | {
+      timeseries: { datetime: string; value: number; label?: string }[];
+      effectiveGranularity: 'day';
+    }
+  | undefined;
 let mockDashboardQueryFailed = false;
 const mockScopeQueryOptions = jest.fn();
 const mockResolveOrgUsers = jest.fn();
@@ -220,7 +227,7 @@ jest.mock('./hooks', () => {
     useUsageTimeseries: (args: Parameters<typeof actual.useUsageTimeseries>[0]) => {
       mockUseUsageTimeseries(args);
       return {
-        data: undefined,
+        data: mockTimeseriesData,
         isLoading: false,
         isError: mockErrors.timeseries,
         error: mockQueryErrors.timeseries,
@@ -319,9 +326,10 @@ jest.mock('./SummarySection', () => ({
   SummarySection: ({ isError, onRetry }: { isError?: boolean; onRetry?: () => void }) => {
     mockPanelRenders.summary += 1;
     const react = jest.requireActual('react');
-    return isError
+    if (!isError) return null;
+    return onRetry
       ? react.createElement('button', { onClick: onRetry, 'data-summary-error': 'true' }, 'Retry')
-      : null;
+      : react.createElement('div', { 'data-summary-error': 'true' }, 'Summary unavailable');
   },
 }));
 jest.mock('./UsageAnalyticsSidebar', () => ({
@@ -416,6 +424,8 @@ beforeEach(() => {
     mockQueryErrors[key] = undefined;
   }
   mockDashboardQueryFailed = false;
+  mockDashboardUsers = [];
+  mockTimeseriesData = undefined;
   for (const fn of [
     mockRefetchDashboard,
     mockRefetchTimeseries,
@@ -567,6 +577,22 @@ describe('UsageAnalyticsDashboard error state', () => {
     expect(html).toContain('data-summary-error="true"');
     expect(mockPanelRenders.features).toBe(1);
     expect(mockPanelRenders.models).toBe(1);
+    expect(mockPanelRenders.timeseries).toBe(1);
+    expect(mockPanelRenders.table).toBe(1);
+  });
+
+  it('does not offer retry for a non-retryable failed widget while other panels load', () => {
+    mockErrors.summary = true;
+    mockQueryErrors.summary = { data: { code: 'UNAUTHORIZED' } };
+
+    const html = renderToStaticMarkup(renderDashboard(ORG_PROPS));
+
+    expect(html).not.toContain('Usage data is unavailable');
+    expect(html).toContain('data-summary-error="true"');
+    expect(html).not.toContain('>Retry<');
+    expect(mockPanelRenders.features).toBe(1);
+    expect(mockPanelRenders.models).toBe(1);
+    expect(mockPanelRenders.projects).toBe(1);
     expect(mockPanelRenders.timeseries).toBe(1);
     expect(mockPanelRenders.table).toBe(1);
   });
@@ -741,6 +767,224 @@ describe('UsageAnalyticsDashboard error state', () => {
     const row = mockLastTableProps?.data[0];
     if (!userColumn || !row) throw new Error('User table column missing');
     expect(userColumn.render?.('user-1', row)).toBe('alice@example.test');
+  });
+
+  it('treats inline dashboard user labels as known without a fallback lookup', () => {
+    mockDashboardGroupBy = 'user';
+    mockDashboardUsers = [{ id: 'user-inline', name: 'Inline', email: 'inline@example.test' }];
+    mockUserBreakdown = { breakdown: [{ key: 'user-inline', value: 1 }] };
+    mockTableData = {
+      rows: [
+        {
+          datetime: '2026-12-01T00:00:00.000Z',
+          dimensions: { user: 'user-inline' },
+          costMicrodollars: 1,
+          requestCount: 1,
+          inputTokens: 1,
+          outputTokens: 1,
+          cacheWriteTokens: 0,
+          cacheHitTokens: 0,
+          errorCount: 0,
+        },
+      ],
+    };
+    mockResolveOrgUsers.mockImplementation(
+      (_organizationIds: string[], userIds: string[] | undefined) =>
+        userIds === undefined
+          ? { data: { users: [] }, isPending: false, isSuccess: true }
+          : { data: { users: [] }, isPending: false, isSuccess: true }
+    );
+
+    renderToStaticMarkup(renderDashboard(ORG_PROPS));
+
+    const targetedLookupCalls = mockResolveOrgUsers.mock.calls.filter(
+      ([, userIds]) => userIds !== undefined && userIds.length > 0
+    );
+    expect(targetedLookupCalls).toEqual([]);
+
+    const userColumn = mockLastTableProps?.columns.find(column => column.key === 'dim_user');
+    const row = mockLastTableProps?.data[0];
+    if (!userColumn || !row) throw new Error('User table column missing');
+    expect(userColumn.render?.('user-inline', row)).toBe('inline@example.test');
+    expect(mockLastSeriesLabelFor?.('user-inline')).toBe('inline@example.test');
+  });
+
+  it('merges base, inline dashboard, and fallback user labels with precedence', () => {
+    mockDashboardGroupBy = 'user';
+    mockDashboardUsers = [
+      { id: 'user-shared', name: 'Dashboard Shared', email: 'dashboard-shared@example.test' },
+      {
+        id: 'user-fallback-overridden',
+        name: 'Dashboard Old',
+        email: 'dashboard-old@example.test',
+      },
+    ];
+    mockTableData = {
+      rows: ['user-shared', 'user-fallback-overridden', 'user-base-only', 'user-missing'].map(
+        (userId, index) => ({
+          datetime: `2026-12-0${index + 1}T00:00:00.000Z`,
+          dimensions: { user: userId },
+          costMicrodollars: 1,
+          requestCount: 1,
+          inputTokens: 1,
+          outputTokens: 1,
+          cacheWriteTokens: 0,
+          cacheHitTokens: 0,
+          errorCount: 0,
+        })
+      ),
+    };
+    mockResolveOrgUsers.mockImplementation(
+      (_organizationIds: string[], userIds: string[] | undefined) => {
+        if (userIds === undefined) {
+          return {
+            data: {
+              users: [
+                { id: 'user-shared', name: 'Base Shared', email: 'base-shared@example.test' },
+                {
+                  id: 'user-fallback-overridden',
+                  name: 'Base Old',
+                  email: 'base-old@example.test',
+                },
+                { id: 'user-base-only', name: 'Base Only', email: 'base-only@example.test' },
+              ],
+            },
+            isPending: false,
+            isSuccess: true,
+          };
+        }
+        if (userIds.length === 0) {
+          return { data: { users: [] }, isPending: false, isSuccess: true };
+        }
+        return {
+          data: {
+            users: [{ id: 'user-missing', name: 'Missing Name', email: 'missing@example.test' }],
+          },
+          isPending: false,
+          isSuccess: true,
+        };
+      }
+    );
+
+    renderToStaticMarkup(renderDashboard(ORG_PROPS));
+
+    const enabledTargetedCalls = mockResolveOrgUsers.mock.calls.filter(
+      ([, userIds, options]) => userIds !== undefined && options?.enabled === true
+    );
+    expect(enabledTargetedCalls).toHaveLength(1);
+    expect(enabledTargetedCalls[0]?.[1]).toEqual(['user-missing']);
+
+    const userColumn = mockLastTableProps?.columns.find(column => column.key === 'dim_user');
+    const [sharedRow, overrideRow, baseOnlyRow, missingRow] = mockLastTableProps?.data ?? [];
+    if (!userColumn || !sharedRow || !overrideRow || !baseOnlyRow || !missingRow) {
+      throw new Error('User table column missing');
+    }
+    expect(userColumn.render?.('user-shared', sharedRow)).toBe('dashboard-shared@example.test');
+    expect(userColumn.render?.('user-fallback-overridden', overrideRow)).toBe(
+      'dashboard-old@example.test'
+    );
+    expect(userColumn.render?.('user-base-only', baseOnlyRow)).toBe('base-only@example.test');
+    expect(userColumn.render?.('user-missing', missingRow)).toBe('missing@example.test');
+    expect(mockLastSeriesLabelFor?.('user-shared')).toBe('dashboard-shared@example.test');
+    expect(mockLastSeriesLabelFor?.('user-fallback-overridden')).toBe('dashboard-old@example.test');
+  });
+
+  it('resolves user-split timeseries labels through the settled fallback lookup', () => {
+    mockDashboardGroupBy = 'user';
+    mockTimeseriesData = {
+      effectiveGranularity: 'day',
+      timeseries: [
+        { datetime: '2026-12-01T00:00:00.000Z', value: 1, label: 'user-ts' },
+        { datetime: '2026-12-01T00:00:00.000Z', value: 2, label: '' },
+      ],
+    };
+    mockResolveOrgUsers.mockImplementation(
+      (_organizationIds: string[], userIds: string[] | undefined) => {
+        if (userIds === undefined) {
+          return { data: { users: [] }, isPending: false, isSuccess: true };
+        }
+        if (userIds.includes('user-ts')) {
+          return {
+            data: { users: [{ id: 'user-ts', name: 'Ts User', email: 'ts@example.test' }] },
+            isPending: false,
+            isSuccess: true,
+          };
+        }
+        return { data: { users: [] }, isPending: false, isSuccess: true };
+      }
+    );
+
+    renderToStaticMarkup(renderDashboard(ORG_PROPS));
+
+    const enabledTargetedCalls = mockResolveOrgUsers.mock.calls.filter(
+      ([, userIds, options]) => userIds !== undefined && options?.enabled === true
+    );
+    expect(enabledTargetedCalls).toHaveLength(1);
+    expect(enabledTargetedCalls[0]?.[1]).toEqual(['user-ts']);
+    expect(mockLastSeriesLabelFor?.('user-ts')).toBe('ts@example.test');
+  });
+
+  it('does not request targeted user lookups for timeseries labels in non-user groups', () => {
+    mockDashboardGroupBy = 'feature';
+    mockTimeseriesData = {
+      effectiveGranularity: 'day',
+      timeseries: [{ datetime: '2026-12-01T00:00:00.000Z', value: 1, label: 'feature-ts' }],
+    };
+    mockResolveOrgUsers.mockImplementation(
+      (_organizationIds: string[], userIds: string[] | undefined) =>
+        userIds === undefined
+          ? { data: { users: [] }, isPending: false, isSuccess: true }
+          : { data: { users: [] }, isPending: false, isSuccess: true }
+    );
+
+    renderToStaticMarkup(renderDashboard(ORG_PROPS));
+
+    const enabledTargetedCalls = mockResolveOrgUsers.mock.calls.filter(
+      ([, userIds, options]) => userIds !== undefined && options?.enabled === true
+    );
+    expect(enabledTargetedCalls).toEqual([]);
+    expect(mockLastSeriesLabelFor?.('feature-ts')).toBe('Feature Ts');
+  });
+
+  it('caps the settled fallback user-label lookup after excluding preloaded users', () => {
+    const preloadedUserId = 'user-preloaded';
+    const missingUserIds = Array.from(
+      { length: MAX_USER_LABEL_LOOKUP_IDS + 2 },
+      (_, index) => `user-missing-${index}`
+    );
+    const expectedLookupIds = missingUserIds.slice(0, MAX_USER_LABEL_LOOKUP_IDS);
+    mockDashboardGroupBy = 'user';
+    mockUserBreakdown = {
+      breakdown: [preloadedUserId, ...missingUserIds].map(key => ({ key, value: 1 })),
+    };
+    mockResolveOrgUsers.mockImplementation(
+      (_organizationIds: string[], userIds: string[] | undefined) =>
+        userIds === undefined
+          ? {
+              data: {
+                users: [
+                  {
+                    id: preloadedUserId,
+                    name: 'Preloaded User',
+                    email: 'preloaded@example.test',
+                  },
+                ],
+              },
+              isPending: false,
+              isSuccess: true,
+            }
+          : { data: undefined, isPending: false }
+    );
+
+    renderToStaticMarkup(renderDashboard(ORG_PROPS));
+
+    const enabledTargetedCalls = mockResolveOrgUsers.mock.calls.filter(
+      ([, userIds, options]) =>
+        userIds !== undefined && options?.enabled === true && userIds.length > 0
+    );
+    expect(enabledTargetedCalls).toHaveLength(1);
+    expect(enabledTargetedCalls[0]?.[0]).toEqual(['org-1']);
+    expect(enabledTargetedCalls[0]?.[1]).toEqual(expectedLookupIds);
   });
 
   it('formats inference provider display labels for table rows, chart series, and filters', () => {

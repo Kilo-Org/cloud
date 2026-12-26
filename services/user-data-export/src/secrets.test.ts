@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
+import type { BundleResult } from '@kilocode/sts-contracts';
 import {
   clientGeoHashKey,
   readOptionalUserDataExportSecret,
@@ -37,7 +38,7 @@ function okBundle(secrets: Record<string, string>, missing: string[] = []) {
 const fullBundle = Object.fromEntries(NAMES.map(name => [name, 'bundle-value']));
 
 /** A fresh binding per call: the client keeps one bundle per binding for the isolate. */
-function stsBinding(bundle = okBundle(fullBundle)) {
+function stsBinding(bundle: BundleResult = okBundle(fullBundle)) {
   const getBundle = vi.fn<BundleBinding['getBundle']>(async () => bundle);
   return { binding: { getBundle } satisfies BundleBinding, getBundle };
 }
@@ -128,6 +129,39 @@ describe('readOptionalUserDataExportSecret', () => {
     ]);
   });
 
+  it('returns undefined and logs retryable attribution when STS is unavailable', async () => {
+    vi.useFakeTimers();
+    try {
+      const sts = stsBinding({
+        status: 'unavailable',
+        reason: 'manager_unreachable_no_copy',
+        retryAfterSeconds: 30,
+      });
+      const { events } = captureWarnings();
+      const read = readOptionalUserDataExportSecret(
+        { ...env, STS: sts.binding },
+        'NEXTAUTH_SECRET'
+      );
+
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(await read).toBeUndefined();
+
+      expect(events()).toEqual([
+        expect.objectContaining({
+          event: 'export_optional_secret_read_failed',
+          service: 'user-data-export',
+          secretName: 'NEXTAUTH_SECRET',
+          errorName: 'SecretUnavailableError',
+          reason: 'unavailable',
+          failureCode: 'upstream_unavailable',
+          retryable: true,
+        }),
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('logs a non-SecretUnavailableError when the STS binding is absent', async () => {
     const { events } = captureWarnings();
 
@@ -188,6 +222,39 @@ describe('clientGeoHashKey', () => {
         retryable: false,
       }),
     ]);
+  });
+
+  it('returns undefined and logs retryable attribution when STS is unavailable', async () => {
+    vi.useFakeTimers();
+    try {
+      const sts = stsBinding({
+        status: 'unavailable',
+        reason: 'manager_unreachable_no_copy',
+        retryAfterSeconds: 30,
+      });
+      const { events } = captureWarnings();
+      const read = clientGeoHashKey({
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS: sts.binding,
+      });
+
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(await read).toBeUndefined();
+
+      expect(events()).toEqual([
+        expect.objectContaining({
+          event: 'export_optional_secret_read_failed',
+          service: 'user-data-export',
+          secretName: 'CLIENT_GEO_HASH_KEY',
+          errorName: 'SecretUnavailableError',
+          reason: 'unavailable',
+          failureCode: 'upstream_unavailable',
+          retryable: true,
+        }),
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('returns undefined and logs attribution without STS', async () => {

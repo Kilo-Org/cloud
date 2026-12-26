@@ -441,11 +441,13 @@ describe('postBackendAdmission fault injection', () => {
           postBackendAdmission({
             ...admissionParams({ path: `/fault/${fault}` }),
             backendBaseUrl: baseUrl,
-            timeoutMs: 150,
+            // Only the hanging backend takes the short timeout budget; a busy
+            // worker must not turn an immediate response into a transport timeout.
+            timeoutMs: fault === 'timeout' ? 150 : BACKEND_ADMISSION_TIMEOUT_MS,
           })
         )
       ),
-      2_000
+      8_000
     );
 
     expect(outcomes).toEqual(

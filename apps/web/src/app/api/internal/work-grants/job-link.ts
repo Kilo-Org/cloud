@@ -53,13 +53,13 @@ type WorkGrantJobLink = {
 };
 type RuntimeAdmission = z.infer<typeof AutomationRuntimeAdmissionSchema>;
 
-function repositoryNotExcluded(root: SQLWrapper, repositoryId: SQLWrapper) {
+export function repositoryNotExcluded(root: string | SQLWrapper, repositoryId: SQLWrapper) {
   return sql`NOT COALESCE((
     ${agent_configs.runtime_state} -> 'uts_work_grant_removed_repository_ids' -> (${root})
   ) ? (${repositoryId}), false)`;
 }
 
-function matchingOwner(
+export function matchingOwner(
   inputOrg: string | null,
   owner: { owned_by_organization_id: SQLWrapper; owned_by_user_id: SQLWrapper },
   parent: { owned_by_organization_id: SQLWrapper; owned_by_user_id: SQLWrapper }
@@ -72,14 +72,46 @@ function matchingOwner(
     : and(eq(owner.owned_by_organization_id, inputOrg), isNull(owner.owned_by_user_id));
 }
 
-function activeFindingGitHubConnection() {
+export function matchingTenant(
+  owner: { owned_by_organization_id: SQLWrapper; owned_by_user_id: SQLWrapper },
+  parent: { owned_by_organization_id: SQLWrapper; owned_by_user_id: SQLWrapper }
+) {
   return and(
-    activeCanonicalGitHubInstallation(),
-    or(
-      eq(integrations.github_connection_role, 'workflow'),
-      organizationWorkflowGitHubConnectionSql()
-    )
+    sql`${owner.owned_by_organization_id} IS NOT DISTINCT FROM ${parent.owned_by_organization_id}`,
+    sql`${owner.owned_by_user_id} IS NOT DISTINCT FROM ${parent.owned_by_user_id}`
   );
+}
+
+export function workflowGitHubConnectionRole() {
+  return or(
+    eq(integrations.github_connection_role, 'workflow'),
+    organizationWorkflowGitHubConnectionSql()
+  );
+}
+
+export function defaultOrganizationPrincipalQuery(organizationId: string) {
+  return db
+    .select({ id: kilocode_users.id })
+    .from(organization_memberships)
+    .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
+    .where(
+      and(
+        eq(organization_memberships.organization_id, organizationId),
+        inArray(organization_memberships.role, INTERNAL_BOT_ORGANIZATION_ROLES),
+        isNull(kilocode_users.blocked_at),
+        isNull(kilocode_users.blocked_reason)
+      )
+    )
+    .orderBy(
+      sql`CASE WHEN ${organization_memberships.role} = 'owner' THEN 0 ELSE 1 END`,
+      asc(kilocode_users.created_at),
+      asc(kilocode_users.id)
+    )
+    .limit(1);
+}
+
+function activeFindingGitHubConnection() {
+  return and(activeCanonicalGitHubInstallation(), workflowGitHubConnectionRole());
 }
 
 export async function activeFinding(
@@ -140,27 +172,7 @@ export async function activeFinding(
                     AND ${kilocode_users.blocked_reason} IS NULL
                 )`
               )
-            : sql`${runtime.source.subject} = (${db
-                .select({ id: kilocode_users.id })
-                .from(organization_memberships)
-                .innerJoin(
-                  kilocode_users,
-                  eq(kilocode_users.id, organization_memberships.kilo_user_id)
-                )
-                .where(
-                  and(
-                    eq(organization_memberships.organization_id, input.org),
-                    inArray(organization_memberships.role, INTERNAL_BOT_ORGANIZATION_ROLES),
-                    isNull(kilocode_users.blocked_at),
-                    isNull(kilocode_users.blocked_reason)
-                  )
-                )
-                .orderBy(
-                  sql`CASE WHEN ${organization_memberships.role} = 'owner' THEN 0 ELSE 1 END`,
-                  asc(kilocode_users.created_at),
-                  asc(kilocode_users.id)
-                )
-                .limit(1)})`,
+            : sql`${runtime.source.subject} = (${defaultOrganizationPrincipalQuery(input.org)})`,
         eq(findings.status, 'open'),
         matchingOwner(input.org, queue, findings),
         activeFindingGitHubConnection(),
@@ -202,7 +214,7 @@ export async function activeFinding(
   return hasLiveGitHubRepository(match);
 }
 
-function reviewRepositoryAccess() {
+export function reviewRepositoryAccess() {
   const mode = sql`${agent_configs.config} ->> 'repository_selection_mode'`;
   const selectedIds = sql`${agent_configs.config} -> 'selected_repository_ids'`;
   const id = reviews.provider_repository_id;
@@ -230,6 +242,20 @@ function reviewRepositoryAccess() {
       sql`${integrations.repositories} @> jsonb_build_array(jsonb_build_object('id', ${id}))`,
       sql`${mode} = 'selected' AND ${selectedIds} @> jsonb_build_array(${id})`
     )
+  );
+}
+
+export function noLaterReviewAttempt() {
+  return notExists(
+    db
+      .select({ id: laterAttempt.id })
+      .from(laterAttempt)
+      .where(
+        and(
+          eq(laterAttempt.code_review_id, attempts.code_review_id),
+          gt(laterAttempt.attempt_number, attempts.attempt_number)
+        )
+      )
   );
 }
 
@@ -338,17 +364,7 @@ export async function activeReview(
               'id', ${reviews.provider_repository_id}, 'full_name', ${reviews.repo_full_name}
             ))`
           : undefined,
-        notExists(
-          db
-            .select({ id: laterAttempt.id })
-            .from(laterAttempt)
-            .where(
-              and(
-                eq(laterAttempt.code_review_id, attempts.code_review_id),
-                gt(laterAttempt.attempt_number, attempts.attempt_number)
-              )
-            )
-        ),
+        noLaterReviewAttempt(),
         bound
           ? and(
               eq(reviews.status, 'running'),

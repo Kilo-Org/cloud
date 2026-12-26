@@ -15,6 +15,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useTRPC } from '@/lib/trpc/utils';
 import { CustomMcpForm } from './CustomMcpForm';
+import { invalidateMcpAllowListQueries } from './invalidate-mcp-guardrails';
 import {
   McpRegistryPicker,
   selectionKey,
@@ -40,16 +41,7 @@ export function AddMcpGuardrailDialog({
 
   const addManyMutation = useMutation(trpc.organizations.mcpGuardrails.addMany.mutationOptions());
 
-  const refresh = async () => {
-    await Promise.all([
-      queryClient.invalidateQueries({
-        queryKey: trpc.organizations.mcpGuardrails.list.queryKey({ organizationId }),
-      }),
-      queryClient.invalidateQueries({
-        queryKey: trpc.organizations.mcpGuardrails.browse.pathKey(),
-      }),
-    ]);
-  };
+  const refresh = () => invalidateMcpAllowListQueries(queryClient, trpc, organizationId);
 
   const addSelected = async () => {
     setIsAdding(true);

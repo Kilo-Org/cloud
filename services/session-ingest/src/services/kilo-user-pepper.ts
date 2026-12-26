@@ -21,15 +21,94 @@ import {
  */
 const USER_PEPPER_READ_ATTEMPTS = 2;
 
+const USER_PEPPER_CACHE_MAX_ENTRIES = 1_024;
+
+/**
+ * Short revalidation window: block and pepper-rotation notifications only reach one isolate, so
+ * other warm isolates must re-read the account row before this bound. Explicit invalidation still
+ * drops rows immediately on the isolate that receives the notification.
+ */
+const USER_PEPPER_CACHE_TTL_MS = 2_000;
+
+type CachedUserPepper = {
+  result: KiloUserPepperResult;
+  expiresAt: number;
+};
+
+/**
+ * Non-blocked account rows keyed by connection string and user id. Missing, blocked, and failed
+ * lookups are never cached; a previously cached active entry remains until the revalidation
+ * window expires or an explicit invalidation clears it on this isolate.
+ */
+const userPepperCache = new Map<string, CachedUserPepper>();
+
+/**
+ * Bumped on every invalidation. A cache miss captures it before awaiting the database read and
+ * only writes its answer back when the generation is unchanged, so an invalidation that races
+ * with an in-flight read cannot be undone by that read completing.
+ */
+let userPepperCacheGeneration = 0;
+
+function userPepperCacheKey(connectionString: string, userId: string): string {
+  return `${connectionString}\0${userId}`;
+}
+
+/** Removes cached account rows for one user, or every cached row when no user is named. */
+export function invalidateKiloUserPepperCache(userId?: string): void {
+  userPepperCacheGeneration += 1;
+  if (userId === undefined) {
+    userPepperCache.clear();
+    return;
+  }
+  const suffix = `\0${userId}`;
+  for (const key of userPepperCache.keys()) {
+    if (key.endsWith(suffix)) userPepperCache.delete(key);
+  }
+}
+
+function cacheKiloUserPepper(key: string, result: KiloUserPepperResult): void {
+  userPepperCache.delete(key);
+  userPepperCache.set(key, { result, expiresAt: Date.now() + USER_PEPPER_CACHE_TTL_MS });
+  while (userPepperCache.size > USER_PEPPER_CACHE_MAX_ENTRIES) {
+    const oldest = userPepperCache.keys().next().value;
+    if (oldest === undefined) break;
+    userPepperCache.delete(oldest);
+  }
+}
+
 /**
  * The account row a bearer is verified against. The read is idempotent, so a retryable transport
  * fault is repeated once; an invalid, blocked or stale-pepper answer is returned unchanged.
+ * Existing active accounts are served from a bounded TTL cache so repeated requests skip the
+ * per-request pool and query.
  */
-export function readKiloUserPepper(
+export async function readKiloUserPepper(
   connectionString: string,
   userId: string
 ): Promise<KiloUserPepperResult | null | undefined> {
-  return readAccountRow(() => findKiloUserPepper(connectionString, userId));
+  const key = userPepperCacheKey(connectionString, userId);
+  const cached = userPepperCache.get(key);
+  if (cached !== undefined) {
+    if (cached.expiresAt > Date.now()) {
+      // Refresh insertion order so the map evicts the least recently used entry first.
+      userPepperCache.delete(key);
+      userPepperCache.set(key, cached);
+      return cached.result;
+    }
+    userPepperCache.delete(key);
+  }
+
+  const generation = userPepperCacheGeneration;
+  const result = await readAccountRow(() => findKiloUserPepper(connectionString, userId));
+  if (
+    generation === userPepperCacheGeneration &&
+    result !== null &&
+    result !== undefined &&
+    !result.blocked
+  ) {
+    cacheKiloUserPepper(key, result);
+  }
+  return result;
 }
 
 /**

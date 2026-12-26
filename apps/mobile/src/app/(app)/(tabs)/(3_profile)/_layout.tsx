@@ -53,13 +53,22 @@ export default function ProfileLayout() {
   // tree renders reads under them (auth providers, credits, profile links,
   // passkeys, notification preferences and organization screens) that declare
   // no foreground refresh of their own.
-  useRouteForegroundRefresh([
-    [['user']],
-    [['organizations']],
-    [['personalReviewAgent']],
-    [['kiloPass']],
-    [['agentProfiles']],
-  ]);
+  useRouteForegroundRefresh(
+    [
+      [['user']],
+      [['organizations']],
+      [['personalReviewAgent']],
+      [['kiloPass']],
+      [['agentProfiles']],
+    ],
+    {
+      // The credit-activity screen reconciles page one of its own infinite
+      // query on foreground and focus regain. Leaving the page query out of
+      // this prefix invalidation keeps that reconcile from joining a full
+      // multi-page refetch, while organizations stays in the recovery scope.
+      excludeQueryKeys: [[['organizations', 'creditTransactionsPage']]],
+    }
+  );
   // A render throw anywhere in the stack degrades to the tab's own retryable
   // error state: the tabs layout above owns the bar, so it and every other tab
   // survive instead of the root error screen replacing the app and resetting

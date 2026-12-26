@@ -72,6 +72,7 @@ import { AUTHORITY_HOLD_CHUNK_SIZE, isGmailEmailDomain } from '@kilocode/uts-con
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import {
   assertHumanEmailEligibleForOrganizationSso,
+  normalizedDomainFromEmail,
   OrganizationSsoDomainMismatchError,
   resolveEffectiveOrganizationSsoPolicy,
 } from './organization-sso-policy';
@@ -830,7 +831,12 @@ export async function hasPendingWorkosRestorationInvite(
     return false;
   }
   const userDomain = getLowerDomainFromEmail(user.email);
-  if (userDomain === null || !ssoPolicy.domains.includes(userDomain)) {
+  const normalizedUserDomain = normalizedDomainFromEmail(user.email);
+  if (
+    userDomain === null ||
+    normalizedUserDomain === null ||
+    !ssoPolicy.domains.includes(normalizedUserDomain)
+  ) {
     return false;
   }
 
@@ -1712,7 +1718,7 @@ export async function inviteUserToOrganization(
 
     let authenticationRequirement: 'default' | 'workos' = 'default';
     let ssoSourceOrganizationId: string | null = null;
-    const emailDomain = getLowerDomainFromEmail(email);
+    const emailDomain = normalizedDomainFromEmail(email);
     if (policy.status === 'required') {
       if (emailDomain === null || !policy.domains.includes(emailDomain)) {
         throw new OrganizationSsoDomainMismatchError(policy.domains);
@@ -2088,7 +2094,7 @@ export async function acceptOrganizationInvite(
         return failureResult(ORGANIZATION_SSO_MISCONFIGURED_MESSAGE);
       }
 
-      const acceptingUserDomain = getLowerDomainFromEmail(acceptingUser.email);
+      const acceptingUserDomain = normalizedDomainFromEmail(acceptingUser.email);
       if (invitation.authentication_requirement === 'workos') {
         if (
           ssoPolicy.status !== 'required' ||

@@ -5,6 +5,7 @@ import { signOut } from 'next-auth/react';
 import { toast } from 'sonner';
 import { z } from 'zod';
 import { LOCAL_SIGN_OUT_SCOPE, SIGN_OUT_SCOPE_PARAM } from '@/lib/auth/sign-out-scope';
+import * as utsEndContract from '@/lib/auth/uts-end-contract';
 
 /**
  * The session family of this deployment's browser pages, as the root layout decides it from
@@ -138,24 +139,7 @@ export function withLocalSignOutNotice(callbackUrl: string): string {
   return `${target}${query === '' ? '' : `?${query}`}${hash}`;
 }
 
-const endedEndSchema = z.strictObject({ status: z.literal('ended') });
-const preparedEndSchema = z.strictObject({
-  status: z.literal('prepared'),
-  receipt: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
-});
-const nothingPendingSchema = z.strictObject({ status: z.literal('nothing_pending') });
-
-function postEnd(
-  body:
-    | {
-        action: 'prepare';
-        revokeAllBrowsers: boolean;
-        expectedUserId?: string;
-        pendingEndOnly?: true;
-      }
-    | { action: 'commit'; receipt: string },
-  signal?: AbortSignal
-) {
+function postEnd(body: utsEndContract.UtsEndRequest, signal?: AbortSignal) {
   return fetch(END_PATH, {
     method: 'POST',
     cache: 'no-store',
@@ -186,7 +170,10 @@ async function finishBrowserEnd(
   }
   const body: unknown = await response.json().catch(() => null);
   signal?.throwIfAborted();
-  if (response.status !== 200 || !endedEndSchema.safeParse(body).success) {
+  if (
+    response.status !== 200 ||
+    !utsEndContract.utsEndEndedResponseSchema.safeParse(body).success
+  ) {
     throw new SignOutUnfinishedError(null, resume);
   }
   finishConfirmedSignOut(callbackUrl);
@@ -329,11 +316,11 @@ export async function signOutBrowser(
     throw new SignOutUnfinishedError(retryAfterSeconds(response));
   }
   const body: unknown = await response.json().catch(() => null);
-  if (response.status === 200 && endedEndSchema.safeParse(body).success) {
+  if (response.status === 200 && utsEndContract.utsEndEndedResponseSchema.safeParse(body).success) {
     finishConfirmedSignOut(callbackUrl);
     return;
   }
-  const prepared = preparedEndSchema.safeParse(body);
+  const prepared = utsEndContract.utsEndPreparedResponseSchema.safeParse(body);
   if (!prepared.success) throw new SignOutUnfinishedError(null);
   await finishBrowserEnd(prepared.data.receipt, callbackUrl);
 }
@@ -364,15 +351,18 @@ export async function finishPendingBrowserEnd(
   }
   const body: unknown = await response.json().catch(() => null);
   signal?.throwIfAborted();
-  if (response.status === 409 && nothingPendingSchema.safeParse(body).success) {
+  if (
+    response.status === 409 &&
+    utsEndContract.utsEndNothingPendingResponseSchema.safeParse(body).success
+  ) {
     return 'nothing_pending';
   }
   if (!response.ok) return 'refused';
-  if (response.status === 200 && endedEndSchema.safeParse(body).success) {
+  if (response.status === 200 && utsEndContract.utsEndEndedResponseSchema.safeParse(body).success) {
     finishConfirmedSignOut(callbackUrl);
     return 'ended';
   }
-  const prepared = preparedEndSchema.safeParse(body);
+  const prepared = utsEndContract.utsEndPreparedResponseSchema.safeParse(body);
   if (!prepared.success) throw new SignOutUnfinishedError(null);
   await finishBrowserEnd(prepared.data.receipt, callbackUrl, signal);
   return 'ended';

@@ -11,6 +11,9 @@ export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM = 'bitbucket';
 export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE = 'workspace_access_token';
 export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_PROVIDER_CREDENTIAL_TYPE =
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE;
+export const BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME =
+  'bitbucket-oauth-credential-rsa-aes-256-gcm';
+export const BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_VERSION = 1;
 export const BITBUCKET_ACCESS_TOKEN_FAMILY_PREFIX = 'ATCT';
 /**
  * The most repositories one Bitbucket workspace listing may hold. Every reader
@@ -527,6 +530,27 @@ export function buildBitbucketWorkspaceAccessTokenAad(
     owner: { type: 'org', id: input.organizationId },
     integrationType: BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE,
     credentialVersion: input.credentialVersion,
+  });
+}
+
+export type BitbucketOAuthCredentialAadInput = {
+  credentialId: string;
+  integrationId: string;
+  owner: { type: 'user' | 'org'; id: string };
+  authorizedByUserId: string;
+  kind: 'access' | 'refresh';
+};
+
+export function buildBitbucketOAuthCredentialAad(input: BitbucketOAuthCredentialAadInput): string {
+  return JSON.stringify({
+    scheme: BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
+    version: BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_VERSION,
+    platform: BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
+    credentialId: input.credentialId,
+    integrationId: input.integrationId,
+    owner: input.owner,
+    authorizedByUserId: input.authorizedByUserId,
+    kind: input.kind,
   });
 }
 

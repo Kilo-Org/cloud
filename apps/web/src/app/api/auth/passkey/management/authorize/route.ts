@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import * as z from 'zod';
 
 import { captureException, captureMessage } from '@sentry/nextjs';
+import { passkeyManagementOperationSchema } from '@kilocode/app-shared/auth';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import {
   commitSignInCode,
@@ -32,7 +33,7 @@ import {
 const AUTHORIZE_PATH = '/api/auth/passkey/management/authorize';
 const MAX_AUTHORIZE_BODY_BYTES = 64 * 1024;
 
-const operationSchema = z.enum(['enroll', 'rename', 'remove']);
+const operationSchema = passkeyManagementOperationSchema;
 
 type CleanupOperation = 'discard_authorization' | 'release_sign_in_code';
 type CleanupReason =

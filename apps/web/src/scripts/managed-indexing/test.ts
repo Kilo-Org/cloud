@@ -9,18 +9,10 @@ import { z } from 'zod';
 import { streamIndexedChunks } from '../../lib/managed-index-chunking';
 import {
   CodebaseIndexingManifestResponseSchema,
+  CodebaseIndexingSearchResponseSchema,
   type ManifestResult,
+  type SearchResult,
 } from '../../lib/code-indexing/types';
-
-const SearchResultSchema = z.object({
-  filePath: z.string(),
-  startLine: z.number(),
-  endLine: z.number(),
-  score: z.number(),
-  gitBranch: z.string(),
-});
-
-type SearchResult = z.infer<typeof SearchResultSchema>;
 
 type UploadResult =
   | { success: true; chunksProcessed?: number; fileHash: string; probe: string | null }
@@ -408,7 +400,7 @@ async function performSearch(
     throw new Error(errorMessage);
   }
 
-  const parsed = z.array(SearchResultSchema).safeParse(await response.json());
+  const parsed = CodebaseIndexingSearchResponseSchema.safeParse(await response.json());
   if (!parsed.success) throw new Error('Search returned an unexpected body');
   return parsed.data;
 }

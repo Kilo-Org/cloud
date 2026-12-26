@@ -418,6 +418,114 @@ describe('sandbox alarm external obligations', () => {
     expect(h.storage.setAlarm).toHaveBeenCalledWith(freshDeadline.at);
   });
 
+  it('discards a prefetched provider deadline after the provider reference changes', async () => {
+    const h = alarmHarness();
+    const staleDeadline = {
+      at: Date.now() - 1_000,
+      reason: 'provider_lifetime_exhausted' as const,
+    };
+    const freshDeadline = {
+      at: Date.now() + 60_000,
+      reason: 'provider_lifetime_exhausted' as const,
+    };
+    const allocationDeadline = vi.fn(async (ref: string) => {
+      if (ref === 'provider-ref-1') {
+        h.state.providerRef = 'provider-ref-2';
+        return staleDeadline;
+      }
+      return freshDeadline;
+    });
+    h.adapter.allocationDeadline = allocationDeadline;
+
+    await runAlarm(h);
+    await Promise.all(h.pending);
+    expect(allocationDeadline).toHaveBeenCalledWith('provider-ref-1');
+    expect(allocationDeadline).toHaveBeenCalledWith('provider-ref-2');
+    expect(allocationDeadline.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(h.platform.dispatch).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'provider-failed' })
+    );
+    expect(h.storage.setAlarm).toHaveBeenCalledWith(freshDeadline.at);
+  });
+
+  it('discards a prefetched provider deadline when the allocation starts stopping', async () => {
+    const h = alarmHarness();
+    const stopAt = Date.now() + 60_000;
+    const allocationDeadline = vi.fn(async () => {
+      h.state.kind = 'stopping';
+      h.state.stopAt = stopAt;
+      return {
+        at: Date.now() - 1_000,
+        reason: 'provider_lifetime_exhausted' as const,
+      };
+    });
+    h.adapter.allocationDeadline = allocationDeadline;
+
+    await runAlarm(h);
+    await Promise.all(h.pending);
+    expect(allocationDeadline).toHaveBeenCalledTimes(1);
+    expect(h.platform.dispatch).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'provider-failed' })
+    );
+    expect(h.storage.setAlarm).toHaveBeenCalledTimes(1);
+    expect(h.storage.setAlarm).toHaveBeenCalledWith(stopAt);
+  });
+
+  it('reuses the prefetched provider deadline when re-arming after a due route renewal', async () => {
+    const h = alarmHarness();
+    const now = Date.now();
+    const renewalDueAt = now;
+    const renewedAt = now + 120_000;
+    const deadlineAt = now + 30_000;
+    h.owners.credentials.nextRenewalAt.mockReturnValueOnce(renewalDueAt).mockReturnValue(renewedAt);
+    const allocationDeadline = vi.fn(async () => {
+      expect(h.queueDepth).toBe(0);
+      return { at: deadlineAt, reason: 'provider_lifetime_exhausted' as const };
+    });
+    h.adapter.allocationDeadline = allocationDeadline;
+    const order: string[] = [];
+    h.owners.credentials.renewDue.mockImplementation(async () => {
+      order.push(`renew:${h.queueDepth}:${h.enqueueCalls}`);
+      expect(h.queueDepth).toBe(0);
+    });
+    h.storage.setAlarm.mockImplementation(async (at: number) => {
+      order.push(`arm:${h.queueDepth}:${h.enqueueCalls}:${at}`);
+    });
+
+    await runAlarm(h);
+    await Promise.all(h.pending);
+    expect(allocationDeadline).toHaveBeenCalledTimes(1);
+    expect(h.enqueueCalls).toBe(2);
+    expect(order).toEqual(['renew:0:1', `arm:1:2:${deadlineAt}`]);
+  });
+
+  it('fetches the current provider deadline when renewal changes the provider reference', async () => {
+    const h = alarmHarness();
+    const now = Date.now();
+    const renewalDueAt = now;
+    const renewedAt = now + 120_000;
+    const oldDeadlineAt = now + 60_000;
+    const newDeadlineAt = now + 90_000;
+    h.owners.credentials.nextRenewalAt.mockReturnValueOnce(renewalDueAt).mockReturnValue(renewedAt);
+    const allocationDeadline = vi.fn(async (ref: string) => ({
+      at: ref === 'provider-ref-1' ? oldDeadlineAt : newDeadlineAt,
+      reason: 'provider_lifetime_exhausted' as const,
+    }));
+    h.adapter.allocationDeadline = allocationDeadline;
+    h.owners.credentials.renewDue.mockImplementation(async () => {
+      h.state.providerRef = 'provider-ref-2';
+    });
+
+    await runAlarm(h);
+    await Promise.all(h.pending);
+    expect(allocationDeadline.mock.calls.map(([ref]) => ref)).toEqual([
+      'provider-ref-1',
+      'provider-ref-2',
+    ]);
+    expect(h.storage.setAlarm).toHaveBeenCalledTimes(1);
+    expect(h.storage.setAlarm).toHaveBeenCalledWith(newDeadlineAt);
+  });
+
   it('renews and re-arms after the first serialized pass throws with renewal deferred', async () => {
     const h = alarmHarness();
     const dueAt = Date.now();

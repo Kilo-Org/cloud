@@ -8,6 +8,7 @@ import {
   platform_oauth_credentials,
 } from '@kilocode/db/schema';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
+import { BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME as scheme } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const database = vi.hoisted(() => ({
@@ -113,7 +114,6 @@ import {
   buildLiveBitbucketOAuthParentCondition,
 } from './bitbucket-authorization-service.js';
 
-const scheme = 'bitbucket-oauth-credential-rsa-aes-256-gcm';
 const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
 const privateKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();

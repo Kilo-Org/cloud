@@ -12,6 +12,7 @@ import {
   EMAIL_CODE_EXPIRY_MINUTES,
   EMAIL_CODE_MAX_FAILED_ATTEMPTS,
   EMAIL_CODE_RESERVATION_MINUTES,
+  MAGIC_LINK_EXPIRY_MINUTES,
   MAGIC_LINK_TOKEN_PURPOSE,
   MAGIC_LINK_TOKEN_PURPOSES,
   type EmailCodePurpose,
@@ -156,7 +157,7 @@ export const MagicLinkTokenWithPlaintext = MagicLinkToken.extend({
 
 export async function createMagicLinkToken(
   email: string,
-  expiresInMinutes: number = 30
+  expiresInMinutes: number = MAGIC_LINK_EXPIRY_MINUTES
 ): Promise<MagicLinkTokenWithPlaintext> {
   // Don't issue a link when its sign-in callback cannot mint a browser session.
   await readNextAuthSecret();

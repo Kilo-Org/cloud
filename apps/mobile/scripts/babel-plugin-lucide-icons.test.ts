@@ -176,6 +176,48 @@ describe('babel-plugin-lucide-icons', () => {
     expect(defaultImport).not.toContain('lucide-react-native/icons/');
   });
 
+  it('rewrites named barrel re-exports to direct icon modules', () => {
+    const filename = sourceFile('components/kilo-pass/kilo-pass-icon.tsx');
+    const code = transform(readFileSync(filename, 'utf8'), filename);
+
+    expect(code).toMatch(
+      /export\s*\{\s*default\s+as\s+KiloPassIcon\s*\}\s*from\s*['"]lucide-react-native\/icons\/crown['"]/
+    );
+    expect(code).not.toContain('@/components/ui/icons');
+  });
+
+  it('rewrites mixed re-exports without leaving a runtime barrel dependency', () => {
+    const code = transform(
+      `export { Bot as BotIcon, NotAnIcon, type LucideIcon } from '@/components/ui/icons';`,
+      sourceFile('components/reexports.ts')
+    );
+
+    expect(code).toMatch(
+      /export\s*\{\s*default\s+as\s+BotIcon\s*\}\s*from\s*['"]lucide-react-native\/icons\/bot['"]/
+    );
+    expect(code).toMatch(/export\s*\{\s*NotAnIcon\s*\}\s*from\s*['"]@\/components\/ui\/icons['"]/);
+    expect(code).toMatch(
+      /export\s*type\s*\{[^}]*LucideIcon[^}]*\}\s*from\s*['"]@\/components\/ui\/icons['"]/
+    );
+    expect(code).not.toMatch(/Bot[^;]*from\s*['"]@\/components\/ui\/icons['"]/);
+  });
+
+  it('leaves type-only and wildcard re-exports untouched', () => {
+    const typeOnly = transform(
+      `export type { LucideIcon } from '@/components/ui/icons';`,
+      sourceFile('components/reexport-type.ts')
+    );
+    const wildcard = transform(
+      `export * from '@/components/ui/icons';`,
+      sourceFile('components/reexport-wildcard.ts')
+    );
+
+    expect(typeOnly).toContain('@/components/ui/icons');
+    expect(typeOnly).not.toContain('lucide-react-native/icons/');
+    expect(wildcard).toContain('@/components/ui/icons');
+    expect(wildcard).not.toContain('lucide-react-native/icons/');
+  });
+
   it('leaves imports outside the app source tree untouched', () => {
     const scriptFile = path.join(appDir, 'scripts/fixture.ts');
     const nodeModuleFile = path.join(appDir, 'node_modules/fixture/index.ts');

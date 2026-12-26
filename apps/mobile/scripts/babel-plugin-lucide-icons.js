@@ -72,6 +72,83 @@ module.exports = function babelPluginLucideIcons({ types: t }) {
         let icons;
 
         for (const statement of body) {
+          if (t.isExportNamedDeclaration(statement) && statement.source) {
+            const source = statement.source.value;
+            if (
+              statement.exportKind === 'type' ||
+              statement.specifiers.length === 0 ||
+              !isIconsBarrelSource(source, filename) ||
+              !statement.specifiers.every(specifier => t.isExportSpecifier(specifier))
+            ) {
+              nextBody.push(statement);
+              continue;
+            }
+
+            if (!icons) icons = loadIconMap();
+            const mapped = [];
+            const unmapped = [];
+            for (const specifier of statement.specifiers) {
+              const exportedName = t.isIdentifier(specifier.exported)
+                ? specifier.exported
+                : t.stringLiteral(specifier.exported.value);
+              if (specifier.exportKind === 'type') {
+                unmapped.push({ specifier, exportedName, typeOnly: true });
+                continue;
+              }
+              const importedName = t.isIdentifier(specifier.local) ? specifier.local.name : null;
+              const target = importedName ? icons.get(importedName) : undefined;
+              if (target) {
+                mapped.push({ exportedName, target });
+              } else {
+                unmapped.push({ specifier, exportedName, typeOnly: false });
+              }
+            }
+
+            if (mapped.length === 0) {
+              nextBody.push(statement);
+              continue;
+            }
+
+            changed = true;
+            mapped.forEach(({ exportedName, target }, index) => {
+              const declaration = t.exportNamedDeclaration(
+                null,
+                [t.exportSpecifier(t.identifier('default'), exportedName)],
+                t.stringLiteral(`lucide-react-native/icons/${target}`)
+              );
+              if (index === 0 && statement.leadingComments) {
+                declaration.leadingComments = statement.leadingComments;
+              }
+              nextBody.push(declaration);
+            });
+
+            const valueUnmapped = unmapped.filter(entry => !entry.typeOnly);
+            const typeUnmapped = unmapped.filter(entry => entry.typeOnly);
+            if (valueUnmapped.length > 0) {
+              nextBody.push(
+                t.exportNamedDeclaration(
+                  null,
+                  valueUnmapped.map(entry =>
+                    t.exportSpecifier(entry.specifier.local, entry.specifier.exported)
+                  ),
+                  t.stringLiteral(source)
+                )
+              );
+            }
+            if (typeUnmapped.length > 0) {
+              const declaration = t.exportNamedDeclaration(
+                null,
+                typeUnmapped.map(entry =>
+                  t.exportSpecifier(entry.specifier.local, entry.specifier.exported)
+                ),
+                t.stringLiteral(source)
+              );
+              declaration.exportKind = 'type';
+              nextBody.push(declaration);
+            }
+            continue;
+          }
+
           if (!t.isImportDeclaration(statement)) {
             nextBody.push(statement);
             continue;

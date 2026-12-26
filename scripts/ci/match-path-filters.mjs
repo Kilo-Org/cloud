@@ -45,11 +45,7 @@ const RELATED_WEB_ROOTS = [
 // extension is neutral (for example apps/web/src/scripts/mcp-catalog/skill-template.md).
 // A neutral file inside one of these roots alone selects the full web suite,
 // so pairing it with a web source file must not narrow to related tests.
-const WEB_BEHAVIOUR_ROOTS = [
-  'apps/web/src/',
-  'packages/web-shared/src/',
-  'apps/ai-gateway/src/',
-];
+const WEB_BEHAVIOUR_ROOTS = ['apps/web/src/', 'packages/web-shared/src/', 'apps/ai-gateway/src/'];
 
 const isNeutralOutsideWebBehaviour = file =>
   isNeutral(file) && !WEB_BEHAVIOUR_ROOTS.some(prefix => file.startsWith(prefix));

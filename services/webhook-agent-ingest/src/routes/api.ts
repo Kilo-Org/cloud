@@ -219,6 +219,19 @@ async function handleCreateTrigger(
 
   const parsedConfig = TriggerConfigInput.safeParse(body);
   if (!parsedConfig.success) {
+    if (parsedConfig.error.issues.some(issue => issue.message === skipIfRunningUnsupported)) {
+      const target =
+        body &&
+        typeof body === 'object' &&
+        'targetType' in body &&
+        typeof body.targetType === 'string'
+          ? body.targetType
+          : 'cloud_agent';
+      logger.warn(skipIfRunningUnsupported, {
+        event: 'webhook_trigger_skip_option_rejected',
+        target,
+      });
+    }
     return c.json(resError(formatTriggerConfigIssues(parsedConfig.error.issues)), 400);
   }
 

@@ -4,6 +4,7 @@ import { STS_ISSUERS, STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL } from '@kilocode/s
 import { serviceClaims, signToken, testSigner } from '@kilocode/sts-contracts/testing';
 
 import { api, TriggerConfigInput, TriggerConfigUpdateInput } from './api';
+import { logger } from '../util/logger';
 import type {
   CapturedRequest,
   CapturedRequestAdminSummary,
@@ -737,7 +738,7 @@ describe('trigger configuration validation parity', () => {
     expect(creator.updateConfig).not.toHaveBeenCalled();
   });
 
-  it('validates cron-only updates against the stored timezone', async () => {
+  it('reports an invalid stored timezone for cron-only updates', async () => {
     const { env, updateConfig } = createRouteHarness({
       ...existingConfig('cloud_agent', 'scheduled'),
       cronExpression: '*/5 * * * *',
@@ -749,9 +750,32 @@ describe('trigger configuration validation parity', () => {
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({
       success: false,
-      error: 'Schedule interval must be at least 1 minute',
+      error: 'Invalid timezone',
     });
     expect(updateConfig).not.toHaveBeenCalled();
+  });
+
+  it('logs rejected create skip-if-running options', async () => {
+    const { env, configure } = createRouteHarness(null);
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+
+    const response = await requestTrigger(env, 'POST', {
+      targetType: 'kiloclaw_chat',
+      kiloclawInstanceId: kiloclawId,
+      promptTemplate: 'Process {{body}}',
+      skipIfRunning: true,
+    });
+
+    expect(response.status).toBe(400);
+    expect(warn).toHaveBeenCalledWith(
+      'Skip if running is only available for triggers that start a new Cloud Agent run.',
+      {
+        event: 'webhook_trigger_skip_option_rejected',
+        target: 'kiloclaw_chat',
+      }
+    );
+    expect(configure).not.toHaveBeenCalled();
+    warn.mockRestore();
   });
 });
 

@@ -407,12 +407,19 @@ export function validateTriggerUpdateCrossFields(
     }
   }
   let cronTimezoneValid = true;
+  const effectiveTimezone = updates.cronTimezone ?? existingConfig.cronTimezone ?? 'UTC';
   if (updates.cronTimezone !== undefined && !isValidTimezone(updates.cronTimezone)) {
+    cronTimezoneValid = false;
+    issues.push({ path: ['cronTimezone'], message: 'Invalid timezone' });
+  } else if (
+    updates.cronTimezone === undefined &&
+    updates.cronExpression !== undefined &&
+    !isValidTimezone(effectiveTimezone)
+  ) {
     cronTimezoneValid = false;
     issues.push({ path: ['cronTimezone'], message: 'Invalid timezone' });
   }
   if (cronExpressionValid && cronTimezoneValid && updates.cronExpression !== undefined) {
-    const effectiveTimezone = updates.cronTimezone ?? existingConfig.cronTimezone ?? 'UTC';
     if (!enforcesMinimumInterval(updates.cronExpression, effectiveTimezone)) {
       issues.push({
         path: ['cronExpression'],

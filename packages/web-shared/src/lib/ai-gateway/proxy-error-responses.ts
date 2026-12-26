@@ -80,7 +80,8 @@ export function invalidTokenResponse() {
     {
       error: {
         code: INVALID_TOKEN_CODE,
-        message: 'Your authentication token is invalid. Please sign in again.',
+        message:
+          'Your authentication token is invalid. Please sign in again, or generate a new API key or CLI token if you are authenticating with one.',
       },
       error_type: ProxyErrorType.authentication_required,
     },

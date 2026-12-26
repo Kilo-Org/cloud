@@ -136,9 +136,14 @@ describe('resolveGatewayCaller', () => {
       if (caller.kind !== 'rejected') return;
       expect(caller.response.status).toBe(401);
       expect(caller.response.headers.get('WWW-Authenticate')).toBe('Bearer error="invalid_token"');
-      await expect(caller.response.json()).resolves.toMatchObject({
+      const body = await caller.response.json();
+      expect(body).toMatchObject({
         error: { code: INVALID_TOKEN_CODE },
+        error_type: 'authentication_required',
       });
+      expect(body.error.message).toContain('Please sign in again');
+      expect(body.error.message).toContain('API key');
+      expect(body.error.message).toContain('CLI token');
     }
   );
 

@@ -40,9 +40,7 @@ export function normalizeAttachmentExtension(name: string): AgentAttachmentExten
     return AGENT_ATTACHMENT_FALLBACK_EXTENSION;
   }
   const raw = name.slice(dot + 1).toLowerCase();
-  return AGENT_ATTACHMENT_EXTENSION_REGEX.test(raw)
-    ? (raw as AgentAttachmentExtension)
-    : AGENT_ATTACHMENT_FALLBACK_EXTENSION;
+  return AGENT_ATTACHMENT_EXTENSION_REGEX.test(raw) ? raw : AGENT_ATTACHMENT_FALLBACK_EXTENSION;
 }
 
 /**

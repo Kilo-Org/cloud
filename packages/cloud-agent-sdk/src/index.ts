@@ -11,8 +11,17 @@ export type {
   NativeSocket,
   NativeSocketConstructor,
 } from './native-sync';
-export { NATIVE_COMMANDS, isNativeCommand, nativeCommandOutcomeSchema } from './native-command';
-export type { NativeCommand, NativeCommandOutcome } from './native-command';
+export {
+  NATIVE_COMMANDS,
+  isNativeCommand,
+  nativeCommandOutcomeSchema,
+  nativeCreateSessionResultSchema,
+} from './native-command';
+export type {
+  NativeCommand,
+  NativeCommandOutcome,
+  NativeCreateSessionResult,
+} from './native-command';
 export { listNativeModels } from './native-sync-discovery';
 export type { NativeDiscoveredModel } from './native-sync-discovery';
 export { projectNativeSnapshot } from './native-sync-snapshot';

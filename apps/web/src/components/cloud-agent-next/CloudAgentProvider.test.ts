@@ -1,17 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { createRequire } from 'node:module';
 import { createSessionManager, createUserWebConnection } from '@kilocode/cloud-agent-sdk';
+import type * as CloudAgentSdkModule from '@kilocode/cloud-agent-sdk';
 import React, { act, createElement, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { CloudAgentProvider, useManager } from './CloudAgentProvider';
 
+const mockPrepareSessionMutate = jest.fn();
+type CloudAgentSdk = typeof CloudAgentSdkModule;
+
 jest.mock('@kilocode/cloud-agent-sdk', () => ({
+  ...(jest.requireActual('@kilocode/cloud-agent-sdk') as CloudAgentSdk),
   createSessionManager: jest.fn(),
   createUserWebConnection: jest.fn(),
   createBrowserLifecycleHooks: jest.fn(() => ({})),
 }));
 jest.mock('@/lib/trpc/utils', () => ({
-  useRawTRPCClient: () => ({}),
+  useRawTRPCClient: () => ({
+    cloudAgentNext: { prepareSession: { mutate: mockPrepareSessionMutate } },
+  }),
   useTRPC: () => ({
     cloudAgentNext: {
       reportChatStreamTicketFailure: { mutationOptions: () => ({}) },
@@ -147,5 +154,41 @@ describe('CloudAgentProvider lifecycle', () => {
     await act(async () => {});
     expect(destroy).toHaveBeenCalledTimes(1);
     expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('normalizes prepare initial payloads through the shared SDK helper', async () => {
+    mockPrepareSessionMutate.mockResolvedValueOnce({
+      cloudAgentSessionId: 'agent_test',
+      kiloSessionId: `ses_${'a'.repeat(26)}`,
+    });
+    mount();
+    const config = jest.mocked(createSessionManager).mock.calls[0]?.[0] as unknown as {
+      prepare: (input: unknown) => Promise<unknown>;
+    };
+
+    await config.prepare({
+      mode: 'architect',
+      initialPayload: {
+        type: 'command',
+        command: 'review',
+        arguments: 'src',
+        mode: 'architect',
+        model: { providerID: 'kilo', modelID: 'kilo-auto/efficient' },
+        variant: 'low',
+      },
+    });
+
+    expect(mockPrepareSessionMutate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        initialPayload: {
+          type: 'command',
+          command: 'review',
+          arguments: 'src',
+          mode: 'plan',
+          model: 'kilo-auto/efficient',
+          variant: 'low',
+        },
+      })
+    );
   });
 });

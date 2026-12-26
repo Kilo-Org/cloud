@@ -9,6 +9,7 @@ import { SPAWNED_NOT_FOUND_MAX_ATTEMPTS } from '@/lib/spawned-not-found-retry';
 import {
   type CloudAgentSessionId,
   type KiloSessionId,
+  type PrepareInput,
   type SessionInfo,
   type SessionManager,
   type SessionManagerConfig,
@@ -41,9 +42,6 @@ vi.mock('@kilocode/cloud-agent-sdk', async importOriginal => ({
 }));
 // The stream-ticket read mints its authorization from the grant, which a Node test has none of.
 vi.mock('@/lib/auth/uts-api', () => ({ kiloApiAccessToken: async () => 'test-token' }));
-vi.mock('@/components/agents/mobile-session-transport-payload', () => ({
-  normalizeTransportPayload: vi.fn((x: unknown) => x),
-}));
 vi.mock('@/components/agents/mobile-session-page-adapter', () => ({
   fetchMobileSessionSnapshotPage: vi.fn(),
   readMobileSessionSnapshotPage: vi.fn(),
@@ -560,6 +558,40 @@ describe('mobile workspace DO callbacks', () => {
     }
     return config;
   }
+
+  it('normalizes prepare initial payloads through the shared SDK helper', async () => {
+    const config = setup();
+    prepareSessionMutate.mockResolvedValueOnce({});
+
+    const input: PrepareInput = {
+      prompt: '',
+      mode: 'architect',
+      model: 'kilo-auto/efficient',
+      initialPayload: {
+        type: 'command',
+        command: 'review',
+        arguments: 'src',
+        mode: 'architect',
+        model: { providerID: 'kilo', modelID: 'kilo-auto/efficient' },
+        variant: 'low',
+      },
+    };
+    await config.prepare(input);
+
+    expect(prepareSessionMutate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        initialPayload: {
+          type: 'command',
+          command: 'review',
+          arguments: 'src',
+          mode: 'plan',
+          model: 'kilo-auto/efficient',
+          variant: 'low',
+        },
+      }),
+      expect.anything()
+    );
+  });
 
   it.each([undefined, organizationId])(
     'routes metadata and initial/older pages through DO APIs for scope %s',

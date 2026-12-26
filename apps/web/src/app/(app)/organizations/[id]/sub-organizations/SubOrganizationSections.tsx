@@ -31,6 +31,16 @@ import {
 } from '@/components/ui/table';
 import { formatMicrodollars } from '@/lib/admin-utils';
 import { formatLargeNumber } from '@/lib/utils';
+import {
+  parseSubOrganizationPeopleSearchParams,
+  SUB_ORGANIZATION_PEOPLE_ASSIGNMENT_OPTIONS,
+  SUB_ORGANIZATION_PEOPLE_FILTER_KEYS,
+  SUB_ORGANIZATION_PEOPLE_ROLE_OPTIONS,
+  SUB_ORGANIZATION_PEOPLE_SORT_OPTIONS,
+  SUB_ORGANIZATION_PEOPLE_STATUS_OPTIONS,
+  subOrganizationPeopleFilterLabel,
+  type SubOrganizationPeopleFilterKey,
+} from '@/lib/organizations/sub-organizations/people-filters';
 import { seatCountReadout } from '@kilocode/app-shared/organizations';
 import type { RootRouter } from '@/routers/root-router';
 import type { Granularity, PeriodOption } from '@/components/usage-analytics/types';
@@ -197,8 +207,15 @@ export function PeopleSection({ data }: { data: People }) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const filterKeys = ['search', 'subOrganization', 'role', 'status', 'assignment'] as const;
-  const hasFilters = filterKeys.some(key => searchParams.has(key));
+  const filters = parseSubOrganizationPeopleSearchParams(searchParams);
+  const activeFilters: Record<SubOrganizationPeopleFilterKey, string | undefined> = {
+    search: filters.search,
+    subOrganization: filters.subOrganizationId,
+    role: filters.role,
+    status: filters.status,
+    assignment: filters.assignment,
+  };
+  const hasFilters = SUB_ORGANIZATION_PEOPLE_FILTER_KEYS.some(key => Boolean(activeFilters[key]));
 
   function updateQuery(updates: Record<string, string | null>, preservePage = false) {
     const next = new URLSearchParams(searchParams);
@@ -217,7 +234,7 @@ export function PeopleSection({ data }: { data: People }) {
     updateQuery({ search: String(formData.get('search') ?? '').trim() || null });
   }
 
-  const sortValue = `${searchParams.get('sort') ?? 'identity'}:${searchParams.get('direction') ?? 'asc'}`;
+  const sortValue = `${filters.sortBy}:${filters.sortDirection}`;
   return (
     <div className="flex flex-col gap-6">
       <Card>
@@ -279,11 +296,11 @@ export function PeopleSection({ data }: { data: People }) {
               <div className="min-w-0 flex-1 space-y-1.5">
                 <Label htmlFor="people-search">Name or email</Label>
                 <Input
-                  key={searchParams.get('search') ?? ''}
+                  key={filters.search ?? ''}
                   id="people-search"
                   name="search"
                   type="search"
-                  defaultValue={searchParams.get('search') ?? ''}
+                  defaultValue={filters.search ?? ''}
                   placeholder="Search people"
                 />
               </div>
@@ -295,7 +312,7 @@ export function PeopleSection({ data }: { data: People }) {
               <div className="space-y-1.5">
                 <Label htmlFor="people-organization">Sub-organization</Label>
                 <Select
-                  value={searchParams.get('subOrganization') ?? 'all'}
+                  value={filters.subOrganizationId ?? 'all'}
                   onValueChange={value =>
                     updateQuery({ subOrganization: value === 'all' ? null : value })
                   }
@@ -316,7 +333,7 @@ export function PeopleSection({ data }: { data: People }) {
               <div className="space-y-1.5">
                 <Label htmlFor="people-role">Role</Label>
                 <Select
-                  value={searchParams.get('role') ?? 'all'}
+                  value={filters.role ?? 'all'}
                   onValueChange={value => updateQuery({ role: value === 'all' ? null : value })}
                 >
                   <SelectTrigger id="people-role" className="w-full">
@@ -324,17 +341,18 @@ export function PeopleSection({ data }: { data: People }) {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">All roles</SelectItem>
-                    <SelectItem value="owner">Owner</SelectItem>
-                    <SelectItem value="admin">Admin</SelectItem>
-                    <SelectItem value="billing_manager">Billing manager</SelectItem>
-                    <SelectItem value="member">Member</SelectItem>
+                    {SUB_ORGANIZATION_PEOPLE_ROLE_OPTIONS.map(option => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="people-status">Status</Label>
                 <Select
-                  value={searchParams.get('status') ?? 'all'}
+                  value={filters.status ?? 'all'}
                   onValueChange={value => updateQuery({ status: value === 'all' ? null : value })}
                 >
                   <SelectTrigger id="people-status" className="w-full">
@@ -342,15 +360,18 @@ export function PeopleSection({ data }: { data: People }) {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">All statuses</SelectItem>
-                    <SelectItem value="accepted">Accepted</SelectItem>
-                    <SelectItem value="pending">Pending invitation</SelectItem>
+                    {SUB_ORGANIZATION_PEOPLE_STATUS_OPTIONS.map(option => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="people-assignment">Assignment</Label>
                 <Select
-                  value={searchParams.get('assignment') ?? 'all'}
+                  value={filters.assignment ?? 'all'}
                   onValueChange={value =>
                     updateQuery({ assignment: value === 'all' ? null : value })
                   }
@@ -360,8 +381,11 @@ export function PeopleSection({ data }: { data: People }) {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">All people</SelectItem>
-                    <SelectItem value="assigned">Has sub-organization</SelectItem>
-                    <SelectItem value="unassigned">No sub-organization</SelectItem>
+                    {SUB_ORGANIZATION_PEOPLE_ASSIGNMENT_OPTIONS.map(option => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
@@ -378,19 +402,19 @@ export function PeopleSection({ data }: { data: People }) {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="identity:asc">Identity, A-Z</SelectItem>
-                    <SelectItem value="identity:desc">Identity, Z-A</SelectItem>
-                    <SelectItem value="parentRole:asc">Parent role</SelectItem>
-                    <SelectItem value="membershipCount:desc">Most memberships</SelectItem>
-                    <SelectItem value="membershipCount:asc">Fewest memberships</SelectItem>
+                    {SUB_ORGANIZATION_PEOPLE_SORT_OPTIONS.map(option => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
             </div>
             {hasFilters && (
               <div className="flex flex-wrap items-center gap-2" aria-label="Active filters">
-                {filterKeys.flatMap(key => {
-                  const value = searchParams.get(key);
+                {SUB_ORGANIZATION_PEOPLE_FILTER_KEYS.flatMap(key => {
+                  const value = activeFilters[key];
                   return value
                     ? [
                         <Button
@@ -401,7 +425,7 @@ export function PeopleSection({ data }: { data: People }) {
                         >
                           {key === 'subOrganization'
                             ? (data.children.find(child => child.id === value)?.name ?? value)
-                            : value.replaceAll('_', ' ')}
+                            : subOrganizationPeopleFilterLabel(key, value)}
                           <X />
                         </Button>,
                       ]
@@ -411,7 +435,11 @@ export function PeopleSection({ data }: { data: People }) {
                   variant="ghost"
                   size="sm"
                   onClick={() =>
-                    updateQuery(Object.fromEntries(filterKeys.map(key => [key, null])))
+                    updateQuery(
+                      Object.fromEntries(
+                        SUB_ORGANIZATION_PEOPLE_FILTER_KEYS.map(key => [key, null])
+                      )
+                    )
                   }
                 >
                   Clear filters

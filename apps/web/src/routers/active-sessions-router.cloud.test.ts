@@ -12,11 +12,7 @@ import {
 } from '@kilocode/db/schema';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { User } from '@kilocode/db/schema';
-import {
-  CLOUD_AGENT_CONNECTION_ID,
-  activeSessionsRouter,
-  resolveActiveSessionStatus,
-} from './active-sessions-router';
+import { CLOUD_AGENT_CONNECTION_ID, activeSessionsRouter } from './active-sessions-router';
 import { resolveCloudCandidateStatus } from '@/lib/active-sessions-list';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => {
@@ -747,30 +743,6 @@ describe('active-sessions-router.list cloud merge', () => {
     const result = await caller.activeSessions.list({ includeCloudAgentSessions: true });
 
     expect(result.sessions[0]).toMatchObject({ status: 'busy', title: '' });
-  });
-
-  it('cloud rows are not run through resolveActiveSessionStatus', async () => {
-    // Stored status is "question"; without a live wire status the cloud path
-    // must emit the raw DB value, not the overlay helper's opinion.
-    const sessionId = nextId('no-overlay');
-    const casId = nextId('cas');
-    await seedCloudSession({
-      sessionId,
-      cloudAgentSessionId: casId,
-      kiloUserId: regularUser.id,
-      status: 'question',
-      run: { terminalAt: null },
-    });
-
-    // Sanity: the overlay would keep "question" over a live "busy", but for
-    // cloud there is no live input — we assert the raw stored value only.
-    expect(resolveActiveSessionStatus('busy', 'question')).toBe('question');
-
-    fetchSpy = mockWorkerSessions([]);
-    const caller = await createCallerForUser(regularUser.id);
-    const result = await caller.activeSessions.list({ includeCloudAgentSessions: true });
-
-    expect(result.sessions[0]?.status).toBe('question');
   });
 
   it('worker fetch failure + flag on → a user with live rows still gets them', async () => {

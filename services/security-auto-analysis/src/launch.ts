@@ -2,10 +2,15 @@ import { type Env } from './secrets';
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import type { WorkerDb } from '@kilocode/db/client';
+import { SecurityFindingTriageSchema } from '@kilocode/db/schema-types';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
 import { readUnconfirmedSessionRegistration } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
-import { buildSecurityFindingAnalysisInput } from '@kilocode/worker-utils/security-remediation-policy';
+import { isFallbackTriage } from '@kilocode/worker-utils/security-auto-analysis-policy';
+import {
+  buildSecurityFindingAnalysisInput,
+  securityFindingAnalysisInputMatches,
+} from '@kilocode/worker-utils/security-remediation-policy';
 import {
   buildSecurityAnalysisCallbackUrl,
   SECURITY_ANALYSIS_CALLBACK_SCOPE,
@@ -250,8 +255,26 @@ export async function startSecurityAnalysis(
   const replayingManualTriage =
     params.manualCommandId !== undefined &&
     finding.analysis?.manualTriageCommandId === params.manualCommandId;
+  const analysis = finding.analysis;
+  const persistedTriage = SecurityFindingTriageSchema.safeParse(analysis?.triage);
+  const replayingScheduledTriage =
+    params.lifecycleClaim.source === 'scheduled' &&
+    finding.analysis_status === null &&
+    !finding.analysis_completed_at &&
+    analysis != null &&
+    analysis.sandboxAnalysis === undefined &&
+    analysis.manualTriageCommandId === undefined &&
+    analysis.triageModel === params.triageModel &&
+    persistedTriage.success &&
+    !isFallbackTriage(persistedTriage.data) &&
+    analysis.findingDataSnapshot !== undefined &&
+    securityFindingAnalysisInputMatches(analysis.findingDataSnapshot, finding);
   const existingTriage =
-    params.retrySandboxOnly || replayingManualTriage ? finding.analysis?.triage : undefined;
+    params.retrySandboxOnly || replayingManualTriage
+      ? finding.analysis?.triage
+      : replayingScheduledTriage && persistedTriage.success
+        ? persistedTriage.data
+        : undefined;
 
   let controlToken: string | undefined;
   let preparedAttempt: { cloudAgentSessionId: string; kiloSessionId: string } | null = null;

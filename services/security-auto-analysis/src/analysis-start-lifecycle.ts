@@ -645,7 +645,6 @@ function startFindingSet(outcome: AnalysisStartLifecycleOutcome): SQL {
       : sql`
           analysis_status = ${projectedStatus},
           analysis_error = NULL,
-          analysis_completed_at = NULL,
           updated_at = now()
         `;
   }

@@ -2,8 +2,7 @@ name: Infra Self-serve Create
 
 # Creates the merged requests of infra/self-serve/resources.auto.tfvars.json. A person starts it on
 # main. The plan job lists what the run creates, and a reviewer of the production-infra-apply
-# environment approves that list. It stays off until Google sign-in accepts that environment
-# (infra/README.md, "Switch on").
+# environment approves that list. To switch it off, see infra/README.md, "Switch on".
 on:
   workflow_dispatch:
 

@@ -15,4 +15,5 @@ export * from './coding-plan-inventory-kms';
 export * from './spend-alert-rules';
 export * from './low-balance-alert';
 export * from './organization-defaults';
+export * from './request-logs';
 export * from './support-access';

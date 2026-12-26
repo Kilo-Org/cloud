@@ -104,7 +104,9 @@ export const WEB_PRODUCTION_SECRET_ENROLLMENT = {
   WORKOS_API_KEY: 'required',
 } as const satisfies Record<string, 'required' | 'optional'>;
 
-export const WEB_PRODUCTION_SECRET_NAMES = Object.keys(WEB_PRODUCTION_SECRET_ENROLLMENT);
+export const WEB_PRODUCTION_SECRET_NAMES = Object.keys(
+  WEB_PRODUCTION_SECRET_ENROLLMENT
+) as (keyof typeof WEB_PRODUCTION_SECRET_ENROLLMENT)[];
 
 // A policy grants the admin-actions feed webhook before the manager publishes it. The feed treats
 // an empty value as "channel not configured", so this window is a silent no-op rather than a

@@ -188,13 +188,17 @@ function failureFrom(root, stage, result) {
   printFailure({ root, stage, failures });
 }
 
-function printReport({ root, state, counts, lines }) {
+function formatLine(line) {
+  const attrs = line.attributes.length ? ` [${line.attributes.join(', ')}]` : '';
+  return `${line.address}: ${line.actions.join(',')}${attrs}\n`;
+}
+
+function printReport({ root, state, counts, lines, undeclared }) {
   const countLine = CATEGORIES.map(category => `${category}=${counts[category] ?? 0}`).join(' ');
   process.stdout.write(`root: ${root}\nstate: ${state}\ncounts: ${countLine}\n`);
-  for (const line of lines) {
-    const attrs = line.attributes.length ? ` [${line.attributes.join(', ')}]` : '';
-    process.stdout.write(`${line.address}: ${line.actions.join(',')}${attrs}\n`);
-  }
+  for (const line of lines) process.stdout.write(formatLine(line));
+  process.stdout.write(`undeclared: ${undeclared.length}\n`);
+  for (const line of undeclared) process.stdout.write(formatLine(line));
 }
 
 const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -232,6 +236,7 @@ function summarizePlan(plan, keys) {
   }
   const counts = Object.fromEntries(CATEGORIES.map(category => [category, 0]));
   const lines = [];
+  const changedAddresses = new Set();
   for (const resource of plan.resource_changes ?? []) {
     const change = resource?.change;
     const labels = [];
@@ -254,10 +259,40 @@ function summarizePlan(plan, keys) {
       }
     }
     if (labels.length === 0) continue;
+    changedAddresses.add(resource.address);
     lines.push({
       address: sanitizeAddress(resource.address, keys),
       actions: labels,
       attributes: labels.includes('update') ? changedAttributeNames(change) : [],
+    });
+  }
+  if (plan.resource_drift != null) {
+    if (!Array.isArray(plan.resource_drift)) throw new Error('malformed plan');
+    for (const resource of plan.resource_drift) {
+      if (
+        !isObject(resource) ||
+        typeof resource.address !== 'string' ||
+        !isObject(resource.change) ||
+        !areKnownActions(resource.change.actions)
+      ) {
+        throw new Error('malformed plan');
+      }
+    }
+  }
+  const undeclared = [];
+  for (const resource of plan.resource_drift ?? []) {
+    if (changedAddresses.has(resource.address)) continue;
+    const { change } = resource;
+    const labels =
+      change.actions.includes('delete') && change.actions.includes('create')
+        ? ['replace']
+        : change.actions.filter(action => action !== 'no-op' && action !== 'read');
+    if (!labels.some(label => label === 'update' || label === 'delete' || label === 'replace'))
+      continue;
+    undeclared.push({
+      address: sanitizeAddress(resource.address, keys),
+      actions: labels,
+      attributes: changedAttributeNames(change),
     });
   }
   if (plan.output_changes != null && !isObject(plan.output_changes))
@@ -272,7 +307,7 @@ function summarizePlan(plan, keys) {
     for (const action of labels) if (Object.hasOwn(counts, action)) counts[action] += 1;
     lines.push({ address: `output.${name}`, actions: labels, attributes: [] });
   }
-  return { counts, lines };
+  return { counts, lines, undeclared };
 }
 
 function rejectTfLog(root) {

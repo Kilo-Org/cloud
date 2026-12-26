@@ -96,6 +96,64 @@ test('builder instance role only reads from the staging prefix', () => {
   ]);
 });
 
+test('CI bootstrap policies share one base AMI parameter, staging prefix, and builder Purpose tag', () => {
+  const ciStatements = Object.fromEntries(
+    resources.CiDeployRole.Properties.Policies[0].PolicyDocument.Statement.map(statement => [
+      statement.Sid,
+      statement,
+    ])
+  );
+
+  const baseAmiResource = ciStatements.ReadBaseAmiParameter.Resource['Fn::Sub'];
+  const baseAmiMatch =
+    /^arn:\$\{AWS::Partition\}:ssm:us-east-1::parameter(\/[A-Za-z0-9._/-]+)$/.exec(baseAmiResource);
+  assert.ok(baseAmiMatch, `malformed ReadBaseAmiParameter resource: ${baseAmiResource}`);
+  assert.match(baseAmiMatch[1], /^\/[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/);
+
+  const stagingPrefixPattern = /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/;
+  const stagingPrefixFromResource = (resource, label) => {
+    const match = /^\$\{StagingBucket\.Arn\}\/(.+)\/\*$/.exec(resource['Fn::Sub']);
+    assert.ok(match, `${label} must target the staging bucket prefix: ${resource['Fn::Sub']}`);
+    assert.match(match[1], stagingPrefixPattern, label);
+    return match[1];
+  };
+  const builderPolicy = resources.BuilderInstanceRole.Properties.Policies.find(
+    policy => policy.PolicyName === 'ReadStagedArtifact'
+  );
+  assert.ok(builderPolicy, 'BuilderInstanceRole must define ReadStagedArtifact');
+  assert.equal(builderPolicy.PolicyDocument.Statement.length, 1);
+  const builderStagingPrefix = stagingPrefixFromResource(
+    builderPolicy.PolicyDocument.Statement[0].Resource,
+    'BuilderInstanceRole ReadStagedArtifact'
+  );
+  const stageArtifactsPrefix = stagingPrefixFromResource(
+    ciStatements.StageArtifacts.Resource,
+    'CiDeployRole StageArtifacts'
+  );
+  assert.equal(stageArtifactsPrefix, builderStagingPrefix);
+  assert.equal(
+    ciStatements.ListStagedArtifacts.Condition.StringLike['s3:prefix'],
+    `${builderStagingPrefix}/*`
+  );
+
+  const builderPurpose =
+    ciStatements.LaunchBuilderInstanceAndVolume.Condition.StringEquals['aws:RequestTag/Purpose'];
+  assert.match(builderPurpose, /^[A-Za-z0-9._-]+$/);
+  assert.equal(
+    ciStatements.ManageTaggedBuilders.Condition.StringEquals['ec2:ResourceTag/Purpose'],
+    builderPurpose
+  );
+  for (const resource of [
+    'BakeVpc',
+    'BakePublicSubnet',
+    'BakeSecurityGroup',
+    'BuilderInstanceRole',
+  ]) {
+    const purposeTag = resources[resource].Properties.Tags.find(tag => tag.Key === 'Purpose');
+    assert.equal(purposeTag?.Value, builderPurpose, `${resource} Purpose tag`);
+  }
+});
+
 test('CI deploy role trust policy pins immutable Kilo-Org/cloud sub, environment, ref, and job_workflow_ref', () => {
   assert.equal(
     resources.GitHubOidcProvider.Properties.Url,

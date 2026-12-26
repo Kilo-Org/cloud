@@ -5,7 +5,7 @@ import {
   admitsSessionBoundDestination,
   resumeDeepLinkHref,
   setPendingDeepLink,
-  wasLaunchLinkHandled,
+  shouldStashPendingDeepLink,
 } from './deep-link-launch';
 import { isRemovedMobileDeepLink } from './deep-link-policy';
 import { parseGitHubReturnParams, setGitHubInstallReturnOutcome } from './github-install-return';
@@ -75,7 +75,7 @@ export function redirectSystemPath({
         // The cold-launch capture may have stashed this very launch URL
         // already; only a later arrival restashes, so consuming the slot once
         // is enough and the durable mirror is not rewritten for the same link.
-        if (!initial || wasLaunchLinkHandled() !== shellRoute) {
+        if (shouldStashPendingDeepLink(shellRoute, initial)) {
           setPendingDeepLink(shellRoute, 'universal-link');
         }
         return null;
@@ -130,7 +130,7 @@ export function redirectSystemPath({
       // URL: expo-router's cold path can land AFTER the gate effect consumed
       // the slot, and a restash would surface as a duplicate navigation on a
       // later, unrelated effect re-run (e.g. token refresh).
-      if (!wasLaunchLinkHandled()) {
+      if (shouldStashPendingDeepLink(stashHref, initial)) {
         setPendingDeepLink(stashHref, 'universal-link', { sessionBound });
       }
     } else {

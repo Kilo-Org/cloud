@@ -35,6 +35,7 @@ vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: 'ConfigureRow' }
 vi.mock('@/components/ui/segmented-control', () => ({ SegmentedControl: 'SegmentedControl' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/lib/hooks/use-theme-preference', () => ({
+  THEME_PREFERENCES: ['system', 'light', 'dark'],
   setThemePreference: vi.fn(),
   useThemePreference: () => ({ preference: 'system' }),
 }));

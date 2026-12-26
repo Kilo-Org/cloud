@@ -15,7 +15,7 @@ import {
 import { setLanguagePreferenceAsync } from '@/lib/hooks/use-language-preference';
 import { getLiveActivityEnabled } from '@/lib/hooks/use-live-activity-preference';
 import { setDefaultModelForContext } from '@/lib/hooks/use-persisted-agent-model';
-import { setThemePreference } from '@/lib/hooks/use-theme-preference';
+import { setThemePreference, THEME_PREFERENCES } from '@/lib/hooks/use-theme-preference';
 import { setTrustedHosts } from '@/lib/hooks/use-trusted-hosts';
 
 import { i18n } from '@/i18n';
@@ -51,6 +51,12 @@ describe('APP_SETTINGS', () => {
   it('resolves a setting by name and nothing for an unknown one', () => {
     expect(settingNamed('theme')?.kind).toBe('enum');
     expect(settingNamed('nope')).toBeUndefined();
+  });
+
+  it('offers the theme options from the canonical preference list in order', () => {
+    const theme = settingNamed('theme');
+    expect(theme?.kind === 'enum' ? theme.options : undefined).toEqual(['system', 'light', 'dark']);
+    expect(THEME_PREFERENCES).toEqual(['system', 'light', 'dark']);
   });
 });
 

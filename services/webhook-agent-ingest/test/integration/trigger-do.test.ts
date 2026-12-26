@@ -3080,4 +3080,62 @@ describe('enqueue pending recovery', () => {
     expect((await stub.getConfig())?.lastScheduledAt).toBe(next?.timestamp);
     expect((await stub.getConfig())?.lastScheduledAt).not.toBe(completedTimestamp);
   });
+
+  it('recovers a pending manual scheduled invocation without skipping the next alarm occurrence', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'scheduled-manual-pending';
+    const stub = await configuredTrigger(namespace, triggerId, {
+      activationMode: 'scheduled',
+      cronExpression: '* * * * *',
+    });
+
+    const sendSpy = vi.spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send').mockImplementation(async () => {});
+    let manualRequestId = '';
+    try {
+      const captured = await runInDurableObject(stub, async instance => {
+        const db = (instance as unknown as { db: { update: (...args: unknown[]) => unknown } }).db;
+        const updateSpy = vi.spyOn(db, 'update').mockImplementation(() => {
+          throw new Error('sqlite busy');
+        });
+        try {
+          return await instance.invokeScheduled();
+        } finally {
+          updateSpy.mockRestore();
+        }
+      });
+      expect(captured).toMatchObject({ success: true });
+      if (!captured.success) throw new Error('Expected manual invocation to succeed');
+      manualRequestId = captured.requestId;
+      expect(await readRow(stub, manualRequestId)).toMatchObject({
+        process_status: 'captured',
+        enqueue_pending: 1,
+        trigger_source: 'scheduled',
+      });
+      expect(sendSpy).toHaveBeenCalledTimes(1);
+
+      await runInDurableObject(stub, async instance => {
+        await instance.alarm();
+      });
+      expect(sendSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      sendSpy.mockRestore();
+    }
+
+    const rows = await runInDurableObject(stub, async (_instance, state) =>
+      drizzle(state.storage).select().from(requests).all()
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows.find(row => row.id === manualRequestId)).toMatchObject({
+      process_status: 'captured',
+      enqueue_pending: 0,
+    });
+    const alarmRow = rows.find(row => row.id !== manualRequestId);
+    expect(alarmRow).toMatchObject({
+      method: 'SCHEDULED',
+      trigger_source: 'scheduled',
+      process_status: 'captured',
+      enqueue_pending: 0,
+    });
+    expect((await stub.getConfig())?.lastScheduledAt).toBe(alarmRow?.timestamp);
+  });
 });

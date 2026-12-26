@@ -58,6 +58,9 @@ import { computeNextCronTime } from '../util/cron';
 export type { ProcessStatus, RequestUpdates } from '../db/types';
 
 const terminalRequestStatuses = ['success', 'failed'] as const;
+// Durable marker for manually invoked scheduled requests: an alarm must recover their pending
+// enqueue but must not mistake them for its own interrupted occurrence.
+const manualScheduledRequestKeyPrefix = 'manualScheduledRequest:';
 // Printable visible ASCII (0x21-0x7e), 1-256 chars; rejects blank, whitespace, and control chars.
 const IDEMPOTENCY_KEY_PATTERN = /^[\x21-\x7e]{1,256}$/;
 
@@ -1072,7 +1075,7 @@ export class TriggerDO extends DurableObject<Env> {
       return { success: false, error: 'INACTIVE' };
     }
 
-    return this.captureScheduledRequest(config, new Date().toISOString());
+    return this.captureScheduledRequest(config, new Date().toISOString(), 'manual');
   }
 
   async listRequests(limit: number = 50): Promise<{ requests: CapturedRequest[] }> {
@@ -1493,12 +1496,17 @@ export class TriggerDO extends DurableObject<Env> {
     if (orphanedEnqueues.length > 0) {
       // Only a scheduled row from the occurrence this alarm is handling proves an interrupted
       // retry. A row left pending after its alarm completed has a timestamp already recorded in
-      // `lastScheduledAt`, so the next occurrence must still be captured.
+      // `lastScheduledAt`, and a manually invoked scheduled row has its own durable marker, so
+      // either way the next occurrence must still be captured.
       const lastScheduledAt = config.lastScheduledAt;
+      const manualScheduledRequestIds = await this.getManualScheduledRequestIds(
+        orphanedEnqueues.map(row => row.id)
+      );
       recoveredScheduledRequestIds = orphanedEnqueues
         .filter(
           row =>
             row.triggerSource === 'scheduled' &&
+            !manualScheduledRequestIds.has(row.id) &&
             (lastScheduledAt == null || row.timestamp > lastScheduledAt)
         )
         .map(row => row.id);
@@ -1578,7 +1586,8 @@ export class TriggerDO extends DurableObject<Env> {
 
   private async captureScheduledRequest(
     config: TriggerConfig,
-    timestamp: string
+    timestamp: string,
+    invocation: 'alarm' | 'manual' = 'alarm'
   ): Promise<ScheduledInvocationResult> {
     const generation = this.generation;
     const orphanedEnqueues = this.getOrphanedPendingEnqueues();
@@ -1610,6 +1619,14 @@ export class TriggerDO extends DurableObject<Env> {
     }
 
     const requestId = crypto.randomUUID();
+    if (invocation === 'manual') {
+      // Persist this before inserting the row so an eviction after the insert cannot make the
+      // pending request look like an interrupted alarm occurrence.
+      await this.ctx.storage.put(`${manualScheduledRequestKeyPrefix}${requestId}`, true);
+      if (this.wasDeletedSince(generation)) {
+        return { success: false, error: 'NOT_FOUND' };
+      }
+    }
     this.db
       .insert(requestsTable)
       .values({
@@ -1657,6 +1674,9 @@ export class TriggerDO extends DurableObject<Env> {
     // alarm neither marks `last_scheduled_at` nor arms the next occurrence.
     if (this.wasDeletedSince(generation)) {
       return { success: false, error: 'NOT_FOUND' };
+    }
+    if (invocation === 'manual') {
+      await this.clearManualScheduledRequestMarkerIfResolved(requestId);
     }
     if (!enqueued) {
       return { success: false, error: 'QUEUE_FAILED' };
@@ -1811,7 +1831,42 @@ export class TriggerDO extends DurableObject<Env> {
       if (this.wasDeletedSince(generation)) {
         return;
       }
+      await this.clearManualScheduledRequestMarkerIfResolved(requestId);
     }
+  }
+
+  private async getManualScheduledRequestIds(rowIds: readonly string[]): Promise<Set<string>> {
+    const ids = await Promise.all(
+      rowIds.map(async id =>
+        (await this.ctx.storage.get<boolean>(`${manualScheduledRequestKeyPrefix}${id}`)) === true
+          ? id
+          : undefined
+      )
+    );
+    return new Set(ids.filter((id): id is string => id !== undefined));
+  }
+
+  /**
+   * Removes a manual-invocation marker once its row is no longer pending enqueue, so completed
+   * manual invocations do not accumulate storage entries.
+   */
+  private async clearManualScheduledRequestMarkerIfResolved(requestId: string): Promise<void> {
+    const key = `${manualScheduledRequestKeyPrefix}${requestId}`;
+    if ((await this.ctx.storage.get<boolean>(key)) !== true) {
+      return;
+    }
+    const row = this.db
+      .select({
+        processStatus: requestsTable.process_status,
+        enqueuePending: requestsTable.enqueue_pending,
+      })
+      .from(requestsTable)
+      .where(eq(requestsTable.id, requestId))
+      .get();
+    if (row && row.processStatus === 'captured' && row.enqueuePending === 1) {
+      return;
+    }
+    await this.ctx.storage.delete(key);
   }
 
   private assertSkipIfRunningTarget(target: WebhookTriggerTarget, skipIfRunning?: boolean): void {

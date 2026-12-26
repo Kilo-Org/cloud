@@ -165,7 +165,9 @@ describe('RequestLoggingOptInsContent expiry', () => {
     );
     expect(submit.disabled).toBe(true);
 
-    act(() => jest.advanceTimersByTime(10_000));
+    act(() => {
+      jest.advanceTimersByTime(10_000);
+    });
 
     expect(container.querySelector('[role="status"]')?.textContent).toContain(
       '9 of 10 active or scheduled opt-ins.'
@@ -174,7 +176,9 @@ describe('RequestLoggingOptInsContent expiry', () => {
   });
 
   it('blocks submission while the start date is not before the end date', () => {
-    act(() => jest.advanceTimersByTime(10_000));
+    act(() => {
+      jest.advanceTimersByTime(10_000);
+    });
     const targetId = container.querySelector<HTMLInputElement>('#target-id');
     const reason = container.querySelector<HTMLTextAreaElement>('#reason');
     const startsAt = container.querySelector<HTMLInputElement>('#starts-at');
@@ -212,7 +216,9 @@ describe('RequestLoggingOptInsContent expiry', () => {
   });
 
   it('requires a future end date within 30 days', () => {
-    act(() => jest.advanceTimersByTime(10_000));
+    act(() => {
+      jest.advanceTimersByTime(10_000);
+    });
     const targetId = container.querySelector<HTMLInputElement>('#target-id');
     const reason = container.querySelector<HTMLTextAreaElement>('#reason');
     const expiresAt = container.querySelector<HTMLInputElement>('#expires-at');

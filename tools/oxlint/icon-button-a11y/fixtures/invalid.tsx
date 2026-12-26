@@ -114,6 +114,4 @@ export const flagged = [
   <button>{1 && <Check />}</button>,
   // reported
   <button>{(<Check />) as ReactNode}</button>,
-  // reported
-  <button>{(<Check />) as ReactNode}</button>,
 ];

@@ -174,7 +174,9 @@ describe('local workspace composer settings', () => {
     expect(local.localSessions[0].composer).toBeNull();
     expect(composer.composer).toBeNull();
 
-    act(() => store.set(configAtom, { ...config, mode: 'ask' }));
+    act(() => {
+      store.set(configAtom, { ...config, mode: 'ask' });
+    });
     expect(store.get(manager.atoms.sessionConfig)?.mode).toBe('ask');
     expect(manager.setCloudAgentModelOverride).toHaveBeenCalledTimes(1);
   });

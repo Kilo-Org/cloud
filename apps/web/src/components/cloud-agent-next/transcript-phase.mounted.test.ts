@@ -701,9 +701,13 @@ describe('CloudChatPage route-aware transcript phase', () => {
     expect(skeleton()).toBeNull();
     expect(dom.container.querySelector('[data-conversation]')).not.toBeNull();
     expect(mockWorkspaceTabs?.currentChatLoadingLabel).toBeNull();
-    act(() => jest.advanceTimersByTime(999));
+    act(() => {
+      jest.advanceTimersByTime(999);
+    });
     expect(mockWorkspaceTabs?.currentChatLoadingLabel).toBeNull();
-    act(() => jest.advanceTimersByTime(1));
+    act(() => {
+      jest.advanceTimersByTime(1);
+    });
     expect(mockWorkspaceTabs?.currentChatLoadingLabel).toBe('Refreshing session…');
     expect(mockChatInput?.disabled).toBe(true);
     expect(mockPlanResumeAttempt).not.toHaveBeenCalled();
@@ -757,7 +761,9 @@ describe('CloudChatPage route-aware transcript phase', () => {
       scroller.dispatchEvent(new window.Event('scroll'));
     });
 
-    act(() => jest.advanceTimersByTime(1500));
+    act(() => {
+      jest.advanceTimersByTime(1500);
+    });
     mockAtomValues.fetchedSessionData = { kiloSessionId: 'ses_b', organizationId: null };
     mockAtomValues.isRefreshingCachedTranscript = false;
     mockAtomValues.staticMessages = [anchorMessage('msg_1'), anchorMessage('msg_2')];
@@ -765,7 +771,9 @@ describe('CloudChatPage route-aware transcript phase', () => {
     dom.resize();
     dom.flushFrame();
     dom.flushFrame();
-    act(() => jest.advanceTimersByTime(100));
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
 
     expect(scroller.scrollTop).toBe(400);
     expect(scrollButton()).not.toBeNull();
@@ -788,7 +796,9 @@ describe('CloudChatPage route-aware transcript phase', () => {
     scroller.scrollTop = 200;
 
     dom.flushFrame();
-    act(() => jest.advanceTimersByTime(100));
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
 
     expect(skeleton()).not.toBeNull();
     expect(scroller.scrollTop).toBe(200);
@@ -803,7 +813,9 @@ describe('CloudChatPage route-aware transcript phase', () => {
     dom.flushFrame();
     dom.flushFrame();
     dom.flushFrame();
-    act(() => jest.advanceTimersByTime(100));
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
     dom.flushFrame();
 
     mockAtomValues.dynamicMessages = [anchorMessage('msg_streamed')];
@@ -815,7 +827,9 @@ describe('CloudChatPage route-aware transcript phase', () => {
     });
     dom.flushFrame();
     dom.flushFrame();
-    act(() => jest.advanceTimersByTime(100));
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
 
     expect(scroller.scrollTop).toBe(400);
   });

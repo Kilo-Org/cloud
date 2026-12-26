@@ -1100,9 +1100,13 @@ describe.each([
     expect(mockCreateLocalSession).not.toHaveBeenCalled();
     expect(mockRouterPush).not.toHaveBeenCalled();
 
-    act(() => jest.advanceTimersByTime(4999));
+    act(() => {
+      jest.advanceTimersByTime(4999);
+    });
     expect(dom.container.querySelector('[role="alert"]')).not.toBeNull();
-    act(() => jest.advanceTimersByTime(1));
+    act(() => {
+      jest.advanceTimersByTime(1);
+    });
     expect(dom.container.querySelector('[role="alert"]')).toBeNull();
     expect(startButton.hasAttribute('aria-describedby')).toBe(false);
 
@@ -1112,11 +1116,17 @@ describe.each([
 
   it('restarts the dismissal timer on another blocked submission', () => {
     act(() => startButton.click());
-    act(() => jest.advanceTimersByTime(4000));
+    act(() => {
+      jest.advanceTimersByTime(4000);
+    });
     act(() => startButton.click());
-    act(() => jest.advanceTimersByTime(1000));
+    act(() => {
+      jest.advanceTimersByTime(1000);
+    });
     expect(dom.container.querySelector('[role="alert"]')?.textContent).toBe(message);
-    act(() => jest.advanceTimersByTime(4000));
+    act(() => {
+      jest.advanceTimersByTime(4000);
+    });
     expect(dom.container.querySelector('[role="alert"]')).toBeNull();
   });
 

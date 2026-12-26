@@ -126,7 +126,9 @@ describe('InviteMemberDialog with required SSO', () => {
     );
     expect(emailInput?.getAttribute('aria-invalid')).toBe('false');
     expect(inviteButton?.disabled).toBe(false);
-    act(() => inviteButton?.click());
+    act(() => {
+      inviteButton?.click();
+    });
     expect(mutate).toHaveBeenCalledWith(
       { organizationId: 'org-1', email: 'person@example.com', role: 'member' },
       expect.any(Object)
@@ -146,7 +148,9 @@ describe('InviteMemberDialog with required SSO', () => {
       button.textContent?.includes('Send Invitation')
     );
     expect(inviteButton?.disabled).toBe(true);
-    act(() => inviteButton?.click());
+    act(() => {
+      inviteButton?.click();
+    });
     expect(mutate).not.toHaveBeenCalled();
   });
 
@@ -163,7 +167,9 @@ describe('InviteMemberDialog with required SSO', () => {
         button.textContent?.includes('Send Invitation')
       );
       expect(inviteButton?.disabled).toBe(true);
-      act(() => inviteButton?.click());
+      act(() => {
+        inviteButton?.click();
+      });
       expect(mutate).not.toHaveBeenCalled();
     } finally {
       seatUsage = { usedSeats: 0, totalSeats: 1 };

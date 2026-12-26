@@ -100,6 +100,7 @@ function InteractiveQuestionContent({
             <div className="flex items-center gap-2">
               <button
                 type="button"
+                aria-label="Select custom answer"
                 onClick={e => {
                   e.stopPropagation();
                   onToggleCustom();

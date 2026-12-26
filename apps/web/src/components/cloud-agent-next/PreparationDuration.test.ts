@@ -54,10 +54,14 @@ describe('PreparationDuration', () => {
     render();
     expect(container.textContent).toBe('12s');
 
-    act(() => jest.advanceTimersByTime(1000));
+    act(() => {
+      jest.advanceTimersByTime(1000);
+    });
     expect(container.textContent).toBe('13s');
 
-    act(() => jest.advanceTimersByTime(60_000));
+    act(() => {
+      jest.advanceTimersByTime(60_000);
+    });
     expect(container.textContent).toBe('1m 13s');
   });
 
@@ -67,7 +71,9 @@ describe('PreparationDuration', () => {
     expect(container.textContent).toBe('13s');
     expect(jest.getTimerCount()).toBe(0);
 
-    act(() => jest.advanceTimersByTime(10_000));
+    act(() => {
+      jest.advanceTimersByTime(10_000);
+    });
     expect(container.textContent).toBe('13s');
   });
 
@@ -75,7 +81,9 @@ describe('PreparationDuration', () => {
     render();
     act(() => root.render(null));
     expect(jest.getTimerCount()).toBe(0);
-    act(() => jest.advanceTimersByTime(10_000));
+    act(() => {
+      jest.advanceTimersByTime(10_000);
+    });
 
     render();
     expect(container.textContent).toBe('22s');

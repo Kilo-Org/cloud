@@ -71,7 +71,7 @@ test('reports icon-only buttons without a non-empty accessible name', async () =
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 33);
+  assert.equal(expected.length, 32);
   assert.equal(exitCode, 1);
 });
 

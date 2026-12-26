@@ -347,7 +347,9 @@ describe('ChildSessionSection live subscription', () => {
     );
     expect(getMessages).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain('2 tool calls');
-    act(() => store.set(status, { type: 'idle' }));
+    act(() => {
+      store.set(status, { type: 'idle' });
+    });
     expect(getMessages).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain('Completed');
     expect(container.textContent).toContain('2 tool calls');
@@ -416,7 +418,9 @@ describe('ChildSessionSection live subscription', () => {
       ...child,
       info: { ...child.info, time: { created: 3, completed: 4 } },
     };
-    act(() => store.set(source, [finished]));
+    act(() => {
+      store.set(source, [finished]);
+    });
     expect(container.textContent).toContain('Completed');
     expect(container.querySelector('button')?.hasAttribute('aria-busy')).toBe(false);
   });
@@ -447,9 +451,13 @@ describe('ChildSessionSection live subscription', () => {
       )
     );
     expect(container.textContent).not.toContain('Completed');
-    act(() => store.set(status, { type: 'idle' }));
+    act(() => {
+      store.set(status, { type: 'idle' });
+    });
     expect(container.textContent).toContain('Completed');
-    act(() => store.set(status, { type: 'busy' }));
+    act(() => {
+      store.set(status, { type: 'busy' });
+    });
     expect(container.textContent).not.toContain('Completed');
     expect(container.querySelector('button')?.getAttribute('aria-busy')).toBe('true');
   });
@@ -602,10 +610,14 @@ describe('ChildSessionSection live subscription', () => {
       expect(onOpenChildSession).toHaveBeenCalledWith(
         expect.objectContaining({ sessionId: childSessionId })
       );
-      act(() => store.set(hydration, { status: 'loading' }));
+      act(() => {
+        store.set(hydration, { status: 'loading' });
+      });
       expect(container.textContent).toContain('Working');
       expect(button.getAttribute('aria-busy')).toBe('true');
-      act(() => store.set(messages, [childMessageWithTools(1)]));
+      act(() => {
+        store.set(messages, [childMessageWithTools(1)]);
+      });
       expect(container.textContent).toContain('Completed');
       expect(container.textContent).not.toContain('Status unavailable');
       expect(button.hasAttribute('aria-busy')).toBe(false);
@@ -682,7 +694,7 @@ describe('ChildSessionSection live subscription', () => {
     if (!button) throw new Error('Missing child expansion control');
     click(button);
     expect(container.textContent).toContain('Grandchild initial');
-    act(() =>
+    act(() => {
       store.set(sourceAtom, {
         getter: (id: string) =>
           id === grandchildId
@@ -701,8 +713,8 @@ describe('ChildSessionSection live subscription', () => {
                 },
               ]
             : initialGetter(id),
-      })
-    );
+      });
+    });
     expect(container.textContent).toContain('Grandchild updated');
     expect(container.textContent).not.toContain('Grandchild initial');
   });
@@ -999,9 +1011,13 @@ describe('ChildSessionDrawer header', () => {
     drawerStore.set(drawerSource, [childMessageWithTools(1)]);
     renderDrawer({ sessionId: childSessionId, description: 'Child snapshot' });
     readDrawerMessages.mockClear();
-    act(() => drawerStore.set(manager.atoms.isStreaming, true));
+    act(() => {
+      drawerStore.set(manager.atoms.isStreaming, true);
+    });
     expect(readDrawerMessages).not.toHaveBeenCalled();
-    act(() => drawerStore.set(drawerSource, [childMessageWithTools(2)]));
+    act(() => {
+      drawerStore.set(drawerSource, [childMessageWithTools(2)]);
+    });
     expect(readDrawerMessages).toHaveBeenCalledTimes(1);
     expect(container.querySelectorAll('[data-message-id="child-1"]')).toHaveLength(1);
   });
@@ -1015,7 +1031,9 @@ describe('ChildSessionDrawer header', () => {
       clientHeight: { value: 100 },
       scrollHeight: { value: 1000 },
     });
-    act(() => drawerStore.set(drawerSource, [childMessageWithTools(2)]));
+    act(() => {
+      drawerStore.set(drawerSource, [childMessageWithTools(2)]);
+    });
     expect(scroller.scrollTop).toBe(1000);
     const propsKey = Object.keys(scroller).find(key => key.startsWith('__reactProps$'));
     if (!propsKey) throw new Error('Child drawer scroll handler missing');
@@ -1042,7 +1060,9 @@ describe('ChildSessionDrawer header', () => {
       scrollTop: { configurable: true, value: 0, writable: true },
       hidden: { configurable: true, value: true },
     });
-    act(() => drawerStore.set(drawerSource, [childMessageWithTools(2)]));
+    act(() => {
+      drawerStore.set(drawerSource, [childMessageWithTools(2)]);
+    });
     expect(scroller.scrollTop).toBe(0);
   });
 
@@ -1180,7 +1200,9 @@ describe('ChildSessionDrawer header', () => {
           : part
       ),
     };
-    act(() => drawerStore.set(drawerSource, [completed, finished]));
+    act(() => {
+      drawerStore.set(drawerSource, [completed, finished]);
+    });
     expect(container.querySelector('[data-message-id="running-child"] .invisible')).toBeNull();
     expect(container.querySelector('[data-message-id="running-child"]')?.textContent).not.toContain(
       'Thinking'

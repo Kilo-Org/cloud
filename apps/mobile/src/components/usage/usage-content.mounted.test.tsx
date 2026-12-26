@@ -356,6 +356,7 @@ describe('UsageContent detailed breakdown entry', () => {
 
 describe('UsageContent view switcher', () => {
   it('mounts compute charges only after its tab is chosen', async () => {
+    usage.calls = [];
     const { renderer, unmount } = await renderWithProviders(
       createElement(UsageContent, { scope: { kind: 'personal' } })
     );
@@ -363,6 +364,7 @@ describe('UsageContent view switcher', () => {
     expect(
       renderer.root.findAll(node => Object.is(node.type, 'ComputeChargesSection'))
     ).toHaveLength(0);
+    expect(usage.calls.at(-1)?.[4]).toBe(true);
 
     const viewTabs = renderer.root.find(
       node =>
@@ -378,6 +380,23 @@ describe('UsageContent view switcher', () => {
     expect(
       renderer.root.findAll(node => Object.is(node.type, 'ComputeChargesSection'))
     ).toHaveLength(1);
+    expect(usage.calls.at(-1)?.[4]).toBe(false);
+
+    const rangePicker = renderer.root.find(
+      node =>
+        Object.is(node.type, 'SegmentedControl') &&
+        node.props.accessibilityLabel === i18n.t('usage.rangePicker')
+    );
+    act(() => {
+      (rangePicker.props.onChange as (value: string) => void)('30d');
+    });
+    expect(usage.calls.at(-1)?.[1]).toBe('30d');
+    expect(usage.calls.at(-1)?.[4]).toBe(false);
+
+    act(() => {
+      (viewTabs.props.onChange as (value: string) => void)('usage');
+    });
+    expect(usage.calls.at(-1)?.[4]).toBe(true);
     unmount();
   });
 });

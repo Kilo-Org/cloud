@@ -35,7 +35,10 @@ export function useTriggerRepositories(organizationId: string | undefined, enabl
   return {
     repositories,
     isLoading: enabled && query.isPending,
-    isError: query.isError,
+    // React Query keeps `isError` true when a background refetch fails over
+    // cached rows; the picker must only report a failure when it has no list
+    // to show, so cached choices stay selectable, especially while offline.
+    isError: enabled && query.data === undefined && query.isError,
     // The active query's error, so the picker can name the cause (an access
     // denial is not a server fault) instead of reporting every failure the same
     // way.
@@ -51,23 +54,29 @@ export function useTriggerRepositories(organizationId: string | undefined, enabl
  * list is the repository's own: an environment of another repository fails the
  * server's ownership-and-repository check.
  */
-export function useTriggerEnvironments(organizationId: string | undefined, repository: string) {
+export function useTriggerEnvironments(
+  organizationId: string | undefined,
+  repository: string,
+  enabled = true
+) {
   const trpc = useTRPC();
-  const enabled = repository.length > 0;
+  const queryEnabled = enabled && repository.length > 0;
   const query = useQuery(
     trpc.cloudEnvironments.list.queryOptions(
       {
         repository: { platform: 'github', fullName: repository },
         ...(organizationId === undefined ? {} : { organizationId }),
       },
-      { enabled }
+      { enabled: queryEnabled }
     )
   );
-  const environments: EnvironmentSummaryRow[] = enabled ? (query.data ?? []) : [];
+  const environments: EnvironmentSummaryRow[] = queryEnabled ? (query.data ?? []) : [];
   return {
     environments,
-    isLoading: enabled && query.isPending,
-    isError: query.isError,
+    isLoading: queryEnabled && query.isPending,
+    // A failed background refetch over cached environments must not replace
+    // the loaded list in the picker.
+    isError: queryEnabled && query.data === undefined && query.isError,
     refetch: () => {
       void query.refetch();
     },
@@ -91,7 +100,9 @@ export function useTriggerProfiles(organizationId: string | undefined, enabled: 
   return {
     profiles,
     isLoading: enabled && query.isPending,
-    isError: query.isError,
+    // A failed background refetch over cached profiles must not replace the
+    // loaded list in the picker.
+    isError: enabled && query.data === undefined && query.isError,
     refetch: () => {
       void query.refetch();
     },

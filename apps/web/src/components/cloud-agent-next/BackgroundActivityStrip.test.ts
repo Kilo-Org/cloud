@@ -108,7 +108,9 @@ describe('BackgroundActivityStrip shell rows', () => {
         })
       );
     });
-    act(() => jest.advanceTimersByTime(150));
+    act(() => {
+      jest.advanceTimersByTime(150);
+    });
     const section = container.querySelector('section[aria-label="Shells"]');
     if (!section) throw new Error('Shells section missing');
     return section;
@@ -177,7 +179,9 @@ describe('BackgroundActivityStrip shell rows', () => {
         })
       );
     });
-    act(() => jest.advanceTimersByTime(150));
+    act(() => {
+      jest.advanceTimersByTime(150);
+    });
     expect(select).toHaveBeenCalledTimes(1);
 
     act(() => {

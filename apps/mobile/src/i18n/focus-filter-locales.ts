@@ -1,3 +1,7 @@
+import { type ResourceKey } from 'i18next';
+import { z } from 'zod';
+
+import { CATALOG_LOADERS } from './catalogs.ts';
 import { SUPPORTED_LANGUAGES, type SupportedLanguage } from './languages.ts';
 
 /**
@@ -18,8 +22,37 @@ export const FOCUS_FILTER_STRINGS = {
 
 type FocusFilterStringName = keyof typeof FOCUS_FILTER_STRINGS;
 
+/**
+ * The strings supplied by the prebuild copy. `agentProgress` is derived from
+ * each language's runtime catalog instead, because that value is also the
+ * Android notification channel name.
+ */
+type FocusFilterCopyStringName = Exclude<FocusFilterStringName, 'agentProgress'>;
+
+const COPY_STRING_NAMES: FocusFilterCopyStringName[] = ['title', 'description'];
+
 /** Prebuild-time copy, one entry per language tag. */
-export type FocusFilterCopy = Record<string, Partial<Record<FocusFilterStringName, string>>>;
+export type FocusFilterCopy = Record<string, Partial<Record<FocusFilterCopyStringName, string>>>;
+
+type CatalogLoaders = Record<SupportedLanguage, () => ResourceKey>;
+
+const catalogChannelLabelSchema = z.object({
+  notifications: z.object({
+    channel: z.object({
+      agentProgress: z.string().refine(value => value.trim().length > 0),
+    }),
+  }),
+});
+
+function readCatalogAgentProgress(loaders: CatalogLoaders, tag: SupportedLanguage): string {
+  const parsed = catalogChannelLabelSchema.safeParse(loaders[tag]());
+  if (!parsed.success) {
+    throw new Error(
+      `Missing or empty locale catalog notifications.channel.agentProgress for ${tag}`
+    );
+  }
+  return parsed.data.notifications.channel.agentProgress;
+}
 
 /** One language's `Localizable.strings` entries: English literal → translation. */
 type FocusFilterStrings = Record<string, string>;
@@ -45,7 +78,10 @@ function readString(
  * a prebuild fails loudly instead of shipping an English Focus filter on a
  * localized device.
  */
-function stringsByLanguage(copy: FocusFilterCopy): Record<SupportedLanguage, FocusFilterStrings> {
+function stringsByLanguage(
+  copy: FocusFilterCopy,
+  loaders: CatalogLoaders
+): Record<SupportedLanguage, FocusFilterStrings> {
   const entries: [SupportedLanguage, FocusFilterStrings][] = [];
   for (const tag of SUPPORTED_LANGUAGES) {
     const entry = copy[tag];
@@ -53,9 +89,10 @@ function stringsByLanguage(copy: FocusFilterCopy): Record<SupportedLanguage, Foc
       throw new Error(`Missing Focus-filter copy for language: ${tag}`);
     }
     const strings: FocusFilterStrings = {};
-    for (const name of Object.keys(FOCUS_FILTER_STRINGS) as FocusFilterStringName[]) {
+    for (const name of COPY_STRING_NAMES) {
       strings[FOCUS_FILTER_STRINGS[name]] = readString(entry, tag, name);
     }
+    strings[FOCUS_FILTER_STRINGS.agentProgress] = readCatalogAgentProgress(loaders, tag);
     entries.push([tag, strings]);
   }
   return Object.fromEntries(entries) as Record<SupportedLanguage, FocusFilterStrings>;
@@ -87,8 +124,11 @@ function renderFocusFilterStrings(strings: FocusFilterStrings): string {
  * it to the app target's one catalog file so the Focus filter's literals resolve
  * from the app bundle.
  */
-export function buildFocusFilterStringsFiles(copy: FocusFilterCopy): FocusFilterStringsFiles {
-  const strings = stringsByLanguage(copy);
+export function buildFocusFilterStringsFiles(
+  copy: FocusFilterCopy,
+  loaders: CatalogLoaders = CATALOG_LOADERS
+): FocusFilterStringsFiles {
+  const strings = stringsByLanguage(copy, loaders);
   const files: [SupportedLanguage, string][] = SUPPORTED_LANGUAGES.map(tag => [
     tag,
     renderFocusFilterStrings(strings[tag]),

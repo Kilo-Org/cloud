@@ -17,6 +17,7 @@ import { needsPartTextRepair } from './part-text';
 import { sessionLiveSummarySchema } from './session-live-summary';
 import { cloudAgentSandboxIdSchema } from './sandbox-id';
 import { tokenUsageSchema } from './token-usage';
+import { agentPermissionActionSchema } from './agent-permissions';
 
 export { cloudAgentSessionIdSchema, cloudAgentWorktreeIdSchema, type CloudAgentWorktreeId };
 
@@ -626,7 +627,7 @@ export const kiloSdkSessionInfoSchema = z.object({
       z.object({
         permission: z.string(),
         pattern: z.string(),
-        action: z.enum(['allow', 'deny', 'ask']),
+        action: agentPermissionActionSchema,
       })
     )
     .optional(),

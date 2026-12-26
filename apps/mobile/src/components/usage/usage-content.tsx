@@ -157,7 +157,7 @@ export function UsageContent({
     scopeChanged || scope.kind !== 'organization' || !scope.orgWide
       ? clearUsageUserFilters(filters)
       : filters;
-  const usage = useUsageAnalytics(scope, range, metric, activeFilters);
+  const usage = useUsageAnalytics(scope, range, metric, activeFilters, view === 'usage');
   const hasFilters = hasActiveUsageFilters(activeFilters);
   const clearAllFilters = () => {
     setFilters(clearUsageFilters());

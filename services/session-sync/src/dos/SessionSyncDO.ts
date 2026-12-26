@@ -517,6 +517,14 @@ export class SessionSyncDO extends DurableObject<Env> {
           )
         : null;
       if (prior && !prior.ok) return prior;
+      if (bindsSource) {
+        // Publish the binding refresh as soon as the source change commits, so a later tenant
+        // failure cannot leave the creator index with the stale pre-bind activity.
+        const meta = session.load(this.db);
+        if (meta && meta.deleted_at === null) {
+          await this.throttleActivitySummary(meta, session.readStatus(this.db));
+        }
+      }
       if (!existing) {
         const pending = { tenant: principal.tenant, sessionID, creatorID: principal.userID };
         await this.ctx.storage.put('pendingRegistration', pending);
@@ -556,12 +564,6 @@ export class SessionSyncDO extends DurableObject<Env> {
             bytes,
           })
         );
-        if (bindsSource) {
-          const meta = session.load(this.db);
-          if (meta && meta.deleted_at === null) {
-            await this.throttleActivitySummary(meta, session.readStatus(this.db));
-          }
-        }
         if (!admitted.ok) return admitted;
         session.update(this.db, { tenant_lease: bytes });
         await this.clearLeaseReconcile();

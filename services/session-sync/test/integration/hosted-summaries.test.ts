@@ -727,7 +727,9 @@ describe('summary delivery guarantees', () => {
 
       const producer = { allocationID: ALLOCATION, producerEpoch: 1 };
       // The source binding above published an activity summary, so advance past its window.
-      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + SUMMARY_ACTIVITY_MS);
+      const firstAt = Date.now() + SUMMARY_ACTIVITY_MS;
+      const secondAt = firstAt + 5_000;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(firstAt);
       try {
         // The first activity publish waits on the tenant RPC.
         const firstPublish = instance.applyBatch(
@@ -742,6 +744,7 @@ describe('summary delivery guarantees', () => {
         );
         await started;
         // A newer activity lands inside the coalescing window and only records a due time.
+        clock.mockReturnValue(secondAt);
         const second = await instance.applyBatch(
           {
             principal,
@@ -1079,8 +1082,12 @@ describe('summary publication on session mutations', () => {
     );
   }
 
-  async function captureSummaryWrites(stub: ReturnType<typeof getSessionSyncDOStub>) {
+  async function captureSummaryWrites(
+    stub: ReturnType<typeof getSessionSyncDOStub>,
+    options: { failTracking?: number } = {}
+  ) {
     const writes: unknown[] = [];
+    let failTracking = options.failTracking ?? 0;
     await runInDurableObject(stub, instance => {
       const exposed = instance as unknown as { env: Env };
       const namespace = exposed.env.SESSION_SYNC_TENANT_DO;
@@ -1091,7 +1098,16 @@ describe('summary publication on session mutations', () => {
           get: (id: DurableObjectId) => ({
             reserve: (input: unknown) => namespace.get(id).reserve(input),
             release: (input: unknown) => namespace.get(id).release(input),
-            trackCreatedSession: (input: unknown) => namespace.get(id).trackCreatedSession(input),
+            trackCreatedSession: (input: unknown) => {
+              if (failTracking > 0) {
+                failTracking--;
+                return Promise.resolve({
+                  ok: false as const,
+                  error: { code: 'tenant_unavailable', message: 'Synthetic tracking failure' },
+                });
+              }
+              return namespace.get(id).trackCreatedSession(input);
+            },
             forgetCreatedSession: (input: unknown) => namespace.get(id).forgetCreatedSession(input),
             upsertSessionSummary: (input: unknown) => {
               writes.push(input);
@@ -1144,7 +1160,7 @@ describe('summary publication on session mutations', () => {
     expect(writes).toHaveLength(1);
 
     const replay = await runInDurableObject(stub, async instance => {
-      const clock = vi.spyOn(Date, 'now').mockReturnValue(at + 1_000);
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(at + SUMMARY_ACTIVITY_MS + 1_000);
       try {
         return await instance.advanceProducerLease({
           sessionID: fixture.sessionID,
@@ -1159,6 +1175,9 @@ describe('summary publication on session mutations', () => {
       value: { producerEpoch: 2, allocationID: 'alloc-next' },
     });
     expect(writes).toHaveLength(1);
+    expect(
+      await runInDurableObject(stub, (_instance, state) => state.storage.get('summaryDueAt'))
+    ).toBeUndefined();
   });
 
   it('coalesces lease advance activity and delivers the final state through the alarm', async () => {
@@ -1252,7 +1271,7 @@ describe('summary publication on session mutations', () => {
     expect(writes).toHaveLength(1);
 
     const replay = await runInDurableObject(stub, async instance => {
-      const clock = vi.spyOn(Date, 'now').mockReturnValue(at + 1_000);
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(at + SUMMARY_ACTIVITY_MS + 1_000);
       try {
         return await instance.commitBlob(
           { principal, sessionID: fixture.sessionID, blob, attempt },
@@ -1264,6 +1283,9 @@ describe('summary publication on session mutations', () => {
     });
     expect(replay).toMatchObject({ ok: true, value: { created: false } });
     expect(writes).toHaveLength(1);
+    expect(
+      await runInDurableObject(stub, (_instance, state) => state.storage.get('summaryDueAt'))
+    ).toBeUndefined();
   });
 
   it('publishes a source-ID binding refresh and skips idempotent replays', async () => {
@@ -1299,7 +1321,7 @@ describe('summary publication on session mutations', () => {
     expect(writes).toHaveLength(1);
 
     const replay = await runInDurableObject(stub, async instance => {
-      const clock = vi.spyOn(Date, 'now').mockReturnValue(at + 1_000);
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(at + SUMMARY_ACTIVITY_MS + 1_000);
       try {
         return await instance.register(
           {
@@ -1315,6 +1337,64 @@ describe('summary publication on session mutations', () => {
     });
     expect(replay).toMatchObject({ ok: true, value: { created: false } });
     expect(writes).toHaveLength(1);
+    expect(
+      await runInDurableObject(stub, (_instance, state) => state.storage.get('summaryDueAt'))
+    ).toBeUndefined();
+  });
+
+  it('publishes a committed source binding when tracking fails before a retry', async () => {
+    const principal = personal(`summary-bind-retry-${crypto.randomUUID()}`);
+    const fixture = await hosted(principal, 'Bind retry task');
+    const stub = getSessionSyncDOStub(testEnv, {
+      tenant: principal.tenant,
+      sessionID: fixture.sessionID,
+    });
+    const writes = await captureSummaryWrites(stub, { failTracking: 1 });
+    const sourceID = crypto.randomUUID();
+    const at = Date.now() + 10_000;
+    const failed = await runInDurableObject(stub, async instance => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(at);
+      try {
+        return await instance.register(
+          {
+            principal,
+            sessionID: fixture.sessionID,
+            request: { version: 1, sourceID },
+          },
+          producer
+        );
+      } finally {
+        clock.mockRestore();
+      }
+    });
+    expect(failed).toMatchObject({ ok: false, error: { code: 'tenant_unavailable' } });
+    expect(await indexRow(principal, fixture.sessionID)).toMatchObject({
+      updated_at: at,
+      last_activity_at: at,
+    });
+    expect(writes).toHaveLength(1);
+
+    const retried = await runInDurableObject(stub, async instance => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(at + 1_000);
+      try {
+        return await instance.register(
+          {
+            principal,
+            sessionID: fixture.sessionID,
+            request: { version: 1, sourceID },
+          },
+          producer
+        );
+      } finally {
+        clock.mockRestore();
+      }
+    });
+    expect(retried).toMatchObject({ ok: true, value: { created: false } });
+    expect(writes).toHaveLength(1);
+    expect(await indexRow(principal, fixture.sessionID)).toMatchObject({
+      updated_at: at,
+      last_activity_at: at,
+    });
   });
 });
 

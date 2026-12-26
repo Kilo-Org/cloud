@@ -207,6 +207,62 @@ describe('classifyTerminalFailure', () => {
       waitingForWorkspace: false,
     });
   });
+
+  it('classifies structured terminal error signals before message wording', () => {
+    expect(
+      classifyTerminalFailure({
+        data: { code: 'SERVICE_UNAVAILABLE', error: 'TERMINAL_SANDBOX_SLEEPING', retryable: false },
+        message: 'Network request failed',
+      })
+    ).toEqual({ kind: 'stopped' });
+
+    expect(
+      classifyTerminalFailure({
+        data: {
+          code: 'PRECONDITION_FAILED',
+          clientError: { code: 'TERMINAL_WORKSPACE_NOT_READY', retryable: true },
+        },
+        message: 'Wrapper disconnected',
+      })
+    ).toEqual({ kind: 'retry', waitingForWorkspace: true });
+
+    expect(
+      classifyTerminalFailure({
+        data: { code: 'SERVICE_UNAVAILABLE', error: 'TERMINAL_PROTOCOL_ERROR' },
+        message: 'Terminal unavailable until the workspace is prepared',
+      })
+    ).toEqual({ kind: 'final', reason: 'unavailable' });
+
+    expect(
+      classifyTerminalFailure({
+        data: { error: 'TERMINAL_ACCESS_DENIED' },
+        message: 'Network request failed',
+      })
+    ).toEqual({ kind: 'final', reason: 'forbidden' });
+
+    expect(
+      classifyTerminalFailure({
+        data: { code: 'NOT_FOUND', error: 'TERMINAL_SESSION_NOT_FOUND' },
+        message: 'Network request failed',
+      })
+    ).toEqual({ kind: 'final', reason: 'not-found' });
+  });
+
+  it('honors a structured retryable override from the Worker envelope', () => {
+    expect(
+      classifyTerminalFailure({
+        data: { error: 'TERMINAL_UNAVAILABLE', retryable: false },
+        message: 'Wrapper disconnected',
+      })
+    ).toEqual({ kind: 'final', reason: 'unavailable' });
+
+    expect(
+      classifyTerminalFailure({
+        data: { error: 'TERMINAL_PROTOCOL_ERROR', retryable: true },
+        message: 'PTY allocation failed',
+      })
+    ).toEqual({ kind: 'retry', waitingForWorkspace: false });
+  });
 });
 
 describe('classifyTerminalClose', () => {
@@ -218,5 +274,20 @@ describe('classifyTerminalClose', () => {
       kind: 'disconnected',
     });
     expect(classifyTerminalClose({ code: 1006, reason: '' })).toEqual({ kind: 'retry' });
+  });
+
+  it('treats a replaced connection as final instead of retrying', () => {
+    expect(classifyTerminalClose({ code: 4000, reason: 'Terminal connection replaced' })).toEqual({
+      kind: 'replaced',
+    });
+  });
+
+  it('treats a missing terminal as final not-found and reauth as retryable', () => {
+    expect(classifyTerminalClose({ code: 4004, reason: 'No such terminal' })).toEqual({
+      kind: 'not-found',
+    });
+    expect(classifyTerminalClose({ code: 4001, reason: 'Credential expired' })).toEqual({
+      kind: 'retry',
+    });
   });
 });

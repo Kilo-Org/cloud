@@ -4089,6 +4089,13 @@
       "when": 1798239000000,
       "tag": "0583_platform_access_token_credentials_integration_id_index",
       "breakpoints": true
+    },
+    {
+      "idx": 584,
+      "version": "7",
+      "when": 1798240000000,
+      "tag": "0584_user_deletion_step_keys",
+      "breakpoints": true
     }
   ]
 }

@@ -7,7 +7,7 @@ import sqlite3
 from decimal import Decimal
 from pathlib import Path
 
-from study import active_candidates, config, digest, load, save, scope_digest
+from study import NON_RESOLVING_STATUSES, STATUS_BUDGET_LIMITED, active_candidates, config, digest, is_excluded_outcome_status, load, save, scope_digest
 
 
 def phase_data(out, phase):
@@ -36,18 +36,18 @@ def _phase_data(out, phase, cfg, active):
                     missing.append(run)
                     continue
                 result = load(result_path)
-                if result.get("status") == "infra_invalid":
+                if is_excluded_outcome_status(result.get("status")):
                     missing.append(run)
                     continue
                 evaluation_record = load(evaluation_path)
                 evaluation = evaluation_record.get("result")
                 grade = evaluation[1].get(task["instance_id"], {}) if isinstance(evaluation, list) and len(evaluation) > 1 and isinstance(evaluation[1], dict) else {}
-                resolved = False if result.get("status") in {"budget_limited", "transport_unknown"} and evaluation_record.get("grade_valid") is False else grade.get("resolved")
+                resolved = False if result.get("status") in NON_RESOLVING_STATUSES and evaluation_record.get("grade_valid") is False else grade.get("resolved")
                 if type(resolved) is not bool:
                     missing.append(run)
                     continue
                 billed = [row for row in receipts if row[0] == run]
-                if not billed and result.get("status") != "budget_limited":
+                if not billed and result.get("status") != STATUS_BUDGET_LIMITED:
                     missing.append(run)
                     continue
                 unknown = any(row[3] != "settled" or row[2] is None for row in billed)

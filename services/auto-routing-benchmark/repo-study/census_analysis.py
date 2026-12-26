@@ -5,10 +5,12 @@ import random
 from collections import Counter, defaultdict
 from decimal import Decimal
 
+import study
+from study import ACCEPTED_RESULT_STATUSES, OPERATIONAL_STATUSES, STATUS_BUDGET_LIMITED
+
 
 BOOTSTRAP_RESAMPLES = 10000
 BOOTSTRAP_SEED = 73419
-OPERATIONAL_STATUSES = {"provider_unavailable", "provider_refused"}
 
 
 def _digest(value):
@@ -67,19 +69,19 @@ def _reason(row):
     if row is None:
         return "missing"
     status = row.get("status")
-    if status in OPERATIONAL_STATUSES or status in {"infra_invalid", "missing"}:
+    if study.is_excluded_outcome_status(status) or status == "missing":
         return status
-    if status == "budget_limited":
+    if status == STATUS_BUDGET_LIMITED:
         return None
     if type(row.get("resolved")) is not bool:
         return "missing_grade"
-    if status not in {"completed", "transport_unknown", "candidate_test_timeout"}:
+    if status not in ACCEPTED_RESULT_STATUSES:
         return "invalid_status"
     return None
 
 
 def _passed(row):
-    return row.get("status") != "budget_limited" and row.get("resolved") is True
+    return row.get("status") != STATUS_BUDGET_LIMITED and row.get("resolved") is True
 
 
 def _pools(labels):
@@ -127,7 +129,7 @@ def _metrics(rows):
     upper = sum((_money(row["upper"]) for row in rows), Decimal(0))
     cost = known if rows and all(row.get("cost") is not None for row in rows) else None
     elapsed = [row["elapsed"] for row in rows if row.get("elapsed") is not None]
-    limit_hits = sum(row.get("status") == "budget_limited" for row in cognitive)
+    limit_hits = sum(row.get("status") == STATUS_BUDGET_LIMITED for row in cognitive)
     return {"attempts": len(rows), "completeTasks": len(cognitive), "successes": successes, "successRate": successes / len(cognitive) if cognitive else None, "limitHits": limit_hits, "limitHitRate": limit_hits / len(cognitive) if cognitive else None, "capsFired": dict(sorted(Counter(cap for row in rows for cap in set(row.get("caps_fired", []))).items())), "knownCostLowerUsd": float(known), "committedCostUpperUsd": float(upper), "totalCostUsd": float(cost) if cost is not None else None, "costPerSuccessUsd": float(cost / successes) if cost is not None and successes else None, "costPerSuccessLowerUsd": float(known / successes) if successes else None, "costPerSuccessUpperUsd": float(upper / successes) if successes else None, "meanElapsedSeconds": sum(elapsed) / len(elapsed) if elapsed else None, "statuses": dict(sorted(Counter(row.get("status", "missing") for row in rows).items()))}
 
 

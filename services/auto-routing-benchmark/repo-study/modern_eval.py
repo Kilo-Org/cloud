@@ -111,8 +111,8 @@ def rollout(out, ledger_out, task, private, candidate, row, approval, cfg, manif
     try:
         env, container = solver_environment(out, private, cfg, run_dir)
     except Exception as error:
-        study.save(run_dir / "result.json", {**metadata, "elapsed_seconds": time.time() - started, "status": "infra_invalid", "result": {"exit_status": type(error).__name__, "message": str(error)}})
-        study.save(run_dir / "evaluation.json", {"grade_valid": False, "reason": "infra_invalid"})
+        study.save(run_dir / "result.json", {**metadata, "elapsed_seconds": time.time() - started, "status": study.STATUS_INFRA_INVALID, "result": {"exit_status": type(error).__name__, "message": str(error)}})
+        study.save(run_dir / "evaluation.json", {"grade_valid": False, "reason": study.STATUS_INFRA_INVALID})
         raise
     deadline = time.monotonic() + cfg["wall_seconds"]
     original_execute = env.execute
@@ -137,10 +137,10 @@ def rollout(out, ledger_out, task, private, candidate, row, approval, cfg, manif
             result = {"exit_status": type(error).__name__, "message": str(error), "resource_limit": getattr(error, "diagnostics", None)}
         timed_out = result.get("exit_status") == "TimeoutError" or time.monotonic() >= deadline
         status = classifier(ledger_out, run, result, timed_out)
-        if not timed_out and status in {"completed", "budget_limited"}:
+        if not timed_out and study.continues_after_rollout(status):
             captured = original_execute({"command": f"git add -N . && git diff --binary {env.study_base_tree}"})
             if captured["returncode"] != 0:
-                status = "infra_invalid"
+                status = study.STATUS_INFRA_INVALID
                 result = {"exit_status": "PatchCaptureError", "message": captured["exception_info"]}
             else:
                 patch = captured["output"]
@@ -157,6 +157,6 @@ def rollout(out, ledger_out, task, private, candidate, row, approval, cfg, manif
     study.save(run_dir / "evaluation.json", evaluation)
     summary = {"run": run, "status": status, "grade_valid": evaluation["grade_valid"]}
     print(json.dumps(summary))
-    if status not in {"completed", "budget_limited"} or evaluation.get("reason") == "grader_infra_invalid":
+    if not study.continues_after_rollout(status) or evaluation.get("reason") == "grader_infra_invalid":
         raise RunStopped(run, status if evaluation.get("reason") != "grader_infra_invalid" else "grader_infra_invalid")
     return summary

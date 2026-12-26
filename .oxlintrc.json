@@ -5,7 +5,8 @@
     { "name": "drizzle", "specifier": "./oxlint-plugin-drizzle.js" },
     { "name": "credentialed-fetch", "specifier": "./tools/oxlint/credentialed-fetch/index.ts" },
     { "name": "strict-utf8-json", "specifier": "./tools/oxlint/strict-utf8-json/index.ts" },
-    { "name": "canonical-org-uuid", "specifier": "./tools/oxlint/canonical-org-uuid/index.ts" }
+    { "name": "canonical-org-uuid", "specifier": "./tools/oxlint/canonical-org-uuid/index.ts" },
+    { "name": "bounded-response", "specifier": "./tools/oxlint/bounded-response/index.ts" }
   ],
   "options": {
     "typeAware": true
@@ -191,6 +192,27 @@
       ],
       "rules": {
         "strict-utf8-json/require-fatal-utf8-decoder": "error"
+      }
+    },
+    {
+      // Upstream HTTP response bodies must be read through bounded stream helpers
+      // rather than unbounded .text(), .json(), .arrayBuffer(), .bytes(), or .blob().
+      // The two OAuth refresh reads below predate this rule and are tracked for
+      // migration to readBoundedJsonBody.
+      "files": ["services/git-token-service/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts",
+        "services/git-token-service/src/bitbucket-authorization-service.ts",
+        "services/git-token-service/src/github-app-credential-lifecycle.ts"
+      ],
+      "rules": {
+        "bounded-response/no-unbounded-response-body": "error"
       }
     },
     {

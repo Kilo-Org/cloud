@@ -9,7 +9,7 @@ import { Badge } from '@/components/ui/badge';
 import type { ChildSessionHydrationState, KiloSessionId } from '@kilocode/cloud-agent-sdk';
 import { formatModelRefName } from '@/lib/format-model-name';
 import { useOptionalManager } from './CloudAgentProvider';
-import type { SubtaskPart, StoredMessage, ToolPart } from './types';
+import type { StoredMessage, ToolPart } from './types';
 import { isToolPart } from './types';
 import { getToolArguments, getToolInputPath } from './toolCardUtils';
 import {
@@ -49,7 +49,6 @@ export type ChildSessionDrawerEntry = {
 export type OpenChildSession = (entry: ChildSessionDrawerEntry) => void;
 
 type ChildSessionSectionProps = {
-  subtaskPart?: SubtaskPart;
   taskToolPart?: ToolPart;
   sessionId?: KiloSessionId;
   childMessages?: StoredMessage[];
@@ -128,7 +127,6 @@ function LiveChildSessionSection({
 }
 
 function ChildSessionSectionBody({
-  subtaskPart,
   taskToolPart,
   sessionId,
   childMessages = EMPTY_CHILD_MESSAGES,
@@ -141,11 +139,9 @@ function ChildSessionSectionBody({
   onOpenChildSession,
 }: ChildSessionSectionProps) {
   const [isExpanded, setIsExpanded] = useState(false);
-  const description = subtaskPart?.description || getTaskDescription(taskToolPart);
-  const agent = subtaskPart?.agent || getTaskAgent(taskToolPart);
-  const model = subtaskPart?.model
-    ? formatModelRefName(subtaskPart.model)
-    : getTaskModel(taskToolPart);
+  const description = getTaskDescription(taskToolPart);
+  const agent = getTaskAgent(taskToolPart);
+  const model = getTaskModel(taskToolPart);
   const taskStatus = getChildSessionTaskStatus({
     taskToolPart,
     childMessages,

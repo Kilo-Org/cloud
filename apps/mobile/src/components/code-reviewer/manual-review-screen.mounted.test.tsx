@@ -3,6 +3,7 @@ import { createElement, type ReactElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MANUAL_REVIEW_INSTRUCTIONS_MAX_LENGTH } from '@kilocode/app-shared/code-review';
+import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
 import { i18n } from '@/i18n';
 import { act, type TestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
@@ -895,6 +896,28 @@ describe('ManualReviewScreen failed start', () => {
       unmount();
     } finally {
       vi.useRealTimers();
+    }
+  });
+});
+
+describe('ManualReviewScreen start deadline', () => {
+  it('matches the shared control-plane deadline', () => {
+    expect(MANUAL_REVIEW_START_DEADLINE_MS).toBe(CONTROL_PLANE_DEADLINE_MS);
+  });
+
+  it('derives its deadline from the shared control-plane constant', async () => {
+    const sharedDeadline = 12_345;
+    vi.resetModules();
+    vi.doMock('@kilocode/event-service', () => ({
+      CONTROL_PLANE_DEADLINE_MS: sharedDeadline,
+    }));
+    try {
+      const { MANUAL_REVIEW_START_DEADLINE_MS: derivedDeadline } =
+        await import('./deadline-watched-start');
+      expect(derivedDeadline).toBe(sharedDeadline);
+    } finally {
+      vi.doUnmock('@kilocode/event-service');
+      vi.resetModules();
     }
   });
 });

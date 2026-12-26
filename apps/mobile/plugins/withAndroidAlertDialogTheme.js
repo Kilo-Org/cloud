@@ -7,6 +7,10 @@ const {
 const { assignColorValue } = AndroidConfig.Colors;
 const { darkColors, lightColors } = require('../src/lib/hooks/theme-colors.generated.ts');
 const { setStyleItem: setItem } = require('./android-style-helpers');
+const {
+  ANDROID_ALERT_DIALOG_BUTTON_STYLE_NAME,
+  ensureAndroidAlertDialogButtonStyle,
+} = require('./android-alert-dialog-button-style');
 
 /**
  * Points the Android alert dialog at the app's own surface tokens.
@@ -61,15 +65,12 @@ const ACTION_COLOR_NAME = 'app_dialog_action';
 const THEME_NAME = 'AppTheme';
 const DIALOG_THEME_NAME = 'AppAlertDialogTheme';
 const DIALOG_THEME_PARENT = 'ThemeOverlay.AppCompat.Dialog.Alert';
-const EDIT_BUTTON_STYLE_NAME = 'AppAlertDialogButton';
-const EDIT_BUTTON_STYLE_PARENT = 'Widget.AppCompat.Button.ButtonBar.AlertDialog';
 const ALERT_DIALOG_THEME_ITEM = 'alertDialogTheme';
 const BACKGROUND_ITEM = 'colorBackgroundFloating';
 const FRAMEWORK_BACKGROUND_ITEM = 'android:colorBackgroundFloating';
 const ACTION_ITEM = 'colorAccent';
 const BUTTON_BAR_STYLE_ITEM = 'buttonBarButtonStyle';
 const FRAMEWORK_BUTTON_BAR_STYLE_ITEM = 'android:buttonBarButtonStyle';
-const TEXT_ALL_CAPS_ITEM = 'android:textAllCaps';
 
 function withAlertDialogColors(config) {
   return withAndroidColors(config, config => {
@@ -110,13 +111,9 @@ function withAlertDialogStyles(config) {
       setItem(appTheme, ALERT_DIALOG_THEME_ITEM, `@style/${DIALOG_THEME_NAME}`);
     }
     // The dialog's action buttons read their caps from this style, so it must
-    // exist before the theme names it. `setItem` keeps the prebuild idempotent.
-    if (!resources.style.some(style => style.$?.name === EDIT_BUTTON_STYLE_NAME)) {
-      resources.style.push({
-        $: { name: EDIT_BUTTON_STYLE_NAME, parent: EDIT_BUTTON_STYLE_PARENT },
-        item: [{ $: { name: TEXT_ALL_CAPS_ITEM }, _: 'false' }],
-      });
-    }
+    // exist before the theme names it. The shared helper keeps the prebuild
+    // idempotent and match the button-case plugin's definition.
+    ensureAndroidAlertDialogButtonStyle(resources.style);
     let dialogTheme = resources.style.find(theme => theme.$?.name === DIALOG_THEME_NAME);
     if (!dialogTheme) {
       dialogTheme = { $: { name: DIALOG_THEME_NAME, parent: DIALOG_THEME_PARENT }, item: [] };
@@ -131,8 +128,12 @@ function withAlertDialogStyles(config) {
     // the AppCompat attribute and the framework layout reads the framework one,
     // and either may inflate the bar depending on the platform the dialog
     // resolves. Both point at the sentence-case button style.
-    setItem(dialogTheme, BUTTON_BAR_STYLE_ITEM, `@style/${EDIT_BUTTON_STYLE_NAME}`);
-    setItem(dialogTheme, FRAMEWORK_BUTTON_BAR_STYLE_ITEM, `@style/${EDIT_BUTTON_STYLE_NAME}`);
+    setItem(dialogTheme, BUTTON_BAR_STYLE_ITEM, `@style/${ANDROID_ALERT_DIALOG_BUTTON_STYLE_NAME}`);
+    setItem(
+      dialogTheme,
+      FRAMEWORK_BUTTON_BAR_STYLE_ITEM,
+      `@style/${ANDROID_ALERT_DIALOG_BUTTON_STYLE_NAME}`
+    );
     return config;
   });
 }

@@ -78,3 +78,11 @@ test('accepts the envelope helper, write targets, safeParse results, and non-err
   assert.deepEqual(report.diagnostics, []);
   assert.equal(exitCode, 0);
 });
+
+test('accepts update, rest, and assignment-pattern writes to envelope fields', async () => {
+  const { exitCode, stdout } = await runOxlint('write-targets.ts');
+  const report = JSON.parse(stdout) as OxlintOutput;
+
+  assert.deepEqual(report.diagnostics, []);
+  assert.equal(exitCode, 0);
+});

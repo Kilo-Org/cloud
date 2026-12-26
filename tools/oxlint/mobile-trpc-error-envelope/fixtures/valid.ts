@@ -42,10 +42,12 @@ export function writes(error: { data?: { code?: string; message?: string; count?
   delete error.data.message;
   error.data.count = (error.data.count ?? 0) + 1;
   delete error?.data?.message;
-  error.data.count!++;
+  (error.data.code as unknown as number)++;
   error.data.code! = 'MUTATED';
   (error.data.code as string) = 'MUTATED';
   ({ message: error.data.message } = { message: 'MUTATED' });
+  ({ message: error.data.message = 'MUTATED' } = { message: 'MUTATED' });
+  [...error.data.message] = ['MUTATED'];
   [error.data.message] = ['MUTATED'];
   for (error.data.message of ['MUTATED']) {
     // write target

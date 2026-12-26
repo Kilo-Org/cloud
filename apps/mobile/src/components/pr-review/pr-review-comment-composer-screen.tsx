@@ -1,4 +1,3 @@
-import { useQuery } from '@tanstack/react-query';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { type ReactNode, useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -14,15 +13,10 @@ import { InvalidRouteState } from '@/components/invalid-route-state';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { parseComposerParams } from '@/lib/pr-review/comment-composer-params';
 import { usePendingReview } from '@/lib/pr-review/pending-review-provider';
-import { buildPrOverviewQueryOptions } from '@/lib/pr-review/provider-pr-queries';
 import {
-  isProviderScopeReady,
-  parseProviderPrRoute,
-  providerPrRefLabel,
-  providerPrTriple,
-  useProviderPrScope,
-} from '@/lib/pr-review/provider-pr-ref';
-import { useTRPC } from '@/lib/trpc';
+  useProviderPrSheetOverview,
+  useProviderPrSheetRoute,
+} from '@/lib/pr-review/provider-pr-sheet-route';
 
 type Params = {
   owner: string;
@@ -55,16 +49,8 @@ export function PrReviewCommentComposerScreen() {
   // The provider route carries the identity segments; the GitHub route the
   // plain triple. Exactly one parses — the provider layout redirects a
   // hand-built `/pr-review/github/...` link to the GitHub route.
-  const providerRef = useMemo(
-    () =>
-      parseProviderPrRoute({
-        platform: params.platform,
-        identity: params.identity,
-        instance: params.instance,
-      }),
-    [params.platform, params.identity, params.instance]
-  );
-  const providerTriple = providerRef ? providerPrTriple(providerRef) : null;
+  const route = useProviderPrSheetRoute(params);
+  const { providerRef, providerTriple, eyebrow } = route;
   const parsed = useMemo(
     () =>
       parseComposerParams(
@@ -77,8 +63,8 @@ export function PrReviewCommentComposerScreen() {
             }
           : params
       ),
-    // `providerTriple` is derived from `providerRef`; the segments it reads
-    // are the same memo inputs.
+    // `providerTriple` is derived from the route hook's parsed provider ref;
+    // the segments it reads are the same memo inputs.
     [params, providerTriple]
   );
 
@@ -86,23 +72,11 @@ export function PrReviewCommentComposerScreen() {
   const isEdit = pendingId !== undefined;
   const pendingItem = isEdit ? pending.items.find(item => item.id === pendingId) : undefined;
   const title = isEdit ? t('prReview.composer.editTitle') : t('prReview.composer.addTitle');
-  const githubEyebrow = parsed ? `${parsed.owner}/${parsed.repo}#${parsed.number}` : '';
-  const eyebrow = providerRef ? providerPrRefLabel(providerRef) : githubEyebrow;
-
-  // The scope the overview runs under: the layout publishes the provider
-  // scope in context; the GitHub route falls back to the parsed triple, so
-  // the GitHub query key is byte-identical to the pre-s6 one.
-  const scope = useProviderPrScope(parsed ?? { owner: '', repo: '', number: 0 });
 
   // Edit mode is local-only: do not fire getPullRequest and do not gate on it.
   // The readiness gate rides the same predicate the provider reads use, so a
   // Bitbucket scope without its organization waits instead of querying.
-  const trpc = useTRPC();
-  const overviewOptions = useMemo(() => buildPrOverviewQueryOptions(trpc, scope), [trpc, scope]);
-  const pr = useQuery({
-    ...overviewOptions,
-    enabled: parsed !== null && !isEdit && isProviderScopeReady(scope),
-  });
+  const { overviewQuery: pr } = useProviderPrSheetOverview(route, parsed !== null && !isEdit);
 
   // Missing pending item: alert above the formSheet and back out once.
   const missingAlertedRef = useRef(false);
@@ -154,7 +128,7 @@ export function PrReviewCommentComposerScreen() {
         startLine={parsed.startLine}
         initialBody={pendingItem.body}
         title={title}
-        eyebrow={eyebrow}
+        eyebrow={eyebrow ?? `${parsed.owner}/${parsed.repo}#${parsed.number}`}
         onDismiss={dismiss}
       />
     );
@@ -175,7 +149,7 @@ export function PrReviewCommentComposerScreen() {
         line={parsed.line}
         startLine={parsed.startLine}
         title={title}
-        eyebrow={eyebrow}
+        eyebrow={eyebrow ?? `${parsed.owner}/${parsed.repo}#${parsed.number}`}
         onDismiss={dismiss}
       />
     );

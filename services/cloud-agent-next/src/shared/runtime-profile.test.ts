@@ -1,7 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import { RESERVED_AGENT_SLUGS } from '@kilocode/app-shared/agent-profile';
 import {
+  AGENT_PERMISSION_ACTIONS as CANONICAL_AGENT_PERMISSION_ACTIONS,
+  AGENT_VISIBILITY_MODES as CANONICAL_AGENT_VISIBILITY_MODES,
+  PERMISSION_RESPONSES as CANONICAL_PERMISSION_RESPONSES,
+  agentPermissionActionSchema as canonicalAgentPermissionActionSchema,
+  agentVisibilityModeSchema as canonicalAgentVisibilityModeSchema,
+  permissionResponseSchema as canonicalPermissionResponseSchema,
+} from '@kilocode/session-ingest-contracts';
+import {
+  AGENT_PERMISSION_ACTIONS,
+  AGENT_VISIBILITY_MODES,
+  agentPermissionActionSchema,
+  agentVisibilityModeSchema,
   isReservedRuntimeAgentSlug,
+  PERMISSION_RESPONSES,
+  permissionResponseSchema,
   PersistedRuntimeAgentsSchema,
   projectStoredRouteSpec,
   projectStoredRuntimeAgents,
@@ -12,6 +26,39 @@ import {
 function agent(slug: string) {
   return { slug, name: slug, config: { prompt: `You are ${slug}` } };
 }
+
+describe('shared agent vocabulary parity', () => {
+  it('keeps permission actions equal to the canonical contract', () => {
+    expect([...AGENT_PERMISSION_ACTIONS].sort()).toEqual(
+      [...CANONICAL_AGENT_PERMISSION_ACTIONS].sort()
+    );
+    for (const action of CANONICAL_AGENT_PERMISSION_ACTIONS) {
+      expect(agentPermissionActionSchema.safeParse(action).success, action).toBe(true);
+      expect(canonicalAgentPermissionActionSchema.safeParse(action).success, action).toBe(true);
+    }
+    expect(agentPermissionActionSchema.safeParse('maybe').success).toBe(false);
+  });
+
+  it('keeps visibility modes equal to the canonical contract', () => {
+    expect([...AGENT_VISIBILITY_MODES].sort()).toEqual(
+      [...CANONICAL_AGENT_VISIBILITY_MODES].sort()
+    );
+    for (const mode of CANONICAL_AGENT_VISIBILITY_MODES) {
+      expect(agentVisibilityModeSchema.safeParse(mode).success, mode).toBe(true);
+      expect(canonicalAgentVisibilityModeSchema.safeParse(mode).success, mode).toBe(true);
+    }
+    expect(agentVisibilityModeSchema.safeParse('hidden').success).toBe(false);
+  });
+
+  it('keeps permission responses equal to the canonical contract', () => {
+    expect([...PERMISSION_RESPONSES].sort()).toEqual([...CANONICAL_PERMISSION_RESPONSES].sort());
+    for (const response of CANONICAL_PERMISSION_RESPONSES) {
+      expect(permissionResponseSchema.safeParse(response).success, response).toBe(true);
+      expect(canonicalPermissionResponseSchema.safeParse(response).success, response).toBe(true);
+    }
+    expect(permissionResponseSchema.safeParse('never').success).toBe(false);
+  });
+});
 
 describe('shared agent id list parity', () => {
   it('keeps the runtime list equal to the shared profile list', () => {
@@ -27,6 +74,22 @@ describe('shared agent id list parity', () => {
 });
 
 describe('RuntimeAgentSchema CLI-owned ids', () => {
+  it('accepts every canonical agent visibility mode', () => {
+    for (const mode of AGENT_VISIBILITY_MODES) {
+      expect(
+        RuntimeAgentSchema.safeParse({ slug: 'reviewer', name: 'Reviewer', config: { mode } })
+          .success,
+        mode
+      ).toBe(true);
+    }
+    expect(
+      RuntimeAgentSchema.safeParse({
+        slug: 'reviewer',
+        name: 'Reviewer',
+        config: { mode: 'hidden' },
+      }).success
+    ).toBe(false);
+  });
   it.each(['general', 'explore', 'compaction', 'title', 'summary'])(
     'rejects an id that belongs to the CLI: %j',
     slug => {

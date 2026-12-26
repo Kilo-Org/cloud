@@ -234,10 +234,9 @@ export function ReplyInput({
   // restored while the user id is unknown.
   const { userId, isLoading: isIdentityLoading } = useCurrentUserId();
   const positionReplyDraftKey = prReplyDraftKey(owner, repo, number, commentId);
-  // Provider arms fold the ref identity into the key; GitHub keeps legacy bytes.
-  const replyDraftKey = provider
-    ? providerPrScopedKey(provider.ref, positionReplyDraftKey)
-    : positionReplyDraftKey;
+  // Provider arms fold the collision-free ref identity into the key (identity
+  // rule 17); the GitHub bytes stay exactly as stored before this slice.
+  const replyDraftKey = providerPrScopedKey(provider?.ref, positionReplyDraftKey);
   const draft = useFencedDraftLoad({ userId, isIdentityLoading, entityKey: replyDraftKey });
   useDraftFlushOnBackground(userId, replyDraftKey, true);
 

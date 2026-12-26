@@ -10,6 +10,7 @@ import {
 import { act, TestRenderer } from '@/test/renderer';
 
 import { BackendForm } from './backend-form';
+import { type BackendFormFields } from './backend-form-state';
 
 const requests = vi.hoisted(() => ({
   check: vi.fn().mockResolvedValue(undefined),
@@ -131,6 +132,18 @@ async function checkModel() {
     callHandler(root().find(node => String(node.type) === 'BackendModelRow').props.onCheck);
     await Promise.resolve();
   });
+}
+
+async function editModel(patch: Partial<BackendFormFields['models'][number]>) {
+  await act(async () => {
+    callHandler(root().find(node => String(node.type) === 'BackendModelRow').props.onChange, patch);
+    await Promise.resolve();
+  });
+}
+
+function modelRow() {
+  return root().find(node => String(node.type) === 'BackendModelRow').props
+    .model as BackendFormFields['models'][number];
 }
 
 async function pressDiscover() {
@@ -263,5 +276,35 @@ describe('backend request failures', () => {
     expect(alerts.alert).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(alerts.alert.mock.calls[0])).toContain('modelChat.backends.allowHttp');
     expect(statusLine()).toBeNull();
+  });
+});
+
+describe('backend model edits', () => {
+  it('keeps an edited model row and saved draft in sync across unrelated renders', async () => {
+    await mount();
+    await editModel({ name: 'Edited Model', contextWindow: '8192' });
+    expect(modelRow()).toMatchObject({ name: 'Edited Model', contextWindow: '8192' });
+
+    // Re-rendering from the parent must keep showing the edit: the draft ref is
+    // the only source of truth for the model list.
+    await act(async () => {
+      renderer?.update(createElement(BackendForm, { backend, onSave: save }));
+      await Promise.resolve();
+    });
+    expect(modelRow()).toMatchObject({ name: 'Edited Model', contextWindow: '8192' });
+
+    await pressSave();
+    expect(save.mock.calls[0]?.[0]).toMatchObject({
+      models: [
+        {
+          id: 'model',
+          name: 'Edited Model',
+          contextWindow: 8192,
+          tools: false,
+          images: false,
+          reasoning: false,
+        },
+      ],
+    });
   });
 });

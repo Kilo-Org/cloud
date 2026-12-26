@@ -57,9 +57,21 @@ export function useSessionDetailRename({
   // or a rename records a new title.
   useUserSessionTitlesRevision();
   const [renameState, dispatch] = useReducer(renameStateReducer, initialRenameState());
-  const [liveTitle, setLiveTitle] = useState<string | undefined>(undefined);
-  const lastSeenServerTitleRef = useRef<string | undefined>(serverTitle);
-  const effectiveServerTitle = liveTitle ?? serverTitle;
+  const [liveTitle, setLiveTitle] = useState<
+    { title: string; serverTitle: string | undefined } | undefined
+  >(undefined);
+  const latestServerTitleRef = useRef(serverTitle);
+  latestServerTitleRef.current = serverTitle;
+  const lastSeenServerTitleRef = useRef(serverTitle);
+  // A live `session.updated` title only supersedes the authoritative title it
+  // was received against. As soon as the parent pushes a different
+  // authoritative `serverTitle`, the override stops applying immediately
+  // (before the cleanup effect below runs) so the header never keeps painting
+  // a stale live title over newer server state.
+  const effectiveServerTitle =
+    liveTitle !== undefined && liveTitle.serverTitle === serverTitle
+      ? liveTitle.title
+      : serverTitle;
 
   // Drop the optimistic override when the route's session changes so a
   // previous screen's pending rename can't leak onto the next one. The
@@ -67,6 +79,7 @@ export function useSessionDetailRename({
   // remounts this hook with a fresh ref and fresh state — this effect
   // exists as a defensive reset for callers that reuse the instance.
   useEffect(() => {
+    lastSeenServerTitleRef.current = latestServerTitleRef.current;
     setLiveTitle(undefined);
     dispatch({ type: 'sessionChanged' });
   }, [sessionId]);
@@ -76,7 +89,7 @@ export function useSessionDetailRename({
       connection.onSessionEvent('session.updated', payload => {
         const next = titleFromSessionUpdatedEvent(sessionId, payload);
         if (next !== undefined) {
-          setLiveTitle(next);
+          setLiveTitle({ title: next, serverTitle: latestServerTitleRef.current });
         }
       }),
     [connection, sessionId]
@@ -88,15 +101,16 @@ export function useSessionDetailRename({
   // case: server title stays the same) is intentionally ignored — failure
   // is handled explicitly in `submit`.
   useEffect(() => {
-    if (effectiveServerTitle === undefined) {
+    if (lastSeenServerTitleRef.current === serverTitle) {
       return;
     }
-    if (lastSeenServerTitleRef.current === effectiveServerTitle) {
-      return;
-    }
-    lastSeenServerTitleRef.current = effectiveServerTitle;
+    lastSeenServerTitleRef.current = serverTitle;
+    // Keep an override that was recorded against this new authoritative
+    // baseline (a live event arriving before this effect runs); discard any
+    // override tied to the previous baseline.
+    setLiveTitle(current => (current?.serverTitle === serverTitle ? current : undefined));
     dispatch({ type: 'serverTitleChanged' });
-  }, [effectiveServerTitle]);
+  }, [serverTitle]);
 
   const openModal = useCallback(() => {
     dispatch({ type: 'openModal' });

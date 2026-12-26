@@ -1,6 +1,10 @@
-import type { RuntimeAgentInput } from './runtime-profile.js';
+import {
+  isAgentPermissionAction,
+  type AgentPermissionAction,
+  type RuntimeAgentInput,
+} from './runtime-profile.js';
 
-type PermissionAction = 'allow' | 'ask' | 'deny';
+type PermissionAction = AgentPermissionAction;
 type PermissionRuleMap = Record<string, PermissionAction>;
 export type PermissionValue = PermissionAction | PermissionRuleMap;
 export type PermissionMap = Record<string, PermissionValue>;
@@ -21,7 +25,7 @@ export function isCommandGuardPermissionMap(permission: PermissionMap): boolean 
 // restriction both apply.
 
 function isPermissionAction(value: unknown): value is PermissionAction {
-  return value === 'allow' || value === 'ask' || value === 'deny';
+  return isAgentPermissionAction(value);
 }
 
 /**

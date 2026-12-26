@@ -194,8 +194,11 @@ export function useSessionListResumeScroll<ItemT>({
   useEffect(() => clearResumeRetries, [clearResumeRetries]);
   useEffect(() => {
     if (resumeAnchor === null) {
-      // No anchor to resume: any scheduled retries are moot.
+      // No anchor to resume: cancel the scheduled retries and discard the
+      // completed run state so a later link for the same anchor starts fresh.
       clearResumeRetries();
+      resumeStateRef.current = null;
+      latestResumeRef.current = null;
       return;
     }
     const key = `${sessionId}\u0000${resumeAnchor}`;

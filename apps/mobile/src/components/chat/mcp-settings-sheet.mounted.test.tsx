@@ -71,6 +71,8 @@ const h = vi.hoisted(() => {
       confirmRequest.value = request;
     }),
     toastError: vi.fn(),
+    announcingToastError: vi.fn(),
+    signInRemoteMcpServer: vi.fn(),
     RemoteMcpStoreError,
     setSettingsToolsEnabled: vi.fn((next: boolean) => {
       group.value = next;
@@ -141,7 +143,9 @@ vi.mock('@/lib/chat/remote-mcp-store', () => ({
   RemoteMcpStoreError: h.RemoteMcpStoreError,
 }));
 
-vi.mock('@/lib/chat/remote-mcp-oauth', () => ({ signInRemoteMcpServer: vi.fn() }));
+vi.mock('@/lib/chat/remote-mcp-oauth', () => ({
+  signInRemoteMcpServer: h.signInRemoteMcpServer,
+}));
 vi.mock('@/lib/chat/remote-mcp', () => ({
   remoteMcpState: () => h.discovered.value,
   subscribeRemoteMcp: (listener: () => void) => {
@@ -190,6 +194,9 @@ vi.mock('@/components/ui/dialog', () => ({
 }));
 
 vi.mock('sonner-native', () => ({ toast: { error: h.toastError } }));
+vi.mock('@/lib/a11y/announcing-toast', () => ({
+  announcingToast: { error: h.announcingToastError },
+}));
 vi.mock('@/components/agents/session-page-sheet', () => ({
   SessionPageSheet: 'SessionPageSheet',
 }));
@@ -339,6 +346,7 @@ beforeEach(() => {
   h.retryKiloMcp.mockResolvedValue(undefined);
   h.refreshChatTools.mockResolvedValue(undefined);
   h.ensureRemoteMcp.mockResolvedValue([]);
+  h.signInRemoteMcpServer.mockResolvedValue('signed-in');
 });
 
 afterEach(() => {
@@ -790,9 +798,31 @@ describe('the chat-tools sheet', () => {
     expect(h.addRemoteMcpServer).toHaveBeenCalledWith(draft);
     // Refusals are said with catalog copy, in the reader's language — never
     // the refusal's own message, which is a problem tag, not words to read.
-    expect(h.toastError).toHaveBeenCalledTimes(1);
-    expect(h.toastError).toHaveBeenCalledWith(i18n.t('modelChat.mcp.duplicateUrl'));
+    expect(h.announcingToastError).toHaveBeenCalledTimes(1);
+    expect(h.announcingToastError).toHaveBeenCalledWith(i18n.t('modelChat.mcp.duplicateUrl'));
     // The refusal keeps the form open, so the person can correct the URL.
     expect(nodes('RemoteMcpServerForm')).toHaveLength(1);
+  });
+
+  it('announces when an OAuth sign-in fails', async () => {
+    h.signInRemoteMcpServer.mockResolvedValue('failed');
+    h.servers.value = [server('alpha', { auth: { type: 'oauth' } })];
+    h.discovered.value = [serverState('alpha', { status: 'signIn' })];
+    await mount();
+
+    const label = i18n.t('modelChat.mcpOAuth.signInA11y', { name: 'Server alpha' });
+    const signIn = required(
+      nodes('Button').find(button => button.props.accessibilityLabel === label),
+      'the server Sign in'
+    );
+    await act(async () => {
+      (signIn.props.onPress as () => void)();
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(h.announcingToastError).toHaveBeenCalledWith(
+      i18n.t('modelChat.mcpOAuth.signInFailed', { name: 'Server alpha' })
+    );
   });
 });

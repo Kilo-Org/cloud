@@ -57,7 +57,7 @@ export function usePrMergeDraft({
   const methodRef = useRef<AllowedMergeMethod>(fallbackMethod);
   const { userId, isLoading: isIdentityLoading } = useCurrentUserId();
   const positionDraftKey = prMergeDraftKey(owner, repoName, number);
-  const mergeDraftKey = prRef ? providerPrScopedKey(prRef, positionDraftKey) : positionDraftKey;
+  const mergeDraftKey = providerPrScopedKey(prRef, positionDraftKey);
   const draft = useFencedDraftLoad<MergeDraft>({
     userId,
     isIdentityLoading,

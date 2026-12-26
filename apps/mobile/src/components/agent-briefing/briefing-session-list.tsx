@@ -7,12 +7,10 @@ import { Bot } from '@/components/ui/icons';
 import { RowGroup } from '@/components/ui/row-group';
 import { Section } from '@/components/ui/section';
 import { type BriefingReport } from '@/lib/agent-briefing';
-import { useOrganization } from '@/lib/organization-context';
 
 export function BriefingSessionList({ report }: Readonly<{ report: BriefingReport }>) {
   const router = useRouter();
   const { t } = useTranslation();
-  const { setOrganizationId } = useOrganization();
   return (
     <Section label={t('agentBriefing.selectedSessions')}>
       <RowGroup leadingTile>
@@ -22,7 +20,6 @@ export function BriefingSessionList({ report }: Readonly<{ report: BriefingRepor
             icon={Bot}
             title={session.title ?? t('agents.sessionRow.untitled')}
             onPress={() => {
-              setOrganizationId(report.context.organizationId);
               router.push(briefingSessionHref(report, session.sessionId));
             }}
           />

@@ -16,7 +16,7 @@ import {
 } from './use-manage-repository-access';
 
 const mocks = vi.hoisted(() => ({
-  toastError: vi.fn(),
+  announcingToastError: vi.fn(),
   handoffUrl: vi.fn((_target: unknown): Promise<string> =>
     Promise.resolve('https://app.example.com/app-shell/handoff?token=handoff-token')
   ),
@@ -30,7 +30,9 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
-vi.mock('sonner-native', () => ({ toast: { error: mocks.toastError } }));
+vi.mock('@/lib/a11y/announcing-toast', () => ({
+  announcingToast: { error: mocks.announcingToastError },
+}));
 
 vi.mock('@/lib/hooks/use-code-reviewer', () => ({
   isPersonal: (scope: string) => scope === 'personal',

@@ -46,6 +46,7 @@ describe('ProfileScreen deferred queries', () => {
     signOutFn.mockReset();
     routerPush.mockReset();
     authState.token = 'token-1';
+    authState.hasSession = true;
     idleState.storedCallback = undefined;
     idleState.cancel.mockReset();
     getProfileAgentScopeMock.mockReset();
@@ -311,21 +312,26 @@ describe('ProfileScreen deferred queries', () => {
     unmount();
   });
 
-  it('does not fire the queries when unauthenticated, even after the flush', async () => {
-    authState.token = null;
+  it.each([null, 'token-1'])(
+    'does not fire the queries without hasSession (token: %s)',
+    async token => {
+      authState.token = token;
+      authState.hasSession = false;
+      const { unmount } = await mountProfile();
 
-    const { unmount } = await mountProfile();
+      flushIdle();
+      await act(async () => {
+        await new Promise<void>(resolve => {
+          setTimeout(resolve, 0);
+        });
+      });
 
-    flushIdle();
-    await act(async () => {
-      await Promise.resolve();
-    });
+      expect(providersQueryFn).not.toHaveBeenCalled();
+      expect(organizationsQueryFn).not.toHaveBeenCalled();
 
-    expect(providersQueryFn).not.toHaveBeenCalled();
-    expect(organizationsQueryFn).not.toHaveBeenCalled();
-
-    unmount();
-  });
+      unmount();
+    }
+  );
 
   it('cancels the interaction handle on unmount', async () => {
     const { unmount } = await mountProfile();

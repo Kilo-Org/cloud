@@ -222,7 +222,7 @@ function RootLayoutNav({
   setLanguageReady: (ready: boolean) => void;
 }>) {
   const {
-    token,
+    hasSession,
     utsUserId,
     isLoading: authLoading,
     isSigningOut,
@@ -230,7 +230,6 @@ function RootLayoutNav({
     restoreFailed,
     retryRestore,
   } = useAuth();
-  const hasSession = token != null || utsUserId != null;
   const { updateRequired } = useForceUpdate();
   const [fontsLoaded, fontsError] = useFonts({
     JetBrainsMono_500Medium,

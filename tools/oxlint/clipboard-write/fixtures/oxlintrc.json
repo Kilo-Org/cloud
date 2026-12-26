@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "clipboard-write", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "clipboard-write/require-rejection-handling": "error"
+  }
+}

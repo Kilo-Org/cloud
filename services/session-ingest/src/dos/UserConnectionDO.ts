@@ -64,11 +64,14 @@ import {
   SESSION_OWNER_NOT_FOUND_ERROR,
   VIEWER_PING_FRAME,
   VIEWER_PONG_FRAME,
+  connectionCapabilitiesSchema,
   prHeadRefSchema,
   prHeadShaSchema,
   prNumberSchema,
   prPlatformSchema,
   prUrlSchema,
+  type ConnectionCapabilities,
+  type ProducedConnectedInstance,
 } from '@kilocode/session-ingest-contracts';
 
 type CliRelayFrame = Extract<CLIOutboundMessage, { type: 'event' }>;
@@ -135,13 +138,7 @@ type HeartbeatSession = {
   };
 };
 
-const attachmentConnectionCapabilitiesSchema = z
-  .object({
-    attachments: z.boolean().optional(),
-    sessionClone: z.boolean().optional(),
-    sessionCloneAtMessage: z.boolean().optional(),
-  })
-  .passthrough();
+const attachmentConnectionCapabilitiesSchema = connectionCapabilitiesSchema.passthrough();
 const attachmentInstanceSchema = z
   .object({
     name: z.string(),
@@ -209,15 +206,6 @@ const deserializedAttachmentSchema = z.discriminatedUnion('role', [
 const pendingSessionSchema = z.object({ sessionId: z.string().optional() });
 
 const relaySessionReferenceSchema = z.object({ sessionId: z.string() });
-
-type ConnectionCapabilities = {
-  attachments?: boolean;
-  // Old form is absent sessionClone; treat missing as incapable until
-  // every shipped CLI advertises it.
-  sessionClone?: boolean;
-  // Absent means the CLI cannot clone up to a message (fork from here).
-  sessionCloneAtMessage?: boolean;
-};
 
 /** The verified grant a UTS-minted relay ticket was redeemed for, rechecked on each control frame. */
 type LiveGrant = SessionGrant;
@@ -329,13 +317,7 @@ type LiveCliSocket = { ws: WebSocket; grant?: CliRelayGrant };
 // connection-row shape from a single place.
 // Instance metadata stays optional for old producers and hibernated attachments.
 // Remove that compatibility only after every supported old form has retired.
-export type ConnectedInstanceRow = Instance & {
-  connectionId: string;
-  // Latest capabilities from the CLI socket attachment. Omitted when the
-  // attachment has no capabilities (legacy CLI / pre-field build) so the
-  // response stays byte-identical for those clients.
-  capabilities?: ConnectionCapabilities;
-};
+export type ConnectedInstanceRow = ProducedConnectedInstance;
 
 export const MAX_CATALOG_RESULT_BYTES = 512 * 1024;
 
@@ -3643,9 +3625,9 @@ export class UserConnectionDO extends DurableObject<Env> {
    * Old attachments can omit metadata; the heartbeat write handles native
    * capacity without discarding their legacy instance identity.
    */
-  getConnectedInstances(): { instances: ConnectedInstanceRow[] } {
+  getConnectedInstances(): { instances: ProducedConnectedInstance[] } {
     this.ensureState();
-    const instances: ConnectedInstanceRow[] = [];
+    const instances: ProducedConnectedInstance[] = [];
     const now = Date.now();
     for (const ws of this.ctx.getWebSockets('cli')) {
       const att = this.readAttachment(ws);

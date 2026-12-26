@@ -215,21 +215,34 @@ describe('resolveWaitingSession', () => {
     expect(waiting?.id).toBe('waiting');
   });
 
-  it('ranks by statusUpdatedAt and then createdAt, oldest first', () => {
+  it('ranks by statusUpdatedAt, oldest first', () => {
     const waiting = resolveWaitingSession([
       { id: 'newer', status: 'question', statusUpdatedAt: '2026-01-05T00:00:00.000Z' },
       { id: 'older', status: 'permission', statusUpdatedAt: '2026-01-02T00:00:00.000Z' },
-      { id: 'oldest', status: 'question', createdAt: '2026-01-01T00:00:00.000Z' },
+      { id: 'oldest', status: 'question', statusUpdatedAt: '2026-01-01T00:00:00.000Z' },
     ]);
     expect(waiting?.id).toBe('oldest');
   });
 
-  it('ranks a timed wait above one that carries no timestamp', () => {
+  it('does not fall back to createdAt when statusUpdatedAt is missing', () => {
     const waiting = resolveWaitingSession([
-      { id: 'untimed', status: 'question' },
+      { id: 'untimed', status: 'question', createdAt: '2025-01-01T00:00:00.000Z' },
       { id: 'timed', status: 'permission', statusUpdatedAt: '2026-01-06T00:00:00.000Z' },
     ]);
     expect(waiting?.id).toBe('timed');
+  });
+
+  it('prefers a cloud-agent permission over an older waiting row', () => {
+    const waiting = resolveWaitingSession([
+      { id: 'old-question', status: 'question', statusUpdatedAt: '2026-01-01T00:00:00.000Z' },
+      {
+        id: 'new-cloud',
+        status: 'permission',
+        statusUpdatedAt: '2026-01-05T00:00:00.000Z',
+        connectionId: 'cloud-agent',
+      },
+    ]);
+    expect(waiting?.id).toBe('new-cloud');
   });
 
   it('keeps the earlier row when two waits are equally old', () => {

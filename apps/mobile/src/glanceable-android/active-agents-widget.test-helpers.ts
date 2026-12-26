@@ -163,7 +163,7 @@ export function propsFor(
     now: NOW,
     ...(status ? { status } : {}),
   });
-  return buildAndroidWidgetProps(data.snapshot, {}, copy, String, String, () => '8:00 PM', data);
+  return buildAndroidWidgetProps(data.snapshot, {}, copy, String, () => '8:00 PM', data);
 }
 /** `size` is a launcher-reported `[width, height]` dp frame. */
 export function render(props: AndroidWidgetProps, size: readonly [number, number], rtl = false) {

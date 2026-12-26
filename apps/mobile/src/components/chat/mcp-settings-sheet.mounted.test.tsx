@@ -385,6 +385,15 @@ describe('the web search switch', () => {
     expect(preferenceRow('Search the web')?.props.value).toBe(true);
     expect(h.toastError).toHaveBeenCalledWith('the choice could not be written');
   });
+
+  it('says something went wrong when the failure carries no reason', async () => {
+    h.setChatFlag.mockRejectedValue('no reason');
+    await mount();
+
+    await tapRow('Search the web', false);
+
+    expect(h.toastError).toHaveBeenCalledWith(i18n.t('common.somethingWentWrong'));
+  });
 });
 
 describe('the Kilo MCP switch', () => {

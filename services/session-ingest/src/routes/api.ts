@@ -37,6 +37,9 @@ import {
   SESSION_DELETE_RETRY,
   WORKSPACE_IDENTITY_CONFLICT,
   type KiloSdkMessageHistory,
+  type ProducedConnectedInstancesResponse,
+  type ScopedRosterResponse,
+  type WebTicketResponse,
 } from '@kilocode/session-ingest-contracts';
 
 import type { Env } from '../env';
@@ -2715,7 +2718,8 @@ api.get('/sessions/active/scoped', async c => {
   try {
     const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
     const sessions = await readLiveRoster(db, { kiloUserId, organizationId });
-    return c.json({ sessions }, 200, { 'cache-control': 'no-store' });
+    const body: ScopedRosterResponse = { sessions };
+    return c.json(body, 200, { 'cache-control': 'no-store' });
   } catch (error) {
     console.error('Scoped active-session roster read failed', {
       organizationId,
@@ -2732,7 +2736,8 @@ api.get('/instances/active', async c => {
   const kiloUserId = c.get('user_id');
   const stub = getUserConnectionDO(c.env, { kiloUserId });
   const { instances } = await stub.getConnectedInstances();
-  return c.json({ instances }, 200);
+  const body: ProducedConnectedInstancesResponse = { instances };
+  return c.json(body, 200);
 });
 
 // CLI connects to /api/user/cli without userId in the path — userId comes from the JWT.
@@ -2902,12 +2907,10 @@ async function mintWebTicket(c: Context<ApiContext>, subscriptionOnly: boolean) 
     console.info({ event: 'web_ticket_mint_slow', ...timing(observedAtMs) });
   }
 
-  return c.json(
-    {
-      ticket,
-      expiresAt: Math.floor(expiresAt / 1000),
-      ...(utsSession ? { scope: 'account', sid: utsSession.sid } : {}),
-    },
-    200
-  );
+  const body: WebTicketResponse = {
+    ticket,
+    expiresAt: Math.floor(expiresAt / 1000),
+    ...(utsSession ? { scope: 'account', sid: utsSession.sid } : {}),
+  };
+  return c.json(body, 200);
 }

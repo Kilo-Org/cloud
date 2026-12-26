@@ -2,12 +2,13 @@
 import {
   buildGlanceableSnapshot,
   type GlanceableAgentsSnapshot,
+  selectGlanceableWaitingSession,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { buildHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
 import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
 
 import { isDeviceLocked } from '@/glanceable-android/live-update';
-import { buildActiveSessionsTrayInput, isAttentionStatus } from '@/lib/active-sessions-live';
+import { buildActiveSessionsTrayInput } from '@/lib/active-sessions-live';
 import { readAppUnlockPreference } from '@/lib/auth/app-unlock-preference';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
@@ -20,7 +21,6 @@ import { ackSessionAttention } from '@/lib/session-attention';
 import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
 import { trpcClient } from '@/lib/trpc';
-import { parseTimestamp } from '@/lib/utils';
 
 import { whenGlanceableAckHydrationSettled } from './ack-hydration';
 import { getTerminalBlankEpoch, isGlanceableOrgLost } from './cleanup';
@@ -104,6 +104,8 @@ export type WaitingSessionRow = {
   statusUpdatedAt?: string | null;
   /** ISO 8601; when the session row was created. */
   createdAt?: string | null;
+  /** Sentinel connection id for a cloud-agent row. */
+  connectionId?: string | null;
 };
 
 type WidgetScope = {
@@ -136,48 +138,14 @@ const hasUserId = (scope: WidgetScope): boolean =>
 const STALE_APPROVAL: ApproveOutcome = { kind: 'stale', answeredSessionId: null };
 
 /**
- * The current wait, as the tray carries it: `statusUpdatedAt` first (when the
- * wait itself started), then `createdAt`. Null when no row stands in a
- * permission/question state.
- */
-function waitingSince(row: WaitingSessionRow): number | null {
-  const value = row.statusUpdatedAt ?? row.createdAt;
-  if (value === undefined || value === null) {
-    return null;
-  }
-  // `parseTimestamp`, not `Date`: `createdAt` reaches the client as raw
-  // PostgreSQL text, which Hermes cannot parse on its own.
-  const at = parseTimestamp(value).getTime();
-  return Number.isNaN(at) ? null : at;
-}
-
-/**
- * The oldest row the user has to act on: the attention statuses in
- * `lib/active-sessions-live.ts` (`question`/`permission`), ranked by
- * `statusUpdatedAt` then `createdAt`. An untimed row ranks after every timed
- * one, and a tie keeps the earlier row. Used to tell a tray with a wait the
- * widget cannot answer from one with nothing waiting; the row the widget
- * approves is `pickFrontApprovableSession`'s oldest `permission`. Pure, so the
- * decision is unit-tested without tRPC.
+ * The waiting row the user has to act on. Delegates to the shared selector so
+ * the tray decision, the waiting ask, and the widget's approval candidates use
+ * the same attention membership and oldest-wait ranking.
  */
 export function resolveWaitingSession(
   rows: readonly WaitingSessionRow[]
 ): WaitingSessionRow | null {
-  let waiting: WaitingSessionRow | null = null;
-  let waitingAt: number | null = null;
-  for (const row of rows) {
-    if (isAttentionStatus(row.status)) {
-      const at = waitingSince(row);
-      // The earliest wait wins; a row with no usable timestamp ranks after
-      // every timed one, and a tie keeps the row that came first.
-      const isEarlier = waiting === null || (at !== null && (waitingAt === null || at < waitingAt));
-      if (isEarlier) {
-        waiting = row;
-        waitingAt = at;
-      }
-    }
-  }
-  return waiting;
+  return selectGlanceableWaitingSession(rows);
 }
 
 /**

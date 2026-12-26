@@ -1,7 +1,7 @@
 /* eslint-disable max-lines -- cohesive renderer: image viewer, preview modal, and file:///data:/http(s) resolve+share paths share one component */
 import { useActionSheet } from '@expo/react-native-action-sheet';
 import { type FilePart } from '@kilocode/cloud-agent-sdk';
-import { Directory, File, Paths } from 'expo-file-system';
+import { File } from 'expo-file-system';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
@@ -20,6 +20,7 @@ import { Text } from '@/components/ui/text';
 import { ICON_TARGET_BOX_CLASS, STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
+import { writeBase64DataUrlCacheFile } from '@/lib/base64-data-url';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useThemedActionSheetOptions } from '@/lib/hooks/use-themed-action-sheet';
@@ -48,7 +49,6 @@ import {
 } from './file-part-preview-cache';
 import { SessionPageSheet } from './session-page-sheet';
 import { refreshFilePartUrl, useResolvedFilePartUrl } from './file-part-url-resolver';
-import { stripDataUrlBase64Prefix } from './tool-card-image-cache';
 import { useIsUntrustedTranscript } from './untrusted-transcript-context';
 
 const CACHE_DIR_NAME = 'session-file-parts';
@@ -101,17 +101,21 @@ async function writeDataUrlToCache(
   if (!isCurrentAuthFence(epoch)) {
     throw new AuthEpochChangedError();
   }
-  const payload = stripDataUrlBase64Prefix(url, part.mime);
-  if (payload === undefined) {
-    throw new Error('decode-failed');
-  }
-  const directory = new Directory(Paths.cache, CACHE_DIR_NAME);
-  directory.create({ idempotent: true, intermediates: true });
-  const file = new File(directory, cacheFilenameForPart(part, epoch, untrusted));
+  let file: File | undefined = undefined;
   try {
-    await file.write(payload, { encoding: 'base64' });
+    const written = await writeBase64DataUrlCacheFile(url, part.mime, {
+      directoryName: CACHE_DIR_NAME,
+      filename: cacheFilenameForPart(part, epoch, untrusted),
+      onFileCreated: created => {
+        file = created;
+      },
+    });
+    if (written === undefined) {
+      throw new Error('decode-failed');
+    }
+    file = written.file;
   } catch (error) {
-    if (!isCurrentAuthFence(epoch)) {
+    if (file !== undefined && !isCurrentAuthFence(epoch)) {
       deleteQuietly(file);
       throw new AuthEpochChangedError();
     }

@@ -1,3 +1,5 @@
+const { setStyleItem: setItem } = require('./android-style-helpers');
+
 /**
  * Native backing-surface adapter for the shared branded splash.
  *
@@ -167,16 +169,6 @@ function navigationBarRestoreHelperLines() {
     '    else (visibility or lightNavigationBarFlag)',
     '}',
   ];
-}
-
-function setItem(theme, name, value) {
-  theme.item ??= [];
-  const existing = theme.item.find(item => item.$?.name === name);
-  if (existing) {
-    existing._ = value;
-    return;
-  }
-  theme.item.push({ $: { name }, _: value });
 }
 
 /**

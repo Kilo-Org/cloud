@@ -10952,6 +10952,22 @@ export const security_audit_log = pgTable(
       .on(table.finding_id, sql`COALESCE(${table.occurred_at}, ${table.created_at})`)
       .where(sql`${table.finding_id} IS NOT NULL`)
       .concurrently(),
+    index('IDX_security_audit_log_org_effective_at')
+      .on(
+        table.owned_by_organization_id,
+        sql`COALESCE(${table.occurred_at}, ${table.created_at})`,
+        table.id
+      )
+      .where(sql`${table.owned_by_organization_id} IS NOT NULL`)
+      .concurrently(),
+    index('IDX_security_audit_log_user_effective_at')
+      .on(
+        table.owned_by_user_id,
+        sql`COALESCE(${table.occurred_at}, ${table.created_at})`,
+        table.id
+      )
+      .where(sql`${table.owned_by_user_id} IS NOT NULL`)
+      .concurrently(),
   ]
 );
 

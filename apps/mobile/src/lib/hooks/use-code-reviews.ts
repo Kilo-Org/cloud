@@ -445,7 +445,7 @@ function useInvalidateReviews(scope: string) {
   };
 }
 
-type CodeReviewRefusalOperation = 'cancel' | 'retrigger' | 'createManualReview';
+type CodeReviewRefusalOperation = 'cancel' | 'retrigger';
 
 /**
  * The business-refusal error a code-review mutation throws when the server
@@ -531,28 +531,17 @@ type RouterInputs = inferRouterInputs<MobileRouter>;
 type CreateManualReviewInput = RouterInputs['personalReviewAgent']['createManualReviewJob'];
 
 export async function createManualReviewMutationFn(scope: string, vars: CreateManualReviewInput) {
-  // Same typed-error pattern: a domain failure throws so the screen's
-  // per-call onSuccess (haptic + router.replace to the new review)
-  // does not run with `reviewId` undefined. The full success payload
-  // (including `reviewId`) still resolves on real success so caller
-  // navigation keeps working.
+  // The create router resolves with the job result directly or throws, so a
+  // domain failure rejects before the screen's per-call onSuccess (haptic +
+  // router.replace to the new review) can run with `reviewId` undefined. The
+  // full success payload (including `reviewId`) still resolves on real
+  // success so caller navigation keeps working.
   const result = isPersonal(scope)
     ? await trpcClient.personalReviewAgent.createManualReviewJob.mutate(vars)
     : await trpcClient.organizations.reviewAgent.createManualReviewJob.mutate({
         ...vars,
         organizationId: scope,
       });
-  // The create router resolves with the job result directly (no
-  // `{success, error}` envelope) or throws. Keep a narrow defensive guard
-  // in case the mutation ever returns the `{success: false, error}` shape
-  // used by other code-reviews mutations, so a domain failure still routes
-  // to onError without treating a real success payload as a failure.
-  if ((result as { success?: boolean }).success === false) {
-    throw handledReviewRefusalError(
-      'createManualReview',
-      (result as { error?: string }).error ?? i18n.t('codeReviewer.unknownError')
-    );
-  }
   return result;
 }
 

@@ -200,8 +200,8 @@ function depsFor(
 function failureOf(server: StoredRemoteMcpServer, error: RemoteMcpError): RemoteMcpDiscovery {
   const nothing = { tools: [], views: new Map<string, RemoteMcpToolView>(), serverTools: [] };
   return server.auth.type === 'oauth' && error.kind === 'unauthorized'
-    ? { ...nothing, failed: true, signIn: true }
-    : { ...nothing, failed: true };
+    ? { ...nothing, outcome: 'signIn' }
+    : { ...nothing, outcome: 'failed' };
 }
 
 /**
@@ -338,8 +338,8 @@ function unregisterApp(id: string, app: RemoteMcpApp): void {
  * Whether an entry is the answer a later ask may reuse.
  *
  * A server that named tools keeps them for the config and the account, so the
- * next chat does not open a second connection for the same list. A failed or
- * empty discovery is reused only during its cooldown, so an automatic open
+ * next chat does not open a second connection for the same list. A failed,
+ * sign-in or empty discovery is reused only during its cooldown, so an automatic open
  * stops paying the discovery timeout on every chat while the next ask after
  * the cooldown still recovers from a transient outage or a mid-deploy catalog.
  * A person's Retry ignores the cooldown immediately.
@@ -347,7 +347,7 @@ function unregisterApp(id: string, app: RemoteMcpApp): void {
 function reusable(id: string, found: RemoteMcpDiscovery | undefined, retry: boolean): boolean {
   return (
     found !== undefined &&
-    ((found.failed !== true && found.tools.length > 0) || (!retry && isCoolingDown(id)))
+    ((found.outcome === 'ready' && found.tools.length > 0) || (!retry && isCoolingDown(id)))
   );
 }
 
@@ -361,7 +361,7 @@ function failOffline(servers: readonly StoredRemoteMcpServer[]): readonly Remote
       tools: [],
       views: new Map(),
       serverTools: [],
-      failed: true,
+      outcome: 'failed',
     });
   }
   publish();
@@ -483,6 +483,24 @@ async function ensureServerPass(
 }
 
 /**
+ * Clears everything tied to one account and place together: a discovery still
+ * running is fenced by the new generation, and every cached answer, view,
+ * call result, in-flight tracker and open bridge belongs to the reset.
+ */
+function resetRuntime(nextScope: string | undefined): void {
+  generation += 1;
+  scopeKey = nextScope;
+  forgetCache();
+  discovered = new Map();
+  forgetCallResults();
+  forgetViewDocuments();
+  inFlight = undefined;
+  inFlightByServer.clear();
+  closeAllApps();
+  publish();
+}
+
+/**
  * Discovers the enabled servers' tools, reusing the answers already made for the
  * same config and account.
  *
@@ -519,16 +537,7 @@ export async function ensureRemoteMcp(
     /* The account or the place changed, so no discovery or answer belongs to
        this one: bumping the generation stops every discovery that outlived it
        from publishing, and the cache starts empty for the new caller. */
-    generation += 1;
-    scopeKey = scope;
-    forgetCache();
-    discovered = new Map();
-    forgetCallResults();
-    forgetViewDocuments();
-    inFlight = undefined;
-    inFlightByServer.clear();
-    closeAllApps();
-    publish();
+    resetRuntime(scope);
   }
   dropStaleAnswers();
   if (request.serverId !== undefined) {
@@ -556,7 +565,7 @@ export function remoteServerToolNames(): readonly string[] {
 function viewSourceOf(view: RemoteMcpToolView): RemoteMcpViewSource | undefined {
   const server = listRemoteMcpServers().find(held => held.id === view.serverId && held.enabled);
   const found = server === undefined ? undefined : discovered.get(server.id);
-  if (server === undefined || found === undefined || found.failed === true) {
+  if (server === undefined || found?.outcome !== 'ready') {
     return undefined;
   }
   const deps = depsFor(server, AUTOMATIC_TIMEOUT_MS, {
@@ -631,16 +640,7 @@ export function subscribeRemoteMcp(listener: () => void): () => void {
  * and a discovery still running cannot publish over the next account.
  */
 export function forgetRemoteMcp(): void {
-  generation += 1;
-  scopeKey = undefined;
-  forgetCache();
-  discovered = new Map();
-  forgetCallResults();
-  forgetViewDocuments();
-  inFlight = undefined;
-  inFlightByServer.clear();
-  closeAllApps();
-  publish();
+  resetRuntime(undefined);
 }
 
 function syncWithStore(): void {

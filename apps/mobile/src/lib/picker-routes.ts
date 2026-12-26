@@ -1,3 +1,8 @@
+import {
+  APP_STACK_FORM_SHEET_ROUTE_SUFFIXES,
+  isAppStackFormSheetRouteName,
+} from '@/lib/form-sheet-routes';
+
 /**
  * The `(app)` stack's picker sheets, by the pathname expo-router reports while
  * one of them is on top.
@@ -9,20 +14,13 @@
  * "a picker of mine is on top" apart from "I am the top" and keep the Back with
  * the picker it belongs to.
  *
- * Keep this list aligned with the `Stack.Screen` entries that register
- * `presentation: 'formSheet'` in `apps/mobile/src/app/(app)/_layout.tsx`; a
- * picker route missing here falls back to the old behaviour.
+ * Derived from the single app-stack form-sheet manifest in
+ * `lib/form-sheet-routes.ts`; registering `presentation: 'formSheet'` in
+ * `apps/mobile/src/app/(app)/_layout.tsx` is the only place a sheet is added.
  */
-export const PICKER_ROUTE_PATHS = [
-  '/agent-chat/repo-picker',
-  '/agent-chat/branch-picker',
-  '/agent-chat/mode-picker',
-  '/agent-chat/model-picker',
-  '/agent-chat/instance-picker',
-  '/agent-chat/folder-picker',
-  '/agent-chat/profile-picker',
-  '/context-picker',
-] as const satisfies readonly string[];
+export const PICKER_ROUTE_PATHS: readonly string[] = APP_STACK_FORM_SHEET_ROUTE_SUFFIXES.map(
+  suffix => `/${suffix.join('/')}`
+);
 
 /**
  * The href every opener claims and pushes for the account picker. `hrefKey`
@@ -31,15 +29,12 @@ export const PICKER_ROUTE_PATHS = [
 export const PR_PICKER = '/(app)/context-picker' as const;
 
 /** Route names as they appear in the navigation state (no leading slash). */
-export const PICKER_ROUTE_NAMES: readonly string[] = PICKER_ROUTE_PATHS.map(path =>
-  path.replace(/^\//, '')
+export const PICKER_ROUTE_NAMES: readonly string[] = APP_STACK_FORM_SHEET_ROUTE_SUFFIXES.map(
+  suffix => suffix.join('/')
 );
 
 export function isPickerRoutePath(pathname: string | null | undefined): boolean {
-  if (pathname === null || pathname === undefined) {
-    return false;
-  }
-  return (PICKER_ROUTE_PATHS as readonly string[]).includes(pathname);
+  return isAppStackFormSheetRouteName(pathname);
 }
 
 type RouteStackState = {
@@ -56,6 +51,5 @@ type RouteStackState = {
  */
 export function pickerRouteOnTop(state: RouteStackState | undefined): boolean {
   const index = state?.index ?? (state?.routes?.length ?? 0) - 1;
-  const top = state?.routes?.[index];
-  return top?.name !== undefined && PICKER_ROUTE_NAMES.includes(top.name);
+  return isAppStackFormSheetRouteName(state?.routes?.[index]?.name);
 }

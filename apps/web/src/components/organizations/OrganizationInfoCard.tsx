@@ -110,40 +110,6 @@ function OrganizationHierarchySection({ parent }: OrganizationHierarchySectionPr
   );
 }
 
-export function ChildOrganizationsCard({ organizationId }: { organizationId: string }) {
-  const hierarchyQuery = useAdminOrganizationHierarchy(organizationId, true);
-  const childOrganizations = hierarchyQuery.data?.children ?? [];
-
-  if (childOrganizations.length === 0) {
-    return null;
-  }
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Child Organizations</CardTitle>
-        <CardDescription>
-          This organization is the parent of {childOrganizations.length} child organization
-          {childOrganizations.length === 1 ? '' : 's'}:
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        <div className="space-y-1.5">
-          {childOrganizations.map(childOrganization => (
-            <Link
-              key={childOrganization.id}
-              href={`/admin/organizations/${encodeURIComponent(childOrganization.id)}`}
-              className="hover:bg-surface-hover flex items-center justify-between gap-3 rounded-md py-1.5 text-sm transition-colors"
-            >
-              <span className="truncate font-medium">{childOrganization.name}</span>
-            </Link>
-          ))}
-        </div>
-      </CardContent>
-    </Card>
-  );
-}
-
 function Inner(props: InnerProps) {
   const { info, className, showAdminControls } = props;
   const {

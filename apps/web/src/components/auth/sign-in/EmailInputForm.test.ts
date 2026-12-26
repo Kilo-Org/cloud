@@ -1,47 +1,8 @@
 import { afterEach, describe, expect, it } from '@jest/globals';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { createRequire } from 'node:module';
 import { EmailInputForm } from './EmailInputForm';
-
-type LinkedomParseHtml = (html: string) => { window: typeof globalThis; document: Document };
-
-function installDom(): { cleanup: () => void; container: HTMLElement } {
-  const requireFromHere = createRequire(__filename);
-  const { parseHTML } = requireFromHere('linkedom') as { parseHTML: LinkedomParseHtml };
-  const { window, document } = parseHTML(
-    '<!doctype html><html><body><div id="root"></div></body></html>'
-  );
-  const previous = {
-    window: globalThis.window,
-    document: globalThis.document,
-    HTMLElement: globalThis.HTMLElement,
-    HTMLInputElement: globalThis.HTMLInputElement,
-    Element: globalThis.Element,
-    Node: globalThis.Node,
-    Event: globalThis.Event,
-    navigator: globalThis.navigator,
-    IS_REACT_ACT_ENVIRONMENT: (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
-      .IS_REACT_ACT_ENVIRONMENT,
-  };
-  Object.assign(globalThis, {
-    window,
-    document,
-    HTMLElement: window.HTMLElement,
-    HTMLInputElement: window.HTMLInputElement,
-    Element: window.Element,
-    Node: window.Node,
-    Event: window.Event,
-    navigator: window.navigator,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  });
-  const container = document.getElementById('root');
-  if (!container) throw new Error('React root missing');
-  return {
-    container: container as unknown as HTMLElement,
-    cleanup: () => Object.assign(globalThis, previous),
-  };
-}
+import { installLinkedom } from '@/tests/setup/installLinkedom';
 
 describe('EmailInputForm validation visibility', () => {
   let root: Root | undefined;
@@ -55,7 +16,7 @@ describe('EmailInputForm validation visibility', () => {
   });
 
   it('shows invalid-email feedback only after blur and clears it when valid', async () => {
-    const dom = installDom();
+    const dom = installLinkedom();
     cleanup = dom.cleanup;
     let email = 'invalid';
     const render = () => {
@@ -96,7 +57,7 @@ describe('EmailInputForm validation visibility', () => {
   });
 
   it('names the method in the submit label when a surface asks for it', async () => {
-    const dom = installDom();
+    const dom = installLinkedom();
     cleanup = dom.cleanup;
     act(() => {
       root ??= createRoot(dom.container);

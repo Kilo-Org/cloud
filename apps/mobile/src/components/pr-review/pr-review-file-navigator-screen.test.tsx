@@ -2,6 +2,7 @@ import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type * as ProviderPrRefModule from '@/lib/pr-review/provider-pr-ref';
 import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
 
 import { PrReviewFileNavigatorScreen } from './pr-review-file-navigator-screen';
@@ -20,6 +21,10 @@ const scopeState: { ref: ProviderPrRef; isReady: boolean } = vi.hoisted(() => ({
   isReady: true,
 }));
 
+const providerScopeState = vi.hoisted(() => ({
+  current: null as { ref: ProviderPrRef; organizationId: string | null } | null,
+}));
+
 vi.mock('react-native', () => ({ View: 'View', ActivityIndicator: 'ActivityIndicator' }));
 vi.mock('@tanstack/react-query', () => ({ useQuery: () => queryState }));
 vi.mock('expo-router', () => ({
@@ -29,6 +34,10 @@ vi.mock('expo-router', () => ({
 vi.mock('@/lib/pr-review/provider-pr-queries', () => ({
   useProviderPrQueries: () => ({ ...scopeState, overviewOptions: () => ({}) }),
 }));
+vi.mock('@/lib/pr-review/provider-pr-ref', async importOriginal => {
+  const actual = await importOriginal<typeof ProviderPrRefModule>();
+  return { ...actual, useProviderPrScopeOrNull: () => providerScopeState.current };
+});
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ mutedForeground: '#888' }),
 }));
@@ -78,6 +87,7 @@ describe('PrReviewFileNavigatorScreen states', () => {
     queryState.refetch.mockClear();
     scopeState.ref = { platform: 'gitlab', projectPath: 'group/sub/repo', mrIid: 12 };
     scopeState.isReady = true;
+    providerScopeState.current = null;
   });
 
   it('titles the sheet with the provider ref, not a GitHub triple', () => {
@@ -145,5 +155,34 @@ describe('PrReviewFileNavigatorScreen states', () => {
     const renderer = mountScreen();
     expect(find(renderer, 'PrReviewReconnectNotice')).toBeDefined();
     expect(renderer.root.findAll(node => String(node.type) === 'QueryError')).toHaveLength(0);
+  });
+
+  it('keeps a GitHub not-found terminal with no action', () => {
+    queryState.isError = true;
+    queryState.error = trpcError('NOT_FOUND');
+    const renderer = mountScreen();
+    const error = find(renderer, 'QueryError');
+    expect(error.props.variant).toBe('not-found');
+    expect(error.props.action).toBeUndefined();
+  });
+
+  it('offers provider recovery actions for a non-GitHub not-found', () => {
+    providerScopeState.current = {
+      ref: { platform: 'gitlab', projectPath: 'group/sub/repo', mrIid: 12 },
+      organizationId: null,
+    };
+    queryState.isError = true;
+    queryState.error = trpcError('NOT_FOUND');
+    queryState.isFetching = true;
+    const renderer = mountScreen();
+    const error = find(renderer, 'QueryError');
+    expect(error.props.variant).toBe('not-found');
+    const action = error.props.action as {
+      type: unknown;
+      props: { onRetry: unknown; isRetrying: unknown };
+    };
+    expect(String(action.type)).toBe('PrReviewUnavailableActions');
+    expect(action.props.isRetrying).toBe(true);
+    expect(action.props.onRetry).toEqual(expect.any(Function));
   });
 });

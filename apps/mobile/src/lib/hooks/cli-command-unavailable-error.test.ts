@@ -5,7 +5,6 @@ import {
   UserWebCommandError,
 } from '@kilocode/cloud-agent-sdk/user-web-connection';
 import {
-  CLI_DISCONNECTED_ERROR,
   RELAY_ERROR_CODES,
   RELAY_ERROR_MESSAGES,
   SESSION_OWNER_NOT_FOUND_ERROR,
@@ -34,26 +33,6 @@ function installSinks() {
 }
 
 describe('cliCommandUnavailableError reporting', () => {
-  it('tracks the shared session-owner-not-found wire literal', () => {
-    expect(SESSION_OWNER_NOT_FOUND_ERROR).toBe('Session owner not found');
-  });
-
-  it('tracks the shared relay lifecycle wire contract', () => {
-    expect(CLI_DISCONNECTED_ERROR).toBe('CLI disconnected');
-    expect(RELAY_ERROR_CODES).toEqual({
-      SESSION_OWNER_CHANGED: 'SESSION_OWNER_CHANGED',
-      COMMAND_EXPIRED: 'COMMAND_EXPIRED',
-      CATALOG_REQUEST_PENDING: 'CATALOG_REQUEST_PENDING',
-      PENDING_COMMAND_LIMIT: 'PENDING_COMMAND_LIMIT',
-    });
-    expect(RELAY_ERROR_MESSAGES).toEqual({
-      SESSION_OWNER_CHANGED: 'Session owner changed',
-      COMMAND_EXPIRED: 'Command expired',
-      CATALOG_REQUEST_PENDING: 'Model catalog request already pending',
-      PENDING_COMMAND_LIMIT: 'Too many pending commands',
-    });
-  });
-
   it.each([
     [
       'session owner changed',

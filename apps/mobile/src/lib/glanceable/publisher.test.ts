@@ -1233,6 +1233,45 @@ describe('Home widget approval key retention', () => {
     publisher.dispose();
   });
 
+  it('keeps a cloud-minted key when a newer cloud permission outranks an older non-cloud one', () => {
+    const { sink, calls } = makeSink();
+    const publisher = new GlanceablePublisher({ sinks: [sink], now: () => NOW });
+    rememberHomeWidgetData({
+      snapshot: snapshotFor([{ status: 'permission' }, { status: 'permission' }], NOW - 1000),
+      details: {
+        primaryTitle: 'New cloud approval',
+        waitingAgents: [
+          { title: 'New cloud approval', kind: 'permission' },
+          { title: 'Old CLI approval', kind: 'permission' },
+        ],
+        scheduledAgents: [],
+        approvalKey: KEY,
+      },
+    });
+    publisher.handleSessions(
+      [
+        {
+          id: 'ses_old_cli',
+          status: 'permission',
+          title: 'Old CLI approval',
+          connectionId: 'cli-1',
+          statusUpdatedAt: '2026-10-09T07:00:00.000Z',
+        },
+        {
+          id: 'ses_new_cloud',
+          status: 'permission',
+          title: 'New cloud approval',
+          connectionId: 'cloud-agent',
+          statusUpdatedAt: '2026-10-09T08:00:00.000Z',
+        },
+      ],
+      PUB_CTX
+    );
+    const published = lastSnapshot(calls, 'startOrUpdate');
+    expect(getHomeWidgetDataForSnapshot(published).details.approvalKey).toBe(KEY);
+    publisher.dispose();
+  });
+
   it('drops the key when a different ask becomes the visible one', () => {
     const { sink, calls } = makeSink();
     const publisher = new GlanceablePublisher({ sinks: [sink], now: () => NOW });

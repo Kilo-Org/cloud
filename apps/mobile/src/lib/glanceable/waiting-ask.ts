@@ -1,11 +1,11 @@
 import {
   buildOpaqueScopeKey,
   type GlanceableSessionRow,
+  isCloudAgentGlanceableRow,
+  selectGlanceableWaitingSession,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
-import { parseTimestamp } from '@kilocode/app-shared/utils';
 import { z } from 'zod';
 
-import { CLOUD_AGENT_CONNECTION_ID } from '@/lib/active-sessions-live';
 import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
 
 import {
@@ -111,9 +111,6 @@ export type WaitingAskContext = {
   organizationId: string | null;
 };
 
-/** The statuses that name a waiting agent the user can approve. */
-const ASKING_STATUSES = new Set(['permission', 'question']);
-
 // SecureStore key owned by this module; nothing else owns it.
 const WAITING_ASK_KEY = 'glanceable-waiting-ask';
 
@@ -137,23 +134,6 @@ const waitingAskSchema = z.object({
   // parses; ask binding resolves it from `kiloSessionId` when absent.
   cloudAgentSessionId: z.string().nullable().optional(),
 });
-
-/**
- * Epoch ms for a row's status time. An absent or unparseable value sorts after
- * every dated row, so a row whose wait cannot be timed never displaces one that
- * can, and still wins when it is the only row waiting.
- */
-function readStatusTime(statusUpdatedAt: string | null | undefined): number {
-  if (statusUpdatedAt == null) {
-    return Number.POSITIVE_INFINITY;
-  }
-  const at = parseTimestamp(statusUpdatedAt).getTime();
-  return Number.isNaN(at) ? Number.POSITIVE_INFINITY : at;
-}
-
-function isAskingRow(row: WaitingAskRow): row is WaitingAskRow & { id: string } {
-  return row.id !== undefined && ASKING_STATUSES.has(row.status);
-}
 
 function readKnownCloudAgentSessionId(value: string | null | undefined): string | undefined {
   if (value === undefined || value === null || value.trim().length === 0) {
@@ -182,23 +162,7 @@ export function selectWaitingAsk(
   ctx: WaitingAskContext,
   now: number
 ): WaitingAsk | null {
-  let chosen: (WaitingAskRow & { id: string }) | null = null;
-  let chosenApprovable = false;
-  let chosenAt = Number.POSITIVE_INFINITY;
-  for (const row of rows) {
-    if (isAskingRow(row)) {
-      const approvable =
-        row.status === 'permission' && row.connectionId === CLOUD_AGENT_CONNECTION_ID;
-      const at = readStatusTime(row.statusUpdatedAt);
-      const ranksHigher = approvable && !chosenApprovable;
-      const sameRankOlder = approvable === chosenApprovable && at < chosenAt;
-      if (chosen === null || ranksHigher || sameRankOlder) {
-        chosen = row;
-        chosenApprovable = approvable;
-        chosenAt = at;
-      }
-    }
-  }
+  const chosen = selectGlanceableWaitingSession(rows);
   if (chosen === null) {
     return null;
   }
@@ -206,7 +170,7 @@ export function selectWaitingAsk(
   return {
     kiloSessionId: chosen.id,
     status: chosen.status,
-    isCloudAgent: chosen.connectionId === CLOUD_AGENT_CONNECTION_ID,
+    isCloudAgent: isCloudAgentGlanceableRow(chosen),
     // The snapshot's own scope key, so a sink can fence the ask against the
     // surface it belongs to without re-deriving the hash.
     scopeKey: buildOpaqueScopeKey({ userId: ctx.userId, organizationId: ctx.organizationId }),

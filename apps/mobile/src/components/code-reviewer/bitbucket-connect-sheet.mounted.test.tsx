@@ -70,6 +70,12 @@ async function descriptionBlocks(
 beforeEach(resetSheetMocks);
 
 describe('BitbucketConnectSheet', () => {
+  it('subscribes a mounted sheet to the status store', async () => {
+    await mount();
+
+    expect(statusStore.listenerCount()).toBe(1);
+  });
+
   it('names an existing Bitbucket OAuth connection and says where it is managed', async () => {
     state.status.data = { method: 'oauth', integrationId: 'bitbucket-4' };
     const root = await mount();

@@ -439,9 +439,12 @@ function ensureGlanceableSinksLoaded(): void {
     return;
   }
   registerGlanceableSink(persistGlanceableSink);
-  // Side-effect imports register the platform sinks.
-  // eslint-disable-next-line typescript-eslint/no-require-imports, typescript-eslint/no-var-requires, unicorn/prefer-module -- lazy platform sink load
-  require('@/glanceable-ios/register');
+  // Side-effect imports register the platform sinks. Each register module is
+  // empty-stubbed on the opposite platform, so only require the matching one.
+  if (Platform.OS === 'ios') {
+    // eslint-disable-next-line typescript-eslint/no-require-imports, typescript-eslint/no-var-requires, unicorn/prefer-module -- lazy platform sink load
+    require('@/glanceable-ios/register');
+  }
   if (Platform.OS === 'android') {
     // eslint-disable-next-line typescript-eslint/no-require-imports, typescript-eslint/no-var-requires, unicorn/prefer-module -- lazy platform sink load
     require('@/glanceable-android/register');

@@ -53,6 +53,7 @@ import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
 import { usePopOnce } from '@/lib/navigation/pop-once';
 import { useTRPC } from '@/lib/trpc';
+import { hasUsableMessage } from '@/lib/usable-error-message';
 import {
   getProfileAgentsPath,
   getProfileCommandsPath,
@@ -101,14 +102,6 @@ const LazyProfileConfigImportSheet = lazy(async () => {
   const { ProfileConfigImportSheet } = await import('./profile-config-import-sheet');
   return { default: ProfileConfigImportSheet };
 });
-
-/**
- * The mutation hook toasts `error.message`; the screen only supplies a
- * fallback when the server sent nothing readable.
- */
-function hasUsableMessage(error: unknown): boolean {
-  return error instanceof Error && error.message.trim().length > 0;
-}
 
 export function ProfileOverviewScreen({
   profileId,

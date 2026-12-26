@@ -1,5 +1,4 @@
 import { afterEach, beforeAll, describe, expect, jest, test } from '@jest/globals';
-import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -8,6 +7,7 @@ import type {
   PendingLinkInitialView,
   pendingLinkErrorMessage as PendingLinkErrorMessageFn,
 } from './PendingLinkForm';
+import { installLinkedom } from '@/tests/setup/installLinkedom';
 
 // @swc/jest compiles JSX with the classic runtime, so React must be global
 // for the component and these mock factories.
@@ -90,68 +90,6 @@ const provenSummary = {
   methods: ['google'],
 };
 
-type LinkedomModule = {
-  parseHTML: (html: string) => { window: Record<string, any>; document: Document };
-};
-
-function installDom(): { container: HTMLElement; cleanup: () => void } {
-  const requireFromHere = createRequire(__filename);
-  let linkedom: LinkedomModule | undefined;
-  const candidates = [
-    'linkedom',
-    '../../../node_modules/.pnpm/linkedom@0.18.12/node_modules/linkedom',
-    '../../../../node_modules/.pnpm/linkedom@0.18.12/node_modules/linkedom',
-  ];
-  for (const candidate of candidates) {
-    try {
-      linkedom = requireFromHere(candidate) as LinkedomModule;
-      break;
-    } catch {
-      // Try the next resolution path.
-    }
-  }
-  if (!linkedom) throw new Error('linkedom root missing');
-
-  const { window, document } = linkedom.parseHTML(
-    '<!doctype html><html><body><div id="root"></div></body></html>'
-  );
-  const installed = {
-    window,
-    document,
-    HTMLElement: window.HTMLElement,
-    Element: window.Element,
-    Node: window.Node,
-    Text: window.Text,
-    Comment: window.Comment,
-    DocumentFragment: window.DocumentFragment,
-    Document: window.Document,
-    SVGElement: window.SVGElement,
-    Event: window.Event,
-    CustomEvent: window.CustomEvent,
-    navigator: window.navigator,
-    requestAnimationFrame: (callback: FrameRequestCallback) =>
-      setTimeout(() => callback(Date.now()), 0),
-    cancelAnimationFrame: (id: number) => clearTimeout(id),
-    IS_REACT_ACT_ENVIRONMENT: true,
-  };
-  const saved = Object.keys(installed).map(
-    name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
-  );
-  Object.assign(globalThis, installed);
-
-  const container = document.getElementById('root');
-  if (!container) throw new Error('linkedom root missing');
-  return {
-    container: container as unknown as HTMLElement,
-    cleanup: () => {
-      for (const [name, descriptor] of saved) {
-        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
-        else Reflect.deleteProperty(globalThis, name);
-      }
-    },
-  };
-}
-
 type Mounted = {
   container: HTMLElement;
   root?: Root;
@@ -184,7 +122,13 @@ async function mountForm(
   }));
   globalThis.fetch = fetchMock as unknown as typeof fetch;
 
-  const dom = installDom();
+  const dom = installLinkedom({
+    globals: {
+      requestAnimationFrame: (callback: FrameRequestCallback) =>
+        setTimeout(() => callback(Date.now()), 0),
+      cancelAnimationFrame: (id: number) => clearTimeout(id),
+    },
+  });
   const entry: Mounted = {
     container: dom.container,
     fetchMock,

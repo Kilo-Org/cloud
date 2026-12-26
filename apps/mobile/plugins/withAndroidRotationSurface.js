@@ -6,6 +6,7 @@ const {
 } = require('expo/config-plugins');
 const { assignColorValue } = AndroidConfig.Colors;
 const { darkColors, lightColors } = require('../src/lib/hooks/theme-colors.generated.ts');
+const { setStyleItem: setItem } = require('./android-style-helpers');
 const { APP_BACKGROUND_COLOR_NAME } = require('./android-splash-window-background');
 
 /**
@@ -32,16 +33,6 @@ const { APP_BACKGROUND_COLOR_NAME } = require('./android-splash-window-backgroun
 
 const THEME_NAME = 'AppTheme';
 const WINDOW_BACKGROUND_ITEM = 'android:windowBackground';
-
-function setItem(theme, name, value) {
-  theme.item ??= [];
-  const existing = theme.item.find(item => item.$?.name === name);
-  if (existing) {
-    existing._ = value;
-    return;
-  }
-  theme.item.push({ $: { name }, _: value });
-}
 
 function withRotationSurfaceColors(config) {
   return withAndroidColors(config, config => {

@@ -231,6 +231,12 @@ export type { OlderMessagesHeaderState, OlderMessagesHeaderStateInputs } from '.
 
 export { calculateContextUsagePercentage } from './context-usage';
 export type { ContextUsage } from './context-usage';
+export {
+  buildContextLengthByModelId,
+  buildContextLengthByProviderAndModel,
+  resolveContextWindow,
+} from './model-context-lengths';
+export type { ContextLengthByProviderAndModel } from './model-context-lengths';
 
 export {
   PREPARATION_CANCELLED_CODE,

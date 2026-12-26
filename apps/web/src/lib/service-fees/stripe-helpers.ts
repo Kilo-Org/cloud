@@ -7,6 +7,9 @@ import {
   type MissedServiceFeeAlertInput,
 } from '@kilocode/web-shared/lib/service-fees/alerts';
 import { SERVICE_FEE_SUPPORTED_CURRENCY } from '@kilocode/web-shared/lib/service-fees/types';
+import { customerId, unixToDate } from '@kilocode/web-shared/lib/service-fees/values';
+
+export { customerId, unixToDate };
 
 export type StripeSubscriptionRetrieveClient = {
   subscriptions?: {
@@ -27,21 +30,6 @@ export async function loadSubscription(
   } catch {
     return null;
   }
-}
-
-export function customerId(
-  customer: string | Stripe.Customer | Stripe.DeletedCustomer | null | undefined
-): string | null {
-  if (typeof customer === 'string' && customer.trim()) return customer;
-  if (customer && typeof customer === 'object' && 'id' in customer && customer.id) {
-    return customer.id;
-  }
-  return null;
-}
-
-export function unixToDate(value: number | null | undefined): Date | null {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null;
-  return new Date(value * 1000);
 }
 
 export async function alertSafely(params: {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   buildGlanceableSnapshot,
@@ -8,6 +8,7 @@ import {
 
 import {
   glanceableCountLines,
+  glanceableFooterLine,
   glanceableScheduledAt,
   glanceableSpokenLabel,
   glanceableSpokenLabelKeys,
@@ -30,6 +31,28 @@ function snapshot(overrides: {
     ...(overrides.status === undefined ? {} : { status: overrides.status }),
   });
 }
+
+describe('checked-time footer', () => {
+  const translate = (key: string, options?: Record<string, unknown>) =>
+    typeof options?.time === 'string' ? `${key}:${options.time}` : key;
+
+  it('omits the footer and skips the clock formatter for missing or unparseable timestamps', () => {
+    const formatClock = vi.fn(() => '4:32 PM');
+    expect(glanceableFooterLine(null, false, translate, formatClock)).toBeNull();
+    expect(glanceableFooterLine('not-a-timestamp', false, translate, formatClock)).toBeNull();
+    expect(formatClock).not.toHaveBeenCalled();
+  });
+
+  it('formats checked and last-known footers with the injected formatter', () => {
+    const stamp = '2025-06-15T10:00:00.000Z';
+    expect(glanceableFooterLine(stamp, false, translate, () => '4:32 PM')).toBe(
+      'glanceable.footer.checked:4:32 PM'
+    );
+    expect(glanceableFooterLine(stamp, true, translate, () => '4:32 PM')).toBe(
+      'glanceable.footer.lastKnown:4:32 PM'
+    );
+  });
+});
 
 describe('presentation precedence', () => {
   it('signed-out flag wins over org-invalid and the snapshot status', () => {

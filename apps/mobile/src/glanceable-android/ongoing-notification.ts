@@ -1,18 +1,17 @@
 import { type GlanceableAgentsSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
 
 import {
+  type GlanceableClockFormat,
   type GlanceableCountFormat,
   glanceableCountLines,
   glanceableCountMessage,
+  glanceableFooterLine,
   glanceableScheduledAt,
   glanceableStatusCopyKey,
   type GlanceableTranslate,
   primaryGlanceableCount,
   resolveGlanceableStatus,
 } from '@/lib/glanceable/presentation';
-import { parseTimestamp } from '@/lib/utils';
-
-import { type GlanceableClockFormat } from './home-copy';
 
 /**
  * The ongoing notification's system-template content (round 8). It is visible
@@ -42,20 +41,6 @@ export type NotificationFormat = {
 
 /** What the approve flow is doing to the card: nothing, in flight, or failed with its line. */
 export type NotificationAction = { approving: boolean; failure: string | null };
-
-function checkedLine(
-  snapshot: GlanceableAgentsSnapshot,
-  format: NotificationFormat
-): string | null {
-  if (!Number.isFinite(parseTimestamp(snapshot.updatedAt).getTime())) {
-    return null;
-  }
-  const time = format.formatClock(snapshot.updatedAt);
-  return format.translate(
-    snapshot.status === 'stale' ? 'glanceable.footer.lastKnown' : 'glanceable.footer.checked',
-    { time }
-  );
-}
 
 export function buildOngoingNotificationContent(
   snapshot: GlanceableAgentsSnapshot,
@@ -94,7 +79,12 @@ export function buildOngoingNotificationContent(
     title: glanceableCountMessage(primary.kind, primary.count, formatCount, translate),
     text,
     textIsError: action.failure !== null,
-    subText: checkedLine(snapshot, format),
+    subText: glanceableFooterLine(
+      snapshot.updatedAt,
+      snapshot.status === 'stale',
+      translate,
+      formatClock
+    ),
     compactText: wakeOnly ? formatClock(scheduledAt) : formatCount(primary.count),
     offersNewAgent: primary.kind === 'running' && snapshot.status !== 'stale',
   };

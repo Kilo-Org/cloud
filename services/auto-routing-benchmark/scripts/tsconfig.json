@@ -16,6 +16,8 @@
     "capture-probe-templates.ts",
     "router-isolated-worker.ts",
     "render-deployed-custom-table.ts",
-    "screen-candidates.ts"
+    "screen-candidates.ts",
+    "pool-audit.ts",
+    "scheduler-smoke.ts"
   ]
 }

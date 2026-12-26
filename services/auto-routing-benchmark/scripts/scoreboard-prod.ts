@@ -304,7 +304,7 @@ async function postgresMetrics(window: Window): Promise<Partial<ProdMetrics>> {
     .array(nullableNumber)
     .length(7)
     .parse(values);
-  const latency = distributionSchema.parse({ n, p50, p90, p99 });
+  const latency = DistSchema.parse({ n, p50, p90, p99 });
   return {
     modelTtftMs: latency.n ? latency : null,
     prodPerRequestUsd: { mean, p50: median },

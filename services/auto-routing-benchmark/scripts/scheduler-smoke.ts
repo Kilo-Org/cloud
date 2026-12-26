@@ -68,9 +68,10 @@ try {
 
   async function execute(claim: SchedulerClaim) {
     assert(await startChunk(db, claim.id, claim.token, Date.now()));
-    const caseIds: string[] = JSON.parse(claim.case_ids);
-    const caseId = caseIds[0];
-    assert(caseId);
+    const caseIds: unknown = JSON.parse(claim.case_ids);
+    assert(Array.isArray(caseIds));
+    const caseId: unknown = caseIds[0];
+    assert(typeof caseId === 'string');
     const paid = {
       runId: claim.run_id,
       model: claim.model,

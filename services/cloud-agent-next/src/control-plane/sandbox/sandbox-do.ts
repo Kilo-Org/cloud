@@ -2543,7 +2543,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if (
         isSandboxDataFrameMessage(decoded) &&
         this.owners.wrapper.bound(await this.owners.allocation.read()) === ws &&
-        handleSandboxDataFrame(this.db, this.allOwners, ws, decoded)
+        handleSandboxDataFrame(this.db, this.allOwners, decoded)
       )
         return;
       // Resolve an outstanding control request before the serial queue so the

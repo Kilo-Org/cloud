@@ -5,6 +5,10 @@ import type {
   OrganizationMcpConnectDecision,
   OrganizationMcpConnectTarget,
 } from '@kilocode/db/schema-types';
+import {
+  MCP_CONNECT_CLIENTS,
+  type McpConnectClient,
+} from '@/lib/organizations/guardrails/mcp-connect-clients';
 
 export const GUARDRAIL_TYPE_LABELS = {
   mcp: 'MCP server',
@@ -43,21 +47,21 @@ export function versionSpecLabel(config: OrganizationGuardrailConfig): string {
   return config.version_spec ?? 'Any version';
 }
 
-const CLIENT_LABELS: Record<string, string> = {
+const CLIENT_LABELS = {
   cli: 'CLI',
   cloud_agent: 'Cloud Agents',
   vscode: 'VS Code',
   jetbrains: 'JetBrains',
   other: 'Other',
-};
+} satisfies Record<McpConnectClient, string>;
 
-export const CLIENT_FILTER_OPTIONS = Object.entries(CLIENT_LABELS).map(([value, label]) => ({
+export const CLIENT_FILTER_OPTIONS = MCP_CONNECT_CLIENTS.map(value => ({
   value,
-  label,
+  label: CLIENT_LABELS[value],
 }));
 
 export function clientLabel(client: string): string {
-  return CLIENT_LABELS[client] ?? client;
+  return Object.hasOwn(CLIENT_LABELS, client) ? CLIENT_LABELS[client as McpConnectClient] : client;
 }
 
 export const CONNECT_DECISION_OPTIONS = [

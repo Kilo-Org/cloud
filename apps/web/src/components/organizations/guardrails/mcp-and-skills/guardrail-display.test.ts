@@ -1,5 +1,6 @@
 import type { OrganizationGuardrailConfig } from '@kilocode/db/schema-types';
-import { versionSpecLabel } from './guardrail-display';
+import { MCP_CONNECT_CLIENTS } from '@/lib/organizations/guardrails/mcp-connect-clients';
+import { CLIENT_FILTER_OPTIONS, clientLabel, versionSpecLabel } from './guardrail-display';
 
 function packageConfig(
   overrides: { version_spec?: string | null; version_spec_invalid?: boolean } = {}
@@ -12,6 +13,19 @@ function packageConfig(
     ...overrides,
   };
 }
+
+describe('clientFilterOptions', () => {
+  it('matches the canonical MCP connect clients in order', () => {
+    expect(CLIENT_FILTER_OPTIONS.map(option => option.value)).toEqual([...MCP_CONNECT_CLIENTS]);
+  });
+
+  it('labels canonical clients and falls back to the raw value for unknown clients', () => {
+    expect(clientLabel('cli')).toBe('CLI');
+    expect(clientLabel('cloud_agent')).toBe('Cloud Agents');
+    expect(clientLabel('future_client')).toBe('future_client');
+    expect(clientLabel('toString')).toBe('toString');
+  });
+});
 
 describe('versionSpecLabel', () => {
   it('shows the range', () => {

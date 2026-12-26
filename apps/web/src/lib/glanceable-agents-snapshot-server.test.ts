@@ -337,7 +337,7 @@ describe('buildGlanceableDeliveryForUser', () => {
       };
       // The followed session read joins the pull request cache.
       return {
-        from: () => ({ where, leftJoin: () => ({ where }), leftJoinLateral: () => ({ where }) }),
+        from: () => ({ where, leftJoin: () => ({ leftJoinLateral: () => ({ where }) }) }),
       };
     }) as never);
   });

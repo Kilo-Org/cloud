@@ -17,7 +17,7 @@ import {
   type InternalReadProxyServiceError,
 } from '@kilocode/sts-contracts';
 import { AwsClient } from 'aws4fetch';
-import type { Env } from '../env';
+import { CF_ACCOUNT_ID, type Env } from '../env';
 import type { RouteConnectionRefusal } from '../routes';
 import {
   UPSTREAM_UNAVAILABLE,
@@ -28,8 +28,8 @@ import {
 import { parseR2ListXml } from './list-xml';
 
 const ORIGINS = {
-  default: 'https://e115e769bcdd4c3d66af59d3332cb394.r2.cloudflarestorage.com',
-  eu: 'https://e115e769bcdd4c3d66af59d3332cb394.eu.r2.cloudflarestorage.com',
+  default: `https://${CF_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+  eu: `https://${CF_ACCOUNT_ID}.eu.r2.cloudflarestorage.com`,
 };
 const MAX_UPSTREAM_TIMEOUT_MS = 15_000;
 export const MAX_R2_LIST_BYTES = 2 * 1024 * 1024;

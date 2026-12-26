@@ -17,7 +17,13 @@ import {
   waitOnExecutionContext,
 } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
-import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
+import {
+  CF_ACCOUNT_ID,
+  auditShardStub,
+  readConfig,
+  tokenLedgerStub,
+  type Env,
+} from '../../src/env';
 import { handleRequest } from '../../src/index';
 import { awsClientForCredentials, connectR2, isKeyAllowedByPrefixes } from '../../src/r2/client';
 import { sha256Hex } from '../../src/token-ledger';
@@ -26,7 +32,7 @@ import { fakeAuthDeps, withMintBindingFor } from './fake-auth';
 const RUNTIME = 'cloud-agent-runtime';
 const ARCHIVE = 'kilocode-sessions';
 const RESTRICTED = ['kilo-audit-archive', 'user-data-export'] as const;
-const ACCOUNT = 'e115e769bcdd4c3d66af59d3332cb394';
+const ACCOUNT = CF_ACCOUNT_ID;
 const SAMPLE_TIME = '2026-12-10T00:00:00.000Z';
 const ACCESS_ID = ['fake', 'access', 'id'].join('-');
 const SECRET = ['fake', 'signing', 'secret'].join('-');

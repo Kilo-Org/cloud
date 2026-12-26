@@ -280,6 +280,7 @@ describe('shouldRetryUsageQuery', () => {
       { data: { code: 'TOO_MANY_REQUESTS' } },
       { data: { httpStatus: 408 } },
       { data: { httpStatus: 503 } },
+      { shape: { data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 } } },
       new TypeError('Failed to fetch'),
     ]) {
       expect(shouldRetryUsageQuery(0, error)).toBe(true);
@@ -299,6 +300,9 @@ describe('shouldRetryUsageQuery', () => {
     for (const status of [400, 401, 403, 404]) {
       expect(shouldRetryUsageQuery(0, { meta: { response: { status } } })).toBe(false);
     }
+    expect(
+      shouldRetryUsageQuery(0, { shape: { data: { code: 'UNKNOWN', httpStatus: 400 } } })
+    ).toBe(false);
   });
 
   it('fails fast on auth, client, not-found, and step-up errors', () => {
@@ -307,9 +311,21 @@ describe('shouldRetryUsageQuery', () => {
       { data: { code: 'FORBIDDEN' } },
       { data: { code: 'BAD_REQUEST' } },
       { data: { code: 'NOT_FOUND' } },
+      { data: { code: 'METHOD_NOT_SUPPORTED' } },
+      { data: { code: 'PAYLOAD_TOO_LARGE' } },
       { data: { code: 'PRECONDITION_FAILED' } },
       { data: { code: 'INTERNAL_SERVER_ERROR', stepUp: { code: 'MFA_REQUIRED' } } },
       { data: { code: 'PARSE_ERROR' } },
+    ]) {
+      expect(shouldRetryUsageQuery(0, error)).toBe(false);
+    }
+  });
+
+  it('fails fast on canonical codes even with a transient status or nested shape', () => {
+    for (const error of [
+      { data: { code: 'PAYLOAD_TOO_LARGE', httpStatus: 503 } },
+      { shape: { data: { code: 'METHOD_NOT_SUPPORTED' } } },
+      { shape: { data: { code: 'UNAUTHORIZED' } } },
     ]) {
       expect(shouldRetryUsageQuery(0, error)).toBe(false);
     }

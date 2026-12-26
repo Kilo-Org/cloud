@@ -15,8 +15,14 @@ import {
   requestUtsLocalCredential,
   type UtsLocalCredentialsEnv,
 } from './uts-local-credentials.js';
-import { readCloudAgentNextSecret, type CloudAgentNextSecretsEnv } from './secrets.js';
+import {
+  readCloudAgentNextSecret,
+  secretReadFailure,
+  type CloudAgentNextSecretsEnv,
+} from './secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { redactErrorForLog } from '@kilocode/worker-utils';
+import { logger } from './logger.js';
 import {
   resolveRuntimeCredentialProxyRoute,
   type RuntimeCredentialProxyRoute,
@@ -142,6 +148,39 @@ export async function issueRuntimeCredentialProxyHandle(
 }
 
 export class RuntimeHandleVerificationUnavailable extends Error {}
+
+const RUNTIME_HANDLE_SECRET_READ_FAILED_LOG_TAG = 'runtime_handle_secret_read_failed';
+
+function errorClassName(error: unknown): string {
+  return error instanceof Error ? error.name : typeof error;
+}
+
+async function readRuntimeHandleSigningSecret(
+  env: UtsLocalCredentialsEnv,
+  ctx: SecretsExecutionContext | undefined,
+  operation: 'verify' | 'verify_expiry'
+): Promise<string | null> {
+  try {
+    return await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx);
+  } catch (error) {
+    const failure = secretReadFailure(error);
+    const retryable = failure?.retryable ?? false;
+    logger
+      .withFields({
+        logTag: RUNTIME_HANDLE_SECRET_READ_FAILED_LOG_TAG,
+        operation,
+        secretReason: failure?.reason ?? 'unclassified',
+        retryable,
+        errorClass: errorClassName(error),
+        error: redactErrorForLog(error).error,
+      })
+      .warn('Runtime handle secret read failed');
+    if (retryable) {
+      throw new RuntimeHandleVerificationUnavailable('Runtime handle verification unavailable');
+    }
+    return null;
+  }
+}
 
 const UTS_RUNTIME_HANDLE_VERIFY_CACHE_MAX_ENTRIES = 512;
 /**
@@ -361,7 +400,7 @@ export async function verifyRuntimeCredentialProxyHandle(
 ): Promise<RuntimeProxyHandleClaims | null> {
   if (isUtsRuntimeHandle(value)) return verifyUtsRuntimeHandle(env, value, ctx);
   return verifyRuntimeCredentialProxyHandleWithSecretReader(value, () =>
-    readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null)
+    readRuntimeHandleSigningSecret(env, ctx, 'verify')
   );
 }
 
@@ -517,7 +556,7 @@ export async function verifyRuntimeCredentialProxyHandleExpiresAtForIssuer(
     const claims = await verifyUtsRuntimeHandle(env, value, ctx, true);
     return claims === null ? null : claims.exp * 1000;
   }
-  const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
+  const secret = await readRuntimeHandleSigningSecret(env, ctx, 'verify_expiry');
   if (!secret || value.length > 4096) return null;
   try {
     const verified = jwt.verify(value, secret, {

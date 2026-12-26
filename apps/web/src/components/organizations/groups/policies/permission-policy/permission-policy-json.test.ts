@@ -6,6 +6,7 @@ import {
   moveV2ShellRule,
   parseAgentPermissionsV2,
   parseKiloPermissions,
+  setV2PermissionScope,
   setV2Shell,
   type AgentPermissionsV2Document,
   type V2ShellBlock,
@@ -78,6 +79,25 @@ describe('schema v2 authoring defaults', () => {
       by_os: { ...document.by_os, windows: { ...document.by_os?.windows, shell } },
     });
     expect(setV2Shell(added, 'windows', undefined)).toEqual(document);
+  });
+
+  it('prunes empty OS scopes and omits by_os when it becomes empty', () => {
+    const document: AgentPermissionsV2Document = {
+      tools: { edit: 'deny' },
+      by_os: {
+        linux: { mcp_tools: { fallback: 'deny', rules: [] } },
+        windows: { tools: { browser_open: 'deny' } },
+      },
+    };
+
+    const prunedLinux = setV2PermissionScope(document, 'linux', {});
+    expect(prunedLinux).toEqual({
+      tools: { edit: 'deny' },
+      by_os: { windows: { tools: { browser_open: 'deny' } } },
+    });
+    expect(setV2PermissionScope(prunedLinux, 'windows', {})).toEqual({
+      tools: { edit: 'deny' },
+    });
   });
 });
 

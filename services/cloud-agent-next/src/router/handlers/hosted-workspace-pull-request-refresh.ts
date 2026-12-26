@@ -1,5 +1,10 @@
 import { TRPCError } from '@trpc/server';
 import {
+  parseTraceContext,
+  traceHeaders,
+  type TraceContext,
+} from '../../../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
+import {
   cloudAgentWorktreeIdSchema,
   hostedWorkspacePullRequestRefreshResultSchema,
   hostedWorkspacePullRequestRefreshStatusSchema,
@@ -76,7 +81,8 @@ export const refreshHostedWorkspacePullRequest = protectedProcedure
         userId: workspace.userId,
         organizationId: workspace.organizationId,
       },
-      ctx.executionCtx
+      ctx.executionCtx,
+      parseTraceContext(ctx.request.headers)
     );
     const summaries = await readWorkspacePullRequestSummaries(ctx.env, {
       userId: ctx.userId,
@@ -94,7 +100,8 @@ export const refreshHostedWorkspacePullRequest = protectedProcedure
 async function requestWorkspacePullRequestRefresh(
   env: Env,
   body: { workspaceId: string; userId: string; organizationId: string | null },
-  ctx?: SecretsExecutionContext
+  ctx?: SecretsExecutionContext,
+  traceContext?: TraceContext
 ): Promise<RefreshResult> {
   const backendUrl = (env.KILOCODE_BACKEND_BASE_URL ?? DEFAULT_BACKEND_URL)
     .trim()
@@ -122,6 +129,7 @@ async function requestWorkspacePullRequestRefresh(
     const response = await fetch(url, {
       method: 'POST',
       headers: {
+        ...traceHeaders(traceContext),
         'content-type': 'application/json',
         ...credential.headers,
       },

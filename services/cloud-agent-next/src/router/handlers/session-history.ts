@@ -8,6 +8,8 @@ import { requireCurrentSessionAccess } from '../../session-access.js';
 import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
 import { canonicalOrganizationIdSchema, sameOrganizationId } from '../../shared/organization-id.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
+import { logger } from '../../logger.js';
+import { errorDetails } from '../../telemetry/error-diagnostics.js';
 import {
   decodeSessionHistoryCursor,
   sessionHistoryPageInputSchema,
@@ -88,9 +90,17 @@ export const getSessionMessagesPage = cloudAgentSessionHistoryHydrateProcedure
       });
     } catch (error) {
       if (error instanceof TRPCError) throw error;
+      logger
+        .withFields({
+          procedure: 'getSessionMessagesPage',
+          sessionId: input.sessionId,
+          ...errorDetails(error),
+        })
+        .error('Session history Durable Object read failed');
       throw new TRPCError({
         code: 'SERVICE_UNAVAILABLE',
         message: 'Session history is temporarily unavailable',
+        cause: error,
       });
     }
   });
@@ -130,9 +140,17 @@ export const getSessionToolPartDetail = cloudAgentManagedProcedure
       detail = result as ToolPartDetail | null;
     } catch (error) {
       if (error instanceof TRPCError) throw error;
+      logger
+        .withFields({
+          procedure: 'getSessionToolPartDetail',
+          sessionId: input.sessionId,
+          ...errorDetails(error),
+        })
+        .error('Session tool detail Durable Object read failed');
       throw new TRPCError({
         code: 'SERVICE_UNAVAILABLE',
         message: 'Tool details are temporarily unavailable',
+        cause: error,
       });
     }
     if (detail === null) throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });

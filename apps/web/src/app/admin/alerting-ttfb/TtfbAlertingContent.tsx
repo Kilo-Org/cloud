@@ -14,7 +14,8 @@ import { toast } from 'sonner';
 import { AddModelDialog } from '@/app/admin/alerting/AddModelDialog';
 import { TtfbAlertingTable } from '@/app/admin/alerting-ttfb/TtfbAlertingTable';
 import { useTtfbAlertingModelDrafts } from '@/app/admin/alerting-ttfb/use-ttfb-alerting-model-drafts';
-import { useTtfbBaselineState } from '@/app/admin/alerting-ttfb/use-ttfb-baseline-state';
+import { useBaselineState } from '@/app/admin/alerting/use-baseline-state';
+import type { TtfbBaseline } from '@/app/admin/alerting-ttfb/types';
 import { useAddModelSearch } from '@/app/admin/alerting/use-add-model-search';
 import {
   AlertingMinRequestsPerWindowSchema,
@@ -41,8 +42,7 @@ export function TtfbAlertingContent() {
   const { drafts, updateDraft, addDraft, removeDraft } = useTtfbAlertingModelDrafts({
     configs: configsData?.configs,
   });
-  const { baselineByModel, baselineStatus, setLoading, setBaseline, setError } =
-    useTtfbBaselineState();
+  const { baselines, setLoading, setBaseline, setError } = useBaselineState<TtfbBaseline>();
   const {
     models: addSearchResults,
     isLoading: addSearchLoading,
@@ -110,8 +110,8 @@ export function TtfbAlertingContent() {
   };
 
   const applySuggestedDefaults = async (modelId: string) => {
-    const cached = baselineByModel[modelId];
-    const baseline = cached !== undefined ? cached : await loadBaseline(modelId);
+    const entry = baselines[modelId];
+    const baseline = entry?.status === 'ready' ? entry.baseline : await loadBaseline(modelId);
     if (!baseline) {
       toast.error('Baseline not available for suggestions');
       return;
@@ -223,8 +223,7 @@ export function TtfbAlertingContent() {
         <TtfbAlertingTable
           configs={filteredConfigs}
           drafts={drafts}
-          baselineByModel={baselineByModel}
-          baselineStatus={baselineStatus}
+          baselines={baselines}
           savingAll={savingAll}
           deletingModelId={deletingModelId}
           onToggleEnabled={(modelId, enabled) => updateDraft(modelId, { enabled })}

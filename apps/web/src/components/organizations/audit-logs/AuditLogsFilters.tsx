@@ -13,7 +13,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Search, Filter, ChevronDown, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { AuditLogAction } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import { AuditLogAction } from '@kilocode/web-shared/lib/organizations/audit-log-actions';
 import type { AuditLogsFilters } from './useAuditLogsFilters';
 
 const TEXT_FILTER_DEBOUNCE_MS = 300;
@@ -201,21 +201,7 @@ export function AuditLogsFilters({
                       All actions
                     </DropdownMenuCheckboxItem>
                     <DropdownMenuSeparator />
-                    {(
-                      availableActions || [
-                        'organization.user.login',
-                        'organization.user.logout',
-                        'organization.user.accept_invite',
-                        'organization.user.send_invite',
-                        'organization.user.revoke_invite',
-                        'organization.settings.change',
-                        'organization.purchase_credits',
-                        'organization.member.remove',
-                        'organization.member.change_role',
-                        'organization.sso.set_domain',
-                        'organization.sso.remove_domain',
-                      ]
-                    ).map(action => (
+                    {(availableActions ?? AuditLogAction.options).map(action => (
                       <DropdownMenuCheckboxItem
                         key={action}
                         checked={filters?.action?.includes(action) || false}

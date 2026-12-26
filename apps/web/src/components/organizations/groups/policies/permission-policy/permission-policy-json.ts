@@ -67,8 +67,13 @@ export function setV2PermissionScope(
   scope: PermissionScope,
   value: V2PermissionSet
 ): AgentPermissionsV2Document {
-  if (scope !== 'all') return { ...document, by_os: { ...document.by_os, [scope]: value } };
-  return document.by_os ? { ...value, by_os: document.by_os } : value;
+  if (scope === 'all') return document.by_os ? { ...value, by_os: document.by_os } : value;
+  const byOs = { ...document.by_os };
+  if (Object.keys(value).length > 0) byOs[scope] = value;
+  else delete byOs[scope];
+  if (Object.keys(byOs).length > 0) return { ...document, by_os: byOs };
+  const { by_os: _byOs, ...withoutByOs } = document;
+  return withoutByOs;
 }
 
 export function setV2Shell(
@@ -81,15 +86,7 @@ export function setV2Shell(
   const next = { ...current };
   if (shell) next.shell = shell;
   else delete next.shell;
-  if (scope === 'all' || Object.keys(next).length > 0) {
-    return setV2PermissionScope(document, scope, next);
-  }
-
-  const byOs = { ...document.by_os };
-  delete byOs[scope];
-  if (Object.keys(byOs).length > 0) return { ...document, by_os: byOs };
-  const { by_os: _byOs, ...withoutByOs } = document;
-  return withoutByOs;
+  return setV2PermissionScope(document, scope, next);
 }
 
 export function moveV2ShellRule(

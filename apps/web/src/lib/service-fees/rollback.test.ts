@@ -412,6 +412,18 @@ describe('executeServiceFeeRollbackBatch', () => {
     expect(again).toEqual([]);
     expect(stripe.creates).toHaveLength(1);
   });
+
+  test('processes a batch of five candidates', async () => {
+    const stripe = createFakeStripe();
+    for (let i = 0; i < 5; i++) {
+      await seedChargedFee({ kiloUserId: customerId, stripe });
+    }
+
+    const results = await runBatch(stripe, 5);
+
+    expect(results).toHaveLength(5);
+    expect(stripe.creates).toHaveLength(5);
+  });
 });
 
 describe('executeServiceFeeRollbackBatch retry handling', () => {

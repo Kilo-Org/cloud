@@ -23,10 +23,17 @@ import { invalidateAxiomIngestBillingCache } from '../../src/billing/axiom';
 import { BillingResultCache, BILLING_RESULT_CACHE_TTL_MS } from '../../src/billing/cache';
 import { invalidateCloudflareBillingCache } from '../../src/billing/cloudflare';
 import { invalidateVercelBillingCache } from '../../src/billing/vercel';
-import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
+import {
+  CF_ACCOUNT_ID,
+  auditShardStub,
+  readConfig,
+  tokenLedgerStub,
+  type Env,
+} from '../../src/env';
 import { handleRequest } from '../../src/index';
 import type { RouteExecutionOutput } from '../../src/routes';
 import { fakeAuthDeps } from './fake-auth';
+import wrangler from '../../wrangler.jsonc?raw';
 
 const mockContractState = vi.hoisted(() => ({ maxBillingRows: 7 }));
 
@@ -42,6 +49,41 @@ vi.mock('@kilocode/sts-contracts', async () => {
 
 const CONFIG = readConfig(env);
 const STS_BEARER = 'sts-kwf-scanner-jwt';
+
+function parseJsonc(source: string): unknown {
+  let out = '';
+  let inString = false;
+  for (let i = 0; i < source.length; i += 1) {
+    const char = source[i]!;
+    if (inString) {
+      out += char;
+      if (char === '\\') {
+        out += source[i + 1] ?? '';
+        i += 1;
+      } else if (char === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+      out += char;
+      continue;
+    }
+    if (char === '/' && source[i + 1] === '/') {
+      while (i < source.length && source[i] !== '\n') i += 1;
+      out += '\n';
+      continue;
+    }
+    if (char === ',') {
+      let next = i + 1;
+      while (next < source.length && /\s/.test(source[next]!)) next += 1;
+      if (source[next] === '}' || source[next] === ']') continue;
+    }
+    out += char;
+  }
+  return JSON.parse(out);
+}
 
 function requestUrlOf(input: RequestInfo | URL): string {
   if (typeof input === 'string') return input;
@@ -155,10 +197,17 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
     invalidateAxiomIngestBillingCache();
   });
 
+  it('keeps CF_ACCOUNT_ID in parity with wrangler.jsonc account_id', () => {
+    const config = parseJsonc(wrangler) as { account_id?: unknown };
+    expect(config.account_id).toBe(CF_ACCOUNT_ID);
+  });
+
   it('aggregates Cloudflare billable usage and rejects invalid date spans', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = requestUrlOf(input);
-      expect(url).toContain('/billable-usage?from=2026-11-07&to=2026-12-07');
+      expect(url).toBe(
+        `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/billable-usage?from=2026-11-07&to=2026-12-07`
+      );
       return new Response(
         JSON.stringify({
           success: true,
@@ -227,9 +276,13 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
 
   it('queries Cloudflare GraphQL workers analytics with server-owned template', async () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-      const payload = JSON.parse(requestBodyTextOf(init)) as { query?: string };
+      const payload = JSON.parse(requestBodyTextOf(init)) as {
+        query?: string;
+        variables?: { accountTag?: string };
+      };
       expect(payload.query).toContain('workersInvocationsAdaptive');
       expect(payload.query).toContain(`limit: ${INTERNAL_READ_PROXY_BILLING_MAX_ROWS + 1}`);
+      expect(payload.variables?.accountTag).toBe(CF_ACCOUNT_ID);
       return new Response(
         JSON.stringify({
           data: {

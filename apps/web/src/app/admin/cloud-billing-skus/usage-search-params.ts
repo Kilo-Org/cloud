@@ -1,11 +1,15 @@
 import {
   CONTAINER_USAGE_CLOSE_REASONS,
+  CONTAINER_USAGE_INTERVAL_STATUSES,
+  CONTAINER_USAGE_SUBJECT_TYPES,
   type ContainerUsageCloseReason,
+  type ContainerUsageIntervalStatus,
+  type ContainerUsageSubjectType,
 } from '@kilocode/db/schema-types';
 import { cloudBillingSkuIdSchema, validateUsageWindowBounds } from '@/lib/cloud-billing-sku';
 
-export type UsageSearchKind = 'interval' | 'session' | 'user' | 'org';
-export type UsageSearchStatus = 'open' | 'closed';
+export type UsageSearchKind = 'interval' | 'session' | ContainerUsageSubjectType;
+export type UsageSearchStatus = ContainerUsageIntervalStatus;
 
 export type UsageSearchSummaryWindow = {
   summaryStart: string;
@@ -22,10 +26,11 @@ export type UsageSearchRequest =
   | ({ kind: 'recent' } & UsageSearchFilters)
   | ({ kind: 'interval'; value: string } & UsageSearchFilters)
   | ({ kind: 'session'; value: string } & UsageSearchSummaryWindow & UsageSearchFilters)
-  | ({ kind: 'user' | 'org'; value: string } & UsageSearchSummaryWindow & UsageSearchFilters);
+  | ({ kind: ContainerUsageSubjectType; value: string } & UsageSearchSummaryWindow &
+      UsageSearchFilters);
 
 export type UsageSummaryRequest = {
-  subjectType: 'user' | 'org';
+  subjectType: ContainerUsageSubjectType;
   subjectId: string;
   start: string;
   end: string;
@@ -61,7 +66,7 @@ export function parseUsageCloseReason(value: string | null): ContainerUsageClose
 }
 
 function parseUsageSearchStatus(value: string | null): UsageSearchStatus | undefined {
-  return value === 'open' || value === 'closed' ? value : undefined;
+  return CONTAINER_USAGE_INTERVAL_STATUSES.find(status => status === value);
 }
 
 function boundedId(value: string | null, maxLength: number): string | undefined {
@@ -148,11 +153,12 @@ export function parseAppliedUsageSearch(
   }
 
   const kindParam = params.get('kind');
-  if (kindParam === 'user' || kindParam === 'org') {
+  const subjectKind = CONTAINER_USAGE_SUBJECT_TYPES.find(subjectType => subjectType === kindParam);
+  if (subjectKind) {
     const value = boundedId(params.get('value'), MAX_SUBJECT_ID_LENGTH);
     if (value) {
       return {
-        kind: kindParam,
+        kind: subjectKind,
         value,
         ...parseSummaryWindow(params, fallbackWindow),
         ...filters,

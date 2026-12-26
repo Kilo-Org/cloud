@@ -5628,6 +5628,11 @@ export const CODE_REVIEW_BENIGN_TERMINAL_REASONS = [
 
 export type CodeReviewBenignTerminalReason = (typeof CODE_REVIEW_BENIGN_TERMINAL_REASONS)[number];
 
+export const CONTAINER_USAGE_SUBJECT_TYPES = ['user', 'org'] as const;
+export type ContainerUsageSubjectType = (typeof CONTAINER_USAGE_SUBJECT_TYPES)[number];
+export const CONTAINER_USAGE_INTERVAL_STATUSES = ['open', 'closed'] as const;
+export type ContainerUsageIntervalStatus = (typeof CONTAINER_USAGE_INTERVAL_STATUSES)[number];
+
 /** Terminal reasons for a closed container_usage_interval row. */
 export const CONTAINER_USAGE_CLOSE_REASONS = [
   'exit',

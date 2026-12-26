@@ -78,4 +78,43 @@ describe('backfill-free-trial-end-at script', () => {
     expect(compiled.params).toContain(21);
     expect(compiled.params).not.toContain(14);
   });
+
+  it('rejects on failure without calling process.exit', async () => {
+    const failure = new Error('query failed');
+    const fakeDb = {
+      select: () => ({
+        from: () => ({
+          where: async () => {
+            throw failure;
+          },
+        }),
+      }),
+    };
+
+    let loadedRun: (() => Promise<void>) | undefined;
+    const exitSpy = jest.spyOn(process, 'exit').mockImplementation((() => {
+      throw new Error('process.exit should not be called');
+    }) as never);
+    const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      jest.isolateModules(() => {
+        jest.doMock('@kilocode/web-shared/lib/drizzle', () => ({ db: fakeDb }));
+        ({ run: loadedRun } = jest.requireActual<{
+          run: () => Promise<void>;
+        }>('@/scripts/db/backfill-free-trial-end-at'));
+      });
+    } finally {
+      jest.dontMock('@kilocode/web-shared/lib/drizzle');
+    }
+
+    if (!loadedRun) throw new Error('Expected the script to export run');
+
+    try {
+      await expect(loadedRun()).rejects.toThrow(failure);
+      expect(exitSpy).not.toHaveBeenCalled();
+    } finally {
+      exitSpy.mockRestore();
+      errorLog.mockRestore();
+    }
+  });
 });

@@ -1,4 +1,5 @@
 import {
+  GLANCEABLE_STALE_MS,
   GLANCEABLE_STATUS_KIND_RANK,
   type GlanceableAgentsSnapshot,
   type GlanceableStatusKind,
@@ -14,6 +15,41 @@ import { type TOptions } from 'i18next';
  */
 
 export type GlanceableStatus = GlanceableAgentsSnapshot['status'];
+
+/**
+ * Age a snapshot for a later widget frame. Happy and stale snapshots expire
+ * once `expiresAt` is reached or unusable: their counts and timestamps are
+ * cleared so no surface keeps claiming work that can no longer be confirmed.
+ * Other statuses are already locked statements and pass through unchanged.
+ */
+export function ageGlanceableSnapshot(
+  snapshot: GlanceableAgentsSnapshot,
+  now = Date.now()
+): GlanceableAgentsSnapshot {
+  if (snapshot.status !== 'happy' && snapshot.status !== 'stale') {
+    return snapshot;
+  }
+  const expiresAt = parseTimestamp(snapshot.expiresAt).getTime();
+  if (!Number.isFinite(expiresAt) || expiresAt <= now) {
+    return {
+      ...snapshot,
+      status: 'expired',
+      running: 0,
+      needsInput: 0,
+      idle: 0,
+      scheduled: 0,
+      needsInputSince: null,
+      scheduledAt: null,
+    };
+  }
+  if (
+    snapshot.status === 'happy' &&
+    parseTimestamp(snapshot.updatedAt).getTime() + GLANCEABLE_STALE_MS <= now
+  ) {
+    return { ...snapshot, status: 'stale' };
+  }
+  return snapshot;
+}
 
 /** Locked copy key per non-happy status. Happy shows counts, not a status line. */
 export const GLANCEABLE_STATUS_COPY_KEY = {

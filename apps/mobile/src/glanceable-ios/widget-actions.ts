@@ -8,6 +8,7 @@ import { getSurfaceExtras, setSurfaceExtras } from '@/lib/glanceable/surface-ext
 import { runWidgetApprove } from '@/lib/glanceable/widget-actions';
 import { LAUNCHER_NEW_AGENT_URL, LAUNCHER_SESSION_URL_PREFIX } from '@/lib/launcher-surfaces';
 
+import HOME_WIDGET_CONTRACT from '../../plugins/home-widget-contract.json';
 import { ActiveAgentsWidget, WIDGET_NAME, type WidgetProps } from './active-agents-widget';
 import {
   buildGlanceableViewProps,
@@ -52,12 +53,33 @@ import {
  * A press triggers a widget reload, and the extension's rebuild replaces the
  * timeline from the server presentation before a cold launch's JavaScript has
  * booted. The extension re-attaches a pressed marker to the rebuilt timeline
- * for this long (`HomeWidgetRefreshStore.pendingActionTTL`) so the launch sweep
+ * for this long (`HomeWidgetContract.pendingActionTTL`) so the launch sweep
  * still finds it; past it the extension stops carrying the marker, and this
  * read refuses one that somehow survived. Either way a press from an earlier
  * session can never fire.
  */
-export const PENDING_ACTION_TTL_MS = 5 * 60 * 1000;
+export const PENDING_ACTION_TTL_MS = HOME_WIDGET_CONTRACT.press.ttlMs;
+
+const PRESS_KEYS = HOME_WIDGET_CONTRACT.press.keys;
+const PRESS_ACTIONS = HOME_WIDGET_CONTRACT.press.actions;
+
+function pressActionOf(props: WidgetProps | null | undefined): string | undefined {
+  const value: unknown = props?.[PRESS_KEYS.action as keyof WidgetProps];
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- widget props come from stored JSON, not a statically typed boundary
+  return typeof value === 'string' ? value : undefined;
+}
+
+function pressApprovalKeyOf(props: WidgetProps | null | undefined): string | null {
+  const value: unknown = props?.[PRESS_KEYS.approval as keyof WidgetProps];
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- widget props come from stored JSON, not a statically typed boundary
+  return typeof value === 'string' ? value : null;
+}
+
+function pressActionAtOf(props: WidgetProps | null | undefined): number | undefined {
+  const value: unknown = props?.[PRESS_KEYS.at as keyof WidgetProps];
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- widget props come from stored JSON, not a statically typed boundary
+  return typeof value === 'number' ? value : undefined;
+}
 
 /**
  * Read the press marker out of a timeline entry's props, if one is pending and
@@ -69,12 +91,12 @@ export function pendingActionOf(
   props: WidgetProps | null | undefined,
   now = Date.now()
 ): GlanceableWidgetAction | null {
-  const pendingAction = props?.pendingAction;
-  if (pendingAction !== 'approve' && pendingAction !== 'new-agent') {
+  const pendingAction = pressActionOf(props);
+  if (pendingAction !== PRESS_ACTIONS.approve && pendingAction !== PRESS_ACTIONS.newAgent) {
     return null;
   }
-  const carriedAt = props?.pendingActionAt ?? now;
-  return now - carriedAt > PENDING_ACTION_TTL_MS ? null : pendingAction;
+  const carriedAt = pressActionAtOf(props) ?? now;
+  return now - carriedAt > PENDING_ACTION_TTL_MS ? null : (pendingAction as GlanceableWidgetAction);
 }
 
 /**
@@ -84,13 +106,9 @@ export function pendingActionOf(
  * carry forward and the press can never run twice.
  */
 function stripPendingAction(props: WidgetProps | null | undefined): WidgetProps {
-  const {
-    pendingAction: _pendingAction,
-    pendingApprovalKey: _pendingApprovalKey,
-    pendingActionAt: _pendingActionAt,
-    ...rest
-  } = props ?? {};
-  return rest;
+  const markerKeys = new Set(Object.values(PRESS_KEYS));
+  const entries = props ? Object.entries(props) : [];
+  return Object.fromEntries(entries.filter(([key]) => !markerKeys.has(key))) as WidgetProps;
 }
 
 /**
@@ -122,7 +140,7 @@ function pressedEntryForEvent(
       return {
         date: entry.date?.getTime() ?? 0,
         action,
-        approvalKey: entry.props?.pendingApprovalKey ?? null,
+        approvalKey: pressApprovalKeyOf(entry.props),
       };
     }
   }
@@ -335,8 +353,8 @@ async function sweepPendingActions(): Promise<void> {
   const pending = new Set<number>();
   const pressed: PressedEntry[] = [];
   for (const [index, entry] of timeline.entries()) {
-    const rawAction = entry.props.pendingAction;
-    if (rawAction === 'approve' || rawAction === 'new-agent') {
+    const rawAction = pressActionOf(entry.props);
+    if (rawAction === PRESS_ACTIONS.approve || rawAction === PRESS_ACTIONS.newAgent) {
       // Every marker this read sees is cleared by the write below, a stale one
       // included: the extension stops re-attaching a marker past its TTL, but
       // one that outlived it must not sit in storage. Only a fresh marker runs
@@ -347,7 +365,7 @@ async function sweepPendingActions(): Promise<void> {
         pressed.push({
           date: entry.date.getTime(),
           action,
-          approvalKey: entry.props.pendingApprovalKey ?? null,
+          approvalKey: pressApprovalKeyOf(entry.props),
         });
       }
     }

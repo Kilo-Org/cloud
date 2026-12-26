@@ -10,6 +10,7 @@ export function getHomeWidgetCopy() {
     scheduled: i18n.t(glanceableStatusLabelKey('scheduled')),
     idle: i18n.t(glanceableStatusLabelKey('idle')),
     waiting: i18n.t('glanceable.waiting'),
+    stale: i18n.t('glanceable.stale'),
     empty: i18n.t('home.noLiveSessions'),
     signed_out: i18n.t('glanceable.signedOut'),
     privacy: i18n.t('glanceable.privacy'),

@@ -1,0 +1,5 @@
+{
+  "jsPlugins": [{ "name": "canonical-org-uuid", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": { "canonical-org-uuid/require-lowercase-org-uuid": "error" }
+}

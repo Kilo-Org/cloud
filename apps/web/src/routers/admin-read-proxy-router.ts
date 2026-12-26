@@ -1,9 +1,10 @@
 import {
   INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS,
-  InternalReadProxyKnownServiceSchema,
+  InternalReadProxyListRequestSchema,
   InternalReadProxyR2AllowedBucketsSchema,
+  InternalReadProxyRevocationReasonSchema,
+  InternalReadProxyRevokeRequestSchema,
   InternalReadProxyServiceSchema,
-  InternalReadProxyTokenIdSchema,
   InternalReadProxyTokenNameSchema,
   InternalReadProxyTtlDaysSchema,
   requireInternalReadProxyR2BucketBinding,
@@ -60,7 +61,7 @@ export const adminReadProxyRouter = createTRPCRouter({
   listTokens: internalReadProxyProcedure
     // Omitting `service` lists the caller's tokens across every service, disabled ones included,
     // so a token minted before a service was disabled stays visible and revocable.
-    .input(z.object({ service: InternalReadProxyKnownServiceSchema.optional() }).optional())
+    .input(InternalReadProxyListRequestSchema.pick({ service: true }).optional())
     .query(async ({ ctx, input }) => {
       try {
         const result = await listInternalReadProxyTokens(
@@ -138,13 +139,7 @@ export const adminReadProxyRouter = createTRPCRouter({
 
   revokeToken: internalReadProxyProcedure
     .meta({ adminAudit: { kind: 'handler', actions: ['internal_read_proxy.token.revoked'] } })
-    .input(
-      z.object({
-        tokenId: InternalReadProxyTokenIdSchema,
-        // Names the ledger holding the token; omitted, the proxy searches every service.
-        service: InternalReadProxyKnownServiceSchema.optional(),
-      })
-    )
+    .input(InternalReadProxyRevokeRequestSchema)
     .mutation(async ({ ctx, input }) => {
       let revoked;
       try {
@@ -180,9 +175,7 @@ export const adminReadProxyRouter = createTRPCRouter({
       z.object({
         // Must stay <= 200 (stepUpOperationSchema targetId bound) so step-up proofs always bind targetUserId.
         targetUserId: z.string().min(1).max(200),
-        reason: z
-          .enum(['admin_demoted', 'permission_revoked', 'account_blocked', 'account_deleted'])
-          .default('permission_revoked'),
+        reason: InternalReadProxyRevocationReasonSchema.default('permission_revoked'),
       })
     )
     .mutation(async ({ ctx, input }) => {

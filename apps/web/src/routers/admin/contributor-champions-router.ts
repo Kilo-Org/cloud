@@ -18,7 +18,10 @@ import {
   upgradeContributorChampionTier,
   upsertContributorSelectedTier,
 } from '@/lib/contributor-champions/service';
-import { CONTRIBUTOR_TIER_SCHEMA } from '@/lib/contributor-champions/constants';
+import {
+  CONTRIBUTOR_TIER_SCHEMA,
+  DRILL_IN_WINDOW_SCHEMA,
+} from '@/lib/contributor-champions/constants';
 import * as z from 'zod';
 
 export const contributorChampionsRouter = createTRPCRouter({
@@ -36,7 +39,7 @@ export const contributorChampionsRouter = createTRPCRouter({
     .input(
       z.object({
         contributorId: z.string().uuid(),
-        window: z.enum(['all_time', 'rolling_30_days']),
+        window: DRILL_IN_WINDOW_SCHEMA,
       })
     )
     .query(async ({ input }) => {

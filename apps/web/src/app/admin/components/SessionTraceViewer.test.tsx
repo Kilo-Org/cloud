@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { createRequire } from 'node:module';
-import React, { act, createElement } from 'react';
+import React, { act, createElement, useEffect, useState } from 'react';
 import type { Root } from 'react-dom/client';
 import type { SessionTraceViewer as SessionTraceViewerComponent } from './SessionTraceViewer';
 
@@ -78,6 +78,9 @@ const mockDynamicCalls: Array<{
   options?: MockDynamicOptions;
 }> = [];
 let mockResolveDataByAgent: Record<string, { session_id: string } | undefined> = {};
+let mockMessagesBySession: Record<string, unknown> = {};
+let mockIsV2Sessions = new Set<string>();
+let mockDynamicModuleKeys: string[] = [];
 let mockSessionCalls: Array<{ sessionId: string | null; enabled: boolean }> = [];
 let mockResolveCalls: Array<{ agentId: string | null; enabled: boolean }> = [];
 const mockReplace = jest.fn<(url: string) => void>();
@@ -92,8 +95,26 @@ jest.mock('next/dynamic', () => ({
   __esModule: true,
   default: (loader: MockTelemetryLoader, options?: MockDynamicOptions) => {
     mockDynamicCalls.push({ loader, options });
-    return function MockDynamicTelemetry({ info }: { info: { intervals: unknown[] } }) {
-      return createElement('div', { 'data-dynamic-telemetry': String(info.intervals.length) });
+    return function MockDynamic(props: Record<string, unknown>) {
+      const [Component, setComponent] = useState<React.ComponentType<
+        Record<string, unknown>
+      > | null>(null);
+      useEffect(() => {
+        let cancelled = false;
+        void loader().then(resolved => {
+          if (cancelled) return;
+          mockDynamicModuleKeys.push((resolved as { name?: string }).name || 'unknown');
+          setComponent(() => resolved as React.ComponentType<Record<string, unknown>>);
+        });
+        return () => {
+          cancelled = true;
+        };
+      }, []);
+      if (!Component) {
+        const Loading = options?.loading;
+        return Loading ? createElement(Loading) : null;
+      }
+      return createElement(Component, props);
     };
   },
 }));
@@ -118,8 +139,8 @@ jest.mock('@/app/admin/api/session-traces/hooks', () => ({
     isError: false,
     error: null,
   }),
-  useAdminSessionMessages: () => ({
-    data: undefined,
+  useAdminSessionMessages: (sessionId: string | null) => ({
+    data: sessionId ? mockMessagesBySession[sessionId] : undefined,
     isLoading: false,
     isError: false,
     error: null,
@@ -203,7 +224,7 @@ jest.mock('lucide-react', () => ({
 }));
 
 jest.mock('@/components/cloud-agent/MessageBubble', () => ({
-  MessageBubble: () => null,
+  MessageBubble: () => createElement('div', { 'data-testid': 'v1-message' }),
 }));
 
 jest.mock('@/components/cloud-agent/MessageErrorBoundary', () => ({
@@ -212,15 +233,24 @@ jest.mock('@/components/cloud-agent/MessageErrorBoundary', () => ({
 }));
 
 jest.mock('@/components/cloud-agent-next/legacy-session-types', () => ({
-  convertToCloudMessages: () => [],
+  convertToCloudMessages: (messages: unknown) => messages ?? [],
 }));
 
 jest.mock('@/components/cloud-agent-next/assistant-ui/CloudThread', () => ({
-  CloudReadOnlyThread: () => null,
+  CloudReadOnlyThread: ({
+    messageComponent: MessageComponent,
+  }: {
+    messageComponent?: React.ComponentType;
+  }) =>
+    createElement(
+      'div',
+      { 'data-testid': 'v2-thread' },
+      MessageComponent ? createElement(MessageComponent) : null
+    ),
 }));
 
 jest.mock('@/components/cloud-agent-next/assistant-ui/CloudMessage', () => ({
-  CloudMessage: () => null,
+  CloudMessage: () => createElement('div', { 'data-testid': 'v2-message' }),
 }));
 
 jest.mock('@/components/cloud-agent-next/assistant-ui/cloud-presentation-context', () => ({
@@ -238,13 +268,14 @@ jest.mock('@/components/cloud-agent-next/session-cost-breakdown', () => ({
 }));
 
 jest.mock('@/lib/cloud-agent/session-type', () => ({
-  isNewSession: () => false,
+  isNewSession: (sessionId: string) => mockIsV2Sessions.has(sessionId),
 }));
 
 jest.mock('./SessionContainerTelemetry', () => {
   mockTelemetryModuleInvoked = true;
   return {
-    SessionContainerTelemetryContent: () => null,
+    SessionContainerTelemetryContent: ({ info }: { info: { intervals: unknown[] } }) =>
+      createElement('div', { 'data-dynamic-telemetry': String(info.intervals.length) }),
   };
 });
 
@@ -262,6 +293,12 @@ describe('SessionTraceViewer', () => {
   async function renderAt(search: string) {
     mockSearchParams = new URLSearchParams(search);
     await rerender();
+  }
+
+  async function flushDynamicImports() {
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
   }
 
   async function setInputAndSearch(value: string) {
@@ -289,6 +326,9 @@ describe('SessionTraceViewer', () => {
     mockResolveDataByAgent = {};
     mockContainerTelemetryData = undefined;
     mockTelemetryModuleInvoked = false;
+    mockMessagesBySession = {};
+    mockIsV2Sessions = new Set();
+    mockDynamicModuleKeys = [];
     mockSessionCalls = [];
     mockResolveCalls = [];
     mockReplace.mockClear();
@@ -399,8 +439,10 @@ describe('SessionTraceViewer', () => {
 
   it('lazy-loads container telemetry only when intervals are available', async () => {
     expect(mockTelemetryModuleInvoked).toBe(false);
-    expect(mockDynamicCalls).toHaveLength(1);
-    expect(mockDynamicCalls[0]?.options).toEqual({
+    expect(mockDynamicCalls).toHaveLength(3);
+    const telemetryCall = mockDynamicCalls[0];
+    if (!telemetryCall) throw new Error('Dynamic loader missing');
+    expect(telemetryCall.options).toEqual({
       ssr: false,
       loading: expect.any(Function),
     });
@@ -426,13 +468,70 @@ describe('SessionTraceViewer', () => {
     };
 
     await renderAt(`?sessionId=${UUID_ONE}`);
+    await flushDynamicImports();
     expect(dom.container.querySelector('[data-dynamic-telemetry="1"]')).not.toBeNull();
-    expect(mockTelemetryModuleInvoked).toBe(false);
+    expect(mockTelemetryModuleInvoked).toBe(true);
 
-    const loader = mockDynamicCalls[0]?.loader;
-    if (!loader) throw new Error('Dynamic loader missing');
+    const loader = telemetryCall.loader;
     const Content = await loader();
     expect(typeof Content).toBe('function');
-    expect(mockTelemetryModuleInvoked).toBe(true);
+  });
+
+  it('does not load transcript stacks until a session with messages is rendered', async () => {
+    expect(mockDynamicModuleKeys).toEqual([]);
+
+    mockTracesById[UUID_ONE] = traceData('Empty Trace');
+    mockMessagesBySession[UUID_ONE] = { messages: [], format: 'v1' };
+    await renderAt(`?sessionId=${UUID_ONE}`);
+    await flushDynamicImports();
+
+    expect(dom.container.textContent).toContain('No messages in this session');
+    expect(mockDynamicModuleKeys).toEqual([]);
+  });
+
+  it('loads and renders only the V1 transcript stack for V1 sessions', async () => {
+    mockTracesById[UUID_ONE] = traceData('V1 Trace');
+    mockMessagesBySession[UUID_ONE] = {
+      messages: [
+        {
+          type: 'assistant',
+          text: 'hello from v1',
+          ts: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+      format: 'v1',
+    };
+
+    await renderAt(`?sessionId=${UUID_ONE}`);
+    await flushDynamicImports();
+
+    expect(mockDynamicModuleKeys).toEqual(['SessionTraceV1Messages']);
+    expect(dom.container.querySelector('[data-testid="v1-message"]')).not.toBeNull();
+    expect(dom.container.querySelector('[data-testid="v2-message"]')).toBeNull();
+  });
+
+  it('loads and renders only the V2 transcript stack for V2 sessions', async () => {
+    mockIsV2Sessions.add(UUID_TWO);
+    mockTracesById[UUID_TWO] = traceData('V2 Trace');
+    mockMessagesBySession[UUID_TWO] = {
+      messages: [
+        {
+          info: {
+            role: 'assistant',
+            providerID: 'provider',
+            modelID: 'model',
+          },
+          parts: [],
+        },
+      ],
+      format: 'v2',
+    };
+
+    await renderAt(`?sessionId=${UUID_TWO}`);
+    await flushDynamicImports();
+
+    expect(mockDynamicModuleKeys).toEqual(['SessionTraceV2Messages']);
+    expect(dom.container.querySelector('[data-testid="v2-message"]')).not.toBeNull();
+    expect(dom.container.querySelector('[data-testid="v1-message"]')).toBeNull();
   });
 });

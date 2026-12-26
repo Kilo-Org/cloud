@@ -1,18 +1,17 @@
 /* eslint-disable max-lines -- Favorite-id helpers cover every representation. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { i18n } from '@/i18n';
-import type * as FoldForSearch from '@/i18n/fold-for-search';
-import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
-
 import {
-  buildModelPickerRows,
   canonicalFavoriteId,
   favoriteKeysForOption,
   favoriteToggleAction,
   isFavoriteOption,
-  prepareModelPickerCatalog,
-} from './model-picker-rows';
+} from '@kilocode/app-shared/model-variants';
+import { i18n } from '@/i18n';
+import type * as FoldForSearch from '@/i18n/fold-for-search';
+import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
+
+import { buildModelPickerRows, prepareModelPickerCatalog } from './model-picker-rows';
 
 const workCount = vi.hoisted(() => ({ foldForSearch: 0 }));
 

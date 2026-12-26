@@ -5,6 +5,8 @@ export const TOPUP_STATUS_PENDING = 'pending';
 export const TOPUP_CANCELED_QUERY_STRING_KEY = 'topup-canceled';
 // Default daily usage limit for members when accepting invitations
 export const DEFAULT_MEMBER_DAILY_LIMIT_USD = 25.0;
+export const MAX_DAILY_LIMIT_USD = 2000;
+export const MAX_MONTHLY_LIMIT_USD = 100_000;
 export const STRIPE_SUB_QUERY_STRING_KEY = 'subscription_session_id';
 
 export const MIN_ORGANIZATION_SEATS = 1;

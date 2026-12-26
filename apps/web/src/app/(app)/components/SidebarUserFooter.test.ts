@@ -138,6 +138,16 @@ describe('SidebarUserFooter account menu shared by personal and organization sid
     expect(mockUiAccessQuery).toHaveBeenCalledWith(undefined, { signal });
   });
 
+  it('renders an empty avatar fallback for a whitespace-only user name', async () => {
+    mockUseQuery.mockReturnValue({ data: undefined, isSuccess: false });
+
+    const html = await renderFooter(false, { ...user, google_user_name: '   ' });
+    const fallback = html.match(/<span(?=[^>]*bg-surface-overlay)[^>]*>([^<]*)<\/span>/);
+
+    expect(fallback).not.toBeNull();
+    expect(fallback?.[1]).toBe('');
+  });
+
   it.each([
     { data: { enabled: false, email: user.google_user_email }, isSuccess: true },
     { data: undefined, isSuccess: false },

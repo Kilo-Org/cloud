@@ -6,8 +6,7 @@ import ProfileCreditsCounter from '@/components/profile/ProfileCreditsCounter';
 import ProfileExpiringCredits from '@/components/profile/ProfileExpiringCredits';
 import { summarizeUserPayments } from '@kilocode/web-shared/lib/creditTransactions';
 import { DevNukeAccountButton } from '@/components/dev/DevNukeAccountButton';
-import { DevConsumeCreditsButton } from '@/components/dev/DevConsumeCreditsButton';
-import { DevAddCreditsButton } from '@/components/dev/DevAddCreditsButton';
+import { DevCreditsButton } from '@/components/dev/DevCreditsButton';
 import {
   getUserFromSessionForCredentialIssuance,
   userOrRedirect,
@@ -323,12 +322,12 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
             <div className="flex flex-col gap-4">
               <div className="flex flex-col gap-2">
                 <p className="text-muted-foreground text-sm font-medium">Add Credits</p>
-                <DevAddCreditsButton />
+                <DevCreditsButton mode="add" />
               </div>
               <Separator />
               <div className="flex flex-col gap-2">
                 <p className="text-muted-foreground text-sm font-medium">Consume Credits</p>
-                <DevConsumeCreditsButton />
+                <DevCreditsButton mode="consume" />
               </div>
               <Separator />
               <div className="flex flex-col gap-2">

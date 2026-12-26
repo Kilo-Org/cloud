@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { X, Search, User, Building2 } from 'lucide-react';
@@ -72,6 +72,51 @@ export function ScopeFilters({
   const [orgSearchQuery, setOrgSearchQuery] = useState('');
   const [showUserDropdown, setShowUserDropdown] = useState(false);
   const [showOrgDropdown, setShowOrgDropdown] = useState(false);
+  const userBlurTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const orgBlurTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearUserBlurTimeout = () => {
+    if (userBlurTimeoutRef.current !== null) {
+      clearTimeout(userBlurTimeoutRef.current);
+      userBlurTimeoutRef.current = null;
+    }
+  };
+
+  const clearOrgBlurTimeout = () => {
+    if (orgBlurTimeoutRef.current !== null) {
+      clearTimeout(orgBlurTimeoutRef.current);
+      orgBlurTimeoutRef.current = null;
+    }
+  };
+
+  const scheduleUserBlurTimeout = () => {
+    clearUserBlurTimeout();
+    userBlurTimeoutRef.current = setTimeout(() => {
+      userBlurTimeoutRef.current = null;
+      setShowUserDropdown(false);
+    }, 200);
+  };
+
+  const scheduleOrgBlurTimeout = () => {
+    clearOrgBlurTimeout();
+    orgBlurTimeoutRef.current = setTimeout(() => {
+      orgBlurTimeoutRef.current = null;
+      setShowOrgDropdown(false);
+    }, 200);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (userBlurTimeoutRef.current !== null) {
+        clearTimeout(userBlurTimeoutRef.current);
+        userBlurTimeoutRef.current = null;
+      }
+      if (orgBlurTimeoutRef.current !== null) {
+        clearTimeout(orgBlurTimeoutRef.current);
+        orgBlurTimeoutRef.current = null;
+      }
+    };
+  }, []);
 
   // Trim before debouncing so whitespace-only input never fires a query and
   // rapid typing collapses into a single request once typing settles.
@@ -98,6 +143,8 @@ export function ScopeFilters({
   const orgInputId = `${instanceId}-org-search`;
 
   const resetSearchInputs = () => {
+    clearUserBlurTimeout();
+    clearOrgBlurTimeout();
     setUserSearchQuery('');
     setOrgSearchQuery('');
     setShowUserDropdown(false);
@@ -177,11 +224,15 @@ export function ScopeFilters({
               placeholder="Search users..."
               value={userSearchQuery}
               onChange={e => {
+                clearUserBlurTimeout();
                 setUserSearchQuery(e.target.value);
                 setShowUserDropdown(true);
               }}
-              onFocus={() => setShowUserDropdown(true)}
-              onBlur={() => setTimeout(() => setShowUserDropdown(false), 200)}
+              onFocus={() => {
+                clearUserBlurTimeout();
+                setShowUserDropdown(true);
+              }}
+              onBlur={scheduleUserBlurTimeout}
               className="pl-9"
             />
             {showUserDropdown && trimmedUserQuery.length > 0 && (
@@ -243,11 +294,15 @@ export function ScopeFilters({
               placeholder="Search organizations..."
               value={orgSearchQuery}
               onChange={e => {
+                clearOrgBlurTimeout();
                 setOrgSearchQuery(e.target.value);
                 setShowOrgDropdown(true);
               }}
-              onFocus={() => setShowOrgDropdown(true)}
-              onBlur={() => setTimeout(() => setShowOrgDropdown(false), 200)}
+              onFocus={() => {
+                clearOrgBlurTimeout();
+                setShowOrgDropdown(true);
+              }}
+              onBlur={scheduleOrgBlurTimeout}
               className="pl-9"
             />
             {showOrgDropdown && trimmedOrgQuery.length > 0 && (

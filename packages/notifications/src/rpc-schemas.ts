@@ -245,11 +245,15 @@ export type RefreshGlanceableSessionsParams = z.infer<typeof refreshGlanceableSe
 // `end`, so the web router asks for one at registration instead of waiting for
 // the next agent-session transition to drive a delivery pass.
 
-export const glanceableScopeRefreshRequestSchema = z.object({
+/** The user/organization scope a glanceable snapshot covers. */
+export const glanceableScopeSchema = z.object({
   userId: nonEmptyStringSchema,
   organizationId: nonEmptyStringSchema.nullable(),
 });
-export type GlanceableScopeRefreshRequest = z.infer<typeof glanceableScopeRefreshRequestSchema>;
+export type GlanceableScope = z.infer<typeof glanceableScopeSchema>;
+
+export const glanceableScopeRefreshRequestSchema = glanceableScopeSchema;
+export type GlanceableScopeRefreshRequest = GlanceableScope;
 
 // ── sendSessionReadyNotification ────────────────────────────────────
 

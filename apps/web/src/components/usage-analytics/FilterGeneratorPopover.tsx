@@ -24,12 +24,12 @@ import { cn } from '@/lib/utils';
 import { EMPTY_FILTERS, commonFilters, filterKeyForDimension } from './usage-query-inputs';
 import {
   DIMENSION_LABELS,
-  USAGE_DIMENSIONS,
   type AccountFilter,
   type CostSource,
   type Dimension,
   type FilterDirection,
 } from './types';
+import { dimensionOptionsFor } from './control-derivations';
 import {
   USAGE_QUERY_TRPC_OPTIONS,
   USAGE_STALE_TIME_MS,
@@ -73,9 +73,6 @@ type FilterGeneratorPopoverProps = {
   granularity?: Granularity;
 };
 
-const DIMENSIONS_PERSONAL = USAGE_DIMENSIONS.filter(dimension => dimension !== 'user');
-const DIMENSIONS_ORG = USAGE_DIMENSIONS;
-
 export function FilterGeneratorPopover({
   organizationId,
   organizationIds,
@@ -95,7 +92,7 @@ export function FilterGeneratorPopover({
   const [dimension, setDimension] = useState<Dimension>('feature');
   const [direction, setDirection] = useState<FilterDirection>('include');
 
-  const dimensionOptions = canFilterByUser ? DIMENSIONS_ORG : DIMENSIONS_PERSONAL;
+  const dimensionOptions = dimensionOptionsFor(canFilterByUser);
 
   const trpc = useTRPC();
   const { data: breakdown, isLoading } = useQuery({

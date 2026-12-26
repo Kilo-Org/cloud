@@ -59,6 +59,7 @@ import {
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   isOutsideVercel,
   stsEnvironmentOfRuntime,
@@ -85,6 +86,39 @@ export async function authorizeInternalApiRequest(
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
+  observeInternalAuth(
+    'web',
+    route,
+    'legacy_shared_secret',
+    callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
+  );
+  return null;
+}
+
+/** The 401 response and observation label of a route's legacy bearer-secret check. */
+export type LegacyBearerSecretCheck = {
+  secretName: string;
+  route: string;
+  unauthorizedBody: Record<string, unknown>;
+  unauthorizedHeaders?: HeadersInit;
+};
+
+/**
+ * Verifies a route's legacy bearer secret when the token is present, accepting it with
+ * `observeInternalAuth` and otherwise returning the route's own 401 response.
+ */
+export async function authorizeLegacyBearerSecret(
+  request: Request,
+  { secretName, route, unauthorizedBody, unauthorizedHeaders }: LegacyBearerSecretCheck
+): Promise<NextResponse | null> {
+  const token = extractBearerToken(request.headers.get('authorization'));
+  const secret = token ? await readServerSecret(secretName).catch(() => '') : '';
+  if (!token || !secret || !timingSafeEqual(token, secret)) {
+    return NextResponse.json(unauthorizedBody, {
+      status: 401,
+      ...(unauthorizedHeaders ? { headers: unauthorizedHeaders } : {}),
+    });
+  }
   observeInternalAuth(
     'web',
     route,

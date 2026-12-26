@@ -1,10 +1,19 @@
 import 'server-only';
 
-import { and, asc, inArray, lt, sql } from 'drizzle-orm';
+import { and, asc, inArray, lt } from 'drizzle-orm';
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
 import { cloud_agent_pr_watch_activity, cloud_agent_pr_watches } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { getPostgresErrorCode } from '@/lib/db-errors';
+import {
+  MAX_LOCK_TIMEOUT_MS,
+  MAX_STATEMENT_TIMEOUT_MS,
+  RETENTION_TIME_BUDGET_MS,
+  batchTimeoutStatement,
+  isRetentionBatchTimeout,
+  isRetentionRunExhausted,
+  resolveBatchTimeouts,
+  type RetentionBatchResult,
+} from '@/lib/retention-batch';
 
 export const watchPrRetentionDays = 30;
 
@@ -15,14 +24,6 @@ const WATCH_BATCH_SIZE = 500;
 // The cron route allows 300 s. No batch starts after this budget, and each
 // batch's statements are bounded by what is left of it.
 const MAX_BATCHES_PER_RUN = 40;
-const TIME_BUDGET_MS = 120_000;
-// The least a batch's statements get, so a batch started just before the
-// deadline still has a usable timeout.
-const MIN_BATCH_TIMEOUT_MS = 1_000;
-const MAX_STATEMENT_TIMEOUT_MS = 15_000;
-const MAX_LOCK_TIMEOUT_MS = 5_000;
-// lock_not_available (lock_timeout) and query_canceled (statement_timeout).
-const BATCH_TIMEOUT_SQLSTATES: ReadonlySet<string> = new Set(['55P03', '57014']);
 
 type CleanupSource = {
   key: 'activity' | 'watch';
@@ -30,11 +31,6 @@ type CleanupSource = {
   id: AnyPgColumn;
   timestamp: AnyPgColumn;
   batchSize: number;
-};
-
-type BatchResult = {
-  deletedCount: number;
-  hasMore: boolean;
 };
 
 type SourceState = {
@@ -59,10 +55,6 @@ const sources: readonly CleanupSource[] = [
   },
 ];
 
-function clampTimeout(remainingMs: number, capMs: number) {
-  return Math.max(MIN_BATCH_TIMEOUT_MS, Math.min(Math.floor(remainingMs), capMs));
-}
-
 /**
  * Deletes at most `source.batchSize` expired rows in their own transaction,
  * ordering by the indexed timestamp column and deleting by primary key. The
@@ -73,18 +65,14 @@ async function deleteExpiredBatch(
   source: CleanupSource,
   cutoffDate: string,
   remainingMs: number
-): Promise<BatchResult> {
-  const statementTimeoutMs = clampTimeout(remainingMs, MAX_STATEMENT_TIMEOUT_MS);
-  const lockTimeoutMs = clampTimeout(remainingMs, MAX_LOCK_TIMEOUT_MS);
+): Promise<RetentionBatchResult> {
+  const timeouts = resolveBatchTimeouts(remainingMs, {
+    maxStatementTimeoutMs: MAX_STATEMENT_TIMEOUT_MS,
+    maxLockTimeoutMs: MAX_LOCK_TIMEOUT_MS,
+  });
 
   return db.transaction(async tx => {
-    // PostgreSQL rejects a parameterized SET; the caller passes an integer.
-    // Both settings go in one simple query so the batch pays a single round trip.
-    await tx.execute(
-      sql.raw(
-        `SET LOCAL statement_timeout = '${statementTimeoutMs}'; SET LOCAL lock_timeout = '${lockTimeoutMs}'`
-      )
-    );
+    await tx.execute(batchTimeoutStatement(timeouts));
 
     const expiredRows = await tx
       .select({ id: source.id })
@@ -113,7 +101,7 @@ export async function cleanupWatchPrData(now = new Date()) {
     now.getTime() - watchPrRetentionDays * 24 * 60 * 60 * 1_000
   ).toISOString();
   const startedAt = Date.now();
-  const deadline = startedAt + TIME_BUDGET_MS;
+  const deadline = startedAt + RETENTION_TIME_BUDGET_MS;
 
   let deletedActivityCount = 0;
   let deletedWatchCount = 0;
@@ -131,7 +119,7 @@ export async function cleanupWatchPrData(now = new Date()) {
   while (!stoppedEarly && remainingSources > 0) {
     for (const state of states) {
       if (state.done) continue;
-      if (!firstBatch && (batchesRun >= MAX_BATCHES_PER_RUN || Date.now() >= deadline)) {
+      if (!firstBatch && isRetentionRunExhausted(batchesRun, MAX_BATCHES_PER_RUN, deadline)) {
         hasMore = true;
         stoppedEarly = true;
         break;
@@ -139,12 +127,11 @@ export async function cleanupWatchPrData(now = new Date()) {
       firstBatch = false;
 
       const remainingMs = deadline - Date.now();
-      let result: BatchResult;
+      let result: RetentionBatchResult;
       try {
         result = await deleteExpiredBatch(state.source, cutoff, remainingMs);
       } catch (error) {
-        const code = getPostgresErrorCode(error);
-        if (code === null || !BATCH_TIMEOUT_SQLSTATES.has(code)) throw error;
+        if (!isRetentionBatchTimeout(error)) throw error;
         // The batch rolled back, so the rows it selected are still there.
         batchesRun++;
         hasMore = true;
@@ -172,7 +159,7 @@ export async function cleanupWatchPrData(now = new Date()) {
         hasMore = true;
       }
 
-      if (!state.done && (batchesRun >= MAX_BATCHES_PER_RUN || Date.now() >= deadline)) {
+      if (!state.done && isRetentionRunExhausted(batchesRun, MAX_BATCHES_PER_RUN, deadline)) {
         hasMore = true;
         stoppedEarly = true;
         break;

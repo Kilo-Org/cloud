@@ -17,8 +17,11 @@ import {
   getSecurityFindingById,
   type SecurityFindingRecord,
 } from './db/queries.js';
-import { transitionAnalysisCallbackLifecycle } from './analysis-start-lifecycle.js';
-import { verifyAnalysisCallbackAttempt } from './callback-attempt.js';
+import {
+  persistSandboxAnalysisForAttempt,
+  transitionAnalysisCallbackLifecycle,
+} from './analysis-start-lifecycle.js';
+import { hashToken, verifyAnalysisCallbackAttempt } from './callback-attempt.js';
 import { logger, sanitizedExceptionName } from './logger.js';
 import { readSecurityAutoAnalysisSecret } from './secrets';
 import { generateTriageToken } from './token.js';
@@ -438,9 +441,13 @@ function runBestEffort(params: {
     try {
       await params.fn();
     } catch (error) {
+      const errorCode = firstBoundedErrorCode(errorChain(error));
+      // Never log error.message: driver errors embed bound query parameters such
+      // as the attempt token and checkpoint JSON.
       console.error(`Security analysis callback ${params.label} failed`, {
         findingId: params.findingId,
-        error: error instanceof Error ? error.message : String(error),
+        exceptionName: sanitizedExceptionName(error),
+        ...(errorCode ? { errorCode } : {}),
       });
     }
   })();
@@ -597,8 +604,39 @@ export async function finalizeCompletedAnalysisCallback(params: {
     return { status: failure.status };
   }
 
-  const sandboxAnalysis = await params.extractSandboxAnalysis({ finding, rawMarkdown });
-  const priorAnalysis = finding.analysis ?? undefined;
+  type CheckpointedAnalysis = SecurityFindingAnalysis & { extractionAttempt?: string };
+  const priorAnalysisWithCheckpoint = finding.analysis as CheckpointedAnalysis | null | undefined;
+  const priorAnalysis: SecurityFindingAnalysis | undefined = priorAnalysisWithCheckpoint
+    ? (({ extractionAttempt: _extractionAttempt, ...rest }) => rest)(priorAnalysisWithCheckpoint)
+    : undefined;
+  const extractionAttempt = await hashToken(attemptToken);
+  const cachedSandboxAnalysis =
+    priorAnalysisWithCheckpoint?.extractionAttempt === extractionAttempt &&
+    priorAnalysisWithCheckpoint.sandboxAnalysis?.extractionStatus === 'succeeded' &&
+    priorAnalysisWithCheckpoint.sandboxAnalysis.rawMarkdown === rawMarkdown
+      ? priorAnalysisWithCheckpoint.sandboxAnalysis
+      : undefined;
+  let sandboxAnalysis: SecurityFindingSandboxAnalysis;
+  if (cachedSandboxAnalysis) {
+    sandboxAnalysis = cachedSandboxAnalysis;
+  } else {
+    sandboxAnalysis = await params.extractSandboxAnalysis({ finding, rawMarkdown });
+    if (sandboxAnalysis.extractionStatus === 'succeeded') {
+      await runBestEffort({
+        findingId: params.findingId,
+        label: 'sandbox extraction checkpoint',
+        fn: async () => {
+          await persistSandboxAnalysisForAttempt(params.db, {
+            findingId: params.findingId,
+            attemptToken,
+            extractionAttempt,
+            sandboxAnalysis,
+            rawMarkdown,
+          });
+        },
+      });
+    }
+  }
   const completedAnalysis: SecurityFindingAnalysis = {
     ...priorAnalysis,
     sandboxAnalysis,

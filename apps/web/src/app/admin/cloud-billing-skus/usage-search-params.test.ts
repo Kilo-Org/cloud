@@ -1,4 +1,8 @@
 import {
+  CONTAINER_USAGE_INTERVAL_STATUSES,
+  CONTAINER_USAGE_SUBJECT_TYPES,
+} from '@kilocode/db/schema-types';
+import {
   buildUsageSearchParams,
   clearUsageSearchParams,
   hasUsageSummaryWindow,
@@ -32,6 +36,25 @@ describe('parseAppliedUsageSearch', () => {
     );
     expect(applied.closeReason).toBe('exit');
     expect(applied.status).toBe('closed');
+  });
+
+  it('accepts exactly the shared container usage enum values from URL params', () => {
+    expect(CONTAINER_USAGE_INTERVAL_STATUSES).toEqual(['open', 'closed']);
+    expect(CONTAINER_USAGE_SUBJECT_TYPES).toEqual(['user', 'org']);
+    for (const kind of CONTAINER_USAGE_SUBJECT_TYPES) {
+      expect(
+        parseAppliedUsageSearch(new URLSearchParams({ kind, value: 'subject-1' }), FALLBACK_WINDOW)
+          .kind
+      ).toBe(kind);
+    }
+    for (const status of CONTAINER_USAGE_INTERVAL_STATUSES) {
+      expect(parseAppliedUsageSearch(new URLSearchParams({ status }), FALLBACK_WINDOW).status).toBe(
+        status
+      );
+    }
+    expect(
+      parseAppliedUsageSearch(new URLSearchParams('status=archived'), FALLBACK_WINDOW).status
+    ).toBeUndefined();
   });
 
   it('keeps an explicit status when no closeReason is present and ignores invalid values', () => {

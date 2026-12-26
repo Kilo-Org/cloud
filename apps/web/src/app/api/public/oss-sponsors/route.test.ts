@@ -110,7 +110,9 @@ describe('GET /api/public/oss-sponsors', () => {
   test('sets Cache-Control and CORS headers', async () => {
     const response = await GET();
 
-    expect(response.headers.get('Cache-Control')).toBe('public, max-age=300');
+    expect(response.headers.get('Cache-Control')).toBe(
+      'public, s-maxage=300, stale-while-revalidate=300'
+    );
     expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*');
     expect(response.headers.get('Access-Control-Allow-Methods')).toBe('GET');
   });

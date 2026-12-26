@@ -53,7 +53,6 @@ import {
   hasEnvironmentFormChanges,
   toEnvironmentCommands,
   toEnvironmentScript,
-  toNetworkAccessDraft,
 } from './environment-form';
 import { EnvironmentBuildPanel } from './EnvironmentBuildPanel';
 import {
@@ -415,11 +414,6 @@ function EnvironmentForm({
     toSelectableAllocation(existing?.sandboxAllocation ?? null)
   );
   const [sandboxAllocation, setSandboxAllocation] = useState(initialSandboxAllocation);
-  // Retain the baseline shown when editing starts, even if queries refresh in the background.
-  const [initialNetworkAccess] = useState(() =>
-    toNetworkAccessDraft(existing?.egressMode ?? null, existing?.egressAllowlist ?? null)
-  );
-  const networkAccess = initialNetworkAccess;
   const sandboxRepository = repositories[0]
     ? { platform: repositories[0].platform, fullName: repositoryName(repositories[0]) }
     : undefined;
@@ -469,9 +463,8 @@ function EnvironmentForm({
         startScript: initialStartScript,
         variablesText: initialVariablesText,
         sandboxAllocation: initialSandboxAllocation,
-        networkAccess: initialNetworkAccess,
       },
-      { name: savedName, script, startScript, variablesText, sandboxAllocation, networkAccess }
+      { name: savedName, script, startScript, variablesText, sandboxAllocation }
     ) ||
     repositoriesChanged ||
     networkSecretChanges.length > 0 ||

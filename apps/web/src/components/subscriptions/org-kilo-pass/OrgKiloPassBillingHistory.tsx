@@ -10,7 +10,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { BillingHistoryTable } from '@/components/subscriptions/BillingHistoryTable';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 import { OrgKiloPassBillingHistoryCard } from './OrgKiloPassBillingHistoryCard';
-import { useOpenBillingPortal } from './useOpenBillingPortal';
+import { useOpenBillingPortal } from '../useOpenBillingPortal';
 
 /**
  * Kilo Pass invoices for the parent organization. Seat and pass charges can

@@ -529,6 +529,7 @@ it('accepts a mint from an issuer rolled back before it sends the session deadli
 it.each([
   'cloud-agent-next:allocation-offers.read',
   'cloud-agent-next:org-message-result.read',
+  'cloud-agent-next:org-session-history.hydrate',
 ] as const)('requests the Cloud Agent resource and tenant for %s', async scope => {
   const org = '11111111-1111-4111-8111-111111111111';
   const fetchImpl = jest.fn(async (_url: string, { body }: RequestInit) => {

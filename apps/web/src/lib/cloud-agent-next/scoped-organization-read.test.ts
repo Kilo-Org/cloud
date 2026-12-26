@@ -1,7 +1,10 @@
 import type { User } from '@kilocode/db/schema';
 import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { TRPCError } from '@trpc/server';
-import { createScopedOrganizationQuery } from './scoped-browser-read';
+import {
+  createScopedOrganizationQuery,
+  queryScopedOrganizationSessionMessagesPage,
+} from './scoped-browser-read';
 
 const mockMintSession = jest.fn();
 const mockSso = jest.fn();
@@ -225,4 +228,45 @@ it('evicts rejected SSO and delegation authority promises so failures are not ca
   ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
   await createScopedOrganizationQuery(retryContext, offers, unavailable);
   expect(mockDelegation).toHaveBeenCalledTimes(3);
+});
+
+it('mints organization history hydration for the exact organization and names it in the request', async () => {
+  fetchSpy.mockResolvedValueOnce(
+    Response.json({
+      result: {
+        data: {
+          kind: 'success',
+          info: { id: 'ses_12345678901234567890123456' },
+          messages: [],
+          nextCursor: null,
+          omittedItemCount: 0,
+          updateCursor: 42,
+        },
+      },
+    })
+  );
+  const sessionId = 'workspace_77777777-7777-4777-8777-777777777777';
+  await expect(
+    queryScopedOrganizationSessionMessagesPage(
+      context,
+      { sessionId, cursor: 'older', limit: 25 },
+      org.toUpperCase(),
+      unavailable
+    )
+  ).resolves.toMatchObject({ kind: 'success', nextCursor: null });
+  expect(mockMintSession).toHaveBeenCalledWith(
+    expect.objectContaining({
+      target: { scope: 'cloud-agent-next:org-session-history.hydrate', org },
+      userId: user.id,
+    })
+  );
+  const [url, init] = fetchSpy.mock.calls[0];
+  const parsed = new URL(new Request(url, init).url);
+  expect(parsed.origin + parsed.pathname).toBe('http://localhost:8794/trpc/getSessionMessagesPage');
+  expect(JSON.parse(parsed.searchParams.get('input') ?? '{}')).toEqual({
+    sessionId,
+    cursor: 'older',
+    limit: 25,
+    organizationId: org,
+  });
 });

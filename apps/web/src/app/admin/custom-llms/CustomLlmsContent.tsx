@@ -61,22 +61,11 @@ import {
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
-import Editor, { type EditorProps } from '@monaco-editor/react';
+import { Textarea } from '@/components/ui/textarea';
 import { checkDraftProviders } from './draft-providers';
 
 const StrictCustomLlmDefinitionSchema = deepStrict(CustomLlmDefinitionSchema);
 const StrictCustomLlmCredentialsSchema = deepStrict(CustomLlmCredentialsSchema);
-
-const JSON_EDITOR_OPTIONS = {
-  minimap: { enabled: false },
-  fontSize: 13,
-  lineNumbers: 'on',
-  scrollBeyondLastLine: false,
-  scrollbar: { alwaysConsumeMouseWheel: false },
-  automaticLayout: true,
-  tabSize: 2,
-  formatOnPaste: true,
-} satisfies EditorProps['options'];
 
 const CREDENTIAL_FORMATS: { title: string; description: ReactNode; example: string }[] = [
   {
@@ -615,29 +604,27 @@ export function CustomLlmsContent() {
 
             <div>
               <div className="flex items-center justify-between">
-                <Label>Credentials (JSON)</Label>
+                <Label htmlFor="custom-llm-credentials">Credentials (JSON)</Label>
                 {editor.mode === 'edit' && (
                   <span className="text-muted-foreground text-xs">
                     (optional: leave empty to keep existing encrypted credentials)
                   </span>
                 )}
               </div>
-              <div className="border-input mt-1 overflow-hidden rounded-md border">
-                <Editor
-                  height="160px"
-                  defaultLanguage="json"
-                  value={editor.credentialsJson}
-                  onChange={(value: string | undefined) =>
-                    setEditor(prev => ({
-                      ...prev,
-                      credentialsJson: value ?? '',
-                      validationError: null,
-                    }))
-                  }
-                  theme="vs-dark"
-                  options={{ ...JSON_EDITOR_OPTIONS, ariaLabel: 'Custom LLM credentials JSON' }}
-                />
-              </div>
+              <Textarea
+                id="custom-llm-credentials"
+                value={editor.credentialsJson}
+                onChange={event =>
+                  setEditor(prev => ({
+                    ...prev,
+                    credentialsJson: event.target.value,
+                    validationError: null,
+                  }))
+                }
+                aria-label="Custom LLM credentials JSON"
+                spellCheck={false}
+                className="mt-1 h-40 resize-y font-mono text-sm"
+              />
               <details className="group mt-2 text-xs">
                 <summary className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 flex w-fit cursor-pointer list-none items-center gap-1 rounded-sm select-none focus-visible:ring-[3px] focus-visible:outline-none [&::-webkit-details-marker]:hidden">
                   <ChevronRight
@@ -661,23 +648,21 @@ export function CustomLlmsContent() {
             </div>
 
             <div>
-              <Label>Definition (JSON)</Label>
-              <div className="border-input mt-1 overflow-hidden rounded-md border">
-                <Editor
-                  height="340px"
-                  defaultLanguage="json"
-                  value={editor.definitionJson}
-                  onChange={(value: string | undefined) =>
-                    setEditor(prev => ({
-                      ...prev,
-                      definitionJson: value ?? '',
-                      validationError: null,
-                    }))
-                  }
-                  theme="vs-dark"
-                  options={{ ...JSON_EDITOR_OPTIONS, ariaLabel: 'Custom LLM definition JSON' }}
-                />
-              </div>
+              <Label htmlFor="custom-llm-definition">Definition (JSON)</Label>
+              <Textarea
+                id="custom-llm-definition"
+                value={editor.definitionJson}
+                onChange={event =>
+                  setEditor(prev => ({
+                    ...prev,
+                    definitionJson: event.target.value,
+                    validationError: null,
+                  }))
+                }
+                aria-label="Custom LLM definition JSON"
+                spellCheck={false}
+                className="mt-1 h-[340px] resize-y font-mono text-sm"
+              />
               <details className="group mt-2 text-xs">
                 <summary className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 flex w-fit cursor-pointer list-none items-center gap-1 rounded-sm select-none focus-visible:ring-[3px] focus-visible:outline-none [&::-webkit-details-marker]:hidden">
                   <ChevronRight

@@ -80,7 +80,8 @@ vi.mock('sonner-native', () => ({
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }));
 vi.mock('@/lib/external-link', () => ({ openExternalUrl: vi.fn() }));
 vi.mock('@/lib/session-handoff', () => ({ SessionHandoffAdvertiser: () => null }));
-vi.mock('@kilocode/cloud-agent-sdk', () => ({
+vi.mock('@kilocode/cloud-agent-sdk', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   createSessionManager: vi.fn(),
   normalizeCloudAgentPayload: vi.fn((x: unknown) => x),
   // The header normalizes the auto-title placeholder through this contract;

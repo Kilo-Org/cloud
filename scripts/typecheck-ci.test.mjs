@@ -37,6 +37,7 @@ const workflows = Object.fromEntries(
     'kilo-app-ci.yml',
     'mobile-native-build.yml',
     'explorer-ios-release.yml',
+    'trpc-declarations-seed.yml',
   ].map(file => [
     file,
     loadWorkflow(readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), 'utf8')),
@@ -1871,6 +1872,109 @@ test('one trpc-checks job builds the declarations once and runs typecheck and li
   // job fails the check instead of vanishing as a skipped job.
   assert.deepEqual(ci.jobs.typecheck.needs, ['changes', 'typecheck-groups', 'trpc-checks']);
   assert.deepEqual(ci.jobs.lint.needs, ['changes', 'lint-groups', 'trpc-checks']);
+});
+
+// A main push seeds the declaration cache that pull requests and merge groups
+// can read, since those events can only read entries saved on main and main
+// pushes skip the declaration builders through merge-queue reuse. The seed
+// gates nothing: a failed seed must not fail the workflow run, yet the build
+// step keeps its own failure so a partial build can never be saved as a cache
+// entry.
+test('main pushes seed the tRPC declaration cache without gating anything', () => {
+  const seed = workflows['trpc-declarations-seed.yml'];
+  const ci = workflows['ci.yml'];
+  assert.deepEqual(Object.keys(seed.jobs), ['seed-trpc-declarations']);
+
+  // Push to main only: no path filter, no other trigger, and no concurrency
+  // group that could cancel or replace another push's seed.
+  assert.deepEqual(seed.on, { push: { branches: ['main'] } });
+  assert.equal(seed.concurrency, undefined);
+  assert.equal(seed.jobs['seed-trpc-declarations'].concurrency, undefined);
+  assert.doesNotMatch(JSON.stringify(seed), /secrets\./, 'the seed reads no secret');
+
+  assert.deepEqual(seed.permissions, { contents: 'read' });
+  const job = seed.jobs['seed-trpc-declarations'];
+  assert.equal(job.permissions, undefined, 'the job inherits read-only permissions');
+  assert.equal(
+    job.if,
+    "github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'",
+    'only the canonical repository on main may seed the shared cache'
+  );
+  assert.equal(job.needs, undefined, 'nothing waits for the seed');
+  assert.equal(job['timeout-minutes'], 10);
+  assert.equal(job['continue-on-error'], true, 'a failed seed must not fail the workflow run');
+  assert.equal(
+    job['runs-on'],
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}",
+    'main pushes use the warm merge pool with the large Blacksmith fallback'
+  );
+
+  const action = './.github/actions/trpc-declarations';
+  const steps = job.steps;
+  assert.ok(
+    steps.every(step => !('continue-on-error' in step)),
+    'a failed build step must fail so it can never save a partial cache entry'
+  );
+
+  // The warm checkout and its fallback are the trpc-checks pair: a kwf-spot-
+  // runner checks out from the runner-local mirror, and every other runner
+  // uses the pinned checkout without persisting credentials.
+  assert.deepEqual(
+    steps.find(step => step.name === 'Fast warm checkout'),
+    ci.jobs['trpc-checks'].steps.find(step => step.name === 'Fast warm checkout'),
+    'the warm checkout is the depth-1 ci.yml copy'
+  );
+  const checkouts = steps.filter(step => String(step.uses).startsWith('useblacksmith/checkout@'));
+  assert.equal(checkouts.length, 1, 'one fallback checkout');
+  assert.equal(
+    checkouts[0].uses,
+    'useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8'
+  );
+  assert.equal(checkouts[0].if, "${{ !startsWith(runner.name, 'kwf-spot-') }}");
+  assert.deepEqual(checkouts[0].with, { 'persist-credentials': false });
+  assert.equal(
+    steps.filter(step => step.uses === './.github/actions/pnpm-store').length,
+    1,
+    'one pnpm store mount'
+  );
+  const nodeSetups = steps.filter(step => String(step.uses).startsWith('actions/setup-node@'));
+  assert.equal(nodeSetups.length, 1, 'one node setup');
+  assert.equal(nodeSetups[0].with['node-version-file'], '.nvmrc');
+  assert.equal(
+    steps.filter(step => step.uses === 'pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320')
+      .length,
+    1,
+    'one pnpm setup'
+  );
+
+  const installs = steps.filter(step => /^pnpm install --frozen-lockfile\b/.test(step.run ?? ''));
+  assert.equal(installs.length, 1, 'one install');
+  assert.equal(
+    installs[0].run,
+    "pnpm install --frozen-lockfile --filter '@kilocode/trpc...' --filter 'web...' --filter kilocode-monorepo",
+    'the seed installs the declaration closure prepare-trpc installs'
+  );
+  assert.equal(
+    installs[0].run,
+    workflows['kilo-app-ci.yml'].jobs['prepare-trpc'].steps.find(step =>
+      /^pnpm install --frozen-lockfile\b/.test(step.run ?? '')
+    ).run,
+    'the install command matches the mobile producer byte for byte'
+  );
+
+  const actionSteps = steps.filter(step => step.uses === action);
+  assert.equal(actionSteps.length, 1, 'the declarations action runs once');
+  assert.equal(steps.at(-1), actionSteps[0], 'the action is the last step');
+  assert.equal(actionSteps[0].with, undefined, 'the action takes no probe-base or other input');
+  assert.ok(
+    steps.indexOf(installs[0]) < steps.indexOf(actionSteps[0]),
+    'the declarations build after install'
+  );
+  assert.deepEqual(
+    steps.filter(step => /^actions\/(?:upload|download)-artifact@/.test(String(step.uses))),
+    [],
+    'the cache entry is the output; no artifact upload or download'
+  );
 });
 
 // Which rows run is one decision, and the affected detector owns it: it keeps

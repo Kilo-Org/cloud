@@ -53,6 +53,7 @@ export const CLOUD_WORKFLOW_FILES = [
   'sts-deployment-watch-health.yml',
   'sts-deployment-watch.yml',
   'sync-env-vars.yml',
+  'trpc-declarations-seed.yml',
   'trufflehog.yml',
   'uts-production-migrations.yml',
   'validate-env-vars.yml',

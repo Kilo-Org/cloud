@@ -14,6 +14,10 @@ on:
       - mobile-native-build
       - SBOM
       - Secret Scanning
+      # Listed because every push workflow must be listed. Its only job is
+      # continue-on-error, so a failed seed concludes the run as success and
+      # does not alert.
+      - Seed tRPC declarations
       - Sync Non-Secret Env Vars
     types: [completed]
     branches: [main]

@@ -177,6 +177,7 @@ import {
   CodeReviewFindingCategory,
   CodeReviewFindingSecurityClass,
   EnkryptBenchmarkSchema,
+  BYOC_SETUP_STATUSES,
 } from './schema-types';
 import type {
   AnthropicUserProfileDeletionReason,
@@ -5037,7 +5038,10 @@ export const byoc_connections = pgTable(
     check('byoc_connections_runtime_check', sql`jsonb_typeof(${table.runtime}) = 'object'`),
     check(
       'byoc_connections_status_check',
-      sql`${table.setup_status} IN ('pending', 'building', 'ready', 'failed')`
+      sql`${table.setup_status} IN (${sql.join(
+        BYOC_SETUP_STATUSES.map(value => sql.raw(`'${value}'`)),
+        sql.raw(', ')
+      )})`
     ),
     check(
       'byoc_connections_ready_fields_check',

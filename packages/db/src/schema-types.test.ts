@@ -42,6 +42,8 @@ import {
   BYOK_PRIVATE_PROVIDER_ID_SUFFIX_LENGTH,
   BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE,
   BYOK_PRIVATE_PROVIDER_REASONING_ENABLING_FORMATS,
+  BYOC_SETUP_STATUSES,
+  ByocSetupStatusSchema,
   ByokPrivateProviderConnectionSchema,
   ByokPrivateProviderDefinitionSchema,
   ByokPrivateProviderIdSchema,
@@ -109,6 +111,25 @@ import {
   TriageSuggestedActionSchema,
 } from './schema-types';
 import type { GatewayModel } from './schema-types';
+
+describe('BYOC setup status contract', () => {
+  it('keeps the shared schema aligned with the database check constraint', () => {
+    expect(BYOC_SETUP_STATUSES).toEqual(['pending', 'building', 'ready', 'failed']);
+    const config = getTableConfig(schema.byoc_connections);
+    const constraint = config.checks.find(check => check.name === 'byoc_connections_status_check');
+    expect(constraint).toBeDefined();
+
+    const rendered = new PgDialect().sqlToQuery(constraint!.value as SQL).sql;
+    const expectedInList = BYOC_SETUP_STATUSES.map(status => `'${status}'`).join(', ');
+    expect(rendered).toContain(`IN (${expectedInList})`);
+    for (const status of BYOC_SETUP_STATUSES) {
+      expect(ByocSetupStatusSchema.safeParse(status).success).toBe(true);
+    }
+    for (const status of ['unknown', 'READY', '']) {
+      expect(ByocSetupStatusSchema.safeParse(status).success).toBe(false);
+    }
+  });
+});
 
 describe('security analysis queue failure code constraint', () => {
   it('renders the database check from the canonical failure code tuple', () => {

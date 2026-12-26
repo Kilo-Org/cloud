@@ -5,7 +5,6 @@ import {
   ADMISSION_RECOVERY_UNKNOWN_KEY,
   type AdmissionRecoveryHint,
   parseAdmissionRecoveryHint,
-  type PendingLinkFailureReason,
 } from '@kilocode/app-shared/auth';
 
 export { ADMISSION_RECOVERY_UNKNOWN_KEY };
@@ -50,11 +49,6 @@ export type PendingLinkOffer = {
   emailCode: boolean;
   expiresAt: number;
 };
-
-/** What happened to the pending link a successful sign-in carried. */
-export type PendingLinkResult =
-  | { status: 'linked'; provider: string }
-  | { status: 'failed'; reason: PendingLinkFailureReason };
 
 export function parsePendingLinkOffer(value: unknown): PendingLinkOffer | undefined {
   const result = pendingLinkOfferSchema.safeParse(value);

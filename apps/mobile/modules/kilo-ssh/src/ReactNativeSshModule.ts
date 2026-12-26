@@ -16,6 +16,8 @@ import {
 
 declare class ReactNativeSshModule extends NativeModule<SshEvents> {
   coreVersion(): string;
+  /** Absent on older native builds; feature-detect before calling. */
+  exportMinPassphraseChars?(): number;
   generateEd25519Key(comment: string): Promise<GeneratedKey>;
   parsePrivateKey(pem: string, passphrase: string | null): ParsedKey;
   encryptExport(plaintextJson: string, passphrase: string): Promise<string>;

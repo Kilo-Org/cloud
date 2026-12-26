@@ -20,6 +20,10 @@ public final class ReactNativeSshModule: Module {
       coreVersion()
     }
 
+    Function("exportMinPassphraseChars") { () -> Int in
+      Int(exportMinPassphraseChars())
+    }
+
     AsyncFunction("generateEd25519Key") { (comment: String) throws -> GeneratedKeyRecord in
       let key = try translate { try generateEd25519Key(comment: comment) }
 

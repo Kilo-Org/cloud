@@ -77,21 +77,6 @@ export function filterRepositoryOptions(
   );
 }
 
-/**
- * Find the binding that already pins `repoFullName` on `platform`, matching the
- * server's lower-cased full name. Returns `undefined` when the repo is free.
- */
-export function findRepoBinding<T extends RepoBindingLike>(
-  bindings: readonly T[],
-  repoFullName: string,
-  platform: RepoBindingPlatform
-): T | undefined {
-  const target = repoFullName.toLowerCase();
-  return bindings.find(
-    binding => binding.platform === platform && binding.repoFullName.toLowerCase() === target
-  );
-}
-
 /** The bindings that belong to one profile, for the Overview pins section. */
 export function bindingsForProfile<T extends RepoBindingLike>(
   bindings: readonly T[],

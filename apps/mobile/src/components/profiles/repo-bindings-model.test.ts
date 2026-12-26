@@ -5,7 +5,6 @@ import { foldForSearch } from '@/i18n/fold-for-search';
 import {
   bindingsForProfile,
   filterRepositoryOptions,
-  findRepoBinding,
   mergeRepositoryOptions,
   repoPlatformBadge,
   repositoryOptionKey,
@@ -131,23 +130,6 @@ describe('filterRepositoryOptions', () => {
 
   it('returns no rows when nothing matches', () => {
     expect(filterRepositoryOptions(options, 'zzz')).toEqual([]);
-  });
-});
-
-describe('findRepoBinding', () => {
-  const bindings = [
-    { repoFullName: 'Acme/API', platform: 'github', profileId: 'p1', profileName: 'One' },
-    { repoFullName: 'acme/api', platform: 'gitlab', profileId: 'p2', profileName: 'Two' },
-  ];
-
-  it('matches platform and full name case-insensitively', () => {
-    expect(findRepoBinding(bindings, 'acme/api', 'github')?.profileId).toBe('p1');
-    expect(findRepoBinding(bindings, 'ACME/API', 'gitlab')?.profileId).toBe('p2');
-  });
-
-  it('does not match across platforms', () => {
-    expect(findRepoBinding(bindings, 'acme/api', 'gitlab')?.profileId).toBe('p2');
-    expect(findRepoBinding(bindings, 'acme/web', 'github')).toBeUndefined();
   });
 });
 

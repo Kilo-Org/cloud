@@ -3208,6 +3208,7 @@ export function SessionDetailContent({
               connectionDisplay={connectionDisplay}
               onRetryConnection={retrySessionConnection}
               cloudStatusType={cloudStatus?.type ?? null}
+              isReadOnly={isReadOnly}
               autoApproveState={autoApproveState}
               onAutoApproveChange={enabled => {
                 setSessionAutoApproveEnabled(sessionId, enabled);

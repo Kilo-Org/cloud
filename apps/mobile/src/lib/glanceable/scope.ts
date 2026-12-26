@@ -4,7 +4,9 @@ import {
   WIDGET_STORE_CLASS_MARKER,
   widgetSecureStore,
 } from '@/lib/auth/secure-store-gated';
+import { hasStoredMobileGrant } from '@/lib/auth/uts-session';
 import { organizationIdFromStoredSelection } from '@/lib/organization-selection-value';
+import { isProtectedDataAvailable } from '@/lib/protected-data';
 import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
 /**
@@ -90,6 +92,17 @@ export type SignedInScope =
   | { readonly status: 'unavailable' };
 
 /**
+ * What a session-card restore knows about the stored account: the scope it
+ * read, a keychain that answered with no account, or a keychain that could not
+ * answer at all. Only the first keeps a card, and only the last leaves the
+ * cards as they are.
+ */
+export type SessionRestoreScope =
+  | { kind: 'account'; ctx: { userId: string; organizationId: string | null } }
+  | { kind: 'signedOut' }
+  | { kind: 'unreadable' };
+
+/**
  * Read both identity hints and report which of the three outcomes they are.
  *
  * The user id decides signed-in from signed-out: a `null` it cannot vouch for —
@@ -132,4 +145,57 @@ export async function readSignedInScope(keychain: ScopeKeychain): Promise<Signed
     userId: userId.value,
     organizationId: organizationIdFromStoredSelection(organizationId.value),
   };
+}
+
+/**
+ * Classify a stored signed-in scope for session-card restore using the stored
+ * grant and protected-data state. An absent hint is only a sign-out when the
+ * grant is gone; a readable hint is a sign-out when the grant is gone, and a
+ * locked device may hold it as an account even when the grant cannot be read.
+ */
+export function classifySessionRestoreScope(
+  scope: SignedInScope,
+  grant: boolean | undefined
+): SessionRestoreScope {
+  if (scope.status === 'unavailable') {
+    return { kind: 'unreadable' };
+  }
+  if (scope.status === 'absent') {
+    return grant === false ? { kind: 'signedOut' } : { kind: 'unreadable' };
+  }
+  if (grant === false) {
+    return { kind: 'signedOut' };
+  }
+  if (grant === undefined && isProtectedDataAvailable()) {
+    return { kind: 'unreadable' };
+  }
+  return {
+    kind: 'account',
+    ctx: { userId: scope.userId, organizationId: scope.organizationId },
+  };
+}
+
+function readStoreForRestore(): ScopeKeychain | undefined {
+  try {
+    return readStore();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Read the stored identity hints and grant concurrently, then classify them for
+ * session-card restore. Both iOS and Android restores use this single path.
+ */
+export async function readStoredSessionRestoreScope(): Promise<SessionRestoreScope> {
+  const keychain = readStoreForRestore();
+  if (keychain === undefined) {
+    return { kind: 'unreadable' };
+  }
+  try {
+    const [scope, grant] = await Promise.all([readSignedInScope(keychain), hasStoredMobileGrant()]);
+    return classifySessionRestoreScope(scope, grant);
+  } catch {
+    return { kind: 'unreadable' };
+  }
 }

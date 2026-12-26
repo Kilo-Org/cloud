@@ -1,8 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type GlanceableAgentsSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
 
-import { type SignedInScope } from '@/lib/glanceable/scope';
+import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
+import { _setScopeStoreForTests, type SignedInScope } from '@/lib/glanceable/scope';
 import { setProtectedDataAvailable } from '@/lib/protected-data';
 import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
@@ -25,7 +26,6 @@ const KEYCHAIN_LOCKED = new Error('keychain unavailable');
 // The adoption hands the token to the delivery and reads the keychain; both are
 // native graphs this suite never needs to run.
 vi.mock('@/lib/glanceable/delivery-registration', () => ({}));
-vi.mock('expo-secure-store', () => ({ getItemAsync: mocks.getItemAsync }));
 vi.mock('@/lib/auth/uts-session', () => ({ hasStoredMobileGrant: mocks.hasStoredMobileGrant }));
 vi.mock('@/lib/glanceable/persist', () => ({
   getLastGlanceableSnapshot: mocks.getLastGlanceableSnapshot,
@@ -47,6 +47,10 @@ vi.mock('@/lib/telemetry/secure-store-events', () => ({
 const { adoptPushStartedActivity, restoreStoredSessionCards } = await import('./adopt-activity');
 
 const SNAPSHOT = { status: 'happy', scopeKey: 'scope' } as unknown as GlanceableAgentsSnapshot;
+const ACCOUNT_PERSONAL = { kind: 'account', ctx: { userId: 'user-1', organizationId: null } };
+const ACCOUNT_ORG = { kind: 'account', ctx: { userId: 'user-1', organizationId: 'org-9' } };
+const FRESH = { kind: 'account', ctx: { userId: 'fresh-user', organizationId: 'fresh-org' } };
+const ADOPTED_ORG = { userId: 'user-1', organizationId: 'org-9' };
 
 /** The scope the restore would read, through the reader the call received. */
 function restoredScope(): Promise<SessionRestoreScope | undefined> {
@@ -57,14 +61,32 @@ function restoredScope(): Promise<SessionRestoreScope | undefined> {
   return read();
 }
 
+/** Answer stored hints with the class marker present unless a test models an unproven absence. */
+function answers(
+  values: Readonly<Record<string, string | null>> = {},
+  { upgraded = true }: { upgraded?: boolean } = {}
+): void {
+  mocks.getItemAsync.mockImplementation(key => {
+    if (key === WIDGET_STORE_CLASS_MARKER.key) {
+      return Promise.resolve(upgraded ? WIDGET_STORE_CLASS_MARKER.value : null);
+    }
+    return Promise.resolve(values[key] ?? null);
+  });
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.getLastGlanceableSnapshot.mockReturnValue(null);
   mocks.getRestoredSignedInScope.mockReturnValue(null);
-  mocks.getItemAsync.mockResolvedValue(null);
+  _setScopeStoreForTests({ getItemAsync: mocks.getItemAsync });
+  answers();
   mocks.hasStoredMobileGrant.mockResolvedValue(false);
   mocks.restorePersistedGlanceable.mockResolvedValue(undefined);
   setProtectedDataAvailable(true);
+});
+
+afterEach(() => {
+  _setScopeStoreForTests(null);
 });
 
 describe('adoptPushStartedActivity', () => {
@@ -79,17 +101,12 @@ describe('adoptPushStartedActivity', () => {
   it('sweeps before handing a card to the server', async () => {
     mocks.getLastGlanceableSnapshot.mockReturnValue(SNAPSHOT);
     mocks.hasStoredMobileGrant.mockResolvedValue(true);
-    mocks.getItemAsync.mockImplementation((key: string) =>
-      Promise.resolve(key === ACTIVE_USER_ID_KEY ? 'user-1' : 'org-9')
-    );
+    answers({ [ACTIVE_USER_ID_KEY]: 'user-1', [ORGANIZATION_STORAGE_KEY]: 'org-9' });
 
     await adoptPushStartedActivity();
 
     expect(mocks.sweepStrayActivities).toHaveBeenCalledTimes(1);
-    expect(mocks.adoptNativeActivity).toHaveBeenCalledWith(SNAPSHOT, {
-      userId: 'user-1',
-      organizationId: 'org-9',
-    });
+    expect(mocks.adoptNativeActivity).toHaveBeenCalledWith(SNAPSHOT, ADOPTED_ORG);
     expect(mocks.getItemAsync).toHaveBeenCalledWith(ORGANIZATION_STORAGE_KEY);
     expect(mocks.sweepStrayActivities.mock.invocationCallOrder[0]).toBeLessThan(
       mocks.adoptNativeActivity.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY
@@ -98,9 +115,7 @@ describe('adoptPushStartedActivity', () => {
 
   it('retires a card whose identity hint outlived its grant', async () => {
     mocks.getLastGlanceableSnapshot.mockReturnValue(SNAPSHOT);
-    mocks.getItemAsync.mockImplementation((key: string) =>
-      Promise.resolve(key === ACTIVE_USER_ID_KEY ? 'user-1' : null)
-    );
+    answers({ [ACTIVE_USER_ID_KEY]: 'user-1' });
 
     await adoptPushStartedActivity();
 
@@ -110,16 +125,11 @@ describe('adoptPushStartedActivity', () => {
 
   it('rebuilds the followed session cards with the stored scope', async () => {
     mocks.hasStoredMobileGrant.mockResolvedValue(true);
-    mocks.getItemAsync.mockImplementation((key: string) =>
-      Promise.resolve(key === ACTIVE_USER_ID_KEY ? 'user-1' : null)
-    );
+    answers({ [ACTIVE_USER_ID_KEY]: 'user-1' });
 
     await adoptPushStartedActivity();
 
-    expect(await restoredScope()).toEqual({
-      kind: 'account',
-      ctx: { userId: 'user-1', organizationId: null },
-    });
+    expect(await restoredScope()).toEqual(ACCOUNT_PERSONAL);
   });
 
   it('reports a keychain with no account and no credential as signed out', async () => {
@@ -148,6 +158,38 @@ describe('adoptPushStartedActivity', () => {
     await adoptPushStartedActivity();
 
     expect(await restoredScope()).toEqual({ kind: 'unreadable' });
+  });
+
+  it('keeps the cards when the grant is unknown while protected data is available', async () => {
+    answers({ [ACTIVE_USER_ID_KEY]: 'user-1', [ORGANIZATION_STORAGE_KEY]: 'org-9' });
+    mocks.hasStoredMobileGrant.mockResolvedValue(undefined);
+
+    await adoptPushStartedActivity();
+
+    expect(await restoredScope()).toEqual({ kind: 'unreadable' });
+    expect(mocks.adoptNativeActivity).not.toHaveBeenCalled();
+  });
+
+  it('adopts a locked device with lock-readable hints when the grant is unknown', async () => {
+    mocks.getLastGlanceableSnapshot.mockReturnValue(SNAPSHOT);
+    setProtectedDataAvailable(false);
+    answers({ [ACTIVE_USER_ID_KEY]: 'user-1', [ORGANIZATION_STORAGE_KEY]: 'org-9' });
+    mocks.hasStoredMobileGrant.mockResolvedValue(undefined);
+
+    await adoptPushStartedActivity();
+
+    expect(mocks.adoptNativeActivity).toHaveBeenCalledWith(SNAPSHOT, ADOPTED_ORG);
+  });
+
+  it('treats an unproven absent identity hint as unreadable even when no grant is stored', async () => {
+    mocks.getLastGlanceableSnapshot.mockReturnValue(SNAPSHOT);
+    answers({}, { upgraded: false });
+    mocks.hasStoredMobileGrant.mockResolvedValue(false);
+
+    await adoptPushStartedActivity();
+
+    expect(await restoredScope()).toEqual({ kind: 'unreadable' });
+    expect(mocks.adoptNativeActivity).not.toHaveBeenCalled();
   });
 
   it('reports a keychain that cannot answer as unreadable', async () => {
@@ -187,10 +229,7 @@ describe('adoptPushStartedActivity', () => {
     resolveOrganization('org-9');
     resolveGrant(true);
 
-    expect(await pendingScope).toEqual({
-      kind: 'account',
-      ctx: { userId: 'user-1', organizationId: 'org-9' },
-    });
+    expect(await pendingScope).toEqual(ACCOUNT_ORG);
   });
 
   it('files one report for a keychain read that failed', async () => {
@@ -249,14 +288,8 @@ describe('adoptPushStartedActivity', () => {
 
     expect(mocks.getItemAsync).not.toHaveBeenCalled();
     expect(mocks.hasStoredMobileGrant).toHaveBeenCalledTimes(1);
-    expect(mocks.adoptNativeActivity).toHaveBeenCalledWith(SNAPSHOT, {
-      userId: 'user-1',
-      organizationId: 'org-9',
-    });
-    expect(await restoredScope()).toEqual({
-      kind: 'account',
-      ctx: { userId: 'user-1', organizationId: 'org-9' },
-    });
+    expect(mocks.adoptNativeActivity).toHaveBeenCalledWith(SNAPSHOT, ADOPTED_ORG);
+    expect(await restoredScope()).toEqual(ACCOUNT_ORG);
   });
 
   it('retires a card for a restored scope whose stored grant is gone', async () => {
@@ -312,10 +345,7 @@ describe('adoptPushStartedActivity', () => {
     await adoptPushStartedActivity();
 
     expect(mocks.getItemAsync).not.toHaveBeenCalled();
-    expect(mocks.adoptNativeActivity).toHaveBeenCalledWith(SNAPSHOT, {
-      userId: 'user-1',
-      organizationId: 'org-9',
-    });
+    expect(mocks.adoptNativeActivity).toHaveBeenCalledWith(SNAPSHOT, ADOPTED_ORG);
   });
 
   it('restores followed session cards from the restored scope when no snapshot is drawable', async () => {
@@ -329,10 +359,7 @@ describe('adoptPushStartedActivity', () => {
     await adoptPushStartedActivity();
 
     expect(mocks.getItemAsync).not.toHaveBeenCalled();
-    expect(await restoredScope()).toEqual({
-      kind: 'account',
-      ctx: { userId: 'user-1', organizationId: null },
-    });
+    expect(await restoredScope()).toEqual(ACCOUNT_PERSONAL);
     expect(mocks.adoptNativeActivity).not.toHaveBeenCalled();
   });
 
@@ -343,25 +370,18 @@ describe('adoptPushStartedActivity', () => {
       organizationId: null,
     });
     mocks.hasStoredMobileGrant.mockResolvedValue(true);
-    mocks.getItemAsync.mockImplementation((key: string) =>
-      Promise.resolve(key === ACTIVE_USER_ID_KEY ? 'fresh-user' : 'fresh-org')
-    );
+    answers({ [ACTIVE_USER_ID_KEY]: 'fresh-user', [ORGANIZATION_STORAGE_KEY]: 'fresh-org' });
 
     await restoreStoredSessionCards();
 
-    expect(await restoredScope()).toEqual({
-      kind: 'account',
-      ctx: { userId: 'fresh-user', organizationId: 'fresh-org' },
-    });
+    expect(await restoredScope()).toEqual(FRESH);
   });
 
   it('reads the stored account once for a launch that can adopt', async () => {
     mocks.getLastGlanceableSnapshot.mockReturnValue(SNAPSHOT);
     mocks.getRestoredSignedInScope.mockReturnValue(null);
     mocks.hasStoredMobileGrant.mockResolvedValue(true);
-    mocks.getItemAsync.mockImplementation((key: string) =>
-      Promise.resolve(key === ACTIVE_USER_ID_KEY ? 'user-1' : null)
-    );
+    answers({ [ACTIVE_USER_ID_KEY]: 'user-1' });
 
     await adoptPushStartedActivity();
     // The restore asks for the account like it does with a live card to place.
@@ -370,10 +390,7 @@ describe('adoptPushStartedActivity', () => {
     expect(
       mocks.getItemAsync.mock.calls.filter(([key]) => key === ACTIVE_USER_ID_KEY)
     ).toHaveLength(1);
-    expect(await restoredScope()).toEqual({
-      kind: 'account',
-      ctx: { userId: 'user-1', organizationId: null },
-    });
+    expect(await restoredScope()).toEqual(ACCOUNT_PERSONAL);
     expect(mocks.adoptNativeActivity).toHaveBeenCalledTimes(1);
   });
 });

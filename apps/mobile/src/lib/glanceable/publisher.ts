@@ -18,7 +18,7 @@ import {
 } from '@kilocode/app-shared/home-widget';
 import { parseTimestamp } from '@kilocode/app-shared/utils';
 
-import { isSignOutActive } from '@/lib/auth/sign-out-state';
+import { isSignOutActive, subscribeSignOutActive } from '@/lib/auth/sign-out-state';
 
 import { isGlanceableFixtureHeld } from './fixture-hold';
 import { getFollowedSessionIds, rememberSnapshotRows } from './followed-sessions';
@@ -109,6 +109,17 @@ export type GlanceablePublisherOptions = {
 
 type TimerHandle = ReturnType<typeof setTimeout>;
 
+/** The latest cache event seen while the sign-out fence held the publisher. */
+type GatedUpdate =
+  | {
+      readonly type: 'sessions';
+      readonly sessions: readonly (NewestSessionRow & WaitingAskRow)[];
+      readonly ctx: GlanceablePublisherContext;
+      readonly checkedAt: number;
+    }
+  | { readonly type: 'error'; readonly ctx: GlanceablePublisherContext }
+  | { readonly type: 'fetchStarted'; readonly ctx: GlanceablePublisherContext };
+
 /**
  * Renew the published deadline once the surface is within this margin of its
  * stale frame (`updatedAt + GLANCEABLE_STALE_MS`). The tray heartbeats every
@@ -152,6 +163,9 @@ export class GlanceablePublisher {
   private readonly onWaitingAskChange?: (ask: WaitingAsk | null) => void;
   private readonly skipWaitingAskSessionId?: string;
   private readonly unsubscribeAskBound: (() => void) | null;
+  private readonly unsubscribeSignOut: (() => void) | null;
+  /** The latest derive held back by the sign-out fence, replayed when it clears. */
+  private gatedUpdate: GatedUpdate | null = null;
   /** The context of the last emit, so `redraw` can write the frame again. */
   private lastEmitContext: GlanceableSinkContext | null = null;
   private current: GlanceableAgentsSnapshot | null;
@@ -201,6 +215,11 @@ export class GlanceablePublisher {
       options.subscribeAskBound?.(() => {
         this.redraw();
       }) ?? null;
+    this.unsubscribeSignOut = subscribeSignOutActive(() => {
+      if (!isSignOutActive()) {
+        this.replayGatedUpdate();
+      }
+    });
     this.current = options.initial ?? null;
     this.activityStarted = false;
   }
@@ -240,6 +259,9 @@ export class GlanceablePublisher {
       // Nothing is asking while the publisher is gated: a terminal blank must
       // not leave an approvable ask behind for the action buttons.
       this.noteWaitingAsk(null);
+      if (isSignOutActive()) {
+        this.gatedUpdate = { type: 'sessions', sessions, ctx, checkedAt };
+      }
       return;
     }
     const previousTitle = getSurfaceExtras().newestSessionTitle;
@@ -371,6 +393,9 @@ export class GlanceablePublisher {
   /** First fetch in flight with no snapshot yet: waiting, never started. */
   handleFetchStarted(ctx: GlanceablePublisherContext): void {
     if (this.isGated()) {
+      if (this.gatedUpdate === null && isSignOutActive()) {
+        this.gatedUpdate = { type: 'fetchStarted', ctx };
+      }
       return;
     }
     getGlanceableDelivery().registerScopeTokens(ctx.organizationId, ctx.userId);
@@ -397,7 +422,13 @@ export class GlanceablePublisher {
     // A failed refetch supersedes the ask: the surface now shows stale counts,
     // so a still-recorded waiting session must not stay approvable from it.
     this.noteWaitingAsk(null);
-    if (this.isGated() || this.current === null) {
+    if (this.isGated()) {
+      if (isSignOutActive()) {
+        this.gatedUpdate = { type: 'error', ctx };
+      }
+      return;
+    }
+    if (this.current === null) {
       return;
     }
     // A publisher writes frames of its own scope only. A held frame under any
@@ -464,6 +495,29 @@ export class GlanceablePublisher {
     this.cancelCoalesce();
     this.cancelTerminal();
     this.unsubscribeAskBound?.();
+    this.unsubscribeSignOut?.();
+    this.gatedUpdate = null;
+  }
+
+  /**
+   * Replay the last cache event that landed while the sign-out fence held the
+   * publisher. A failed or aborted transition clears the fence without rebuilding
+   * the publisher, so the update it withheld is still the latest cache state. A
+   * terminal blank or lost org leaves `isGated()` true and owns the surfaces.
+   */
+  private replayGatedUpdate(): void {
+    const pending = this.gatedUpdate;
+    this.gatedUpdate = null;
+    if (pending === null || this.isGated()) {
+      return;
+    }
+    if (pending.type === 'sessions') {
+      this.handleSessions(pending.sessions, pending.ctx, pending.checkedAt);
+    } else if (pending.type === 'error') {
+      this.handleFetchError(pending.ctx);
+    } else {
+      this.handleFetchStarted(pending.ctx);
+    }
   }
 
   private isGated(): boolean {

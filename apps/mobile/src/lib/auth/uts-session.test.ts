@@ -575,6 +575,31 @@ describe('mobile UTS grant ownership', () => {
     await expect(pending).rejects.toMatchObject({ code: 'superseded' });
   });
 
+  it('starts a teardown renewal instead of joining one begun before sign-out', async () => {
+    const epoch = currentAuthEpoch();
+    publishMobileGrant(startupSession([PROFILE_SCOPE]), epoch);
+    const preFenceResponse = Promise.withResolvers<unknown>();
+    deps.requestUtsTokens
+      .mockReturnValueOnce(preFenceResponse.promise)
+      .mockResolvedValueOnce(issued(PROFILE_SCOPE));
+    const ordinary = mobileAccessToken(PROFILE_SCOPE, origin, epoch);
+    await vi.waitFor(() => {
+      expect(deps.requestUtsTokens).toHaveBeenCalledTimes(1);
+    });
+    setSignOutActive(true);
+    try {
+      await expect(
+        mobileAccessToken(PROFILE_SCOPE, origin, epoch, { allowSignOutTeardown: true })
+      ).resolves.toBeTypeOf('string');
+      expect(deps.requestUtsTokens).toHaveBeenCalledTimes(2);
+
+      preFenceResponse.resolve(issued(PROFILE_SCOPE));
+      await expect(ordinary).rejects.toMatchObject({ code: 'superseded' });
+    } finally {
+      setSignOutActive(false);
+    }
+  });
+
   it('only ends the current owner when UTS refuses the refresh grant', async () => {
     const epoch = currentAuthEpoch();
     const refused = vi.fn<(epoch: number) => Promise<void>>().mockResolvedValue(undefined);
@@ -677,6 +702,44 @@ describe('mobile UTS grant ownership', () => {
 
     freshResponse.resolve(issued(MOBILE_STARTUP_SCOPES));
     await expect(fresh).resolves.toBe(true);
+  });
+
+  it('backfills the stored grant id on a delivery-path renewal outside sign-out', async () => {
+    const epoch = currentAuthEpoch();
+    const adopting = { ...newSession(), subject: { userId: subject.userId, grantId: '' } };
+    await persistMobileGrant(adopting, new AbortController().signal);
+    publishMobileGrant(adopting, epoch);
+    deps.requestUtsTokens.mockResolvedValueOnce(issued(MOBILE_STARTUP_SCOPES));
+
+    await expect(
+      mobileAccessToken(PROFILE_SCOPE, origin, epoch, { allowSignOutTeardown: true })
+    ).resolves.toBeTypeOf('string');
+
+    expect(adopting.subject).toEqual(subject);
+    expect(JSON.parse(deps.store.get(grantKey) ?? '')).toMatchObject({
+      kind: 'grant',
+      grantId: subject.grantId,
+    });
+  });
+
+  it('skips stored grant-id backfill while teardown owns the renewal', async () => {
+    const epoch = currentAuthEpoch();
+    const adopting = { ...newSession(), subject: { userId: subject.userId, grantId: '' } };
+    await persistMobileGrant(adopting, new AbortController().signal);
+    publishMobileGrant(adopting, epoch);
+    deps.requestUtsTokens.mockResolvedValueOnce(issued(MOBILE_STARTUP_SCOPES));
+    setSignOutActive(true);
+
+    try {
+      await expect(
+        mobileAccessToken(PROFILE_SCOPE, origin, epoch, { allowSignOutTeardown: true })
+      ).resolves.toBeTypeOf('string');
+    } finally {
+      setSignOutActive(false);
+    }
+
+    expect(adopting.subject).toEqual(subject);
+    expect(JSON.parse(deps.store.get(grantKey) ?? '')).not.toHaveProperty('grantId');
   });
 
   it('does not publish a renewal that locked during grant-id backfill', async () => {

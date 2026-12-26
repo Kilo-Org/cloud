@@ -6,7 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AuthProvider, useAuth } from './auth-context';
 import { bumpAuthEpoch, currentAuthEpoch } from './auth-epoch';
-import { isSignOutActive, setSignOutActive } from '@/lib/auth/sign-out-state';
+import {
+  isSignOutActive,
+  isSignOutTeardownActive,
+  setSignOutActive,
+} from '@/lib/auth/sign-out-state';
 import {
   clearAccountBoundPendingDeepLink,
   setCurrentDeepLinkUserId,
@@ -1110,12 +1114,18 @@ describe('AuthProvider account boundary', () => {
     const epochBefore = currentAuthEpoch();
     const events: string[] = [];
     let unregisterState:
-      | { readonly signingOut: boolean; readonly epoch: number; readonly activeUserId?: string }
+      | {
+          readonly signingOut: boolean;
+          readonly teardownActive: boolean;
+          readonly epoch: number;
+          readonly activeUserId?: string;
+        }
       | undefined = undefined;
     hoisted.unregisterActivityTokensAndTombstone.mockImplementationOnce(() => {
       events.push('unregister');
       unregisterState = {
         signingOut: isSignOutActive(),
+        teardownActive: isSignOutTeardownActive(),
         epoch: currentAuthEpoch(),
         activeUserId: hoisted.metadata.get(ACTIVE_USER_ID_KEY),
       };
@@ -1139,10 +1149,12 @@ describe('AuthProvider account boundary', () => {
     expect(hoisted.unregisterActivityTokensAndTombstone).toHaveBeenCalledExactlyOnceWith('scope');
     expect(unregisterState).toEqual({
       signingOut: true,
+      teardownActive: true,
       epoch: epochBefore,
       activeUserId: 'user-leaving',
     });
     expect(events.slice(0, 4)).toEqual(['stage', 'unregister', 'retire', 'blank']);
+    expect(isSignOutTeardownActive()).toBe(false);
   });
 
   it('does not unregister glanceable activity tokens when local retirement rejects', async () => {
@@ -1156,8 +1168,22 @@ describe('AuthProvider account boundary', () => {
 
     expect(hoisted.unregisterActivityTokensAndTombstone).not.toHaveBeenCalled();
     expect(isSignOutActive()).toBe(false);
+    expect(isSignOutTeardownActive()).toBe(false);
     expect(captured?.hasSession).toBe(true);
     expect(captured?.restoreFailed).toBe(true);
+  });
+
+  it('settles the telemetry teardown window when sign-out rejects unexpectedly', async () => {
+    const auth = await mountSignedIn();
+    hoisted.clearVoiceNetworkConsentCache.mockImplementationOnce(() => {
+      throw new Error('preference clear failed');
+    });
+
+    await act(async () => {
+      await expect(auth.signOut()).rejects.toThrow('preference clear failed');
+    });
+
+    expect(isSignOutTeardownActive()).toBe(false);
   });
 
   it('unregisters glanceable activity tokens after fencing a direct account switch', async () => {
@@ -1318,6 +1344,8 @@ describe('AuthProvider account boundary', () => {
   it('blanks the glanceable surface again when the app starts signed out', async () => {
     await mount();
     expect(hoisted.writeSignedOutSnapshotAndEnd).toHaveBeenCalledTimes(1);
+    expect(isSignOutActive()).toBe(true);
+    expect(isSignOutTeardownActive()).toBe(false);
   });
 });
 

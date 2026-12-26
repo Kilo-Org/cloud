@@ -57,7 +57,10 @@ vi.mock('../../../modules/home-widget-refresh/bridge', () => ({
   reportHomeWidgetRefreshError: vi.fn(),
 }));
 vi.mock('@/lib/auth/auth-epoch', () => ({ currentAuthEpoch: () => mocks.authEpoch }));
-vi.mock('@/lib/auth/sign-out-state', () => ({ isSignOutActive: () => false }));
+vi.mock('@/lib/auth/sign-out-state', () => ({
+  isSignOutActive: () => false,
+  subscribeSignOutActive: () => () => undefined,
+}));
 vi.mock('./fixture-hold', () => ({ isGlanceableFixtureHeld: () => false }));
 vi.mock('./home-widget-refresh', () => ({
   HomeWidgetRefresh: { isCurrent: mocks.isCurrent, getData: vi.fn() },

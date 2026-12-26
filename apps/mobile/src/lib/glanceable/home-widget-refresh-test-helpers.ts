@@ -67,7 +67,10 @@ vi.mock('@/glanceable-android/live-update', () => ({
   end: vi.fn(),
 }));
 
-vi.mock('@/lib/auth/sign-out-state', () => ({ isSignOutActive: () => false }));
+vi.mock('@/lib/auth/sign-out-state', () => ({
+  isSignOutActive: () => false,
+  subscribeSignOutActive: () => () => undefined,
+}));
 vi.mock('@/lib/auth/trpc-unauthorized', () => ({ isExpectedAuthFailure: () => false }));
 vi.mock('@/lib/trpc-error', () => ({
   isTrpcClientError: () => false,

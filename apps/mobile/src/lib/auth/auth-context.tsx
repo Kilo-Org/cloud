@@ -66,7 +66,9 @@ import { takeAccountIndependentLaunchUrl } from '@/lib/native-launcher-surfaces'
 import { resetPurchaseErrorToastDedup } from '@/lib/credits/use-store-credit-purchase';
 import {
   isSignOutActive,
+  isSignOutTeardownActive,
   setSignOutActive,
+  setSignOutTeardownActive,
   subscribeSignOutActive,
 } from '@/lib/auth/sign-out-state';
 import { setBlockedAccountExplanation } from '@/lib/auth/blocked-account-state';
@@ -421,12 +423,15 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           throw new MobileUtsError('superseded');
         }
         const previousSignOut = isSignOutActive();
+        const previousSignOutTeardown = isSignOutTeardownActive();
         // Set the app-wide auth-transition fence synchronously before any wait,
         // including the leaving account's token cleanup.
         restoreUtsFences = () => {
           setSignOutActive(previousSignOut);
+          setSignOutTeardownActive(previousSignOutTeardown);
         };
         setSignOutActive(true);
+        setSignOutTeardownActive(true);
         if (!previousSignOut) {
           // A direct account switch still has the leaving grant, auth epoch, cache
           // user id, and active-user key intact, so unregister the scope's glanceable
@@ -590,111 +595,116 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         setIsLoading(false);
         // Fence the account synchronously before any teardown await.
         setSignOutActive(true);
+        setSignOutTeardownActive(true);
         try {
-          const { retireMobileGrant } = await import('@/lib/auth/uts-session');
-          await retireMobileGrant(
-            () => {
-              // Blank the glanceable surface as soon as this device cannot use the
-              // grant: the remote revocation that follows can take a network timeout,
-              // and widgets, activities and links must not outlive the account.
-              beginAuthenticatedOwner();
-              writeSignedOutSnapshotAndEnd({ skipTokenCleanup: true });
-              clearAccountBoundPendingDeepLink();
-            },
-            {
-              onLocalRetireReady: async () => {
-                // Local retirement is staged and the held grant still has the auth
-                // epoch, cache user id, and active-user key: retire the scope's
-                // glanceable tokens before the grant is dropped. The wait is bounded
-                // so an offline network cannot hold sign-out open.
-                await boundAccountBoundary(() => unregisterActivityTokensAndTombstone('scope'));
+          try {
+            const { retireMobileGrant } = await import('@/lib/auth/uts-session');
+            await retireMobileGrant(
+              () => {
+                // Blank the glanceable surface as soon as this device cannot use the
+                // grant: the remote revocation that follows can take a network timeout,
+                // and widgets, activities and links must not outlive the account.
+                beginAuthenticatedOwner();
+                writeSignedOutSnapshotAndEnd({ skipTokenCleanup: true });
+                clearAccountBoundPendingDeepLink();
               },
+              {
+                onLocalRetireReady: async () => {
+                  // Local retirement is staged and the held grant still has the auth
+                  // epoch, cache user id, and active-user key: retire the scope's
+                  // glanceable tokens before the grant is dropped. The wait is bounded
+                  // so an offline network cannot hold sign-out open.
+                  await boundAccountBoundary(() => unregisterActivityTokensAndTombstone('scope'));
+                },
+              }
+            );
+          } catch {
+            isSignedOutReference.current = false;
+            setSignOutActive(false);
+            setRestoreFailed(true);
+            return;
+          }
+          const leavingUserId = readCachedUserId(queryClient);
+          const leavingSshAccountId = getActiveSshAccountUserId();
+          try {
+            reportAuthBranch({ cause });
+          } catch {
+            // Optional sign-out telemetry is best effort.
+          }
+          try {
+            captureEvent(LOGOUT_EVENT);
+          } catch {
+            // Optional sign-out telemetry is best effort.
+          }
+          // Clear every in-memory trace of the account immediately after its
+          // credential retires; durable cleanup and analytics flush run below.
+          bumpAuthEpoch();
+          beginAuthenticatedOwner();
+          setAuthEpoch(currentAuthEpoch());
+          setCurrentDeepLinkUserId(null);
+          setActiveSshAccountUserId(null);
+          queryClient.clear();
+          setSessionEnded(ended);
+          setToken(undefined);
+          setUtsUserId(undefined);
+          clearAccountPreferences();
+          forgetRemoteMcp();
+          clearRemoteMcpServers();
+
+          const analyticsTeardown = (async () => {
+            try {
+              await boundAccountBoundary(flushLastPostHogEvent);
+            } catch {
+              // Optional analytics flush is best effort.
             }
-          );
-        } catch {
-          isSignedOutReference.current = false;
-          setSignOutActive(false);
-          setRestoreFailed(true);
-          return;
-        }
-        const leavingUserId = readCachedUserId(queryClient);
-        const leavingSshAccountId = getActiveSshAccountUserId();
-        try {
-          reportAuthBranch({ cause });
-        } catch {
-          // Optional sign-out telemetry is best effort.
-        }
-        try {
-          captureEvent(LOGOUT_EVENT);
-        } catch {
-          // Optional sign-out telemetry is best effort.
-        }
-        // Clear every in-memory trace of the account immediately after its
-        // credential retires; durable cleanup and analytics flush run below.
-        bumpAuthEpoch();
-        beginAuthenticatedOwner();
-        setAuthEpoch(currentAuthEpoch());
-        setCurrentDeepLinkUserId(null);
-        setActiveSshAccountUserId(null);
-        queryClient.clear();
-        setSessionEnded(ended);
-        setToken(undefined);
-        setUtsUserId(undefined);
-        clearAccountPreferences();
-        forgetRemoteMcp();
-        clearRemoteMcpServers();
+            try {
+              await boundAccountBoundary(clearAccountTelemetry);
+            } catch {
+              // Optional analytics teardown is best effort.
+            }
+          })();
 
-        const analyticsTeardown = (async () => {
-          try {
-            await boundAccountBoundary(flushLastPostHogEvent);
-          } catch {
-            // Optional analytics flush is best effort.
-          }
-          try {
-            await boundAccountBoundary(clearAccountTelemetry);
-          } catch {
-            // Optional analytics teardown is best effort.
-          }
-        })();
+          // Start the session-scoped clear now: its in-memory clears must not
+          // wait behind a durable native clear that may never answer.
+          const sessionScopedTeardown = clearSessionScopedStateBounded();
 
-        // Start the session-scoped clear now: its in-memory clears must not
-        // wait behind a durable native clear that may never answer.
-        const sessionScopedTeardown = clearSessionScopedStateBounded();
+          // Chat close and wipe have no teardown deadline: they stay on the
+          // auth-transition queue until they settle, so a late wipe cannot delete
+          // rows the next sign-in already wrote.
+          const chatTeardown = clearChatsForSignOut(leavingUserId).catch(() => undefined);
 
-        // Chat close and wipe have no teardown deadline: they stay on the
-        // auth-transition queue until they settle, so a late wipe cannot delete
-        // rows the next sign-in already wrote.
-        const chatTeardown = clearChatsForSignOut(leavingUserId).catch(() => undefined);
+          // Bound the device-wide clears so one unanswered native clear cannot
+          // hold the auth-transition queue and block the next sign-in forever.
+          const durableTeardown = boundAccountBoundary(async () => {
+            const sshTeardown = clearSshSessions();
+            const sshRowsTeardown = clearSshRowsForSignOut(leavingSshAccountId).catch(
+              () => undefined
+            );
+            await Promise.allSettled([
+              // The next sign-in can belong to a different account.
+              cause === 'user' && Platform.OS === 'ios'
+                ? deleteStoredValueWithRetry(ATTEST_KEY_ID_KEY)
+                : undefined,
+              deleteAccountMetadata(ACTIVE_USER_ID_KEY),
+              deleteAccountBoundMetadata(),
+              deleteAccountMetadata(PENDING_DEEP_LINK_KEY),
+              clearCacheScopeForSignOut(leavingUserId),
+              sshTeardown,
+              sshRowsTeardown,
+              clearSessionAttentionForSignOut(),
+              clearToolSummaryTranslations(),
+            ]);
+          });
 
-        // Bound the device-wide clears so one unanswered native clear cannot
-        // hold the auth-transition queue and block the next sign-in forever.
-        const durableTeardown = boundAccountBoundary(async () => {
-          const sshTeardown = clearSshSessions();
-          const sshRowsTeardown = clearSshRowsForSignOut(leavingSshAccountId).catch(
-            () => undefined
-          );
           await Promise.allSettled([
-            // The next sign-in can belong to a different account.
-            cause === 'user' && Platform.OS === 'ios'
-              ? deleteStoredValueWithRetry(ATTEST_KEY_ID_KEY)
-              : undefined,
-            deleteAccountMetadata(ACTIVE_USER_ID_KEY),
-            deleteAccountBoundMetadata(),
-            deleteAccountMetadata(PENDING_DEEP_LINK_KEY),
-            clearCacheScopeForSignOut(leavingUserId),
-            sshTeardown,
-            sshRowsTeardown,
-            clearSessionAttentionForSignOut(),
-            clearToolSummaryTranslations(),
+            analyticsTeardown,
+            durableTeardown,
+            sessionScopedTeardown,
+            chatTeardown,
           ]);
-        });
-
-        await Promise.allSettled([
-          analyticsTeardown,
-          durableTeardown,
-          sessionScopedTeardown,
-          chatTeardown,
-        ]);
+        } finally {
+          setSignOutTeardownActive(false);
+        }
       });
     },
     []

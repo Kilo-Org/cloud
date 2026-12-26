@@ -98,12 +98,17 @@ export type MobileAccessTokenOptions = {
   readonly allowSignOutTeardown?: boolean;
 };
 
+type Renewal = {
+  readonly promise: Promise<Map<string, ScopedToken> | null>;
+  readonly allowSignOutTeardown: boolean;
+};
+
 type Active = {
   session: MobileUtsSession;
   epoch: number;
   /* One renewal per scope key: a startup scope renewal registers every scope it mints, so a
      concurrent read of a sibling scope joins it instead of starting its own. */
-  renewals: Map<string, Promise<Map<string, ScopedToken> | null>>;
+  renewals: Map<string, Renewal>;
   /* Set once the issuer refuses a multi-scope startup batch `invalid_scope`: every later
      renewal for this grant is single-scope, so an older grant never pays a doomed batch
      attempt (and its retry) on each renewal. */
@@ -990,7 +995,7 @@ async function renewOwner(input: {
       throw new MobileUtsError('invalid_response');
     }
     if (adopting) {
-      if (!allowSignOutTeardown) {
+      if (!(allowSignOutTeardown && isSignOutActive())) {
         await rememberGrantId(session.refreshToken, subject.grantId);
         if (lockedSince(lockEpoch)) {
           throw new ProtectedDataUnavailableError();
@@ -1044,7 +1049,10 @@ async function renewAccess(input: {
 }): Promise<Map<string, ScopedToken> | null> {
   const { owner, scope, allowSignOutTeardown } = input;
   const scopes = renewalScopes(owner, scope);
-  const renewal = renewOwner({ owner, scope, scopes, allowSignOutTeardown });
+  const renewal: Renewal = {
+    promise: renewOwner({ owner, scope, scopes, allowSignOutTeardown }),
+    allowSignOutTeardown,
+  };
   /* Registered before the first await: a concurrent read of any scope in the batch — the
      requested one included — joins this exchange instead of starting a second one. Every waiter
      holds the same promise. */
@@ -1052,7 +1060,7 @@ async function renewAccess(input: {
     owner.renewals.set(renewedScope, renewal);
   }
   try {
-    return await renewal;
+    return await renewal.promise;
   } finally {
     /* Identity-guarded: a finishing batch must not delete a sibling's single-scope renewal
        that replaced its entry while the batch was settling. */
@@ -1075,7 +1083,14 @@ async function awaitScopeToken(
     return cached.value;
   }
   const existing = owner.renewals.get(scope);
-  const tokens = await (existing ?? renewAccess({ owner, scope, allowSignOutTeardown }));
+  /* A renewal started before the sign-out fence captured no teardown allowance and will reject
+     when it lands; a teardown read starts its own exchange instead of joining that failure. */
+  const teardownRead = allowSignOutTeardown && isSignOutActive();
+  const usableExisting =
+    existing !== undefined && (!teardownRead || existing.allowSignOutTeardown) ? existing : null;
+  const tokens = await (usableExisting !== null
+    ? usableExisting.promise
+    : renewAccess({ owner, scope, allowSignOutTeardown }));
   if (lockedSince(lockEpoch)) {
     throw new ProtectedDataUnavailableError();
   }

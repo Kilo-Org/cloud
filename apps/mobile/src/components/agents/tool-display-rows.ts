@@ -54,7 +54,7 @@ export function readToolBadge(
 }
 
 /** The search tools whose row title names the tool from the catalog. */
-export type SearchToolLabelId = 'websearch' | 'codesearch' | 'webfetch';
+type SearchToolLabelId = 'websearch' | 'codesearch' | 'webfetch';
 
 /**
  * A search tool row: the title names the tool from the catalog — the same key

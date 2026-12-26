@@ -18,7 +18,7 @@ export type ToolPresentationKind =
   | 'task'
   | 'suggest';
 
-export type BuiltInToolPresentationKind = ToolPresentationKind | 'generic';
+type BuiltInToolPresentationKind = ToolPresentationKind | 'generic';
 
 /** One representative tool name for each presentation kind. */
 export const CANONICAL_TOOL_NAMES = [

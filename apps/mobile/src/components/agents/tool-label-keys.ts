@@ -49,5 +49,3 @@ export const PERMISSION_SUBJECT_KEYS = {
   agent_manager: 'agentChat.permissionCard.subjectAgentManager',
   sandbox_escalation: 'agentChat.permissionCard.subjectSandboxEscalation',
 } as const satisfies Record<string, string>;
-
-export type ToolLabelKey = keyof typeof TOOL_LABEL_KEYS;

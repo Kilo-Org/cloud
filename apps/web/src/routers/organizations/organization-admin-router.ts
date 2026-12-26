@@ -63,6 +63,7 @@ import { STRIPE_SUBSCRIPTION_STATUS_VALUES } from '@/lib/admin/stripe-subscripti
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
 import { isValidUUID } from '@/lib/utils';
+import { escapeLikePattern } from '@/lib/sql-like';
 import { millisecondsInHour } from 'date-fns/constants';
 import {
   createOrganization,
@@ -1750,7 +1751,7 @@ export const organizationAdminRouter = createTRPCRouter({
       }
 
       const childMemberships = alias(organization_memberships, 'child_memberships');
-      const pattern = `%${input.search}%`;
+      const pattern = `%${escapeLikePattern(input.search)}%`;
       const users = await db
         .select({
           id: kilocode_users.id,
@@ -2033,7 +2034,7 @@ export const organizationAdminRouter = createTRPCRouter({
 
       if (searchTerm) {
         const searchConditions = [
-          ilike(organizations.name, `%${searchTerm}%`),
+          ilike(organizations.name, `%${escapeLikePattern(searchTerm)}%`),
           eq(organizations.stripe_customer_id, searchTerm),
         ];
 
@@ -2436,7 +2437,7 @@ export const organizationAdminRouter = createTRPCRouter({
         return [];
       }
 
-      const searchConditions = [ilike(organizations.name, `%${searchTerm}%`)];
+      const searchConditions = [ilike(organizations.name, `%${escapeLikePattern(searchTerm)}%`)];
 
       if (isValidUUID(searchTerm)) {
         searchConditions.push(eq(organizations.id, searchTerm));

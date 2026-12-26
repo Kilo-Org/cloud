@@ -289,6 +289,27 @@
       }
     },
     {
+      // SQL LIKE/ILIKE patterns must escape `%`, `_` and `\` in user input so
+      // literal search terms match literally instead of acting as wildcards.
+      // Tests and fixtures exercise invalid pattern shapes, and the end-of-life
+      // kiloclaw router is excluded because repository tooling may not edit it.
+      "files": ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"],
+      "excludeFiles": [
+        "apps/web/src/routers/kiloclaw-router.ts",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "drizzle/require-escaped-like-pattern": "error"
+      }
+    },
+    {
       // Icon-only buttons must expose an accessible name so assistive
       // technology can announce their purpose. End-of-life product trees are
       // excluded because repository tooling may not edit them.

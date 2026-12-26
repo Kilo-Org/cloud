@@ -9,9 +9,12 @@ import { useAgentSessionNavGuardState } from '@/components/agents/agent-session-
  * uses this hook, so two taps in quick succession push the route once.
  *
  * The guard state also clears when the calling screen regains focus, so a tap
- * right after the user returns from the session screen always navigates. The
- * `useFocusEffect` call works in a non-screen component too; the Agents list
- * body (`session-list-content.tsx`) already relies on that.
+ * right after the user returns from the session screen always navigates. When a
+ * provider owns the shared state it owns that focus reset too, so a consumer
+ * mounting while the screen is focused cannot re-arm the guard for everyone.
+ * Without a provider the hook resets its local fallback itself; the
+ * `useFocusEffect` call works in a non-screen component too, as the Agents list
+ * body (`session-list-content.tsx`) already relies on.
  */
 export function useAgentSessionNavigator(): (
   sessionId: string,
@@ -19,12 +22,14 @@ export function useAgentSessionNavigator(): (
   title?: string
 ) => void {
   const router = useRouter();
-  const guardState = useAgentSessionNavGuardState();
+  const { state: guardState, hasProvider } = useAgentSessionNavGuardState();
 
   useFocusEffect(
     useCallback(() => {
-      guardState.lastPushAt = 0;
-    }, [guardState])
+      if (!hasProvider) {
+        guardState.lastPushAt = 0;
+      }
+    }, [guardState, hasProvider])
   );
 
   return useCallback(

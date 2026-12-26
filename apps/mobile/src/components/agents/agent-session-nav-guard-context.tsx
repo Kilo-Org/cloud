@@ -1,4 +1,5 @@
-import { createContext, type ReactNode, useContext, useRef } from 'react';
+import { createContext, type ReactNode, useCallback, useContext, useRef } from 'react';
+import { useFocusEffect } from 'expo-router';
 
 import { type AgentSessionNavGuardState } from '@/components/agents/agent-session-nav-guard';
 
@@ -10,6 +11,13 @@ const AgentSessionNavGuardContext = createContext<AgentSessionNavGuardState | nu
  */
 export function AgentSessionNavGuardProvider({ children }: Readonly<{ children: ReactNode }>) {
   const guardRef = useRef<AgentSessionNavGuardState>({ lastPushAt: 0 });
+  // One focus reset per screen: consumers mounting while the screen is already
+  // focused must not re-arm the shared guard and let a second tap through.
+  useFocusEffect(
+    useCallback(() => {
+      guardRef.current.lastPushAt = 0;
+    }, [])
+  );
   return (
     <AgentSessionNavGuardContext.Provider value={guardRef.current}>
       {children}
@@ -18,11 +26,21 @@ export function AgentSessionNavGuardProvider({ children }: Readonly<{ children: 
 }
 
 /**
- * The screen's shared guard state, or a hook-local fallback for consumers
- * rendered outside a provider.
+ * Result of `useAgentSessionNavGuardState`: the active guard state plus whether
+ * a screen provider owns it (and therefore owns the focus reset).
  */
-export function useAgentSessionNavGuardState(): AgentSessionNavGuardState {
+export type AgentSessionNavGuardContextValue = {
+  state: AgentSessionNavGuardState;
+  hasProvider: boolean;
+};
+
+/**
+ * The screen's shared guard state, or a hook-local fallback for consumers
+ * rendered outside a provider. `hasProvider` tells the consumer whether the
+ * provider already owns the focus reset.
+ */
+export function useAgentSessionNavGuardState(): AgentSessionNavGuardContextValue {
   const shared = useContext(AgentSessionNavGuardContext);
   const fallbackRef = useRef<AgentSessionNavGuardState>({ lastPushAt: 0 });
-  return shared ?? fallbackRef.current;
+  return { state: shared ?? fallbackRef.current, hasProvider: shared !== null };
 }

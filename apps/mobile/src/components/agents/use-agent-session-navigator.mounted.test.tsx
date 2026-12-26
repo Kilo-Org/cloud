@@ -12,8 +12,12 @@ const focusEffects = vi.hoisted(() => [] as (() => void)[]);
 
 vi.mock('expo-router', () => ({
   useRouter: () => router,
+  // Mirrors React Navigation: a focused screen runs a mounted consumer's
+  // effect, and a re-render with the same callback does not register again.
   useFocusEffect: (effect: () => void) => {
-    focusEffects.push(effect);
+    if (!focusEffects.includes(effect)) {
+      focusEffects.push(effect);
+    }
   },
 }));
 
@@ -114,6 +118,43 @@ describe('useAgentSessionNavigator', () => {
     });
   });
 
+  it('does not re-arm the shared guard when another consumer mounts while focused', () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+    const first: { navigate?: Navigate } = {};
+    const second: { navigate?: Navigate } = {};
+    const renderer = mount(
+      <AgentSessionNavGuardProvider>
+        <Consumer slot={first} />
+      </AgentSessionNavGuardProvider>
+    );
+
+    navigateWith(first, 'ses_first');
+    expect(router.push).toHaveBeenCalledTimes(1);
+
+    const mountedEffects = focusEffects.length;
+    act(() => {
+      renderer.update(
+        <AgentSessionNavGuardProvider>
+          <Consumer slot={first} />
+          <Consumer slot={second} />
+        </AgentSessionNavGuardProvider>
+      );
+    });
+    // The screen is already focused, so the newly mounted consumer's focus
+    // effect runs immediately.
+    act(() => {
+      for (const effect of focusEffects.slice(mountedEffects)) {
+        effect();
+      }
+    });
+    navigateWith(second, 'ses_second');
+
+    expect(router.push).toHaveBeenCalledTimes(1);
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
   it('keeps separate providers independent', () => {
     vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
     const left: { navigate?: Navigate } = {};
@@ -166,6 +207,25 @@ describe('useAgentSessionNavigator', () => {
     navigateWith(slot, 'ses_bare');
 
     expect(router.push).toHaveBeenCalledTimes(1);
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('re-arms the local fallback on focus outside a provider', () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+    const slot: { navigate?: Navigate } = {};
+    const renderer = mount(<Consumer slot={slot} />);
+
+    navigateWith(slot, 'ses_bare');
+    act(() => {
+      for (const effect of focusEffects) {
+        effect();
+      }
+    });
+    navigateWith(slot, 'ses_bare');
+
+    expect(router.push).toHaveBeenCalledTimes(2);
     act(() => {
       renderer.unmount();
     });

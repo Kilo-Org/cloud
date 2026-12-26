@@ -122,6 +122,7 @@ export function useLocalStorage<T>(
         console.warn(
           `Tried setting localStorage key "${key}" even though environment is not a client`
         );
+        return;
       }
 
       try {
@@ -149,6 +150,7 @@ export function useLocalStorage<T>(
       console.warn(
         `Tried removing localStorage key "${key}" even though environment is not a client`
       );
+      return;
     }
 
     const defaultValue = initialValue instanceof Function ? initialValue() : initialValue;

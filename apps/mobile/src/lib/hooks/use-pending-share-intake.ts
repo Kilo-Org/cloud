@@ -1,9 +1,9 @@
 import { useShareIntentContext } from 'expo-share-intent';
 import * as Sentry from '@sentry/react-native';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import {
   isPendingShareIntentExpired,
   resolveSupersededPendingShareId,
@@ -215,7 +215,7 @@ export function usePendingShareIntake(input: {
         },
         fingerprint: ['share-intent-provider-error'],
       });
-      toast.error(i18n.t('share.couldNotReadContent'));
+      announcingToast.error(i18n.t('share.couldNotReadContent'));
       resetShareIntentRef.current();
     }
   }, [shareIntentError]);
@@ -303,7 +303,7 @@ export function usePendingShareIntake(input: {
         Sentry.captureException(error, {
           tags: { 'error.subsystem': 'share-intent', 'error.operation': 'normalize_payload' },
         });
-        toast.error(i18n.t('share.couldNotReadContent'));
+        announcingToast.error(i18n.t('share.couldNotReadContent'));
         resetShareIntentRef.current();
       }
     };

@@ -5,7 +5,10 @@ name: Seed tRPC declarations
 # merge-queue reuse. This workflow seeds the declaration cache for each main
 # push so those readers can hit it. It gates nothing: the job is
 # continue-on-error and no required check, deployment or release depends on it.
-# To remove it, delete this file and drop its name from notify-main-failure.yml.
+# A failed seed therefore raises no alert; readers then build as before.
+# To remove it, delete this file, drop its name from notify-main-failure.yml
+# and from services/sts/test/worker/cloud-workflow-files.ts, and delete its
+# test in scripts/typecheck-ci.test.mjs.
 
 on:
   push:

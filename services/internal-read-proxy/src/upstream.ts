@@ -10,6 +10,7 @@ import {
 } from '@kilocode/worker-utils';
 import {
   INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN,
+  INTERNAL_READ_PROXY_REDACTION_PLACEHOLDERS,
   INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS,
   INTERNAL_READ_PROXY_TOKEN_PREFIX,
   INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PATTERNS,
@@ -399,8 +400,8 @@ export async function fetchBoundedUpstreamWithTimeout<Result>(options: {
   );
 }
 
-const SECRET = '[secret]';
-const IP = '[ip]';
+const SECRET = INTERNAL_READ_PROXY_REDACTION_PLACEHOLDERS.secret;
+const IP = INTERNAL_READ_PROXY_REDACTION_PLACEHOLDERS.ip;
 
 type PatternTier =
   | { guard: (text: string) => boolean; pattern: RegExp; replacement: string }
@@ -1596,7 +1597,7 @@ export function redactEmailAddresses(
     const domainLength = matchedEmailDomainLength(domain, encodedAt, exactDomainOnly);
     if (domainLength !== null) {
       const end = domainStart + domainLength;
-      out += value.slice(cursor, localStart) + '[email]';
+      out += value.slice(cursor, localStart) + INTERNAL_READ_PROXY_REDACTION_PLACEHOLDERS.email;
       // When a partial domain stopped right before a hyphen or dot delimiter (e.g.
       // `bob@example.com-secret@evil.com`), emit that delimiter and advance `boundary` past it
       // so an overlapping email in the suffix starts cleanly after the delimiter.
@@ -1731,7 +1732,7 @@ export function redactSensitiveDeep(
 ): unknown {
   if (typeof value === 'string') return redact(value);
   if (value === null || typeof value !== 'object') return value;
-  if (depth >= MAX_REDACT_DEPTH) return '[truncated]';
+  if (depth >= MAX_REDACT_DEPTH) return INTERNAL_READ_PROXY_REDACTION_PLACEHOLDERS.truncated;
   if (Array.isArray(value)) return value.map(item => redactSensitiveDeep(item, depth + 1, redact));
   const out: Record<string, unknown> = {};
   const nextSuffix = new Map<string, number>();

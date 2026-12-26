@@ -14,7 +14,9 @@ import { doRpcSecretSource, invalidateDoRpcAuthCache } from '../../src/dos/rpc-a
 import type { Env } from '../../src/env';
 import { FEED_RPC_ADMISSION_POLICY_REVISION, planFeedRpcAdmission } from '../../src/feed-rpc-auth';
 import {
+  FEED_DO_RPC_MINT_TIMEOUT_MS,
   FEED_HEAD_TOTAL_CALL_DEADLINE_MS,
+  FEED_OBJECT_CALL_DEADLINE_MS,
   FeedReads,
   feedCall,
   invalidateFeedReadsAuthCaches,
@@ -26,6 +28,9 @@ import type * as FeedRpcAuthModule from '../../src/feed-rpc-auth';
 import type * as RpcAuthModule from '../../src/dos/rpc-auth';
 
 const authCalls = vi.hoisted(() => ({ admit: 0, mint: 0 }));
+const mintOptions = vi.hoisted(() => ({
+  calls: [] as Array<{ nowMs?: number; bundleTimeoutMs?: number } | undefined>,
+}));
 const authGate = vi.hoisted(() => ({
   gate: null as Promise<void> | null,
   admitGate: null as Promise<void> | null,
@@ -57,6 +62,7 @@ vi.mock('../../src/dos/rpc-auth', async importOriginal => {
       authGate.onEnter?.();
       if (authGate.gate !== null) await authGate.gate;
       if (authGate.mintGate !== null) await authGate.mintGate;
+      mintOptions.calls.push(args[4]);
       const minted = await actual.mintDoRpcAuth(...args);
       authGate.onMintDone?.();
       return minted;
@@ -120,6 +126,7 @@ const resetAuthState = () => {
   invalidateDoRpcAuthCache();
   authCalls.admit = 0;
   authCalls.mint = 0;
+  mintOptions.calls.length = 0;
   authGate.gate = null;
   authGate.admitGate = null;
   authGate.mintGate = null;
@@ -663,6 +670,66 @@ describe('UTS feed RPC caller admission', () => {
         vi.useRealTimers();
         await waitOnExecutionContext(ctx);
       }
+    });
+
+    it('bounds the DO RPC token bundle timeout to the remaining call deadline', async () => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+      const ctx = createExecutionContext();
+      const presentedHead = await proof(head, CURRENT, NOW);
+      const presentedList = await proof(list, CURRENT, NOW);
+      const listAnswer = { status: 'not_found' as const };
+      expect(await headCall(ctx, { feedAuth: presentedHead })).toMatchObject({ status: 'ok' });
+      expect(mintOptions.calls.at(-1)).toEqual({
+        nowMs: NOW,
+        bundleTimeoutMs: FEED_DO_RPC_MINT_TIMEOUT_MS,
+      });
+
+      clock.mockReturnValueOnce(NOW).mockReturnValue(NOW + 700);
+      expect(
+        await feedCall(
+          configuredEnv,
+          config,
+          ctx,
+          { caller: CALLER },
+          0,
+          FeedReadsListSchema,
+          'uts.feed_reads.list',
+          'list',
+          async () => listAnswer,
+          presentedList
+        )
+      ).toEqual(listAnswer);
+      expect(mintOptions.calls.at(-1)).toEqual({
+        nowMs: NOW,
+        bundleTimeoutMs: FEED_OBJECT_CALL_DEADLINE_MS - 700,
+      });
+      await waitOnExecutionContext(ctx);
+    });
+
+    it('returns unavailable without minting when the deadline is exhausted before a token mint', async () => {
+      const clock = vi.spyOn(Date, 'now');
+      const ctx = createExecutionContext();
+      const presented = await proof(list, CURRENT, NOW);
+      clock.mockReturnValueOnce(NOW).mockReturnValue(NOW + 950);
+      const call = vi.fn(async () => ({ status: 'not_found' as const }));
+      expect(
+        await feedCall(
+          configuredEnv,
+          config,
+          ctx,
+          { caller: CALLER },
+          0,
+          FeedReadsListSchema,
+          'uts.feed_reads.list',
+          'list',
+          call,
+          presented
+        )
+      ).toEqual({ status: 'unavailable' });
+      expect(authCalls.mint).toBe(0);
+      expect(mintOptions.calls).toHaveLength(0);
+      expect(call).not.toHaveBeenCalled();
+      await waitOnExecutionContext(ctx);
     });
 
     it('gives a fast-prep head call the full 1350 ms object budget', async () => {

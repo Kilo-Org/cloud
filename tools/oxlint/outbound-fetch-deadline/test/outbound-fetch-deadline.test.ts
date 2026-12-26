@@ -67,7 +67,7 @@ test('reports outbound fetches without an unconditional abort deadline signal', 
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 21);
+  assert.equal(expected.length, 30);
   assert.equal(exitCode, 1);
 });
 

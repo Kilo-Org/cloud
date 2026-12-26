@@ -27,4 +27,18 @@ export async function invalidOutboundFetches(cond: boolean) {
   await fetch(url, initWithoutSignal); // reported
   const maybeOptions = cond ? { signal: AbortSignal.timeout(1000) } : {};
   await fetch(url, maybeOptions); // reported
+  await fetch(url, { signal: controller.signal ?? AbortSignal.timeout(1000) }); // reported
+  await fetch(url, { signal: controller.signal || AbortSignal.timeout(1000) }); // reported
+  await fetch(url, { signal: undefined ?? controller.signal }); // reported
+  await fetch(url, { signal: false || controller.signal }); // reported
+  let reassignedSignal = AbortSignal.timeout(1000);
+  reassignedSignal = controller.signal;
+  await fetch(url, { signal: reassignedSignal }); // reported
+  let reassignedOptions: RequestInit = { signal: AbortSignal.timeout(1000) };
+  reassignedOptions = { method: 'POST' };
+  await fetch(url, reassignedOptions); // reported
+  const maybeFetch: typeof fetch | null = cond ? fetch : null;
+  await (maybeFetch ?? fetch)(url); // reported
+  await (maybeFetch || fetch)(url); // reported
+  await (cond ? maybeFetch : fetch)(url); // reported
 }

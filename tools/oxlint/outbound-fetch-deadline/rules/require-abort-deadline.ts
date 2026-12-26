@@ -81,6 +81,10 @@ function resolveVariable(
   return null;
 }
 
+function variableIsReassigned(variable: Variable): boolean {
+  return !variable.references.every(reference => reference.init || !reference.isWrite());
+}
+
 function variableInitializers(variable: Variable): ESTree.Expression[] {
   const initializers: ESTree.Expression[] = [];
   for (const definition of variable.defs) {
@@ -95,15 +99,18 @@ function variableInitializers(variable: Variable): ESTree.Expression[] {
   return initializers;
 }
 
-function variableHasName(variable: Variable, name: string): boolean {
+function variableHasInitLikeName(variable: Variable): boolean {
   const record = variable as unknown as {
     readonly name?: unknown;
     readonly identifiers?: unknown;
   };
-  if (record.name === name) return true;
+  if (typeof record.name === 'string' && INIT_PARAMETER_NAME.test(record.name)) return true;
   if (!Array.isArray(record.identifiers)) return false;
   return record.identifiers.some(
-    identifier => isNode(identifier) && identifier.type === 'Identifier' && identifier.name === name
+    identifier =>
+      isNode(identifier) &&
+      identifier.type === 'Identifier' &&
+      INIT_PARAMETER_NAME.test(identifier.name)
   );
 }
 
@@ -131,7 +138,7 @@ function isForwardingInitParameter(variable: Variable): boolean {
     const record = definition as unknown as { readonly type?: unknown };
     return record.type === 'Parameter';
   });
-  return isParameter && variableHasName(variable, 'init');
+  return isParameter && variableHasInitLikeName(variable);
 }
 
 function isWithTimeoutSignalCallback(fn: FunctionNode): boolean {
@@ -195,6 +202,21 @@ function isGlobalThisFetchCallee(callee: ESTree.Expression): boolean {
 
 function isCheckedFetchCallee(sourceCode: SourceCode, callee: ESTree.Expression): boolean {
   const target = unwrap(callee);
+  if (target.type === 'LogicalExpression') {
+    if (target.operator === '??' || target.operator === '||') {
+      return (
+        isCheckedFetchCallee(sourceCode, target.left) ||
+        isCheckedFetchCallee(sourceCode, target.right)
+      );
+    }
+    return false;
+  }
+  if (target.type === 'ConditionalExpression') {
+    return (
+      isCheckedFetchCallee(sourceCode, target.consequent) ||
+      isCheckedFetchCallee(sourceCode, target.alternate)
+    );
+  }
   if (target.type === 'Identifier') {
     if (target.name === 'fetch') {
       const variable = resolveVariable(sourceCode, target);
@@ -206,6 +228,22 @@ function isCheckedFetchCallee(sourceCode: SourceCode, callee: ESTree.Expression)
     return false;
   }
   return isGlobalThisFetchCallee(target);
+}
+
+function isStaticallyNullish(sourceCode: SourceCode, expression: ESTree.Expression): boolean {
+  const target = unwrap(expression);
+  if (target.type === 'UnaryExpression' && target.operator === 'void') return true;
+  if (target.type === 'Literal') return target.value === null;
+  if (target.type !== 'Identifier' || target.name !== 'undefined') return false;
+  const variable = resolveVariable(sourceCode, target);
+  return variable === null || variable.defs.length === 0;
+}
+
+function isStaticallyFalsy(sourceCode: SourceCode, expression: ESTree.Expression): boolean {
+  if (isStaticallyNullish(sourceCode, expression)) return true;
+  const target = unwrap(expression);
+  if (target.type !== 'Literal') return false;
+  return target.value === false || target.value === 0 || target.value === 0n || target.value === '';
 }
 
 function isDeadlineSignal(
@@ -239,6 +277,7 @@ function isDeadlineSignal(
       const variable = resolveVariable(sourceCode, target);
       if (variable === null) return false;
       if (isWithTimeoutSignalParameter(variable)) return true;
+      if (variableIsReassigned(variable)) return false;
       if (seen.has(variable)) return false;
       const initializers = variableInitializers(variable);
       if (initializers.length === 0) return false;
@@ -246,14 +285,20 @@ function isDeadlineSignal(
       next.add(variable);
       return initializers.every(initializer => isDeadlineSignal(sourceCode, initializer, next));
     }
-    case 'LogicalExpression':
-      if (target.operator === '??' || target.operator === '||') {
-        return (
-          isDeadlineSignal(sourceCode, target.left, new Set(seen)) ||
-          isDeadlineSignal(sourceCode, target.right, new Set(seen))
-        );
-      }
-      return false;
+    case 'LogicalExpression': {
+      const operator = target.operator;
+      if (operator !== '??' && operator !== '||') return false;
+      // A bounded deadline signal is always a non-nullish, truthy object, so
+      // the left operand wins and the right operand is never evaluated. A
+      // statically nullish/falsy left operand evaluates the right operand.
+      // Otherwise the left operand could be a live unbounded signal.
+      if (isDeadlineSignal(sourceCode, target.left, new Set(seen))) return true;
+      const leftFallsThrough =
+        operator === '??'
+          ? isStaticallyNullish(sourceCode, target.left)
+          : isStaticallyFalsy(sourceCode, target.left);
+      return leftFallsThrough && isDeadlineSignal(sourceCode, target.right, new Set(seen));
+    }
     case 'ConditionalExpression':
       return (
         isDeadlineSignal(sourceCode, target.consequent, new Set(seen)) &&
@@ -283,6 +328,7 @@ function optionsState(
       const variable = resolveVariable(sourceCode, target);
       if (variable === null) return 'missing';
       if (isForwardingInitParameter(variable)) return 'bounded';
+      if (variableIsReassigned(variable)) return 'missing';
       if (seen.has(variable)) return 'missing';
       const initializers = variableInitializers(variable);
       if (initializers.length === 0) return 'missing';
@@ -339,7 +385,15 @@ function spreadState(
       );
     case 'LogicalExpression': {
       const operator = target.operator;
-      if (operator === '??' || operator === '||' || operator === '&&') {
+      if (operator === '&&') {
+        // The left operand only decides whether the right object is spread; a
+        // falsy condition spreads nothing, so a bounded right object is only a
+        // conditional override and cannot establish an unconditional deadline.
+        return spreadState(sourceCode, target.right, new Set(seen)) === 'unbounded'
+          ? 'unbounded'
+          : 'missing';
+      }
+      if (operator === '??' || operator === '||') {
         return combineStates(
           spreadState(sourceCode, target.left, new Set(seen)),
           spreadState(sourceCode, target.right, new Set(seen))

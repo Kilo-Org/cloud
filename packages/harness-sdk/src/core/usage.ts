@@ -10,7 +10,7 @@ import type { Wiring } from './wiring.js';
 const costOf = (held: number | undefined, part: number | undefined): { readonly cost?: number } =>
   held === undefined && part === undefined ? {} : { cost: (held ?? 0) + (part ?? 0) };
 
-const add = (held: ModelUsage, part: ModelUsage): ModelUsage => ({
+const addUsage = (held: ModelUsage, part: ModelUsage): ModelUsage => ({
   inputTokens: held.inputTokens + part.inputTokens,
   outputTokens: held.outputTokens + part.outputTokens,
   cacheReadTokens: held.cacheReadTokens + part.cacheReadTokens,
@@ -18,15 +18,61 @@ const add = (held: ModelUsage, part: ModelUsage): ModelUsage => ({
   ...costOf(held.cost, part.cost),
 });
 
+const add = addUsage;
+
+const subtractUsage = (now: ModelUsage, counted: ModelUsage): ModelUsage => ({
+  inputTokens: now.inputTokens - counted.inputTokens,
+  outputTokens: now.outputTokens - counted.outputTokens,
+  cacheReadTokens: now.cacheReadTokens - counted.cacheReadTokens,
+  cacheWriteTokens: now.cacheWriteTokens - counted.cacheWriteTokens,
+  ...(now.cost === undefined ? {} : { cost: now.cost - (counted.cost ?? 0) }),
+});
+
+const isZeroUsage = (usage: ModelUsage): boolean =>
+  usage.inputTokens === 0 &&
+  usage.outputTokens === 0 &&
+  usage.cacheReadTokens === 0 &&
+  usage.cacheWriteTokens === 0 &&
+  (usage.cost ?? 0) === 0;
+
+const isCount = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0;
+
+const parseUsage = (value: unknown): ModelUsage | undefined => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+  const record = value as Record<string, unknown>;
+  const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, cost } = record;
+  if (
+    !isCount(inputTokens) ||
+    !isCount(outputTokens) ||
+    !isCount(cacheReadTokens) ||
+    !isCount(cacheWriteTokens)
+  ) {
+    return undefined;
+  }
+  if (cost !== undefined && !isCount(cost)) {
+    return undefined;
+  }
+  return {
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    ...(cost === undefined ? {} : { cost }),
+  };
+};
+
 const countUsage = (
   wiring: Wiring,
   call: { readonly usage: ModelUsage; readonly model?: string }
 ): Effect.Effect<void> =>
   Effect.andThen(
-    Ref.update(wiring.totals, held => add(held, call.usage)),
+    Ref.update(wiring.totals, held => addUsage(held, call.usage)),
     Ref.update(wiring.modelTotals, held => {
       const model = call.model ?? wiring.model;
-      return new Map(held).set(model, add(held.get(model) ?? zeroUsage, call.usage));
+      return new Map(held).set(model, addUsage(held.get(model) ?? zeroUsage, call.usage));
     })
   );
 
@@ -66,4 +112,4 @@ const hitRatio = (usage: ModelUsage): number => {
   return total === 0 ? 0 : usage.cacheReadTokens / total;
 };
 
-export { add, countUsage, hitRatio, raise };
+export { add, addUsage, countUsage, hitRatio, isZeroUsage, parseUsage, raise, subtractUsage };

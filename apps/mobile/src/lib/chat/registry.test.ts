@@ -1,5 +1,6 @@
 /* eslint-disable max-lines -- the registry suite pins one question at a time, the moves onto another model or tool set, and the MCP discovery around an open on one fake SDK harness. */
 import { type ModelEvent, type ModelUsage, type PartDraft, type Turn } from '@kilocode/harness-sdk';
+import type * as HarnessCore from '@kilocode/harness-sdk/core';
 import { Cause, Effect, Layer, Queue, Stream } from 'effect';
 import { type StoredChatBackend } from './backend-store';
 import { backendTargetId, CREDITS_FAILURE_KEY } from './backend-target';
@@ -263,7 +264,10 @@ const openInScope = (id: string) =>
     })
   );
 
-vi.mock('@kilocode/harness-sdk', () => {
+vi.mock('@kilocode/harness-sdk', async () => {
+  const { addUsage, isZeroUsage, parseUsage, subtractUsage } = await vi.importActual<
+    typeof HarnessCore
+  >('@kilocode/harness-sdk/core');
   /** The name a session was stored with that the registry no longer holds. */
   class FakeToolMissingError extends Error {
     constructor() {
@@ -272,6 +276,10 @@ vi.mock('@kilocode/harness-sdk', () => {
     }
   }
   return {
+    addUsage,
+    isZeroUsage,
+    parseUsage,
+    subtractUsage,
     EFFORTS: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const,
     ToolMissingError: FakeToolMissingError,
     // Failure copy is read from the error itself before any model error cause.

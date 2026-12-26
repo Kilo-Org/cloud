@@ -48,7 +48,7 @@ export type { PartDraft, Turn, TurnPart, TurnRole } from './core/turn.js';
 export { textOf } from './core/turn.js';
 export type { SessionHandle } from './core/handle.js';
 export type { SessionContext, SessionOptions } from './core/wiring.js';
-export { hitRatio } from './core/usage.js';
+export { addUsage, hitRatio, isZeroUsage, parseUsage, subtractUsage } from './core/usage.js';
 export * from './plugins/catalog/table.js';
 export * from './plugins/entropy/seeded.js';
 export * from './plugins/entropy/web-crypto.js';

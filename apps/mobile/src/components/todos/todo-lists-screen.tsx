@@ -1,6 +1,7 @@
 import * as Haptics from 'expo-haptics';
 import { notificationHaptic, selectionHaptic } from '@/lib/haptics';
-import { type Href, useRouter } from 'expo-router';
+import { AGENTS_SESSIONS_HISTORY_HREF } from '@/lib/agents-sessions-route';
+import { useRouter } from 'expo-router';
 import { type ReactNode, useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
@@ -208,7 +209,7 @@ export function TodoListsScreen({ tabHeader }: Readonly<{ tabHeader: ReactNode }
             <IconButton
               accessibilityLabel={t('agents.sessionList.pastSessions')}
               onPress={() => {
-                router.push('/(app)/(tabs)/(2_agents)/history' as Href);
+                router.push(AGENTS_SESSIONS_HISTORY_HREF);
               }}
             >
               <History size={20} color={colors.mutedForeground} />

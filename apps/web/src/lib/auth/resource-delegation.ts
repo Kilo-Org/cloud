@@ -39,11 +39,11 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import {
-  LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS,
   buildModernKiloTokenPayload,
-  isKiloCredentialExchangeEligible,
+  classifyKiloDelegationCredential,
   isVerifiedKiloBearerContext,
   verifyKiloTokenForPolicy,
+  type KiloDelegationCredentialFailureReason,
   type ModernKiloTokenClaims,
   type VerifiedKiloBearerContext,
 } from '@kilocode/worker-utils/kilo-token-policy';
@@ -204,18 +204,14 @@ async function signModernPayload(payload: ModernKiloTokenClaims): Promise<string
   });
 }
 
-function hasUnsafeLegacyClaims(claimNames: readonly string[]): boolean {
-  const allowed = new Set([
-    'version',
-    'kiloUserId',
-    'apiTokenPepper',
-    'env',
-    'iat',
-    'exp',
-    'deviceAuthRequestCode',
-    'deviceSessionId',
-  ]);
-  return claimNames.some(name => !allowed.has(name));
+function rejectDelegationCredential(reason: KiloDelegationCredentialFailureReason): never {
+  if (reason === 'unsupported_purpose' || reason === 'not_exchangeable') {
+    forbidden('Delegated credentials cannot mint resource control tokens');
+  }
+  if (reason === 'unsupported_legacy') {
+    forbidden('Unsupported legacy credential context');
+  }
+  unauthorized();
 }
 
 async function currentUser(expectedUser: User): Promise<User> {
@@ -275,22 +271,6 @@ async function assertNonSsoOrganization(organizationId?: string, headers?: Heade
   if (policy.status !== 'not_required') {
     forbidden('This organization requires SSO sign-in');
   }
-}
-
-function hasRestrictedPrincipalClaims(claimNames: readonly string[]): boolean {
-  const allowed = new Set([
-    'version',
-    'kiloUserId',
-    'apiTokenPepper',
-    'env',
-    'aud',
-    'iat',
-    'exp',
-    'tokenPurpose',
-    'credentialExchange',
-    'deviceSessionId',
-  ]);
-  return claimNames.some(name => !allowed.has(name));
 }
 
 export async function getResourceDelegationAuthority(
@@ -392,43 +372,12 @@ async function resolveResourceDelegationAuthority(
   let requireSsoPolicy = true;
   let credentialKind: CredentialKind = 'human-api';
   try {
-    if (claims.tokenPurpose !== undefined) {
-      if (claims.tokenPurpose !== 'human-api' && claims.tokenPurpose !== 'device-access') {
-        forbidden('Delegated credentials cannot mint resource control tokens');
-      }
-      if (claims.aud !== KILO_API_AUDIENCE || hasRestrictedPrincipalClaims(verified.claimNames)) {
-        unauthorized();
-      }
-      if (claims.tokenPurpose === 'device-access') {
-        if (!claims.deviceSessionId) unauthorized();
-        deviceSessionIdToCheck = claims.deviceSessionId;
-      }
-      if (
-        claims.tokenPurpose === 'human-api' &&
-        !isKiloCredentialExchangeEligible(verified, { legacy: 'deny' })
-      ) {
-        forbidden('Delegated credentials cannot mint resource control tokens');
-      }
-      credentialKind = claims.tokenPurpose;
-    } else {
-      if (hasUnsafeLegacyClaims(verified.claimNames)) {
-        forbidden('Unsupported legacy credential context');
-      }
-      const isLegacyDevice = claims.deviceSessionId !== undefined;
-      if (isLegacyDevice) {
-        if (
-          !LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS.some(
-            lifetime => lifetime === claims.exp - claims.iat
-          )
-        ) {
-          forbidden('Unsupported legacy credential context');
-        }
-        deviceSessionIdToCheck = claims.deviceSessionId;
-      } else if (!isKiloCredentialExchangeEligible(verified, { legacy: 'five-year-api' })) {
-        forbidden('Unsupported legacy credential context');
-      }
-      credentialKind = isLegacyDevice ? 'device-access' : 'human-api';
+    const classification = classifyKiloDelegationCredential(verified);
+    if (!classification.eligible) {
+      rejectDelegationCredential(classification.reason);
     }
+    credentialKind = classification.credentialKind;
+    deviceSessionIdToCheck = classification.deviceSessionId;
   } catch (error) {
     if (!(error instanceof TypedResourceDelegationError)) throw error;
     staticFailure = error;

@@ -4,7 +4,12 @@ import {
   MAX_IMPORT_DIFF_DEPTH,
   MAX_IMPORT_DIFF_PATH_LENGTH,
 } from './import/limits';
-import { collectFieldChanges, type ImportFieldChange } from './profile-import-service';
+import {
+  collectFieldChanges,
+  configImportPreviewSchema,
+  type ConfigImportPreview,
+  type ImportFieldChange,
+} from './profile-import-service';
 
 function diff(before: unknown, after: unknown): ImportFieldChange[] {
   const changes: ImportFieldChange[] = [];
@@ -113,5 +118,67 @@ describe('collectFieldChanges', () => {
     const before = nest(20_000, { leaf: 'same' });
     const after = nest(20_000, { leaf: 'same' });
     expect(diff(before, after)).toEqual([]);
+  });
+});
+
+describe('configImportPreviewSchema', () => {
+  test('preserves companion files and marketplace state on skill previews', () => {
+    const preview: ConfigImportPreview = {
+      agents: { added: [], changed: [] },
+      commands: { added: [], changed: [] },
+      skills: {
+        added: [
+          {
+            id: 'deploy',
+            item: {
+              name: 'deploy',
+              description: 'Deploy services',
+              rawMarkdown: '# Deploy',
+              files: { 'scripts/run.sh': '#!/bin/sh\necho deploy' },
+              enabled: true,
+              sourceType: 'custom',
+              sourceUrl: null,
+            },
+          },
+        ],
+        changed: [
+          {
+            id: 'review',
+            before: {
+              name: 'review',
+              description: 'Old review',
+              rawMarkdown: '# Review',
+              files: { 'docs/checklist.md': '- check' },
+              enabled: false,
+              sourceType: 'marketplace',
+              sourceUrl: 'https://marketplace.example/skills/review',
+            },
+            after: {
+              name: 'review',
+              description: 'New review',
+              rawMarkdown: '# Review',
+              files: {},
+              enabled: true,
+              sourceType: 'custom',
+              sourceUrl: null,
+            },
+            changes: [
+              { field: 'description', before: 'Old review', after: 'New review' },
+              { field: 'sourceType', before: 'marketplace', after: 'custom' },
+            ],
+          },
+        ],
+      },
+      instructions: { added: [], changed: [] },
+      issues: [],
+    };
+
+    const parsed = configImportPreviewSchema.parse(preview);
+
+    expect(parsed).toEqual(preview);
+    expect(parsed.skills.added[0].item.files).toEqual({
+      'scripts/run.sh': '#!/bin/sh\necho deploy',
+    });
+    expect(parsed.skills.changed[0].before.sourceType).toBe('marketplace');
   });
 });

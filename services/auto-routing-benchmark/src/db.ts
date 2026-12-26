@@ -3417,6 +3417,16 @@ function readyProfileForRemeasure(allowParkedPlatform = false) {
       AND ${benchmarkProfiles.repetitions} = ${profileRemeasures.repetitions}
       AND ${sql.raw(readyProfileSql('benchmark_profiles'))}
       ${activePlatformGuard}
+  ) AND NOT EXISTS (
+    SELECT 1 FROM ${benchmarkProfiles} AS permanent
+    WHERE ${sql.raw(
+      permanentProfileFailureMatchSql('permanent', {
+        router: 'profile_remeasures.router',
+        model: 'profile_remeasures.model',
+        variant: 'profile_remeasures.variant',
+        engineIdentity: 'profile_remeasures.engine_identity',
+      })
+    )}
   )`;
 }
 

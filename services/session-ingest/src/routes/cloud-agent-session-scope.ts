@@ -16,7 +16,12 @@ import {
   type CloudAgentSessionScopeAssertion,
   type CloudAgentSessionScopeV2,
 } from '@kilocode/session-ingest-contracts';
-import { hasOrganizationAccess, zodJsonValidator } from '@kilocode/worker-utils';
+import {
+  hasOrganizationAccess,
+  stubRetryForDeadline,
+  withCallScope,
+  zodJsonValidator,
+} from '@kilocode/worker-utils';
 
 import { getSessionAccessCacheDO, type CachedScopedChildAccess } from '../dos/SessionAccessCacheDO';
 import { handleDirectIngestRequest } from '../ingest/direct-ingest';
@@ -179,8 +184,15 @@ async function readCreateCacheEpoch(
   c: Context<ApiContext>,
   kiloUserId: string
 ): Promise<number | undefined> {
+  const deadlineAt = Date.now() + 2_000;
   try {
-    return await getSessionAccessCacheDO(c.env, { kiloUserId }).getInvalidationEpoch();
+    return await withCallScope({ deadlineAt }, () =>
+      getSessionAccessCacheDO(
+        c.env,
+        { kiloUserId },
+        { retry: stubRetryForDeadline(deadlineAt) }
+      ).getInvalidationEpoch()
+    );
   } catch {
     return undefined;
   }

@@ -1058,12 +1058,6 @@ api.post(
     const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
     const kiloUserId = c.get('user_id');
     const parentSessionId = parent.data;
-    let cacheEpoch: number | undefined;
-    try {
-      cacheEpoch = await getSessionAccessCacheDO(c.env, { kiloUserId }).getInvalidationEpoch();
-    } catch {
-      cacheEpoch = undefined;
-    }
 
     // Old clear and worktree deletion tombstones can exist without a SQL
     // retirement. Refuse them before inserting a placeholder.
@@ -1080,6 +1074,29 @@ api.post(
       );
     };
 
+    // Overlap the cold tombstone DO wake with the cache epoch read, DB connect,
+    // BEGIN, the advisory lock and the retirement read. It is awaited inside the
+    // transaction before any early return except session_retired, where its catch
+    // still settles it safely.
+    const preflightTombstone = probeTombstone().catch(() => false);
+
+    // The pre-create epoch snapshot must complete before the transaction starts so
+    // any invalidation that races the create is reflected in the post-commit warm;
+    // the 2-second deadline bounds a stalled cache DO.
+    const cacheEpochDeadlineAt = Date.now() + 2_000;
+    let cacheEpoch: number | undefined;
+    try {
+      cacheEpoch = await withCallScope({ deadlineAt: cacheEpochDeadlineAt }, () =>
+        getSessionAccessCacheDO(
+          c.env,
+          { kiloUserId },
+          { retry: stubRetryForDeadline(cacheEpochDeadlineAt) }
+        ).getInvalidationEpoch()
+      );
+    } catch {
+      cacheEpoch = undefined;
+    }
+
     const result = await db
       .transaction(async tx => {
         const retirement = await sessionRetirementForCreation(tx, {
@@ -1088,10 +1105,6 @@ api.post(
           ...(parentSessionId !== undefined && { parentSessionId }),
         });
         if (retirement.kind === 'retired') return { status: 'session_retired' } as const;
-        // The DO tombstone probe is independent of the Postgres admission and parent reads: start it
-        // now, then await it before any early return so a tombstoned ID still preempts
-        // not_admitted/session_not_found and never reaches the insert.
-        const preflightTombstone = probeTombstone().catch(() => false);
         const canCreate = await canCreateCliSessionForUser(tx, kiloUserId);
         let parentFound = false;
         if (canCreate && parentSessionId && parentSessionId !== body.sessionId) {

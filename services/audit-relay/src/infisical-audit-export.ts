@@ -1,4 +1,5 @@
 import { SecretUnavailableError } from '@kilocode/secrets-client';
+import { normalizeManagerBaseUrl, normalizeManagerIdentityId } from '@kilocode/sts-contracts';
 import {
   getRegistryDOStub,
   REGISTRY_DO_NAME,
@@ -937,8 +938,11 @@ export async function runInfisicalAuditExport(
     return { status: 'skipped', reason: 'disabled' };
   }
 
-  const baseUrl = env.INFISICAL_AUDIT_URL ?? INFISICAL_AUDIT_DEFAULT_URL;
-  const oidcIdentityId = env.INFISICAL_AUDIT_IDENTITY_ID?.trim() ?? '';
+  const baseUrl = normalizeManagerBaseUrl(env.INFISICAL_AUDIT_URL ?? INFISICAL_AUDIT_DEFAULT_URL);
+  const oidcIdentityId =
+    env.INFISICAL_AUDIT_IDENTITY_ID === undefined
+      ? ''
+      : normalizeManagerIdentityId(env.INFISICAL_AUDIT_IDENTITY_ID);
   let secret: ExportToken;
   if (
     resolveAuditEnvironment(env.AUDIT_ENVIRONMENT) === 'production' ||

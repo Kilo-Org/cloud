@@ -14,6 +14,10 @@
     {
       "name": "service-fetch-deadline",
       "specifier": "./tools/oxlint/service-fetch-deadline/index.ts"
+    },
+    {
+      "name": "no-unguarded-parse-in-math",
+      "specifier": "./tools/oxlint/no-unguarded-parse-in-math/index.ts"
     }
   ],
   "options": {
@@ -132,7 +136,8 @@
     "@next/next/no-script-component-in-head": "error",
     "drizzle/enforce-delete-with-where": ["error", { "drizzleObjectName": ["db", "ctx.db"] }],
     "drizzle/enforce-update-with-where": ["error", { "drizzleObjectName": ["db", "ctx.db"] }],
-    "drizzle/credential-delete-owner": "error"
+    "drizzle/credential-delete-owner": "error",
+    "no-unguarded-parse-in-math/no-unguarded-parse-in-math": "error"
   },
   "overrides": [
     {

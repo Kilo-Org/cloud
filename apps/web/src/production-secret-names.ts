@@ -36,6 +36,7 @@ export const WEB_PRODUCTION_SECRET_ENROLLMENT = {
   ENKRYPT_API_KEY: 'required',
   EXA_API_KEY: 'required',
   FACTORY_DATABASE_URL: 'required',
+  FACTORY_ERASURE_DATABASE_URL: 'required',
   GITHUB_APP_CLIENT_SECRET: 'required',
   GITHUB_APP_PRIVATE_KEY: 'required',
   GITHUB_APP_WEBHOOK_SECRET: 'required',

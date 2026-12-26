@@ -136,6 +136,11 @@ const KNOWN_HINTS: Record<string, DeletionAttentionHint> = {
     title: 'Provider configuration is missing',
     action: 'Set the required env and credentials for this provider, then Retry.',
   },
+  factory_data_retained_references: {
+    title: 'KFactory content is still referenced',
+    action:
+      'Resolve the retained KFactory foreign key references for this owner directly in the Factory database, then Retry. Do not delete referenced Blob objects manually.',
+  },
   target_email_missing: {
     title: 'Target email was scrubbed or missing',
     action:

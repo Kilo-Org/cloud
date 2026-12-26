@@ -118,6 +118,7 @@ export const instructionVersions = kfactory.table(
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   table => [
+    index('factory_instruction_versions_owner_idx').on(table.ownerId, table.id),
     check(
       'factory_instruction_key',
       sql`${table.objectKey} = 'instructions/' || ${table.id}::text`
@@ -139,6 +140,7 @@ export const contentVersions = kfactory.table(
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   table => [
+    index('factory_content_versions_owner_idx').on(table.ownerId, table.id),
     check('factory_content_key', sql`${table.objectKey} = 'content/' || ${table.id}::text`),
     check('factory_content_owner', sql`length(${table.ownerId}) > 0`),
     index('factory_content_cleanup_idx')

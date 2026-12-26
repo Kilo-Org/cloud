@@ -3,7 +3,12 @@ import 'server-only';
 import { attachDatabasePool } from '@vercel/functions';
 import { sql } from 'drizzle-orm';
 import { db as cloudDb } from '@kilocode/web-shared/lib/drizzle';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import {
+  isRetryableSecretUnavailableError,
+  isSecretUnavailableError,
+  readServerSecret,
+  serverSecretFromSts,
+} from '@kilocode/web-shared/lib/server-secret';
 import { isConfirmedVercelProduction } from '@kilocode/web-shared/lib/sts-deployment';
 import { agentSecretEncryption } from '@/lib/cloud-agent/secret-encryption';
 import { canCurrentUserAccessKFactory } from '@/lib/admin/admin-permissions';
@@ -71,12 +76,47 @@ type KFactoryDatabasePool = ReturnType<typeof openKFactoryDatabase> & {
 };
 
 let database: KFactoryDatabasePool | undefined;
+let erasureDatabase: KFactoryDatabasePool | undefined;
 
-function closeRetiredPool(retired: KFactoryDatabasePool) {
-  if (retired === database || retired.activeOperations > 0) return;
+function closeRetiredPool(
+  retired: KFactoryDatabasePool,
+  current: () => KFactoryDatabasePool | undefined
+) {
+  if (retired === current() || retired.activeOperations > 0) return;
   void retired.pool
     .end()
     .catch(() => console.warn('Could not close retired KFactory database pool'));
+}
+
+function openKFactoryPool(connectionString: string): KFactoryDatabasePool {
+  const { db, pool } = openKFactoryDatabase(connectionString);
+  if (process.env.VERCEL === '1') attachDatabasePool(pool);
+  return { db, pool, connectionString, activeOperations: 0 };
+}
+
+async function withKFactoryPool<T>(
+  connectionString: string,
+  current: KFactoryDatabasePool | undefined,
+  setCurrent: (pool: KFactoryDatabasePool) => void,
+  getCurrent: () => KFactoryDatabasePool | undefined,
+  operation: (db: KFactoryDatabase) => Promise<T>
+): Promise<T> {
+  let active: KFactoryDatabasePool;
+  if (!current || current.connectionString !== connectionString) {
+    active = openKFactoryPool(connectionString);
+    setCurrent(active);
+    if (current) closeRetiredPool(current, getCurrent);
+  } else {
+    active = current;
+  }
+
+  active.activeOperations++;
+  try {
+    return await operation(active.db);
+  } finally {
+    active.activeOperations--;
+    closeRetiredPool(active, getCurrent);
+  }
 }
 
 export async function withKFactoryDatabase<T>(
@@ -84,22 +124,65 @@ export async function withKFactoryDatabase<T>(
 ): Promise<T> {
   if (!kfactoryEnabled()) throw new Error('KFactory is disabled');
   const connectionString = await readServerSecret('FACTORY_DATABASE_URL');
-  if (database?.connectionString !== connectionString) {
-    const previous = database;
-    const { db, pool } = openKFactoryDatabase(connectionString);
-    if (process.env.VERCEL === '1') attachDatabasePool(pool);
-    database = { db, pool, connectionString, activeOperations: 0 };
-    if (previous) closeRetiredPool(previous);
-  }
+  return withKFactoryPool(
+    connectionString,
+    database,
+    pool => {
+      database = pool;
+    },
+    () => database,
+    operation
+  );
+}
 
-  const current = database;
-  current.activeOperations++;
+/**
+ * Opens the dedicated erasure role connection for account deletion. It is
+ * independent of `FACTORY_ENABLED` so data staged while the API flag was on
+ * is still erased after a cutover or rollback.
+ */
+export async function withKFactoryErasureDatabase<T>(
+  operation: (db: KFactoryDatabase) => Promise<T>
+): Promise<T> {
+  const connectionString = await readServerSecret('FACTORY_ERASURE_DATABASE_URL');
+  return withKFactoryPool(
+    connectionString,
+    erasureDatabase,
+    pool => {
+      erasureDatabase = pool;
+    },
+    () => erasureDatabase,
+    operation
+  );
+}
+
+async function readOptionalKFactorySecret(name: string): Promise<string> {
   try {
-    return await operation(current.db);
-  } finally {
-    current.activeOperations--;
-    closeRetiredPool(current);
+    return await readServerSecret(name);
+  } catch (error) {
+    if (isSecretUnavailableError(error) && !isRetryableSecretUnavailableError(error)) return '';
+    throw error;
   }
+}
+
+export async function kfactoryErasureConfigured(): Promise<boolean> {
+  if (serverSecretFromSts('FACTORY_ERASURE_DATABASE_URL')) return true;
+  return (await readOptionalKFactorySecret('FACTORY_ERASURE_DATABASE_URL')).trim().length > 0;
+}
+
+export async function kfactoryStorageConfigured(): Promise<boolean> {
+  if (
+    isConfirmedVercelProduction(process.env) ||
+    serverSecretFromSts('FACTORY_ERASURE_DATABASE_URL') ||
+    serverSecretFromSts('FACTORY_DATABASE_URL') ||
+    Boolean(process.env.FACTORY_BLOB_STORE_ID?.trim())
+  ) {
+    return true;
+  }
+  const [databaseUrl, erasureUrl] = await Promise.all([
+    readOptionalKFactorySecret('FACTORY_DATABASE_URL'),
+    readOptionalKFactorySecret('FACTORY_ERASURE_DATABASE_URL'),
+  ]);
+  return Boolean(databaseUrl.trim() || erasureUrl.trim());
 }
 
 export async function getKFactoryAccess(

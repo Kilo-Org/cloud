@@ -1,4 +1,4 @@
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { attachDatabasePool } from '@vercel/functions';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
@@ -6,7 +6,11 @@ import { canCurrentUserAccessKFactory } from '@/lib/admin/admin-permissions';
 import { kfactoryBlobStore } from './blob';
 import { openKFactoryDatabase } from './database';
 
-jest.mock('@kilocode/web-shared/lib/server-secret', () => ({ readServerSecret: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/server-secret', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/server-secret'),
+  readServerSecret: jest.fn(),
+  serverSecretFromSts: jest.fn(),
+}));
 jest.mock('@vercel/functions', () => ({ attachDatabasePool: jest.fn() }));
 jest.mock('./blob', () => ({ kfactoryBlobStore: jest.fn() }));
 jest.mock('./database', () => ({ openKFactoryDatabase: jest.fn() }));
@@ -17,8 +21,10 @@ beforeEach(() => {
   jest.mocked(canCurrentUserAccessKFactory).mockResolvedValue(true);
   jest.replaceProperty(process, 'env', { ...process.env, VERCEL: '1' });
   delete process.env.FACTORY_ENABLED;
+  delete process.env.FACTORY_ERASURE_DATABASE_URL;
   delete process.env.VERCEL_ENV;
   delete process.env.VERCEL_TARGET_ENV;
+  jest.mocked(serverSecretFromSts).mockReset().mockReturnValue(false);
 });
 
 afterEach(() => jest.restoreAllMocks());
@@ -155,4 +161,62 @@ it('lets in-flight database operations finish on the retired pool during rotatio
   await expect(inFlight).resolves.toBe('allowed');
   expect(original.end).toHaveBeenCalledTimes(1);
   expect(replacement.end).not.toHaveBeenCalled();
+});
+
+it('opens the dedicated erasure connection while the API flag is off', async () => {
+  process.env.VERCEL_ENV = 'production';
+  process.env.VERCEL_TARGET_ENV = 'production';
+  delete process.env.FACTORY_ENABLED;
+  jest
+    .mocked(serverSecretFromSts)
+    .mockImplementation(name => name === 'FACTORY_ERASURE_DATABASE_URL');
+  jest.mocked(readServerSecret).mockResolvedValue('erasure-credential');
+  const storage = mockKFactoryDatabase();
+  const { kfactoryErasureConfigured, kfactoryStorageConfigured, withKFactoryErasureDatabase } =
+    await import('./runtime');
+
+  await expect(kfactoryErasureConfigured()).resolves.toBe(true);
+  await expect(kfactoryStorageConfigured()).resolves.toBe(true);
+  await expect(withKFactoryErasureDatabase(async () => 'erased')).resolves.toBe('erased');
+  expect(readServerSecret).toHaveBeenCalledWith('FACTORY_ERASURE_DATABASE_URL');
+  expect(openKFactoryDatabase).toHaveBeenCalledWith('erasure-credential');
+  expect(attachDatabasePool).toHaveBeenCalledWith(storage.pool);
+});
+
+function secretUnavailable(reason: 'missing' | 'unavailable') {
+  return Object.assign(new Error(`secret is ${reason}`), {
+    name: 'SecretUnavailableError',
+    reason,
+  });
+}
+
+it('separates missing erasure configuration from transient secret read failures', async () => {
+  jest.mocked(readServerSecret).mockRejectedValueOnce(secretUnavailable('missing'));
+  const { kfactoryErasureConfigured } = await import('./runtime');
+
+  await expect(kfactoryErasureConfigured()).resolves.toBe(false);
+
+  jest.mocked(readServerSecret).mockRejectedValueOnce(secretUnavailable('unavailable'));
+  await expect(kfactoryErasureConfigured()).rejects.toMatchObject({
+    name: 'SecretUnavailableError',
+    reason: 'unavailable',
+  });
+});
+
+it('does not collapse transient storage secret read failures into unconfigured storage', async () => {
+  jest.mocked(readServerSecret).mockImplementation(async name => {
+    if (name === 'FACTORY_DATABASE_URL') throw secretUnavailable('unavailable');
+    return 'erasure-credential';
+  });
+  const { kfactoryStorageConfigured } = await import('./runtime');
+
+  await expect(kfactoryStorageConfigured()).rejects.toMatchObject({
+    name: 'SecretUnavailableError',
+    reason: 'unavailable',
+  });
+
+  jest.mocked(readServerSecret).mockImplementation(async () => {
+    throw secretUnavailable('missing');
+  });
+  await expect(kfactoryStorageConfigured()).resolves.toBe(false);
 });

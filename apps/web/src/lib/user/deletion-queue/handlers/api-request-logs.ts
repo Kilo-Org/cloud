@@ -9,6 +9,7 @@ import { userIdKeyedAbsenceOutcome } from '@/lib/user/deletion-queue/deletion-su
 import {
   continueIfLowTime,
   incrementProcessed,
+  providerAbortSignal,
   type DeletionHandler,
 } from '@/lib/user/deletion-queue/handlers/common';
 
@@ -40,7 +41,12 @@ export const handleApiRequestLogs: DeletionHandler = async ({ request, step, con
 
       // Blob deletion runs outside a database transaction so lock time is not
       // held across R2 I/O. A missing object is treated as success on retry.
-      await deleteApiRequestLogBlobs(rows.map(apiRequestLogBlobKey));
+      const signal = providerAbortSignal(context);
+      await deleteApiRequestLogBlobs(rows.map(apiRequestLogBlobKey), { signal });
+
+      if (signal.aborted) return { kind: 'continue', progress };
+      const afterBlobs = continueIfLowTime(context, progress);
+      if (afterBlobs) return afterBlobs;
 
       const ids = rows.map(row => row.id);
       const result = await db
@@ -48,8 +54,6 @@ export const handleApiRequestLogs: DeletionHandler = async ({ request, step, con
         .where(and(eq(api_request_log_2.kilo_user_id, userId), inArray(api_request_log_2.id, ids)));
       const deletedCount = result.rowCount ?? 0;
       if (deletedCount > 0) progress = incrementProcessed(progress, deletedCount);
-
-      if (rows.length < API_REQUEST_LOG_DELETE_BATCH_SIZE) break;
     }
 
     if ((progress?.processed_count ?? 0) === 0) return { kind: 'not_applicable' };

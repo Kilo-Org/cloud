@@ -191,7 +191,7 @@ describe('KFactory storage with real PostgreSQL', () => {
     const result = await db.execute(
       'select count(*)::int as count from factory_migrations.__drizzle_migrations'
     );
-    expect(result.rows).toEqual([{ count: 11 }]);
+    expect(result.rows).toEqual([{ count: 12 }]);
     const columns = await client!.query<{ table_name: string; column_name: string }>(
       "select table_name, column_name from information_schema.columns where table_schema = 'factory' and column_name in ('owner_id', 'actor_kind') order by table_name, column_name"
     );
@@ -265,16 +265,18 @@ describe('KFactory storage with real PostgreSQL', () => {
       { column_name: 'version' },
     ]);
     const indexes = await client!.query<{ indexname: string; indexdef: string }>(
-      "select indexname, indexdef from pg_indexes where schemaname = 'factory' and indexname in ('factory_configuration_profile_publications_revision_idx', 'factory_configuration_revisions_prompt_content_idx', 'factory_configuration_skills_content_idx', 'factory_document_revisions_content_idx', 'factory_documents_owner_task_list_idx', 'factory_documents_task_name_unique', 'factory_documents_unit_name_unique', 'factory_journal_configuration_cursor_idx', 'factory_journal_task_cursor_idx', 'factory_task_revisions_prompt_content_idx') order by indexname"
+      "select indexname, indexdef from pg_indexes where schemaname = 'factory' and indexname in ('factory_configuration_profile_publications_revision_idx', 'factory_configuration_revisions_prompt_content_idx', 'factory_configuration_skills_content_idx', 'factory_content_versions_owner_idx', 'factory_document_revisions_content_idx', 'factory_documents_owner_task_list_idx', 'factory_documents_task_name_unique', 'factory_documents_unit_name_unique', 'factory_instruction_versions_owner_idx', 'factory_journal_configuration_cursor_idx', 'factory_journal_task_cursor_idx', 'factory_task_revisions_prompt_content_idx') order by indexname"
     );
     expect(indexes.rows.map(row => row.indexname)).toEqual([
       'factory_configuration_profile_publications_revision_idx',
       'factory_configuration_revisions_prompt_content_idx',
       'factory_configuration_skills_content_idx',
+      'factory_content_versions_owner_idx',
       'factory_document_revisions_content_idx',
       'factory_documents_owner_task_list_idx',
       'factory_documents_task_name_unique',
       'factory_documents_unit_name_unique',
+      'factory_instruction_versions_owner_idx',
       'factory_journal_configuration_cursor_idx',
       'factory_journal_task_cursor_idx',
       'factory_task_revisions_prompt_content_idx',
@@ -287,6 +289,13 @@ describe('KFactory storage with real PostgreSQL', () => {
       row => row.indexname === 'factory_journal_task_cursor_idx'
     );
     expect(taskJournalIndex?.indexdef).toMatch(/where .*task_id is not null/i);
+    for (const ownerIndexName of [
+      'factory_content_versions_owner_idx',
+      'factory_instruction_versions_owner_idx',
+    ]) {
+      const ownerIndex = indexes.rows.find(row => row.indexname === ownerIndexName);
+      expect(ownerIndex?.indexdef).toMatch(/\(owner_id, id\)/i);
+    }
     const documentTaskNameIndex = indexes.rows.find(
       row => row.indexname === 'factory_documents_task_name_unique'
     );
@@ -5811,6 +5820,85 @@ describe('KFactory storage with real PostgreSQL', () => {
     } finally {
       await client!.query(`REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA factory FROM ${role}`);
       await client!.query(`REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA factory FROM ${role}`);
+      await client!.query(`REVOKE ALL PRIVILEGES ON SCHEMA factory FROM ${role}`);
+      await client!.query(`DROP ROLE ${role}`);
+    }
+  });
+
+  it('applies the documented factory_erasure grants without widening factory_app', async () => {
+    const docs = readFileSync(
+      path.resolve(__dirname, '../../../../..', 'docs/kfactory-operations.md'),
+      'utf8'
+    );
+    const blocks = [...docs.matchAll(/```sql\n([\s\S]*?)```/g)].map(match => match[1] ?? '');
+    const block = blocks.find(candidate => candidate.includes('factory_erasure'));
+    if (!block) throw new Error('KFactory erasure grants SQL block is missing');
+    const role = `factory_erasure_test_${randomUUID().replaceAll('-', '')}`;
+    const statements = block
+      .split(';')
+      .map(statement => statement.trim())
+      .filter(Boolean)
+      .filter(statement => !statement.includes('DATABASE'))
+      .map(statement => statement.replaceAll('factory_erasure', role));
+    expect(statements.length).toBeGreaterThan(10);
+
+    const journalOwner = `erasure-${randomUUID()}`;
+    const grantUser = `erasure-${randomUUID()}`;
+    await client!.query(
+      `insert into factory.journal (owner_id, actor, actor_kind, action, target, outcome)
+       values ($1, $1, 'user', 'action', 'target', 'ok')`,
+      [journalOwner]
+    );
+    await client!.query(
+      "insert into factory.access_grants (user_id, role) values ($1, 'factory_user')",
+      [grantUser]
+    );
+
+    await client!.query(`CREATE ROLE ${role} NOLOGIN`);
+    try {
+      for (const statement of statements) await client!.query(statement);
+      const grants = await client!.query<{ table_name: string; privilege_type: string }>(
+        `select table_name, privilege_type from information_schema.role_table_grants
+         where table_schema = 'factory' and grantee = $1 order by table_name, privilege_type`,
+        [role]
+      );
+      const tables = await client!.query<{ table_name: string }>(
+        "select table_name from information_schema.tables where table_schema = 'factory' order by table_name"
+      );
+      expect(grants.rows).toEqual(
+        tables.rows.flatMap(({ table_name }) => [
+          { table_name, privilege_type: 'DELETE' },
+          { table_name, privilege_type: 'SELECT' },
+        ])
+      );
+
+      await client!.query(`SET ROLE ${role}`);
+      try {
+        const journal = await client!.query('delete from factory.journal where owner_id = $1', [
+          journalOwner,
+        ]);
+        expect(journal.rowCount).toBe(1);
+        const enrollment = await client!.query(
+          'delete from factory.access_grants where user_id = $1',
+          [grantUser]
+        );
+        expect(enrollment.rowCount).toBe(1);
+        await expect(
+          client!.query(
+            "insert into factory.access_grants (user_id, role) values ('erasure-insert', 'factory_user')"
+          )
+        ).rejects.toThrow(/permission denied/);
+        await expect(
+          client!.query("update factory.journal set outcome = 'changed'")
+        ).rejects.toThrow(/permission denied/);
+        await expect(
+          client!.query('select * from factory_migrations.__drizzle_migrations')
+        ).rejects.toThrow(/permission denied/);
+      } finally {
+        await client!.query('RESET ROLE');
+      }
+    } finally {
+      await client!.query(`REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA factory FROM ${role}`);
       await client!.query(`REVOKE ALL PRIVILEGES ON SCHEMA factory FROM ${role}`);
       await client!.query(`DROP ROLE ${role}`);
     }

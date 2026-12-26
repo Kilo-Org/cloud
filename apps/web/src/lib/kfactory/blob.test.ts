@@ -43,6 +43,18 @@ it('uses only explicit managed OIDC in the configured private store', async () =
   expect(jest.mocked(put).mock.calls[0]?.[2]).not.toHaveProperty('token');
 });
 
+it('forwards the caller abort signal to the Blob delete request', async () => {
+  const store = await kfactoryBlobStore();
+  const controller = new AbortController();
+  const deletion = store.delete('instructions/version', { signal: controller.signal });
+  controller.abort();
+  await deletion;
+
+  const options = jest.mocked(del).mock.calls[0]?.[1] as unknown as { abortSignal?: AbortSignal };
+  expect(options.abortSignal).toBeInstanceOf(AbortSignal);
+  expect(options.abortSignal?.aborted).toBe(true);
+});
+
 it('never calls Blob when the managed identity is missing, even with a static token', async () => {
   process.env.BLOB_READ_WRITE_TOKEN = 'unused-static-fixture';
   jest.mocked(getVercelOidcToken).mockRejectedValue(new Error('OIDC unavailable'));

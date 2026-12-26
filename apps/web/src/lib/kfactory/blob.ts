@@ -11,12 +11,12 @@ export async function kfactoryBlobStore(): Promise<KFactoryBlobStore> {
   }
   const oidcToken = await getVercelOidcToken();
   if (!oidcToken.trim()) throw new Error('KFactory Blob requires managed OIDC');
-  const options = { storeId, oidcToken };
+  const identity = { storeId, oidcToken };
 
   return {
     async put(key, text) {
       await put(key, text, {
-        ...options,
+        ...identity,
         access: 'private',
         contentType: 'text/plain; charset=utf-8',
         addRandomSuffix: false,
@@ -26,15 +26,21 @@ export async function kfactoryBlobStore(): Promise<KFactoryBlobStore> {
     },
     async get(key) {
       const blob = await get(key, {
-        ...options,
+        ...identity,
         access: 'private',
         useCache: false,
         abortSignal: AbortSignal.timeout(10_000),
       });
       return blob?.statusCode === 200 ? blob.stream : null;
     },
-    async delete(key) {
-      await del(key, { ...options, abortSignal: AbortSignal.timeout(10_000) });
+    async delete(key, requestOptions) {
+      const timeout = AbortSignal.timeout(10_000);
+      await del(key, {
+        ...identity,
+        abortSignal: requestOptions?.signal
+          ? AbortSignal.any([timeout, requestOptions.signal])
+          : timeout,
+      });
     },
   };
 }

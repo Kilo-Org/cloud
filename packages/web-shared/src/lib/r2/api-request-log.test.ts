@@ -1,9 +1,9 @@
 // The global `jest` (not the `@jest/globals` import) is what this transform hoists `jest.mock` for.
-import type { S3Client } from '@aws-sdk/client-s3';
+import { S3Client } from '@aws-sdk/client-s3';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import type * as CreateClientModule from '@kilocode/web-shared/lib/r2/create-client';
 import type * as SignedRequestsHelper from '@kilocode/web-shared/tests/helpers/r2-signed-requests.helper';
-import { uploadApiRequestLogBlob } from './api-request-log';
+import { deleteApiRequestLogBlobs, uploadApiRequestLogBlob } from './api-request-log';
 
 // The real client from the real `createR2Client`, with each signed request captured before it is
 // sent, so the test sees what the SDK itself does with the credential reader.
@@ -27,6 +27,7 @@ jest.mock('@kilocode/web-shared/lib/r2/create-client', () => {
 const blob = { request: { model: 'test-model' }, response: null, error: null };
 
 beforeEach(() => {
+  mockSignedWith.length = 0;
   jest.replaceProperty(process, 'env', {
     ...process.env,
     R2_ACCOUNT_ID: 'test-account',
@@ -39,6 +40,28 @@ beforeEach(() => {
 afterEach(() => {
   globalThis.__kilocodeServerSecretRead = undefined;
   jest.restoreAllMocks();
+});
+
+describe('deleteApiRequestLogBlobs', () => {
+  it('forwards the caller abort signal to the S3 delete request', async () => {
+    const send = jest.spyOn(S3Client.prototype, 'send').mockResolvedValue({} as never);
+    const controller = new AbortController();
+    const key = '2026/01/01/log.json';
+
+    await deleteApiRequestLogBlobs([key], { signal: controller.signal });
+
+    expect(send).toHaveBeenCalledTimes(1);
+    const command = send.mock.calls[0]?.[0] as unknown as {
+      constructor: { name: string };
+      input: unknown;
+    };
+    expect(command.constructor.name).toBe('DeleteObjectsCommand');
+    expect(command.input).toEqual({
+      Bucket: 'test-request-log',
+      Delete: { Objects: [{ Key: key }], Quiet: true },
+    });
+    expect(send.mock.calls[0]?.[1]).toEqual({ abortSignal: controller.signal });
+  });
 });
 
 describe('uploadApiRequestLogBlob', () => {

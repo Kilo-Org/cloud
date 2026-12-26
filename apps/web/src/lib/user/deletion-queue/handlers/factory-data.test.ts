@@ -1,6 +1,8 @@
 jest.mock('@/lib/kfactory/runtime', () => ({
   kfactoryEnabled: jest.fn(),
-  withKFactoryDatabase: jest.fn(),
+  kfactoryStorageConfigured: jest.fn(),
+  kfactoryErasureConfigured: jest.fn(),
+  withKFactoryErasureDatabase: jest.fn(),
 }));
 
 jest.mock('@/lib/kfactory/blob', () => ({
@@ -18,12 +20,19 @@ import {
 import type { KFactoryDatabase } from '@/lib/kfactory/database';
 import type { KFactoryBlobStore } from '@/lib/kfactory/blob-store';
 import { kfactoryBlobStore } from '@/lib/kfactory/blob';
-import { kfactoryEnabled, withKFactoryDatabase } from '@/lib/kfactory/runtime';
+import {
+  kfactoryEnabled,
+  kfactoryErasureConfigured,
+  kfactoryStorageConfigured,
+  withKFactoryErasureDatabase,
+} from '@/lib/kfactory/runtime';
 import type { DeletionHandlerContext } from '@/lib/user/deletion-queue/deletion-types';
 import { handleFactoryData } from '@/lib/user/deletion-queue/handlers/factory-data';
 
 const mockedKFactoryEnabled = jest.mocked(kfactoryEnabled);
-const mockedWithKFactoryDatabase = jest.mocked(withKFactoryDatabase);
+const mockedKFactoryStorageConfigured = jest.mocked(kfactoryStorageConfigured);
+const mockedKFactoryErasureConfigured = jest.mocked(kfactoryErasureConfigured);
+const mockedWithKFactoryErasureDatabase = jest.mocked(withKFactoryErasureDatabase);
 const mockedKFactoryBlobStore = jest.mocked(kfactoryBlobStore);
 
 const CANARY = 'CANARY-FACTORY-DATA-DO-NOT-LEAK';
@@ -81,6 +90,8 @@ class FakeFactoryDatabase {
   readonly nonBlobRows: Record<string, Record<string, number>> = {};
   readonly contentRows: Record<string, string[]> = {};
   readonly instructionRows: Record<string, string[]> = {};
+  readonly retainedContentReferences = new Set<string>();
+  readonly retainedInstructionReferences = new Set<string>();
   selectFailure: ((table: string, callNumber: number) => boolean) | null = null;
   private readonly selectCalls: Record<string, number> = {};
 
@@ -99,6 +110,14 @@ class FakeFactoryDatabase {
     this.instructionRows[userId] = [...(this.instructionRows[userId] ?? []), ...ids];
   }
 
+  addRetainedContentReference(id: string): void {
+    this.retainedContentReferences.add(id);
+  }
+
+  addRetainedInstructionReference(id: string): void {
+    this.retainedInstructionReferences.add(id);
+  }
+
   rowCount(userId: string, table: string): number {
     if (table === 'content_versions') return this.contentRows[userId]?.length ?? 0;
     if (table === 'instruction_versions') return this.instructionRows[userId]?.length ?? 0;
@@ -114,10 +133,22 @@ class FakeFactoryDatabase {
     return rows.length - remaining.length;
   }
 
-  async execute(query: SQL): Promise<{ rows: { id: string }[]; rowCount: number }> {
+  async execute(
+    query: SQL
+  ): Promise<{ rows: Array<{ id: string } | { referenced_id: string }>; rowCount: number }> {
     const compiled = this.dialect.sqlToQuery(query);
     const normalized = compiled.sql.replace(/\s+/g, ' ').trim();
     const params = compiled.params;
+
+    if (/ as "?referenced_id"? /i.test(normalized)) {
+      const retained = normalized.includes('"attempt_instructions"')
+        ? this.retainedInstructionReferences
+        : this.retainedContentReferences;
+      const rows = [...retained]
+        .filter(id => params.includes(id))
+        .map(id => ({ referenced_id: id }));
+      return { rows, rowCount: rows.length };
+    }
 
     const selectMatch = normalized.match(/^select .* from "factory"\."([^"]+)"/i);
     if (selectMatch) {
@@ -183,14 +214,17 @@ function createFakeStore(): KFactoryBlobStore {
   };
 }
 
-function handlerContext(remainingMs: () => number = () => 60_000): DeletionHandlerContext {
+function handlerContext(
+  remainingMs: () => number = () => 60_000,
+  signal: AbortSignal = new AbortController().signal
+): DeletionHandlerContext {
   return {
     requestId: 'req-factory',
     stepKey: UserDeletionStepKey.FactoryData,
     claimToken: 'claim',
     deadlineAt: Date.now() + 60_000,
     remainingMs,
-    signal: new AbortController().signal,
+    signal,
   };
 }
 
@@ -219,19 +253,100 @@ describe('handleFactoryData', () => {
     storeDeletes = [];
     storeFailure = null;
     mockedKFactoryEnabled.mockReset().mockReturnValue(true);
-    mockedWithKFactoryDatabase
+    mockedKFactoryStorageConfigured.mockReset().mockResolvedValue(true);
+    mockedKFactoryErasureConfigured.mockReset().mockResolvedValue(true);
+    mockedWithKFactoryErasureDatabase
       .mockReset()
       .mockImplementation((async (operation: (db: KFactoryDatabase) => Promise<unknown>) =>
         operation(fakeDb as unknown as KFactoryDatabase)) as never);
     mockedKFactoryBlobStore.mockReset().mockImplementation(async () => createFakeStore());
   });
 
-  it('returns not_applicable without connecting when Factory is disabled', async () => {
+  it('returns not_applicable without connecting when Factory is disabled and unconfigured', async () => {
     mockedKFactoryEnabled.mockReturnValue(false);
+    mockedKFactoryStorageConfigured.mockResolvedValue(false);
 
     await expect(runHandler()).resolves.toEqual({ kind: 'not_applicable' });
-    expect(mockedWithKFactoryDatabase).not.toHaveBeenCalled();
+    expect(mockedWithKFactoryErasureDatabase).not.toHaveBeenCalled();
     expect(mockedKFactoryBlobStore).not.toHaveBeenCalled();
+  });
+
+  it('erases configured Factory storage while the API flag is off', async () => {
+    mockedKFactoryEnabled.mockReturnValue(false);
+    mockedKFactoryStorageConfigured.mockResolvedValue(true);
+    fakeDb.addContentRows('user-target', ['content-1']);
+
+    await expect(runHandler()).resolves.toEqual({
+      kind: 'succeeded',
+      progress: { processed_count: 1 },
+    });
+    expect(mockedWithKFactoryErasureDatabase).toHaveBeenCalledTimes(1);
+    expect(storeDeletes).toEqual(['content/content-1']);
+  });
+
+  it('reports missing erasure configuration instead of skipping configured Factory storage', async () => {
+    mockedKFactoryEnabled.mockReturnValue(false);
+    mockedKFactoryStorageConfigured.mockResolvedValue(true);
+    mockedKFactoryErasureConfigured.mockResolvedValue(false);
+
+    await expect(runHandler()).resolves.toEqual({
+      kind: 'needs_attention',
+      errorCode: 'configuration_missing',
+    });
+    expect(mockedWithKFactoryErasureDatabase).not.toHaveBeenCalled();
+  });
+
+  it('maps a missing erasure credential to configuration attention without leaking it', async () => {
+    const missing = Object.assign(new Error(`${CANARY} secret is missing`), {
+      name: 'SecretUnavailableError',
+      reason: 'missing',
+    });
+    mockedWithKFactoryErasureDatabase.mockImplementationOnce((async () => {
+      throw missing;
+    }) as never);
+
+    const outcome = await runHandler();
+
+    expect(outcome).toEqual({ kind: 'needs_attention', errorCode: 'configuration_missing' });
+    expect(JSON.stringify(outcome)).not.toContain(CANARY);
+  });
+
+  it('retries when the erasure credential is transiently unavailable instead of requiring configuration', async () => {
+    const unavailable = Object.assign(new Error(`${CANARY} secret is unavailable`), {
+      name: 'SecretUnavailableError',
+      reason: 'unavailable',
+    });
+    mockedKFactoryErasureConfigured.mockRejectedValueOnce(unavailable);
+
+    const outcome = await runHandler();
+
+    expect(outcome).toEqual({
+      kind: 'retry',
+      errorCode: 'factory_data_cleanup_failed',
+      httpStatusClass: 'error',
+      progress: {},
+    });
+    expect(JSON.stringify(outcome)).not.toContain(CANARY);
+  });
+
+  it('retries when storage detection hits a transient secret read failure', async () => {
+    mockedKFactoryEnabled.mockReturnValue(false);
+    mockedKFactoryStorageConfigured.mockRejectedValueOnce(
+      Object.assign(new Error(`${CANARY} secret is unavailable`), {
+        name: 'SecretUnavailableError',
+        reason: 'unavailable',
+      })
+    );
+
+    const outcome = await runHandler();
+
+    expect(outcome).toEqual({
+      kind: 'retry',
+      errorCode: 'factory_data_cleanup_failed',
+      httpStatusClass: 'error',
+      progress: {},
+    });
+    expect(JSON.stringify(outcome)).not.toContain(CANARY);
   });
 
   it('returns not_applicable for an authoritative absence without touching storage', async () => {
@@ -243,13 +358,13 @@ describe('handleFactoryData', () => {
         },
       })
     ).resolves.toEqual({ kind: 'not_applicable', errorCode: 'authoritative_absence' });
-    expect(mockedWithKFactoryDatabase).not.toHaveBeenCalled();
+    expect(mockedWithKFactoryErasureDatabase).not.toHaveBeenCalled();
     expect(mockedKFactoryBlobStore).not.toHaveBeenCalled();
   });
 
   it('returns not_applicable when the user has no Factory rows', async () => {
     await expect(runHandler()).resolves.toEqual({ kind: 'not_applicable' });
-    expect(mockedWithKFactoryDatabase).toHaveBeenCalledTimes(1);
+    expect(mockedWithKFactoryErasureDatabase).toHaveBeenCalledTimes(1);
     expect(mockedKFactoryBlobStore).not.toHaveBeenCalled();
     expect(fakeDb.operations.filter(operation => operation.kind === 'delete')).toHaveLength(
       NON_BLOB_TABLES.length
@@ -290,8 +405,8 @@ describe('handleFactoryData', () => {
     }
 
     const journal = deletes.find(operation => operation.table === 'journal');
-    expect(journal?.sql).toContain('actor_kind');
-    expect(journal?.sql).toContain('actor');
+    expect(journal?.sql).toContain('owner_id');
+    expect(journal?.sql).not.toContain('"actor"');
 
     for (const table of ['content_versions', 'instruction_versions']) {
       const deleteIndex = fakeDb.operations.findIndex(
@@ -320,6 +435,36 @@ describe('handleFactoryData', () => {
     for (const table of NON_BLOB_TABLES) {
       expect(fakeDb.rowCount(otherUser, table)).toBe(1);
     }
+  });
+
+  it('does not delete blobs whose content rows are still referenced', async () => {
+    fakeDb.addContentRows('user-target', ['content-1', 'content-2']);
+    fakeDb.addRetainedContentReference('content-1');
+
+    const outcome = await runHandler();
+
+    expect(outcome).toEqual({
+      kind: 'needs_attention',
+      errorCode: 'factory_data_retained_references',
+      progress: {},
+    });
+    expect(storeDeletes).toEqual([]);
+    expect(fakeDb.rowCount('user-target', 'content_versions')).toBe(2);
+  });
+
+  it('does not delete instruction blobs whose versions are still pinned', async () => {
+    fakeDb.addInstructionRows('user-target', ['instruction-1']);
+    fakeDb.addRetainedInstructionReference('instruction-1');
+
+    const outcome = await runHandler();
+
+    expect(outcome).toEqual({
+      kind: 'needs_attention',
+      errorCode: 'factory_data_retained_references',
+      progress: {},
+    });
+    expect(storeDeletes).toEqual([]);
+    expect(fakeDb.rowCount('user-target', 'instruction_versions')).toBe(1);
   });
 
   it('keeps blob rows for retry when storage deletion fails without leaking the cause', async () => {
@@ -417,6 +562,35 @@ describe('handleFactoryData', () => {
     });
   });
 
+  it('forwards the abort signal and leaves rows for retry when aborted after deleting blobs', async () => {
+    fakeDb.addContentRows('user-target', ['content-1']);
+    const controller = new AbortController();
+    let deleteSignal: AbortSignal | undefined;
+    mockedKFactoryBlobStore.mockImplementation(async () => ({
+      put: jest.fn(),
+      get: jest.fn(),
+      delete: jest.fn(async (key: string, options?: { signal?: AbortSignal }) => {
+        deleteSignal = options?.signal;
+        storeDeletes.push(key);
+        controller.abort();
+      }),
+    }));
+
+    const outcome = await runHandler({
+      context: handlerContext(() => 60_000, controller.signal),
+    });
+
+    expect(deleteSignal).toBeInstanceOf(AbortSignal);
+    expect(deleteSignal?.aborted).toBe(true);
+    expect(outcome).toEqual({ kind: 'continue', progress: {} });
+    expect(fakeDb.rowCount('user-target', 'content_versions')).toBe(1);
+    expect(
+      fakeDb.operations.some(
+        operation => operation.kind === 'delete' && operation.table === 'content_versions'
+      )
+    ).toBe(false);
+  });
+
   it('checkpoints blob batches when lease time runs low', async () => {
     const ids = Array.from({ length: 11 }, (_, index) => `content-${index + 1}`);
     fakeDb.addContentRows('user-target', ids);
@@ -424,7 +598,7 @@ describe('handleFactoryData', () => {
     let calls = 0;
     const limitedContext = handlerContext(() => {
       calls++;
-      return calls <= 2 ? 60_000 : 1_000;
+      return calls <= 4 ? 60_000 : 1_000;
     });
 
     const first = await runHandler({ context: limitedContext });

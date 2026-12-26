@@ -61,6 +61,9 @@ describe('deletionAttentionHint', () => {
     expect(deletionAttentionHint('session_worktree_deleting')?.title).toBe(
       'A worktree deletion keeps refusing session deletes'
     );
+    expect(deletionAttentionHint('factory_data_retained_references')?.action).toMatch(
+      /Factory database/
+    );
   });
 
   it('distinguishes 403 permission from expiration and explains TOTP reauth', () => {

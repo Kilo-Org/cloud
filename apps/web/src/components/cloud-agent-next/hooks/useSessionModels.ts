@@ -16,7 +16,7 @@ import type { ModelOption } from '@/components/shared/ModelCombobox';
 import {
   buildContextLengthByProviderAndModel,
   type ContextLengthByProviderAndModel,
-} from '../model-context-lengths';
+} from '@kilocode/cloud-agent-sdk/model-context-lengths';
 import { toKnownModel, withKnownModel, type KnownModel } from '../known-models';
 import { useOrganizationModels } from './useOrganizationModels';
 import { useRememberKnownModel } from './useRememberKnownModel';

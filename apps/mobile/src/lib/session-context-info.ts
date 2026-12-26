@@ -2,6 +2,11 @@ import {
   calculateContextUsagePercentage,
   type ContextUsage,
 } from '@kilocode/cloud-agent-sdk/context-usage';
+import {
+  buildContextLengthByProviderAndModel,
+  type ProviderModelContextLength,
+  resolveContextWindow,
+} from '@kilocode/cloud-agent-sdk/model-context-lengths';
 
 import { type SessionModelOption } from './hooks/use-session-model-options';
 
@@ -12,6 +17,8 @@ export type SessionContextInfo = {
   contextWindow: number | undefined;
   percentage: number | undefined;
 };
+
+const EMPTY_CONTEXT_LENGTH_BY_MODEL_ID: ReadonlyMap<string, number> = new Map();
 
 // Pure resolver for the runtime context window. Matches the Cloud Agent
 // Gateway catalog only when the response reports `providerID === 'kilo'` and
@@ -26,7 +33,7 @@ export function resolveSessionContextInfo(
     return undefined;
   }
 
-  const contextWindow = resolveContextWindow(contextUsage, options);
+  const contextWindow = resolveOptionContextWindow(contextUsage, options);
   const percentage = calculateContextUsagePercentage(contextUsage.contextTokens, contextWindow);
 
   return {
@@ -38,90 +45,48 @@ export function resolveSessionContextInfo(
   };
 }
 
-type ContextLengthIndex = {
-  lengths: Map<string, number>;
-  conflicts: Set<string>;
-};
+function resolveOptionContextWindow(
+  contextUsage: ContextUsage,
+  options: readonly SessionModelOption[]
+): number | undefined {
+  const contextLengthByProviderAndModel = buildContextLengthByProviderAndModel(
+    toProviderContextLengths(options)
+  );
+  return resolveContextWindow(
+    contextUsage,
+    EMPTY_CONTEXT_LENGTH_BY_MODEL_ID,
+    contextLengthByProviderAndModel
+  );
+}
 
-function createContextLengthIndex(): ContextLengthIndex {
-  return { lengths: new Map(), conflicts: new Set() };
+type ContextLengthModel = ProviderModelContextLength['models'][number];
+
+function toProviderContextLengths(
+  options: readonly SessionModelOption[]
+): ProviderModelContextLength[] {
+  const modelsByProvider = new Map<string, ContextLengthModel[]>();
+
+  for (const option of options) {
+    if (isRecordable(option)) {
+      const providerID =
+        option.modelRef?.providerID ?? (option.showGatewayMetadata ? 'kilo' : null);
+      const modelID = option.modelRef?.modelID ?? (option.showGatewayMetadata ? option.id : null);
+      if (providerID && modelID) {
+        let models = modelsByProvider.get(providerID);
+        if (!models) {
+          models = [];
+          modelsByProvider.set(providerID, models);
+        }
+        models.push({ id: modelID, limits: { context: option.contextWindow } });
+      }
+    }
+  }
+
+  return Array.from(modelsByProvider, ([id, models]) => ({ id, models }));
 }
 
 function isRecordable(option: SessionModelOption): option is SessionModelOption & {
   contextWindow: number;
 } {
-  if (option.unavailable) {
-    return false;
-  }
-  if (option.contextWindow === undefined) {
-    return false;
-  }
-  if (!isFinitePositive(option.contextWindow)) {
-    return false;
-  }
-  return true;
-}
-
-function resolveContextWindow(
-  contextUsage: ContextUsage,
-  options: readonly SessionModelOption[]
-): number | undefined {
-  const kiloIndex = createContextLengthIndex();
-  const remoteIndices = new Map<string, ContextLengthIndex>();
-
-  for (const option of options.filter(candidate => isRecordable(candidate))) {
-    const providerID = option.modelRef?.providerID ?? (option.showGatewayMetadata ? 'kilo' : null);
-    const modelID = option.modelRef?.modelID ?? (option.showGatewayMetadata ? option.id : null);
-    if (providerID && modelID && providerID === 'kilo') {
-      recordContextLength(kiloIndex, modelID, option.contextWindow);
-    } else if (providerID && modelID) {
-      let index = remoteIndices.get(providerID);
-      if (!index) {
-        index = createContextLengthIndex();
-        remoteIndices.set(providerID, index);
-      }
-      recordContextLength(index, modelID, option.contextWindow);
-    }
-  }
-
-  if (contextUsage.providerID === 'kilo') {
-    return takeLength(kiloIndex, contextUsage.modelID);
-  }
-  const remoteIndex = remoteIndices.get(contextUsage.providerID);
-  if (!remoteIndex) {
-    return undefined;
-  }
-  return takeLength(remoteIndex, contextUsage.modelID);
-}
-
-function isFinitePositive(value: number): boolean {
-  return Number.isFinite(value) && value > 0;
-}
-
-// First positive value wins. A later conflicting value permanently removes
-// the identity so we never return an arbitrary guess.
-function recordContextLength(index: ContextLengthIndex, id: string, value: number): void {
-  if (index.conflicts.has(id)) {
-    return;
-  }
-  const existing = index.lengths.get(id);
-  if (existing === undefined) {
-    index.lengths.set(id, value);
-    return;
-  }
-  if (existing !== value) {
-    index.lengths.delete(id);
-    index.conflicts.add(id);
-  }
-}
-
-function takeLength(index: ContextLengthIndex, id: string): number | undefined {
-  if (index.conflicts.has(id)) {
-    return undefined;
-  }
-  const value = index.lengths.get(id);
-  if (value === undefined) {
-    return undefined;
-  }
-  return isFinitePositive(value) ? value : undefined;
+  return !option.unavailable && option.contextWindow !== undefined;
 }

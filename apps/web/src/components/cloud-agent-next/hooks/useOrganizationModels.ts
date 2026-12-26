@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { useCloudAgentModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import type { ModelOption } from '@/components/shared/ModelCombobox';
 import { catalogModelToOption } from '@/components/shared/model-option';
-import { buildContextLengthByModelId } from '@/components/cloud-agent-next/model-context-lengths';
+import { buildContextLengthByModelId } from '@kilocode/cloud-agent-sdk/model-context-lengths';
 import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
 
 type UseOrganizationModelsReturn = {

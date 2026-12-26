@@ -1,17 +1,11 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
-import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
 import {
-  announcePendingLinkOutcome,
   type PendingLinkFailure,
   pendingLinkOptions,
   resolvePendingLinkView,
 } from '@/lib/auth/pending-link';
-
-vi.mock('@/lib/a11y/announcing-toast', () => ({
-  announcingToast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
-}));
 
 const offer: PendingLinkOffer = {
   token: 'link-token',
@@ -24,10 +18,6 @@ const offer: PendingLinkOffer = {
 
 const allDevice = { apple: true, google: true, passkey: true };
 const noneDevice = { apple: false, google: false, passkey: false };
-
-afterEach(() => {
-  vi.clearAllMocks();
-});
 
 describe('pendingLinkOptions', () => {
   it('offers native Apple and Google where the device runs them', () => {
@@ -119,49 +109,5 @@ describe('resolvePendingLinkView', () => {
       kind: 'expired',
       message: 'This request to add GitHub has expired.',
     });
-  });
-});
-
-describe('announcePendingLinkOutcome', () => {
-  it('confirms a linked provider by name', () => {
-    announcePendingLinkOutcome({ status: 'linked', provider: 'openai' }, offer);
-    expect(announcingToast.success).toHaveBeenCalledWith('ChatGPT was added to your account.');
-  });
-
-  it.each([
-    ['EXPIRED', "GitHub wasn't added because the request expired."],
-    ['WRONG_ACCOUNT', "GitHub wasn't added because you signed in to a different account."],
-    [
-      'ACCOUNT-ALREADY-LINKED',
-      "GitHub wasn't added because it's already linked to another account.",
-    ],
-    [
-      'PROVIDER-ALREADY-LINKED',
-      "GitHub wasn't added because your account already has a different GitHub sign-in.",
-    ],
-    ['LINKING-FAILED', "GitHub couldn't be added to your account."],
-  ] as const)('warns without blocking for %s', (reason, message) => {
-    announcePendingLinkOutcome({ status: 'failed', reason }, offer);
-    expect(announcingToast.warning).toHaveBeenCalledWith(message);
-    expect(announcingToast.error).not.toHaveBeenCalled();
-  });
-
-  it('says the provider was not added when the sign-in carried no result', () => {
-    announcePendingLinkOutcome({ status: 'not-added' }, offer);
-    expect(announcingToast.warning).toHaveBeenCalledWith(
-      "You're signed in. GitHub wasn't added to your account."
-    );
-    expect(announcingToast.success).not.toHaveBeenCalled();
-  });
-
-  it('keeps the linked result of a sign-in whose offer is already gone', () => {
-    announcePendingLinkOutcome({ status: 'linked', provider: 'gitlab' }, null);
-    expect(announcingToast.success).toHaveBeenCalledWith('GitLab was added to your account.');
-  });
-
-  it('stays silent when nothing was recorded', () => {
-    announcePendingLinkOutcome(undefined, offer);
-    expect(announcingToast.success).not.toHaveBeenCalled();
-    expect(announcingToast.warning).not.toHaveBeenCalled();
   });
 });

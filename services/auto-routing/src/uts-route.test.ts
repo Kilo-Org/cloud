@@ -105,7 +105,8 @@ describe('the auto-routing protected-resource metadata', () => {
     );
     expect(response?.status).toBe(200);
     expect(response?.headers.get('cache-control')).toBe('public, max-age=300');
-    expect(await response?.json()).toEqual({
+    const published = await response?.json();
+    expect(published).toEqual({
       resource: 'https://auto-routing.kiloapps.io',
       authorization_servers: [
         ...(stsBody.authorization_servers ?? []),
@@ -115,6 +116,19 @@ describe('the auto-routing protected-resource metadata', () => {
       scopes_supported: [
         ...(stsBody.scopes_supported ?? []),
         ...Object.values(AUTO_ROUTING_UTS_SCOPES),
+      ],
+    });
+    expect(stsBody.scopes_supported).toHaveLength(4);
+    expect(published).toMatchObject({
+      scopes_supported: [
+        'auto-routing:admin.read',
+        'auto-routing:admin.write',
+        'auto-routing:decide',
+        'auto-routing:classify',
+        'auto-routing:custom-router.decide',
+        'auto-routing:custom-router.eval-plan',
+        'auto-routing:custom-router.eval-case',
+        'auto-routing:custom-router.eval-result',
       ],
     });
   });

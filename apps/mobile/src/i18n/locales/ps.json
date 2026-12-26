@@ -263,14 +263,7 @@
     "continueInBrowser": "په براوزر کې دوام ورکړئ",
     "startAgain": "له سره پیل کړئ",
     "expired": "د {{provider}} د زیاتولو دا غوښتنه پای ته رسېدلې ده.",
-    "noMethods": "دا حساب د ننوتلو بله طریقه نه لري، نو {{provider}} نشي زیاتېدای.",
-    "linked": "{{provider}} ستاسو حساب ته زیات شو.",
-    "failedExpired": "{{provider}} زیات نه شو ځکه چې غوښتنه پای ته ورسېده.",
-    "failedWrongAccount": "{{provider}} زیات نه شو ځکه چې تاسو بل حساب ته ننوتلي یاست.",
-    "failedAccountAlreadyLinked": "{{provider}} زیات نه شو ځکه چې دمخه له بل حساب سره تړل شوی دی.",
-    "failedProviderAlreadyLinked": "{{provider}} زیات نه شو ځکه چې ستاسو حساب دمخه د {{provider}} بل ننوتل لري.",
-    "failedLinking": "{{provider}} ستاسو حساب ته زیات نه شو.",
-    "notAdded": "تاسو ننوتلي یاست. {{provider}} ستاسو حساب ته زیات نه شو."
+    "noMethods": "دا حساب د ننوتلو بله طریقه نه لري، نو {{provider}} نشي زیاتېدای."
   },
   "profile": {
     "creditHistorySubtitle": "پېرودنې، رسیدونه، او د کریډیټ فعالیت",

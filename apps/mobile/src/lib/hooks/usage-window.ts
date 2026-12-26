@@ -2,9 +2,16 @@
 // purpose: the screen's hook imports the app runtime, while the window rule is
 // arithmetic and is tested on its own.
 
-export type UsageRange = '7d' | '30d' | '90d';
+/** The sole registry of usage date ranges: value, day count and picker label key. */
+export const USAGE_RANGE_OPTIONS = [
+  { value: '7d', days: 7, labelKey: 'spendAlerts.window7d' },
+  { value: '30d', days: 30, labelKey: 'spendAlerts.window30d' },
+  { value: '90d', days: 90, labelKey: 'usage.range90d' },
+] as const;
 
-const RANGE_DAYS = { '7d': 7, '30d': 30, '90d': 90 } satisfies Record<UsageRange, number>;
+export type UsageRange = (typeof USAGE_RANGE_OPTIONS)[number]['value'];
+
+export const DEFAULT_USAGE_RANGE: UsageRange = '30d';
 
 /** A half-open window of UTC-day-aligned boundaries, as ISO strings. */
 export type UsageWindow = { startDate: string; endDate: string };
@@ -15,8 +22,12 @@ export type UsageWindow = { startDate: string; endDate: string };
  * minute ago is on the chart.
  */
 export function usageRangeWindow(range: UsageRange, now: Date = new Date()): UsageWindow {
+  const option =
+    USAGE_RANGE_OPTIONS.find(candidate => candidate.value === range) ??
+    USAGE_RANGE_OPTIONS.find(candidate => candidate.value === DEFAULT_USAGE_RANGE) ??
+    USAGE_RANGE_OPTIONS[0];
   const start = new Date(now);
-  start.setUTCDate(start.getUTCDate() - (RANGE_DAYS[range] - 1));
+  start.setUTCDate(start.getUTCDate() - (option.days - 1));
   start.setUTCHours(0, 0, 0, 0);
   return { startDate: start.toISOString(), endDate: now.toISOString() };
 }

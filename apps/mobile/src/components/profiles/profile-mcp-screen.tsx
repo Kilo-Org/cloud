@@ -283,6 +283,11 @@ export function ProfileMcpScreen({
             .map(candidate => candidate.name)}
           isSaving={createMcp.isPending || updateMcp.isPending}
           saveFailure={form.notes}
+          onFieldEdited={() => {
+            if (form.notes?.kind === 'name-conflict') {
+              form.setNotes(null);
+            }
+          }}
           onClose={handleClose}
           onSave={payload => saveServer(form.editing, payload)}
         />

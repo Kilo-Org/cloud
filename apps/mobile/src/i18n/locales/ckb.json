@@ -263,14 +263,7 @@
     "continueInBrowser": "لە وێبگەڕدا بەردەوام بە",
     "startAgain": "دووبارە دەست پێبکەرەوە",
     "expired": "ئەم داواکارییەی زیادکردنی {{provider}} بەسەرچووە.",
-    "noMethods": "ئەم هەژمارە هیچ ڕێگایەکی تری چوونە ژوورەوەی نییە، بۆیە ناتوانرێت {{provider}} زیاد بکرێت.",
-    "linked": "{{provider}} زیادکرا بۆ هەژمارەکەت.",
-    "failedExpired": "{{provider}} زیاد نەکرا چونکە داواکارییەکە بەسەرچوو.",
-    "failedWrongAccount": "{{provider}} زیاد نەکرا چونکە چوویتە ژوورەوەی هەژمارێکی تر.",
-    "failedAccountAlreadyLinked": "{{provider}} زیاد نەکرا چونکە پێشتر بە هەژمارێکی ترەوە بەستراوە.",
-    "failedProviderAlreadyLinked": "{{provider}} زیاد نەکرا چونکە هەژمارەکەت پێشتر چوونە ژوورەوەیەکی تری {{provider}}ی هەیە.",
-    "failedLinking": "نەتوانرا {{provider}} بۆ هەژمارەکەت زیاد بکرێت.",
-    "notAdded": "چوویتە ژوورەوە. {{provider}} بۆ هەژمارەکەت زیاد نەکرا."
+    "noMethods": "ئەم هەژمارە هیچ ڕێگایەکی تری چوونە ژوورەوەی نییە، بۆیە ناتوانرێت {{provider}} زیاد بکرێت."
   },
   "profile": {
     "creditHistorySubtitle": "کڕینەکان، پسوولەکان و چالاکیی کرێدیت",

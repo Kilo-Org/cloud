@@ -58,6 +58,14 @@ describe('native runner replies and transcript', () => {
       'ses-created'
     );
   });
+  it.each([{ sessionID: '' }, {}])(
+    'rejects a successful create session outcome without a session ID (%o)',
+    result => {
+      expect(() => createdSession({ status: 'succeeded', result })).toThrow(
+        'nativeRemote.invalidReply'
+      );
+    }
+  );
   it('distinguishes ambiguous creation from a failed or invalid reply', () => {
     expect(() => createdSession({ status: 'unknown' })).toThrow('nativeRemote.creationUnknown');
     expect(() => createdSession({ status: 'failed', error: { message: 'Host refused' } })).toThrow(

@@ -19,6 +19,10 @@ const COMMAND_TIMEOUT_MS = 30_000;
 const GENERIC_COMMAND_ERROR_MESSAGE = 'Command failed';
 export const VIEWER_PING_INTERVAL_MS = 20_000;
 export const VIEWER_PONG_TIMEOUT_MS = 10_000;
+export const CONNECTION_LOST_DURING_RECONNECT_ERROR = 'Connection lost during reconnect';
+export const COMMAND_TIMED_OUT_ERROR = 'Command timed out';
+export const WEBSOCKET_NOT_CONNECTED_ERROR = 'WebSocket is not connected';
+export const CONNECTION_DISCONNECTED_ERROR = 'Connection disconnected';
 
 type UserWebSessionEventName = SessionEventPayload['type'];
 type UserWebSessionEventData<T extends UserWebSessionEventName> = Extract<
@@ -407,7 +411,7 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
         // the count back and tear down the partial connection so a failed
         // start does not hold a lifetime forever.
         retainCount -= 1;
-        stopConnection('Connection disconnected');
+        stopConnection(CONNECTION_DISCONNECTED_ERROR);
         throw error;
       }
     }
@@ -417,7 +421,7 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
       if (released || destroyed) return;
       released = true;
       retainCount -= 1;
-      if (retainCount === 0) stopConnection('Connection disconnected');
+      if (retainCount === 0) stopConnection(CONNECTION_DISCONNECTED_ERROR);
     };
   }
 
@@ -431,7 +435,7 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
         reject,
         timer: setTimeout(() => {
           pendingOpenWaiters.delete(waiter);
-          reject(new Error('WebSocket is not connected'));
+          reject(new Error(WEBSOCKET_NOT_CONNECTED_ERROR));
         }, COMMAND_TIMEOUT_MS),
       };
       pendingOpenWaiters.add(waiter);
@@ -543,7 +547,7 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
         for (const listener of reconnectListeners) listener();
       },
       onReplacingConnection: () => {
-        rejectPending('Connection lost during reconnect');
+        rejectPending(CONNECTION_LOST_DURING_RECONNECT_ERROR);
       },
       onDisconnected: () => {
         currentWs = null;
@@ -551,7 +555,7 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
         connectionSignal.set(false);
       },
       onUnexpectedDisconnect: () => {
-        rejectPending('Connection lost during reconnect');
+        rejectPending(CONNECTION_LOST_DURING_RECONNECT_ERROR);
         connectionSignal.set(false);
       },
       onError: config.onError,
@@ -636,7 +640,7 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
         ws => {
           if (destroyed || !hasLifetime() || ws.readyState !== WebSocket.OPEN) {
             rejectCommand(
-              new Error(destroyed ? 'Connection destroyed' : 'Connection disconnected')
+              new Error(destroyed ? 'Connection destroyed' : CONNECTION_DISCONNECTED_ERROR)
             );
             return;
           }
@@ -644,7 +648,7 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
           const id = cloudAgentSdkRuntime.randomUUID();
           const timer = setTimeout(() => {
             pendingCommands.delete(id);
-            rejectCommand(new Error('Command timed out'));
+            rejectCommand(new Error(COMMAND_TIMED_OUT_ERROR));
           }, COMMAND_TIMEOUT_MS);
           pendingCommands.set(id, { resolve: resolveCommand, reject: rejectCommand, timer });
           ws.send(
@@ -660,7 +664,9 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
           );
         },
         reason => {
-          rejectCommand(reason instanceof Error ? reason : new Error('WebSocket is not connected'));
+          rejectCommand(
+            reason instanceof Error ? reason : new Error(WEBSOCKET_NOT_CONNECTED_ERROR)
+          );
         }
       );
     });

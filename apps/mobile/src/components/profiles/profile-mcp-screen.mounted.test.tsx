@@ -521,6 +521,36 @@ describe('ProfileMcpScreen', () => {
     unmount();
   });
 
+  it('clears a server-reported name conflict on name edit and keeps it cleared after a remount', async () => {
+    h.query.data = testProfile();
+    h.query.isPending = false;
+    h.mutations.createMcp.mutateAsync.mockRejectedValue(
+      Object.assign(new Error('An MCP server with this name already exists in this profile'), {
+        data: { code: 'CONFLICT' },
+      })
+    );
+
+    const first = await mountScreen();
+    pressEmptyAction(first.renderer);
+    changeText(first.renderer.root, 'Server name', 'new-server');
+    changeText(first.renderer.root, 'Command line', 'npx some-mcp');
+    pressSheetDone(first.renderer.root);
+
+    await waitFor(() =>
+      findAll(first.renderer.root, 'FormField').some(
+        node => node.props.label === 'Server name' && node.props.error !== undefined
+      )
+    );
+    changeText(first.renderer.root, 'Server name', 'renamed-server');
+    expect(findField(first.renderer.root, 'Server name').props.error).toBeUndefined();
+    first.unmount();
+
+    const second = await mountScreen();
+    expect(findOne(second.renderer.root, 'SheetHeader')).toBeTruthy();
+    expect(findField(second.renderer.root, 'Server name').props.error).toBeUndefined();
+    second.unmount();
+  });
+
   it("shows the server's name conflict on the name field, not only a toast", async () => {
     h.query.data = testProfile();
     h.query.isPending = false;

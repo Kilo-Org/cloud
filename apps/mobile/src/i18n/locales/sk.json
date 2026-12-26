@@ -265,14 +265,7 @@
     "continueInBrowser": "Pokračovať v prehliadači",
     "startAgain": "Začať znova",
     "expired": "Platnosť tejto žiadosti o pridanie {{provider}} vypršala.",
-    "noMethods": "Tento účet nemá iný spôsob prihlásenia, preto nie je možné pridať {{provider}}.",
-    "linked": "{{provider}} bol pridaný do vášho účtu.",
-    "failedExpired": "{{provider}} nebol pridaný, pretože platnosť žiadosti vypršala.",
-    "failedWrongAccount": "{{provider}} nebol pridaný, pretože ste sa prihlásili do iného účtu.",
-    "failedAccountAlreadyLinked": "{{provider}} nebol pridaný, pretože je už prepojený s iným účtom.",
-    "failedProviderAlreadyLinked": "{{provider}} nebol pridaný, pretože váš účet už má iné prihlásenie cez {{provider}}.",
-    "failedLinking": "{{provider}} sa nepodarilo pridať do vášho účtu.",
-    "notAdded": "Ste prihlásený. {{provider}} nebol pridaný do vášho účtu."
+    "noMethods": "Tento účet nemá iný spôsob prihlásenia, preto nie je možné pridať {{provider}}."
   },
   "profile": {
     "creditHistorySubtitle": "Nákupy, doklady a pohyby kreditov",

@@ -82,6 +82,7 @@ export function UserProfileCard({
           onClick={() => setEditDialogOpen(true)}
           className="hover:bg-muted inline-flex shrink-0 cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none"
           title="Edit profile"
+          aria-label="Edit profile"
         >
           <Edit className="text-muted-foreground hover:text-foreground h-4 w-4" />
         </button>

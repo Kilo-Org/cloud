@@ -129,6 +129,11 @@ function type(connection: Connection, text: string): void {
   connection.socket.sendBinary(new TextEncoder().encode(text));
 }
 
+async function waitForShellReady(connection: Connection): Promise<void> {
+  type(connection, 'echo "REA""DY"\n');
+  await until(() => connection.output.includes('READY'), 'the shell to start');
+}
+
 function isRunning(pid: number): boolean {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
@@ -325,6 +330,7 @@ describe('SandboxTerminals', () => {
     const id = crypto.randomUUID();
     create(id);
     const connection = await connect(id);
+    await waitForShellReady(connection);
     expect(terminals.close(id)).toEqual({ ok: true });
     expect(await connection.closed).toBe(1000);
     const exit = sandboxTerminalExitMessageSchema.parse(JSON.parse(connection.texts[0] ?? '{}'));
@@ -351,6 +357,7 @@ describe('SandboxTerminals', () => {
     create(attachedId);
     create(crypto.randomUUID());
     const connection = await connect(attachedId);
+    await waitForShellReady(connection);
     expect(terminals.live).toBe(2);
     await terminals.closeAll();
     expect(terminals.live).toBe(0);
@@ -491,6 +498,7 @@ describe('SandboxTerminals', () => {
     const id = crypto.randomUUID();
     create(id);
     const connection = await connect(id);
+    await waitForShellReady(connection);
     await terminals.abortAll();
     expect(await connection.closed).toBe(1000);
     const exit = sandboxTerminalExitMessageSchema.parse(JSON.parse(connection.texts[0] ?? '{}'));

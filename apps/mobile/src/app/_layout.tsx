@@ -83,14 +83,13 @@ import {
   shouldShowBootstrapLoadingSurface,
 } from '@/lib/bootstrap-decision';
 import { consentModeForSearchParam } from '@/components/consent/consent-mode';
-import { checkConsentGate } from '@/lib/consent-gate';
-import { subscribeToConsentChanges } from '@/lib/consent';
 import { shouldStartAnalytics } from '@/lib/analytics-consent';
 import { isPostHogReady, subscribeToPostHogReady } from '@/lib/analytics/posthog';
 import { drainStartupTimings } from '@/lib/startup-drain';
 import { isStartupComplete, markStartup, markStartupComplete } from '@/lib/startup-timing';
 import { prefetchCurrentUser } from '@/lib/startup-prefetch';
 import { useAnalyticsConsentGate } from '@/lib/hooks/use-analytics-consent-gate';
+import { useRootConsentGate } from '@/lib/hooks/use-root-consent-gate';
 import { useForceUpdate } from '@/lib/hooks/use-force-update';
 import { useAppLifecycle } from '@/lib/hooks/use-app-lifecycle';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
@@ -161,7 +160,6 @@ import { captureSystemSearchLaunch } from '@/lib/system-search-route';
 import { setSentryContext } from '@/lib/sentry-context';
 import { initSentry } from '@/lib/sentry-init';
 import { installErrorReporting } from '@/lib/telemetry/install-error-reporting';
-import { isKeychainInteractionRefused } from '@/lib/telemetry/secure-store-events';
 import { useSentryConsentSync } from '@/lib/hooks/use-sentry-consent-sync';
 import { scheduleCacheMaintenance } from '@/lib/query/schedule-cache-maintenance';
 import { reapTempFiles } from '@/lib/temp-file-registry';
@@ -344,11 +342,13 @@ function RootLayoutNav({
       retryOrganization();
     },
   });
-  const [consentChecked, setConsentChecked] = useState(false);
-  const [needsConsent, setNeedsConsent] = useState(false);
-  const [optionalConsent, setOptionalConsentState] = useState(false);
-  const [consentCheckError, setConsentCheckError] = useState<unknown>(null);
-  const [consentCheckRetryKey, setConsentCheckRetryKey] = useState(0);
+  const {
+    consentChecked,
+    needsConsent,
+    optionalConsent,
+    consentCheckError,
+    retry: retryConsentCheck,
+  } = useRootConsentGate({ hasSession, accountUserId });
   // A recreated activity has no splash once this runtime completed startup.
   const [startupFinished, setStartupFinished] = useState(isStartupComplete);
   // Reactive snapshot so the drain effect re-triggers when the PostHog
@@ -529,73 +529,6 @@ function RootLayoutNav({
     hasSession,
     isShellReady,
   });
-
-  useEffect(() => {
-    let cancelled = false;
-
-    async function checkConsent() {
-      if (!hasSession || !accountUserId) {
-        setConsentChecked(false);
-        setNeedsConsent(false);
-        setOptionalConsentState(false);
-        setConsentCheckError(null);
-        return;
-      }
-
-      const result = await checkConsentGate(accountUserId);
-      if (cancelled) {
-        return;
-      }
-
-      if (result.status === 'error') {
-        // A locked device refusing the keychain read is that device state, not
-        // a defect; the gate reports its own retry state below either way.
-        if (!isKeychainInteractionRefused(result.error)) {
-          Sentry.captureException(result.error, {
-            tags: { 'error.subsystem': 'consent', 'error.operation': 'read_decision' },
-          });
-        }
-        setNeedsConsent(false);
-        setOptionalConsentState(false);
-        setConsentChecked(false);
-        setConsentCheckError(result.error);
-        return;
-      }
-
-      if (result.status === 'accepted') {
-        setOptionalConsentState(result.optional);
-      } else {
-        setOptionalConsentState(false);
-      }
-      setConsentCheckError(null);
-      setNeedsConsent(result.status === 'needs-consent');
-      setConsentChecked(true);
-    }
-
-    void checkConsent();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [hasSession, token, utsUserId, accountUserId, consentCheckRetryKey]);
-
-  useEffect(() => {
-    if (!hasSession || !accountUserId) {
-      return undefined;
-    }
-
-    const unsubscribe = subscribeToConsentChanges(change => {
-      if (change.userId !== accountUserId) {
-        return;
-      }
-
-      setNeedsConsent(!change.hasAccepted);
-      setOptionalConsentState(change.optional);
-      setConsentChecked(true);
-    });
-
-    return unsubscribe;
-  }, [hasSession, token, utsUserId, accountUserId]);
 
   useTrackingPermissionPrompt(
     optionalConsent && shouldStartAnalytics({ hasToken: hasSession, consentChecked, needsConsent })
@@ -1119,8 +1052,7 @@ function RootLayoutNav({
         primaryLabel={t('common.retry')}
         primaryAccessibilityLabel={t('bootstrap.retryLoadingPrivacy')}
         onPrimaryPress={() => {
-          setConsentCheckError(null);
-          setConsentCheckRetryKey(key => key + 1);
+          retryConsentCheck();
         }}
         secondaryLabel={t('common.signOut')}
         secondaryAccessibilityLabel={t('common.signOut')}

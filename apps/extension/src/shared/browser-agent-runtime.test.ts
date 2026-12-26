@@ -36,7 +36,11 @@ import type { BrowserGrant } from './browser-agent-checks';
 import { createRuntimeBrowserBridge } from './local-agents/browser-bridge';
 import { LOCAL_AGENT_ERROR_CODES } from './local-agents/jsonrpc';
 import { INTERCEPT_IDLE_DISARM_MS } from './browser-download-intercept';
-import { INTERCEPT_POLL_MS, INTERCEPT_WAIT_MS } from './browser-download-intercept-wait';
+import {
+  INTERCEPT_POLL_MS,
+  INTERCEPT_START_GRACE_MS,
+  INTERCEPT_WAIT_MS,
+} from './browser-download-intercept-wait';
 import {
   createStorageSessionResponseInterceptPersistence,
   RESPONSE_INTERCEPT_STATE_KEY,
@@ -2250,6 +2254,63 @@ describe('agent browser calls', () => {
     expect(cdp.commands()).not.toContain('Fetch.disable');
   });
 
+  it('waits its start grace for an attachment pause that arrives after the click returned', async () => {
+    const { cdp, runtime } = await createHarness({ downloadsGranted: false });
+    let scheduled = false;
+
+    cdp.setHandlers({
+      'Input.dispatchMouseEvent': () => {
+        if (!scheduled) {
+          scheduled = true;
+          // The click returned before the attachment response paused; the pause arrives after one poll but inside the grace.
+          setTimeout(() => {
+            cdp.emit('Fetch.requestPaused', {
+              documentURL: `${MAIN_ORIGIN}/report.txt`,
+              networkId: 'net-late-attachment',
+              requestId: 'late-attachment',
+              responseHeaders: [
+                { name: 'Content-Disposition', value: 'attachment; filename="report.txt"' },
+                { name: 'Content-Type', value: 'text/plain' },
+              ],
+              responseStatusCode: 200,
+            });
+          }, 40);
+        }
+
+        return {};
+      },
+    });
+
+    vi.useFakeTimers();
+
+    try {
+      const pending = runtime.runTool({
+        agent: { authorized: [readGrant, actGrant] },
+        arguments: { target: '#pay' },
+        caller: agent(),
+        tabId: TAB_ID,
+        toolName: 'browser_click',
+      });
+
+      await vi.advanceTimersByTimeAsync(40);
+      await vi.advanceTimersByTimeAsync(INTERCEPT_START_GRACE_MS + INTERCEPT_POLL_MS * 2);
+
+      const outcome = await pending;
+
+      expect(outcome).toMatchObject({
+        afterAction: true,
+        items: [{ class: 'sensitive', origin: MAIN_ORIGIN, reason: SENSITIVE_REASON.download }],
+        kind: 'needs_permission',
+      });
+      expect(
+        outcome.kind === 'needs_permission' && !outcome.result.ok ? outcome.result.error : ''
+      ).toContain('optional Downloads permission');
+      expect(cdp.commands()).toContain('Fetch.failRequest');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('fails a delayed attachment response after the call settles and reports it on the next call', async () => {
     const { cdp, runtime } = await createHarness({ downloadsGranted: false });
 
@@ -2349,14 +2410,14 @@ describe('agent browser calls', () => {
         toolName: 'browser_click',
       });
 
-      await vi.advanceTimersByTimeAsync(INTERCEPT_POLL_MS * 3);
+      await vi.advanceTimersByTimeAsync(INTERCEPT_START_GRACE_MS + INTERCEPT_POLL_MS * 2);
 
       const clicked = await pending;
 
       expect(clicked).toMatchObject({ kind: 'result', result: { ok: true } });
       expect(cdp.commands()).not.toContain('Fetch.disable');
 
-      // A page script's deferred navigation pauses after the confirming poll already finished.
+      // A page script's deferred navigation pauses after the start grace already finished.
       cdp.emit('Fetch.requestPaused', {
         documentURL: `${MAIN_ORIGIN}/deferred.pdf`,
         requestId: 'deferred-1',
@@ -3908,7 +3969,7 @@ describe('agent browser calls', () => {
         toolName: 'browser_navigate',
       });
 
-      await vi.advanceTimersByTimeAsync(INTERCEPT_POLL_MS * 3);
+      await vi.advanceTimersByTimeAsync(INTERCEPT_START_GRACE_MS + INTERCEPT_POLL_MS * 2);
       const navigated = await navigate;
       expect(navigated).toMatchObject({ kind: 'result', result: { ok: true } });
       expect(cdp.commands()).not.toContain('Fetch.disable');
@@ -4274,7 +4335,7 @@ describe('agent browser calls', () => {
         toolName: 'browser_click',
       });
 
-      await vi.advanceTimersByTimeAsync(INTERCEPT_POLL_MS * 3);
+      await vi.advanceTimersByTimeAsync(INTERCEPT_START_GRACE_MS + INTERCEPT_POLL_MS * 2);
       await clicked;
       await vi.advanceTimersByTimeAsync(INTERCEPT_IDLE_DISARM_MS * 2);
       expect(cdp.commands()).toContain('Fetch.disable');
@@ -12136,6 +12197,175 @@ describe('the download hold on a real call', () => {
     await vi.waitFor(() => {
       expect(downloads.cancelled).toStrictEqual([83]);
     });
+  });
+
+  it('waits for the file when the click’s attachment response finishes before the browser announces it', async () => {
+    const downloads = createFakeDownloads();
+    const { hold } = holdOver(downloads);
+    const { cdp, runtime } = await createHarness({
+      downloadHold: hold,
+      downloadsApi: downloads.api,
+    });
+    const dashboard = `${MAIN_ORIGIN}/dashboard`;
+    const url = `${MAIN_ORIGIN}/report.txt`;
+
+    cdp.setHandlers({
+      'Input.dispatchMouseEvent': params => {
+        if (params?.['type'] === 'mousePressed') {
+          cdp.emit('Network.requestWillBeSent', {
+            request: { method: 'GET', url },
+            requestId: 'click-attachment',
+            type: 'Document',
+          });
+          cdp.emit('Network.responseReceived', {
+            requestId: 'click-attachment',
+            response: {
+              headers: { 'Content-Disposition': 'attachment; filename="report.txt"' },
+              status: 200,
+              url,
+            },
+            type: 'Document',
+          });
+          // The download navigation aborts before its item exists: the response is the only sign the call has.
+          cdp.emit('Network.loadingFailed', {
+            errorText: 'net::ERR_ABORTED',
+            requestId: 'click-attachment',
+          });
+          setTimeout(() => {
+            hold.handle({ id: 84, referrer: dashboard, url }, () => {});
+          }, 100);
+        }
+
+        return {};
+      },
+    });
+
+    const outcome = await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { target: '#pay' },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_click',
+    });
+
+    expect(outcome).toMatchObject({
+      afterAction: true,
+      items: [{ class: 'sensitive', origin: MAIN_ORIGIN, reason: SENSITIVE_REASON.download }],
+      kind: 'needs_permission',
+    });
+    expect(downloads.cancelled).toStrictEqual([84]);
+  });
+
+  it('waits the full approved window for a delayed item instead of reporting the browser as blocking it', async () => {
+    const downloads = createFakeDownloads();
+    const { hold } = holdOver(downloads);
+    const { cdp, runtime } = await createHarness({
+      downloadHold: hold,
+      downloadsApi: downloads.api,
+    });
+    const dashboard = `${MAIN_ORIGIN}/dashboard`;
+    const url = `${MAIN_ORIGIN}/report.txt`;
+    let repeat = false;
+
+    cdp.setHandlers({
+      'Input.dispatchMouseEvent': params => {
+        if (params?.['type'] === 'mousePressed') {
+          if (repeat) {
+            setTimeout(() => {
+              hold.handle({ id: 86, referrer: dashboard, url }, () => {});
+            }, 100);
+          } else {
+            hold.handle({ id: 85, referrer: dashboard, url }, () => {});
+          }
+        }
+
+        return {};
+      },
+    });
+
+    const click = (sensitive: readonly string[] = []) =>
+      runtime.runTool({
+        agent: { authorized: [readGrant, actGrant], sensitive: [...sensitive] },
+        arguments: { target: '#pay' },
+        caller: agent(),
+        tabId: TAB_ID,
+        toolName: 'browser_click',
+      });
+
+    const refused = await click();
+
+    repeat = true;
+
+    const approved = await click([expectStepToken(refused)]);
+
+    expect(approved).toMatchObject({ kind: 'result' });
+    expect(downloads.cancelled).toStrictEqual([85]);
+    expect(hold.needOf('session-1')?.kind).toBe('spent');
+  });
+
+  it('waits for the renderer to finish the gesture before the guard reads what the click started', async () => {
+    const downloads = createFakeDownloads();
+    const { hold } = holdOver(downloads);
+    const { cdp, runtime } = await createHarness({
+      downloadHold: hold,
+      downloadsApi: downloads.api,
+    });
+    const dashboard = `${MAIN_ORIGIN}/dashboard`;
+    const url = `${MAIN_ORIGIN}/report.txt`;
+    let yielded = false;
+
+    cdp.setHandlers({
+      'Input.dispatchMouseEvent': () => ({}),
+      'Runtime.evaluate': params => {
+        if (
+          typeof params?.['expression'] === 'string' &&
+          params['expression'].includes('MessageChannel')
+        ) {
+          yielded = true;
+          // The renderer's click navigation was still in flight when the input command answered: by the time
+          // This round trip finishes, the attachment response exists and its item is on its way.
+          cdp.emit('Network.requestWillBeSent', {
+            request: { method: 'GET', url },
+            requestId: 'late-click-document',
+            type: 'Document',
+          });
+          cdp.emit('Network.responseReceived', {
+            requestId: 'late-click-document',
+            response: {
+              headers: { 'Content-Disposition': 'attachment; filename="report.txt"' },
+              status: 200,
+              url,
+            },
+            type: 'Document',
+          });
+          cdp.emit('Network.loadingFailed', {
+            errorText: 'net::ERR_ABORTED',
+            requestId: 'late-click-document',
+          });
+          setTimeout(() => {
+            hold.handle({ id: 87, referrer: dashboard, url }, () => {});
+          }, 100);
+        }
+
+        return { result: { value: 1 } };
+      },
+    });
+
+    const outcome = await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { target: '#pay' },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_click',
+    });
+
+    expect(yielded).toBe(true);
+    expect(outcome).toMatchObject({
+      afterAction: true,
+      items: [{ class: 'sensitive', origin: MAIN_ORIGIN, reason: SENSITIVE_REASON.download }],
+      kind: 'needs_permission',
+    });
+    expect(downloads.cancelled).toStrictEqual([87]);
   });
 });
 

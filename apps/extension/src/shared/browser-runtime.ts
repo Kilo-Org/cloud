@@ -420,6 +420,14 @@ const DOWNLOAD_ANNOUNCE_POLLS = 120;
 const DOWNLOAD_HOLD_SETTLE_MS = 2000;
 
 /**
+ * How long an act call waits for the renderer to finish handling its gesture
+ * before a guard reads what it started. A click's navigation and attachment
+ * response are created asynchronously in the page, so the network events that
+ * name the download can land after the input command itself has answered.
+ */
+const ACTION_RENDERER_SETTLE_MS = 250;
+
+/**
  * One download this call stopped: its file is gone, still being written, or
  * kept under a name. Every outcome names the file, because a report that
  * arrives after its call has answered can only tell the model what it is.
@@ -1895,6 +1903,37 @@ const after = (milliseconds: number): Promise<void> => {
   setTimeout(resolve, milliseconds);
 
   return promise;
+};
+
+/**
+ * Yields one renderer task after an act command, so a navigation or request the
+ * gesture started is recorded before a guard settles on what the call saw. Boxed
+ * by {@link ACTION_RENDERER_SETTLE_MS} so a dialog or a busy page cannot hold the
+ * call open; a page that navigated away needs no extra wait.
+ */
+const settleActionEffects = async (session: BrowserToolSession): Promise<void> => {
+  if (session.backend !== 'debugger' || session.pendingDialog() !== undefined) {
+    return;
+  }
+
+  const { promise: deadline, resolve } = Promise.withResolvers<void>();
+  const timer = setTimeout(resolve, ACTION_RENDERER_SETTLE_MS);
+
+  try {
+    await Promise.race([
+      session.send('Runtime.evaluate', {
+        awaitPromise: true,
+        expression:
+          'new Promise(resolve => { const channel = new MessageChannel(); channel.port1.onmessage = () => resolve(0); channel.port2.postMessage(0); })',
+        returnByValue: true,
+      }),
+      deadline,
+    ]);
+  } catch {
+    // A page that navigated or closed while the gesture ran has no task left to wait for.
+  } finally {
+    clearTimeout(timer);
+  }
 };
 
 const disposeBrowserToolSession = async (
@@ -5756,6 +5795,12 @@ export const createBrowserRuntime = ({
         const requestsBefore = new Set(
           runSession.networkRequests().map(request => request.requestId)
         );
+        // Whether this call received a response served as an attachment: a download is on its way even before
+        // The browser announces the item, and the navigation may already have completed or aborted as one.
+        const hasAttachmentResponse = (): boolean =>
+          runSession
+            .networkRequests()
+            .some(request => !requestsBefore.has(request.requestId) && isAttachment(request));
         // The step this call is: what a download it starts is reported against, and what the token then binds.
         // The moment the guard is armed, which its settle window is measured from and a navigate expectation covers.
         const guardArmedAt = Date.now();
@@ -5846,12 +5891,7 @@ export const createBrowserRuntime = ({
                   tab: guardTab,
                   tabIds: guardTabIds,
                   witness: {
-                    attachmentResponse: () =>
-                      runSession
-                        .networkRequests()
-                        .some(
-                          request => !requestsBefore.has(request.requestId) && isAttachment(request)
-                        ),
+                    attachmentResponse: hasAttachmentResponse,
                     pendingNavigation: () =>
                       runSession
                         .networkRequests()
@@ -6006,12 +6046,14 @@ export const createBrowserRuntime = ({
           }
 
           // A call with no sign of a download answers after the short grace; one that saw its tab announce a file
-          // (or a load the browser answered as one) waits the bounded item wait for the hold's decision.
+          // (or a load the browser answered as one) waits the bounded item wait for the hold's decision. An approved
+          // Call always waits its full settle bound for the one file the approval bought: the browser creates the
+          // Item after the command returns, so a short start grace would report a delayed file as blocked.
           return (
             (await downloadHold?.settle(settleSession, {
-              graceMs: DOWNLOAD_START_GRACE_MS,
+              graceMs: downloadApproved ? DOWNLOAD_HOLD_SETTLE_MS : DOWNLOAD_START_GRACE_MS,
               sign: (): DownloadSign => {
-                if (signedDownload() !== null || navigatedToFile) {
+                if (signedDownload() !== null || navigatedToFile || hasAttachmentResponse()) {
                   return 'download';
                 }
 
@@ -6137,6 +6179,13 @@ export const createBrowserRuntime = ({
             result.error.includes('ERR_ABORTED');
         } finally {
           // Every exit — a result, a take-over, a throw — disarms the guard, so no listener or interception outlives the call.
+          // The renderer finishes the gesture before any guard reads it: a link click creates its navigation after the
+          // Input command answered, and a loaded machine can deliver that request past the guard's start grace.
+          // A dialog answer resumes the page in its own handler and needs no extra evaluate that could re-enter it.
+          if (!taken && downloadTier !== 'none' && toolName !== 'browser_handle_dialog') {
+            await settleActionEffects(runSession);
+          }
+
           if (guardDownloads && !downloadApproved) {
             await setDownloadBehavior(runSession, 'default');
           }

@@ -64,6 +64,7 @@ import { computeBillingRouter } from '@/routers/compute-billing-router';
 import { customLlmDataConsentRouter } from '@/routers/custom-llm-data-consent-router';
 import { publicReportsRouter } from '@/routers/public-reports-router';
 import { marketplaceRouter } from '@/routers/marketplace-router';
+import { sessionSyncRouter } from '@/routers/session-sync-router';
 export const rootRouter = createTRPCRouter({
   awsCompute: personalAwsComputeRouter,
   test: testRouter,
@@ -131,6 +132,7 @@ export const rootRouter = createTRPCRouter({
   customLlmDataConsent: customLlmDataConsentRouter,
   publicReports: publicReportsRouter,
   marketplace: marketplaceRouter,
+  sessionSync: sessionSyncRouter,
 });
 // export type definition of API
 export type RootRouter = typeof rootRouter;

@@ -12,7 +12,7 @@ import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
 import { getPgDb } from '../db/pg.js';
 import { deleteSandboxV1Chat } from '../router/handlers/hosted-workspace-mutations.js';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
-import { diagnosticCause, logControlDiagnostic } from '../sandbox-control/diagnostics.js';
+import { logControlDiagnostic, sanitizeDiagnosticToken } from '../sandbox-control/diagnostics.js';
 import type { HonoContext } from '../hono-context.js';
 import type { Env } from '../types.js';
 import { requestContext } from '../request-context.js';
@@ -1065,7 +1065,7 @@ function handleFailure(routeId: V1RouteId, error: unknown): Response {
   logControlDiagnostic(
     'cloud_agent_sandbox_v1_failure',
     {
-      route: diagnosticCause(routeId),
+      route: sanitizeDiagnosticToken(routeId),
       reason: failure.code,
       status: failure.status,
       ...(error instanceof TRPCError ? { trpcCode: error.code } : {}),

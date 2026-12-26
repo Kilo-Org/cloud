@@ -1499,11 +1499,28 @@ describe('SandboxSessionV2 reports and callbacks', () => {
     const capturedLimited = await installCapturedQueues(limited.stub);
     await limited.stub.send(promptPayload('m1'));
     await waitFor(async () => expect(await messageStatus(limited.stub, 'm1')).toBe('running'));
-    await limited.stub.onOutcome({
-      sessionId: limited.sessionId,
-      status: 'failed',
-      reason: 'execution_limit',
-      lastMessageId: 'm1',
+    const committed = await runInDurableObject(limited.stub, async instance => {
+      const withFields = vi.spyOn(logger, 'withFields').mockReturnValue(logger);
+      const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
+      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      const error = vi.spyOn(logger, 'error').mockImplementation(() => {});
+      try {
+        await instance.onOutcome({
+          sessionId: limited.sessionId,
+          status: 'failed',
+          reason: 'execution_limit',
+          lastMessageId: 'm1',
+        });
+        await instance.alarm();
+        return withFields.mock.calls
+          .map(call => call[0] as Record<string, unknown>)
+          .filter(fields => fields.diagnosticEvent === 'session_message_committed');
+      } finally {
+        withFields.mockRestore();
+        info.mockRestore();
+        warn.mockRestore();
+        error.mockRestore();
+      }
     });
     await flush(limited.stub);
 
@@ -1512,5 +1529,12 @@ describe('SandboxSessionV2 reports and callbacks', () => {
     expect(capturedLimited.reports[0]?.run.status).toBe('interrupted');
     expect(capturedLimited.reports[0]?.run.failureStage).toBe('interruption');
     expect(capturedLimited.reports[0]?.run.failureCode).toBe('system_interrupt');
+    expect(committed).toContainEqual(
+      expect.objectContaining({
+        messageId: 'm1',
+        toState: 'failed',
+        cause: 'execution_limit',
+      })
+    );
   });
 });

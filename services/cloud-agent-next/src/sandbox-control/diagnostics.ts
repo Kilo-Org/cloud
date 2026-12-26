@@ -78,10 +78,12 @@ export function diagnosticEventType(value: string): string {
   return EVENT_TYPES.has(value) ? value : 'other';
 }
 
+export function sanitizeDiagnosticToken(value: string): string {
+  return value.replace(/[^a-zA-Z0-9_.:-]/g, '_').slice(0, CONTROL_DIAGNOSTIC_STRING_MAX_LENGTH);
+}
+
 export function diagnosticCause(value: string): string {
-  return CAUSES.has(value)
-    ? value.replaceAll(' ', '_')
-    : value.replace(/[^a-zA-Z0-9_.:-]/g, '_').slice(0, CONTROL_DIAGNOSTIC_STRING_MAX_LENGTH);
+  return CAUSES.has(value) ? value.replaceAll(' ', '_') : 'other';
 }
 
 const DELTA_PROGRESS_EVENTS = new Set(['socket_frame_received']);

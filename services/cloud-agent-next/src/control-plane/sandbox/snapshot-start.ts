@@ -6,8 +6,8 @@ import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { isContainersLaunchInterrupted } from '../../sandbox-containers/launch-interrupted.js';
 import { DEADLINE_MS } from '../../sandbox-control/deadlines.js';
 import {
-  diagnosticCause,
   logControlDiagnostic,
+  sanitizeDiagnosticToken,
   type ControlDiagnosticFields,
 } from '../../sandbox-control/diagnostics.js';
 import {
@@ -350,8 +350,8 @@ export async function launchWithSnapshotRetry(
       failure = {
         failureStage: timedOut ? 'launch_deadline' : 'provider_rejection',
         reason: timedOut ? 'launch_deadline' : 'provider_rejected',
-        errorName: error instanceof Error ? diagnosticCause(error.name) : 'unknown',
-        cause: error instanceof Error ? diagnosticCause(error.message) : 'unknown',
+        errorName: error instanceof Error ? sanitizeDiagnosticToken(error.name) : 'unknown',
+        cause: error instanceof Error ? sanitizeDiagnosticToken(error.message) : 'unknown',
       };
       result = { startSource: 'repository' };
     }

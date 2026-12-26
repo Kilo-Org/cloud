@@ -27,8 +27,8 @@ import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { stsBrokerProof, readCloudAgentNextSecret } from '../secrets.js';
 import {
-  diagnosticCause,
   logControlDiagnostic,
+  sanitizeDiagnosticToken,
   type ControlDiagnosticFields,
 } from '../sandbox-control/diagnostics.js';
 import type { Env } from '../types.js';
@@ -196,7 +196,7 @@ function logPatLookupFailure(
 
 function diagnosticErrorName(error: unknown): string {
   if (!(error instanceof Error)) return 'unknown';
-  return error.name === '' ? 'unknown' : diagnosticCause(error.name);
+  return error.name === '' ? 'unknown' : sanitizeDiagnosticToken(error.name);
 }
 
 function errorNamed(error: unknown, name: string): boolean {
@@ -267,9 +267,13 @@ async function lookupPatAtUts(
           logPatLookupFailure('sts_token_unavailable', {
             stsReason: caller.reason,
             deniedReason:
-              caller.deniedReason === undefined ? undefined : diagnosticCause(caller.deniedReason),
+              caller.deniedReason === undefined
+                ? undefined
+                : sanitizeDiagnosticToken(caller.deniedReason),
             errorName:
-              caller.errorName === undefined ? undefined : diagnosticCause(caller.errorName),
+              caller.errorName === undefined
+                ? undefined
+                : sanitizeDiagnosticToken(caller.errorName),
             retryAfterSeconds: caller.retryAfterSeconds,
             aborted: false,
           });
@@ -890,7 +894,7 @@ export async function authenticateV1(
   };
   if (factory !== undefined) {
     logControlDiagnostic('cloud_agent_sandbox_v1_workflow_admitted', {
-      route: diagnosticCause(routeId),
+      route: sanitizeDiagnosticToken(routeId),
       actor: 'factory',
     });
     return {

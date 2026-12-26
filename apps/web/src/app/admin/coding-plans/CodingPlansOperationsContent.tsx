@@ -42,6 +42,8 @@ import { SubscriptionStatusBadge } from '@/components/subscriptions/Subscription
 import {
   canSubmitExtensionDays,
   canSubmitReduceCount,
+  formatCurrencyValue,
+  formatIntegerValue,
   getCancelSubscriptionDialogCopy,
   getCodingPlanInsights,
   getCodingPlanProviderDisplayName,
@@ -1108,19 +1110,6 @@ function getInventoryCountRows(items: InventoryCountItem[]): InventoryCountRow[]
     (left, right) =>
       left.providerId.localeCompare(right.providerId) || left.planId.localeCompare(right.planId)
   );
-}
-
-function formatCurrencyValue(value: number): string {
-  return value.toLocaleString('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: Number.isInteger(value) ? 0 : 2,
-    maximumFractionDigits: 2,
-  });
-}
-
-function formatIntegerValue(value: number): string {
-  return value.toLocaleString('en-US');
 }
 
 function formatInsightsRangeLabel(rangeDays: InsightsRangeDays): string {

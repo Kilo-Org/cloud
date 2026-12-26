@@ -7,6 +7,10 @@ import type {
 import React from 'react';
 import { ChevronRight } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
+import {
+  formatPercent,
+  formatUsd as formatDisplayUsd,
+} from '@/components/auto-routing/benchmark-display';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import {
@@ -25,16 +29,11 @@ import {
  */
 
 export function formatAccuracy(n: number): string {
-  return `${(n * 100).toFixed(1)}%`;
+  return formatPercent(n);
 }
 
 export function formatUsd(n: number | null): string {
-  if (n === null) return '—';
-  // 6 dp, remove trailing zeros, but keep at least $0.000001 precision
-  const fixed = n.toFixed(6);
-  // Trim trailing zeros after decimal, but leave at least one digit after dot
-  const trimmed = fixed.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '.0');
-  return `$${trimmed}`;
+  return n === null ? '—' : formatDisplayUsd(n);
 }
 
 export function costPerAccuracy(candidate: Pick<RankedCandidate, 'accuracy' | 'avgCostUsd'>) {

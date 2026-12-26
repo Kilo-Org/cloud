@@ -1,6 +1,7 @@
 'use client';
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { formatCodeReviewSeconds } from './code-review-format';
 
 type StatsData = {
   totalReviews: number;
@@ -19,13 +20,6 @@ type StatsData = {
 };
 
 export function CodeReviewStats({ data }: { data: StatsData }) {
-  const formatDuration = (seconds: number) => {
-    if (seconds === 0) return '-';
-    if (seconds < 60) return `${Math.round(seconds)}s`;
-    if (seconds < 3600) return `${Math.round(seconds / 60)}m`;
-    return `${(seconds / 3600).toFixed(1)}h`;
-  };
-
   const unitLabel = data.retryAccountingMode === 'all_attempts' ? 'attempts' : 'reviews';
   const completedDescription = `${data.completedCount.toLocaleString()} completed ${unitLabel}`;
 
@@ -96,7 +90,12 @@ export function CodeReviewStats({ data }: { data: StatsData }) {
           <CardDescription>Completed {unitLabel}, excludes queue wait</CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="text-3xl font-bold">{formatDuration(data.avgDurationSeconds)}</div>
+          <div className="text-3xl font-bold">
+            {formatCodeReviewSeconds(data.avgDurationSeconds, {
+              dashForZero: true,
+              includeSecondsInMinutes: false,
+            })}
+          </div>
         </CardContent>
       </Card>
 

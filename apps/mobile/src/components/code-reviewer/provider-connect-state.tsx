@@ -1,10 +1,10 @@
 import { GitBranch, GitMerge } from '@/components/ui/icons';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { toast } from 'sonner-native';
 
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { GitHubIcon } from '@/components/icons/github-icon';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
 import { PERSONAL_SCOPE } from '@/lib/hooks/use-code-reviewer';
 import {
@@ -105,13 +105,13 @@ export function ProviderConnectState<T>({
       reportLateLaunchFailure(wait, {
         signal: controller.signal,
         onFailure: () => {
-          toast.error(t(errorMessage));
+          announcingToast.error(t(errorMessage));
         },
       });
       await onConnected();
     } catch {
       if (!isAborted()) {
-        toast.error(t(errorMessage));
+        announcingToast.error(t(errorMessage));
       }
     } finally {
       if (!isAborted()) {

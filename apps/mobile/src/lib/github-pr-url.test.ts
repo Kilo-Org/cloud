@@ -106,12 +106,47 @@ describe('parseGitHubPrUrl', () => {
     expect(parseGitHubPrUrl('https://github.com/owner/../pull/5')).toBeNull();
   });
 
-  it('parses owners and repos with dots, dashes and underscores', () => {
-    expect(parseGitHubPrUrl('https://github.com/my.repo/a-b_c/pull/1')).toEqual({
-      owner: 'my.repo',
-      repo: 'a-b_c',
+  it('parses owner hyphens and repo dots, dashes and underscores', () => {
+    expect(parseGitHubPrUrl('https://github.com/my-org/a-b_c.d/pull/1')).toEqual({
+      owner: 'my-org',
+      repo: 'a-b_c.d',
       number: 1,
     });
+  });
+
+  it('rejects owner names containing dots or underscores', () => {
+    expect(parseGitHubPrUrl('https://github.com/my.repo/a-b_c/pull/1')).toBeNull();
+    expect(parseGitHubPrUrl('https://github.com/my_org/a-b_c/pull/1')).toBeNull();
+  });
+
+  it('parses SSH PR URLs', () => {
+    expect(parseGitHubPrUrl('git@github.com:octocat/hello-world/pull/42')).toEqual({
+      owner: 'octocat',
+      repo: 'hello-world',
+      number: 42,
+    });
+    expect(parseGitHubPrUrl('ssh://git@github.com/octocat/hello-world/pull/42')).toEqual({
+      owner: 'octocat',
+      repo: 'hello-world',
+      number: 42,
+    });
+    expect(parseGitHubPrUrl('ssh://git@github.com:22/octocat/hello-world/pull/42/files')).toEqual({
+      owner: 'octocat',
+      repo: 'hello-world',
+      number: 42,
+    });
+  });
+
+  it('rejects dot segments in SSH PR URLs', () => {
+    expect(parseGitHubPrUrl('git@github.com:owner/../pull/5')).toBeNull();
+    expect(parseGitHubPrUrl('git@github.com:owner/./pull/5')).toBeNull();
+  });
+
+  it('rejects non-decimal PR numbers', () => {
+    expect(parseGitHubPrUrl('https://github.com/octocat/hello-world/pull/42e1')).toBeNull();
+    expect(parseGitHubPrUrl('https://github.com/octocat/hello-world/pull/0x10')).toBeNull();
+    expect(parseGitHubPrUrl('https://github.com/octocat/hello-world/pull/+42')).toBeNull();
+    expect(parseGitHubPrUrl('https://github.com/octocat/hello-world/pull/0')).toBeNull();
   });
 
   it('parses a PR URL with a trailing sentence period', () => {

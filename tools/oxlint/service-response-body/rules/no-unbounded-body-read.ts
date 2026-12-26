@@ -190,6 +190,12 @@ function functionNodeForParameter(variable: Variable): ESTree.Node | null {
   return null;
 }
 
+function parameterIdentifier(parameter: ESTree.ParamPattern | undefined): ESTree.Identifier | null {
+  if (parameter === undefined) return null;
+  const target = parameter.type === 'AssignmentPattern' ? parameter.left : parameter;
+  return target.type === 'Identifier' ? target : null;
+}
+
 function thenCallbackParameterIsFetchResponse(
   sourceCode: SourceCode,
   variable: Variable,
@@ -198,9 +204,8 @@ function thenCallbackParameterIsFetchResponse(
   const fn = functionNodeForParameter(variable);
   if (fn === null) return false;
   if (fn.type !== 'ArrowFunctionExpression' && fn.type !== 'FunctionExpression') return false;
-  const parameter = fn.params[0];
-  if (parameter === undefined || parameter.type !== 'Identifier') return false;
-  if (!variable.identifiers.includes(parameter)) return false;
+  const boundParameter = parameterIdentifier(fn.params[0]);
+  if (boundParameter === null || !variable.identifiers.includes(boundParameter)) return false;
   let current: ESTree.Node = fn;
   for (;;) {
     const parent = current.parent;
@@ -225,11 +230,10 @@ function callbackReturnsFetchResponse(
   if (callback.type === 'SpreadElement') return false;
   const fn = unwrap(callback);
   if (fn.type !== 'ArrowFunctionExpression' && fn.type !== 'FunctionExpression') return false;
-  const parameter = fn.params[0];
-  if (parameter === undefined || parameter.type !== 'Identifier') return false;
+  const parameterName = parameterIdentifier(fn.params[0])?.name ?? null;
   const isResponseExpression = (expression: ESTree.Expression): boolean => {
     const target = unwrap(expression);
-    if (target.type === 'Identifier' && target.name === parameter.name) {
+    if (parameterName !== null && target.type === 'Identifier' && target.name === parameterName) {
       return parameterIsResponse;
     }
     return isFetchResponse(sourceCode, expression, seen);
@@ -253,6 +257,20 @@ function callbackReturnsFetchResponse(
   };
   visit(fn.body);
   return returnCount > 0 && allReturnResponses;
+}
+
+function isNullishArgument(
+  sourceCode: SourceCode,
+  argument: ESTree.Expression | ESTree.SpreadElement | undefined
+): boolean {
+  if (argument === undefined) return true;
+  if (argument.type === 'SpreadElement') return false;
+  const target = unwrap(argument);
+  if (target.type === 'Literal') return target.value === null;
+  if (target.type === 'Identifier' && target.name === 'undefined') {
+    return isGlobalIdentifier(sourceCode, target, 'undefined');
+  }
+  return target.type === 'UnaryExpression' && target.operator === 'void';
 }
 
 function isFetchResponse(
@@ -279,7 +297,7 @@ function isFetchResponse(
       const callee = unwrap(target.callee);
       if (callee.type !== 'MemberExpression') return false;
       const method = memberPropertyName(callee);
-      if (method === 'clone' || method === 'finally') {
+      if (method === 'clone' || method === 'finally' || method === 'catch') {
         return isFetchResponse(sourceCode, callee.object as ESTree.Expression, seen);
       }
       if (method === 'then') {
@@ -289,6 +307,7 @@ function isFetchResponse(
           seen
         );
         const callback = target.arguments[0];
+        if (isNullishArgument(sourceCode, callback)) return objectIsResponse;
         return (
           callback !== undefined &&
           callbackReturnsFetchResponse(sourceCode, callback, seen, objectIsResponse)

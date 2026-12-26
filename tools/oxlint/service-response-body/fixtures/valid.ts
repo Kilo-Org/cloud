@@ -57,6 +57,12 @@ async function thenPassThroughOfNonFetchPromise(): Promise<unknown> {
   return value.json();
 }
 
+async function thenNullAndCatchOfNonFetchPromise(): Promise<unknown> {
+  const first = await Promise.resolve({ json: () => ({ local: true }) }).then(null, () => null);
+  const second = await Promise.resolve({ json: () => ({ local: true }) }).catch(() => null);
+  return { first: first?.json(), second: second?.json() };
+}
+
 export {
   boundedReads,
   cancellationAndStreams,
@@ -65,5 +71,6 @@ export {
   providedResponse,
   staticResponse,
   thenCallbackOfNonFetchPromise,
+  thenNullAndCatchOfNonFetchPromise,
   thenPassThroughOfNonFetchPromise,
 };

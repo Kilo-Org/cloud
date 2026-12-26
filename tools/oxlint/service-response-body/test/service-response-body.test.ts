@@ -67,7 +67,7 @@ test('reports every unbounded body read on a fetch response', async () => {
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 17);
+  assert.equal(expected.length, 22);
   assert.equal(exitCode, 1);
 });
 

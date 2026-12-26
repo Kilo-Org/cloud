@@ -50,3 +50,33 @@ export async function computedAndThen(url: string): Promise<unknown> {
   await response['arrayBuffer'](); // reported
   return fetch(url).then(result => result.json()); // reported
 }
+
+declare function logFailure(error: unknown): Response;
+
+export async function catchPassThrough(url: string): Promise<unknown> {
+  const response = await fetch(url).catch(() => null);
+  if (response) {
+    await response.json(); // reported
+  }
+  return fetch(url)
+    .catch(logFailure)
+    .then(result => result.json()); // reported
+}
+
+export async function thenNullPassThrough(url: string): Promise<unknown> {
+  const response = await fetch(url).then(null, () => null);
+  if (response) return response.json(); // reported
+  return null;
+}
+
+export async function parameterlessThenCallback(a: string, b: string): Promise<unknown> {
+  return fetch(a)
+    .then(() => fetch(b))
+    .then(result => result.json()); // reported
+}
+
+declare const fallbackResponse: Response;
+
+export async function defaultValuedThenParameter(url: string): Promise<unknown> {
+  return fetch(url).then((response = fallbackResponse) => response.json()); // reported
+}

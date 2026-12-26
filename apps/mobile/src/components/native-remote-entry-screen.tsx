@@ -85,7 +85,7 @@ function fixtureParam(value: string | undefined): NativeRemoteFixtureName | unde
 }
 
 export function NativeRemoteEntryScreen() {
-  const { token, utsUserId, authEpoch, isSigningOut } = useAuth();
+  const { hasSession, authEpoch, isSigningOut } = useAuth();
   const { organizationId, isLoaded } = useOrganization();
   // The link handler (`+native-intent.tsx`) is the documented fixture entry
   // point, but its selection is process-global and only sets what links name;
@@ -98,7 +98,6 @@ export function NativeRemoteEntryScreen() {
   if (fixture) {
     return <FixtureNativeRemote fixture={fixture} />;
   }
-  const hasSession = token != null || utsUserId != null;
   if (!SESSION_SYNC_URL || !hasSession || isSigningOut) {
     return <Redirect href="/" />;
   }

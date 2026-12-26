@@ -19,7 +19,10 @@ const keys = vi.hoisted(() => ({
   providers: ['user', 'getAuthProviders'],
   organizations: ['organizations', 'list'],
 }));
-const authState = vi.hoisted(() => ({ token: 'token-1' as string | null }));
+const authState = vi.hoisted(() => ({
+  token: 'token-1' as string | null,
+  hasSession: true,
+}));
 const idleState = vi.hoisted(() => ({
   storedCallback: undefined as (() => void) | undefined,
   cancel: vi.fn(),
@@ -122,7 +125,11 @@ vi.mock('@/lib/trpc', () => ({
 }));
 
 vi.mock('@/lib/auth/auth-context', () => ({
-  useAuth: () => ({ signOut: signOutFn, token: authState.token }),
+  useAuth: () => ({
+    signOut: signOutFn,
+    token: authState.token,
+    hasSession: authState.hasSession,
+  }),
 }));
 
 vi.mock('@/lib/config', () => ({ SESSION_SYNC_URL: 'http://localhost:8817' }));

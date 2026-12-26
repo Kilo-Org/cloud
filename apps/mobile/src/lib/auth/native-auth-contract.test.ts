@@ -29,6 +29,10 @@ describe('parseEmailCodeResponse', () => {
   it('rejects invalid challengeId format', () => {
     expect(parseEmailCodeResponse({ success: true, challengeId: 'not-a-uuid' })).toBeNull();
   });
+
+  it.each([undefined, null, {}, { success: 'true' }])('rejects malformed response %j', value => {
+    expect(parseEmailCodeResponse(value)).toBeNull();
+  });
 });
 
 describe('parseAuthError', () => {

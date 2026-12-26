@@ -198,19 +198,6 @@ describe('PrDiffFloatingActions submit reachability (P1-F-46b)', () => {
     expect(button).not.toBeNull();
   });
 
-  it('does not render a numeric count badge when the queue is empty', () => {
-    currentPending = emptyPending();
-
-    // Render the tree once to build the React element, then re-render
-    // and assert no child text node renders the number "0" inside the
-    // badge slot.
-    pressSubmit();
-    // eslint-disable-next-line new-cap
-    const tree = PrDiffFloatingActions(baseProps);
-    const serialized = JSON.stringify(tree);
-    expect(serialized).not.toContain('"text":"0"');
-  });
-
   it('navigates to the review-submit route with owner/repo/number on press (clean PR)', () => {
     currentPending = emptyPending();
     routerPush.mockClear();

@@ -9,6 +9,7 @@ import { FIELD_TRIGGER_BODY_CLASS, FIELD_TRIGGER_FRAME_CLASS } from '@/lib/a11y/
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { REPO_PLATFORM_LABEL_KEYS, type RepoPlatform } from '@/lib/picker-bridge';
+import { isProviderPrPlatform } from '@/lib/pr-review/provider-pr-ref';
 import { repoPickerSlot, UNFENCED_ROUTE_KEY } from '@/lib/route-registry';
 import { cn } from '@/lib/utils';
 
@@ -29,10 +30,6 @@ type RepoSelectorProps = {
   onChange: (repo: string) => void;
   disabled?: boolean;
 };
-
-function isRepoPlatform(platform: string): platform is RepoPlatform {
-  return platform === 'github' || platform === 'gitlab' || platform === 'bitbucket';
-}
 
 export function RepoSelector({
   value,
@@ -56,7 +53,7 @@ export function RepoSelector({
   const colonIndex = value.indexOf(':');
   const rawPlatform = colonIndex !== -1 ? value.slice(0, colonIndex) : '';
   const selectedPlatform: RepoPlatform | undefined =
-    colonIndex !== -1 && isRepoPlatform(rawPlatform)
+    colonIndex !== -1 && isProviderPrPlatform(rawPlatform)
       ? rawPlatform
       : repositories.find(repo => repo.fullName === value)?.platform;
   const displayValue = colonIndex !== -1 ? value.slice(colonIndex + 1) : value;

@@ -70,6 +70,24 @@ vi.mock('./connection', () => ({ forgetSession: vi.fn() }));
 vi.mock('./live', () => ({
   live: state.live,
   clearTimer: vi.fn(),
+  createLiveSession: (
+    init: Partial<LiveSession> & Pick<LiveSession, 'id' | 'authEpoch' | 'host'>
+  ) => ({
+    nativeSessionId: null,
+    attempt: 0,
+    reconnecting: false,
+    timer: null,
+    hostKey: null,
+    prompts: null,
+    passwords: new Map(),
+    authHostId: null,
+    jumpSessionIds: [],
+    passphrase: null,
+    connecting: false,
+    attemptAbort: null,
+    connectAttemptId: null,
+    ...init,
+  }),
   stillOpen: state.stillOpen,
   canProceedWithSessionWork: state.canProceedWithSessionWork,
   openingNativeSessionIds: state.openingNativeSessionIds,
@@ -306,6 +324,65 @@ describe('account boundary guards in SSH session manager', () => {
     expect(state.answerPrompts).not.toHaveBeenCalledWith('decision-prompts', ['1234']);
     expect(entry.prompts).toBeNull();
     expect(sessionById('session')?.phase).toEqual({ kind: 'connected' });
+  });
+
+  it('republishes the connecting fallback when a sign-out host-key decision clears the sheet', async () => {
+    const entry = sessionEntry();
+    entry.connectAttemptId = 'attempt-1';
+    const pending = {
+      requestId: 'stale-hk',
+      connectAttemptId: 'attempt-1',
+      hostPattern: 'fixture',
+      algorithm: 'ssh-ed25519',
+      publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5',
+      fingerprintSha256: 'SHA256:test',
+      knownAlgorithm: null,
+      knownFingerprintSha256: null,
+    };
+    entry.hostKey = pending;
+    writeSession({
+      id: 'session',
+      startedAt: 1,
+      phase: { kind: 'awaiting-host-key', hostKey: pending },
+      shellId: 'shell',
+      pendingCommand: null,
+    });
+    setSignOutActive(true);
+    state.signOutActive = true;
+
+    decideHostKey('session', 'save');
+
+    expect(sessionById('session')?.phase).toEqual({ kind: 'connecting', attempt: 1 });
+    await vi.waitFor(() => {
+      expect(state.answerHostKey).toHaveBeenCalledWith('stale-hk', false);
+    });
+  });
+
+  it('republishes the connecting fallback when a sign-out prompt answer clears the sheet', async () => {
+    const entry = sessionEntry();
+    const pending = {
+      requestId: 'stale-prompts',
+      name: '',
+      instructions: '',
+      prompts: [{ text: 'Token:', echo: false }],
+    };
+    entry.prompts = pending;
+    writeSession({
+      id: 'session',
+      startedAt: 1,
+      phase: { kind: 'awaiting-prompts', prompts: pending },
+      shellId: 'shell',
+      pendingCommand: null,
+    });
+    setSignOutActive(true);
+    state.signOutActive = true;
+
+    submitPrompts('session', ['1234']);
+
+    expect(sessionById('session')?.phase).toEqual({ kind: 'connecting', attempt: 1 });
+    await vi.waitFor(() => {
+      expect(state.answerPrompts).toHaveBeenCalledWith('stale-prompts', null);
+    });
   });
 
   it('does not resume reconnecting sessions during sign-out or after epoch change', () => {

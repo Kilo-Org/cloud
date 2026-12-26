@@ -104,8 +104,8 @@ export function useConsentCardState(mode: ConsentMode) {
   const stackSafeRouter = useStackSafeReplace();
   const { t } = useTranslation();
   const { confirm, dialog } = useConfirmDialog();
-  const { signOut, token, utsUserId } = useAuth();
-  const { userId } = useCurrentUserId({ enabled: token != null || utsUserId != null });
+  const { signOut, hasSession } = useAuth();
+  const { userId } = useCurrentUserId({ enabled: hasSession });
   const scope: ConsentScope = { mode, userId };
   const [state, setState] = useState<ConsentCardState>(() => createState(scope));
   // A new account or mode drops the previous scope's readiness, choice and

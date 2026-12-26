@@ -369,6 +369,87 @@ describe('readCloudAgentWidgetApprovalKeys', () => {
     });
   });
 
+  it('does not dispatch a later chunk after the shared deadline when its timer has not fired', async () => {
+    const firstChunk = Array.from({ length: WIDGET_APPROVAL_KEY_BATCH_LIMIT }, (_, index) => ({
+      kiloSessionId: sessions[0]!.kiloSessionId,
+      cloudAgentSessionId: `workspace_00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+    }));
+    const secondChunk = [
+      {
+        kiloSessionId: sessions[1]!.kiloSessionId,
+        cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000003',
+      },
+    ];
+    let now = 1_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const firstBody = new TextEncoder().encode(
+      JSON.stringify({
+        approvals: firstChunk.map(() => ({ approvalKey: key, command: 'first' })),
+      })
+    );
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          now += 2_000;
+          controller.enqueue(firstBody);
+          controller.close();
+        },
+      },
+      // Pull only once the body is read, not eagerly when the response is built.
+      { highWaterMark: 0 }
+    );
+    const fetchMock = jest
+      .fn<Promise<Response>, [RequestInfo | URL, RequestInit?]>()
+      .mockResolvedValue(new Response(stream));
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    try {
+      const error = await readCloudAgentWidgetApprovalKeys({
+        ...input,
+        sessions: [...firstChunk, ...secondChunk],
+      }).catch((cause: unknown) => cause);
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(error).toBeInstanceOf(ServiceFetchTimeoutError);
+      expect((error as ServiceFetchTimeoutError).budgetMs).toBeGreaterThanOrEqual(0);
+      expect((error as ServiceFetchTimeoutError).totalBudgetMs).toBe(1_500);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('cancels the body and reports a zero budget when headers arrive after the deadline', async () => {
+    let now = 1_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const cancel = jest.fn(async () => undefined);
+    const stream = new ReadableStream<Uint8Array>({
+      pull() {
+        // The response headers arrived but its body is never read.
+      },
+      cancel,
+    });
+    const fetchMock = jest.fn<Promise<Response>, [RequestInfo | URL, RequestInit?]>(async () => {
+      now += 2_000;
+      return new Response(stream);
+    });
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    try {
+      const error = await readCloudAgentWidgetApprovalKeys({
+        ...input,
+        sessions: sessions.slice(0, 1),
+      }).catch((cause: unknown) => cause);
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(error).toBeInstanceOf(ServiceFetchTimeoutError);
+      expect((error as ServiceFetchTimeoutError).budgetMs).toBe(0);
+      expect((error as ServiceFetchTimeoutError).totalBudgetMs).toBe(1_500);
+      expect(cancel).toHaveBeenCalledTimes(1);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
   it('rejects an approval key that is not a lowercase SHA-256 binding', async () => {
     respond(
       new Response(

@@ -1,4 +1,5 @@
 import { deriveApprovalKey } from '@kilocode/app-shared/approval-key';
+import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import type { AccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
 import * as z from 'zod';
 import {
@@ -11,6 +12,7 @@ import { requireCurrentSessionAccess, resolveCurrentSessionsAccess } from './ses
 import { isControlSession } from './session-identity.js';
 import { getSandboxSessionStub } from './sandbox-session/session-stub.js';
 import { logger } from './logger.js';
+import { canonicalOrganizationId } from './shared/organization-id.js';
 import type { Env } from './types.js';
 
 /**
@@ -36,6 +38,15 @@ export type WidgetApprovalKeyRequest = z.infer<typeof widgetApprovalKeyRequestSc
 
 /** The most sessions one batched approval-key request may name. */
 export const WIDGET_APPROVAL_KEY_BATCH_LIMIT = 100;
+
+/** Authorized Session DO reads per wave in the batched read. */
+export const WIDGET_APPROVAL_KEY_BATCH_CONCURRENCY = 8;
+
+/**
+ * The whole batched Session DO fan-out stays under the web caller's widget
+ * budget, so one hung Session DO cannot hold the response open.
+ */
+export const WIDGET_APPROVAL_KEY_BATCH_BUDGET_MS = 750;
 
 const widgetApprovalKeyTargetSchema = z
   .object({
@@ -96,18 +107,28 @@ function oldestPermission(permissions: readonly unknown[]): {
  * Read the oldest pending permission from one control-plane Session DO. The DO
  * keeps its pending set in memory/storage, so no sandbox is woken. A legacy
  * `agent_*` session keeps its pending set only in its live wrapper and never
- * reaches this read.
+ * reaches this read. A `deadlineAt` bounds the DO call and its runtime retry.
  */
 async function readSessionPendingApproval(
   env: Pick<Env, 'HYPERDRIVE' | 'SANDBOX_SESSION'>,
   userId: string,
   kiloSessionId: string,
-  cloudAgentSessionId: string
+  cloudAgentSessionId: string,
+  deadlineAt?: number
 ): Promise<WidgetApproval> {
+  const readPending = async () => {
+    const stub = getSandboxSessionStub(
+      env,
+      userId,
+      cloudAgentSessionId,
+      deadlineAt === undefined ? undefined : { retry: stubRetryForDeadline(deadlineAt) }
+    );
+    return await Promise.resolve(stub.getPendingInteractions());
+  };
   const pending = pendingPermissionsSchema.parse(
-    await Promise.resolve(
-      getSandboxSessionStub(env, userId, cloudAgentSessionId).getPendingInteractions()
-    )
+    deadlineAt === undefined
+      ? await readPending()
+      : await withCallScope({ deadlineAt }, readPending)
   );
   const permission = oldestPermission(pending.permissions);
   if (permission === null) return noApproval();
@@ -158,14 +179,18 @@ export async function readWidgetApprovalKey(
  * live membership, and exact Kilo/cloud session pairing; inaccessible, paired
  * to another Kilo session, or non-control targets yield null fields without
  * touching a Session DO. Authorized reads are deduplicated by cloud session id
- * and run in parallel. A Session DO failure drops only that session's identity
- * (logged by error name only); a transient access-lookup failure propagates so
- * the caller can answer 503 instead of mistaking it for no pending request.
+ * and run in bounded waves under one batch deadline. A Session DO failure or
+ * hang drops only that session's identity (logged by error name only); a
+ * transient access-lookup failure propagates so the caller can answer 503
+ * instead of mistaking it for no pending request.
  */
 export async function readWidgetApprovalKeys(
   env: Pick<Env, 'HYPERDRIVE' | 'SANDBOX_SESSION'>,
   request: WidgetApprovalKeysRequest
 ): Promise<WidgetApproval[]> {
+  const deadlineAt = Date.now() + WIDGET_APPROVAL_KEY_BATCH_BUDGET_MS;
+  const expectedOrganizationId =
+    request.organizationId === null ? null : canonicalOrganizationId(request.organizationId);
   const controlSessions = request.sessions.filter(entry =>
     isControlSession(entry.cloudAgentSessionId)
   );
@@ -178,31 +203,48 @@ export async function readWidgetApprovalKeys(
           cloudAgentSessionIds: [
             ...new Set(controlSessions.map(entry => entry.cloudAgentSessionId)),
           ],
-          expectedOrganizationId: request.organizationId,
+          expectedOrganizationId,
         });
 
-  const pendingByCloudSession = new Map<string, Promise<WidgetApproval>>();
-  const resolutions: Promise<WidgetApproval>[] = request.sessions.map(entry => {
-    if (!isControlSession(entry.cloudAgentSessionId)) return Promise.resolve(noApproval());
+  const targets = new Map<string, { kiloSessionId: string; cloudAgentSessionId: string }>();
+  for (const entry of controlSessions) {
     const access = accessible.get(entry.cloudAgentSessionId);
-    if (access === undefined || access.kiloSessionId !== entry.kiloSessionId) {
-      return Promise.resolve(noApproval());
-    }
-    let pending = pendingByCloudSession.get(entry.cloudAgentSessionId);
-    if (pending === undefined) {
-      pending = readSessionPendingApproval(
-        env,
-        request.userId,
-        entry.kiloSessionId,
-        entry.cloudAgentSessionId
-      ).catch(error => {
-        logSessionApprovalReadFailure(error);
-        return noApproval();
+    if (access === undefined || access.kiloSessionId !== entry.kiloSessionId) continue;
+    if (!targets.has(entry.cloudAgentSessionId)) {
+      targets.set(entry.cloudAgentSessionId, {
+        kiloSessionId: entry.kiloSessionId,
+        cloudAgentSessionId: entry.cloudAgentSessionId,
       });
-      pendingByCloudSession.set(entry.cloudAgentSessionId, pending);
     }
-    return pending;
-  });
+  }
 
-  return await Promise.all(resolutions);
+  const pendingByCloudSession = new Map<string, WidgetApproval>();
+  const targetList = [...targets.values()];
+  for (let index = 0; index < targetList.length; index += WIDGET_APPROVAL_KEY_BATCH_CONCURRENCY) {
+    if (Date.now() >= deadlineAt) break;
+    const wave = targetList.slice(index, index + WIDGET_APPROVAL_KEY_BATCH_CONCURRENCY);
+    await Promise.all(
+      wave.map(async target => {
+        try {
+          const approval = await readSessionPendingApproval(
+            env,
+            request.userId,
+            target.kiloSessionId,
+            target.cloudAgentSessionId,
+            deadlineAt
+          );
+          pendingByCloudSession.set(target.cloudAgentSessionId, approval);
+        } catch (error) {
+          logSessionApprovalReadFailure(error);
+        }
+      })
+    );
+  }
+
+  return request.sessions.map(entry => {
+    if (!isControlSession(entry.cloudAgentSessionId)) return noApproval();
+    const access = accessible.get(entry.cloudAgentSessionId);
+    if (access === undefined || access.kiloSessionId !== entry.kiloSessionId) return noApproval();
+    return pendingByCloudSession.get(entry.cloudAgentSessionId) ?? noApproval();
+  });
 }

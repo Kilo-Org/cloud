@@ -10,7 +10,12 @@ import {
   STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ,
 } from '@kilocode/sts-contracts';
 import { cloudAgentInternalAuth } from './sender-auth';
-import { fetchWithinBudget, readJsonWithinBudget, untilAborted } from '@/lib/bounded-service-fetch';
+import {
+  ServiceFetchTimeoutError,
+  fetchWithinBudget,
+  readJsonWithinBudget,
+  untilAborted,
+} from '@/lib/bounded-service-fetch';
 import { approvalKeySchema } from '@kilocode/app-shared/approval-key';
 import * as z from 'zod';
 
@@ -47,6 +52,25 @@ export async function closeCloudAgentOrgStreams(
 // widget route's ten-second deadline: a slow identity read drops only the key.
 // The fetch and the body read share this budget.
 const WIDGET_APPROVAL_KEY_BUDGET_MS = 1_500;
+
+function throwIfWidgetBudgetExhausted(deadline: AbortSignal, readDeadlineAt: number): void {
+  deadline.throwIfAborted();
+  if (readDeadlineAt - Date.now() <= 0) {
+    throw new ServiceFetchTimeoutError(0, WIDGET_APPROVAL_KEY_BUDGET_MS, 'fetch_headers');
+  }
+}
+
+async function remainingWidgetBodyBudget(
+  response: Response,
+  deadline: AbortSignal,
+  readDeadlineAt: number
+): Promise<number> {
+  const remainingBudgetMs = readDeadlineAt - Date.now();
+  if (!deadline.aborted && remainingBudgetMs > 0) return remainingBudgetMs;
+  await response.body?.cancel().catch(() => undefined);
+  deadline.throwIfAborted();
+  throw new ServiceFetchTimeoutError(0, WIDGET_APPROVAL_KEY_BUDGET_MS, 'response_body');
+}
 
 /** The most sessions one batched approval-key request may name. */
 export const WIDGET_APPROVAL_KEY_BATCH_LIMIT = 100;
@@ -95,7 +119,7 @@ export async function readCloudAgentWidgetApprovalKey(
     cloudAgentInternalAuth(apiUrl, STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ, true),
     deadline
   );
-  deadline.throwIfAborted();
+  throwIfWidgetBudgetExhausted(deadline, readDeadlineAt);
   const response = await fetchWithinBudget(`${apiUrl}/internal/widgets/approval-key`, {
     method: 'POST',
     ...auth,
@@ -110,7 +134,7 @@ export async function readCloudAgentWidgetApprovalKey(
   const parsed = widgetApprovalKeyResponseSchema.parse(
     await readJsonWithinBudget(
       response,
-      readDeadlineAt - Date.now(),
+      await remainingWidgetBodyBudget(response, deadline, readDeadlineAt),
       WIDGET_APPROVAL_KEY_BUDGET_MS,
       signal
     )
@@ -145,10 +169,11 @@ export async function readCloudAgentWidgetApprovalKeys(
     cloudAgentInternalAuth(apiUrl, STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ, true),
     deadline
   );
-  deadline.throwIfAborted();
+  throwIfWidgetBudgetExhausted(deadline, readDeadlineAt);
 
   const approvals: CloudAgentWidgetApproval[] = [];
   for (let offset = 0; offset < input.sessions.length; offset += WIDGET_APPROVAL_KEY_BATCH_LIMIT) {
+    throwIfWidgetBudgetExhausted(deadline, readDeadlineAt);
     const sessions = input.sessions.slice(offset, offset + WIDGET_APPROVAL_KEY_BATCH_LIMIT);
     const response = await fetchWithinBudget(`${apiUrl}/internal/widgets/approval-keys`, {
       method: 'POST',
@@ -168,7 +193,7 @@ export async function readCloudAgentWidgetApprovalKeys(
     const parsed = widgetApprovalKeysResponseSchema.parse(
       await readJsonWithinBudget(
         response,
-        readDeadlineAt - Date.now(),
+        await remainingWidgetBodyBudget(response, deadline, readDeadlineAt),
         WIDGET_APPROVAL_KEY_BUDGET_MS,
         signal
       )

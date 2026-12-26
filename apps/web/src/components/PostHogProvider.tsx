@@ -21,21 +21,19 @@ export function PostHogProvider({ children }: { children: React.ReactNode }) {
   const hasNavigatedRef = useRef(false);
   const initializedRef = useRef(false);
   const [posthogLoaded, setPosthogLoaded] = useState(false);
-  const windowPathname =
-    typeof window !== 'undefined' && window.location ? window.location.pathname : undefined;
   if (pathname !== initialPathnameRef.current) {
     hasNavigatedRef.current = true;
   }
-  const isRestricted =
-    shouldDisablePostHog(pathname ?? '') ||
-    (!hasNavigatedRef.current &&
-      windowPathname !== undefined &&
-      shouldDisablePostHog(windowPathname));
+  const isRestricted = shouldDisablePostHog(pathname ?? '');
   const restrictedRef = useRef(isRestricted);
   restrictedRef.current = isRestricted;
 
   useEffect(() => {
-    if (isRestricted) {
+    const windowRestricted =
+      !hasNavigatedRef.current && shouldDisablePostHog(window.location?.pathname ?? '');
+    const effectiveRestricted = isRestricted || windowRestricted;
+    restrictedRef.current = effectiveRestricted;
+    if (effectiveRestricted) {
       if (initializedRef.current) {
         posthog.stopSessionRecording();
         posthog.set_config({ disable_session_recording: true });
@@ -82,7 +80,7 @@ export function PostHogProvider({ children }: { children: React.ReactNode }) {
     } else if (localStorage.getItem('ph_debug')) {
       posthog.debug(false);
     }
-  }, [isRestricted]);
+  }, [isRestricted, pathname]);
 
   return (
     <PHProvider client={posthog}>

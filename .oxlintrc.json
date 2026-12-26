@@ -5,7 +5,11 @@
     { "name": "drizzle", "specifier": "./oxlint-plugin-drizzle.js" },
     { "name": "credentialed-fetch", "specifier": "./tools/oxlint/credentialed-fetch/index.ts" },
     { "name": "strict-utf8-json", "specifier": "./tools/oxlint/strict-utf8-json/index.ts" },
-    { "name": "canonical-org-uuid", "specifier": "./tools/oxlint/canonical-org-uuid/index.ts" }
+    { "name": "canonical-org-uuid", "specifier": "./tools/oxlint/canonical-org-uuid/index.ts" },
+    {
+      "name": "no-render-browser-globals",
+      "specifier": "./tools/oxlint/no-render-browser-globals/index.ts"
+    }
   ],
   "options": {
     "typeAware": true
@@ -191,6 +195,16 @@
       ],
       "rules": {
         "strict-utf8-json/require-fatal-utf8-decoder": "error"
+      }
+    },
+    {
+      // Client components must not read browser globals during render; those reads
+      // can diverge between server rendering and client hydration. The claw tree is
+      // end-of-life and off-limits to repository tooling, so those files are excluded.
+      "files": ["apps/web/src/**/*.tsx"],
+      "excludeFiles": ["apps/web/src/app/(app)/claw/**/*.tsx"],
+      "rules": {
+        "no-render-browser-globals/no-render-browser-globals": "error"
       }
     },
     {

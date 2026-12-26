@@ -116,6 +116,11 @@ export function GitLabIntegrationDetails({
   const validationTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const patValidationTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const gitLabOAuthCallbackPath = getPlatformOAuthCallbackPath(PLATFORM.GITLAB);
+  const [oauthCallbackOrigin, setOauthCallbackOrigin] = useState('');
+
+  useEffect(() => {
+    setOauthCallbackOrigin(window.location.origin);
+  }, []);
 
   const isSelfHostedInput = Boolean(
     showSelfHosted &&
@@ -748,8 +753,8 @@ export function GitLabIntegrationDetails({
                                     <li>
                                       Redirect URI:{' '}
                                       <code className="bg-muted rounded px-1">
-                                        {typeof window !== 'undefined'
-                                          ? `${window.location.origin}${gitLabOAuthCallbackPath}`
+                                        {oauthCallbackOrigin
+                                          ? `${oauthCallbackOrigin}${gitLabOAuthCallbackPath}`
                                           : `https://app.kilo.ai${gitLabOAuthCallbackPath}`}
                                       </code>
                                     </li>

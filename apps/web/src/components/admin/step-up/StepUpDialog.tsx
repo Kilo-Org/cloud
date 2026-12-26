@@ -143,6 +143,8 @@ export function StepUpCeremonyContent({
   const [isRunning, setIsRunning] = useState(false);
   const [isRetrying, setIsRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Read the pathname after mount so SSR and the initial hydration render agree.
+  const [currentPathname, setCurrentPathname] = useState('');
   // A verification the server refused because this session must sign in again first.
   const [signInRefusal, setSignInRefusal] = useState<
     typeof PASSKEY_STEP_UP_ERROR_CODES.sessionUnbound | 'REAUTH_REQUIRED' | null
@@ -202,6 +204,10 @@ export function StepUpCeremonyContent({
     };
     window.addEventListener('pageshow', onPageShow);
     return () => window.removeEventListener('pageshow', onPageShow);
+  }, []);
+
+  useEffect(() => {
+    setCurrentPathname(typeof window !== 'undefined' ? (window.location?.pathname ?? '') : '');
   }, []);
 
   async function runCeremony(options?: { preferUts?: boolean }) {
@@ -363,11 +369,7 @@ export function StepUpCeremonyContent({
               {utsStepUp !== null &&
               statusKnown &&
               !unavailable &&
-              (!enrolled ||
-                (error !== null &&
-                  !isUtsStepUpAdminPath(
-                    typeof window !== 'undefined' ? (window.location?.pathname ?? '') : ''
-                  ))) ? (
+              (!enrolled || (error !== null && !isUtsStepUpAdminPath(currentPathname))) ? (
                 <Button
                   variant="outline"
                   onClick={() => void runCeremony({ preferUts: true })}

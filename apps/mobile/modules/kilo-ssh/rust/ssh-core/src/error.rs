@@ -91,24 +91,24 @@ impl SshError {
     /// The category name, matching the JavaScript `code` union.
     pub fn category(&self) -> &'static str {
         match self {
-            Self::Network { .. } => "Network",
-            Self::Timeout { .. } => "Timeout",
-            Self::HostKeyRejected => "HostKeyRejected",
-            Self::AuthFailed { .. } => "AuthFailed",
-            Self::AuthCancelled => "AuthCancelled",
-            Self::UnsupportedAlgorithm { .. } => "UnsupportedAlgorithm",
-            Self::KeyParse { .. } => "KeyParse",
-            Self::WrongPassphrase => "WrongPassphrase",
-            Self::InvalidExport { .. } => "InvalidExport",
-            Self::ChannelClosed { .. } => "ChannelClosed",
-            Self::Protocol { .. } => "Protocol",
-            Self::OutputLimit { .. } => "OutputLimit",
-            Self::KeyGeneration { .. } => "KeyGeneration",
-            Self::NotFound { .. } => "NotFound",
-            Self::PermissionDenied { .. } => "PermissionDenied",
-            Self::Cancelled => "Cancelled",
-            Self::Forwarding { .. } => "Forwarding",
-            Self::LocalIo { .. } => "LocalIo",
+            Self::Network { .. } => crate::error_codes::NETWORK,
+            Self::Timeout { .. } => crate::error_codes::TIMEOUT,
+            Self::HostKeyRejected => crate::error_codes::HOST_KEY_REJECTED,
+            Self::AuthFailed { .. } => crate::error_codes::AUTH_FAILED,
+            Self::AuthCancelled => crate::error_codes::AUTH_CANCELLED,
+            Self::UnsupportedAlgorithm { .. } => crate::error_codes::UNSUPPORTED_ALGORITHM,
+            Self::KeyParse { .. } => crate::error_codes::KEY_PARSE,
+            Self::WrongPassphrase => crate::error_codes::WRONG_PASSPHRASE,
+            Self::InvalidExport { .. } => crate::error_codes::INVALID_EXPORT,
+            Self::ChannelClosed { .. } => crate::error_codes::CHANNEL_CLOSED,
+            Self::Protocol { .. } => crate::error_codes::PROTOCOL,
+            Self::OutputLimit { .. } => crate::error_codes::OUTPUT_LIMIT,
+            Self::KeyGeneration { .. } => crate::error_codes::KEY_GENERATION,
+            Self::NotFound { .. } => crate::error_codes::NOT_FOUND,
+            Self::PermissionDenied { .. } => crate::error_codes::PERMISSION_DENIED,
+            Self::Cancelled => crate::error_codes::CANCELLED,
+            Self::Forwarding { .. } => crate::error_codes::FORWARDING,
+            Self::LocalIo { .. } => crate::error_codes::LOCAL_IO,
         }
     }
 
@@ -130,7 +130,10 @@ impl SshError {
 /// Lets the binding layers answer the question without duplicating the table.
 #[uniffi::export]
 pub fn category_is_retryable(category: String) -> bool {
-    matches!(category.as_str(), "Network" | "Timeout")
+    matches!(
+        category.as_str(),
+        crate::error_codes::NETWORK | crate::error_codes::TIMEOUT
+    )
 }
 
 impl fmt::Display for SshError {

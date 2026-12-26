@@ -8,6 +8,7 @@ import { createContractFailures } from './contract-failures.mjs';
 
 import { ENV_KEYS } from '../src/lib/env-keys.js';
 import {
+  ANDROID_DEFAULT_NOTIFICATION_CHANNEL,
   CREATED_ANDROID_NOTIFICATION_CHANNEL_IDS,
   SILENT_ANDROID_NOTIFICATION_CHANNEL_IDS,
 } from '../src/lib/android-notification-channels.js';
@@ -73,14 +74,9 @@ const REQUESTED_PERMISSIONS = ['android.permission.ACCESS_NOTIFICATION_POLICY'];
 const SENTRY_PLUGIN = '@sentry/react-native/expo';
 const BUILD_PROPERTIES_PLUGIN = 'expo-build-properties';
 const NOTIFICATIONS_PLUGIN = 'expo-notifications';
-// The Android channel Firebase falls back to when an FCM message omits
-// `channel_id`, mirrored from app.config.ts. It must be a channel the app
-// creates — CREATED_ANDROID_NOTIFICATION_CHANNEL_IDS in
-// src/lib/android-notification-channels.js, which src/lib/notifications.ts
-// builds its writer from — or Android drops the fallback push, and it must be
-// created with sound: the fallback carries needs-input/chat alerts for an
-// unversioned token, so the silent progress channel must never be named here.
-const ANDROID_DEFAULT_NOTIFICATION_CHANNEL = 'needs-input';
+// The Android fallback channel Firebase uses when an FCM message omits
+// `channel_id`, imported from src/lib/android-notification-channels.js: it must
+// be a sounding channel the app creates, never the silent progress channel.
 // expo-task-manager instantiates its headless app loader by name from
 // AndroidManifest metadata. R8 does not keep it (its `@DoNotStrip` is on the
 // constructor, not the class), so without this rule a minified release removes

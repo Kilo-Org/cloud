@@ -5,7 +5,11 @@ import type { WorkerDb } from '@kilocode/db/client';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
 import { readUnconfirmedSessionRegistration } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
-import { buildSecurityFindingAnalysisInput } from '@kilocode/worker-utils/security-remediation-policy';
+import { isFallbackTriage } from '@kilocode/worker-utils/security-auto-analysis-policy';
+import {
+  buildSecurityFindingAnalysisInput,
+  securityFindingAnalysisInputMatches,
+} from '@kilocode/worker-utils/security-remediation-policy';
 import {
   buildSecurityAnalysisCallbackUrl,
   SECURITY_ANALYSIS_CALLBACK_SCOPE,
@@ -250,8 +254,23 @@ export async function startSecurityAnalysis(
   const replayingManualTriage =
     params.manualCommandId !== undefined &&
     finding.analysis?.manualTriageCommandId === params.manualCommandId;
+  const analysis = finding.analysis;
+  const replayingScheduledTriage =
+    params.lifecycleClaim.source === 'scheduled' &&
+    finding.analysis_status === null &&
+    !finding.analysis_completed_at &&
+    analysis != null &&
+    analysis.sandboxAnalysis === undefined &&
+    analysis.manualTriageCommandId === undefined &&
+    analysis.triageModel === params.triageModel &&
+    analysis.triage !== undefined &&
+    !isFallbackTriage(analysis.triage) &&
+    analysis.findingDataSnapshot !== undefined &&
+    securityFindingAnalysisInputMatches(analysis.findingDataSnapshot, finding);
   const existingTriage =
-    params.retrySandboxOnly || replayingManualTriage ? finding.analysis?.triage : undefined;
+    params.retrySandboxOnly || replayingManualTriage || replayingScheduledTriage
+      ? finding.analysis?.triage
+      : undefined;
 
   let controlToken: string | undefined;
   let preparedAttempt: { cloudAgentSessionId: string; kiloSessionId: string } | null = null;

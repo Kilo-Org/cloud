@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { URL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
+import { createFallbackTriage } from '@kilocode/worker-utils/security-auto-analysis-policy';
+import { buildSecurityFindingAnalysisInput } from '@kilocode/worker-utils/security-remediation-policy';
 import {
   buildSecurityAnalysisCallbackUrl,
   buildSecurityRemediationCallbackUrl,
@@ -1298,6 +1300,269 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
     expect(firstCallOrder(vi.mocked(triageSecurityFinding))).toBeLessThan(
       firstCallOrder(cloudAgentFetch)
     );
+  });
+});
+
+describe('startSecurityAnalysis scheduled triage reuse', () => {
+  const findingDataSnapshot = buildSecurityFindingAnalysisInput(finding as never);
+  const previousAnalysis = {
+    triage: existingTriage,
+    findingDataSnapshot,
+    analyzedAt: '2026-05-18T08:00:00.000Z',
+    modelUsed: 'analysis/model',
+    triageModel: 'triage/model',
+    analysisModel: 'analysis/model',
+    triggeredByUserId: 'user-123',
+    correlationId: 'previous-correlation',
+  };
+  const scheduledFinding = {
+    ...finding,
+    analysis_status: null,
+    analysis_completed_at: null,
+    analysis: previousAnalysis,
+  };
+
+  function scheduledParams(cloudAgentFetch: typeof fetch, overrides: Record<string, unknown> = {}) {
+    return {
+      ...createParams(false, cloudAgentFetch),
+      lifecycleClaim: {
+        source: 'scheduled' as const,
+        findingId: finding.id,
+        queueRowId: 'queue-row-1',
+        claimToken: 'scheduled-claim-token',
+      },
+      finding: scheduledFinding as never,
+      ...overrides,
+    };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(tryAcquireAnalysisStartLease).mockResolvedValue(true);
+    vi.mocked(generateControlToken).mockResolvedValue('control-token');
+    vi.mocked(generateTriageToken).mockResolvedValue('triage-token');
+    vi.mocked(getSecurityAgentConfigForOwner).mockResolvedValue({
+      auto_dismiss_enabled: true,
+      auto_dismiss_confidence_threshold: 'high',
+    } as never);
+    vi.mocked(setFindingPending).mockResolvedValue('written');
+    vi.mocked(clearSupersededAnalysisStatus).mockResolvedValue(undefined);
+    vi.mocked(transitionAnalysisStartLifecycle).mockResolvedValue({ transitioned: true });
+    vi.mocked(readAnalysisCreditAdmission).mockResolvedValue({ outcome: 'admitted' });
+    vi.mocked(triageSecurityFinding).mockResolvedValue(existingTriage);
+    vi.mocked(markScheduledAnalysisRegistrationUnconfirmed).mockResolvedValue(true);
+  });
+
+  it('reuses persisted triage and preserves sandbox request payloads on a scheduled retry', async () => {
+    const baselineBodies: string[] = [];
+    const baselineFetch = vi.fn<typeof fetch>(async input => {
+      const request = new Request(input);
+      baselineBodies.push(await request.clone().text());
+      if (request.url.includes('/trpc/prepareSession')) return prepareSessionResponse();
+      return Response.json({ result: { data: { executionId: 'exec-123', status: 'running' } } });
+    });
+    const baselineParams = {
+      ...createParams(true, baselineFetch as never),
+      lifecycleClaim: {
+        source: 'manual' as const,
+        findingId: finding.id,
+        claimToken: 'shared-claim-token',
+      },
+      finding: { ...finding, analysis: previousAnalysis } as never,
+    };
+    await expect(startSecurityAnalysis(baselineParams)).resolves.toMatchObject({ started: true });
+    expect(baselineBodies).toHaveLength(2);
+
+    vi.clearAllMocks();
+    vi.mocked(tryAcquireAnalysisStartLease).mockResolvedValue(true);
+    vi.mocked(generateControlToken).mockResolvedValue('control-token');
+    vi.mocked(generateTriageToken).mockResolvedValue('triage-token');
+    vi.mocked(getSecurityAgentConfigForOwner).mockResolvedValue({
+      auto_dismiss_enabled: true,
+      auto_dismiss_confidence_threshold: 'high',
+    } as never);
+    vi.mocked(setFindingPending).mockResolvedValue('written');
+    vi.mocked(clearSupersededAnalysisStatus).mockResolvedValue(undefined);
+    vi.mocked(transitionAnalysisStartLifecycle).mockResolvedValue({ transitioned: true });
+    vi.mocked(readAnalysisCreditAdmission).mockResolvedValue({ outcome: 'admitted' });
+    vi.mocked(triageSecurityFinding).mockResolvedValue(existingTriage);
+    vi.mocked(markScheduledAnalysisRegistrationUnconfirmed).mockResolvedValue(true);
+
+    const scheduledBodies: string[] = [];
+    const scheduledFetch = vi.fn<typeof fetch>(async input => {
+      const request = new Request(input);
+      scheduledBodies.push(await request.clone().text());
+      if (request.url.includes('/trpc/prepareSession')) return prepareSessionResponse();
+      return Response.json({ result: { data: { executionId: 'exec-123', status: 'running' } } });
+    });
+    const params = {
+      ...scheduledParams(scheduledFetch as never),
+      lifecycleClaim: {
+        source: 'scheduled' as const,
+        findingId: finding.id,
+        queueRowId: 'queue-row-1',
+        claimToken: 'shared-claim-token',
+      },
+    };
+
+    await expect(startSecurityAnalysis(params)).resolves.toEqual({
+      started: true,
+      triageOnly: false,
+      transition: {
+        transitioned: true,
+        fromState: undefined,
+        attemptCount: undefined,
+        toState: 'running',
+      },
+    });
+
+    expect(triageSecurityFinding).not.toHaveBeenCalled();
+    expect(generateTriageToken).not.toHaveBeenCalled();
+    expect(setFindingPending).toHaveBeenNthCalledWith(
+      1,
+      {},
+      params.lifecycleClaim,
+      previousAnalysis,
+      { phase: 'reserve', selector: undefined }
+    );
+    const prepareAnalysis = vi.mocked(setFindingPending).mock.calls[1]?.[2];
+    expect(prepareAnalysis).toMatchObject({
+      triage: existingTriage,
+      triageModel: 'triage/model',
+      findingDataSnapshot,
+    });
+    expect(prepareAnalysis?.findingDataSnapshot).toEqual(previousAnalysis.findingDataSnapshot);
+    expect(scheduledBodies).toHaveLength(2);
+    expect(scheduledBodies[0]).toBe(baselineBodies[0]);
+    expect(scheduledBodies[1]).toBe(baselineBodies[1]);
+  });
+
+  it('completes triage-only when a scheduled retry switches to shallow mode', async () => {
+    const cloudAgentFetch = vi.fn<typeof fetch>();
+    const params = scheduledParams(cloudAgentFetch as never, { analysisMode: 'shallow' });
+
+    await expect(startSecurityAnalysis(params)).resolves.toEqual({
+      started: true,
+      triageOnly: true,
+      transition: {
+        transitioned: true,
+        fromState: undefined,
+        attemptCount: undefined,
+        toState: 'completed',
+      },
+    });
+
+    expect(triageSecurityFinding).not.toHaveBeenCalled();
+    expect(generateTriageToken).not.toHaveBeenCalled();
+    expect(cloudAgentFetch).not.toHaveBeenCalled();
+    expect(setFindingPending).toHaveBeenNthCalledWith(
+      1,
+      {},
+      params.lifecycleClaim,
+      previousAnalysis,
+      { phase: 'reserve', selector: undefined }
+    );
+    expect(transitionAnalysisStartLifecycle).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({
+        outcome: expect.objectContaining({
+          type: 'triage-only-completed',
+          analysis: expect.objectContaining({ triage: existingTriage }),
+        }),
+      })
+    );
+  });
+
+  it.each([
+    {
+      name: 'finding data snapshot differs',
+      finding: {
+        ...scheduledFinding,
+        analysis: {
+          ...previousAnalysis,
+          findingDataSnapshot: { ...findingDataSnapshot, title: 'Changed title' },
+        },
+      },
+      overrides: {},
+    },
+    {
+      name: 'triage model differs',
+      finding: scheduledFinding,
+      overrides: { triageModel: 'triage/other-model' },
+    },
+    {
+      name: 'analysis status is completed',
+      finding: { ...scheduledFinding, analysis_status: 'completed' },
+      overrides: {},
+    },
+    {
+      name: 'analysis status is failed',
+      finding: { ...scheduledFinding, analysis_status: 'failed' },
+      overrides: {},
+    },
+    {
+      name: 'analysis completed at is set',
+      finding: { ...scheduledFinding, analysis_completed_at: '2026-05-18T09:00:00.000Z' },
+      overrides: {},
+    },
+    {
+      name: 'sandbox analysis is present',
+      finding: {
+        ...scheduledFinding,
+        analysis: { ...previousAnalysis, sandboxAnalysis: { isExploitable: false } },
+      },
+      overrides: {},
+    },
+    {
+      name: 'manual triage command id is present',
+      finding: {
+        ...scheduledFinding,
+        analysis: { ...previousAnalysis, manualTriageCommandId: 'manual-command-1' },
+      },
+      overrides: {},
+    },
+    {
+      name: 'persisted triage is a fallback triage',
+      finding: {
+        ...scheduledFinding,
+        analysis: { ...previousAnalysis, triage: createFallbackTriage('API error: 500') },
+      },
+      overrides: {},
+    },
+  ])('re-runs triage on a scheduled retry when $name', async ({ finding, overrides }) => {
+    const cloudAgentFetch = vi.fn<typeof fetch>();
+    const params = scheduledParams(cloudAgentFetch as never, {
+      analysisMode: 'shallow',
+      finding: finding as never,
+      ...overrides,
+    });
+
+    await expect(startSecurityAnalysis(params)).resolves.toMatchObject({ started: true });
+
+    expect(triageSecurityFinding).toHaveBeenCalledTimes(1);
+    expect(generateTriageToken).toHaveBeenCalledTimes(1);
+    expect(setFindingPending).toHaveBeenNthCalledWith(1, {}, params.lifecycleClaim, null, {
+      phase: 'reserve',
+      selector: undefined,
+    });
+  });
+
+  it('does not reuse persisted triage for a manual launch without reuse flags', async () => {
+    const cloudAgentFetch = vi.fn<typeof fetch>();
+    const params = {
+      ...createParams(false, cloudAgentFetch as never),
+      analysisMode: 'shallow' as const,
+      finding: { ...finding, analysis: previousAnalysis } as never,
+    };
+
+    await expect(startSecurityAnalysis(params)).resolves.toMatchObject({ started: true });
+
+    expect(triageSecurityFinding).toHaveBeenCalledTimes(1);
+    expect(generateTriageToken).toHaveBeenCalledTimes(1);
+    expect(setFindingPending).toHaveBeenNthCalledWith(1, {}, params.lifecycleClaim, null, {
+      phase: 'reserve',
+      selector: undefined,
+    });
   });
 });
 

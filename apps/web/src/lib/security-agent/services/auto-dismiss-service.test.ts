@@ -37,6 +37,9 @@ const mockTransactionQueue: SecurityFinding[] = [];
 const mockAuditRows: unknown[] = [];
 const mockUpdatedRows: unknown[] = [];
 const mockBulkFindings: Array<{ id: string; analysis: SecurityFindingAnalysis | null }> = [];
+const mockTransactionCallCount = { value: 0 };
+const mockAuditInsertCallCount = { value: 0 };
+const mockAuditBatchSizes: number[] = [];
 
 jest.mock('@sentry/nextjs', () => ({
   captureMessage: mockCaptureMessage,
@@ -83,7 +86,9 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
           // Visit every own property except decoder/usedTables metadata.
           const findCursors = (node: unknown, depth = 0): string | undefined => {
             if (depth > 8) return undefined;
-            if (typeof node === 'string') return /^finding-/.test(node) ? node : undefined;
+            if (typeof node === 'string') {
+              return /^(?:finding-|00000000-0000-4000-8000-)/.test(node) ? node : undefined;
+            }
             if (Array.isArray(node)) {
               for (const child of node) {
                 const hit = findCursors(child, depth + 1);
@@ -113,25 +118,81 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
       })),
     })),
     transaction: jest.fn(async (callback: (tx: unknown) => Promise<unknown>) => {
-      const transactionFinding = mockTransactionQueue.shift() ?? mockTransactionFinding;
+      mockTransactionCallCount.value += 1;
+      let selectedInTransaction = false;
+
+      const findIds = (node: unknown): string[] => {
+        const ids: string[] = [];
+        const visit = (value: unknown, depth: number) => {
+          if (depth > 10) return;
+          if (typeof value === 'string') {
+            if (
+              /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value) ||
+              /^finding-\d+$/.test(value)
+            ) {
+              ids.push(value);
+            }
+            return;
+          }
+          if (Array.isArray(value)) {
+            for (const child of value) visit(child, depth + 1);
+            return;
+          }
+          if (value && typeof value === 'object') {
+            for (const [key, child] of Object.entries(value)) {
+              if (key === 'decoder' || key === 'usedTables') continue;
+              visit(child, depth + 1);
+            }
+          }
+        };
+        visit(node, 0);
+        return [...new Set(ids)];
+      };
+
       const tx = {
-        select: jest.fn(() => ({
-          from: jest.fn(() => ({
-            where: jest.fn(() => ({
-              for: jest.fn(() => ({
-                limit: jest.fn(async () => (transactionFinding ? [transactionFinding] : [])),
+        select: jest.fn(() => {
+          selectedInTransaction = true;
+          return {
+            from: jest.fn(() => ({
+              where: jest.fn(() => ({
+                for: jest.fn(() => ({
+                  limit: jest.fn(async () => {
+                    const transactionFinding =
+                      mockTransactionQueue.shift() ?? mockTransactionFinding;
+                    return transactionFinding ? [transactionFinding] : [];
+                  }),
+                })),
               })),
             })),
-          })),
-        })),
+          };
+        }),
         update: jest.fn(() => ({
           set: jest.fn((values: Record<string, unknown>) => ({
-            where: jest.fn(() => ({
+            where: jest.fn((condition: unknown) => ({
               returning: jest.fn(async () => {
-                if (!transactionFinding) return [];
-                const updated = { ...transactionFinding, ...values };
-                mockUpdatedRows.push(updated);
-                return [updated];
+                if (selectedInTransaction) {
+                  const transactionFinding = mockTransactionFinding;
+                  if (!transactionFinding) return [];
+                  const updated = { ...transactionFinding, ...values };
+                  mockUpdatedRows.push(updated);
+                  return [updated];
+                }
+
+                const updated = findIds(condition).flatMap(id => {
+                  const queuedIndex = mockTransactionQueue.findIndex(f => f.id === id);
+                  let base: SecurityFinding;
+                  if (queuedIndex >= 0) {
+                    base = mockTransactionQueue.splice(queuedIndex, 1)[0];
+                  } else if (mockTransactionFinding?.id === id) {
+                    base = mockTransactionFinding;
+                  } else {
+                    base = makeFinding({ id });
+                  }
+                  const updatedFinding = { ...base, ...values };
+                  mockUpdatedRows.push(updatedFinding);
+                  return [updatedFinding];
+                });
+                return updated;
               }),
             })),
           })),
@@ -140,6 +201,13 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
           values: jest.fn((values: unknown) => ({
             onConflictDoNothing: jest.fn(() => ({
               returning: jest.fn(async () => {
+                mockAuditInsertCallCount.value += 1;
+                if (Array.isArray(values)) {
+                  mockAuditBatchSizes.push(values.length);
+                  for (const row of values) mockAuditRows.push(row);
+                  return values.map((_, index) => ({ id: `audit-row-${index + 1}` }));
+                }
+                mockAuditBatchSizes.push(1);
                 mockAuditRows.push(values);
                 return [{ id: 'audit-row-1' }];
               }),
@@ -228,6 +296,9 @@ beforeEach(() => {
   mockBulkFindingsPages.length = 0;
   mockWhereCallCount.value = 0;
   mockKeysetCursors.length = 0;
+  mockTransactionCallCount.value = 0;
+  mockAuditInsertCallCount.value = 0;
+  mockAuditBatchSizes.length = 0;
 });
 
 describe('writebackDependabotDismissal', () => {
@@ -719,9 +790,11 @@ describe('maybeAutoDismissAnalysis', () => {
         },
         analyzedAt: '2026-06-16T10:00:00.000Z',
       };
+      const findingId = (index: number) =>
+        `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
       const makeRows = (start: number, count: number) =>
         Array.from({ length: count }, (_, offset) => ({
-          id: `finding-${String(start + offset).padStart(4, '0')}`,
+          id: findingId(start + offset),
           analysis: eligibleAnalysis,
         }));
       const page1 = makeRows(0, batchSize);
@@ -754,8 +827,85 @@ describe('maybeAutoDismissAnalysis', () => {
       // The second read must carry the first page's last id as the keyset
       // bound, and the third the second page's: dropping the cursor would
       // re-read still-open candidates forever.
-      expect(mockKeysetCursors).toEqual([undefined, 'finding-0099', 'finding-0199']);
+      expect(mockKeysetCursors).toEqual([
+        undefined,
+        findingId(batchSize - 1),
+        findingId(batchSize * 2 - 1),
+      ]);
       expect(mockDismissDependabotAlert).toHaveBeenCalledTimes(total);
+      // One batched transaction and one batched audit insert per read page,
+      // never one per finding.
+      expect(mockTransactionCallCount.value).toBe(3);
+      expect(mockAuditInsertCallCount.value).toBe(3);
+      expect(mockAuditBatchSizes).toEqual([batchSize, batchSize, tailPage.length]);
+    });
+
+    it('pages through candidates without waiting for pending provider writebacks', async () => {
+      const batchSize = 100;
+      const eligibleAnalysis: SecurityFindingAnalysis = {
+        triage: {
+          suggestedAction: 'dismiss',
+          confidence: 'high',
+          needsSandboxAnalysis: false,
+          needsSandboxReasoning: 'No runtime path',
+          triageAt: '2026-06-16T10:00:00.000Z',
+        },
+        analyzedAt: '2026-06-16T10:00:00.000Z',
+      };
+      const findingId = (index: number) =>
+        `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+      const makeRows = (start: number, count: number) =>
+        Array.from({ length: count }, (_, offset) => ({
+          id: findingId(start + offset),
+          analysis: eligibleAnalysis,
+        }));
+      const page = makeRows(0, batchSize);
+      const tailPage = makeRows(batchSize, 1);
+      mockBulkFindingsPages.push(page, tailPage);
+      mockGetSecurityAgentConfig.mockResolvedValue({
+        auto_dismiss_enabled: true,
+        auto_dismiss_confidence_threshold: 'high',
+      } as SecurityAgentConfig);
+      mockGetIntegrationForOwner.mockResolvedValue(makeIntegration('inst-123'));
+
+      let releaseWritebacks!: () => void;
+      const writebackGate = new Promise<void>(resolve => {
+        releaseWritebacks = resolve;
+      });
+      mockDismissDependabotAlert.mockImplementation(async () => {
+        await writebackGate;
+      });
+
+      const run = autoDismissEligibleFindings(
+        { userId: 'user-1' },
+        {
+          type: SecurityAuditLogActorType.CustomerUser,
+          id: 'user-1',
+          email: 'owner@example.com',
+          name: 'Owner Example',
+        }
+      );
+
+      try {
+        // Let the pagination loop run while every provider writeback is still
+        // pending: both pages must already be read and dismissed locally.
+        for (let i = 0; i < 5; i++) {
+          await new Promise<void>(resolve => setTimeout(resolve, 0));
+        }
+        expect(mockWhereCallCount.value).toBe(2);
+        expect(mockTransactionCallCount.value).toBe(2);
+        expect(mockAuditInsertCallCount.value).toBe(2);
+        expect(mockUpdatedRows).toHaveLength(batchSize + 1);
+      } finally {
+        releaseWritebacks();
+      }
+
+      await expect(run).resolves.toEqual({
+        dismissed: batchSize + 1,
+        skipped: 0,
+        errors: 0,
+      });
+      expect(mockDismissDependabotAlert).toHaveBeenCalledTimes(batchSize + 1);
     });
   });
 });

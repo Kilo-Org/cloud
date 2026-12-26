@@ -10236,6 +10236,18 @@ export const security_findings = pgTable(
       .where(
         sql`${table.status} = 'open' AND ${table.sla_due_at} IS NOT NULL AND ${table.owned_by_user_id} IS NOT NULL`
       ),
+    index('idx_security_findings_org_auto_dismiss_candidates')
+      .on(table.owned_by_organization_id, table.id)
+      .concurrently()
+      .where(
+        sql`${table.status} = 'open' AND ${table.analysis_status} = 'completed' AND (${table.analysis}->'triage'->>'suggestedAction') = 'dismiss' AND ${table.owned_by_organization_id} IS NOT NULL`
+      ),
+    index('idx_security_findings_user_auto_dismiss_candidates')
+      .on(table.owned_by_user_id, table.id)
+      .concurrently()
+      .where(
+        sql`${table.status} = 'open' AND ${table.analysis_status} = 'completed' AND (${table.analysis}->'triage'->>'suggestedAction') = 'dismiss' AND ${table.owned_by_user_id} IS NOT NULL`
+      ),
     // Agent session indexes
     index('idx_security_findings_session_id').on(table.session_id),
     index('idx_security_findings_cli_session_id').on(table.cli_session_id),

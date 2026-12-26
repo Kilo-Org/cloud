@@ -14,6 +14,7 @@ import {
   normalizeMissingPatchFiles,
   normalizeToolPartState,
   partSettledAt,
+  shouldEmitToolAttachment,
   stripPartContentIfFile,
 } from './part-utils';
 
@@ -720,5 +721,18 @@ describe('stripPartContentIfFile', () => {
       state: { status: 'running', input: {}, time: { start: 1 } },
     };
     expect(stripPartContentIfFile(running)).toBe(running);
+  });
+});
+
+describe('shouldEmitToolAttachment', () => {
+  it('retains images from any tool', () => {
+    expect(shouldEmitToolAttachment('read', 'image/png')).toBe(true);
+    expect(shouldEmitToolAttachment('bash', 'image/jpeg')).toBe(true);
+  });
+
+  it('retains non-image attachments only from send_file', () => {
+    expect(shouldEmitToolAttachment('send_file', 'application/pdf')).toBe(true);
+    expect(shouldEmitToolAttachment('read', 'application/pdf')).toBe(false);
+    expect(shouldEmitToolAttachment('bash', 'text/csv')).toBe(false);
   });
 });

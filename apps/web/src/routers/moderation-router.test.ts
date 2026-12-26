@@ -363,7 +363,14 @@ describe('moderation-router', () => {
       context: { platform: 'mobile' },
     });
 
-    // A still-`received` report cannot be appealed.
+    // A still-`received` or `open` report cannot be appealed.
+    await expect(caller.moderation.appealReport({ receiptId })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    await db
+      .update(content_moderation_reports)
+      .set({ triage_status: 'open' })
+      .where(eq(content_moderation_reports.receipt_id, receiptId));
     await expect(caller.moderation.appealReport({ receiptId })).rejects.toMatchObject({
       code: 'BAD_REQUEST',
     });
@@ -375,6 +382,11 @@ describe('moderation-router', () => {
 
     const result = await caller.moderation.appealReport({ receiptId });
     expect(result).toEqual({ appealStatus: 'submitted' });
+
+    // A report that already has an appeal cannot be appealed again.
+    await expect(caller.moderation.appealReport({ receiptId })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
 
     const receipt = await caller.moderation.getReportReceipt({ receiptId });
     expect(receipt).toEqual({

@@ -84,6 +84,7 @@ import {
   loadDraft,
   NEW_SESSION_DRAFT_KEY,
   newSessionRepositoryDraftKey,
+  parseSecurityDismissDraftKey,
   prCommentDraftKey,
   prConversationCommentDraftKey,
   prMergeDraftKey,
@@ -208,6 +209,23 @@ describe('draft scope and entity keys', () => {
     expect(securityDismissDraftKey('personal', 'finding-1')).toBe(
       'security-dismiss:personal:finding-1'
     );
+  });
+
+  it('parses security dismiss keys only for the matching scope', () => {
+    const key = securityDismissDraftKey('personal', 'finding-1');
+    expect(parseSecurityDismissDraftKey('personal', key)).toBe('finding-1');
+    expect(
+      parseSecurityDismissDraftKey('personal', securityDismissDraftKey('org', 'finding-1'))
+    ).toBe(null);
+    expect(parseSecurityDismissDraftKey('org', securityDismissDraftKey('org-1', 'finding-1'))).toBe(
+      null
+    );
+    expect(parseSecurityDismissDraftKey('personal', agentComposerDraftKey('sess-1'))).toBe(null);
+  });
+
+  it('preserves colons inside the parsed security dismiss finding id', () => {
+    const key = securityDismissDraftKey('personal', 'finding:sub:1');
+    expect(parseSecurityDismissDraftKey('personal', key)).toBe('finding:sub:1');
   });
 
   it('scopes the new-session repository draft to the organization', () => {

@@ -7,7 +7,9 @@ import {
   classifyVoiceInputError,
   classifyVoiceInputPermission,
   createVoiceTranscriptState,
+  isVoiceTranscriptWhitespace,
   shouldAbortVoiceInput,
+  voiceTranscriptSeparator,
 } from './voice-input-state';
 
 describe('createVoiceTranscriptState', () => {
@@ -116,6 +118,27 @@ describe('applyVoiceRecognitionResult', () => {
   });
 });
 
+describe('isVoiceTranscriptWhitespace', () => {
+  it('recognizes exactly the canonical transcript whitespace characters', () => {
+    for (const char of [' ', '\n', '\t', '\r']) {
+      expect(isVoiceTranscriptWhitespace(char)).toBe(true);
+    }
+    for (const char of ['a', '\v', '\f', undefined]) {
+      expect(isVoiceTranscriptWhitespace(char)).toBe(false);
+    }
+  });
+});
+
+describe('voiceTranscriptSeparator', () => {
+  it('returns no separator for empty bases or trailing whitespace and one space otherwise', () => {
+    expect(voiceTranscriptSeparator('')).toBe('');
+    for (const char of [' ', '\n', '\t', '\r']) {
+      expect(voiceTranscriptSeparator(`hello${char}`)).toBe('');
+    }
+    expect(voiceTranscriptSeparator('hello')).toBe(' ');
+  });
+});
+
 describe('appendVoiceTranscript', () => {
   it('returns just the trimmed transcript when the base draft is empty', () => {
     expect(appendVoiceTranscript('', 'hello')).toBe('hello');
@@ -128,6 +151,8 @@ describe('appendVoiceTranscript', () => {
   it('does not add an extra separator when the base already ends in whitespace', () => {
     expect(appendVoiceTranscript('hello ', 'world')).toBe('hello world');
     expect(appendVoiceTranscript('hello\n', 'world')).toBe('hello\nworld');
+    expect(appendVoiceTranscript('hello\t', 'world')).toBe('hello\tworld');
+    expect(appendVoiceTranscript('hello\r', 'world')).toBe('hello\rworld');
   });
 
   it('trims only the leading whitespace of the appended transcript', () => {

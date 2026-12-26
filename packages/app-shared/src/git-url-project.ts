@@ -2,7 +2,7 @@ import { decodePercentEncodedSegments } from './percent-encoded-segments';
 
 /** Drop one trailing `.git`, the suffix a clone URL carries and a name does not. */
 function stripGitSuffix(value: string): string {
-  return value.endsWith('.git') ? value.slice(0, -4) : value;
+  return value.toLowerCase().endsWith('.git') ? value.slice(0, -4) : value;
 }
 
 /**
@@ -16,6 +16,40 @@ function projectPathSegments(path: string): string[] {
   const segments = path.split('/').filter(Boolean);
   const dashIndex = segments.indexOf('-');
   return dashIndex >= 2 ? segments.slice(0, dashIndex) : segments;
+}
+
+/**
+ * The query and the fragment are not part of the path, so the first `?` or `#`
+ * ends it.
+ */
+function pathWithoutQueryOrFragment(pathText: string): string {
+  const pathEnd = pathText.search(/[?#]/);
+  return pathEnd === -1 ? pathText : pathText.slice(0, pathEnd);
+}
+
+/**
+ * Extract the project path segments from a git URL. Both scp-style
+ * (`git@host:owner/repo`) and protocol URLs (`https://`, `ssh://`, …) reach the
+ * same segment pipeline. Non-URL values return `null` so callers can pass them
+ * through unchanged.
+ */
+function projectSegmentsFromUrl(gitUrl: string): string[] | null {
+  const sshMatch = /^git@[^:]+:(.+)$/.exec(gitUrl);
+  if (sshMatch?.[1]) {
+    return projectPathSegments(pathWithoutQueryOrFragment(sshMatch[1]));
+  }
+
+  const protocolIndex = gitUrl.indexOf('://');
+  if (protocolIndex === -1) {
+    return null;
+  }
+
+  const pathStart = gitUrl.indexOf('/', protocolIndex + 3);
+  if (pathStart === -1) {
+    return null;
+  }
+
+  return projectPathSegments(pathWithoutQueryOrFragment(gitUrl.slice(pathStart + 1)));
 }
 
 /**
@@ -42,26 +76,33 @@ function formatProjectSegments(segments: readonly string[], fallback: string): s
  * two parts, is returned unchanged.
  */
 export function formatGitUrlProject(gitUrl: string): string {
-  const sshMatch = /^git@[^:]+:(.+)$/.exec(gitUrl);
-  const sshPath = sshMatch?.[1];
-  if (sshPath) {
-    return formatProjectSegments(projectPathSegments(sshPath), gitUrl);
+  const segments = projectSegmentsFromUrl(gitUrl);
+  if (!segments) {
+    return gitUrl;
   }
+  return formatProjectSegments(segments, gitUrl);
+}
 
-  const protocolIndex = gitUrl.indexOf('://');
-  if (protocolIndex === -1) {
+/**
+ * Extract the final repository segment from a git URL using the same parsing
+ * pipeline as `formatGitUrlProject`. The returned name is percent-decoded once
+ * and has one case-insensitive `.git` suffix removed. Values that are not a
+ * git URL (including bare `owner/repo` identifiers) and malformed URLs with
+ * raw whitespace are returned unchanged.
+ */
+export function repositoryNameFromGitUrl(gitUrl: string): string {
+  if (/\s/.test(gitUrl)) {
     return gitUrl;
   }
 
-  const pathStart = gitUrl.indexOf('/', protocolIndex + 3);
-  if (pathStart === -1) {
+  const segments = projectSegmentsFromUrl(gitUrl);
+  if (!segments || segments.length === 0) {
     return gitUrl;
   }
 
-  // The query and the fragment are not part of the path, so the first `?` or
-  // `#` ends it.
-  const pathText = gitUrl.slice(pathStart + 1);
-  const pathEnd = pathText.search(/[?#]/);
-  const rawPath = pathEnd === -1 ? pathText : pathText.slice(0, pathEnd);
-  return formatProjectSegments(projectPathSegments(rawPath), gitUrl);
+  const lastSegment = segments.at(-1);
+  if (lastSegment === undefined) {
+    return gitUrl;
+  }
+  return stripGitSuffix(decodePercentEncodedSegments(lastSegment));
 }

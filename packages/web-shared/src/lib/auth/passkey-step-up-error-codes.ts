@@ -5,13 +5,17 @@
  * routes, and browser handlers all import this one map, so emitted wire codes
  * and client failure classification cannot drift apart.
  */
+import { PASSKEY_MANAGEMENT_ERROR_CODES } from '@kilocode/app-shared/auth';
+
 export const PASSKEY_STEP_UP_ERROR_CODES = {
   challengeExpired: 'CHALLENGE_EXPIRED',
   challengeAlreadyUsed: 'CHALLENGE_ALREADY_USED',
   wrongChallenge: 'WRONG_CHALLENGE',
   unknownCredential: 'UNKNOWN_CREDENTIAL',
   verificationFailed: 'VERIFICATION_FAILED',
-  passkeyManagementAuthorizationInvalid: 'PASSKEY_MANAGEMENT_AUTHORIZATION_INVALID',
+  passkeyManagementAuthorizationInvalid: PASSKEY_MANAGEMENT_ERROR_CODES.authorizationInvalid,
+  passkeyManagementRequired: PASSKEY_MANAGEMENT_ERROR_CODES.required,
+  passkeyManagementDeviceUnsupported: PASSKEY_MANAGEMENT_ERROR_CODES.deviceUnsupported,
   sessionUnbound: 'SESSION_UNBOUND',
   notEnrolled: 'NOT_ENROLLED',
   sessionChanged: 'SESSION_CHANGED',

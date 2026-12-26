@@ -7,7 +7,9 @@ import { toUsageRecordWireBody } from '@kilocode/usage-contracts';
 import { usage, wireUsage } from './usage.test-fixture';
 import { enkryptMessage, enkryptRecord } from './enkrypt-usage.test-fixture';
 import { exaMessage, exaRecord } from './exa-usage.test-fixture';
+import { USAGE_WRITER_TIMEOUT_MS } from '@kilocode/worker-utils/usage-writer-client';
 import { WRITER_TEST_TOKEN, writerTokenBinding } from './writer-credential.test-fixture';
+import { createWriterCredentials } from './writer-auth';
 import type * as WriterAuth from './writer-auth';
 
 const credentialTest = vi.hoisted(() => ({
@@ -55,6 +57,10 @@ function acknowledgement(status = 'recorded', usageId = usage.core.id) {
     status,
     result: { usageId, createdAt: usage.core.created_at, newMicrodollarsUsed: 1234 },
   });
+}
+async function warmWriterToken() {
+  await createWriterCredentials(env, undefined)();
+  credentialTest.calls = 0;
 }
 function setup() {
   credentialTest.calls = 0;
@@ -539,10 +545,24 @@ describe('usage consumer', () => {
         .mockReturnValueOnce(0)
         .mockReturnValueOnce(100)
         .mockReturnValueOnce(140);
-      if (failure === 'transport' || failure === 'timeout') {
-        if (failure === 'timeout')
-          vi.spyOn(AbortSignal, 'timeout').mockReturnValue(AbortSignal.abort());
+      const isTimeout = failure === 'timeout';
+      const fetchStarted = Promise.withResolvers<void>();
+      if (failure === 'transport') {
         fetch.mockRejectedValue(new Error('sensitive-exception'));
+      } else if (isTimeout) {
+        fetch.mockImplementation((_url, options) => {
+          const signal = options?.signal;
+          fetchStarted.resolve();
+          return new Promise((_resolve, reject) => {
+            if (!signal) {
+              reject(new Error('Expected abort signal'));
+              return;
+            }
+            signal.addEventListener('abort', () => reject(new Error('sensitive-exception')), {
+              once: true,
+            });
+          });
+        });
       } else
         fetch.mockResolvedValue(
           failure === 'not_recorded'
@@ -562,7 +582,20 @@ describe('usage consumer', () => {
         },
       });
       msg.attempts = 3;
-      await worker.queue(batch([msg]), env);
+      if (isTimeout) {
+        await warmWriterToken();
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      }
+      try {
+        const work = Promise.resolve(worker.queue(batch([msg]), env));
+        if (isTimeout) {
+          await fetchStarted.promise;
+          await vi.advanceTimersByTimeAsync(USAGE_WRITER_TIMEOUT_MS);
+        }
+        await work;
+      } finally {
+        if (isTimeout) vi.useRealTimers();
+      }
       expect(msg.ack).not.toHaveBeenCalled();
       expect(msg.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
       expect(fetch).toHaveBeenCalledTimes(1);
@@ -575,7 +608,16 @@ describe('usage consumer', () => {
           batch_size: 1,
           handler_entry_at_ms: expect.any(Number),
           outcome: 'unavailable',
-          reason: expect.any(String),
+          reason:
+            failure === 'not_recorded'
+              ? 'not_recorded'
+              : failure === 'mismatched' || failure === 'malformed'
+                ? 'invalid_response'
+                : failure === 'unavailable'
+                  ? 'http_error'
+                  : failure === 'transport'
+                    ? 'request_failed'
+                    : 'timeout',
           queue_action: 'retry',
           usage_id: usage.core.id,
           queue_message_id: msg.id,
@@ -1259,29 +1301,39 @@ describe('native retry classification and launch budget', () => {
         exaCalls++;
         exaStarted.resolve();
         if (failure === 'timeout') {
-          if (options?.signal instanceof AbortSignal && options.signal.aborted) {
-            throw new Error('synthetic transport failure');
-          }
+          const signal = options?.signal;
+          if (!signal) throw new Error('Expected abort signal');
+          return new Promise<Response>((_resolve, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+          });
         }
         return failure === 'malformed'
           ? Response.json({ secret: 'sensitive-response' })
           : Response.json({ status: 'recorded', usageId: 'wrong-id' });
       });
-      if (failure === 'timeout') {
-        const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
-        let signals = 0;
-        vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms =>
-          ++signals === 3 ? AbortSignal.abort() : nativeTimeout(ms)
-        );
-      }
+      const isTimeout = failure === 'timeout';
       const messages = [
         { ...message(firstEvent), id: 'queue-0' },
         { ...message(enkryptMessage), id: 'queue-1', attempts: 3 },
         { ...message(exaMessage), id: 'queue-2' },
         { ...message(secondEvent), id: 'queue-3' },
       ];
-      const error = await Promise.resolve(worker.queue(batch(messages), env)).catch(error => error);
-      expect(error).toMatchObject({ message: 'Usage writer overloaded (HTTP 429/503)' });
+      if (isTimeout) {
+        await warmWriterToken();
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      }
+      let result: unknown;
+      try {
+        const work = Promise.resolve(worker.queue(batch(messages), env)).catch(error => error);
+        if (isTimeout) {
+          await exaStarted.promise;
+          await vi.advanceTimersByTimeAsync(USAGE_WRITER_TIMEOUT_MS);
+        }
+        result = await work;
+      } finally {
+        if (isTimeout) vi.useRealTimers();
+      }
+      expect(result).toMatchObject({ message: 'Usage writer overloaded (HTTP 429/503)' });
       expect(llmCalls).toBe(1);
       expect(exaCalls).toBe(1);
       expect(messages[0].ack).toHaveBeenCalledExactlyOnceWith();
@@ -1353,7 +1405,7 @@ describe('native retry classification and launch budget', () => {
     const { fetch, processingLogs } = setup();
     let now = 0;
     vi.spyOn(performance, 'now').mockImplementation(() => now);
-    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    const timeout = vi.spyOn(globalThis, 'setTimeout');
     fetch.mockImplementation(async (_url, options) => {
       const body = JSON.parse(options?.body as string) as {
         records?: { core: { id: string } }[];
@@ -1383,7 +1435,9 @@ describe('native retry classification and launch budget', () => {
     });
     await worker.queue(batch(messages), env);
     expect(fetch).toHaveBeenCalledTimes(1);
-    expect(timeout.mock.calls).toEqual([[160_000]]);
+    expect(
+      timeout.mock.calls.filter(([, delay]) => delay === USAGE_WRITER_TIMEOUT_MS)
+    ).toHaveLength(1);
     expect(now).toBe(700_000);
     for (const msg of messages.slice(0, 32)) {
       expect(msg.ack).toHaveBeenCalledExactlyOnceWith();

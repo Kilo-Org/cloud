@@ -41,6 +41,11 @@ export type SessionPreviewTarget = {
   onDelete?: () => void;
   /** Absent → no Exit item. */
   onExit?: () => void;
+  /**
+   * Returns accessibility focus to the row that opened the preview. Invoked
+   * after the overlay has unmounted; absent when there is no row to return to.
+   */
+  restoreFocus?: () => void;
 };
 
 /**
@@ -88,6 +93,7 @@ export function releaseSessionPreview(current: SessionPreviewState): SessionPrev
 // actually changes it, so `getSessionPreviewSnapshot` keeps a stable identity
 // while nothing changes — the `useSyncExternalStore` identity contract.
 let state: SessionPreviewState = CLOSED_SESSION_PREVIEW;
+let openEpoch = 0;
 const listeners = new Set<() => void>();
 
 /** `useSyncExternalStore` getSnapshot. Stable while the state is unchanged. */
@@ -114,7 +120,16 @@ function setSessionPreviewState(next: SessionPreviewState): void {
 }
 
 export function openSessionPreviewStore(next: SessionPreviewTarget): void {
+  openEpoch += 1;
   setSessionPreviewState(openSessionPreview(state, next));
+}
+
+/**
+ * Monotonic count of preview opens. A deferred focus restore reads it before
+ * releasing and again when its task runs, so a reopen that lands first wins.
+ */
+export function getSessionPreviewOpenEpoch(): number {
+  return openEpoch;
 }
 
 export function closeSessionPreviewStore(): void {
@@ -127,6 +142,9 @@ export function releaseSessionPreviewStore(): void {
 
 /** Drops the preview at the account boundary: its target is the leaving account's session. */
 export function clearSessionPreviewStore(): void {
+  // Fence any deferred focus restore scheduled before the boundary: its row
+  // belongs to the leaving account, so it must not run under the next one.
+  openEpoch += 1;
   setSessionPreviewState(CLOSED_SESSION_PREVIEW);
 }
 

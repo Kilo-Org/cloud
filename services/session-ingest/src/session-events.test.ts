@@ -233,7 +233,15 @@ describe('notifyUserSessionEvent', () => {
 
     expect(notifySessionEvent.mock.calls).toEqual([
       [event],
-      [{ type: 'workspace.updated', data: { worktreeId } }],
+      [
+        {
+          type: 'workspace.updated',
+          data: {
+            worktreeId,
+            organizationId: '11111111-1111-4111-8111-111111111111',
+          },
+        },
+      ],
     ]);
   });
 

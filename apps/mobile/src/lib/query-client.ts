@@ -190,17 +190,6 @@ function observeActiveSessionsQueryOutcomes(queryCache: QueryCache): void {
   });
 }
 
-// tRPC error codes that retrying can never fix — surface these immediately
-// instead of sitting on a skeleton through the default retry backoff.
-const PERMANENT_CODES = new Set([
-  'BAD_REQUEST',
-  'UNAUTHORIZED',
-  'FORBIDDEN',
-  'NOT_FOUND',
-  'CONFLICT',
-  'UNPROCESSABLE_CONTENT',
-]);
-
 type QueryKeyInput = { organizationId?: unknown };
 
 const queryKeyMetaSchema = z.object({ input: z.unknown().optional() });
@@ -300,12 +289,11 @@ export function createKiloAppQueryClient(): QueryClient {
           // has `data.code`, a server-shaped one `shape.data.code`, and a
           // validation failure is permanent either way. A bare top-level `code`
           // also appears on filesystem, transport and domain errors, so it never
-          // stops a retry.
-          if (isTrpcClientError(error)) {
-            const code = readTrpcErrorField(error, 'code');
-            if (code !== undefined && PERMANENT_CODES.has(code)) {
-              return false;
-            }
+          // stops a retry. A terminal code can never be fixed by retrying, so
+          // surface it immediately instead of sitting on a skeleton through the
+          // default retry backoff.
+          if (isTrpcClientError(error) && isTerminalTrpcCode(readTrpcErrorField(error, 'code'))) {
+            return false;
           }
           return failureCount < 2;
         },

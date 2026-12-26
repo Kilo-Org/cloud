@@ -22,7 +22,8 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 jest.mock('@/lib/cloud-agent/session-events', () => ({ queueWorkspaceUpdates: jest.fn() }));
 
-const mockAuthorizeWorkspaceSidebar = jest.fn<(input: unknown) => Promise<unknown>>();
+const mockAuthorizeWorkspaceSidebar =
+  jest.fn<(input: unknown, options?: { signal?: AbortSignal }) => Promise<unknown>>();
 const mockWorkspaceSidebarStatus =
   jest.fn<(options?: { signal?: AbortSignal }) => Promise<unknown>>();
 const mockClient = {
@@ -80,6 +81,18 @@ function callerFor(cloudAgentAuthority?: CloudAgentAuthority, account = user) {
     cloudAgentAuthority,
     headersList: new Headers({ authorization: 'Bearer scoped-token' }),
   } as TRPCContext);
+}
+
+function signalCallerFor(
+  signal: AbortSignal,
+  cloudAgentAuthority?: CloudAgentAuthority,
+  account = user
+) {
+  return createCaller({ user: account, cloudAgentAuthority } as TRPCContext, { signal });
+}
+
+async function flushTicks(count = 12) {
+  for (let index = 0; index < count; index += 1) await Promise.resolve();
 }
 
 function newWorktreeId(): `worktree_${string}` {
@@ -660,6 +673,52 @@ describe('scoped workspace folder listing', () => {
       callerFor(authorityFor(null)).workspaceFolders.list({ organizationId: null })
     ).rejects.toThrow('parent revoked');
     expect(mockAuthorizeWorkspaceSidebar).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers an aborted list before minting a token or revalidating on the worker', async () => {
+    await createFolder();
+    const controller = new AbortController();
+    const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+    controller.abort(abort);
+    const rejection = await signalCallerFor(controller.signal, authorityFor(null))
+      .workspaceFolders.list({ organizationId: null })
+      .catch(error => error);
+    expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+    expect((rejection as { cause?: unknown }).cause).toBe(abort);
+    expect(mockCreateControlTokenForRequest).not.toHaveBeenCalled();
+    expect(mockAuthorizeWorkspaceSidebar).not.toHaveBeenCalled();
+  });
+
+  it('forwards the caller signal to worker revalidation and stops before reading', async () => {
+    await createFolder();
+    const controller = new AbortController();
+    const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+    const pending = Promise.withResolvers<unknown>();
+    let receivedSignal: AbortSignal | undefined;
+    mockAuthorizeWorkspaceSidebar.mockImplementationOnce((_input, options) => {
+      receivedSignal = options?.signal;
+      return pending.promise;
+    });
+    const selectSpy = jest.spyOn(db, 'select');
+    try {
+      const promise = signalCallerFor(controller.signal, authorityFor(null))
+        .workspaceFolders.list({ organizationId: null })
+        .catch(error => error);
+      await flushTicks();
+      expect(receivedSignal).toBe(controller.signal);
+      controller.abort(abort);
+      pending.resolve({ proof: 'fixture-sidebar-proof' });
+      const rejection = await promise;
+      expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+      expect((rejection as { cause?: unknown }).cause).toBe(abort);
+      expect(selectSpy).not.toHaveBeenCalled();
+      expect(mockAuthorizeWorkspaceSidebar).toHaveBeenCalledWith(
+        { operation: { type: 'list' } },
+        { signal: controller.signal }
+      );
+    } finally {
+      selectSpy.mockRestore();
+    }
   });
 });
 

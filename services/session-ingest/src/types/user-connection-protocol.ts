@@ -329,7 +329,13 @@ export const SessionEventPayloadSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('session.updated'), data: SessionRowEventPayloadSchema }),
   z.object({ type: z.literal('session.status.updated'), data: SessionStatusUpdatedPayloadSchema }),
   z.object({ type: z.literal('session.deleted'), data: SessionDeletedPayloadSchema }),
-  z.object({ type: z.literal('workspace.updated'), data: z.object({ worktreeId: z.string() }) }),
+  z.object({
+    type: z.literal('workspace.updated'),
+    data: z.object({
+      worktreeId: z.string(),
+      organizationId: z.string().nullable().optional(),
+    }),
+  }),
   z.object({ type: z.literal('cloud.wakeup.updated'), data: cloudWakeupUpdatedEventSchema }),
   z.object({
     type: z.literal('cloud.background.activity.changed'),

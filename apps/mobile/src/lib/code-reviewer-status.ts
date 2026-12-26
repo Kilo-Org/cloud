@@ -5,6 +5,15 @@ import {
   type OrganizationRole,
 } from '@kilocode/app-shared/organizations';
 
+import {
+  isTerminalTrpcCode,
+  readTrpcErrorField,
+  type TrpcErrorCodeVariant,
+  type TrpcErrorVariant,
+  trpcErrorVariant,
+  trpcErrorVariantForCode,
+} from '@/lib/trpc-error';
+
 // Pure classification logic for the code-reviewer domain's async query
 // states. Kept dependency-free (no react-query/expo-router/react-native)
 // so it can be unit-tested directly — the hooks that call these live in
@@ -16,24 +25,37 @@ import {
 // treating every non-connected state as the same "show the connect card"
 // case — a query failure on an already-connected account must not render
 // the connect card.
-type ProviderErrorVariant = 'server' | 'permission' | 'not-found';
-
 /**
- * Classify a TRPC error code into a provider error variant. A thrown
- * FORBIDDEN/UNAUTHORIZED/NOT_FOUND can't be fixed by retrying, so it's
- * `permanent` (rendered with the permission/not-found QueryError variant and
- * no retry); anything else is a transient server error.
+ * Classify a TRPC error code into a provider error variant. Permanent and
+ * variant decisions come from the shared tRPC helpers so every screen agrees
+ * on which codes can be retried and which state they name. A terminal refusal
+ * that is not an access outcome (a malformed request, an unprocessable read)
+ * reads as unavailable: the server copy asks the reader to try again, while no
+ * retry control accompanies a permanent failure.
  */
 export function classifyProviderErrorCode(errorCode: string | undefined) {
-  const permanent =
-    errorCode === 'FORBIDDEN' || errorCode === 'UNAUTHORIZED' || errorCode === 'NOT_FOUND';
-  let variant: ProviderErrorVariant = 'server';
-  if (errorCode === 'NOT_FOUND') {
-    variant = 'not-found';
-  } else if (permanent) {
-    variant = 'permission';
-  }
+  const permanent = isTerminalTrpcCode(errorCode);
+  const baseVariant = trpcErrorVariantForCode(errorCode);
+  const variant: TrpcErrorCodeVariant =
+    permanent && baseVariant === 'server' ? 'not-found' : baseVariant;
   return { permanent, variant };
+}
+
+/**
+ * Classify a failed query's error into the permanent flag and screen variant
+ * the code-reviewer screens share. Non-terminal failures keep the shared tRPC
+ * variant, so a request that ran out its deadline stays the retryable `timeout`
+ * state; terminal failures use the non-retry variant named by
+ * {@link classifyProviderErrorCode}.
+ */
+export function classifyProviderError(error: unknown): {
+  permanent: boolean;
+  variant: TrpcErrorVariant;
+} {
+  const classification = classifyProviderErrorCode(readTrpcErrorField(error, 'code'));
+  return classification.permanent
+    ? classification
+    : { permanent: false, variant: trpcErrorVariant(error) };
 }
 
 type ProviderState =
@@ -42,9 +64,9 @@ type ProviderState =
       status: 'error';
       refetch: () => void;
       isRetrying: boolean;
-      /** FORBIDDEN/UNAUTHORIZED/NOT_FOUND — a retry can't fix it, so hide retry. */
+      /** A terminal tRPC code — a retry can't fix it, so hide retry. */
       permanent: boolean;
-      variant: ProviderErrorVariant;
+      variant: TrpcErrorCodeVariant;
     }
   | { status: 'connected' }
   | { status: 'disconnected' };
@@ -56,8 +78,8 @@ export function classifyProviderState(input: {
   connected: boolean | undefined;
   hasData: boolean;
   refetch: () => void;
-  /** TRPC error code (error.data?.code) when isError, for permanent-vs-transient classification. */
-  errorCode?: string;
+  /** Raw query error when isError, decoded through the shared tRPC helpers. */
+  error?: unknown;
 }): ProviderState {
   if (input.isLoading) {
     return { status: 'loading' };
@@ -66,7 +88,9 @@ export function classifyProviderState(input: {
   // out an already-connected screen — only an initial-load failure (no
   // cached data yet) is a hard error.
   if (input.isError && !input.hasData) {
-    const { permanent, variant } = classifyProviderErrorCode(input.errorCode);
+    const { permanent, variant } = classifyProviderErrorCode(
+      readTrpcErrorField(input.error, 'code')
+    );
     return {
       status: 'error',
       refetch: input.refetch,

@@ -237,6 +237,26 @@ describe('wrangler JSONC adapter', () => {
     expect(() => readWranglerVars(src, '__proto__')).toThrow(/does not define env\.__proto__/);
   });
 
+  it('falls back to top-level vars only when requested and prefers selected env vars', () => {
+    const src = '{"vars":{"TOP":"top","SHARED":"top"},"env":{"local":{"vars":{"SHARED":"local"}}}}';
+    expect(readWranglerVars(src, 'local')).toEqual(new Map([['SHARED', 'local']]));
+    expect(readWranglerVars(src, 'local', { fallbackToTopLevel: true })).toEqual(
+      new Map([['SHARED', 'local']])
+    );
+
+    const envWithoutVars = '{"vars":{"TOP":"top"},"env":{"local":{"name":"demo-local"}}}';
+    expect(readWranglerVars(envWithoutVars, 'local')).toEqual(new Map());
+    expect(readWranglerVars(envWithoutVars, 'local', { fallbackToTopLevel: true })).toEqual(
+      new Map([['TOP', 'top']])
+    );
+
+    const missingEnv = '{"vars":{"TOP":"top"}}';
+    expect(() => readWranglerVars(missingEnv, 'local')).toThrow(/does not define env\.local/);
+    expect(readWranglerVarEntries(missingEnv, 'local', { fallbackToTopLevel: true })).toEqual(
+      new Map([['TOP', { value: 'top', isStringLiteral: true }]])
+    );
+  });
+
   it('rejects duplicate JSONC object keys at any nesting depth', () => {
     expect(() => parseJsonc('{"vars":{"A":"1"},"vars":{"A":"2"}}')).toThrow(
       /Duplicate JSONC object key 'vars'/

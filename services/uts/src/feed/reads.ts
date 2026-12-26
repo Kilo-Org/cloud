@@ -27,7 +27,11 @@ import { readConfig, type Env, type UtsConfig } from '../env';
 import { admitFeedRpcCaller, planFeedRpcAdmission } from '../feed-rpc-auth';
 import type { UtsFeedDO } from './UtsFeedDO';
 
-/** Let a cold or cross-region head object use the full head budget. */
+/**
+ * Head object call budget ceiling, kept exported for existing callers and tests. It equals
+ * `FEED_HEAD_TOTAL_CALL_DEADLINE_MS`, so the head object uses the total deadline directly and
+ * preparation time is not re-granted as a fresh head call budget.
+ */
 export const FEED_HEAD_OBJECT_CALL_DEADLINE_MS = 1_350;
 
 /**
@@ -256,10 +260,7 @@ export async function feedCall<
     );
     if (prepared.kind === 'answer') return prepared.answer;
     const now = Date.now();
-    const deadlineAt =
-      method === 'head'
-        ? Math.min(totalDeadlineAt, now + FEED_HEAD_OBJECT_CALL_DEADLINE_MS)
-        : totalDeadlineAt;
+    const deadlineAt = totalDeadlineAt;
     if (deadlineAt <= now) return { status: 'unavailable' };
     return await withCallScope({ deadlineAt }, async signal => {
       if (signal.aborted) throw signal.reason;

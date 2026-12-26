@@ -25,8 +25,13 @@ export interface UseAgentWorkflowsResult {
   readonly reload: () => void;
 }
 
-export const useAgentWorkflows = (): UseAgentWorkflowsResult => {
+export const useAgentWorkflows = ({
+  enabled = true,
+}: {
+  readonly enabled?: boolean;
+} = {}): UseAgentWorkflowsResult => {
   const { isLoaded, loadError, reload, value } = useWatchedStorage<AgentWorkflow[]>({
+    enabled,
     getWatchKeys: getWorkflowWatchKeys,
     initialValue: EMPTY_WORKFLOWS,
     load: loadWorkflows,

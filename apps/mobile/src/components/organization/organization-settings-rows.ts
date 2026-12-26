@@ -2,6 +2,7 @@ import { type AppShellTarget } from '@kilocode/app-shared/auth';
 import {
   canManageOrganization,
   canManageOrganizationBilling,
+  isOrganizationGroupsEnabled,
   type OrganizationRole,
 } from '@kilocode/app-shared/organizations';
 import { type Href } from 'expo-router';
@@ -197,7 +198,7 @@ const IN_APP_ROW_SPECS: readonly OrgInAppSettingsRowSpec[] = [
     area: 'groups',
     icon: UsersRound,
     href: () => '/(app)/(tabs)/(3_profile)/organization/groups',
-    visible: gate => gate.plan === 'enterprise',
+    visible: gate => isOrganizationGroupsEnabled(gate.plan),
   },
   // "Usage": the app's own usage screen reads the same summary, series and
   // breakdown the web page charts, so the row opens the screen. Every member

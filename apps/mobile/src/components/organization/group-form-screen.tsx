@@ -1,4 +1,7 @@
-import { canManageOrganization } from '@kilocode/app-shared/organizations';
+import {
+  canManageOrganization,
+  isOrganizationGroupsEnabled,
+} from '@kilocode/app-shared/organizations';
 import { type Href } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -37,7 +40,7 @@ const GROUPS_LIST_PATH = '/(app)/(tabs)/(3_profile)/organization/groups';
 export function OrganizationGroupFormScreen({ groupId }: Readonly<{ groupId: string | null }>) {
   const { t } = useTranslation();
   const { organizationId, role, org, isResolving } = useOrgBoundary();
-  const enterprise = org?.plan === 'enterprise';
+  const enterprise = isOrganizationGroupsEnabled(org?.plan);
   const canManage = canManageOrganization(role);
   const groupQuery = useOrgGroup(organizationId, groupId, enterprise && canManage);
 

@@ -10,6 +10,7 @@ export * from './audit-log-details';
 export * from './guardrails';
 export * from './invite-email';
 export * from './kilo-organization';
+export * from './organization-groups';
 export * from './coding-plan-inventory-kms';
 export * from './spend-alert-rules';
 export * from './low-balance-alert';

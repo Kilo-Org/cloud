@@ -23,6 +23,7 @@ import {
   OrganizationGroupModelAccessPolicyWriteSchema,
   OrganizationGroupPolicySchema,
   ORGANIZATION_GROUPS_ENTERPRISE_ONLY_MESSAGE,
+  isOrganizationGroupsEnabled,
   type OrganizationGroupPolicies,
   type OrganizationGroupPolicy,
   type OrganizationGroupPolicyType,
@@ -160,7 +161,7 @@ async function assertEnterpriseOrganization(
   client: typeof db | DrizzleTransaction = db
 ): Promise<Organization> {
   const organization = await readLiveOrganization(client, { organizationId });
-  if (organization.plan !== 'enterprise') {
+  if (!isOrganizationGroupsEnabled(organization.plan)) {
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: ORGANIZATION_GROUPS_ENTERPRISE_ONLY_MESSAGE,

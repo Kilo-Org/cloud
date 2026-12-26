@@ -1,3 +1,4 @@
+import { type AnalysisMode } from '@kilocode/app-shared/security-agent';
 import { useRouter } from 'expo-router';
 import { Bell, Clock, Cpu, FolderGit2, ShieldCheck, Zap } from '@/components/ui/icons';
 import { useEffect, useRef } from 'react';
@@ -41,7 +42,7 @@ const ANALYSIS_MODE_KEYS = {
   auto: 'securityAgent.analysisMode.auto',
   shallow: 'securityAgent.analysisMode.shallow',
   deep: 'securityAgent.analysisMode.deep',
-};
+} satisfies Record<AnalysisMode, string>;
 
 // The loading state lives in its own module (`settings-overview-skeleton`) so
 // the settled screen keeps under the file-length cap; the settled subtitles

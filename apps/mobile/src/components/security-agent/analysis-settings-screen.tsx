@@ -1,4 +1,6 @@
 import {
+  ANALYSIS_MODES,
+  type AnalysisMode,
   getSettingsDirtyState,
   isPersonalSecurityScope,
 } from '@kilocode/app-shared/security-agent';
@@ -43,16 +45,14 @@ import {
   useSecurityAgentCapability,
   useSecurityAgentConfig,
 } from '@/lib/hooks/use-security-agent';
-import { type FlattenedSecurityAgentConfig, type SecurityAgentConfig } from '@/lib/security-agent';
+import { type FlattenedSecurityAgentConfig } from '@/lib/security-agent';
 import { cn } from '@/lib/utils';
 
-type AnalysisMode = SecurityAgentConfig['analysisMode'];
-
-const ANALYSIS_MODES = [
-  { value: 'auto', labelKey: 'securityAgent.analysisMode.auto' },
-  { value: 'shallow', labelKey: 'securityAgent.analysisMode.shallow' },
-  { value: 'deep', labelKey: 'securityAgent.analysisMode.deep' },
-] as const satisfies readonly { value: AnalysisMode; labelKey: string }[];
+const ANALYSIS_MODE_LABEL_KEYS = {
+  auto: 'securityAgent.analysisMode.auto',
+  shallow: 'securityAgent.analysisMode.shallow',
+  deep: 'securityAgent.analysisMode.deep',
+} satisfies Record<AnalysisMode, string>;
 
 /**
  * The loaded screen's frames, so the placeholder reserves the same shape the
@@ -283,9 +283,9 @@ export function AnalysisSettingsScreen({ scope }: Readonly<{ scope: string }>) {
         <Section label={t('securityAgent.analysisSettings.depth')}>
           <SegmentedControl
             accessibilityLabel={t('securityAgent.analysisSettings.depth')}
-            options={ANALYSIS_MODES.map(option => ({
-              value: option.value,
-              label: t(option.labelKey),
+            options={ANALYSIS_MODES.map(value => ({
+              value,
+              label: t(ANALYSIS_MODE_LABEL_KEYS[value]),
             }))}
             value={analysisMode}
             disabled={readOnly}

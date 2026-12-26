@@ -158,9 +158,10 @@ export function AgentFormSheet({
     models.find(option => option.id === model.trim())?.variants ?? [];
   const variants = useMemo(
     () => variantsFor(modelRef.current),
-    // `modelRevision` re-derives the options after each edit to the model draft.
+    // `modelRevision` re-derives the options after each edit to the model draft;
+    // `modelRef` rebinds when `draftScope` changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- model text lives in a ref, not state
-    [models, modelRevision]
+    [models, modelRevision, modelRef]
   );
 
   const hasUnsavedEdits = () =>

@@ -257,6 +257,20 @@ describe('useSidebarPreferences', () => {
     }
   });
 
+  it('does not write defaults on mount when another tab already migrated the cookie', () => {
+    const scope = { userId: userA, organizationId: orgA };
+
+    render(null, scope);
+
+    expect(probe).toMatchObject({
+      platformFilter: ['cloud-agent'],
+      projectFilter: [],
+      collapsedFolderIds: [],
+      initializedSmartDoneFolderIds: [],
+    });
+    expect(mockWriteCloudAgentCookie).not.toHaveBeenCalled();
+  });
+
   it('marks unseen smart-Done folders initialized and collapsed in one atomic update', () => {
     const scope = { userId: userA, organizationId: null };
     const initial: SidebarPreferences = {

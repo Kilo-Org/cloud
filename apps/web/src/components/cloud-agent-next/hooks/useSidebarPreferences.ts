@@ -18,6 +18,10 @@ import {
 
 type ListSetter = (action: SetStateAction<string[]>) => void;
 type Scope = { userId: string; organizationId: string | null };
+type PreferenceState = {
+  preferences: SidebarPreferences;
+  shouldWrite: boolean;
+};
 type LegacyPreferences = {
   platformFilter: string[] | null;
   projectFilter: string[] | null;
@@ -44,17 +48,23 @@ export function useSidebarPreferences(
   setCollapsedFolderIds: ListSetter;
   collapseSmartDoneFolders: (folderIds: readonly string[]) => void;
 } {
-  const [preferences, setPreferences] = useState(initial ?? DEFAULT_SIDEBAR_PREFERENCES);
+  const [state, setState] = useState<PreferenceState>(() => ({
+    preferences: initial ?? DEFAULT_SIDEBAR_PREFERENCES,
+    shouldWrite: false,
+  }));
+  const { preferences, shouldWrite } = state;
   const [hadCookie] = useState(initial !== null);
   const [initialScope] = useState<Scope>(() => ({ userId, organizationId }));
-  const [migrationComplete, setMigrationComplete] = useState(false);
   const [setters] = useState(() => {
     const setList =
       (key: keyof SidebarPreferences): ListSetter =>
       action =>
-        setPreferences(current => ({
-          ...current,
-          [key]: typeof action === 'function' ? action(current[key]) : action,
+        setState(current => ({
+          preferences: {
+            ...current.preferences,
+            [key]: typeof action === 'function' ? action(current.preferences[key]) : action,
+          },
+          shouldWrite: true,
         }));
     return {
       setPlatformFilter: setList('platformFilter'),
@@ -63,15 +73,20 @@ export function useSidebarPreferences(
     };
   });
   const collapseSmartDoneFolders = useCallback((folderIds: readonly string[]) => {
-    setPreferences(current => {
-      const unseen = folderIds.filter(id => !current.initializedSmartDoneFolderIds.includes(id));
+    setState(current => {
+      const unseen = folderIds.filter(
+        id => !current.preferences.initializedSmartDoneFolderIds.includes(id)
+      );
       if (unseen.length === 0) return current;
       return {
-        ...current,
-        collapsedFolderIds: [...new Set([...current.collapsedFolderIds, ...unseen])],
-        initializedSmartDoneFolderIds: [
-          ...new Set([...current.initializedSmartDoneFolderIds, ...unseen]),
-        ],
+        preferences: {
+          ...current.preferences,
+          collapsedFolderIds: [...new Set([...current.preferences.collapsedFolderIds, ...unseen])],
+          initializedSmartDoneFolderIds: [
+            ...new Set([...current.preferences.initializedSmartDoneFolderIds, ...unseen]),
+          ],
+        },
+        shouldWrite: true,
       };
     });
   }, []);
@@ -80,20 +95,22 @@ export function useSidebarPreferences(
     // Move pre-cookie choices into this account's cookie once, then drop them so
     // they cannot revive stale values or leak into another account later.
     const legacy = readAndRemoveLegacyPreferences(initialScope);
-    if (legacy) {
-      setPreferences(current => mergeLegacyPreferences(current, legacy, hadCookie));
-    }
-    setMigrationComplete(true);
+    if (!legacy) return;
+    setState(current => {
+      const merged = mergeLegacyPreferences(current.preferences, legacy, hadCookie);
+      if (merged === current.preferences) return current;
+      return { preferences: merged, shouldWrite: true };
+    });
   }, [hadCookie, initialScope]);
 
   useEffect(() => {
-    if (!migrationComplete) return;
+    if (!shouldWrite) return;
     writeCloudAgentCookie(
       SIDEBAR_PREFERENCES_COOKIE,
       encodeSidebarPreferences(preferences, userId),
       organizationId
     );
-  }, [migrationComplete, organizationId, preferences, userId]);
+  }, [organizationId, preferences, shouldWrite, userId]);
 
   return { ...preferences, ...setters, collapseSmartDoneFolders };
 }

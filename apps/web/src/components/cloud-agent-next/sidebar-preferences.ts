@@ -59,11 +59,15 @@ export function parseSidebarPreferences(
  * the last project filters are left out.
  */
 export function encodeSidebarPreferences(preferences: SidebarPreferences, userId: string): string {
+  const evictedCollapsedFolderIds = new Set(
+    preferences.collapsedFolderIds.slice(0, -MAX_COLLAPSED_FOLDERS)
+  );
   const platformFilter = preferences.platformFilter.slice(0, MAX_FILTER_ITEMS);
   let projectFilter = preferences.projectFilter.slice(0, MAX_FILTER_ITEMS);
   let collapsedFolderIds = preferences.collapsedFolderIds.slice(-MAX_COLLAPSED_FOLDERS);
-  let initializedSmartDoneFolderIds =
-    preferences.initializedSmartDoneFolderIds.slice(-MAX_COLLAPSED_FOLDERS);
+  let initializedSmartDoneFolderIds = preferences.initializedSmartDoneFolderIds
+    .slice(-MAX_COLLAPSED_FOLDERS)
+    .filter(id => !evictedCollapsedFolderIds.has(id));
   const encode = () =>
     encodeURIComponent(
       JSON.stringify({

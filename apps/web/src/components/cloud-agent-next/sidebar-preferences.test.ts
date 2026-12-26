@@ -78,6 +78,27 @@ describe('sidebar preferences cookie', () => {
     );
   });
 
+  it('drops smart-Done markers for collapsed folders evicted before size trimming', () => {
+    const collapsedFolderIds = Array.from(
+      { length: 51 },
+      (_, index) => `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`
+    );
+    const doneFolderId = collapsedFolderIds[0];
+    const value = {
+      ...preferences,
+      projectFilter: [],
+      collapsedFolderIds,
+      initializedSmartDoneFolderIds: [doneFolderId],
+    };
+
+    const encoded = encodeSidebarPreferences(value, 'user-1');
+    const parsed = parseSidebarPreferences(decodeURIComponent(encoded), 'user-1');
+
+    expect(encoded.length).toBeLessThan(3800);
+    expect(parsed?.collapsedFolderIds).toEqual(collapsedFolderIds.slice(1));
+    expect(parsed?.initializedSmartDoneFolderIds).toEqual([]);
+  });
+
   it('trims collapsed folders and their initialized smart-Done markers together', () => {
     const ids = Array.from(
       { length: 60 },

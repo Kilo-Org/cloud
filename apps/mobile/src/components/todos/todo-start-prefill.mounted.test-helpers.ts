@@ -191,10 +191,12 @@ vi.mock('@/lib/hooks/use-model-preferences', () => ({
   useModelPreferences: () => ({
     lastSelected: { model: 'provider/usual-model', variant: 'low' },
     isLoading: false,
+    isSuccess: true,
+    setLastSelected: vi.fn(),
   }),
 }));
 vi.mock('@/lib/hooks/use-persisted-agent-model', () => ({
-  usePersistedAgentModel: () => ({ stored: {}, hasLoaded: true }),
+  usePersistedAgentModel: () => ({ stored: {}, hasLoaded: true, saveModel: vi.fn() }),
 }));
 
 export const savedList = {

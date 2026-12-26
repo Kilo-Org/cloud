@@ -287,7 +287,12 @@ vi.mock('@/lib/hooks/use-launch-folder', () => ({
 }));
 
 vi.mock('@/lib/hooks/use-model-preferences', () => ({
-  useModelPreferences: () => ({ setLastSelected: vi.fn() }),
+  useModelPreferences: () => ({
+    lastSelected: null,
+    isLoading: false,
+    isSuccess: true,
+    setLastSelected: vi.fn(),
+  }),
 }));
 
 vi.mock('@/lib/hooks/use-organizations-list', () => ({
@@ -295,7 +300,7 @@ vi.mock('@/lib/hooks/use-organizations-list', () => ({
 }));
 
 vi.mock('@/lib/hooks/use-persisted-agent-model', () => ({
-  usePersistedAgentModel: () => ({ saveModel: vi.fn() }),
+  usePersistedAgentModel: () => ({ stored: {}, hasLoaded: true, saveModel: vi.fn() }),
 }));
 
 vi.mock('@/lib/hooks/use-persisted-run-on-destination', () => ({

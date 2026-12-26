@@ -85,9 +85,8 @@ import { useCollapsedConnectCtas } from '@/lib/hooks/use-collapsed-connect-ctas-
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useInstanceModelCatalog } from '@/lib/hooks/use-instance-model-catalog';
 import { useLaunchFolder } from '@/lib/hooks/use-launch-folder';
-import { useModelPreferences } from '@/lib/hooks/use-model-preferences';
+import { useModelSelectionPreference } from '@/lib/hooks/use-model-selection-preference';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
-import { usePersistedAgentModel } from '@/lib/hooks/use-persisted-agent-model';
 import { usePersistedRunOnDestination } from '@/lib/hooks/use-persisted-run-on-destination';
 import { useThemedActionSheetOptions } from '@/lib/hooks/use-themed-action-sheet';
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
@@ -385,8 +384,7 @@ export function NewSessionScreenBody() {
       remoteOverride,
     ]
   );
-  const { setLastSelected: persistServerLastSelected } = useModelPreferences(organizationId);
-  const { saveModel } = usePersistedAgentModel();
+  const { saveModel } = useModelSelectionPreference(organizationId, { models });
   const {
     storedConnectionId,
     hasLoaded: hasLoadedRunOn,
@@ -946,10 +944,9 @@ export function NewSessionScreenBody() {
       }
       setModel(modelId);
       setVariant(newVariant);
-      saveModel(organizationId, { model: modelId, variant: newVariant });
-      persistServerLastSelected({ model: modelId, ...(newVariant ? { variant: newVariant } : {}) });
+      saveModel({ model: modelId, ...(newVariant ? { variant: newVariant } : {}) });
     },
-    [organizationId, saveModel, persistServerLastSelected, setModel, setVariant]
+    [saveModel, setModel, setVariant]
   );
 
   // The tour's computer target with no connected computer yet: bind the first

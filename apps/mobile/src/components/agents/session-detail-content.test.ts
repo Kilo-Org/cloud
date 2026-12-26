@@ -663,7 +663,12 @@ vi.mock('@/lib/hooks/use-available-models', () => ({
 vi.mock('@/lib/hooks/use-model-preferences', () => ({
   useModelPreferences: (organizationId: string | undefined, options?: { enabled?: boolean }) => {
     scopeReads.preferences.push({ organizationId, enabled: options?.enabled });
-    return { setLastSelected: vi.fn() };
+    return {
+      lastSelected: null,
+      isLoading: false,
+      isSuccess: true,
+      setLastSelected: vi.fn(),
+    };
   },
 }));
 // Keep the real profile hook (the chip tests below assert its behavior) and
@@ -699,7 +704,7 @@ vi.mock('@/components/agents/use-effective-profile-custom-modes', async importOr
   };
 });
 vi.mock('@/lib/hooks/use-persisted-agent-model', () => ({
-  usePersistedAgentModel: () => ({ saveModel: vi.fn() }),
+  usePersistedAgentModel: () => ({ stored: {}, hasLoaded: true, saveModel: vi.fn() }),
 }));
 vi.mock('@/lib/hooks/use-reasoning-preference', () => ({
   useReasoningPreference: () => ({ defaultExpanded: false }),

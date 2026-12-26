@@ -389,6 +389,7 @@ export function useModelPreferences(
     favoritesError,
     lastSelected: query.data?.lastSelected ?? null,
     isLoading: query.isLoading,
+    isSuccess: query.isSuccess || query.data !== undefined,
     setLastSelected: setLastSelected.mutate,
     clearLastSelected: clearLastSelected.mutate,
     addFavorite: addFavorite.mutate,

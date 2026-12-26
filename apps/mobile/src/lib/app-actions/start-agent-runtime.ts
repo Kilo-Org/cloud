@@ -17,7 +17,13 @@ import { detectRepositoryPlatform } from '@/components/agents/new-session-reposi
 import { type ParsedActionRepository } from '@/lib/app-actions/app-action-contract';
 import { i18n } from '@/i18n';
 import {
+  type LastSelectedModel,
+  type ModelPreferenceEntry,
+} from '@/lib/hooks/agent-model-preference';
+import {
+  getStoredModelPreference,
   readStoredAgentModelPreference,
+  setDefaultModelForContext,
   type StoredModelPreference,
 } from '@/lib/hooks/use-persisted-agent-model';
 import {
@@ -36,6 +42,11 @@ import { trpcClient } from '@/lib/trpc';
 /** How far back the "most recent repository" lookup searches, in days. */
 const RECENT_REPOSITORY_DAYS = 30;
 
+/** The server's canonical last-selected model read, or a failed read. */
+export type ServerModelPreferenceRead =
+  | { ok: true; lastSelected: LastSelectedModel | null }
+  | { ok: false };
+
 /**
  * The headless runtime `start-agent.ts` loads lazily: the pieces of a
  * `StartAgent` run that need a device — secure storage, the encrypted outbox,
@@ -45,6 +56,8 @@ const RECENT_REPOSITORY_DAYS = 30;
 export type StartAgentRuntime = {
   mostRecentRepository: () => Promise<ParsedActionRepository | null>;
   storedModelPreference: () => Promise<StoredModelPreference>;
+  serverModelPreference: () => Promise<ServerModelPreferenceRead>;
+  mirrorModelPreference: (entry: ModelPreferenceEntry) => void;
   modelCatalog: () => Promise<ModelOption[] | null>;
   currentUserId: () => Promise<string | null>;
   getKey: (fingerprint: string) => string;
@@ -121,6 +134,33 @@ export async function storedModelPreference(): Promise<StoredModelPreference> {
     return await readStoredAgentModelPreference();
   } catch {
     return {};
+  }
+}
+
+/**
+ * The server's canonical last-selected model for the signed-in user. A failed
+ * read reports `ok: false` so the caller falls back to the local cache instead
+ * of mistaking a transport failure for an absent server choice.
+ */
+export async function serverModelPreference(): Promise<ServerModelPreferenceRead> {
+  try {
+    const preference = await trpcClient.modelPreferences.get.query(undefined);
+    return { ok: true, lastSelected: preference.lastSelected };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/** Mirror the server's canonical choice into the personal local cache. */
+export function mirrorModelPreference(entry: ModelPreferenceEntry): void {
+  try {
+    const current = getStoredModelPreference(undefined);
+    if (current?.model === entry.model && current.variant === entry.variant) {
+      return;
+    }
+    setDefaultModelForContext(undefined, entry);
+  } catch {
+    // A cache mirror must never block starting a session.
   }
 }
 

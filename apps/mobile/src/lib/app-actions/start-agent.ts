@@ -30,6 +30,7 @@ import {
   unsupportedRepositoryFailure,
 } from '@/lib/app-actions/start-agent-preflight';
 import { type StartAgentRuntime } from '@/lib/app-actions/start-agent-runtime';
+import { reconcileModelPreference } from '@/lib/hooks/agent-model-preference';
 import { pickAutoSelectedModel } from '@/lib/hooks/auto-select-model';
 
 /** The mode the new-session form starts on when nothing else is stored. */
@@ -311,20 +312,27 @@ async function resolveActionRepository(
 async function resolveAutoModel(
   runtime: StartAgentRuntime
 ): Promise<{ model: string; variant: string } | null> {
-  const [stored, models] = await Promise.all([
+  const [stored, models, server] = await Promise.all([
     runtime.storedModelPreference(),
     runtime.modelCatalog(),
+    runtime.serverModelPreference(),
   ]);
   if (models === null) {
     return null;
   }
-  return pickAutoSelectedModel({
-    models,
-    // The action path runs without the server preference query; the persisted
-    // local preference is the same choice the picker restores first.
-    lastSelected: null,
+  const preference = reconcileModelPreference({
+    lastSelected: server.ok ? server.lastSelected : null,
+    serverAvailable: server.ok,
     stored,
     organizationId: undefined,
+    options: models,
+  });
+  if (preference.mirror) {
+    runtime.mirrorModelPreference(preference.mirror);
+  }
+  return pickAutoSelectedModel({
+    models,
+    preference,
     orgDefaultModel: undefined,
     isDev: __DEV__,
   });

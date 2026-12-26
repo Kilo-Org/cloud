@@ -19,6 +19,7 @@ const writeOutboxRow = vi.hoisted(() => vi.fn());
 const removeOutboxRow = vi.hoisted(() => vi.fn());
 const recentRepositoriesQuery = vi.hoisted(() => vi.fn());
 const getMeQuery = vi.hoisted(() => vi.fn());
+const getModelPreferencesQuery = vi.hoisted(() => vi.fn());
 const getItemAsync = vi.hoisted(() => vi.fn());
 const setItemAsync = vi.hoisted(() => vi.fn());
 const deleteItemAsync = vi.hoisted(() => vi.fn());
@@ -67,6 +68,7 @@ vi.mock('@/lib/trpc', () => ({
     organizations: { cloudAgentNext: { prepareSession: { mutate: prepareSessionMutate } } },
     cliSessionsV2: { recentRepositories: { query: recentRepositoriesQuery } },
     user: { getMe: { query: getMeQuery } },
+    modelPreferences: { get: { query: getModelPreferencesQuery } },
   },
   useTRPC: () => ({}),
 }));
@@ -159,6 +161,7 @@ beforeEach(() => {
   prepareSessionMutate.mockResolvedValue({ kiloSessionId: SESSION_ID });
   recentRepositoriesQuery.mockResolvedValue({ repositories: [] });
   getMeQuery.mockResolvedValue({ id: 'user-1' });
+  getModelPreferencesQuery.mockResolvedValue({ favorites: [], lastSelected: null });
   getItemAsync.mockResolvedValue(null);
   setItemAsync.mockResolvedValue(undefined);
   deleteItemAsync.mockResolvedValue(undefined);
@@ -715,6 +718,41 @@ describe('startAgent canonical model preference', () => {
       expect.objectContaining({ model: 'anthropic/claude', variant: 'high' })
     );
     expect(getItemAsync.mock.calls[0]?.[0]).toBe(AGENT_MODEL_PREFERENCE_KEY);
+  });
+
+  it('uses the server canonical last-selected value over a stale local entry', async () => {
+    diskPreference(JSON.stringify({ personal: { model: 'anthropic/claude', variant: 'low' } }));
+    getModelPreferencesQuery.mockResolvedValue({
+      favorites: [],
+      lastSelected: { model: 'anthropic/claude', variant: 'high' },
+    });
+    vi.resetModules();
+    const { startAgent: freshStartAgent } = await import('./start-agent');
+
+    await freshStartAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+
+    expect(prepareSessionMutate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ model: 'anthropic/claude', variant: 'high' })
+    );
+    await vi.waitFor(() => {
+      expect(setItemAsync).toHaveBeenCalledWith(
+        AGENT_MODEL_PREFERENCE_KEY,
+        JSON.stringify({ personal: { model: 'anthropic/claude', variant: 'high' } })
+      );
+    });
+  });
+
+  it('falls back to the local preference when the server read fails', async () => {
+    diskPreference(JSON.stringify({ personal: { model: 'anthropic/claude', variant: 'high' } }));
+    getModelPreferencesQuery.mockRejectedValueOnce(new Error('offline'));
+    vi.resetModules();
+    const { startAgent: freshStartAgent } = await import('./start-agent');
+
+    await freshStartAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+
+    expect(prepareSessionMutate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ model: 'anthropic/claude', variant: 'high' })
+    );
   });
 
   it('uses a pending preference while disk still holds the old value', async () => {

@@ -1,20 +1,48 @@
+/* eslint-disable max-lines -- One mounted harness covers canonical reconciliation, rapid saves, and org-default fallback. */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useAutoSelectModel } from './use-auto-select-model';
-import { useModelPreferences } from './use-model-preferences';
+import { useModelSelectionPreference } from './use-model-selection-preference';
 import { act, TestRenderer } from '@/test/renderer';
 
+type FixtureState = {
+  stored: Record<string, { model: string; variant: string }>;
+  savedLocal: {
+    organizationId: string | undefined;
+    entry: { model: string; variant: string };
+  }[];
+  serverSaves: { model: string; variant?: string }[];
+  hasLoaded: boolean;
+  // The organization-default read's answer. Each case sets the phase it needs
+  // and `refetch` swaps in what the read answers on the retry.
+  orgDefault: {
+    defaultModel: string | undefined;
+    isPending: boolean;
+    isError: boolean;
+    isFetching: boolean;
+  };
+  refetch: () => void;
+  save: (_input: { model: string; variant?: string }) => Promise<unknown>;
+  read: () => Promise<{
+    favorites: string[];
+    lastSelected: { model: string; variant?: string };
+  }>;
+  saveModel: (
+    organizationId: string | undefined,
+    entry: { model: string; variant: string }
+  ) => void;
+};
+
 const fixture = vi.hoisted(() => {
-  const stored: Record<string, { model: string; variant: string }> = {};
-  return {
-    stored,
+  const state: FixtureState = {
+    stored: {},
+    savedLocal: [],
+    serverSaves: [],
     hasLoaded: true,
-    // The organization-default read's answer. Each case sets the phase it needs
-    // and `refetch` swaps in what the read answers on the retry.
     orgDefault: {
-      defaultModel: undefined as string | undefined,
+      defaultModel: undefined,
       isPending: false,
       isError: false,
       isFetching: false,
@@ -22,7 +50,12 @@ const fixture = vi.hoisted(() => {
     refetch: () => undefined,
     save: (_input: { model: string; variant?: string }) => Promise.resolve(),
     read: () => Promise.resolve({ favorites: ['first'], lastSelected: { model: 'first' } }),
+    saveModel: (organizationId, entry) => {
+      state.savedLocal.push({ organizationId, entry });
+      state.stored[organizationId ?? 'personal'] = entry;
+    },
   };
+  return state;
 });
 const queryKey = [['modelPreferences', 'get'], { type: 'query' }] as const;
 const models = [
@@ -45,7 +78,11 @@ vi.mock('@/lib/hooks/use-available-models', () => ({
   }),
 }));
 vi.mock('@/lib/hooks/use-persisted-agent-model', () => ({
-  usePersistedAgentModel: () => ({ stored: fixture.stored, hasLoaded: fixture.hasLoaded }),
+  usePersistedAgentModel: () => ({
+    stored: fixture.stored,
+    hasLoaded: fixture.hasLoaded,
+    saveModel: fixture.saveModel,
+  }),
 }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
@@ -96,10 +133,9 @@ function Form() {
   if (autoSelected.kind === 'org-default-failed') {
     retryOrgDefault = autoSelected.onRetry;
   }
-  const { setLastSelected } = useModelPreferences(undefined);
+  const { saveModel } = useModelSelectionPreference(undefined);
   choose = () => {
-    fixture.stored = { personal: { model: 'chosen', variant: 'high' } };
-    setLastSelected({ model: 'chosen', variant: 'high' });
+    saveModel({ model: 'chosen', variant: 'high' });
   };
   // The mocked read answers from the fixture, so the retry's own swap has to
   // re-render this form the way the real query's state change would.
@@ -134,12 +170,19 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('__DEV__', false);
   fixture.stored = {};
+  fixture.savedLocal.length = 0;
+  fixture.serverSaves.length = 0;
   fixture.hasLoaded = true;
   fixture.orgDefault = {
     defaultModel: undefined,
     isPending: false,
     isError: false,
     isFetching: false,
+  };
+  fixture.read = () => Promise.resolve({ favorites: ['first'], lastSelected: { model: 'first' } });
+  fixture.save = (input: { model: string; variant?: string }) => {
+    fixture.serverSaves.push(input);
+    return Promise.resolve();
   };
   selected = { model: '', variant: '' };
   resultKind = 'waiting';
@@ -153,6 +196,18 @@ afterEach(() => {
 });
 
 describe('new-session preference resolution', () => {
+  it('uses the canonical server pick over a stale local cache and mirrors it locally', async () => {
+    client.setQueryData(queryKey, { favorites: ['first'], lastSelected: { model: 'first' } });
+    fixture.stored = { personal: { model: 'chosen', variant: 'high' } };
+    await act(() => {
+      renderForm('canonical');
+    });
+    expect(selected).toEqual({ model: 'first', variant: '' });
+    expect(fixture.savedLocal).toEqual([
+      { organizationId: undefined, entry: { model: 'first', variant: '' } },
+    ]);
+  });
+
   it('keeps the explicit model and effort when reopened before the server save finishes', async () => {
     client.setQueryData(queryKey, { favorites: ['first'], lastSelected: { model: 'first' } });
     act(() => {
@@ -171,6 +226,10 @@ describe('new-session preference resolution', () => {
     expect(client.getQueryData(queryKey)).toEqual({
       favorites: ['first'],
       lastSelected: { model: 'chosen', variant: 'high' },
+    });
+    expect(fixture.savedLocal.at(-1)).toEqual({
+      organizationId: undefined,
+      entry: { model: 'chosen', variant: 'high' },
     });
     await act(() => {
       pendingSave.resolve(undefined);
@@ -236,7 +295,7 @@ describe('new-session preference resolution', () => {
     });
   });
 
-  it('does not commit a catalog fallback while the stored preference is loading', () => {
+  it('does not commit a catalog fallback while the stored preference is loading', async () => {
     fixture.hasLoaded = false;
     client.setQueryData(queryKey, { favorites: [], lastSelected: null });
     act(() => {
@@ -246,10 +305,16 @@ describe('new-session preference resolution', () => {
 
     fixture.stored = { personal: { model: 'chosen', variant: 'high' } };
     fixture.hasLoaded = true;
-    act(() => {
+    fixture.read = () =>
+      Promise.resolve({
+        favorites: ['first'],
+        lastSelected: { model: 'chosen', variant: 'high' },
+      });
+    await act(() => {
       renderForm('loading');
     });
     expect(selected).toEqual({ model: 'chosen', variant: 'high' });
+    expect(fixture.serverSaves).toEqual([{ model: 'chosen', variant: 'high' }]);
   });
 
   it('selects nothing while the organization default is still being read', () => {

@@ -313,53 +313,50 @@ describe('the on-device model row', () => {
 });
 
 describe('the on-device model row reason copy', () => {
-  it('renders the canonical copy for shared reasons and provider overrides', () => {
-    const cases = [
-      [
-        'apple',
-        { status: 'unavailable', reason: 'unsupported_os' },
-        'modelChat.localModels.reasons.unsupportedOs',
-      ],
-      [
-        'android',
-        { status: 'unavailable', reason: 'unsupported_os' },
-        'modelChat.localModels.reasons.androidUnsupportedOs',
-      ],
-      [
-        'android',
-        { status: 'unavailable', reason: 'model_unavailable' },
-        'modelChat.localModels.reasons.androidModelUnavailable',
-      ],
-      [
-        'apple',
-        { status: 'unavailable', reason: 'battery_quota_exceeded' },
-        'modelChat.localModels.reasons.batteryQuota',
-      ],
-      [
-        'android',
-        { status: 'unavailable', reason: 'battery_quota_exceeded' },
-        'modelChat.localModels.reasons.batteryQuota',
-      ],
-      [
-        'android',
-        { status: 'downloadable', reason: 'battery_quota_exceeded' },
-        'modelChat.localModels.reasons.downloadable',
-      ],
-      [
-        'android',
-        { status: 'downloading', reason: 'battery_quota_exceeded' },
-        'modelChat.localModels.reasons.downloading',
-      ],
-      ['apple', { status: 'unavailable' }, 'modelChat.localModels.unavailable'],
-      [
-        'apple',
-        { status: 'unavailable', reason: 'some_future_code' },
-        'modelChat.localModels.reasons.unknown',
-      ],
-    ] as const;
-    for (const [provider, availability, expectedKey] of cases) {
-      const root = mount([statusWith(provider, availability)]);
-      expect(textChildren(root)).toContain(expectedKey);
-    }
+  it.each([
+    [
+      'apple',
+      { status: 'unavailable', reason: 'unsupported_os' },
+      'modelChat.localModels.reasons.unsupportedOs',
+    ],
+    [
+      'android',
+      { status: 'unavailable', reason: 'unsupported_os' },
+      'modelChat.localModels.reasons.androidUnsupportedOs',
+    ],
+    [
+      'android',
+      { status: 'unavailable', reason: 'model_unavailable' },
+      'modelChat.localModels.reasons.androidModelUnavailable',
+    ],
+    [
+      'apple',
+      { status: 'unavailable', reason: 'battery_quota_exceeded' },
+      'modelChat.localModels.reasons.batteryQuota',
+    ],
+    [
+      'android',
+      { status: 'unavailable', reason: 'battery_quota_exceeded' },
+      'modelChat.localModels.reasons.batteryQuota',
+    ],
+    [
+      'android',
+      { status: 'downloadable', reason: 'battery_quota_exceeded' },
+      'modelChat.localModels.reasons.downloadable',
+    ],
+    [
+      'android',
+      { status: 'downloading', reason: 'battery_quota_exceeded' },
+      'modelChat.localModels.reasons.downloading',
+    ],
+    ['apple', { status: 'unavailable' }, 'modelChat.localModels.unavailable'],
+    [
+      'apple',
+      { status: 'unavailable', reason: 'some_future_code' },
+      'modelChat.localModels.reasons.unknown',
+    ],
+  ] as const)('renders the canonical copy for %s (%o)', (provider, availability, expectedKey) => {
+    const root = mount([statusWith(provider, availability)]);
+    expect(textChildren(root)).toContain(expectedKey);
   });
 });

@@ -2,9 +2,9 @@ import { ModelError } from '@kilocode/harness-sdk';
 
 import { LocalModelError, type LocalModelProblem, localModelProblemKey } from './local-model-error';
 
-export type NativeModelProvider = 'apple' | 'android';
+type NativeModelProvider = 'apple' | 'android';
 
-export type NativeAvailabilityLike = {
+type NativeAvailabilityLike = {
   readonly status: 'available' | 'unavailable' | 'downloadable' | 'downloading';
   readonly reason?: string;
 };
@@ -62,7 +62,7 @@ function problemOf(reason: string | undefined): LocalModelProblem {
   return reasonEntry(reason)?.problem ?? 'failed';
 }
 
-export type NativeAvailabilityResolution =
+type NativeAvailabilityResolution =
   | { readonly kind: 'available' }
   | {
       readonly kind: 'problem';
@@ -77,7 +77,7 @@ export type NativeAvailabilityResolution =
  * reason rides along; an unavailable answer with no reason has no more
  * specific explanation than its problem class.
  */
-export function resolveNativeAvailability(
+function resolveNativeAvailability(
   availability: NativeAvailabilityLike
 ): NativeAvailabilityResolution {
   if (availability.status === 'available') {

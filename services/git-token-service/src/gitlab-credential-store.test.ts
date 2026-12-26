@@ -214,6 +214,56 @@ describe('GitLab credential fence SQL guards', () => {
     expect(enrollmentRetiredQuery.sql).toContain('"platform_integrations"."metadata"');
     expect(enrollmentRetiredQuery.sql).not.toContain('jsonb_typeof');
     expect(enrollmentRetiredQuery.params).toContain('uts_forge_grant');
+
+    const projectExactAbsentQuery = db
+      .select({ id: platform_access_token_credentials.id })
+      .from(platform_access_token_credentials)
+      .where(
+        and(
+          ...buildGitLabAccessTokenFenceConditions(db, {
+            credentialTable: 'access-token',
+            integrationId,
+            credentialId,
+            credentialVersion: 1,
+            actor: { userId: 'user-1' },
+            projectExactForgeGrant: { providerAccountId: '77', binding: null },
+          })
+        )
+      )
+      .toSQL();
+
+    expect(projectExactAbsentQuery.sql).toContain(
+      '"platform_integrations"."platform_account_id" ='
+    );
+    expect(projectExactAbsentQuery.params).toContain('77');
+    expect(projectExactAbsentQuery.sql).toContain('COALESCE');
+    expect(projectExactAbsentQuery.sql).toContain('"platform_integrations"."metadata"');
+    expect(projectExactAbsentQuery.params).toContain('uts_forge_grant');
+    expect(projectExactAbsentQuery.params).not.toContain(JSON.stringify(grantBinding));
+
+    const projectExactLiveQuery = db
+      .select({ id: platform_access_token_credentials.id })
+      .from(platform_access_token_credentials)
+      .where(
+        and(
+          ...buildGitLabAccessTokenFenceConditions(db, {
+            credentialTable: 'access-token',
+            integrationId,
+            credentialId,
+            credentialVersion: 1,
+            actor: { userId: 'user-1' },
+            projectExactForgeGrant: { providerAccountId: '77', binding: grantBinding },
+          })
+        )
+      )
+      .toSQL();
+
+    expect(projectExactLiveQuery.sql).toContain('"platform_integrations"."platform_account_id" =');
+    expect(projectExactLiveQuery.params).toContain('77');
+    expect(projectExactLiveQuery.sql).toContain('"platform_integrations"."metadata"');
+    expect(projectExactLiveQuery.sql).toContain('::jsonb');
+    expect(projectExactLiveQuery.params).toContain(JSON.stringify(grantBinding));
+    expect(projectExactLiveQuery.params).toContain('uts_forge_grant');
   });
 });
 

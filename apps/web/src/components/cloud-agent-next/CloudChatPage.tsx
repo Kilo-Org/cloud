@@ -86,7 +86,7 @@ import { environmentBuildRecoveryOffered } from './environment-build-recovery';
 import {
   workspaceSnapshotRecoveryHint,
   workspaceSnapshotRecoveryOffered,
-} from './workspace-snapshot-recovery';
+} from '@kilocode/app-shared/cloud-agent';
 import { failedMessageRetryTarget, type FailedMessageRetryTarget } from './failed-message-retry';
 import { QuestionToolCard } from './QuestionToolCard';
 import { QuestionContextProvider } from './QuestionContext';
@@ -354,6 +354,7 @@ export default function CloudChatPage({
   const setupRunQuery = useEnvironmentSetupRunBySession(sessionId, { organizationId });
   const activity = useAtomValue(manager.atoms.activity);
   const cloudStatus = useAtomValue(manager.atoms.cloudStatus);
+  const startFailed = cloudStatus?.type === 'error';
   const preparationAttempts = useAtomValue(manager.atoms.preparationAttempts);
   const commits = useAtomValue(manager.atoms.commits);
   const activeQuestion = useAtomValue(manager.atoms.activeQuestion);
@@ -520,7 +521,7 @@ export default function CloudChatPage({
       : trpc.cloudAgentNext.getWorkspaceSnapshotRecovery.queryOptions({
           sessionId: workspaceCloudSessionId ?? '',
         })),
-    enabled: Boolean(workspaceCloudSessionId) && cloudStatus?.type === 'error',
+    enabled: Boolean(workspaceCloudSessionId) && startFailed,
     staleTime: 0,
     retry: false,
   });
@@ -546,7 +547,7 @@ export default function CloudChatPage({
     },
   });
   const workspaceSnapshotRecoveryState = workspaceSnapshotRecoveryOffered({
-    cloudStatus,
+    startFailed,
     recovery: workspaceSnapshotRecovery.data,
     recoveryIsFresh: workspaceSnapshotRecovery.isSuccess && !workspaceSnapshotRecovery.isFetching,
     isReadOnly,

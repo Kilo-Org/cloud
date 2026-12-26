@@ -15,6 +15,7 @@ export * from './purchase-presentation';
 export * from './kilo-pass-org';
 export * from './kilo-pass-tiers';
 export * from './store-purchase-messages';
+export * from './credit-expiry';
 export {
   ORGANIZATION_SEAT_PURCHASE_SUBSCRIPTION_STATUSES,
   STRIPE_SUBSCRIPTION_STATUSES,

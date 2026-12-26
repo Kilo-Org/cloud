@@ -2,6 +2,7 @@
 
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
+import { getNextCreditExpiry } from '@kilocode/app-shared/commerce';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -313,16 +314,7 @@ function CreditsPageContent() {
   }
 
   const currentBalance = creditData.totalBalance_mUsd;
-  const nextCreditExpiry = creditData.expiringCreditGroups.reduce<string | null>(
-    (earliestExpiry, group) => {
-      if (group.balance_mUsd <= 0) return earliestExpiry;
-      if (!earliestExpiry) return group.expiry_date;
-      return new Date(group.expiry_date) < new Date(earliestExpiry)
-        ? group.expiry_date
-        : earliestExpiry;
-    },
-    null
-  );
+  const nextCreditExpiry = getNextCreditExpiry(creditData.expiringCreditGroups)?.expiryDate ?? null;
   const showUnverifiedConfirmation =
     transactionIdIsValid && isPurchaseConfirmationError && !confirmation;
   // New paid credits follow the live policy; a claim shown before the policy

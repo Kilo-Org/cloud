@@ -977,6 +977,9 @@ describe('previewRemoteDocument', () => {
     fileSystem.behavior.canPreview = false;
     expect(await open('part-first', 'first.pdf')).toBe('unavailable');
 
+    expect(downloadRemoteFile).toHaveBeenCalledTimes(2);
+    expect(firstCopy.deleteFile).not.toHaveBeenCalled();
+    expect(secondCopy.deleteFile).not.toHaveBeenCalled();
     expect(callsFor(firstUri, 'delete')).toBe(0);
     expect(callsFor(secondUri, 'delete')).toBe(0);
   });
@@ -995,6 +998,8 @@ describe('previewRemoteDocument', () => {
     expect(await open()).toBe('opened');
     fileSystem.behavior.previewError = new Error('File preview is already in progress');
     expect(await open()).toBe('failed');
+    expect(downloadRemoteFile).toHaveBeenCalledTimes(1);
+    expect(copy.deleteFile).not.toHaveBeenCalled();
     expect(callsFor(copy.uri, 'delete')).toBe(0);
   });
 
@@ -1014,6 +1019,8 @@ describe('previewRemoteDocument', () => {
     expect(await open()).toBe('opened');
     fileSystem.behavior.previewError = new Error('File preview is already in progress');
     expect(await open()).toBe('failed');
+    expect(downloadRemoteFile).toHaveBeenCalledTimes(1);
+    expect(copy.deleteFile).not.toHaveBeenCalled();
     expect(callsFor(copy.uri, 'delete')).toBe(0);
     clearDocumentPreviewCache();
     expect(callsFor(copy.uri, 'delete')).toBeGreaterThan(0);
@@ -1038,6 +1045,8 @@ describe('previewRemoteDocument', () => {
     expect(await open('part-repeat-expired', 'report.pdf')).toBe('opened');
     fileSystem.behavior.previewError = new Error('File preview is already in progress');
     expect(await open('part-repeat-expired', 'report.pdf')).toBe('failed');
+    expect(downloadRemoteFile).toHaveBeenCalledTimes(1);
+    expect(copy.deleteFile).not.toHaveBeenCalled();
     expect(callsFor(copy.uri, 'delete')).toBe(0);
     fileSystem.behavior.previewError = null;
     vi.advanceTimersByTime(DOCUMENT_PREVIEW_CACHE_TTL_MS + 1);
@@ -1061,6 +1070,8 @@ describe('previewRemoteDocument', () => {
     fileSystem.behavior.previewError = new Error('File preview is already in progress');
     expect(await open()).toBe('failed');
     fileSystem.behavior.previewError = null;
+    expect(downloadRemoteFile).toHaveBeenCalledTimes(1);
+    expect(first.deleteFile).not.toHaveBeenCalled();
     expect(callsFor(first.uri, 'delete')).toBe(0);
     authEpoch.value += 1;
     expect(await open()).toBe('opened');
@@ -1396,5 +1407,27 @@ describe('previewLocalDocument', () => {
 
     expect(outcome).toBe('unavailable');
     expect(filesFor('file:///cache/local-picker/chip-3-notes.txt')).toHaveLength(0);
+  });
+
+  it('keeps a repeat local canonical copy on disk after the presentation TTL expires', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    const sourceUri = 'file:///cache/local-picker/chip-summary';
+    const destinationUri = 'file:///cache/session-file-parts/doc-private-chip-summary-summary.pdf';
+    const preview = () =>
+      previewLocalDocument({
+        key: 'chip-summary',
+        uri: sourceUri,
+        mimeType: 'application/pdf',
+        filename: 'summary',
+      });
+
+    expect(await preview()).toBe('opened');
+    vi.advanceTimersByTime(DOCUMENT_PREVIEW_CACHE_TTL_MS + 1);
+    expect(await preview()).toBe('opened');
+
+    expect(callsFor(destinationUri, 'preview')).toBe(2);
+    expect(callsFor(destinationUri, 'delete')).toBe(0);
+    expect(registerTempFile).toHaveBeenCalledTimes(2);
   });
 });

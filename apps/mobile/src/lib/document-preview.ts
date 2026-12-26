@@ -622,9 +622,11 @@ function isDocumentPreviewUriReferenced(uri: string): boolean {
 }
 
 function markDocumentPreviewPresented(uri: string, now = Date.now()): void {
-  pruneExpiredDocumentPreviews(now);
+  // Record the fresh mark before pruning so an expired mark for this same URI
+  // cannot delete the file that was just presented.
   presentedDocumentPreviews.delete(uri);
   presentedDocumentPreviews.set(uri, now);
+  pruneExpiredDocumentPreviews(now);
   while (presentedDocumentPreviews.size > MAX_PRESENTED_DOCUMENT_PREVIEWS) {
     const oldest = presentedDocumentPreviews.keys().next().value;
     if (oldest === undefined) {

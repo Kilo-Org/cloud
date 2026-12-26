@@ -1622,6 +1622,10 @@ describe('workspace summary cancellation', () => {
   });
 
   it('stops after an aborted hydration read before building workspaces or scheduling review work', async () => {
+    await db
+      .update(github_branch_pull_requests)
+      .set({ review_decision_pending: true })
+      .where(eq(github_branch_pull_requests.owned_by_user_id, USER_ID));
     const controller = new AbortController();
     const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
     const dialect = new PgDialect();

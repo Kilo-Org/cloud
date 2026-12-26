@@ -316,10 +316,16 @@ vi.mock('@/lib/hooks/use-available-models', () => ({
   useAvailableModels: () => ({ isLoading: false, models: [] }),
 }));
 vi.mock('@/lib/hooks/use-model-preferences', () => ({
-  useModelPreferences: () => ({ setLastSelected: vi.fn() }),
+  useModelPreferences: () => ({
+    lastSelected: null,
+    isLoading: false,
+    isSuccess: true,
+    setLastSelected: vi.fn(),
+  }),
 }));
 vi.mock('@/lib/hooks/use-persisted-agent-model', () => ({
-  usePersistedAgentModel: () => ({ saveModel: vi.fn() }),
+  getStoredModelPreference: () => undefined,
+  usePersistedAgentModel: () => ({ stored: {}, hasLoaded: true, saveModel: vi.fn() }),
 }));
 vi.mock('@/lib/hooks/use-keep-screen-on-preference', () => ({
   useKeepScreenOnPreference: () => ({ hasLoaded: true, keepScreenOn: false }),

@@ -4,7 +4,6 @@ import {
   SANDBOX_STATUS_DETAIL_MESSAGES,
   type SandboxLifecycleStatus,
   type SandboxProviderLabel,
-  type SandboxStatusSnapshot,
 } from '@/routers/cloud-agent-next-schemas';
 import {
   containerCapacityForService,
@@ -14,6 +13,7 @@ import { AWS_EC2_INSTANCE_CAPACITY } from '@kilocode/worker-utils/aws-ec2';
 import type { ResolvedSession } from '@kilocode/cloud-agent-sdk';
 import {
   sandboxDescriptorForObservedType,
+  type ObservedSandboxType,
   type SandboxComputeInstance,
 } from './sandbox-descriptor';
 
@@ -107,10 +107,10 @@ const statusLabels = {
   unknown: 'Unknown',
 } satisfies Record<SandboxLifecycleStatus, string>;
 
-type SandboxType = NonNullable<NonNullable<SandboxStatusSnapshot['runtime']>['sandboxType']>;
-
 /** The vCPU and memory an observed sandbox type runs with, or null when unknown. */
-export function sandboxTypeCapacity(sandboxType: SandboxType | null | undefined): string | null {
+export function sandboxTypeCapacity(
+  sandboxType: ObservedSandboxType | null | undefined
+): string | null {
   const { service } = sandboxDescriptorForObservedType(sandboxType);
   const capacity = service ? containerCapacityForService(service) : null;
   return capacity ? formatContainerCapacity(capacity) : null;

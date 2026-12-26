@@ -1,3 +1,4 @@
+import type { SandboxStatusSnapshot } from '@cloud-agent-shared/sandbox-status';
 import type { SandboxDestination } from '@kilocode/worker-utils/sandbox-allocation';
 import {
   CLOUD_AGENT_CONTAINER_CLASSES,
@@ -10,15 +11,13 @@ import {
 
 export type SandboxComputeInstance = 'standard-3' | 'standard-4';
 
-export type ObservedSandboxType =
-  | 'shared'
-  | 'isolated-small'
-  | 'isolated-standard'
-  | 'code-review'
-  | 'devcontainer'
-  | 'containers-standard-3'
-  | 'containers-standard-4'
-  | 'unknown';
+/**
+ * Derived from the shared status schema so a new sandbox type cannot be added
+ * without the descriptor table failing its `satisfies` coverage check.
+ */
+export type ObservedSandboxType = NonNullable<
+  NonNullable<SandboxStatusSnapshot['runtime']>['sandboxType']
+>;
 
 export type SandboxDescriptor = {
   label: string;

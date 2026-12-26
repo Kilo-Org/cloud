@@ -33,7 +33,7 @@ export async function getDefaultAllowedModel(
   // restricted path below, after `isAllowed` accepts it, because it may hold a
   // non-routable virtual id such as `organization-auto`.
   const resolvedPolicy =
-    policy ?? (await resolveOrganizationDefaultModelPolicy({ organizationId }));
+    policy ?? (await resolveOrganizationDefaultModelPolicy({ organizationId, organization }));
   const isUnrestricted =
     resolvedPolicy.memberGrant.mode === 'unrestricted' &&
     !resolvedPolicy.organizationProviderCeiling;

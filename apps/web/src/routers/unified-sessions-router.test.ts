@@ -328,6 +328,13 @@ describe('unifiedSessionsRouter unfiltered SSO policy enforcement', () => {
       new Set(expectedIds)
     );
     expect(searched.total).toBe(expectedIds.length);
+    for (const session of searched.results) {
+      expect(session).not.toHaveProperty('total_count');
+    }
+
+    const pastEnd = await caller.search({ search_string: needle, offset: 100 });
+    expect(pastEnd.results).toEqual([]);
+    expect(pastEnd.total).toBe(expectedIds.length);
 
     const repositories = await caller.recentRepositories({ updatedSince });
     expect(new Set(repositories.repositories.map(repository => repository.gitUrl))).toEqual(

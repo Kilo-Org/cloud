@@ -960,10 +960,14 @@ function ProdTab({
   const approvalChallenge = useMutation(
     trpc.admin.secrets.approvalChallenge.mutationOptions({
       onSuccess: (data, variables) => {
-        sessionStorage.setItem(
-          pendingConfirmationKey(variables.requestId),
-          JSON.stringify({ nonce: data.approvalNonce, decision: variables.decision })
-        );
+        try {
+          sessionStorage.setItem(
+            pendingConfirmationKey(variables.requestId),
+            JSON.stringify({ nonce: data.approvalNonce, decision: variables.decision })
+          );
+        } catch {
+          // Storage is unavailable; the confirmation still redirects.
+        }
         window.location.assign(data.confirmUrl);
       },
       onError: (error, variables) => {

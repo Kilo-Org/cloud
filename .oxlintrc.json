@@ -67,6 +67,10 @@
     {
       "name": "no-request-origin-redirect",
       "specifier": "./tools/oxlint/no-request-origin-redirect/index.ts"
+    },
+    {
+      "name": "guarded-web-storage",
+      "specifier": "./tools/oxlint/guarded-web-storage/index.ts"
     }
   ],
   "options": {
@@ -403,6 +407,32 @@
       ],
       "rules": {
         "a11y-button-name/require-accessible-name": "error"
+      }
+    },
+    {
+      // Browser localStorage and sessionStorage calls throw when storage is
+      // blocked, restricted, or full. Require a try/catch guard within the same
+      // function so checkout and page flows degrade instead of throwing.
+      // Tests, fixtures, and end-of-life Claw trees stay outside this rule.
+      "files": ["apps/web/src/**/*.{ts,tsx}"],
+      "excludeFiles": [
+        "apps/web/src/app/(app)/claw/**/*.ts",
+        "apps/web/src/app/(app)/claw/**/*.tsx",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "guarded-web-storage/require-try-catch": "error"
       }
     },
     {

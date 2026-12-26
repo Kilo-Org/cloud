@@ -1,5 +1,7 @@
 import { type RefObject, useRef } from 'react';
 
+import { areStructuredValuesEqual } from '@/lib/structural-equality';
+
 import { type BackendFormFields } from './backend-form-state';
 
 /**
@@ -28,7 +30,7 @@ export function useBackendFormDirty(
         current.headers !== initial.headers ||
         current.apiKind !== initial.apiKind ||
         current.completionTokenField !== initial.completionTokenField ||
-        JSON.stringify(current.models) !== JSON.stringify(initial.models)
+        !areStructuredValuesEqual(current.models, initial.models)
     );
   };
 }

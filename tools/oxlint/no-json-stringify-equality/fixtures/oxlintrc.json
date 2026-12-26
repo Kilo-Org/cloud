@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "no-json-stringify-equality", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "no-json-stringify-equality/no-json-stringify-equality": "error"
+  }
+}

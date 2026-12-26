@@ -129,9 +129,11 @@ describe('active agents widget contract', () => {
     });
   });
 
-  it('speaks stale content copy from the native refresh payload unless expired', () => {
+  it('speaks stale content and empty copy from the native refresh payload unless expired', () => {
     const swift = readFileSync(swiftRefreshStorePath, 'utf8');
     expect(swift).toContain('let staleContent = status == "content" && !expired');
+    expect(swift).toContain('let staleEmpty = status == "empty" && !expired');
     expect(swift).toContain('labelInput["statusLine"] = copy["stale"]');
+    expect(swift).toContain('let parts = [copy["empty"], copy["stale"]]');
   });
 });

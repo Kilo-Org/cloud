@@ -659,12 +659,18 @@ enum HomeWidgetRefreshStore {
           props["newestTitle"] = nil
           props["actionFeedback"] = nil
           // Built from the final props: the expiry branch above may have cleared the counts.
-          // A stale content card says so to VoiceOver even though its visible status line stays nil.
+          // A stale content card says so to VoiceOver even though its visible status line stays nil;
+          // a stale empty card keeps its empty line and adds the stale warning.
           let staleContent = status == "content" && !expired &&
+            (presentation["stale"] as? Bool ?? false)
+          let staleEmpty = status == "empty" && !expired &&
             (presentation["stale"] as? Bool ?? false)
           var labelInput: [String: Any] = [:]
           if staleContent {
             labelInput["statusLine"] = copy["stale"]
+          } else if staleEmpty {
+            let parts = [copy["empty"], copy["stale"]].compactMap { $0 }.filter { !$0.isEmpty }
+            labelInput["statusLine"] = parts.joined(separator: copy["listJoiner"] ?? ", ")
           } else {
             labelInput["statusLine"] = props["statusLine"]
           }

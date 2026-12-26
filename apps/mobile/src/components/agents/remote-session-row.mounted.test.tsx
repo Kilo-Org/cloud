@@ -360,9 +360,10 @@ describe('RemoteSessionRow long-press preview', () => {
       title: 'test',
       initialRenameValue: 'test',
       live: true,
-      statusKind: 'running',
-      needsInput: false,
+      status: 'running',
     });
+    expect(snapshot.target).not.toHaveProperty('statusKind');
+    expect(snapshot.target).not.toHaveProperty('needsInput');
     expect(snapshot.target?.onDelete).toBeUndefined();
     expect(snapshot.target?.onExit).toEqual(expect.any(Function));
     expect(Haptics.impactAsync).not.toHaveBeenCalled();

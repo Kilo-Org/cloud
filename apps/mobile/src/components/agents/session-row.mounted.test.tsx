@@ -696,12 +696,13 @@ describe('StoredSessionRow long-press preview', () => {
       title: 'Fix login bug',
       initialRenameValue: 'Fix login bug',
       live: false,
-      statusKind: null,
-      needsInput: false,
+      status: null,
       totalCostMicrodollars: 120_000,
       onRename,
       onDelete,
     });
+    expect(snapshot.target).not.toHaveProperty('statusKind');
+    expect(snapshot.target).not.toHaveProperty('needsInput');
     expect(Haptics.impactAsync).not.toHaveBeenCalled();
     expect(hosts(renderer, 'RenameModal')).toHaveLength(0);
   });
@@ -796,16 +797,18 @@ describe('StoredSessionRow long-press preview', () => {
     expect(getSessionPreviewSnapshot().target?.initialRenameValue).toBe('Fix login bug');
   });
 
-  it('forwards live and statusKind the same way the row paints them', () => {
+  it('forwards live and raw status without derived state', () => {
     const renderer = mount(managedRow({ live: true, session: { ...session, status: 'question' } }));
     act(() => {
       pressableProps(renderer)?.onLongPress?.();
     });
-    expect(getSessionPreviewSnapshot().target).toMatchObject({
+    const target = getSessionPreviewSnapshot().target;
+    expect(target).toMatchObject({
       live: true,
-      statusKind: 'needsInput',
-      needsInput: true,
+      status: 'question',
     });
+    expect(target).not.toHaveProperty('statusKind');
+    expect(target).not.toHaveProperty('needsInput');
   });
 });
 

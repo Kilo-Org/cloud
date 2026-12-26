@@ -337,8 +337,7 @@ export const BASE_TARGET: SessionPreviewTarget = {
   title: 'Fix login',
   initialRenameValue: 'Fix login',
   live: false,
-  statusKind: 'running',
-  needsInput: false,
+  status: 'running',
   totalCostMicrodollars: null,
 };
 

@@ -310,12 +310,12 @@ describe('buildScoreboard', () => {
       {
         model: 'fixture/first',
         variant: null,
-        results: [result(trainCaseId, 'heldOut', 1), result(heldOutCaseId, 'train', 1)],
+        results: [result(trainCaseId, 'heldOut', 1), result(heldOutCaseId, 'train', 0)],
       },
       {
         model: 'fixture/second',
         variant: null,
-        results: [result(trainCaseId, 'train', 0), result(heldOutCaseId, 'heldOut', 0)],
+        results: [result(trainCaseId, 'train', 0.5), result(heldOutCaseId, 'heldOut', 1)],
       },
     ];
     const sweep: OfflineSweep = {
@@ -368,7 +368,7 @@ describe('buildScoreboard', () => {
       rebuildFromSweep: true,
     });
     expect(built.quality.benchmarkAccuracyWeighted).toBe(1);
-    expect(built.quality.heldOut?.accuracyWeighted).toBe(1);
+    expect(built.quality.heldOut?.accuracyWeighted).toBe(0);
   });
 
   it('weights first candidates over shared routes and excludes routes missing from the mix', () => {

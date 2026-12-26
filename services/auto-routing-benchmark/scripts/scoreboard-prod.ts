@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
 import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
@@ -76,9 +77,13 @@ async function decisionLogSampleRate(): Promise<number> {
   try {
     const configUrl = new URL('../../auto-routing/wrangler.jsonc', import.meta.url);
     const errors: ParseError[] = [];
-    const parsed: unknown = parseJsonc(await readFile(configUrl.pathname, 'utf8'), errors, {
-      allowTrailingComma: true,
-    });
+    const parsed: unknown = parseJsonc(
+      await readFile(fileURLToPath(configUrl.href), 'utf8'),
+      errors,
+      {
+        allowTrailingComma: true,
+      }
+    );
     if (errors.length > 0) throw new CollectionError('invalid auto-routing Wrangler config');
     const config = z
       .object({

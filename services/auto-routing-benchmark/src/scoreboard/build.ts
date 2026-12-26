@@ -16,7 +16,7 @@ import type {
   ScoreboardRoutingTable,
 } from './schema';
 import { buildEffortByComplexity } from '../routing-table-builder';
-import { caseSplitForId, summarizeSweep } from './sweep';
+import { normalizeSweep, summarizeSweep } from './sweep-normalize';
 
 type BuildScoreboardInput = {
   label: string;
@@ -66,17 +66,9 @@ export function buildScoreboard({
       candidates.map(candidate => [candidate.model, candidate.pricing ?? null] as const)
     )
   );
-  const sweepPairs =
-    sweep?.pairs.map(pair => ({
-      ...pair,
-      results: pair.results.map(result => ({
-        ...result,
-        split: caseSplitForId(result.caseId),
-      })),
-    })) ?? [];
-  const sweepSummaries = sweepPairs.some(pair => pair.results.length > 0)
-    ? summarizeSweep(sweepPairs)
-    : (sweep?.summaries ?? []);
+  const normalizedSweep = sweep ? normalizeSweep(sweep) : null;
+  const sweepPairs = normalizedSweep?.pairs ?? [];
+  const sweepSummaries = normalizedSweep?.summaries ?? [];
   const trainingRoutes: Record<string, OfflineSweepSummary[]> = {};
   if (rebuildFromSweep && sweep) {
     for (const summary of sweepSummaries) {

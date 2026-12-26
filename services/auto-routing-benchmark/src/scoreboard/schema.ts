@@ -9,7 +9,7 @@ import {
   RoutingTableSchema,
 } from '@kilocode/auto-routing-contracts';
 
-import { caseSplitForId, summarizeSweep } from './sweep';
+import { normalizeSweep } from './sweep-normalize';
 
 const nullableMetric = z.number().nonnegative().nullable();
 const nullableRate = z.number().min(0).max(1).nullable();
@@ -133,19 +133,7 @@ export const OfflineSweepSchema = z
     ),
     summaries: z.array(OfflineSweepSummarySchema).optional(),
   })
-  .transform(sweep => {
-    const pairs = sweep.pairs.map(pair => ({
-      ...pair,
-      results: pair.results.map(result => ({
-        ...result,
-        split: caseSplitForId(result.caseId),
-      })),
-    }));
-    const summaries = pairs.some(pair => pair.results.length > 0)
-      ? summarizeSweep(pairs)
-      : (sweep.summaries ?? []);
-    return { ...sweep, pairs, summaries };
-  });
+  .transform(sweep => ({ ...sweep, ...normalizeSweep(sweep) }));
 export type OfflineSweep = z.infer<typeof OfflineSweepSchema>;
 
 export const ScoreboardSchema = z.object({

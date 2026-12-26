@@ -14,6 +14,7 @@ import { AlertCircle, Loader2, Terminal, CheckCircle2, XCircle } from 'lucide-re
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { TRPCClientError } from '@trpc/client';
 import { useTRPC } from '@/lib/trpc/utils';
+import { isRetryableQueryError } from '@/lib/trpc/query-error';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   createWebSocketManager,
@@ -268,7 +269,7 @@ export function CodeReviewStreamView({
 
       return getCodeReviewDisplayBehavior(data).shouldPollStatus ? 2000 : false;
     },
-    retry: (failureCount, error) => !isAccessDeniedError(error) && failureCount < 3,
+    retry: (failureCount, error) => isRetryableQueryError(error) && failureCount < 3,
     enabled: !!reviewId && !accessDenied,
   });
 
@@ -288,7 +289,7 @@ export function CodeReviewStreamView({
       // still running; keep tracking the latest attempt status independently.
       return isInFlightReviewStatus(data.status) ? 2000 : false;
     },
-    retry: (failureCount, error) => !isAccessDeniedError(error) && failureCount < 3,
+    retry: (failureCount, error) => isRetryableQueryError(error) && failureCount < 3,
     enabled: !!reviewId && shouldTrackLatestAttemptStatus && !accessDenied,
   });
 
@@ -412,7 +413,7 @@ export function CodeReviewStreamView({
         ? 2000
         : false;
     },
-    retry: (failureCount, error) => !isAccessDeniedError(error) && failureCount < 3,
+    retry: (failureCount, error) => isRetryableQueryError(error) && failureCount < 3,
   });
 
   const sessionStreamInfo =

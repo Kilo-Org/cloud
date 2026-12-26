@@ -5,6 +5,7 @@ import {
   getUnifiedPatch,
   MAX_FILE_TOOL_METADATA_CACHE_ENTRIES,
   readApplyPatchFiles,
+  readApplyPatchInputPaths,
   readFileToolMetadata,
   readToolDiagnostics,
   sumFileChanges,
@@ -102,6 +103,26 @@ describe('file tool metadata', () => {
       deletions: 2,
     });
     expect(sumFileChanges([])).toEqual({ additions: undefined, deletions: undefined });
+  });
+});
+
+describe('apply patch input paths', () => {
+  it('extracts first-seen trimmed paths from apply-patch file headers only', () => {
+    const patchText = [
+      '*** Begin Patch',
+      '*** Update File:  src/a.ts  ',
+      '*** Move to: src/b.ts',
+      '*** Delete File: src/deleted.ts',
+      '*** Add File: src/a.ts',
+      '*** Add File:   ',
+      '+*** Add File: not-a-header.ts',
+      '*** End Patch',
+    ].join('\r\n');
+    expect(readApplyPatchInputPaths(patchText)).toEqual(['src/a.ts', 'src/b.ts', 'src/deleted.ts']);
+  });
+
+  it('returns no paths for non-string input', () => {
+    expect(readApplyPatchInputPaths(undefined)).toEqual([]);
   });
 });
 

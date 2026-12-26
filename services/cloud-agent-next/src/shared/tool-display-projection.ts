@@ -13,6 +13,7 @@
  */
 
 import {
+  readApplyPatchPaths,
   TOOL_DETAIL_MARKER_FIELD,
   TOOL_DISPLAY_PROJECTION_VERSION,
   type ToolDetailMarker,
@@ -172,17 +173,11 @@ function boundStrings(
   return value;
 }
 
-const APPLY_PATCH_HEADER = /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)\r?$/gm;
-
 function applyPatchPaths(patchText: string): string[] {
-  const paths = new Set<string>();
-  for (const match of patchText.matchAll(APPLY_PATCH_HEADER)) {
-    const path = match[1]?.trim();
-    if (!path || path.length > MAX_SUMMARY_PATH_LENGTH) continue;
-    paths.add(path);
-    if (paths.size >= MAX_SUMMARY_PATHS) break;
-  }
-  return [...paths];
+  return readApplyPatchPaths(patchText, {
+    limit: MAX_SUMMARY_PATHS,
+    maxPathLength: MAX_SUMMARY_PATH_LENGTH,
+  });
 }
 
 function marker(

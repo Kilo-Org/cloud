@@ -8,11 +8,15 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import type { PageSize, PaginationMetadata } from '@kilocode/web-shared/types/pagination';
-import { getPaginationHelpers, PAGE_SIZE_OPTIONS } from '@kilocode/web-shared/types/pagination';
 import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from 'lucide-react';
+import {
+  PAGE_SIZE_OPTIONS,
+  getPaginationHelpers,
+  type PaginationMetadata,
+  type PageSize,
+} from '@kilocode/web-shared/types/pagination';
 
-interface OrganizationTablePaginationProps {
+interface AdminTablePaginationProps {
   pagination: PaginationMetadata;
   pageSize: PageSize;
   onPageChange: (page: number) => void;
@@ -20,13 +24,13 @@ interface OrganizationTablePaginationProps {
   isLoading: boolean;
 }
 
-export function OrganizationTablePagination({
+export function AdminTablePagination({
   pagination,
   pageSize,
   onPageChange,
   onPageSizeChange,
   isLoading,
-}: OrganizationTablePaginationProps) {
+}: AdminTablePaginationProps) {
   const { page, total, totalPages } = pagination;
   const { hasNext, hasPrev } = getPaginationHelpers(pagination);
 

@@ -11,6 +11,7 @@ import {
   cli_sessions_v2,
 } from '@kilocode/db/schema';
 import {
+  briefingMaxDurationSecondsSchema,
   briefingPreferencesSchema,
   briefingReportSchema,
   DEFAULT_BRIEFING_SCHEDULE,
@@ -68,7 +69,7 @@ const reportInput = z.object({ reportId: z.uuid() });
 const safeguardInput = {
   model: z.string().min(1).max(200).optional(),
   maxSpendMicrodollars: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
-  maxDurationSeconds: z.number().int().min(1).max(600).optional(),
+  maxDurationSeconds: briefingMaxDurationSecondsSchema.optional(),
 };
 /**
  * A stored briefing answers to its context's tenant in both directions: a

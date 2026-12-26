@@ -8,7 +8,11 @@ import { toGuiCreditCategory } from '@kilocode/web-shared/lib/PromoCreditCategor
 import { getPromoCreditCategories } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
-import { getCachedCreditCategoryStats } from '@/lib/admin/credit-category-stats';
+import {
+  getCachedCreditCategoryStats,
+  PAID_CREDIT_CATEGORY_KEY,
+  PAID_CREDIT_CATEGORY_METADATA,
+} from '@/lib/admin/credit-category-stats';
 
 export async function GET(
   request: NextRequest
@@ -32,13 +36,15 @@ export async function GET(
     stats => {
       // Shared sentinel for paid credits (credit_transactions.credit_category IS NULL), which
       // have no promo category config.
-      const credit_category = stats.credit_category ?? '<null:paid>';
+      const credit_category = stats.credit_category ?? PAID_CREDIT_CATEGORY_KEY;
       const config = promoCreditCategoriesByKey.get(credit_category);
 
       return {
         customer_requirement_name: undefined,
         organization_requirement_name: undefined,
-        ...(config && toGuiCreditCategory(config)),
+        ...(stats.credit_category === null
+          ? PAID_CREDIT_CATEGORY_METADATA
+          : config && toGuiCreditCategory(config)),
         credit_category,
         user_count: stats.user_count,
         credit_count: stats.credit_count,

@@ -1,23 +1,22 @@
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { ai_gateway_config } from '@kilocode/db/schema';
 import { GatewayModelListConfigSchema } from '@kilocode/db/schema-types';
-import { eq } from 'drizzle-orm';
 import { createCachedFetch } from '@kilocode/web-shared/lib/cached-fetch';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { AUTO_SMALL_TARGET_MODELS } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
+import { selectGatewayConfigRow } from '@kilocode/web-shared/lib/ai-gateway/select-gateway-config-row';
 
 // Entries deliberately match exact IDs: a bare ID does not block variants such as `:free` or
 // `:online`. To block every variant, list each one.
 
 /** Throws on an invalid stored list, so the cached getter keeps its last valid value. */
 export async function readUnavailableModelIds(): Promise<string[]> {
-  const [row] = await readDb
-    .select({ unavailable_models: ai_gateway_config.unavailable_models })
-    .from(ai_gateway_config)
-    .where(eq(ai_gateway_config.id, 1))
-    .limit(1);
-  if (!row?.unavailable_models) return [];
-  return GatewayModelListConfigSchema.parse(row.unavailable_models).models;
+  const unavailableModels = await selectGatewayConfigRow(
+    readDb,
+    ai_gateway_config.unavailable_models
+  );
+  if (!unavailableModels) return [];
+  return GatewayModelListConfigSchema.parse(unavailableModels).models;
 }
 
 const getConfiguredUnavailableModelIds = createCachedFetch(readUnavailableModelIds, 60_000, [], {

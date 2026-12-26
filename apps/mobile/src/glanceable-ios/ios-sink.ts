@@ -1003,6 +1003,9 @@ export const iosSink: GlanceableSink = {
       ActiveAgentsWidget.updateTimeline(frames);
     }
     updateLiveActivityFromSnapshot(snapshot, ctx);
+    if (isTerminalGlanceableStatus(snapshot.status)) {
+      lastSinkContext = null;
+    }
   },
 
   startOrUpdate(rawSnapshot, ctx) {
@@ -1011,6 +1014,7 @@ export const iosSink: GlanceableSink = {
   },
 
   endImmediate() {
+    lastSinkContext = null;
     void endNow();
   },
 };

@@ -23,7 +23,7 @@ export const SESSION_ROW_PITCH = 88;
  * - `surfaceBand` is the overlay the visible surface must clear: the keyboard
  *   pad while the keyboard is up, the tab bar otherwise.
  * - `listBand` is the total band the rows list must clear: the larger of the
- *   surface band and the FAB band.
+ *   surface band and the centered inset while the button shows.
  * - `rowsFrameBand` is the part of `listBand` the keyboard container does not
  *   already cover, i.e. the remainder the rows frame keeps while the keyboard
  *   is up. A short-window clamped pad subtracts only the pad the body actually

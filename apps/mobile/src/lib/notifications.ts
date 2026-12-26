@@ -439,17 +439,15 @@ function ensureGlanceableSinksLoaded(): void {
     return;
   }
   registerGlanceableSink(persistGlanceableSink);
-  // Side-effect imports register the platform sinks. The iOS register module is
-  // empty-stubbed on Android, so only require it on iOS.
+  // Side-effect imports register the platform sinks. Each register module is
+  // empty-stubbed on the opposite platform, so only require the matching one.
   if (Platform.OS === 'ios') {
     // eslint-disable-next-line typescript-eslint/no-require-imports, typescript-eslint/no-var-requires, unicorn/prefer-module -- lazy platform sink load
     require('@/glanceable-ios/register');
   }
-  try {
+  if (Platform.OS === 'android') {
     // eslint-disable-next-line typescript-eslint/no-require-imports, typescript-eslint/no-var-requires, unicorn/prefer-module -- lazy platform sink load
     require('@/glanceable-android/register');
-  } catch {
-    // react-native-android-widget is absent on iOS; the iOS sink still loaded.
   }
 }
 

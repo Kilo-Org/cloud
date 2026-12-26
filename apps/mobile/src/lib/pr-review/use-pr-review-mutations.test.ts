@@ -28,9 +28,11 @@ import { InfiniteQueryObserver, QueryClient } from '@tanstack/react-query';
 
 import type * as ReactQueryModule from '@tanstack/react-query';
 import type * as OperationKeyModule from '@/lib/operation-key';
+import { i18n } from '@/i18n';
 import { prIntentFingerprint } from '@kilocode/app-shared/pr-review';
 import type * as ProviderPrRefModule from '@/lib/pr-review/provider-pr-ref';
 import { type ProviderPrRef, type ProviderPrTriple } from '@/lib/pr-review/provider-pr-ref';
+import { PR_OPERATION_AMBIGUOUS_MESSAGE } from './merge/pr-operation-ledger';
 import { useCreateReviewCommentMutation, useSubmitReviewMutation } from './use-pr-review-mutations';
 
 const hoistedKeys = vi.hoisted(() => ({
@@ -299,10 +301,19 @@ describe('useCreateReviewCommentMutation (P1-A-08c wiring)', () => {
     expect(hoistedKeys.rotateKey).toHaveBeenCalledTimes(1);
   });
 
-  it('maps the ambiguous ledger marker onto the verify-before-retrying copy in onError', () => {
-    useCreateReviewCommentMutation(REF);
-    lastCapturedOptions?.onError?.(new Error("Couldn't confirm — check the PR before retrying."));
-    expect(toastErrorMock).toHaveBeenCalledWith("Couldn't confirm — check the PR before retrying.");
+  it('maps the ambiguous ledger marker onto the verify-before-retrying copy in onError', async () => {
+    // The raw marker is the English constant, so a toast in the active
+    // catalog's copy can only come from the ambiguous branch mapping it.
+    await i18n.changeLanguage('fi');
+    try {
+      useCreateReviewCommentMutation(REF);
+      lastCapturedOptions?.onError?.(new Error(PR_OPERATION_AMBIGUOUS_MESSAGE));
+      expect(toastErrorMock).toHaveBeenCalledWith(
+        'Toiminnon onnistumista ei voitu vahvistaa. Tarkista PR ennen kuin yrität uudelleen.'
+      );
+    } finally {
+      await i18n.changeLanguage('en');
+    }
   });
 
   it('onError still toasts the message (so the retryable inline error surfaces)', () => {
@@ -631,18 +642,27 @@ describe('useSubmitReviewMutation (P1-A-08c wiring)', () => {
     expect(hoistedKeys.rotateKey).toHaveBeenCalledTimes(1);
   });
 
-  it('maps the ambiguous ledger marker onto the verify-before-retrying copy in onError', () => {
-    useSubmitReviewMutation(REF);
-    lastCapturedOptions?.onError?.(new Error("Couldn't confirm — check the PR before retrying."));
-    expect(toastErrorMock).toHaveBeenCalledWith("Couldn't confirm — check the PR before retrying.");
-    // The review may have been submitted before the response was lost.
-    expect(invalidateQueriesMock).toHaveBeenCalledWith({
-      queryKey: ['githubPrReview', 'getPullRequest'],
-    });
-    expect(invalidateQueriesMock).toHaveBeenCalledWith({
-      queryKey: [['githubPrReview', 'listReviewThreads'], { input: REF, type: 'infinite' }],
-      refetchType: 'none',
-    });
+  it('maps the ambiguous ledger marker onto the verify-before-retrying copy in onError', async () => {
+    // The raw marker is the English constant, so a toast in the active
+    // catalog's copy can only come from the ambiguous branch mapping it.
+    await i18n.changeLanguage('fi');
+    try {
+      useSubmitReviewMutation(REF);
+      lastCapturedOptions?.onError?.(new Error(PR_OPERATION_AMBIGUOUS_MESSAGE));
+      expect(toastErrorMock).toHaveBeenCalledWith(
+        'Toiminnon onnistumista ei voitu vahvistaa. Tarkista PR ennen kuin yrität uudelleen.'
+      );
+      // The review may have been submitted before the response was lost.
+      expect(invalidateQueriesMock).toHaveBeenCalledWith({
+        queryKey: ['githubPrReview', 'getPullRequest'],
+      });
+      expect(invalidateQueriesMock).toHaveBeenCalledWith({
+        queryKey: [['githubPrReview', 'listReviewThreads'], { input: REF, type: 'infinite' }],
+        refetchType: 'none',
+      });
+    } finally {
+      await i18n.changeLanguage('en');
+    }
   });
 
   it('onSuccess invalidates the PR review caches (overview + threads)', async () => {

@@ -2,7 +2,8 @@ import 'server-only';
 
 import archiver from 'archiver';
 import { Readable, Transform, type TransformCallback } from 'node:stream';
-import { eq, or } from 'drizzle-orm';
+import { and, eq, gt, gte, lte, or, type SQL } from 'drizzle-orm';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { kilocode_users } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { findUserByEmailCaseInsensitive } from '@/lib/user';
@@ -129,6 +130,37 @@ export type LogExportFilters = {
   sessionId: string | null;
 };
 
+export type LogExportFilterColumns = {
+  kiloUserId: AnyPgColumn;
+  organizationId: AnyPgColumn;
+  createdAt: AnyPgColumn;
+};
+
+export function buildLogExportFilterConditions(
+  {
+    userId,
+    organizationId,
+    start,
+    end,
+  }: Pick<LogExportFilters, 'userId' | 'organizationId' | 'start' | 'end'>,
+  columns: LogExportFilterColumns
+): SQL[] {
+  const conditions: SQL[] = [];
+  if (userId) {
+    conditions.push(eq(columns.kiloUserId, userId));
+  }
+  if (organizationId) {
+    conditions.push(eq(columns.organizationId, organizationId));
+  }
+  if (start) {
+    conditions.push(gte(columns.createdAt, start.toISOString()));
+  }
+  if (end) {
+    conditions.push(lte(columns.createdAt, end.toISOString()));
+  }
+  return conditions;
+}
+
 export async function parseLogExportFilters(
   searchParams: URLSearchParams
 ): Promise<{ ok: true; filters: LogExportFilters } | { ok: false; response: Response }> {
@@ -221,6 +253,19 @@ export function zipDownloadResponse(stream: ReadableStream<Uint8Array>, filename
 }
 
 type ExportRow = { id: bigint | string; created_at: string };
+
+export type LogExportRowKeyColumns = {
+  id: AnyPgColumn;
+  createdAt: AnyPgColumn;
+};
+
+/** Keyset condition for rows after `row` in (created_at, id) order. */
+export function keysetAfterCondition(columns: LogExportRowKeyColumns, row: ExportRow) {
+  return and(
+    gte(columns.createdAt, row.created_at),
+    or(gt(columns.createdAt, row.created_at), gt(columns.id, row.id))
+  );
+}
 
 export type ZipEntryWriter = (content: string, name: string) => void;
 

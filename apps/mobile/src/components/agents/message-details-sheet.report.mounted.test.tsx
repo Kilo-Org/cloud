@@ -3,7 +3,7 @@
 // settles the attempt it captured. Real TanStack mutations over a faked
 // transport, because per-call callbacks would be replaced by a later call.
 
-import { type AssistantMessage, type Part, type StoredMessage } from '@kilocode/cloud-agent-sdk';
+import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
 import { createElement } from 'react';
 import { type QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,6 +14,7 @@ import { act, type TestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
 import { MessageDetailsSheet } from './message-details-sheet';
+import { assistantInfo, storedMessage, textPart } from './message-details-sheet.test-helpers';
 
 /** One report call the transport recorded, with the settle handles its test holds. */
 type ReportCall = { targetId: string; settle: (ok: boolean) => void };
@@ -98,33 +99,12 @@ vi.mock('@/lib/trpc', () => ({
   }),
 }));
 
-function assistantInfo(id: string): AssistantMessage {
-  return {
-    id,
-    sessionID: 'ses-1',
-    role: 'assistant',
-    time: { created: 1_700_000_000_000 },
-    parentID: 'msg-0',
-    modelID: 'claude-sonnet-4',
-    providerID: 'kilo',
-    mode: 'code',
-    agent: 'test',
-    path: { cwd: '/', root: '/' },
-    cost: 0,
-    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-  };
+function reportMessage(id: string, text: string): StoredMessage {
+  return storedMessage(assistantInfo({ id }), [textPart(text, `p-${id}`, id)]);
 }
 
-function textPart(messageId: string, text: string): Part {
-  return { id: `p-${messageId}`, sessionID: 'ses-1', messageID: messageId, type: 'text', text };
-}
-
-function storedMessage(id: string, text: string): StoredMessage {
-  return { info: assistantInfo(id), parts: [textPart(id, text)] };
-}
-
-const MESSAGE_A = storedMessage('msg-a', 'first response');
-const MESSAGE_B = storedMessage('msg-b', 'second response');
+const MESSAGE_A = reportMessage('msg-a', 'first response');
+const MESSAGE_B = reportMessage('msg-b', 'second response');
 
 function sheetElement(message: StoredMessage, visible = true) {
   return createElement(MessageDetailsSheet, {

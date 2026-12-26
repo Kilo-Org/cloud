@@ -1,44 +1,28 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner-native';
 
+import { agentProfileMutationErrorMessage } from '@/lib/agent-profile-error-copy';
 import {
   type AgentProfileSection,
+  applyOptimisticFilterUpdate,
   invalidateAgentProfileLists,
   invalidateAgentProfileSection,
   invalidateAgentProfileSectionToggle,
   invalidateAgentProfileSummary,
+  rollbackOptimisticMutation,
   withOrganization,
+  withRowEnabled,
 } from '@/lib/hooks/agent-profile-mutation-helpers';
 import {
   type AgentProfileKiloCommandRow,
   type AgentProfileMcpServerRow,
 } from '@/lib/hooks/agent-profile-types';
-import {
-  isLatestMutationGeneration,
-  nextMutationGeneration,
-} from '@/lib/hooks/mutation-generations';
 import { useTRPC } from '@/lib/trpc';
 
 // Optimistic writes on the same cache region are generation-stamped so an older
 // mutation's rollback cannot stomp a newer mutation's optimistic value.
 const MCP_MUTATION_KEY = 'agentProfiles:mcp';
 const KILO_COMMAND_MUTATION_KEY = 'agentProfiles:kiloCommand';
-
-function withMcpEnabled(
-  servers: AgentProfileMcpServerRow[],
-  mcpServerId: string,
-  enabled: boolean
-): AgentProfileMcpServerRow[] {
-  return servers.map(server => (server.id === mcpServerId ? { ...server, enabled } : server));
-}
-
-function withKiloCommandEnabled(
-  commands: AgentProfileKiloCommandRow[],
-  commandId: string,
-  enabled: boolean
-): AgentProfileKiloCommandRow[] {
-  return commands.map(command => (command.id === commandId ? { ...command, enabled } : command));
-}
 
 /**
  * Reorder the local kilo commands to match `orderedIds`. Ids the server no
@@ -98,7 +82,7 @@ export function useAgentProfileSectionMutations(organizationId?: string) {
     });
   };
   const toastError = (error: { message: string }) => {
-    toast.error(error.message);
+    toast.error(agentProfileMutationErrorMessage(error.message));
   };
   // `networkMode: 'always'` keeps a section save settling while the online
   // manager is offline (NetInfo can misreport while the backend is reachable):
@@ -186,25 +170,20 @@ export function useAgentProfileSectionMutations(organizationId?: string) {
     withOrganization(
       trpc.agentProfiles.setMcpEnabled.mutationOptions({
         ...callbacks,
-        onMutate: async variables => {
+        onMutate: variables => {
           const serversFilter = trpc.agentProfiles.mcpServers.queryFilter({
             profileId: variables.profileId,
             organizationId,
           });
-          await queryClient.cancelQueries(serversFilter);
-          const generation = nextMutationGeneration(MCP_MUTATION_KEY);
-          const previous = queryClient.getQueriesData<AgentProfileMcpServerRow[]>(serversFilter);
-          queryClient.setQueriesData<AgentProfileMcpServerRow[]>(serversFilter, old =>
-            old ? withMcpEnabled(old, variables.mcpServerId, variables.enabled) : old
-          );
-          return { generation, previous };
+          return applyOptimisticFilterUpdate<AgentProfileMcpServerRow>({
+            queryClient,
+            mutationKey: MCP_MUTATION_KEY,
+            filter: serversFilter,
+            update: old => withRowEnabled(old, variables.mcpServerId, variables.enabled),
+          });
         },
         onError: (error, _variables, context) => {
-          if (context && isLatestMutationGeneration(MCP_MUTATION_KEY, context.generation)) {
-            for (const [key, data] of context.previous) {
-              queryClient.setQueryData(key, data);
-            }
-          }
+          rollbackOptimisticMutation(queryClient, MCP_MUTATION_KEY, context);
           toastError(error);
         },
         onSettled: (_data, _error, variables) => {
@@ -219,28 +198,20 @@ export function useAgentProfileSectionMutations(organizationId?: string) {
     withOrganization(
       trpc.agentProfiles.setKiloCommandEnabled.mutationOptions({
         ...callbacks,
-        onMutate: async variables => {
+        onMutate: variables => {
           const commandsFilter = trpc.agentProfiles.kiloCommands.queryFilter({
             profileId: variables.profileId,
             organizationId,
           });
-          await queryClient.cancelQueries(commandsFilter);
-          const generation = nextMutationGeneration(KILO_COMMAND_MUTATION_KEY);
-          const previous = queryClient.getQueriesData<AgentProfileKiloCommandRow[]>(commandsFilter);
-          queryClient.setQueriesData<AgentProfileKiloCommandRow[]>(commandsFilter, old =>
-            old ? withKiloCommandEnabled(old, variables.commandId, variables.enabled) : old
-          );
-          return { generation, previous };
+          return applyOptimisticFilterUpdate<AgentProfileKiloCommandRow>({
+            queryClient,
+            mutationKey: KILO_COMMAND_MUTATION_KEY,
+            filter: commandsFilter,
+            update: old => withRowEnabled(old, variables.commandId, variables.enabled),
+          });
         },
         onError: (error, _variables, context) => {
-          if (
-            context &&
-            isLatestMutationGeneration(KILO_COMMAND_MUTATION_KEY, context.generation)
-          ) {
-            for (const [key, data] of context.previous) {
-              queryClient.setQueryData(key, data);
-            }
-          }
+          rollbackOptimisticMutation(queryClient, KILO_COMMAND_MUTATION_KEY, context);
           toastError(error);
         },
         onSettled: (_data, _error, variables) => {
@@ -255,28 +226,20 @@ export function useAgentProfileSectionMutations(organizationId?: string) {
     withOrganization(
       trpc.agentProfiles.reorderKiloCommands.mutationOptions({
         ...callbacks,
-        onMutate: async variables => {
+        onMutate: variables => {
           const commandsFilter = trpc.agentProfiles.kiloCommands.queryFilter({
             profileId: variables.profileId,
             organizationId,
           });
-          await queryClient.cancelQueries(commandsFilter);
-          const generation = nextMutationGeneration(KILO_COMMAND_MUTATION_KEY);
-          const previous = queryClient.getQueriesData<AgentProfileKiloCommandRow[]>(commandsFilter);
-          queryClient.setQueriesData<AgentProfileKiloCommandRow[]>(commandsFilter, old =>
-            old ? withKiloCommandOrder(old, variables.orderedIds) : old
-          );
-          return { generation, previous };
+          return applyOptimisticFilterUpdate<AgentProfileKiloCommandRow>({
+            queryClient,
+            mutationKey: KILO_COMMAND_MUTATION_KEY,
+            filter: commandsFilter,
+            update: old => withKiloCommandOrder(old, variables.orderedIds),
+          });
         },
         onError: (error, _variables, context) => {
-          if (
-            context &&
-            isLatestMutationGeneration(KILO_COMMAND_MUTATION_KEY, context.generation)
-          ) {
-            for (const [key, data] of context.previous) {
-              queryClient.setQueryData(key, data);
-            }
-          }
+          rollbackOptimisticMutation(queryClient, KILO_COMMAND_MUTATION_KEY, context);
           toastError(error);
         },
         onSettled: (_data, _error, variables) => {

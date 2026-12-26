@@ -5,6 +5,7 @@ import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-util
 import { TRPCError } from '@trpc/server';
 import { inputFieldTarget } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import {
+  AlertingBaselineResponseSchema,
   AlertingConfigInputSchema,
   AlertingConfigDeleteResponseSchema,
   AlertingConfigResponseSchema,
@@ -13,37 +14,10 @@ import {
   TtfbAlertingConfigInputSchema,
   TtfbAlertingConfigResponseSchema,
   TtfbAlertingConfigsResponseSchema,
+  TtfbBaselineResponseSchema,
 } from '@kilocode/app-shared/observability';
 
 const ModelInputSchema = z.object({ model: AlertingModelIdSchema });
-
-const AlertingBaselineSchema = z.object({
-  model: z.string(),
-  errorRate1d: z.number(),
-  errorRate3d: z.number(),
-  errorRate7d: z.number(),
-  requests1d: z.number(),
-  requests3d: z.number(),
-  requests7d: z.number(),
-});
-
-const AlertingBaselineResponseSchema = z.object({
-  success: z.boolean(),
-  baseline: AlertingBaselineSchema.nullable(),
-});
-
-const TtfbBaselineSchema = z.object({
-  model: z.string(),
-  p50Ttfb3d: z.number(),
-  p95Ttfb3d: z.number(),
-  p99Ttfb3d: z.number(),
-  requests3d: z.number(),
-});
-
-const TtfbBaselineResponseSchema = z.object({
-  success: z.boolean(),
-  baseline: TtfbBaselineSchema.nullable(),
-});
 
 function wrapO11yError(error: unknown, fallbackMessage: string): never {
   if (error instanceof O11yRequestError) {

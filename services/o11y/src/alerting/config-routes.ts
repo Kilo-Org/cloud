@@ -2,6 +2,13 @@ import type { Hono } from 'hono';
 import {
   USAGE_QUEUE_DEPTH_PATH,
   USAGE_WRITER_COUNTS_PATH,
+  type AlertingBaselineResponse,
+  type AlertingConfigDeleteResponse,
+  type AlertingConfigResponse,
+  type AlertingConfigsResponse,
+  type TtfbAlertingConfigResponse,
+  type TtfbAlertingConfigsResponse,
+  type TtfbBaselineResponse,
 } from '@kilocode/app-shared/observability';
 import { readO11ySecret } from '../secrets';
 import { createAxiomClient } from '../signals/axiom';
@@ -54,7 +61,7 @@ export function registerAlertingConfigRoutes(app: Hono<{ Bindings: Env }>): void
 
   app.get('/alerting/config', requireAdmin('alertingRead'), async c => {
     const configs = await listAlertingConfigs(c.env);
-    return c.json({ success: true, configs });
+    return c.json({ success: true, configs } satisfies AlertingConfigsResponse);
   });
 
   app.put(
@@ -67,7 +74,7 @@ export function registerAlertingConfigRoutes(app: Hono<{ Bindings: Env }>): void
       const config = { ...input, model: input.model.trim(), updatedAt };
       await upsertAlertingConfig(c.env, config);
 
-      return c.json({ success: true, config });
+      return c.json({ success: true, config } satisfies AlertingConfigResponse);
     }
   );
 
@@ -78,7 +85,7 @@ export function registerAlertingConfigRoutes(app: Hono<{ Bindings: Env }>): void
     }
 
     await deleteAlertingConfig(c.env, model);
-    return c.json({ success: true });
+    return c.json({ success: true } satisfies AlertingConfigDeleteResponse);
   });
 
   app.get('/alerting/baseline', requireAdmin('alertingRead'), async c => {
@@ -89,7 +96,7 @@ export function registerAlertingConfigRoutes(app: Hono<{ Bindings: Env }>): void
 
     const baseline = await queryErrorRateBaseline(model, c.env, c.executionCtx);
     if (!baseline) {
-      return c.json({ success: true, baseline: null });
+      return c.json({ success: true, baseline: null } satisfies AlertingBaselineResponse);
     }
 
     const total1d = Number(baseline.weighted_total_1d || 0);
@@ -109,14 +116,14 @@ export function registerAlertingConfigRoutes(app: Hono<{ Bindings: Env }>): void
       requests7d: total7d,
     };
 
-    return c.json({ success: true, baseline: response });
+    return c.json({ success: true, baseline: response } satisfies AlertingBaselineResponse);
   });
 
   // --- TTFB alerting config routes ---
 
   app.get('/alerting/ttfb-config', requireAdmin('alertingRead'), async c => {
     const configs = await listTtfbAlertingConfigs(c.env);
-    return c.json({ success: true, configs });
+    return c.json({ success: true, configs } satisfies TtfbAlertingConfigsResponse);
   });
 
   app.put(
@@ -129,7 +136,7 @@ export function registerAlertingConfigRoutes(app: Hono<{ Bindings: Env }>): void
       const config = { ...input, model: input.model.trim(), updatedAt };
       await upsertTtfbAlertingConfig(c.env, config);
 
-      return c.json({ success: true, config });
+      return c.json({ success: true, config } satisfies TtfbAlertingConfigResponse);
     }
   );
 
@@ -140,7 +147,7 @@ export function registerAlertingConfigRoutes(app: Hono<{ Bindings: Env }>): void
     }
 
     await deleteTtfbAlertingConfig(c.env, model);
-    return c.json({ success: true });
+    return c.json({ success: true } satisfies AlertingConfigDeleteResponse);
   });
 
   app.get('/alerting/ttfb-baseline', requireAdmin('alertingRead'), async c => {
@@ -152,7 +159,7 @@ export function registerAlertingConfigRoutes(app: Hono<{ Bindings: Env }>): void
     const baseline = await queryTtfbBaseline(model, c.env, c.executionCtx);
 
     if (baseline.weighted_total_3d === 0) {
-      return c.json({ success: true, baseline: null });
+      return c.json({ success: true, baseline: null } satisfies TtfbBaselineResponse);
     }
 
     const response = {
@@ -163,6 +170,6 @@ export function registerAlertingConfigRoutes(app: Hono<{ Bindings: Env }>): void
       requests3d: baseline.weighted_total_3d,
     };
 
-    return c.json({ success: true, baseline: response });
+    return c.json({ success: true, baseline: response } satisfies TtfbBaselineResponse);
   });
 }

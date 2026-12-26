@@ -12,7 +12,7 @@ const COLLECTION_COPY = {
   knownHosts: 'ssh.knownHosts.title',
   snippets: 'ssh.backup.counts.snippets',
   forwards: 'ssh.forwards.title',
-} as const;
+} as const satisfies Record<(typeof BACKUP_COLLECTIONS)[number], string>;
 
 export function SshBackupSummary({ backup }: { backup: SshBackup }) {
   const { t } = useTranslation();

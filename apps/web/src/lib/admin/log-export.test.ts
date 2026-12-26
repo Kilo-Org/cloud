@@ -21,7 +21,16 @@ jest.mock('archiver', () => {
 import { randomBytes } from 'node:crypto';
 import { Readable } from 'node:stream';
 import archiver from 'archiver';
-import { formatExportPayload, streamBatchedZipExport } from './log-export';
+import { and } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { api_request_log_2, microdollar_usage } from '@kilocode/db/schema';
+import {
+  buildLogExportFilterConditions,
+  formatExportPayload,
+  keysetAfterCondition,
+  streamBatchedZipExport,
+  type LogExportFilters,
+} from './log-export';
 
 type Row = { id: string; created_at: string };
 
@@ -37,6 +46,99 @@ async function drain(stream: ReadableStream<Uint8Array>) {
     reader.releaseLock();
   }
 }
+
+const dialect = new PgDialect();
+
+describe('buildLogExportFilterConditions', () => {
+  const start = new Date('2026-08-01T00:00:00.000Z');
+  const end = new Date('2026-08-02T00:00:00.000Z');
+  const filters: Pick<LogExportFilters, 'userId' | 'organizationId' | 'start' | 'end'> = {
+    userId: 'user-1',
+    organizationId: '00000000-0000-4000-8000-000000000001',
+    start,
+    end,
+  };
+
+  it('builds the shared predicates for the text organization column', () => {
+    const query = dialect.sqlToQuery(
+      and(
+        ...buildLogExportFilterConditions(filters, {
+          kiloUserId: api_request_log_2.kilo_user_id,
+          organizationId: api_request_log_2.organization_id,
+          createdAt: api_request_log_2.created_at,
+        })
+      )!
+    );
+
+    expect(query.sql).toBe(
+      '("api_request_log_2"."kilo_user_id" = $1 and "api_request_log_2"."organization_id" = $2 and "api_request_log_2"."created_at" >= $3 and "api_request_log_2"."created_at" <= $4)'
+    );
+    expect(query.params).toEqual([
+      'user-1',
+      '00000000-0000-4000-8000-000000000001',
+      '2026-08-01T00:00:00.000Z',
+      '2026-08-02T00:00:00.000Z',
+    ]);
+  });
+
+  it('builds the same predicates for the uuid organization column', () => {
+    const query = dialect.sqlToQuery(
+      and(
+        ...buildLogExportFilterConditions(filters, {
+          kiloUserId: microdollar_usage.kilo_user_id,
+          organizationId: microdollar_usage.organization_id,
+          createdAt: microdollar_usage.created_at,
+        })
+      )!
+    );
+
+    expect(query.sql).toBe(
+      '("microdollar_usage"."kilo_user_id" = $1 and "microdollar_usage"."organization_id" = $2 and "microdollar_usage"."created_at" >= $3 and "microdollar_usage"."created_at" <= $4)'
+    );
+    expect(query.params).toEqual([
+      'user-1',
+      '00000000-0000-4000-8000-000000000001',
+      '2026-08-01T00:00:00.000Z',
+      '2026-08-02T00:00:00.000Z',
+    ]);
+  });
+
+  it('omits filters that were not requested', () => {
+    expect(
+      buildLogExportFilterConditions(
+        { userId: null, organizationId: null, start: null, end: null },
+        {
+          kiloUserId: api_request_log_2.kilo_user_id,
+          organizationId: api_request_log_2.organization_id,
+          createdAt: api_request_log_2.created_at,
+        }
+      )
+    ).toEqual([]);
+  });
+});
+
+describe('keysetAfterCondition', () => {
+  it('orders rows after the cursor by created_at then id', () => {
+    const query = dialect.sqlToQuery(
+      keysetAfterCondition(
+        {
+          id: api_request_log_2.id,
+          createdAt: api_request_log_2.created_at,
+        },
+        { id: 'row-id', created_at: '2026-01-01T00:00:00.000Z' }
+      )!
+    );
+
+    expect(query.sql).toBe(
+      '("api_request_log_2"."created_at" >= $1 and ("api_request_log_2"."created_at" > $2 or "api_request_log_2"."id" > $3))'
+    );
+    expect(query.params).toEqual([
+      '2026-01-01T00:00:00.000Z',
+      '2026-01-01T00:00:00.000Z',
+      'row-id',
+    ]);
+  });
+});
 
 describe('formatExportPayload', () => {
   it('parses a JSON string payload only once and classifies it as JSON', () => {

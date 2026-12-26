@@ -132,6 +132,36 @@ export function isStrippedGitConfigEnvVar(key: string): boolean {
   return key.startsWith('GIT_CONFIG_') && !SYSTEM_GIT_CONFIG_KEYS.has(key);
 }
 
+/**
+ * Git repository-selection and object-store overrides. A caller-supplied value
+ * redirects Git commands away from the prepared worktree, so the runtime and
+ * every hardened Git executor drop them.
+ */
+export const REPOSITORY_SELECTION_GIT_ENV_VARS = [
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_COMMON_DIR',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_EXEC_PATH',
+  'GIT_PREFIX',
+  'GIT_NAMESPACE',
+  'GIT_TEMPLATE_DIR',
+  'GIT_CEILING_DIRECTORIES',
+  'GIT_DISCOVERY_ACROSS_FILESYSTEM',
+  'GIT_SHALLOW_FILE',
+] as const;
+
+const REPOSITORY_SELECTION_GIT_ENV_VAR_SET: ReadonlySet<string> = new Set(
+  REPOSITORY_SELECTION_GIT_ENV_VARS
+);
+
+/** True for a Git variable that redirects repository selection away from the worktree. */
+export function isStrippedRepositorySelectionGitEnvVar(name: string): boolean {
+  return REPOSITORY_SELECTION_GIT_ENV_VAR_SET.has(name);
+}
+
 export const CONTROL_RUNTIME_RESERVED_ENV_VARS = [
   'KILO_RUNTIME_CLI_PATH',
   'KILO_RUNTIME_HARNESS',

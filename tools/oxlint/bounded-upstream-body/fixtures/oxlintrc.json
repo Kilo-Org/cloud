@@ -1,0 +1,5 @@
+{
+  "jsPlugins": [{ "name": "bounded-upstream-body", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": { "bounded-upstream-body/no-unbounded-cloned-body-read": "error" }
+}

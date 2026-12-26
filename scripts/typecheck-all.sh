@@ -23,6 +23,34 @@ set -euo pipefail
 
 PATH="node_modules/.bin:$PATH"
 
+# A CI slot caps the job's memory, and the kernel kills a process that reaches
+# the cap without a message. Report how close the job came and whether the
+# kernel killed anything, so a shrinking margin shows in the log before it
+# turns into kills. The figures cover the whole job, earlier steps included.
+# The report is best effort and never changes the exit status.
+report_memory_peak() {
+  local peak max kills
+  peak=$(cat /sys/fs/cgroup/memory.peak 2> /dev/null) || return 0
+  max=$(cat /sys/fs/cgroup/memory.max 2> /dev/null) || return 0
+  case "$peak" in
+    '' | *[!0-9]*) return 0 ;;
+  esac
+  case "$max" in
+    '' | 0 | *[!0-9]*) return 0 ;;
+  esac
+  kills=$(awk '$1 == "oom_kill" { print $2 }' /sys/fs/cgroup/memory.events 2> /dev/null) || kills=""
+  awk -v peak="$peak" -v max="$max" -v kills="${kills:-0}" 'BEGIN {
+    percent = 100 * peak / max
+    printf "job memory peak: %.1f of %.1f GiB (%.0f%%), processes killed for memory: %d\n", peak / 1073741824, max / 1073741824, percent, kills
+    if (kills > 0) {
+      printf "::warning::the kernel killed %d process(es) in this job for memory\n", kills
+    } else if (percent >= 90) {
+      printf "::warning::job memory peaked at %.0f%% of its cap; the kernel kills a process that reaches it\n", percent
+    }
+  }' >&2 || true
+}
+trap report_memory_peak EXIT
+
 # The Go-based tsgo compiler spawns a worker per host CPU by default; when the
 # host reports many cores, every concurrent workspace compiles with that many
 # threads and they thrash each other. Two threads per compiler and four

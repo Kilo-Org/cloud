@@ -140,45 +140,73 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
   // Refetches that leave every configuration field unchanged (such as toggling
   // isEnabled) return a fresh object identity but must not discard draft edits.
   const syncedConfigFingerprint = useRef<string | null>(null);
+  // The organization whose configuration is currently in draft/baseline. The
+  // fingerprint alone cannot distinguish two organizations whose saved configs
+  // happen to match, so a change resets staged state before applying the new
+  // organization's config.
+  const syncedOrganizationId = useRef(organizationId);
 
-  useEffect(() => {
-    if (!configQuery.data) return;
-    if (configQuery.data.customInstructions?.trim()) {
-      setShowCustomInstructions(true);
-    }
-    const nextConfig: BitbucketReviewConfig = {
-      reviewStyle: configQuery.data.reviewStyle,
-      focusAreas: configQuery.data.focusAreas,
-      customInstructions: configQuery.data.customInstructions ?? '',
-      modelSlug: configQuery.data.modelSlug,
-      thinkingEffort: configQuery.data.thinkingEffort,
-      selectedRepositoryIds: configQuery.data.selectedRepositoryIds.filter(
+  const toFormConfig = useCallback(
+    (data: NonNullable<typeof configQuery.data>): BitbucketReviewConfig => ({
+      reviewStyle: data.reviewStyle,
+      focusAreas: data.focusAreas,
+      customInstructions: data.customInstructions ?? '',
+      modelSlug: data.modelSlug,
+      thinkingEffort: data.thinkingEffort,
+      selectedRepositoryIds: data.selectedRepositoryIds.filter(
         (repositoryId): repositoryId is string => typeof repositoryId === 'string'
       ),
-      repositoryModelOverrides: (configQuery.data.repositoryModelOverrides ?? []).flatMap(
-        override =>
-          typeof override.repositoryId === 'string'
-            ? [
-                {
-                  repositoryId: override.repositoryId,
-                  repoFullName: override.repoFullName,
-                  modelSlug: override.modelSlug,
-                  thinkingEffort: override.thinkingEffort ?? null,
-                },
-              ]
-            : []
+      repositoryModelOverrides: (data.repositoryModelOverrides ?? []).flatMap(override =>
+        typeof override.repositoryId === 'string'
+          ? [
+              {
+                repositoryId: override.repositoryId,
+                repoFullName: override.repoFullName,
+                modelSlug: override.modelSlug,
+                thinkingEffort: override.thinkingEffort ?? null,
+              },
+            ]
+          : []
       ),
-      excludedBaseBranches: configQuery.data.excludedBaseBranches ?? [],
-      repositoryExcludedBaseBranches: configQuery.data.repositoryExcludedBaseBranches ?? [],
-      sandboxAllocation: configQuery.data.sandboxAllocation ?? null,
-    };
-    const nextFingerprint = configFingerprint(nextConfig);
+      excludedBaseBranches: data.excludedBaseBranches ?? [],
+      repositoryExcludedBaseBranches: data.repositoryExcludedBaseBranches ?? [],
+      sandboxAllocation: data.sandboxAllocation ?? null,
+    }),
+    []
+  );
+
+  const applyServerConfig = useCallback(
+    (data: NonNullable<typeof configQuery.data>) => {
+      if (data.customInstructions?.trim()) {
+        setShowCustomInstructions(true);
+      }
+      const nextConfig = toFormConfig(data);
+      syncedConfigFingerprint.current = configFingerprint(nextConfig);
+      setDraft(nextConfig);
+      setBaseline(nextConfig);
+      setDraftRepositories(new Map());
+    },
+    [toFormConfig]
+  );
+
+  useEffect(() => {
+    if (syncedOrganizationId.current !== organizationId) {
+      syncedOrganizationId.current = organizationId;
+      syncedConfigFingerprint.current = null;
+      setDraft(DEFAULT_CONFIG);
+      setBaseline(DEFAULT_CONFIG);
+      setDraftRepositories(new Map());
+      setShowCustomInstructions(false);
+      setValidationError(null);
+      setMutationError(null);
+      setManualReviewUrl('');
+      setManualReviewError(null);
+    }
+    if (!configQuery.data) return;
+    const nextFingerprint = configFingerprint(toFormConfig(configQuery.data));
     if (syncedConfigFingerprint.current === nextFingerprint) return;
-    syncedConfigFingerprint.current = nextFingerprint;
-    setDraft(nextConfig);
-    setBaseline(nextConfig);
-    setDraftRepositories(new Map());
-  }, [configQuery.data]);
+    applyServerConfig(configQuery.data);
+  }, [applyServerConfig, configQuery.data, organizationId, toFormConfig]);
 
   // A stored repository selection or reasoning level that the current cache or
   // model does not offer is surfaced as a notice. The draft keeps the stored
@@ -372,6 +400,16 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
     []
   );
 
+  // A save can normalize the submitted values (for example trimming custom
+  // instructions) back to the stored config. Apply the refetched config instead
+  // of relying on the fingerprint guard, which would keep the unnormalized draft
+  // dirty when the server value matches the previous baseline.
+  const syncConfigAfterSave = async () => {
+    const result = await configQuery.refetch();
+    if (result.isError || !result.data) return;
+    applyServerConfig(result.data);
+  };
+
   const invalidateBitbucketQueries = async () => {
     await Promise.all([
       queryClient.invalidateQueries({
@@ -396,7 +434,7 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
         setMutationError(null);
         setValidationError(null);
         toast.success('Bitbucket Code Reviewer settings saved');
-        await configQuery.refetch();
+        await syncConfigAfterSave();
       },
       onError: error => {
         setMutationError(error.message);
@@ -412,7 +450,7 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
         setMutationError(null);
         setValidationError(null);
         toast.success('Bitbucket Code Reviewer settings saved');
-        await configQuery.refetch();
+        await syncConfigAfterSave();
       },
       onError: error => {
         setMutationError(error.message);

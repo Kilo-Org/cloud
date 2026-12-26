@@ -10,6 +10,7 @@ import {
   SIGN_IN_CODE_EXPIRY_MINUTES,
   type MagicLinkTokenWithPlaintext,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
+import { MAGIC_LINK_EXPIRY_MINUTES } from '@kilocode/web-shared/lib/auth/email-code-policy';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { sendViaMailgun } from '@kilocode/web-shared/lib/email-mailgun';
 import { sanitizedErrorDiagnostics } from '@kilocode/web-shared/lib/r2/error-diagnostics';
@@ -509,7 +510,7 @@ export async function sendMagicLinkEmail(
     templateVars: {
       magic_link_url: getMagicLinkUrl(magicLink, callbackUrl),
       email: magicLink.email,
-      expires_in: '30 minutes',
+      expires_in: `${MAGIC_LINK_EXPIRY_MINUTES} minutes`,
       expires_at: new Date(magicLink.expires_at).toISOString(),
       app_url: NEXTAUTH_URL,
     },

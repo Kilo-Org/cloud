@@ -226,4 +226,62 @@ describe('readOrganizationSsoStatus', () => {
     });
     expect(mockGetOrganizationByExternalId).toHaveBeenCalledTimes(4);
   });
+
+  it('does not store in-flight results invalidated globally before they resolve', async () => {
+    const staleA = deferred<WorkosOrganization>();
+    const staleB = deferred<WorkosOrganization>();
+    mockGetOrganizationByExternalId
+      .mockReturnValueOnce(staleA.promise)
+      .mockReturnValueOnce(staleB.promise);
+
+    const firstA = readOrganizationSsoStatus('org_global_a');
+    const firstB = readOrganizationSsoStatus('org_global_b');
+    invalidateAllOrganizationSsoStatus();
+
+    staleA.resolve(workosOrganization('workos_global_a_stale'));
+    staleB.resolve(workosOrganization('workos_global_b_stale'));
+    await expect(firstA).resolves.toMatchObject({
+      workosOrganization: { id: 'workos_global_a_stale' },
+    });
+    await expect(firstB).resolves.toMatchObject({
+      workosOrganization: { id: 'workos_global_b_stale' },
+    });
+
+    mockGetOrganizationByExternalId.mockImplementation(async (organizationId: string) =>
+      workosOrganization(`workos_${organizationId}_fresh`)
+    );
+    await expect(readOrganizationSsoStatus('org_global_a')).resolves.toMatchObject({
+      workosOrganization: { id: 'workos_org_global_a_fresh' },
+    });
+    await expect(readOrganizationSsoStatus('org_global_b')).resolves.toMatchObject({
+      workosOrganization: { id: 'workos_org_global_b_fresh' },
+    });
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledTimes(4);
+
+    // A new read started while an invalidated lookup is still pending must not
+    // coalesce onto the stale promise, and the stale resolution must not
+    // overwrite the newer cached entry.
+    const replaced = deferred<WorkosOrganization>();
+    mockGetOrganizationByExternalId.mockReturnValueOnce(replaced.promise);
+    const staleRead = readOrganizationSsoStatus('org_global_replaced');
+    invalidateAllOrganizationSsoStatus();
+
+    mockGetOrganizationByExternalId.mockResolvedValueOnce(
+      workosOrganization('workos_global_replaced_fresh')
+    );
+    const freshRead = readOrganizationSsoStatus('org_global_replaced');
+    expect(freshRead).not.toBe(staleRead);
+    await expect(freshRead).resolves.toMatchObject({
+      workosOrganization: { id: 'workos_global_replaced_fresh' },
+    });
+
+    replaced.resolve(workosOrganization('workos_global_replaced_stale'));
+    await expect(staleRead).resolves.toMatchObject({
+      workosOrganization: { id: 'workos_global_replaced_stale' },
+    });
+    await expect(readOrganizationSsoStatus('org_global_replaced')).resolves.toMatchObject({
+      workosOrganization: { id: 'workos_global_replaced_fresh' },
+    });
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledTimes(6);
+  });
 });

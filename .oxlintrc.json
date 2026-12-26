@@ -31,6 +31,10 @@
     {
       "name": "no-unguarded-parse-in-math",
       "specifier": "./tools/oxlint/no-unguarded-parse-in-math/index.ts"
+    },
+    {
+      "name": "web-trpc-error-envelope",
+      "specifier": "./tools/oxlint/web-trpc-error-envelope/index.ts"
     }
   ],
   "options": {
@@ -290,6 +294,62 @@
       ],
       "rules": {
         "new-tab-noopener/require-noopener-noreferrer": "error"
+      }
+    },
+    {
+      // Web component query error classifiers must read tRPC error fields through
+      // envelope-aware helpers so direct `data` and serialized `shape.data` payloads
+      // are handled consistently. Tests and fixtures exercise invalid shapes and
+      // stay outside this rule.
+      "files": ["apps/web/src/components/**/*.ts", "apps/web/src/components/**/*.tsx"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "web-trpc-error-envelope/require-envelope-helper": "error"
+      }
+    },
+    {
+      // Existing web component files still read flat error envelope fields directly;
+      // they are grandfathered here so new code routes through getQueryErrorCode() or
+      // readCloudAgentErrorFields().
+      "files": [
+        "apps/web/src/components/auto-routing/benchmark-display.ts",
+        "apps/web/src/components/cloud-agent-next/FeedbackDialog.tsx",
+        "apps/web/src/components/cloud-agent-next/hooks/useActiveSessions.ts",
+        "apps/web/src/components/cloud-agent-next/hooks/useStackedWorkspaceSource.ts",
+        "apps/web/src/components/cloud-agent-next/hooks/useStandaloneSessions.ts",
+        "apps/web/src/components/cloud-agent-next/hooks/useWorkspaceChats.ts",
+        "apps/web/src/components/cloud-agent-next/message-error.ts",
+        "apps/web/src/components/cloud-agent-next/settings/aws-compute-setup.ts",
+        "apps/web/src/components/cloud-agent-next/types.ts",
+        "apps/web/src/components/cloud-agent-next/use-cloud-session-fork.ts",
+        "apps/web/src/components/cloud-agent-next/useSavedWorktreeChanges.ts",
+        "apps/web/src/components/cloud-agent-next/useWorkspaceArtifacts.ts",
+        "apps/web/src/components/cloud-agent/profile-editor/ProfilesManager.tsx",
+        "apps/web/src/components/code-reviews/CodeReviewStreamView.tsx",
+        "apps/web/src/components/integrations/OrganizationGitHubInstallations.tsx",
+        "apps/web/src/components/organizations/byok/BYOKKeysManager.tsx",
+        "apps/web/src/components/organizations/byok/ClaudeBillingCard.tsx",
+        "apps/web/src/components/profile/ResetAPITokenDialog.tsx",
+        "apps/web/src/components/security-agent/SecurityAuditReportPage.tsx",
+        "apps/web/src/components/subscriptions/org-kilo-pass/OrgKiloPassDetail.tsx",
+        "apps/web/src/components/subscriptions/org-kilo-pass/OrgKiloPassSetup.tsx",
+        "apps/web/src/components/usage-analytics/hooks.ts"
+      ],
+      "rules": {
+        "web-trpc-error-envelope/require-envelope-helper": "off"
       }
     },
     {

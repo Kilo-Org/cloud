@@ -83,6 +83,61 @@ describe('buildContextLengthByProviderAndModel', () => {
       ])
     );
   });
+
+  it('blacklists conflicting duplicate model ids within one provider', () => {
+    expect(
+      buildContextLengthByProviderAndModel([
+        {
+          id: 'anthropic-local',
+          models: [
+            { id: 'shared/model', limits: { context: 200_000 } },
+            { id: 'shared/model', limits: { context: 32_000 } },
+            { id: 'shared/model', limits: { context: 200_000 } },
+          ],
+        },
+      ])
+    ).toEqual(new Map([['anthropic-local', new Map()]]));
+  });
+
+  it('does not blacklist the same model id in another provider when one provider conflicts', () => {
+    expect(
+      buildContextLengthByProviderAndModel([
+        {
+          id: 'anthropic-local',
+          models: [
+            { id: 'shared/model', limits: { context: 200_000 } },
+            { id: 'shared/model', limits: { context: 32_000 } },
+          ],
+        },
+        {
+          id: 'custom-openai',
+          models: [{ id: 'shared/model', limits: { context: 64_000 } }],
+        },
+      ])
+    ).toEqual(
+      new Map([
+        ['anthropic-local', new Map()],
+        ['custom-openai', new Map([['shared/model', 64_000]])],
+      ])
+    );
+  });
+
+  it('omits invalid provider model context limits', () => {
+    expect(
+      buildContextLengthByProviderAndModel([
+        {
+          id: 'anthropic-local',
+          models: [
+            { id: 'zero', limits: { context: 0 } },
+            { id: 'negative', limits: { context: -1 } },
+            { id: 'nan', limits: { context: Number.NaN } },
+            { id: 'infinity', limits: { context: Number.POSITIVE_INFINITY } },
+            { id: 'null', limits: { context: null as unknown as number } },
+          ],
+        },
+      ])
+    ).toEqual(new Map([['anthropic-local', new Map()]]));
+  });
 });
 
 describe('resolveContextWindow', () => {
@@ -90,6 +145,31 @@ describe('resolveContextWindow', () => {
     expect(resolveContextWindow(contextUsage, new Map([[contextUsage.modelID, 200_000]]))).toBe(
       200_000
     );
+  });
+
+  it('resolves kilo usage from the provider map and ignores the flat map when supplied', () => {
+    const providerLengths = buildContextLengthByProviderAndModel([
+      {
+        id: 'kilo',
+        models: [{ id: 'shared/model', limits: { context: 32_000 } }],
+      },
+    ]);
+    const flatLengths = new Map([['shared/model', 200_000]]);
+
+    expect(
+      resolveContextWindow(
+        { ...contextUsage, providerID: 'kilo', modelID: 'shared/model' },
+        flatLengths,
+        providerLengths
+      )
+    ).toBe(32_000);
+    expect(
+      resolveContextWindow(
+        { ...contextUsage, providerID: 'kilo', modelID: 'shared/model' },
+        flatLengths,
+        new Map()
+      )
+    ).toBeUndefined();
   });
 
   it('resolves remote usage by exact provider and model identity', () => {

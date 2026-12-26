@@ -250,10 +250,10 @@ export function resolvePrefillOverDraft(
   prefillText: string | null | undefined,
   draftText: string | null | undefined
 ): string | undefined {
-  if (prefillText !== undefined && prefillText !== null && prefillText.trim().length > 0) {
+  if (prefillText !== undefined && prefillText !== null && hasVisibleComposerText(prefillText)) {
     return prefillText;
   }
-  if (draftText === undefined || draftText === null || draftText.trim().length === 0) {
+  if (draftText === undefined || draftText === null || !hasVisibleComposerText(draftText)) {
     return undefined;
   }
   return draftText;

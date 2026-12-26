@@ -153,8 +153,6 @@ import { setCreatedKeyId, takeCreatedKeyId } from '@/lib/ssh/created-key';
 import { livePreviewUris } from '@/lib/ssh/files/cache-cleanup';
 import {
   clearAllTransfers,
-  calls,
-  jobs,
   publishTransfers,
   transfers,
   transfersSnapshot,
@@ -688,8 +686,7 @@ describe('clearSessionScopedState', () => {
       title: 'Private title',
       initialRenameValue: '',
       live: false,
-      statusKind: null,
-      needsInput: false,
+      status: null,
       totalCostMicrodollars: null,
       onOpen: () => undefined,
     });
@@ -1209,23 +1206,19 @@ describe('clearSessionScopedState', () => {
 
   it('clears failed SFTP transfer retry metadata synchronously at sign-out', async () => {
     transfers.set('transfer-failed', {
-      id: 'transfer-failed',
-      sessionId: 'ssh-app-1',
-      kind: 'upload',
-      name: 'file',
-      remotePath: '/tmp/file',
-      bytes: 0,
-      total: null,
-      status: 'failed',
-      code: null,
-    });
-    calls.set('transfer-failed', {
-      sessionId: 'ssh-app-1',
-      kind: 'upload',
-      name: 'file',
-      remotePath: '/tmp/file',
-      sftpId: 'sftp-old',
-      localUri: 'file://upload',
+      transfer: {
+        id: 'transfer-failed',
+        sessionId: 'ssh-app-1',
+        kind: 'upload',
+        name: 'file',
+        remotePath: '/tmp/file',
+        bytes: 0,
+        total: null,
+        status: 'failed',
+        code: null,
+      },
+      target: { sftpId: 'sftp-old', localUri: 'file://upload' },
+      controller: null,
     });
     publishTransfers();
 
@@ -1317,17 +1310,20 @@ describe('clearSessionScopedState', () => {
       await recordSshSessionOwner('user-a');
       expect(secureStoreMock.items.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
       transfers.set('transfer-1', {
-        id: 'transfer-1',
-        sessionId: entry.id,
-        kind: 'upload',
-        name: 'file',
-        remotePath: '/tmp/file',
-        bytes: 0,
-        total: null,
-        status: 'active',
-        code: null,
+        transfer: {
+          id: 'transfer-1',
+          sessionId: entry.id,
+          kind: 'upload',
+          name: 'file',
+          remotePath: '/tmp/file',
+          bytes: 0,
+          total: null,
+          status: 'active',
+          code: null,
+        },
+        target: { sftpId: 'sftp-active', localUri: 'file://upload' },
+        controller: transferAbort,
       });
-      jobs.set('transfer-1', { controller: transferAbort });
       publishTransfers();
       fakeFs.state.cacheDirs.add('file:///cache/ssh-files');
       fakeFs.state.cacheDirs.add('file:///cache/ssh-file-previews');

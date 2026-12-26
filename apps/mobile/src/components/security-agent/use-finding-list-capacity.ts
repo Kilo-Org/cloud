@@ -7,7 +7,13 @@ import { isLaterInfinitePageError } from '@/lib/query/infinite-retention';
 import { getSecurityAnalysisCapacityState } from '@/lib/security-analysis-capacity';
 
 type FindingListCapacitySource = {
-  data?: { pages: readonly { runningCount?: number; concurrencyLimit?: number }[] };
+  data?: {
+    pages: readonly {
+      runningCount?: number;
+      concurrencyLimit?: number;
+      canStartAnalysis?: boolean;
+    }[];
+  };
   isLoading: boolean;
   isError: boolean;
   isFetchNextPageError: boolean;
@@ -37,6 +43,7 @@ export function useFindingListCapacity({
   const pageState = getSecurityAnalysisCapacityState({
     runningCount: latestPage?.runningCount,
     concurrencyLimit: latestPage?.concurrencyLimit,
+    canStartAnalysis: latestPage?.canStartAnalysis,
     isLoading: findings.isLoading,
     // A pagination failure or a failed refetch of a later retained page must
     // not clobber the counters the delivered pages carry; only a page-one
@@ -50,7 +57,9 @@ export function useFindingListCapacity({
   const probe = useSecurityAnalysisCapacity(scope, probeEnabled, findings.dataUpdatedAt);
   const probeStamp = probe.isError ? probe.errorUpdatedAt : probe.dataUpdatedAt;
   const probeAnswered =
-    probe.isError || (probe.runningCount !== undefined && probe.concurrencyLimit !== undefined);
+    probe.isError ||
+    probe.canStartAnalysis !== undefined ||
+    (probe.runningCount !== undefined && probe.concurrencyLimit !== undefined);
   const state =
     probeEnabled && probeAnswered && probeStamp >= findings.dataUpdatedAt ? probe.state : pageState;
   // Retry only what failed: the probe when it owns the failure, otherwise page

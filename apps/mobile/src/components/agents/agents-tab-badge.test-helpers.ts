@@ -56,6 +56,16 @@ vi.mock('@/lib/trpc', () => {
 });
 vi.mock('@/lib/active-sessions-live-sync', () => ({
   refreshActiveSessionsNow: vi.fn().mockResolvedValue(false),
+  refreshActiveSessionsWithFallback: async (
+    _queryKey: unknown,
+    options: { isCurrent: () => boolean; fallback: () => Promise<void> }
+  ) => {
+    if (!options.isCurrent()) {
+      return false;
+    }
+    await options.fallback();
+    return options.isCurrent();
+  },
 }));
 vi.mock('expo-router', () => ({
   Tabs: Object.assign((props: { children: ReactNode }) => createElement('Tabs', props), {

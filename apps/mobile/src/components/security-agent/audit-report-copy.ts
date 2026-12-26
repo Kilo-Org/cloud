@@ -1,8 +1,13 @@
-import { SECURITY_SEVERITIES, SecuritySeverity } from '@kilocode/app-shared/security-agent';
+import { SECURITY_SEVERITIES, type SecuritySeverity } from '@kilocode/app-shared/security-agent';
 import { type TFunction } from 'i18next';
 import { z } from 'zod';
 
 import { DISMISSAL_REASON_LABEL_KEYS } from '@/components/security-agent/dismissal-reason-keys';
+import {
+  SECURITY_CONFIDENCE_LABEL_KEYS,
+  SECURITY_FINDING_STATUS_LABEL_KEYS,
+  SECURITY_SEVERITY_LABEL_KEYS,
+} from '@/components/security-agent/finding-label-keys';
 import { i18n } from '@/i18n';
 
 // The report keeps only the evidence fields a reader can act on
@@ -31,34 +36,16 @@ const DISMISSAL_EVENT_ACTIONS = {
   'security.finding.auto_dismissed': true,
 } satisfies Record<string, true>;
 
-// The triage confidence words; the audit row records the same three codes.
-const CONFIDENCE_LABEL_KEYS = {
-  high: 'securityAgent.sla.high',
-  medium: 'securityAgent.sla.medium',
-  low: 'securityAgent.sla.low',
-} as const;
-
 export const SEVERITY_ORDER = SECURITY_SEVERITIES;
 
 // Literal keys, never a template: the catalog check scans the source for the
 // keys a lookup passes on, and a computed key is invisible to it.
 export const SEVERITY_LABEL_KEYS = {
-  [SecuritySeverity.CRITICAL]: 'common.critical',
-  [SecuritySeverity.HIGH]: 'securityAgent.sla.high',
-  [SecuritySeverity.MEDIUM]: 'securityAgent.sla.medium',
-  [SecuritySeverity.LOW]: 'securityAgent.sla.low',
+  ...SECURITY_SEVERITY_LABEL_KEYS,
   // A finding whose severity the scanner never reported. The SLA policy has no
   // row for it, so reuse the finding-details word.
   unknown: 'common.unknown',
 } as const satisfies Record<SecuritySeverity | 'unknown', string>;
-
-// The status words the finding surfaces already use for a stored status code,
-// so the audit row and the finding detail name the same state with one word.
-const STATUS_LABEL_KEYS = {
-  open: 'securityAgent.filter.statusOpen',
-  fixed: 'securityAgent.filter.fixed',
-  ignored: 'common.dismissed',
-} as const;
 
 /**
  * The catalog key a stored status or severity code names, or null when this app
@@ -80,7 +67,7 @@ function confidenceLine(confidence: string | undefined, t: TFunction): string | 
     return null;
   }
   return t('securityAgent.auditReport.eventConfidence', {
-    confidence: t(CONFIDENCE_LABEL_KEYS[confidence]),
+    confidence: t(SECURITY_CONFIDENCE_LABEL_KEYS[confidence]),
   });
 }
 
@@ -124,8 +111,8 @@ export function eventEvidenceLines(event: AuditReportEventEvidence, t: TFunction
   // as it was before the app knew how to read the change, rather than printing a
   // raw code or half a comparison.
   if (event.action === 'security.finding.status_change') {
-    const previous = labelKey(STATUS_LABEL_KEYS, beforeState?.status);
-    const next = labelKey(STATUS_LABEL_KEYS, afterState?.status);
+    const previous = labelKey(SECURITY_FINDING_STATUS_LABEL_KEYS, beforeState?.status);
+    const next = labelKey(SECURITY_FINDING_STATUS_LABEL_KEYS, afterState?.status);
     if (previous === null || next === null) {
       return [];
     }

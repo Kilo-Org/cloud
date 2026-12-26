@@ -58,7 +58,8 @@ vi.mock('@/lib/utils', () => ({
   lookup: (dictionary: Readonly<Record<string, unknown>>, key: string) =>
     Object.hasOwn(dictionary, key) ? dictionary[key] : undefined,
 }));
-vi.mock('@kilocode/app-shared/security-agent', () => ({
+vi.mock('@kilocode/app-shared/security-agent', async importOriginal => ({
+  ...(await importOriginal<object>()),
   getSecurityAnalysisPresentation: () => ({ icon: 'scan', tone: 'muted', spinning: false }),
   getSecurityDeadlinePresentation: () => null,
   getSecurityFindingAnalysisState: () => 'not-analyzed',

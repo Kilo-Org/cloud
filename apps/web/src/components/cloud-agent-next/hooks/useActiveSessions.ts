@@ -4,8 +4,8 @@
 
 import { useEffect, useMemo, useRef } from 'react';
 import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
-import { getQueryErrorCode } from '@/lib/trpc/query-error';
 import { useTRPC } from '@/lib/trpc/utils';
+import { getQueryErrorCode } from '@/lib/trpc/query-error';
 import {
   cliConnectionDataSchema,
   heartbeatDataSchema,

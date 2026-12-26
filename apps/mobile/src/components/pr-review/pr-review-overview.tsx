@@ -32,7 +32,7 @@ import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
 import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
-import { classifyPrReviewQueryState } from '@/lib/pr-review/classify-pr-review-query-state';
+import { resolvePrReviewQueryFailure } from '@/lib/pr-review/classify-pr-review-query-state';
 import { useProviderPrQueries } from '@/lib/pr-review/provider-pr-queries';
 import { isProviderRecoveryPlatform } from '@/lib/pr-review/provider-pr-ref';
 import { useCheckGitHubConnection } from '@/lib/pr-review/use-check-github-connection';
@@ -123,18 +123,15 @@ export function PrReviewOverview({
     })();
   }, [t]);
 
-  const state = pr.isError ? classifyPrReviewQueryState(pr.error) : null;
+  const failure = pr.isError ? resolvePrReviewQueryFailure(pr.error, pr.data !== undefined) : null;
   // A recoverable failure (transient, gateway, or a read that never reached
   // the server) with cached data keeps it on screen: a failed background
   // refetch of a previously loaded PR must not blank the overview — and a
   // reader who went offline has even less reason to lose what they had.
   // Every other state, or a first load with no data, renders the error states
   // below.
-  const keepCachedData =
-    state?.kind === 'retryable' ||
-    state?.kind === 'service-unavailable' ||
-    state?.kind === 'offline';
-  if (state && (!pr.data || !keepCachedData)) {
+  if (failure?.loadFailed) {
+    const state = failure.state;
     if (state.kind === 'not-found') {
       return (
         <EmptyState

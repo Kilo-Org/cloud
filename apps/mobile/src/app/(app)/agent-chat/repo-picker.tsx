@@ -96,9 +96,14 @@ export default function RepoPickerScreen() {
     }, [])
   );
 
+  // Search flattens the same canonical sections the grouped view renders, so a
+  // row visible in the grouped list is searchable once and vice versa.
   const filtered = useMemo(
     () =>
-      filterRepoPickerOptions({ repositories: bridge?.repositories ?? [], search: deferredSearch }),
+      filterRepoPickerOptions({
+        repositories: bridge?.sections.flatMap(section => section.repos) ?? [],
+        search: deferredSearch,
+      }),
     [bridge, deferredSearch]
   );
 

@@ -855,10 +855,10 @@ async function loadReportFindingContext(
   const effectiveAt = reportEffectiveAtSql();
   const cutoffFindingId = reportFindingIdSql();
   const findingIdentityCondition = or(
-    inArray(security_audit_log.finding_id, findingIds),
+    sql`${security_audit_log.finding_id} = ANY(${sql.param(findingIds)}::uuid[])`,
     and(
       eq(security_audit_log.resource_type, 'security_finding'),
-      inArray(security_audit_log.resource_id, findingIds)
+      sql`${security_audit_log.resource_id} = ANY(${sql.param(findingIds)}::text[])`
     )
   );
   if (!findingIdentityCondition) {
@@ -875,7 +875,7 @@ async function loadReportFindingContext(
     findingIdentityCondition,
   ];
   const currentFindingConditions = [
-    inArray(security_findings.id, findingIds),
+    sql`${security_findings.id} = ANY(${sql.param(findingIds)}::uuid[])`,
     owner.type === 'user'
       ? eq(security_findings.owned_by_user_id, owner.id)
       : eq(security_findings.owned_by_organization_id, owner.id),

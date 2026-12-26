@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
+import { getQueryErrorCode } from '@/lib/trpc/query-error';
 import { useTRPC } from '@/lib/trpc/utils';
 import { formatDateLabel } from '../helpers';
 import { toCondition, toCurrentAllocations, toDetailPresentation } from './mappers';
@@ -51,7 +52,7 @@ export function OrgKiloPassDetail({
         await invalidateKiloPass();
       },
       onError: error => {
-        if (error.data?.code === 'CONFLICT') setStalePlanMessage(error.message);
+        if (getQueryErrorCode(error) === 'CONFLICT') setStalePlanMessage(error.message);
         else toast.error(error.message || 'Could not save pass assignments.');
       },
     })

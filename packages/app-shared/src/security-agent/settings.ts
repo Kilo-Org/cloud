@@ -76,6 +76,11 @@ export const MAX_SLA_DAYS = 365;
 /** Canonical whole-day SLA bound shared by API, stored config, and UI layers. */
 export const SlaDayCountSchema = z.number().int().min(MIN_SLA_DAYS).max(MAX_SLA_DAYS);
 
+/** Canonical Security Agent analysis depth modes shared by API, worker, web, and mobile. */
+export const ANALYSIS_MODES = ['auto', 'shallow', 'deep'] as const;
+export const AnalysisModeSchema = z.enum(ANALYSIS_MODES);
+export type AnalysisMode = z.infer<typeof AnalysisModeSchema>;
+
 /**
  * Parses a raw numeric input string into a whole-day count, or `NaN` if it
  * isn't one — any day count validated as 1-365 whole days goes through here.

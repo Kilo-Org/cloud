@@ -1,6 +1,7 @@
 import * as Haptics from 'expo-haptics';
 import { notificationHaptic, selectionHaptic } from '@/lib/haptics';
-import { type Href, useRouter } from 'expo-router';
+import { AGENTS_SESSIONS_HREF } from '@/lib/agents-sessions-route';
+import { useRouter } from 'expo-router';
 import { type ReactNode, useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, type ScrollViewInstance, View } from 'react-native';
@@ -34,8 +35,6 @@ import { selectTodoQueryErrorView } from '@/lib/todos/todo-query-error';
 import { todoItemPath, todoListSettingsPath } from '@/lib/todos/todo-routes';
 import { type TodoItem, type TodoList } from '@/lib/todos/todo-types';
 import { cn } from '@/lib/utils';
-
-const LISTS_HREF = '/(app)/(tabs)/(2_agents)' as Href;
 
 function TodoRowsSkeleton() {
   return (
@@ -258,7 +257,7 @@ export function TodoListScreen({ listId }: Readonly<{ listId: string }>) {
         // fixed labels.
         titleNumberOfLines={2}
         reserveTitleSpace
-        backFallback={LISTS_HREF}
+        backFallback={AGENTS_SESSIONS_HREF}
         {...(list
           ? {
               onTitlePress: openSettings,

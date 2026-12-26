@@ -1,6 +1,7 @@
 import * as z from 'zod';
 
 import {
+  ADMISSION_REQUIRED,
   PASSKEY_MANAGEMENT_ERROR_CODES,
   type PasskeyManagementOperation,
 } from '@kilocode/app-shared/auth';
@@ -111,7 +112,7 @@ function proofFailure(
     case 'TOO_MANY_ATTEMPTS': {
       return 'too-many-attempts';
     }
-    case 'ADMISSION_REQUIRED': {
+    case ADMISSION_REQUIRED: {
       return 'admission-required';
     }
     case ADMISSION_RECOVERY_FAILED: {
@@ -348,7 +349,7 @@ function ssoFailure(errorCode: string | undefined): SsoApprovalFailure {
     case 'invalid_token': {
       return 'session-ended';
     }
-    case 'ADMISSION_REQUIRED': {
+    case ADMISSION_REQUIRED: {
       return 'admission-required';
     }
     case 'BLOCKED': {

@@ -2,6 +2,7 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import { STRIPE_SUBSCRIPTION_STATUSES as CANONICAL_STRIPE_SUBSCRIPTION_STATUSES } from '@kilocode/organization-entitlement';
 import {
+  KILO_PASS_CANCELLABLE_SUBSCRIPTION_STATUSES,
   KILO_PASS_ENDED_SUBSCRIPTION_STATUSES,
   KILO_PASS_LIVE_SUBSCRIPTION_STATUSES,
   KILO_PASS_SUBSCRIPTION_STATUSES,
@@ -9,6 +10,9 @@ import {
   KiloPassTier,
   PURCHASE_CTA_ACTIONS,
   PURCHASE_PRESENTATION_REASONS,
+  canCancelKiloPassSubscription,
+  canResumeCancelledKiloPassSubscription,
+  canResumePausedKiloPassSubscription,
   isKiloPassSubscriptionEndedStatus,
   isKiloPassSubscriptionLiveStatus,
   mapKiloPassStatusToClass,
@@ -278,6 +282,40 @@ describe('canonical commerce literals', () => {
       Tier199: 'tier_199',
     });
     expect(KILO_PASS_TIERS).toEqual(['tier_19', 'tier_49', 'tier_199']);
+  });
+
+  it('keeps the cancellable subscription statuses exactly active, paused, and past_due', () => {
+    expect(KILO_PASS_CANCELLABLE_SUBSCRIPTION_STATUSES).toEqual(['active', 'paused', 'past_due']);
+    for (const status of ['active', 'paused', 'past_due']) {
+      expect(canCancelKiloPassSubscription({ status, cancelAtPeriodEnd: false })).toBe(true);
+      expect(canCancelKiloPassSubscription({ status, cancelAtPeriodEnd: true })).toBe(false);
+    }
+    for (const status of ['canceled', 'unpaid', 'incomplete_expired', 'trialing', 'incomplete']) {
+      expect(canCancelKiloPassSubscription({ status, cancelAtPeriodEnd: false })).toBe(false);
+    }
+  });
+
+  it('allows resuming only live subscriptions pending cancellation', () => {
+    for (const status of ['active', 'paused', 'past_due', 'trialing', 'incomplete']) {
+      expect(canResumeCancelledKiloPassSubscription({ status, cancelAtPeriodEnd: true })).toBe(
+        true
+      );
+      expect(canResumeCancelledKiloPassSubscription({ status, cancelAtPeriodEnd: false })).toBe(
+        false
+      );
+    }
+    for (const status of KILO_PASS_ENDED_SUBSCRIPTION_STATUSES) {
+      expect(canResumeCancelledKiloPassSubscription({ status, cancelAtPeriodEnd: true })).toBe(
+        false
+      );
+    }
+  });
+
+  it('allows resuming a paused subscription regardless of cancellation state', () => {
+    expect(canResumePausedKiloPassSubscription({ status: 'paused' })).toBe(true);
+    for (const status of ['active', 'past_due', 'canceled', 'trialing', 'incomplete']) {
+      expect(canResumePausedKiloPassSubscription({ status })).toBe(false);
+    }
   });
 
   it('exports the presentation reason and CTA action literals downstream schemas use', () => {

@@ -9,9 +9,7 @@ import { act, TestRenderer } from '@/test/renderer';
 
 // The mount reads three process-wide inputs: the auth session, the resolved
 // user id, and `AppState`. All three are stand-ins here, so a mounted render
-// drives the real effect without a device. The interval is the engine's value:
-// `artifact-mirror-sync-mount.test.ts` pins the policy against the real
-// constant, and this suite drives the mount's behaviour with the same number.
+// drives the real effect without a device.
 const appState = vi.hoisted(() => {
   const listeners = new Set<(state: string) => void>();
   return {
@@ -34,8 +32,6 @@ const appState = vi.hoisted(() => {
     },
   };
 });
-
-const clock = vi.hoisted(() => ({ now: 0 }));
 
 const auth = vi.hoisted(() => ({
   value: {
@@ -64,7 +60,6 @@ const unlock = vi.hoisted(() => ({
 
 const mocks = vi.hoisted(() => ({
   BACKGROUND_LOCK_MS: 300_000,
-  MIRROR_SYNC_MIN_INTERVAL_MS: 5 * 60 * 1000,
   registerArtifactsProviderDomain: vi.fn(),
   setArtifactsProviderLock: vi.fn(),
   setArtifactsProviderVisible: vi.fn(),
@@ -73,7 +68,6 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('react-native', () => ({ AppState: { addEventListener: appState.register } }));
 vi.mock('@/lib/artifacts/artifact-mirror-sync', () => ({
-  MIRROR_SYNC_MIN_INTERVAL_MS: mocks.MIRROR_SYNC_MIN_INTERVAL_MS,
   syncArtifactMirror: mocks.syncArtifactMirror,
 }));
 vi.mock('@/lib/artifacts/artifact-provider-native', () => ({
@@ -87,9 +81,6 @@ vi.mock('@/lib/app-unlock-context', () => ({
 }));
 vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => auth.value }));
 vi.mock('@/lib/hooks/use-current-user-id', () => ({ useCurrentUserId: () => user.value }));
-
-/** Mount time the policy's window is measured from. */
-const MOUNT_TIME = 1_700_000_000_000;
 
 /** Named so a renderer held across the `act` boundary reads as an owned contract. */
 type PendingRendererRef = { current: TestRenderer.ReactTestRenderer | undefined };
@@ -133,8 +124,6 @@ function currentRenderer(): TestRenderer.ReactTestRenderer {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.useFakeTimers();
-  clock.now = MOUNT_TIME;
-  vi.spyOn(Date, 'now').mockImplementation(() => clock.now);
   appState.reset();
   auth.value = {
     authEpoch: 0,
@@ -189,23 +178,15 @@ describe('ArtifactMirrorSyncMount', () => {
     expect(mocks.registerArtifactsProviderDomain).not.toHaveBeenCalled();
   });
 
-  it('re-runs on a foreground regain only after the interval, past the burst', async () => {
+  it('schedules an unforced foreground run past the burst even right after launch', async () => {
     await mount();
-
-    await act(() => {
-      appState.emit('background');
-      appState.emit('active');
-    });
     expect(mocks.syncArtifactMirror).toHaveBeenCalledTimes(1);
 
-    clock.now = MOUNT_TIME + mocks.MIRROR_SYNC_MIN_INTERVAL_MS - 1;
-    await act(() => {
-      appState.emit('active');
-    });
-    expect(mocks.syncArtifactMirror).toHaveBeenCalledTimes(1);
-
-    clock.now = MOUNT_TIME + mocks.MIRROR_SYNC_MIN_INTERVAL_MS;
+    // The launch's own forced run already happened; the mount does not
+    // short-circuit the foreground trigger locally, leaving the engine's
+    // persisted `lastRunAt` to decide.
     await act(async () => {
+      appState.emit('background');
       appState.emit('active');
       await Promise.resolve();
     });
@@ -226,7 +207,6 @@ describe('ArtifactMirrorSyncMount', () => {
   it('drops a scheduled foreground run when the app leaves the foreground', async () => {
     await mount();
 
-    clock.now = MOUNT_TIME + mocks.MIRROR_SYNC_MIN_INTERVAL_MS;
     await act(() => {
       appState.emit('active');
       appState.emit('background');

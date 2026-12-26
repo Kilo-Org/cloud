@@ -43,6 +43,8 @@ let mockSetupViewProps:
     }
   | undefined;
 let mockSetupData: SetupData;
+let mockSetupError: unknown = null;
+let mockSetupIsError = false;
 
 const mockMutate = jest.fn();
 const mockReplace = jest.fn();
@@ -52,9 +54,9 @@ const mockHandleNextAction = jest.fn();
 jest.mock('@tanstack/react-query', () => ({
   useQuery: () => ({
     data: mockSetupData,
-    isError: false,
+    isError: mockSetupIsError,
     isPending: false,
-    error: null,
+    error: mockSetupError,
     refetch: jest.fn(),
   }),
   useMutation: (options: MutationOptions) => {
@@ -91,9 +93,11 @@ jest.mock('next/navigation', () => ({
 }));
 jest.mock('next/link', () => ({
   __esModule: true,
-  default: () => null,
+  default: ({ children }: { children?: unknown }) => children ?? null,
 }));
-jest.mock('@/components/ui/button', () => ({ Button: () => null }));
+jest.mock('@/components/ui/button', () => ({
+  Button: ({ children }: { children?: unknown }) => children ?? null,
+}));
 jest.mock('sonner', () => ({
   toast: { error: jest.fn(), message: jest.fn() },
 }));
@@ -145,6 +149,8 @@ beforeEach(() => {
   mockReplace.mockClear();
   mockReconcilePayment.mockReset();
   mockHandleNextAction.mockReset();
+  mockSetupError = null;
+  mockSetupIsError = false;
   mockSetupData = {
     paidSeatCount: 2,
     cadence: 'monthly',
@@ -537,5 +543,44 @@ describe('OrgKiloPassSetup checkout selection persistence', () => {
 
     await mockMutationOptions!.onSuccess!({ kind: 'pending' });
     expect(removeItem).not.toHaveBeenCalled();
+  });
+});
+
+describe('OrgKiloPassSetup query error envelope handling', () => {
+  const organizationId = '00000000-0000-4000-8000-000000000001';
+
+  function renderSetupError() {
+    return renderToStaticMarkup(
+      React.createElement(OrgKiloPassSetup, {
+        organizationId,
+        organizationName: 'Live Parent',
+      })
+    );
+  }
+
+  test.each([
+    ['flat error data', { message: 'Seats required', data: { code: 'PRECONDITION_FAILED' } }],
+    [
+      'serialized shape data',
+      { message: 'Seats required', shape: { data: { code: 'PRECONDITION_FAILED' } } },
+    ],
+  ])('recognizes PRECONDITION_FAILED from %s', (_label, error) => {
+    mockSetupIsError = true;
+    mockSetupError = error;
+
+    const markup = renderSetupError();
+
+    expect(markup).toContain('Seats required');
+    expect(markup).toContain('Subscribe to seats');
+  });
+
+  test('falls back to the generic error action for other error codes', () => {
+    mockSetupIsError = true;
+    mockSetupError = { message: 'Failed', shape: { data: { code: 'INTERNAL_SERVER_ERROR' } } };
+
+    const markup = renderSetupError();
+
+    expect(markup).toContain('Kilo Pass setup could not be loaded.');
+    expect(markup).not.toContain('Subscribe to seats');
   });
 });

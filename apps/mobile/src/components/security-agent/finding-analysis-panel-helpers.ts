@@ -2,18 +2,9 @@ import { isPersonalSecurityScope } from '@kilocode/app-shared/security-agent';
 import { type Href } from 'expo-router';
 
 import { getAgentSessionPath } from '@/components/agents/session-detail-routes';
+import { SECURITY_CONFIDENCE_LABEL_KEYS } from '@/components/security-agent/finding-label-keys';
 import { storedText } from '@/components/security-agent/stored-text';
 import { i18n } from '@/i18n';
-
-// Literal keys, never a template: the catalog check scans the source for the
-// keys a lookup passes on, and a computed key is invisible to it. A code the
-// schema does not know yet falls back to its humanized raw form (underscores
-// become spaces) instead of a catalog key.
-const CONFIDENCE_LABEL_KEYS: Record<string, string> = Object.freeze({
-  high: 'securityAgent.sla.high',
-  medium: 'securityAgent.sla.medium',
-  low: 'securityAgent.sla.low',
-});
 
 const ACTION_LABEL_KEYS: Record<string, string> = Object.freeze({
   dismiss: 'securityAgent.analysis.action.dismiss',
@@ -37,7 +28,9 @@ export function formatConfidence(confidence: string | null | undefined): string 
   }
   // Object.hasOwn: a bare index would return inherited members like
   // `constructor` for an unknown code instead of falling through to humanize.
-  const key = Object.hasOwn(CONFIDENCE_LABEL_KEYS, code) ? CONFIDENCE_LABEL_KEYS[code] : undefined;
+  const key = Object.hasOwn(SECURITY_CONFIDENCE_LABEL_KEYS, code)
+    ? SECURITY_CONFIDENCE_LABEL_KEYS[code as keyof typeof SECURITY_CONFIDENCE_LABEL_KEYS]
+    : undefined;
   return key === undefined ? humanize(code) : i18n.t(key);
 }
 

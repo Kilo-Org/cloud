@@ -2476,6 +2476,10 @@ export const impact_advocate_reward_redemptions = pgTable(
       table.beneficiary_user_id
     ),
     index('IDX_impact_advocate_reward_redemptions_state').on(table.state),
+    index('IDX_impact_advocate_reward_redemptions_active_created_at_id')
+      .on(table.created_at, table.id)
+      .where(sql`${table.state} IN ('queued', 'retrying')`)
+      .concurrently(),
     enumCheck(
       'impact_advocate_reward_redemptions_state_check',
       table.state,
@@ -2524,6 +2528,10 @@ export const impact_conversion_reports = pgTable(
     unique('UQ_impact_conversion_reports_dedupe_key').on(table.dedupe_key),
     index('IDX_impact_conversion_reports_conversion_id').on(table.conversion_id),
     index('IDX_impact_conversion_reports_state').on(table.state),
+    index('IDX_impact_conversion_reports_active_created_at_id')
+      .on(table.created_at, table.id)
+      .where(sql`${table.state} IN ('queued', 'retrying')`)
+      .concurrently(),
     enumCheck('impact_conversion_reports_state_check', table.state, ImpactConversionReportState),
     check(
       'impact_conversion_reports_attempt_count_non_negative_check',

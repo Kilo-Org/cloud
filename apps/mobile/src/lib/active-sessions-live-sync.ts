@@ -614,3 +614,31 @@ export async function refreshActiveSessionsNow(
 ): Promise<false | { accepted: boolean; canceled?: true }> {
   return (await attachedSync?.refreshNow(queryKey)) ?? false;
 }
+
+type ActiveSessionsFallbackRefresh = {
+  isCurrent: () => boolean;
+  fallback: () => Promise<void>;
+};
+
+/**
+ * Refresh one exact key through the live owner, falling back to the caller's
+ * query refresh when no owner handles the key or the owner settles without an
+ * accepted result and was not canceled. A stale scope never falls back.
+ */
+export async function refreshActiveSessionsWithFallback(
+  queryKey: QueryKey,
+  { isCurrent, fallback }: ActiveSessionsFallbackRefresh
+): Promise<boolean> {
+  if (!isCurrent()) {
+    return false;
+  }
+  const handled = await refreshActiveSessionsNow(queryKey);
+  if (!isCurrent()) {
+    return false;
+  }
+  if (handled === false || (!handled.accepted && !handled.canceled)) {
+    await fallback();
+    return isCurrent();
+  }
+  return handled.accepted;
+}

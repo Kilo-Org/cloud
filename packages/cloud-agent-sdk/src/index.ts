@@ -111,6 +111,8 @@ export type { ServiceState, ServiceStateConfig } from './service-state';
 export { createCloudAgentTransport } from './cloud-agent-transport';
 export type { CloudAgentTransportConfig } from './cloud-agent-transport';
 
+export { normalizeCloudAgentPayload } from './cloud-agent-payload';
+
 export { createBaseConnection, createBrowserLifecycleHooks } from './base-connection';
 export type {
   BaseConnectionConfig,

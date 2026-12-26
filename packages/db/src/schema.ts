@@ -1136,6 +1136,9 @@ export const user_data_exports = pgTable(
     index('IDX_user_data_exports_email_lease_expiry')
       .on(table.email_lease_expires_at, table.id)
       .where(sql`${table.email_status} = 'sending'`),
+    index('IDX_user_data_exports_created_desc_id_desc')
+      .on(table.created_at.desc().nullsFirst(), table.id.desc().nullsFirst())
+      .concurrently(),
     check(
       'user_data_exports_status_check',
       sql`${table.status} IN (${sql.raw(USER_DATA_EXPORT_STATUS_SQL)})`

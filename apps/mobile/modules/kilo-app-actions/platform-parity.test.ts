@@ -22,7 +22,14 @@ import {
   appActionUrl,
   parseAppActionUrl,
 } from '../../src/lib/app-actions/app-action-contract';
-import { ACTION_PREFIX, actionString, readSource, sorted } from './action-contract.test-helpers';
+import {
+  ACTION_PREFIX,
+  actionString,
+  readSource,
+  REPRESENTATIVE,
+  sorted,
+  swiftBlock,
+} from './action-contract.test-helpers';
 
 const IOS_DIRECTORY = './ios/';
 const APP_INTENTS_DIRECTORY = './ios/AppIntents/';
@@ -114,14 +121,6 @@ function declaredSlugs(sources: readonly NamedSource[]): string[] {
   return [...slugs];
 }
 
-/** One request per action, with the fields the grammar requires. */
-const REPRESENTATIVE: Record<AppActionId, AppActionRequest> = {
-  StartAgent: { action: 'StartAgent', prompt: 'Summarize the open pull request' },
-  OpenNeedsInput: { action: 'OpenNeedsInput' },
-  OpenSession: { action: 'OpenSession', sessionId: 'session-under-test' },
-  OpenPullRequest: { action: 'OpenPullRequest', pullRequest: 'https://github.com/o/r/pull/7' },
-};
-
 /**
  * The request a literal parses to. A complete literal parses directly; a bare
  * target (the iOS `KiloAppActionTarget` constants) carries no query — the
@@ -145,21 +144,7 @@ function parsedActionRequest(literal: string, slug: string): AppActionRequest | 
 
 /** The body of `struct <name>: … { … }`, braces balanced. */
 function swiftStruct(name: string): string {
-  const declaration = intentsSource.indexOf(`struct ${name}:`);
-  expect(declaration, `${name} is not declared`).toBeGreaterThanOrEqual(0);
-  const open = intentsSource.indexOf('{', declaration);
-  let depth = 0;
-  for (let index = open; index < intentsSource.length; index += 1) {
-    if (intentsSource[index] === '{') {
-      depth += 1;
-    } else if (intentsSource[index] === '}') {
-      depth -= 1;
-      if (depth === 0) {
-        return intentsSource.slice(open, index + 1);
-      }
-    }
-  }
-  throw new Error(`${name} is never closed`);
+  return swiftBlock(intentsSource, `struct ${name}:`);
 }
 
 const iosLiterals = actionLiterals(IOS_SOURCES);

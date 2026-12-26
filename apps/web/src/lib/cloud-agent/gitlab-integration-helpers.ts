@@ -35,12 +35,12 @@ import {
 
 const DEFAULT_GITLAB_URL = 'https://gitlab.com';
 
-const gitLabInstanceUrlFromIntegration = (integration: { metadata: unknown }): string => {
+export const gitLabInstanceUrlFromIntegration = (integration: { metadata: unknown }): string => {
   const metadata = integration.metadata as GitLabMetadata | null;
   return metadata?.gitlab_instance_url || DEFAULT_GITLAB_URL;
 };
 
-async function resolveGitLabToken(
+export async function resolveGitLabToken(
   integration: Pick<PlatformIntegration, 'id' | 'metadata'>,
   actor: GitLabCredentialActor
 ): Promise<string> {
@@ -113,6 +113,42 @@ type GitLabMetadata = {
   client_id?: string;
   client_secret?: string;
 };
+
+async function fetchGitLabRepositoriesForIntegration(
+  integration: PlatformIntegration,
+  actor: GitLabCredentialActor,
+  forceRefresh: boolean
+): Promise<GitLabRepositoriesResult> {
+  const instanceUrl = gitLabInstanceUrlFromIntegration(integration);
+  const cachedRepositories = requireNumericPlatformRepositories(integration.repositories);
+  // Answer from the cached snapshot unless the caller forces a sync or the
+  // integration has never synced: a synced empty snapshot is the
+  // connected-empty state, not a reason to re-query GitLab on every read.
+  if (
+    shouldSyncProviderRepositories({
+      forceRefresh,
+      cachedRepositories,
+      repositoriesSyncedAt: integration.repositories_synced_at,
+    })
+  ) {
+    const accessToken = await getValidGitLabToken(integration, actor);
+    const repositories = await fetchGitLabProjects(accessToken, instanceUrl);
+    await updateRepositoriesForIntegration(integration.id, repositories);
+    return {
+      integrationInstalled: true,
+      repositories: mapRepositories(repositories),
+      syncedAt: new Date().toISOString(),
+      instanceUrl,
+    };
+  }
+
+  return {
+    integrationInstalled: true,
+    repositories: mapRepositories(cachedRepositories ?? []),
+    syncedAt: integration.repositories_synced_at,
+    instanceUrl,
+  };
+}
 
 /**
  * Get GitLab OAuth token for an organization
@@ -214,39 +250,11 @@ export async function fetchGitLabRepositoriesForOrganization(
       return missingIntegrationResponse(unavailableMessageForIntegration(integration));
     }
 
-    const metadata = integration.metadata as GitLabMetadata | null;
-    const instanceUrl = metadata?.gitlab_instance_url || DEFAULT_GITLAB_URL;
-    const cachedRepositories = requireNumericPlatformRepositories(integration.repositories);
-    // Answer from the cached snapshot unless the caller forces a sync or the
-    // integration has never synced: a synced empty snapshot is the
-    // connected-empty state, not a reason to re-query GitLab on every read.
-    if (
-      shouldSyncProviderRepositories({
-        forceRefresh,
-        cachedRepositories,
-        repositoriesSyncedAt: integration.repositories_synced_at,
-      })
-    ) {
-      const accessToken = await getValidGitLabToken(integration, {
-        userId: actorUserId,
-        organizationId,
-      });
-      const repositories = await fetchGitLabProjects(accessToken, instanceUrl);
-      await updateRepositoriesForIntegration(integration.id, repositories);
-      return {
-        integrationInstalled: true,
-        repositories: mapRepositories(repositories),
-        syncedAt: new Date().toISOString(),
-        instanceUrl,
-      };
-    }
-
-    return {
-      integrationInstalled: true,
-      repositories: mapRepositories(cachedRepositories ?? []),
-      syncedAt: integration.repositories_synced_at,
-      instanceUrl,
-    };
+    return await fetchGitLabRepositoriesForIntegration(
+      integration,
+      { userId: actorUserId, organizationId },
+      forceRefresh
+    );
   } catch (error) {
     throw reportGitLabRepositoriesFailure(error);
   }
@@ -272,44 +280,34 @@ export async function fetchGitLabRepositoriesForUser(
     return missingIntegrationResponse(unavailableMessageForIntegration(integration));
   }
 
-  const metadata = integration.metadata as GitLabMetadata | null;
-  const instanceUrl = metadata?.gitlab_instance_url || DEFAULT_GITLAB_URL;
-
   try {
-    const cachedRepositories = requireNumericPlatformRepositories(integration.repositories);
-    // Answer from the cached snapshot unless the caller forces a sync or the
-    // integration has never synced: a synced empty snapshot is the
-    // connected-empty state, not a reason to re-query GitLab on every read.
-    if (
-      shouldSyncProviderRepositories({
-        forceRefresh,
-        cachedRepositories,
-        repositoriesSyncedAt: integration.repositories_synced_at,
-      })
-    ) {
-      const accessToken = await getValidGitLabToken(integration, { userId });
-      const repositories = await fetchGitLabProjects(accessToken, instanceUrl);
-      await updateRepositoriesForIntegration(integration.id, repositories);
-      return {
-        integrationInstalled: true,
-        repositories: mapRepositories(repositories),
-        syncedAt: new Date().toISOString(),
-        instanceUrl,
-      };
-    }
-
-    return {
-      integrationInstalled: true,
-      repositories: mapRepositories(cachedRepositories ?? []),
-      syncedAt: integration.repositories_synced_at,
-      instanceUrl,
-    };
+    return await fetchGitLabRepositoriesForIntegration(integration, { userId }, forceRefresh);
   } catch (_error) {
     throw new TRPCError({
       code: 'INTERNAL_SERVER_ERROR',
       message: 'Failed to fetch GitLab repositories',
     });
   }
+}
+
+export async function validateGitLabRepoAccessForIntegration(
+  integration: PlatformIntegration,
+  actor: GitLabCredentialActor,
+  projectPath: string
+): Promise<boolean> {
+  if (!isPlatformIntegrationHealthy(integration)) {
+    return false;
+  }
+
+  const result = await fetchGitLabRepositoriesForIntegration(integration, actor, false);
+
+  if (!result.integrationInstalled || !result.repositories.length) {
+    return false;
+  }
+
+  return result.repositories.some(
+    repo => repo.fullName.toLowerCase() === projectPath.toLowerCase()
+  );
 }
 
 /**
@@ -322,15 +320,13 @@ export async function validateGitLabRepoAccessForUser(
   projectPath: string
 ): Promise<boolean> {
   try {
-    const result = await fetchGitLabRepositoriesForUser(userId, false);
+    const integration = await getIntegrationForOwner({ type: 'user', id: userId }, PLATFORM.GITLAB);
 
-    if (!result.integrationInstalled || !result.repositories.length) {
+    if (!integration) {
       return false;
     }
 
-    return result.repositories.some(
-      repo => repo.fullName.toLowerCase() === projectPath.toLowerCase()
-    );
+    return await validateGitLabRepoAccessForIntegration(integration, { userId }, projectPath);
   } catch (_error) {
     throw new TRPCError({
       code: 'INTERNAL_SERVER_ERROR',
@@ -349,15 +345,21 @@ export async function validateGitLabRepoAccessForOrganization(
   actorUserId: string,
   projectPath: string
 ): Promise<boolean> {
-  const result = await fetchGitLabRepositoriesForOrganization(organizationId, actorUserId, false);
+  try {
+    const integration = await getIntegrationForOrganization(organizationId, PLATFORM.GITLAB);
 
-  if (!result.integrationInstalled || !result.repositories.length) {
-    return false;
+    if (!integration) {
+      return false;
+    }
+
+    return await validateGitLabRepoAccessForIntegration(
+      integration,
+      { userId: actorUserId, organizationId },
+      projectPath
+    );
+  } catch (error) {
+    throw reportGitLabRepositoriesFailure(error);
   }
-
-  return result.repositories.some(
-    repo => repo.fullName.toLowerCase() === projectPath.toLowerCase()
-  );
 }
 
 /**

@@ -1,6 +1,17 @@
 import { describe, expect, it } from 'vitest';
 
-import { type PreviewService, selectPreviewState } from './session-preview-services-state';
+import { i18n } from '@/i18n';
+import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
+
+import {
+  previewOpenErrorMessage,
+  type PreviewService,
+  selectPreviewState,
+} from './session-preview-services-state';
+
+function trpcError(code: string, message: string) {
+  return Object.assign(new Error(message), { data: { code, message } });
+}
 
 const SERVICE: PreviewService = { port: 3000, name: 'web' };
 
@@ -55,4 +66,29 @@ describe('selectPreviewState', () => {
       ).toEqual({ kind: 'unavailable', status });
     }
   );
+});
+
+describe('previewOpenErrorMessage', () => {
+  it('keeps the catalog copy for a known organization trial refusal', () => {
+    const message = previewOpenErrorMessage(
+      trpcError('FORBIDDEN', ORGANIZATION_TRIAL_EXPIRED_MESSAGE)
+    );
+
+    expect(message).toBe(i18n.t('common.organizationTrialEnded'));
+    expect(message).not.toBe(ORGANIZATION_TRIAL_EXPIRED_MESSAGE);
+  });
+
+  it('falls back to the localized generic message for an unclassified diagnostic', () => {
+    const message = previewOpenErrorMessage(trpcError('INTERNAL_SERVER_ERROR', 'database blew up'));
+
+    expect(message).toBe(i18n.t('common.somethingWentWrong'));
+    expect(message).not.toContain('database blew up');
+  });
+
+  it('falls back to the localized generic message for a transport failure', () => {
+    const message = previewOpenErrorMessage(new Error('Network request failed'));
+
+    expect(message).toBe(i18n.t('common.somethingWentWrong'));
+    expect(message).not.toContain('Network request failed');
+  });
 });

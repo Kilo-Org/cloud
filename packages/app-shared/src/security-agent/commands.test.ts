@@ -7,6 +7,7 @@ import {
   isActiveSecurityCommand,
   mergeTrackedCommandIds,
   SECURITY_COMMAND_FAILURE_RESULT_CODES,
+  SECURITY_COMMAND_STATUS_BATCH_LIMIT,
   SECURITY_COMMAND_TYPES,
   type SecurityCommand,
 } from './commands';
@@ -21,6 +22,10 @@ function command(overrides: Partial<SecurityCommand> = {}): SecurityCommand {
 }
 
 describe('security agent command helpers', () => {
+  it('bounds command-status batches at 100 ids', () => {
+    expect(SECURITY_COMMAND_STATUS_BATCH_LIMIT).toBe(100);
+  });
+
   it('treats accepted and running commands as active', () => {
     expect(isActiveSecurityCommand(command({ status: 'accepted' }))).toBe(true);
     expect(isActiveSecurityCommand(command({ status: 'running' }))).toBe(true);

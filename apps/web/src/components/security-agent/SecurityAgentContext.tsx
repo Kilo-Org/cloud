@@ -17,6 +17,7 @@ import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/or
 import type { SecurityRemediationAdmissionRejectionReason } from '@kilocode/worker-utils/security-remediation-policy';
 import {
   getSecurityCommandFailureMessage,
+  SECURITY_COMMAND_STATUS_BATCH_LIMIT,
   type SecurityCommandType,
 } from '@kilocode/app-shared/security-agent';
 import type { SecurityAgentUiInteraction } from '@/lib/security-agent/core/schemas';
@@ -241,7 +242,6 @@ export function refetchConfigOnConflictError(
 }
 
 const COMMAND_POLL_INTERVAL_MS = 3000;
-const COMMAND_STATUS_BATCH_SIZE = 100;
 const EMPTY_REPOSITORIES: SecurityAgentContextValue['allRepositories'] = [];
 const EMPTY_REPOSITORY_IDS: number[] = [];
 
@@ -279,8 +279,8 @@ function areSecurityAgentCommandsEqual(
 export function getSecurityAgentCommandStatusBatches(commandIds: Iterable<string>): string[][] {
   const sortedIds = [...new Set(commandIds)].sort();
   const batches: string[][] = [];
-  for (let index = 0; index < sortedIds.length; index += COMMAND_STATUS_BATCH_SIZE) {
-    batches.push(sortedIds.slice(index, index + COMMAND_STATUS_BATCH_SIZE));
+  for (let index = 0; index < sortedIds.length; index += SECURITY_COMMAND_STATUS_BATCH_LIMIT) {
+    batches.push(sortedIds.slice(index, index + SECURITY_COMMAND_STATUS_BATCH_LIMIT));
   }
   return batches;
 }

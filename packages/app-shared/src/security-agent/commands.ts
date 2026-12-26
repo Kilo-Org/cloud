@@ -6,6 +6,10 @@ export const SECURITY_COMMAND_TYPES = [
 ] as const;
 export type SecurityCommandType = (typeof SECURITY_COMMAND_TYPES)[number];
 
+// Maximum number of command ids accepted by securityAgent.getCommandStatuses
+// in a single request (server Zod validation and client batch sizes).
+export const SECURITY_COMMAND_STATUS_BATCH_LIMIT = 100;
+
 // Web's full invalidation-scope superset (from
 // apps/web/src/components/security-agent/security-agent-command-invalidation.ts:6).
 // Mobile filters this down to the scopes it implements when it adopts this

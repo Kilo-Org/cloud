@@ -2,6 +2,7 @@ import {
   canStartSecurityAnalysis,
   isActiveSecurityCommand,
   isPersonalSecurityScope,
+  SECURITY_COMMAND_STATUS_BATCH_LIMIT,
 } from '@kilocode/app-shared/security-agent';
 import {
   type inferRouterInputs,
@@ -65,7 +66,7 @@ export function parseSecurityScope(rawScope: string | string[] | undefined): str
 // The server batch procedure is bounded to 100 ids. The recovery source is
 // limited server-side, but the tracked-id merge unions in-session mutation ids
 // on top, so the total can exceed this cap.
-export const BATCH_COMMAND_LIMIT = 100;
+export const BATCH_COMMAND_LIMIT = SECURITY_COMMAND_STATUS_BATCH_LIMIT;
 
 export function splitTrackedCommandIds(trackedIds: readonly string[]) {
   return {

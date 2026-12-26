@@ -3,6 +3,7 @@ import { SECURITY_FINDING_ANALYSIS_STATUSES } from './types';
 import { SlaDayCountSchema } from '@kilocode/app-shared/security-agent';
 import {
   OUTCOME_FILTERS,
+  SECURITY_COMMAND_STATUS_BATCH_LIMIT,
   SECURITY_DISMISSAL_REASONS,
   SECURITY_FINDING_STATUSES,
   SORT_OPTIONS,
@@ -188,7 +189,7 @@ export const GetCommandStatusInputSchema = z.object({
 });
 
 export const GetCommandStatusesInputSchema = z.object({
-  commandIds: z.array(z.string().uuid()).min(1).max(100),
+  commandIds: z.array(z.string().uuid()).min(1).max(SECURITY_COMMAND_STATUS_BATCH_LIMIT),
 });
 
 export const DeleteFindingsByRepoInputSchema = z.object({

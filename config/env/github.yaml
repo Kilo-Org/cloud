@@ -107,7 +107,7 @@ vars:
       - github:repo
   BYOC_PROXY_RELEASE_ENABLED:
     description: Enable signed production proxy releases after deployment.
-    production: 'false'
+    production: 'true'
     targets:
       - github:repo
   DEPLOY_RECONCILER_PAUSED:

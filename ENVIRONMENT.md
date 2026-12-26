@@ -819,7 +819,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `BLACKSMITH_TEST_SELECTION` | `github:repo` | — | `1` | Enable Blacksmith Selective Execution test plugins in CI workflows ('0' disables). |
 | `BOT_TOKEN_POLICIES` | `worker:uts` | — | `bundled:production` | Cloudflare Worker Wrangler non-secret variable `BOT_TOKEN_POLICIES`. |
 | `BYOC_AWS_IDS` | `worker:cloud-agent-next` | — | `org:*` | Cloudflare Worker Wrangler non-secret variable `BYOC_AWS_IDS`. |
-| `BYOC_PROXY_RELEASE_ENABLED` | `github:repo` | — | `false` | Enable signed production proxy releases after deployment. |
+| `BYOC_PROXY_RELEASE_ENABLED` | `github:repo` | — | `true` | Enable signed production proxy releases after deployment. |
 | `BYOK_KMS_EXPECTED_ORIGIN` | `vercel:kilocode-app`, `vercel:kilocode-ai-gateway` | — | `https://3zd10mddkwkcfp6y.lambda-web.global.on.aws` | Production non-secret Vercel configuration variable `BYOK_KMS_EXPECTED_ORIGIN` shared by kilocode-app and kilocode-ai-gateway. |
 | `BYOK_KMS_SERVICE_URL` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `https://3zd10mddkwkcfp6y.lambda-web.global.on.aws` | Production non-secret Vercel config for BYOK_KMS_SERVICE_URL. |
 | `CF_DEPLOY_ACCOUNT_ID` | `worker:sts-local` | — | _empty_ | Cloudflare Worker Wrangler non-secret variable `CF_DEPLOY_ACCOUNT_ID`. |

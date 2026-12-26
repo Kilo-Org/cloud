@@ -241,7 +241,9 @@ export async function insertCreatedProfileInLists(
 ): Promise<void> {
   if (organizationId === undefined) {
     await Promise.all([
-      queryClient.cancelQueries({ queryKey: trpc.list.queryKey({}) }),
+      // The empty input is a partial-match filter; exact stops it cancelling
+      // organization-scoped list reads as well as the personal list.
+      queryClient.cancelQueries({ queryKey: trpc.list.queryKey({}), exact: true }),
       queryClient.cancelQueries({ queryKey: trpc.listCombined.pathFilter().queryKey }),
     ]);
     queryClient.setQueryData<AgentProfileListItem[]>(trpc.list.queryKey({}), old =>

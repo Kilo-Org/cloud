@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
+import { useTriggerProfiles } from '@/lib/cloud-triggers/use-trigger-options';
 import { useAgentProfileMutations } from '@/lib/hooks/use-agent-profile-mutations';
 import {
   useAgentProfileList,
@@ -264,6 +265,21 @@ function CreateWithListProbe({
   useAgentProfileList(organizationId);
   holder.current = {
     create: useAgentProfileMutations(organizationId).create.mutateAsync,
+    trpc,
+  };
+  return null;
+}
+
+/** The trigger picker's organization list alongside a personal create. */
+function PersonalCreateWithOrgListProbe({
+  holder,
+}: {
+  holder: { current: CreateCacheHolder | null };
+}) {
+  const trpc = useTRPC();
+  useTriggerProfiles('org-1', true);
+  holder.current = {
+    create: useAgentProfileMutations().create.mutateAsync,
     trpc,
   };
   return null;
@@ -689,6 +705,57 @@ describe('useAgentProfileMutations create cache insertion', () => {
     const rows = queryClient.getQueryData<{ id: string }[]>(personalKey);
     expect(rows?.map(profile => profile.id)).toEqual(['created-profile']);
     expect(personalReads).toBe(2);
+    unmount();
+  });
+
+  it('leaves an in-flight organization list read running on personal create', async () => {
+    const orgRead = deferredResponse();
+    transport.mockImplementation(async input => {
+      await Promise.resolve();
+      const procedure = procedureOf(input);
+      if (procedure === 'agentProfiles.create') {
+        return Response.json({ result: { data: { id: 'created-profile' } } });
+      }
+      if (procedure === 'agentProfiles.list') {
+        return orgRead.promise;
+      }
+      return Response.json({ result: { data: responses[procedure] } });
+    });
+
+    const queryClient = createTestQueryClient();
+    const holder: { current: CreateCacheHolder | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      <PersonalCreateWithOrgListProbe holder={holder} />,
+      {
+        queryClient,
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <TRPCProvider trpcClient={trpcClient} queryClient={queryClient}>
+            {children}
+          </TRPCProvider>
+        ),
+      }
+    );
+    const current = holder.current;
+    if (current === null) {
+      throw new Error('personal create probe did not render');
+    }
+    await waitFor(() => callsTo('agentProfiles.list') === 1);
+
+    await act(async () => {
+      await current.create({ name: 'Personal setup' });
+    });
+    orgRead.resolve(
+      Response.json({
+        result: { data: [profileSummary({ id: 'org-profile', name: 'Team setup' })] },
+      })
+    );
+
+    const orgListKey = current.trpc.agentProfiles.list.queryKey({ organizationId: 'org-1' });
+    await waitFor(() => {
+      const rows = queryClient.getQueryData<{ id: string }[]>(orgListKey);
+      return rows?.length === 1 && rows[0]?.id === 'org-profile';
+    });
+    expect(callsTo('agentProfiles.list')).toBe(1);
     unmount();
   });
 });

@@ -33,7 +33,6 @@ import {
   peekSharePayload,
   type ShareId,
 } from '@/lib/share-payload';
-import { shouldShowRunOnSelector } from '@/lib/should-show-run-on-selector';
 import { useTRPC } from '@/lib/trpc';
 import { useBillingAction, useCanManageBilling } from '@/lib/trial-refusal';
 
@@ -103,7 +102,7 @@ export function ShareGateSheet({ shareId }: Readonly<ShareGateSheetProps>) {
       refetchOnWindowFocus: true,
       staleTime: 5000,
     }),
-    enabled: orgLoaded && shouldShowRunOnSelector(organizationId),
+    enabled: orgLoaded,
   });
 
   // Committed id survives param replace + dismiss animation; only that id

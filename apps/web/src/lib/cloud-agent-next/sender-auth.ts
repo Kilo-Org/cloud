@@ -157,9 +157,9 @@ export async function cloudAgentTrpcHeaders(
         : undefined;
   const bypass =
     skipBalanceCheck &&
-    (delegatedAuthority
-      ? procedure === 'prepareSession'
-      : procedure === 'initiateFromKilocodeSessionV2' || procedure === 'sendMessageV2');
+    (procedure === 'prepareSession' ||
+      (!delegatedAuthority &&
+        (procedure === 'initiateFromKilocodeSessionV2' || procedure === 'sendMessageV2')));
   const [actionCredential, bypassCredential] = await Promise.all([
     action && mint(action, resolved, procedure),
     bypass ? mint(STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS, resolved, procedure) : undefined,

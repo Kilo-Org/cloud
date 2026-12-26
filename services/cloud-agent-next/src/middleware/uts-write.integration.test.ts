@@ -192,6 +192,39 @@ describe('UTS writes through auth, billing and tRPC', () => {
     }
   );
 
+  it('checks an immediate prepare against the write-admission payer and organization', async () => {
+    const requests: unknown[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: URL, init: RequestInit) => {
+        const request = new Request(url, init);
+        requests.push([request.url, request.headers.get('authorization'), await request.json()]);
+        return new Response(null, { status: 402 });
+      })
+    );
+    const signed = await writeBearer();
+
+    const response = await post('prepareSession', signed, {
+      autoInitiate: true,
+      kilocodeOrganizationId: ORG_A,
+      model: 'kilo/vendor/model',
+    });
+
+    expect(response.status).toBe(402);
+    expect(requests).toEqual([
+      [
+        `${env.KILOCODE_BACKEND_BASE_URL}/api/cloud-agent-next/write-admission`,
+        `Bearer ${signed}`,
+        {
+          operation: 'prepare',
+          organizationId: ORG_A,
+          requiresBalance: true,
+          modelId: 'vendor/model',
+        },
+      ],
+    ]);
+  });
+
   it('admits an organization write with an unbound UTS bearer and no organization header', async () => {
     answer.mockResolvedValue({ outcome: 'sent' });
     const admission = vi.fn(async (url: URL, init: RequestInit) => {

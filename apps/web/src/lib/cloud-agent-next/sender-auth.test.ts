@@ -109,7 +109,7 @@ describe('Cloud Agent Next Web sender', () => {
     client.initiateFromPreparedSession({ cloudAgentSessionId: sessionId });
 
   it.each([
-    ['prepareSession', prepare, 'session.prepare', false, false],
+    ['prepareSession', prepare, 'session.prepare', true, false],
     ['prepareSession', prepare, 'session.prepare', true, true],
     ['cleanupSession', client => client.cleanupSession(sessionId), 'session.cleanup', false, false],
     ['initiateFromKilocodeSessionV2', initiate, null, true, false],

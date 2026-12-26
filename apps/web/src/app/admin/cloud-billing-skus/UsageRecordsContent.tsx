@@ -38,6 +38,7 @@ import {
   buildUsageSearchParams,
   clearUsageSearchParams,
   hasUsageSummaryWindow,
+  isSessionUsageSearch,
   parseAppliedUsageSearch,
   usageSearchKey,
   usageSummaryRequestFromSearch,
@@ -267,7 +268,7 @@ export default function UsageRecordsContent() {
   const [defaultSummaryLocal] = useState(() => {
     const end = new Date();
     const start = new Date(
-      end.getTime() - (searchParams.get('sessionId') ? 7 : 1) * 24 * 60 * 60 * 1_000
+      end.getTime() - (isSessionUsageSearch(searchParams) ? 7 : 1) * 24 * 60 * 60 * 1_000
     );
     return { start: toDateTimeLocalValue(start), end: toDateTimeLocalValue(end) };
   });

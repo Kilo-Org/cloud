@@ -2,6 +2,7 @@ import {
   buildUsageSearchParams,
   clearUsageSearchParams,
   hasUsageSummaryWindow,
+  isSessionUsageSearch,
   parseAppliedUsageSearch,
   usageSearchKey,
   usageSummaryRequestFromSearch,
@@ -104,6 +105,105 @@ describe('parseAppliedUsageSearch', () => {
       FALLBACK_WINDOW
     );
     expect(invalid).toMatchObject(FALLBACK_WINDOW);
+  });
+
+  it('falls back when the URL window exceeds 31 days or uses out-of-range dates', () => {
+    const tooLong = parseAppliedUsageSearch(
+      new URLSearchParams(
+        'kind=user&value=user-1&start=2026-01-01T00:00:00.000Z&end=2026-02-15T00:00:00.000Z'
+      ),
+      FALLBACK_WINDOW
+    );
+    expect(tooLong).toMatchObject(FALLBACK_WINDOW);
+
+    const extremeEnd = parseAppliedUsageSearch(
+      new URLSearchParams({
+        kind: 'user',
+        value: 'user-1',
+        start: '2026-01-01T00:00:00.000Z',
+        end: '+275760-09-13T00:00:00.000Z',
+      }),
+      FALLBACK_WINDOW
+    );
+    expect(extremeEnd).toMatchObject(FALLBACK_WINDOW);
+
+    const extremeStart = parseAppliedUsageSearch(
+      new URLSearchParams({
+        kind: 'user',
+        value: 'user-1',
+        start: '-271821-04-20T00:00:00.000Z',
+        end: '2026-01-01T00:00:00.000Z',
+      }),
+      FALLBACK_WINDOW
+    );
+    expect(extremeStart).toMatchObject(FALLBACK_WINDOW);
+  });
+
+  it('trims search identifiers and drops values rejected by the router schema', () => {
+    const session = parseAppliedUsageSearch(
+      new URLSearchParams({
+        kind: 'session',
+        value: '  session-1  ',
+        start: '2026-02-01T00:00:00.000Z',
+        end: '2026-02-02T00:00:00.000Z',
+      }),
+      FALLBACK_WINDOW
+    );
+    expect(session).toMatchObject({ kind: 'session', value: 'session-1' });
+
+    const legacy = parseAppliedUsageSearch(
+      new URLSearchParams('sessionId=%20session-2%20'),
+      FALLBACK_WINDOW
+    );
+    expect(legacy).toMatchObject({ kind: 'session', value: 'session-2' });
+
+    const invalidSku = parseAppliedUsageSearch(
+      new URLSearchParams('intervalId=service%3Ainstance%3A1&skuId=INVALID_SKU'),
+      FALLBACK_WINDOW
+    );
+    expect(invalidSku.kind).toBe('interval');
+    expect(invalidSku.skuId).toBeUndefined();
+
+    const validSku = parseAppliedUsageSearch(
+      new URLSearchParams('intervalId=service%3Ainstance%3A1&skuId=%20sku-1%20'),
+      FALLBACK_WINDOW
+    );
+    expect(validSku.kind).toBe('interval');
+    expect(validSku.skuId).toBe('sku-1');
+
+    expect(
+      parseAppliedUsageSearch(new URLSearchParams('sessionId=%20%20'), FALLBACK_WINDOW).kind
+    ).toBe('recent');
+    expect(
+      parseAppliedUsageSearch(
+        new URLSearchParams(`kind=user&value=${'a'.repeat(257)}`),
+        FALLBACK_WINDOW
+      ).kind
+    ).toBe('recent');
+    expect(
+      parseAppliedUsageSearch(
+        new URLSearchParams(`kind=interval&value=${'a'.repeat(513)}`),
+        FALLBACK_WINDOW
+      ).kind
+    ).toBe('recent');
+    expect(
+      parseAppliedUsageSearch(
+        new URLSearchParams(`kind=user&value=${'a'.repeat(256)}`),
+        FALLBACK_WINDOW
+      ).kind
+    ).toBe('user');
+  });
+});
+
+describe('isSessionUsageSearch', () => {
+  it('recognizes legacy and canonical session search URLs', () => {
+    expect(isSessionUsageSearch(new URLSearchParams('sessionId=session-1'))).toBe(true);
+    expect(isSessionUsageSearch(new URLSearchParams('kind=session&value=session-1'))).toBe(true);
+    expect(isSessionUsageSearch(new URLSearchParams('kind=user&value=user-1'))).toBe(false);
+    expect(isSessionUsageSearch(new URLSearchParams('sessionId=%20'))).toBe(false);
+    expect(isSessionUsageSearch(new URLSearchParams(`kind=session&value=${'a'.repeat(513)}`))).toBe(
+      false
+    );
   });
 });
 

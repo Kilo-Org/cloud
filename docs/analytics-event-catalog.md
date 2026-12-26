@@ -16,9 +16,13 @@ the recorded exclusions.
   (`packages/db/src/operation-ledger.ts`, Wave 2).
 - Every object schema (including each arm of a dual-client union) is
   `.strict()`; values are restricted to stable enum strings, integer counts,
-  `duration_ms` integers, and booleans. The `app_startup` payloads are typed by
-  their strict catalog schema; its metric keys are still checked against the
-  deny-list at runtime capture.
+  `duration_ms` integers, and booleans. The Stripe arm of
+  `kilo_pass_purchase_completed` is the sole exception: it carries a
+  non-negative finite `amount_paid_usd` number that is not restricted to
+  integers and a regex-constrained (`/^[a-z]{3}$/`) three-letter lowercase
+  `currency` string, neither of which can carry free text. The `app_startup`
+  payloads are typed by their strict catalog schema; its metric keys are still
+  checked against the deny-list at runtime capture.
 - Dual-client events (`message_sent`, `conversation_created`) accept one of two
   strict payload arms — the existing mobile shape or the browser extension
   shape — and reject mixed and unknown-key payloads. `message_sent` requires
@@ -55,7 +59,11 @@ segment named `email`, `url`, `repo`, `prompt`, `content`, `token`, `secret`,
 `password`, `passwd`, `auth`, `key`, `credential`, `transaction`, `comment`, or
 `message` (with optional letter suffix), and any key ending in `_id`. The
 `repo_count` and `auth_ready` metrics are explicit carve-outs. Allowed: stable
-enum strings, integer counts, `duration_ms` integers, and booleans.
+enum strings, integer counts, `duration_ms` integers, and booleans. The Stripe
+arm of `kilo_pass_purchase_completed` also allows a non-negative finite
+`amount_paid_usd` number that is not restricted to integers and a
+regex-constrained (`/^[a-z]{3}$/`) three-letter lowercase `currency` string;
+neither is free text.
 
 A cataloged event's own schema may declare a denied term as a closed enum, and
 runtime redaction reads those carve-outs from the schema: `auth_method` on
@@ -115,7 +123,7 @@ helper, such as `apps/web/src/lib/kilo-pass/posthog-tracking.ts`.
 | `feedback_submitted` | Mobile app | What is the feedback sentiment mix? | Client: feedback submitted | Enum only (`sentiment`) | Best-effort (SDK) |
 | `organization_member_invited` | Mobile app | How often are members invited, and to which role? | Client: invite succeeded | Enum only (`role`) | Best-effort (SDK) |
 | `kilo_pass_purchase_started` | Mobile app | How often do purchase flows start? | Client: purchase request issued | None (`{}`) | Best-effort (SDK) |
-| `kilo_pass_purchase_completed` | Web + mobile | Purchase completion precedent (see Exclusions) | Post-commit acceptance boundary, untouched | One-of: mobile `{}`; Stripe web arm with `channel`, `tier`, `cadence`, `purchase_kind`, `amount_paid_usd`, `currency`, `livemode` (validated before capture) | Best-effort (server, existing call sites) |
+| `kilo_pass_purchase_completed` | Web + mobile | Purchase completion precedent (see Exclusions) | Post-commit acceptance boundary, untouched | One-of: mobile `{}`; Stripe web arm with enums (`channel`, `tier`, `cadence`, `purchase_kind`), a non-negative finite `amount_paid_usd` number not restricted to integers, a three-letter lowercase `currency` string, and boolean `livemode` (validated before capture) | Best-effort (server, existing call sites) |
 | `kilo_pass_purchase_failed` | Mobile app | How often do purchase flows fail? | Client: purchase error | Optional enums + metric (`reason`, `step`, `duration_ms`); empty payload stays valid; no current producer passes the optional fields yet | Best-effort (SDK) |
 | `app_startup` | Mobile app | How long does cold start take per gate? | Client: first launch drain | Typed by the strict catalog schema (`outcome` enum + numeric marks); keys runtime-checked against the deny-list | Best-effort (SDK) |
 

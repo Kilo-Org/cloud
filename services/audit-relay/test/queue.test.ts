@@ -18,7 +18,13 @@ import type { Env } from '../src/env';
 import { getRegistryDOStub } from '../src/dos/RegistryDO';
 import { getStreamDOStub } from '../src/dos/StreamDO';
 import { UNKNOWN_STREAM_OBJECT } from '../src/dos/stream/dead-letter-backup';
-import { MESSAGE_CONCURRENCY, archiveRetryDelaySeconds } from '../src/queue';
+import {
+  ARCHIVE_RETRY_BASE_SECONDS,
+  DEAD_LETTER_RETRY_SECONDS,
+  FINAL_DLQ_ATTEMPT,
+  MESSAGE_CONCURRENCY,
+  archiveRetryDelaySeconds,
+} from '../src/queue';
 import { deadLetterKey, gzipText } from '../src/relay/archive';
 import { directBatchKey } from '../src/relay/direct-archive';
 import { canonicalJson } from '../src/relay/canonical';
@@ -778,6 +784,32 @@ describe('audit-relay direct hot path', () => {
     expect(Math.max(...main.map(consumer => consumer.max_batch_size))).toBe(MESSAGE_CONCURRENCY);
     for (const consumer of main) {
       expect(consumer.max_batch_size, consumer.queue).toBeLessThanOrEqual(MESSAGE_CONCURRENCY);
+    }
+  });
+
+  it('matches queue retry policy constants to every wrangler.jsonc consumer', () => {
+    type Consumer = {
+      queue: string;
+      max_retries: number;
+      retry_delay: number;
+      dead_letter_queue?: string;
+    };
+    type Queues = { queues?: { consumers?: Consumer[] } };
+    const config = parseJsonc(wrangler) as Queues & { env?: { local?: Queues } };
+    const production = config.queues?.consumers ?? [];
+    const local = config.env?.local?.queues?.consumers ?? [];
+    const consumers = [...production, ...local];
+    const productionMain = production.filter(consumer => !consumer.queue.endsWith('-dlq'));
+    const deadLetters = consumers.filter(consumer => consumer.queue.endsWith('-dlq'));
+
+    expect(productionMain.length).toBeGreaterThan(0);
+    for (const consumer of productionMain) {
+      expect(consumer.retry_delay, consumer.queue).toBe(ARCHIVE_RETRY_BASE_SECONDS);
+    }
+    expect(deadLetters.length).toBeGreaterThan(0);
+    for (const consumer of deadLetters) {
+      expect(consumer.max_retries + 1, consumer.queue).toBe(FINAL_DLQ_ATTEMPT);
+      expect(consumer.retry_delay, consumer.queue).toBe(DEAD_LETTER_RETRY_SECONDS);
     }
   });
 

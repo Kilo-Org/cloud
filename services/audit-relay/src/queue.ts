@@ -38,13 +38,13 @@ export const MESSAGE_CONCURRENCY = 10;
  * A dead letter whose direct delivery failed is offered again this often. With the DLQ consumers'
  * `max_retries: 100` that is about 25 hours.
  */
-const DEAD_LETTER_RETRY_SECONDS = 900;
-const FINAL_DLQ_ATTEMPT = 101;
+export const DEAD_LETTER_RETRY_SECONDS = 900;
+export const FINAL_DLQ_ATTEMPT = 101;
 /**
  * A main-queue direct write that fails retries 60 s, 120 s, 240 s, 480 s, then every 15 minutes:
  * with `max_retries: 24` that spans about 5.25 hours before the DLQ takes over.
  */
-const ARCHIVE_RETRY_BASE_SECONDS = 60;
+export const ARCHIVE_RETRY_BASE_SECONDS = 60;
 const ARCHIVE_RETRY_CAP_SECONDS = 900;
 
 export function archiveRetryDelaySeconds(attempts: number): number {

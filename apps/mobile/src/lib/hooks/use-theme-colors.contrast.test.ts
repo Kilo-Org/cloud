@@ -1,13 +1,15 @@
-/* eslint-disable max-lines -- one contrast guard per shipped surface shares this file's colour-math helpers. */
+/* eslint-disable max-lines -- one contrast guard per shipped surface shares this file's contrast assertions. */
 import { describe, expect, it, vi } from 'vitest';
 
 import { ROW_PALETTE } from '@/lib/agent-color';
 import { darkColors, lightColors } from '@/lib/hooks/use-theme-colors';
 import {
+  compositeOver,
   DEFAULT_TOKEN_COLOR,
   MUTED_COLOR,
   TOKEN_DARK_LIGHT,
 } from '@/lib/pr-review/diff/syntax-colors';
+import { contrastRatio } from '@/test/wcag-contrast.test-helpers';
 
 vi.mock('react-native', () => ({ useColorScheme: () => 'light' }));
 vi.mock('expo-router', () => ({ DarkTheme: {}, DefaultTheme: {} }));
@@ -20,80 +22,9 @@ vi.mock('expo-router', () => ({ DarkTheme: {}, DefaultTheme: {} }));
 const MIN_TEXT_RATIO = 4.5;
 const MIN_NON_TEXT_RATIO = 3;
 
-type Rgb = readonly [number, number, number];
-
-function expandHex(hex: string): Rgb {
-  const value = hex.startsWith('#') ? hex.slice(1) : hex;
-  if (value.length !== 6) {
-    throw new Error(`expected 6-digit hex, got ${hex}`);
-  }
-  return [
-    Number.parseInt(value.slice(0, 2), 16),
-    Number.parseInt(value.slice(2, 4), 16),
-    Number.parseInt(value.slice(4, 6), 16),
-  ] as const;
-}
-
-// WCAG 2.x relative luminance. The 0.039_28 / 12.92 thresholds and the
-// gamma offset 0.055 come straight from the WCAG 2.x spec and must not
-// be tuned to "improve" the ratio.
-function lineariseChannel(c: number): number {
-  const s = c / 255;
-  if (s <= 0.039_28) {
-    return s / 12.92;
-  }
-  return ((s + 0.055) / 1.055) ** 2.4;
-}
-
-function relativeLuminance(rgb: Rgb): number {
-  const [r, g, b] = rgb;
-  return 0.2126 * lineariseChannel(r) + 0.7152 * lineariseChannel(g) + 0.0722 * lineariseChannel(b);
-}
-
-function contrastRatio(foreground: string, background: string): number {
-  const fgL = relativeLuminance(expandHex(foreground));
-  const bgL = relativeLuminance(expandHex(background));
-  const lighter = Math.max(fgL, bgL);
-  const darker = Math.min(fgL, bgL);
-  return (lighter + 0.05) / (darker + 0.05);
-}
-
-// Blend an 8-digit hex (RRGGBBAA) over an opaque background. NativeWind v5
-// cannot decompose theme colors, so `global.css` ships pre-baked alpha tiles
-// like `--good-tile-bg: <hex>1a`; the diff text actually renders on the
-// resulting tinted surface, so assertions must use this composite, not the
-// raw token.
-function compositeHex(tile: string, background: string): string {
-  const alpha = Number.parseInt(tile.slice(7, 9), 16) / 255;
-  const [r, g, b] = expandHex(tile.slice(0, 7));
-  const [bgR, bgG, bgB] = expandHex(background);
-  const channels = [
-    Math.round(r * alpha + bgR * (1 - alpha)),
-    Math.round(g * alpha + bgG * (1 - alpha)),
-    Math.round(b * alpha + bgB * (1 - alpha)),
-  ];
-  return `#${channels.map(channel => channel.toString(16).padStart(2, '0')).join('')}`;
-}
-
-// An alpha token (`rgba(…)`) flattened onto the surface it paints on, so a
-// stroke such as `--ring-track` can be measured against the page it sits on.
-function compositeToken(token: string, background: string): string {
-  if (token.startsWith('#')) {
-    return token;
-  }
-  const match = /^rgba\((\d+), (\d+), (\d+), ([\d.]+)\)$/.exec(token);
-  if (!match) {
-    throw new Error(`expected #rrggbb or rgba(), got ${token}`);
-  }
-  const alpha = Number(match[4]);
-  const [bgR, bgG, bgB] = expandHex(background);
-  const channels = [
-    Math.round(Number(match[1]) * alpha + bgR * (1 - alpha)),
-    Math.round(Number(match[2]) * alpha + bgG * (1 - alpha)),
-    Math.round(Number(match[3]) * alpha + bgB * (1 - alpha)),
-  ];
-  return `#${channels.map(channel => channel.toString(16).padStart(2, '0')).join('')}`;
-}
+// NativeWind v5 cannot decompose theme colors, so `global.css` ships pre-baked
+// alpha tiles like `--good-tile-bg: <hex>1a`; the diff text actually renders on
+// the resulting tinted surface, so assertions composite them over the surface.
 
 describe('muted-foreground token contrast (WCAG AA text)', () => {
   // `secondary` is included because it is the surface of the switch rows in
@@ -136,7 +67,7 @@ describe('auto-merge banner copy contrast (WCAG AA text)', () => {
 
   it('every theme: ink2 on the accent tint clears 4.5:1', () => {
     for (const [themeName, colors] of themes) {
-      const tint = compositeHex(colors.accentSoftTint, colors.background);
+      const tint = compositeOver(colors.accentSoftTint, colors.background);
       expect(
         contrastRatio(colors.ink2, tint),
         `ink2 vs accent tint (${themeName})`
@@ -177,8 +108,8 @@ describe('light diff token contrast on tinted surfaces (WCAG AA text)', () => {
   // must clear 4.5:1 on the composite surfaces, not just on plain background.
   const surfaces = {
     plain: lightColors.background,
-    goodTile: compositeHex(`${lightColors.good}1a`, lightColors.background),
-    dangerTile: compositeHex(`${lightColors.destructive}1a`, lightColors.background),
+    goodTile: compositeOver(`${lightColors.good}1a`, lightColors.background),
+    dangerTile: compositeOver(`${lightColors.destructive}1a`, lightColors.background),
   } as const;
 
   const lightTokens: Record<string, string> = {
@@ -338,7 +269,7 @@ describe('row palette contrast (WCAG 1.4.11 non-text)', () => {
     for (const [themeName, colors] of themes) {
       for (const [step, tint] of Object.entries(ROW_PALETTE)) {
         const hue = colors[tint.hueThemeKey];
-        const tile = compositeHex(`${hue}1a`, colors.secondary);
+        const tile = compositeOver(`${hue}1a`, colors.secondary);
         expect(
           contrastRatio(hue, colors.secondary),
           `${step} vs secondary (${themeName})`
@@ -389,7 +320,7 @@ describe('idle composer control and ring track contrast (non-text)', () => {
       const arcRatio = contrastRatio(colors.mutedForeground, colors.secondary);
       for (const surfaceName of ['secondary', 'background'] as const) {
         const surface = colors[surfaceName];
-        const trackRatio = contrastRatio(compositeToken(colors.ringTrack, surface), surface);
+        const trackRatio = contrastRatio(compositeOver(colors.ringTrack, surface), surface);
         expect(trackRatio, `ring track vs ${surfaceName} (${themeName})`).toBeGreaterThanOrEqual(
           MIN_VISIBLE_SURFACE_RATIO
         );

@@ -19,8 +19,7 @@ import {
   ENKRYPT_USAGE_OUTCOMES,
   ENKRYPT_USAGE_WINDOW_HOURS,
   REQUEST_LOGS_LIMIT,
-  REQUEST_LOGS_START_TIME_MAX_AGE_DAYS,
-  isRequestLogStartTimeInBounds,
+  getRequestLogStartTimeError,
   type EnkryptUsageOutcome,
 } from '@/lib/request-logs/filters';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -175,10 +174,7 @@ export function EnkryptUsageTab({
   const trpc = useTRPC();
   const [selectedRowId, setSelectedRowId] = useState<string | null>(null);
   const [mountedAt] = useState(() => Date.now());
-  const startTimeError =
-    filters.startTime && !isRequestLogStartTimeInBounds(Date.parse(filters.startTime), mountedAt)
-      ? `Choose a start time within the past ${REQUEST_LOGS_START_TIME_MAX_AGE_DAYS} days.`
-      : null;
+  const startTimeError = getRequestLogStartTimeError(filters.startTime, mountedAt);
   const usageQuery = useQuery({
     ...trpc.organizations.requestLogs.listEnkryptUsage.queryOptions({
       organizationId,

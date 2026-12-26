@@ -1,8 +1,10 @@
-import { readStoredValue, type SecureStoreReadOptions } from '@/lib/auth/secure-store-value';
+import {
+  readStoredValue,
+  runSecureStoreWithRetry,
+  type SecureStoreReadOptions,
+} from '@/lib/auth/secure-store-value';
 import { E2E_SECURE_STORE_FAULT_MS } from '@/lib/config';
-import { isProtectedDataAvailable } from '@/lib/protected-data';
 import { E2eInjectedFaultError } from '@/lib/telemetry/e2e-fault';
-import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
 
 /**
  * Bounded retry for a stored credential read.
@@ -15,7 +17,6 @@ import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
  * `readStoredValueWithRetry`; a `null` resolution is a real answer (nothing
  * stored) and returns immediately.
  */
-const RETRY_DELAYS_MS = [250, 500, 1000] as const;
 
 // Bundle-time E2E fault hook, the same precedent as `E2E_LATENCY_*` in
 // lib/config: while the window is open, every read through this helper
@@ -27,12 +28,6 @@ const moduleLoadTime = Date.now();
 
 function isFaultWindowOpen(): boolean {
   return E2E_SECURE_STORE_FAULT_MS > 0 && Date.now() - moduleLoadTime < E2E_SECURE_STORE_FAULT_MS;
-}
-
-async function delay(ms: number): Promise<void> {
-  await new Promise<void>(resolve => {
-    setTimeout(resolve, ms);
-  });
 }
 
 /** One attempt: the handed-over read if there is one, otherwise a fresh one. */
@@ -101,33 +96,19 @@ type RetryRead = {
 
 async function readWithRetry(key: string, read: RetryRead): Promise<string | null> {
   let pending = read.firstAttempt;
-  for (const retryDelayMs of RETRY_DELAYS_MS) {
-    try {
-      // eslint-disable-next-line no-await-in-loop -- retry cadence: each attempt must settle before the next backoff
-      const value = await readOnce(key, read.options, pending);
-      if (value !== null || !read.nullIsFailure) {
-        return value;
-      }
-    } catch (error) {
-      // A locked device refuses every retry too: fail now, unreported. The
-      // caller owns the locked outcome (bootstrap waits for unlock).
-      if (!isProtectedDataAvailable()) {
-        throw error;
-      }
-      // Any other rejection spends this attempt; the next one issues a fresh read.
-    }
-    pending = undefined;
-    // eslint-disable-next-line no-await-in-loop -- backoff between attempts
-    await delay(retryDelayMs);
+  const result = await runSecureStoreWithRetry({
+    operation: 'read',
+    attempt: () => {
+      const firstAttempt = pending;
+      pending = undefined;
+      return readOnce(key, read.options, firstAttempt);
+    },
+    // A rejection always spends an attempt and backs off; a `null` resolution
+    // spends an attempt only when the caller counts it as a failure.
+    shouldRetryValue: value => read.nullIsFailure && value === null,
+  });
+  if (!result.ok) {
+    throw result.error;
   }
-  // Last attempt: its value is the final answer and its rejection propagates
-  // to the caller, which owns how the failure is surfaced. Report the
-  // rejection once here at warning level with the stable read fingerprint —
-  // reporting per attempt would multiply one failure into four events.
-  try {
-    return await readOnce(key, read.options, pending);
-  } catch (error) {
-    reportSecureStoreFailure('read', error);
-    throw error;
-  }
+  return result.value;
 }

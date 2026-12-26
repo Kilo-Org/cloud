@@ -240,6 +240,56 @@ async function delayMs(ms: number): Promise<void> {
   await promise;
 }
 
+export type SecureStoreRetryResult<T> =
+  | { readonly ok: true; readonly value: T; readonly retried: boolean }
+  | { readonly ok: false; readonly error: unknown };
+
+type SecureStoreRetryOptions<T> = {
+  readonly operation: SecureStoreOperation;
+  readonly attempt: () => Promise<T>;
+  readonly shouldRetryValue?: (value: T) => boolean;
+};
+
+/**
+ * Runs a SecureStore operation with the shared bounded retry policy: four
+ * attempts with 250/500/1000 ms backoff. A locked device stops retrying at the
+ * first refusal and returns the error unreported: the caller owns the locked
+ * outcome. Otherwise the final refusal is reported once at warning level and
+ * returned as failed, never multiplied into one event per attempt.
+ */
+export async function runSecureStoreWithRetry<T>(
+  options: SecureStoreRetryOptions<T>
+): Promise<SecureStoreRetryResult<T>> {
+  let retried = false;
+  for (const retryDelayMs of RETRY_DELAYS_MS) {
+    try {
+      // eslint-disable-next-line no-await-in-loop -- retry cadence: each attempt must settle before the next backoff
+      const value = await options.attempt();
+      if (!options.shouldRetryValue?.(value)) {
+        return { ok: true, value, retried };
+      }
+      retried = true;
+    } catch (error) {
+      if (!isProtectedDataAvailable()) {
+        return { ok: false, error };
+      }
+      retried = true;
+    }
+    // eslint-disable-next-line no-await-in-loop -- backoff between attempts
+    await delayMs(retryDelayMs);
+  }
+  try {
+    const value = await options.attempt();
+    return { ok: true, value, retried };
+  } catch (error) {
+    if (!isProtectedDataAvailable()) {
+      return { ok: false, error };
+    }
+    reportSecureStoreFailure(options.operation, error);
+    return { ok: false, error };
+  }
+}
+
 type MarkerAttempt<T> =
   | { readonly ok: true; readonly value: T; readonly retried: boolean }
   | { readonly ok: false };
@@ -254,31 +304,8 @@ async function withMarkerRetry<T>(
   operation: SecureStoreOperation,
   attempt: () => Promise<T>
 ): Promise<MarkerAttempt<T>> {
-  let retried = false;
-  for (const retryDelayMs of RETRY_DELAYS_MS) {
-    try {
-      // eslint-disable-next-line no-await-in-loop -- retry cadence: each attempt must settle before the next backoff
-      const value = await attempt();
-      return { ok: true, value, retried };
-    } catch {
-      if (!isProtectedDataAvailable()) {
-        return { ok: false };
-      }
-      retried = true;
-      // eslint-disable-next-line no-await-in-loop -- backoff between attempts
-      await delayMs(retryDelayMs);
-    }
-  }
-  try {
-    const value = await attempt();
-    return { ok: true, value, retried };
-  } catch (error) {
-    if (!isProtectedDataAvailable()) {
-      return { ok: false };
-    }
-    reportSecureStoreFailure(operation, error);
-    return { ok: false };
-  }
+  const result = await runSecureStoreWithRetry({ operation, attempt });
+  return result.ok ? { ok: true, value: result.value, retried: result.retried } : { ok: false };
 }
 
 /** The outcome of reading a pending-clear marker. `retried` records whether a
@@ -342,23 +369,11 @@ export async function deletePendingClearMarker(key: string): Promise<boolean> {
  * read.
  */
 export async function deleteStoredValueWithRetry(key: string): Promise<void> {
-  for (const retryDelayMs of RETRY_DELAYS_MS) {
-    try {
-      // eslint-disable-next-line no-await-in-loop -- retry cadence: each attempt must settle before the next backoff
-      await deleteStoredValueOnce(key);
-      return;
-    } catch (error) {
-      if (!isProtectedDataAvailable()) {
-        throw error;
-      }
-      // eslint-disable-next-line no-await-in-loop -- backoff between attempts
-      await delayMs(retryDelayMs);
-    }
-  }
-  try {
-    await deleteStoredValueOnce(key);
-  } catch (error) {
-    reportSecureStoreFailure('delete', error);
-    throw error;
+  const result = await runSecureStoreWithRetry({
+    operation: 'delete',
+    attempt: () => deleteStoredValueOnce(key),
+  });
+  if (!result.ok) {
+    throw result.error;
   }
 }

@@ -130,7 +130,11 @@ async function main() {
   try {
     await fixFailedTopUps();
   } finally {
-    await closeAllDrizzleConnections();
+    try {
+      await closeAllDrizzleConnections();
+    } catch (closeError) {
+      console.error('Error closing database connections:', closeError);
+    }
   }
 }
 

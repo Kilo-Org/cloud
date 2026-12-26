@@ -73,6 +73,7 @@ export function CouncilLabelsSection({
         // rewritten text (see REWRITTEN_INPUT_AUTO_CORRECT).
         autoCorrect={REWRITTEN_INPUT_AUTO_CORRECT}
         editable={!disabled}
+        accessibilityState={{ disabled }}
         accessibilityLabel={t('codeReviewer.council.labels')}
         placeholder={t('codeReviewer.council.labelsPlaceholder')}
         onChangeText={setLabelsText}

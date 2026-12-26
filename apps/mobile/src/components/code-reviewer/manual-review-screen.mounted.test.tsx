@@ -540,15 +540,20 @@ describe.each(['android', 'ios'] as const)('ManualReviewScreen primary action on
   });
 
   it.each([
-    ['INTERNAL_SERVER_ERROR', true],
-    ['FORBIDDEN', false],
-    ['NOT_FOUND', false],
-  ])('preserves the recovery action for %s', async (code, retryable) => {
+    ['INTERNAL_SERVER_ERROR', true, 'server'],
+    ['FORBIDDEN', false, 'permission'],
+    ['NOT_FOUND', false, 'not-found'],
+    ['BAD_REQUEST', false, 'not-found'],
+  ])('preserves the recovery action for %s', async (code, retryable, variant) => {
     status.connected = false;
     status.errorCode = code;
     const { renderer, unmount } = await renderScreen();
     const error = only(findAllOfType(renderer.root, 'QueryError'), 'provider error');
-    const { onRetry } = error.props as { onRetry?: () => void };
+    const { onRetry, variant: renderedVariant } = error.props as {
+      onRetry?: () => void;
+      variant?: string;
+    };
+    expect(renderedVariant).toBe(variant);
     expect(Boolean(onRetry)).toBe(retryable);
     if (retryable) {
       act(() => onRetry?.());

@@ -14,7 +14,9 @@ export async function readBoundedBody(
       const bytes = new Uint8Array(chunk.value);
       size += bytes.byteLength;
       if (size > maximumBytes) {
-        await reader.cancel();
+        // Do not await cancellation: when the stream was teed by `Request.clone()`,
+        // its cancellation waits for the untouched sibling branch to be consumed.
+        void reader.cancel().catch(() => {});
         return null;
       }
       value += decoder.decode(bytes, { stream: true });

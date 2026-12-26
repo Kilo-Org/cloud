@@ -51,11 +51,7 @@ vi.mock('@/lib/trpc', () => ({
 }));
 
 vi.mock('@/lib/auth/auth-context', () => ({
-  useAuth: () => ({
-    signOut: signOutFn,
-    token: authToken.value,
-    hasSession: authToken.value != null,
-  }),
+  useAuth: () => ({ signOut: signOutFn, hasSession: authToken.value != null }),
 }));
 
 vi.mock('sonner-native', () => ({

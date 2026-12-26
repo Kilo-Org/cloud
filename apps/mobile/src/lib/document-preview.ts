@@ -1,8 +1,19 @@
-import { Directory, File, Paths } from 'expo-file-system';
+/* eslint-disable max-lines -- document preview ownership keeps remote/local presentation, canonical copies, and stale-copy cleanup under one preview lease */
+import { File } from 'expo-file-system';
 
-import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { isSignOutActive } from '@/lib/auth/sign-out-state';
-import { writeBase64DataUrlCacheFile } from '@/lib/base64-data-url';
+import {
+  captureFilePartCacheFence,
+  copyFilePartCacheFile,
+  downloadFilePartCacheFile,
+  FILE_PART_CACHE_DIR_NAME,
+  type FilePartCacheWriteFence,
+  isFilePartCacheFenceCurrent,
+  releaseFilePartCacheFile,
+  scopedFilePartCacheId,
+  writeFilePartCacheData,
+} from '@/components/agents/file-part-cache-storage';
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { stripDataUrlBase64Prefix } from '@/lib/base64-data-url';
 import {
   downloadRemoteFile,
   getSafeCacheFilename,
@@ -12,8 +23,12 @@ import {
 import { registerTempFile } from '@/lib/temp-file-registry';
 import { isAllowedArtifactUrl } from '@/lib/url-authority';
 
-/** Cache directory shared with the session file-part text and share copies. */
-const CACHE_DIR_NAME = 'session-file-parts';
+class CacheWriteStaleError extends Error {
+  constructor() {
+    super('cache-write-stale');
+    this.name = 'CacheWriteStaleError';
+  }
+}
 
 /**
  * Canonical extension per document MIME this app previews natively. Quick Look
@@ -105,17 +120,21 @@ export function previewLocalDocument(input: {
     if (target === null) {
       return Promise.resolve<DocumentPreviewOutcome>('unavailable');
     }
+    const fence = captureFilePartCacheFence(currentAuthEpoch());
     return presentDocumentPreview({
       uri: input.uri,
       target,
       title: input.filename,
-      cacheName: previewCacheFilename({
-        key: input.key,
-        filename: input.filename,
-        target,
-      }),
+      cacheFilename: generation =>
+        previewCacheFilename({
+          key: input.key,
+          filename: input.filename,
+          target,
+          generation,
+          authEpoch: fence.authEpoch,
+        }),
       owned: undefined,
-      epoch: currentAuthEpoch(),
+      fence,
     });
   });
 }
@@ -135,20 +154,23 @@ async function openRemoteDocument({
   if (target === null) {
     return 'unavailable';
   }
-  const epoch = currentAuthEpoch();
-  if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+  const fence = captureFilePartCacheFence(currentAuthEpoch());
+  if (!isFilePartCacheFenceCurrent(fence)) {
     return 'account-changed';
   }
-  const materialized = await materializePreviewCopy({ url, key, filename, target });
+  const materialized = await materializePreviewCopy({ url, key, filename, target, fence });
   if (materialized === 'file-unavailable') {
     return 'file-unavailable';
   }
   if (materialized === 'failed') {
     return 'failed';
   }
+  if (materialized === 'account-changed') {
+    return 'account-changed';
+  }
   // A download can outlast the account it started under; the copy belongs to
   // the previous owner and must never reach the viewer.
-  if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+  if (!isFilePartCacheFenceCurrent(fence)) {
     materialized.owned?.delete();
     return 'account-changed';
   }
@@ -156,9 +178,10 @@ async function openRemoteDocument({
     uri: materialized.uri,
     target,
     title: filename,
-    cacheName: previewCacheFilename({ key, filename, target }),
+    cacheFilename: generation =>
+      previewCacheFilename({ key, filename, target, generation, authEpoch: fence.authEpoch }),
     owned: materialized.owned,
-    epoch,
+    fence,
   });
 }
 
@@ -184,28 +207,53 @@ async function materializePreviewCopy({
   key,
   filename,
   target,
+  fence,
 }: {
   url: string;
   key: string;
   filename: string | undefined;
   target: DocumentPreviewTarget;
+  fence: FilePartCacheWriteFence;
 }): Promise<
-  { uri: string; owned: MaterializedRemoteFile | undefined } | 'failed' | 'file-unavailable'
+  | { uri: string; owned: MaterializedRemoteFile | undefined }
+  | 'failed'
+  | 'file-unavailable'
+  | 'account-changed'
 > {
   if (url.startsWith('file://')) {
     return { uri: url, owned: undefined };
   }
   try {
-    const owned = url.startsWith('data:')
-      ? await writeDataUrlToCache(url, { key, filename, target })
-      : await downloadRemoteFile({
+    if (url.startsWith('data:')) {
+      const owned = await writeDataUrlToCache(url, { key, filename, target }, fence);
+      return { uri: owned.uri, owned };
+    }
+    const downloaded = await downloadFilePartCacheFile({
+      fence,
+      cacheFilename: generation =>
+        previewCacheFilename({
+          key,
+          filename,
+          target,
+          generation,
+          authEpoch: fence.authEpoch,
+        }),
+      download: ({ cacheFilename }) =>
+        downloadRemoteFile({
           url,
-          cacheDirectoryName: CACHE_DIR_NAME,
-          cacheFilename: previewCacheFilename({ key, filename, target }),
+          cacheDirectoryName: FILE_PART_CACHE_DIR_NAME,
+          cacheFilename,
           isAllowedUrl: isAllowedArtifactUrl,
-        });
-    return { uri: owned.uri, owned };
+        }),
+    });
+    if (downloaded.status === 'stale') {
+      return 'account-changed';
+    }
+    return { uri: downloaded.file.uri, owned: downloaded.file };
   } catch (error) {
+    if (error instanceof CacheWriteStaleError) {
+      return 'account-changed';
+    }
     return getShareFailureKind(error) === 'file-unavailable' ? 'file-unavailable' : 'failed';
   }
 }
@@ -214,16 +262,16 @@ async function presentDocumentPreview({
   uri,
   target,
   title,
-  cacheName,
+  cacheFilename,
   owned,
-  epoch,
+  fence,
 }: {
   uri: string;
   target: DocumentPreviewTarget;
   title: string | undefined;
-  cacheName: string;
+  cacheFilename: (generation: number) => string;
   owned: MaterializedRemoteFile | undefined;
-  epoch: number;
+  fence: FilePartCacheWriteFence;
 }): Promise<DocumentPreviewOutcome> {
   const source = preparePreviewSource(uri);
   if (source === null) {
@@ -233,10 +281,14 @@ async function presentDocumentPreview({
   let file = source;
   let ownedCopy = owned;
   if (source.extension.toLowerCase() !== `.${target.extension}`) {
-    const renamed = await withCanonicalExtension(source, cacheName);
+    const renamed = await withCanonicalExtension(source, cacheFilename, fence);
     if (renamed === null) {
       owned?.delete();
       return 'failed';
+    }
+    if (renamed.status === 'stale') {
+      owned?.delete();
+      return 'account-changed';
     }
     file = renamed.file;
     ownedCopy = renamed.owned;
@@ -248,7 +300,7 @@ async function presentDocumentPreview({
     ownedCopy?.delete();
     return 'failed';
   }
-  if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+  if (!isFilePartCacheFenceCurrent(fence)) {
     if (ownedCopy !== owned) {
       owned?.delete();
     }
@@ -271,7 +323,7 @@ async function presentDocumentPreview({
   // The viewer reads the copy after the handoff returns, so deleting now
   // would truncate that read. A current account hands the copy to the TTL
   // reap; an account transition leaves it in place and skips registration.
-  if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+  if (!isFilePartCacheFenceCurrent(fence)) {
     return 'account-changed';
   }
   if (ownedCopy !== undefined) {
@@ -302,20 +354,29 @@ function preparePreviewSource(uri: string): File | null {
  */
 async function withCanonicalExtension(
   source: File,
-  cacheName: string
-): Promise<{ file: File; owned: MaterializedRemoteFile } | null> {
+  cacheFilename: (generation: number) => string,
+  fence: FilePartCacheWriteFence
+): Promise<
+  { status: 'written'; file: File; owned: MaterializedRemoteFile } | { status: 'stale' } | null
+> {
   try {
-    const directory = new Directory(Paths.cache, CACHE_DIR_NAME);
-    directory.create({ idempotent: true, intermediates: true });
-    const destination = new File(directory, cacheName);
-    await source.copy(destination, { overwrite: true });
+    const result = await copyFilePartCacheFile({ source, cacheFilename, fence });
+    if (result.status === 'stale') {
+      return { status: 'stale' };
+    }
+    const destination = result.file;
     return {
+      status: 'written',
       file: destination,
       owned: {
         uri: destination.uri,
         delete: () => {
-          if (destination.exists) {
-            destination.delete();
+          try {
+            if (destination.exists) {
+              destination.delete();
+            }
+          } finally {
+            releaseFilePartCacheFile(destination.uri);
           }
         },
       },
@@ -329,36 +390,57 @@ function previewCacheFilename({
   key,
   filename,
   target,
+  generation = 0,
+  authEpoch = 0,
 }: {
   key: string;
   filename: string | undefined;
   target: DocumentPreviewTarget;
+  generation?: number;
+  authEpoch?: number;
 }): string {
   const base = filename?.trim() ?? '';
   const stem = base.replace(/\.[^./\\]{1,16}$/, '').trim();
+  const scopedId = scopedFilePartCacheId(key, generation);
+  const id = authEpoch === 0 ? scopedId : `${scopedId}-e${authEpoch}`;
   return getSafeCacheFilename({
-    id: key,
+    id,
     filename: `${stem === '' ? 'attachment' : stem}.${target.extension}`,
   });
 }
 
 async function writeDataUrlToCache(
   url: string,
-  input: { key: string; filename: string | undefined; target: DocumentPreviewTarget }
+  input: { key: string; filename: string | undefined; target: DocumentPreviewTarget },
+  fence: FilePartCacheWriteFence
 ): Promise<MaterializedRemoteFile> {
-  const written = await writeBase64DataUrlCacheFile(url, input.target.mimeType, {
-    directoryName: CACHE_DIR_NAME,
-    filename: previewCacheFilename(input),
-  });
-  if (written === undefined) {
+  const payload = stripDataUrlBase64Prefix(url, input.target.mimeType);
+  if (payload === undefined) {
     throw new Error('decode-failed');
   }
-  const file = written.file;
+  const result = await writeFilePartCacheData({
+    base64: payload,
+    fence,
+    cacheFilename: generation =>
+      previewCacheFilename({
+        ...input,
+        generation,
+        authEpoch: fence.authEpoch,
+      }),
+  });
+  if (result.status === 'stale') {
+    throw new CacheWriteStaleError();
+  }
+  const file = result.file;
   return {
     uri: file.uri,
     delete: () => {
-      if (file.exists) {
-        file.delete();
+      try {
+        if (file.exists) {
+          file.delete();
+        }
+      } finally {
+        releaseFilePartCacheFile(file.uri);
       }
     },
   };

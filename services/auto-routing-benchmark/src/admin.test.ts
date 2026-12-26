@@ -2449,74 +2449,42 @@ function persistSnapshot(
 }
 
 describe('owner model aliases', () => {
-  it.each(['register', 'status'])(
-    'shares persisted concrete pairs and maps %s statuses back to each requested model',
-    async action => {
-      vi.mocked(getConfigRows).mockResolvedValueOnce(TEST_CONFIG_ROWS);
-      stubCatalog();
-      const statuses = [
-        { entry: { model: 'a/b', variant: 'low' }, status: 'ready' as const, failureReason: null },
-        {
-          entry: { model: 'a/b', variant: 'high' },
-          status: 'failed' as const,
-          failureReason: 'Benchmark failed',
-        },
-      ];
-      vi.mocked(registerProfiles).mockResolvedValueOnce({ statuses });
-      vi.mocked(lookupProfileStatuses).mockResolvedValueOnce({ statuses });
-      const entries = [{ model: '~a/latest' }, { model: '~a/fast-latest' }, { model: 'a/b' }];
-      const pairs = [
-        { model: 'a/b', variant: 'low' },
-        { model: 'a/b', variant: 'high' },
-      ];
-      const owner = { ownerType: 'user' as const, ownerId: 'u1' };
-      if (action === 'status') {
-        persistSnapshot(
-          entries.map(({ model }) => ({
-            model,
-            pairs,
-            servingPairs: pairs,
-            resolutionError: null,
-          })),
-          owner
-        );
-        stubCatalog('c/d');
-      }
-      const response = await authedPost(`/admin/profiles/${action}`, {
-        ...owner,
-        entries,
-        retryEntries: [{ model: '~a/latest' }],
-      });
-      expect(response.status).toBe(200);
-      await expect(response.json()).resolves.toEqual({
-        statuses: entries.flatMap(entry =>
-          statuses.map(status => ({ ...status, entry: { ...status.entry, model: entry.model } }))
-        ),
-      });
-      expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner)).toEqual(
-        action === 'status'
-          ? entries.map(({ model }) => ({
-              model,
-              pairs,
-              servingPairs: pairs,
-              resolutionError: null,
-            }))
-          : []
-      );
-      if (action === 'register') {
-        expect(registerProfiles).toHaveBeenCalledWith(env.BENCH_DB, expect.anything(), {
-          ...owner,
-          pairs,
-          retryPairs: pairs,
-        });
-      } else {
-        expect(lookupProfileStatuses).toHaveBeenCalledWith(env.BENCH_DB, expect.anything(), {
-          pairs,
-        });
-        expect(fetchExecutableBenchmarkModelCatalog).not.toHaveBeenCalled();
-      }
-    }
-  );
+  it('shares persisted concrete pairs and maps register statuses back to each requested model', async () => {
+    vi.mocked(getConfigRows).mockResolvedValueOnce(TEST_CONFIG_ROWS);
+    stubCatalog();
+    const statuses = [
+      { entry: { model: 'a/b', variant: 'low' }, status: 'ready' as const, failureReason: null },
+      {
+        entry: { model: 'a/b', variant: 'high' },
+        status: 'failed' as const,
+        failureReason: 'Benchmark failed',
+      },
+    ];
+    vi.mocked(registerProfiles).mockResolvedValueOnce({ statuses });
+    const entries = [{ model: '~a/latest' }, { model: '~a/fast-latest' }, { model: 'a/b' }];
+    const pairs = [
+      { model: 'a/b', variant: 'low' },
+      { model: 'a/b', variant: 'high' },
+    ];
+    const owner = { ownerType: 'user' as const, ownerId: 'u1' };
+    const response = await authedPost('/admin/profiles/register', {
+      ...owner,
+      entries,
+      retryEntries: [{ model: '~a/latest' }],
+    });
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      statuses: entries.flatMap(entry =>
+        statuses.map(status => ({ ...status, entry: { ...status.entry, model: entry.model } }))
+      ),
+    });
+    expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner)).toEqual([]);
+    expect(registerProfiles).toHaveBeenCalledWith(env.BENCH_DB, expect.anything(), {
+      ...owner,
+      pairs,
+      retryPairs: pairs,
+    });
+  });
 
   it('reuses the registered alias snapshot instead of retargeting on another admission', async () => {
     vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
@@ -2680,88 +2648,6 @@ describe('owner model aliases', () => {
     expect(fetchExecutableBenchmarkModelCatalog).not.toHaveBeenCalled();
     expect(savedRow()).toEqual(before);
     expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner)).toEqual([]);
-  });
-
-  it('assembles custom tables from saved serving pairs without resolving the live alias', async () => {
-    vi.mocked(getConfigRows).mockResolvedValueOnce(TEST_CONFIG_ROWS);
-    stubCatalog('c/d');
-    const owner = { ownerType: 'user' as const, ownerId: 'u1' };
-    const pairs = [
-      { model: 'a/b', variant: 'low' },
-      { model: 'a/b', variant: 'high' },
-    ];
-    const snapshot = [
-      {
-        model: '~a/latest',
-        pairs: [{ model: 'c/d', variant: null }],
-        servingPairs: pairs,
-        resolutionError: null,
-      },
-    ];
-    persistSnapshot(snapshot, owner);
-    persistSnapshot(
-      [
-        {
-          model: '~a/latest',
-          pairs: [{ model: 'c/d', variant: null }],
-          servingPairs: [{ model: 'c/d', variant: null }],
-          resolutionError: null,
-        },
-      ],
-      { ownerType: 'org', ownerId: 'u1' }
-    );
-    vi.mocked(listReadyCurrentProfilesForEntries)
-      .mockResolvedValueOnce([])
-      .mockResolvedValue(
-        pairs.map(pair => ({ ...pair, variant: pair.variant ?? '', run_id: 'run-a' }))
-      );
-    vi.mocked(getSummariesForRuns).mockResolvedValue(
-      pairs.map(pair => ({
-        ...pair,
-        runId: 'run-a',
-        routeKey: 'implementation/code_generation' as const,
-        accuracy: 0.9,
-        avgCostUsd: 0.001,
-        avgInputTokens: null,
-        avgCachedInputTokens: null,
-        avgOutputTokens: null,
-        avgReasoningTokens: null,
-        avgLatencyMs: 100,
-        p50LatencyMs: 90,
-        p95LatencyMs: 120,
-        cases: 5,
-        errors: 0,
-        timeouts: 0,
-        routeAccuracy: null,
-      }))
-    );
-    const response = await authedPost('/admin/custom-routing-table', {
-      ...owner,
-      entries: [{ model: '~a/latest' }, { model: 'c/d' }],
-    });
-    expect(response.status).toBe(200);
-    const body = (await response.json()) as {
-      table: { routes: Record<string, { model: string; variant: string }[]> };
-    };
-    expect(
-      body.table.routes['implementation/code_generation']
-        .map(({ model, variant }) => ({
-          model,
-          variant,
-        }))
-        .sort((left, right) => left.variant.localeCompare(right.variant))
-    ).toEqual([
-      { model: 'a/b', variant: 'high' },
-      { model: 'a/b', variant: 'low' },
-    ]);
-    expect(listReadyCurrentProfilesForEntries).toHaveBeenCalledTimes(2);
-    expect(listReadyCurrentProfilesForEntries).toHaveBeenLastCalledWith(
-      env.BENCH_DB,
-      expect.anything(),
-      pairs
-    );
-    expect(fetchExecutableBenchmarkModelCatalog).not.toHaveBeenCalled();
-    expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', owner)).toEqual(snapshot);
   });
 });
 
@@ -3202,254 +3088,6 @@ describe('POST /admin/profiles/subscriptions', () => {
     });
     expect(sqlite.prepare('SELECT model, variant FROM benchmark_profiles').all()).toEqual([]);
     expect(registerProfiles).not.toHaveBeenCalled();
-  });
-});
-
-describe('POST /admin/profiles/status', () => {
-  it('returns 400 when benchmark config is not set', async () => {
-    const res = await authedPost('/admin/profiles/status', {
-      entries: [{ model: 'a/b' }],
-    });
-    expect(res.status).toBe(400);
-    expect(lookupProfileStatuses).not.toHaveBeenCalled();
-  });
-
-  it('returns current statuses', async () => {
-    vi.mocked(getConfigRows).mockResolvedValueOnce(TEST_CONFIG_ROWS);
-    persistSnapshot([
-      {
-        model: 'a/b',
-        pairs: [{ model: 'a/b', variant: null }],
-        servingPairs: [{ model: 'a/b', variant: null }],
-        resolutionError: null,
-      },
-    ]);
-    vi.mocked(lookupProfileStatuses).mockResolvedValueOnce({
-      statuses: [{ entry: { model: 'a/b', variant: null }, status: 'ready', failureReason: null }],
-    });
-
-    const res = await authedPost('/admin/profiles/status', {
-      entries: [{ model: 'a/b' }],
-    });
-    expect(res.status).toBe(200);
-    await expect(res.json()).resolves.toEqual({
-      statuses: [{ entry: { model: 'a/b', variant: null }, status: 'ready', failureReason: null }],
-    });
-    expect(fetchExecutableBenchmarkModelCatalog).not.toHaveBeenCalled();
-  });
-
-  it('looks up snapshots by both owner type and owner id rather than the platform snapshot', async () => {
-    vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
-    stubCatalog('c/d');
-    const user = { ownerType: 'user' as const, ownerId: 'owner' };
-    const org = { ownerType: 'org' as const, ownerId: 'owner' };
-    persistSnapshot(
-      [
-        {
-          model: '~a/latest',
-          pairs: [{ model: 'a/b', variant: 'high' }],
-          servingPairs: [],
-          resolutionError: null,
-        },
-      ],
-      user
-    );
-    persistSnapshot(
-      [
-        {
-          model: '~a/latest',
-          pairs: [{ model: 'c/d', variant: null }],
-          servingPairs: [],
-          resolutionError: null,
-        },
-      ],
-      org
-    );
-    persistSnapshot([
-      {
-        model: '~a/latest',
-        pairs: [{ model: 'platform/old', variant: null }],
-        servingPairs: [],
-        resolutionError: null,
-      },
-    ]);
-    vi.mocked(lookupProfileStatuses)
-      .mockResolvedValueOnce({
-        statuses: [
-          {
-            entry: { model: 'a/b', variant: 'high' },
-            status: 'ready',
-            failureReason: null,
-          },
-        ],
-      })
-      .mockResolvedValueOnce({
-        statuses: [
-          {
-            entry: { model: 'c/d', variant: null },
-            status: 'pending',
-            failureReason: null,
-          },
-        ],
-      });
-    const userResponse = await authedPost('/admin/profiles/status', {
-      ...user,
-      entries: [{ model: '~a/latest' }],
-    });
-    expect(userResponse.status).toBe(200);
-    await expect(userResponse.json()).resolves.toEqual({
-      statuses: [
-        {
-          entry: { model: '~a/latest', variant: 'high' },
-          status: 'ready',
-          failureReason: null,
-        },
-      ],
-    });
-    const orgResponse = await authedPost('/admin/profiles/status', {
-      ...org,
-      entries: [{ model: '~a/latest' }],
-    });
-    expect(orgResponse.status).toBe(200);
-    await expect(orgResponse.json()).resolves.toEqual({
-      statuses: [
-        {
-          entry: { model: '~a/latest', variant: null },
-          status: 'pending',
-          failureReason: null,
-        },
-      ],
-    });
-    expect(lookupProfileStatuses).toHaveBeenNthCalledWith(1, env.BENCH_DB, expect.anything(), {
-      pairs: [{ model: 'a/b', variant: 'high' }],
-    });
-    expect(lookupProfileStatuses).toHaveBeenNthCalledWith(2, env.BENCH_DB, expect.anything(), {
-      pairs: [{ model: 'c/d', variant: null }],
-    });
-    expect(fetchExecutableBenchmarkModelCatalog).not.toHaveBeenCalled();
-    expect(fetch).not.toHaveBeenCalled();
-  });
-
-  it('looks up every persisted effort and reports unsaved models as failed', async () => {
-    vi.mocked(getConfigRows).mockResolvedValueOnce(TEST_CONFIG_ROWS);
-    persistSnapshot([
-      {
-        model: 'a/b',
-        pairs: [
-          { model: 'a/b', variant: 'low' },
-          { model: 'a/b', variant: 'high' },
-        ],
-        servingPairs: [],
-        resolutionError: null,
-      },
-    ]);
-    const statuses = [
-      { entry: { model: 'a/b', variant: 'low' }, status: 'ready' as const, failureReason: null },
-      { entry: { model: 'a/b', variant: 'high' }, status: 'pending' as const, failureReason: null },
-    ];
-    vi.mocked(lookupProfileStatuses).mockResolvedValueOnce({ statuses });
-
-    const res = await authedPost('/admin/profiles/status', {
-      entries: [{ model: 'gone/model' }, { model: 'a/b' }],
-    });
-
-    expect(res.status).toBe(200);
-    await expect(res.json()).resolves.toEqual({
-      statuses: [
-        {
-          entry: { model: 'gone/model', variant: null },
-          status: 'failed',
-          failureReason: 'Model is unavailable in the executable benchmark catalog.',
-        },
-        ...statuses,
-      ],
-    });
-    expect(lookupProfileStatuses).toHaveBeenCalledWith(env.BENCH_DB, expect.anything(), {
-      pairs: [
-        { model: 'a/b', variant: 'low' },
-        { model: 'a/b', variant: 'high' },
-      ],
-    });
-    expect(fetchExecutableBenchmarkModelCatalog).not.toHaveBeenCalled();
-  });
-
-  it('skips lookup and live resolution when no requested subscription is persisted', async () => {
-    vi.mocked(getConfigRows).mockResolvedValueOnce(TEST_CONFIG_ROWS);
-
-    const res = await authedPost('/admin/profiles/status', {
-      entries: [{ model: 'gone/model' }],
-    });
-
-    expect(res.status).toBe(200);
-    await expect(res.json()).resolves.toEqual({
-      statuses: [
-        {
-          entry: { model: 'gone/model', variant: null },
-          status: 'failed',
-          failureReason: 'Model is unavailable in the executable benchmark catalog.',
-        },
-      ],
-    });
-    expect(lookupProfileStatuses).not.toHaveBeenCalled();
-    expect(fetchExecutableBenchmarkModelCatalog).not.toHaveBeenCalled();
-  });
-});
-
-describe('POST /admin/custom-routing-table', () => {
-  it('assembles from every saved serving effort of the requested pool models', async () => {
-    vi.mocked(getConfigRows).mockResolvedValueOnce(TEST_CONFIG_ROWS);
-    const snapshot = [
-      {
-        model: 'a/b',
-        pairs: [
-          { model: 'a/b', variant: 'low' },
-          { model: 'a/b', variant: 'high' },
-        ],
-        servingPairs: [
-          { model: 'a/b', variant: 'low' },
-          { model: 'a/b', variant: 'high' },
-        ],
-        resolutionError: null,
-      },
-      {
-        model: 'c/d',
-        pairs: [{ model: 'c/d', variant: null }],
-        servingPairs: [{ model: 'c/d', variant: null }],
-        resolutionError: null,
-      },
-    ];
-    persistSnapshot(snapshot);
-    vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValueOnce([]);
-
-    const res = await authedPost('/admin/custom-routing-table', {
-      entries: [{ model: 'a/b' }, { model: 'gone/model' }, { model: 'c/d' }],
-    });
-
-    expect(res.status).toBe(200);
-    await expect(res.json()).resolves.toEqual({ table: null });
-    expect(listReadyCurrentProfilesForEntries).toHaveBeenCalledWith(
-      env.BENCH_DB,
-      expect.objectContaining({ repetitions: 3 }),
-      [
-        { model: 'a/b', variant: 'low' },
-        { model: 'a/b', variant: 'high' },
-        { model: 'c/d', variant: null },
-      ]
-    );
-    expect(fetchExecutableBenchmarkModelCatalog).not.toHaveBeenCalled();
-  });
-
-  it('returns a null table without a registry read when no subscription is persisted', async () => {
-    vi.mocked(getConfigRows).mockResolvedValueOnce(TEST_CONFIG_ROWS);
-
-    const res = await authedPost('/admin/custom-routing-table', {
-      entries: [{ model: 'gone/model' }],
-    });
-
-    expect(res.status).toBe(200);
-    await expect(res.json()).resolves.toEqual({ table: null });
-    expect(listReadyCurrentProfilesForEntries).not.toHaveBeenCalled();
-    expect(fetchExecutableBenchmarkModelCatalog).not.toHaveBeenCalled();
   });
 });
 

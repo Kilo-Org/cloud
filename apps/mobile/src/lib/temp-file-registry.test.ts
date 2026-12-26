@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   __resetTempFileRegistryForTests,
+  observeTempFileDeletion,
   reapTempFiles,
   registerTempFile,
   registerTempFiles,
@@ -260,5 +261,22 @@ describe('reapTempFiles', () => {
       reapTempFiles({ all: true });
     }).not.toThrow();
     expect(readRegistry()).toEqual([]);
+  });
+
+  it('notifies observers when a reaped or re-keyed uri disappears', () => {
+    const seen: string[] = [];
+    const unsubscribe = observeTempFileDeletion(uri => {
+      seen.push(uri);
+    });
+    try {
+      registerTempFile('file:///cache/reaped.txt');
+      fileStore.set('file:///cache/reaped.txt', 'reaped');
+      reapTempFiles({ all: true });
+      replaceTempFile('file:///cache/attempt.part-1', 'file:///cache/final.pdf');
+
+      expect(seen).toEqual(['file:///cache/reaped.txt', 'file:///cache/attempt.part-1']);
+    } finally {
+      unsubscribe();
+    }
   });
 });

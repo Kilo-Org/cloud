@@ -1,6 +1,7 @@
-import { type SshErrorCode } from '../../../../modules/kilo-ssh/src';
+import { isRetryableCode } from '../../../../modules/kilo-ssh/src/errors';
+import { type SshErrorCode } from '../../../../modules/kilo-ssh/src/ReactNativeSsh.types';
 
-import { isSshErrorCategory, SSH_ERROR_POLICY } from '../error-policy';
+import { isSshErrorCategory } from '../error-policy';
 
 export type SshCloseReason =
   | SshErrorCode
@@ -11,10 +12,14 @@ export type SshCloseReason =
   | 'unavailable';
 
 export function isRetryableReason(reason: SshCloseReason): boolean {
-  if (reason === 'disconnected') {
+  // A reconnect opens a new connection, so a drop (`disconnected`) or a channel
+  // closed under an established session (`ChannelClosed`) clears it. The core's
+  // per-call contract only answers whether repeating the same call can succeed,
+  // which is false for a channel that is already gone.
+  if (reason === 'disconnected' || reason === 'ChannelClosed') {
     return true;
   }
-  return isSshErrorCategory(reason) && SSH_ERROR_POLICY[reason].retryable;
+  return isSshErrorCategory(reason) && isRetryableCode(reason);
 }
 
 /** A host key the connection is waiting on the person to decide about. */

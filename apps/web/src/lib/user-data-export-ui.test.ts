@@ -17,6 +17,23 @@ const mockCaptureException = jest.mocked(captureException);
 const USER_ID = '00000000-0000-4000-8000-000000000001';
 const EMAIL_CANARY = 'canary-pii-marker@example.com';
 
+const ambientRedisUrl = process.env.UPSTASH_REDIS_REST_URL;
+const ambientKvRedisUrl = process.env.KV_REST_API_URL;
+
+// The shared flag cache has a Redis L2 layer; keep these cases off any ambient Redis so a previous
+// case's answer cannot serve a later case without querying the mocked PostHog client.
+beforeAll(() => {
+  delete process.env.UPSTASH_REDIS_REST_URL;
+  delete process.env.KV_REST_API_URL;
+});
+
+afterAll(() => {
+  if (ambientRedisUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL;
+  else process.env.UPSTASH_REDIS_REST_URL = ambientRedisUrl;
+  if (ambientKvRedisUrl === undefined) delete process.env.KV_REST_API_URL;
+  else process.env.KV_REST_API_URL = ambientKvRedisUrl;
+});
+
 describe('cloud data export UI flag', () => {
   beforeEach(() => {
     jest.clearAllMocks();

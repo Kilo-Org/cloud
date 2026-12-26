@@ -5,7 +5,7 @@
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { useStatusAnnouncement } from './status-announcement';
+import { useStatusAnnouncement, useTransitionAnnouncement } from './status-announcement';
 
 const accessibilityMock = vi.hoisted(() => ({
   announceForAccessibility: vi.fn(),
@@ -150,5 +150,92 @@ describe('useStatusAnnouncement on Android', () => {
 
     expect(announcements()).toEqual([]);
     renderer.unmount();
+  });
+});
+
+function TransitionProbe({
+  message,
+  active,
+  resetKey,
+}: Readonly<{ message: string; active: boolean; resetKey: string }>) {
+  useTransitionAnnouncement(message, { active, resetKey });
+  return null;
+}
+
+function mountTransition(
+  message: string,
+  active: boolean,
+  resetKey = 'attempt-1'
+): ReactTestRenderer {
+  const holder: { current?: ReactTestRenderer } = {};
+  act(() => {
+    holder.current = TestRenderer.create(
+      <TransitionProbe message={message} active={active} resetKey={resetKey} />
+    );
+  });
+  if (!holder.current) {
+    throw new Error('the transition probe did not mount');
+  }
+  return holder.current;
+}
+
+function rerenderTransition(
+  renderer: ReactTestRenderer,
+  state: { message: string; active: boolean; resetKey?: string }
+): void {
+  act(() => {
+    renderer.update(
+      <TransitionProbe
+        message={state.message}
+        active={state.active}
+        resetKey={state.resetKey ?? 'attempt-1'}
+      />
+    );
+  });
+}
+
+describe('useTransitionAnnouncement', () => {
+  it.each(['ios', 'android'] as const)(
+    'announces only title transitions of a live source on %s',
+    platform => {
+      reactNativeMock.Platform.OS = platform;
+      const renderer = mountTransition('Preparing environment', true);
+
+      expect(announcements()).toEqual([]);
+
+      rerenderTransition(renderer, { message: 'Preparing environment', active: true });
+      expect(announcements()).toEqual([]);
+
+      rerenderTransition(renderer, { message: 'Preparation complete', active: false });
+      expect(announcements()).toEqual(['Preparation complete']);
+
+      rerenderTransition(renderer, { message: 'Preparation complete', active: false });
+      expect(announcements()).toEqual(['Preparation complete']);
+
+      rerenderTransition(renderer, { message: 'Session stopped', active: false });
+      expect(announcements()).toEqual(['Preparation complete', 'Session stopped']);
+      renderer.unmount();
+    }
+  );
+
+  it('keeps historical mounts and recycled identities silent', () => {
+    const historical = mountTransition('Preparation complete', false);
+    rerenderTransition(historical, { message: 'Session stopped', active: false });
+    expect(announcements()).toEqual([]);
+    historical.unmount();
+
+    const recycled = mountTransition('Preparing environment', true, 'attempt-live');
+    rerenderTransition(recycled, {
+      message: 'Preparation complete',
+      active: false,
+      resetKey: 'attempt-old',
+    });
+    rerenderTransition(recycled, {
+      message: 'Environment preparation timed out',
+      active: false,
+      resetKey: 'attempt-older',
+    });
+    expect(announcements()).toEqual([]);
+    recycled.unmount();
   });
 });

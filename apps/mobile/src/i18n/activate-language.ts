@@ -3,6 +3,7 @@ import { type i18n as I18nInstance } from 'i18next';
 import { i18n } from '@/i18n';
 import { CATALOG_LOADERS } from '@/i18n/catalogs';
 import { type SupportedLanguage } from '@/i18n/languages';
+import { isCatalogAssetId, readCatalogAssetAsync } from '@/i18n/load-catalog';
 import { prewarmIntl } from '@/lib/intl-cache';
 
 /** What the store held after the apply, not what the apply asked for. */
@@ -35,10 +36,12 @@ export async function activateLanguage(
       return 'loaded';
     }
     // The failed read is remembered for the process, so re-selecting the
-    // language never asks the backend again. Parse the catalog here and
+    // language never asks the backend again. Load the catalog here and
     // re-apply: it is the second `changeLanguage` that settles
     // `resolvedLanguage` on the recovered bundle.
-    instance.addResourceBundle(language, 'translation', CATALOG_LOADERS[language](), true, true);
+    const entry = CATALOG_LOADERS[language]();
+    const catalog = isCatalogAssetId(entry) ? await readCatalogAssetAsync(entry) : entry;
+    instance.addResourceBundle(language, 'translation', catalog, true, true);
     await instance.changeLanguage(language);
   } catch {
     return 'failed';

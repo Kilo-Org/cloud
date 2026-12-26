@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  getAgentsBottomBands,
   getAgentsListBottomInset,
   getEmptyStateFullHeight,
   getEmptyStatePresentation,
@@ -18,6 +19,109 @@ const FULL_BAND = TAB_BAR + FAB_BAND;
 // keeps it content-only, but a surface that did reserve it must be measured
 // against that larger inset (see `getEmptyStatePresentation`).
 const TAB_GAP = 16;
+
+describe('getAgentsBottomBands', () => {
+  const FAB_SIZE = 56;
+  const FAB_MARGIN = 16;
+
+  it('reserves the tab bar plus the FAB band while the keyboard is down and the FAB shows', () => {
+    expect(
+      getAgentsBottomBands({
+        tabBarHeight: TAB_BAR,
+        showFab: true,
+        fabSize: FAB_SIZE,
+        fabMargin: FAB_MARGIN,
+      })
+    ).toEqual({
+      fabBand: FAB_BAND,
+      centeredBottomInset: FULL_BAND,
+      surfaceBand: TAB_BAR,
+      listBand: FULL_BAND,
+      rowsFrameBand: FULL_BAND,
+      keyboardUp: false,
+    });
+  });
+
+  it('reserves only the tab bar when the FAB is hidden', () => {
+    expect(
+      getAgentsBottomBands({
+        tabBarHeight: TAB_BAR,
+        showFab: false,
+        fabSize: FAB_SIZE,
+        fabMargin: FAB_MARGIN,
+      })
+    ).toEqual({
+      fabBand: 0,
+      centeredBottomInset: TAB_BAR,
+      surfaceBand: TAB_BAR,
+      listBand: TAB_BAR,
+      rowsFrameBand: TAB_BAR,
+      keyboardUp: false,
+    });
+  });
+
+  it('keeps the rows frame remainder above the IME so a short IME never leaves rows behind the FAB', () => {
+    expect(
+      getAgentsBottomBands({
+        tabBarHeight: TAB_BAR,
+        showFab: true,
+        fabSize: FAB_SIZE,
+        fabMargin: FAB_MARGIN,
+        keyboardPad: 100,
+      })
+    ).toEqual({
+      fabBand: FAB_BAND,
+      centeredBottomInset: FULL_BAND,
+      surfaceBand: 100,
+      listBand: FULL_BAND,
+      rowsFrameBand: FULL_BAND - 100,
+      keyboardUp: true,
+    });
+  });
+
+  it('yields the whole frame remainder once the IME covers the total band', () => {
+    expect(
+      getAgentsBottomBands({
+        tabBarHeight: TAB_BAR,
+        showFab: true,
+        fabSize: FAB_SIZE,
+        fabMargin: FAB_MARGIN,
+        keyboardPad: 200,
+      })
+    ).toEqual({
+      fabBand: FAB_BAND,
+      centeredBottomInset: FULL_BAND,
+      surfaceBand: 200,
+      listBand: 200,
+      rowsFrameBand: 0,
+      keyboardUp: true,
+    });
+  });
+
+  it('subtracts only the clamped pad the body actually gave up in a short window', () => {
+    const bands = getAgentsBottomBands({
+      tabBarHeight: TAB_BAR,
+      showFab: true,
+      fabSize: FAB_SIZE,
+      fabMargin: FAB_MARGIN,
+      keyboardPad: 40,
+    });
+    expect(bands.rowsFrameBand).toBe(FULL_BAND - 40);
+    expect(bands.keyboardUp).toBe(true);
+  });
+
+  it('treats a zero pad as keyboard down and a positive pad as keyboard up', () => {
+    const base = {
+      tabBarHeight: TAB_BAR,
+      showFab: false,
+      fabSize: FAB_SIZE,
+      fabMargin: FAB_MARGIN,
+    };
+    expect(getAgentsBottomBands({ ...base, keyboardPad: 0 }).keyboardUp).toBe(false);
+    expect(getAgentsBottomBands({ ...base }).keyboardUp).toBe(false);
+    expect(getAgentsBottomBands({ ...base, keyboardPad: 1 }).keyboardUp).toBe(true);
+  });
+});
 
 describe('getAgentsListBottomInset', () => {
   it('reserves the whole band on the first, unmeasured frame', () => {

@@ -67,7 +67,7 @@ test('reports every service fetch without an unconditional deadline signal', asy
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 19);
+  assert.equal(expected.length, 26);
   assert.equal(exitCode, 1);
 });
 

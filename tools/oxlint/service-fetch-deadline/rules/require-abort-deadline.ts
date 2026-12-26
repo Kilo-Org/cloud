@@ -127,7 +127,7 @@ function arrayHasDeadline(
   seen: Set<Variable>
 ): boolean {
   if (expression.type === 'SpreadElement') {
-    return arrayHasDeadline(sourceCode, expression.argument, new Set(seen));
+    return false;
   }
   const target = unwrap(expression);
   if (target.type === 'ArrayExpression') {
@@ -150,7 +150,7 @@ function arrayHasDeadline(
     nextSeen.add(variable);
     return initializers.some(initializer => arrayHasDeadline(sourceCode, initializer, nextSeen));
   }
-  return signalHasDeadline(sourceCode, target, seen) === 'deadline';
+  return false;
 }
 
 function signalHasDeadline(
@@ -216,9 +216,11 @@ function signalHasDeadline(
 function combineAlternatives(statuses: readonly OptionsStatus[]): OptionsStatus {
   if (statuses.some(status => status === 'invalid')) return 'invalid';
   if (statuses.every(status => status === 'deadline')) return 'deadline';
-  if (statuses.every(status => status === 'forward' || status === 'absent')) {
-    return statuses.some(status => status === 'forward') ? 'forward' : 'absent';
+  if (statuses.every(status => status === 'forward')) return 'forward';
+  if (statuses.every(status => status === 'deadline' || status === 'forward')) {
+    return 'forward';
   }
+  if (statuses.every(status => status === 'absent')) return 'absent';
   return 'invalid';
 }
 
@@ -237,7 +239,11 @@ function analyzeObjectExpression(
         continue;
       }
       if (spread === 'forward') {
-        if (status === 'absent' || status === 'forward') status = 'forward';
+        if (status === 'deadline' || status === 'invalid') {
+          status = 'invalid';
+        } else {
+          status = 'forward';
+        }
         continue;
       }
       status = 'invalid';
@@ -345,11 +351,42 @@ function calleeIsGlobalFetch(sourceCode: SourceCode, expression: ESTree.Expressi
   }
 }
 
+function expandArraySpreadArguments(
+  expression: ESTree.Expression,
+  collected: (ESTree.Expression | null)[]
+): boolean {
+  const target = unwrap(expression);
+  if (target.type !== 'ArrayExpression') return false;
+  for (const element of target.elements) {
+    if (collected.length >= 2) return true;
+    if (element === null) {
+      collected.push(null);
+      continue;
+    }
+    if (element.type === 'SpreadElement') {
+      if (!expandArraySpreadArguments(element.argument, collected)) return false;
+      continue;
+    }
+    collected.push(element);
+  }
+  return true;
+}
+
 function callMissingDeadline(
   sourceCode: SourceCode,
-  options: ESTree.Expression | ESTree.SpreadElement | undefined
+  arguments_: readonly (ESTree.Expression | ESTree.SpreadElement)[]
 ): boolean {
-  if (options === undefined || options.type === 'SpreadElement') return true;
+  const collected: (ESTree.Expression | null)[] = [];
+  for (const argument of arguments_) {
+    if (collected.length >= 2) break;
+    if (argument.type === 'SpreadElement') {
+      if (!expandArraySpreadArguments(argument.argument, collected)) return true;
+      continue;
+    }
+    collected.push(argument);
+  }
+  const options = collected[1];
+  if (options === undefined || options === null) return true;
   const status = analyzeOptionsExpression(sourceCode, options, new Set());
   return status !== 'deadline' && status !== 'forward';
 }
@@ -376,7 +413,7 @@ export const requireAbortDeadlineRule = defineRule({
     return {
       CallExpression(node) {
         if (!calleeIsGlobalFetch(context.sourceCode, node.callee)) return;
-        if (!callMissingDeadline(context.sourceCode, node.arguments[1])) return;
+        if (!callMissingDeadline(context.sourceCode, node.arguments)) return;
         context.report({ node, messageId: 'requireAbortDeadline' });
       },
     };

@@ -1,6 +1,7 @@
 declare const githubFetch: typeof fetch | null;
 declare const binding: { fetch: typeof fetch };
 declare const input: RequestInit;
+declare const flag: boolean;
 
 export async function validFetches(url: string, init: RequestInit) {
   await fetch(url, { signal: AbortSignal.timeout(1000) });
@@ -22,6 +23,10 @@ export async function validFetches(url: string, init: RequestInit) {
   await fetch(url, init);
   await globalThis.fetch(url, init);
   await fetch(url, { ...init, redirect: 'manual' });
+  await fetch(url, { ...init, signal: timeoutSignal });
+  await fetch(url, init ?? { signal: AbortSignal.timeout(1000) });
+  await fetch(url, flag ? init : { signal: AbortSignal.timeout(1000) });
+  await fetch(...[url, { signal: AbortSignal.timeout(1000) }]);
   await globalThis.fetch(url, { ...init, redirect: 'manual' });
   const forwarded = init;
   await fetch(url, forwarded);

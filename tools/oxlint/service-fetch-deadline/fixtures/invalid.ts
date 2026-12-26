@@ -1,4 +1,7 @@
 declare const input: RequestInit;
+declare const init: RequestInit;
+declare const args: unknown[];
+declare const timeoutSignal: AbortSignal;
 declare const flag: boolean;
 declare const githubFetch: typeof fetch | null;
 declare function makeSignal(): AbortSignal;
@@ -25,4 +28,11 @@ export async function invalidFetches(url: string) {
   await (githubFetch ?? fetch)(url, { signal: input.signal }); // reported
   await (flag ? fetch : githubFetch)(url); // reported
   await fetch(url, { ...localOptions, signal: undefined }); // reported
+  await fetch(url, init ?? {}); // reported
+  await fetch(url, flag ? init : {}); // reported
+  await fetch(url, { signal: AbortSignal.timeout(1000), ...init }); // reported
+  await fetch(url, { signal: AbortSignal.any(AbortSignal.timeout(1000)) }); // reported
+  await fetch(url, { signal: AbortSignal.any(timeoutSignal) }); // reported
+  await fetch(url, { signal: AbortSignal.any(...[AbortSignal.timeout(1000)]) }); // reported
+  await fetch(...args, { signal: AbortSignal.timeout(1000) }); // reported
 }

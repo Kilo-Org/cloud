@@ -3,8 +3,8 @@
 // the dismiss hook) so each file stays under the max-lines limit.
 import { isPersonalSecurityScope } from '@kilocode/app-shared/security-agent';
 import { hashKey, useMutation, useQueryClient } from '@tanstack/react-query';
-import { toast } from 'sonner-native';
 
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import {
   isLatestMutationGeneration,
   nextMutationGeneration,
@@ -100,13 +100,13 @@ export function useStartSecurityRemediation(scope: string) {
     },
     onSuccess: async (result, vars) => {
       if (!result.queued) {
-        toast.error(
+        announcingToast.error(
           i18n.t(
             getRemediationUnavailableKey(result.reason) ?? 'securityAgent.remediation.unavailable'
           )
         );
       } else {
-        toast.success(i18n.t('securityAgent.remediation.queued'));
+        announcingToast.success(i18n.t('securityAgent.remediation.queued'));
       }
       await invalidateRemediationQueries(
         { trpc, queryClient },
@@ -143,13 +143,13 @@ export function useRetrySecurityRemediation(scope: string) {
     },
     onSuccess: async (result, vars) => {
       if (!result.queued) {
-        toast.error(
+        announcingToast.error(
           i18n.t(
             getRemediationUnavailableKey(result.reason) ?? 'securityAgent.remediation.unavailable'
           )
         );
       } else {
-        toast.success(i18n.t('securityAgent.remediation.retryQueued'));
+        announcingToast.success(i18n.t('securityAgent.remediation.retryQueued'));
       }
       await invalidateRemediationQueries(
         { trpc, queryClient },
@@ -233,7 +233,7 @@ export function useCancelSecurityRemediation(scope: string) {
     onSuccess: result => {
       // 'cancellation_requested' means the attempt was already running and
       // was only asked to stop — it may still finish and produce a PR.
-      toast.success(
+      announcingToast.success(
         result.status === 'cancellation_requested'
           ? i18n.t('securityAgent.remediation.cancellationRequested')
           : i18n.t('securityAgent.remediation.cancelled')

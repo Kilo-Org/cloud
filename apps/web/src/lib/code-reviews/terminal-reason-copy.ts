@@ -186,6 +186,91 @@ summary.
 ${REVIEW_SUMMARY_NOT_PUBLISHED_MARKER}`,
     },
   ],
+  [
+    'workspace_setup_failed',
+    {
+      label: 'Workspace setup failed',
+      message:
+        'Kilo could not prepare the workspace for this review. Re-run the review, and contact support if it keeps failing.',
+      checkTitle: 'Kilo Code Review could not set up its workspace',
+      checkSummary:
+        'Kilo could not prepare the workspace for this review. Re-run the review, and contact support if it keeps failing.',
+      summaryBody: `${REVIEW_SUMMARY_MARKER}
+## Code Review Summary
+
+**This review did not run.** Kilo could not prepare the workspace for this
+review. Re-run the review, and contact support if it keeps failing. Any inline
+comments below are from an earlier review.`,
+    },
+  ],
+  [
+    'repository_clone_failed',
+    {
+      label: 'Repository clone failed',
+      message:
+        'Kilo could not clone the repository for this review. Check that the repository is reachable, then re-run the review.',
+      checkTitle: 'Kilo Code Review could not clone the repository',
+      checkSummary:
+        'Kilo could not clone the repository for this review. Check that the repository is reachable, then re-run the review.',
+      summaryBody: `${REVIEW_SUMMARY_MARKER}
+## Code Review Summary
+
+**This review did not run.** Kilo could not clone the repository for this
+review. Check that the repository is reachable, then re-run the review. Any
+inline comments below are from an earlier review.`,
+    },
+  ],
+  [
+    'repository_auth_failed',
+    {
+      label: 'Repository access denied',
+      message:
+        'Kilo could not authenticate to the repository. Reconnect the repository integration or check its access permissions, then re-run the review.',
+      checkTitle: 'Kilo Code Review could not access the repository',
+      checkSummary:
+        'Kilo could not authenticate to the repository. Reconnect the repository integration or check its access permissions, then re-run the review.',
+      summaryBody: `${REVIEW_SUMMARY_MARKER}
+## Code Review Summary
+
+**This review did not run.** Kilo could not authenticate to the repository.
+Reconnect the repository integration or check its access permissions, then
+re-run the review. Any inline comments below are from an earlier review.`,
+    },
+  ],
+  [
+    'repository_checkout_failed',
+    {
+      label: 'Repository checkout failed',
+      message:
+        "Kilo could not check out the review's commit. Check that the branch and commit still exist, then re-run the review.",
+      checkTitle: 'Kilo Code Review could not check out the commit',
+      checkSummary:
+        "Kilo could not check out the review's commit. Check that the branch and commit still exist, then re-run the review.",
+      summaryBody: `${REVIEW_SUMMARY_MARKER}
+## Code Review Summary
+
+**This review did not run.** Kilo could not check out the review's commit.
+Check that the branch and commit still exist, then re-run the review. Any
+inline comments below are from an earlier review.`,
+    },
+  ],
+  [
+    'setup_command_failed',
+    {
+      label: 'Setup command failed',
+      message:
+        'A repository setup command failed before the review could start. Check your setup command, then re-run the review.',
+      checkTitle: 'Kilo Code Review setup command failed',
+      checkSummary:
+        'A repository setup command failed before the review could start. Check your setup command, then re-run the review.',
+      summaryBody: `${REVIEW_SUMMARY_MARKER}
+## Code Review Summary
+
+**This review did not run.** A repository setup command failed before the
+review could start. Check your setup command, then re-run the review. Any
+inline comments below are from an earlier review.`,
+    },
+  ],
 ]);
 
 /**

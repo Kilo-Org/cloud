@@ -1,6 +1,7 @@
 import type * as BouncerClient from '@kilocode/web-shared/lib/bouncer/client';
 import type * as KiloPassPriceIds from '@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server';
 import { describe, expect, it, beforeAll, beforeEach, afterEach, jest } from '@jest/globals';
+import { TRPCError } from '@trpc/server';
 
 import { cleanupDbForTest, db, Client } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -60,7 +61,7 @@ import {
 
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { recommendKiloPassTierFromAverageMonthlyUsageUsd } from '@/lib/kilo-pass/recommend-tier';
-import { clearUsageCoverageCacheForTest } from '@/lib/usage-analytics/coverage';
+import { clearUsageCoverageCacheForTest, getUsageCoverage } from '@/lib/usage-analytics/coverage';
 import { insertUsageDaily, recordUsageDays } from '@/tests/helpers/usage-daily.helper';
 import { insertUsageHourly, recordUsageHours } from '@/tests/helpers/usage-hourly.helper';
 import type { BillingHistoryEntry } from '@/lib/subscriptions/subscription-center';
@@ -180,7 +181,7 @@ type KiloPassCaller = {
     webUrl: string | null;
     program: string | null;
   }>;
-  getState: () => Promise<{
+  getState: (input?: { includeAverageMonthlyUsageLast3Months?: boolean }) => Promise<{
     subscription: {
       stripeSubscriptionId: string | null;
       paymentProvider: KiloPassPaymentProvider;
@@ -218,6 +219,7 @@ type KiloPassCaller = {
       } | null;
     } | null;
     isEligibleForFirstMonthPromo: boolean;
+    averageMonthlyUsageUsd?: number | null;
   }>;
   getAverageMonthlyUsageLast3Months: () => Promise<{
     averageMonthlyUsageUsd: number;
@@ -3071,6 +3073,215 @@ describe('kiloPassRouter', () => {
       await expect(caller.kiloPass.getAverageMonthlyUsageLast3Months()).rejects.toMatchObject({
         code: 'SERVICE_UNAVAILABLE',
       });
+    });
+  });
+
+  describe('getState usage recommendation', () => {
+    const cutoff = '2026-02-28T00:00:00Z';
+    const builtEnd = '2026-05-31T11:00:00Z';
+
+    beforeEach(async () => {
+      await cleanupDbForTest();
+      clearUsageCoverageCacheForTest();
+      freezeKiloPassClock('2026-05-31T15:30:00Z');
+    });
+
+    afterEach(() => {
+      clearUsageCoverageCacheForTest();
+    });
+
+    it('keeps the legacy response shape and skips usage reads when the option is absent', async () => {
+      const user = await insertTestUser();
+      const caller = await createCallerForUser(user.id);
+
+      const { result, queryCount } = await measureQueryCount(() => caller.kiloPass.getState());
+
+      expect(result).toEqual({
+        subscription: null,
+        isEligibleForFirstMonthPromo: true,
+      });
+      expect(result).not.toHaveProperty('averageMonthlyUsageUsd');
+      expect(queryCount).toBe(1);
+      expect(getSentryMock().captureException).not.toHaveBeenCalled();
+    });
+
+    it('returns the recommendation with state for a user without a subscription', async () => {
+      const user = await insertTestUser();
+      await recordUsageHours(cutoff, builtEnd);
+      await insertUsageHourly({
+        userNumericId: user.user_numeric_id,
+        hour: cutoff,
+        cost: 30_000_000,
+      });
+
+      const caller = await createCallerForUser(user.id);
+      const result = await caller.kiloPass.getState({
+        includeAverageMonthlyUsageLast3Months: true,
+      });
+
+      expect(result).toEqual({
+        subscription: null,
+        isEligibleForFirstMonthPromo: true,
+        averageMonthlyUsageUsd: 10,
+      });
+      expect(getSentryMock().captureException).not.toHaveBeenCalled();
+    });
+
+    it('returns the recommendation for an ended stored subscription without a provider read', async () => {
+      const stripeMock = getStripeMock();
+      const user = await insertTestUser();
+      await recordUsageHours(cutoff, builtEnd);
+      await insertUsageHourly({
+        userNumericId: user.user_numeric_id,
+        hour: cutoff,
+        cost: 30_000_000,
+      });
+      await insertSubscription({
+        kiloUserId: user.id,
+        stripeSubscriptionId: 'sub_test_usage_ended_stored',
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'canceled',
+      });
+
+      const caller = await createCallerForUser(user.id);
+      const result = await caller.kiloPass.getState({
+        includeAverageMonthlyUsageLast3Months: true,
+      });
+
+      expect(result.subscription).toEqual(
+        expect.objectContaining({ status: 'canceled', tier: KiloPassTier.Tier19 })
+      );
+      expect(result.isEligibleForFirstMonthPromo).toBe(false);
+      expect(result.averageMonthlyUsageUsd).toBe(10);
+      expect(stripeMock.subscriptions.retrieve).not.toHaveBeenCalled();
+    });
+
+    it('returns the recommendation when the provider reports an ended subscription', async () => {
+      const stripeMock = getStripeMock();
+      stripeMock.subscriptions.retrieve.mockResolvedValue({
+        id: 'sub_test_usage_provider_ended',
+        status: 'unpaid',
+        ended_at: null,
+        canceled_at: null,
+      });
+      const user = await insertTestUser();
+      await recordUsageHours(cutoff, builtEnd);
+      await insertUsageHourly({
+        userNumericId: user.user_numeric_id,
+        hour: cutoff,
+        cost: 30_000_000,
+      });
+      await insertSubscription({
+        kiloUserId: user.id,
+        stripeSubscriptionId: 'sub_test_usage_provider_ended',
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+      });
+
+      const caller = await createCallerForUser(user.id);
+      const result = await caller.kiloPass.getState({
+        includeAverageMonthlyUsageLast3Months: true,
+      });
+
+      expect(result.subscription).toEqual(expect.objectContaining({ status: 'unpaid' }));
+      expect(result.averageMonthlyUsageUsd).toBe(10);
+    });
+
+    it('skips the usage query for active subscriptions even when requested', async () => {
+      const stripeMock = getStripeMock();
+      const periodStartSeconds = Math.floor(Date.parse('2026-05-10T00:00:00.000Z') / 1000);
+      const periodEndSeconds = Math.floor(Date.parse('2026-06-10T00:00:00.000Z') / 1000);
+      stripeMock.subscriptions.retrieve.mockResolvedValue({
+        id: 'sub_test_usage_active',
+        status: 'active',
+        items: {
+          data: [
+            {
+              current_period_start: periodStartSeconds,
+              current_period_end: periodEndSeconds,
+            },
+          ],
+        },
+      });
+      const user = await insertTestUser();
+      await insertSubscription({
+        kiloUserId: user.id,
+        stripeSubscriptionId: 'sub_test_usage_active',
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+      });
+
+      const caller = await createCallerForUser(user.id);
+      const { result: withFlag, queryCount: withFlagQueryCount } = await measureQueryCount(() =>
+        caller.kiloPass.getState({ includeAverageMonthlyUsageLast3Months: true })
+      );
+      const { result: withoutFlag, queryCount: withoutFlagQueryCount } = await measureQueryCount(
+        () => caller.kiloPass.getState()
+      );
+
+      expect(withFlag).toEqual(withoutFlag);
+      expect(withFlag).not.toHaveProperty('averageMonthlyUsageUsd');
+      expect(withFlag.subscription).toEqual(expect.objectContaining({ status: 'active' }));
+      expect(withFlagQueryCount).toBe(withoutFlagQueryCount);
+      expect(getSentryMock().captureException).not.toHaveBeenCalled();
+    });
+
+    it('degrades to null without reporting when usage coverage is unavailable', async () => {
+      const user = await insertTestUser();
+      const caller = await createCallerForUser(user.id);
+
+      const result = await caller.kiloPass.getState({
+        includeAverageMonthlyUsageLast3Months: true,
+      });
+
+      expect(result).toEqual({
+        subscription: null,
+        isEligibleForFirstMonthPromo: true,
+        averageMonthlyUsageUsd: null,
+      });
+      expect(getSentryMock().captureException).not.toHaveBeenCalled();
+    });
+
+    it('reports unexpected usage failures and still returns subscription state', async () => {
+      const user = await insertTestUser();
+      await recordUsageHours(cutoff, builtEnd);
+      await getUsageCoverage();
+      const caller = await createCallerForUser(user.id);
+      const failure = new Error('profile usage failed');
+      const clientQuery = Client.prototype.query;
+      const querySpy = jest.spyOn(Client.prototype, 'query').mockImplementation(function (
+        this: unknown,
+        ...args: unknown[]
+      ) {
+        const first = args[0];
+        const text =
+          typeof first === 'string'
+            ? first
+            : typeof first === 'object' && first !== null && 'text' in first
+              ? String(first.text ?? '')
+              : '';
+        if (text.includes('usage_daily_days') || text.includes('usage_hourly')) {
+          return Promise.reject(failure);
+        }
+        return Reflect.apply(clientQuery, this, args);
+      });
+      try {
+        const result = await caller.kiloPass.getState({
+          includeAverageMonthlyUsageLast3Months: true,
+        });
+
+        expect(result).toEqual({
+          subscription: null,
+          isEligibleForFirstMonthPromo: true,
+          averageMonthlyUsageUsd: null,
+        });
+        expect(getSentryMock().captureException).toHaveBeenCalledWith(expect.any(TRPCError));
+      } finally {
+        querySpy.mockRestore();
+      }
     });
   });
 

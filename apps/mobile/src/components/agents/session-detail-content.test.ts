@@ -7,7 +7,6 @@ import {
   isValidElement,
   type ReactElement,
   type ReactNode,
-  useEffect,
 } from 'react';
 import { createStore, Provider } from 'jotai';
 import { QueryClientProvider } from '@tanstack/react-query';
@@ -81,6 +80,7 @@ import { SESSION_SLOW_LOAD_MS } from '@/components/agents/session-slow-load';
 import { SessionMessageList } from '@/components/agents/session-message-list';
 import type * as SessionTranscript from '@/components/agents/session-transcript';
 import { type SessionTranscriptItem } from '@/components/agents/session-transcript';
+import type * as SessionListOpenSettle from '@/components/agents/use-session-list-open-settle';
 import type * as UseEffectiveAgentProfileModule from '@/components/agents/use-effective-agent-profile';
 import type * as UseEffectiveProfileCustomModesModule from '@/components/agents/use-effective-profile-custom-modes';
 import { createAndNavigateAgentSession } from '@/components/agents/create-and-navigate-agent-session';
@@ -113,10 +113,31 @@ import {
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 
 const managerSlot = vi.hoisted(() => ({ current: null as SessionManager | null }));
-// The open gate's verdict the list mock publishes. `true` is the settled open
-// these cases describe; a test that needs the still-measuring window sets it to
-// `false`, and `null` models a list that never reports.
-const openSettledReport = vi.hoisted(() => ({ value: true as boolean | null }));
+// The open-settle state the screen would derive from its list's measurements.
+// `true` is the settled open these cases describe; a test that needs the
+// still-measuring window sets it to `false`, and `null` models a list that
+// never settles by measurement (the state stays settled).
+const openSettledReport = vi.hoisted(() => {
+  let value: boolean | null = true;
+  const listeners = new Set<() => void>();
+  return {
+    get value() {
+      return value;
+    },
+    set value(next: boolean | null) {
+      value = next;
+      for (const listener of listeners) {
+        listener();
+      }
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+});
 // The props the host hands the transcript list, so the bottom inset it reserves
 // for the composer's growth is readable even though the stub renders nothing.
 const listPropsSlot = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
@@ -460,20 +481,31 @@ vi.mock('@/components/agents/tool-cards', () => ({
   TodoToolCard: 'TodoToolCard',
 }));
 vi.mock('@/components/agents/suggest-tool-card', () => ({ SuggestToolCard: 'SuggestToolCard' }));
+vi.mock('@/components/agents/use-session-list-open-settle', async importOriginal => {
+  const { useSyncExternalStore } = await import('react');
+  const actual = await importOriginal<typeof SessionListOpenSettle>();
+  return {
+    ...actual,
+    // The screen under test only reads the verdict; the real timing lives in
+    // the hook and is exercised by the list's own mounted tests. Here the
+    // verdict follows the test-controlled report so the chrome assertions stay
+    // deterministic without waiting on the quiet window.
+    useSessionListOpenSettleState: ({ visible = true }: { visible?: boolean }) => {
+      const report = useSyncExternalStore(
+        listener => openSettledReport.subscribe(listener),
+        () => openSettledReport.value
+      );
+      return {
+        openSettled: !visible || report === null ? true : report,
+        reportContentSizeChange: () => undefined,
+        reportListLayout: () => undefined,
+      };
+    },
+  };
+});
 vi.mock('@/components/agents/session-message-list', () => ({
   SessionMessageList: function MessageList<T>(props: ComponentProps<typeof SessionMessageList<T>>) {
-    // The real list publishes its open gate's verdict to the host. These cases
-    // describe an open that has settled, so the mock reports it; a test that
-    // needs the still-measuring window sets `openSettledReport.value = false`.
-    const { onOpenSettledChange, sessionId } = props;
     listPropsSlot.current = props as unknown as Record<string, unknown>;
-    useEffect(() => {
-      const report = openSettledReport.value;
-      if (report === null) {
-        return;
-      }
-      onOpenSettledChange?.(sessionId, report);
-    }, [onOpenSettledChange, sessionId]);
     return createElement(
       'MessageList',
       null,
@@ -3148,12 +3180,8 @@ describe('session detail slow load', () => {
       0
     );
 
-    const list = view.renderer.root.findByType(SessionMessageList);
     act(() => {
-      (list.props as ComponentProps<typeof SessionMessageList>).onOpenSettledChange?.(
-        ROOT_ID,
-        true
-      );
+      openSettledReport.value = true;
     });
     expect(view.renderer.root.findAllByType(SessionComposerSkeleton)).toHaveLength(0);
     expect(view.renderer.root.findAll(node => Object.is(node.type, 'ChatComposer'))).toHaveLength(
@@ -6333,12 +6361,8 @@ describe('session detail read-only composer', () => {
     ).toHaveLength(1);
 
     // The rows settle, and the footer is the same slot with the live control.
-    const list = view.renderer.root.findByType(SessionMessageList);
     act(() => {
-      (list.props as ComponentProps<typeof SessionMessageList>).onOpenSettledChange?.(
-        ROOT_ID,
-        true
-      );
+      openSettledReport.value = true;
     });
     expect(view.renderer.root.findAllByType(SessionReadOnlyFooterPlaceholder)).toHaveLength(0);
     expect(renderedTextOutsideSheet(view.renderer.root)).toContain(

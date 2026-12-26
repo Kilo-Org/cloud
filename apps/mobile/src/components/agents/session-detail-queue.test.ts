@@ -16,6 +16,7 @@ import type * as ReactI18next from 'react-i18next';
 
 import { type SessionTranscriptItem } from '@/components/agents/session-transcript';
 import type * as SessionListHelpers from '@/components/agents/session-list-helpers';
+import type * as SessionListOpenSettle from '@/components/agents/use-session-list-open-settle';
 import type * as SessionDetailContentHelpers from './session-detail-content-helpers';
 import { SessionMessageList } from '@/components/agents/session-message-list';
 import { MessageDetailsSheet } from '@/components/agents/message-details-sheet';
@@ -525,6 +526,19 @@ vi.mock('@/components/agents/message-bubble', () => ({
 vi.mock('@/components/agents/session-message-list', () => ({
   SessionMessageList: 'SessionMessageList',
 }));
+// The mocked list never reports measurements, so the host-owned open-settle
+// state stays in its initial settled shape for these queue assertions.
+vi.mock('@/components/agents/use-session-list-open-settle', async importOriginal => {
+  const actual = await importOriginal<typeof SessionListOpenSettle>();
+  return {
+    ...actual,
+    useSessionListOpenSettleState: () => ({
+      openSettled: true,
+      reportContentSizeChange: () => undefined,
+      reportListLayout: () => undefined,
+    }),
+  };
+});
 vi.mock('@/components/agents/model-selector', () => ({
   ModelPickerSelectionScopeProvider: 'ModelPickerSelectionScopeProvider',
 }));

@@ -165,6 +165,10 @@ import { getLanguageSnapshot } from '@/i18n';
 import { SessionMessageList } from '@/components/agents/session-message-list';
 import { composerInsetForSession } from '@/components/agents/session-message-list-anchor';
 import {
+  resolveSessionMessageListOpenMode,
+  useSessionListOpenSettleState,
+} from '@/components/agents/use-session-list-open-settle';
+import {
   clearCondenseTranscriptCache,
   collectTranscriptItemKeysByPart,
   condenseTranscriptToolRuns,
@@ -572,28 +576,6 @@ export function SessionDetailContent({
   const handleAnchorChange = useCallback((messageId: string) => {
     setAnchor(messageId);
   }, []);
-  // The transcript's open gate holds its rows back until their position is
-  // final and paints the skeleton in the meantime. That verdict decides the
-  // chrome around the transcript too: a finished footer, composer, or header
-  // pill beside a loading body is the screen showing two states at once. Keyed
-  // by session, so a verdict from the previous one cannot leak into this one,
-  // and absent a verdict for this session the chrome stays settled: a host
-  // whose list never reports keeps the behavior it had before this hand-off.
-  const [openSettledReport, setOpenSettledReport] = useState<{
-    sessionId: string;
-    settled: boolean;
-  } | null>(null);
-  const handleOpenSettledChange = useCallback((reportedSessionId: string, settled: boolean) => {
-    setOpenSettledReport(previous =>
-      previous?.sessionId === reportedSessionId && previous.settled === settled
-        ? previous
-        : { sessionId: reportedSessionId, settled }
-    );
-  }, []);
-  const transcriptOpenSettled =
-    openSettledReport === null ||
-    openSettledReport.sessionId !== sessionId ||
-    openSettledReport.settled;
   // The route's `at` is the position this screen resumes at. A resume link
   // dedupes onto an already-mounted route and updates its params instead of
   // remounting, so the position is adopted when the live param changes — unless
@@ -1508,6 +1490,24 @@ export function SessionDetailContent({
       void manager.loadOlderMessages();
     }
   }, [transcriptView, isLoadingOlderMessages, manager]);
+
+  // The transcript's open gate holds its rows back until their position is
+  // final and paints the skeleton in the meantime. The same verdict decides the
+  // chrome around the transcript: a finished footer, composer, or header pill
+  // beside a loading body is the screen showing two states at once. Owning the
+  // state here lets the gate and that chrome switch in the same commit instead
+  // of one update behind. It resets per session and whenever the list becomes
+  // visible, and stays settled while no list is rendered.
+  const transcriptOpenMode = useMemo(
+    () => resolveSessionMessageListOpenMode(resumeAnchor, transcript, hasOlderMessages),
+    [resumeAnchor, transcript, hasOlderMessages]
+  );
+  const transcriptOpenSettle = useSessionListOpenSettleState({
+    sessionId,
+    followTailAtMount: transcriptOpenMode.followTailAtMount,
+    visible: transcriptView === 'list',
+  });
+  const transcriptOpenSettled = transcriptOpenSettle.openSettled;
 
   // Render-phase state adjustment: hold queued ids across queue → dequeue
   // transitions while streaming so the badge row never unmounts and bubble
@@ -3722,7 +3722,7 @@ export function SessionDetailContent({
           manager.trimRetainedHistory();
         }}
         onAnchorChange={handleAnchorChange}
-        onOpenSettledChange={handleOpenSettledChange}
+        openSettle={transcriptOpenSettle}
         renderItem={renderItem}
         resumeAt={resumeAnchor}
         followTailNonce={followTailNonce}

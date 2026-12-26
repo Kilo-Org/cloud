@@ -427,7 +427,7 @@ async function authenticate(
       attempt.userId = kiloUserId;
     };
     const { ticket } = await verifyAuthentication(challengeId, response, onOwner);
-    return NextResponse.json({ ticket });
+    return NextResponse.json({ ticket }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     if (error instanceof PasskeyVerificationError) {
       // A refusal stored under the credential's owner hashes the owner's

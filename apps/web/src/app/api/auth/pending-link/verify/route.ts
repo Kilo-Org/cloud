@@ -243,9 +243,12 @@ async function verifyPendingLinkCode(
     row.callback_path && isValidCallbackPath(row.callback_path)
       ? `/users/after-sign-in?callbackPath=${encodeURIComponent(row.callback_path)}`
       : '/users/after-sign-in';
-  return NextResponse.json<PendingLinkVerifyResponse>({
-    token: magicLink.plaintext_token,
-    callbackUrl,
-    provider: completed.provider,
-  });
+  return NextResponse.json<PendingLinkVerifyResponse>(
+    {
+      token: magicLink.plaintext_token,
+      callbackUrl,
+      provider: completed.provider,
+    },
+    { headers: { 'Cache-Control': 'no-store' } }
+  );
 }

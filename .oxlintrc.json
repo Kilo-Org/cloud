@@ -51,6 +51,10 @@
     {
       "name": "web-trpc-error-envelope",
       "specifier": "./tools/oxlint/web-trpc-error-envelope/index.ts"
+    },
+    {
+      "name": "api-cache-control",
+      "specifier": "./tools/oxlint/api-cache-control/index.ts"
     }
   ],
   "options": {
@@ -522,6 +526,23 @@
       ],
       "rules": {
         "trpc-error-envelope/require-shape-aware-reader": "error"
+      }
+    },
+    {
+      // Credential-returning JSON API responses must carry Cache-Control: no-store
+      // so browsers and intermediaries never cache issued secrets. Tests and
+      // fixtures exercise invalid payload shapes and stay outside this rule.
+      "files": ["apps/web/src/app/api/**/route.ts", "apps/ai-gateway/src/app/api/**/route.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/__tests__/**/*.ts",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "api-cache-control/require-no-store-on-credentials": "error"
       }
     },
     {

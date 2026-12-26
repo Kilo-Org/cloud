@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "api-cache-control", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "api-cache-control/require-no-store-on-credentials": "error"
+  }
+}

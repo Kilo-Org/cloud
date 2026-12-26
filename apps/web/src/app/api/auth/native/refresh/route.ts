@@ -75,6 +75,6 @@ async function refresh(request: Request): Promise<Response> {
       refreshToken: result.refreshToken,
       expiresIn: result.expiresIn,
     },
-    { status: 200 }
+    { status: 200, headers: { 'Cache-Control': 'no-store' } }
   );
 }

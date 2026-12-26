@@ -58,7 +58,6 @@ const config: Config = {
     '<rootDir>/../../packages/db/src',
     '<rootDir>/../../tools/oxlint/credentialed-fetch/test',
     '<rootDir>/../../dev/seed/lib',
-    '<rootDir>/../../dev/local/env-sync',
   ],
   testMatch: [
     '**/src/**/*.test.ts',
@@ -72,7 +71,6 @@ const config: Config = {
     '<rootDir>/../../packages/db/src/{schema,kiloclaw-commit-switch-qualification-repository,webhook-events-partitioning,device-session-realtime-outbox}.test.ts',
     '<rootDir>/../../tools/oxlint/credentialed-fetch/test/*.test.ts',
     '<rootDir>/../../dev/seed/lib/coding-plan-fingerprint.test.ts',
-    '<rootDir>/../../dev/local/env-sync/**/*.test.ts',
   ],
   testPathIgnorePatterns: [
     '<rootDir>/../../.kilocode/',

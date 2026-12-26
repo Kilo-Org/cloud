@@ -210,3 +210,43 @@ assignedApp.post('/assigned-app', async c => {
   const body = await c.req.json(); // reported
   return c.json(body);
 });
+
+const [...restLimits] = [bodyLimit({ maxSize: 1024 })];
+app.post('/destructured-rest-limit', restLimits, async c => {
+  const body = await c.req.json(); // reported
+  return c.json(body);
+});
+
+let conditionallyReassignedHandler = async (c: {
+  req: { json: () => Promise<unknown> };
+  json: (body: unknown) => unknown;
+}) => {
+  const body = await c.req.json(); // reported
+  return c.json(body);
+};
+if (flag) {
+  conditionallyReassignedHandler = async c => c.json({ ok: true });
+}
+app.post('/conditionally-reassigned-handler', conditionallyReassignedHandler);
+
+let functionReassignedHandler = async (c: {
+  req: { json: () => Promise<unknown> };
+  json: (body: unknown) => unknown;
+}) => {
+  const body = await c.req.json(); // reported
+  return c.json(body);
+};
+function replaceHandler() {
+  functionReassignedHandler = async c => c.json({ ok: true });
+}
+void replaceHandler;
+app.post('/function-reassigned-handler', functionReassignedHandler);
+
+let conditionallyUnsafeHandler = async c => c.json({ ok: true });
+if (flag) {
+  conditionallyUnsafeHandler = async c => {
+    const body = await c.req.json(); // reported
+    return c.json(body);
+  };
+}
+app.post('/conditionally-unsafe-handler', conditionallyUnsafeHandler);

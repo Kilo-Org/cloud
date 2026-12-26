@@ -13,6 +13,7 @@ const namespaceLimit = honoBodyLimit.bodyLimit({ maxSize: 2048 });
 const chainedAlias = localLimit;
 const middlewareList = [localLimit, async (_c: unknown, next: () => Promise<void>) => next()];
 const [destructuredLimit] = [bodyLimit({ maxSize: 2048 })];
+const [defaultedLimit = bodyLimit({ maxSize: 2048 })] = [];
 const jsonSchema = { parse: (value: unknown) => value };
 const unrelatedLimit = (options: { maxSize: number }) => {
   void options;
@@ -65,6 +66,11 @@ app.post('/spread-inline', ...[bodyLimit({ maxSize: 1024 })], async c => {
 });
 
 app.post('/destructured-limit', destructuredLimit, async c => {
+  const body = await c.req.json();
+  return c.json(body);
+});
+
+app.post('/destructured-default-limit', defaultedLimit, async c => {
   const body = await c.req.json();
   return c.json(body);
 });
@@ -162,6 +168,16 @@ const notHonoApp = {
 let reassignedApp = new Hono();
 reassignedApp = notHonoApp as unknown as typeof reassignedApp;
 reassignedApp.post('/reassigned-app', async c => {
+  await c.req.json();
+  return c.json({ ok: true });
+});
+
+declare const flag: boolean;
+let conditionallyHonoApp = notHonoApp as unknown as typeof reassignedApp;
+if (flag) {
+  conditionallyHonoApp = new Hono();
+}
+conditionallyHonoApp.post('/conditionally-reassigned-app', async c => {
   await c.req.json();
   return c.json({ ok: true });
 });

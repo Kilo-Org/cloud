@@ -181,8 +181,6 @@ function patternBindingName(pattern: ESTree.Pattern): string | null {
       return pattern.name;
     case 'AssignmentPattern':
       return patternBindingName(pattern.left);
-    case 'RestElement':
-      return patternBindingName(pattern.argument);
     default:
       return null;
   }
@@ -198,10 +196,15 @@ function patternElementInitializer(
     element => element !== null && patternBindingName(element) === variableName
   );
   if (index === -1) return null;
+  const patternElement = pattern.elements[index];
+  if (patternElement === undefined || patternElement === null) return null;
   const target = unwrap(initializer);
   if (target.type !== 'ArrayExpression') return null;
   const element = target.elements[index];
-  if (element === undefined || element === null || element.type === 'SpreadElement') return null;
+  if (element === undefined || element === null) {
+    return patternElement.type === 'AssignmentPattern' ? patternElement.right : null;
+  }
+  if (element.type === 'SpreadElement') return null;
   return element;
 }
 
@@ -233,14 +236,59 @@ function assignedExpressionForWrite(reference: VariableReference): ESTree.Expres
   return parent.right;
 }
 
-function writesBeforeUse(variable: Variable, usageStart: number): VariableReference[] {
-  const writes: VariableReference[] = [];
-  for (const reference of variable.references) {
-    if (!reference.isWrite() || reference.init) continue;
-    if (nodeStart(reference.identifier as ESTree.Node) >= usageStart) continue;
-    writes.push(reference);
+function parentNode(node: ESTree.Node): ESTree.Node | null {
+  return node.parent ?? null;
+}
+
+function isStatementContainer(node: ESTree.Node): boolean {
+  const type = node.type as string;
+  return type === 'Program' || type === 'BlockStatement' || type === 'StaticBlock';
+}
+
+type StatementLocation = {
+  readonly container: ESTree.Node;
+  readonly statement: ESTree.Node;
+};
+
+function containingStatement(node: ESTree.Node): StatementLocation | null {
+  let current = node;
+  for (;;) {
+    const parent = parentNode(current);
+    if (parent === null) return null;
+    if (isStatementContainer(parent)) {
+      return { container: parent, statement: current };
+    }
+    current = parent;
   }
-  return writes;
+}
+
+function writeDominatesUse(reference: VariableReference, useNode: ESTree.Node): boolean {
+  const identifier = reference.identifier as ESTree.Node;
+  const assignment = parentNode(identifier);
+  if (
+    assignment?.type !== 'AssignmentExpression' ||
+    assignment.operator !== '=' ||
+    assignment.left !== identifier
+  ) {
+    return false;
+  }
+  let current: ESTree.Node = assignment;
+  for (;;) {
+    const parent = parentNode(current);
+    if (parent === null) return false;
+    if (parent.type === 'ExpressionStatement') {
+      if (parent.expression !== current) return false;
+      current = parent;
+      continue;
+    }
+    if (!isStatementContainer(parent)) return false;
+    const useLocation = containingStatement(useNode);
+    if (useLocation === null || useLocation.container !== parent) return false;
+    const body = (parent as unknown as { readonly body?: readonly ESTree.Node[] }).body ?? [];
+    const writeIndex = body.indexOf(current);
+    const useIndex = body.indexOf(useLocation.statement);
+    return writeIndex !== -1 && useIndex !== -1 && writeIndex < useIndex;
+  }
 }
 
 function stableVariableInitializer(variable: Variable): ESTree.Expression | null {
@@ -257,18 +305,63 @@ function stableVariableInitializer(variable: Variable): ESTree.Expression | null
   return declaratorInitializerExpression(declarator, variable.name);
 }
 
-function variableValueAtUse(variable: Variable, usageStart: number): ESTree.Expression | null {
+type VariableValue = ESTree.Expression | ESTree.FunctionDeclaration;
+
+function baseVariableValues(variable: Variable): VariableValue[] | null {
   if (variable.defs.length !== 1) return null;
   const [definition] = variable.defs;
-  if (definition?.type !== 'Variable' || definition.node.type !== 'VariableDeclarator') return null;
+  if (definition === undefined) return null;
+  if (definition.type === 'FunctionName') {
+    const node = definition.node;
+    return isNode(node) && isFunctionNode(node) ? [node] : null;
+  }
+  if (definition.type !== 'Variable' || definition.node.type !== 'VariableDeclarator') return null;
   const declarator = definition.node;
   if (declarator.parent.type !== 'VariableDeclaration') return null;
+  if (declarator.init === null) return [];
   const initializer = declaratorInitializerExpression(declarator, variable.name);
-  const writes = writesBeforeUse(variable, usageStart);
-  if (writes.length === 0) return initializer;
-  if (writes.length > 1) return null;
-  const write = writes[0];
-  return write === undefined ? null : assignedExpressionForWrite(write);
+  return initializer === null ? [] : [initializer];
+}
+
+type ConditionalWrite = { readonly expression: ESTree.Expression; readonly start: number };
+
+function variableValuesAtUse(variable: Variable, usageNode: ESTree.Node): VariableValue[] | null {
+  const baseValues = baseVariableValues(variable);
+  if (baseValues === null) return null;
+  const usageStart = nodeStart(usageNode);
+  let lastDominating: VariableReference | null = null;
+  let lastDominatingStart = -1;
+  const conditionalWrites: ConditionalWrite[] = [];
+  for (const reference of variable.references) {
+    if (!reference.isWrite() || reference.init) continue;
+    const identifier = reference.identifier as ESTree.Node;
+    const start = nodeStart(identifier);
+    if (start >= usageStart) continue;
+    const expression = assignedExpressionForWrite(reference);
+    if (expression === null) return null;
+    if (writeDominatesUse(reference, usageNode)) {
+      if (start >= lastDominatingStart) {
+        lastDominating = reference;
+        lastDominatingStart = start;
+      }
+    } else {
+      conditionalWrites.push({ expression, start });
+    }
+  }
+  let values: VariableValue[];
+  let threshold = -1;
+  if (lastDominating !== null) {
+    const expression = assignedExpressionForWrite(lastDominating);
+    if (expression === null) return null;
+    values = [expression];
+    threshold = lastDominatingStart;
+  } else {
+    values = [...baseValues];
+  }
+  for (const write of conditionalWrites) {
+    if (write.start > threshold) values.push(write.expression);
+  }
+  return values;
 }
 
 function arrayElementsProvideBodyLimit(
@@ -350,37 +443,32 @@ function argumentProvidesBodyLimit(
   return expressionProvidesBodyLimit(sourceCode, argument, seen);
 }
 
-function functionForRouteArgument(
+function functionsForRouteArgument(
   sourceCode: SourceCode,
   argument: ESTree.Expression | ESTree.SpreadElement,
   seen: Set<Variable>
-): FunctionNode | null {
-  if (argument.type === 'SpreadElement') return null;
+): FunctionNode[] {
+  if (argument.type === 'SpreadElement') return [];
   const target = unwrap(argument);
-  if (isFunctionNode(target)) return target;
-  if (target.type !== 'Identifier') return null;
+  if (isFunctionNode(target)) return [target];
+  if (target.type !== 'Identifier') return [];
   const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
-  if (variable === null || seen.has(variable)) return null;
+  if (variable === null || seen.has(variable)) return [];
   const nextSeen = new Set(seen);
   nextSeen.add(variable);
-  if (variable.defs.length === 1) {
-    const [definition] = variable.defs;
-    if (
-      definition?.type === 'FunctionName' &&
-      isNode(definition.node) &&
-      isFunctionNode(definition.node)
-    ) {
-      const writes = writesBeforeUse(variable, nodeStart(target));
-      if (writes.length === 0) return definition.node;
-      if (writes.length > 1) return null;
-      const write = writes[0];
-      const assigned = write === undefined ? null : assignedExpressionForWrite(write);
-      return assigned === null ? null : functionForRouteArgument(sourceCode, assigned, nextSeen);
+  const values = variableValuesAtUse(variable, target);
+  if (values === null) return [];
+  const handlers: FunctionNode[] = [];
+  for (const value of values) {
+    if (isFunctionNode(value)) {
+      handlers.push(value);
+      continue;
+    }
+    for (const handler of functionsForRouteArgument(sourceCode, value, nextSeen)) {
+      handlers.push(handler);
     }
   }
-  const initializer = variableValueAtUse(variable, nodeStart(target));
-  if (initializer === null) return null;
-  return functionForRouteArgument(sourceCode, initializer, nextSeen);
+  return handlers;
 }
 
 function contextParameter(fn: FunctionNode): ESTree.Identifier | null {
@@ -498,24 +586,31 @@ function isJsonBodyValidatorCall(sourceCode: SourceCode, call: ESTree.CallExpres
   return false;
 }
 
-function jsonValidatorCallForArgument(
+function jsonValidatorCallsForArgument(
   sourceCode: SourceCode,
   argument: ESTree.Expression | ESTree.SpreadElement,
   seen: Set<Variable>
-): ESTree.CallExpression | null {
-  if (argument.type === 'SpreadElement') return null;
+): ESTree.CallExpression[] {
+  if (argument.type === 'SpreadElement') return [];
   const target = unwrap(argument);
   if (target.type === 'CallExpression') {
-    return isJsonBodyValidatorCall(sourceCode, target) ? target : null;
+    return isJsonBodyValidatorCall(sourceCode, target) ? [target] : [];
   }
-  if (target.type !== 'Identifier') return null;
+  if (target.type !== 'Identifier') return [];
   const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
-  if (variable === null || seen.has(variable)) return null;
+  if (variable === null || seen.has(variable)) return [];
   const nextSeen = new Set(seen);
   nextSeen.add(variable);
-  const initializer = variableValueAtUse(variable, nodeStart(target));
-  if (initializer === null) return null;
-  return jsonValidatorCallForArgument(sourceCode, initializer, nextSeen);
+  const values = variableValuesAtUse(variable, target);
+  if (values === null) return [];
+  const calls: ESTree.CallExpression[] = [];
+  for (const value of values) {
+    if (isFunctionNode(value)) continue;
+    for (const call of jsonValidatorCallsForArgument(sourceCode, value, nextSeen)) {
+      calls.push(call);
+    }
+  }
+  return calls;
 }
 
 function isHonoExpression(
@@ -532,8 +627,13 @@ function isHonoExpression(
     if (variable === null || seen.has(variable)) return false;
     const nextSeen = new Set(seen);
     nextSeen.add(variable);
-    const initializer = variableValueAtUse(variable, nodeStart(target));
-    return initializer === null ? false : isHonoExpression(sourceCode, initializer, nextSeen);
+    const values = variableValuesAtUse(variable, target);
+    if (values === null || values.length === 0) return false;
+    for (const value of values) {
+      if (isFunctionNode(value)) return false;
+      if (!isHonoExpression(sourceCode, value, nextSeen)) return false;
+    }
+    return true;
   }
   if (target.type === 'CallExpression') {
     const callee = unwrap(target.callee);
@@ -599,30 +699,32 @@ export const requireBodyLimitRule = defineRule({
             continue;
           }
           if (bodyLimitRegistered) continue;
-          const validatorCall = jsonValidatorCallForArgument(
+          const validatorCalls = jsonValidatorCallsForArgument(
             context.sourceCode,
             argument,
             new Set()
           );
-          if (validatorCall !== null) {
-            if (!reported.has(validatorCall)) {
+          if (validatorCalls.length > 0) {
+            for (const validatorCall of validatorCalls) {
+              if (reported.has(validatorCall)) continue;
               reported.add(validatorCall);
               matches.push(validatorCall);
             }
             continue;
           }
-          const handler = functionForRouteArgument(context.sourceCode, argument, new Set());
-          if (handler === null) continue;
-          const parameter = contextParameter(handler);
-          if (parameter === null) continue;
-          collectMissingJsonReads(
-            context.sourceCode,
-            handler.body,
-            handler,
-            parameter,
-            reported,
-            matches
-          );
+          const handlers = functionsForRouteArgument(context.sourceCode, argument, new Set());
+          for (const handler of handlers) {
+            const parameter = contextParameter(handler);
+            if (parameter === null) continue;
+            collectMissingJsonReads(
+              context.sourceCode,
+              handler.body,
+              handler,
+              parameter,
+              reported,
+              matches
+            );
+          }
         }
         for (const match of matches) {
           context.report({ node: match, messageId: 'requireBodyLimit' });

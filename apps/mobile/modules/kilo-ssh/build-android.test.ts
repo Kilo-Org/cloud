@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -24,7 +25,7 @@ afterEach(() => {
   }
 });
 
-type RunResult = { log: string };
+type RunResult = { log: string; root: string; stalePath: string };
 
 function runBuild({ cargoNdkInstalled }: { cargoNdkInstalled: boolean }): RunResult {
   const root = mkdtempSync(join(tmpdir(), 'build-android-'));
@@ -35,18 +36,8 @@ function runBuild({ cargoNdkInstalled }: { cargoNdkInstalled: boolean }): RunRes
   const rustDir = join(root, 'module', 'rust');
   const ndkDir = join(root, 'ndk');
   const jniDir = join(root, 'module', 'android', 'src', 'main', 'jniLibs');
-  const kotlinPackageDir = join(
-    root,
-    'module',
-    'android',
-    'src',
-    'main',
-    'java',
-    'ai',
-    'kilo',
-    'reactnativessh',
-    'uniffi'
-  );
+  const kotlinOutDir = join(root, 'module', 'android', 'src', 'generated', 'java');
+  const stalePath = join(kotlinOutDir, 'Stale.kt');
   const logPath = join(root, 'commands.log');
   for (const directory of [
     binDir,
@@ -55,10 +46,11 @@ function runBuild({ cargoNdkInstalled }: { cargoNdkInstalled: boolean }): RunRes
     join(rustDir, 'uniffi-bindgen'),
     ndkDir,
     jniDir,
-    kotlinPackageDir,
+    kotlinOutDir,
   ]) {
     mkdirSync(directory, { recursive: true });
   }
+  writeFileSync(stalePath, 'stale generated binding');
   copyFileSync(
     join(moduleDir, 'scripts', 'build-android.sh'),
     join(scriptsDir, 'build-android.sh')
@@ -74,7 +66,7 @@ function runBuild({ cargoNdkInstalled }: { cargoNdkInstalled: boolean }): RunRes
   writeFileSync(join(binDir, 'rustup'), record('rustup'));
   writeFileSync(
     join(binDir, 'cargo'),
-    `#!/usr/bin/env bash\nprintf '%s %s\\n' 'cargo' "$*" >> "${logPath}"\nmkdir -p "${jniDir}" "${kotlinPackageDir}"\nexit 0\n`
+    `#!/usr/bin/env bash\nprintf '%s %s\\n' 'cargo' "$*" >> "${logPath}"\nmkdir -p "${jniDir}" "${kotlinOutDir}"\nexit 0\n`
   );
   chmodSync(join(binDir, 'rustup'), 0o755);
   chmodSync(join(binDir, 'cargo'), 0o755);
@@ -92,8 +84,16 @@ function runBuild({ cargoNdkInstalled }: { cargoNdkInstalled: boolean }): RunRes
     },
     stdio: 'pipe',
   });
-  return { log: readFileSync(logPath, 'utf8') };
+  return { log: readFileSync(logPath, 'utf8'), root, stalePath };
 }
+
+it('writes Kotlin bindings to the dedicated generated directory and clears stale output', () => {
+  const { log, root, stalePath } = runBuild({ cargoNdkInstalled: true });
+  const outDir = join(root, 'module', 'android', 'src', 'generated', 'java');
+  expect(log).toContain(`--out-dir ${outDir}`);
+  expect(log).not.toContain(join(root, 'module', 'android', 'src', 'main', 'java'));
+  expect(existsSync(stalePath)).toBe(false);
+});
 
 it('pins cargo-ndk to an exact version when installing it', () => {
   const { log } = runBuild({ cargoNdkInstalled: false });

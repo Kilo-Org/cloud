@@ -1,7 +1,7 @@
 # Built by scripts/build-android.sh and scripts/build-ios.sh, never committed.
 /rust/target/
 /android/src/main/jniLibs/
-/android/src/main/java/ai/kilo/reactnativessh/uniffi/
+/android/src/generated/java/
 /ios/Generated/
 /ios/Frameworks/
 

@@ -49,6 +49,7 @@ import { deviceTimeZone } from '@/lib/intl-cache';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { scheduleCacheMaintenance } from '@/lib/query/schedule-cache-maintenance';
 import { useTRPC } from '@/lib/trpc';
+import { readTrpcErrorField } from '@/lib/trpc-error';
 
 // ── Types ────────────────────────────────────────────────────────────
 
@@ -421,7 +422,7 @@ export function useAgentSessions(options?: UseAgentSessionsOptions) {
     // The stored query's failure code, when it has one. Callers that act on a
     // denial (the Share Gate resolving a new-session organization) must not
     // read any stored failure — a network blip is not a membership answer.
-    storedErrorCode: stored.error?.data?.code,
+    storedErrorCode: readTrpcErrorField(stored.error, 'code'),
     storedFetchedSinceMount,
     // React Query v5's `isLoading` is `isPending && isFetching`, so it is false
     // on the first render (the observer has not started the fetch yet) and

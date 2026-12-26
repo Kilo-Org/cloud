@@ -14,7 +14,25 @@ const BROWSER_GLOBALS = new Set([
 
 const SAFE_HOOKS = new Set(['useEffect', 'useLayoutEffect', 'useInsertionEffect', 'useCallback']);
 
-const RENDER_HOOKS = new Set(['useMemo']);
+const RENDER_HOOKS = new Set(['useMemo', 'useState', 'useReducer']);
+
+// Array callbacks run synchronously while computing the rendered output.
+const SYNCHRONOUS_CALLBACK_METHODS = new Set([
+  'every',
+  'filter',
+  'find',
+  'findIndex',
+  'findLast',
+  'findLastIndex',
+  'flatMap',
+  'forEach',
+  'map',
+  'reduce',
+  'reduceRight',
+  'some',
+  'sort',
+  'toSorted',
+]);
 
 type FunctionNode =
   | ESTree.FunctionDeclaration
@@ -59,19 +77,47 @@ function hasUseClientDirective(program: ESTree.Program): boolean {
   return expression.type === 'Literal' && expression.value === 'use client';
 }
 
-function hookCallbackName(fn: FunctionNode): string | null {
+type HookCallback = { name: string; argumentIndex: number };
+
+function hookCallback(fn: FunctionNode): HookCallback | null {
+  const parent = fn.parent;
+  if (parent === null || parent === undefined || parent.type !== 'CallExpression') return null;
+  const args = (parent as { arguments?: readonly ESTree.Node[] }).arguments;
+  if (args === undefined) return null;
+  const argumentIndex = args.indexOf(fn);
+  if (argumentIndex === -1) return null;
+  const callee = unwrap(parent.callee);
+  let name: string | null = null;
+  if (callee.type === 'Identifier') name = callee.name;
+  else if (
+    callee.type === 'MemberExpression' &&
+    !callee.computed &&
+    callee.property.type === 'Identifier'
+  ) {
+    name = callee.property.name;
+  }
+  return name === null ? null : { name, argumentIndex };
+}
+
+function isRenderHookCallback(hook: HookCallback): boolean {
+  if (hook.name === 'useMemo' || hook.name === 'useState') return hook.argumentIndex === 0;
+  if (hook.name === 'useReducer') return hook.argumentIndex === 2;
+  return false;
+}
+
+function synchronousCallbackCall(fn: FunctionNode): ESTree.CallExpression | null {
   const parent = fn.parent;
   if (parent === null || parent === undefined || parent.type !== 'CallExpression') return null;
   const args = (parent as { arguments?: readonly ESTree.Node[] }).arguments;
   if (args === undefined || !args.includes(fn)) return null;
   const callee = unwrap(parent.callee);
-  if (callee.type === 'Identifier') return callee.name;
   if (
     callee.type === 'MemberExpression' &&
     !callee.computed &&
-    callee.property.type === 'Identifier'
+    callee.property.type === 'Identifier' &&
+    SYNCHRONOUS_CALLBACK_METHODS.has(callee.property.name)
   ) {
-    return callee.property.name;
+    return parent as ESTree.CallExpression;
   }
   return null;
 }
@@ -95,33 +141,22 @@ function isComponentFunction(fn: FunctionNode): boolean {
   return parent !== null && parent !== undefined && parent.type === 'ExportDefaultDeclaration';
 }
 
-function isEventHandlerName(name: string): boolean {
-  return /^on[A-Z]/.test(name);
-}
-
 function isInRenderPath(node: ESTree.Node): boolean {
   let current: ESTree.Node = node;
   for (;;) {
     const parent = current.parent;
     if (parent === null || parent === undefined) return false;
     if (isFunctionNode(parent)) {
-      const hook = hookCallbackName(parent);
-      if (hook !== null && SAFE_HOOKS.has(hook)) return false;
-      if (hook !== null && RENDER_HOOKS.has(hook)) return true;
-      return isComponentFunction(parent);
-    }
-    if (parent.type === 'JSXExpressionContainer') {
-      const attribute = parent.parent;
-      if (
-        attribute !== null &&
-        attribute !== undefined &&
-        attribute.type === 'JSXAttribute' &&
-        attribute.name.type === 'JSXIdentifier' &&
-        isEventHandlerName(attribute.name.name)
-      ) {
-        return false;
+      const hook = hookCallback(parent);
+      if (hook !== null && (SAFE_HOOKS.has(hook.name) || RENDER_HOOKS.has(hook.name))) {
+        return !SAFE_HOOKS.has(hook.name) && isRenderHookCallback(hook);
       }
-      return true;
+      const synchronousCall = synchronousCallbackCall(parent);
+      if (synchronousCall !== null) {
+        current = synchronousCall;
+        continue;
+      }
+      return isComponentFunction(parent);
     }
     if (parent.type === 'Program') return false;
     current = parent;

@@ -15,7 +15,24 @@ function Effects() {
   useInsertionEffect(() => {
     matchMedia('(prefers-color-scheme: dark)');
   }, []);
+  useEffect(() => {
+    const view = <div title={document.title} />;
+    String(view);
+    [1, 2].map(() => {
+      const innerWidth = window.innerWidth;
+      return innerWidth;
+    });
+  }, []);
   return <div />;
+}
+
+function jsxHelper() {
+  return <div title={document.title} />;
+}
+
+function ReducerReads() {
+  const [state] = useReducer((current: number) => current + localStorage.length, 0);
+  return <div>{state}</div>;
 }
 
 function Handlers() {
@@ -62,4 +79,4 @@ function TypeofOnly() {
   return typeof window === 'undefined' ? null : null;
 }
 
-export { Effects, Handlers, Shadowed, TypeofOnly, moduleHelper };
+export { Effects, Handlers, ReducerReads, Shadowed, TypeofOnly, jsxHelper, moduleHelper };

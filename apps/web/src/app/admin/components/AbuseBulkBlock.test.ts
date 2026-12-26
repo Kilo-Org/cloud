@@ -6,11 +6,13 @@ const mockAdminFetch = jest.fn<Promise<Response>, [string, RequestInit]>();
 jest.mock('@/lib/admin/admin-fetch', () => ({
   adminFetch: (url: string, init: RequestInit) => mockAdminFetch(url, init),
 }));
+const mockSearchParams: { current: URLSearchParams } = { current: new URLSearchParams() };
+const mockTrpcValue: { current: unknown } = { current: null };
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: jest.fn() }),
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => mockSearchParams.current,
 }));
-jest.mock('@/lib/trpc/utils', () => ({ useTRPC: jest.fn() }));
+jest.mock('@/lib/trpc/utils', () => ({ useTRPC: () => mockTrpcValue.current }));
 jest.mock('@/components/ui/tabs', () => ({
   Tabs: ({ children }: { children: ReactNode }) => children,
   TabsContent: ({ children }: { children: ReactNode }) => children,
@@ -27,7 +29,10 @@ jest.mock('@/components/ui/textarea', () => ({
     createElement('textarea', { ...props, onInput: onChange }),
 }));
 
-async function withForm(run: (container: HTMLElement) => Promise<void>) {
+async function withForm(
+  run: (container: HTMLElement) => Promise<void>,
+  searchParams: URLSearchParams = new URLSearchParams()
+) {
   const requireHere = createRequire(__filename);
   const requireNext = createRequire(requireHere.resolve('next/package.json'));
   const { parseHTML } = requireNext('linkedom') as {
@@ -59,6 +64,8 @@ async function withForm(run: (container: HTMLElement) => Promise<void>) {
     previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
     Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
   }
+  const previousSearchParams = mockSearchParams.current;
+  mockSearchParams.current = searchParams;
   jest.useFakeTimers();
   try {
     // React DOM probes for input events when loaded, so install the test DOM first.
@@ -67,7 +74,9 @@ async function withForm(run: (container: HTMLElement) => Promise<void>) {
     const { AbuseBulkBlock } = await import('./AbuseBulkBlock');
     const container = document.getElementById('root');
     if (!container) throw new Error('Missing form root');
-    const client = new QueryClient({ defaultOptions: { mutations: { gcTime: Infinity } } });
+    const client = new QueryClient({
+      defaultOptions: { mutations: { gcTime: Infinity }, queries: { retry: false } },
+    });
     const root = createRoot(container);
     try {
       await act(async () => {
@@ -79,6 +88,7 @@ async function withForm(run: (container: HTMLElement) => Promise<void>) {
       client.clear();
     }
   } finally {
+    mockSearchParams.current = previousSearchParams;
     jest.useRealTimers();
     for (const [name, descriptor] of previous) {
       if (descriptor) Object.defineProperty(globalThis, name, descriptor);
@@ -172,6 +182,112 @@ it('resubmits only unconfirmed IDs and shows the already-blocked count', async (
     });
     expect(container.textContent).toContain('Already blocked: 1.');
   });
+});
+
+it('renders an error payload without foundIds instead of throwing', async () => {
+  mockAdminFetch
+    .mockReset()
+    .mockResolvedValueOnce(Response.json({ error: 'Forbidden' }, { status: 403 }));
+
+  await withForm(async container => {
+    const ids = container.querySelector<HTMLTextAreaElement>('textarea#ids');
+    const reason = container.querySelector<HTMLInputElement>('input#reason');
+    const button = container.querySelector<HTMLButtonElement>('button');
+    if (!ids || !reason || !button) throw new Error('Missing bulk block form controls');
+    await act(async () => {
+      setInput(ids, 'user-1');
+      setInput(reason, 'test reason');
+    });
+    await clickAndFlush(button);
+
+    expect(container.textContent).toContain('Forbidden');
+    expect(container.textContent).not.toContain('Keep only valid ids');
+  });
+});
+
+it('renders a safe error for a non-JSON bulk-block response', async () => {
+  mockAdminFetch
+    .mockReset()
+    .mockResolvedValueOnce(new Response('gateway timeout', { status: 504 }));
+
+  await withForm(async container => {
+    const ids = container.querySelector<HTMLTextAreaElement>('textarea#ids');
+    const reason = container.querySelector<HTMLInputElement>('input#reason');
+    const button = container.querySelector<HTMLButtonElement>('button');
+    if (!ids || !reason || !button) throw new Error('Missing bulk block form controls');
+    await act(async () => {
+      setInput(ids, 'user-1');
+      setInput(reason, 'test reason');
+    });
+    await clickAndFlush(button);
+
+    expect(container.textContent).toContain(
+      'Unexpected response from bulk-block endpoint (HTTP 504)'
+    );
+  });
+});
+
+it('keeps only valid ids from a failure payload', async () => {
+  mockAdminFetch
+    .mockReset()
+    .mockResolvedValueOnce(
+      Response.json(
+        { success: false, error: 'Some identifiers were not found', foundIds: ['user-2'] },
+        { status: 400 }
+      )
+    );
+
+  await withForm(async container => {
+    const ids = container.querySelector<HTMLTextAreaElement>('textarea#ids');
+    const reason = container.querySelector<HTMLInputElement>('input#reason');
+    const button = container.querySelector<HTMLButtonElement>('button');
+    if (!ids || !reason || !button) throw new Error('Missing bulk block form controls');
+    await act(async () => {
+      setInput(ids, 'user-1 user-2 user-3');
+      setInput(reason, 'test reason');
+    });
+    await clickAndFlush(button);
+
+    const keepButton = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+      candidate => candidate.textContent === 'Keep only valid ids'
+    );
+    if (!keepButton) throw new Error('Missing keep only valid ids button');
+    await clickAndFlush(keepButton);
+    expect(ids.value).toBe('user-2');
+  });
+});
+
+it('shows an error alert when the recent blocks query fails', async () => {
+  mockTrpcValue.current = {
+    admin: {
+      bulkBlock: {
+        recentBlocks: {
+          queryOptions: () => ({
+            queryKey: ['bulk-block-recent'],
+            queryFn: () => Promise.reject(new Error('Recent blocks unavailable')),
+          }),
+          queryKey: () => ['bulk-block-recent'],
+        },
+        unblockRecentBlock: {
+          mutationOptions: (options: Record<string, unknown>) => ({
+            mutationFn: async () => ({ updatedCount: 0 }),
+            ...options,
+          }),
+        },
+      },
+    },
+  };
+
+  await withForm(async container => {
+    await act(async () => {
+      await jest.runAllTimersAsync();
+    });
+    const alert = container.querySelector('[data-slot="alert"]');
+    expect(alert?.textContent).toContain('Recent blocks unavailable');
+    expect(alert?.className).toContain('text-destructive');
+    expect(container.textContent).not.toContain('No blocked accounts found');
+  }, new URLSearchParams('tab=recent'));
+  mockTrpcValue.current = null;
 });
 
 it('keeps the submitted reason in the success confirmation after the input changes', async () => {

@@ -2,16 +2,11 @@ import { useMemo } from 'react';
 import { View } from 'react-native';
 import { FileDiff } from '@/components/ui/icons';
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
-import { useTranslation } from 'react-i18next';
 
-import { FixedPartRow } from '../fixed-part-row';
-import { useOpenPartDetail } from '../open-part-detail-context';
-import { toolPartHasDetails } from '../tool-card-display';
-import { toolStatusLabel } from '../tool-status-label';
 import { buildToolPatchModel } from '../tool-patch-model';
 import { ToolPatchPreview } from '../tool-patch-preview';
-import { useToolDisplay } from '../use-tool-display';
 import { GenericToolCardBody } from './generic-tool-card';
+import { ToolCardRow } from './tool-card-row';
 import { ToolErrorText } from './tool-error-text';
 
 // Bound for the generic fallback's input JSON block. A giant unparseable
@@ -46,28 +41,5 @@ export function PatchToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
 }
 
 export function PatchToolCard({ part }: Readonly<{ part: ToolPart }>) {
-  const openPartDetail = useOpenPartDetail();
-  const { t } = useTranslation();
-  const display = useToolDisplay(part);
-  const hasDetails = toolPartHasDetails(part);
-
-  return (
-    <FixedPartRow
-      icon={FileDiff}
-      label={display.subtitle ?? display.title}
-      translatable={display.translatable}
-      status={part.state.status}
-      accessibilityLabel={t('agentChat.toolCard.accessibilityLabel', {
-        name: display.subtitle ?? display.title,
-        status: toolStatusLabel(t, part.state.status),
-      })}
-      onPress={
-        hasDetails && openPartDetail
-          ? () => {
-              openPartDetail(part.id);
-            }
-          : undefined
-      }
-    />
-  );
+  return <ToolCardRow part={part} icon={FileDiff} />;
 }

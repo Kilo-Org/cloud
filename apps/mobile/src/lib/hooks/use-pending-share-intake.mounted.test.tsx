@@ -81,7 +81,11 @@ vi.mock('expo-share-intent', () => ({
 
 vi.mock('@sentry/react-native', () => ({ captureException: vi.fn() }));
 
-vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
+const toastError = vi.hoisted(() => vi.fn());
+const announceForAccessibility = vi.hoisted(() => vi.fn());
+
+vi.mock('sonner-native', () => ({ toast: { error: toastError } }));
+vi.mock('react-native', () => ({ AccessibilityInfo: { announceForAccessibility } }));
 
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 
@@ -279,6 +283,36 @@ beforeEach(() => {
   fileCopyGate.hold = false;
   fileCopyGate.pending.length = 0;
   control = undefined;
+  toastError.mockReset();
+  announceForAccessibility.mockReset();
+});
+
+describe('usePendingShareIntake accessibility announcements', () => {
+  it('announces a provider read failure to assistive technology', async () => {
+    shareIntentState.error = new Error('native read failed');
+    const renderer = await mount('u1');
+
+    expect(toastError).toHaveBeenCalledWith('share.couldNotReadContent', undefined);
+    expect(announceForAccessibility).toHaveBeenCalledWith('share.couldNotReadContent');
+    unmount(renderer);
+  });
+
+  it('announces a share normalize failure to assistive technology', async () => {
+    const unreadableIntent = { text: 'hello', webUrl: null, meta: null };
+    Object.defineProperty(unreadableIntent, 'files', {
+      get() {
+        throw new Error('unreadable');
+      },
+    });
+    shareIntentState.hasShareIntent = true;
+    shareIntentState.shareIntent =
+      unreadableIntent as unknown as typeof shareIntentState.shareIntent;
+    const renderer = await mount('u1');
+
+    expect(toastError).toHaveBeenCalledWith('share.couldNotReadContent', undefined);
+    expect(announceForAccessibility).toHaveBeenCalledWith('share.couldNotReadContent');
+    unmount(renderer);
+  });
 });
 
 describe('usePendingShareIntake account scoping', () => {

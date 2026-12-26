@@ -9,6 +9,10 @@
     {
       "name": "no-render-browser-globals",
       "specifier": "./tools/oxlint/no-render-browser-globals/index.ts"
+    },
+    {
+      "name": "cloned-upstream-response",
+      "specifier": "./tools/oxlint/cloned-upstream-response/index.ts"
     }
   ],
   "options": {
@@ -219,6 +223,25 @@
       ],
       "rules": {
         "canonical-org-uuid/require-lowercase-org-uuid": "error"
+      }
+    },
+    {
+      // Cloned upstream responses are inspected without consuming the streamed
+      // response, so whole-body reads on the clone must go through the bounded
+      // error-body reader instead of buffering arbitrary bytes.
+      "files": ["packages/web-shared/src/lib/ai-gateway/**/*.ts", "apps/ai-gateway/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "cloned-upstream-response/no-unbounded-body-read": "error"
       }
     },
     {

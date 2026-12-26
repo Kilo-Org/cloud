@@ -386,11 +386,12 @@ export function RepoProfileBindingsDialog({
                         <Button
                           variant="ghost"
                           size="icon"
+                          aria-label={`Remove default profile for ${binding.repoFullName}`}
                           className="text-destructive hover:text-destructive h-7 w-7 shrink-0"
                           disabled={unbindRepo.isPending || !canManage}
                           onClick={() => handleUnbind(binding.repoFullName, binding.platform)}
                         >
-                          <Trash2 className="h-4 w-4" />
+                          <Trash2 className="h-4 w-4" aria-hidden="true" />
                         </Button>
                       </div>
                     </div>

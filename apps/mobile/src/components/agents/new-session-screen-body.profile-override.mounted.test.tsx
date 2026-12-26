@@ -391,10 +391,6 @@ vi.mock('@/lib/session-display-title', () => ({
   sessionDisplayTitle: (value: string | null) => value ?? 'Session',
 }));
 
-vi.mock('@/lib/should-show-run-on-selector', () => ({
-  shouldShowRunOnSelector: () => false,
-}));
-
 vi.mock('@/lib/run-on-destination', () => ({
   followLiveRunOn: (row: unknown) => row,
   PRESELECT_CLOUD_RUN_ON: 'cloud',

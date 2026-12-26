@@ -2,7 +2,7 @@ import { getLocales } from 'expo-localization';
 
 import { SUPPORTED_LANGUAGES, type SupportedLanguage } from './languages';
 
-function normalizeLocale(tag: string): string {
+export function normalizeLocaleTag(tag: string): string {
   // Android's speech service names Mandarin with the ISO 639-3 code `cmn`
   // (`cmn-Hans-CN`), the app ships it as `zh-Hans`/`zh-Hant`. Canonicalizing
   // the primary subtag here makes every comparison below treat the two
@@ -25,24 +25,24 @@ const IS_TRADITIONAL_CHINESE_REGION = {
   mo: true,
 } satisfies Record<string, true>;
 
-function chineseScriptFor(
+export function chineseScriptSubtag(
   tag: string,
-  regionCode: string | null | undefined
-): SupportedLanguage | undefined {
-  const subtags = tag.split('-');
+  regionCode?: string | null
+): 'hans' | 'hant' | undefined {
+  const subtags = normalizeLocaleTag(tag).split('-');
   if (subtags[0] !== 'zh') {
     return undefined;
   }
   const script = subtags.slice(1).find(part => part === 'hant' || part === 'hans');
-  if (script) {
-    return script === 'hant' ? 'zh-Hant' : 'zh-Hans';
+  if (script === 'hant' || script === 'hans') {
+    return script;
   }
   const tagRegion = subtags.slice(1).find(part => part.length === 2);
   const region = tagRegion ?? regionCode?.toLowerCase() ?? null;
   if (region !== null && region in IS_TRADITIONAL_CHINESE_REGION) {
-    return 'zh-Hant';
+    return 'hant';
   }
-  return 'zh-Hans';
+  return 'hans';
 }
 
 /**
@@ -55,7 +55,7 @@ function chineseScriptFor(
  * (`pt-AO`, `pt-MZ`, `pt-CV`, `pt-GW`, `pt-ST`, `pt-TL`, `pt-MO`, `pt-GQ`),
  * or bare `pt` with one of those regions in `regionCode`. Runs before the
  * exact-match branch, which a bare `pt` would otherwise win against the
- * Portugal entry. `tag` arrives lowercased from `normalizeLocale`, so the
+ * Portugal entry. `tag` arrives lowercased from `normalizeLocaleTag`, so the
  * region comparisons use lowercase.
  */
 /** Regions whose Portuguese norms follow the Portugal catalogue. */
@@ -102,11 +102,11 @@ export function resolveSupportedLanguageTag(
   for (const locale of locales) {
     const raw = locale.languageTag;
     if (raw && raw.length > 0) {
-      const tag = normalizeLocale(raw);
+      const tag = normalizeLocaleTag(raw);
 
-      const script = chineseScriptFor(tag, locale.regionCode);
+      const script = chineseScriptSubtag(tag, locale.regionCode);
       if (script) {
-        return script;
+        return script === 'hant' ? 'zh-Hant' : 'zh-Hans';
       }
 
       const variant = portugueseVariantFor(tag, locale.regionCode);
@@ -114,14 +114,14 @@ export function resolveSupportedLanguageTag(
         return variant;
       }
 
-      const exact = SUPPORTED_LANGUAGES.find(supported => normalizeLocale(supported) === tag);
+      const exact = SUPPORTED_LANGUAGES.find(supported => normalizeLocaleTag(supported) === tag);
       if (exact) {
         return exact;
       }
 
       const [language] = tag.split('-');
       const sameLanguage = SUPPORTED_LANGUAGES.find(
-        supported => normalizeLocale(supported).split('-')[0] === language
+        supported => normalizeLocaleTag(supported).split('-')[0] === language
       );
       if (sameLanguage) {
         return sameLanguage;

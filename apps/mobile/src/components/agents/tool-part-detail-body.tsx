@@ -23,9 +23,14 @@ import {
   WriteToolCardBody,
 } from './tool-cards';
 import { type ResultRowsModel } from './tool-list-model';
+import { getToolPresentationKind } from './tool-presentation';
 
 function renderToolBody(part: ToolPart, resultModel?: ResultRowsModel): React.ReactNode {
-  switch (part.tool) {
+  const kind = getToolPresentationKind(part.tool);
+  if (kind === undefined) {
+    return <GenericToolCardBody part={part} />;
+  }
+  switch (kind) {
     case 'read': {
       return <ReadToolCardBody part={part} />;
     }
@@ -44,20 +49,16 @@ function renderToolBody(part: ToolPart, resultModel?: ResultRowsModel): React.Re
     case 'grep': {
       return <GrepToolCardBody part={part} resultModel={resultModel} />;
     }
-    case 'websearch':
-    case 'codesearch':
-    case 'webfetch': {
+    case 'websearch': {
       return <WebSearchToolCardBody part={part} />;
     }
     case 'list': {
       return <ListToolCardBody part={part} resultModel={resultModel} />;
     }
-    case 'patch':
-    case 'apply_patch': {
+    case 'patch': {
       return <PatchToolCardBody part={part} />;
     }
-    case 'todoread':
-    case 'todowrite': {
+    case 'todo': {
       return <TodoToolCardBody part={part} />;
     }
     case 'task': {

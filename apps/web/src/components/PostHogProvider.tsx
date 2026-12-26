@@ -25,12 +25,14 @@ export function PostHogProvider({ children }: { children: React.ReactNode }) {
     hasNavigatedRef.current = true;
   }
   const isRestricted = shouldDisablePostHog(pathname ?? '');
+  const windowRestrictedRef = useRef(false);
   const restrictedRef = useRef(isRestricted);
-  restrictedRef.current = isRestricted;
+  restrictedRef.current = isRestricted || windowRestrictedRef.current;
 
   useEffect(() => {
     const windowRestricted =
       !hasNavigatedRef.current && shouldDisablePostHog(window.location?.pathname ?? '');
+    windowRestrictedRef.current = windowRestricted;
     const effectiveRestricted = isRestricted || windowRestricted;
     restrictedRef.current = effectiveRestricted;
     if (effectiveRestricted) {

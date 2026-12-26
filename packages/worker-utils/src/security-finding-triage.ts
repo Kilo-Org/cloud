@@ -222,12 +222,27 @@ export function parseAndFinalizeTriageResult(
   return parsed ? finalizeTriageResult(finding, parsed) : null;
 }
 
+const FALLBACK_TRIAGE_REASON_PREFIX = 'Triage failed: ';
+const FALLBACK_TRIAGE_REASON_SUFFIX = '. Defaulting to sandbox analysis.';
+
 export function createFallbackTriage(reason: string): SecurityFindingTriage {
   return {
     needsSandboxAnalysis: true,
-    needsSandboxReasoning: `Triage failed: ${reason}. Defaulting to sandbox analysis.`,
+    needsSandboxReasoning: FALLBACK_TRIAGE_REASON_PREFIX + reason + FALLBACK_TRIAGE_REASON_SUFFIX,
     suggestedAction: 'analyze_codebase',
     confidence: 'low',
     triageAt: new Date().toISOString(),
   };
+}
+
+export function isFallbackTriage(
+  triage: Pick<SecurityFindingTriage, 'needsSandboxReasoning'>
+): boolean {
+  const reasoning = triage.needsSandboxReasoning;
+  const minLength = FALLBACK_TRIAGE_REASON_PREFIX.length + FALLBACK_TRIAGE_REASON_SUFFIX.length;
+  return (
+    reasoning.length >= minLength &&
+    reasoning.startsWith(FALLBACK_TRIAGE_REASON_PREFIX) &&
+    reasoning.endsWith(FALLBACK_TRIAGE_REASON_SUFFIX)
+  );
 }

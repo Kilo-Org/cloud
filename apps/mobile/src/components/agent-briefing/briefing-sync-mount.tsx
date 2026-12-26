@@ -21,7 +21,10 @@ import {
   rememberAnnouncedDismissal,
   settleWithConcurrency,
 } from '@/lib/agent-briefing-drain';
-import { type BriefingDismissal } from '@/lib/agent-briefing-dismissals';
+import {
+  type BriefingDismissal,
+  briefingDismissalsQueryKey,
+} from '@/lib/agent-briefing-dismissals';
 import { useAuth } from '@/lib/auth/auth-context';
 import { isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
@@ -106,7 +109,7 @@ export function BriefingSyncMount() {
       return undefined;
     }
     function currentJournal(): BriefingDismissal[] {
-      return client.getQueryData<BriefingDismissal[]>(['agent-briefing-dismissals', userId]) ?? [];
+      return client.getQueryData<BriefingDismissal[]>(briefingDismissalsQueryKey(userId)) ?? [];
     }
 
     type BatchOutcome =

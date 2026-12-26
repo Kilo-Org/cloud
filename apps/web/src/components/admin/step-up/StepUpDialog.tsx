@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
+import { usePathname } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { KeyRound, Loader2, ShieldCheck } from 'lucide-react';
 import { startAuthentication } from '@simplewebauthn/browser';
@@ -143,8 +144,7 @@ export function StepUpCeremonyContent({
   const [isRunning, setIsRunning] = useState(false);
   const [isRetrying, setIsRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Read the pathname after mount so SSR and the initial hydration render agree.
-  const [currentPathname, setCurrentPathname] = useState('');
+  const currentPathname = usePathname() ?? '';
   // A verification the server refused because this session must sign in again first.
   const [signInRefusal, setSignInRefusal] = useState<
     typeof PASSKEY_STEP_UP_ERROR_CODES.sessionUnbound | 'REAUTH_REQUIRED' | null
@@ -204,10 +204,6 @@ export function StepUpCeremonyContent({
     };
     window.addEventListener('pageshow', onPageShow);
     return () => window.removeEventListener('pageshow', onPageShow);
-  }, []);
-
-  useEffect(() => {
-    setCurrentPathname(typeof window !== 'undefined' ? (window.location?.pathname ?? '') : '');
   }, []);
 
   async function runCeremony(options?: { preferUts?: boolean }) {

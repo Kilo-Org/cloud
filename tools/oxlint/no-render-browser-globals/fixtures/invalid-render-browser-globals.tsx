@@ -35,4 +35,27 @@ function MemoRead() {
   return <div>{width}</div>;
 }
 
-export { DirectReads, InlineJsx, MemoRead, NonHandlerProp };
+function HookInitializersAndCallbacks() {
+  const [width] = useState(() => window.innerWidth); // reported
+  const [height] = useReducer(
+    (state: number) => state,
+    0,
+    () => window.innerHeight // reported
+  );
+  const items = [1, 2];
+  const widths = items.map(() => {
+    const innerWidth = window.innerWidth; // reported
+    return innerWidth;
+  });
+  return (
+    <button
+      onClick={
+        window.print // reported
+      }
+    >
+      {width} {widths.join(',')} {height}
+    </button>
+  );
+}
+
+export { DirectReads, HookInitializersAndCallbacks, InlineJsx, MemoRead, NonHandlerProp };

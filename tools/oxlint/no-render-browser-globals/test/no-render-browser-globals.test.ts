@@ -68,7 +68,7 @@ test('reports browser global reads on the client component render path', async (
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 11);
+  assert.equal(expected.length, 15);
   assert.equal(exitCode, 1);
 });
 

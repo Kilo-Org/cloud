@@ -32,6 +32,38 @@ export const TtfbThresholdMsSchema = z.number().int().positive();
 
 const UpdatedAtSchema = z.string().min(1);
 
+export const AlertingBaselineSchema = z.object({
+  model: z.string(),
+  errorRate1d: z.number(),
+  errorRate3d: z.number(),
+  errorRate7d: z.number(),
+  requests1d: z.number(),
+  requests3d: z.number(),
+  requests7d: z.number(),
+});
+export type AlertingBaseline = z.infer<typeof AlertingBaselineSchema>;
+
+export const AlertingBaselineResponseSchema = z.object({
+  success: z.boolean(),
+  baseline: AlertingBaselineSchema.nullable(),
+});
+export type AlertingBaselineResponse = z.infer<typeof AlertingBaselineResponseSchema>;
+
+export const TtfbBaselineSchema = z.object({
+  model: z.string(),
+  p50Ttfb3d: z.number(),
+  p95Ttfb3d: z.number(),
+  p99Ttfb3d: z.number(),
+  requests3d: z.number(),
+});
+export type TtfbBaseline = z.infer<typeof TtfbBaselineSchema>;
+
+export const TtfbBaselineResponseSchema = z.object({
+  success: z.boolean(),
+  baseline: TtfbBaselineSchema.nullable(),
+});
+export type TtfbBaselineResponse = z.infer<typeof TtfbBaselineResponseSchema>;
+
 export const AlertingConfigInputSchema = z.object({
   model: AlertingModelIdSchema,
   enabled: z.boolean(),
@@ -49,15 +81,18 @@ export const AlertingConfigsResponseSchema = z.object({
   success: z.boolean(),
   configs: z.array(AlertingConfigSchema),
 });
+export type AlertingConfigsResponse = z.infer<typeof AlertingConfigsResponseSchema>;
 
 export const AlertingConfigResponseSchema = z.object({
   success: z.boolean(),
   config: AlertingConfigSchema,
 });
+export type AlertingConfigResponse = z.infer<typeof AlertingConfigResponseSchema>;
 
 export const AlertingConfigDeleteResponseSchema = z.object({
   success: z.boolean(),
 });
+export type AlertingConfigDeleteResponse = z.infer<typeof AlertingConfigDeleteResponseSchema>;
 
 export const TtfbAlertingConfigInputSchema = z.object({
   model: AlertingModelIdSchema,
@@ -77,8 +112,10 @@ export const TtfbAlertingConfigsResponseSchema = z.object({
   success: z.boolean(),
   configs: z.array(TtfbAlertingConfigSchema),
 });
+export type TtfbAlertingConfigsResponse = z.infer<typeof TtfbAlertingConfigsResponseSchema>;
 
 export const TtfbAlertingConfigResponseSchema = z.object({
   success: z.boolean(),
   config: TtfbAlertingConfigSchema,
 });
+export type TtfbAlertingConfigResponse = z.infer<typeof TtfbAlertingConfigResponseSchema>;

@@ -30,3 +30,6 @@ export const MAX_INLINE_COMMENT_BODY_CHARS = 500;
 export const CODE_REVIEW_TRIGGER_ACTIONS = ['opened', 'synchronize', 'reopened'] as const;
 
 export const GITHUB_PR_EVENT_TYPE = 'pull_request';
+
+export const STALE_QUEUED_CODE_REVIEW_MINUTES = 5;
+export const STALE_RUNNING_CODE_REVIEW_MINUTES = 90;

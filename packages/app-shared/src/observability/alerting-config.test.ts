@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import {
   ALERTING_MODEL_ID_MAX_LENGTH,
+  AlertingBaselineResponseSchema,
+  AlertingBaselineSchema,
   AlertingConfigInputSchema,
   AlertingConfigResponseSchema,
   AlertingConfigSchema,
@@ -13,6 +15,8 @@ import {
   TtfbAlertingConfigResponseSchema,
   TtfbAlertingConfigSchema,
   TtfbAlertingConfigsResponseSchema,
+  TtfbBaselineResponseSchema,
+  TtfbBaselineSchema,
   TtfbThresholdMsSchema,
 } from './alerting-config';
 
@@ -31,6 +35,24 @@ const validTtfbConfig = {
   ttfbSlo: 0.95,
   minRequestsPerWindow: 50,
   updatedAt: '2026-01-01T00:00:00.000Z',
+};
+
+const validErrorRateBaseline = {
+  model: 'openai/gpt-4o-mini',
+  errorRate1d: 0.01,
+  errorRate3d: 0.02,
+  errorRate7d: 0.03,
+  requests1d: 100,
+  requests3d: 300,
+  requests7d: 700,
+};
+
+const validTtfbBaseline = {
+  model: 'anthropic/claude-sonnet-4',
+  p50Ttfb3d: 400,
+  p95Ttfb3d: 1200,
+  p99Ttfb3d: 2400,
+  requests3d: 300,
 };
 
 describe('AlertingModelIdSchema', () => {
@@ -139,5 +161,39 @@ describe('alert config contracts', () => {
       TtfbAlertingConfigInputSchema.safeParse({ ...validTtfbConfig, minRequestsPerWindow: 0 })
         .success
     ).toBe(false);
+  });
+});
+
+describe('baseline contracts', () => {
+  it('parses error-rate and TTFB baselines and their response envelopes', () => {
+    expect(AlertingBaselineSchema.parse(validErrorRateBaseline)).toEqual(validErrorRateBaseline);
+    expect(
+      AlertingBaselineResponseSchema.parse({ success: true, baseline: validErrorRateBaseline })
+    ).toEqual({ success: true, baseline: validErrorRateBaseline });
+    expect(AlertingBaselineResponseSchema.parse({ success: true, baseline: null })).toEqual({
+      success: true,
+      baseline: null,
+    });
+
+    expect(TtfbBaselineSchema.parse(validTtfbBaseline)).toEqual(validTtfbBaseline);
+    expect(
+      TtfbBaselineResponseSchema.parse({ success: true, baseline: validTtfbBaseline })
+    ).toEqual({ success: true, baseline: validTtfbBaseline });
+    expect(TtfbBaselineResponseSchema.parse({ success: true, baseline: null })).toEqual({
+      success: true,
+      baseline: null,
+    });
+  });
+
+  it('requires numeric baseline metrics and preserves the full wire shape', () => {
+    expect(
+      AlertingBaselineSchema.safeParse({ ...validErrorRateBaseline, errorRate1d: '0.01' }).success
+    ).toBe(false);
+    expect(TtfbBaselineSchema.safeParse({ ...validTtfbBaseline, p95Ttfb3d: '1200' }).success).toBe(
+      false
+    );
+    expect(AlertingBaselineSchema.parse({ ...validErrorRateBaseline, extra: 'ignored' })).toEqual(
+      validErrorRateBaseline
+    );
   });
 });

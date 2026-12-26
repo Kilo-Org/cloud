@@ -9,6 +9,7 @@ import { i18n } from '@/i18n';
 import { formatPrefixedMoney } from '@/lib/format';
 import { LAUNCHER_SESSION_URL_PREFIX } from '@/lib/launcher-surfaces';
 
+import { GLANCEABLE_APPROVE_TARGET } from './approve-target';
 import { glanceableLayoutCopy, withGlanceableCopy } from './layout-copy';
 
 const PLACEHOLDER = '__KILO_GLANCEABLE_COPY__';
@@ -131,6 +132,10 @@ describe('withGlanceableCopy', () => {
     const copy = glanceableLayoutCopy();
     expect(copy.approve).toBe(i18n.t('common.approve'));
     expect(copy.approve).not.toBe('common.approve');
+  });
+
+  it('bakes the Live Activity Approve target from the shared constant', () => {
+    expect(glanceableLayoutCopy().approveTarget).toBe(GLANCEABLE_APPROVE_TARGET);
   });
 
   it('bakes the plan-progress and finished-in templates, not bare separators', () => {

@@ -80,6 +80,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
   const copySource: string = '__KILO_GLANCEABLE_COPY__';
   const COPY = JSON.parse(copySource.startsWith('{') ? copySource : '{}') as Record<string, string>;
   const locale = COPY.locale ?? 'en';
+  const approveTarget = COPY.approveTarget ?? 'approve';
 
   // The counts are stringified here, not formatted: a pushed content state
   // carries raw numbers and this process has no formatter. `COPY.digits` is the
@@ -328,8 +329,9 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
   );
 
   // The Approve pill, or the muted Approving… pill while the press is in
-  // flight. The target literal must stay equal to `GLANCEABLE_APPROVE_TARGET`
-  // in `interaction.ts`, which `active-agents-live-activity.test.ts` holds it to.
+  // flight. The target comes from the baked `approveTarget` copy, which
+  // `layout-copy.ts` sources from `GLANCEABLE_APPROVE_TARGET` in
+  // `approve-target.ts`.
   const pill = (label: string, width: number, tone: { fill: string; color: string }) => (
     <Text
       modifiers={[
@@ -358,7 +360,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
     }
     return (
       <Button
-        target="approve"
+        target={approveTarget}
         modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
       >
         {pill(COPY.approve ?? 'Approve', 96, {
@@ -537,7 +539,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
             ) : null}
             {!approving && canApprove ? (
               <Button
-                target="approve"
+                target={approveTarget}
                 modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
               >
                 <Text

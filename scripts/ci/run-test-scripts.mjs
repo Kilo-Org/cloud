@@ -44,6 +44,7 @@ const SUITES = [
   ['chromatic-version', ['node', '--test', 'scripts/chromatic-version.test.mjs']],
   ['test:validate', ['pnpm', 'run', 'test:validate']],
   ['main-module-guard', ['node', '--test', 'scripts/main-module-guard.test.mjs']],
+  ['shared-prefs-commit-guard', ['node', '--test', 'scripts/shared-prefs-commit-guard.test.mjs']],
 ];
 
 function parseShard(argv) {

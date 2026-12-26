@@ -404,7 +404,9 @@ describe('handleQueue', () => {
   });
 
   it('aborts a stalled controller request after the timeout and retries with backoff', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    // Fake Date with the timers so the STS client's attempt-age checks use the same clock
+    // as the batch and deadline timers; a wall-clock stall cannot restart its attempts.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const kiloclawFetch = mockKiloclawResponses(
       {
         flyAppName: 'test-app',
@@ -443,6 +445,7 @@ describe('handleQueue', () => {
     for (let i = 0; i < 40 && !controllerFetchStarted; i += 1) {
       await vi.advanceTimersByTimeAsync(25);
     }
+    expect(controllerFetchStarted).toBe(true);
     await fetchStarted.promise;
     await vi.advanceTimersByTimeAsync(10_000);
     await pending;

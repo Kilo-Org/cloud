@@ -65,8 +65,8 @@ export const accepted = [
     <Check />
   </button>,
   <button>{label}</button>,
-  <button>{label && <Check />}</button>,
-  <button>{isExpanded && <Check />}</button>,
+  <button>{0 && <Check />}</button>,
+  <button>{NaN && <Check />}</button>,
   <button>{isExpanded ? <Check /> : label}</button>,
   <button>{(isExpanded ? <Check /> : null) || 'Fallback'}</button>,
   <button>{(isExpanded ? <Check /> : null) ?? 'Fallback'}</button>,

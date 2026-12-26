@@ -72,6 +72,12 @@ function isStaticallyTruthy(expression: ESTree.Expression): boolean {
   return Boolean(target.value);
 }
 
+function isRenderedFalsyNumber(expression: ESTree.Expression): boolean {
+  const target = unwrapExpression(expression);
+  if (target.type === 'Identifier') return target.name === 'NaN';
+  return target.type === 'Literal' && typeof target.value === 'number' && target.value === 0;
+}
+
 function isStaticallyNonNullish(expression: ESTree.Expression): boolean {
   const target = unwrapExpression(expression);
   if (target.type === 'Literal') return target.value !== null;
@@ -174,6 +180,10 @@ function classifyChildExpression(
   }
   const target = unwrapExpression(expression);
   switch (target.type) {
+    case 'JSXElement':
+      return isIconElementName(target.openingElement.name, iconBindings, namespaceBindings)
+        ? 1
+        : null;
     case 'Literal':
       if (typeof target.value === 'string') {
         return target.value.trim().length > 0 ? null : 0;
@@ -200,13 +210,13 @@ function classifyChildExpression(
       return Math.max(consequent, alternate);
     }
     case 'LogicalExpression': {
-      const left = classifyChildExpression(target.left, iconBindings, namespaceBindings);
-      if (left === null) return null;
       if (target.operator === '&&') {
+        if (isRenderedFalsyNumber(target.left)) return null;
         if (isStaticallyFalsy(target.left)) return 0;
-        if (!isStaticallyTruthy(target.left)) return null;
         return classifyChildExpression(target.right, iconBindings, namespaceBindings);
       }
+      const left = classifyChildExpression(target.left, iconBindings, namespaceBindings);
+      if (left === null) return null;
       if (target.operator === '||') {
         if (isStaticallyFalsy(target.left)) {
           return classifyChildExpression(target.right, iconBindings, namespaceBindings);

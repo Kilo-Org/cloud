@@ -3,8 +3,10 @@ import { ChevronDown, ChevronRight, X, Pencil as EditIcon } from 'lucide-react';
 import * as HeroIcons from '@heroicons/react/24/outline';
 import { FaBell } from 'react-icons/fa';
 import { Button } from '@/components/ui/button';
+import type { ReactNode } from 'react';
 
 declare const isExpanded: boolean;
+declare const label: string;
 
 export const flagged = [
   // reported
@@ -104,4 +106,14 @@ export const flagged = [
   <button>{<Check /> || 'Fallback'}</button>,
   // reported
   <button>{<Check /> ?? 'Fallback'}</button>,
+  // reported
+  <button>{label && <Check />}</button>,
+  // reported
+  <button>{isExpanded && <Check />}</button>,
+  // reported
+  <button>{1 && <Check />}</button>,
+  // reported
+  <button>{(<Check />) as ReactNode}</button>,
+  // reported
+  <button>{(<Check />) as ReactNode}</button>,
 ];

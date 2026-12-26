@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { databaseTypeParsers } from '@kilocode/db/client';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
+import { USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS } from '@kilocode/worker-uts-auth';
 import { createReplicaDatabase, createStateDb } from './databases';
 
 const { execute } = vi.hoisted(() => ({ execute: vi.fn() }));
@@ -188,6 +189,18 @@ it('deletes and backs off object tombstones with set-based ANY statements', asyn
   expect(failed.sql).toContain('object_key = ANY($1::text[])');
   expect(failed.sql).toContain('attempt_count = attempt_count + 1');
   expect(failed.params).toEqual([keys]);
+});
+
+it('polls pending notifications at the shared email attempt threshold', async () => {
+  // The Worker database client is mocked, so the binding only needs a placeholder value.
+  const state = createStateDb({ connectionString: 'state-db-fixture' });
+  execute.mockResolvedValueOnce({ rows: [{ id: 'export-1' }] });
+
+  await expect(state.pendingNotifications()).resolves.toEqual([{ id: 'export-1' }]);
+
+  const query = new PgDialect().sqlToQuery(execute.mock.calls[0]?.[0] as SQL);
+  expect(query.sql).toContain('AND email_attempt_count < $1');
+  expect(query.params).toEqual([USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS]);
 });
 
 describe('replica database lifecycle', () => {

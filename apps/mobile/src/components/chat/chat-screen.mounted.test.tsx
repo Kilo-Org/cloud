@@ -924,6 +924,36 @@ describe('the thinking effort of a chat', () => {
       []
     );
   });
+
+  it('records a confirmed pick against the canonical state at confirmation', async () => {
+    state.status = 'idle';
+    state.model = 'm1';
+    backendUi.profiles = [backend];
+    const tree = await mount();
+
+    act(() => {
+      composerOf(tree).onModelSelect(target, 'high');
+    });
+    const confirm = backendUi.alert.mock.calls.at(-1)?.[2]?.find(action => action.onPress);
+    expect(confirm).toBeDefined();
+
+    moveChat({ sessionId: 's2', model: 'm1', effort: null });
+    act(() => {
+      confirm?.onPress?.();
+    });
+
+    const composer = tree.root.find(node => (node.type as string) === 'ChatComposer').props as {
+      model: string;
+      variant: string;
+      onSend: (text: string) => void;
+    };
+    expect(composer.model).toBe(target);
+    expect(composer.variant).toBe('high');
+    act(() => {
+      composer.onSend('Confirmed');
+    });
+    expect(state.send).toHaveBeenCalledWith('Confirmed', { model: target, effort: 'high' }, []);
+  });
 });
 
 describe('a retained chat failure', () => {

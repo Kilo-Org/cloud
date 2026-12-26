@@ -2,7 +2,7 @@
 import { type ListRenderItem } from '@shopify/flash-list';
 import { type RemoteModelState, type StoredMessage } from '@kilocode/cloud-agent-sdk';
 import { type Href, useRouter } from 'expo-router';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { Alert, Pressable, View } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useTranslation } from 'react-i18next';
@@ -179,6 +179,11 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
     readonly modelId: string;
     readonly variantId: string | null;
   } | null>(null);
+  // The picker and disclosure alerts confirm asynchronously, so the canonical
+  // state they are accepted against has to be read when they confirm, not when
+  // the picker or alert was opened.
+  const stateRef = useRef(state);
+  stateRef.current = state;
   const activePick =
     pick !== null &&
     pick.sessionId === state.sessionId &&
@@ -206,10 +211,11 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
       nextModelName: availableOptionsById.get(modelId)?.name ?? modelId,
       t,
       accept: () => {
+        const latest = stateRef.current;
         setPick({
-          sessionId: state.sessionId,
-          model: state.model,
-          effort: state.effort,
+          sessionId: latest.sessionId,
+          model: latest.model,
+          effort: latest.effort,
           modelId,
           variantId,
         });

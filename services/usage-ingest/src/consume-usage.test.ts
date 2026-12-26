@@ -2541,6 +2541,57 @@ describe('trace context propagation', () => {
     expect(fetch.mock.calls[1][1]?.headers).not.toHaveProperty('tracestate');
     expect(fetch.mock.calls[2][1]?.headers).toMatchObject({ traceparent: SECOND_TRACEPARENT });
   });
+
+  it('uses the first valid trace context when multiple batch records carry valid traces', async () => {
+    const { fetch } = setup();
+    const thirdId = '00000000-0000-4000-8000-000000000003';
+    fetch.mockImplementation(async () =>
+      Response.json({
+        results: [usage.core.id, '00000000-0000-4000-8000-000000000002', thirdId].map(usageId => ({
+          status: 'recorded',
+          result: {
+            usageId,
+            createdAt: usage.core.created_at,
+            newMicrodollarsUsed: 1234,
+          },
+        })),
+      })
+    );
+    const second = {
+      ...usage,
+      core: { ...usage.core, id: '00000000-0000-4000-8000-000000000002' },
+      metadata: { ...usage.metadata, id: '00000000-0000-4000-8000-000000000002' },
+      trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+    };
+    const third = {
+      ...usage,
+      core: { ...usage.core, id: thirdId },
+      metadata: { ...usage.metadata, id: thirdId },
+      trace_context: { traceparent: SECOND_TRACEPARENT, tracestate: 'kilo=second' },
+    };
+    const malformed = message({
+      ...usage,
+      trace_context: {
+        traceparent: `ff-${TRACE_ID}-${PARENT_ID}-01`,
+        tracestate: TRACESTATE,
+      },
+    });
+    const secondMessage = { ...message(second), id: 'queue-2' };
+    const thirdMessage = { ...message(third), id: 'queue-3' };
+
+    await worker.queue(batch([malformed, secondMessage, thirdMessage]), env);
+
+    expect(malformed.ack).toHaveBeenCalledOnce();
+    expect(secondMessage.ack).toHaveBeenCalledOnce();
+    expect(thirdMessage.ack).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledOnce();
+    const [, init] = fetch.mock.calls[0];
+    expect(init?.headers).toMatchObject({
+      traceparent: TRACEPARENT,
+      tracestate: TRACESTATE,
+    });
+    expect(init?.headers).not.toHaveProperty('traceparent', SECOND_TRACEPARENT);
+  });
 });
 
 describe('writer destination pin', () => {

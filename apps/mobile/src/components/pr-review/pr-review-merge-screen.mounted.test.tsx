@@ -33,16 +33,23 @@ type MockQueryResult = {
 
 type ResultKey = 'overview' | 'mergeState' | 'capabilities';
 
+type CapturedQueryOptions = {
+  queryKey: readonly unknown[];
+  enabled?: boolean;
+};
+
 type MockState = {
   results: Partial<Record<ResultKey, MockQueryResult>>;
   params: Record<string, string | string[]>;
   scope: ProviderPrScope | null;
+  queryOptions: CapturedQueryOptions[];
 };
 
 const mock = vi.hoisted((): MockState => ({
   results: {},
   params: {},
   scope: null,
+  queryOptions: [],
 }));
 
 function mockResult(overrides: Partial<MockQueryResult> = {}): MockQueryResult {
@@ -68,12 +75,15 @@ function resultOf(key: ResultKey): MockQueryResult {
 
 vi.mock('@tanstack/react-query', async importOriginal => ({
   ...(await importOriginal<typeof ReactQuery>()),
-  useQuery: (options: { queryKey: readonly unknown[] }) =>
-    mock.results[String(options.queryKey[0]) as ResultKey],
+  useQuery: (options: CapturedQueryOptions) => {
+    mock.queryOptions.push(options);
+    return mock.results[String(options.queryKey[0]) as ResultKey];
+  },
 }));
 vi.mock('expo-router', () => ({
   useRouter: () => ({ back: vi.fn(), push: vi.fn() }),
   useLocalSearchParams: () => mock.params,
+  useSegments: () => ['(app)'],
 }));
 vi.mock('react-native', () => ({
   View: 'View',
@@ -178,6 +188,7 @@ function oneError(renderer: ReactTestRenderer): ReactTestInstance {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mock.queryOptions = [];
   mock.results = {
     overview: mockResult({ data: overviewData }),
     mergeState: mockResult({ data: gitlabMergeState }),
@@ -271,6 +282,49 @@ describe('PrReviewMergeScreen provider-read gating', () => {
     const sheet = oneSheet(renderer);
     expect(sheet.props.mergeState).toEqual(gitlabMergeState);
     expect(findError(renderer)).toHaveLength(0);
+    unmount();
+  });
+
+  it('rejects a partially numeric GitHub number before querying and omits the eyebrow', async () => {
+    mock.params = { owner: 'org', repo: 'repo', number: '12abc' };
+    mock.results.overview = mockResult({ data: undefined, isSuccess: false, isError: true });
+    const { renderer, unmount } = await renderWithProviders(<PrReviewMergeScreen />);
+    const header = renderer.root.find(node => String(node.type) === 'PrFormSheetHeader');
+    expect(header.props.eyebrow).toBeUndefined();
+    const overview = mock.queryOptions.findLast(options => options.queryKey[0] === 'overview');
+    expect(overview?.enabled).toBe(false);
+    unmount();
+  });
+
+  it('uses the parsed provider identity over GitHub params and labels the eyebrow with the provider ref', async () => {
+    mock.params = {
+      platform: 'gitlab',
+      identity: ['group', 'repo', '12'],
+      owner: 'spoofed',
+      repo: 'wrong',
+      number: '99',
+    };
+    mock.scope = {
+      ref: { platform: 'gitlab', projectPath: 'group/repo', mrIid: 12 },
+      organizationId: null,
+    };
+    const { renderer, unmount } = await renderScreen();
+    const sheet = oneSheet(renderer);
+    expect(sheet.props.owner).toBe('group');
+    expect(sheet.props.repoName).toBe('repo');
+    expect(sheet.props.number).toBe(12);
+    expect(sheet.props.eyebrow).toBe('group/repo!12');
+    unmount();
+  });
+
+  it('keeps the GitHub owner/repo#number eyebrow and enables the overview for a valid route', async () => {
+    mock.params = { owner: 'org', repo: 'repo', number: '42' };
+    mock.results.overview = mockResult({ data: undefined, isSuccess: false, isError: true });
+    const { renderer, unmount } = await renderWithProviders(<PrReviewMergeScreen />);
+    const header = renderer.root.find(node => String(node.type) === 'PrFormSheetHeader');
+    expect(header.props.eyebrow).toBe('org/repo#42');
+    const overview = mock.queryOptions.findLast(options => options.queryKey[0] === 'overview');
+    expect(overview?.enabled).toBe(true);
     unmount();
   });
 

@@ -190,7 +190,11 @@ export { createJotaiStorage } from './storage/jotai';
 export type { JotaiSessionStorage, JotaiStore } from './storage/jotai';
 export type { SessionStorage, SessionSubscriptionKey } from './storage/types';
 
-export { stripPartContentIfFile, getStepFinishRoutedModel } from './part-utils';
+export {
+  shouldEmitToolAttachment,
+  stripPartContentIfFile,
+  getStepFinishRoutedModel,
+} from './part-utils';
 export type { RoutedModelRef } from './part-utils';
 export { splitByContiguousPrefix } from './array-utils';
 

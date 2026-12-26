@@ -32,6 +32,7 @@ import { prIntentFingerprint } from '@kilocode/app-shared/pr-review';
 import type * as ProviderPrRefModule from '@/lib/pr-review/provider-pr-ref';
 import { type ProviderPrRef, type ProviderPrTriple } from '@/lib/pr-review/provider-pr-ref';
 import { announceForA11y } from '@/lib/a11y/announce';
+import { AccountChangedError } from '@/lib/hooks/account-save-chain';
 import {
   applyProviderResolveToggle,
   useAddPrCommentMutation,
@@ -239,6 +240,7 @@ function resetMocks() {
   setQueriesDataMock.mockReset();
   setQueryDataMock.mockReset();
   toastErrorMock.mockReset();
+  hoistedAnnounce.announceForA11y.mockReset();
   hoistedKeys.getKey.mockClear();
   hoistedKeys.rotateKey.mockClear();
 }
@@ -321,6 +323,9 @@ describe('useReplyToCommentMutation (P1-A-08c wiring)', () => {
     useReplyToCommentMutation();
     lastCapturedOptions?.onError?.(new Error("Couldn't confirm — check the PR before retrying."));
     expect(toastErrorMock).toHaveBeenCalledWith("Couldn't confirm — check the PR before retrying.");
+    expect(announceForA11y).toHaveBeenCalledWith(
+      "Couldn't confirm — check the PR before retrying."
+    );
   });
 
   it('toasts the retryable reply copy for a generic failure, never the raw provider message', () => {
@@ -329,6 +334,7 @@ describe('useReplyToCommentMutation (P1-A-08c wiring)', () => {
     useReplyToCommentMutation();
     lastCapturedOptions?.onError?.(new Error('boom'));
     expect(toastErrorMock).toHaveBeenCalledWith('Could not reply.');
+    expect(announceForA11y).toHaveBeenCalledWith('Could not reply.');
   });
 
   it('onSuccess reconciles the listReviewThreads cache', async () => {
@@ -496,6 +502,7 @@ describe('useAddPrCommentMutation (regular PR conversation comment wiring)', () 
 
     lastCapturedOptions?.onError?.(thrown, ADD_COMMENT_INPUT);
     expect(toastErrorMock).toHaveBeenCalledWith('Could not post comment.');
+    expect(announceForA11y).toHaveBeenCalledWith('Could not post comment.');
   });
 
   it('regenerates the key on a non-retryable failure (bad-request ends the intent)', async () => {
@@ -584,6 +591,7 @@ describe('useAddPrCommentMutation (regular PR conversation comment wiring)', () 
       ADD_COMMENT_INPUT
     );
     expect(toastErrorMock).toHaveBeenCalledWith('Could not post comment.');
+    expect(announceForA11y).toHaveBeenCalledWith('Could not post comment.');
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: [
         'githubPrReview',
@@ -734,6 +742,7 @@ describe('useAddPrCommentMutation (s6 provider arms)', () => {
     useAddPrCommentMutation(GITLAB_REF);
     lastCapturedOptions?.onError?.(new Error('boom'), ADD_COMMENT_INPUT);
     expect(toastErrorMock).toHaveBeenCalledWith('Could not post comment.');
+    expect(announceForA11y).toHaveBeenCalledWith('Could not post comment.');
   });
 });
 
@@ -809,10 +818,12 @@ describe('useResolveThreadMutation (generation guard + chainSave)', () => {
     // newer reaction's optimistic write to the same procedure-wide cache.
     expect(setQueryDataMock).not.toHaveBeenCalled();
     expect(toastErrorMock).toHaveBeenCalledWith('boom');
+    expect(announceForA11y).toHaveBeenCalledWith('boom');
 
     reactionOpts.onError?.(new Error('boom'), { commentNodeId: 'c1', content: 'THUMBS_UP' }, newer);
     expect(setQueryDataMock).toHaveBeenCalledTimes(1);
     expect(toastErrorMock).toHaveBeenCalledWith('boom');
+    expect(announceForA11y).toHaveBeenCalledTimes(2);
   });
 
   it('a failing latest resolve rolls back its snapshot and toasts', async () => {
@@ -829,10 +840,26 @@ describe('useResolveThreadMutation (generation guard + chainSave)', () => {
     opts.onError?.(new Error('boom'), { threadId: 't1' }, context);
     expect(setQueryDataMock).toHaveBeenCalledTimes(1);
     expect(toastErrorMock).toHaveBeenCalledWith('boom');
+    expect(announceForA11y).toHaveBeenCalledWith('boom');
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: ['githubPrReview', 'listReviewThreads'],
       refetchType: 'none',
     });
+  });
+
+  it('does not toast or announce an AccountChangedError failure', async () => {
+    useResolveThreadMutation();
+    const opts = lastCapturedOptions;
+    if (!opts) {
+      throw new Error('resolve options not captured');
+    }
+
+    getQueriesDataMock.mockReturnValueOnce([['k1', { pages: [] }]]);
+    const context = await opts.onMutate?.({ threadId: 't1' });
+
+    opts.onError?.(new AccountChangedError(), { threadId: 't1' }, context);
+    expect(toastErrorMock).not.toHaveBeenCalled();
+    expect(announceForA11y).not.toHaveBeenCalled();
   });
 });
 
@@ -915,6 +942,7 @@ describe('useResolveThreadMutation / useUnresolveThreadMutation (s6 provider arm
     opts.onError?.(new Error('boom'), { threadId: 'd-1' }, context);
     expect(setQueryDataMock).toHaveBeenCalledWith('k1', cached);
     expect(toastErrorMock).toHaveBeenCalledWith('boom');
+    expect(announceForA11y).toHaveBeenCalledWith('boom');
   });
 
   it('onSuccess reconciles the provider discussions cache', async () => {
@@ -1001,6 +1029,7 @@ describe('useUnresolveThreadMutation (generation guard + chainSave)', () => {
     opts.onError?.(new Error('boom'), { threadId: 't1' }, context);
     expect(setQueryDataMock).toHaveBeenCalledTimes(1);
     expect(toastErrorMock).toHaveBeenCalledWith('boom');
+    expect(announceForA11y).toHaveBeenCalledWith('boom');
   });
 });
 
@@ -1028,6 +1057,7 @@ describe('useAddReactionMutation (generation guard + scope.id)', () => {
     opts.onError?.(new Error('boom'), { commentNodeId: 'c1', content: 'THUMBS_UP' }, context);
     expect(setQueryDataMock).toHaveBeenCalledTimes(1);
     expect(toastErrorMock).toHaveBeenCalledWith('boom');
+    expect(announceForA11y).toHaveBeenCalledWith('boom');
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: ['githubPrReview', 'listReviewThreads'],
       refetchType: 'none',
@@ -1059,6 +1089,7 @@ describe('useRemoveReactionMutation (generation guard + scope.id)', () => {
     opts.onError?.(new Error('boom'), { commentNodeId: 'c1', content: 'THUMBS_UP' }, context);
     expect(setQueryDataMock).toHaveBeenCalledTimes(1);
     expect(toastErrorMock).toHaveBeenCalledWith('boom');
+    expect(announceForA11y).toHaveBeenCalledWith('boom');
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: ['githubPrReview', 'listReviewThreads'],
       refetchType: 'none',

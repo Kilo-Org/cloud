@@ -1,4 +1,4 @@
-import { type FilePart, type ToolPart } from '@kilocode/cloud-agent-sdk';
+import { type FilePart, shouldEmitToolAttachment, type ToolPart } from '@kilocode/cloud-agent-sdk';
 
 export const IMAGE_PREVIEW_MAX_ASPECT_RATIO = 3;
 export const IMAGE_PREVIEW_MIN_ASPECT_RATIO = 0.75;
@@ -17,21 +17,25 @@ export function getToolImageAttachments(part: ToolPart): FilePart[] {
   if (part.state.status !== 'completed') {
     return [];
   }
-  return (part.state.attachments ?? []).filter(item => item.mime.startsWith('image/'));
+  return (part.state.attachments ?? []).filter(
+    item => item.mime.startsWith('image/') && shouldEmitToolAttachment(part.tool, item.mime)
+  );
 }
 
 /**
- * Non-image file attachments on a completed `send_file` tool part.
+ * Non-image file attachments on a completed tool part.
  *
- * Only returns attachments from `send_file` tool parts — matching the
- * processor gate. Blank-`url` entries are kept; renderability is decided
- * by the file-system cache lookup.
+ * Only returns attachments the processor gate retains (currently `send_file`).
+ * Blank-`url` entries are kept; renderability is decided by the file-system
+ * cache lookup.
  */
 export function getToolFileAttachments(part: ToolPart): FilePart[] {
-  if (part.tool !== 'send_file' || part.state.status !== 'completed') {
+  if (part.state.status !== 'completed') {
     return [];
   }
-  return (part.state.attachments ?? []).filter(item => !item.mime.startsWith('image/'));
+  return (part.state.attachments ?? []).filter(
+    item => !item.mime.startsWith('image/') && shouldEmitToolAttachment(part.tool, item.mime)
+  );
 }
 
 /**

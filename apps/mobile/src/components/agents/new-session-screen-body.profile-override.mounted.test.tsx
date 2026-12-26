@@ -6,6 +6,7 @@ import { NewSessionScreenBody } from './new-session-screen-body';
 
 type ModeOption = { value: string; label: string; description: string };
 type CapturedFormProps = {
+  mode: string;
   customOptions: ModeOption[];
   modelLocked: boolean;
   modelLockLabel?: string;
@@ -13,6 +14,7 @@ type CapturedFormProps = {
   selectedProfileId: string | null;
   onSelectProfile: (id: string | null) => void;
   onModeChange: (mode: string) => void;
+  onChangeRunOnInstance: (next: { connectionId: string } | null) => void;
 };
 
 const formProps = vi.hoisted(() => ({
@@ -46,10 +48,17 @@ const fixture = vi.hoisted(() => {
         config: { model: 'anthropic/claude-pinned', variant: 'high' },
       },
     ],
+    'profile-other': [{ slug: 'other-agent', name: 'Other Agent', config: {} }],
   };
   return {
-    profiles: [profile('profile-default', true), profile('profile-override', false)],
+    profiles: [
+      profile('profile-default', true),
+      profile('profile-override', false),
+      profile('profile-other', false),
+    ],
     agentsByProfile,
+    initialMode: 'code' as string,
+    cliAgents: [] as { slug: string; name: string }[],
   };
 });
 
@@ -117,7 +126,7 @@ vi.mock('@/components/agents/new-session-model-provider', async () => {
   const { useState } = await import('react');
   return {
     useNewSessionModelState: () => {
-      const [mode, setMode] = useState('code');
+      const [mode, setMode] = useState(fixture.initialMode);
       const [model, setModel] = useState('');
       const [variant, setVariant] = useState('');
       return {
@@ -204,14 +213,18 @@ vi.mock('@/components/agents/use-continue-cloud-create', () => ({
 }));
 
 vi.mock('@/lib/use-new-session-share-remote', () => ({
-  useNewSessionShareRemote: () => ({
+  useNewSessionShareRemote: (args: {
+    setRunOnInstance: (next: { connectionId: string } | null) => void;
+  }) => ({
     remoteSpawn: {
       isSpawningRemote: false,
       showInstanceDisconnectedNote: false,
       remoteSpawnFailure: null,
       onStart: vi.fn(),
     },
-    handleRunOnInstanceChange: vi.fn(),
+    handleRunOnInstanceChange: (next: { connectionId: string } | null) => {
+      args.setRunOnInstance(next);
+    },
   }),
 }));
 
@@ -245,7 +258,10 @@ vi.mock('@/lib/hooks/use-instance-model-catalog', () => ({
 }));
 
 vi.mock('@/lib/hooks/use-cli-agents', () => ({
-  useCliAgents: () => ({ agents: [], settled: true }),
+  useCliAgents: (target: unknown) => ({
+    agents: target ? fixture.cliAgents : [],
+    settled: true,
+  }),
 }));
 
 vi.mock('@/lib/hooks/use-collapsed-connect-ctas-preference', () => ({
@@ -500,6 +516,8 @@ afterEach(() => {
   renderer?.unmount();
   renderer = undefined;
   formProps.current = null;
+  fixture.initialMode = 'code';
+  fixture.cliAgents = [];
 });
 
 describe('NewSessionScreenBody profile override', () => {
@@ -528,5 +546,74 @@ describe('NewSessionScreenBody profile override', () => {
     expect(formProps.current?.modelLocked).toBe(true);
     expect(formProps.current?.modelLockLabel).toBe('Override Agent');
     expect(formProps.current?.model).toBe('anthropic/claude-pinned');
+  });
+
+  it('revalidates a picked custom mode when the override profile changes or clears', () => {
+    act(() => {
+      renderer = TestRenderer.create(<NewSessionScreenBody />);
+    });
+    act(() => {
+      formProps.current?.onSelectProfile('profile-override');
+      formProps.current?.onModeChange('override-agent');
+    });
+    expect(formProps.current?.mode).toBe('override-agent');
+
+    act(() => {
+      formProps.current?.onSelectProfile('profile-other');
+    });
+    expect(formProps.current?.selectedProfileId).toBe('profile-other');
+    expect(formProps.current?.customOptions.map(option => option.value)).toEqual(['other-agent']);
+    expect(formProps.current?.mode).toBe('code');
+
+    act(() => {
+      formProps.current?.onModeChange('other-agent');
+    });
+    expect(formProps.current?.mode).toBe('other-agent');
+
+    act(() => {
+      formProps.current?.onSelectProfile(null);
+    });
+    expect(formProps.current?.selectedProfileId).toBeNull();
+    expect(formProps.current?.customOptions.map(option => option.value)).toEqual(['default-agent']);
+    expect(formProps.current?.mode).toBe('code');
+  });
+
+  it('keeps an inherited custom slug when the override profile changes', () => {
+    fixture.initialMode = 'inherited-agent';
+    act(() => {
+      renderer = TestRenderer.create(<NewSessionScreenBody />);
+    });
+    expect(formProps.current?.mode).toBe('inherited-agent');
+
+    act(() => {
+      formProps.current?.onSelectProfile('profile-override');
+    });
+    expect(formProps.current?.customOptions.map(option => option.value)).toEqual([
+      'override-agent',
+    ]);
+    expect(formProps.current?.mode).toBe('inherited-agent');
+  });
+
+  it('does not offer the Cloud override profile agents on a computer target', () => {
+    fixture.cliAgents = [{ slug: 'cli-agent', name: 'CLI Agent' }];
+    act(() => {
+      renderer = TestRenderer.create(<NewSessionScreenBody />);
+    });
+    act(() => {
+      formProps.current?.onSelectProfile('profile-override');
+      formProps.current?.onModeChange('override-agent');
+    });
+    expect(formProps.current?.customOptions.map(option => option.value)).toEqual([
+      'override-agent',
+    ]);
+
+    act(() => {
+      formProps.current?.onChangeRunOnInstance({ connectionId: 'conn-1' });
+    });
+    expect(formProps.current?.customOptions.map(option => option.value)).toEqual([
+      'default-agent',
+      'cli-agent',
+    ]);
+    expect(formProps.current?.mode).toBe('code');
   });
 });

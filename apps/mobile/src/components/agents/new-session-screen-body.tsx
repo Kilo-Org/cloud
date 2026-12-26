@@ -394,6 +394,7 @@ export function NewSessionScreenBody() {
     saveRunOn,
   } = usePersistedRunOnDestination();
   const attachments = useAgentAttachmentUpload({ organizationId });
+  const isCloudTarget = runOnInstance === null && !computerTargetSelected;
 
   const {
     profile,
@@ -407,13 +408,16 @@ export function NewSessionScreenBody() {
 
   // Custom modes and the pinned model come from the same profile this session
   // submits: the selected override when it resolves, otherwise the effective
-  // default profile. The lock applies only to the Cloud Agent target; a remote
-  // target keeps the unlocked model view and never sends a gateway pin.
+  // default profile. A remote spawn never carries a profile override, and the
+  // profile row is hidden there, so a computer target resolves the effective
+  // default profile instead of leaking the Cloud override's agents into the
+  // remote mode picker. The lock applies only to the Cloud Agent target; a
+  // remote target keeps the unlocked model view and never sends a gateway pin.
   const {
     customOptions,
     profileAgents,
     settled: profileSettled,
-  } = useEffectiveProfileCustomModes(organizationId, profileId);
+  } = useEffectiveProfileCustomModes(organizationId, isCloudTarget ? profileId : undefined);
   // A computer also offers the agents its CLI loads for the selected launch
   // folder, including project agents from `.kilo/agents`.
   const { agents: cliAgents, settled: cliAgentsSettled } = useCliAgents(
@@ -422,43 +426,41 @@ export function NewSessionScreenBody() {
   const remoteCustomOptions = dedupeCustomModeOptions(
     mergeProfileAndRuntimeModeOptions(profileAgents, cliAgents)
   );
-  // The slug the user picked from a CLI's own list on this screen.
-  const cliPickedModeRef = useRef<AgentMode | null>(null);
+  // The custom slug the user picked on this screen (from the profile's list or
+  // a CLI's own list), as opposed to one inherited from a prefill or draft.
+  const pickedCustomModeRef = useRef<AgentMode | null>(null);
   const handleModeChange = useCallback(
     (next: AgentMode) => {
-      cliPickedModeRef.current =
-        !isBuiltinAgentMode(next) &&
-        !profileAgents.some(agent => agent.slug === next) &&
-        cliAgents.some(agent => agent.slug === next)
-          ? next
-          : null;
+      pickedCustomModeRef.current = isBuiltinAgentMode(next) ? null : next;
       setMode(next);
     },
-    [profileAgents, cliAgents, setMode]
+    [setMode]
   );
   // Once the target's agent lists are known, a custom mode the target does not
   // offer falls back to the default instead of being sent as the session
   // agent. On a computer this covers any custom mode, including one inherited
-  // from a prefill. On Cloud only a mode picked from a CLI list is checked, so
-  // an inherited custom slug keeps its earlier Cloud behavior.
+  // from a prefill. On Cloud a slug the user picked on this screen is
+  // revalidated whenever the resolved profile or target changes, so a profile
+  // override change cannot submit an old profile's agent; an inherited custom
+  // slug keeps its earlier Cloud behavior.
   useEffect(() => {
     if (isBuiltinAgentMode(mode) || !profileSettled || !cliAgentsSettled) {
       return;
     }
-    const available = runOnInstance === null ? customOptions : remoteCustomOptions;
+    const available = isCloudTarget ? customOptions : remoteCustomOptions;
     if (available.some(option => option.value === mode)) {
       return;
     }
-    if (runOnInstance === null && cliPickedModeRef.current !== mode) {
+    if (isCloudTarget && pickedCustomModeRef.current !== mode) {
       return;
     }
-    cliPickedModeRef.current = null;
+    pickedCustomModeRef.current = null;
     setMode('code');
   }, [
     mode,
     profileSettled,
     cliAgentsSettled,
-    runOnInstance,
+    isCloudTarget,
     customOptions,
     remoteCustomOptions,
     setMode,
@@ -551,7 +553,6 @@ export function NewSessionScreenBody() {
     repository: isCloneEntry ? null : selectedRepository,
   });
   const [environmentSheetOpen, setEnvironmentSheetOpen] = useState(false);
-  const isCloudTarget = runOnInstance === null && !computerTargetSelected;
   const environmentSelection = sessionEnvironment.selection;
   const selectedEnvironmentId = sessionEnvironment.environment?.id ?? null;
   const environmentBlocked =

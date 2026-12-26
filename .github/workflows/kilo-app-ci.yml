@@ -251,7 +251,16 @@ jobs:
           # code was removed. `--no-renames` lists both sides, so such a move
           # keeps `lint_only=false`, while a rename between two tools/oxlint
           # paths stays lint-only.
-          changed=$(git diff --name-only --no-renames "$base" HEAD)
+          # Read NUL-delimited paths once: Git's default quoting of unusual
+          # names (non-ASCII, quotes, control characters) would otherwise hide
+          # a path from the anchored family greps. Splitting an embedded
+          # newline can only add prefix-family matches and can only clear
+          # lint_only, so it stays conservative. A failed diff runs the full
+          # suite.
+          if ! changed=$(git diff --name-only --no-renames -z "$base" HEAD | tr '\0' '\n'); then
+            printf '%s\n' mobile=true lint_only=false catalogs=false trpc_only=false >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # Lint-only: the whole changed-path set is under tools/oxlint, so no
           # type program or test reads this commit. Derived from the complete
           # list, never from a second any-match grep: a change that also carries
@@ -275,7 +284,10 @@ jobs:
             echo "trpc_only=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if grep -Eq '^apps/mobile/|^packages/app-shared/|^packages/event-service/|^packages/notifications/|^packages/cloud-agent-sdk/|^pnpm-lock\.yaml$|^\.github/workflows/kilo-app-ci\.yml$|^\.github/workflows/ci\.yml$|^scripts/stacked-ci\.test\.mjs$' <<< "$changed"; then
+          # The probe, its inputs and the selector are explicit families: a
+          # change there runs the full suite with trpc_only=false, so an edited
+          # gate cannot supply its own skip verdict.
+          if grep -Eq '^apps/mobile/|^packages/app-shared/|^packages/event-service/|^packages/notifications/|^packages/cloud-agent-sdk/|^pnpm-lock\.yaml$|^\.github/workflows/kilo-app-ci\.yml$|^\.github/workflows/ci\.yml$|^scripts/stacked-ci\.test\.mjs$|^scripts/ci/trpc-program-probe\.mjs$|^scripts/ci/trpc-program-probe\.test\.mjs$|^scripts/trpc-declaration-key\.mjs$|^scripts/build-key-inputs\.mjs$|^scripts/affected-workspaces\.mjs$|^scripts/ci-wiring-suites\.mjs$|^\.github/actions/trpc-declarations/' <<< "$changed"; then
             echo "mobile=true" >> "$GITHUB_OUTPUT"
             echo "trpc_only=false" >> "$GITHUB_OUTPUT"
           # The app also reads every workspace it depends on, directly or

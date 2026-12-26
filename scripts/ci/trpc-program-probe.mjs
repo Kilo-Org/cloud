@@ -14,8 +14,22 @@ import { declarationListing } from '../trpc-declaration-key.mjs';
 
 const ENTRY_SOURCES = ['packages/trpc/src/index.ts', 'packages/trpc/src/mobile.ts'];
 const SOURCE_SUFFIX = /\.tsx?$/;
+const ERROR_CODES = new Set([
+  'no_base',
+  'git_diff_failed',
+  'listing_failed',
+  'workspace_list_failed',
+  'probe_failed',
+]);
 
-const fail = reason => ({ types_changed: true, reason });
+const verdict = (types_changed, code, reason, { changed = 0, status } = {}) => ({
+  types_changed,
+  code,
+  reason,
+  changed,
+  ...(status ? { status: status[0] } : {}),
+});
+const fail = (code, reason, detail) => verdict(true, code, reason, detail);
 
 function parseRecords(raw) {
   if (typeof raw !== 'string') return null;
@@ -48,20 +62,23 @@ function workspaceOwner(path, workspaces) {
 
 export function probeTypesChanged(records, listing, workspaces = []) {
   const parsed = parseRecords(records);
-  if (parsed === null) return fail('the changed-path list could not be read');
-  if (parsed.length === 0) return fail('the changed-path list is empty');
+  if (parsed === null) return fail('diff_unreadable', 'the changed-path list could not be read');
+  if (parsed.length === 0) return fail('diff_empty', 'the changed-path list is empty');
+  const changed = parsed.length;
   if (!Array.isArray(listing) || listing.length === 0) {
-    return fail('the compiler listing is empty');
+    return fail('listing_empty', 'the compiler listing is empty', { changed });
   }
   const listed = new Set();
   for (const path of listing) {
     if (typeof path !== 'string' || path.length === 0) {
-      return fail('the compiler listing is unreadable');
+      return fail('listing_unreadable', 'the compiler listing is unreadable', { changed });
     }
     listed.add(path);
   }
   for (const entry of ENTRY_SOURCES) {
-    if (!listed.has(entry)) return fail(`the compiler listing lacks ${entry}`);
+    if (!listed.has(entry)) {
+      return fail('listing_missing_entry', `the compiler listing lacks ${entry}`, { changed });
+    }
   }
   const workspaceList = Array.isArray(workspaces) ? workspaces : [];
   const listedWorkspaces = new Set();
@@ -71,40 +88,58 @@ export function probeTypesChanged(records, listing, workspaces = []) {
   }
   for (const { status, path } of parsed) {
     if (listed.has(path)) {
-      return fail(`changed path is in the declaration program: ${path}`);
+      return fail('in_program', `changed path is in the declaration program: ${path}`, {
+        changed,
+        status,
+      });
     }
     const owner = workspaceOwner(path, workspaceList);
     if (owner !== null && !listedWorkspaces.has(owner)) {
       const name = path.slice(path.lastIndexOf('/') + 1);
       if (status !== 'M' && status !== 'A') {
-        return fail(`structural change in a workspace with no listed file: ${status} ${path}`);
+        return fail(
+          'structural_unlisted',
+          `structural change in a workspace with no listed file: ${status} ${path}`,
+          { changed, status }
+        );
       }
       if (name === 'package.json' || /^tsconfig.*\.json$/.test(name)) {
-        return fail(`manifest or config change in a workspace with no listed file: ${path}`);
+        return fail(
+          'manifest_unlisted',
+          `manifest or config change in a workspace with no listed file: ${path}`,
+          { changed, status }
+        );
       }
       continue;
     }
     if (status !== 'M') {
-      return fail(`structural change outside the declaration program: ${status} ${path}`);
+      return fail(
+        'structural_outside',
+        `structural change outside the declaration program: ${status} ${path}`,
+        { changed, status }
+      );
     }
     if (!SOURCE_SUFFIX.test(path)) {
-      return fail(`non-source change outside the declaration program: ${path}`);
+      return fail(
+        'non_source_outside',
+        `non-source change outside the declaration program: ${path}`,
+        {
+          changed,
+          status,
+        }
+      );
     }
   }
-  return {
-    types_changed: false,
-    reason: `no changed path intersects the declaration program (${parsed.length} changed path(s))`,
-  };
-}
-
-function firstLine(error) {
-  const detail = String(error?.stderr ?? error?.message ?? error);
-  const line = detail.split('\n').find(Boolean) ?? detail;
-  return line.trim();
+  return verdict(
+    false,
+    'no_intersection',
+    `no changed path intersects the declaration program (${parsed.length} changed path(s))`,
+    { changed }
+  );
 }
 
 export function runProbe({ base, root = process.cwd() } = {}) {
-  if (!base) return fail('no base revision was provided');
+  if (!base) return fail('no_base', 'no base revision was provided');
   let records;
   try {
     records = execFileSync('git', ['diff', '--name-status', '--no-renames', '-z', base, 'HEAD'], {
@@ -112,42 +147,41 @@ export function runProbe({ base, root = process.cwd() } = {}) {
       encoding: 'utf8',
       maxBuffer: 64 * 1024 * 1024,
     });
-  } catch (error) {
-    return fail(`git diff against ${base} failed: ${firstLine(error)}`);
+  } catch {
+    return fail('git_diff_failed', 'git diff failed');
   }
   let listing;
   try {
     listing = declarationListing(root);
-  } catch (error) {
-    return fail(`the tRPC compiler listing failed: ${firstLine(error)}`);
+  } catch {
+    return fail('listing_failed', 'the tRPC compiler listing failed');
   }
   let workspaces;
   try {
     workspaces = workspaceDirs(root);
-  } catch (error) {
-    return fail(`the workspace list could not be read: ${firstLine(error)}`);
+  } catch {
+    return fail('workspace_list_failed', 'the workspace list could not be read');
   }
   return probeTypesChanged(records, listing, workspaces);
 }
 
-const probeErrorReason = reason =>
-  reason === 'no base revision was provided' ||
-  reason.startsWith('git diff against ') ||
-  reason.startsWith('the tRPC compiler listing failed') ||
-  reason.startsWith('the workspace list could not be read: ') ||
-  reason.startsWith('probe failed: ');
+function runnerLine(result) {
+  const fields = [`reason=${result.code}`, `changed=${result.changed}`];
+  if (result.status) fields.push(`status=${result.status}`);
+  return `trpc program probe: ${fields.join(' ')}`;
+}
 
 function main() {
   let result;
   try {
     result = runProbe({ base: process.env.TRPC_PROBE_BASE ?? '' });
-  } catch (error) {
-    result = fail(`probe failed: ${firstLine(error)}`);
+  } catch {
+    result = fail('probe_failed', 'probe failed');
   }
-  if (probeErrorReason(result.reason)) {
-    console.error(`::warning::trpc program probe: ${result.reason}`);
+  if (ERROR_CODES.has(result.code)) {
+    console.error(`::warning::${runnerLine(result)}`);
   } else {
-    console.error(`trpc program probe: ${result.reason}`);
+    console.error(runnerLine(result));
   }
   console.log(`types_changed=${result.types_changed}`);
 }

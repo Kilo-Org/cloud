@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, matchesGlob } from 'node:path';
 import test from 'node:test';
@@ -31,6 +31,13 @@ const mobilePathFragments = [
   // alternative above, so dropping the root-workflow family would go unnoticed.
   /\.github\/workflows\/ci\\?\.yml/,
   /stacked-ci\\?\.test\\?\.mjs/,
+  /scripts\/ci\/trpc-program-probe\\?\.mjs/,
+  /scripts\/ci\/trpc-program-probe\\?\.test\\?\.mjs/,
+  /scripts\/trpc-declaration-key\\?\.mjs/,
+  /scripts\/build-key-inputs\\?\.mjs/,
+  /scripts\/affected-workspaces\\?\.mjs/,
+  /scripts\/ci-wiring-suites\\?\.mjs/,
+  /\.github\/actions\/trpc-declarations\//,
 ];
 
 // Path families the notifications catalog audit reads that no mobile family
@@ -361,19 +368,20 @@ function runDetect(
 // commit `fixture` (the literal every `${{ ... }}` is replaced with), applies
 // the `change` callback as a second commit, and runs the same detector shell
 // with the real git on PATH.
-function runDetectInRepo(baseFiles, change) {
+function runDetectInRepo(baseFiles, change, { failDiff = false } = {}) {
   const work = mkdtempSync(join(tmpdir(), 'kilo-app-detect-repo-'));
   try {
     const repo = join(work, 'repo');
     mkdirSync(repo);
     const git = args => execFileSync('git', args, { cwd: repo, encoding: 'utf8' });
-    const write = path => {
+    const write = (path, content = '// fixture\n') => {
       mkdirSync(join(repo, dirname(path)), { recursive: true });
-      writeFileSync(join(repo, path), '// fixture\n');
+      writeFileSync(join(repo, path), content);
     };
     git(['init', '--quiet', '--initial-branch=main']);
     git(['config', 'user.email', 'fixture@example.invalid']);
     git(['config', 'user.name', 'fixture']);
+    git(['config', 'core.quotePath', 'true']);
     for (const path of baseFiles) write(path);
     git(['add', '--all']);
     git(['commit', '--quiet', '--message', 'base']);
@@ -388,6 +396,17 @@ function runDetectInRepo(baseFiles, change) {
       '#!/bin/sh\necho \'{"full":false,"packages":[],"test_only_packages":[]}\'\n',
       { mode: 0o755 }
     );
+    if (failDiff) {
+      const realGit = process.env.PATH.split(':')
+        .map(dir => join(dir, 'git'))
+        .find(candidate => existsSync(candidate));
+      assert.ok(realGit, 'git must be on PATH');
+      writeFileSync(
+        join(bin, 'git'),
+        `#!/bin/sh\ncase "$1" in\n  diff) exit 1 ;;\nesac\nexec '${realGit}' "$@"\n`,
+        { mode: 0o755 }
+      );
+    }
     const output = join(work, 'output');
     writeFileSync(output, '');
     const detect = readWorkflows()[1].jobs['mobile-changes'].steps.find(
@@ -546,6 +565,75 @@ test('mobile change detection stays lint-only for a rename inside tools/oxlint',
     catalogs: 'false',
     trpc_only: 'false',
   });
+});
+
+test('mobile change detection reads unusual paths unquoted', () => {
+  for (const [file, expected] of [
+    [
+      'services/x/src/naïve.ts',
+      { mobile: 'false', lint_only: 'false', catalogs: 'true', trpc_only: 'false' },
+    ],
+    [
+      'apps/mobile/src/naïve.ts',
+      { mobile: 'true', lint_only: 'false', catalogs: 'false', trpc_only: 'false' },
+    ],
+    [
+      'tools/oxlint/anti-slop/naïve.ts',
+      { mobile: 'true', lint_only: 'true', catalogs: 'false', trpc_only: 'false' },
+    ],
+  ]) {
+    const { base, ...outputs } = runDetectInRepo([file], ({ write }) =>
+      write(file, '// changed\n')
+    );
+    assert.match(base, /^[0-9a-f]{40}$/);
+    assert.deepEqual(outputs, expected, file);
+  }
+});
+
+test('mobile change detection fails closed when the diff command fails', () => {
+  const { base, ...outputs } = runDetectInRepo(
+    ['apps/mobile/src/index.ts'],
+    ({ write }) => write('apps/mobile/src/index.ts', '// changed\n'),
+    { failDiff: true }
+  );
+  assert.match(base, /^[0-9a-f]{40}$/);
+  assert.deepEqual(outputs, {
+    mobile: 'true',
+    lint_only: 'false',
+    catalogs: 'false',
+    trpc_only: 'false',
+  });
+});
+
+test('gate implementation paths force the full mobile suite', () => {
+  const protectedPaths = [
+    'scripts/ci/trpc-program-probe.mjs',
+    'scripts/ci/trpc-program-probe.test.mjs',
+    'scripts/trpc-declaration-key.mjs',
+    'scripts/build-key-inputs.mjs',
+    'scripts/affected-workspaces.mjs',
+    'scripts/ci-wiring-suites.mjs',
+    '.github/actions/trpc-declarations/action.yml',
+  ];
+  const selection = JSON.stringify({
+    full: false,
+    packages: ['web', '@kilocode/trpc', 'kilo-app'],
+    test_only_packages: [],
+  });
+  const projection = JSON.stringify({
+    full: false,
+    packages: ['web', '@kilocode/trpc'],
+    test_only_packages: [],
+  });
+  for (const path of protectedPaths) {
+    for (const files of [[path], [path, 'apps/web/src/routers/user-router.ts']]) {
+      const calls = [];
+      const output = runDetect(files, { selection, projection, calls });
+      assert.equal(output.mobile, 'true', files.join(', '));
+      assert.equal(output.trpc_only, 'false', files.join(', '));
+      assert.equal(calls.length, 0, `${files.join(', ')} never runs the selector`);
+    }
+  }
 });
 
 test('a services change that reaches the app only through tRPC still runs the catalog audit', () => {

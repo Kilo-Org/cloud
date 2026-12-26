@@ -124,10 +124,15 @@ test('the CLI answers true with a warning on any probe error and exits zero', ()
   });
   assert.equal(result.status, 0);
   assert.equal(result.stdout.trim(), 'types_changed=true');
-  assert.match(result.stderr, /::warning::/);
+  assert.match(result.stderr, /^::warning::trpc program probe: reason=no_base changed=0$/m);
+  assert.equal(
+    result.stderr.split('\n').filter(line => line.startsWith('::')).length,
+    1,
+    'an error path emits one warning annotation'
+  );
 });
 
-test('the CLI logs a normal positive verdict without a warning annotation', t => {
+function runCliFixture(t, change) {
   const dir = mkdtempSync(join(tmpdir(), 'trpc-probe-cli-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const write = (path, content, mode = 0o644) => {
@@ -139,12 +144,13 @@ test('the CLI logs a normal positive verdict without a warning annotation', t =>
   write('package.json', '{"name":"fixture-root","private":true}\n');
   write('pnpm-workspace.yaml', 'packages:\n  - "apps/*"\n  - "packages/*"\n');
   write('apps/web/package.json', '{"name":"web","private":true}\n');
+  write('apps/web/src/panel.tsx', 'export const panel = 1;\n');
   write('packages/trpc/package.json', '{"name":"@kilocode/trpc","private":true}\n');
   write('packages/trpc/src/index.ts', 'export const value = 1;\n');
   write('packages/trpc/src/mobile.ts', 'export const mobile = 1;\n');
   write(
     'node_modules/.bin/tsgo',
-    '#!/bin/sh\nprintf \'%s\\n\' "$PWD/src/index.ts" "$PWD/src/mobile.ts"\n',
+    '#!/bin/sh\nprintf \'%s\\n\' "$PWD/src/index.ts" "$PWD/src/mobile.ts" "$PWD/../../apps/web/src/panel.tsx"\n',
     0o755
   );
   git('init', '-q');
@@ -153,17 +159,41 @@ test('the CLI logs a normal positive verdict without a warning annotation', t =>
   git('add', '-A');
   git('commit', '-qm', 'base');
   const base = git('rev-parse', 'HEAD').trim();
-  write('packages/trpc/src/index.ts', 'export const value = 2;\n');
+  change({ write, git });
   git('add', '-A');
-  git('commit', '-qm', 'program edit');
+  git('commit', '-qm', 'change');
   const script = fileURLToPath(new URL('./trpc-program-probe.mjs', import.meta.url));
-  const result = spawnSync(process.execPath, [script], {
+  return spawnSync(process.execPath, [script], {
     cwd: dir,
     encoding: 'utf8',
     env: { ...process.env, TRPC_PROBE_BASE: base },
   });
+}
+
+test('the CLI logs a normal positive verdict without a warning annotation', t => {
+  const result = runCliFixture(t, ({ write }) => {
+    write('packages/trpc/src/index.ts', 'export const value = 2;\n');
+  });
   assert.equal(result.status, 0);
   assert.equal(result.stdout.trim(), 'types_changed=true');
   assert.doesNotMatch(result.stderr, /::warning::/);
-  assert.match(result.stderr, /trpc program probe: changed path is in the declaration program/);
+  assert.match(result.stderr, /^trpc program probe: reason=in_program changed=1 status=M$/m);
+});
+
+test('the CLI never prints a raw changed path or workflow command', t => {
+  const badPath = 'apps/web/src/evil\n::error::x.ts';
+  const result = runCliFixture(t, ({ write }) => {
+    write(badPath, 'export const value = 1;\n');
+  });
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout.trim(), 'types_changed=true');
+  assert.match(
+    result.stderr,
+    /^trpc program probe: reason=structural_outside changed=1 status=A$/m
+  );
+  for (const line of `${result.stdout}\n${result.stderr}`.split('\n').filter(Boolean)) {
+    assert.ok(!line.startsWith('::'), `unexpected workflow command: ${line}`);
+    assert.ok(!line.includes('evil'), `raw path leaked: ${line}`);
+    assert.ok(!line.includes('::error::x'), `raw path leaked: ${line}`);
+  }
 });

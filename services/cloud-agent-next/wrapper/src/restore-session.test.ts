@@ -2498,6 +2498,62 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     expect(fs.readFileSync(path.join(workspace, 'target'), 'utf8')).toBe('after\n');
   });
 
+  it('places isolated git metadata outside the restored workspace', async () => {
+    const { patch } = initConflictingMergeRepo();
+    const realGit = Bun.which('git');
+    expect(realGit).toBeTruthy();
+    const gitLog = path.join(tmpDir, 'git-isolation.log');
+    fs.writeFileSync(
+      path.join(binDir, 'git'),
+      `#!/bin/sh
+printf '%s\\t%s\\n' "\${GIT_DIR:-}" "$*" >> ${JSON.stringify(gitLog)}
+exec ${JSON.stringify(realGit ?? 'git')} "$@"
+`,
+      { mode: 0o755 }
+    );
+    mockFetchOk(conflictingSnapshot(patch));
+
+    const result = await restoreSession(SESSION_ID, workspace, undefined, {
+      env: {
+        PATH: `${binDir}:${process.env.PATH ?? ''}`,
+        HOME: path.join(tmpDir, 'home'),
+        KILO_SESSION_INGEST_URL: 'https://ingest.example.test',
+        KILOCODE_TOKEN: 'test-token',
+      },
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      downloaded: true,
+      imported: true,
+      diffs: { applied: 1, skipped: 0, total: 1 },
+    });
+    const calls = fs
+      .readFileSync(gitLog, 'utf8')
+      .split('\n')
+      .filter(line => line.length > 0)
+      .map(line => {
+        const separator = line.indexOf('\t');
+        return { gitDir: line.slice(0, separator), args: line.slice(separator + 1) };
+      });
+    const isolated = calls.filter(call => call.gitDir.length > 0);
+    expect(isolated.length).toBeGreaterThan(0);
+    for (const call of isolated) {
+      expect(path.isAbsolute(call.gitDir)).toBe(true);
+      const relative = path.relative(workspace, call.gitDir);
+      const insideWorkspace =
+        relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+      expect(insideWorkspace).toBe(false);
+    }
+    const configCalls = calls.filter(
+      call => call.args.startsWith('config ') || call.args.includes(' config ')
+    );
+    expect(configCalls.length).toBeGreaterThan(0);
+    for (const call of configCalls) {
+      expect(call.args).not.toContain(workspace);
+    }
+  });
+
   it('prefers top-level patch session diffs over legacy message summaries', async () => {
     fs.mkdirSync(path.join(workspace, 'src'), { recursive: true });
     Bun.spawnSync(['git', 'init'], { cwd: workspace, stdout: 'pipe', stderr: 'pipe' });

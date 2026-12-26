@@ -4,6 +4,14 @@ import os from 'node:os';
 import path from 'node:path';
 import type { WorkspaceFailureSubtype } from '../../src/shared/wrapper-bootstrap.js';
 import { selectedRuntimeCli } from '../../src/shared/runtime-distribution.js';
+import {
+  closePinnedDescriptor,
+  lstatPinnedChildAt,
+  openPinnedDirectory,
+  openPinnedDirectoryAtResult,
+  openPinnedFileAtResult,
+  pinnedDescriptorPath,
+} from './control-plane/sandbox-files.js';
 import { WORKLOAD_HARDENED_GIT_CONFIG_ARGS } from './control-plane/workload-identity.js';
 import {
   MAX_RECORDED_SKIPPED_DIFFS,
@@ -104,6 +112,9 @@ const SAFE_LOCAL_GIT_CONFIG_KEYS = new Set([
 ]);
 const SAFE_LOCAL_GIT_CONFIG_PREFIXES = ['extensions.'] as const;
 
+const MAX_GIT_CONFIG_BYTES = 1024 * 1024;
+const MAX_GIT_HEAD_BYTES = 4096;
+
 type RestoreGitContext = {
   baseEnv: NodeJS.ProcessEnv;
   workspaceEnvs: Map<string, Promise<NodeJS.ProcessEnv>>;
@@ -128,29 +139,133 @@ function serializeGitConfigValue(value: string): string {
   return `"${escaped}"`;
 }
 
+function workspaceRelativePath(workspacePath: string, target: string): string | null {
+  const relative = path.relative(workspacePath, target);
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    return null;
+  }
+  return relative;
+}
+
+/**
+ * Opens a repository metadata directory without following any symlink along
+ * the path, so a process that can write the workspace cannot swap it for a
+ * directory that points elsewhere between lookup and use.
+ */
+function openPinnedWorkspaceDirectory(workspacePath: string, target: string): number | null {
+  const lexicalRoot = path.resolve(workspacePath);
+  const lexicalTarget = path.resolve(lexicalRoot, target);
+  const relative = workspaceRelativePath(lexicalRoot, lexicalTarget);
+  if (relative !== null) {
+    const roots = new Set<string>([lexicalRoot]);
+    try {
+      roots.add(fs.realpathSync(lexicalRoot));
+    } catch {
+      // Fall through to resolving the target path directly.
+    }
+    const input = relative.split(path.sep).join('/');
+    for (const root of roots) {
+      const fd = openPinnedDirectory(root, input);
+      if (fd !== null) return fd;
+    }
+  }
+  let resolved: string;
+  try {
+    resolved = fs.realpathSync(lexicalTarget);
+  } catch {
+    return null;
+  }
+  const root = path.parse(resolved).root;
+  const relativeResolved = path.relative(root, resolved);
+  return openPinnedDirectory(root, relativeResolved.split(path.sep).join('/'));
+}
+
+type PinnedMetadataFile = { ok: true; content: Buffer } | { ok: false; missing: boolean };
+
+function readPinnedMetadataFile(
+  parentFd: number,
+  name: string,
+  maxBytes: number
+): PinnedMetadataFile {
+  const opened = openPinnedFileAtResult(parentFd, name);
+  if (!opened.ok) return { ok: false, missing: opened.code === 'ENOENT' };
+  try {
+    const stat = fs.fstatSync(opened.fd);
+    if (!stat.isFile() || stat.size > maxBytes) return { ok: false, missing: false };
+    const buffer = Buffer.alloc(stat.size);
+    let offset = 0;
+    while (offset < stat.size) {
+      const bytesRead = fs.readSync(opened.fd, buffer, offset, stat.size - offset, offset);
+      if (bytesRead <= 0) break;
+      offset += bytesRead;
+    }
+    return { ok: true, content: buffer.subarray(0, offset) };
+  } finally {
+    closePinnedDescriptor(opened.fd);
+  }
+}
+
+function isSafeShadowEntryName(name: string): boolean {
+  return (
+    name.length > 0 &&
+    name !== '.' &&
+    name !== '..' &&
+    !name.includes('/') &&
+    !name.includes('\\') &&
+    !name.includes('\0')
+  );
+}
+
+function listPinnedDirectory(fd: number): string[] {
+  return fs.readdirSync(pinnedDescriptorPath(fd));
+}
+
 async function readSanitizedGitConfig(
   context: RestoreGitContext,
-  configPath: string,
+  sourceFd: number,
+  name: string,
+  sourceDir: string,
+  scratchDir: string,
   signal?: AbortSignal
-): Promise<string> {
-  if (!fs.existsSync(configPath)) return '';
-  const proc = Bun.spawn(['git', 'config', '--file', configPath, '--null', '--list'], {
-    stdin: 'ignore',
-    stdout: 'pipe',
-    stderr: 'ignore',
-    signal,
-    env: context.baseEnv,
-  });
-  const stdout = await new Response(proc.stdout).text();
-  const exitCode = await proc.exited;
-  signal?.throwIfAborted();
-  if (exitCode !== 0) return '';
+): Promise<string | null> {
+  const pinned = readPinnedMetadataFile(sourceFd, name, MAX_GIT_CONFIG_BYTES);
+  // Missing config is absent; a symlink, special file, or oversized config is
+  // treated as empty so nothing outside the pinned descriptor is read.
+  if (!pinned.ok) return pinned.missing ? null : '';
+  const inputPath = path.join(scratchDir, `.${name}.input`);
+  fs.writeFileSync(inputPath, pinned.content, { mode: 0o600 });
+  try {
+    const proc = Bun.spawn(
+      ['git', 'config', '--file', inputPath, '--no-includes', '--null', '--list'],
+      {
+        stdin: 'ignore',
+        stdout: 'pipe',
+        stderr: 'ignore',
+        signal,
+        env: context.baseEnv,
+      }
+    );
+    const stdout = await new Response(proc.stdout).text().catch(() => '');
+    const exitCode = await proc.exited;
+    signal?.throwIfAborted();
+    if (exitCode !== 0) return '';
+    return sanitizeGitConfigOutput(stdout, sourceDir);
+  } finally {
+    try {
+      fs.rmSync(inputPath, { force: true });
+    } catch {
+      // best-effort cleanup
+    }
+  }
+}
+
+function sanitizeGitConfigOutput(stdout: string, sourceDir: string): string {
   let output = '';
   for (const record of stdout.split('\0')) {
     if (!record) continue;
     const separator = record.indexOf('\n');
     const key = separator === -1 ? record : record.slice(0, separator);
-    const value = separator === -1 ? '' : record.slice(separator + 1);
+    let value = separator === -1 ? '' : record.slice(separator + 1);
     if (!SAFE_LOCAL_GIT_CONFIG_KEYS.has(key)) {
       if (!SAFE_LOCAL_GIT_CONFIG_PREFIXES.some(prefix => key.startsWith(prefix))) continue;
     }
@@ -159,6 +274,17 @@ async function readSanitizedGitConfig(
     const section = key.slice(0, dot);
     const variable = key.slice(dot + 1);
     if (!/^[a-z][a-z0-9-]*$/.test(section) || !/^[a-z][a-z0-9-]*$/.test(variable)) continue;
+    // The shadow git directory lives outside the workspace, so a relative
+    // core.worktree must be rewritten against the original git directory to
+    // keep pointing at the same working tree.
+    if (
+      key === 'core.worktree' &&
+      value !== '' &&
+      !path.isAbsolute(value) &&
+      !value.startsWith('~')
+    ) {
+      value = path.resolve(sourceDir, value);
+    }
     output += `[${section}]\n\t${variable} = ${serializeGitConfigValue(value)}\n`;
   }
   return output;
@@ -166,51 +292,80 @@ async function readSanitizedGitConfig(
 
 async function createShadowGitDir(
   context: RestoreGitContext,
+  workspacePath: string,
   sourceDir: string,
   options: { includeInfo: boolean; skipComm: boolean },
   signal?: AbortSignal
 ): Promise<string> {
-  // Same depth as the real git directory so relative paths such as
-  // core.worktree resolve to the same location.
-  const shadowDir = fs.mkdtempSync(
-    path.join(path.dirname(sourceDir), `${path.basename(sourceDir)}.kilo-restore-`)
-  );
+  const sourceFd = openPinnedWorkspaceDirectory(workspacePath, sourceDir);
+  if (sourceFd === null) {
+    throw new Error('Invalid repository metadata');
+  }
+  // Keep the shadow outside the workload-writable workspace so the workload
+  // cannot rename it and substitute configuration of its own.
+  const shadowDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kilo-restore-git-'));
   context.shadowDirs.push(shadowDir);
   try {
     const skip = new Set(['config', 'config.worktree']);
     if (options.includeInfo) skip.add('info');
     if (options.skipComm) skip.add('commondir');
-    for (const entry of fs.readdirSync(sourceDir)) {
-      if (skip.has(entry)) continue;
-      const source = path.join(sourceDir, entry);
-      const target = path.join(shadowDir, entry);
-      // Git validates HEAD without following symlinks, so mirror its contents.
-      if (entry === 'HEAD') fs.copyFileSync(source, target);
-      else fs.symlinkSync(source, target);
+    for (const entry of listPinnedDirectory(sourceFd)) {
+      if (skip.has(entry) || !isSafeShadowEntryName(entry)) continue;
+      if (entry === 'HEAD') {
+        // Git validates HEAD without following symlinks, so mirror its contents.
+        const head = readPinnedMetadataFile(sourceFd, entry, MAX_GIT_HEAD_BYTES);
+        if (!head.ok) throw new Error('Invalid repository metadata');
+        fs.writeFileSync(path.join(shadowDir, entry), head.content);
+        continue;
+      }
+      const child = lstatPinnedChildAt(sourceFd, entry);
+      if (!child.ok) {
+        if (child.code === 'ENOENT') continue;
+        throw new Error('Invalid repository metadata');
+      }
+      if (child.stat.isSymbolicLink()) throw new Error('Invalid repository metadata');
+      fs.symlinkSync(path.join(sourceDir, entry), path.join(shadowDir, entry));
     }
-    const config = await readSanitizedGitConfig(context, path.join(sourceDir, 'config'), signal);
-    fs.writeFileSync(path.join(shadowDir, 'config'), config);
-    if (fs.existsSync(path.join(sourceDir, 'config.worktree'))) {
-      const worktreeConfig = await readSanitizedGitConfig(
-        context,
-        path.join(sourceDir, 'config.worktree'),
-        signal
-      );
+    const config = await readSanitizedGitConfig(
+      context,
+      sourceFd,
+      'config',
+      sourceDir,
+      shadowDir,
+      signal
+    );
+    fs.writeFileSync(path.join(shadowDir, 'config'), config ?? '');
+    const worktreeConfig = await readSanitizedGitConfig(
+      context,
+      sourceFd,
+      'config.worktree',
+      sourceDir,
+      shadowDir,
+      signal
+    );
+    if (worktreeConfig !== null) {
       fs.writeFileSync(path.join(shadowDir, 'config.worktree'), worktreeConfig);
     }
     if (options.includeInfo) {
       const shadowInfoDir = path.join(shadowDir, 'info');
       fs.mkdirSync(shadowInfoDir);
       const sourceInfoDir = path.join(sourceDir, 'info');
-      let infoEntries: string[] = [];
-      try {
-        infoEntries = fs.readdirSync(sourceInfoDir);
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-      }
-      for (const entry of infoEntries) {
-        if (entry === 'attributes') continue;
-        fs.symlinkSync(path.join(sourceInfoDir, entry), path.join(shadowInfoDir, entry));
+      const openedInfo = openPinnedDirectoryAtResult(sourceFd, 'info');
+      if (openedInfo.ok) {
+        try {
+          for (const entry of listPinnedDirectory(openedInfo.fd)) {
+            if (entry === 'attributes' || !isSafeShadowEntryName(entry)) continue;
+            const infoChild = lstatPinnedChildAt(openedInfo.fd, entry);
+            if (!infoChild.ok) {
+              if (infoChild.code === 'ENOENT') continue;
+              throw new Error('Invalid repository metadata');
+            }
+            if (infoChild.stat.isSymbolicLink()) continue;
+            fs.symlinkSync(path.join(sourceInfoDir, entry), path.join(shadowInfoDir, entry));
+          }
+        } finally {
+          closePinnedDescriptor(openedInfo.fd);
+        }
       }
     }
   } catch (err) {
@@ -218,6 +373,8 @@ async function createShadowGitDir(
     const index = context.shadowDirs.indexOf(shadowDir);
     if (index >= 0) context.shadowDirs.splice(index, 1);
     throw err;
+  } finally {
+    closePinnedDescriptor(sourceFd);
   }
   return shadowDir;
 }
@@ -257,6 +414,7 @@ async function prepareIsolatedGitWorkspace(
   if (gitDir === commonDir) {
     const shadowDir = await createShadowGitDir(
       context,
+      workspacePath,
       commonDir,
       { includeInfo: true, skipComm: false },
       signal
@@ -270,12 +428,14 @@ async function prepareIsolatedGitWorkspace(
   }
   const shadowCommonDir = await createShadowGitDir(
     context,
+    workspacePath,
     commonDir,
     { includeInfo: true, skipComm: false },
     signal
   );
   const shadowGitDir = await createShadowGitDir(
     context,
+    workspacePath,
     gitDir,
     { includeInfo: false, skipComm: true },
     signal

@@ -3,10 +3,16 @@ import type { ESTree, Scope, SourceCode, Variable } from '@oxlint/plugins';
 
 type Node = ESTree.Node;
 
+type Loop = {
+  node: Node;
+  labels: string[];
+};
+
 type Frame = {
   node: Node;
   records: FetchRecord[];
-  declarations: { name: string; block: Node }[];
+  declarations: { name: string; block: Node; responseTyped: boolean }[];
+  loops: Loop[];
 };
 
 type FetchRecord = {
@@ -15,6 +21,7 @@ type FetchRecord = {
   frame: Frame;
   fetchStart: number;
   catchHandlers: Node[];
+  loops: Loop[];
 };
 
 type TryEntry = {
@@ -28,7 +35,7 @@ const BODY_STREAM_METHODS = new Set(['cancel']);
 
 const NON_CONSUMING_METHODS = new Set(['clone', 'getReader', 'pipeThrough', 'tee', 'values']);
 
-const CONSUMING_HELPER_PATTERN = /(cancel|consume|discard|drain|read)/iu;
+const CONSUMING_HELPER_PATTERN = /(cancel|consume|discard|drain|read|bytes)/iu;
 
 const LOCAL_DEFINITION_TYPES = new Set([
   'Variable',
@@ -38,11 +45,25 @@ const LOCAL_DEFINITION_TYPES = new Set([
   'CatchClause',
 ]);
 
+const INJECTED_FETCH_NAMES = new Set(['fetcher', 'fetchImpl']);
+
+const FETCH_REFERENCE_MEMBERS = new Set(['fetch', 'fetchImpl', 'fetcher']);
+
 function isNode(value: unknown): value is Node {
   return (
     typeof value === 'object' &&
     value !== null &&
     typeof (value as { type?: unknown }).type === 'string'
+  );
+}
+
+function isLoopStatement(node: Node): boolean {
+  return (
+    node.type === 'ForStatement' ||
+    node.type === 'ForInStatement' ||
+    node.type === 'ForOfStatement' ||
+    node.type === 'WhileStatement' ||
+    node.type === 'DoWhileStatement'
   );
 }
 
@@ -115,16 +136,97 @@ function isLocallyDefined(sourceCode: SourceCode, identifier: ESTree.Identifier)
   );
 }
 
-function isFetchCallee(sourceCode: SourceCode, expression: ESTree.Expression): boolean {
+function isResponseTypeNode(node: Node): boolean {
+  const typed = node as { type?: unknown; typeName?: unknown; types?: unknown };
+  if (typed.type === 'TSTypeReference') {
+    const typeName = typed.typeName;
+    if (!isNode(typeName)) return false;
+    const name = typeName as { type?: unknown; name?: unknown; right?: unknown };
+    if (name.type === 'Identifier') return name.name === 'Response';
+    if (name.type === 'TSQualifiedName') {
+      const right = name.right;
+      return isNode(right) && (right as { name?: unknown }).name === 'Response';
+    }
+    return false;
+  }
+  if (typed.type === 'TSUnionType') {
+    return (
+      Array.isArray(typed.types) &&
+      typed.types.some(item => isNode(item) && isResponseTypeNode(item))
+    );
+  }
+  return false;
+}
+
+function isResponseTypeAnnotation(identifier: ESTree.Identifier): boolean {
+  const annotation = (identifier as { typeAnnotation?: unknown }).typeAnnotation;
+  if (!isNode(annotation)) return false;
+  const typeNode = (annotation as { typeAnnotation?: unknown }).typeAnnotation;
+  return isNode(typeNode) && isResponseTypeNode(typeNode);
+}
+
+function isFetchLikeValueExpression(
+  sourceCode: SourceCode,
+  expression: ESTree.Expression
+): boolean {
+  const target = unwrap(expression);
+  if (target.type === 'Identifier') {
+    if (target.name === 'fetch' || target.name === 'fetchWithTimeout') {
+      return !isLocallyDefined(sourceCode, target);
+    }
+    return INJECTED_FETCH_NAMES.has(target.name);
+  }
+  if (target.type === 'MemberExpression') {
+    return FETCH_REFERENCE_MEMBERS.has(memberPropertyName(target) ?? '');
+  }
+  if (target.type === 'LogicalExpression') {
+    return (
+      isFetchLikeValueExpression(sourceCode, target.left as ESTree.Expression) ||
+      isFetchLikeValueExpression(sourceCode, target.right as ESTree.Expression)
+    );
+  }
+  if (target.type === 'ConditionalExpression') {
+    return (
+      isFetchLikeValueExpression(sourceCode, target.consequent) ||
+      isFetchLikeValueExpression(sourceCode, target.alternate)
+    );
+  }
+  return false;
+}
+
+function isInjectedFetchIdentifier(sourceCode: SourceCode, identifier: ESTree.Identifier): boolean {
+  if (!INJECTED_FETCH_NAMES.has(identifier.name)) return false;
+  const variable = resolveVariable(sourceCode, identifier as unknown as ESTree.IdentifierReference);
+  if (variable === null || variable.defs.length === 0) return true;
+  return variable.defs.some(definition => {
+    const definitionType = (definition as { type: string }).type;
+    if (definitionType === 'Parameter') return true;
+    if (definitionType !== 'Variable') return false;
+    const declarator = (definition as { node?: unknown }).node;
+    if (!isNode(declarator)) return false;
+    const init = (declarator as { init?: unknown }).init;
+    if (!isNode(init)) return false;
+    return isFetchLikeValueExpression(sourceCode, init as ESTree.Expression);
+  });
+}
+
+function isFetchCallee(
+  sourceCode: SourceCode,
+  expression: ESTree.Expression,
+  allowMemberFetch = false
+): boolean {
   const target = unwrap(expression);
   if (target.type === 'Identifier') {
     if (target.name === 'fetch') return !isLocallyDefined(sourceCode, target);
     if (target.name === 'fetchWithTimeout') return !isLocallyDefined(sourceCode, target);
-    return false;
+    return isInjectedFetchIdentifier(sourceCode, target);
   }
   if (target.type === 'MemberExpression') {
     if (memberPropertyName(target) !== 'fetch') return false;
     const object = unwrap(target.object as ESTree.Expression);
+    if (allowMemberFetch) {
+      return object.type === 'Identifier' || object.type === 'MemberExpression';
+    }
     return object.type === 'Identifier' && object.name === 'globalThis';
   }
   return false;
@@ -156,7 +258,11 @@ function callbackReturnsResponse(callback: ESTree.Expression): boolean {
   return returnCount > 0 && allReturnResponse;
 }
 
-function isFetchAwait(sourceCode: SourceCode, expression: ESTree.Expression): boolean {
+function isFetchAwait(
+  sourceCode: SourceCode,
+  expression: ESTree.Expression,
+  allowMemberFetch = false
+): boolean {
   const target = unwrap(expression);
   if (target.type !== 'AwaitExpression') return false;
   let argument = unwrap(target.argument);
@@ -182,7 +288,7 @@ function isFetchAwait(sourceCode: SourceCode, expression: ESTree.Expression): bo
         continue;
       }
     }
-    return isFetchCallee(sourceCode, argument.callee);
+    return isFetchCallee(sourceCode, argument.callee, allowMemberFetch);
   }
 }
 
@@ -348,12 +454,20 @@ function guaranteedConsumeOrCancel(node: Node, name: string): boolean {
     case 'Program':
     case 'StaticBlock':
       return node.body.some(statement => guaranteedConsumeOrCancel(statement, name));
-    case 'IfStatement':
+    case 'IfStatement': {
+      if (
+        node.alternate === null &&
+        isResponsePresenceCheck(node.test, name) &&
+        guaranteedConsumeOrCancel(node.consequent, name)
+      ) {
+        return true;
+      }
       return (
         guaranteedConsumeOrCancel(node.consequent, name) &&
         node.alternate !== null &&
         guaranteedConsumeOrCancel(node.alternate, name)
       );
+    }
     case 'TryStatement': {
       if (node.finalizer !== null && guaranteedConsumeOrCancel(node.finalizer, name)) {
         return true;
@@ -432,6 +546,23 @@ function isNullLiteral(expression: ESTree.Expression | ESTree.SpreadElement): bo
   if (expression.type === 'SpreadElement') return false;
   const target = unwrap(expression);
   return target.type === 'Literal' && target.value === null;
+}
+
+function isNullishLiteral(expression: ESTree.Expression | ESTree.SpreadElement): boolean {
+  if (expression.type === 'SpreadElement') return false;
+  const target = unwrap(expression);
+  if (target.type === 'Literal') return target.value === null || target.value === undefined;
+  return target.type === 'Identifier' && target.name === 'undefined';
+}
+
+function isResponsePresenceCheck(expression: ESTree.Expression, name: string): boolean {
+  const target = unwrap(expression);
+  if (target.type !== 'BinaryExpression') return false;
+  if (target.operator !== '!==' && target.operator !== '!=') return false;
+  return (
+    (isResponseRef(target.left, name) && isNullishLiteral(target.right)) ||
+    (isNullishLiteral(target.left) && isResponseRef(target.right, name))
+  );
 }
 
 function isBodyNullCheck(expression: ESTree.Expression, name: string): boolean {
@@ -623,6 +754,18 @@ function isExitProtected(
   return false;
 }
 
+function loopLabels(ancestors: readonly Node[], loop: Node): string[] {
+  const labels: string[] = [];
+  let child = loop;
+  for (let index = ancestors.length - 1; index >= 0; index -= 1) {
+    const ancestor = ancestors[index];
+    if (ancestor?.type !== 'LabeledStatement' || ancestor.body !== child) break;
+    labels.unshift(ancestor.label.name);
+    child = ancestor;
+  }
+  return labels;
+}
+
 function analyzeProgram(
   program: Node,
   sourceCode: SourceCode,
@@ -649,10 +792,19 @@ function analyzeProgram(
         catchHandlers.push(entry.node.handler);
       }
     }
-    frame.records.push({ name, block, frame, fetchStart: startOf(node), catchHandlers });
+    frame.records.push({
+      name,
+      block,
+      frame,
+      fetchStart: startOf(node),
+      catchHandlers,
+      loops: [...frame.loops],
+    });
   };
 
-  const findDeclaration = (name: string): { name: string; block: Node } | null => {
+  const findDeclaration = (
+    name: string
+  ): { name: string; block: Node; responseTyped: boolean } | null => {
     const frame = currentFrame();
     for (let index = frame.declarations.length - 1; index >= 0; index -= 1) {
       const declaration = frame.declarations[index];
@@ -667,11 +819,23 @@ function analyzeProgram(
     return null;
   };
 
-  const handleExit = (node: ESTree.ReturnStatement | ESTree.ThrowStatement): void => {
+  const handleExit = (
+    node: ESTree.ReturnStatement | ESTree.ThrowStatement | ESTree.ContinueStatement
+  ): void => {
     const frame = currentFrame();
     for (const record of frame.records) {
       if (!scopes.includes(record.block)) continue;
       if (startOf(node) < record.fetchStart) continue;
+      if (node.type === 'ContinueStatement') {
+        const loops = frame.loops;
+        if (record.loops.length === 0) continue;
+        const label = node.label?.name;
+        const target =
+          label === undefined
+            ? loops[loops.length - 1]
+            : [...loops].reverse().find(loop => loop.labels.includes(label));
+        if (target === undefined || !record.loops.includes(target)) continue;
+      }
       if (record.catchHandlers.some(handler => ancestors.includes(handler))) continue;
       if (isExitProtected(record, node, ancestors, tryStack)) continue;
       report(node, record.name);
@@ -683,16 +847,21 @@ function analyzeProgram(
     let pushedFrame = false;
     let pushedTry = false;
     let pushedScope = false;
+    let pushedLoop = false;
 
     if (node.type === 'Program') {
-      frames.push({ node, records: [], declarations: [] });
+      frames.push({ node, records: [], declarations: [], loops: [] });
       scopes.push(node);
       pushedFrame = true;
       pushedScope = true;
     } else if (functionBoundary(node)) {
-      frames.push({ node, records: [], declarations: [] });
+      frames.push({ node, records: [], declarations: [], loops: [] });
       pushedFrame = true;
     } else {
+      if (isLoopStatement(node)) {
+        currentFrame().loops.push({ node, labels: loopLabels(ancestors, node) });
+        pushedLoop = true;
+      }
       if (node.type === 'TryStatement') {
         tryStack.push({ node, frame: currentFrame() });
         pushedTry = true;
@@ -707,22 +876,29 @@ function analyzeProgram(
       }
 
       if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier') {
-        const declaration = { name: node.id.name, block: currentScope() };
+        const responseTyped = isResponseTypeAnnotation(node.id);
+        const declaration = { name: node.id.name, block: currentScope(), responseTyped };
         currentFrame().declarations.push(declaration);
-        if (node.init !== null && isFetchAwait(sourceCode, node.init)) {
+        if (node.init !== null && isFetchAwait(sourceCode, node.init, responseTyped)) {
           addRecord(node.id.name, node, declaration.block);
         }
       } else if (
         node.type === 'AssignmentExpression' &&
         node.operator === '=' &&
-        node.left.type === 'Identifier' &&
-        isFetchAwait(sourceCode, node.right)
+        node.left.type === 'Identifier'
       ) {
         const declaration = findDeclaration(node.left.name);
-        if (declaration !== null) {
+        if (
+          declaration !== null &&
+          isFetchAwait(sourceCode, node.right, declaration.responseTyped)
+        ) {
           addRecord(node.left.name, node, declaration.block);
         }
-      } else if (node.type === 'ReturnStatement' || node.type === 'ThrowStatement') {
+      } else if (
+        node.type === 'ReturnStatement' ||
+        node.type === 'ThrowStatement' ||
+        node.type === 'ContinueStatement'
+      ) {
         handleExit(node);
       }
     }
@@ -735,6 +911,7 @@ function analyzeProgram(
 
     if (pushedScope) scopes.pop();
     if (pushedTry) tryStack.pop();
+    if (pushedLoop) currentFrame().loops.pop();
     if (pushedFrame) frames.pop();
   };
 
@@ -743,14 +920,14 @@ function analyzeProgram(
 
 /**
  * Require a fetch response body to be canceled or consumed before an early
- * return or throw discards the response.
+ * return, throw, or loop continue discards the response.
  */
 export const requireCancelOnEarlyExitRule = defineRule({
   meta: {
     type: 'problem',
     docs: {
       description:
-        'Require fetch response bodies to be canceled or consumed before an early return or throw discards the response.',
+        'Require fetch response bodies to be canceled or consumed before an early return, throw, or loop continue discards the response.',
     },
     messages: {
       requireCancelOnEarlyExit:

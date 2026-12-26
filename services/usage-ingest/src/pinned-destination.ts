@@ -1,9 +1,11 @@
+import { KILO_WEB_ORIGIN } from '@kilocode/worker-utils';
+
 /**
  * The deployed Web app origin per environment, exactly as `wrangler.jsonc` declares it.
  * Both the STS canary and the usage queue writer pin their destinations to this table.
  */
 export const CANONICAL_WEB_ORIGINS: Readonly<Record<string, string>> = {
-  production: 'https://app.kilo.ai',
+  production: KILO_WEB_ORIGIN,
 };
 
 /** Explicit local-development destinations: loopback hosts, never deployed origins. */

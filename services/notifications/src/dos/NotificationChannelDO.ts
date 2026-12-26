@@ -44,6 +44,11 @@ import {
 } from '../lib/push-idempotency';
 import { recordNotificationHistory } from '../lib/notification-history';
 import { toDiagnosticError, withDiagnosticStage } from '../lib/diagnostic-error';
+import {
+  DISPATCH_ERROR_MESSAGES,
+  formatAcceptedBookkeepingFailedError,
+  formatExpoTicketRejectedError,
+} from '../lib/dispatch-error';
 import { isStalePastAlarm, shouldReplaceAlarm } from '@kilocode/worker-utils';
 import { readNotificationsSecret } from '../secrets';
 
@@ -706,12 +711,11 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
     }
 
     if (result.ticketTokenPairs.length > 0) {
-      const plural = result.ticketErrors.length === 1 ? '' : 's';
       const deliveryOutcome: DispatchPushOutcome =
         result.ticketErrors.length > 0
           ? {
               kind: 'failed',
-              error: `Expo rejected ${result.ticketErrors.length} push ticket${plural}`,
+              error: formatExpoTicketRejectedError(result.ticketErrors.length),
             }
           : { kind: 'delivered', tokenCount: result.ticketTokenPairs.length };
       const acceptedDelivery = {
@@ -785,10 +789,9 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
         await this.ensureCleanupAlarm(ts);
       }
 
-      const plural = result.ticketErrors.length === 1 ? '' : 's';
       return {
         kind: 'failed',
-        error: `Expo rejected ${result.ticketErrors.length} push ticket${plural}`,
+        error: formatExpoTicketRejectedError(result.ticketErrors.length),
       };
     }
 
@@ -813,7 +816,7 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
       tokenCount: tokens.length,
       hasBadge: input.badge !== null,
     });
-    return { kind: 'failed', error: 'Expo returned no classified push ticket outcomes' };
+    return { kind: 'failed', error: DISPATCH_ERROR_MESSAGES.unclassifiedTicketOutcome };
   }
 
   private async completeAcceptedDelivery(
@@ -851,7 +854,9 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
     } catch (error) {
       // The fixed prefix is what `classifyDispatchError` reports; the rest is a
       // bounded label, never the database or queue message.
-      return `Accepted push bookkeeping failed: ${toDiagnosticError('accepted_bookkeeping', error).message}`;
+      return formatAcceptedBookkeepingFailedError(
+        toDiagnosticError('accepted_bookkeeping', error).message
+      );
     }
   }
 

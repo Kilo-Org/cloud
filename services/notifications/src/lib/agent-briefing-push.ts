@@ -14,6 +14,8 @@ import {
 } from '@kilocode/notifications';
 import { and, eq, gt, inArray, isNotNull, isNull, lte, or } from 'drizzle-orm';
 
+import { DISPATCH_ERROR_MESSAGES } from './dispatch-error';
+
 export async function agentBriefingDispatchGate(
   db: WorkerDb,
   input: DispatchPushInput,
@@ -83,6 +85,6 @@ export async function agentBriefingDispatchGate(
     }
     return null;
   } catch {
-    return { kind: 'failed', error: 'Briefing eligibility read failed' };
+    return { kind: 'failed', error: DISPATCH_ERROR_MESSAGES.briefingEligibilityReadFailed };
   }
 }

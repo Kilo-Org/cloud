@@ -243,9 +243,10 @@ export const EnvVarsSchema = RawEnvVarsSchema.superRefine((vars, ctx) => {
 export const CRUD_MANAGER_PRINCIPALS = ['crud', 'dev-crud'] as const;
 
 /**
- * Every manager identity STS logs in as: `refresher` for every folder read but `/ci/minting`,
- * `minting` for the deploy-token object's `/ci/minting` read alone (README "Cloudflare deploy
- * tokens"), plus the secret-CRUD identities above.
+ * Every manager identity STS logs in as: `refresher` (every folder read but `/ci/minting`),
+ * `minting` (the `/ci/minting` reads of the mint objects `DeployTokenDO`, `GithubAppTokenDO`,
+ * and `DbMigrationLeaseDO`; README "Cloudflare deploy tokens"), plus the secret-CRUD identities
+ * `crud` and `dev-crud` above.
  */
 export const MANAGER_PRINCIPALS = ['refresher', 'minting', ...CRUD_MANAGER_PRINCIPALS] as const;
 

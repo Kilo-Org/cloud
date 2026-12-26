@@ -84,6 +84,70 @@ describe('TerminalConnection reconnect bounds', () => {
     vi.useRealTimers();
   });
 
+  it('stops reconnecting and releases the pty when another connection replaces it', async () => {
+    const harness = createHarness();
+    harness.connection.setSize(80, 24);
+    harness.connection.start();
+    await flush();
+    harness.sockets.at(-1)?.open();
+    harness.connection.setSize(81, 24);
+    const resizeCalls = vi.mocked(harness.operations.resize).mock.calls.length;
+    expect(vi.getTimerCount()).toBe(1);
+
+    harness.sockets.at(-1)?.end(4000, 'Terminal connection replaced');
+
+    expect(harness.states.at(-1)).toEqual({ kind: 'failed', reason: 'disconnected' });
+    expect(harness.operations.close).not.toHaveBeenCalled();
+    expect(harness.operations.refreshTicket).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(harness.sockets).toHaveLength(1);
+    expect(harness.operations.refreshTicket).not.toHaveBeenCalled();
+    expect(harness.operations.resize).toHaveBeenCalledTimes(resizeCalls);
+
+    harness.connection.retry();
+    await flush();
+    expect(harness.operations.create).toHaveBeenCalledTimes(2);
+  });
+
+  it('treats a terminal that no longer exists as a final not-found failure', async () => {
+    const harness = createHarness();
+    harness.connection.start();
+    await flush();
+    harness.sockets.at(-1)?.open();
+
+    harness.sockets.at(-1)?.end(4004, 'No such terminal');
+
+    expect(harness.states.at(-1)).toEqual({ kind: 'failed', reason: 'not-found' });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(harness.sockets).toHaveLength(1);
+    expect(harness.operations.refreshTicket).not.toHaveBeenCalled();
+  });
+
+  it('classifies structured terminal failure signals before legacy message wording', async () => {
+    const create = vi.fn<TerminalOperations['create']>().mockRejectedValueOnce({
+      data: {
+        code: 'SERVICE_UNAVAILABLE',
+        error: 'TERMINAL_PROTOCOL_ERROR',
+        retryable: false,
+      },
+      message: 'Terminal is unavailable',
+    });
+    const harness = createHarness({ create });
+
+    harness.connection.start();
+    await flush();
+
+    expect(harness.states.at(-1)).toEqual({ kind: 'failed', reason: 'unavailable' });
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(harness.sockets).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(harness.sockets).toHaveLength(0);
+  });
+
   it('verifies session access after 3 pre-open closes without killing a healthy pty on transient failures', async () => {
     const verifySession = vi
       .fn<() => Promise<void>>()

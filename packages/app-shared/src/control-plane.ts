@@ -40,3 +40,41 @@ export {
   type UserDataExportActiveStatus,
   type UserDataExportStatus,
 } from './user-data-export-status';
+
+/**
+ * Canonical Cloud Agent terminal error and socket-close contract, re-exported
+ * through this existing package entrypoint so the Worker, web, and mobile
+ * share one runtime-neutral definition.
+ */
+export {
+  classifyTerminalClose,
+  classifyTerminalError,
+  classifyTerminalErrorMessage,
+  classifyTerminalLegacyError,
+  isTerminalErrorCode,
+  readTerminalErrorMessage,
+  readTerminalErrorSignal,
+  readTerminalErrorTrpcCode,
+  TERMINAL_ACCESS_DENIED_PREFIX,
+  TERMINAL_CLOSE_CODES,
+  TERMINAL_ERROR_CODES,
+  TERMINAL_ERROR_METADATA,
+  TERMINAL_INTERACTIVE_SESSION_FRAGMENT,
+  TERMINAL_SANDBOX_SLEEPING_MESSAGE,
+  TERMINAL_SESSION_NOT_FOUND_MESSAGE,
+  TERMINAL_WORKSPACE_NOT_READY_MESSAGE,
+  TERMINAL_WORKSPACE_PREPARED_FRAGMENT,
+  TERMINAL_WRAPPER_NOT_RUNNING_FRAGMENT,
+  terminalErrorCause,
+  terminalErrorMetadata,
+  terminalErrorRetryable,
+  terminalErrorTrpcCode,
+  type TerminalCloseOutcome,
+  type TerminalConnectionKind,
+  type TerminalErrorClassification,
+  type TerminalErrorCode,
+  type TerminalErrorMetadata,
+  type TerminalErrorSignal,
+  type TerminalLegacyErrorInput,
+  type TerminalTrpcCode,
+} from './terminal-contract';

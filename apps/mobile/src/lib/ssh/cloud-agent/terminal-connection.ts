@@ -256,11 +256,29 @@ export class TerminalConnection {
       return;
     }
 
+    this.clearReconnect();
+
+    if (outcome.kind === 'replaced') {
+      // A newer connection owns the pty now: release our claim without closing
+      // it or reopening a socket that would displace the newer connection.
+      this.attempt = 0;
+      this.releasePty();
+      this.publish({ kind: 'failed', reason: 'disconnected' });
+      this.options.onClosed({ exitStatus: null, error: null });
+      return;
+    }
+
     this.closePty();
 
     if (outcome.kind === 'exited') {
       this.publish({ kind: 'exited' });
       this.options.onClosed({ exitStatus: 0, error: null });
+      return;
+    }
+
+    if (outcome.kind === 'not-found') {
+      this.publish({ kind: 'failed', reason: 'not-found' });
+      this.options.onClosed({ exitStatus: null, error: null });
       return;
     }
 
@@ -390,11 +408,15 @@ export class TerminalConnection {
     }
   }
 
-  private closePty(): void {
-    const ptyId = this.ptyId;
+  private releasePty(): void {
     this.ptyId = null;
     this.consecutiveHandshakeCloses = 0;
     this.resetResizeState();
+  }
+
+  private closePty(): void {
+    const ptyId = this.ptyId;
+    this.releasePty();
     if (ptyId !== null) {
       this.options.operations.close({ ptyId });
     }

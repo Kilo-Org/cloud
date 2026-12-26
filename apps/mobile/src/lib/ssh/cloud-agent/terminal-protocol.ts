@@ -1,32 +1,20 @@
 /**
  * The Cloud Agent terminal's wire contract.
  *
- * The Worker and the web client already define what a terminal socket sends and
- * how its failures read; this module is the mobile port of those rules
- * (`apps/web/src/components/cloud-agent-next/terminal-utils.ts`) so the two
- * clients agree. Nothing here renders copy: a failure names what happened and
- * the screen chooses its own words.
+ * The terminal error, close-code, and close-classification rules live in the
+ * runtime-neutral shared contract so the Worker, web, and mobile agree. This
+ * module keeps the mobile-specific pieces: frame parsing, URL resolution,
+ * reconnect backoff, and UTS ticket refusal classification.
  */
-import { RETRYABLE_WRAPPER_MESSAGES } from '@kilocode/app-shared/cloud-agent-error';
-import { z } from 'zod';
+import {
+  classifyTerminalClose,
+  classifyTerminalError,
+  type TerminalCloseOutcome,
+} from '@kilocode/app-shared/control-plane';
 
 import { MobileUtsError, type MobileUtsErrorCode } from '@/lib/auth/uts-error';
 
-/** Server copy for a sandbox that went to sleep; the pty is gone with it. */
-const SANDBOX_SLEEPING_MESSAGE = 'The sandbox is sleeping. Send a message to resume.';
-
-/**
- * The control-plane refusals that mean "try again shortly": the wrapper is
- * still coming up or busy, so the same call succeeds once it is ready.
- */
-const RETRYABLE_MESSAGES = [
-  'Terminal unavailable until the workspace is prepared',
-  'Terminal is only available after the workspace is prepared',
-  'Terminal is unavailable because the session wrapper is not healthy',
-  'Terminal is unavailable',
-  'Sandbox is not available',
-  ...RETRYABLE_WRAPPER_MESSAGES,
-] as const;
+export { classifyTerminalClose, type TerminalCloseOutcome };
 
 /**
  * Transient UTS ticket refusals worth another attempt. Every other OAuth error
@@ -58,14 +46,6 @@ type TerminalFailure =
   | { kind: 'stopped' }
   | { kind: 'retry'; waitingForWorkspace: boolean }
   | { kind: 'final'; reason: 'not-found' | 'forbidden' | 'unavailable' };
-
-/** What a closed terminal socket means for the screen. */
-type TerminalCloseOutcome = { kind: 'exited' } | { kind: 'disconnected' } | { kind: 'retry' };
-
-/** A tRPC failure's machine-readable reason, when the call carried one. */
-const errorCodeSchema = z.object({ data: z.object({ code: z.string() }) });
-
-const errorMessageSchema = z.object({ message: z.string() });
 
 /**
  * The socket URL the control plane hands back is a path on the Worker, so it is
@@ -155,30 +135,10 @@ export function terminalReconnectDelayMs(
   return Math.min(baseDelayMs * 2 ** normalizedAttempt, maxDelayMs);
 }
 
-function readErrorCode(error: unknown): string | undefined {
-  const parsed = errorCodeSchema.safeParse(error);
-  return parsed.success ? parsed.data.data.code : undefined;
-}
-
-function readErrorMessage(error: unknown): string {
-  if (error instanceof Error) {
-    return error.message;
-  }
-  const parsed = errorMessageSchema.safeParse(error);
-  return parsed.success ? parsed.data.message : '';
-}
-
-function isRetryableMessage(message: string): boolean {
-  return (
-    RETRYABLE_MESSAGES.some(candidate => message === candidate) ||
-    message.includes('session wrapper is not running')
-  );
-}
-
 /**
- * A create or refresh that failed. A missing session or an interactive-only one
- * can never succeed here, so those two are final; a sandbox that is asleep and
- * a wrapper that is not ready are both worth another attempt.
+ * A create or refresh that failed. Mobile UTS ticket refusals keep their own
+ * policy; every other failure follows the shared structured terminal error
+ * contract before falling back to legacy tRPC codes and message wording.
  */
 export function classifyTerminalFailure(error: unknown): TerminalFailure {
   if (error instanceof MobileUtsError) {
@@ -191,44 +151,12 @@ export function classifyTerminalFailure(error: unknown): TerminalFailure {
     };
   }
 
-  const code = readErrorCode(error);
-  const message = readErrorMessage(error);
-
-  if (message === SANDBOX_SLEEPING_MESSAGE) {
+  const failure = classifyTerminalError(error);
+  if (failure.kind === 'retry') {
+    return { kind: 'retry', waitingForWorkspace: failure.waitingForWorkspace };
+  }
+  if (failure.kind === 'sleeping') {
     return { kind: 'stopped' };
   }
-
-  if (code === 'NOT_FOUND' || message === 'Session not found') {
-    return { kind: 'final', reason: 'not-found' };
-  }
-
-  if (code === 'FORBIDDEN' || message.includes('interactive Cloud Agent')) {
-    return { kind: 'final', reason: 'forbidden' };
-  }
-
-  if (code === undefined) {
-    return { kind: 'retry', waitingForWorkspace: false };
-  }
-
-  if (isRetryableMessage(message)) {
-    return { kind: 'retry', waitingForWorkspace: message.includes('workspace is prepared') };
-  }
-
-  return { kind: 'final', reason: 'unavailable' };
-}
-
-/** A clean close with a pty exit was the shell ending; anything else is not. */
-export function classifyTerminalClose(event: {
-  code: number;
-  reason: string;
-}): TerminalCloseOutcome {
-  if (event.code === 1000 && event.reason.includes('PTY session ended')) {
-    return { kind: 'exited' };
-  }
-
-  if (event.code === 1000) {
-    return { kind: 'disconnected' };
-  }
-
-  return { kind: 'retry' };
+  return { kind: 'final', reason: failure.reason };
 }

@@ -120,6 +120,28 @@ export type JustTheCostsUsageStats = {
 
 export type MicrodollarUsageStats = NotYetCostedUsageStats & JustTheCostsUsageStats;
 
+/**
+ * Receives the response body parsed by the response rewriter so chat completions
+ * usage is read from the same decoded, parsed events that are sent to the client.
+ */
+export type ChatCompletionsUsageTap = {
+  /** Processes a parsed chat completion SSE event before the rewriter mutates it. */
+  onStreamEvent(rawJson: unknown): void;
+  /** Processes a `[DONE]` SSE event. */
+  onStreamDone(): void;
+  /** Records an SSE event that could not be parsed. */
+  onMalformedStreamEvent(error: unknown): void;
+  /** Resolves stream accounting once the upstream stream is fully consumed. */
+  finishStream(wasAborted: boolean, error?: unknown): void;
+  /** Processes the parsed JSON body of a non-streamed response. */
+  onJsonResponse(
+    parsed: { value: unknown } | { error: unknown },
+    timing: { latency: number | null; generation_time: number | null }
+  ): void;
+  /** Ends accounting with an error when the response body was not consumed. */
+  fail(error: unknown): void;
+};
+
 export type PromptInfo = {
   /** The client guessed from the full system prompt; null when unsure. */
   system_prompt_kind: SystemPromptKind | null;

@@ -10,7 +10,10 @@ import type { sendUpstreamAttempt } from '@kilocode/web-shared/lib/ai-gateway/pr
 import type { ProviderRoute } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
 import { makeErrorReadable } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-rewrite';
 import { setResolvedModelHeader } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
-import { accountForMicrodollarUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
+import {
+  accountForChatCompletionsMicrodollarUsage,
+  accountForMicrodollarUsage,
+} from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
 import { extractInferenceRegion } from '@kilocode/web-shared/lib/ai-gateway/request-body-signals';
 import {
   logUnrewrittenResponse,
@@ -109,12 +112,22 @@ export async function respondToUpstream(input: RespondInput): Promise<NextRespon
 
   // Providers may report usage only at the end of the response. Let accounting read
   // its clone past any diagnostic capture limit, or Kilo may pay for unrecorded usage.
-  const accounting = accountForMicrodollarUsage(
-    response.clone(),
-    usageContext,
-    input.upstreamSpan,
-    provider
-  );
+  // A 2xx chat completions body is decoded and parsed once by the response rewriter,
+  // which feeds usage accounting through a tap instead of cloning the upstream stream.
+  const usesChatCompletionsUsageTap =
+    request.kind === 'chat_completions' && response.status < 400 && response.body != null;
+  const chatUsageAccounting = usesChatCompletionsUsageTap
+    ? accountForChatCompletionsMicrodollarUsage(
+        response,
+        usageContext,
+        input.upstreamSpan,
+        provider
+      )
+    : null;
+  const accounting =
+    chatUsageAccounting ??
+    accountForMicrodollarUsage(response.clone(), usageContext, input.upstreamSpan, provider);
+  const usageTap = chatUsageAccounting?.usageTap;
   emitApiMetricsForResponse(metricsParams, accounting.statsPromise, input.requestStartedAt);
   // The rewrite sees the upstream id only if it reaches the client; accounting reads the whole body.
   usageContext.providerMetadataCapture?.captureUpstreamIdFallback(
@@ -178,25 +191,28 @@ export async function respondToUpstream(input: RespondInput): Promise<NextRespon
     return declineAfterAnswer(errorResponse);
   }
 
-  return declineAfterAnswer(
-    setResolvedModelHeader(
-      await rewriteModelResponse({
-        streamObserver: input.streamObserver,
-        response,
-        model,
-        providerId: provider.type,
-        kind: request.kind,
-        isFree: usageContext.is_free,
-        userByok: usageContext.user_byok,
-        pricing: usageContext.pricing,
-        logging: input.logging,
-        responseTransforms: provider.responseTransforms,
-        providerMetadataCapture: usageContext.providerMetadataCapture,
-        onUsageLimit: upstream.onUsageLimit,
-        keepAliveUntilFirstByte: input.keepAliveUntilFirstByte,
-      }),
+  let rewritten: Awaited<ReturnType<typeof rewriteModelResponse>>;
+  try {
+    rewritten = await rewriteModelResponse({
+      streamObserver: input.streamObserver,
+      response,
       model,
-      input.requestedModel
-    )
-  );
+      providerId: provider.type,
+      kind: request.kind,
+      isFree: usageContext.is_free,
+      userByok: usageContext.user_byok,
+      pricing: usageContext.pricing,
+      logging: input.logging,
+      responseTransforms: provider.responseTransforms,
+      providerMetadataCapture: usageContext.providerMetadataCapture,
+      onUsageLimit: upstream.onUsageLimit,
+      keepAliveUntilFirstByte: input.keepAliveUntilFirstByte,
+      ...(usageTap ? { usageTap, requestStartedAt: usageContext.requestStartedAt } : {}),
+    });
+  } catch (error) {
+    usageTap?.fail(error);
+    throw error;
+  }
+
+  return declineAfterAnswer(setResolvedModelHeader(rewritten, model, input.requestedModel));
 }

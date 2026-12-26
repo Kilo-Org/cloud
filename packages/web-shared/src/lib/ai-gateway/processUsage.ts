@@ -67,7 +67,7 @@ import {
 import type { OrganizationUsageMutationResult } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import type { DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import type { Provider, ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
-import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { errorExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { maybeIssueKiloPassBonusFromUsageThreshold } from '@kilocode/web-shared/lib/kilo-pass/usage-triggered-bonus';
 import { getEffectiveKiloPassThreshold } from '@kilocode/web-shared/lib/kilo-pass/threshold';
 import { usageMayAutoTopUp } from './usage-auto-topup-policy';
@@ -82,6 +82,7 @@ import {
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import type {
   BalanceUpdateResult,
+  ChatCompletionsUsageTap,
   CoreUsage,
   CoreUsageWithMetaData,
   JustTheCostsUsageStats,
@@ -129,6 +130,11 @@ import {
   reportUpstreamStreamError,
   readResponseText,
   appendResponseContent,
+  describeUsageReadError,
+  isResponseInterruptedError,
+  reportTimeToFirstToken,
+  responseTiming,
+  type ResponseTiming,
   REPORTED_MODEL_MAX_LENGTH,
   usageContextReportFields,
   openRouterUsageSchema,
@@ -2826,6 +2832,150 @@ function fitsSmallint(value: number): boolean {
   return Number.isInteger(value) && value >= -32768 && value <= 32767;
 }
 
+type ChatCompletionsStreamUsageState = {
+  messageId: string | null;
+  model: string | null;
+  responseContent: string;
+  reportedError: boolean;
+  effectiveStatusCode: number;
+  usage: z.infer<typeof openRouterUsageSchema> | null;
+  inference_provider: string | null;
+  finish_reason: unknown;
+  vercelProviderMetadata: VercelProviderMetaData | null;
+};
+
+type ChatCompletionsUsageEventContext = {
+  kiloUserId: string;
+  provider: ProviderType;
+  usesUserCredentials: boolean;
+  metadataCapture?: AiProviderMetadataCapture;
+};
+
+function createChatCompletionsStreamUsageState(
+  statusCode: number
+): ChatCompletionsStreamUsageState {
+  return {
+    messageId: null,
+    model: null,
+    responseContent: '',
+    reportedError: statusCode >= 400,
+    effectiveStatusCode: statusCode,
+    usage: null,
+    inference_provider: null,
+    finish_reason: null,
+    vercelProviderMetadata: null,
+  };
+}
+
+/** Applies one parsed chat completion SSE event; returns whether it carried generated output. */
+function consumeChatCompletionsStreamUsageEvent(
+  state: ChatCompletionsStreamUsageState,
+  rawJson: unknown,
+  context: ChatCompletionsUsageEventContext
+): boolean {
+  const { kiloUserId, provider, usesUserCredentials } = context;
+  context.metadataCapture?.captureVercelMetadata(rawJson);
+  const json = chatUsageChunkSchema.parse(rawJson);
+
+  const choice = json.choices?.[0];
+  const chunkProviderMetadata = choice?.delta?.provider_metadata;
+
+  if (json.error != null) {
+    const error = json.error;
+    state.reportedError = true;
+    if (typeof error.code === 'number' && fitsSmallint(error.code)) {
+      state.effectiveStatusCode = error.code;
+    }
+    reportUpstreamStreamError({
+      label: 'OpenRouter error',
+      source: 'sse_processing',
+      error,
+      usesUserCredentials,
+      logContext: {
+        provider,
+        inference_provider: json.provider ?? state.inference_provider,
+        messageId: json.id ?? state.messageId,
+        model: json.model ?? state.model,
+      },
+      sentryExtra: {
+        kiloUserId,
+        provider,
+        messageId: json.id ?? state.messageId,
+        model: json.model ?? state.model,
+      },
+    });
+  }
+
+  state.model = json.model ?? state.model;
+  state.messageId = json.id ?? state.messageId;
+  state.usage = json.usage ?? state.usage;
+  if (chunkProviderMetadata) {
+    state.vercelProviderMetadata = chunkProviderMetadata;
+  }
+  state.inference_provider =
+    json.provider ??
+    chunkProviderMetadata?.gateway?.routing?.finalProvider ??
+    state.inference_provider;
+  state.finish_reason = choice?.finish_reason ?? state.finish_reason;
+
+  state.responseContent = appendResponseContent(
+    state.responseContent,
+    chatContentText(choice?.delta?.content)
+  );
+
+  return json.choices?.some(c => generatedOutputDeltaSchema.safeParse(c.delta).success) ?? false;
+}
+
+function finishChatCompletionsStreamUsage(
+  state: ChatCompletionsStreamUsageState,
+  params: {
+    kiloUserId: string;
+    provider: ProviderType;
+    wasAborted: boolean;
+    malformedEventCount: number;
+    timing: ResponseTiming;
+  }
+): MicrodollarUsageStats {
+  if (!state.reportedError && !state.usage) {
+    warnExceptInTest('SUSPICIOUS: No usage chunk in stream', {
+      source: 'usage_processing',
+      kiloUserId: params.kiloUserId,
+      provider: params.provider,
+      messageId: state.messageId,
+      model: state.model,
+    });
+  }
+
+  const coreProps = {
+    kiloUserId: params.kiloUserId,
+    messageId: state.messageId,
+    hasError:
+      state.reportedError ||
+      params.wasAborted ||
+      params.malformedEventCount > 0 ||
+      isErrorFinishReason(state.finish_reason),
+    model: state.model,
+    responseContent: state.responseContent,
+    inference_provider: state.inference_provider,
+    finish_reason: state.finish_reason,
+    latency: params.timing.latency,
+    generation_time: params.timing.generation_time,
+    streamed: true,
+    cancelled: null,
+    wasAborted: params.wasAborted,
+    status_code: state.effectiveStatusCode,
+  };
+
+  const costs = processOpenRouterUsage(
+    state.usage,
+    coreProps,
+    params.provider,
+    state.vercelProviderMetadata
+  );
+
+  return { ...coreProps, ...costs };
+}
+
 export async function parseMicrodollarUsageFromStream(
   stream: ReadableStream<Uint8Array>,
   kiloUserId: string,
@@ -2842,15 +2992,13 @@ export async function parseMicrodollarUsageFromStream(
     name: 'openrouter-stream-processing',
     op: 'performance',
   });
-  let messageId: string | null = null;
-  let model: string | null = null;
-  let responseContent = '';
-  let reportedError = statusCode >= 400;
-  let effectiveStatusCode = statusCode;
-  let usage: z.infer<typeof openRouterUsageSchema> | null = null;
-  let inference_provider: string | null = null;
-  let finish_reason: unknown = null;
-  let vercelProviderMetadata: VercelProviderMetaData | null = null;
+  const state = createChatCompletionsStreamUsageState(statusCode);
+  const eventContext: ChatCompletionsUsageEventContext = {
+    kiloUserId,
+    provider,
+    usesUserCredentials,
+    metadataCapture,
+  };
 
   const onEvent = (event: EventSourceMessage) => {
     if (event.data === '[DONE]') {
@@ -2859,54 +3007,7 @@ export async function parseMicrodollarUsageFromStream(
     }
 
     const rawJson: unknown = JSON.parse(event.data);
-    metadataCapture?.captureVercelMetadata(rawJson);
-    const json = chatUsageChunkSchema.parse(rawJson);
-
-    const choice = json.choices?.[0];
-    const chunkProviderMetadata = choice?.delta?.provider_metadata;
-
-    if (json.error != null) {
-      const error = json.error;
-      reportedError = true;
-      if (typeof error.code === 'number' && fitsSmallint(error.code)) {
-        effectiveStatusCode = error.code;
-      }
-      reportUpstreamStreamError({
-        label: 'OpenRouter error',
-        source: 'sse_processing',
-        error,
-        usesUserCredentials,
-        logContext: {
-          provider,
-          inference_provider: json.provider ?? inference_provider,
-          messageId: json.id ?? messageId,
-          model: json.model ?? model,
-        },
-        sentryExtra: {
-          kiloUserId,
-          provider,
-          messageId: json.id ?? messageId,
-          model: json.model ?? model,
-        },
-      });
-    }
-
-    model = json.model ?? model;
-    messageId = json.id ?? messageId;
-    usage = json.usage ?? usage;
-    if (chunkProviderMetadata) {
-      vercelProviderMetadata = chunkProviderMetadata;
-    }
-    inference_provider =
-      json.provider ?? chunkProviderMetadata?.gateway?.routing?.finalProvider ?? inference_provider;
-    finish_reason = choice?.finish_reason ?? finish_reason;
-
-    responseContent = appendResponseContent(
-      responseContent,
-      chatContentText(choice?.delta?.content)
-    );
-
-    return json.choices?.some(c => generatedOutputDeltaSchema.safeParse(c.delta).success) ?? false;
+    return consumeChatCompletionsStreamUsageEvent(state, rawJson, eventContext);
   };
 
   const { wasAborted, malformedEventCount, timing } = await drainSseStream(
@@ -2915,49 +3016,25 @@ export async function parseMicrodollarUsageFromStream(
     streamProcessingSpan,
     requestStartedAt,
     'openrouter.time_to_first_token_ms',
-    () => ({ kiloUserId, provider, messageId, model })
+    () => ({ kiloUserId, provider, messageId: state.messageId, model: state.model })
   );
 
-  if (!reportedError && !usage) {
-    warnExceptInTest('SUSPICIOUS: No usage chunk in stream', {
-      source: 'usage_processing',
-      kiloUserId,
-      provider,
-      messageId,
-      model,
-    });
-  }
-
-  const coreProps = {
+  return finishChatCompletionsStreamUsage(state, {
     kiloUserId,
-    messageId,
-    hasError:
-      reportedError || wasAborted || malformedEventCount > 0 || isErrorFinishReason(finish_reason),
-    model,
-    responseContent,
-    inference_provider,
-    finish_reason,
-    latency: timing.latency,
-    generation_time: timing.generation_time,
-    streamed: true,
-    cancelled: null,
+    provider,
     wasAborted,
-    status_code: effectiveStatusCode,
-  };
-
-  const costs = processOpenRouterUsage(usage, coreProps, provider, vercelProviderMetadata);
-
-  return { ...coreProps, ...costs };
+    malformedEventCount,
+    timing,
+  });
 }
 
-export function parseMicrodollarUsageFromString(
-  fullResponse: string,
+function parseChatCompletionsUsageFromJson(
+  rawJson: unknown,
   kiloUserId: string,
   statusCode: number,
   provider: ProviderType,
   metadataCapture?: AiProviderMetadataCapture
 ): MicrodollarUsageStats {
-  const rawJson: unknown = JSON.parse(fullResponse);
   metadataCapture?.captureVercelMetadata(rawJson);
   const responseJson = chatUsageResponseSchema.parse(rawJson);
   const choice = responseJson.choices?.[0];
@@ -3002,6 +3079,288 @@ export function parseMicrodollarUsageFromString(
   );
 
   return { ...coreProps, ...costs };
+}
+
+export function parseMicrodollarUsageFromString(
+  fullResponse: string,
+  kiloUserId: string,
+  statusCode: number,
+  provider: ProviderType,
+  metadataCapture?: AiProviderMetadataCapture
+): MicrodollarUsageStats {
+  return parseChatCompletionsUsageFromJson(
+    JSON.parse(fullResponse),
+    kiloUserId,
+    statusCode,
+    provider,
+    metadataCapture
+  );
+}
+
+type ChatCompletionsUsageTapResult = {
+  tap: ChatCompletionsUsageTap;
+  stats: Promise<MicrodollarUsageStats>;
+};
+
+export function createChatCompletionsUsageStreamTap(params: {
+  kiloUserId: string;
+  provider: ProviderType;
+  statusCode: number;
+  usesUserCredentials: boolean;
+  requestStartedAt?: number;
+  metadataCapture?: AiProviderMetadataCapture;
+  openrouterRequestSpan?: Span;
+}): ChatCompletionsUsageTapResult {
+  const {
+    kiloUserId,
+    provider,
+    statusCode,
+    usesUserCredentials,
+    requestStartedAt,
+    metadataCapture,
+    openrouterRequestSpan,
+  } = params;
+  openrouterRequestSpan?.end();
+  const streamProcessingSpan = startInactiveSpan({
+    name: 'openrouter-stream-processing',
+    op: 'performance',
+  });
+  const state = createChatCompletionsStreamUsageState(statusCode);
+  const eventContext: ChatCompletionsUsageEventContext = {
+    kiloUserId,
+    provider,
+    usesUserCredentials,
+    metadataCapture,
+  };
+  let firstOutputAt: number | null = null;
+  let finalEventAt: number | null = null;
+  let malformedEventCount = 0;
+  let firstMalformedEventError: unknown;
+  let settled = false;
+  let resolveStats!: (stats: MicrodollarUsageStats) => void;
+  let rejectStats!: (error: unknown) => void;
+  const stats = new Promise<MicrodollarUsageStats>((resolve, reject) => {
+    resolveStats = resolve;
+    rejectStats = reject;
+  });
+  const getIds = () => ({
+    kiloUserId,
+    provider,
+    messageId: state.messageId,
+    model: state.model,
+  });
+  const recordMalformed = (error: unknown) => {
+    if (malformedEventCount === 0) firstMalformedEventError = error;
+    malformedEventCount += 1;
+  };
+  const recordEventAt = () => {
+    const now = performance.now();
+    finalEventAt = now;
+    return now;
+  };
+  const reportFirstOutput = (generatedOutput: boolean, at: number) => {
+    if (!generatedOutput || firstOutputAt !== null) return;
+    firstOutputAt = at;
+    try {
+      reportTimeToFirstToken('openrouter.time_to_first_token_ms', requestStartedAt, at);
+    } catch (error) {
+      errorExceptInTest('[processUsage] unable to report time to first token', error);
+    }
+  };
+  const finish = (wasAborted: boolean, error?: unknown) => {
+    if (settled) return;
+    settled = true;
+    if (error !== undefined) {
+      errorExceptInTest('[processUsage] treating stream processing error as aborted', error);
+      if (!isResponseInterruptedError(error)) {
+        captureException(new Error('Unable to read upstream usage stream'), {
+          tags: { source: 'usage_stream_parsing' },
+          extra: { ...getIds(), ...describeUsageReadError(error) },
+        });
+      }
+    }
+    streamProcessingSpan.end();
+    if (malformedEventCount > 0) {
+      captureMessage('Malformed upstream usage SSE events', {
+        level: 'error',
+        tags: { source: 'usage_stream_parsing' },
+        extra: {
+          ...getIds(),
+          malformedEventCount,
+          ...describeUsageReadError(firstMalformedEventError),
+        },
+      });
+    }
+    try {
+      resolveStats(
+        finishChatCompletionsStreamUsage(state, {
+          kiloUserId,
+          provider,
+          wasAborted,
+          malformedEventCount,
+          timing: responseTiming(firstOutputAt, finalEventAt, requestStartedAt),
+        })
+      );
+    } catch (finishError) {
+      rejectStats(finishError);
+    }
+  };
+
+  return {
+    tap: {
+      onStreamEvent(rawJson) {
+        if (settled) return;
+        const at = recordEventAt();
+        let generatedOutput = false;
+        try {
+          generatedOutput = consumeChatCompletionsStreamUsageEvent(state, rawJson, eventContext);
+        } catch (error) {
+          recordMalformed(error);
+        }
+        reportFirstOutput(generatedOutput, at);
+      },
+      onStreamDone() {
+        if (settled) return;
+        recordEventAt();
+        try {
+          metadataCapture?.captureVercelMetadata('[DONE]');
+        } catch (error) {
+          recordMalformed(error);
+        }
+      },
+      onMalformedStreamEvent(error) {
+        if (settled) return;
+        recordEventAt();
+        recordMalformed(error);
+      },
+      finishStream(wasAborted, error) {
+        finish(wasAborted, error);
+      },
+      onJsonResponse() {
+        finish(true, new Error('Unexpected JSON response body in streamed chat completions'));
+      },
+      fail(error) {
+        if (settled) return;
+        settled = true;
+        streamProcessingSpan.end();
+        rejectStats(error);
+      },
+    },
+    stats,
+  };
+}
+
+export function createChatCompletionsUsageJsonTap(params: {
+  kiloUserId: string;
+  provider: ProviderType;
+  statusCode: number;
+  metadataCapture?: AiProviderMetadataCapture;
+}): ChatCompletionsUsageTapResult {
+  const { kiloUserId, provider, statusCode, metadataCapture } = params;
+  let settled = false;
+  let resolveStats!: (stats: MicrodollarUsageStats) => void;
+  let rejectStats!: (error: unknown) => void;
+  const stats = new Promise<MicrodollarUsageStats>((resolve, reject) => {
+    resolveStats = resolve;
+    rejectStats = reject;
+  });
+  const settleError = (error: unknown) => {
+    if (settled) return;
+    settled = true;
+    rejectStats(error);
+  };
+  const settleOk = (result: MicrodollarUsageStats) => {
+    if (settled) return;
+    settled = true;
+    resolveStats(result);
+  };
+
+  return {
+    tap: {
+      onStreamEvent() {
+        settleError(new Error('Unexpected streamed chat completions event in JSON response'));
+      },
+      onStreamDone() {
+        settleError(new Error('Unexpected streamed chat completions event in JSON response'));
+      },
+      onMalformedStreamEvent(error) {
+        settleError(error);
+      },
+      finishStream(_wasAborted, error) {
+        settleError(error ?? new Error('Missing usage response body'));
+      },
+      onJsonResponse(parsed, timing) {
+        if (settled) return;
+        if ('error' in parsed) {
+          settleError(parsed.error);
+          return;
+        }
+        try {
+          const result = parseChatCompletionsUsageFromJson(
+            parsed.value,
+            kiloUserId,
+            statusCode,
+            provider,
+            metadataCapture
+          );
+          settleOk({ ...result, ...timing });
+        } catch (error) {
+          settleError(error);
+        }
+      },
+      fail(error) {
+        settleError(error);
+      },
+    },
+    stats,
+  };
+}
+
+export function countAndStoreChatCompletionsUsage(
+  response: Response,
+  usageContext: MicrodollarUsageContext,
+  openrouterRequestSpan: Span | undefined,
+  servingProvider?: Provider
+) {
+  const { requestStartedAt } = usageContext;
+  const metadataCapture =
+    usageContext.provider === 'vercel' ? usageContext.providerMetadataCapture : undefined;
+  const contentType = response.headers.get('content-type');
+  const isStreaming = contentType?.includes('application/json')
+    ? false
+    : contentType?.includes('text/event-stream') || usageContext.isStreaming;
+  const usesUserCredentials =
+    usageContext.user_byok || isDelegatedBillingProvider(usageContext.provider);
+  const { tap, stats } = isStreaming
+    ? createChatCompletionsUsageStreamTap({
+        kiloUserId: usageContext.kiloUserId,
+        provider: usageContext.provider,
+        statusCode: response.status,
+        usesUserCredentials,
+        requestStartedAt,
+        metadataCapture,
+        openrouterRequestSpan,
+      })
+    : createChatCompletionsUsageJsonTap({
+        kiloUserId: usageContext.kiloUserId,
+        provider: usageContext.provider,
+        statusCode: response.status,
+        metadataCapture,
+      });
+
+  const recoveredUsageStats = parseUsageWithRecovery(response, usageContext, () => stats);
+  metadataCapture?.waitFor(recoveredUsageStats);
+  const statsPromise = recoveredUsageStats.then(usageStats => {
+    usageStats.inference_provider ??= servingProvider?.inferenceProviderId ?? null;
+    return usageStats;
+  });
+  return {
+    statsPromise,
+    usagePromise: statsPromise.then(usageStats =>
+      processTokenData(usageStats, usageContext, servingProvider)
+    ),
+    usageTap: tap,
+  };
 }
 
 /**

@@ -43,6 +43,8 @@ export async function rewriteModelResponse_ChatCompletions(
     vercelRequestId,
     responseTransforms,
     streamObserver,
+    usageTap,
+    requestStartedAt,
   } = params;
   const headers = getOutputHeaders(response);
 
@@ -53,6 +55,11 @@ export async function rewriteModelResponse_ChatCompletions(
       vercelRequestId,
       capture,
       reasoningEffort,
+      requestStartedAt,
+      onJsonParsed: usageTap
+        ? (parsed, timing) => usageTap.onJsonResponse(parsed, timing)
+        : undefined,
+      onReadError: usageTap ? error => usageTap.fail(error) : undefined,
       mutate: json => {
         if (typeof json.id === 'string' && json.id) capture?.setGenerationId(json.id);
         const usage = json.usage as OpenRouterUsage;

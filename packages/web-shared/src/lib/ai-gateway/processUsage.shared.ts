@@ -473,7 +473,7 @@ export function usageContextReportFields(usageContext: MicrodollarUsageContext):
  * Identifies why usage could not be read without the error message, which for
  * `JSON.parse` quotes the upstream body.
  */
-function describeUsageReadError(error: unknown) {
+export function describeUsageReadError(error: unknown) {
   if (error instanceof z.ZodError) {
     return {
       errorName: 'ZodError',
@@ -599,7 +599,7 @@ export async function parseUsageWithRecovery(
  *   total response time.
  * Both are null when `firstAt` was never observed.
  */
-function responseTiming(
+export function responseTiming(
   firstAt: number | null,
   finalAt: number | null,
   requestStartedAt: number | undefined
@@ -616,7 +616,7 @@ function responseTiming(
 
 const isWhitespace = (text: string) => text.trim() === '';
 
-function reportTimeToFirstToken(
+export function reportTimeToFirstToken(
   attribute: string,
   requestStartedAt: number | undefined,
   firstTokenAt: number
@@ -838,7 +838,8 @@ export type ReadResponseBody = { text: string; json: ParsedJson };
  */
 export async function readResponseText(
   stream: ReadableStream<Uint8Array>,
-  requestStartedAt: number | undefined
+  requestStartedAt: number | undefined,
+  onChunk?: (chunk: Uint8Array, totalBytes: number) => void
 ): Promise<{ text: string; timing: ResponseTiming }> {
   let firstChunkAt: number | null = null;
   let finalChunkAt: number | null = null;
@@ -857,6 +858,7 @@ export async function readResponseText(
         void reader.cancel(error).catch(() => undefined);
         throw error;
       }
+      onChunk?.(value, totalBytes);
       const chunk = decoder.decode(value, { stream: true });
       if (!isWhitespace(chunk)) {
         finalChunkAt = performance.now();

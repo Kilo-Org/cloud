@@ -51,7 +51,7 @@ export const useGatewayModels = ({
   });
 
   return {
-    isLoaded: query.isSuccess || query.isError,
+    isLoaded: query.isSuccess,
     isLoading: query.isLoading,
     modelLoadError: query.isError ? 'Could not load models.' : undefined,
     modelOptions: query.data ?? emptyModelOptions,

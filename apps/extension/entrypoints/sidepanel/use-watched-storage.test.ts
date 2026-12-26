@@ -192,6 +192,94 @@ describe('useWatchedStorage hook', () => {
     }
   });
 
+  it('cancels a pending initial retry when a newer refresh succeeds first', async () => {
+    vi.useFakeTimers();
+    try {
+      const load = vi
+        .fn<() => Promise<string>>()
+        .mockRejectedValueOnce(new Error('first failure'))
+        .mockResolvedValueOnce('fresh');
+      const { result, unmount } = renderHook(() =>
+        useWatchedStorage({ getWatchKeys, initialValue: 'initial', load })
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(load).toHaveBeenCalledOnce();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+      act(() => {
+        storageMock.watchListeners[0]?.();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(result.current.value).toBe('fresh');
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect({
+        calls: load.mock.calls.length,
+        isLoaded: result.current.isLoaded,
+        loadError: result.current.loadError,
+        value: result.current.value,
+      }).toStrictEqual({
+        calls: 2,
+        isLoaded: true,
+        loadError: false,
+        value: 'fresh',
+      });
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports unloaded on re-enable until the fresh refresh settles while keeping the last value', async () => {
+    const secondLoad = Promise.withResolvers<string>();
+    const load = vi
+      .fn<() => Promise<string>>()
+      .mockResolvedValueOnce('first')
+      .mockReturnValueOnce(secondLoad.promise);
+    const { result, rerender, unmount } = renderHook(
+      ({ enabled }: { readonly enabled: boolean }) =>
+        useWatchedStorage({ enabled, getWatchKeys, initialValue: 'initial', load }),
+      { initialProps: { enabled: true } }
+    );
+    await waitFor(() => {
+      expect(result.current.value).toBe('first');
+    });
+    expect(result.current.isLoaded).toBe(true);
+
+    rerender({ enabled: false });
+    expect({
+      isLoaded: result.current.isLoaded,
+      value: result.current.value,
+    }).toStrictEqual({ isLoaded: true, value: 'first' });
+
+    rerender({ enabled: true });
+    expect({
+      isLoaded: result.current.isLoaded,
+      loadError: result.current.loadError,
+      value: result.current.value,
+    }).toStrictEqual({ isLoaded: false, loadError: false, value: 'first' });
+
+    await act(async () => {
+      secondLoad.resolve('fresh');
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(result.current.value).toBe('fresh');
+    });
+    expect(result.current.isLoaded).toBe(true);
+    unmount();
+  });
+
   it('cancels a pending initial retry across hide/show and gives the next enable its own retry', async () => {
     vi.useFakeTimers();
     try {

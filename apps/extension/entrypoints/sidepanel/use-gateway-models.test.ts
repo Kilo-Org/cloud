@@ -138,7 +138,7 @@ describe('useGatewayModels hook', () => {
     expect({
       isLoaded: result.current.isLoaded,
       modelOptions: result.current.modelOptions,
-    }).toStrictEqual({ isLoaded: true, modelOptions: [] });
+    }).toStrictEqual({ isLoaded: false, modelOptions: [] });
   });
 
   it('does not refetch on reconnect after the catalog becomes stale', async () => {

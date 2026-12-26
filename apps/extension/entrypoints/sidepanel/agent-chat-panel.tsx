@@ -72,6 +72,7 @@ import {
 import { useAccountCredential } from './account-credential-context';
 import { AgentFooterControls } from './agent-footer-controls';
 import { ContextDonut } from './context-donut';
+import { ErrorNotice } from './error-notice';
 import { runAgentLlmTurn } from './agent-llm-turn-runner';
 import { createWorkflowToolDefinitions } from '@/src/shared/agent-llm-harness';
 import { formatAgentWorkflowIndex } from '@/src/shared/agent-workflows';
@@ -441,6 +442,7 @@ export const AgentChatPanel = ({
   });
   const isMemoriesSettled = isMemoriesLoaded || isMemoriesLoadError;
   const isWorkflowsSettled = isWorkflowsLoaded || isWorkflowsLoadError;
+  const isConversationStoreLoadError = isConversationStoreSettled && !isConversationStoreLoaded;
   const conversationStoreRef = useRef(conversationStore);
   const memoriesRef = useRef(memories);
   const workflowsRef = useRef(workflows);
@@ -467,6 +469,7 @@ export const AgentChatPanel = ({
     enabled: isChatActive,
     organizationId,
   });
+  const isModelCatalogSettled = isModelCatalogLoaded || modelLoadError !== undefined;
   const activeConversation = getActiveStoredConversation(conversationStore);
   const activeConversationHydrated = isStoredConversationHydrated(activeConversation);
   const { events, id: activeConversationId, mode = defaultMode } = activeConversation;
@@ -1372,6 +1375,11 @@ export const AgentChatPanel = ({
       return;
     }
     if (!isConversationStoreLoaded) {
+      if (isConversationStoreSettled) {
+        // The conversation store failed to load, so the run cannot start; stop
+        // holding hidden watchers and queries open for a request that cannot run.
+        getDefaultStore().set(workflowRunRequestAtom, undefined);
+      }
       return;
     }
     const targetConversationId = workflowRunRequest.conversationId ?? activeConversationId;
@@ -1390,11 +1398,23 @@ export const AgentChatPanel = ({
     if (!isStoredConversationHydrated(targetConversationForRun)) {
       return;
     }
-    if (!isMemoriesSettled || !isWorkflowsSettled || !isModelCatalogLoaded) {
+    if (!isMemoriesSettled || !isWorkflowsSettled || !isModelCatalogSettled) {
       // Keep the request armed while the hidden panel loads the data the run needs.
       return;
     }
     const request = workflowRunRequest;
+    if (modelLoadError !== undefined) {
+      // No usable model catalog: surface the failure on the conversation instead
+      // of consuming the request and dropping the run during the preflight.
+      getDefaultStore().set(workflowRunRequestAtom, undefined);
+      appendEvents(targetConversationForRun.id, [
+        createConversationErrorEvent({
+          detail: modelLoadError,
+          title: "Couldn't start the workflow.",
+        }),
+      ]);
+      return;
+    }
     // Hold the active flag until createRunState marks the conversation running.
     setIsWorkflowRunStarting(true);
     // Clear the request first so a re-render cannot double-fire.
@@ -1582,9 +1602,11 @@ export const AgentChatPanel = ({
     activeConversationId,
     conversationStore,
     isConversationStoreLoaded,
+    isConversationStoreSettled,
     isMemoriesSettled,
-    isModelCatalogLoaded,
+    isModelCatalogSettled,
     isWorkflowsSettled,
+    modelLoadError,
     modelOptions,
     store,
     workflows,
@@ -1863,6 +1885,16 @@ export const AgentChatPanel = ({
         streamingThinkingMessageId={streamingThinkingMessageId}
         tabLabels={tabLabels}
       />
+
+      {isConversationStoreLoadError ? (
+        <div className="px-4 pb-2">
+          <ErrorNotice
+            detail="Reload the side panel to try again."
+            retryable={false}
+            title="Couldn't load conversations."
+          />
+        </div>
+      ) : null}
 
       {remoteMcpToolWarning === undefined ? null : (
         <p className="flex items-start gap-2 border-t border-status-yellow-500/30 bg-status-yellow-500/10 px-4 py-2 text-xs text-status-yellow-300">

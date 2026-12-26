@@ -33,6 +33,7 @@ const panelFixture = vi.hoisted(() => ({
   conversationHookEnabled: false,
   conversationStore: undefined as StoredAgentConversationStore | undefined,
   conversationStoreLoaded: true,
+  conversationStoreSettled: false,
   flushCalls: 0,
   gatewayModelsEnabled: false,
   gatewayModelsLoaded: true,
@@ -94,7 +95,7 @@ vi.mock('./agent-conversation-storage', async importOriginal => {
       );
       const [isLoaded, setIsLoaded] = useState(panelFixture.conversationStoreLoaded);
       useEffect(() => {
-        if (!enabled || isLoaded) {
+        if (!enabled || isLoaded || panelFixture.conversationStoreSettled) {
           return;
         }
         let cancelled = false;
@@ -131,7 +132,14 @@ vi.mock('./agent-conversation-storage', async importOriginal => {
         panelFixture.flushCalls += 1;
       }, []);
 
-      return [storeState, setStore, isLoaded, true, () => {}, flush] as const;
+      return [
+        storeState,
+        setStore,
+        isLoaded,
+        isLoaded || panelFixture.conversationStoreSettled,
+        () => {},
+        flush,
+      ] as const;
     },
   };
 });
@@ -310,6 +318,10 @@ import {
 } from './agent-chat-atoms';
 // eslint-disable-next-line import/first
 import { AgentConversationItemView } from './agent-conversation-events';
+// eslint-disable-next-line import/first
+import { loadAgentMemories } from '@/src/shared/agent-memories-storage';
+// eslint-disable-next-line import/first
+import { loadAgentWorkflows } from '@/src/shared/agent-workflows-storage';
 // eslint-disable-next-line import/first
 import { workflowRunRequestAtom } from './workflow-settings-state';
 // eslint-disable-next-line import/first
@@ -1261,6 +1273,7 @@ describe('hidden panel idle work', () => {
     panelFixture.conversationHookEnabled = false;
     panelFixture.conversationStore = createPanelConversationStore();
     panelFixture.conversationStoreLoaded = true;
+    panelFixture.conversationStoreSettled = false;
     panelFixture.flushCalls = 0;
     panelFixture.gatewayModelsEnabled = false;
     panelFixture.gatewayModelsLoaded = true;
@@ -1431,6 +1444,105 @@ describe('hidden panel idle work', () => {
     await act(async () => {
       await Promise.resolve();
     });
+  });
+
+  it('shows a conversation store load error when the store settles without loading', async () => {
+    panelFixture.conversationStoreLoaded = false;
+    panelFixture.conversationStoreSettled = true;
+
+    const view = render(renderPanelWithVisibility(true));
+
+    expect(view.getByText("Couldn't load conversations.")).toBeDefined();
+  });
+
+  it('stops a hidden workflow request when the conversation store settles with a load error', async () => {
+    panelFixture.conversationStoreLoaded = false;
+    panelFixture.conversationStoreSettled = true;
+    render(renderPanelWithVisibility(false));
+    act(() => {
+      store.set(workflowRunRequestAtom, { workflowId: 'wf-1' });
+    });
+
+    await waitFor(() => {
+      expect({
+        conversationHookEnabled: panelFixture.conversationHookEnabled,
+        gatewayModelsEnabled: panelFixture.gatewayModelsEnabled,
+        request: store.get(workflowRunRequestAtom),
+      }).toStrictEqual({
+        conversationHookEnabled: false,
+        gatewayModelsEnabled: false,
+        request: undefined,
+      });
+    });
+  });
+
+  it('waits for fresh memories and workflows when a hidden panel re-enables for a workflow run', async () => {
+    fixture.sendMessage.mockReset().mockResolvedValue({
+      ok: true,
+      tabs: [{ id: 2, title: 'Tab', url: 'https://example.test/' }],
+      type: LIST_INSPECTABLE_TABS_MESSAGE,
+    });
+    fixture.query.mockReset().mockResolvedValue([{ id: 2 }]);
+    const mockedMemories = vi.mocked(loadAgentMemories);
+    const mockedWorkflows = vi.mocked(loadAgentWorkflows);
+    const workflow = {
+      approvedScriptHash: 'abc123',
+      createdAt: 1_700_000_000_000,
+      description: 'Test workflow',
+      id: 'wf-1',
+      name: 'Old Workflow Name',
+      scopeOrigin: 'https://example.test',
+      script: 'return 1;',
+      updatedAt: 1_700_000_000_000,
+    };
+    mockedMemories.mockClear();
+    mockedWorkflows.mockClear();
+    mockedMemories.mockResolvedValueOnce([]);
+    mockedWorkflows.mockResolvedValueOnce([workflow]);
+
+    const view = render(renderPanelWithVisibility(true));
+    await waitFor(() => {
+      expect(mockedMemories).toHaveBeenCalledOnce();
+      expect(mockedWorkflows).toHaveBeenCalledOnce();
+    });
+    await act(async () => {
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    const freshMemories = Promise.withResolvers<Awaited<ReturnType<typeof loadAgentMemories>>>();
+    const freshWorkflows = Promise.withResolvers<Awaited<ReturnType<typeof loadAgentWorkflows>>>();
+    mockedMemories.mockReturnValueOnce(freshMemories.promise);
+    mockedWorkflows.mockReturnValueOnce(freshWorkflows.promise);
+
+    view.rerender(renderPanelWithVisibility(false));
+    act(() => {
+      store.set(workflowRunRequestAtom, { workflowId: 'wf-1' });
+    });
+    await waitFor(() => {
+      expect(mockedWorkflows).toHaveBeenCalledTimes(2);
+    });
+    expect({
+      request: store.get(workflowRunRequestAtom),
+      runStarted: panelFixture.runAgentOptions !== undefined,
+    }).toStrictEqual({
+      request: { workflowId: 'wf-1' },
+      runStarted: false,
+    });
+
+    await act(async () => {
+      freshMemories.resolve([]);
+      freshWorkflows.resolve([{ ...workflow, name: 'Fresh Workflow Name' }]);
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(panelFixture.runAgentOptions).toBeDefined();
+    });
+    const userMessage = panelFixture.conversationStore?.conversations
+      .find(conversation => conversation.id === 'conversation-1')
+      ?.events.find(event => event.type === 'message' && event.role === 'user');
+    expect(userMessage).toMatchObject({ text: 'Run the workflow "Fresh Workflow Name".' });
   });
 
   it('starts a hidden workflow run after the conversation store and model catalog load', async () => {

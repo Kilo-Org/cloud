@@ -4,7 +4,7 @@ import { StsEnvironmentSchema, WorkloadNameSchema, type StsEnvironment } from '.
 // Uses Cloudflare Workers' `crypto.subtle.timingSafeEqual` when present, falling back to a
 // constant-time XOR loop in standard WebCrypto / Node runtimes (typed structurally only, never
 // via the global `SubtleCrypto` name, which is a value — not a type — under `@types/node`).
-function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
+export function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
   if (a.byteLength !== b.byteLength) return false;
   const subtle = crypto.subtle as {
     timingSafeEqual?: (a: Uint8Array, b: Uint8Array) => boolean;

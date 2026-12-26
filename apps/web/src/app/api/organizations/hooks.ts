@@ -4,7 +4,10 @@ import { adminFetch } from '@/lib/admin/admin-fetch';
 import { roundAIAdoptionDateRange } from '@/lib/organizations/ai-adoption-date-range';
 import type { Organization } from '@kilocode/db/schema';
 import type { OrganizationTrialDisplayStatus } from '@kilocode/web-shared/lib/organizations/trial-utils';
-import { z } from 'zod';
+import {
+  OrganizationDefaultsResponseSchema,
+  type OrganizationDefaultsResponse,
+} from '@kilocode/app-shared/organizations';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import type { SubscriptionWithPeriod } from '@/components/organizations/subscription/types';
 import type { SubOrganizationPeopleFilters } from '@/lib/organizations/sub-organizations/people-filters';
@@ -883,13 +886,6 @@ export function useOrganizationTrialStatus(
   if (trial.isError) return 'error';
   return trial.data?.status ?? 'loading';
 }
-
-// Schema for organization defaults response
-const OrganizationDefaultsResponseSchema = z.object({
-  defaultModel: z.string(),
-});
-
-type OrganizationDefaultsResponse = z.infer<typeof OrganizationDefaultsResponseSchema>;
 
 export function useOrganizationDefaults(organizationId?: string) {
   return useQuery<OrganizationDefaultsResponse>({

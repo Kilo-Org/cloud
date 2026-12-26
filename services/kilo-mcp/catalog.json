@@ -10934,7 +10934,7 @@
         },
         "limit": {
           "default": 10,
-          "type": "number",
+          "type": "integer",
           "minimum": 1,
           "maximum": 50
         },
@@ -11023,7 +11023,7 @@
         },
         "limit": {
           "default": 10,
-          "type": "number",
+          "type": "integer",
           "minimum": 1,
           "maximum": 50
         },
@@ -11814,7 +11814,7 @@
         },
         "limit": {
           "default": 10,
-          "type": "number",
+          "type": "integer",
           "minimum": 1,
           "maximum": 200
         },
@@ -12454,7 +12454,7 @@
         },
         "limit": {
           "default": 10,
-          "type": "number",
+          "type": "integer",
           "minimum": 1,
           "maximum": 50
         },
@@ -49536,7 +49536,7 @@
         },
         "limit": {
           "default": 10,
-          "type": "number",
+          "type": "integer",
           "minimum": 1,
           "maximum": 50
         },
@@ -49674,7 +49674,7 @@
         },
         "limit": {
           "default": 10,
-          "type": "number",
+          "type": "integer",
           "minimum": 1,
           "maximum": 50
         },
@@ -53119,7 +53119,7 @@
         },
         "limit": {
           "default": 50,
-          "type": "number",
+          "type": "integer",
           "minimum": 1,
           "maximum": 100
         },

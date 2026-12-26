@@ -25,12 +25,14 @@ export const gitUrlFilter = z.union([
 
 export const sessionListLimitSchema = z
   .number()
+  .int()
   .min(1)
   .max(SESSION_LIST_MAX_LIMIT)
   .optional()
   .default(PAGE_SIZE);
 export const sessionSearchLimitSchema = z
   .number()
+  .int()
   .min(1)
   .max(SESSION_SEARCH_MAX_LIMIT)
   .optional()

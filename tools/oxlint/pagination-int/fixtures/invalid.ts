@@ -31,3 +31,16 @@ export const NamespaceAndQuotedSchema = z.object({
 export const PipedSchema = z.object({
   limit: z.number().min(1).pipe(z.number()), // reported
 });
+
+const rawLimit = z.number().min(1).max(50);
+
+export const ReferencedLimitSchema = z.object({
+  limit: rawLimit, // reported
+});
+
+export const ListLimitSchema = z.number().min(1).max(50); // reported
+
+export const CoercedSchema = z.object({
+  limit: z.coerce.number().min(1).max(50), // reported
+  offset: z.coerce.number().positive(), // reported
+});

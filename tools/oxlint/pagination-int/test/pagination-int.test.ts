@@ -66,7 +66,7 @@ test('reports every bounded pagination number schema missing integer validation'
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 12);
+  assert.equal(expected.length, 16);
   assert.equal(exitCode, 1);
 });
 

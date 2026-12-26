@@ -146,7 +146,7 @@ function createRewriteHistoryClone(t) {
     gitRaw(seed, ['commit', '--quiet', '--message', `main ${index}`]);
   }
   const main = gitValue(seed, ['rev-parse', 'HEAD']);
-  gitRaw(seed, ['checkout', '--quiet', '--branch', 'entry']);
+  gitRaw(seed, ['checkout', '--quiet', '-b', 'entry']);
   writeFileSync(join(seed, 'entry.txt'), 'entry\n');
   gitRaw(seed, ['add', 'entry.txt']);
   gitRaw(seed, ['commit', '--quiet', '--message', 'entry']);

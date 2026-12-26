@@ -11,9 +11,11 @@ import {
   prepareSlackInstallation,
   reconcileSlackAdapterInstallation,
   type SlackAdapterInstallationStore,
+  SLACK_ADAPTER_SYNC_DEADLINE_MESSAGE,
   SlackWorkspaceAlreadyConnectedError,
   upsertSlackInstallation,
 } from '@/lib/integrations/slack-service';
+import { withTimeout } from '@kilocode/worker-utils/timeout';
 import { retryStaleCredentialSeal } from '@/lib/gcp/kms-envelope';
 import { verifyOAuthState } from '@/lib/integrations/oauth-state';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
@@ -38,29 +40,44 @@ import { getDefaultAllowedModel } from '@/lib/slack-bot/model-allow-list';
 import { DEFAULT_BOT_MODEL } from '@/lib/bot/constants';
 
 const SLACK_ADAPTER_SYNC_ATTEMPTS = 3;
+const SLACK_ADAPTER_SYNC_DEADLINE_MS = 4_000;
 
 /**
  * Mirror the committed Postgres connection into the Chat SDK installation store.
  * Transient adapter-store failures are retried; a final failure is reported so
- * the next inbound webhook can repair the store from Postgres.
+ * the next inbound webhook can repair the store from Postgres. The whole sync is
+ * bounded by one deadline so a slow adapter or contended lock cannot delay the
+ * redirect past the request timeout after the Postgres write already committed.
  */
 async function syncSlackAdapterInstallationWithRetry(
   installationId: string,
   adapter: SlackAdapterInstallationStore
 ): Promise<void> {
+  const deadline = Date.now() + SLACK_ADAPTER_SYNC_DEADLINE_MS;
   for (let attempt = 1; attempt <= SLACK_ADAPTER_SYNC_ATTEMPTS; attempt += 1) {
     try {
-      await reconcileSlackAdapterInstallation(installationId, adapter);
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new Error(SLACK_ADAPTER_SYNC_DEADLINE_MESSAGE);
+      await withTimeout(
+        reconcileSlackAdapterInstallation(installationId, adapter, { deadline }),
+        remaining,
+        SLACK_ADAPTER_SYNC_DEADLINE_MESSAGE
+      );
       return;
     } catch (error) {
-      if (attempt === SLACK_ADAPTER_SYNC_ATTEMPTS) {
+      const retryDelayMs = 100 * attempt;
+      const remaining = deadline - Date.now();
+      // A delay that would consume the rest of the deadline only postpones the
+      // same failure and replaces this error with the deadline message, so
+      // report the failure that actually happened instead.
+      if (attempt === SLACK_ADAPTER_SYNC_ATTEMPTS || remaining <= retryDelayMs) {
         captureException(error, {
           tags: { endpoint: 'slack/callback', source: 'slack_oauth' },
           extra: { stage: 'sync_adapter_installation', attempts: attempt },
         });
         return;
       }
-      await new Promise(resolve => setTimeout(resolve, 100 * attempt));
+      await new Promise(resolve => setTimeout(resolve, retryDelayMs));
     }
   }
 }

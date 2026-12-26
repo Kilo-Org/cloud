@@ -32,9 +32,12 @@ import {
 import { SlackCredentialDecryptionError } from '@/lib/integrations/platforms/slack/credential-encryption';
 import { SlackCredentialKeysetReadError } from '@/lib/integrations/platforms/slack/credential-keyset';
 import {
+  INSTALLATION_LOCK_WAIT_MS,
+  INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS,
   withInstallationServerLock,
   withWorkspaceInstallationLock,
 } from '@/lib/integrations/oauth/workspace-installation-lock';
+import { withTimeout } from '@kilocode/worker-utils/timeout';
 import { captureException } from '@sentry/nextjs';
 
 export class SlackWorkspaceAlreadyConnectedError extends Error {
@@ -844,22 +847,81 @@ function slackAdapterInstallationsMatch(
   );
 }
 
+/**
+ * A credential row written before the enterprise columns existed carries no
+ * enterprise identity, even for an Enterprise Grid installation. Keep the
+ * enterprise identity the adapter store already holds instead of dropping it
+ * while repairing the rest of the installation.
+ */
+function preserveSlackAdapterEnterpriseFields(
+  desired: SlackInstallation,
+  stored: SlackAdapterStoredInstallation | null
+): SlackInstallation {
+  if (!stored) return desired;
+
+  const desiredFields = slackAdapterInstallationFields(desired);
+  if (desiredFields.enterpriseId !== undefined || desiredFields.isEnterpriseInstall === true) {
+    return desired;
+  }
+
+  const storedFields = slackAdapterInstallationFields(stored);
+  const enterpriseId = storedFields.enterpriseId;
+  const isEnterpriseInstall = storedFields.isEnterpriseInstall === true;
+  if (!enterpriseId && !isEnterpriseInstall) return desired;
+
+  return {
+    ...desired,
+    ...(enterpriseId ? { enterpriseId } : {}),
+    ...(isEnterpriseInstall ? { isEnterpriseInstall: true } : {}),
+  };
+}
+
+export const SLACK_ADAPTER_SYNC_DEADLINE_MESSAGE =
+  'Slack adapter installation sync exceeded its deadline';
+
+function assertSlackAdapterSyncDeadline(deadline?: number): void {
+  if (deadline !== undefined && Date.now() >= deadline) {
+    throw new Error(SLACK_ADAPTER_SYNC_DEADLINE_MESSAGE);
+  }
+}
+
+function slackAdapterLockWaitMs(deadline?: number): number {
+  if (deadline === undefined) return INSTALLATION_LOCK_WAIT_MS;
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) {
+    throw new Error(SLACK_ADAPTER_SYNC_DEADLINE_MESSAGE);
+  }
+  return Math.min(INSTALLATION_LOCK_WAIT_MS, remaining);
+}
+
 const SLACK_ADAPTER_RECONCILE_ATTEMPTS = 5;
 
-async function readLockedSlackAdapterTarget(installationId: string): Promise<SlackAdapterTarget> {
-  return withInstallationServerLock(PLATFORM.SLACK, installationId, tx =>
-    readSlackAdapterTarget(installationId, tx)
+async function readLockedSlackAdapterTarget(
+  installationId: string,
+  deadline?: number
+): Promise<SlackAdapterTarget> {
+  return withInstallationServerLock(
+    PLATFORM.SLACK,
+    installationId,
+    tx => readSlackAdapterTarget(installationId, tx),
+    { lockTimeoutMs: slackAdapterLockWaitMs(deadline) }
   );
 }
 
 async function slackAdapterTargetIsCurrent(
   installationId: string,
-  fingerprint: string
+  fingerprint: string,
+  deadline?: number
 ): Promise<boolean> {
-  return withInstallationServerLock(PLATFORM.SLACK, installationId, async tx => {
-    const target = await readSlackAdapterTarget(installationId, tx);
-    return target.fingerprint === fingerprint;
-  });
+  return withInstallationServerLock(
+    PLATFORM.SLACK,
+    installationId,
+    async tx => {
+      const target = await readSlackAdapterTarget(installationId, tx);
+      return target.fingerprint === fingerprint;
+    },
+    { lockTimeoutMs: slackAdapterLockWaitMs(deadline) }
+  );
 }
 
 /**
@@ -874,29 +936,35 @@ async function slackAdapterTargetIsCurrent(
  */
 export async function reconcileSlackAdapterInstallation(
   installationId: string,
-  adapter: SlackAdapterInstallationStore
+  adapter: SlackAdapterInstallationStore,
+  { deadline }: { deadline?: number } = {}
 ): Promise<SlackAdapterSyncResult> {
   for (let attempt = 1; attempt <= SLACK_ADAPTER_RECONCILE_ATTEMPTS; attempt += 1) {
-    const target = await readLockedSlackAdapterTarget(installationId);
+    assertSlackAdapterSyncDeadline(deadline);
+    const target = await readLockedSlackAdapterTarget(installationId, deadline);
     const resolution = await resolveSlackAdapterTarget(target);
+    assertSlackAdapterSyncDeadline(deadline);
     // A row whose owner cannot be resolved is not evidence that its adapter
     // installation is orphaned; leave whatever the store holds untouched.
     if (resolution.status === 'unresolved') return 'unchanged';
 
     const stored = await adapter.getInstallation(installationId);
+    assertSlackAdapterSyncDeadline(deadline);
     let result: SlackAdapterSyncResult;
     if (resolution.status === 'absent') {
       if (!stored) return 'unchanged';
       await adapter.deleteInstallation(installationId);
       result = 'removed';
-    } else if (stored && slackAdapterInstallationsMatch(stored, resolution.installation)) {
-      return 'unchanged';
     } else {
-      await adapter.setInstallation(installationId, resolution.installation);
+      const desired = preserveSlackAdapterEnterpriseFields(resolution.installation, stored);
+      if (stored && slackAdapterInstallationsMatch(stored, desired)) {
+        return 'unchanged';
+      }
+      await adapter.setInstallation(installationId, desired);
       result = 'synced';
     }
 
-    if (await slackAdapterTargetIsCurrent(installationId, target.fingerprint)) {
+    if (await slackAdapterTargetIsCurrent(installationId, target.fingerprint, deadline)) {
       return result;
     }
   }
@@ -921,8 +989,11 @@ export async function ensureSlackAdapterInstallation(
     const stored = await adapter.getInstallation(installationId);
     if (resolution.status === 'absent') {
       if (!stored) return 'unchanged';
-    } else if (stored && slackAdapterInstallationsMatch(stored, resolution.installation)) {
-      return 'unchanged';
+    } else {
+      const desired = preserveSlackAdapterEnterpriseFields(resolution.installation, stored);
+      if (stored && slackAdapterInstallationsMatch(stored, desired)) {
+        return 'unchanged';
+      }
     }
   } else {
     const stored = await adapter.getInstallation(installationId);
@@ -1166,6 +1237,42 @@ async function writeSlackInstallation(
   }
 }
 
+/**
+ * How long a disconnect's external Chat SDK and identity cleanup may run inside
+ * its locked section. The section runs two SQL statements (the re-read or
+ * delete), each capped at the server statement budget (1s), plus this cleanup
+ * (1.5s): 2 x 1s + 1.5s = 3.5s < `INSTALLATION_LOCK_WAIT_MS` (5s), so a slow
+ * state store cannot hold the pooled connection and advisory locks past a
+ * concurrent caller's lock timeout.
+ */
+export const SLACK_UNINSTALL_CLEANUP_TIMEOUT_MS = 1_500;
+const SLACK_UNINSTALL_CLEANUP_TIMEOUT_MESSAGE = 'Slack Chat SDK cleanup exceeded its time budget';
+
+async function cleanupSlackState(
+  teamId: string,
+  options: Pick<SlackUninstallOptions, 'deleteChatSdkInstallation' | 'deleteChatSdkIdentityCache'>
+): Promise<void> {
+  if (!options.deleteChatSdkInstallation && !options.deleteChatSdkIdentityCache) return;
+
+  const deadline = Date.now() + SLACK_UNINSTALL_CLEANUP_TIMEOUT_MS;
+  const run = async (operation: () => Promise<void>): Promise<void> => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      throw new Error(SLACK_UNINSTALL_CLEANUP_TIMEOUT_MESSAGE);
+    }
+    await withTimeout(operation(), remaining, SLACK_UNINSTALL_CLEANUP_TIMEOUT_MESSAGE);
+  };
+
+  if (options.deleteChatSdkInstallation) {
+    const deleteInstallation = options.deleteChatSdkInstallation;
+    await run(() => deleteInstallation(teamId));
+  }
+  if (options.deleteChatSdkIdentityCache) {
+    const deleteIdentityCache = options.deleteChatSdkIdentityCache;
+    await run(() => deleteIdentityCache(teamId));
+  }
+}
+
 /** How many times a disconnect may follow a row to the workspace it now records. */
 const SLACK_UNINSTALL_LOCK_ATTEMPTS = 3;
 
@@ -1178,7 +1285,9 @@ type SlackLockedUninstallOutcome<T> =
  * Run a disconnect's cleanup under the owner lock and the lock of the workspace
  * the row currently records. The row is re-read inside the lock; when a
  * concurrent reinstall moved it to another workspace, the lock is released and
- * retaken on the new workspace before any Chat SDK state is touched.
+ * retaken on the new workspace before any Chat SDK state is touched. The
+ * section uses the server statement budget, and the external cleanup it awaits
+ * is bounded, so the section stays below the lock wait.
  */
 async function withSlackUninstallLock<T>(
   owner: Owner,
@@ -1214,7 +1323,8 @@ async function withSlackUninstallLock<T>(
           return { kind: 'relock', teamId: currentTeamId };
         }
         return { kind: 'done', value: await operation(tx, current, currentTeamId) };
-      }
+      },
+      { statementTimeoutMs: INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS }
     );
 
     if (outcome.kind === 'missing') return null;
@@ -1298,8 +1408,7 @@ export async function uninstallApp(owner: Owner, options: SlackUninstallOptions 
         });
       }
       if (removeChatSdkState && teamId) {
-        await options.deleteChatSdkInstallation?.(teamId);
-        await options.deleteChatSdkIdentityCache?.(teamId);
+        await cleanupSlackState(teamId, options);
       }
       await database.delete(platform_integrations).where(eq(platform_integrations.id, current.id));
       return current.id;
@@ -1325,8 +1434,10 @@ export async function deleteInstallationByTeamId(
   teamId: string,
   options: Pick<SlackUninstallOptions, 'deleteChatSdkInstallation'> = {}
 ) {
-  return withInstallationServerLock(PLATFORM.SLACK, teamId, async tx => {
-    await options.deleteChatSdkInstallation?.(teamId);
+  const outcome = await withInstallationServerLock(PLATFORM.SLACK, teamId, async tx => {
+    if (options.deleteChatSdkInstallation) {
+      await cleanupSlackState(teamId, options);
+    }
     const deleted = await tx
       .delete(platform_integrations)
       .where(
@@ -1337,10 +1448,14 @@ export async function deleteInstallationByTeamId(
       )
       .returning({ id: platform_integrations.id });
 
-    for (const row of deleted) invalidateSlackBotTokenCache(row.id);
-
-    return { success: true, deleted: deleted.length > 0 };
+    return { deletedIds: deleted.map(row => row.id), deleted: deleted.length > 0 };
   });
+
+  // Invalidate only after the delete transaction commits, so a concurrent read
+  // cannot repopulate the cache with the old token between invalidation and commit.
+  for (const id of outcome.deletedIds) invalidateSlackBotTokenCache(id);
+
+  return { success: true, deleted: outcome.deleted };
 }
 
 function isDetachedDuplicateSlackInstallation(integration: PlatformIntegration): boolean {
@@ -1391,7 +1506,7 @@ export async function removeDbRowOnly(
         });
       }
       if (removeChatSdkInstallation && teamId) {
-        await options.deleteChatSdkInstallation?.(teamId);
+        await cleanupSlackState(teamId, options);
       }
       await database.delete(platform_integrations).where(eq(platform_integrations.id, current.id));
       return current.id;

@@ -72,10 +72,10 @@ function makeRequest(body: string, headers: Record<string, string>): Request {
   });
 }
 
-function signedHeaders(body: string): Record<string, string> {
+function signedHeaders(body: string, contentType = 'application/json'): Record<string, string> {
   const timestamp = Math.floor(Date.now() / 1000).toString();
   return {
-    'content-type': 'application/json',
+    'content-type': contentType,
     'x-slack-request-timestamp': timestamp,
     'x-slack-signature': signSlackBody(timestamp, body),
   };
@@ -200,6 +200,71 @@ describe('createSlackWebhookHandler', () => {
     await handler(makeRequest(body, signedHeaders(body)));
 
     expect(ensureSlackAdapterInstallation).toHaveBeenCalledWith('T123', slackAdapter);
+  });
+
+  test('repairs the installation for a form-encoded interactivity payload', async () => {
+    const body = new URLSearchParams({
+      payload: JSON.stringify({
+        type: 'block_actions',
+        team: { id: 'T123', domain: 'example' },
+        enterprise: { id: 'E123' },
+        is_enterprise_install: false,
+      }),
+    }).toString();
+
+    const response = await handler(
+      makeRequest(body, signedHeaders(body, 'application/x-www-form-urlencoded'))
+    );
+
+    expect(response.status).toBe(200);
+    expect(ensureSlackAdapterInstallation).toHaveBeenCalledWith('T123', slackAdapter);
+    expect(jest.mocked(ensureSlackAdapterInstallation).mock.invocationCallOrder[0]).toBeLessThan(
+      (slackAdapter.handleWebhook as jest.Mock).mock.invocationCallOrder[0]!
+    );
+  });
+
+  test('repairs an org-wide form interactivity payload under its enterprise id', async () => {
+    const body = new URLSearchParams({
+      payload: JSON.stringify({
+        type: 'block_actions',
+        team: { id: 'T123', domain: 'example' },
+        enterprise: { id: 'E123' },
+        is_enterprise_install: true,
+      }),
+    }).toString();
+
+    await handler(makeRequest(body, signedHeaders(body, 'application/x-www-form-urlencoded')));
+
+    expect(ensureSlackAdapterInstallation).toHaveBeenCalledWith('E123', slackAdapter);
+  });
+
+  test('repairs the installation for a form-encoded slash command', async () => {
+    const body = new URLSearchParams({
+      team_id: 'T123',
+      enterprise_id: 'E123',
+      command: '/kilo',
+      text: 'hello',
+    }).toString();
+
+    const response = await handler(
+      makeRequest(body, signedHeaders(body, 'application/x-www-form-urlencoded'))
+    );
+
+    expect(response.status).toBe(200);
+    expect(ensureSlackAdapterInstallation).toHaveBeenCalledWith('T123', slackAdapter);
+    expect(slackAdapter.handleWebhook).toHaveBeenCalledTimes(1);
+  });
+
+  test('forwards a form-encoded payload with no workspace identity without repairing', async () => {
+    const body = new URLSearchParams({ command: '/kilo', text: 'hello' }).toString();
+
+    const response = await handler(
+      makeRequest(body, signedHeaders(body, 'application/x-www-form-urlencoded'))
+    );
+
+    expect(response.status).toBe(200);
+    expect(ensureSlackAdapterInstallation).not.toHaveBeenCalled();
+    expect(slackAdapter.handleWebhook).toHaveBeenCalledTimes(1);
   });
 
   test('still forwards an event when the installation repair fails', async () => {

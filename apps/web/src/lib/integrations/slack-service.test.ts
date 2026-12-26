@@ -98,6 +98,10 @@ import {
   SlackCredentialKeysetReadError,
 } from '@/lib/integrations/platforms/slack/credential-keyset';
 import {
+  INSTALLATION_LOCK_WAIT_MS,
+  INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS,
+} from '@/lib/integrations/oauth/workspace-installation-lock';
+import {
   addSlackReactionByAccessToken,
   clearSlackBotTokenCache,
   deleteInstallationByTeamId,
@@ -116,6 +120,7 @@ import {
   SlackWorkspaceAlreadyConnectedError,
   SlackWorkspaceRebindNotAllowedError,
   SLACK_SCOPES,
+  SLACK_UNINSTALL_CLEANUP_TIMEOUT_MS,
   testConnection,
   uninstallApp,
   upsertSlackInstallation,
@@ -245,6 +250,45 @@ describe('slack-service uninstallApp', () => {
 
     expect(deleteChatSdkInstallation).toHaveBeenCalledWith('T123');
     expect(mockDeleteWhere).not.toHaveBeenCalled();
+  });
+
+  it('keeps the locked disconnect worst case below the lock wait', () => {
+    // The locked section runs two statements at the server statement budget
+    // (the re-read and the delete) plus the bounded external cleanup.
+    expect(
+      2 * INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS + SLACK_UNINSTALL_CLEANUP_TIMEOUT_MS
+    ).toBeLessThan(INSTALLATION_LOCK_WAIT_MS);
+  });
+
+  it('bounds Chat SDK cleanup inside the locked disconnect section', async () => {
+    jest.useFakeTimers();
+    try {
+      mockLimit.mockResolvedValue([buildSlackIntegration()]);
+      let cleanupStarted: () => void = () => {};
+      const started = new Promise<void>(resolve => {
+        cleanupStarted = resolve;
+      });
+      const deleteChatSdkInstallation = jest.fn(async (_teamId: string): Promise<void> => {
+        cleanupStarted();
+        await new Promise<void>(() => {});
+      });
+
+      const pending = uninstallApp(owner, { deleteChatSdkInstallation });
+      const outcome = pending.then(
+        () => {
+          throw new Error('expected cleanup to time out');
+        },
+        (error: Error) => error
+      );
+      await started;
+      await jest.advanceTimersByTimeAsync(SLACK_UNINSTALL_CLEANUP_TIMEOUT_MS);
+      const error = await outcome;
+
+      expect(error.message).toBe('Slack Chat SDK cleanup exceeded its time budget');
+      expect(mockDeleteWhere).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('falls back to the platform account ID for older rows without an installation ID', async () => {
@@ -857,6 +901,38 @@ describe('slack-service Slack bot token cache', () => {
     expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(2);
   });
 
+  it('invalidates cached tokens only after the team deletion commits', async () => {
+    const integration = buildSlackIntegration() as PlatformIntegration;
+    await readSlackBotToken(integration);
+    expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(1);
+
+    mockDeleteReturning.mockReset();
+    mockDeleteReturning.mockResolvedValue([{ id: integration.id }]);
+    mockDeleteWhere.mockReset();
+    mockDeleteWhere.mockReturnValue({ returning: mockDeleteReturning });
+
+    let readBeforeCommit: Awaited<ReturnType<typeof readSlackBotToken>> | null = null;
+    mockTransaction.mockImplementation(
+      async (fn: (tx: Record<string, unknown>) => Promise<unknown>) => {
+        const result = await fn({
+          execute: mockTxExecute,
+          delete: () => ({ where: () => ({ returning: mockDeleteReturning }) }),
+        });
+        // The lock section has returned but the transaction has not resolved.
+        readBeforeCommit = await readSlackBotToken(integration);
+        return result;
+      }
+    );
+
+    await deleteInstallationByTeamId('T123');
+
+    expect(readBeforeCommit).toEqual({ status: 'available', token: cachedValue });
+    expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(1);
+
+    await readSlackBotToken(integration);
+    expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(2);
+  });
+
   it('invalidates the cached token when only the database row is removed', async () => {
     await readSlackBotToken(buildSlackIntegration() as PlatformIntegration);
     expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(1);
@@ -1166,9 +1242,26 @@ describe('slack-service deleteInstallationByTeamId', () => {
     expect(mockDeleteWhere).toHaveBeenCalledTimes(1);
   });
 
-  it('removes the Chat SDK installation in the locked cleanup section', async () => {
+  it('removes the Chat SDK installation inside the advisory-locked cleanup section', async () => {
     mockDeleteReturning.mockResolvedValue([]);
-    const deleteChatSdkInstallation = jest.fn(async (_teamId: string): Promise<void> => {});
+    let lockDepth = 0;
+    const cleanupDepths: number[] = [];
+    mockTransaction.mockImplementation(
+      async (fn: (tx: Record<string, unknown>) => Promise<unknown>) => {
+        lockDepth += 1;
+        try {
+          return await fn({
+            execute: mockTxExecute,
+            delete: () => ({ where: mockDeleteWhere }),
+          });
+        } finally {
+          lockDepth -= 1;
+        }
+      }
+    );
+    const deleteChatSdkInstallation = jest.fn(async (_teamId: string): Promise<void> => {
+      cleanupDepths.push(lockDepth);
+    });
 
     await expect(
       deleteInstallationByTeamId('T123', { deleteChatSdkInstallation })
@@ -1177,7 +1270,13 @@ describe('slack-service deleteInstallationByTeamId', () => {
       deleted: false,
     });
 
+    expect(advisoryLockTexts()).toHaveLength(1);
     expect(deleteChatSdkInstallation).toHaveBeenCalledWith('T123');
+    expect(cleanupDepths).toEqual([1]);
+    expect(lockDepth).toBe(0);
+    expect(Math.max(...mockTxExecute.mock.invocationCallOrder)).toBeLessThan(
+      deleteChatSdkInstallation.mock.invocationCallOrder[0]!
+    );
     expect(deleteChatSdkInstallation.mock.invocationCallOrder[0]).toBeLessThan(
       mockDeleteWhere.mock.invocationCallOrder[0]!
     );
@@ -1233,6 +1332,87 @@ describe('slack-service Chat SDK installation reconciliation', () => {
 
     expect(adapter.deleteInstallation).toHaveBeenCalledWith('T123');
     expect(adapter.setInstallation).not.toHaveBeenCalled();
+  });
+
+  it('preserves enterprise identity when the credential predates the columns', async () => {
+    mockLimit.mockResolvedValue([
+      buildSlackIntegration({
+        platform_account_login: 'Kilo Team',
+        metadata: { bot_user_id: 'U_BOT' },
+      }),
+    ]);
+    const adapter = createAdapter({
+      botToken: 'test-bot-token',
+      botUserId: 'U_BOT',
+      teamName: 'Kilo Team',
+      enterpriseId: 'E123',
+      isEnterpriseInstall: true,
+    });
+
+    await expect(ensureSlackAdapterInstallation('E123', adapter)).resolves.toBe('unchanged');
+    await expect(reconcileSlackAdapterInstallation('E123', adapter)).resolves.toBe('unchanged');
+
+    expect(adapter.setInstallation).not.toHaveBeenCalled();
+    expect(adapter.deleteInstallation).not.toHaveBeenCalled();
+  });
+
+  it('keeps stored enterprise identity when repairing a stale adapter installation', async () => {
+    mockLimit.mockResolvedValue([
+      buildSlackIntegration({
+        platform_account_login: 'Kilo Team',
+        metadata: { bot_user_id: 'U_BOT' },
+      }),
+    ]);
+    const adapter = createAdapter({
+      botToken: 'test-stale-token',
+      botUserId: 'U_BOT',
+      teamName: 'Kilo Team',
+      enterpriseId: 'E123',
+      isEnterpriseInstall: true,
+    });
+
+    await expect(ensureSlackAdapterInstallation('E123', adapter)).resolves.toBe('synced');
+
+    expect(adapter.setInstallation).toHaveBeenCalledWith('E123', {
+      botToken: 'test-bot-token',
+      botUserId: 'U_BOT',
+      teamName: 'Kilo Team',
+      enterpriseId: 'E123',
+      isEnterpriseInstall: true,
+    });
+  });
+
+  it('uses the credential enterprise identity when the credential records one', async () => {
+    mockLimit.mockResolvedValue([
+      buildSlackIntegration({
+        platform_account_login: 'Kilo Team',
+        metadata: { bot_user_id: 'U_BOT' },
+      }),
+    ]);
+    mockGetSlackCredentialByIntegrationId.mockResolvedValue({
+      id: 'credential-1',
+      credential_version: 1,
+      bot_user_id: 'U_BOT',
+      slack_enterprise_id: 'E_NEW',
+      is_enterprise_install: true,
+    });
+    const adapter = createAdapter({
+      botToken: 'test-bot-token',
+      botUserId: 'U_BOT',
+      teamName: 'Kilo Team',
+      enterpriseId: 'E_OLD',
+      isEnterpriseInstall: false,
+    });
+
+    await expect(ensureSlackAdapterInstallation('E_NEW', adapter)).resolves.toBe('synced');
+
+    expect(adapter.setInstallation).toHaveBeenCalledWith('E_NEW', {
+      botToken: 'test-bot-token',
+      botUserId: 'U_BOT',
+      teamName: 'Kilo Team',
+      enterpriseId: 'E_NEW',
+      isEnterpriseInstall: true,
+    });
   });
 
   it('skips the lock when the adapter store already serves the current token', async () => {
@@ -1463,6 +1643,36 @@ describe('slack-service Chat SDK installation reconciliation', () => {
       'lock',
       'unlock',
     ]);
+  });
+
+  it('stops reconciling after the supplied deadline', async () => {
+    jest.useFakeTimers();
+    try {
+      mockLimit.mockResolvedValue([
+        buildSlackIntegration({
+          platform_account_login: 'Kilo Team',
+          metadata: { bot_user_id: 'U_BOT' },
+        }),
+      ]);
+      const adapter = createAdapter(null);
+      adapter.getInstallation.mockImplementation(async () => {
+        jest.advanceTimersByTime(1_000);
+        return null;
+      });
+      mockTxExecute.mockClear();
+
+      await expect(
+        reconcileSlackAdapterInstallation('T123', adapter, { deadline: Date.now() + 50 })
+      ).rejects.toThrow('Slack adapter installation sync exceeded its deadline');
+
+      expect(adapter.setInstallation).not.toHaveBeenCalled();
+      const rendered = mockTxExecute.mock.calls.map(([statement]) =>
+        pgDialect.sqlToQuery(statement as SQL)
+      );
+      expect(rendered.some(({ sql }) => sql === "SET LOCAL lock_timeout = '50ms'")).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('retries against a newer credential when Postgres changes during the adapter write', async () => {

@@ -79,6 +79,41 @@ function stringField(record: Record<string, unknown> | null, key: string): strin
   return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
+function parseSlackJson(body: string): unknown {
+  try {
+    return JSON.parse(body);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Slack interactivity and slash-command payloads arrive as
+ * `application/x-www-form-urlencoded`: either a JSON `payload` field or flat
+ * fields such as `team_id`. Normalise both into the payload shape
+ * `getSlackInstallationIdFromPayload` reads so repair is not skipped.
+ */
+function parseSlackFormPayload(body: string): unknown {
+  const params = new URLSearchParams(body);
+  const rawPayload = params.get('payload');
+  if (rawPayload !== null) {
+    return parseSlackJson(rawPayload);
+  }
+
+  const record: Record<string, unknown> = {};
+  const teamId = params.get('team_id');
+  if (teamId) record.team_id = teamId;
+  const enterpriseId = params.get('enterprise_id');
+  if (enterpriseId) record.enterprise_id = enterpriseId;
+  const isEnterpriseInstall = params.get('is_enterprise_install');
+  if (isEnterpriseInstall === 'true') {
+    record.is_enterprise_install = true;
+  } else if (isEnterpriseInstall === 'false') {
+    record.is_enterprise_install = false;
+  }
+  return Object.keys(record).length > 0 ? record : null;
+}
+
 /**
  * Resolve the installation key the adapter store uses for a Slack webhook
  * payload: the enterprise id for an org-wide install, otherwise the team id.
@@ -126,12 +161,8 @@ export function createSlackWebhookHandler(chat: Chat, slackAdapter: SlackAdapter
     async (body, request, options): Promise<Response> => {
       await chat.initialize();
 
-      let payload: unknown;
-      try {
-        payload = JSON.parse(body);
-      } catch {
-        return slackAdapter.handleWebhook(request, options);
-      }
+      const jsonPayload = parseSlackJson(body);
+      const payload = jsonPayload ?? parseSlackFormPayload(body);
 
       if (isSlackAppUninstalledPayload(payload)) {
         try {
@@ -155,6 +186,8 @@ export function createSlackWebhookHandler(chat: Chat, slackAdapter: SlackAdapter
       // post-commit sync before the adapter resolves the workspace. A repair
       // failure is reported and the event still reaches the adapter, so a
       // database or key outage does not block deliveries the adapter can handle.
+      // A payload without a workspace identity (or an unparseable body) still
+      // reaches the adapter; repair is best-effort before forwarding.
       const installationId = getSlackInstallationIdFromPayload(payload);
       if (installationId) {
         try {

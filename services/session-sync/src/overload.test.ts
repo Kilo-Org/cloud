@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { app } from './app';
 import { getSessionSyncDOStub } from './dos/SessionSyncDO';
 import type { Env } from './env';
+import type { Principal } from './protocol';
 import { batch, client, grant, newSessionID, personal, testEnv } from '../test/helpers';
 
 const overloads = [
@@ -234,6 +235,158 @@ describe('transient Durable Object failures at the Worker RPC boundary', () => {
       expect(logged).not.toContain(principal.userID);
     } finally {
       error.mockRestore();
+    }
+  });
+});
+
+describe('idempotent batch retry at the Worker RPC boundary', () => {
+  async function postBatch(principal: Principal, env: Env, sessionID: string): Promise<Response> {
+    return app.fetch(
+      new Request(`https://session-sync.test/v1/sessions/${sessionID}/batches`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${await grant(principal)}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(batch(crypto.randomUUID(), 0, 1, [])),
+      }),
+      env
+    );
+  }
+
+  it('retries a transient batch failure once on a fresh stub and returns 200', async () => {
+    const principal = personal(crypto.randomUUID());
+    const sessionID = newSessionID();
+    const receipt = {
+      version: 1,
+      sessionID,
+      batchID: crypto.randomUUID(),
+      after: 0,
+      through: 1,
+      revision: 1,
+      changes: 0,
+      digest: 'a'.repeat(64),
+      committedAt: 1,
+    };
+    let attempts = 0;
+    const perStub: number[] = [];
+    const get = vi.fn(() => {
+      const index = perStub.length;
+      perStub.push(0);
+      return {
+        applyBatch: vi.fn(async () => {
+          perStub[index]++;
+          attempts++;
+          if (attempts === 1) throw new Error('Network connection lost.');
+          return { ok: true, value: receipt };
+        }),
+      };
+    });
+    const namespace = testEnv.SESSION_SYNC_DO;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const response = await postBatch(
+        principal,
+        {
+          ...testEnv,
+          SESSION_SYNC_DO: {
+            idFromName: namespace.idFromName.bind(namespace),
+            get,
+          } as unknown as Env['SESSION_SYNC_DO'],
+        },
+        sessionID
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual(receipt);
+      expect(attempts).toBe(2);
+      expect(get).toHaveBeenCalledTimes(2);
+      expect(perStub).toEqual([1, 1]);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('bounds the batch retry to one attempt and then overloads', async () => {
+    const principal = personal(crypto.randomUUID());
+    let attempts = 0;
+    const get = vi.fn(() => ({
+      applyBatch: vi.fn(async () => {
+        attempts++;
+        throw new Error('Durable Object reset because its code was updated.');
+      }),
+    }));
+    const namespace = testEnv.SESSION_SYNC_DO;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const response = await postBatch(
+        principal,
+        {
+          ...testEnv,
+          SESSION_SYNC_DO: {
+            idFromName: namespace.idFromName.bind(namespace),
+            get,
+          } as unknown as Env['SESSION_SYNC_DO'],
+        },
+        newSessionID()
+      );
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('3');
+      expect(await response.json()).toMatchObject({
+        error: { code: 'service_overloaded', retryAt: expect.any(Number) },
+      });
+      expect(attempts).toBe(2);
+      expect(get).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith({
+        event: 'session_sync_do_unavailable',
+        operation: 'applyBatch',
+        stage: 'rpc',
+        outcome: 'transient_failure',
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('never retries an overloaded batch and returns 503 immediately', async () => {
+    const principal = personal(crypto.randomUUID());
+    let attempts = 0;
+    const get = vi.fn(() => ({
+      applyBatch: vi.fn(async () => {
+        attempts++;
+        throw new Error('Durable Object is overloaded. Requests queued for too long.');
+      }),
+    }));
+    const namespace = testEnv.SESSION_SYNC_DO;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const response = await postBatch(
+        principal,
+        {
+          ...testEnv,
+          SESSION_SYNC_DO: {
+            idFromName: namespace.idFromName.bind(namespace),
+            get,
+          } as unknown as Env['SESSION_SYNC_DO'],
+        },
+        newSessionID()
+      );
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('3');
+      expect(await response.json()).toMatchObject({
+        error: { code: 'service_overloaded', retryAt: expect.any(Number) },
+      });
+      expect(attempts).toBe(1);
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith({
+        event: 'session_sync_do_unavailable',
+        operation: 'applyBatch',
+        stage: 'rpc',
+        outcome: 'queue_timeout',
+      });
+    } finally {
+      warn.mockRestore();
     }
   });
 });

@@ -20,8 +20,9 @@ import {
 import { getTenantStub } from '../../src/dos/SessionSyncTenantDO';
 import * as eraseOps from '../../src/dos/session-sync/erase';
 import * as sessionOps from '../../src/dos/session-sync/session';
+import type { Meta } from '../../src/dos/session-sync/session';
 import type { Env } from '../../src/env';
-import type { Principal, Tenant } from '../../src/protocol';
+import type { Principal, SessionStatus, Tenant } from '../../src/protocol';
 import { batch, member, newSessionID, personal, testEnv } from '../helpers';
 import {
   eraseStsConfig,
@@ -1046,6 +1047,376 @@ describe('coalesced activity delivery', () => {
         expect(getAlarm).not.toHaveBeenCalled();
       } finally {
         clock.mockRestore();
+      }
+    });
+  });
+
+  it('returns before a background activity summary and queues forced summaries behind it', async () => {
+    const principal = personal(`summary-deferred-${crypto.randomUUID()}`);
+    const sessionID = newSessionID();
+    const sourceID = crypto.randomUUID();
+    const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
+    const tenantStub = getTenantStub(testEnv, { type: 'user', id: principal.userID });
+    expect(
+      await stub.register({ principal, sessionID, request: { version: 1, sourceID } })
+    ).toMatchObject({ ok: true, value: { created: true } });
+
+    const result = await runInDurableObject(stub, async (instance, state) => {
+      const exposed = instance as unknown as { env: Env };
+      const namespace = exposed.env.SESSION_SYNC_TENANT_DO;
+      const summaries: { title: string | null; deletedAt: number | null }[] = [];
+      const firstStarted = Promise.withResolvers<void>();
+      const firstRelease = Promise.withResolvers<void>();
+      let gate: { started: () => void; release: Promise<void> } | undefined = {
+        started: () => firstStarted.resolve(),
+        release: firstRelease.promise,
+      };
+      const syncStarted = Promise.withResolvers<void>();
+      const syncRelease = Promise.withResolvers<void>();
+      const forcedAtPublish = Promise.withResolvers<void>();
+      let summaryWaits = 0;
+      let trackingSummaryWait = false;
+      const publish = instance as unknown as {
+        publishSummary(
+          meta: Meta,
+          status: SessionStatus | null,
+          options?: { force?: boolean; deletedAt?: number | null }
+        ): Promise<boolean>;
+      };
+      const originalPublish = publish.publishSummary.bind(instance);
+      const publishSpy = vi
+        .spyOn(publish, 'publishSummary')
+        .mockImplementation((meta, status, options) => {
+          trackingSummaryWait = true;
+          const result = originalPublish(meta, status, options);
+          trackingSummaryWait = false;
+          if (options?.force === true) forcedAtPublish.resolve();
+          return result;
+        });
+      let syncSchedules = 0;
+      const sweep = instance as unknown as { scheduleSweep(): Promise<void> };
+      const originalSweep = sweep.scheduleSweep.bind(instance);
+      const sweepSpy = vi.spyOn(sweep, 'scheduleSweep').mockImplementation(() => {
+        syncSchedules++;
+        return originalSweep();
+      });
+      exposed.env = {
+        ...exposed.env,
+        SESSION_SYNC_TENANT_DO: {
+          idFromName: namespace.idFromName.bind(namespace),
+          get: (id: DurableObjectId) => ({
+            reserve: (input: unknown) => namespace.get(id).reserve(input),
+            release: (input: unknown) => namespace.get(id).release(input),
+            trackCreatedSession: (input: unknown) => namespace.get(id).trackCreatedSession(input),
+            forgetCreatedSession: (input: unknown) => namespace.get(id).forgetCreatedSession(input),
+            upsertSessionSummary: async (input: unknown) => {
+              summaries.push(
+                (
+                  input as {
+                    summary: { title: string | null; deletedAt: number | null };
+                  }
+                ).summary
+              );
+              const current = gate;
+              if (current) {
+                gate = undefined;
+                current.started();
+                await current.release;
+              }
+              return namespace.get(id).upsertSessionSummary(input);
+            },
+          }),
+        } as unknown as Env['SESSION_SYNC_TENANT_DO'],
+      };
+      const originalWaitUntil = state.waitUntil.bind(state);
+      state.waitUntil = promise => {
+        if (trackingSummaryWait) summaryWaits++;
+        originalWaitUntil(promise);
+      };
+      try {
+        const activity = await instance.applyBatch({
+          principal,
+          sessionID,
+          body: JSON.stringify(
+            batch(sourceID, 0, 1, [{ op: 'put', kind: 'message', id: 'm1', value: 'one' }])
+          ),
+        });
+        await firstStarted.promise;
+        const beforeForced = { activity, summaryWaits, summaries: summaries.length };
+
+        const forced = instance.applyBatch({
+          principal,
+          sessionID,
+          body: JSON.stringify(
+            batch(sourceID, 1, 2, [
+              {
+                op: 'put',
+                kind: 'session',
+                id: sessionID,
+                value: { title: 'Forced title' },
+              },
+            ])
+          ),
+        });
+        await forcedAtPublish.promise;
+        await Promise.resolve();
+        const whileForcedBlocked = { summaries: summaries.length };
+        firstRelease.resolve();
+        const forcedResult = await forced;
+        const afterForced = {
+          titles: summaries.map(summary => summary.title),
+          deletedAt: summaries[1]?.deletedAt,
+        };
+
+        gate = { started: () => syncStarted.resolve(), release: syncRelease.promise };
+        const summaryWaitsBeforeSync = summaryWaits;
+        syncSchedules = 0;
+        const sync = instance.applyBatch({
+          principal,
+          sessionID,
+          body: JSON.stringify(
+            batch(sourceID, 2, 3, [
+              {
+                op: 'put',
+                kind: 'session',
+                id: sessionID,
+                value: { title: 'Synchronous title' },
+              },
+            ])
+          ),
+        });
+        await syncStarted.promise;
+        const syncWaited = summaryWaits - summaryWaitsBeforeSync;
+        const syncScheduledWhileBlocked = syncSchedules;
+        syncRelease.resolve();
+        const syncResult = await sync;
+        return {
+          beforeForced,
+          whileForcedBlocked,
+          forcedResult,
+          afterForced,
+          syncWaited,
+          syncScheduledWhileBlocked,
+          syncSchedules,
+          syncResult,
+        };
+      } finally {
+        publishSpy.mockRestore();
+        sweepSpy.mockRestore();
+        firstRelease.resolve();
+        syncRelease.resolve();
+        state.waitUntil = originalWaitUntil;
+      }
+    });
+    expect(result.beforeForced.activity).toMatchObject({ ok: true });
+    expect(result.beforeForced.summaryWaits).toBe(1);
+    expect(result.beforeForced.summaries).toBe(1);
+    expect(result.whileForcedBlocked).toEqual({ summaries: 1 });
+    expect(result.forcedResult).toMatchObject({ ok: true });
+    expect(result.afterForced.titles[1]).toBe('Forced title');
+    expect(result.afterForced.deletedAt).toBeNull();
+    expect(result.syncWaited).toBe(0);
+    expect(result.syncScheduledWhileBlocked).toBe(0);
+    expect(result.syncSchedules).toBe(1);
+    expect(result.syncResult).toMatchObject({ ok: true });
+    expect(await tenantStub.lookupSession({ sessionID })).toMatchObject({
+      ok: true,
+      value: { title: 'Synchronous title' },
+    });
+  });
+
+  it('delivers the deletion tombstone only after an in-flight activity summary', async () => {
+    const principal = personal(`summary-deleted-${crypto.randomUUID()}`);
+    const fixture = await hosted(principal, 'Deleted title');
+    const stub = getSessionSyncDOStub(testEnv, {
+      tenant: principal.tenant,
+      sessionID: fixture.sessionID,
+    });
+    const tenantStub = getTenantStub(testEnv, { type: 'user', id: principal.userID });
+    const sourceID = crypto.randomUUID();
+    const producer = { allocationID: ALLOCATION, producerEpoch: 1 };
+    await stub.register(
+      { principal, sessionID: fixture.sessionID, request: { version: 1, sourceID } },
+      producer
+    );
+
+    const result = await runInDurableObject(stub, async (instance, state) => {
+      const exposed = instance as unknown as { env: Env };
+      const namespace = exposed.env.SESSION_SYNC_TENANT_DO;
+      const summaries: { title: string | null; deletedAt: number | null }[] = [];
+      const firstStarted = Promise.withResolvers<void>();
+      const firstRelease = Promise.withResolvers<void>();
+      let gate: { started: () => void; release: Promise<void> } | undefined = {
+        started: () => firstStarted.resolve(),
+        release: firstRelease.promise,
+      };
+      exposed.env = {
+        ...exposed.env,
+        SESSION_SYNC_TENANT_DO: {
+          idFromName: namespace.idFromName.bind(namespace),
+          get: (id: DurableObjectId) => ({
+            reserve: (input: unknown) => namespace.get(id).reserve(input),
+            release: (input: unknown) => namespace.get(id).release(input),
+            trackCreatedSession: (input: unknown) => namespace.get(id).trackCreatedSession(input),
+            forgetCreatedSession: (input: unknown) => namespace.get(id).forgetCreatedSession(input),
+            upsertSessionSummary: async (input: unknown) => {
+              summaries.push(
+                (
+                  input as {
+                    summary: { title: string | null; deletedAt: number | null };
+                  }
+                ).summary
+              );
+              const current = gate;
+              if (current) {
+                gate = undefined;
+                current.started();
+                await current.release;
+              }
+              return namespace.get(id).upsertSessionSummary(input);
+            },
+          }),
+        } as unknown as Env['SESSION_SYNC_TENANT_DO'],
+      };
+      const originalWaitUntil = state.waitUntil.bind(state);
+      state.waitUntil = promise => originalWaitUntil(promise);
+      const deletedAtPublish = Promise.withResolvers<void>();
+      const publish = instance as unknown as {
+        publishSummary(
+          meta: Meta,
+          status: SessionStatus | null,
+          options?: { force?: boolean; deletedAt?: number | null }
+        ): Promise<boolean>;
+      };
+      const originalPublish = publish.publishSummary.bind(instance);
+      const publishSpy = vi
+        .spyOn(publish, 'publishSummary')
+        .mockImplementation((meta, status, options) => {
+          const result = originalPublish(meta, status, options);
+          if (options?.deletedAt !== undefined && options.deletedAt !== null)
+            deletedAtPublish.resolve();
+          return result;
+        });
+      try {
+        const activity = await instance.applyBatch(
+          {
+            principal,
+            sessionID: fixture.sessionID,
+            body: JSON.stringify(
+              batch(sourceID, 0, 1, [{ op: 'put', kind: 'message', id: 'm1', value: 'one' }])
+            ),
+          },
+          producer
+        );
+        await firstStarted.promise;
+        let deletionSettled = false;
+        const deletion = instance
+          .deleteHostedSession({
+            sessionID: fixture.sessionID,
+            request: { version: 1, principal },
+          })
+          .then(value => {
+            deletionSettled = true;
+            return value;
+          });
+        await deletedAtPublish.promise;
+        await Promise.resolve();
+        const beforeRelease = {
+          activity,
+          deletionSettled,
+          deleted: summaries.map(summary => summary.deletedAt !== null),
+        };
+        firstRelease.resolve();
+        const deleted = await deletion;
+        return {
+          beforeRelease,
+          deleted,
+          summaries,
+        };
+      } finally {
+        publishSpy.mockRestore();
+        firstRelease.resolve();
+        state.waitUntil = originalWaitUntil;
+      }
+    });
+    expect(result.beforeRelease.activity).toMatchObject({ ok: true });
+    expect(result.beforeRelease).toEqual({
+      activity: result.beforeRelease.activity,
+      deletionSettled: false,
+      deleted: [false],
+    });
+    expect(result.deleted).toMatchObject({ ok: true, value: { session: { deleted: true } } });
+    expect(result.summaries[0]).toMatchObject({ deletedAt: null });
+    expect(result.summaries.at(-1)).toMatchObject({ title: null, deletedAt: expect.any(Number) });
+    expect(await tenantStub.lookupSession({ sessionID: fixture.sessionID })).toEqual({
+      ok: true,
+      value: null,
+    });
+  });
+
+  it('runs scheduleSweep once when deferSummary already armed the alarm', async () => {
+    const principal = personal(`summary-sweep-${crypto.randomUUID()}`);
+    const sessionID = newSessionID();
+    const sourceID = crypto.randomUUID();
+    const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
+    await runInDurableObject(stub, async (instance, state) => {
+      expect(
+        await instance.register({ principal, sessionID, request: { version: 1, sourceID } })
+      ).toMatchObject({ ok: true, value: { created: true } });
+      const waited: Promise<unknown>[] = [];
+      const originalWaitUntil = state.waitUntil.bind(state);
+      state.waitUntil = promise => {
+        waited.push(promise);
+        originalWaitUntil(promise);
+      };
+      const base = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(base);
+      const scheduleSweep = vi.spyOn(
+        instance as unknown as { scheduleSweep(): Promise<void> },
+        'scheduleSweep'
+      );
+      try {
+        const firstBody = JSON.stringify(
+          batch(sourceID, 0, 1, [{ op: 'put', kind: 'message', id: 'm1', value: 'one' }])
+        );
+        expect(await instance.applyBatch({ principal, sessionID, body: firstBody })).toMatchObject({
+          ok: true,
+        });
+        await Promise.all(waited);
+
+        scheduleSweep.mockClear();
+        clock.mockReturnValue(base + 5_000);
+        expect(
+          await instance.applyBatch({
+            principal,
+            sessionID,
+            body: JSON.stringify(
+              batch(sourceID, 1, 2, [{ op: 'put', kind: 'message', id: 'm2', value: 'two' }])
+            ),
+          })
+        ).toMatchObject({ ok: true });
+        expect(scheduleSweep).toHaveBeenCalledTimes(1);
+
+        clock.mockReturnValue(base + 6_000);
+        expect(
+          await instance.applyBatch({
+            principal,
+            sessionID,
+            body: JSON.stringify(
+              batch(sourceID, 2, 3, [{ op: 'put', kind: 'message', id: 'm3', value: 'three' }])
+            ),
+          })
+        ).toMatchObject({ ok: true });
+        expect(scheduleSweep).toHaveBeenCalledTimes(2);
+
+        expect(await instance.applyBatch({ principal, sessionID, body: firstBody })).toMatchObject({
+          ok: true,
+        });
+        expect(scheduleSweep).toHaveBeenCalledTimes(3);
+      } finally {
+        scheduleSweep.mockRestore();
+        clock.mockRestore();
+        state.waitUntil = originalWaitUntil;
       }
     });
   });

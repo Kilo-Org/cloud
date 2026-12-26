@@ -6,6 +6,7 @@ import {
 import { withAuthenticatedAdminApiRoutes } from './middleware/withAuthenticatedAdminApiRoutes';
 import { withKiloEditorCookie } from './middleware/withKiloEditorCookie';
 import { withPaymentReturnUrlCookie } from './middleware/withPaymentReturnUrlCookie';
+import { addressedOrigin } from '@/lib/auth/same-origin';
 import { getConfiguredContentSecurityPolicyHeader } from '@/lib/security-headers';
 import {
   canonicalAdminPath,
@@ -36,7 +37,140 @@ function isBrowserDocumentPost(request: NextRequest): boolean {
   return accept.includes('text/html') && !accept.includes('application/json');
 }
 
+const DYNAMIC_PARAM_TYPES: Record<string, true> = {
+  c: true,
+  'ci(..)(..)': true,
+  'ci(.)': true,
+  'ci(..)': true,
+  'ci(...)': true,
+  oc: true,
+  d: true,
+  'di(..)(..)': true,
+  'di(.)': true,
+  'di(..)': true,
+  'di(...)': true,
+};
+const REFRESH_MARKERS: Record<string, true> = {
+  refetch: true,
+  'inside-shared-layout': true,
+  'metadata-only': true,
+};
+const MAX_ROUTER_STATE_HEADER_LENGTH = 20 * 2000;
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(item => typeof item === 'string');
+}
+
+function isValidFlightSegment(segment: unknown): boolean {
+  if (typeof segment === 'string') return true;
+  return (
+    Array.isArray(segment) &&
+    segment.length === 4 &&
+    typeof segment[0] === 'string' &&
+    typeof segment[1] === 'string' &&
+    typeof segment[2] === 'string' &&
+    DYNAMIC_PARAM_TYPES[segment[2]] === true &&
+    (segment[3] === null || isStringArray(segment[3]))
+  );
+}
+
+/**
+ * Mirrors Next's `flightRouterStateSchema` (`next/dist/server/app-render/types.js`), which
+ * Next validates for an RSC request's `next-router-state-tree` header and throws on
+ * mismatch, so a malformed header would otherwise surface as an unhandled HTTP 500.
+ */
+function isValidFlightRouterState(value: unknown): boolean {
+  const pending: unknown[] = [value];
+  while (pending.length > 0) {
+    const state = pending.pop();
+    if (!Array.isArray(state) || state.length < 2 || state.length > 6) return false;
+    if (!isValidFlightSegment(state[0])) return false;
+
+    const parallelRoutes = state[1];
+    if (typeof parallelRoutes !== 'object' || parallelRoutes === null) return false;
+    for (const route of Object.values(parallelRoutes)) pending.push(route);
+
+    const refreshState = state[2];
+    if (
+      refreshState !== undefined &&
+      refreshState !== null &&
+      (!Array.isArray(refreshState) ||
+        refreshState.length !== 2 ||
+        typeof refreshState[0] !== 'string' ||
+        typeof refreshState[1] !== 'string')
+    ) {
+      return false;
+    }
+
+    const refresh = state[3];
+    if (
+      refresh !== undefined &&
+      refresh !== null &&
+      !(typeof refresh === 'string' && REFRESH_MARKERS[refresh] === true)
+    ) {
+      return false;
+    }
+
+    const prefetchHints = state[4];
+    if (
+      prefetchHints !== undefined &&
+      prefetchHints !== null &&
+      (typeof prefetchHints !== 'number' || Number.isNaN(prefetchHints))
+    ) {
+      return false;
+    }
+
+    const renderedSearch = state[5];
+    if (renderedSearch !== undefined && typeof renderedSearch !== 'string') return false;
+  }
+  return true;
+}
+
+function isValidFlightRouterStateHeader(header: string): boolean {
+  if (header.length > MAX_ROUTER_STATE_HEADER_LENGTH) return false;
+  try {
+    return isValidFlightRouterState(JSON.parse(decodeURIComponent(header)));
+  } catch {
+    return false;
+  }
+}
+
+function hasForeignReferer(request: NextRequest, secFetchSite: string | null): boolean {
+  if (secFetchSite === 'same-origin') return false;
+  const referer = request.headers.get('referer');
+  if (!referer) return false;
+  let refererOrigin: string;
+  try {
+    const parsed = new URL(referer);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    refererOrigin = parsed.origin;
+  } catch {
+    return false;
+  }
+  if (refererOrigin === request.nextUrl.origin) return false;
+  const requestOrigin = addressedOrigin(request);
+  return requestOrigin === null || refererOrigin !== requestOrigin;
+}
+
+function isForeignOrMalformedRscRequest(request: NextRequest): boolean {
+  if (request.headers.get('rsc') !== '1') return false;
+  const secFetchSite = request.headers.get('sec-fetch-site')?.trim().toLowerCase() ?? null;
+  if (secFetchSite === 'same-site' || secFetchSite === 'cross-site') return true;
+  if (hasForeignReferer(request, secFetchSite)) return true;
+  const routerStateHeader = request.headers.get('next-router-state-tree');
+  return routerStateHeader !== null && !isValidFlightRouterStateHeader(routerStateHeader);
+}
+
 export function baseProxy(request: NextRequest) {
+  if (isForeignOrMalformedRscRequest(request)) {
+    return new NextResponse(null, {
+      status: 204,
+      headers: {
+        'Cache-Control': 'no-store',
+        Vary: 'RSC, Sec-Fetch-Site, Referer',
+      },
+    });
+  }
   const requestHeaders = new Headers(request.headers);
   // An admin path is stamped in its canonical spelling, so the route the
   // privileged inventory matches downstream is the route the edge guard

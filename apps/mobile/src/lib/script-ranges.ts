@@ -1,6 +1,6 @@
 const RTL_RANGES = String.raw`\u0590-\u05FF\uFB1D-\uFB4F\u0600-\u06FF\u0750-\u077F\u0870-\u089F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF`;
 const JOINED_RANGES = String.raw`\u0600-\u06FF\u0750-\u077F\u0870-\u089F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF\u0900-\u0DFF\u0E00-\u0EFF\u1000-\u109F\u1780-\u17FF`;
-const FULL_WIDTH_RANGES = String.raw`\u1100-\u115F\u2329\u232A\u2E80-\u3247\u3250-\u4DBF\u4E00-\uA4C6\uA960-\uA97C\uAC00-\uD7A3\uF900-\uFAFF\uFE10-\uFE19\uFE30-\uFE6B\uFF01-\uFF60\uFFE0-\uFFE6\u{1F200}-\u{1F251}\u{20000}-\u{3FFFD}`;
+const FULL_WIDTH_RANGES = String.raw`\u1100-\u115F\u2329\u232A\u2E80-\u3247\u3250-\u4DBF\u4E00-\uA4C6\uA960-\uA97C\uAC00-\uD7A3\uF900-\uFAFF\uFE10-\uFE19\uFE30-\uFE6B\uFF01-\uFF60\uFFE0-\uFFE6\u{1B000}-\u{1B001}\u{1F200}-\u{1F251}\u{20000}-\u{3FFFD}`;
 
 /**
  * The right-to-left script blocks the app ships: the Hebrew block and its
@@ -26,7 +26,7 @@ export const JOINED_SCRIPT = new RegExp(`[${JOINED_RANGES}]`);
  * renders in the system fallback font: every `RTL_SCRIPT` block and every
  * `JOINED_SCRIPT` block.
  */
-export const FALLBACK_SCRIPT = new RegExp(`[${RTL_RANGES}${JOINED_RANGES}]`);
+const FALLBACK_SCRIPT = new RegExp(`[${RTL_RANGES}${JOINED_RANGES}]`);
 
 /**
  * The code point ranges whose letters are right to left (bidi class R or AL):
@@ -51,7 +51,7 @@ export const RTL_LETTER =
  * leaving a mid-word break on screen. Ranges mirror the
  * `is-fullwidth-code-point` class.
  */
-export const FULL_WIDTH_CHARACTER = new RegExp(`[${FULL_WIDTH_RANGES}]`, 'u');
+const FULL_WIDTH_CHARACTER = new RegExp(`[${FULL_WIDTH_RANGES}]`, 'u');
 
 /** Whether a glyph renders in the system fallback font rather than the mono family. */
 export function isFallbackScriptCharacter(character: string): boolean {

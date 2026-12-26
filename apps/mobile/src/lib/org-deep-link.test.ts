@@ -1,9 +1,30 @@
 import { describe, expect, it } from 'vitest';
 
-import { reconcileOrgDeepLink } from './org-deep-link';
+import { normalizeOrgQueryParam, reconcileOrgDeepLink } from './org-deep-link';
 
 const orgA = { organizationId: 'org-a', role: 'owner' as const };
 const orgB = { organizationId: 'org-b', role: 'member' as const };
+
+describe('normalizeOrgQueryParam', () => {
+  it('returns the single non-empty value', () => {
+    expect(normalizeOrgQueryParam('org-a')).toBe('org-a');
+  });
+
+  it('treats an absent or empty value as personal scope', () => {
+    expect(normalizeOrgQueryParam(undefined)).toBeUndefined();
+    expect(normalizeOrgQueryParam('')).toBeUndefined();
+    expect(normalizeOrgQueryParam([])).toBeUndefined();
+    expect(normalizeOrgQueryParam([''])).toBeUndefined();
+  });
+
+  it('uses the first value of a repeated parameter', () => {
+    expect(normalizeOrgQueryParam(['org-a', 'org-b'])).toBe('org-a');
+  });
+
+  it('never falls back to a later repeated value when the first is empty', () => {
+    expect(normalizeOrgQueryParam(['', 'org-b'])).toBeUndefined();
+  });
+});
 
 describe('reconcileOrgDeepLink', () => {
   it('uses the context organization when no org param is present', () => {

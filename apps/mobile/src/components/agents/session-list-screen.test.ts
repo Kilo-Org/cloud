@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { getNewAgentSessionPath } from '@/components/agents/session-list-routes';
+import { isComposerRouteName } from '@/components/agents/new-session-navigation-outcome';
+import {
+  getNewAgentSessionPath,
+  NEW_SESSION_PATH,
+  NEW_SESSION_ROUTE_NAME,
+} from '@/components/agents/session-list-routes';
 
 describe('getNewAgentSessionPath', () => {
   it('routes personal sessions to the new agent screen', () => {
@@ -9,5 +14,18 @@ describe('getNewAgentSessionPath', () => {
 
   it('preserves the organization context', () => {
     expect(getNewAgentSessionPath('org_123')).toBe('/(app)/agent-chat/new?organizationId=org_123');
+  });
+});
+
+describe('new-session route constants', () => {
+  it('keeps the composer path derived from the registered route name', () => {
+    expect(NEW_SESSION_ROUTE_NAME).toBe('agent-chat/new');
+    expect(NEW_SESSION_PATH).toBe('/(app)/agent-chat/new');
+    expect(NEW_SESSION_PATH).toBe(`/(app)/${NEW_SESSION_ROUTE_NAME}`);
+  });
+
+  it('recognizes the shared route name and path as the composer', () => {
+    expect(isComposerRouteName(NEW_SESSION_ROUTE_NAME)).toBe(true);
+    expect(isComposerRouteName(NEW_SESSION_PATH)).toBe(true);
   });
 });

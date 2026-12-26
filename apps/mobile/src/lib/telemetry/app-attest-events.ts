@@ -23,6 +23,10 @@
 
 import * as z from 'zod';
 
+import {
+  isFixedMessageEvent,
+  projectAllowlistedDiagnosticEvent,
+} from '@/lib/telemetry/allowlisted-diagnostic-event';
 import { addTelemetryBreadcrumb, captureTelemetry } from '@/lib/telemetry/error-sink';
 
 /** Fixed message: the projection's discriminator, so it is never templated. */
@@ -216,31 +220,16 @@ function readAppAttestTags(raw: unknown): Record<string, string | number> | null
 
 /**
  * True only for this app's diagnostic: the fixed message, never its tag set.
- *
- * A field comparison, not a schema, because `beforeSend` runs for every event
- * and this path allocates nothing.
  */
 export function isAppAttestFailureEvent(event: unknown): boolean {
-  // SAFETY: only `message` is read, and a non-object has none of its own.
-  return (event as { message?: unknown } | null | undefined)?.message === APP_ATTEST_EVENT_MESSAGE;
+  return isFixedMessageEvent(event, APP_ATTEST_EVENT_MESSAGE);
 }
 
 /**
- * The event fields a projected diagnostic keeps: Sentry's own event identity
- * and release metadata, the fixed message, and the validated tags.
+ * The event fields a projected diagnostic keeps beyond the shared identity
+ * set: the validated tags.
  */
-const KEPT_EVENT_FIELDS = {
-  event_id: true,
-  timestamp: true,
-  platform: true,
-  level: true,
-  release: true,
-  dist: true,
-  environment: true,
-  sdk: true,
-  message: true,
-  tags: true,
-} satisfies Readonly<Record<string, true>>;
+const KEPT_EVENT_FIELDS = { tags: true } satisfies Readonly<Record<string, true>>;
 
 /**
  * The allowlisted view of a diagnostic. Returns `null` — dropping the event —
@@ -248,23 +237,12 @@ const KEPT_EVENT_FIELDS = {
  * forwarded unprojected.
  */
 export function projectAppAttestFailureEvent<T>(event: T): T | null {
-  if (!isAppAttestFailureEvent(event)) {
-    return null;
-  }
-  // SAFETY: The SDK supplies the event object. Only allowlisted fields are read.
-  const fields = event as Record<string, unknown>;
-  const tags = readAppAttestTags(fields.tags);
-  if (tags === null) {
-    return null;
-  }
-  const projected: Record<string, unknown> = {};
-  for (const key of Object.keys(fields)) {
-    if (Object.hasOwn(KEPT_EVENT_FIELDS, key)) {
-      projected[key] = fields[key];
-    }
-  }
-  projected.message = APP_ATTEST_EVENT_MESSAGE;
-  projected.tags = tags;
-  // SAFETY: `projected` is the shipped event type's own key set, rebuilt.
-  return projected as T;
+  return projectAllowlistedDiagnosticEvent(event, {
+    message: APP_ATTEST_EVENT_MESSAGE,
+    additionalFields: KEPT_EVENT_FIELDS,
+    rewriteFields: fields => {
+      const tags = readAppAttestTags(fields.tags);
+      return tags === null ? null : { tags };
+    },
+  });
 }

@@ -1,11 +1,9 @@
 import { useSyncExternalStore } from 'react';
 
+import { CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
 import { createSecureStorePreference } from '@/lib/hooks/secure-store-preference';
 import { type RepoPlatform } from '@/lib/picker-bridge';
 import { COLLAPSED_CONNECT_CTAS_KEY } from '@/lib/storage-keys';
-
-/** Every provider that renders a connect card on the new-session screen. */
-const KNOWN_PLATFORMS: ReadonlySet<string> = new Set(['github', 'gitlab', 'bitbucket']);
 
 /**
  * Parses the stored collapsed-CTA platform list. `null`, malformed JSON, a
@@ -24,7 +22,7 @@ export function parseCollapsedConnectCtas(raw: string | null): RepoPlatform[] {
     const platforms = parsed.filter(
       (entry): entry is RepoPlatform =>
         // oxlint-disable-next-line anti-slop/no-runtime-typeof -- JSON parse boundary: JSON.parse output is untrusted, so each entry's runtime type is checked before it enters the domain
-        typeof entry === 'string' && KNOWN_PLATFORMS.has(entry)
+        typeof entry === 'string' && (CODE_REVIEW_PLATFORMS as readonly string[]).includes(entry)
     );
     // De-duplicate, keeping the input order: one entry per collapsed platform.
     return [...new Set(platforms)];

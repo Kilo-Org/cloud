@@ -149,6 +149,68 @@ export const briefingContextPreferencesSchema = z.object({
   maxDurationSeconds: briefingMaxDurationSecondsSchema,
   maxSpendMicrodollars: microdollarsSchema,
 });
+export const BRIEFING_WALL_CLOCK_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/**
+ * Whether the runtime can format an instant in this IANA time zone. Client and
+ * server share this check so a schedule the device accepts is one the server
+ * accepts too.
+ */
+export function isBriefingTimezoneValid(timezone: string): boolean {
+  if (timezone.length === 0 || timezone.length > 100) return false;
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: timezone }).format();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export const briefingTimezoneSchema = z
+  .string()
+  .min(1)
+  .max(100)
+  .refine(isBriefingTimezoneValid, 'Invalid timezone');
+export const briefingWallClockSchema = z.string().regex(BRIEFING_WALL_CLOCK_RE);
+
+/** The first reason a schedule's three wall-clock times cannot be saved. */
+export type BriefingTimeRefusal = 'format' | 'emptyNight' | 'emptyMorning' | 'fullDay';
+
+export type BriefingScheduleTimes = {
+  nightStart: string;
+  morningStart: string;
+  morningEnd: string;
+};
+
+/**
+ * The night runs from `nightStart` to `morningStart` and the morning from
+ * `morningStart` to `morningEnd`, so the two periods must both be non-empty and
+ * together cover less than a full day. Each refusal names the one window the
+ * person has to change, and the first refusal found is the one reported.
+ */
+export function briefingTimesRefusal({
+  nightStart,
+  morningStart,
+  morningEnd,
+}: BriefingScheduleTimes): BriefingTimeRefusal | null {
+  if (![nightStart, morningStart, morningEnd].every(time => BRIEFING_WALL_CLOCK_RE.test(time))) {
+    return 'format';
+  }
+  if (nightStart === morningStart) {
+    return 'emptyNight';
+  }
+  if (morningStart === morningEnd) {
+    return 'emptyMorning';
+  }
+  const minutes = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
+  const night = minutes(nightStart);
+  const morning = minutes(morningStart);
+  const end = minutes(morningEnd);
+  return ((morning - night + 1440) % 1440) + ((end - morning + 1440) % 1440) >= 1440
+    ? 'fullDay'
+    : null;
+}
+
 export const briefingPreferencesSchema = z.object({
   timezone: z.string(),
   nightStart: z.string(),

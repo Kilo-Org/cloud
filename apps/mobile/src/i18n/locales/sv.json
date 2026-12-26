@@ -263,14 +263,7 @@
     "continueInBrowser": "Fortsätt i webbläsaren",
     "startAgain": "Börja om",
     "expired": "Den här begäran om att lägga till {{provider}} har upphört att gälla.",
-    "noMethods": "Det här kontot har ingen annan inloggningsmetod, så {{provider}} kan inte läggas till.",
-    "linked": "{{provider}} har lagts till i ditt konto.",
-    "failedExpired": "{{provider}} lades inte till eftersom begäran hade upphört att gälla.",
-    "failedWrongAccount": "{{provider}} lades inte till eftersom du loggade in på ett annat konto.",
-    "failedAccountAlreadyLinked": "{{provider}} lades inte till eftersom det redan är kopplat till ett annat konto.",
-    "failedProviderAlreadyLinked": "{{provider}} lades inte till eftersom ditt konto redan har en annan {{provider}}-inloggning.",
-    "failedLinking": "{{provider}} kunde inte läggas till i ditt konto.",
-    "notAdded": "Du är inloggad. {{provider}} lades inte till i ditt konto."
+    "noMethods": "Det här kontot har ingen annan inloggningsmetod, så {{provider}} kan inte läggas till."
   },
   "profile": {
     "creditHistorySubtitle": "Köp, kvitton och kreditaktivitet",

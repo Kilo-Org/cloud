@@ -2057,6 +2057,9 @@ describe('SessionDetailContent header title', () => {
     expect(modal?.props).toMatchObject({
       maxLength: SESSION_TITLE_MAX_LENGTH,
       initialValue: renameModalState.initialValue,
+      // The shared rename mutation toasts and announces the failure; the
+      // inline line stays visible without a second announcement.
+      announceError: false,
     });
     expect(SESSION_TITLE_MAX_LENGTH).toBe(200);
   });

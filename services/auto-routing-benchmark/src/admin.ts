@@ -22,10 +22,8 @@ import {
   BenchmarkSchedulerLimitSchema,
   BenchmarkSchedulerOverridesSchema,
   BenchmarkKindSchema,
-  BenchmarkProfileStatusesRequestSchema,
   BenchmarkRunPurposeSchema,
   BenchmarkRunCancelResponseSchema,
-  CustomRoutingTableRequestSchema,
   PaidBenchmarkAdminListQuerySchema,
   PaidBenchmarkAdminPauseRequestSchema,
   PaidBenchmarkAdminPauseResponseSchema,
@@ -73,7 +71,6 @@ import {
 } from './alias-promotion';
 import { registerProfileRefreshRoute } from './admin-profile-refresh';
 import { debugRunCli } from './cli-runner';
-import { assembleCustomRoutingTable } from './custom-routing-table';
 import {
   assembleCustomRouterTable,
   computeCustomRouterReadinessVersion,
@@ -139,10 +136,8 @@ import {
 import {
   loadSubscriptionSnapshot,
   mapSubscriptionStatuses,
-  PLATFORM_SUBSCRIPTION_OWNER,
   previewSubscriptionSnapshot,
   resolveSubscriptionSnapshot,
-  servingSubscriptionSnapshot,
   snapshotPairs,
 } from './subscriptions';
 import { planPromptTransportRemeasure } from './remeasure';
@@ -976,96 +971,6 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
           ? await lookupProfileStatuses(c.env.BENCH_DB, config, { pairs })
           : { statuses: [] };
       return c.json({ statuses: mapSubscriptionStatuses(snapshot, result.statuses) });
-    }
-  );
-
-  app.on(
-    routes.profileStatusPost.method,
-    routes.profileStatusPost.path,
-    zodJsonValidator(BenchmarkProfileStatusesRequestSchema, {
-      errorMessage: 'Invalid profile status request',
-    }),
-    async c => {
-      const body = c.req.valid('json');
-      const router = AutoRouterSchema.parse(c.req.query('router') ?? body.router);
-      const config = await getBenchmarkConfig(c.env.BENCH_DB, router);
-      if (!config) {
-        return c.json(
-          {
-            error:
-              'benchmark config not set: save it in the admin panel before looking up profiles',
-          },
-          400
-        );
-      }
-      try {
-        const owner =
-          body.ownerType && body.ownerId
-            ? { ownerType: body.ownerType, ownerId: body.ownerId }
-            : PLATFORM_SUBSCRIPTION_OWNER;
-        const saved = await loadSubscriptionSnapshot(c.env.BENCH_DB, config.router, owner);
-        const snapshot = resolveSubscriptionSnapshot(body.entries, saved, null);
-        const pairs = snapshotPairs(snapshot);
-        const result =
-          pairs.length > 0
-            ? await lookupProfileStatuses(c.env.BENCH_DB, config, { pairs })
-            : { statuses: [] };
-        return c.json({
-          statuses: mapSubscriptionStatuses(snapshot, result.statuses),
-        });
-      } catch (error) {
-        if (error instanceof ProfileValidationError || error instanceof ProfileConfigMissingError) {
-          return c.json({ error: error.message }, 400);
-        }
-        throw error;
-      }
-    }
-  );
-
-  // Sparse custom routing table for ready/current pool entries only.
-  app.on(
-    routes.customRoutingTablePost.method,
-    routes.customRoutingTablePost.path,
-    zodJsonValidator(CustomRoutingTableRequestSchema, {
-      errorMessage: 'Invalid custom routing table request',
-    }),
-    async c => {
-      const body = c.req.valid('json');
-      const router = AutoRouterSchema.parse(c.req.query('router') ?? body.router);
-      const config = await getBenchmarkConfig(c.env.BENCH_DB, router);
-      if (!config) {
-        return c.json(
-          {
-            error:
-              'benchmark config not set: save it in the admin panel before assembling a custom routing table',
-          },
-          400
-        );
-      }
-      try {
-        const owner =
-          body.ownerType && body.ownerId
-            ? { ownerType: body.ownerType, ownerId: body.ownerId }
-            : PLATFORM_SUBSCRIPTION_OWNER;
-        const snapshot = await servingSubscriptionSnapshot(c.env.BENCH_DB, config, owner);
-        const requested = new Set(body.entries.map(entry => entry.model));
-        const pairs = snapshotPairs(
-          snapshot.filter(entry => requested.has(entry.model)),
-          true
-        );
-        return c.json(
-          pairs.length > 0
-            ? await assembleCustomRoutingTable(c.env.BENCH_DB, config, pairs, {
-                catalogEnv: c.env,
-              })
-            : { table: null }
-        );
-      } catch (error) {
-        if (error instanceof ProfileValidationError || error instanceof ProfileConfigMissingError) {
-          return c.json({ error: error.message }, 400);
-        }
-        throw error;
-      }
     }
   );
 

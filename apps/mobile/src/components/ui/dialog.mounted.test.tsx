@@ -58,3 +58,27 @@ it('holds the modal veil while the card is mounted and releases it on unmount', 
 
   expect(isModalSurfacePresented()).toBe(false);
 });
+
+it('keeps the dialog backdrop out of focus order while preserving tap-to-dismiss', () => {
+  const onClose = vi.fn<() => void>();
+  const body: ReactElement = createElement('Text');
+  const element: ReactElement = <DialogCard onClose={onClose}>{body}</DialogCard>;
+  act(() => {
+    mounted.push(TestRenderer.create(element));
+  });
+  const [renderer] = mounted;
+  if (!renderer) {
+    throw new Error('the dialog card did not mount');
+  }
+
+  const backdrop = renderer.root.findByType('Pressable' as never);
+  expect(backdrop.props.accessible).toBe(false);
+  expect(backdrop.props.focusable).toBe(false);
+
+  const onPress = backdrop.props.onPress as () => void;
+  act(() => {
+    onPress();
+  });
+
+  expect(onClose).toHaveBeenCalledTimes(1);
+});

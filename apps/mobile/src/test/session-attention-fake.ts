@@ -1,34 +1,12 @@
-import {
-  needsInputVisibility,
-  sessionNeedsInput,
-  shouldShowNeedsInput,
-} from '@/lib/session-attention-visibility';
 import { SESSION_ATTENTION_KEY } from '@/lib/storage-keys';
 
 /**
- * The ack store's two decisions, read from the shared pure module over a
- * caller-supplied phase so a suite can present the store as still loading or
- * as settled.
- *
- * A suite that mounts a surface reading the ack store needs to control that
- * store's phase, and the phase is what the surface's behaviour turns on: held
- * while `loading`, answered from the status and the ack once settled. Keeping
- * the rule in one place means the fake cannot drift from the shipped one in the
- * way that makes a hold assertion pass for the wrong reason.
- *
- * `failed` answers exactly as `ready` does — an ack this run recorded still
- * hides its raise, and with no ack the status alone decides.
- *
- * The bottom half is the in-memory `@/lib/persist/encrypted-kv` double the same
- * suites mock, with a gate over the hydration read so a case can hold the store
- * in `loading` and prove a derive waits for it (or still derives after the
- * bounded deadline).
+ * In-memory `@/lib/persist/encrypted-kv` double for suites that run the real
+ * ack store in a node environment, with a gate over the hydration read so a
+ * case can hold the store in `loading` and prove a derive waits for it (or
+ * still derives after the bounded deadline). The visibility rule itself comes
+ * from `@/lib/session-attention`; this module only supplies the storage.
  */
-export const fakeNeedsInputVisibility = needsInputVisibility;
-export const fakeShouldShowNeedsInput = shouldShowNeedsInput;
-export const fakeSessionNeedsInput = sessionNeedsInput;
-
-// ── Encrypted-KV double ─────────────────────────────────────────────────────
 
 const kvCells = new Map<string, string>();
 

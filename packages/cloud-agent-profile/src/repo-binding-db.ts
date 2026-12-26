@@ -145,9 +145,19 @@ export async function deleteBindingForRepo(
 }
 
 /**
- * List all bindings for an owner, joined with profile names.
+ * List all bindings for an owner, joined with profile names. When `profileId` is
+ * supplied, only bindings for that profile are returned.
  */
-export async function selectBindingsWithProfiles(db: ProfileDatabase, owner: ProfileOwner) {
+export async function selectBindingsWithProfiles(
+  db: ProfileDatabase,
+  owner: ProfileOwner,
+  profileId?: string
+) {
+  const ownerCondition = buildBindingOwnerCondition(owner);
+  const condition =
+    profileId === undefined
+      ? ownerCondition
+      : and(ownerCondition, eq(agent_environment_profile_repo_bindings.profile_id, profileId));
   return db
     .select({
       repoFullName: agent_environment_profile_repo_bindings.repo_full_name,
@@ -160,6 +170,6 @@ export async function selectBindingsWithProfiles(db: ProfileDatabase, owner: Pro
       agent_environment_profiles,
       eq(agent_environment_profile_repo_bindings.profile_id, agent_environment_profiles.id)
     )
-    .where(buildBindingOwnerCondition(owner))
+    .where(condition)
     .orderBy(agent_environment_profile_repo_bindings.repo_full_name);
 }

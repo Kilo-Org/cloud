@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   NETWORK_SECRET_LIMITS,
+  boundNetworkSecretEnvelopeSchema,
+  networkSecretEnvelopeSchema,
   networkSecretHostSchema,
   networkSecretInputSchema,
   networkSecretKeyNameSchema,
@@ -72,6 +74,24 @@ describe('network secret limits', () => {
         locations: ['header'],
       }).success
     ).toBe(false);
+  });
+});
+
+describe('network secret envelope schemas', () => {
+  const envelope = {
+    encryptedData: 'ciphertext',
+    encryptedDEK: 'wrapped-dek',
+    algorithm: 'rsa-aes-256-gcm' as const,
+    version: 1 as const,
+  };
+
+  it('accepts a complete legacy envelope and rejects empty fields', () => {
+    for (const schema of [networkSecretEnvelopeSchema, boundNetworkSecretEnvelopeSchema]) {
+      expect(schema.safeParse(envelope).success).toBe(true);
+      expect(schema.safeParse({ ...envelope, encryptedData: '' }).success).toBe(false);
+      expect(schema.safeParse({ ...envelope, encryptedDEK: '' }).success).toBe(false);
+      expect(schema.safeParse({ ...envelope, algorithm: 'rsa-aes-128-gcm' }).success).toBe(false);
+    }
   });
 });
 

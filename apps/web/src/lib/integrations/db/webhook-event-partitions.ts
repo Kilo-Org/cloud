@@ -385,11 +385,15 @@ type PartitionIndexInspection = {
   is_building: boolean;
 };
 
-async function inspectPartitionIndex(
+type PartitionIndexTarget = { partitionName: string; indexName: string };
+
+async function inspectPartitionIndexes(
   fromDb: PartitionExecutor,
-  partitionName: string,
-  indexName: string
-): Promise<PartitionIndexInspection | null> {
+  targets: readonly PartitionIndexTarget[]
+): Promise<Map<string, PartitionIndexInspection>> {
+  if (targets.length === 0) return new Map<string, PartitionIndexInspection>();
+  const partitionNames = targets.map(target => target.partitionName);
+  const indexNames = targets.map(target => target.indexName);
   const { rows } = await fromDb.execute<PartitionIndexInspection>(sql`
     SELECT
       target_namespace.nspname AS target_schema,
@@ -409,12 +413,17 @@ async function inspectPartitionIndex(
           WHERE progress.index_relid = index_class.oid
         )
       END AS is_building
-    FROM pg_catalog.pg_class AS target_class
+    FROM unnest(
+      ${sql.param(partitionNames)}::text[],
+      ${sql.param(indexNames)}::text[]
+    ) AS requested(target_name, index_name)
+    INNER JOIN pg_catalog.pg_class AS target_class
+      ON target_class.relname = requested.target_name
     INNER JOIN pg_catalog.pg_namespace AS target_namespace
       ON target_namespace.oid = target_class.relnamespace
     LEFT JOIN pg_catalog.pg_class AS index_class
       ON index_class.relnamespace = target_namespace.oid
-      AND index_class.relname = ${indexName}
+      AND index_class.relname = requested.index_name
     LEFT JOIN pg_catalog.pg_index AS index_catalog
       ON index_catalog.indexrelid = index_class.oid
     LEFT JOIN pg_catalog.pg_class AS index_table_class
@@ -422,11 +431,20 @@ async function inspectPartitionIndex(
     LEFT JOIN pg_catalog.pg_namespace AS index_table_namespace
       ON index_table_namespace.oid = index_table_class.relnamespace
     WHERE target_namespace.nspname = 'public'
-      AND target_class.relname = ${partitionName}
       AND target_class.relkind = 'r'
-    LIMIT 1
   `);
-  return rows[0] ?? null;
+  const inspections = new Map<string, PartitionIndexInspection>();
+  for (const row of rows) inspections.set(row.target_name, row);
+  return inspections;
+}
+
+async function inspectPartitionIndex(
+  fromDb: PartitionExecutor,
+  partitionName: string,
+  indexName: string
+): Promise<PartitionIndexInspection | null> {
+  const inspections = await inspectPartitionIndexes(fromDb, [{ partitionName, indexName }]);
+  return inspections.get(partitionName) ?? null;
 }
 
 function assertManagedIndexTarget(
@@ -502,9 +520,14 @@ export async function reconcileWebhookEventPartitionIndexes(
         return left.partition.name.localeCompare(right.partition.name);
       });
 
-    for (const { partition } of candidates) {
-      const indexName = webhookEventPartitionIndexName(partition.name);
-      const inspection = await inspectPartitionIndex(fromDb, partition.name, indexName);
+    const targets = candidates.map(({ partition }) => ({
+      partitionName: partition.name,
+      indexName: webhookEventPartitionIndexName(partition.name),
+    }));
+    const inspections = await inspectPartitionIndexes(fromDb, targets);
+
+    for (const { partitionName, indexName } of targets) {
+      const inspection = inspections.get(partitionName) ?? null;
       if (!inspection) continue;
 
       let action: 'create' | 'rebuild' | null = null;
@@ -512,7 +535,7 @@ export async function reconcileWebhookEventPartitionIndexes(
         action = 'create';
       } else {
         try {
-          assertManagedIndexTarget(inspection, partition.name, indexName);
+          assertManagedIndexTarget(inspection, partitionName, indexName);
         } catch (error) {
           errors.push({ name: indexName, error });
           return { created, rebuilt, inProgress, errors };
@@ -529,9 +552,9 @@ export async function reconcileWebhookEventPartitionIndexes(
         if (action === 'rebuild') {
           // Re-check under the advisory lock before dropping: an index built by
           // another path may have become valid since the first inspection.
-          const current = await inspectPartitionIndex(fromDb, partition.name, indexName);
+          const current = await inspectPartitionIndex(fromDb, partitionName, indexName);
           if (current?.index_name === indexName) {
-            assertManagedIndexTarget(current, partition.name, indexName);
+            assertManagedIndexTarget(current, partitionName, indexName);
             if (current.is_building) {
               inProgress.push(indexName);
               return { created, rebuilt, inProgress, errors };
@@ -542,14 +565,14 @@ export async function reconcileWebhookEventPartitionIndexes(
           }
           await fromDb.execute(sql.raw(buildWebhookEventPartitionIndexDropStatement(indexName)));
         }
-        const definition = buildWebhookEventPartitionIndexDefinition(partition.name);
+        const definition = buildWebhookEventPartitionIndexDefinition(partitionName);
         await fromDb.execute(sql.raw(definition.statement));
 
-        const after = await inspectPartitionIndex(fromDb, partition.name, indexName);
+        const after = await inspectPartitionIndex(fromDb, partitionName, indexName);
         if (!after || after.index_name !== indexName) {
           throw new Error(`Index public.${indexName} was not found after provisioning`);
         }
-        assertManagedIndexTarget(after, partition.name, indexName);
+        assertManagedIndexTarget(after, partitionName, indexName);
         if (!after.is_valid || !after.is_ready) {
           throw new Error(
             `Index public.${indexName} is not valid and ready after provisioning ` +
@@ -560,10 +583,10 @@ export async function reconcileWebhookEventPartitionIndexes(
         else created.push(indexName);
       } catch (error) {
         if (getPostgresErrorCode(error) === '42P07') {
-          const raced = await inspectPartitionIndex(fromDb, partition.name, indexName);
+          const raced = await inspectPartitionIndex(fromDb, partitionName, indexName);
           if (raced && raced.index_name === indexName) {
             try {
-              assertManagedIndexTarget(raced, partition.name, indexName);
+              assertManagedIndexTarget(raced, partitionName, indexName);
               if (raced.is_building) {
                 inProgress.push(indexName);
                 return { created, rebuilt, inProgress, errors };

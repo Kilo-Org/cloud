@@ -553,7 +553,7 @@ describe('clearSessionScopedState', () => {
       selectedText: 'const privateToken = "acct-a";',
     });
     setMergePartialSuccess(
-      { owner: 'acme', repo: 'private', number: 1 },
+      { platform: 'github', owner: 'acme', repo: 'private', number: 1 },
       { reason: 'branch delete failed' }
     );
 
@@ -564,7 +564,14 @@ describe('clearSessionScopedState', () => {
     expect(prLinkDraft.text).toBe('');
     expect(getSelectedBranchOverride(repository)).toBeNull();
     expect(prDiffSelectionSlot.get('acme/private#1')).toBeUndefined();
-    expect(consumeMergePartialSuccess({ owner: 'acme', repo: 'private', number: 1 })).toBeNull();
+    expect(
+      consumeMergePartialSuccess({
+        platform: 'github',
+        owner: 'acme',
+        repo: 'private',
+        number: 1,
+      })
+    ).toBeNull();
   });
 
   it('drops cached accepted UGC Terms status at the account boundary', () => {
@@ -675,7 +682,7 @@ describe('clearSessionScopedState', () => {
   });
 
   it('drops the open preview, the typed PR link and the merge results', () => {
-    const ref = { owner: 'octocat', repo: 'hello', number: 1 };
+    const ref = { platform: 'github', owner: 'octocat', repo: 'hello', number: 1 } as const;
     openSessionPreviewStore({
       sessionId: 'ses_1',
       title: 'Private title',

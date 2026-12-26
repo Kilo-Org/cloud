@@ -1,6 +1,7 @@
 import { setupCommandsSchema } from '@kilocode/cloud-agent-profile/setup-script';
 import * as z from 'zod';
 import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
+import { createEncryptedEnvelopeSchema } from '@kilocode/encryption/gcp-kms';
 import { MAX_SESSION_ENV_VAR_VALUE_LENGTH } from '@kilocode/app-shared/agent-profile';
 import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits';
 import {
@@ -45,7 +46,8 @@ import {
 import { PermissionConfigSchema } from '@kilocode/db/schema-types';
 import {
   MAX_ENV_VARS,
-  mcpSecretValueSchema,
+  PREPARE_SESSION_ENCRYPTED_ENVELOPE_OPTIONS,
+  mcpPlainSecretValueSchema,
   mcpServerConfigSchema,
   mcpServersRecordSchema,
 } from '@cloud-agent-shared/prepare-session-limits';
@@ -226,6 +228,11 @@ export const agentSessionModeSchema = z
  * decides which keys exist, not this schema.
  */
 export const agentVariantSchema = z.string().min(1).max(50);
+
+const mcpSecretValueSchema = z.union([
+  mcpPlainSecretValueSchema,
+  createEncryptedEnvelopeSchema(PREPARE_SESSION_ENCRYPTED_ENVELOPE_OPTIONS),
+]);
 
 // Combined MCP server configuration schema — CLI-native local/remote format
 export const mcpServerConfigNextSchema = mcpServerConfigSchema(mcpSecretValueSchema);

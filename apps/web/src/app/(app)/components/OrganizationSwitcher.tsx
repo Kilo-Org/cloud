@@ -116,7 +116,12 @@ export function OrganizationSwitcherView({
   if (isPending) {
     return (
       <div>
-        <Button variant="ghost" disabled className={triggerClassName}>
+        <Button
+          variant="ghost"
+          disabled
+          className={triggerClassName}
+          aria-label="Organization switcher"
+        >
           <div className={switcherTextClassName}>
             <Skeleton className="h-4 w-24" />
             <Skeleton className="h-4 w-16" />

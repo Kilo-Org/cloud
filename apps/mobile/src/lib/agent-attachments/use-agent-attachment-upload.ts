@@ -16,6 +16,7 @@ import {
   type AgentAttachmentExtension,
 } from '@/lib/agent-attachments/constants';
 import {
+  attachmentKindForExtension,
   canAddAttachments,
   classifyAttachment,
   describeClassificationFailure,
@@ -1049,7 +1050,7 @@ export function useAgentAttachmentUpload(
         const rawName = part.filename ?? 'file';
         const extension = normalizeAttachmentExtension(rawName);
         const filename = storedAttachmentFilename(rawName, extension);
-        const kind = part.mime.startsWith('image/') ? 'image' : 'document';
+        const kind = attachmentKindForExtension(extension);
         const { remoteKey, remoteFilename } = resolveRestoredAttachmentReference(part);
         return {
           id: Crypto.randomUUID(),

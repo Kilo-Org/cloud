@@ -2,6 +2,7 @@
 import { createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { Row } from '@/components/agents/session-detail-rows';
 import { ChatDetailsSheet } from '@/components/chat/chat-details-sheet';
 import { type McpSettings } from '@/components/chat/mcp-settings-sheet';
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
@@ -214,8 +215,13 @@ describe('the thinking effort of the chat details', () => {
   it('paints a lone placeholder for used tokens before a usage report', async () => {
     // `record` prompts nothing, so the sheet has no usage to report.
     const texts = await mount('high');
+    const usedRows =
+      shown?.root.findAll(
+        node => node.type === Row && node.props.label === i18n.t('agentChat.contextUsage.used')
+      ) ?? [];
 
-    expect(texts).toContain('-');
+    expect(usedRows).toHaveLength(1);
+    expect(collectText(usedRows[0]?.props.children).join('').trim()).toBe('-');
     expect(texts).not.toContain(i18n.t('agentChat.contextUsage.tokens'));
   });
 

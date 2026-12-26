@@ -1424,6 +1424,16 @@ it('a pre-existing stream stays pending until its 744h rollout warm-up expires',
   await setBaselineAge(warmupMs);
   const healed = await registry.stsBundleCustody();
   expect(healed.directAxiomPending).toBe(before.directAxiomPending - 1);
+  const ack = await runInDurableObject(registry, (_instance, state) =>
+    state.storage.get(`axiom_acked:${stream}`)
+  );
+  expect(ack).toMatchObject({
+    through: 55,
+    ahead: [],
+    baselineSeq: 0,
+    baselineAt: 0,
+    baselineSeeded: true,
+  });
 });
 
 it('a brand-new stream swept mid-flight clears the instant its receipt lands', async () => {
@@ -1441,6 +1451,15 @@ it('a brand-new stream swept mid-flight clears the instant its receipt lands', a
   // head, real watermark still at the floor, custody pending.
   const midFlight = await registry.stsBundleCustody();
   expect(midFlight.directAxiomPending).toBe(before.directAxiomPending + 1);
+  const midFlightAck = await runInDurableObject(registry, (_instance, state) =>
+    state.storage.get(`axiom_acked:${stream}`)
+  );
+  expect(midFlightAck).toMatchObject({
+    through: 0,
+    ahead: [],
+    baselineSeq: 5,
+    baselineSeeded: true,
+  });
   // The receipt lands and reaches the baseline: warm-up clears immediately, no 744h wait.
   await registry.noteAxiomAcked(stream, 1, 5);
   const after = await registry.stsBundleCustody();

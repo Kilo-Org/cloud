@@ -264,14 +264,7 @@
     "continueInBrowser": "Nastavi u pregledniku",
     "startAgain": "Počni ponovo",
     "expired": "Ovaj zahtjev za dodavanje {{provider}} je istekao.",
-    "noMethods": "Ovaj račun nema drugi način prijave, pa {{provider}} nije moguće dodati.",
-    "linked": "{{provider}} je dodan na tvoj račun.",
-    "failedExpired": "{{provider}} nije dodan jer je zahtjev istekao.",
-    "failedWrongAccount": "{{provider}} nije dodan jer si se prijavio na drugi račun.",
-    "failedAccountAlreadyLinked": "{{provider}} nije dodan jer je već povezan s drugim računom.",
-    "failedProviderAlreadyLinked": "{{provider}} nije dodan jer tvoj račun već ima drugu {{provider}} prijavu.",
-    "failedLinking": "{{provider}} nije moguće dodati na tvoj račun.",
-    "notAdded": "Prijavljen si. {{provider}} nije dodan na tvoj račun."
+    "noMethods": "Ovaj račun nema drugi način prijave, pa {{provider}} nije moguće dodati."
   },
   "profile": {
     "creditHistorySubtitle": "Kupovine, potvrde i aktivnost kredita",

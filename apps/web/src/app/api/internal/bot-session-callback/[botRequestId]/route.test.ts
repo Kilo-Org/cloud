@@ -22,6 +22,16 @@ function legacyBotCallbackToken(botRequestId: string, secret = BOT_CALLBACK_SECR
   return createHmac('sha256', secret).update(`bot-callback:${botRequestId}`).digest('hex');
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 const afterCallbacks: Array<() => Promise<void> | void> = [];
 const mockMarkTerminal = jest.fn<Promise<boolean>, [unknown]>(async () => true);
 const mockStsAdmission = { enabled: false };
@@ -46,6 +56,8 @@ const mockGetPlatformIntegration = jest.fn();
 const mockStartProcessingIndicator = jest.fn();
 const mockStopIndicator = jest.fn(async (_options: { handedOff?: boolean }) => {});
 const mockThreadStartTyping = jest.fn(async () => {});
+const mockStartOrganizationRoleLookup = jest.fn<Promise<unknown> | undefined, unknown[]>();
+const mockWithAuthContext = jest.fn(async ({ fn }: { fn: () => Promise<unknown> }) => await fn());
 let platformIntegrationId: string | null = '00000000-0000-4000-8000-000000000002';
 let requestUserMessage = 'Fix the flaky test';
 let requestCreatedAt: string | Date = '2026-09-07T00:00:00.000Z';
@@ -116,6 +128,8 @@ jest.mock('@/lib/bot/platform-helpers', () => {
     getPlatformIntegrationById: (...args: unknown[]) => mockGetPlatformIntegration(...args),
     isBotUserAccountAvailable: jest.fn(() => true),
     canKiloUserAccessPlatformIntegration: jest.fn(async () => true),
+    startBotAccessOrganizationRoleLookup: (...args: unknown[]) =>
+      mockStartOrganizationRoleLookup(...args),
   };
 });
 jest.mock('@/lib/bot', () => {
@@ -127,7 +141,7 @@ jest.mock('@/lib/bot', () => {
 });
 jest.mock('@/lib/bot/platforms', () => ({
   getBotPlatform: async () => ({
-    withAuthContext: async ({ fn }: { fn: () => Promise<unknown> }) => fn(),
+    withAuthContext: (params: { fn: () => Promise<unknown> }) => mockWithAuthContext(params),
     startProcessingIndicator: (...args: unknown[]) => mockStartProcessingIndicator(...args),
   }),
 }));
@@ -178,11 +192,18 @@ beforeEach(() => {
   mockStartProcessingIndicator.mockClear();
   mockStopIndicator.mockClear();
   mockThreadStartTyping.mockClear();
+  mockStartOrganizationRoleLookup.mockReset();
+  mockStartOrganizationRoleLookup.mockReturnValue(undefined);
+  mockWithAuthContext.mockClear();
+  mockWithAuthContext.mockImplementation(
+    async ({ fn }: { fn: () => Promise<unknown> }) => await fn()
+  );
   mockStartProcessingIndicator.mockResolvedValue(mockStopIndicator);
 });
 
 describe('completed callback continuation', () => {
   const mockPost = jest.fn(async (_message: { markdown: string }) => ({ id: 'posted-message' }));
+  const mockFetchMessage = jest.fn();
   const sessions = new Map<string, BotRequestCloudAgentSession>();
   let claimed: boolean;
   let consoleLog: jest.SpyInstance;
@@ -225,6 +246,7 @@ describe('completed callback continuation', () => {
     mockStsAdmission.enabled = false;
     requestUserMessage = 'Fix the flaky test';
     mockPost.mockClear();
+    mockFetchMessage.mockReset();
     mockBotInitialize.mockClear();
     mockGetPlatformIntegration.mockClear();
     mockStartProcessingIndicator.mockClear();
@@ -239,7 +261,7 @@ describe('completed callback continuation', () => {
       id: 'thread',
       post: mockPost,
       startTyping: mockThreadStartTyping,
-      adapter: {},
+      adapter: { fetchMessage: mockFetchMessage },
     } as unknown as ReturnType<typeof bot.thread>);
     jest
       .mocked(findUserById)
@@ -678,6 +700,98 @@ describe('completed callback continuation', () => {
     await deliver({ recentActivity: 'PRIVATE RAW ACTIVITY' });
     expect(JSON.stringify(consoleLog.mock.calls)).not.toContain('PRIVATE RAW ACTIVITY');
     expect(captureException).not.toHaveBeenCalled();
+  });
+
+  test('overlaps requester authorization with role and original message lookups and fetches the message once', async () => {
+    addSession();
+    const userLookupStarted = deferred<void>();
+    const userDeferred = deferred<Awaited<ReturnType<typeof findUserById>>>();
+    const roleDeferred = deferred<unknown>();
+    const messageDeferred = deferred<unknown>();
+    jest.mocked(canKiloUserAccessPlatformIntegration).mockClear();
+    jest.mocked(findUserById).mockImplementationOnce(() => {
+      userLookupStarted.resolve();
+      return userDeferred.promise;
+    });
+    mockStartOrganizationRoleLookup.mockReturnValueOnce(roleDeferred.promise);
+    mockFetchMessage.mockReturnValueOnce(messageDeferred.promise);
+    jest
+      .mocked(canKiloUserAccessPlatformIntegration)
+      .mockImplementationOnce(async (_integration, _userId, _user, roleLookup) => {
+        await roleLookup;
+        return true;
+      });
+
+    const delivery = deliver({ lastAssistantMessageText: 'genuine final summary' });
+    await userLookupStarted.promise;
+
+    expect(mockStartOrganizationRoleLookup).toHaveBeenCalledWith(
+      expect.objectContaining({ id: platformIntegrationId }),
+      'user-1'
+    );
+    expect(mockFetchMessage).toHaveBeenCalledTimes(1);
+    expect(mockFetchMessage).toHaveBeenCalledWith('thread', 'message-1');
+    expect(canKiloUserAccessPlatformIntegration).not.toHaveBeenCalled();
+    expect(runBotAgent).not.toHaveBeenCalled();
+
+    const originalMessage = {
+      id: 'message-1',
+      author: {
+        fullName: 'Original Requester',
+        isBot: false,
+        isMe: false,
+        userId: 'user-1',
+        userName: 'requester',
+      },
+      text: 'Fix the flaky test',
+    };
+    roleDeferred.resolve('member');
+    userDeferred.resolve({ id: 'user-1' } as Awaited<ReturnType<typeof findUserById>>);
+    messageDeferred.resolve(originalMessage);
+    await delivery;
+
+    expect(mockFetchMessage).toHaveBeenCalledTimes(1);
+    expect(runBotAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        callbackSourceMessage: originalMessage,
+        message: expect.objectContaining({ author: originalMessage.author }),
+      })
+    );
+  });
+
+  test.each(['failed', 'interrupted'] as const)(
+    'does not prefetch the original message for %s callbacks',
+    async status => {
+      addSession();
+      await deliver({ status, errorMessage: 'execution failure' });
+      expect(mockFetchMessage).not.toHaveBeenCalled();
+    }
+  );
+
+  test('does not prefetch the original message at the iteration limit', async () => {
+    addSession();
+    await deliver({ lastAssistantMessageText: 'genuine final summary' }, MAX_ITERATIONS);
+    expect(mockFetchMessage).not.toHaveBeenCalled();
+    expect(runBotAgent).not.toHaveBeenCalled();
+  });
+
+  test('propagates a prefetched message authorization error to disconnect handling', async () => {
+    addSession();
+    mockWithAuthContext.mockRejectedValueOnce(new GitHubRuntimeAuthorizationError());
+
+    await deliver({ lastAssistantMessageText: 'genuine final summary' });
+
+    expect(mockFetchMessage).not.toHaveBeenCalled();
+    expect(mockWithAuthContext).toHaveBeenCalledTimes(3);
+    expect(mockStartProcessingIndicator).toHaveBeenCalledTimes(1);
+    expect(mockStopIndicator).toHaveBeenCalledWith({ handedOff: true });
+    expect(runBotAgent).not.toHaveBeenCalled();
+    expect(mockUpdateValues).toContainEqual(
+      expect.objectContaining({
+        status: 'error',
+        error_message: 'Platform connection was disconnected before callback publication.',
+      })
+    );
   });
 
   test('exits non-claiming tracked callbacks before platform loading or indicators', async () => {

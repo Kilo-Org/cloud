@@ -9,6 +9,7 @@ import {
   PaidBenchmarkPauseReasonSchema,
   PaidBenchmarkProgressSchema,
   PaidBenchmarkRequestStatusSchema,
+  PaidBenchmarkStartResultSchema,
 } from './index';
 
 const REQUEST_ID = '11111111-1111-4111-8111-111111111111';
@@ -104,6 +105,23 @@ describe('paid benchmark canonical status and pause reason contracts', () => {
     ).toBe(false);
     expect(
       PaidBenchmarkAdminRequestSchema.safeParse({ ...adminRequest, status: 'unknown' }).success
+    ).toBe(false);
+  });
+
+  it('canonicalizes a legacy in-progress start result to the started shape', () => {
+    const request = { status: 'active', ...progressBase } as const;
+    expect(
+      PaidBenchmarkStartResultSchema.parse({ status: 'already_in_progress', request })
+    ).toEqual({ status: 'started', request, alreadyInProgress: true });
+    expect(
+      PaidBenchmarkStartResultSchema.parse({
+        status: 'started',
+        request,
+        alreadyInProgress: true,
+      })
+    ).toEqual({ status: 'started', request, alreadyInProgress: true });
+    expect(
+      PaidBenchmarkStartResultSchema.safeParse({ status: 'already_in_progress' }).success
     ).toBe(false);
   });
 

@@ -1583,6 +1583,9 @@ describe('publishing setup runs', () => {
         key: variable.key,
         value: variable.value,
         isSecret: variable.isSecret,
+        delivery: 'env',
+        allowedHosts: null,
+        injectionLocations: null,
       }))
     );
     expect(run.data.previous_configuration?.sandboxAllocation).toBe('standard-2');

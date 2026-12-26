@@ -152,6 +152,73 @@ function groupLines<T extends { attributions_metadata_id: number }>(
   }
 }
 
+type DebugLineTable = typeof linesAdded | typeof linesRemoved;
+type DebugLineRow = LinesAddedSelect | LinesRemovedSelect;
+
+/**
+ * Loads the line rows for `metadataIds` in chunks that stay within the SQLite
+ * parameter limit. With `maxRows` set, stops once that many rows are collected
+ * and returns how many rows remain before the cap.
+ */
+function loadDebugLines(
+  db: DrizzleSqliteDODatabase,
+  table: DebugLineTable,
+  metadataIds: readonly number[],
+  maxRows: number | null,
+  groups: Map<number, DebugLineRow[]>
+): number {
+  const source = table as typeof linesAdded;
+  let remaining = maxRows ?? Number.POSITIVE_INFINITY;
+
+  for (const ids of chunked(metadataIds, MAX_SQLITE_PARAMS)) {
+    if (remaining <= 0) {
+      break;
+    }
+
+    if (maxRows === null) {
+      const rows = db
+        .select(getTableColumns(source))
+        .from(source)
+        .where(inArray(source.attributions_metadata_id, ids))
+        .orderBy(source.attributions_metadata_id, source.line_number)
+        .all();
+      groupLines(rows, groups);
+    } else {
+      const rows = db
+        .select(getTableColumns(source))
+        .from(source)
+        .where(inArray(source.attributions_metadata_id, ids))
+        .orderBy(desc(source.attributions_metadata_id), source.line_number, source.id)
+        .limit(remaining)
+        .all();
+      remaining -= rows.length;
+      groupLines(rows, groups);
+    }
+  }
+
+  return remaining;
+}
+
+function loadDebugLineCounts(
+  db: DrizzleSqliteDODatabase,
+  table: DebugLineTable,
+  metadataIds: readonly number[],
+  counts: Map<number, number>
+): void {
+  const source = table as typeof linesAdded;
+  for (const ids of chunked(metadataIds, MAX_SQLITE_PARAMS)) {
+    const countRows = db
+      .select({ id: source.attributions_metadata_id, count: count() })
+      .from(source)
+      .where(inArray(source.attributions_metadata_id, ids))
+      .groupBy(source.attributions_metadata_id)
+      .all();
+    for (const row of countRows) {
+      counts.set(row.id, Number(row.count));
+    }
+  }
+}
+
 type SummaryCounts = {
   attributions: number;
   linesAdded: number;
@@ -371,18 +438,7 @@ export class AttributionTrackerDO extends DurableObject<Env> {
     ];
     if (cursor) {
       conditions.push(
-        sql`(
-          ${linesAdded.line_hash} > ${cursor.line_hash}
-          OR (
-            ${linesAdded.line_hash} = ${cursor.line_hash}
-            AND ${linesAdded.line_number} > ${cursor.line_number}
-          )
-          OR (
-            ${linesAdded.line_hash} = ${cursor.line_hash}
-            AND ${linesAdded.line_number} = ${cursor.line_number}
-            AND ${linesAdded.id} > ${cursor.id}
-          )
-        )`
+        sql`(${linesAdded.line_hash}, ${linesAdded.line_number}, ${linesAdded.id}) > (${cursor.line_hash}, ${cursor.line_number}, ${cursor.id})`
       );
     }
 
@@ -495,13 +551,7 @@ export class AttributionTrackerDO extends DurableObject<Env> {
     ];
     if (cursor) {
       conditions.push(
-        sql`(
-          ${attributionsMetadata.created_at} > ${cursor.created_at}
-          OR (
-            ${attributionsMetadata.created_at} = ${cursor.created_at}
-            AND ${attributionsMetadata.id} > ${cursor.id}
-          )
-        )`
+        sql`(${attributionsMetadata.created_at}, ${attributionsMetadata.id}) > (${cursor.created_at}, ${cursor.id})`
       );
     }
 
@@ -658,13 +708,7 @@ export class AttributionTrackerDO extends DurableObject<Env> {
       const pageConditions = [...targetConditions];
       if (cursor) {
         pageConditions.push(
-          sql`(
-            ${attributionsMetadata.created_at} < ${cursor.created_at}
-            OR (
-              ${attributionsMetadata.created_at} = ${cursor.created_at}
-              AND ${attributionsMetadata.id} < ${cursor.id}
-            )
-          )`
+          sql`(${attributionsMetadata.created_at}, ${attributionsMetadata.id}) < (${cursor.created_at}, ${cursor.id})`
         );
       }
 
@@ -680,96 +724,38 @@ export class AttributionTrackerDO extends DurableObject<Env> {
       metadataRows = hasMore ? fetched.slice(0, limit) : fetched;
     }
 
-    const linesAddedByAttribution = new Map<number, LinesAddedSelect[]>();
-    const linesRemovedByAttribution = new Map<number, LinesRemovedSelect[]>();
+    const linesAddedByAttribution = new Map<number, DebugLineRow[]>();
+    const linesRemovedByAttribution = new Map<number, DebugLineRow[]>();
     const linesAddedCounts = new Map<number, number>();
     const linesRemovedCounts = new Map<number, number>();
     const metadataIds = metadataRows.map(row => row.id);
 
     if (limit === null) {
-      for (const ids of chunked(metadataIds, MAX_SQLITE_PARAMS)) {
-        const addedRows = this.db
-          .select(getTableColumns(linesAdded))
-          .from(linesAdded)
-          .where(inArray(linesAdded.attributions_metadata_id, ids))
-          .orderBy(linesAdded.attributions_metadata_id, linesAdded.line_number)
-          .all();
-        groupLines(addedRows, linesAddedByAttribution);
-
-        const removedRows = this.db
-          .select(getTableColumns(linesRemoved))
-          .from(linesRemoved)
-          .where(inArray(linesRemoved.attributions_metadata_id, ids))
-          .orderBy(linesRemoved.attributions_metadata_id, linesRemoved.line_number)
-          .all();
-        groupLines(removedRows, linesRemovedByAttribution);
-      }
+      loadDebugLines(this.db, linesAdded, metadataIds, null, linesAddedByAttribution);
+      loadDebugLines(this.db, linesRemoved, metadataIds, null, linesRemovedByAttribution);
     } else {
-      let remainingAdded = MAX_DEBUG_PAGE_LINE_ROWS_PER_DIRECTION;
-      let remainingRemoved = MAX_DEBUG_PAGE_LINE_ROWS_PER_DIRECTION;
-
-      for (const ids of chunked(metadataIds, MAX_SQLITE_PARAMS)) {
-        if (remainingAdded > 0) {
-          const addedRows = this.db
-            .select(getTableColumns(linesAdded))
-            .from(linesAdded)
-            .where(inArray(linesAdded.attributions_metadata_id, ids))
-            .orderBy(
-              desc(linesAdded.attributions_metadata_id),
-              linesAdded.line_number,
-              linesAdded.id
-            )
-            .limit(remainingAdded)
-            .all();
-          remainingAdded -= addedRows.length;
-          groupLines(addedRows, linesAddedByAttribution);
-        }
-
-        if (remainingRemoved > 0) {
-          const removedRows = this.db
-            .select(getTableColumns(linesRemoved))
-            .from(linesRemoved)
-            .where(inArray(linesRemoved.attributions_metadata_id, ids))
-            .orderBy(
-              desc(linesRemoved.attributions_metadata_id),
-              linesRemoved.line_number,
-              linesRemoved.id
-            )
-            .limit(remainingRemoved)
-            .all();
-          remainingRemoved -= removedRows.length;
-          groupLines(removedRows, linesRemovedByAttribution);
-        }
-      }
+      const remainingAdded = loadDebugLines(
+        this.db,
+        linesAdded,
+        metadataIds,
+        MAX_DEBUG_PAGE_LINE_ROWS_PER_DIRECTION,
+        linesAddedByAttribution
+      );
+      const remainingRemoved = loadDebugLines(
+        this.db,
+        linesRemoved,
+        metadataIds,
+        MAX_DEBUG_PAGE_LINE_ROWS_PER_DIRECTION,
+        linesRemovedByAttribution
+      );
 
       // Only when a direction hits the cap can rows be truncated, so the
       // full per-attribution counts are needed only for that direction.
       if (remainingAdded === 0) {
-        for (const ids of chunked(metadataIds, MAX_SQLITE_PARAMS)) {
-          const countRows = this.db
-            .select({ id: linesAdded.attributions_metadata_id, count: count() })
-            .from(linesAdded)
-            .where(inArray(linesAdded.attributions_metadata_id, ids))
-            .groupBy(linesAdded.attributions_metadata_id)
-            .all();
-          for (const row of countRows) {
-            linesAddedCounts.set(row.id, Number(row.count));
-          }
-        }
+        loadDebugLineCounts(this.db, linesAdded, metadataIds, linesAddedCounts);
       }
-
       if (remainingRemoved === 0) {
-        for (const ids of chunked(metadataIds, MAX_SQLITE_PARAMS)) {
-          const countRows = this.db
-            .select({ id: linesRemoved.attributions_metadata_id, count: count() })
-            .from(linesRemoved)
-            .where(inArray(linesRemoved.attributions_metadata_id, ids))
-            .groupBy(linesRemoved.attributions_metadata_id)
-            .all();
-          for (const row of countRows) {
-            linesRemovedCounts.set(row.id, Number(row.count));
-          }
-        }
+        loadDebugLineCounts(this.db, linesRemoved, metadataIds, linesRemovedCounts);
       }
     }
 

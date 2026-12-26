@@ -239,17 +239,6 @@ function analyticsEngineRows(sql: string, mode: SampleMode): unknown[] {
   ];
 }
 
-function queueLookup(url: string, queueName: string, queueId: string): Response {
-  if (!url.includes(`/queues?name=${queueName}&page=1`)) {
-    throw new Error(`Unexpected queue lookup: ${url}`);
-  }
-  return Response.json({
-    success: true,
-    result: [{ queue_name: queueName, queue_id: queueId }],
-    result_info: { total_pages: 1 },
-  });
-}
-
 function requestBody(init?: RequestInit): string {
   if (typeof init?.body !== 'string') throw new Error('Expected a string request body');
   return init.body;
@@ -290,26 +279,24 @@ function makeFetch(state: {
         },
       });
     }
-    if (url.includes('/queues?name=usage-ingest-processing-eu&page=1')) {
-      return queueLookup(url, 'usage-ingest-processing-eu', USAGE_QUEUE_ID);
+    if (url.includes('/queues?per_page=100&page=1')) {
+      return Response.json({
+        success: true,
+        result: [
+          { queue_name: 'usage-ingest-processing-eu', queue_id: USAGE_QUEUE_ID },
+          ...[...DEAD_LETTER_IDS.entries()].map(([queue_name, queue_id]) => ({
+            queue_name,
+            queue_id,
+          })),
+        ],
+        result_info: { total_pages: 1 },
+      });
     }
     if (url.includes(`/queues/${USAGE_QUEUE_ID}/metrics`)) {
       return Response.json({
         success: true,
         result: { backlog_count: 0, backlog_bytes: 0, oldest_message_timestamp_ms: 0 },
       });
-    }
-    if (url.includes('/queues?name=usage-ingest-processing-dlq-eu&page=1')) {
-      return queueLookup(url, 'usage-ingest-processing-dlq-eu', DEAD_LETTER_ID);
-    }
-    if (url.includes('/queues?name=usage-ingest-enkrypt-dlq-eu&page=1')) {
-      return queueLookup(url, 'usage-ingest-enkrypt-dlq-eu', ENKRYPT_DEAD_LETTER_ID);
-    }
-    const dlqLookup = /\/queues\?name=([^&]+)&page=1$/.exec(url);
-    if (dlqLookup) {
-      const queueName = decodeURIComponent(dlqLookup[1]);
-      const queueId = DEAD_LETTER_IDS.get(queueName);
-      if (queueId) return queueLookup(url, queueName, queueId);
     }
     if ([...DEAD_LETTER_IDS.values()].some(queueId => url.includes(`/queues/${queueId}/metrics`))) {
       return Response.json({
@@ -1326,9 +1313,9 @@ describe('evaluateAlerts SLO page episodes', () => {
         const url = fetchUrl(input);
         let category: string | undefined;
         if (url.includes('/containers/')) category = 'containers';
-        else if (url.includes('/queues?name=usage-ingest-processing-eu')) category = 'usage';
-        else if (url.includes('/queues?name=usage-ingest-processing-dlq-eu')) category = 'dlq';
-        else if (url.includes('/queues?name=usage-ingest-enkrypt-dlq-eu')) category = 'enkrypt';
+        else if (url.includes(`/queues/${USAGE_QUEUE_ID}/metrics`)) category = 'usage';
+        else if (url.includes(`/queues/${DEAD_LETTER_ID}/metrics`)) category = 'dlq';
+        else if (url.includes(`/queues/${ENKRYPT_DEAD_LETTER_ID}/metrics`)) category = 'enkrypt';
         else if (url.includes(`/queues/${MONITORED_QUEUE_ID}/metrics`)) category = 'session';
         if (category && !categories.has(category)) {
           categories.add(category);

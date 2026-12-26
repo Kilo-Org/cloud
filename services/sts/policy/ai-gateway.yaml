@@ -30,7 +30,12 @@ scopes:
 # and reads Claude payer states from it: STS refuses the web workload
 # its own audience, so only the gateway holds these two web scopes. It also asks Auto Routing for
 # routing decisions, reads the Auto Routing Benchmark's routing tables, and requests admission for
-# signed benchmark cases. Those are production grants: both Workers serve production only.
+# signed benchmark cases. auto-routing:classify is reserved for a future gateway caller of
+# POST /classify: the gateway sends no classify request yet, and a decide token does not reach that
+# route. Those are production grants: both Workers serve production only. The local STS
+# (src/policy/local.ts) unions every environment's grants into one development worker-binding
+# identity, so the local ai-gateway Worker holds auto-routing:decide and auto-routing:classify
+# too; no other workload holds either, deployed or local.
 # It asks the Notifications Worker (production only) to push organization low-balance alerts
 # (notifications:low-balance.dispatch), a production grant; it holds no notifications:internal.call,
 # which names only the web app. The gateway reads bundle names only in a confirmed Vercel
@@ -51,6 +56,7 @@ environmentGrants:
       - web:usage.region-handoff.record
       - web:bot-link.validate
       - auto-routing:decide
+      - auto-routing:classify
       - auto-routing-benchmark:routing-tables.read
       - auto-routing-benchmark:case-inference
       - notifications:low-balance.dispatch

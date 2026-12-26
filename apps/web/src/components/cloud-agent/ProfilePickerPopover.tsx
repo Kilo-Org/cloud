@@ -408,6 +408,7 @@ function ActiveProfileView({
               onClick={onRemoveOverride}
               className="text-muted-foreground hover:bg-accent hover:text-foreground shrink-0 cursor-pointer rounded p-0.5 transition-colors"
               title={isOverridingBase ? 'Remove override' : 'Clear profile'}
+              aria-label={isOverridingBase ? 'Remove override' : 'Clear profile'}
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -472,6 +473,7 @@ function OverridePickerView({
           onClick={onBack}
           className="text-muted-foreground hover:text-foreground -ml-1 cursor-pointer rounded p-0.5 transition-colors"
           title="Back"
+          aria-label="Back"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
         </button>

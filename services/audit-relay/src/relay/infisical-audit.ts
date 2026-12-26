@@ -364,6 +364,13 @@ export class InfisicalAuditFetchError extends Error {
   }
 }
 
+/** Cumulative window byte-budget exhaustion: a `size` failure that cannot be fixed by splitting. */
+class WindowByteBudgetError extends InfisicalAuditFetchError {
+  constructor() {
+    super('size');
+  }
+}
+
 /** One cron run's remaining subrequests and wall-clock deadline. */
 export type FetchBudget = {
   requests: number;
@@ -534,7 +541,7 @@ async function fetchRange(
     if (retained.bytes + cost > INFISICAL_AUDIT_MAX_WINDOW_BYTES) {
       retained.bytes = rangeStartBytes;
       budgetExceeded = true;
-      throw new InfisicalAuditFetchError('size');
+      throw new WindowByteBudgetError();
     }
     retained.bytes += cost;
     return { log, line };
@@ -656,7 +663,8 @@ async function fetchAdaptive(
     return result;
   } catch (error) {
     const stage = error instanceof InfisicalAuditFetchError ? error.stage : null;
-    const splittable = stage === 'split' || stage === 'size';
+    const splittable =
+      !(error instanceof WindowByteBudgetError) && (stage === 'split' || stage === 'size');
     if (!splittable) throw error;
     if (spanMs <= INFISICAL_AUDIT_MIN_SPAN_MS) {
       throw new InfisicalAuditFetchError('size');

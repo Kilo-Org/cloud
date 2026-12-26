@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { inferRouterOutputs } from '@trpc/server';
 import { Globe, Laptop, Loader2, Smartphone, Terminal } from 'lucide-react';
@@ -95,11 +95,20 @@ export function SessionsPageContent({
   const sessionsQuery = useQuery(sessionsOptions);
   const [signOutTarget, setSignOutTarget] = useState<DeviceSession | null>(null);
   const [isSigningOutBrowser, setIsSigningOutBrowser] = useState(false);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const openerRef = useRef<HTMLButtonElement | null>(null);
+  const redirectFocusToContainerRef = useRef(false);
 
   const revokeSession = useMutation(
     trpc.user.revokeDeviceSessionById.mutationOptions({
       onSuccess: ({ revoked }, variables) => {
         // A result settles only the row it was started for, so a later confirmation stays open.
+        if (signOutTarget?.id === variables.sessionId) {
+          // A confirmed revocation unmounts the opener row once the refetch settles, so
+          // send focus to the stable container rather than the doomed button. A no-op
+          // leaves the row in place, so keep focus on the opener.
+          redirectFocusToContainerRef.current = revoked;
+        }
         setSignOutTarget(current => (current?.id === variables.sessionId ? null : current));
         void queryClient.invalidateQueries({ queryKey: sessionsOptions.queryKey });
         if (revoked) toast.success('Session signed out.');
@@ -107,6 +116,9 @@ export function SessionsPageContent({
       },
       onError: (error, variables) => {
         if (error.data?.code === 'CONFLICT') {
+          if (signOutTarget?.id === variables.sessionId) {
+            redirectFocusToContainerRef.current = true;
+          }
           setSignOutTarget(current => (current?.id === variables.sessionId ? null : current));
           void queryClient.invalidateQueries({ queryKey: sessionsOptions.queryKey });
           toast.error(ACCOUNT_CHANGED_MESSAGE);
@@ -163,7 +175,7 @@ export function SessionsPageContent({
   };
 
   return (
-    <div className="space-y-6">
+    <div ref={contentRef} tabIndex={-1} className="space-y-6 outline-none">
       <Card>
         <CardHeader>
           <CardTitle>This browser and older app sign-ins</CardTitle>
@@ -300,7 +312,11 @@ export function SessionsPageContent({
                         variant="ghost"
                         size="sm"
                         aria-label={`Sign out ${rowTitle(session)}, last seen ${formatDate(session.last_seen_at)}`}
-                        onClick={() => setSignOutTarget(session)}
+                        onClick={event => {
+                          openerRef.current = event.currentTarget;
+                          redirectFocusToContainerRef.current = false;
+                          setSignOutTarget(session);
+                        }}
                       >
                         Sign out
                       </Button>
@@ -326,7 +342,23 @@ export function SessionsPageContent({
           if (!open && !revokeSession.isPending) setSignOutTarget(null);
         }}
       >
-        <AlertDialogContent>
+        <AlertDialogContent
+          onCloseAutoFocus={event => {
+            // Controlled dialog with no AlertDialogTrigger: Radix can't restore focus
+            // on its own. A confirmed revocation or account change may remove the
+            // opener row, so send focus to the stable container in that case.
+            // Otherwise (Cancel, Escape, outside click, or no-op) restore the opener.
+            event.preventDefault();
+            const opener = openerRef.current;
+            if (redirectFocusToContainerRef.current || !opener || !opener.isConnected) {
+              contentRef.current?.focus();
+            } else {
+              opener.focus();
+            }
+            openerRef.current = null;
+            redirectFocusToContainerRef.current = false;
+          }}
+        >
           <AlertDialogHeader>
             <AlertDialogTitle>Sign out this session?</AlertDialogTitle>
             <AlertDialogDescription>

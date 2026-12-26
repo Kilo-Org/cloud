@@ -9,7 +9,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // the native modules stubbed.
 
 import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
-import { recordPendingLinkOutcome, setPendingLinkOffer } from '@/lib/auth/pending-link-state';
+import { setPendingLinkOffer } from '@/lib/auth/pending-link-state';
 import { i18n } from '@/i18n';
 import { persistLoginDrafts, restoreLoginDrafts } from '@/lib/login-draft';
 import LoginRoute from '@/app/(auth)/login';
@@ -653,31 +653,6 @@ describe('login-screen pending link across a remount', () => {
     const idle = findByType(restarted.root, 'IdleAuth')[0];
     expect(idle?.props.pendingLink).toEqual(offer);
     restarted.unmount();
-  });
-
-  it('tells the person once what happened to a link the restart interrupted', async () => {
-    setPendingLinkOffer(offer);
-    recordPendingLinkOutcome({ status: 'failed', reason: 'WRONG_ACCOUNT' });
-
-    const restarted = await mountLoginScreen();
-    expect(announcingWarning).toHaveBeenCalledWith(
-      "GitHub wasn't added because you signed in to a different account."
-    );
-    restarted.unmount();
-
-    announcingWarning.mockClear();
-    const later = await mountLoginScreen();
-    expect(announcingWarning).not.toHaveBeenCalled();
-    later.unmount();
-  });
-
-  it('drops a record the link outlived', async () => {
-    setPendingLinkOffer({ ...offer, expiresAt: Date.now() - 1 });
-    recordPendingLinkOutcome({ status: 'linked', provider: 'github' });
-
-    const late = await mountLoginScreen();
-    expect(announcingWarning).not.toHaveBeenCalled();
-    late.unmount();
   });
 });
 

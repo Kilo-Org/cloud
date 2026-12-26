@@ -34,6 +34,7 @@ function onFirstRoutingTableRead(base: D1Database, afterRead: () => Promise<void
     await afterRead();
   };
   const underlying = new WeakMap<D1PreparedStatement, D1PreparedStatement>();
+  const sqlTexts = new WeakMap<D1PreparedStatement, string>();
   const wrapStatement = (statement: D1PreparedStatement, sqlText: string): D1PreparedStatement => {
     const wrapped = new Proxy(statement, {
       get(target, property, receiver) {
@@ -58,14 +59,22 @@ function onFirstRoutingTableRead(base: D1Database, afterRead: () => Promise<void
       },
     });
     underlying.set(wrapped, statement);
+    sqlTexts.set(wrapped, sqlText);
     return wrapped;
   };
   return {
     prepare(sqlText: string) {
       return wrapStatement(base.prepare(sqlText), sqlText);
     },
-    batch(statements: D1PreparedStatement[]) {
-      return base.batch(statements.map(statement => underlying.get(statement) ?? statement));
+    async batch(statements: D1PreparedStatement[]) {
+      const results = await base.batch(
+        statements.map(statement => underlying.get(statement) ?? statement)
+      );
+      for (const statement of statements) {
+        const sqlText = sqlTexts.get(statement);
+        if (sqlText !== undefined) await maybeRun(sqlText);
+      }
+      return results;
     },
     exec(sqlText: string) {
       return base.exec(sqlText);

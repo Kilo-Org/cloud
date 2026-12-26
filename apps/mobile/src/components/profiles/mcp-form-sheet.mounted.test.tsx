@@ -4,17 +4,21 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { McpFormSheet, type McpSaveFailure } from '@/components/profiles/mcp-form-sheet';
 import {
-  booleanHandler,
   chooseType,
   fieldError,
   fieldText,
-  layoutField,
-  pressCancel,
-  pressDone,
 } from '@/components/profiles/mcp-form-sheet.test-helpers';
 import { type McpServerSource } from '@/components/profiles/profile-mcp-model';
 import { i18n } from '@/i18n';
-import { changeText, findAll, findOne } from '@/test/mounted-tree.test-helpers';
+import {
+  booleanHandler,
+  changeText,
+  findAll,
+  findOne,
+  layoutField,
+  pressSheetCancel as pressCancel,
+  pressSheetDone as pressDone,
+} from '@/test/mounted-tree.test-helpers';
 import { act, TestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 import { MAX_PROFILE_MCP_SERVERS } from '@/lib/agent-profile-forms';
@@ -76,6 +80,7 @@ function mountSheet(
   options: {
     existingNames?: readonly string[];
     saveFailure?: McpSaveFailure | null;
+    onFieldEdited?: () => void;
   } = {}
 ) {
   return renderWithProviders(
@@ -84,6 +89,7 @@ function mountSheet(
       existingNames: options.existingNames ?? [],
       isSaving: false,
       saveFailure: options.saveFailure ?? null,
+      onFieldEdited: options.onFieldEdited ?? (() => undefined),
       onClose: () => {
         h.onClose();
       },
@@ -193,12 +199,18 @@ describe('McpFormSheet refused save', () => {
     unmount();
   });
 
-  it('clears a server-reported name conflict once the name changes', async () => {
-    const { renderer, unmount } = await mountSheet({ saveFailure: { kind: 'name-conflict' } });
+  it('asks the screen to drop a server-reported name conflict once the name changes', async () => {
+    const onFieldEdited = vi.fn<() => void>();
+    const { renderer, unmount } = await mountSheet({
+      saveFailure: { kind: 'name-conflict' },
+      onFieldEdited,
+    });
+
+    expect(fieldError(renderer.root, 'Server name')).toBe(i18n.t('profiles.mcp.nameConflict'));
 
     changeText(renderer.root, 'Server name', 'another-name');
 
-    expect(fieldError(renderer.root, 'Server name')).toBeUndefined();
+    expect(onFieldEdited).toHaveBeenCalledTimes(1);
 
     unmount();
   });
@@ -268,6 +280,7 @@ describe('McpFormSheet refetched server', () => {
         server: refetched,
         existingNames: [],
         isSaving: false,
+        onFieldEdited: () => undefined,
         onClose: () => {
           h.onClose();
         },

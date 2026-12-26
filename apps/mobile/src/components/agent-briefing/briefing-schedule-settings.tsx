@@ -1,4 +1,5 @@
 import { DateTimePicker } from '@expo/ui/community/datetime-picker';
+import { type BriefingTimeRefusal } from '@kilocode/app-shared/agent-briefing';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -17,7 +18,6 @@ import {
   briefingPickerDate,
   briefingPickerTime,
   briefingScheduleProblems,
-  type BriefingTimeRefusal,
 } from '@/lib/agent-briefing-schedule';
 import { useOfflineBannerState } from '@/lib/hooks/use-offline-banner-state';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';

@@ -33,6 +33,15 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
     mutedForeground: '#777777',
   }),
 }));
+vi.mock('@/components/ui/icons', () => ({
+  Check: 'Check',
+  ChevronDown: 'ChevronDown',
+  File: 'File',
+  GitCommit: 'GitCommit',
+  X: 'X',
+}));
+vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
+vi.mock('@/components/centered-state', () => ({ CenteredState: 'CenteredState' }));
 
 const LRI = '\u2066';
 const RLI = '\u2067';

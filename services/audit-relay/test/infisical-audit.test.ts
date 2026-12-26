@@ -10,6 +10,7 @@ import { gzipText, putImmutable } from '../src/relay/archive';
 import {
   INFISICAL_AUDIT_ATTRIBUTE_FIELDS,
   INFISICAL_AUDIT_LOG_FIELDS,
+  INFISICAL_AUDIT_MAX_WINDOW_BYTES,
   INFISICAL_AUDIT_TOKEN_SECRET,
   createFetchBudget,
   fetchInfisicalAuditWindow,
@@ -607,6 +608,75 @@ describe('runInfisicalAuditExport', () => {
     expect(cursor.hourlyGaps).toEqual([]);
     expect(cursor.hourlySliceGaps).toEqual([]);
   });
+
+  it('does not split a range after the cumulative window byte budget is exhausted', async () => {
+    const START = Date.parse('2026-12-08T13:00:00.000Z');
+    const mid = START + 120_000;
+    const control = String.fromCharCode(0);
+    // Max-length fields make each sanitized line large enough to exhaust the window budget
+    // with a few thousand events while staying far below the per-range event cap.
+    const bloated = {
+      projectName: control.repeat(256),
+      event: {
+        type: control.repeat(128),
+        class: 'data-access',
+        metadata: {
+          environment: control.repeat(64),
+          secretPath: control.repeat(512),
+          secretKey: control.repeat(256),
+          secretVersion: 3,
+        },
+      },
+      actor: { type: control.repeat(64), metadata: { userId: 'user-1' } },
+    };
+    const template = sanitizeInfisicalAuditLog(
+      rawLog(LOG_A, new Date(START + 30_000).toISOString(), bloated)
+    );
+    if (!template.ok) throw new Error('expected a sanitized log');
+    const lineBytes = new TextEncoder().encode(JSON.stringify(template.log)).byteLength + 1;
+    const leftCount = Math.floor((INFISICAL_AUDIT_MAX_WINDOW_BYTES - 1) / lineBytes);
+    const fixture = [
+      ...Array.from({ length: leftCount }, (_, index) =>
+        rawLog(
+          `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+          new Date(START + 30_000).toISOString(),
+          bloated
+        )
+      ),
+      rawLog('00000000-0000-4000-8000-00000000ffff', new Date(mid + 60_000).toISOString(), bloated),
+    ];
+    const requests: { start: number; end: number }[] = [];
+    const http = async (input: RequestInfo | URL): Promise<Response> => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const start = Date.parse(url.searchParams.get('startDate') ?? '');
+      const end = Date.parse(url.searchParams.get('endDate') ?? '');
+      const offset = Number(url.searchParams.get('offset') ?? '0');
+      const limit = Number(url.searchParams.get('limit') ?? '1000');
+      requests.push({ start, end });
+      const inRange = fixture.filter(log => {
+        const at = Date.parse(log.createdAt);
+        return at >= start && at < end;
+      });
+      return Response.json({ auditLogs: inRange.slice(offset, offset + limit) });
+    };
+
+    await expect(
+      fetchInfisicalAuditWindow(
+        'https://infisical.test',
+        'token',
+        new Date(START),
+        new Date(START + 240_000),
+        http,
+        createFetchBudget(100)
+      )
+    ).rejects.toMatchObject({ name: 'InfisicalAuditFetchError', stage: 'size' });
+    const rightRangeRequests = requests.filter(request => request.start >= mid);
+    expect(rightRangeRequests).toHaveLength(1);
+    expect(rightRangeRequests[0]).toMatchObject({
+      start: mid,
+      end: START + 240_000,
+    });
+  }, 30_000);
 
   it('resumes a dense hour across runs within each 100-request budget', async () => {
     await resetCursor();

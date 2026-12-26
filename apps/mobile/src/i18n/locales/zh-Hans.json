@@ -262,14 +262,7 @@
     "continueInBrowser": "在浏览器中继续",
     "startAgain": "重新开始",
     "expired": "添加 {{provider}} 的请求已过期。",
-    "noMethods": "此账户没有其他登录方式，因此无法添加 {{provider}}。",
-    "linked": "{{provider}} 已添加到你的账户。",
-    "failedExpired": "请求已过期，未能添加 {{provider}}。",
-    "failedWrongAccount": "你登录了其他账户，未能添加 {{provider}}。",
-    "failedAccountAlreadyLinked": "{{provider}} 已关联到其他账户，未能添加。",
-    "failedProviderAlreadyLinked": "你的账户已有另一个 {{provider}} 登录方式，未能添加 {{provider}}。",
-    "failedLinking": "无法将 {{provider}} 添加到你的账户。",
-    "notAdded": "你已登录，但未能将 {{provider}} 添加到你的账户。"
+    "noMethods": "此账户没有其他登录方式，因此无法添加 {{provider}}。"
   },
   "profile": {
     "creditHistorySubtitle": "购买、收据和积分动态",

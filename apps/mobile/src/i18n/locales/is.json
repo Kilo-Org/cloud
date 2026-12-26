@@ -263,14 +263,7 @@
     "continueInBrowser": "Halda áfram í vafra",
     "startAgain": "Byrja aftur",
     "expired": "Þessi beiðni um að bæta {{provider}} við er útrunnin.",
-    "noMethods": "Þessi reikningur hefur enga aðra innskráningaraðferð, svo ekki er hægt að bæta {{provider}} við.",
-    "linked": "{{provider}} var bætt við reikninginn þinn.",
-    "failedExpired": "{{provider}} var ekki bætt við því beiðnin rann út.",
-    "failedWrongAccount": "{{provider}} var ekki bætt við því þú skráðir þig inn á annan reikning.",
-    "failedAccountAlreadyLinked": "{{provider}} var ekki bætt við því það er nú þegar tengt öðrum reikningi.",
-    "failedProviderAlreadyLinked": "{{provider}} var ekki bætt við því reikningurinn þinn er nú þegar með aðra {{provider}}-innskráningu.",
-    "failedLinking": "Ekki tókst að bæta {{provider}} við reikninginn þinn.",
-    "notAdded": "Innskráning tókst. {{provider}} var ekki bætt við reikninginn þinn."
+    "noMethods": "Þessi reikningur hefur enga aðra innskráningaraðferð, svo ekki er hægt að bæta {{provider}} við."
   },
   "profile": {
     "creditHistorySubtitle": "Kaup, kvittanir og hreyfingar inneignar",

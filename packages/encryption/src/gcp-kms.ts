@@ -986,16 +986,59 @@ export function classifyEnvelope(value: unknown): EnvelopeClassification {
   return 'unknown';
 }
 
+export type EncryptedEnvelopeSchemaOptions = {
+  minLength?: number;
+  maxEncryptedDataLength?: number;
+  maxEncryptedDekLength?: number;
+  encryptedDataDescription?: string;
+  encryptedDekDescription?: string;
+};
+
+function encryptedEnvelopeFieldSchema(
+  minLength: number | undefined,
+  maxLength: number | undefined,
+  description: string | undefined
+) {
+  let schema = z.string();
+  if (minLength !== undefined) schema = schema.min(minLength);
+  if (maxLength !== undefined) schema = schema.max(maxLength);
+  if (description !== undefined) schema = schema.describe(description);
+  return schema;
+}
+
+/**
+ * Builds the legacy RSA envelope schema with per-consumer bounds and descriptions.
+ * Callers that validate stored rows leave fields unbounded; request schemas cap them.
+ */
+export function createEncryptedEnvelopeSchema(options: EncryptedEnvelopeSchemaOptions = {}) {
+  const {
+    minLength,
+    maxEncryptedDataLength,
+    maxEncryptedDekLength,
+    encryptedDataDescription,
+    encryptedDekDescription,
+  } = options;
+  return z.object({
+    encryptedData: encryptedEnvelopeFieldSchema(
+      minLength,
+      maxEncryptedDataLength,
+      encryptedDataDescription
+    ),
+    encryptedDEK: encryptedEnvelopeFieldSchema(
+      minLength,
+      maxEncryptedDekLength,
+      encryptedDekDescription
+    ),
+    algorithm: z.literal('rsa-aes-256-gcm'),
+    version: z.literal(1),
+  });
+}
+
 /**
  * The raw legacy RSA envelope `encryptWithPublicKey` writes. Field emptiness is left to
  * `assertEncryptedEnvelope` at decryption, as the readers that parse stored rows always did.
  */
-export const encryptedEnvelopeSchema = z.object({
-  encryptedData: z.string(),
-  encryptedDEK: z.string(),
-  algorithm: z.literal('rsa-aes-256-gcm'),
-  version: z.literal(1),
-});
+export const encryptedEnvelopeSchema = createEncryptedEnvelopeSchema();
 
 /** Either stored format of a migrating column: a legacy RSA envelope or a GCP KMS envelope. */
 export const anyEncryptedEnvelopeSchema = z.union([encryptedEnvelopeSchema, gcpKmsEnvelopeSchema]);

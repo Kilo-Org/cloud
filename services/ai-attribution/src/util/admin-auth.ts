@@ -7,7 +7,7 @@ const NO_STORE = { 'cache-control': 'no-store' };
 
 export const adminAuthMiddleware = createMiddleware<HonoContext>(async (c, next) => {
   const receiverEnv = adminReceiverEnv(c.env);
-  const route = adminRouteFor(c.req.method, c.req.path);
+  const route = adminRouteFor(c);
 
   if (route !== null) {
     const refusal = await adminReceiver.admitSts(c.req.raw, receiverEnv, route, {

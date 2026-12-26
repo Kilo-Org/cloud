@@ -2086,6 +2086,7 @@ export default function CloudChatPage({
                               {chatTabActive && showScrollButton && (
                                 <button
                                   type="button"
+                                  aria-label="Scroll to bottom"
                                   onClick={scrollToBottom}
                                   className="border-border bg-background absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full border p-2 shadow-md"
                                 >

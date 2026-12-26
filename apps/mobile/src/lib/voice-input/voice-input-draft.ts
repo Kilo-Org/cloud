@@ -142,8 +142,6 @@ export type ApplyVoiceDraftAtSelectionOptions = {
   expectedDraft: string;
   /** Full merged draft the controller produced for this result. */
   mergedDraft: string;
-  /** True while an IME composition is active; inserts are skipped. */
-  isComposing: boolean;
   input: VoiceInputTextInput | null;
   maxLength?: number;
   onChangeText: (draft: string) => void;
@@ -156,10 +154,10 @@ export type ApplyVoiceDraftAtSelectionResult =
 /**
  * Selection-aware dictation path used by the agent composers: interim and
  * final speech splice into the caret captured at session start instead of
- * replacing the whole draft. If an IME composition is active, or the live
- * draft no longer matches the draft this helper last produced (the user
- * edited the speech range), the input is left untouched and `aborted` is
- * returned so the caller can stop recognition and keep the user's text.
+ * replacing the whole draft. If the live draft no longer matches the draft
+ * this helper last produced (the user edited the speech range), the input is
+ * left untouched and `aborted` is returned so the caller can stop recognition
+ * and keep the user's text.
  */
 export function applyVoiceDraftAtSelection({
   baseDraft,
@@ -167,14 +165,10 @@ export function applyVoiceDraftAtSelection({
   currentDraft,
   expectedDraft,
   mergedDraft,
-  isComposing,
   input,
   maxLength,
   onChangeText,
 }: ApplyVoiceDraftAtSelectionOptions): ApplyVoiceDraftAtSelectionResult {
-  if (isComposing) {
-    return { kind: 'aborted' };
-  }
   if (currentDraft !== expectedDraft) {
     return { kind: 'aborted' };
   }

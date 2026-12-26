@@ -4,6 +4,7 @@ import {
   type GlanceableAgentsSnapshot,
   selectGlanceableWaitingSession,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { deriveApprovalKey } from '@kilocode/app-shared/approval-key';
 import { buildHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
 import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
 
@@ -12,14 +13,10 @@ import { buildActiveSessionsTrayInput } from '@/lib/active-sessions-live';
 import { readAppUnlockPreference } from '@/lib/auth/app-unlock-preference';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
-import { readStoredValue } from '@/lib/auth/secure-store-value';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import { isUnauthorizedTrpcError } from '@/lib/auth/trpc-unauthorized';
 import { dismissNeedsInputNotification } from '@/lib/needs-input-notification';
-import { organizationIdFromStoredSelection } from '@/lib/organization-selection-value';
 import { ackSessionAttention } from '@/lib/session-attention';
-import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
-import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
 import { trpcClient } from '@/lib/trpc';
 
 import { whenGlanceableAckHydrationSettled } from './ack-hydration';
@@ -29,6 +26,7 @@ import { setHomeWidgetDetails } from './home-widget-data';
 import { resolveAnsweredRaises } from './attention-rows';
 import { newestSessionTitle } from './newest-session';
 import { getLastGlanceableSnapshot } from './persist';
+import { readSignedInScope } from './scope';
 import { getGlanceableSinks, writeGlanceableFrame } from './sink-registry';
 import { getSurfaceExtras, setSurfaceExtras } from './surface-extras';
 
@@ -40,14 +38,12 @@ import { getSurfaceExtras, setSurfaceExtras } from './surface-extras';
  * an in-place action: it needs the composer, so both platforms open the app on
  * the new-session screen instead.
  *
- * The scope (personal vs organization) comes from SecureStore, exactly as
- * `components/agents/mobile-session-manager.ts` picks org-scoped procedures
- * from the selected organization. `expo-secure-store` exists on both iOS and
- * Android, so neither platform lacks the capability and no per-platform storage
- * branch is kept: every read goes through `readStoredValue`, the app's one
- * cross-platform entry point, the same one `lib/glanceable/scope` reads.
- * `trpcClient` reads the grant's token headlessly through the UTS grant
- * store, so a task with no Activity can authenticate.
+ * The scope (personal vs organization) comes from the shared glanceable
+ * resolver `readSignedInScope()`, exactly as the widget sink and the session
+ * cards resolve it: the approving surface and the sink cannot disagree about
+ * which account is current, and a locked or unconfirmed keychain is never read
+ * as the personal scope. `trpcClient` reads the grant's token headlessly
+ * through the UTS grant store, so a task with no Activity can authenticate.
  */
 
 /**
@@ -165,32 +161,6 @@ function permissionIdOf(permission: unknown): string | null {
 }
 
 /**
- * One read whose failure must stay observable: reported at warning level and
- * rethrown, so the widget action settles on `failed` rather than acting on a
- * value it could not read — the same report-and-rethrow shape
- * `writeStoredValue` has for the write side.
- */
-async function readStoredValueReported(key: string): Promise<string | null> {
-  try {
-    return await readStoredValue(key);
-  } catch (error) {
-    reportSecureStoreFailure('read', error);
-    throw error;
-  }
-}
-
-async function readStoredScope(): Promise<WidgetScope> {
-  const [storedOrganization, userId] = await Promise.all([
-    readStoredValueReported(ORGANIZATION_STORAGE_KEY),
-    readStoredValueReported(ACTIVE_USER_ID_KEY),
-  ]);
-  return {
-    organizationId: organizationIdFromStoredSelection(storedOrganization),
-    userId: userId ?? null,
-  };
-}
-
-/**
  * The first pending permission on `sessionId` whose hashed ids equal the key
  * the widget displayed, or null when none matches. Every valid id's digest is
  * computed in parallel, then matched in the original permission order so the
@@ -206,7 +176,9 @@ async function findVisiblePermissionId(
     .filter((permissionId): permissionId is string => permissionId !== null);
   const approvalKeys = await Promise.all(
     permissionIds.map(permissionId =>
-      digestStringAsync(CryptoDigestAlgorithm.SHA256, JSON.stringify([sessionId, permissionId]))
+      deriveApprovalKey(sessionId, permissionId, payload =>
+        digestStringAsync(CryptoDigestAlgorithm.SHA256, payload)
+      )
     )
   );
   return permissionIds.find((_, index) => approvalKeys[index] === expectedApprovalKey) ?? null;
@@ -503,11 +475,25 @@ export async function runWidgetApprove(
     if (isApproveFenceActive(fence)) {
       return { kind: 'stale' };
     }
-    // The scope read is a storage call, so it belongs inside the container: a
-    // rejection must settle the widget on its failure line instead of leaving
-    // the progress line up with nothing driving it.
-    const scope = await readStoredScope();
-    if (isApproveFenceActive(fence) || !hasUserId(scope)) {
+    // The scope read goes through the shared resolver, so it belongs inside
+    // the container: an unreadable or unconfirmed keychain must settle the
+    // widget on its failure line rather than act on a guessed scope, and a
+    // fence that trips during the read still owns the surface.
+    const signedInScope = await readSignedInScope();
+    if (isApproveFenceActive(fence)) {
+      return { kind: 'stale' };
+    }
+    if (signedInScope.status === 'unavailable') {
+      return { kind: 'failed' };
+    }
+    if (signedInScope.status !== 'known') {
+      return { kind: 'stale' };
+    }
+    const scope: WidgetScope = {
+      organizationId: signedInScope.organizationId,
+      userId: signedInScope.userId,
+    };
+    if (!hasUserId(scope)) {
       return { kind: 'stale' };
     }
     const outcome = await approveVisiblePermission(

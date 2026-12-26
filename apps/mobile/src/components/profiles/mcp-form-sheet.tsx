@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -60,6 +60,8 @@ type McpFormSheetProps = Readonly<{
   onSave: (payload: McpServerPayload) => Promise<void>;
   /** The last save refusal, each arm rendered where it belongs in the sheet. */
   saveFailure?: McpSaveFailure | null;
+  /** A field changed, so the refusal it corrects no longer applies. */
+  onFieldEdited: () => void;
 }>;
 
 /**
@@ -79,6 +81,7 @@ export function McpFormSheet({
   onClose,
   onSave,
   saveFailure = null,
+  onFieldEdited,
 }: Readonly<McpFormSheetProps>) {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
@@ -97,15 +100,9 @@ export function McpFormSheet({
   const [type, setType] = useFormDraftState<McpFormType>(scope, 'type', initial.type);
   const [enabled, setEnabled] = useFormDraftState(scope, 'enabled', initial.enabled);
   const [error, setError] = useState<McpFormError | null>(null);
-  // The screen raises the server-reported conflict after a refused save; it stays
-  // up until the name changes, so it never outlives the input it describes.
+  // The screen raises the server-reported conflict after a refused save and
+  // owns it: the field shows it until the screen retires the note on edit.
   const nameConflictFromServer = saveFailure?.kind === 'name-conflict';
-  const [serverConflict, setServerConflict] = useState(nameConflictFromServer);
-  useEffect(() => {
-    if (nameConflictFromServer) {
-      setServerConflict(true);
-    }
-  }, [nameConflictFromServer]);
   const { scrollRef, fieldLayout, scrollToField } = useFormFieldScroll<
     'name' | 'command' | 'url' | 'config' | 'timeout'
   >();
@@ -159,7 +156,7 @@ export function McpFormSheet({
   };
 
   const nameError =
-    error === 'name-conflict' || (error === null && serverConflict)
+    error === 'name-conflict' || (error === null && nameConflictFromServer)
       ? t(ERROR_KEYS['name-conflict'])
       : errorKeyFor(t, error, ['name-required', 'name-invalid']);
 
@@ -223,7 +220,7 @@ export function McpFormSheet({
           onChangeText={value => {
             nameRef.current = value;
             setError(null);
-            setServerConflict(false);
+            onFieldEdited();
           }}
         />
 

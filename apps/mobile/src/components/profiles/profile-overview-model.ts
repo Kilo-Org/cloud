@@ -7,6 +7,8 @@
  * classification, and the three section rows the Overview lists.
  */
 
+import { readTrpcErrorField } from '@/lib/trpc-error';
+
 /**
  * Copy for the default row's subtitle. An org-owned profile explains the
  * organization rule; a personal profile explains the personal rule.
@@ -25,7 +27,7 @@ export type DeleteErrorKind = 'blocked' | 'failed';
  * (`agent-profiles-router.ts`); anything else is a plain failure.
  */
 export function deleteErrorMessage(error: unknown): DeleteErrorKind {
-  const code = (error as { data?: { code?: unknown } } | null | undefined)?.data?.code;
+  const code = readTrpcErrorField(error, 'code');
   return code === 'PRECONDITION_FAILED' ? 'blocked' : 'failed';
 }
 

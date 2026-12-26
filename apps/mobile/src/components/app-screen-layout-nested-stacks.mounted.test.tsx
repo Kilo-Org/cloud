@@ -3,7 +3,9 @@ import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, expect, it, vi } from 'vitest';
 
 import AuthLayout from '@/app/(auth)/_layout';
-import ChatLayout from '@/app/(app)/(tabs)/(4_chat)/_layout';
+import ChatLayout, {
+  unstable_settings as chatUnstableSettings,
+} from '@/app/(app)/(tabs)/(4_chat)/_layout';
 import HomeLayout from '@/app/(app)/(tabs)/(0_home)/_layout';
 import AgentsLayout from '@/app/(app)/(tabs)/(2_agents)/_layout';
 import CodeReviewerEditLayout from '@/app/(app)/code-reviewer/[scope]/[platform]/(edit)/_layout';
@@ -150,6 +152,12 @@ function mount(layout: LayoutComponent) {
 
 beforeEach(() => {
   scenes.made.length = 0;
+});
+
+it('anchors the chat stack at its index route', () => {
+  expect(chatUnstableSettings.anchor).toBe('index');
+  expect(chatUnstableSettings).not.toHaveProperty('initialRouteName');
+  expect(chatUnstableSettings.screenErrorBoundary).toBeNull();
 });
 
 it.each(layouts)('hides a covered %s scene from screen readers', (_name, Layout) => {

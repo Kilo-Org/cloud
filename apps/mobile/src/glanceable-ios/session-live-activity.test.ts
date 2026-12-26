@@ -763,4 +763,18 @@ describe('session card layout: surfaces', () => {
     expect(buttons.map(button => button.props.target)).toEqual(['approve']);
     expect(collect(banner).some(item => item.kind === 'Link')).toBe(true);
   });
+
+  it('routes every Approve button through the baked approve target', () => {
+    const approveTarget = 'approve-from-copy';
+    const layout = renderWithCopy({ approveTarget })({
+      ...BASE,
+      statusKind: 'needsInput',
+      awaitingPermission: true,
+      approvalKey: 'a'.repeat(64),
+    });
+    for (const surface of [layout.banner, layout.bannerSmall, layout.expandedBottom]) {
+      const buttons = collect(surface).filter(item => item.kind === 'Button');
+      expect(buttons.map(button => button.props.target)).toEqual([approveTarget]);
+    }
+  });
 });

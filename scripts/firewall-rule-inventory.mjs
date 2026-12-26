@@ -141,6 +141,17 @@ export function renderTypedManifest(manifest, source = MANIFEST_JSON_PATH) {
     const lines = rules.map(rule => `  '${rule.id}',`).join('\n');
     return `export const ${constName} = [\n${lines}\n] as const;`;
   };
+  const renderWindows = (constName, typeName, projectName) => {
+    const rules = manifest.projects[projectName]?.rules ?? [];
+    const lines = rules.map(rule => `  '${rule.id}': ${rule.window},`).join('\n');
+    const header = `export const ${constName}: Record<${typeName}, number> = {`;
+    // Match the 100-column formatter: wrap the generic when the header would overflow.
+    const declaration =
+      header.length > 100
+        ? `export const ${constName}: Record<\n  ${typeName},\n  number\n> = {`
+        : header;
+    return `${declaration}\n${lines}\n};`;
+  };
   return `/**
  * Typed Vercel Firewall SDK rate-limit rule IDs per Vercel project.
  *
@@ -152,9 +163,13 @@ ${renderIds('WEB_FIREWALL_RATE_LIMIT_IDS', 'kilocode-app')}
 
 export type WebFirewallRateLimitId = (typeof WEB_FIREWALL_RATE_LIMIT_IDS)[number];
 
+${renderWindows('WEB_FIREWALL_RATE_LIMIT_WINDOWS_SECONDS', 'WebFirewallRateLimitId', 'kilocode-app')}
+
 ${renderIds('AI_GATEWAY_FIREWALL_RATE_LIMIT_IDS', 'kilocode-ai-gateway')}
 
 export type AiGatewayFirewallRateLimitId = (typeof AI_GATEWAY_FIREWALL_RATE_LIMIT_IDS)[number];
+
+${renderWindows('AI_GATEWAY_FIREWALL_RATE_LIMIT_WINDOWS_SECONDS', 'AiGatewayFirewallRateLimitId', 'kilocode-ai-gateway')}
 `;
 }
 

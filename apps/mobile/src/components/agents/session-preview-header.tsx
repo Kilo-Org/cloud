@@ -1,7 +1,4 @@
-import {
-  glanceableStatusKind,
-  type GlanceableStatusKind,
-} from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { glanceableStatusKind } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -15,6 +12,7 @@ import {
 } from '@/lib/session-attention';
 
 import { formatSessionTotalCost } from './session-list-helpers';
+import { isTerminalSessionStatus } from './session-preview-polling';
 import { type SessionPreviewTarget } from './session-preview-state';
 
 /**
@@ -64,27 +62,38 @@ export function SessionPreviewHeaderMeta({
   // The same raise identity the row uses: its own status time when it has one,
   // so an ack naming that exact raise is honoured here too.
   const previewRaiseId = liveRow ? raiseId : (target.statusUpdatedAt ?? target.status ?? null);
-  const needsInput =
-    previewStatus === undefined
-      ? target.needsInput
-      : shouldShowNeedsInput({
+  /* Derive the state kind and liveness once from the authoritative raw status.
+     A finished status (terminal or null) means the session is no longer live
+     and shows no state label at all, so it never falls back to the status kind
+     or live flag the preview was opened with. A non-live preview keeps its
+     live flag, so a stored row never draws Working or Idle. A target that
+     carries no raw status keeps its open-time fields. */
+  const { needsInput, statusKind, live } = (() => {
+    if (previewStatus === undefined) {
+      return { needsInput: target.needsInput, statusKind: target.statusKind, live: target.live };
+    }
+    if (previewStatus === null || isTerminalSessionStatus(previewStatus)) {
+      return { needsInput: false, statusKind: null, live: false };
+    }
+    return {
+      needsInput: shouldShowNeedsInput({
+        status: previewStatus,
+        hydration,
+        isAcked: isAttentionAcked(target.sessionId, {
+          raiseId: previewRaiseId,
           status: previewStatus,
-          hydration,
-          isAcked: isAttentionAcked(target.sessionId, {
-            raiseId: previewRaiseId,
-            status: previewStatus,
-          }),
-        });
-  const liveStatus = liveRow?.status ?? null;
-  const rowStatusKind: GlanceableStatusKind | null =
-    liveStatus === null ? null : glanceableStatusKind(liveStatus);
-  const statusKind = rowStatusKind ?? target.statusKind;
+        }),
+      }),
+      statusKind: glanceableStatusKind(previewStatus),
+      live: liveRow !== undefined || target.live,
+    };
+  })();
 
   // A finished session has no live state, so its card shows the cost alone,
   // exactly like the row it was opened from. Uses the same precedence as the
   // visible eyebrow and spoken label: needs input > scheduled > live.
   let stateLabel: string | null = null;
-  const status = selectSessionRowStatusKind({ needsInput, statusKind, live: target.live });
+  const status = selectSessionRowStatusKind({ needsInput, statusKind, live });
   if (status === 'needsInput') {
     stateLabel = t('agents.sessionRow.needsInput');
   } else if (status === 'scheduled') {

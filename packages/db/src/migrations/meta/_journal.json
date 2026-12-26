@@ -4061,6 +4061,13 @@
       "when": 1798235000000,
       "tag": "0579_credit_transactions_org_visible_ledger_index",
       "breakpoints": true
+    },
+    {
+      "idx": 580,
+      "version": "7",
+      "when": 1798236000000,
+      "tag": "0580_security_findings_auto_dismiss_candidates_indexes",
+      "breakpoints": true
     }
   ]
 }

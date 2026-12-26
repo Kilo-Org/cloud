@@ -265,14 +265,7 @@
     "continueInBrowser": "Tęsti naršyklėje",
     "startAgain": "Pradėti iš naujo",
     "expired": "Ši užklausa pridėti {{provider}} nebegalioja.",
-    "noMethods": "Ši paskyra neturi kito prisijungimo būdo, todėl {{provider}} pridėti negalima.",
-    "linked": "{{provider}} pridėtas prie tavo paskyros.",
-    "failedExpired": "{{provider}} nepridėtas, nes užklausa nebegalioja.",
-    "failedWrongAccount": "{{provider}} nepridėtas, nes prisijungei prie kitos paskyros.",
-    "failedAccountAlreadyLinked": "{{provider}} nepridėtas, nes jau susietas su kita paskyra.",
-    "failedProviderAlreadyLinked": "{{provider}} nepridėtas, nes tavo paskyra jau turi kitą {{provider}} prisijungimą.",
-    "failedLinking": "Nepavyko pridėti {{provider}} prie tavo paskyros.",
-    "notAdded": "Esi prisijungęs. {{provider}} nepridėtas prie tavo paskyros."
+    "noMethods": "Ši paskyra neturi kito prisijungimo būdo, todėl {{provider}} pridėti negalima."
   },
   "profile": {
     "creditHistorySubtitle": "Pirkimai, kvitai ir kreditų veikla",

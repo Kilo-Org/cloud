@@ -3,6 +3,10 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
+import {
+  WEB_FIREWALL_RATE_LIMIT_WINDOWS_SECONDS,
+  type WebFirewallRateLimitId,
+} from '@kilocode/web-shared/lib/firewall-rate-limit-manifest';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
@@ -33,16 +37,8 @@ import { verifyPagesMemberSearchProof } from '@/lib/pages-auth/pages-member-sear
  * the deployment's shared budget. One person looping searches is cut off alone
  * instead of locking every owner on the deployment out of search and grants.
  */
-const SEARCHER_RATE_LIMIT_ID = 'pages-member-search-searcher';
-const DEPLOYMENT_RATE_LIMIT_ID = 'pages-member-search-deployment';
-
-/**
- * The window both firewall rules count over; keep it equal to theirs. The
- * firewall answers only "limited", with no reset time, so a 429's
- * `Retry-After` is this whole window: never too early, at most one window
- * late. Pages reads it as whole seconds, at most an hour.
- */
-const RATE_LIMIT_WINDOW_SECONDS = 60;
+const SEARCHER_RATE_LIMIT_ID = 'pages-member-search-searcher' satisfies WebFirewallRateLimitId;
+const DEPLOYMENT_RATE_LIMIT_ID = 'pages-member-search-deployment' satisfies WebFirewallRateLimitId;
 
 const UserIdSchema = z.string().min(1).max(500);
 
@@ -135,7 +131,7 @@ export const POST = withRestTiming(
         unavailableOnThrow: true,
         unavailableOnBlocked: true,
       }),
-      { retryAfterSeconds: RATE_LIMIT_WINDOW_SECONDS }
+      { retryAfterSeconds: WEB_FIREWALL_RATE_LIMIT_WINDOWS_SECONDS[SEARCHER_RATE_LIMIT_ID] }
     );
     if (searcherRefusal) return searcherRefusal;
 
@@ -147,7 +143,9 @@ export const POST = withRestTiming(
         unavailableOnThrow: true,
         unavailableOnBlocked: true,
       }),
-      { retryAfterSeconds: RATE_LIMIT_WINDOW_SECONDS }
+      {
+        retryAfterSeconds: WEB_FIREWALL_RATE_LIMIT_WINDOWS_SECONDS[DEPLOYMENT_RATE_LIMIT_ID],
+      }
     );
     if (deploymentRefusal) return deploymentRefusal;
 

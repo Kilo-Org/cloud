@@ -13,16 +13,6 @@ import {
 import { truncateFilenameUtf8 } from '../utf8-utils';
 import { i18n } from '@/i18n';
 
-const IMAGE_EXTENSIONS = new Set<AgentAttachmentExtension>([
-  'png',
-  'jpg',
-  'jpeg',
-  'webp',
-  'gif',
-  'heic',
-  'heif',
-]);
-
 /**
  * Normalize a candidate's filename extension.
  *
@@ -60,6 +50,15 @@ export function mimeForExtension(extension: string): AgentAttachmentMime {
   const mimeByExtension: Readonly<Record<string, AgentAttachmentMime | undefined>> =
     AGENT_ATTACHMENT_MIME_BY_EXTENSION;
   return mimeByExtension[extension] ?? AGENT_ATTACHMENT_FALLBACK_MIME;
+}
+
+/**
+ * Derive an attachment's kind from the canonical extension → MIME table.
+ * Selection-time validation and restored file parts share this helper so
+ * neither can drift from {@link AGENT_ATTACHMENT_MIME_BY_EXTENSION}.
+ */
+export function attachmentKindForExtension(extension: string): 'image' | 'document' {
+  return mimeForExtension(extension).startsWith('image/') ? 'image' : 'document';
 }
 
 /**
@@ -150,7 +149,7 @@ export function classifyAttachment(candidate: AttachmentCandidate): ClassifiedAt
   }
   return {
     ok: true,
-    kind: IMAGE_EXTENSIONS.has(extension) ? 'image' : 'document',
+    kind: attachmentKindForExtension(extension),
     extension,
     size: candidate.size,
   };

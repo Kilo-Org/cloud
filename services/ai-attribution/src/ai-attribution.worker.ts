@@ -5,6 +5,7 @@ import {
   AttributionTrackerDO,
   attributionTrackerKey,
   getAttributionTrackerDO,
+  type AttributionTarget,
 } from './dos/AttributionTracker.do';
 import { logger } from './util/logger';
 import { resError, resSuccess } from '@kilocode/worker-utils';
@@ -232,108 +233,113 @@ adminGet(app, '/admin/health', c => {
   );
 });
 
-adminGet(app, '/admin/attributions', async c => {
-  const env = c.env;
-
-  let params: AdminAttributionsQueryParams;
+function parseAdminQuery<T>(
+  c: Context<HonoContext>,
+  schema: { parse: (value: unknown) => T },
+  buildInput: (query: Record<string, string>) => unknown,
+  errorPrefix: 'Invalid query parameters:\n' | 'Invalid parameters:\n'
+): { ok: true; params: T } | { ok: false; response: Response } {
   try {
-    const query = c.req.query();
-    params = AdminAttributionsQueryParams.parse({
-      organization_id: query.organization_id,
-      project_id: query.project_id,
-      file_path: query.file_path,
-      branch: query.branch || undefined,
-    });
+    return { ok: true, params: schema.parse(buildInput(c.req.query())) };
   } catch (error) {
     const errMsg = error instanceof Error ? error.message : String(error);
-    return c.json(resError('Invalid query parameters:\n' + errMsg), 400);
+    return { ok: false, response: c.json(resError(errorPrefix + errMsg), 400) };
   }
+}
 
-  const target = {
+function adminAttributionTarget(params: AttributionTarget): AttributionTarget {
+  return {
     organization_id: params.organization_id,
     project_id: params.project_id,
     file_path: params.file_path,
   };
-  const stub = getAttributionTrackerDO(env, target);
+}
+
+async function runAdminTracker(
+  c: Context<HonoContext>,
+  params: AttributionTarget,
+  failureMessage: string,
+  action: (
+    stub: ReturnType<typeof getAttributionTrackerDO>,
+    target: AttributionTarget
+  ) => Promise<Response>
+): Promise<Response> {
+  const target = adminAttributionTarget(params);
+  const stub = getAttributionTrackerDO(c.env, target);
 
   try {
-    const linesAddedByHash = await stub.getLinesAddedByHash(target, params.branch);
-    return c.json(resSuccess({ lines_added: linesAddedByHash }));
+    return await action(stub, target);
   } catch (error) {
     console.error(error);
-    logger.error('Failed to get attributions', {
+    logger.error(failureMessage, {
       error: error instanceof Error ? error.message : String(error),
       ...params,
     });
-    return c.json(resError('Failed to get attributions'), 500);
+    return c.json(resError(failureMessage), 500);
   }
+}
+
+adminGet(app, '/admin/attributions', async c => {
+  const parsed = parseAdminQuery(
+    c,
+    AdminAttributionsQueryParams,
+    query => ({
+      organization_id: query.organization_id,
+      project_id: query.project_id,
+      file_path: query.file_path,
+      branch: query.branch || undefined,
+    }),
+    'Invalid query parameters:\n'
+  );
+  if (!parsed.ok) return parsed.response;
+  const { params } = parsed;
+
+  return runAdminTracker(c, params, 'Failed to get attributions', async (stub, target) => {
+    const linesAddedByHash = await stub.getLinesAddedByHash(target, params.branch);
+    return c.json(resSuccess({ lines_added: linesAddedByHash }));
+  });
 });
 
 adminGet(app, '/admin/attribution-events', async c => {
-  const env = c.env;
-
-  let params: AdminAttributionsQueryParams;
-  try {
-    const query = c.req.query();
-    params = AdminAttributionsQueryParams.parse({
+  const parsed = parseAdminQuery(
+    c,
+    AdminAttributionsQueryParams,
+    query => ({
       organization_id: query.organization_id,
       project_id: query.project_id,
       file_path: query.file_path,
       branch: query.branch || undefined,
-    });
-  } catch (error) {
-    const errMsg = error instanceof Error ? error.message : String(error);
-    return c.json(resError('Invalid query parameters:\n' + errMsg), 400);
-  }
+    }),
+    'Invalid query parameters:\n'
+  );
+  if (!parsed.ok) return parsed.response;
+  const { params } = parsed;
 
-  const target = {
-    organization_id: params.organization_id,
-    project_id: params.project_id,
-    file_path: params.file_path,
-  };
-  const stub = getAttributionTrackerDO(env, target);
-
-  try {
+  return runAdminTracker(c, params, 'Failed to get attribution events', async (stub, target) => {
     const events = await stub.getAttributionEvents(target, params.branch);
     const validatedEvents = events.map(e => AttributionEventResponse.parse(e));
     return c.json(resSuccess({ events: validatedEvents }));
-  } catch (error) {
-    console.error(error);
-    logger.error('Failed to get attribution events', {
-      error: error instanceof Error ? error.message : String(error),
-      ...params,
-    });
-    return c.json(resError('Failed to get attribution events'), 500);
-  }
+  });
 });
 
 adminGet(app, '/admin/debug-data', async c => {
-  const env = c.env;
-
-  let params: AdminDebugDataQueryParams;
-  try {
-    const query = c.req.query();
-    params = AdminDebugDataQueryParams.parse({
+  const parsed = parseAdminQuery(
+    c,
+    AdminDebugDataQueryParams,
+    query => ({
       organization_id: query.organization_id,
       project_id: query.project_id,
       file_path: query.file_path,
       branch: query.branch || undefined,
       limit: query.limit || undefined,
       cursor: query.cursor ? (JSON.parse(query.cursor) as unknown) : undefined,
-    });
-  } catch (error) {
-    const errMsg = error instanceof Error ? error.message : String(error);
-    return c.json(resError('Invalid query parameters:\n' + errMsg), 400);
-  }
+    }),
+    'Invalid query parameters:\n'
+  );
+  if (!parsed.ok) return parsed.response;
+  const { params } = parsed;
 
-  const target = {
-    organization_id: params.organization_id,
-    project_id: params.project_id,
-    file_path: params.file_path,
-  };
-  const stub = getAttributionTrackerDO(env, target);
-
-  try {
+  return runAdminTracker(c, params, 'Failed to get debug data', async (stub, target) => {
     const debugData = await stub.getDebugData(target, {
       branch: params.branch,
       limit: params.limit,
@@ -341,55 +347,31 @@ adminGet(app, '/admin/debug-data', async c => {
     });
     const doKey = attributionTrackerKey(target);
     return c.json(resSuccess({ doKey, ...debugData }));
-  } catch (error) {
-    console.error(error);
-    logger.error('Failed to get debug data', {
-      error: error instanceof Error ? error.message : String(error),
-      ...params,
-    });
-    return c.json(resError('Failed to get debug data'), 500);
-  }
+  });
 });
 
 adminDelete(app, '/admin/attribution/:id', async c => {
-  const env = c.env;
-
-  let params: AdminDeleteAttributionParams;
-  try {
-    const query = c.req.query();
-    const id = c.req.param('id');
-    params = AdminDeleteAttributionParams.parse({
+  const parsed = parseAdminQuery(
+    c,
+    AdminDeleteAttributionParams,
+    query => ({
       organization_id: query.organization_id,
       project_id: query.project_id,
       file_path: query.file_path,
-      attribution_id: id,
-    });
-  } catch (error) {
-    const errMsg = error instanceof Error ? error.message : String(error);
-    return c.json(resError('Invalid parameters:\n' + errMsg), 400);
-  }
+      attribution_id: c.req.param('id'),
+    }),
+    'Invalid parameters:\n'
+  );
+  if (!parsed.ok) return parsed.response;
+  const { params } = parsed;
 
-  const target = {
-    organization_id: params.organization_id,
-    project_id: params.project_id,
-    file_path: params.file_path,
-  };
-  const stub = getAttributionTrackerDO(env, target);
-
-  try {
+  return runAdminTracker(c, params, 'Failed to delete attribution', async (stub, target) => {
     const deleted = await stub.deleteAttribution(target, params.attribution_id);
     if (!deleted) {
       return c.json(resError('Attribution not found'), 404);
     }
     return c.json(resSuccess({ deleted: true, attribution_id: params.attribution_id }));
-  } catch (error) {
-    console.error(error);
-    logger.error('Failed to delete attribution', {
-      error: error instanceof Error ? error.message : String(error),
-      ...params,
-    });
-    return c.json(resError('Failed to delete attribution'), 500);
-  }
+  });
 });
 
 app.notFound(c => {

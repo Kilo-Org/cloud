@@ -261,6 +261,11 @@ export function ProfileAgentsScreen({
           organizationId={organizationId}
           isSaving={createAgent.isPending || updateAgent.isPending}
           saveFailure={form.notes}
+          onFieldEdited={() => {
+            if (form.notes?.kind === 'slug-conflict') {
+              form.setNotes(null);
+            }
+          }}
           onClose={handleClose}
           onSave={payload => saveAgent(form.editing, payload)}
         />

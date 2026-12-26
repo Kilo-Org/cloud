@@ -274,10 +274,6 @@ export function startFailureCopy(result: PaidBenchmarkStartResult): BenchmarkFai
       // a notice, not a failure: the dialog shows it above the running request and drops it
       // when that request settles.
       return result.alreadyInProgress === true ? ALREADY_IN_PROGRESS_COPY : null;
-    case 'already_in_progress':
-      // A worker that predates `alreadyInProgress` still answers with this status; the web
-      // must show the same live request rather than fail the parse or claim a busy service.
-      return ALREADY_IN_PROGRESS_COPY;
     case 'insufficient_balance': {
       const required =
         result.requiredMicrodollars === undefined

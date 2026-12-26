@@ -305,6 +305,44 @@ it('migration 0578 adds retry-safe concurrent effective-date indexes on security
   });
 });
 
+it('migration 0580 adds retry-safe concurrent auto-dismiss candidate indexes', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0580_security_findings_auto_dismiss_candidates_indexes.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  const predicate = (ownerColumn: string) =>
+    `"security_findings"."status" = 'open' AND "security_findings"."analysis_status" = 'completed' AND ("security_findings"."analysis"->'triage'->>'suggestedAction') = 'dismiss' AND "security_findings"."${ownerColumn}" IS NOT NULL`;
+
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    'DROP INDEX CONCURRENTLY IF EXISTS "idx_security_findings_org_auto_dismiss_candidates";',
+    `CREATE INDEX CONCURRENTLY "idx_security_findings_org_auto_dismiss_candidates" ON "security_findings" USING btree ("owned_by_organization_id","id") WHERE ${predicate('owned_by_organization_id')};`,
+    'DROP INDEX CONCURRENTLY IF EXISTS "idx_security_findings_user_auto_dismiss_candidates";',
+    `CREATE INDEX CONCURRENTLY "idx_security_findings_user_auto_dismiss_candidates" ON "security_findings" USING btree ("owned_by_user_id","id") WHERE ${predicate('owned_by_user_id')};`,
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const snapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0580_snapshot.json'), 'utf8')
+  ) as { tables: Record<string, { indexes: Record<string, unknown> }> };
+  const indexes = snapshot.tables['public.security_findings']?.indexes;
+  expect(indexes?.['idx_security_findings_org_auto_dismiss_candidates']).toMatchObject({
+    isUnique: false,
+    concurrently: true,
+    where: predicate('owned_by_organization_id'),
+  });
+  expect(indexes?.['idx_security_findings_user_auto_dismiss_candidates']).toMatchObject({
+    isUnique: false,
+    concurrently: true,
+    where: predicate('owned_by_user_id'),
+  });
+});
+
 type CreditTransactionIndexDefinition = {
   columns: string[];
   unique: boolean;

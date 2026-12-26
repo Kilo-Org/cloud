@@ -263,14 +263,7 @@
     "continueInBrowser": "Im Browser fortfahren",
     "startAgain": "Von vorn beginnen",
     "expired": "Diese Anfrage zum Hinzufügen von {{provider}} ist abgelaufen.",
-    "noMethods": "Dieses Konto hat keine andere Anmeldemethode, daher kann {{provider}} nicht hinzugefügt werden.",
-    "linked": "{{provider}} wurde deinem Konto hinzugefügt.",
-    "failedExpired": "{{provider}} wurde nicht hinzugefügt, weil die Anfrage abgelaufen ist.",
-    "failedWrongAccount": "{{provider}} wurde nicht hinzugefügt, weil du dich bei einem anderen Konto angemeldet hast.",
-    "failedAccountAlreadyLinked": "{{provider}} wurde nicht hinzugefügt, weil es bereits mit einem anderen Konto verknüpft ist.",
-    "failedProviderAlreadyLinked": "{{provider}} wurde nicht hinzugefügt, weil dein Konto bereits eine andere {{provider}}-Anmeldung hat.",
-    "failedLinking": "{{provider}} konnte deinem Konto nicht hinzugefügt werden.",
-    "notAdded": "Du bist angemeldet. {{provider}} wurde deinem Konto nicht hinzugefügt."
+    "noMethods": "Dieses Konto hat keine andere Anmeldemethode, daher kann {{provider}} nicht hinzugefügt werden."
   },
   "profile": {
     "creditHistorySubtitle": "Käufe, Belege und Credit-Aktivität",

@@ -764,9 +764,7 @@ export const BENCHMARK_ADMIN_REGISTRY_READMIT_PATH = '/admin/registry/readmit';
 export const BENCHMARK_ADMIN_REGISTRY_REMEASURE_PROMPT_TRANSPORT_PATH =
   '/admin/registry/remeasure-prompt-transport';
 export const BENCHMARK_ADMIN_PROFILES_REGISTER_PATH = '/admin/profiles/register';
-export const BENCHMARK_ADMIN_PROFILES_STATUS_PATH = '/admin/profiles/status';
 export const BENCHMARK_ADMIN_PROFILES_SUBSCRIPTIONS_PATH = '/admin/profiles/subscriptions';
-export const BENCHMARK_ADMIN_CUSTOM_ROUTING_TABLE_PATH = '/admin/custom-routing-table';
 export const BENCHMARK_ADMIN_DEBUG_CLI_PATH = '/admin/debug-cli';
 
 /** Parameterized run paths; Hono registers the pattern, the client expands it. */
@@ -871,30 +869,6 @@ export type SyncBenchmarkSubscriptionsRequest = z.infer<
   typeof SyncBenchmarkSubscriptionsRequestSchema
 >;
 
-/**
- * Owner-scoped Efficient model pool request. Two endpoints take exactly this
- * body — benchmark profile status and the custom routing table — and both names
- * below stay exported so each call site keeps its own contract name.
- */
-const OwnerScopedPoolRequestSchema = z
-  .object({
-    router: AutoRouterSchema.default(DEFAULT_AUTO_ROUTER),
-    ...z.object(OwnerIdentityShape).partial().shape,
-    entries: EfficientModelPoolSchema,
-  })
-  .superRefine((request, ctx) => {
-    if ((request.ownerType === undefined) !== (request.ownerId === undefined)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: [request.ownerType === undefined ? 'ownerType' : 'ownerId'],
-        message: 'ownerType and ownerId must be provided together',
-      });
-    }
-  });
-
-export const BenchmarkProfileStatusesRequestSchema = OwnerScopedPoolRequestSchema;
-export type BenchmarkProfileStatusesRequest = z.input<typeof BenchmarkProfileStatusesRequestSchema>;
-
 export const BenchmarkProfileStatusesResponseSchema = z.object({
   statuses: z.array(BenchmarkProfileEntryStatusSchema),
 });
@@ -909,9 +883,6 @@ export const BenchmarkProfileQuotaErrorSchema = z.object({
   retryAt: z.string(),
 });
 export type BenchmarkProfileQuotaError = z.infer<typeof BenchmarkProfileQuotaErrorSchema>;
-
-export const CustomRoutingTableRequestSchema = OwnerScopedPoolRequestSchema;
-export type CustomRoutingTableRequest = z.input<typeof CustomRoutingTableRequestSchema>;
 
 export const CustomRoutingTableResponseSchema = z.object({
   table: ConsumerCustomRoutingTableSchema.nullable(),

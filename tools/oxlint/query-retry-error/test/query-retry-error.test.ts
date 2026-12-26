@@ -83,7 +83,7 @@ test('reports partial canonical non-retryable code checks in retry predicates', 
       .sort((a, b) => a - b),
     expected
   );
-  assert.equal(expected.length, 10);
+  assert.equal(expected.length, 15);
   assert.equal(exitCode, 1);
 });
 

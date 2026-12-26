@@ -1,6 +1,10 @@
+import {
+  isRetryableQueryError,
+  isRetryableQueryError as isRetryableQueryErrorAlias,
+  NON_RETRYABLE_QUERY_ERROR_CODES,
+} from '@/lib/trpc/query-error';
+
 declare function useQuery(options: Record<string, unknown>): unknown;
-declare function isRetryableQueryError(error: unknown): boolean;
-declare const NON_RETRYABLE_QUERY_ERROR_CODES: Set<string>;
 declare const flag: boolean;
 
 type QueryError = { data?: { code?: string; httpStatus?: number } };
@@ -148,4 +152,34 @@ function isConflict(error: QueryError): boolean {
 
 useQuery({
   retry: (failureCount: number, error: QueryError) => failureCount < 3 && !isConflict(error),
+});
+
+useQuery({
+  retry: (failureCount: number, error: QueryError) =>
+    failureCount < 3 && isRetryableQueryErrorAlias(error),
+});
+
+const TRANSIENT_ERROR_CODES = new Set(['SERVICE_UNAVAILABLE', 'TIMEOUT']);
+
+useQuery({
+  retry: (failureCount: number, error: QueryError) => {
+    const code = error.data?.code;
+    if (code === 'UNAUTHORIZED') return false;
+    return failureCount < 3 && TRANSIENT_ERROR_CODES.has(code ?? '');
+  },
+});
+
+useQuery({
+  retry: (failureCount: number, error: QueryError) => {
+    const code = error.data?.code;
+    if (code === 'FORBIDDEN') return false;
+    return failureCount < 3 && (code === 'SERVICE_UNAVAILABLE' || code === 'TIMEOUT');
+  },
+});
+
+const retry = 'computed-key';
+
+useQuery({
+  [retry]: (failureCount: number, error: QueryError) =>
+    failureCount < 3 && error.data?.code === 'UNAUTHORIZED',
 });

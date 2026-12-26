@@ -1,3 +1,6 @@
+import { NON_RETRYABLE_QUERY_ERROR_CODES } from '@/lib/trpc/query-error';
+import { isRetryableQueryError as retryThroughOtherModule } from '@/lib/other';
+
 declare function useQuery(options: Record<string, unknown>): unknown;
 declare const flag: boolean;
 
@@ -119,4 +122,61 @@ useQuery({
     ? (failureCount: number, error: QueryError) =>
         failureCount < 3 && error.data?.code !== 'UNAUTHORIZED'
     : undefined,
+});
+
+function isRetryableQueryError(error: QueryError): boolean {
+  return error.data?.code === 'UNAUTHORIZED' || error.data?.code === 'FORBIDDEN';
+}
+
+useQuery({
+  retry: (failureCount: number, error: QueryError) =>
+    // reported missing: BAD_REQUEST, METHOD_NOT_SUPPORTED, NOT_FOUND, PAYLOAD_TOO_LARGE
+    failureCount < 3 && !isRetryableQueryError(error),
+});
+
+useQuery({
+  retry: (failureCount: number, error: QueryError) =>
+    // reported missing: BAD_REQUEST, FORBIDDEN, METHOD_NOT_SUPPORTED, NOT_FOUND, PAYLOAD_TOO_LARGE
+    failureCount < 3 && retryThroughOtherModule(error) && error.data?.code !== 'UNAUTHORIZED',
+});
+
+declare const featureFlags: { NON_RETRYABLE_QUERY_ERROR_CODES: boolean };
+
+useQuery({
+  retry: (failureCount: number, error: QueryError) =>
+    // reported missing: BAD_REQUEST, FORBIDDEN, METHOD_NOT_SUPPORTED, NOT_FOUND, PAYLOAD_TOO_LARGE
+    failureCount < 3 &&
+    featureFlags.NON_RETRYABLE_QUERY_ERROR_CODES &&
+    error.data?.code !== 'UNAUTHORIZED',
+});
+
+useQuery({
+  retry: (failureCount: number, error: QueryError) => {
+    // reported missing: BAD_REQUEST, FORBIDDEN, METHOD_NOT_SUPPORTED, NOT_FOUND, PAYLOAD_TOO_LARGE
+    function ignoresPredicateLimit(code: string | undefined): boolean {
+      return (
+        code === 'BAD_REQUEST' ||
+        code === 'FORBIDDEN' ||
+        code === 'METHOD_NOT_SUPPORTED' ||
+        code === 'NOT_FOUND' ||
+        code === 'PAYLOAD_TOO_LARGE' ||
+        code === 'UNAUTHORIZED'
+      );
+    }
+    return failureCount < 3 && error.data?.code !== 'UNAUTHORIZED';
+  },
+});
+
+useQuery({
+  retry: flag // reported missing: BAD_REQUEST, FORBIDDEN, METHOD_NOT_SUPPORTED, NOT_FOUND, PAYLOAD_TOO_LARGE, UNAUTHORIZED
+    ? (failureCount: number, error: QueryError) =>
+        failureCount < 3 &&
+        (error.data?.code === 'BAD_REQUEST' ||
+          error.data?.code === 'FORBIDDEN' ||
+          error.data?.code === 'METHOD_NOT_SUPPORTED')
+    : (failureCount: number, error: QueryError) =>
+        failureCount < 3 &&
+        (error.data?.code === 'NOT_FOUND' ||
+          error.data?.code === 'PAYLOAD_TOO_LARGE' ||
+          error.data?.code === 'UNAUTHORIZED'),
 });

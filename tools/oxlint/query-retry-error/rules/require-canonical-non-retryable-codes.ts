@@ -6,11 +6,14 @@ type FunctionNode =
   | ESTree.FunctionExpression
   | ESTree.ArrowFunctionExpression;
 
+type WalkContext = { readonly inverted: boolean };
+
 type PredicateState = {
   readonly checkedCodes: Set<string>;
+  readonly includedCanonicalCodes: Set<string>;
   referencesSharedHelper: boolean;
-  readonly visitedFunctions: Set<object>;
-  readonly visitedVariables: Set<Variable>;
+  hasRetryAllowlist: boolean;
+  readonly visitedFunctions: Map<object, Set<boolean>>;
 };
 
 const CANONICAL_NON_RETRYABLE_CODES = [
@@ -25,6 +28,8 @@ const CANONICAL_NON_RETRYABLE_CODES = [
 const CANONICAL_CODE_SET = new Set<string>(CANONICAL_NON_RETRYABLE_CODES);
 
 const SHARED_HELPER_NAMES = new Set(['isRetryableQueryError', 'NON_RETRYABLE_QUERY_ERROR_CODES']);
+
+const QUERY_ERROR_MODULE = '@/lib/trpc/query-error';
 
 const EQUALITY_OPERATORS = new Set(['===', '!==', '==', '!=']);
 
@@ -60,9 +65,7 @@ function memberPropertyName(member: ESTree.MemberExpression): string | null {
 function propertyKeyName(property: ESTree.Property): string | null {
   const key = property.key as ESTree.Node;
   if (property.computed) {
-    if (key.type === 'Literal' && typeof key.value === 'string') return key.value;
-    if (key.type === 'Identifier') return key.name;
-    return null;
+    return key.type === 'Literal' && typeof key.value === 'string' ? key.value : null;
   }
   if (key.type === 'Identifier') return key.name;
   if (key.type === 'Literal' && typeof key.value === 'string') return key.value;
@@ -104,13 +107,30 @@ function importedName(node: ESTree.Node): string | null {
   return node.imported.type === 'Identifier' ? node.imported.name : node.imported.value;
 }
 
+function isQueryErrorModule(source: string): boolean {
+  return source === QUERY_ERROR_MODULE;
+}
+
 function isSharedHelperReference(sourceCode: SourceCode, identifier: ESTree.Identifier): boolean {
-  if (SHARED_HELPER_NAMES.has(identifier.name)) return true;
   const variable = resolveVariable(sourceCode, identifier as unknown as ESTree.IdentifierReference);
   if (variable === null) return false;
+  const referenced = variable.references.some(
+    reference =>
+      reference.identifier === identifier ||
+      (reference.identifier.start === identifier.start &&
+        reference.identifier.end === identifier.end)
+  );
+  if (!referenced) return false;
   return variable.defs.some(definition => {
     if (definition.type !== 'ImportBinding') return false;
-    const name = importedName(definition.node);
+    if (definition.parent?.type !== 'ImportDeclaration') return false;
+    const declaration = definition.parent as { readonly importKind?: string };
+    if (declaration.importKind === 'type') return false;
+    const source = definition.parent.source.value;
+    if (typeof source !== 'string' || !isQueryErrorModule(source)) return false;
+    const node = definition.node as ESTree.Node & { readonly importKind?: string };
+    if (node.type === 'ImportSpecifier' && node.importKind === 'type') return false;
+    const name = importedName(node);
     return name !== null && SHARED_HELPER_NAMES.has(name);
   });
 }
@@ -118,9 +138,10 @@ function isSharedHelperReference(sourceCode: SourceCode, identifier: ESTree.Iden
 function createPredicateState(): PredicateState {
   return {
     checkedCodes: new Set(),
+    includedCanonicalCodes: new Set(),
     referencesSharedHelper: false,
-    visitedFunctions: new Set(),
-    visitedVariables: new Set(),
+    hasRetryAllowlist: false,
+    visitedFunctions: new Map(),
   };
 }
 
@@ -138,46 +159,77 @@ function literalString(expression: ESTree.Expression): string | null {
   return null;
 }
 
-function addCanonicalCode(expression: ESTree.Expression, state: PredicateState): void {
-  const value = literalString(expression);
-  if (value !== null && CANONICAL_CODE_SET.has(value)) {
+function isCodeExpression(expression: ESTree.Expression): boolean {
+  const target = unwrap(expression);
+  if (target.type === 'Identifier') return /code/i.test(target.name);
+  if (target.type === 'MemberExpression') {
+    const name = memberPropertyName(target);
+    return name !== null && /code/i.test(name);
+  }
+  if (target.type === 'CallExpression') {
+    const callee = unwrap(target.callee);
+    if (callee.type === 'Identifier') return /code/i.test(callee.name);
+    if (callee.type === 'MemberExpression') {
+      const name = memberPropertyName(callee);
+      return name !== null && /code/i.test(name);
+    }
+  }
+  return false;
+}
+
+function registerCodeValue(
+  value: string | null,
+  other: ESTree.Expression | null,
+  state: PredicateState,
+  included: boolean
+): void {
+  if (value === null) return;
+  if (CANONICAL_CODE_SET.has(value)) {
     state.checkedCodes.add(value);
+    if (included) state.includedCanonicalCodes.add(value);
+    return;
+  }
+  if (included && other !== null && isCodeExpression(other)) {
+    state.hasRetryAllowlist = true;
   }
 }
 
-function collectCollectionCodes(
+function collectCollectionStrings(
   sourceCode: SourceCode,
   expression: ESTree.Expression,
-  state: PredicateState,
   seenVariables: Set<Variable>
-): void {
+): Set<string> {
+  const result = new Set<string>();
   const target = unwrap(expression);
   if (target.type === 'ArrayExpression') {
     for (const element of target.elements) {
       if (element === null || element.type === 'SpreadElement') continue;
-      addCanonicalCode(element, state);
+      const value = literalString(element);
+      if (value !== null) result.add(value);
     }
-    return;
+    return result;
   }
   if (target.type === 'NewExpression') {
     const callee = unwrap(target.callee);
     if (callee.type !== 'Identifier' || callee.name !== 'Set' || target.arguments.length === 0) {
-      return;
+      return result;
     }
     const argument = target.arguments[0];
     if (argument !== undefined && argument.type !== 'SpreadElement') {
-      collectCollectionCodes(sourceCode, argument, state, seenVariables);
+      for (const value of collectCollectionStrings(sourceCode, argument, seenVariables)) {
+        result.add(value);
+      }
     }
-    return;
+    return result;
   }
-  if (target.type !== 'Identifier') return;
+  if (target.type !== 'Identifier') return result;
   const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
   if (
     variable === null ||
     seenVariables.has(variable) ||
     variable.defs.some(definition => definition.type === 'Parameter')
   ) {
-    return;
+    return result;
   }
   seenVariables.add(variable);
   for (const definition of variable.defs) {
@@ -186,9 +238,16 @@ function collectCollectionCodes(
       definition.node.type === 'VariableDeclarator' &&
       definition.node.init !== null
     ) {
-      collectCollectionCodes(sourceCode, definition.node.init, state, seenVariables);
+      for (const value of collectCollectionStrings(
+        sourceCode,
+        definition.node.init,
+        seenVariables
+      )) {
+        result.add(value);
+      }
     }
   }
+  return result;
 }
 
 function collectFunctionsFromExpression(
@@ -237,21 +296,82 @@ function collectFunctionsFromExpression(
   return [];
 }
 
-function analyzeFunction(sourceCode: SourceCode, fn: FunctionNode, state: PredicateState): void {
-  if (state.visitedFunctions.has(fn)) return;
-  state.visitedFunctions.add(fn);
-  walkNode(sourceCode, fn.body, state);
+function equalityIncludes(operator: string, inverted: boolean): boolean {
+  const positive = operator === '===' || operator === '==';
+  return inverted ? !positive : positive;
 }
 
-function walkNode(sourceCode: SourceCode, node: ESTree.Node, state: PredicateState): void {
+function returnedBoolean(node: ESTree.Node): boolean | null {
+  if (node.type === 'ReturnStatement') {
+    if (node.argument === null) return null;
+    const target = unwrap(node.argument);
+    return target.type === 'Literal' && typeof target.value === 'boolean' ? target.value : null;
+  }
+  if (node.type === 'BlockStatement') {
+    for (const statement of node.body) {
+      const value = returnedBoolean(statement);
+      if (value !== null) return value;
+    }
+  }
+  return null;
+}
+
+function statementsOutcome(statements: readonly ESTree.Node[]): boolean | null {
+  for (const statement of statements) {
+    const value = returnedBoolean(statement);
+    if (value !== null) return value;
+  }
+  return null;
+}
+
+function analyzeFunction(
+  sourceCode: SourceCode,
+  fn: FunctionNode,
+  state: PredicateState,
+  context: WalkContext
+): void {
+  let contexts = state.visitedFunctions.get(fn);
+  if (contexts === undefined) {
+    contexts = new Set();
+    state.visitedFunctions.set(fn, contexts);
+  }
+  if (contexts.has(context.inverted)) return;
+  contexts.add(context.inverted);
+  walkNode(sourceCode, fn.body, state, context);
+}
+
+function walkNode(
+  sourceCode: SourceCode,
+  node: ESTree.Node,
+  state: PredicateState,
+  context: WalkContext
+): void {
+  if (isFunctionNode(node)) return;
+
   switch (node.type) {
     case 'Identifier':
       if (isSharedHelperReference(sourceCode, node)) state.referencesSharedHelper = true;
-      break;
+      return;
+    case 'UnaryExpression': {
+      const inverted = node.operator === '!' ? !context.inverted : context.inverted;
+      walkNode(sourceCode, node.argument, state, { inverted });
+      return;
+    }
     case 'BinaryExpression': {
       if (EQUALITY_OPERATORS.has(node.operator)) {
-        addCanonicalCode(node.left as ESTree.Expression, state);
-        addCanonicalCode(node.right as ESTree.Expression, state);
+        const included = equalityIncludes(node.operator, context.inverted);
+        registerCodeValue(
+          literalString(node.left as ESTree.Expression),
+          node.right as ESTree.Expression,
+          state,
+          included
+        );
+        registerCodeValue(
+          literalString(node.right as ESTree.Expression),
+          node.left as ESTree.Expression,
+          state,
+          included
+        );
       }
       break;
     }
@@ -260,21 +380,80 @@ function walkNode(sourceCode: SourceCode, node: ESTree.Node, state: PredicateSta
       if (callee.type === 'MemberExpression') {
         const method = memberPropertyName(callee);
         if (method === 'includes' || method === 'has') {
-          collectCollectionCodes(sourceCode, callee.object as ESTree.Expression, state, new Set());
+          const codes = collectCollectionStrings(
+            sourceCode,
+            callee.object as ESTree.Expression,
+            new Set()
+          );
+          const included = !context.inverted;
+          let hasCanonical = false;
+          for (const value of codes) {
+            if (!CANONICAL_CODE_SET.has(value)) continue;
+            hasCanonical = true;
+            state.checkedCodes.add(value);
+            if (included) state.includedCanonicalCodes.add(value);
+          }
+          if (included && codes.size > 0 && !hasCanonical) {
+            state.hasRetryAllowlist = true;
+          }
         }
       } else if (callee.type === 'Identifier') {
-        const functions = collectFunctionsFromExpression(
-          sourceCode,
-          callee,
-          state.visitedVariables
-        );
-        for (const fn of functions) analyzeFunction(sourceCode, fn, state);
+        const functions = collectFunctionsFromExpression(sourceCode, callee, new Set());
+        for (const fn of functions) analyzeFunction(sourceCode, fn, state, context);
       }
       break;
     }
-    case 'SwitchCase':
-      if (node.test !== null) addCanonicalCode(node.test, state);
-      break;
+    case 'IfStatement': {
+      const outcome = returnedBoolean(node.consequent);
+      const testContext: WalkContext =
+        outcome === false ? { inverted: !context.inverted } : context;
+      walkNode(sourceCode, node.test, state, testContext);
+      walkNode(sourceCode, node.consequent, state, context);
+      if (node.alternate !== null && node.alternate !== undefined) {
+        walkNode(sourceCode, node.alternate, state, context);
+      }
+      return;
+    }
+    case 'ConditionalExpression': {
+      const outcome = returnedBoolean(node.consequent);
+      const testContext: WalkContext =
+        outcome === false ? { inverted: !context.inverted } : context;
+      walkNode(sourceCode, node.test, state, testContext);
+      walkNode(sourceCode, node.consequent, state, context);
+      walkNode(sourceCode, node.alternate, state, context);
+      return;
+    }
+    case 'SwitchStatement': {
+      walkNode(sourceCode, node.discriminant, state, context);
+      const outcomes: (boolean | null)[] = [];
+      let nextOutcome: boolean | null = null;
+      for (let index = node.cases.length - 1; index >= 0; index -= 1) {
+        const switchCase = node.cases[index];
+        if (switchCase === undefined) continue;
+        const own = statementsOutcome(switchCase.consequent);
+        if (own !== null) nextOutcome = own;
+        outcomes[index] = nextOutcome;
+      }
+      for (let index = 0; index < node.cases.length; index += 1) {
+        const switchCase = node.cases[index];
+        if (switchCase === undefined) continue;
+        const outcome = outcomes[index] ?? null;
+        const baseIncluded = outcome !== false;
+        const included = context.inverted ? !baseIncluded : baseIncluded;
+        const testContext: WalkContext = { inverted: !included };
+        if (switchCase.test !== null) {
+          walkNode(sourceCode, switchCase.test, state, testContext);
+          const value = literalString(switchCase.test);
+          if (value !== null) {
+            registerCodeValue(value, node.discriminant, state, included);
+          }
+        }
+        for (const statement of switchCase.consequent) {
+          walkNode(sourceCode, statement, state, context);
+        }
+      }
+      return;
+    }
   }
 
   const keys = sourceCode.visitorKeys[node.type] ?? [];
@@ -283,10 +462,10 @@ function walkNode(sourceCode: SourceCode, node: ESTree.Node, state: PredicateSta
     const child = record[key];
     if (Array.isArray(child)) {
       for (const item of child) {
-        if (isNode(item)) walkNode(sourceCode, item, state);
+        if (isNode(item)) walkNode(sourceCode, item, state, context);
       }
     } else if (isNode(child)) {
-      walkNode(sourceCode, child, state);
+      walkNode(sourceCode, child, state, context);
     }
   }
 }
@@ -314,23 +493,28 @@ export const requireCanonicalNonRetryableCodesRule = defineRule({
         if (propertyKeyName(node) !== 'retry') return;
         const sourceCode = context.sourceCode;
         if (node.parent?.type !== 'ObjectExpression') return;
-        const state = createPredicateState();
         const value = node.value as ESTree.Expression;
-        const functions = collectFunctionsFromExpression(sourceCode, value, state.visitedVariables);
+        const functions = collectFunctionsFromExpression(sourceCode, value, new Set());
+        const seenFunctions = new Set<FunctionNode>();
+        const missingCodes = new Set<string>();
         let foundPredicate = false;
         for (const fn of functions) {
+          if (seenFunctions.has(fn)) continue;
+          seenFunctions.add(fn);
           if (fn.params.length < 2) continue;
           foundPredicate = true;
-          analyzeFunction(sourceCode, fn, state);
+          const state = createPredicateState();
+          analyzeFunction(sourceCode, fn, state, { inverted: false });
+          if (state.referencesSharedHelper) continue;
+          if (state.checkedCodes.size === 0) continue;
+          if (state.checkedCodes.size === CANONICAL_NON_RETRYABLE_CODES.length) continue;
+          if (state.hasRetryAllowlist && state.includedCanonicalCodes.size === 0) continue;
+          for (const code of CANONICAL_NON_RETRYABLE_CODES) {
+            if (!state.checkedCodes.has(code)) missingCodes.add(code);
+          }
         }
-        if (!foundPredicate || state.referencesSharedHelper) return;
-        if (
-          state.checkedCodes.size === 0 ||
-          state.checkedCodes.size === CANONICAL_NON_RETRYABLE_CODES.length
-        ) {
-          return;
-        }
-        const missing = CANONICAL_NON_RETRYABLE_CODES.filter(code => !state.checkedCodes.has(code));
+        if (!foundPredicate || missingCodes.size === 0) return;
+        const missing = CANONICAL_NON_RETRYABLE_CODES.filter(code => missingCodes.has(code));
         context.report({
           node,
           messageId: 'requireCanonicalNonRetryableCodes',

@@ -1675,6 +1675,19 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
       }));
     },
 
+    getRepositoryCount: async ({ ctx, input }: { ctx: TRPCContext; input: unknown }) => {
+      const extra = toExtra(input);
+      const owner = deps.resolveOwner(ctx, extra);
+      const integration = await deps.getIntegration(ctx, extra);
+
+      if (!integration || integration.integration_status !== 'active') {
+        return { count: 0, hasRepositories: false };
+      }
+
+      const { repositories } = readRepositorySnapshot(owner, integration);
+      return { count: repositories.length, hasRepositories: repositories.length > 0 };
+    },
+
     listFindings: {
       inputSchema: ListFindingsInputSchema,
       handler: async ({

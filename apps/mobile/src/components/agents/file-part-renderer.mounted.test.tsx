@@ -11,6 +11,7 @@ import type * as UrlAuthority from '@/lib/url-authority';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
+import { __resetDocumentPreviewCacheForTests } from '@/lib/document-preview';
 import { FilePartRenderer } from './file-part-renderer';
 import {
   __resetFilePartCacheForTests,
@@ -229,6 +230,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   fileInstances.length = 0;
   setSignOutActive(false);
+  __resetDocumentPreviewCacheForTests();
   __resetFilePartCacheForTests();
   __resetFilePartUrlResolverForTests();
   reactNativeMock.Platform.OS = 'ios';

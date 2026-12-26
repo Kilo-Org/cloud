@@ -275,6 +275,88 @@ describe('buildHomeWidgetResponseForUser', () => {
       expect(mockedReadApprovalKey).not.toHaveBeenCalled();
       expect(response.home.canApprove).toBe(false);
     });
+
+    it('binds the cloud-agent permission over an older non-cloud permission', async () => {
+      mockedListActiveSessions.mockResolvedValue({
+        sessions: [
+          {
+            id: 'ses_old_cli',
+            status: 'permission',
+            title: 'Old CLI approval',
+            connectionId: 'cli-1',
+            statusUpdatedAt: '2026-10-09T07:00:00.000Z',
+          },
+          {
+            id: 'ses_new_cloud',
+            status: 'permission',
+            title: 'New cloud approval',
+            connectionId: 'cloud-agent',
+            statusUpdatedAt: '2026-10-09 08:00:00+00',
+          },
+        ],
+      });
+      limit.mockResolvedValue([{ cloudAgentSessionId: CLOUD_SESSION }]);
+      mockedReadApprovalKey.mockResolvedValue({ approvalKey: KEY, command: 'npm test' });
+
+      const response = await buildHomeWidgetResponseForUser({
+        userId: 'oauth/user-1',
+        organizationId: 'org-9',
+      });
+
+      expect(mockedReadApprovalKey).toHaveBeenCalledWith(
+        {
+          userId: 'oauth/user-1',
+          organizationId: 'org-9',
+          kiloSessionId: 'ses_new_cloud',
+          cloudAgentSessionId: CLOUD_SESSION,
+        },
+        undefined
+      );
+      expect(response.home).toMatchObject({
+        approvalKey: KEY,
+        canApprove: true,
+        primaryTitle: 'New cloud approval',
+      });
+    });
+
+    it('ranks a non-existent calendar date last', async () => {
+      mockedListActiveSessions.mockResolvedValue({
+        sessions: [
+          {
+            id: 'ses_rollover',
+            status: 'permission',
+            title: 'Invalid date',
+            connectionId: 'cloud-agent',
+            statusUpdatedAt: '2026-02-30',
+          },
+          {
+            id: 'ses_dated',
+            status: 'permission',
+            title: 'Dated',
+            connectionId: 'cloud-agent',
+            statusUpdatedAt: '2026-03-05T00:00:00.000Z',
+          },
+        ],
+      });
+      limit.mockResolvedValue([{ cloudAgentSessionId: CLOUD_SESSION }]);
+      mockedReadApprovalKey.mockResolvedValue({ approvalKey: KEY, command: 'npm test' });
+
+      const response = await buildHomeWidgetResponseForUser({
+        userId: 'oauth/user-1',
+        organizationId: 'org-9',
+      });
+
+      expect(mockedReadApprovalKey).toHaveBeenCalledWith(
+        {
+          userId: 'oauth/user-1',
+          organizationId: 'org-9',
+          kiloSessionId: 'ses_dated',
+          cloudAgentSessionId: CLOUD_SESSION,
+        },
+        undefined
+      );
+      expect(response.home).toMatchObject({ primaryTitle: 'Dated' });
+    });
   });
 });
 

@@ -14,8 +14,11 @@ import {
   isStartableGlanceableWork,
   newestGlanceableResult,
   oldestNeedsInputSince,
+  pickFrontApprovableSession,
   primaryGlanceableStatusKind,
+  rankApprovableSessions,
   SESSION_CARD_FINISHED_DISMISS_MS,
+  selectGlanceableWaitingSession,
   SESSION_LIVE_ACTIVITY_NAME,
   sessionCardSourceSchema,
   shouldDiscardGlanceableRevision,
@@ -935,5 +938,85 @@ describe('session timestamp parsing', () => {
     expect(snapshot.newestResultKind).toBe('needsInput');
     expect(snapshot.newestResultAt).toBe('2026-03-16T15:21:40.957Z');
     expect(glanceableAgentsSnapshotSchema.safeParse(snapshot).success).toBe(true);
+  });
+});
+
+describe('shared waiting and front-approval ranking', () => {
+  const CLOUD = 'cloud-agent';
+
+  it('selects only attention rows with a session id and prefers a cloud permission', () => {
+    const rows = [
+      { status: 'retry', statusUpdatedAt: '2026-01-01T00:00:00.000Z' },
+      { status: 'busy', statusUpdatedAt: '2026-01-01T00:00:00.000Z' },
+      { id: 'old-question', status: 'question', statusUpdatedAt: '2026-01-01T00:00:00.000Z' },
+      { id: 'old-cli', status: 'permission', statusUpdatedAt: '2026-01-02T00:00:00.000Z' },
+      {
+        id: 'new-cloud',
+        status: 'permission',
+        statusUpdatedAt: '2026-01-03T00:00:00.000Z',
+        connectionId: CLOUD,
+      },
+    ];
+    expect(selectGlanceableWaitingSession(rows)?.id).toBe('new-cloud');
+    expect(selectGlanceableWaitingSession([{ status: 'permission' }])).toBeNull();
+    expect(selectGlanceableWaitingSession([{ id: 'retry', status: 'retry' }])).toBeNull();
+  });
+
+  it('ranks waiting rows by canonical time, then missing/unparseable, then list order', () => {
+    const rows = [
+      { id: 'invalid', status: 'permission', statusUpdatedAt: '2026-02-30' },
+      { id: 'undated', status: 'permission' },
+      { id: 'pg', status: 'permission', statusUpdatedAt: '2026-03-16 15:00:00+00' },
+      { id: 'later', status: 'permission', statusUpdatedAt: '2026-03-16T16:00:00.000Z' },
+      { id: 'tie', status: 'permission', statusUpdatedAt: '2026-03-16 15:00:00+00' },
+    ];
+    // Same rank: the two tied PostgreSQL rows keep list order; the invalid and
+    // missing times sort after every dated row.
+    expect(selectGlanceableWaitingSession(rows)?.id).toBe('pg');
+    expect(selectGlanceableWaitingSession(rows.filter(row => row.id !== 'pg'))?.id).toBe('tie');
+    const undated = rows.filter(row => row.statusUpdatedAt === undefined);
+    expect(selectGlanceableWaitingSession(undated)?.id).toBe('undated');
+  });
+
+  it('ranks approval candidates with cloud priority, shared parsing, and stable ties', () => {
+    const rows = [
+      { id: 'question', status: 'question', statusUpdatedAt: '2026-01-01T00:00:00.000Z' },
+      {
+        id: 'old-cli',
+        status: 'permission',
+        statusUpdatedAt: '2026-01-01 00:00:00+00',
+        connectionId: 'cli',
+      },
+      {
+        id: 'cloud-invalid',
+        status: 'permission',
+        statusUpdatedAt: '2026-02-30',
+        connectionId: CLOUD,
+      },
+      {
+        id: 'cloud-dated',
+        status: 'permission',
+        statusUpdatedAt: '2026-01-03T00:00:00.000Z',
+        connectionId: CLOUD,
+      },
+      {
+        id: 'cloud-tie',
+        status: 'permission',
+        statusUpdatedAt: '2026-01-03 00:00:00+00',
+        connectionId: CLOUD,
+      },
+    ];
+    expect(pickFrontApprovableSession(rows)?.id).toBe('cloud-dated');
+    expect(rankApprovableSessions(rows).map(row => row.id)).toEqual([
+      'cloud-dated',
+      'cloud-tie',
+      'cloud-invalid',
+      'old-cli',
+    ]);
+    const undated = [
+      { id: 'undated-1', status: 'permission' },
+      { id: 'undated-2', status: 'permission' },
+    ];
+    expect(pickFrontApprovableSession(undated)?.id).toBe('undated-1');
   });
 });

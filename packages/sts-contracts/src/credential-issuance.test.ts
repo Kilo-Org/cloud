@@ -258,9 +258,16 @@ describe('UTS credential issuance receipts', () => {
     const web = receipt(labels({}));
     const uts = utsReceipt(utsLabels({}));
     const utsSchema = utsCredentialIssuanceReceiptSchema({ isKnownScope });
+    const developmentSchema = credentialIssuanceReceiptSchema({
+      isKnownScope,
+      environment: 'development',
+    });
+    const wrongSource = { ...uts, source: credentialIssuanceSource('production') };
     expect(schema.safeParse(web).success).toBe(true);
     expect(schema.safeParse(uts).success).toBe(true);
     expect(utsSchema.safeParse(uts).success).toBe(true);
+    expect(developmentSchema.safeParse(uts).success).toBe(true);
+    expect(developmentSchema.safeParse(wrongSource).success).toBe(false);
     expect(
       schema.safeParse({
         ...uts,

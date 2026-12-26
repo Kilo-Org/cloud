@@ -65,6 +65,7 @@ import { webAuthorityEnabled, type UserAuthorityRecord } from './web-authority-o
 import { authorityVersionOrUserUpdatedAt } from './web-authority-events';
 import { ssoClaimsJsonAgg } from './user-sso-authority';
 import { getWebCopyRpId } from './account-import-config';
+import { isWebCopySubject } from './account-import-marker';
 import {
   isContinuityProvider,
   resolveContinuityIdentity,
@@ -974,11 +975,7 @@ function buildSnapshot(
   if (mirror && authority?.mailboxUnconfirmed)
     return { outcome: 'unsupported_snapshot', reason: 'mailbox_proof_correction_pending' };
   const user = rows.user;
-  if (
-    !user ||
-    (mirror &&
-      (user.is_bot || user.id.startsWith('uts_') || user.id.startsWith('sales-demo-member-')))
-  )
+  if (!user || (mirror && !isWebCopySubject(user)))
     return { outcome: 'no_available_account', reason: 'account_missing' };
   const version = authorityVersionOrUserUpdatedAt(authority?.version, user.updated_at);
   if (isSoftDeletedBlockedReason(user.blocked_reason)) {

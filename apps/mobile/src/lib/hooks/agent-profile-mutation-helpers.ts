@@ -362,9 +362,9 @@ export function invalidateAgentProfileSection(
       return;
     }
     case 'agents': {
-      void queryClient.invalidateQueries(trpc.agents.queryFilter(input));
-      // A personal profile's agents can also be cached under an organization
-      // context that requested the personal fallback for this profile.
+      // Match only `profileId` so a personal profile's agents cached under an
+      // organization context that requested the personal fallback are
+      // invalidated too, in a single call with no overlapping filters.
       void queryClient.invalidateQueries(trpc.agents.queryFilter({ profileId }));
       return;
     }

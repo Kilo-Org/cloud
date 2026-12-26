@@ -925,6 +925,127 @@ test('native build prerequisites and the source SBOM skip checkout mirror refres
   }
 });
 
+// Every job that checks out on a runner that can be a kwf-spot warm VM reads
+// git objects from the host mirror through the gated warm step, and leaves the
+// Blacksmith checkout to the other runners. Jobs without a checkout step (the
+// result aggregators) and jobs whose runs-on never selects a warm label stay
+// outside this list. The number is the fetch depth the job needs: a pull
+// request merge commit or any job that reads HEAD's parents needs 2.
+const warmCheckoutJobs = {
+  'kilo-app-ci.yml': [
+    ['mobile-changes', 2],
+    ['prepare-harness-sdk', 1],
+    ['prepare-trpc', 2],
+    ['mobile-typecheck', 1],
+    ['mobile-lint', 1],
+    ['i18n-leftover', 1],
+    ['i18n-catalogs', 1],
+    ['check-unused', 1],
+    ['mobile-test', 1],
+  ],
+  'extension-ci.yml': [
+    ['changes', 2],
+    ['verify', 1],
+  ],
+};
+const canSelectWarmRunner = job =>
+  /startsWith\(vars\.KWF(?:_PR)?_(?:FAST|WARM)_RUNNER_LABEL, 'kwf-'\)/.test(
+    String(job['runs-on'] ?? '')
+  );
+
+test('every warm-runner checkout job runs the warm step before the Blacksmith fallback', () => {
+  for (const [file, entries] of Object.entries(warmCheckoutJobs)) {
+    const found = [];
+    for (const [name, job] of Object.entries(workflows[file].jobs)) {
+      if (!canSelectWarmRunner(job)) continue;
+      const steps = job.steps ?? [];
+      const checkouts = steps.filter(
+        step =>
+          step.name === 'Fast warm checkout' ||
+          String(step.uses ?? '').startsWith('useblacksmith/checkout@')
+      );
+      if (checkouts.length === 0) continue;
+      found.push(name);
+      const warm = steps.filter(step => step.name === 'Fast warm checkout');
+      const blacksmith = steps.filter(step =>
+        String(step.uses ?? '').startsWith('useblacksmith/checkout@')
+      );
+      assert.equal(warm.length, 1, `${file}:${name} has one Fast warm checkout`);
+      assert.equal(blacksmith.length, 1, `${file}:${name} has one Blacksmith checkout`);
+      assert.equal(
+        warm[0].if,
+        "${{ startsWith(runner.name, 'kwf-spot-') }}",
+        `${file}:${name} warm step runs only on kwf-spot runners`
+      );
+      assert.equal(
+        blacksmith[0].if,
+        "${{ !startsWith(runner.name, 'kwf-spot-') }}",
+        `${file}:${name} Blacksmith checkout runs only off kwf-spot runners`
+      );
+      assert.ok(
+        steps.indexOf(warm[0]) < steps.indexOf(blacksmith[0]),
+        `${file}:${name} warm step precedes the Blacksmith checkout`
+      );
+    }
+    assert.deepEqual(
+      found,
+      entries.map(([name]) => name),
+      `${file} warm-runner checkout jobs`
+    );
+  }
+});
+
+test('kilo-app and extension warm checkout steps equal the canonical copy for their depth', () => {
+  const ci = workflows['ci.yml'].jobs;
+  const canonical = {
+    1: ci['repo-guards'].steps.find(step => step.name === 'Fast warm checkout'),
+    2: ci['changes'].steps.find(step => step.name === 'Fast warm checkout'),
+  };
+  for (const [file, entries] of Object.entries(warmCheckoutJobs)) {
+    for (const [name, depth] of entries) {
+      const step = workflows[file].jobs[name].steps.find(
+        candidate => candidate.name === 'Fast warm checkout'
+      );
+      assert.deepEqual(
+        step,
+        canonical[depth],
+        `${file}:${name} depth-${depth} warm checkout copy`
+      );
+    }
+  }
+});
+
+test('depth-2 warm checkouts fetch HEAD parents and keep the shallow boundary', () => {
+  for (const [file, entries] of Object.entries(warmCheckoutJobs)) {
+    for (const [name, depth] of entries) {
+      if (depth !== 2) continue;
+      const job = workflows[file].jobs[name];
+      const warm = job.steps.find(step => step.name === 'Fast warm checkout');
+      const checkout = job.steps.find(step =>
+        String(step.uses ?? '').startsWith('useblacksmith/checkout@')
+      );
+      assert.equal(
+        checkout.with['fetch-depth'],
+        2,
+        `${file}:${name} Blacksmith keeps depth 2`
+      );
+      assert.ok(
+        warm.run.includes(
+          'for p in $(git -C "$CACHE" show -s --format=%P "$SHA" 2>/dev/null); do'
+        ),
+        `${file}:${name} checks HEAD's parents are present and not shallow`
+      );
+      assert.ok(
+        warm.run.includes(
+          'for p in "$SHA" $(git -C "$CACHE" show -s --format=%P "$SHA" 2>/dev/null); do'
+        ),
+        `${file}:${name} writes HEAD and its parents to the checkout shallow file`
+      );
+      assert.ok(warm.run.includes('--depth=2'), `${file}:${name} fetches depth 2`);
+    }
+  }
+});
+
 test('kilo-app CI builds the harness SDK once and every suite downloads it', () => {
   const jobs = workflows['kilo-app-ci.yml'].jobs;
   // The harness SDK and the tRPC declarations are built by two jobs, not by two

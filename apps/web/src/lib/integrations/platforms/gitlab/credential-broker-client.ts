@@ -168,7 +168,10 @@ async function fetchGitLabCredentialOnce(
   // Only 429 and 5xx indicate transient upstream unavailability worth retrying; when Retry-After
   // is present, honor it up to the request-budget cap and fail fast if it exceeds the cap.
   if (!response.ok || response.redirected) {
-    if (response.redirected || (response.status !== 429 && response.status < 500)) {
+    if (
+      response.redirected ||
+      (response.status !== 408 && response.status !== 429 && response.status < 500)
+    ) {
       return { result: { status: 'temporarily_unavailable' }, retryable: false };
     }
     const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'));

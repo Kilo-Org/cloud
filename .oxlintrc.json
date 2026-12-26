@@ -59,6 +59,10 @@
     {
       "name": "web-trpc-error-envelope",
       "specifier": "./tools/oxlint/web-trpc-error-envelope/index.ts"
+    },
+    {
+      "name": "http-status-classifier",
+      "specifier": "./tools/oxlint/http-status-classifier/index.ts"
     }
   ],
   "options": {
@@ -447,6 +451,34 @@
       ],
       "rules": {
         "no-nested-component/no-nested-component": "error"
+      }
+    },
+    {
+      // &&-conjunction HTTP 4xx classifiers that exclude 429 must also exclude
+      // 408 so transient request timeouts stay retryable. Tests and fixtures
+      // exercise invalid classifier shapes and stay outside this rule.
+      "files": [
+        "apps/**/*.ts",
+        "apps/**/*.tsx",
+        "packages/**/*.ts",
+        "packages/**/*.tsx",
+        "services/**/*.ts",
+        "services/**/*.tsx"
+      ],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "http-status-classifier/require-408-with-429-exclusion": "error"
       }
     },
     {

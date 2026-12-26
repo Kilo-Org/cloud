@@ -68,7 +68,10 @@ export function remoteArtifactStore(options: {
           }
         );
         const response = await request(signed, { signal: AbortSignal.timeout(timeoutMs) });
-        if ((response.status !== 429 && response.status < 500) || attempt >= STORE_ATTEMPTS)
+        if (
+          (response.status !== 408 && response.status !== 429 && response.status < 500) ||
+          attempt >= STORE_ATTEMPTS
+        )
           return await handle(response);
         await response.body?.cancel();
       } catch (error) {

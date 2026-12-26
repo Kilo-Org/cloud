@@ -894,6 +894,7 @@ describe('mapUpstreamStatus', () => {
     [403, UPSTREAM_DENIED],
     [404, { status: 'not_found' }],
     [302, { status: 'unavailable', retryAfterSeconds: 10 }],
+    [408, { status: 'unavailable', retryAfterSeconds: 10 }],
     [429, { status: 'unavailable', retryAfterSeconds: 10 }],
     [502, { status: 'unavailable', retryAfterSeconds: 10 }],
   ])('maps %i', (status, expected) => {

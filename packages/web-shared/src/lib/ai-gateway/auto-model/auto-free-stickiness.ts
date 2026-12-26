@@ -79,7 +79,7 @@ export function createAutoFreePinLifecycle(
       if (response.status === 429) return;
       if (
         response.status >= 400 ||
-        (upstream && upstream.status >= 400 && upstream.status !== 429)
+        (upstream && upstream.status >= 400 && upstream.status !== 408 && upstream.status !== 429)
       ) {
         scheduleWrite('failure');
       } else if (upstream?.ok && response.ok) {

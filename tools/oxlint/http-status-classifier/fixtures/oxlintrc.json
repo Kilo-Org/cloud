@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "http-status-classifier", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "http-status-classifier/require-408-with-429-exclusion": "error"
+  }
+}

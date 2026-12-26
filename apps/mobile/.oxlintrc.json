@@ -66,6 +66,10 @@
     {
       "name": "mobile-trpc-error-envelope",
       "specifier": "../../tools/oxlint/mobile-trpc-error-envelope/index.ts"
+    },
+    {
+      "name": "no-json-stringify-equality",
+      "specifier": "../../tools/oxlint/no-json-stringify-equality/index.ts"
     }
   ],
   "options": {
@@ -411,6 +415,7 @@
     "mobile-selectable-text/no-raw-selectable-text": "error",
     "mobile-reduced-motion/require-reduced-motion-gate": "error",
     "mobile-trpc-error-envelope/require-envelope-helper": "error",
+    "no-json-stringify-equality/no-json-stringify-equality": "error",
     // Prose lives in comments; code whitespace is still reported.
     "no-irregular-whitespace": ["error", { "skipComments": true }],
 
@@ -575,6 +580,7 @@
         "no-restricted-globals": "off",
         "no-restricted-imports": "off",
         "mobile-trpc-error-envelope/require-envelope-helper": "off",
+        "no-json-stringify-equality/no-json-stringify-equality": "off",
         "sheet-safe-area/require-bottom-inset": "off",
         "zod-utils/no-inline-zod-schema": "off"
       }

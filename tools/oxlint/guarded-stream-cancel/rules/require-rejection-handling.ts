@@ -25,15 +25,16 @@ function memberPropertyName(member: ESTree.MemberExpression): string | null {
   if (!member.computed) {
     return member.property.type === 'Identifier' ? member.property.name : null;
   }
-  if (member.property.type === 'Literal' && typeof member.property.value === 'string') {
-    return member.property.value;
+  const property = unwrap(member.property as ESTree.Expression);
+  if (property.type === 'Literal' && typeof property.value === 'string') {
+    return property.value;
   }
   if (
-    member.property.type === 'TemplateLiteral' &&
-    member.property.expressions.length === 0 &&
-    member.property.quasis.length === 1
+    property.type === 'TemplateLiteral' &&
+    property.expressions.length === 0 &&
+    property.quasis.length === 1
   ) {
-    const quasi = member.property.quasis[0];
+    const quasi = property.quasis[0];
     if (quasi === undefined) return null;
     const cooked = quasi.value.cooked;
     return typeof cooked === 'string' ? cooked : null;

@@ -46,6 +46,12 @@ export async function guardedAwaitedCancels() {
   await reader.cancel().catch(onRejected).then(handler);
   await response.body?.cancel().catch(onRejected);
   await response['body']?.[`cancel`]().catch(onRejected);
+  await response['body']?.cancel().catch(onRejected);
+  await reader['cancel' as const]().catch(onRejected);
+  await activeReader[`cancel` as const]().catch(onRejected);
+  await response['body']?.['cancel']().catch(onRejected);
+  await response.body?.[`cancel` as const]().catch(onRejected);
+  await response.body?.['cancel']().catch(onRejected);
   await response.body?.getReader().cancel().catch(onRejected);
   await (reader.cancel() as Promise<void>).catch(onRejected);
   await activeReader.cancel().catch(onRejected);

@@ -68,7 +68,7 @@ test('reports awaited stream cancel calls without rejection handling', async () 
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 26);
+  assert.equal(expected.length, 30);
   assert.equal(exitCode, 1);
 });
 

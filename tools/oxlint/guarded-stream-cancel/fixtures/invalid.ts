@@ -29,6 +29,10 @@ export async function unguardedAwaitedCancels() {
   await (response.body?.cancel() as Promise<void>); // reported
   await response['body']?.cancel(); // reported
   await response.body?.[`cancel`](); // reported
+  await reader['cancel' as const](); // reported
+  await activeReader[`cancel` as const](); // reported
+  await response.body?.['cancel'](); // reported
+  await response.body?.[`cancel` as const](); // reported
   await response.stream.cancel(); // reported
   await response.reader.cancel(); // reported
   await response.body?.getReader().cancel(); // reported

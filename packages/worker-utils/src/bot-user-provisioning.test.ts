@@ -9,6 +9,7 @@ import {
   findOrCreateBotUser,
   generateBotUserSafetyIdentifiers,
   normalizeEmail,
+  PEPPER_WHITESPACE_ESCAPES,
   provisionBotUserForOrg,
 } from './account-access';
 
@@ -341,7 +342,7 @@ describe('bot user provisioning', () => {
       const sql = new PgDialect().sqlToQuery(calls.update[0]?.where as SQL).sql;
       expect(sql).toContain('"kilocode_users"."api_token_pepper" is null');
       expect(sql).toContain(
-        `btrim("kilocode_users"."api_token_pepper", E' \\t\\n\\r\\f\\013\\u00a0\\u1680\\u2000\\u2001\\u2002\\u2003\\u2004\\u2005\\u2006\\u2007\\u2008\\u2009\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff') = ''`
+        `btrim("kilocode_users"."api_token_pepper", E'${PEPPER_WHITESPACE_ESCAPES}') = ''`
       );
     }
   );

@@ -40,6 +40,7 @@ export {
   findOrCreateBotUser,
   generateBotUserSafetyIdentifiers,
   normalizeEmail,
+  PEPPER_WHITESPACE_ESCAPES,
   provisionBotUserForOrg,
   selectBotUserById,
 } from './bot-user-provisioning';

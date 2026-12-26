@@ -1,7 +1,10 @@
 import { kilocode_users, organization_memberships } from '@kilocode/db/schema';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { generateBotUserSafetyIdentifiers } from '@kilocode/worker-utils/account-access';
+import {
+  generateBotUserSafetyIdentifiers,
+  PEPPER_WHITESPACE_ESCAPES,
+} from '@kilocode/worker-utils/account-access';
 import { describe, expect, it, vi } from 'vitest';
 import {
   ensureBotUserForOrg,
@@ -336,7 +339,7 @@ describe('ensureBotUserForOrg', () => {
     expect(calls.select.filter(call => call.table === kilocode_users)).toHaveLength(2);
   });
 
-  it.each(['', '   ', '\t'])(
+  it.each(['', '   ', '\t', '\u00a0', '\ufeff', '\u2003'])(
     'rejects a blank pepper %j that is still blank after the guarded backfill',
     async blankPepper => {
       const botId = generateBotUserId(ORG_ID);
@@ -354,7 +357,7 @@ describe('ensureBotUserForOrg', () => {
       const sql = new PgDialect().sqlToQuery(calls.update[0]?.where as SQL).sql;
       expect(sql).toContain('"kilocode_users"."api_token_pepper" is null');
       expect(sql).toContain(
-        `btrim("kilocode_users"."api_token_pepper", E' \\t\\n\\r\\f\\013') = ''`
+        `btrim("kilocode_users"."api_token_pepper", E'${PEPPER_WHITESPACE_ESCAPES}') = ''`
       );
     }
   );

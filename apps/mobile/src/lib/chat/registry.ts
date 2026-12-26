@@ -782,28 +782,40 @@ async function reopen(place: ChatPlace, sessionId: string): Promise<void> {
       tools: await chatToolNames(organizationIdOf(place.org), sessionId, storedModel ?? ''),
     });
     const moved = chats.get(current);
-    const history =
-      moved === undefined ? [] : await runtime.runPromise(moved.handle.history).catch(() => []);
-    const { asked, kept } = await openRecords(current, history);
-    const database = await open();
-    change(current, {
-      model: modelOfSession(database, current) ?? '',
-      effort: effortOfSession(database, current),
-      asked: asked?.text ?? null,
-      askedImages: asked?.images ?? [],
-      askedModel: asked?.model ?? null,
-      askedEffort: asked?.effort ?? null,
-      /* The slot's question names the kept record it asks again, when it is a
-         retry: that record is the bubble, so it stays in the transcript where
-         it was said and the slot draws no second one. */
-      askedFrom: asked?.from ?? null,
-      askedAnswer: asked?.answer ?? null,
-      displaced: kept,
-      status: 'idle',
-      failed: null,
-      failureKey: asked?.failureKey ?? null,
-      record: recordOfChat(database, current),
-    });
+    try {
+      const history = moved === undefined ? [] : await runtime.runPromise(moved.handle.history);
+      const { asked, kept } = await openRecords(current, history);
+      const database = await open();
+      change(current, {
+        model: modelOfSession(database, current) ?? '',
+        effort: effortOfSession(database, current),
+        asked: asked?.text ?? null,
+        askedImages: asked?.images ?? [],
+        askedModel: asked?.model ?? null,
+        askedEffort: asked?.effort ?? null,
+        /* The slot's question names the kept record it asks again, when it is a
+           retry: that record is the bubble, so it stays in the transcript where
+           it was said and the slot draws no second one. */
+        askedFrom: asked?.from ?? null,
+        askedAnswer: asked?.answer ?? null,
+        displaced: kept,
+        status: 'idle',
+        failed: null,
+        failureKey: asked?.failureKey ?? null,
+        record: recordOfChat(database, current),
+      });
+    } catch (error) {
+      /* A failure after the move installed its session leaves nothing holding
+         it: it is dropped from the live chats and its scope closed here, or the
+         session leaks and a later entry finds it live without retrying. The
+         move stays — the row and the pointer from the id it left — so entering
+         the chat again retries on the session it moved onto. */
+      chats.delete(current);
+      if (moved !== undefined) {
+        await runtime.runPromise(Scope.close(moved.scope, Exit.void));
+      }
+      throw error;
+    }
     discoverInBackground(place, current);
     return;
   }

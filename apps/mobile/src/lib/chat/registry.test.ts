@@ -64,6 +64,10 @@ let failCloneFor: string | undefined = undefined;
 let failCloneOnce: string | undefined = undefined;
 /** A session whose history read fails, so the half-open path can be exercised. */
 let failHistoryFor: string | undefined = undefined;
+/** A session whose nth history read fails, telling a post-move read from the move's own. */
+let failHistoryRead: { readonly id: string; readonly read: number } | undefined = undefined;
+/** How many times each session's history was read, counted for `failHistoryRead`. */
+const historyReads = new Map<string, number>();
 /**
  * A session whose scope refuses to close, the way a database that is full or
  * already shut does: the store writes the conversation as the scope closes, and
@@ -235,11 +239,14 @@ const handleFor = (id: string) => {
         })
       );
     },
-    history: Effect.suspend(() =>
-      failHistoryFor === id
-        ? Effect.fail(new Error('history unreadable'))
-        : Effect.succeed(storedHistory ?? [TURN])
-    ),
+    history: Effect.suspend(() => {
+      const read = (historyReads.get(id) ?? 0) + 1;
+      historyReads.set(id, read);
+      if (failHistoryFor === id || (failHistoryRead?.id === id && failHistoryRead.read === read)) {
+        return Effect.fail(new Error('history unreadable'));
+      }
+      return Effect.succeed(storedHistory ?? [TURN]);
+    }),
     usage: Effect.sync(() => totals.get(id)),
     usageByModel: Effect.sync(() => {
       const routed = routedTotals.get(id);
@@ -675,6 +682,8 @@ beforeEach(async () => {
   missingCloneFor = undefined;
   failCloneOnce = undefined;
   failHistoryFor = undefined;
+  failHistoryRead = undefined;
+  historyReads.clear();
   refuseCloseFor = undefined;
   failCloneFor = undefined;
   failForgetFor = undefined;
@@ -1013,6 +1022,45 @@ describe('the Kilo MCP tools a chat is opened with', () => {
 
     /* The chat it opened is released here, so the session it moved onto does
        not outlive the test that made it. */
+    await releaseChat('stale');
+  });
+
+  it('settles a moved reopen as failed and releases the moved session when its history cannot be read', async () => {
+    mcp.tools.push(discovered);
+    missingToolsFor = 'stale';
+    storedChat('stale', place);
+    /* The move reads the copy's history to install it; the reopen's own read
+       of the moved session is the one that fails. */
+    failHistoryRead = { id: 's2', read: 2 };
+    released.length = 0;
+
+    await enterChat(place, 'stale');
+    await settled();
+
+    /* The read failure is not shown as an empty transcript: the chat settles
+       idle with the reason and a safe key, so reopening can retry. */
+    const moved = snapshotOf('stale');
+    expect(moved.sessionId).toBe('s2');
+    expect(moved.status).toBe('idle');
+    expect(moved.failed).toBe('history unreadable');
+    expect(moved.failureKey).toBe('common.somethingWentWrong');
+
+    /* The moved session is not left live or unreleased, while the moved row
+       and the pointer from the id it left remain so the chat can be retried. */
+    expect(released).toContain('s2');
+    expect(scopes.of('stale')).toBeNull();
+    expect(scopes.of('s2')).toBe(place.chatScope);
+
+    failHistoryRead = undefined;
+    await enterChat(place, 'stale');
+    await settled();
+
+    expect(snapshotOf('stale')).toMatchObject({
+      sessionId: 's2',
+      status: 'idle',
+      failed: null,
+      turns: [TURN],
+    });
     await releaseChat('stale');
   });
 

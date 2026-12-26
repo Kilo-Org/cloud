@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { index, integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import type { DeployTokenDeleteCause } from '../audit/events';
 
@@ -88,7 +89,32 @@ export const deployToken = sqliteTable(
     /** A failed window check: the earliest time the alarm may try it again. */
     windowCheckRetryAt: integer('window_check_retry_at'),
   },
-  table => [index('deploy_token_workload_created').on(table.workload, table.createdAt)]
+  table => [
+    index('deploy_token_workload_created').on(table.workload, table.createdAt),
+    index('deploy_token_workload_state_expires').on(table.workload, table.state, table.expiresAt),
+    index('deploy_token_active_expires')
+      .on(table.expiresAt)
+      .where(sql`${table.state} = 'active' AND ${table.deleteCause} IS NULL`),
+    index('deploy_token_pending_expires')
+      .on(table.expiresAt)
+      .where(sql`${table.state} = 'pending'`),
+    index('deploy_token_owed_deletion')
+      .on(table.deleteRetryAt, table.slot)
+      .where(sql`${table.deleteCause} IS NOT NULL`),
+    index('deploy_token_unchecked_window')
+      .on(table.endedAt, table.expiresAt, table.windowCheckRetryAt)
+      .where(sql`${table.state} IN ('active', 'deleted') AND ${table.windowCheck} IS NULL`),
+    index('deploy_token_prunable_end')
+      .on(sql`coalesce(${table.endedAt}, ${table.expiresAt})`)
+      .where(
+        sql`${table.deleteCause} IS NULL AND (${table.state} = 'failed' OR (${table.state} = 'deleted' AND ${table.windowCheck} IS NOT NULL))`
+      ),
+    index('deploy_token_outcome_unknown')
+      .on(table.createdAt)
+      .where(
+        sql`${table.state} = 'failed' AND ${table.tokenId} IS NULL AND ${table.outcomeUnknown} = 1`
+      ),
+  ]
 );
 
 /**

@@ -1,4 +1,5 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { describe, expect, it, vi } from 'vitest';
 import { sha256Base64Url } from '../../src/crypto/hash';
 import {
@@ -28,11 +29,25 @@ import {
   deployGrantSnapshotKey,
   normalizeDeployGrantCoverage,
 } from '../../src/deploy-tokens/grant-coverage';
+import * as schema from '../../src/db/deploy-token-schema';
 import {
   DeployTokenDO,
+  type DeployTokenDatabase,
+  accountLimitQuery,
+  activeDeployTokensQuery,
+  activeWorkloadTokensQuery,
   coalescedRowPruneAt,
   deployGrantFingerprintSource,
   deployTokenPolicies,
+  dueWindowCheckQuery,
+  expireDeployTokensQuery,
+  interruptedCreationsQuery,
+  nextExpiryQuery,
+  nextRowPruneQuery,
+  nextWindowCheckQuery,
+  owedDeletionsQuery,
+  pendingCreationsQuery,
+  pruneEndedDeployTokensQuery,
   returnedGrantProblem,
 } from '../../src/dos/DeployTokenDO';
 import { getDeployTokenStub } from '../../src/dos/stubs';
@@ -3122,5 +3137,166 @@ describe('minting folder', () => {
     expect(reads[1].searchParams.get('secretPath')).toBe(MINTING_FOLDER);
     expect(reads[1].searchParams.get('recursive')).toBe('false');
     expect(await client.readMintingSecret('OLD')).toEqual({ status: 'missing' });
+  });
+});
+
+describe('deploy token lifecycle indexes', () => {
+  const lifecycleIndexes = [
+    'deploy_token_workload_state_expires',
+    'deploy_token_active_expires',
+    'deploy_token_pending_expires',
+    'deploy_token_owed_deletion',
+    'deploy_token_unchecked_window',
+    'deploy_token_prunable_end',
+    'deploy_token_outcome_unknown',
+  ];
+
+  const deployTokenIndexes = () =>
+    runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ name: string }>(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'deploy_token'"
+        )
+        .toArray()
+        .map(row => row.name)
+    );
+
+  type QueryBuilder = {
+    toSQL(): { sql: string; params: unknown[] };
+  };
+
+  const queryInfo = (build: (db: DeployTokenDatabase) => QueryBuilder) =>
+    runInDurableObject(getDeployTokenStub(env, config), (_instance, state) => {
+      const db = drizzle(state.storage, { schema });
+      const { sql, params } = build(db).toSQL();
+      const plan = state.storage.sql
+        .exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, ...(params as SqlStorageValue[]))
+        .toArray()
+        .map(row => row.detail);
+      return { sql, plan, bindings: params.length };
+    });
+
+  const expectIndexPlan = (plan: string[], ...indexes: string[]) => {
+    const detail = plan.join('\n');
+    for (const index of indexes) expect(detail).toContain(index);
+    expect(detail).not.toContain('TEMP B-TREE');
+    expect(detail).not.toMatch(/\bSCAN deploy_token\b(?! USING)/);
+  };
+
+  const expectQueryPlan = async (
+    build: (db: DeployTokenDatabase) => QueryBuilder,
+    expected: { indexes: string[]; bindings: number | [number, number] }
+  ) => {
+    const info = await queryInfo(build);
+    expectIndexPlan(info.plan, ...expected.indexes);
+    const [minBindings, maxBindings] = Array.isArray(expected.bindings)
+      ? expected.bindings
+      : [expected.bindings, expected.bindings];
+    expect(info.bindings).toBeGreaterThanOrEqual(minBindings);
+    expect(info.bindings).toBeLessThanOrEqual(maxBindings);
+    return info;
+  };
+
+  it('creates the additive deploy token lifecycle indexes', async () => {
+    expect(await deployTokenIndexes()).toEqual(expect.arrayContaining(lifecycleIndexes));
+  });
+
+  it('applies the lifecycle index migration once per schema version on upgrade and restart', async () => {
+    expect(await deployTokenIndexes()).toEqual(expect.arrayContaining(lifecycleIndexes));
+    const schemaVersion = await runInDurableObject(
+      getDeployTokenStub(env, config),
+      (_instance, state) => {
+        for (const index of lifecycleIndexes) {
+          state.storage.sql.exec(`DROP INDEX IF EXISTS ${index}`);
+        }
+        return state.storage.kv.get<number>('schema-version');
+      }
+    );
+    expect(typeof schemaVersion).toBe('number');
+
+    // A cold start at the current schema version skips migration DDL.
+    await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
+      state.abort('test restart')
+    ).catch(() => undefined);
+    for (const index of lifecycleIndexes) {
+      expect(await deployTokenIndexes()).not.toContain(index);
+    }
+
+    // Downgrade the stored migration bookkeeping to the pre-index version: the next cold start
+    // runs migration 0002 once and recreates the indexes.
+    await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) => {
+      state.storage.sql.exec(
+        'DELETE FROM __drizzle_migrations WHERE created_at = (SELECT max(created_at) FROM __drizzle_migrations)'
+      );
+      state.storage.kv.put('schema-version', (schemaVersion as number) - 1);
+    });
+    await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
+      state.abort('test migrate restart')
+    ).catch(() => undefined);
+    expect(await deployTokenIndexes()).toEqual(expect.arrayContaining(lifecycleIndexes));
+  });
+
+  it('uses the lifecycle indexes for alarm expiry, recovery, window, and limit queries', async () => {
+    await expectQueryPlan(db => expireDeployTokensQuery(db, 0), {
+      indexes: ['deploy_token_active_expires'],
+      bindings: 2,
+    });
+    await expectQueryPlan(db => activeDeployTokensQuery(db), {
+      indexes: ['deploy_token_active_expires'],
+      bindings: 0,
+    });
+    await expectQueryPlan(db => nextExpiryQuery(db), {
+      indexes: ['deploy_token_active_expires'],
+      bindings: 0,
+    });
+    await expectQueryPlan(db => interruptedCreationsQuery(db, 0), {
+      indexes: ['deploy_token_pending_expires'],
+      bindings: 1,
+    });
+    await expectQueryPlan(db => pendingCreationsQuery(db), {
+      indexes: ['deploy_token_pending_expires'],
+      bindings: 0,
+    });
+    await expectQueryPlan(db => activeWorkloadTokensQuery(db, 'ci-deploy-bouncer', 0), {
+      indexes: ['deploy_token_workload_state_expires'],
+      bindings: 4,
+    });
+  });
+
+  it('uses the partial owed-deletion, window, prune, and account-limit indexes', async () => {
+    const alarm = await expectQueryPlan(db => owedDeletionsQuery(db, 0, 10), {
+      indexes: ['deploy_token_owed_deletion'],
+      bindings: [3, 4],
+    });
+    expect(alarm.sql).not.toContain('coalesce(');
+    await expectQueryPlan(db => owedDeletionsQuery(db, Number.MAX_SAFE_INTEGER, 1), {
+      indexes: ['deploy_token_owed_deletion'],
+      bindings: [3, 4],
+    });
+    await expectQueryPlan(db => dueWindowCheckQuery(db, 0), {
+      indexes: ['deploy_token_unchecked_window'],
+      bindings: [3, 4],
+    });
+    await expectQueryPlan(db => nextWindowCheckQuery(db), {
+      indexes: ['deploy_token_unchecked_window'],
+      bindings: 1,
+    });
+    await expectQueryPlan(db => nextRowPruneQuery(db), {
+      indexes: ['deploy_token_prunable_end'],
+      bindings: 0,
+    });
+    await expectQueryPlan(db => pruneEndedDeployTokensQuery(db, 0), {
+      indexes: ['deploy_token_prunable_end'],
+      bindings: 1,
+    });
+    const accountLimit = await expectQueryPlan(db => accountLimitQuery(db, 0), {
+      indexes: [
+        'deploy_token_pending_expires',
+        'deploy_token_active_expires',
+        'deploy_token_owed_deletion',
+      ],
+      bindings: 1,
+    });
+    expect(accountLimit.plan.join('\n')).toContain('MULTI-INDEX OR');
   });
 });

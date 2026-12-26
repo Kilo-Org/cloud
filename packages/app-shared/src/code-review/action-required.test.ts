@@ -6,6 +6,7 @@ import {
   BYOK_OPENCODE_GO_PERMISSION_DENIED_MESSAGE,
   BYOK_PERMISSION_DENIED_MESSAGE,
   CODE_REVIEW_ACTION_REQUIRED_REASONS,
+  GITHUB_IP_ALLOW_LIST_WORKSPACE_MESSAGE,
   GITLAB_PROJECT_ACCESS_TOKEN_PERMISSION_MESSAGE,
   NO_ELIGIBLE_PROVIDER_CAN_SERVE_SELECTED_MODEL_MESSAGE,
   REQUESTED_MODEL_NOT_ALLOWED_FOR_TEAM_MESSAGE,
@@ -20,6 +21,7 @@ import {
   classifyCodeReviewActionRequiredFailure,
   getCodeReviewActionRequiredCopy,
   isCodeReviewActionRequiredReason,
+  isGitHubIpAllowListBlockedMessage,
   isGitLabMaintainerRoleRefusalMessage,
   isGitLabProjectAccessTokenGroupPlanRefusalMessage,
   isGitLabProjectAccessTokenPermissionRefusal,
@@ -104,6 +106,9 @@ describe('action-required failure contract', () => {
       'User does not have permission to create project access token'
     );
     expect(REPOSITORY_CLONE_TIMEOUT_MESSAGE).toBe('Repository clone timed out');
+    expect(GITHUB_IP_ALLOW_LIST_WORKSPACE_MESSAGE).toBe(
+      "GitHub refused the repository operation because the organization has an IP allow list and this container's address is not on it. Start the session on AWS compute, whose fixed egress address can be added to the allow list."
+    );
     expect(buildGitLabProjectAccessTokenMaintainerRoleMessage(123)).toBe(
       'Insufficient permissions to create Project Access Token for project 123. Requires Maintainer role or higher.'
     );
@@ -174,6 +179,22 @@ describe('action-required failure contract', () => {
         buildGitLabReviewProjectAccessTokenMaintainerRoleMessage('owner/repo', 'denied')
       )
     ).toBe('gitlab_project_access_required');
+  });
+
+  it('classifies the projected workspace IP allow-list sentence with the legacy subtype', () => {
+    expect(classifyCodeReviewActionRequiredFailure(GITHUB_IP_ALLOW_LIST_WORKSPACE_MESSAGE)).toBe(
+      'github_ip_allow_list'
+    );
+    expect(
+      classifyCodeReviewActionRequiredFailure(`${GITHUB_IP_ALLOW_LIST_WORKSPACE_MESSAGE}: detail`)
+    ).toBe('github_ip_allow_list');
+    expect(isGitHubIpAllowListBlockedMessage(GITHUB_IP_ALLOW_LIST_WORKSPACE_MESSAGE)).toBe(true);
+    expect(isGitHubIpAllowListBlockedMessage('Repository authentication failed')).toBe(false);
+    expect(
+      isGitHubIpAllowListBlockedMessage(
+        'Although you appear to have the correct authorization credentials, the `acme` organization has an IP allow list enabled, and 192.0.2.1 is not permitted.'
+      )
+    ).toBe(true);
   });
 
   it('matches literal legacy producer wording independently of the constants', () => {

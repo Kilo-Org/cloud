@@ -39,7 +39,6 @@ describe('getCodeReviewTerminalReasonCopy', () => {
       'repository_clone_failed',
       'repository_auth_failed',
       'repository_checkout_failed',
-      'setup_command_failed',
     ];
 
     for (const reason of reasons) {
@@ -58,12 +57,17 @@ describe('getCodeReviewTerminalReasonCopy', () => {
         'Kilo could not authenticate to the repository. Check the repository integration permissions, then retry the review.',
       checkTitle: 'Kilo Code Review could not access the repository',
     });
-    expect(getCodeReviewTerminalReasonCopy('setup_command_failed')?.message).toContain(
-      'setup command'
-    );
     expect(getCodeReviewTerminalReasonCopy('workspace_setup_failed')?.summaryBody).toContain(
       'Retry the review'
     );
+  });
+
+  // Code-review sessions carry no setup commands, profile, or environment, and
+  // Code Reviewer settings expose no setup-command field. Until a real remedy
+  // can be stated, setup_command_failed keeps the raw diagnostic instead of
+  // getting copy that points at nonexistent settings.
+  it('leaves setup_command_failed without copy', () => {
+    expect(getCodeReviewTerminalReasonCopy('setup_command_failed')).toBeNull();
   });
 
   it('explains the model-limitation reasons', () => {

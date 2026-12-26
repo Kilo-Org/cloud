@@ -23,6 +23,7 @@ import type {
   WorkspaceFailureSubtype,
 } from '@kilocode/worker-utils/cloud-agent-failure';
 import type { CodeReviewTerminalReason } from '@kilocode/db/schema-types';
+import { isGitHubIpAllowListBlockedMessage } from '@kilocode/app-shared/code-review';
 
 /**
  * Workspace failures carry a subtype that is strictly more specific than the
@@ -37,7 +38,7 @@ const WORKSPACE_SUBTYPE_REASONS = {
   git_network_failed: 'repository_clone_failed',
   git_remote_server_error: 'repository_clone_failed',
   git_authentication_failed: 'repository_auth_failed',
-  git_ip_allow_list_blocked: 'repository_auth_failed',
+  git_ip_allow_list_blocked: 'github_ip_allow_list',
   git_pack_corrupt: 'repository_checkout_failed',
   git_checkout_conflict: 'repository_checkout_failed',
   git_branch_missing: 'repository_checkout_failed',
@@ -49,7 +50,7 @@ const WORKSPACE_SUBTYPE_REASONS = {
   setup_command_timeout: 'setup_command_failed',
   setup_command_failed: 'setup_command_failed',
   workspace_snapshot_start_failed: 'workspace_setup_failed',
-  environment_snapshot_required: 'setup_command_failed',
+  environment_snapshot_required: 'workspace_setup_failed',
   workspace_setup_unknown: 'workspace_setup_failed',
 } as const satisfies Record<WorkspaceFailureSubtype, CodeReviewTerminalReason>;
 
@@ -181,6 +182,15 @@ export function terminalReasonFromCloudAgentFailure(
   if (!failure?.code) return undefined;
 
   if (failure.code === 'workspace_setup_failed' && failure.subtype) {
+    // The callback carries the legacy public subtype for this cause but keeps
+    // the projected IP allow-list sentence, so recover the specific reason from
+    // the message instead of collapsing it into a generic authentication fault.
+    if (
+      failure.subtype === 'git_authentication_failed' &&
+      isGitHubIpAllowListBlockedMessage(failure.message || errorMessage)
+    ) {
+      return 'github_ip_allow_list';
+    }
     return WORKSPACE_SUBTYPE_REASONS[failure.subtype];
   }
 

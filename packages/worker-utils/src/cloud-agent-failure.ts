@@ -8,7 +8,10 @@ import {
   CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
   type CloudAgentFailureResponsibility,
 } from '@kilocode/app-shared/cloud-agent';
-import { REPOSITORY_CLONE_TIMEOUT_MESSAGE } from '@kilocode/app-shared/code-review';
+import {
+  GITHUB_IP_ALLOW_LIST_WORKSPACE_MESSAGE,
+  REPOSITORY_CLONE_TIMEOUT_MESSAGE,
+} from '@kilocode/app-shared/code-review';
 
 export {
   CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
@@ -120,8 +123,7 @@ const WORKSPACE_FAILURE_MESSAGES = {
   git_checkout_timeout: 'Repository checkout timed out',
   commit_read_timeout: 'Reading the repository commit timed out',
   git_authentication_failed: 'Repository authentication failed',
-  git_ip_allow_list_blocked:
-    "GitHub refused the repository operation because the organization has an IP allow list and this container's address is not on it. Start the session on AWS compute, whose fixed egress address can be added to the allow list.",
+  git_ip_allow_list_blocked: GITHUB_IP_ALLOW_LIST_WORKSPACE_MESSAGE,
   git_rate_limited: 'Repository request was rate limited',
   git_network_failed: 'Repository network request failed',
   git_remote_server_error: 'Repository server error',

@@ -3,6 +3,7 @@ import {
   CLOUD_AGENT_FAILURE_CODES,
   WORKSPACE_FAILURE_SUBTYPES,
 } from '@kilocode/worker-utils/cloud-agent-failure';
+import { GITHUB_IP_ALLOW_LIST_WORKSPACE_MESSAGE } from '@kilocode/app-shared/code-review';
 import { CODE_REVIEW_TERMINAL_REASONS } from '@kilocode/db/schema-types';
 import { terminalReasonFromCloudAgentFailure } from './terminal-reason-from-failure';
 
@@ -32,7 +33,45 @@ describe('terminalReasonFromCloudAgentFailure', () => {
         code: 'workspace_setup_failed',
         subtype: 'git_ip_allow_list_blocked',
       })
+    ).toBe('github_ip_allow_list');
+  });
+
+  it('recovers an IP allow-list block from the legacy public subtype and projected message', () => {
+    expect(
+      terminalReasonFromCloudAgentFailure({
+        code: 'workspace_setup_failed',
+        subtype: 'git_authentication_failed',
+        message: GITHUB_IP_ALLOW_LIST_WORKSPACE_MESSAGE,
+      })
+    ).toBe('github_ip_allow_list');
+    expect(
+      terminalReasonFromCloudAgentFailure({
+        code: 'workspace_setup_failed',
+        subtype: 'git_authentication_failed',
+        message: 'Repository authentication failed',
+      })
     ).toBe('repository_auth_failed');
+  });
+
+  it('maps an environment snapshot start block to workspace setup, not a setup command', () => {
+    expect(
+      terminalReasonFromCloudAgentFailure({
+        code: 'workspace_setup_failed',
+        subtype: 'environment_snapshot_required',
+      })
+    ).toBe('workspace_setup_failed');
+    expect(
+      terminalReasonFromCloudAgentFailure({
+        code: 'workspace_setup_failed',
+        subtype: 'setup_command_timeout',
+      })
+    ).toBe('setup_command_failed');
+    expect(
+      terminalReasonFromCloudAgentFailure({
+        code: 'workspace_setup_failed',
+        subtype: 'setup_command_failed',
+      })
+    ).toBe('setup_command_failed');
   });
 
   it('falls back to the generic workspace reason without a subtype', () => {

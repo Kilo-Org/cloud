@@ -237,24 +237,6 @@ comments below are from an earlier review.`,
     },
   ],
   [
-    'setup_command_failed',
-    {
-      label: 'Setup command failed',
-      message:
-        'The setup command configured for this repository failed. Fix the command in your review settings, then retry.',
-      checkTitle: 'Kilo Code Review setup command failed',
-      checkSummary:
-        'The setup command configured for this repository failed. Fix the command in your review settings, then retry.',
-      summaryBody: `${REVIEW_SUMMARY_MARKER}
-## Code Review Summary
-
-**This review did not run.** The setup command configured for this repository
-failed before the review could start. Check the setup command in your Code
-Reviewer settings, fix the failure, then retry the review. Any inline comments
-below are from an earlier review.`,
-    },
-  ],
-  [
     'review_summary_not_published',
     {
       label: 'Summary not published',

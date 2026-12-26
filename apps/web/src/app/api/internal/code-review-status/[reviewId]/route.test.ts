@@ -1779,6 +1779,59 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
     });
 
+    it('treats a projected workspace IP allow-list failure as action-required', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+      const message =
+        "GitHub refused the repository operation because the organization has an IP allow list and this container's address is not on it. Start the session on AWS compute, whose fixed egress address can be added to the allow list.";
+
+      const response = await POST(
+        makeRequest({
+          status: 'failed',
+          cloudAgentSessionId: 'agent_1',
+          errorMessage: message,
+          failure: {
+            stage: 'pre_dispatch',
+            code: 'workspace_setup_failed',
+            subtype: 'git_authentication_failed',
+            message,
+          },
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenLastCalledWith(
+        REVIEW_ID,
+        'failed',
+        expect.objectContaining({
+          errorMessage: message,
+          terminalReason: 'github_ip_allow_list',
+        })
+      );
+      expect(mockCreateInfraRetryAttemptIfMissing).not.toHaveBeenCalled();
+      expect(mockRetryReviewFresh).not.toHaveBeenCalled();
+      expect(mockDisableCodeReviewForActionRequiredFailure).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platform: 'github',
+          reviewId: REVIEW_ID,
+          reason: 'github_ip_allow_list',
+        })
+      );
+      expect(mockUpdateCheckRun).toHaveBeenCalledWith(
+        'inst-1',
+        'owner',
+        'repo',
+        12345,
+        expect.objectContaining({
+          conclusion: 'action_required',
+          output: expect.objectContaining({ title: 'Code Reviewer disabled: IP allow list' }),
+        }),
+        'standard',
+        'int-1',
+        'workflow'
+      );
+    });
+
     it('keeps interrupted non-billing callbacks as cancelled', async () => {
       mockGetCodeReviewById.mockResolvedValue(makeReview());
 

@@ -408,7 +408,6 @@ describe('CodeReviewJobsCard', () => {
       'repository_clone_failed',
       'repository_auth_failed',
       'repository_checkout_failed',
-      'setup_command_failed',
     ];
     await render('github', {
       isLoading: false,
@@ -435,8 +434,33 @@ describe('CodeReviewJobsCard', () => {
     expect(dom.container.textContent).toContain(
       'Kilo could not authenticate to the repository. Check the repository integration permissions'
     );
-    expect(dom.container.textContent).toContain('Setup command failed');
     expect(dom.container.textContent).toContain('Workspace setup failed');
+  });
+
+  it('shows the projected IP allow-list diagnostic instead of repository-auth advice', async () => {
+    const message =
+      "GitHub refused the repository operation because the organization has an IP allow list and this container's address is not on it. Start the session on AWS compute, whose fixed egress address can be added to the allow list.";
+    await render('github', {
+      isLoading: false,
+      data: {
+        success: true,
+        reviews: [
+          {
+            ...REVIEW,
+            platform: 'github',
+            status: 'failed',
+            terminal_reason: 'github_ip_allow_list',
+            error_message: message,
+          },
+        ],
+        total: 1,
+        hasMore: false,
+      },
+    });
+
+    expect(dom.container.textContent).toContain('organization has an IP allow list');
+    expect(dom.container.textContent).not.toContain('Check the repository integration permissions');
+    expect(dom.container.textContent).toContain('Contact support');
   });
 
   it('shows a GitLab reconnect link alongside Retry for a rejected GitLab credential', async () => {

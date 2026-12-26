@@ -58,6 +58,16 @@ export const GITLAB_PROJECT_ACCESS_TOKENS_DISABLED_FRAGMENT =
 export const GITLAB_MAINTAINER_ROLE_FRAGMENT = 'Maintainer role or higher';
 export const REPOSITORY_CLONE_TIMEOUT_MESSAGE = 'Repository clone timed out';
 
+// Canonical producer sentence for a GitHub organization IP allow-list block on
+// the workspace start path. cloud-agent-next projects this sentence onto the
+// callback error message while downgrading the public subtype to a legacy
+// `git_authentication_failed` value for older readers, so the receiver must
+// classify the projected sentence as its own action-required cause instead of
+// a generic repository authentication failure.
+export const GITHUB_IP_ALLOW_LIST_WORKSPACE_FRAGMENT =
+  "organization has an IP allow list and this container's address is not on it";
+export const GITHUB_IP_ALLOW_LIST_WORKSPACE_MESSAGE = `GitHub refused the repository operation because the ${GITHUB_IP_ALLOW_LIST_WORKSPACE_FRAGMENT}. Start the session on AWS compute, whose fixed egress address can be added to the allow list.`;
+
 const GITLAB_CODE_REVIEW_PROJECT_ACCESS_TOKEN_FRAGMENT =
   'Cannot create Project Access Token for GitLab code review';
 const GITLAB_INSUFFICIENT_PROJECT_ACCESS_TOKEN_FRAGMENT =
@@ -144,6 +154,17 @@ export function isRepositoryCloneTimeoutMessage(errorMessage?: string | null): b
   return errorMessage ? normalizedIncludes(errorMessage, REPOSITORY_CLONE_TIMEOUT_MESSAGE) : false;
 }
 
+export function isGitHubIpAllowListBlockedMessage(message?: string | null): boolean {
+  if (!message) return false;
+
+  const normalized = message.toLowerCase();
+  return (
+    normalizedIncludes(message, GITHUB_IP_ALLOW_LIST_WORKSPACE_FRAGMENT) ||
+    (normalized.includes('although you appear to have the correct authorization credentials') &&
+      normalized.includes('organization has an ip allow list enabled'))
+  );
+}
+
 export function isGitLabProjectAccessTokenPermissionRefusal(message?: string | null): boolean {
   return message
     ? normalizedIncludes(message, GITLAB_PROJECT_ACCESS_TOKEN_PERMISSION_MESSAGE)
@@ -201,10 +222,7 @@ export function classifyCodeReviewActionRequiredFailure(
     return 'gitlab_project_access_required';
   }
 
-  if (
-    normalized.includes('although you appear to have the correct authorization credentials') &&
-    normalized.includes('organization has an ip allow list enabled')
-  ) {
+  if (isGitHubIpAllowListBlockedMessage(stripped)) {
     return 'github_ip_allow_list';
   }
 

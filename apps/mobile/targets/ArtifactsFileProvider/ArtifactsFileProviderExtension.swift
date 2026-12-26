@@ -721,11 +721,15 @@ final class ArtifactMirror: @unchecked Sendable {
   }
 
   private static func computeResolvedFilenames(files: [ArtifactManifest.File]) -> ResolvedFilenames {
+    var taken = Set<String>()
     var ordered: [String] = []
     ordered.reserveCapacity(files.count)
     var byId: [String: String] = [:]
     for file in files {
-      let name = ArtifactFileName.resolve(file.name)
+      let name = ArtifactFileName.unique(
+        ArtifactFileName.resolve(file.name),
+        taken: &taken
+      )
       ordered.append(name)
       byId[file.id] = name
     }
@@ -1014,7 +1018,8 @@ enum ArtifactPath {
  already produces the canonical, sanitized, unique display name that Android
  shows, so a valid single-component name is used verbatim here instead of
  duplicating the writer's sanitizer. A stale or malformed index entry still
- resolves to a deterministic safe component.
+ resolves to a deterministic safe component, and stale duplicates in one
+ session still get a bounded counter suffix so no two items share a filename.
  */
 enum ArtifactFileName {
   /** The longest display name this extension hands out, in UTF-8 bytes. */
@@ -1024,19 +1029,95 @@ enum ArtifactFileName {
 
   /**
    Whether a manifest-provided name is already a valid single filename
-   component: non-empty, not `.` or `..`, contains no path separators or NUL,
-   and fits within `maxBytes`.
+   component: non-empty, not `.` or `..`, one name that is not only whitespace,
+   contains no path separators or NUL, carries none of the unnameable scalars a
+   browser cannot paint, and fits within `maxBytes`.
    */
   static func isValid(_ name: String) -> Bool {
     !name.isEmpty && name != "." && name != ".."
       && !name.unicodeScalars.contains("/")
       && !name.unicodeScalars.contains("\\")
       && !name.unicodeScalars.contains("\0")
+      && !name.unicodeScalars.contains(where: { Self.isUnnameable($0) })
+      && name.unicodeScalars.contains(where: { !$0.properties.isWhitespace })
       && name.utf8.count <= maxBytes
   }
 
   /** The manifest name when valid, otherwise the safe fallback component. */
   static func resolve(_ name: String) -> String {
     isValid(name) ? name : fallbackName
+  }
+
+  /**
+   The first of `name` or a counter-suffixed variant that is not in `taken`
+   yet, inserting the winner. A stale manifest can carry duplicate names, and
+   every unusable name resolves to the same fallback, so the resolver runs this
+   over one session's entries to keep `NSFileProviderItem` filenames distinct in
+   a parent. A suffix goes before the extension and is budgeted against
+   `maxBytes` so a colliding name never grows past the bound.
+   */
+  static func unique(_ name: String, taken: inout Set<String>) -> String {
+    if taken.insert(name).inserted {
+      return name
+    }
+    let parts: (stem: String, extension_: String)
+    if let start = name.lastIndex(of: "."), start != name.startIndex,
+      start < name.index(before: name.endIndex)
+    {
+      parts = (String(name[..<start]), String(name[start...]))
+    } else {
+      parts = (name, "")
+    }
+    let boundedExtension = truncated(parts.extension_, toBytes: maxBytes / 2)
+    for index in 2...(taken.count + 2) {
+      let suffix = " (\(index))"
+      let stemBudget = max(
+        0,
+        maxBytes - boundedExtension.utf8.count - suffix.utf8.count
+      )
+      let candidate = "\(truncated(parts.stem, toBytes: stemBudget))\(suffix)\(boundedExtension)"
+      if taken.insert(candidate).inserted {
+        return candidate
+      }
+    }
+    return name
+  }
+
+  /**
+   The scalars a file browser cannot paint safely or at all: C0, DEL and C1
+   controls, soft hyphen, zero width space, and the Unicode bidi formatting
+   characters. Mirrors the mirror writer's `isUnnameableCodePoint`; joiners stay
+   because they shape the letters of a name written in an RTL script.
+   */
+  private static func isUnnameable(_ scalar: Unicode.Scalar) -> Bool {
+    let value = scalar.value
+    return value <= 31
+      || value == 127
+      || (128...159).contains(value)
+      || value == 173
+      || value == 1564
+      || value == 8203
+      || value == 8206
+      || value == 8207
+      || (8234...8238).contains(value)
+      || (8294...8297).contains(value)
+  }
+
+  /** Trim a string to at most `limit` UTF-8 bytes without splitting a character. */
+  private static func truncated(_ name: String, toBytes limit: Int) -> String {
+    guard name.utf8.count > limit else {
+      return name
+    }
+    var result = ""
+    var used = 0
+    for character in name {
+      let bytes = character.utf8.count
+      if used + bytes > limit {
+        break
+      }
+      result.append(character)
+      used += bytes
+    }
+    return result
   }
 }

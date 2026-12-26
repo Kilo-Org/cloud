@@ -237,12 +237,20 @@ function isSafePath(sessionId: string, fileId: string): boolean {
 }
 
 /**
- * `ArtifactFileName.isValid` and the deterministic fallback, read clause by
- * clause out of the extension source. A manifest name that passes is used
- * verbatim; anything else resolves to the fallback component, so a stale or
- * malformed index can never reach the Files app unsanitized.
+ * `ArtifactFileName.isValid`, its unnameable-scalar set, and the deterministic
+ * fallback and deduplication, read clause by clause out of the extension
+ * source. A manifest name that passes is used verbatim; anything else resolves
+ * to the fallback component, and duplicate names in one session are
+ * disambiguated with a counter suffix, so a stale or malformed index can never
+ * reach the Files app unsanitized or with two indistinguishable rows.
  */
 const filenameValidatorBody = swiftBlockBody('static func isValid(_ name: String) -> Bool {');
+const filenameUniqueBody = swiftBlockBody(
+  'static func unique(_ name: String, taken: inout Set<String>) -> String {'
+);
+const unnameableScalarBody = swiftBlockBody(
+  'private static func isUnnameable(_ scalar: Unicode.Scalar) -> Bool {'
+);
 const filenameFallback = swiftStringConstant('fallbackName');
 const filenameMaxBytes = swiftNumberConstant('maxBytes');
 
@@ -256,19 +264,97 @@ const refusedFilenameCharacters = [
   ...filenameValidatorBody.matchAll(/name\.unicodeScalars\.contains\("([^"]*)"\)/gu),
 ].map(match => swiftLiteral(match[1] ?? ''));
 
-/** `ArtifactFileName.isValid`: one non-empty, plain bounded filename. */
+const rejectsUnnameableScalars = /contains\(where:\s*\{\s*Self\.isUnnameable\(\$0\)\s*\}\)/u.test(
+  filenameValidatorBody
+);
+const rejectsWhitespaceOnly = /contains\(where:\s*\{\s*!\$0\.properties\.isWhitespace\s*\}\)/u.test(
+  filenameValidatorBody
+);
+
+const unnameableScalarUpperBounds = [...unnameableScalarBody.matchAll(/value <= (\d+)/gu)].map(
+  match => Number(match[1])
+);
+
+const unnameableScalarValues = new Set(
+  [...unnameableScalarBody.matchAll(/value == (\d+)/gu)].map(match => Number(match[1]))
+);
+
+const unnameableScalarRanges = [
+  ...unnameableScalarBody.matchAll(/\((\d+)\.\.\.(\d+)\)\.contains\(value\)/gu),
+].map(match => [Number(match[1]), Number(match[2])] as const);
+
+function isUnnameableScalar(codePoint: number): boolean {
+  return (
+    unnameableScalarUpperBounds.some(bound => codePoint <= bound) ||
+    unnameableScalarValues.has(codePoint) ||
+    unnameableScalarRanges.some(([min, max]) => codePoint >= min && codePoint <= max)
+  );
+}
+
+const encoder = new TextEncoder();
+
+/** `ArtifactFileName.isValid`: one non-empty, plain, displayable, bounded filename. */
 function isValidArtifactName(name: string): boolean {
+  const codePoints = Array.from(name, character => character.codePointAt(0) ?? 0);
   return (
     name !== '' &&
     !refusedFilenameComponents.has(name) &&
     !refusedFilenameCharacters.some(character => name.includes(character)) &&
-    new TextEncoder().encode(name).byteLength <= filenameMaxBytes
+    (!rejectsUnnameableScalars || !codePoints.some(codePoint => isUnnameableScalar(codePoint))) &&
+    (!rejectsWhitespaceOnly ||
+      codePoints.some(codePoint => !/\s/u.test(String.fromCodePoint(codePoint)))) &&
+    encoder.encode(name).byteLength <= filenameMaxBytes
   );
 }
 
 /** `ArtifactFileName.resolve`: the manifest name when valid, else the fallback. */
 function resolveArtifactName(name: string): string {
   return isValidArtifactName(name) ? name : filenameFallback;
+}
+
+/** Swift's `String.utf8.count > limit` truncation without splitting a character. */
+function truncateUtf8Characters(name: string, limit: number): string {
+  if (encoder.encode(name).byteLength <= limit) {
+    return name;
+  }
+  let result = '';
+  let used = 0;
+  for (const character of name) {
+    const bytes = encoder.encode(character).byteLength;
+    if (used + bytes > limit) {
+      break;
+    }
+    result += character;
+    used += bytes;
+  }
+  return result;
+}
+
+/** `ArtifactFileName.unique`: the first name or bounded counter suffix not taken. */
+function uniqueArtifactName(name: string, taken: Set<string>): string {
+  if (!taken.has(name)) {
+    taken.add(name);
+    return name;
+  }
+  const lastDot = name.lastIndexOf('.');
+  const hasExtension = lastDot > 0 && lastDot < name.length - 1;
+  const extensionPart = hasExtension ? name.slice(lastDot) : '';
+  const stem = hasExtension ? name.slice(0, lastDot) : name;
+  const boundedExtension = truncateUtf8Characters(extensionPart, Math.floor(filenameMaxBytes / 2));
+  for (let index = 2; ; index += 1) {
+    const suffix = ` (${index})`;
+    const stemBudget = Math.max(
+      0,
+      filenameMaxBytes -
+        encoder.encode(boundedExtension).byteLength -
+        encoder.encode(suffix).byteLength
+    );
+    const candidate = `${truncateUtf8Characters(stem, stemBudget)}${suffix}${boundedExtension}`;
+    if (!taken.has(candidate)) {
+      taken.add(candidate);
+      return candidate;
+    }
+  }
 }
 
 type Decoded = { ok: true; value: unknown } | { ok: false; reason: string };
@@ -387,10 +473,11 @@ function enumerateRoot(manifest: ExtensionManifest): FilesAppItem[] {
 /** `ArtifactMirror.items(in: .session)`: one item per mirrored artifact. */
 function enumerateSession(manifest: ExtensionManifest, sessionId: string): FilesAppItem[] {
   const session = manifest.sessions.find(candidate => candidate.id === sessionId);
+  const taken = new Set<string>();
   return (session?.files ?? []).map(file => ({
     identifier: `${swiftContract.filePrefix}${sessionId}/${file.id}`,
     parent: `${swiftContract.sessionPrefix}${sessionId}`,
-    filename: resolveArtifactName(file.name),
+    filename: uniqueArtifactName(resolveArtifactName(file.name), taken),
     isDirectory: false,
     contentType: file.mime,
   }));
@@ -650,12 +737,17 @@ describe('artifacts File Provider browse (iOS)', () => {
   });
 
   it('uses canonical manifest names verbatim and falls back safely for stale names', () => {
+    expect(filenameUniqueBody).toContain('taken.insert');
+    expect(filenameUniqueBody).toContain('maxBytes');
+
     // Canonical names written by the app pass through unchanged, including
-    // spaces, punctuation and non-ASCII text.
-    const canonicalNames = ['quarterly report (2).md', 'résumé — final.pdf'];
+    // spaces, punctuation, non-ASCII text, and a canonical fallback-shaped
+    // name an invalid stale entry must not collide with.
+    const canonicalNames = ['quarterly report (2).md', 'résumé — final.pdf', 'artifact.bin'];
     // A stale or malformed index can still carry unsafe names. Each must
-    // resolve to the deterministic fallback inside its session folder instead
-    // of reaching the Files app as a path or multi-component value.
+    // resolve to a safe, unique component inside its session folder instead
+    // of reaching the Files app as a path, a multi-component value, an
+    // unpaintable/bidi-spoofed label, or a duplicate row.
     const staleNames = [
       '',
       '.',
@@ -669,6 +761,15 @@ describe('artifacts File Provider browse (iOS)', () => {
       '/etc/passwd',
       `bad${String.fromCodePoint(0)}name`,
       'a'.repeat(201),
+      `control${String.fromCodePoint(0x01)}name.txt`,
+      `del${String.fromCodePoint(127)}name.txt`,
+      `c1${String.fromCodePoint(0x85)}name.txt`,
+      `soft${String.fromCodePoint(173)}hyphen.txt`,
+      `zero${String.fromCodePoint(8203)}width.txt`,
+      `bidi${String.fromCodePoint(8238)}override.txt`,
+      `arabic${String.fromCodePoint(1564)}mark.txt`,
+      '   ',
+      String.fromCodePoint(160, 8195),
     ];
     const staleManifest: ExtensionManifest = {
       version: swiftContract.supportedManifestVersion,
@@ -686,23 +787,67 @@ describe('artifacts File Provider browse (iOS)', () => {
       ],
     };
 
+    expect(rejectsUnnameableScalars).toBe(true);
+    expect(rejectsWhitespaceOnly).toBe(true);
     expect(isValidArtifactName(String.raw`dir\report.csv`)).toBe(false);
     expect(isValidArtifactName(`../${String.fromCodePoint(0x0301)}escape.txt`)).toBe(false);
     expect(isValidArtifactName(`dir\\${String.fromCodePoint(0x0301)}report.csv`)).toBe(false);
     expect(isValidArtifactName(`bad${String.fromCodePoint(0)}name`)).toBe(false);
+    for (const codePoint of [1, 127, 133, 173, 8203, 1564, 8238, 8294]) {
+      expect(isValidArtifactName(`bad${String.fromCodePoint(codePoint)}name`)).toBe(false);
+    }
+    expect(isValidArtifactName('   ')).toBe(false);
+    expect(isValidArtifactName(String.fromCodePoint(160, 8195))).toBe(false);
+    expect(isValidArtifactName('quarterly report (2).md')).toBe(true);
+    expect(isValidArtifactName('résumé — final.pdf')).toBe(true);
     expect(isSinglePathComponent(filenameFallback)).toBe(true);
 
     const items = enumerateSession(staleManifest, 'sess_stale');
     for (const [index, canonicalName] of canonicalNames.entries()) {
       expect(items[index]?.filename).toBe(canonicalName);
     }
+    const filenames = items.map(item => item.filename);
+    expect(new Set(filenames).size).toBe(filenames.length);
     for (const item of items.slice(canonicalNames.length)) {
-      expect(item.filename).toBe(filenameFallback);
-      expect(isSinglePathComponent(item.filename)).toBe(true);
+      expect(item.filename).not.toBe(filenameFallback);
       expect(item.filename).not.toContain('/');
       expect(item.filename).not.toContain('\\');
       expect(item.filename).not.toContain(String.fromCodePoint(0));
+      expect(isSinglePathComponent(item.filename)).toBe(true);
     }
+    // The canonical `artifact.bin` keeps its name; the first stale fallback
+    // takes the next free suffix instead of colliding with it.
+    expect(items[canonicalNames.length]?.filename).toBe('artifact (2).bin');
+  });
+
+  it('disambiguates duplicate filenames in a stale manifest and bounds long ones', () => {
+    const longName = `${'a'.repeat(196)}.txt`;
+    const duplicateManifest: ExtensionManifest = {
+      version: swiftContract.supportedManifestVersion,
+      sessions: [
+        {
+          id: 'sess_duplicates',
+          title: 'Duplicates',
+          files: [longName, longName, longName, 'report.md', 'report.md', 'report (2).md'].map(
+            (name, index) => ({
+              id: `duplicate_file_${index}`,
+              name,
+              mime: 'text/plain',
+              size: 0,
+            })
+          ),
+        },
+      ],
+    };
+
+    const items = enumerateSession(duplicateManifest, 'sess_duplicates');
+    const filenames = items.map(item => item.filename);
+    expect(new Set(filenames).size).toBe(filenames.length);
+    for (const filename of filenames) {
+      expect(isSinglePathComponent(filename)).toBe(true);
+      expect(encoder.encode(filename).byteLength).toBeLessThanOrEqual(filenameMaxBytes);
+    }
+    expect(filenames.slice(3)).toEqual(['report.md', 'report (2).md', 'report (2) (2).md']);
   });
 
   it('shows an empty location until the app has mirrored something', () => {

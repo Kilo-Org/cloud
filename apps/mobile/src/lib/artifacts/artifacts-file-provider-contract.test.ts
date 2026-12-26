@@ -291,17 +291,24 @@ describe('artifacts File Provider extension contract', () => {
     expect(extensionSource).toContain('contentType: UTType(mimeType: file.mime) ?? .data');
   });
 
-  it('resolves every file item filename to one safe canonical component', () => {
+  it('resolves every file item filename to one safe unique canonical component', () => {
     // The manifest writer produces the canonical, sanitized, unique display
     // name. A valid manifest name is used verbatim; a stale or older index can
-    // still carry a name with a path separator, a `..` component, a NUL or an
-    // over-long value, which resolves to one deterministic safe fallback before
-    // the name becomes a filename or a staging path component.
+    // still carry a name with a path separator, a `..` component, a control or
+    // bidi scalar, a whitespace-only label, an over-long value, or duplicate
+    // names, which resolves to a deterministic safe component and a bounded
+    // counter suffix before the name becomes a filename or staging path.
     expect(extensionSource).toContain('enum ArtifactFileName {');
     expect(extensionSource).toContain('static let maxBytes = 200');
     expect(extensionSource).toContain('static let fallbackName = "artifact.bin"');
     expect(extensionSource).toContain('static func isValid(_ name: String) -> Bool');
     expect(extensionSource).toContain('static func resolve(_ name: String) -> String');
+    expect(extensionSource).toContain(
+      'static func unique(_ name: String, taken: inout Set<String>) -> String'
+    );
+    expect(extensionSource).toContain(
+      'private static func isUnnameable(_ scalar: Unicode.Scalar) -> Bool'
+    );
     const validatorBody = swiftFunctionBody('static func isValid(_ name: String) -> Bool {');
     expect(validatorBody).toContain('!name.isEmpty');
     expect(validatorBody).toContain('name != "."');
@@ -314,14 +321,48 @@ describe('artifacts File Provider extension contract', () => {
     expect(validatorBody).toContain(String.raw`!name.unicodeScalars.contains("\0")`);
     expect(validatorBody).not.toContain('!name.contains("/")');
     expect(validatorBody).not.toContain(String.raw`!name.contains("\\")`);
+    // Unnameable controls, bidi formatting, soft hyphen and zero width space
+    // are refused, as are whitespace-only labels, so a stale index cannot
+    // paint a control or reordered label in the Files app.
+    expect(validatorBody).toContain(
+      '!name.unicodeScalars.contains(where: { Self.isUnnameable($0) })'
+    );
+    expect(validatorBody).toContain(
+      'name.unicodeScalars.contains(where: { !$0.properties.isWhitespace })'
+    );
+    const unnameableBody = swiftFunctionBody(
+      'private static func isUnnameable(_ scalar: Unicode.Scalar) -> Bool {'
+    );
+    for (const scalar of [
+      'value <= 31',
+      'value == 127',
+      '(128...159).contains(value)',
+      'value == 173',
+      'value == 1564',
+      'value == 8203',
+      'value == 8206',
+      'value == 8207',
+      '(8234...8238).contains(value)',
+      '(8294...8297).contains(value)',
+    ]) {
+      expect(unnameableBody).toContain(scalar);
+    }
     expect(validatorBody).toContain('name.utf8.count <= maxBytes');
     // Enumeration resolves every entry through the mirror's cached per-session
-    // resolver, which validates in the manifest's own order, and per-item
-    // lookups share that one pass.
+    // resolver, which validates and disambiguates in the manifest's own order,
+    // and per-item lookups share that one pass.
     const computeFilenamesBody = swiftFunctionBody('private static func computeResolvedFilenames(');
+    expect(computeFilenamesBody).toContain('var taken = Set<String>()');
     expect(computeFilenamesBody).toContain('ArtifactFileName.resolve(file.name)');
+    expect(computeFilenamesBody).toContain('ArtifactFileName.unique(');
+    expect(computeFilenamesBody).toContain('taken: &taken');
     expect(computeFilenamesBody).not.toContain('ArtifactFileName.sanitize');
-    expect(computeFilenamesBody).not.toContain('ArtifactFileName.unique');
+    const uniqueBody = swiftFunctionBody(
+      'static func unique(_ name: String, taken: inout Set<String>) -> String {'
+    );
+    expect(uniqueBody).toContain('taken.insert(name).inserted');
+    expect(uniqueBody).toContain('truncated(parts.stem, toBytes: stemBudget)');
+    expect(uniqueBody).toContain('maxBytes');
     expect(itemsBody).toContain('resolvedFilenames(');
     expect(itemsBody).toContain('for: snapshot.session,');
     expect(itemsBody).toContain('stamp: snapshot.stamp');
@@ -333,14 +374,13 @@ describe('artifacts File Provider extension contract', () => {
     expect(extensionSource).toContain('let stagedName = ArtifactFileName.resolve(filename)');
   });
 
-  it('does not reimplement the manifest writer sanitizer or suffix algorithm', () => {
+  it('validates stale manifest names without reimplementing the manifest writer sanitizer', () => {
     expect(extensionSource).not.toContain('static func sanitize(');
-    expect(extensionSource).not.toContain('static func unique(');
     expect(extensionSource).not.toContain('sanitizeName');
-    expect(extensionSource).not.toContain('isUnnameableScalar');
     expect(extensionSource).not.toContain('splitExtension');
     expect(extensionSource).not.toContain('extensionForMime');
-    // The manifest writer remains the single producer of canonical names.
+    // The manifest writer remains the single producer of canonical names; the
+    // extension only validates, falls back, and disambiguates stale entries.
     expect(manifestWriterSource).toContain('export function safeArtifactDisplayName(');
     expect(manifestWriterSource).toContain('export function uniqueArtifactDisplayNames(');
   });

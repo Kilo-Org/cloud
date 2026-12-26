@@ -219,6 +219,9 @@ function update(id: string, patch: TransferPatch): void {
   if (next.status === 'done' && patch.bytes === undefined) {
     next = { ...next, bytes: next.total ?? next.bytes };
   }
+  // Re-insert so map order is completion order: prune() drops the rows that
+  // finished earliest, not the ones that started earliest.
+  transfers.delete(id);
   transfers.set(id, { ...current, transfer: next, controller: null });
   prune();
   publishTransfers();

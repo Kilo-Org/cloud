@@ -115,14 +115,13 @@ describe('GitHub relay wire contracts', () => {
 });
 
 describe('GitHub installation access token reply validation', () => {
-  it('accepts organization rulesets read and rejects a widened installation reply', () => {
-    const permissions = { administration: 'read', organization_rulesets: 'read' } as const;
-    expect(isOrganizationOnlyGithubAppPermissions({ organization_rulesets: 'read' })).toBe(true);
+  it('accepts the read-only inventory permissions and rejects a widened installation reply', () => {
+    const permissions = { administration: 'read', actions: 'read', members: 'read' } as const;
     const request = GithubAppTokenRequestSchema.parse({ permissions });
     const reply = { ...VALID_REPLY, permissions: { ...request.permissions, metadata: 'read' } };
     const expected = { ...EXPECTED, permissions };
     expect(validateGithubAccessTokenReply(reply, expected).ok).toBe(true);
-    reply.permissions.organization_rulesets = 'write';
+    reply.permissions.actions = 'write';
     expect(validateGithubAccessTokenReply(reply, expected).ok).toBe(false);
   });
 
@@ -314,6 +313,17 @@ describe('GitHub installation access token reply validation', () => {
 });
 
 describe('STS GitHub App relay installations', () => {
+  it('pins the inventory App to its own issuer and installation', () => {
+    expect(stsGithubAppRelayInstallationByClientId('Iv23liaFaTAPuzCEENG1')).toEqual({
+      name: 'kilo-infra-github',
+      owner: 'Kilo-Org',
+      appSlug: 'kilo-infra-github',
+      appId: 6407900,
+      clientId: 'Iv23liaFaTAPuzCEENG1',
+      installationId: 197822711,
+    });
+  });
+
   it('pins kwf-publisher to the live kilo-kwf-publisher App identity', () => {
     expect(STS_GITHUB_APP_RELAY_INSTALLATIONS['kwf-publisher']).toEqual({
       owner: 'Kilo-Org',

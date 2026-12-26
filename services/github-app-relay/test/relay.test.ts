@@ -461,11 +461,59 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     );
   });
 
-  it('refuses inventory mint paths and issuers until GitHub assigns the App identifiers', () => {
+  it('pins inventory lookup to the numeric App ID and minting to the inventory issuer', async () => {
     const app = STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-infra-github'];
     const path = `${STS_GITHUB_APP_RELAY.prefix}/app/installations/${app.installationId}/access_tokens`;
-    expect(matchStsGithubAppTarget(path)).toEqual({ matched: true, allowed: false });
-    expect(validateStsAppAssertion(stsAppAssertion({ iss: app.clientId }), STS_NOW)).toBeNull();
+    const permissions = { administration: 'read', actions: 'read', members: 'read' };
+    let appId = app.appId;
+    const { relay, upstream } = setup(
+      async url => {
+        if (url.endsWith('/orgs/Kilo-Org/installation')) {
+          return Response.json({
+            id: app.installationId,
+            app_id: appId,
+            app_slug: app.appSlug,
+            account: { login: app.owner },
+          });
+        }
+        return Response.json(
+          {
+            token: INSTALLATION_TOKEN,
+            expires_at: STS_EXPIRY,
+            permissions: { ...permissions, metadata: 'read' },
+            repositories: [{ full_name: 'Kilo-Org/cloud' }],
+            repository_selection: 'selected',
+          },
+          { status: 201 }
+        );
+      },
+      { now: () => STS_NOW }
+    );
+    const headers = {
+      [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+      authorization: stsAppAssertion({ iss: app.clientId }),
+    };
+    expect((await relay(request(STS_INSTALL_PATH, headers))).status).toBe(200);
+    appId++;
+    expect((await relay(request(STS_INSTALL_PATH, headers))).status).toBe(502);
+    const mint = (authorization: string) =>
+      relay(
+        request(
+          path,
+          { ...headers, authorization },
+          {
+            method: 'POST',
+            ...jsonBody({ repositories: ['cloud'], permissions }),
+          }
+        )
+      );
+    expect((await mint(headers.authorization)).status).toBe(201);
+    expect((await mint(stsAppAssertion())).status).toBe(400);
+    expect(upstream.map(call => call.url)).toEqual([
+      'https://api.github.com/orgs/Kilo-Org/installation',
+      'https://api.github.com/orgs/Kilo-Org/installation',
+      'https://api.github.com/app/installations/197822711/access_tokens',
+    ]);
   });
 
   it('resolves kilo-kwf-gh-runner to its own client id, installation, owner and slug', () => {

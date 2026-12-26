@@ -1857,8 +1857,7 @@
         "permissions": {
           "administration": "read",
           "actions": "read",
-          "members": "read",
-          "organization_rulesets": "read"
+          "members": "read"
         },
         "maxPerHour": 6,
         "maxPerRun": 1
@@ -1965,8 +1964,7 @@
         "permissions": {
           "administration": "read",
           "actions": "read",
-          "members": "read",
-          "organization_rulesets": "read"
+          "members": "read"
         },
         "maxPerHour": 6,
         "maxPerRun": 1

@@ -1039,8 +1039,8 @@ Infrastructure plan and daily drift jobs (STS environment `production` only, on 
 
 Only the two bouncer infra jobs can request `kilo-infra-github` installation tokens for
 `cloud`, `bouncer`, `byok_lambda` and `kilo-workflow`. The grant allows repository Administration
-and Actions read (including workflow logs and artifacts) and organization Members and Rulesets
-read. Minting stays disabled until the App ID, client ID and installation ID are registered.
+and Actions read and organization Members read. Actions read also grants access to the workflow
+logs and artifacts of all four repositories.
 
 The Vercel stage and decision jobs read no STS bundle: they exchange their GitHub OIDC token for a
 short-lived Vercel token through `.github/actions/vercel-oidc-token`, with one Vercel OIDC policy

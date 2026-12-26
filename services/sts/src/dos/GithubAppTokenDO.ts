@@ -7,7 +7,6 @@ import {
   STS_INTERNAL_WORKLOAD,
   TOKEN_SIGNER_DEADLINE_MS,
   StsEnvironmentSchema,
-  stsGithubAppRelayInstallationByClientId,
   type GithubAppTokenLimitedReason,
 } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
@@ -408,12 +407,6 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     const { grant, repositories: asked, permissions } = matched;
     const installationConfig: GithubAppInstallationConfig =
       GITHUB_APP_INSTALLATIONS[grant.installation];
-    if (
-      stsGithubAppRelayInstallationByClientId(installationConfig.clientId)?.name !==
-      grant.installation
-    ) {
-      return { status: 'refused', reason: 'not_configured' };
-    }
     // The loader refuses a grant outside the installation's owner; this holds even for one that
     // did not pass it, and for a stub caller.
     if (

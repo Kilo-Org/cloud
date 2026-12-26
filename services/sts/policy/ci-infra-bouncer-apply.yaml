@@ -67,6 +67,5 @@ dynamic:
       administration: read
       actions: read
       members: read
-      organization_rulesets: read
     maxPerHour: 6
     maxPerRun: 1

@@ -452,7 +452,6 @@ const BOUNCER_INFRA_GITHUB_GRANT = {
     administration: 'read',
     actions: 'read',
     members: 'read',
-    organization_rulesets: 'read',
   },
   maxPerHour: 6,
   maxPerRun: 1,
@@ -1630,8 +1629,7 @@ export function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGran
   const problems: string[] = [];
   const { identity } = policy;
   if (
-    (entry.installation === BOUNCER_INFRA_GITHUB_GRANT.installation ||
-      entry.permissions.organization_rulesets !== undefined) &&
+    entry.installation === BOUNCER_INFRA_GITHUB_GRANT.installation &&
     (identity.kind !== 'github-oidc' ||
       githubAppTokenGrant(policy)?.installation !== BOUNCER_INFRA_GITHUB_GRANT.installation ||
       !isPinnedInfraPlanPolicy(policy, identity))

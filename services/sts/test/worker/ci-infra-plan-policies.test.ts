@@ -177,7 +177,6 @@ describe('shipped infra plan policies', () => {
           administration: 'read',
           actions: 'read',
           members: 'read',
-          organization_rulesets: 'read',
         },
         maxPerHour: 6,
         maxPerRun: 1,

@@ -103,11 +103,7 @@ export function matchStsGithubAppTarget(target: string): StsTargetMatch {
     StsGithubAppRelayInstallationName,
     ...StsGithubAppRelayInstallationName[],
   ]) {
-    if (
-      target === stsAccessTokensPath(name) &&
-      stsGithubAppRelayInstallationByClientId(STS_GITHUB_APP_RELAY_INSTALLATIONS[name].clientId)
-        ?.name === name
-    ) {
+    if (target === stsAccessTokensPath(name)) {
       return {
         matched: true,
         allowed: true,

@@ -12,7 +12,6 @@ and slug are defined in `STS_GITHUB_APP_RELAY_INSTALLATIONS` in
 `packages/sts-contracts/src/github-app-token.ts`.
 
 STS (`services/sts`) is the only caller. The relay holds no GitHub private key and stores no token.
-The inventory App stays disabled until its App ID, client ID and installation ID are set.
 The relay also checks its numeric App ID on installation lookup.
 
 ## Routes

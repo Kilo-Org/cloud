@@ -101,7 +101,6 @@ const LOCAL_ONLY_READER_NAMES: Readonly<Record<string, readonly string[]>> = {
   'kiloclaw-inbound-email': ['INTERNAL_API_SECRET'],
   'cloud-agent-next': ['INTERNAL_API_SECRET'],
   'auto-routing-benchmark': ['INTERNAL_API_SECRET'],
-  'kilo-ai-attribution': ['AI_ATTRIBUTION_ADMIN_SECRET'],
   'git-token-service': ['NEXTAUTH_SECRET'],
 };
 

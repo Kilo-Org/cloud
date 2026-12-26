@@ -688,8 +688,7 @@ describe('clearSessionScopedState', () => {
       title: 'Private title',
       initialRenameValue: '',
       live: false,
-      statusKind: null,
-      needsInput: false,
+      status: null,
       totalCostMicrodollars: null,
       onOpen: () => undefined,
     });

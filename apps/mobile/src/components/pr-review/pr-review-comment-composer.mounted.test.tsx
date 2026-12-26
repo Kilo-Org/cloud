@@ -52,7 +52,6 @@ const {
   connectivity: { value: 'online' },
   createComment: {
     mutateAsync: vi.fn<() => Promise<unknown>>(),
-    publish: { current: null as ((state: { error: Error | null }) => void) | null },
   },
   diffSelection: { value: null as Record<string, unknown> | null },
   draftLoad: { value: { settled: true, value: null as string | null } },
@@ -143,26 +142,11 @@ vi.mock('@/lib/pr-review/pending-review-provider', () => ({
     updateComment: vi.fn(),
   }),
 }));
-// The branch composer reads only the rejection it classifies; main's version
-// renders from the hook's `error` field. The mock carries it in real state, so
-// a rejected write re-renders as the query does and one suite runs against
-// either implementation.
-vi.mock('@/lib/pr-review/use-pr-review-mutations', async () => {
-  const React = await import('react');
-  return {
-    useCreateReviewCommentMutation: () => {
-      const [state, setState] = React.useState<{ error: Error | null }>({ error: null });
-      React.useEffect(() => {
-        createComment.publish.current = setState;
-      }, []);
-      return {
-        error: state.error,
-        isPending: false,
-        mutateAsync: createComment.mutateAsync,
-      };
-    },
-  };
-});
+vi.mock('@/lib/pr-review/use-pr-review-mutations', () => ({
+  useCreateReviewCommentMutation: () => ({
+    mutateAsync: createComment.mutateAsync,
+  }),
+}));
 
 vi.mock('@/lib/trpc', () => ({
   trpcClient: {
@@ -191,7 +175,6 @@ const NOT_RECORDED = 'We could not record this action. Please try again later.';
 
 beforeEach(() => {
   confirmRequests.length = 0;
-  createComment.publish.current = null;
   diffSelection.value = null;
   draftLoad.value = { settled: true, value: null };
   keyboard.visible = false;
@@ -235,12 +218,7 @@ describe('PrReviewCommentComposer submit phase', () => {
     const rejection = Object.assign(new Error('GitHub connection expired'), {
       data: { code: 'PRECONDITION_FAILED' },
     });
-    // A rejected write also lands in the hook's `error`, which is what main's
-    // version renders from.
-    createComment.mutateAsync.mockImplementation(() => {
-      createComment.publish.current?.({ error: rejection });
-      return Promise.reject(rejection);
-    });
+    createComment.mutateAsync.mockRejectedValue(rejection);
     const renderer = await mountComposer(baseProps);
     typeBody(renderer, 'hello');
     await pressAndSettle(renderer, 'Comment now');
@@ -262,10 +240,7 @@ describe('PrReviewCommentComposer submit phase', () => {
 
   it('blocks the primary on an unrecorded intent and recovers on an edit', async () => {
     const rejection = new Error(PR_OPERATION_PERSISTENCE_FAILED_MESSAGE);
-    createComment.mutateAsync.mockImplementation(() => {
-      createComment.publish.current?.({ error: rejection });
-      return Promise.reject(rejection);
-    });
+    createComment.mutateAsync.mockRejectedValue(rejection);
     const renderer = await mountComposer(baseProps);
     typeBody(renderer, 'hello');
     await pressAndSettle(renderer, 'Comment now');

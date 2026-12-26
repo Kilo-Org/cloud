@@ -215,6 +215,41 @@ describe('securityAuditLog enforces personal tenant scope', () => {
     }
   });
 
+  it('writes each exported CSV cell as literal text and leaves JSON unchanged', async () => {
+    const user = await insertTestUser({ google_user_email: 'csv-export@example.test' });
+    await db.insert(security_audit_log).values({
+      owned_by_user_id: user.id,
+      action: SecurityAuditLogAction.ConfigUpdated,
+      resource_type: 'security_config',
+      resource_id: '=2+2',
+      actor_id: 'actor-1',
+      actor_email: '+analyst@example.test',
+      actor_name: '=SUM(A1)',
+      metadata: { value: '=2+2' },
+    });
+    const caller = await createSessionCallerForUser(user.id);
+
+    const csv = await caller.securityAuditLog.export({ format: 'csv' });
+    const rows = csv.data.split('\n');
+    expect(rows).toHaveLength(2);
+    expect(rows[1]).toContain(`"'=SUM(A1)"`);
+    expect(rows[1]).toContain(`"'+analyst@example.test"`);
+    expect(rows[1]).toContain(`"'=2+2"`);
+    expect(rows[1]).toContain('"{""value"":""=2+2""}"');
+
+    const json = await caller.securityAuditLog.export({ format: 'json' });
+    const entries = JSON.parse(json.data) as {
+      action: string;
+      actor_email: string;
+      actor_name: string;
+      resource_id: string;
+    }[];
+    const entry = entries.find(row => row.action === SecurityAuditLogAction.ConfigUpdated);
+    expect(entry?.actor_email).toBe('+analyst@example.test');
+    expect(entry?.actor_name).toBe('=SUM(A1)');
+    expect(entry?.resource_id).toBe('=2+2');
+  });
+
   it('allows unbound personal and personal-only UTS credentials', async () => {
     const user = await insertUserWithEntries({
       google_user_email: 'personal-viewer@example.test',

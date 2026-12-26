@@ -1,0 +1,291 @@
+import * as z from 'zod';
+import { security_audit_log } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  and,
+  eq,
+  lt,
+  gt,
+  desc,
+  asc,
+  count,
+  min,
+  max,
+  ilike,
+  gte,
+  lte,
+  inArray,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
+import { SecurityAuditLogAction } from '@/lib/security-agent/core/enums';
+import { csvLiteral } from '@/lib/admin-csv';
+import {
+  auditActorEmailFilter,
+  logSecurityAudit,
+  maskKiloAdminActors,
+} from '@/lib/security-agent/services/audit-log-service';
+
+const PAGE_SIZE = 100;
+const MAX_EXPORT_ROWS = 10_000;
+
+const CSV_HEADER =
+  'id,timestamp,action,actor_id,actor_email,actor_name,resource_type,resource_id,before_state,after_state,metadata';
+
+export type SecurityAuditLogOwner = { userId: string } | { organizationId: string };
+
+export const SecurityAuditLogActionSchema = z.nativeEnum(SecurityAuditLogAction);
+
+export const ListSecurityAuditLogsBaseInputSchema = z.object({
+  before: z.string().datetime().optional(),
+  after: z.string().datetime().optional(),
+  action: z.array(SecurityAuditLogActionSchema).optional(),
+  actorEmail: z.string().email().optional(),
+  resourceType: z.string().max(100).optional(),
+  resourceId: z.string().max(500).optional(),
+  fuzzySearch: z.string().max(200).optional(),
+  startTime: z.string().datetime().optional(),
+  endTime: z.string().datetime().optional(),
+});
+
+export const ExportSecurityAuditLogsBaseInputSchema = z.object({
+  format: z.enum(['csv', 'json']).default('json'),
+  startTime: z.string().datetime().optional(),
+  endTime: z.string().datetime().optional(),
+  action: z.array(SecurityAuditLogActionSchema).optional(),
+});
+
+type ListSecurityAuditLogsInput = z.infer<typeof ListSecurityAuditLogsBaseInputSchema>;
+type ExportSecurityAuditLogsInput = z.infer<typeof ExportSecurityAuditLogsBaseInputSchema>;
+
+const securityAuditLogSelectColumns = {
+  id: security_audit_log.id,
+  action: security_audit_log.action,
+  actor_id: security_audit_log.actor_id,
+  actor_email: security_audit_log.actor_email,
+  actor_name: security_audit_log.actor_name,
+  resource_type: security_audit_log.resource_type,
+  resource_id: security_audit_log.resource_id,
+  before_state: security_audit_log.before_state,
+  after_state: security_audit_log.after_state,
+  metadata: security_audit_log.metadata,
+  created_at: security_audit_log.created_at,
+};
+
+function ownerCondition(owner: SecurityAuditLogOwner): SQL {
+  return 'userId' in owner
+    ? eq(security_audit_log.owned_by_user_id, owner.userId)
+    : eq(security_audit_log.owned_by_organization_id, owner.organizationId);
+}
+
+type SecurityAuditLogFilterParams = {
+  owner: SecurityAuditLogOwner;
+  callerReadsStaffActors: boolean;
+  action?: SecurityAuditLogAction[];
+  actorEmail?: string;
+  resourceType?: string;
+  resourceId?: string;
+  fuzzySearch?: string;
+  startTime?: string;
+  endTime?: string;
+  before?: string;
+  after?: string;
+};
+
+function buildSecurityAuditLogFilters({
+  owner,
+  callerReadsStaffActors,
+  action,
+  actorEmail,
+  resourceType,
+  resourceId,
+  fuzzySearch,
+  startTime,
+  endTime,
+  before,
+  after,
+}: SecurityAuditLogFilterParams): SQL[] {
+  const whereConditions: SQL[] = [ownerCondition(owner)];
+
+  if (action && action.length > 0) {
+    if (action.length === 1) {
+      whereConditions.push(eq(security_audit_log.action, action[0]));
+    } else {
+      whereConditions.push(inArray(security_audit_log.action, action));
+    }
+  }
+  if (actorEmail) {
+    whereConditions.push(
+      auditActorEmailFilter(security_audit_log.actor_email, actorEmail, callerReadsStaffActors)
+    );
+  }
+  if (resourceType) whereConditions.push(eq(security_audit_log.resource_type, resourceType));
+  if (resourceId) whereConditions.push(eq(security_audit_log.resource_id, resourceId));
+  if (fuzzySearch) {
+    const escapedSearch = fuzzySearch.replace(/[%_\\]/g, '\\$&');
+    whereConditions.push(
+      ilike(sql`COALESCE(${security_audit_log.metadata}::text, '')`, `%${escapedSearch}%`)
+    );
+  }
+  if (startTime) whereConditions.push(gte(security_audit_log.created_at, startTime));
+  if (endTime) whereConditions.push(lte(security_audit_log.created_at, endTime));
+  if (before) whereConditions.push(lt(security_audit_log.created_at, before));
+  if (after) whereConditions.push(gt(security_audit_log.created_at, after));
+
+  return whereConditions;
+}
+
+export async function listSecurityAuditLogs(
+  owner: SecurityAuditLogOwner,
+  input: ListSecurityAuditLogsInput,
+  callerReadsStaffActors: boolean
+) {
+  const { before, after } = input;
+  const whereConditions = buildSecurityAuditLogFilters({
+    owner,
+    callerReadsStaffActors,
+    ...input,
+  });
+
+  const orderBy = after ? asc(security_audit_log.created_at) : desc(security_audit_log.created_at);
+
+  const logs = await db
+    .select(securityAuditLogSelectColumns)
+    .from(security_audit_log)
+    .where(and(...whereConditions))
+    .orderBy(orderBy)
+    .limit(PAGE_SIZE + 1);
+
+  const hasMore = logs.length > PAGE_SIZE;
+  const resultLogs = hasMore ? logs.slice(0, PAGE_SIZE) : logs;
+
+  if (after) {
+    resultLogs.reverse();
+  }
+
+  const maskedLogs = maskKiloAdminActors(resultLogs, callerReadsStaffActors);
+
+  const hasNext = hasMore;
+  const hasPrevious = !!after || (!!before && logs.length > 0);
+
+  const oldestTimestamp =
+    maskedLogs.length > 0
+      ? new Date(maskedLogs[maskedLogs.length - 1].created_at).toISOString()
+      : null;
+  const newestTimestamp =
+    maskedLogs.length > 0 ? new Date(maskedLogs[0].created_at).toISOString() : null;
+
+  return {
+    logs: maskedLogs,
+    hasNext,
+    hasPrevious,
+    oldestTimestamp,
+    newestTimestamp,
+  };
+}
+
+export async function getSecurityAuditLogSummary(owner: SecurityAuditLogOwner) {
+  const [summary] = await db
+    .select({
+      totalEvents: count(security_audit_log.id),
+      earliestEvent: min(security_audit_log.created_at),
+      latestEvent: max(security_audit_log.created_at),
+    })
+    .from(security_audit_log)
+    .where(ownerCondition(owner));
+
+  return {
+    totalEvents: summary.totalEvents || 0,
+    earliestEvent: summary.earliestEvent,
+    latestEvent: summary.latestEvent,
+  };
+}
+
+export function formatSecurityAuditLogsCsv(
+  logs: Awaited<ReturnType<typeof listSecurityAuditLogs>>['logs']
+): string {
+  const rows = logs.map(log =>
+    [
+      log.id,
+      log.created_at,
+      log.action,
+      log.actor_id ?? '',
+      log.actor_email ?? '',
+      log.actor_name ?? '',
+      log.resource_type,
+      log.resource_id,
+      log.before_state ? JSON.stringify(log.before_state) : '',
+      log.after_state ? JSON.stringify(log.after_state) : '',
+      log.metadata ? JSON.stringify(log.metadata) : '',
+    ]
+      .map(field => `"${csvLiteral(String(field)).replace(/"/g, '""')}"`)
+      .join(',')
+  );
+  return [CSV_HEADER, ...rows].join('\n');
+}
+
+type ExportSecurityAuditLogsParams = {
+  owner: SecurityAuditLogOwner;
+  input: ExportSecurityAuditLogsInput;
+  callerReadsStaffActors: boolean;
+  actor: {
+    id: string;
+    google_user_email: string | null;
+    google_user_name: string | null;
+  };
+};
+
+export async function exportSecurityAuditLogs({
+  owner,
+  input,
+  callerReadsStaffActors,
+  actor,
+}: ExportSecurityAuditLogsParams) {
+  const { format, startTime, endTime, action } = input;
+
+  const whereConditions = buildSecurityAuditLogFilters({
+    owner,
+    callerReadsStaffActors,
+    startTime,
+    endTime,
+    action,
+  });
+
+  const logs = await db
+    .select(securityAuditLogSelectColumns)
+    .from(security_audit_log)
+    .where(and(...whereConditions))
+    .orderBy(desc(security_audit_log.created_at))
+    .limit(MAX_EXPORT_ROWS);
+
+  logSecurityAudit({
+    owner,
+    actor_id: actor.id,
+    actor_email: actor.google_user_email,
+    actor_name: actor.google_user_name,
+    action: SecurityAuditLogAction.AuditLogExported,
+    resource_type: 'audit_log',
+    resource_id: 'userId' in owner ? owner.userId : owner.organizationId,
+    metadata: { format, rowCount: logs.length, startTime, endTime },
+  });
+
+  const maskedLogs = maskKiloAdminActors(logs, callerReadsStaffActors);
+
+  if (format === 'csv') {
+    return {
+      format: 'csv' as const,
+      data: formatSecurityAuditLogsCsv(maskedLogs),
+      rowCount: maskedLogs.length,
+    };
+  }
+
+  return {
+    format: 'json' as const,
+    data: JSON.stringify(maskedLogs, null, 2),
+    rowCount: maskedLogs.length,
+  };
+}
+
+export function getSecurityAuditLogActionTypes() {
+  return Object.values(SecurityAuditLogAction);
+}

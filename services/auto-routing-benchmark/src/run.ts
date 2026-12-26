@@ -189,6 +189,7 @@ import {
 import {
   hasMeasuringRun,
   liveBenchmarkRunSql,
+  terminalPairVerdictSql,
   terminalProfileSql,
   unrankedReadyProfileSql,
 } from './profile-readiness';
@@ -6195,7 +6196,14 @@ function reopenUnrankedReadyPairStatements(
         SET status = 'pending', run_id = NULL, completed_at = NULL, updated_at = ?1
         WHERE router = ?2 AND model = ?3 AND engine_identity = ?4 AND repetitions = ?5
           AND ${unrankedReadyProfileSql('benchmark_profiles')}
-          AND variant IN (SELECT value FROM json_each(?6))`
+          AND variant IN (SELECT value FROM json_each(?6))
+          AND NOT ${terminalPairVerdictSql({
+            alias: 'terminal',
+            router: 'benchmark_profiles.router',
+            engineIdentity: 'benchmark_profiles.engine_identity',
+            model: 'benchmark_profiles.model',
+            variant: 'benchmark_profiles.variant',
+          })}`
       )
       .bind(
         nowIso,
@@ -6264,6 +6272,13 @@ function reopenRetryableFailedPairStatements(
             variant: 'benchmark_profiles.variant',
             engineIdentity: 'benchmark_profiles.engine_identity',
             repetitions: 'benchmark_profiles.repetitions',
+          })}
+          AND NOT ${terminalPairVerdictSql({
+            alias: 'terminal',
+            router: 'benchmark_profiles.router',
+            engineIdentity: 'benchmark_profiles.engine_identity',
+            model: 'benchmark_profiles.model',
+            variant: 'benchmark_profiles.variant',
           })}`
       )
       .bind(

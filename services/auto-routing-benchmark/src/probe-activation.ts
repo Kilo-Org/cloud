@@ -5,6 +5,7 @@ import { ACTIVE_MEASUREMENT_REVISION, PROBE_REMEASURE_CASE_IDS } from './measure
 import { benchmarkProfiles, probeActivations, profileRemeasures } from './db-schema';
 import { profileFailureResetAssignments } from './profile-failure';
 import { noLiveBenchmarkChunks } from './profile-entry-claims';
+import { terminalPairVerdictSql } from './profile-readiness';
 import { dispatchLockHeld } from './scheduler';
 
 /** One registry pair the activation measures; the variant is in D1 storage form. */
@@ -163,6 +164,15 @@ export async function applyProbeActivations(
           AND ${probeActivations.action} = 'remeasure'
           AND ${benchmarkProfiles.status} = 'ready'
           AND ${benchmarkProfiles.run_id} IS NOT NULL
+          AND NOT ${sql.raw(
+            terminalPairVerdictSql({
+              alias: 'terminal',
+              router: 'benchmark_profiles.router',
+              engineIdentity: 'benchmark_profiles.engine_identity',
+              model: 'benchmark_profiles.model',
+              variant: 'benchmark_profiles.variant',
+            })
+          )}
           AND EXISTS (
             SELECT 1 FROM json_each(${caseIds}) AS probe
             WHERE NOT EXISTS (
@@ -197,6 +207,15 @@ export async function applyProbeActivations(
             eq(benchmarkProfiles.repetitions, row.repetitions),
             eq(benchmarkProfiles.status, 'failed'),
             eq(benchmarkProfiles.failure_class, 'unknown'),
+            sql`NOT ${sql.raw(
+              terminalPairVerdictSql({
+                alias: 'terminal',
+                router: 'benchmark_profiles.router',
+                engineIdentity: 'benchmark_profiles.engine_identity',
+                model: 'benchmark_profiles.model',
+                variant: 'benchmark_profiles.variant',
+              })
+            )}`,
             noLiveBenchmarkChunks({
               router,
               model: row.model,

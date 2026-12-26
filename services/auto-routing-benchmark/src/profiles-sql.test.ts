@@ -985,6 +985,135 @@ describe('profile pair and current-engine reads (migrated SQLite)', () => {
     expectPairQueries(captured, [4, 1]);
   });
 
+  it('lookupProfileStatuses reports a permanent sibling repetition without queueing a row', async () => {
+    insertProfile({
+      model: 'lookup/permanent',
+      status: 'unavailable',
+      repetitions: current.repetitions + 1,
+      failureReason: 'Model absent',
+      failureClass: 'catalog_absent',
+      failureAttempts: 1,
+    });
+    const captured: CapturedQuery[] = [];
+    const db = recordingD1(sqlite, captured);
+
+    const result = await lookupProfileStatuses(db, config, {
+      pairs: [{ model: 'lookup/permanent', variant: null }],
+      now,
+    });
+
+    expect(result.statuses).toEqual([
+      {
+        entry: { model: 'lookup/permanent', variant: null },
+        status: 'failed',
+        failureReason: 'Model absent',
+        failure: expect.objectContaining({ kind: 'permanent', failureClass: 'catalog_absent' }),
+      },
+    ]);
+    expect(
+      sqlite
+        .prepare('SELECT COUNT(*) AS n FROM benchmark_profiles WHERE model = ? AND repetitions = ?')
+        .get('lookup/permanent', current.repetitions)
+    ).toEqual({ n: 0 });
+    expectPairQueries(captured, [1]);
+  });
+
+  it('lookupProfileStatuses reports a permanent sibling over a pending current row', async () => {
+    insertProfile({ model: 'lookup/stuck', status: 'pending' });
+    insertProfile({
+      model: 'lookup/stuck',
+      status: 'unavailable',
+      repetitions: current.repetitions + 1,
+      failureReason: 'Model absent',
+      failureClass: 'catalog_absent',
+      failureAttempts: 1,
+    });
+    const captured: CapturedQuery[] = [];
+    const db = recordingD1(sqlite, captured);
+
+    const result = await lookupProfileStatuses(db, config, {
+      pairs: [{ model: 'lookup/stuck', variant: null }],
+      now,
+    });
+
+    expect(result.statuses).toEqual([
+      {
+        entry: { model: 'lookup/stuck', variant: null },
+        status: 'failed',
+        failureReason: 'Model absent',
+        failure: expect.objectContaining({ kind: 'permanent', failureClass: 'catalog_absent' }),
+      },
+    ]);
+    expect(
+      sqlite
+        .prepare('SELECT COUNT(*) AS n FROM benchmark_profiles WHERE model = ?')
+        .get('lookup/stuck')
+    ).toEqual({ n: 2 });
+    expectPairQueries(captured, [2]);
+  });
+
+  it('lookupProfileStatuses keeps the current unavailable row and orders sibling verdicts', async () => {
+    insertProfile({
+      model: 'lookup/current',
+      status: 'unavailable',
+      failureReason: 'current gone',
+      failureClass: 'catalog_absent',
+      failureAttempts: 1,
+    });
+    insertProfile({
+      model: 'lookup/current',
+      status: 'unavailable',
+      repetitions: current.repetitions + 1,
+      failureReason: 'sibling gone',
+      failureClass: 'provider_unavailable',
+      failureAttempts: 6,
+    });
+    insertProfile({
+      model: 'lookup/siblings',
+      status: 'unavailable',
+      repetitions: current.repetitions + 2,
+      failureReason: 'higher gone',
+      failureClass: 'catalog_absent',
+      failureAttempts: 1,
+    });
+    insertProfile({
+      model: 'lookup/siblings',
+      status: 'unavailable',
+      repetitions: current.repetitions + 1,
+      failureReason: 'lowest gone',
+      failureClass: 'catalog_absent',
+      failureAttempts: 1,
+    });
+    const db = recordingD1(sqlite, []);
+
+    const result = await lookupProfileStatuses(db, config, {
+      pairs: [
+        { model: 'lookup/current', variant: null },
+        { model: 'lookup/siblings', variant: null },
+      ],
+      now,
+    });
+
+    expect(result.statuses).toEqual([
+      {
+        entry: { model: 'lookup/current', variant: null },
+        status: 'failed',
+        failureReason: 'current gone',
+        failure: expect.objectContaining({
+          kind: 'permanent',
+          failureClass: 'catalog_absent',
+          reason: 'current gone',
+        }),
+      },
+      {
+        entry: { model: 'lookup/siblings', variant: null },
+        status: 'failed',
+        failureReason: 'lowest gone',
+        failure: expect.objectContaining({ kind: 'permanent', reason: 'lowest gone' }),
+      },
+    ]);
+  });
+
   it('registerProfiles keeps permanent siblings, free stale history, and charged new pairs', async () => {
     insertProfile({
       model: 'reg/permanent',

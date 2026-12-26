@@ -14,7 +14,7 @@ import { fetchExecutableBenchmarkModelCatalog } from './executable-models';
 import { platformRegistryEntries, type BenchmarkModelCatalogSchema } from './platform-models';
 import { getBenchmarkConfig } from './config';
 import { listReadyCurrentProfilesForEntries } from './db';
-import { hasMeasuringRun } from './profile-readiness';
+import { hasMeasuringRun, terminalPairVerdictSql } from './profile-readiness';
 import { platformCoverageStatements } from './paid-case-store';
 import { variantToStorage } from './reasoning-effort';
 import { currentProfileContextFromConfig } from './profiles';
@@ -359,25 +359,40 @@ async function admitSubscriptionPairs(
   const now = new Date().toISOString();
   if (!pairs.length) return;
   const { engineIdentity, repetitions } = currentProfileContextFromConfig(config);
-  const claims = pairs.map(pair =>
-    db
+  const claims = pairs.map(pair => {
+    const variant = pair.variant ?? '';
+    return db
       .prepare(
-        `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions, status, requested_at, updated_at, platform_requested, user_requested) SELECT ?, ?, ?, ?, ?, 'pending', ?, ?, 1, 0 WHERE EXISTS (SELECT 1 FROM benchmark_subscriptions WHERE router = ? AND owner_type = ? AND owner_id = ? AND revision = ?) ON CONFLICT (router, model, variant, engine_identity, repetitions) DO UPDATE SET platform_requested = 1, requested_at = CASE WHEN platform_requested = 0 THEN excluded.requested_at ELSE requested_at END WHERE platform_requested = 0`
+        `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions, status, requested_at, updated_at, platform_requested, user_requested)
+        SELECT wanted.router, wanted.model, wanted.variant, wanted.engine_identity,
+          wanted.repetitions, 'pending', wanted.requested_at, wanted.requested_at, 1, 0
+        FROM (SELECT ? AS router, ? AS model, ? AS variant, ? AS engine_identity,
+          ? AS repetitions, ? AS requested_at) AS wanted
+        WHERE EXISTS (
+          SELECT 1 FROM benchmark_subscriptions
+          WHERE router = wanted.router AND owner_type = ? AND owner_id = ? AND revision = ?
+        )
+        AND NOT ${terminalPairVerdictSql({
+          alias: 'terminal',
+          router: 'wanted.router',
+          engineIdentity: 'wanted.engine_identity',
+          model: 'wanted.model',
+          variant: 'wanted.variant',
+        })}
+        ON CONFLICT (router, model, variant, engine_identity, repetitions) DO UPDATE SET platform_requested = 1, requested_at = CASE WHEN platform_requested = 0 THEN excluded.requested_at ELSE requested_at END WHERE platform_requested = 0`
       )
       .bind(
         config.router,
         pair.model,
-        pair.variant ?? '',
+        variant,
         engineIdentity,
         repetitions,
         now,
-        now,
-        config.router,
         owner.ownerType,
         owner.ownerId,
         revision
-      )
-  );
+      );
+  });
   // Same guarded latch: only a pair the registry still marks as a platform member may
   // newly cover its live case runs, and only in the same statement. A replaced snapshot
   // therefore cannot latch a pair the platform has since removed, while a generation that is

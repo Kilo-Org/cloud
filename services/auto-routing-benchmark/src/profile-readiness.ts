@@ -36,6 +36,29 @@ export function terminalProfileSql(alias: string): string {
 }
 
 /**
+ * SQL predicate: a terminal (`unavailable`) profile exists for the named
+ * `(router, engine_identity, model, variant)` pair, at any repetition count. Callers use
+ * this to keep every row-creation and claim path honoring the pair-wide verdict.
+ */
+export function terminalPairVerdictSql(input: {
+  router: string;
+  engineIdentity: string;
+  model: string;
+  variant: string;
+  alias?: string;
+}): string {
+  const alias = input.alias ?? 'terminal';
+  return `EXISTS (
+    SELECT 1 FROM benchmark_profiles AS ${alias}
+    WHERE ${alias}.router = ${input.router}
+      AND ${alias}.engine_identity = ${input.engineIdentity}
+      AND ${alias}.model = ${input.model}
+      AND ${alias}.variant = ${input.variant}
+      AND ${terminalProfileSql(alias)}
+  )`;
+}
+
+/**
  * SQL predicate: the inverse of {@link readyProfileSql} within `ready` rows — a `ready`
  * row that names no measuring run. Derived from the canonical provenance predicate so a
  * reopen can never disagree with readiness.

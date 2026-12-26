@@ -267,6 +267,28 @@ describe('saved daily benchmark subscriptions', () => {
     ]);
   });
 
+  it('does not create a pending profile for a pair with a terminal sibling repetition', async () => {
+    seedDeciderModels(pool.map(entry => entry.model));
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions, status, run_id, requested_at, updated_at, platform_requested, user_requested)
+         VALUES ('efficient', 'vendor/M', '', 'engine', 1, 'unavailable', NULL, '2026-01-01', '2026-01-01', 1, 0)`
+      )
+      .run();
+
+    await syncSubscriptionSnapshot(env, config, platformOwner, pool);
+
+    expect(
+      sqlite
+        .prepare(
+          `SELECT repetitions, status, platform_requested FROM benchmark_profiles
+          WHERE model = 'vendor/M' AND engine_identity = 'engine'
+          ORDER BY repetitions`
+        )
+        .all()
+    ).toEqual([{ repetitions: 1, status: 'unavailable', platform_requested: 1 }]);
+  });
+
   it('does not create an empty subscription for the platform without a pool', async () => {
     expect(await syncSubscriptionSnapshot(env, config, platformOwner, [])).toEqual([]);
     expect(sqlite.prepare('SELECT * FROM benchmark_subscriptions').all()).toEqual([]);

@@ -731,6 +731,102 @@ describe('classifyProfileAdmission', () => {
     });
   });
 
+  it('reports a permanent sibling instead of a pending or retryable current row', () => {
+    const permanentSibling = profileRow({
+      model: 'm',
+      status: 'unavailable',
+      repetitions: REPS - 1,
+      failure_reason: 'gone',
+      failure_class: 'catalog_absent',
+      failure_attempts: 1,
+    });
+    for (const status of ['pending', 'failed'] as const) {
+      const currentRow = profileRow({
+        model: 'm',
+        status,
+        failure_reason: status === 'failed' ? 'boom' : null,
+      });
+      expect(classifyProfileAdmission([currentRow, permanentSibling], current, e, true)).toEqual({
+        kind: 'report',
+        status: 'failed',
+        failureReason: 'gone',
+        failure: expect.objectContaining({ kind: 'permanent', failureClass: 'catalog_absent' }),
+      });
+    }
+    // A ready measurement keeps serving; the terminal verdict only blocks new claims.
+    expect(
+      classifyProfileAdmission(
+        [profileRow({ model: 'm', status: 'ready' }), permanentSibling],
+        current,
+        e,
+        false
+      )
+    ).toEqual({ kind: 'report', status: 'ready' });
+  });
+
+  it('keeps an unavailable current row ahead of sibling verdict metadata', () => {
+    const currentRow = profileRow({
+      model: 'm',
+      status: 'unavailable',
+      failure_reason: 'current gone',
+      failure_class: 'catalog_absent',
+      failure_attempts: 1,
+    });
+    const permanentSibling = profileRow({
+      model: 'm',
+      status: 'unavailable',
+      repetitions: REPS - 1,
+      failure_reason: 'sibling gone',
+      failure_class: 'provider_unavailable',
+      failure_attempts: 6,
+    });
+    const expected = {
+      kind: 'report',
+      status: 'failed',
+      failureReason: 'current gone',
+      failure: expect.objectContaining({
+        kind: 'permanent',
+        failureClass: 'catalog_absent',
+        reason: 'current gone',
+      }),
+    };
+
+    expect(classifyProfileAdmission([currentRow, permanentSibling], current, e, false)).toEqual(
+      expected
+    );
+    expect(classifyProfileAdmission([permanentSibling, currentRow], current, e, false)).toEqual(
+      expected
+    );
+  });
+
+  it('chooses the lowest unavailable repetition deterministically when no current row exists', () => {
+    const low = profileRow({
+      model: 'm',
+      status: 'unavailable',
+      repetitions: REPS - 2,
+      failure_reason: 'low gone',
+      failure_class: 'catalog_absent',
+      failure_attempts: 1,
+    });
+    const high = profileRow({
+      model: 'm',
+      status: 'unavailable',
+      repetitions: REPS - 1,
+      failure_reason: 'high gone',
+      failure_class: 'catalog_absent',
+      failure_attempts: 1,
+    });
+    const expected = {
+      kind: 'report',
+      status: 'failed',
+      failureReason: 'low gone',
+      failure: expect.objectContaining({ kind: 'permanent', reason: 'low gone' }),
+    };
+
+    expect(classifyProfileAdmission([low, high], current, e, false)).toEqual(expected);
+    expect(classifyProfileAdmission([high, low], current, e, false)).toEqual(expected);
+  });
+
   it('ignores a permanent row from another engine or router when admitting', () => {
     expect(
       classifyProfileAdmission(
@@ -1252,6 +1348,130 @@ describe('lookupProfileStatuses', () => {
       },
     ]);
     expect(store.events).toHaveLength(0);
+  });
+
+  it('reports a permanent sibling repetition without inserting a pending row', async () => {
+    const permanent = profileRow({
+      model: 'perm/m',
+      status: 'unavailable',
+      repetitions: REPS - 1,
+      failure_reason: 'gone',
+      failure_class: 'catalog_absent',
+      failure_attempts: 1,
+      completed_at: '2026-07-27T00:00:00.000Z',
+    });
+    store.seedProfile(permanent);
+
+    const result = await lookupProfileStatuses({} as D1Database, config, {
+      pairs: [entry('perm/m')],
+      now: NOW,
+    });
+
+    expect(result.statuses).toEqual([
+      {
+        entry: entry('perm/m'),
+        status: 'failed',
+        failureReason: 'gone',
+        failure: expect.objectContaining({ kind: 'permanent', failureClass: 'catalog_absent' }),
+      },
+    ]);
+    expect([...store.profiles.keys()]).toEqual([store.profilePk(permanent)]);
+  });
+
+  it('reports a permanent sibling repetition over a pending current row', async () => {
+    const pending = profileRow({ model: 'stuck/m', status: 'pending' });
+    const permanent = profileRow({
+      model: 'stuck/m',
+      status: 'unavailable',
+      repetitions: REPS - 1,
+      failure_reason: 'gone',
+      failure_class: 'catalog_absent',
+      failure_attempts: 1,
+      completed_at: '2026-07-27T00:00:00.000Z',
+    });
+    store.seedProfile(pending);
+    store.seedProfile(permanent);
+
+    const result = await lookupProfileStatuses({} as D1Database, config, {
+      pairs: [entry('stuck/m')],
+      now: NOW,
+    });
+
+    expect(result.statuses).toEqual([
+      {
+        entry: entry('stuck/m'),
+        status: 'failed',
+        failureReason: 'gone',
+        failure: expect.objectContaining({ kind: 'permanent', failureClass: 'catalog_absent' }),
+      },
+    ]);
+    expect(store.profiles.size).toBe(2);
+  });
+
+  it('keeps an unavailable current row and chooses unavailable siblings deterministically', async () => {
+    const currentRow = profileRow({
+      model: 'perm/current',
+      status: 'unavailable',
+      failure_reason: 'current gone',
+      failure_class: 'catalog_absent',
+      failure_attempts: 1,
+      completed_at: '2026-07-27T00:00:00.000Z',
+    });
+    const sibling = profileRow({
+      model: 'perm/current',
+      status: 'unavailable',
+      repetitions: REPS - 1,
+      failure_reason: 'sibling gone',
+      failure_class: 'provider_unavailable',
+      failure_attempts: 6,
+      completed_at: '2026-07-27T00:00:00.000Z',
+    });
+    const high = profileRow({
+      model: 'perm/siblings',
+      status: 'unavailable',
+      repetitions: REPS - 1,
+      failure_reason: 'high gone',
+      failure_class: 'catalog_absent',
+      failure_attempts: 1,
+      completed_at: '2026-07-27T00:00:00.000Z',
+    });
+    const low = profileRow({
+      model: 'perm/siblings',
+      status: 'unavailable',
+      repetitions: REPS - 2,
+      failure_reason: 'low gone',
+      failure_class: 'catalog_absent',
+      failure_attempts: 1,
+      completed_at: '2026-07-27T00:00:00.000Z',
+    });
+    store.seedProfile(sibling);
+    store.seedProfile(currentRow);
+    store.seedProfile(high);
+    store.seedProfile(low);
+
+    const result = await lookupProfileStatuses({} as D1Database, config, {
+      pairs: [entry('perm/current'), entry('perm/siblings')],
+      now: NOW,
+    });
+
+    expect(result.statuses).toEqual([
+      {
+        entry: entry('perm/current'),
+        status: 'failed',
+        failureReason: 'current gone',
+        failure: expect.objectContaining({
+          kind: 'permanent',
+          failureClass: 'catalog_absent',
+          reason: 'current gone',
+        }),
+      },
+      {
+        entry: entry('perm/siblings'),
+        status: 'failed',
+        failureReason: 'low gone',
+        failure: expect.objectContaining({ kind: 'permanent', reason: 'low gone' }),
+      },
+    ]);
   });
 
   it('inserts a free pending row for stale profiles and reports pending', async () => {

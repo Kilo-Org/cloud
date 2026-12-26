@@ -64,6 +64,50 @@ export function isCurrentBenchmarkProfile(
   );
 }
 
+/**
+ * The row carrying a permanent (`unavailable`) verdict for the pair at any repetition count
+ * of the current engine and router, if one exists. The current repetition's own row wins;
+ * otherwise the lowest repetition count is chosen so scan/index order never changes the
+ * reported failure metadata.
+ */
+function permanentPairVerdictRow(
+  rows: readonly ProfileRow[],
+  current: CurrentProfileContext,
+  entry: BenchmarkPair
+): ProfileRow | undefined {
+  let verdict: ProfileRow | undefined;
+  for (const row of rows) {
+    if (
+      (row.router ?? 'efficient') !== (current.router ?? 'efficient') ||
+      row.model !== entry.model ||
+      row.variant !== variantToStorage(entry.variant) ||
+      row.engine_identity !== current.engineIdentity ||
+      row.status !== 'unavailable'
+    ) {
+      continue;
+    }
+    if (
+      verdict === undefined ||
+      row.repetitions === current.repetitions ||
+      (verdict.repetitions !== current.repetitions && row.repetitions < verdict.repetitions)
+    ) {
+      verdict = row;
+    }
+  }
+  return verdict;
+}
+
+/**
+ * Whether a permanent pair verdict overrides the exact current row. A ready/running row
+ * keeps serving and an `unavailable` current row keeps its own failure metadata; only an
+ * unmeasured current row (pending/failed) or a missing one reports the sibling verdict.
+ */
+function permanentVerdictOverridesCurrentRow(currentRow: ProfileRow | undefined): boolean {
+  return (
+    currentRow === undefined || currentRow.status === 'pending' || currentRow.status === 'failed'
+  );
+}
+
 export function currentProfileContextFromConfig(
   config: PolicySettingSource
 ): CurrentProfileContext & { router: AutoRouter } {
@@ -105,6 +149,19 @@ export function classifyProfileAdmission(
   hasHistory: boolean = entryRows.length > 0
 ): AdmissionClass {
   const currentRow = entryRows.find(row => isCurrentBenchmarkProfile(row, current, entry));
+  // A permanent verdict on the pair takes precedence over any unmeasured current row:
+  // claiming refuses the pair, so a pending or retryable row would otherwise report work
+  // that can never run, and an owner retry would re-admit it into the same refusal.
+  const permanentVerdict = permanentPairVerdictRow(entryRows, current, entry);
+  if (permanentVerdict && permanentVerdictOverridesCurrentRow(currentRow)) {
+    const failure = wireProfileFailure(parseProfileState(permanentVerdict));
+    return {
+      kind: 'report',
+      status: 'failed',
+      failureReason: permanentVerdict.failure_reason,
+      ...(failure ? { failure } : {}),
+    };
+  }
   if (currentRow) {
     const state = parseProfileState(currentRow);
     const failure = wireProfileFailure(state);
@@ -117,27 +174,6 @@ export function classifyProfileAdmission(
       status: 'failed',
       failureReason: currentRow.failure_reason,
       failure,
-    };
-  }
-
-  // No current row, but the pair may be permanently failed at another repetition count of
-  // this engine. Same rule as the quote and the permit: the pair, not the row, is
-  // unavailable until an explicit admin re-admission clears it.
-  const permanentSibling = entryRows.find(
-    row =>
-      (row.router ?? 'efficient') === (current.router ?? 'efficient') &&
-      row.model === entry.model &&
-      row.variant === variantToStorage(entry.variant) &&
-      row.engine_identity === current.engineIdentity &&
-      row.status === 'unavailable'
-  );
-  if (permanentSibling) {
-    const failure = wireProfileFailure(parseProfileState(permanentSibling));
-    return {
-      kind: 'report',
-      status: 'failed',
-      failureReason: permanentSibling.failure_reason,
-      ...(failure ? { failure } : {}),
     };
   }
 
@@ -304,10 +340,10 @@ function admissionReadStatement(
 }
 
 /**
- * Status pre-read: one LEFT JOIN row per requested pair carrying only the exact
- * current row (when present), plus the existence of any retained history for
- * stale detection. The history probe is short-circuited when a current row
- * joined.
+ * Status pre-read: one LEFT JOIN row per requested pair carrying the exact current row
+ * (when present) plus any permanent (`unavailable`) sibling at another repetition count,
+ * and the existence of any retained history for stale detection. The history probe is
+ * short-circuited when a current row joined.
  */
 function statusReadStatement(
   orm: DrizzleD1Database,
@@ -335,7 +371,8 @@ function statusReadStatement(
        AND ${benchmarkProfiles.model} = wanted.value ->> 0
        AND ${benchmarkProfiles.variant} = wanted.value ->> 1
        AND ${benchmarkProfiles.engine_identity} = ${current.engineIdentity}
-       AND ${benchmarkProfiles.repetitions} = ${current.repetitions}`
+       AND (${benchmarkProfiles.repetitions} = ${current.repetitions}
+            OR ${benchmarkProfiles.status} = 'unavailable')`
     );
 }
 
@@ -889,7 +926,8 @@ export type LookupProfileStatusesInput = {
 
 /**
  * Status lookup for up to MAX_POOL_ENTRIES exact pairs.
- * - current row → its status
+ * - current row → its status, except a permanent sibling at another repetition count
+ *   overrides a pending/failed current row (or supplies the verdict when it is missing)
  * - stale only → free pending insert (no request event; on-conflict do nothing)
  *   + report the actual post-batch current status
  * - missing → failed with missing message; never admits from a read path
@@ -915,8 +953,16 @@ export async function lookupProfileStatuses(
   for (const entry of input.pairs) {
     const rows = byEntry.get(benchmarkPairKey(entry)) ?? [];
     const currentRow = rows.find(row => isCurrentBenchmarkProfile(row, current, entry));
-    if (currentRow) {
+    const permanentVerdict = permanentPairVerdictRow(rows, current, entry);
+    if (
+      currentRow &&
+      (permanentVerdict === undefined || !permanentVerdictOverridesCurrentRow(currentRow))
+    ) {
       preStatuses.push(statusFromRow(entry, currentRow));
+      continue;
+    }
+    if (permanentVerdict) {
+      preStatuses.push(statusFromRow(entry, permanentVerdict));
       continue;
     }
     if (rows.length > 0 || historyKeys.has(benchmarkPairKey(entry))) {

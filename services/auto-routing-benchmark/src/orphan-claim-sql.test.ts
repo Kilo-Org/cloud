@@ -10,6 +10,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { drizzle } from 'drizzle-orm/d1';
+import { sqliteD1 } from '../test/sqlite-d1';
 import {
   claimPlatformRequestedStatement,
   clearPlatformRequestedStatement,
@@ -123,8 +124,9 @@ beforeEach(() => {
 });
 
 describe('failOrphanedRunningProfilesStatement (real SQLite)', () => {
-  it('queues a retargeted alias as pending without reusing the old target measurement', () => {
+  it('queues a retargeted alias as pending without reusing the old target measurement', async () => {
     const orm = drizzle({} as D1Database);
+    const d1 = sqliteD1(db);
     const current = { engineIdentity: 'v-test:engine', repetitions: 1 };
     for (const target of ['vendor/old', 'vendor/new']) {
       const clear = clearPlatformRequestedStatement(orm, current).toSQL();
@@ -140,8 +142,7 @@ describe('failOrphanedRunningProfilesStatement (real SQLite)', () => {
         })
       );
       for (const entry of entries) {
-        const claim = claimPlatformRequestedStatement(orm, entry, current, NOW).toSQL();
-        exec(claim.sql, claim.params);
+        await claimPlatformRequestedStatement(d1, entry, current, NOW).run();
       }
       if (target === 'vendor/old') {
         exec("UPDATE benchmark_profiles SET status = 'ready', run_id = 'old-run'");
@@ -159,17 +160,17 @@ describe('failOrphanedRunningProfilesStatement (real SQLite)', () => {
     ]);
   });
 
-  it('keeps identical model and engine profiles separate by router during reconciliation', () => {
+  it('keeps identical model and engine profiles separate by router during reconciliation', async () => {
     const orm = drizzle({} as D1Database);
+    const d1 = sqliteD1(db);
     const entry = { model: 'shared/model', variant: 'high' };
     for (const router of ['efficient', 'frontier'] as const) {
-      const query = claimPlatformRequestedStatement(
-        orm,
+      await claimPlatformRequestedStatement(
+        d1,
         entry,
         { router, engineIdentity: 'same-engine', repetitions: 1 },
         NOW
-      ).toSQL();
-      exec(query.sql, query.params);
+      ).run();
     }
     expect(db.prepare('SELECT router FROM benchmark_profiles ORDER BY router').all()).toEqual([
       { router: 'efficient' },
@@ -233,7 +234,7 @@ describe('failOrphanedRunningProfilesStatement (real SQLite)', () => {
     expect(statusOf('m/being-settled')).toBe('running');
   });
 
-  it('still reaps after a platform reconcile has run', () => {
+  it('still reaps after a platform reconcile has run', async () => {
     // The reconcile runs every 15 minutes and touches every platform row. If
     // either half bumped updated_at, no platform row could ever reach the
     // reaper's age guard, and an orphaned claim would keep the platform queue
@@ -246,18 +247,16 @@ describe('failOrphanedRunningProfilesStatement (real SQLite)', () => {
     seedClaim('m/orphan-dropped', 'run-that-does-not-exist', LONG_AGO, 1);
 
     const orm = drizzle({} as D1Database);
+    const d1 = sqliteD1(db);
     const current = { engineIdentity: 'v-test:engine', repetitions: 1 };
-    for (const query of [
-      clearPlatformRequestedStatement(orm, current).toSQL(),
-      claimPlatformRequestedStatement(
-        orm,
-        { model: 'm/orphan-desired', variant: null },
-        current,
-        NOW
-      ).toSQL(),
-    ]) {
-      exec(query.sql, query.params);
-    }
+    const clear = clearPlatformRequestedStatement(orm, current).toSQL();
+    exec(clear.sql, clear.params);
+    await claimPlatformRequestedStatement(
+      d1,
+      { model: 'm/orphan-desired', variant: null },
+      current,
+      NOW
+    ).run();
 
     reap();
 

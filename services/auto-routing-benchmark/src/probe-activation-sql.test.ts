@@ -414,6 +414,40 @@ describe('probe activation migration (real SQLite)', () => {
     });
   });
 
+  it('queues and re-admits no pair whose terminal sibling repetition blocks it', async () => {
+    const [rem, permanent] = [
+      PROBE_ACTIVATION_REMEASURE_PAIRS[0],
+      PROBE_ACTIVATION_READMIT_PAIRS[0],
+    ];
+    for (const pair of PROBE_ACTIVATION_REMEASURE_PAIRS) seedReadyPair(pair);
+    insertProfile(rem.model, rem.variant, {
+      status: 'unavailable',
+      runId: null,
+      repetitions: 1,
+    });
+    seedFailedEmber();
+    insertProfile(permanent.model, permanent.variant, {
+      status: 'unavailable',
+      runId: null,
+      repetitions: 1,
+    });
+
+    const report = await applyProbeActivations(db);
+
+    expect(report).toEqual({ queued: 23, readmitted: 5 });
+    expect(queuedPairs().some(row => row.model === rem.model && row.variant === rem.variant)).toBe(
+      false
+    );
+    expect(
+      sqlite
+        .prepare(
+          `SELECT status FROM benchmark_profiles
+          WHERE model = ? AND variant = ? AND repetitions = ?`
+        )
+        .get(permanent.model, permanent.variant, PROBE_ACTIVATION_REPETITIONS)
+    ).toEqual({ status: 'failed' });
+  });
+
   it('queues no pair that is not ready, and none already measured at revision 3', async () => {
     const [measured, pending, notReady] = PROBE_ACTIVATION_REMEASURE_PAIRS;
     seedReadyPair(measured);

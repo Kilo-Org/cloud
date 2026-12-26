@@ -1200,6 +1200,80 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
     expect(providerCalls).toBe(0);
   });
 
+  it('refuses a plan without reopening a failed sibling when the pair has a terminal verdict', async () => {
+    const requestId = seedActiveRequest([{ model: 'vendor/beta', variant: '' }]);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id,
+            failure_reason, failure_class, failure_attempts, model_failure_attempts,
+            first_failed_at, requested_at, updated_at, platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/beta', '', ?, 1, 'unavailable', NULL,
+          'Model absent', 'catalog_absent', 1, 1, '2026-11-20T01:00:00.000Z',
+          '2026-11-20T00:00:00.000Z', '2026-11-20T01:00:00.000Z', 1, 0),
+          ('efficient', 'vendor/beta', '', ?, 3, 'failed', NULL,
+          'Down', 'provider_unavailable', 2, 1, '2026-11-20T01:00:00.000Z',
+          '2026-11-20T00:00:00.000Z', '2026-11-20T01:00:00.000Z', 1, 0)`
+      )
+      .run(engineIdentity, engineIdentity);
+
+    expect(await startPaidRequestRun(env, requestId)).toEqual({
+      runId: null,
+      claimed: 0,
+      skipped: ['plan_unavailable'],
+    });
+    expect(profileRow('vendor/beta', 1)?.status).toBe('unavailable');
+    expect(profileRow('vendor/beta', 3)).toEqual({
+      status: 'failed',
+      run_id: null,
+      platform_requested: 1,
+      user_requested: 0,
+    });
+    expect(
+      sqlite
+        .prepare(
+          `SELECT failure_reason FROM benchmark_profiles
+          WHERE model = 'vendor/beta' AND repetitions = 3`
+        )
+        .get()
+    ).toEqual({ failure_reason: 'Down' });
+    expect(runCount()).toBe(0);
+    expect(sent).toEqual([]);
+  });
+
+  it('refuses a plan without reopening an unranked ready sibling when the pair has a terminal verdict', async () => {
+    const requestId = seedActiveRequest([{ model: 'vendor/beta', variant: '' }]);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id,
+            failure_reason, failure_class, failure_attempts, model_failure_attempts,
+            first_failed_at, requested_at, updated_at, platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/beta', '', ?, 1, 'unavailable', NULL,
+          'Model absent', 'catalog_absent', 1, 1, '2026-11-20T01:00:00.000Z',
+          '2026-11-20T00:00:00.000Z', '2026-11-20T01:00:00.000Z', 1, 0),
+          ('efficient', 'vendor/beta', '', ?, 3, 'ready', NULL,
+          NULL, NULL, 0, 0, NULL,
+          '2026-11-20T00:00:00.000Z', '2026-11-20T00:00:00.000Z', 1, 0)`
+      )
+      .run(engineIdentity, engineIdentity);
+
+    expect(await startPaidRequestRun(env, requestId)).toEqual({
+      runId: null,
+      claimed: 0,
+      skipped: ['plan_unavailable'],
+    });
+    expect(profileRow('vendor/beta', 1)?.status).toBe('unavailable');
+    expect(profileRow('vendor/beta', 3)).toEqual({
+      status: 'ready',
+      run_id: null,
+      platform_requested: 1,
+      user_requested: 0,
+    });
+    expect(runCount()).toBe(0);
+    expect(sent).toEqual([]);
+  });
+
   it('does not fail the request when a re-admitted pair wins before the refusal write', async () => {
     // The launch observed beta unavailable and releases alpha. Before the guarded refusal
     // executes, an operator re-admits beta and a concurrent launcher commits the run. The

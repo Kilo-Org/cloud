@@ -259,6 +259,28 @@ describe('prompt transport re-measure (real SQLite)', () => {
     expect(tableDump()).toEqual(before);
   });
 
+  it('does not plan or queue a ready pair with a terminal sibling repetition', async () => {
+    insertRun('old');
+    seedMeasuredPair();
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions,
+          status, run_id, requested_at, updated_at, platform_requested, user_requested)
+        VALUES ('efficient', ?, '', ?, 2, 'unavailable', NULL, '2026-10-01', '2026-10-01', 1, 0)`
+      )
+      .run(MODEL, ENGINE);
+
+    const report = await planPromptTransportRemeasure(db, {
+      ...newest,
+      action: 'request',
+      prices: new Map(),
+    });
+
+    expect(report.pairs).toBe(0);
+    expect(report.changed).toBe(0);
+    expect(await listQueuedRemeasures(db, current, 'platform')).toEqual([]);
+  });
+
   it('re-measures only affected and added cases while the pair keeps serving', async () => {
     if (!plainCase) throw new Error('dataset needs a plain case');
     insertRun('old');

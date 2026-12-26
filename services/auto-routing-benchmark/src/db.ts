@@ -45,7 +45,7 @@ import * as z from 'zod';
 import { BenchmarkCaseStopSchema, CliRunResultSchema } from './cli-runner';
 import { ToolEvidenceSchema } from './kilo-events';
 import { settledPendingRecoveryCutoffIso } from './settled-pending-recovery';
-import { readyProfileSql, terminalProfileSql } from './profile-readiness';
+import { readyProfileSql, terminalPairVerdictSql } from './profile-readiness';
 import {
   activePlatformRequestedProfileSql,
   benchmarkConfig,
@@ -1859,14 +1859,13 @@ export function enrollPaidPairStatements(
           NULL, 0, 0
         FROM (SELECT ? AS router, ? AS model, ? AS variant, ? AS engine_identity,
           ? AS repetitions, ? AS requested_at) AS wanted
-        WHERE NOT EXISTS (
-          SELECT 1 FROM benchmark_profiles AS terminal
-          WHERE terminal.router = wanted.router
-            AND terminal.engine_identity = wanted.engine_identity
-            AND terminal.model = wanted.model
-            AND terminal.variant = wanted.variant
-            AND ${terminalProfileSql('terminal')}
-        )
+        WHERE NOT ${terminalPairVerdictSql({
+          alias: 'terminal',
+          router: 'wanted.router',
+          engineIdentity: 'wanted.engine_identity',
+          model: 'wanted.model',
+          variant: 'wanted.variant',
+        })}
         ON CONFLICT (router, model, variant, engine_identity, repetitions) DO NOTHING`
       )
       .bind(
@@ -3289,14 +3288,15 @@ export async function markProfilesRunningForRun(
   // A terminal verdict on the pair blocks claiming it at every repetition count: admission
   // and enrollment already refuse such a pair, and a pending sibling row left from another
   // repetition count must not start measuring it either.
-  const noTerminalPair = sql`NOT EXISTS (
-    SELECT 1 FROM benchmark_profiles AS terminal
-    WHERE terminal.router = ${benchmarkProfiles.router}
-      AND terminal.engine_identity = ${benchmarkProfiles.engine_identity}
-      AND terminal.model = ${benchmarkProfiles.model}
-      AND terminal.variant = ${benchmarkProfiles.variant}
-      AND ${sql.raw(terminalProfileSql('terminal'))}
-  )`;
+  const noTerminalPair = sql`NOT ${sql.raw(
+    terminalPairVerdictSql({
+      alias: 'terminal',
+      router: 'benchmark_profiles.router',
+      engineIdentity: 'benchmark_profiles.engine_identity',
+      model: 'benchmark_profiles.model',
+      variant: 'benchmark_profiles.variant',
+    })
+  )}`;
   // Returns the entries this run actually claimed, in input order. An entry
   // already claimed by another run updates 0 rows and is dropped, so the pair
   // is measured once instead of being benchmarked (and billed) twice.
@@ -3417,7 +3417,15 @@ function readyProfileForRemeasure(allowParkedPlatform = false) {
       AND ${benchmarkProfiles.repetitions} = ${profileRemeasures.repetitions}
       AND ${sql.raw(readyProfileSql('benchmark_profiles'))}
       ${activePlatformGuard}
-  )`;
+  ) AND NOT ${sql.raw(
+    terminalPairVerdictSql({
+      alias: 'terminal',
+      router: 'profile_remeasures.router',
+      engineIdentity: 'profile_remeasures.engine_identity',
+      model: 'profile_remeasures.model',
+      variant: 'profile_remeasures.variant',
+    })
+  )}`;
 }
 
 /**
@@ -3919,6 +3927,9 @@ export async function listLaneFailures(
  * that predates it is legacy measurement the deploy must not schedule again. It stays
  * `pending` (measured rows and routing artifacts untouched) until an explicit requeue or
  * a new membership commit re-stamps `requested_at`.
+ *
+ * Rows whose pair has a terminal (`unavailable`) verdict at any repetition count are
+ * omitted: the verdict covers the pair, so claiming such a row could never succeed.
  */
 export async function listPendingCurrentProfiles(
   db: D1Database,
@@ -3946,6 +3957,15 @@ export async function listPendingCurrentProfiles(
         current.requestedAfter
           ? gte(benchmarkProfiles.requested_at, current.requestedAfter)
           : undefined,
+        sql`NOT ${sql.raw(
+          terminalPairVerdictSql({
+            alias: 'terminal',
+            router: 'benchmark_profiles.router',
+            engineIdentity: 'benchmark_profiles.engine_identity',
+            model: 'benchmark_profiles.model',
+            variant: 'benchmark_profiles.variant',
+          })
+        )}`,
         queue === 'platform'
           ? eq(benchmarkProfiles.platform_requested, true)
           : eq(benchmarkProfiles.user_requested, true)
@@ -3958,7 +3978,10 @@ export async function listPendingCurrentProfiles(
     );
 }
 
-/** Queued, unclaimed re-measures of ready current-engine rows wanted by one queue. */
+/**
+ * Queued, unclaimed re-measures of ready current-engine rows wanted by one queue. Pairs
+ * with a terminal (`unavailable`) verdict at any repetition count are omitted.
+ */
 export async function listQueuedRemeasures(
   db: D1Database,
   current: {
@@ -3996,6 +4019,15 @@ export async function listQueuedRemeasures(
           ? gte(profileRemeasures.requested_at, current.requestedAfter)
           : undefined,
         sql.raw(readyProfileSql('benchmark_profiles')),
+        sql`NOT ${sql.raw(
+          terminalPairVerdictSql({
+            alias: 'terminal',
+            router: 'profile_remeasures.router',
+            engineIdentity: 'profile_remeasures.engine_identity',
+            model: 'profile_remeasures.model',
+            variant: 'profile_remeasures.variant',
+          })
+        )}`,
         queue === 'platform'
           ? activePlatformRequestedProfileCondition()
           : eq(benchmarkProfiles.user_requested, true)
@@ -4259,15 +4291,13 @@ export async function syncPlatformRegistryRows(
     row => !desiredKeys.has(exactPairKey(row.model, variantFromStorage(row.variant)))
   );
 
-  const stmts: Array<
-    | ReturnType<typeof releasePlatformRequestedStatement>
-    | ReturnType<typeof claimPlatformRequestedStatement>
-  > = [];
+  const stmts: D1PreparedStatement[] = [];
   for (const row of released) {
-    stmts.push(releasePlatformRequestedStatement(orm, row, current));
+    const built = releasePlatformRequestedStatement(orm, row, current).toSQL();
+    stmts.push(db.prepare(built.sql).bind(...built.params));
   }
   for (const pair of desired) {
-    stmts.push(claimPlatformRequestedStatement(orm, pair, current, nowIso));
+    stmts.push(claimPlatformRequestedStatement(db, pair, current, nowIso));
   }
   // Coverage latches in the SAME D1 transaction as the membership writes. Under
   // just-in-time billing a case request between two batches could be charged to a user the
@@ -4285,72 +4315,63 @@ export async function syncPlatformRegistryRows(
     })
   );
   if (stmts.length === 0 && coverage.length === 0) return;
-  // Drizzle and the store's prepared statements cannot share `orm.batch`, so both are
-  // compiled to D1 statements and run as one `db.batch` transaction.
-  const prepared = stmts.map(statement => {
-    const built = statement.toSQL();
-    return db.prepare(built.sql).bind(...built.params);
-  });
-  await db.batch([...prepared, ...coverage]);
+  await db.batch([...stmts, ...coverage]);
 }
 
 /**
  * Claim `platform_requested` for one desired pair, creating the row as pending
- * when it does not exist yet. Exported for the reconcile-vs-reaper test.
+ * when it does not exist yet. A pair with a terminal (`unavailable`) verdict at
+ * any repetition count is never inserted or claimed: the verdict covers the
+ * whole pair. Exported for the reconcile-vs-reaper test.
  */
 export function claimPlatformRequestedStatement(
-  orm: ReturnType<typeof drizzle>,
+  db: D1Database,
   entry: { model: string; variant: string | null },
   current: { router?: AutoRouter; engineIdentity: string; repetitions: number },
   nowIso: string
-) {
-  return (
-    orm
-      .insert(benchmarkProfiles)
-      .values({
-        model: entry.model,
-        router: current.router ?? 'efficient',
-        variant: variantToStorage(entry.variant),
-        engine_identity: current.engineIdentity,
-        repetitions: current.repetitions,
-        status: 'pending',
-        run_id: null,
-        failure_reason: null,
-        requested_at: nowIso,
-        updated_at: nowIso,
-        completed_at: null,
-        platform_requested: true,
-        user_requested: false,
-      })
-      // Only claim the flag on an existing row. Status is left alone so a
-      // ready measurement stays ready and a failed one stays failed until
-      // someone requeues it.
-      .onConflictDoUpdate({
-        target: [
-          benchmarkProfiles.router,
-          benchmarkProfiles.model,
-          benchmarkProfiles.variant,
-          benchmarkProfiles.engine_identity,
-          benchmarkProfiles.repetitions,
-        ],
-        // updated_at is deliberately NOT bumped here. It times the row's
-        // measurement lifecycle — claim, settle — and the orphaned-claim
-        // reaper only touches rows untouched for hours. This reconcile runs
-        // every 15 minutes, so bumping it would hold every platform row
-        // permanently below the reaper's age guard and an orphaned claim
-        // would leave that pair unmeasured, never reaching the routing table.
-        //
-        // `requested_at` moves only when the flag was absent: a pair that just
-        // (re)joined the pool is new work the drain admits, while a pair that
-        // stayed in the pool keeps its request time, so pre-cutover pending work
-        // stays parked and an admin-cancelled run is not re-admitted in a minute.
-        set: {
-          platform_requested: true,
-          requested_at: sql`CASE WHEN ${benchmarkProfiles.platform_requested} = 0
-            THEN excluded.requested_at ELSE ${benchmarkProfiles.requested_at} END`,
-        },
-      })
-  );
+): D1PreparedStatement {
+  const router = current.router ?? 'efficient';
+  const variant = variantToStorage(entry.variant);
+  return db
+    .prepare(
+      `INSERT INTO benchmark_profiles (
+        router, model, variant, engine_identity, repetitions, status, run_id,
+        requested_at, updated_at, platform_requested, user_requested
+      )
+      SELECT wanted.router, wanted.model, wanted.variant, wanted.engine_identity,
+        wanted.repetitions, 'pending', NULL, wanted.requested_at, wanted.requested_at, 1, 0
+      FROM (SELECT ? AS router, ? AS model, ? AS variant, ? AS engine_identity,
+        ? AS repetitions, ? AS requested_at) AS wanted
+      WHERE NOT ${terminalPairVerdictSql({
+        alias: 'terminal',
+        router: 'wanted.router',
+        engineIdentity: 'wanted.engine_identity',
+        model: 'wanted.model',
+        variant: 'wanted.variant',
+      })}
+      -- Only claim the flag on an existing row. Status is left alone so a
+      -- ready measurement stays ready and a failed one stays failed until
+      -- someone requeues it.
+      ON CONFLICT (router, model, variant, engine_identity, repetitions) DO UPDATE SET
+        platform_requested = 1,
+        -- updated_at is deliberately NOT bumped here. It times the row's
+        -- measurement lifecycle — claim, settle — and the orphaned-claim
+        -- reaper only touches rows untouched for hours. This reconcile runs
+        -- every 15 minutes, so bumping it would hold every platform row
+        -- permanently below the reaper's age guard and an orphaned claim
+        -- would leave that pair unmeasured, never reaching the routing table.
+        --
+        -- \`requested_at\` moves only when the flag was absent: a pair that just
+        -- (re)joined the pool is new work the drain admits, while a pair that
+        -- stayed in the pool keeps its request time, so pre-cutover pending work
+        -- stays parked and an admin-cancelled run is not re-admitted in a minute.
+        requested_at = CASE
+          WHEN benchmark_profiles.platform_requested = 0
+          THEN excluded.requested_at
+          ELSE benchmark_profiles.requested_at
+        END`
+    )
+    .bind(router, entry.model, variant, current.engineIdentity, current.repetitions, nowIso);
 }
 
 /**

@@ -62,7 +62,7 @@ export type SessionChangesReviewLine = {
 
 export const EMPTY_SESSION_CHANGES_DRAFT: SessionChangesDraft = { comments: [] };
 
-/** The workspace scope a review draft's comments are captured and stored under. */
+/** The workspace scope a review draft's comments are captured under. */
 export function sessionChangesReviewWorkspaceScope({
   cloudAgentSessionId,
   worktreeId,
@@ -74,9 +74,27 @@ export function sessionChangesReviewWorkspaceScope({
 }
 
 /**
+ * The storage scope for a Session Changes review draft. Unlike the shared
+ * worktree capture scope, a draft is always session-scoped so two sessions on
+ * the same worktree never read, overwrite, or clear each other's draft.
+ */
+export function sessionChangesReviewDraftScope({
+  cloudAgentSessionId,
+  worktreeId,
+}: {
+  cloudAgentSessionId: string;
+  worktreeId: string | null | undefined;
+}): string {
+  return worktreeId
+    ? `worktree:${worktreeId}:session:${cloudAgentSessionId}`
+    : `session:${cloudAgentSessionId}`;
+}
+
+/**
  * Shape and scope guard for a stored Session Changes review draft. Comments
  * must match the shared review schema and validation rules, and every comment
- * must belong to the account, organization and workspace being restored.
+ * must belong to the account, organization, workspace, and Cloud Agent session
+ * being restored.
  */
 export function isSessionChangesDraftForScope(
   value: unknown,
@@ -84,6 +102,7 @@ export function isSessionChangesDraftForScope(
     userId: string;
     organizationId?: string | undefined;
     workspaceScope: string;
+    cloudAgentSessionId?: string | undefined;
   }
 ): value is SessionChangesDraft {
   const parsed = sessionChangesDraftSchema.safeParse(value);
@@ -93,6 +112,12 @@ export function isSessionChangesDraftForScope(
   const comments = parsed.data.comments as WorktreeReviewComment[];
   for (const comment of comments) {
     if (!sameWorktreeReviewScope(comment.anchor.capture, scope)) {
+      return false;
+    }
+    if (
+      scope.cloudAgentSessionId !== undefined &&
+      comment.anchor.capture.sourceCloudAgentSessionId !== scope.cloudAgentSessionId
+    ) {
       return false;
     }
   }

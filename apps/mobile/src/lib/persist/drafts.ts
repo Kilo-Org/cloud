@@ -130,7 +130,7 @@ export function prConversationCommentDraftKey(owner: string, repo: string, numbe
 
 /**
  * Session Changes review draft entity key, scoped to the account, active
- * organization (or `personal`) and worktree/session workspace.
+ * organization (or `personal`) and session-scoped workspace.
  */
 export function sessionChangesReviewDraftKey(
   organizationId: string | null | undefined,

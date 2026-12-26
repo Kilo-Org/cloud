@@ -36,6 +36,7 @@ import {
   isSessionChangesDraftForScope,
   type SessionChangesDraft,
   type SessionChangesFile,
+  sessionChangesReviewDraftScope,
   sessionChangesReviewWorkspaceScope,
 } from '@/lib/session-changes-review';
 
@@ -77,9 +78,10 @@ function SessionChangesScreenContent({
   const [openFile, setOpenFile] = useState<SessionChangesFile | null>(null);
 
   // The review draft lives in the encrypted account draft store once the
-  // session's account and workspace resolve, matching the capture scope the
-  // comments themselves carry. Edits made while the stored draft is still
-  // loading are kept and persisted; an older stored draft never overwrites them.
+  // session's account and workspace resolve, scoped to the Cloud Agent session
+  // so sessions sharing a worktree never share a draft. Edits made while the
+  // stored draft is still loading are kept and persisted; an older stored draft
+  // never overwrites them.
   const draftUserId = data.cloudSession?.userId;
   const workspaceScope =
     data.cloudAgentSessionId === null
@@ -88,21 +90,30 @@ function SessionChangesScreenContent({
           cloudAgentSessionId: data.cloudAgentSessionId,
           worktreeId: data.cloudSession?.worktreeId,
         });
-  const reviewDraftKey =
-    workspaceScope === undefined
+  const draftScope =
+    data.cloudAgentSessionId === null
       ? undefined
-      : sessionChangesReviewDraftKey(data.organizationId, workspaceScope);
+      : sessionChangesReviewDraftScope({
+          cloudAgentSessionId: data.cloudAgentSessionId,
+          worktreeId: data.cloudSession?.worktreeId,
+        });
+  const reviewDraftKey =
+    draftScope === undefined
+      ? undefined
+      : sessionChangesReviewDraftKey(data.organizationId, draftScope);
   const draftOwnerId = reviewDraftKey === undefined ? undefined : draftUserId;
   const validateDraft = useCallback(
     (value: unknown): value is SessionChangesDraft =>
       draftUserId !== undefined &&
       workspaceScope !== undefined &&
+      data.cloudAgentSessionId !== null &&
       isSessionChangesDraftForScope(value, {
         userId: draftUserId,
         organizationId: data.organizationId,
         workspaceScope,
+        cloudAgentSessionId: data.cloudAgentSessionId,
       }),
-    [draftUserId, workspaceScope, data.organizationId]
+    [draftUserId, workspaceScope, data.cloudAgentSessionId, data.organizationId]
   );
   const reviewDraftLoad = useFencedDraftLoad<SessionChangesDraft>({
     userId: draftOwnerId,
@@ -113,38 +124,76 @@ function SessionChangesScreenContent({
   useDraftFlushOnBackground(draftOwnerId, reviewDraftKey, true);
 
   const [draft, setDraftState] = useState<SessionChangesDraft>(EMPTY_SESSION_CHANGES_DRAFT);
-  const editedDraftIdentityRef = useRef<string | null>(null);
+  const draftIdentity =
+    draftOwnerId === undefined || reviewDraftKey === undefined
+      ? null
+      : `${draftOwnerId}\u0000${reviewDraftKey}`;
+  // Drafts edited in this mount, keyed by identity: returning to an identity
+  // after another resolves must restore its local edit instead of skipping
+  // hydration or showing the other identity's comments.
+  const localDraftsRef = useRef(new Map<string, SessionChangesDraft>());
+  const displayedDraftIdentityRef = useRef<string | null>(null);
   const hydratedDraftIdentityRef = useRef<string | null>(null);
+  const clearReviewDraft = useCallback(
+    async (userId: string, entityKey: string, identity: string) => {
+      const superseded = () => {
+        const local = localDraftsRef.current.get(identity);
+        return local !== undefined && local.comments.length > 0;
+      };
+      const firstClear = await clearDraft(userId, entityKey);
+      if (firstClear || superseded()) {
+        return;
+      }
+      const secondClear = await clearDraft(userId, entityKey);
+      if (secondClear || superseded()) {
+        return;
+      }
+      // Removal still failed: replace the stored review with an empty draft so
+      // a sent or discarded review cannot hydrate again on the next visit.
+      saveDraft(userId, entityKey, EMPTY_SESSION_CHANGES_DRAFT);
+    },
+    []
+  );
   const setDraft = useCallback(
     (nextDraft: SessionChangesDraft) => {
       if (draftOwnerId !== undefined && reviewDraftKey !== undefined) {
-        editedDraftIdentityRef.current = `${draftOwnerId}\u0000${reviewDraftKey}`;
+        const identity = `${draftOwnerId}\u0000${reviewDraftKey}`;
+        localDraftsRef.current.set(identity, nextDraft);
         if (nextDraft.comments.length === 0) {
-          void clearDraft(draftOwnerId, reviewDraftKey);
+          void clearReviewDraft(draftOwnerId, reviewDraftKey, identity);
         } else {
           saveDraft(draftOwnerId, reviewDraftKey, nextDraft);
         }
       }
       setDraftState(nextDraft);
     },
-    [draftOwnerId, reviewDraftKey]
+    [draftOwnerId, reviewDraftKey, clearReviewDraft]
   );
   useEffect(() => {
-    if (draftOwnerId === undefined || reviewDraftKey === undefined || !reviewDraftLoad.settled) {
+    if (draftIdentity === null) {
+      if (displayedDraftIdentityRef.current !== null) {
+        displayedDraftIdentityRef.current = null;
+        hydratedDraftIdentityRef.current = null;
+        setDraftState(EMPTY_SESSION_CHANGES_DRAFT);
+      }
       return;
     }
-    const identity = `${draftOwnerId}\u0000${reviewDraftKey}`;
-    if (hydratedDraftIdentityRef.current === identity) {
+    const localDraft = localDraftsRef.current.get(draftIdentity);
+    if (!reviewDraftLoad.settled) {
+      if (displayedDraftIdentityRef.current !== draftIdentity) {
+        displayedDraftIdentityRef.current = draftIdentity;
+        hydratedDraftIdentityRef.current = null;
+        setDraftState(localDraft ?? EMPTY_SESSION_CHANGES_DRAFT);
+      }
       return;
     }
-    hydratedDraftIdentityRef.current = identity;
-    if (editedDraftIdentityRef.current === identity) {
+    if (hydratedDraftIdentityRef.current === draftIdentity) {
       return;
     }
-    if (reviewDraftLoad.value !== null) {
-      setDraftState(reviewDraftLoad.value);
-    }
-  }, [draftOwnerId, reviewDraftKey, reviewDraftLoad.settled, reviewDraftLoad.value]);
+    hydratedDraftIdentityRef.current = draftIdentity;
+    displayedDraftIdentityRef.current = draftIdentity;
+    setDraftState(localDraft ?? reviewDraftLoad.value ?? EMPTY_SESSION_CHANGES_DRAFT);
+  }, [draftIdentity, reviewDraftLoad.settled, reviewDraftLoad.value]);
 
   const file = useSessionChangesFile({
     openFile,

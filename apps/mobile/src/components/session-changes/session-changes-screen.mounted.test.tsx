@@ -215,6 +215,7 @@ function changesData({
 }
 
 const REVIEW_SESSION = 'workspace_00000000-0000-4000-8000-000000000010';
+const REVIEW_SESSION_TWO = 'workspace_00000000-0000-4000-8000-000000000011';
 const REVIEW_WORKTREE = 'worktree_11111111-1111-4111-8111-111111111111';
 const REVIEW_PATCH = ['@@ -1,2 +1,3 @@', ' one', '-two', '+three', ' four', ''].join('\n');
 const REVIEW_SNAPSHOT: SessionChangesSnapshot = {
@@ -236,8 +237,9 @@ const REVIEW_SNAPSHOT: SessionChangesSnapshot = {
     },
   ],
 };
-const REVIEW_DRAFT_KEY = `session-changes-review:personal:worktree:${REVIEW_WORKTREE}`;
-const REVIEW_ORG_DRAFT_KEY = `session-changes-review:org-one:worktree:${REVIEW_WORKTREE}`;
+const REVIEW_DRAFT_KEY = `session-changes-review:personal:worktree:${REVIEW_WORKTREE}:session:${REVIEW_SESSION}`;
+const REVIEW_ORG_DRAFT_KEY = `session-changes-review:org-one:worktree:${REVIEW_WORKTREE}:session:${REVIEW_SESSION}`;
+const REVIEW_SESSION_TWO_DRAFT_KEY = `session-changes-review:personal:worktree:${REVIEW_WORKTREE}:session:${REVIEW_SESSION_TWO}`;
 
 function reviewDraft({
   id = 'comment-one',
@@ -245,17 +247,19 @@ function reviewDraft({
   userId = 'user-one',
   organizationId,
   worktreeId = REVIEW_WORKTREE,
+  cloudAgentSessionId = REVIEW_SESSION,
 }: {
   id?: string;
   text?: string;
   userId?: string;
   organizationId?: string;
   worktreeId?: string | null;
+  cloudAgentSessionId?: string;
 } = {}): SessionChangesDraft {
   const capture = sessionChangesCaptureForFile({
     userId,
     organizationId,
-    cloudAgentSessionId: REVIEW_SESSION,
+    cloudAgentSessionId,
     worktreeId,
     snapshot: REVIEW_SNAPSHOT,
     file: { path: 'src/app.ts' },
@@ -652,6 +656,125 @@ describe('session changes review draft persistence', () => {
       });
       expect(draftMocks.save).toHaveBeenCalledWith('user-one', REVIEW_DRAFT_KEY, local);
       draftMocks.load.settled = true;
+      act(() => {
+        renderer.update(createElement(SessionChangesScreen, { sessionId: 'ses-1' }));
+      });
+      expect(latestReviewInput().draft).toEqual(local);
+    } finally {
+      renderer.unmount();
+    }
+  });
+
+  it('keys drafts per Cloud Agent session even when sessions share a worktree', () => {
+    state.data = reviewData();
+    draftMocks.load.value = reviewDraft();
+    const renderer = renderScreen();
+    try {
+      expect(draftMocks.loadCalls.at(-1)).toMatchObject({ entityKey: REVIEW_DRAFT_KEY });
+      expect(latestReviewInput().draft).toEqual(reviewDraft());
+
+      state.data = reviewData({ cloudAgentSessionId: REVIEW_SESSION_TWO });
+      draftMocks.load.value = reviewDraft({ cloudAgentSessionId: REVIEW_SESSION_TWO });
+      act(() => {
+        renderer.update(createElement(SessionChangesScreen, { sessionId: 'ses-1' }));
+      });
+      expect(draftMocks.loadCalls.at(-1)).toMatchObject({
+        entityKey: REVIEW_SESSION_TWO_DRAFT_KEY,
+      });
+      expect(latestReviewInput().draft).toEqual(
+        reviewDraft({ cloudAgentSessionId: REVIEW_SESSION_TWO })
+      );
+    } finally {
+      renderer.unmount();
+    }
+
+    // A draft saved for the sibling session is rejected by the new session's
+    // scope guard even though both share the worktree.
+    state.reviewCalls.length = 0;
+    draftMocks.load.value = reviewDraft();
+    const crossSessionRenderer = renderScreen();
+    try {
+      expect(latestReviewInput().draft).toEqual(EMPTY_SESSION_CHANGES_DRAFT);
+    } finally {
+      crossSessionRenderer.unmount();
+    }
+  });
+
+  it('retries a failed draft clear and replaces the stored review when removal keeps failing', async () => {
+    state.data = reviewData();
+    const renderer = renderScreen();
+    try {
+      draftMocks.clear.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+      await act(async () => {
+        latestReviewInput().setDraft(EMPTY_SESSION_CHANGES_DRAFT);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(draftMocks.clear).toHaveBeenCalledTimes(2);
+      expect(draftMocks.clear).toHaveBeenLastCalledWith('user-one', REVIEW_DRAFT_KEY);
+      expect(draftMocks.save).not.toHaveBeenCalled();
+
+      draftMocks.clear.mockClear();
+      draftMocks.save.mockClear();
+      draftMocks.clear.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+      await act(async () => {
+        latestReviewInput().setDraft(EMPTY_SESSION_CHANGES_DRAFT);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(draftMocks.clear).toHaveBeenCalledTimes(2);
+      expect(draftMocks.save).toHaveBeenCalledWith(
+        'user-one',
+        REVIEW_DRAFT_KEY,
+        EMPTY_SESSION_CHANGES_DRAFT
+      );
+    } finally {
+      renderer.unmount();
+    }
+  });
+
+  it('resets the visible draft when the identity changes to a key with no stored draft', () => {
+    state.data = reviewData();
+    draftMocks.load.value = reviewDraft();
+    const renderer = renderScreen();
+    try {
+      expect(latestReviewInput().draft).toEqual(reviewDraft());
+
+      state.data = reviewData({ cloudAgentSessionId: REVIEW_SESSION_TWO });
+      draftMocks.load.value = null;
+      act(() => {
+        renderer.update(createElement(SessionChangesScreen, { sessionId: 'ses-1' }));
+      });
+      expect(latestReviewInput().draft).toEqual(EMPTY_SESSION_CHANGES_DRAFT);
+    } finally {
+      renderer.unmount();
+    }
+  });
+
+  it('restores an identical identity local edit instead of showing another identity draft', () => {
+    const local = reviewDraft({ id: 'local-a', text: 'local edit in session A' });
+    const sibling = reviewDraft({
+      id: 'sibling-b',
+      text: 'stored draft in session B',
+      cloudAgentSessionId: REVIEW_SESSION_TWO,
+    });
+    state.data = reviewData();
+    const renderer = renderScreen();
+    try {
+      act(() => {
+        latestReviewInput().setDraft(local);
+      });
+
+      state.data = reviewData({ cloudAgentSessionId: REVIEW_SESSION_TWO });
+      draftMocks.load.value = sibling;
+      act(() => {
+        renderer.update(createElement(SessionChangesScreen, { sessionId: 'ses-1' }));
+      });
+      expect(latestReviewInput().draft).toEqual(sibling);
+
+      state.data = reviewData();
+      draftMocks.load.value = null;
       act(() => {
         renderer.update(createElement(SessionChangesScreen, { sessionId: 'ses-1' }));
       });

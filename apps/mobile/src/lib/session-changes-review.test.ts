@@ -18,6 +18,7 @@ import {
   sessionChangesQuoteLineFromParsedLine,
   sessionChangesQuoteLineIndexFromPatch,
   sessionChangesQuoteLinesForParsedPatch,
+  sessionChangesReviewDraftScope,
   sessionChangesReviewSend,
   sessionChangesReviewWorkspaceScope,
   type SessionChangesSnapshot,
@@ -123,6 +124,15 @@ describe('session changes review draft scope', () => {
     expect(sessionChangesReviewWorkspaceScope({ cloudAgentSessionId, worktreeId: undefined })).toBe(
       `session:${cloudAgentSessionId}`
     );
+    expect(
+      sessionChangesReviewDraftScope({
+        cloudAgentSessionId,
+        worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+      })
+    ).toBe(`worktree:worktree_11111111-1111-4111-8111-111111111111:session:${cloudAgentSessionId}`);
+    expect(sessionChangesReviewDraftScope({ cloudAgentSessionId, worktreeId: null })).toBe(
+      `session:${cloudAgentSessionId}`
+    );
   });
 
   it('accepts a draft whose comments match the requested scope', () => {
@@ -134,17 +144,19 @@ describe('session changes review draft scope', () => {
           userId: 'user-one',
           organizationId: undefined,
           workspaceScope: 'worktree:worktree_11111111-1111-4111-8111-111111111111',
+          cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000000',
         }
       )
     ).toBe(true);
   });
 
-  it('rejects malformed drafts and comments from another account, organization, or worktree', () => {
+  it('rejects malformed drafts and comments from another account, organization, worktree, or session', () => {
     const comment = { id: 'comment-one', anchor: anchor(), text: 'rename this' };
     const scope = {
       userId: 'user-one',
       organizationId: undefined,
       workspaceScope: 'worktree:worktree_11111111-1111-4111-8111-111111111111',
+      cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000000',
     };
     expect(isSessionChangesDraftForScope({ comments: [comment] }, scope)).toBe(true);
     expect(
@@ -162,6 +174,15 @@ describe('session changes review draft scope', () => {
         { ...scope, workspaceScope: 'worktree:other' }
       )
     ).toBe(false);
+    expect(
+      isSessionChangesDraftForScope(
+        { comments: [comment] },
+        {
+          ...scope,
+          cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000001',
+        }
+      )
+    ).toBe(false);
     expect(isSessionChangesDraftForScope({ comments: [{ ...comment, text: '' }] }, scope)).toBe(
       false
     );
@@ -177,6 +198,7 @@ describe('session changes review draft scope', () => {
         userId: 'user-one',
         organizationId: undefined,
         workspaceScope: 'session:workspace_00000000-0000-4000-8000-000000000000',
+        cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000000',
       })
     ).toBe(true);
   });

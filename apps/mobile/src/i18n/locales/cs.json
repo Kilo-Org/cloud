@@ -5162,7 +5162,8 @@
       "unassignedMember": "Nepřiřazeno",
       "page": "Strana {{page}} · Až 100 řádků",
       "previous": "Předchozí",
-      "next": "Další"
+      "next": "Další",
+      "selectOneOrg": "Vyberte jednu organizaci, chcete-li zkontrolovat její náklady na výpočet."
     },
     "filters": {
       "title": "Filtrovat využití",
@@ -5201,6 +5202,15 @@
       "csvCost": "Náklady (USD)",
       "rowSummary": "{{requests}} požadavků · {{tokens}}",
       "emptyTitle": "Žádná data o využití"
+    },
+    "scope": {
+      "title": "Rozsah",
+      "allUsage": "Veškeré využití",
+      "myUsage": "Moje využití",
+      "allOrganizations": "Všechny organizace",
+      "myUsageNotice": "Zobrazujete Moje využití v organizaci {{organization}}.",
+      "thisOrganization": "tato organizace",
+      "viewOrgWide": "Zobrazit využití celé organizace"
     }
   },
   "integrations": {

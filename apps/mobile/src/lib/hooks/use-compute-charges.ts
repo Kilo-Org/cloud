@@ -2,10 +2,11 @@ import { useQuery } from '@tanstack/react-query';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { useMemo } from 'react';
 
+import { type SingleOrganizationUsageScope } from '@/components/usage/usage-scope';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { useTRPC } from '@/lib/trpc';
 
-import { type UsageScope, useUsageNow } from './use-usage-analytics';
+import { useUsageNow } from './use-usage-analytics';
 import { type UsageRange, usageRangeWindow, type UsageWindow } from './usage-window';
 
 /** What the compute-billing router records for one charges read. */
@@ -34,7 +35,7 @@ export function buildComputeChargesInput({
   groupBy,
   page,
 }: {
-  scope: UsageScope;
+  scope: SingleOrganizationUsageScope;
   window: UsageWindow;
   groupBy: ComputeChargesGroupBy;
   page: number;
@@ -46,7 +47,11 @@ export function buildComputeChargesInput({
     page,
   };
   if (scope.kind === 'personal') {
-    return { ...base, view: 'self' };
+    return {
+      ...base,
+      view: 'self',
+      ...(scope.organizationId === undefined ? {} : { organizationId: scope.organizationId }),
+    };
   }
   return {
     ...base,
@@ -66,7 +71,7 @@ export function useComputeCharges({
   groupBy,
   page,
 }: {
-  scope: UsageScope;
+  scope: SingleOrganizationUsageScope;
   range: UsageRange;
   groupBy: ComputeChargesGroupBy;
   page: number;

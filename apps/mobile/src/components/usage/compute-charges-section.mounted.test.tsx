@@ -34,6 +34,7 @@ vi.mock('@/lib/hooks/use-compute-charges', () => ({
   },
 }));
 vi.mock('react-native', () => ({ View: 'View' }));
+vi.mock('@/components/ui/card', () => ({ Card: 'Card' }));
 vi.mock('@/components/ui/segmented-control', () => ({ SegmentedControl: 'SegmentedControl' }));
 vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
 vi.mock('@/components/ui/row-frame', () => ({ RowFrame: 'RowFrame' }));
@@ -54,6 +55,10 @@ vi.mock('./usage-format', () => ({
 
 const PERSONAL: UsageScope = { kind: 'personal' };
 const ORG: UsageScope = { kind: 'organization', organizationId: 'org-1', orgWide: true };
+const ALL_ORGS: UsageScope = {
+  kind: 'all-organizations',
+  organizationIds: ['org-1', 'org-child-1'],
+};
 
 function charges(overrides: Partial<ComputeCharges> = {}): ComputeCharges {
   return {
@@ -141,6 +146,35 @@ beforeEach(() => {
 });
 
 describe('ComputeChargesSection states', () => {
+  it('renders the select-one-organization notice without reading compute charges for all organizations', async () => {
+    const ui = await mount(ALL_ORGS, '30d');
+
+    expect(hook.calls).toHaveLength(0);
+    expect(findAll(ui.renderer, 'Card')).toHaveLength(1);
+    const texts = findAll(ui.renderer, 'Text').map(node => node.props.children);
+    expect(texts).toContain(i18n.t('usage.compute.selectOneOrg'));
+    expect(findAll(ui.renderer, 'RowSkeleton')).toHaveLength(0);
+    expect(findAll(ui.renderer, 'RowGroup')).toHaveLength(0);
+    ui.unmount();
+  });
+
+  it('reads the selected organization for a personal-context membership', async () => {
+    const scope: UsageScope = {
+      kind: 'personal',
+      includeOrgs: true,
+      organizationId: 'org-2',
+    };
+    hook.result.data = charges();
+    const ui = await mount(scope, '30d');
+
+    expect(lastCall().scope).toEqual(scope);
+    const texts = findAll(ui.renderer, 'Text').map(node => node.props.children);
+    expect(texts).toContain(
+      i18n.t('usage.compute.payerNotice', { payer: i18n.t('common.organization') })
+    );
+    ui.unmount();
+  });
+
   it('shows row skeletons while the first read is pending', async () => {
     const ui = await mount(PERSONAL, '30d');
 

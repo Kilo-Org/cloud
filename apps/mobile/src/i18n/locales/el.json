@@ -4974,7 +4974,8 @@
       "unassignedMember": "Χωρίς ανάθεση",
       "page": "Σελίδα {{page}} · Έως 100 γραμμές",
       "previous": "Προηγούμενη",
-      "next": "Επόμενη"
+      "next": "Επόμενη",
+      "selectOneOrg": "Επιλέξτε έναν οργανισμό για να δείτε τις χρεώσεις υπολογιστικών πόρων του."
     },
     "filters": {
       "title": "Φιλτράρισμα χρήσης",
@@ -5013,6 +5014,15 @@
       "csvCost": "Κόστος (USD)",
       "rowSummary": "{{requests}} αιτήματα · {{tokens}}",
       "emptyTitle": "Δεν υπάρχουν δεδομένα χρήσης"
+    },
+    "scope": {
+      "title": "Εύρος",
+      "allUsage": "Όλη η χρήση",
+      "myUsage": "Η χρήση μου",
+      "allOrganizations": "Όλοι οι οργανισμοί",
+      "myUsageNotice": "Βλέπετε τη «Χρήση μου» στον οργανισμό {{organization}}.",
+      "thisOrganization": "αυτός ο οργανισμός",
+      "viewOrgWide": "Προβολή χρήσης σε επίπεδο οργανισμού"
     }
   },
   "integrations": {

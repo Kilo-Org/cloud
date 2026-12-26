@@ -4974,7 +4974,8 @@
       "unassignedMember": "ያልተመደበ",
       "page": "ገጽ {{page}} · እስከ 100 ረድፎች",
       "previous": "ቀዳሚ",
-      "next": "ቀጣይ"
+      "next": "ቀጣይ",
+      "selectOneOrg": "የኮምፒዩት ክፍያዎቹን ለመመርመር አንድ ድርጅት ይምረጡ።"
     },
     "filters": {
       "title": "አጠቃቀምን ማጣራት",
@@ -5013,6 +5014,15 @@
       "csvCost": "ወጪ (USD)",
       "rowSummary": "{{requests}} ጥያቄዎች · {{tokens}}",
       "emptyTitle": "ምንም የአጠቃቀም ውሂብ የለም"
+    },
+    "scope": {
+      "title": "ወሰን",
+      "allUsage": "ሁሉም አጠቃቀም",
+      "myUsage": "የእኔ አጠቃቀም",
+      "allOrganizations": "ሁሉም ድርጅቶች",
+      "myUsageNotice": "በ{{organization}} ውስጥ የእኔን አጠቃቀም እያዩ ነው።",
+      "thisOrganization": "ይህ ድርጅት",
+      "viewOrgWide": "በድርጅቱ ሁሉ ያለውን አጠቃቀም ይመልከቱ"
     }
   },
   "integrations": {

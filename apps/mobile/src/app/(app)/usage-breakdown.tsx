@@ -9,6 +9,7 @@ export default function UsageBreakdownRoute() {
     range?: string | string[];
     dimension?: string | string[];
     filters?: string | string[];
+    scope?: string | string[];
   }>();
   const initial = parseUsageBreakdownQuery(params);
   useRouteForegroundRefresh([[['usageAnalytics', 'getTable']]]);

@@ -5,6 +5,7 @@ import { View } from 'react-native';
 import { EmptyState } from '@/components/empty-state';
 import { QueryError } from '@/components/query-error';
 import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import { Cpu } from '@/components/ui/icons';
 import { RowFrame } from '@/components/ui/row-frame';
 import { RowGroup } from '@/components/ui/row-group';
@@ -16,13 +17,13 @@ import {
   type ComputeChargesGroupBy,
   useComputeCharges,
 } from '@/lib/hooks/use-compute-charges';
-import { type UsageScope } from '@/lib/hooks/use-usage-analytics';
 import { type UsageRange } from '@/lib/hooks/usage-window';
 import { formatCalendarDate, formatDurationIncludingZero } from '@/lib/format';
 
 import { selectUsageErrorView } from './usage-error-view';
 import { usageScopeKey } from './usage-filters';
 import { formatComputeAmount, formatComputeHourlyRate } from './usage-format';
+import { type SingleOrganizationUsageScope, type UsageScope } from './usage-scope';
 
 const GROUP_OPTIONS = [
   { value: 'day', labelKey: 'usage.compute.byDay' },
@@ -52,7 +53,7 @@ function ComputeChargeRow({
   if (groupBy === 'session') {
     context.push(row.sessionId ?? t('usage.compute.sharedSession'));
   }
-  if (scope.kind === 'organization') {
+  if (scope.kind !== 'personal' || scope.organizationId !== undefined) {
     context.push(row.memberName ?? row.memberId ?? t('usage.compute.unassignedMember'));
   }
 
@@ -110,8 +111,8 @@ export function ComputeChargesView({
     value: option.value,
     label: t(option.labelKey),
   }));
-  const payer =
-    scope.kind === 'personal' ? t('usage.compute.payerPersonal') : t('common.organization');
+  const personalPayer = scope.kind === 'personal' && scope.organizationId === undefined;
+  const payer = personalPayer ? t('usage.compute.payerPersonal') : t('common.organization');
   // A retryable background refetch failure keeps the rows already on screen;
   // a terminal one (the resource is gone or access ended) replaces them.
   const selectedError = error === null ? null : selectUsageErrorView(error);
@@ -143,7 +144,13 @@ export function ComputeChargesView({
           <RowSkeleton
             key={row}
             subtitle
-            lines={groupBy === 'session' || scope.kind === 'organization' ? 3 : 2}
+            lines={
+              groupBy === 'session' ||
+              scope.kind !== 'personal' ||
+              scope.organizationId !== undefined
+                ? 3
+                : 2
+            }
             rowFrame
           />
         ))}
@@ -212,15 +219,19 @@ export function ComputeChargesView({
   );
 }
 
-/**
- * The compute charges tab's connected body. A page belongs to the window,
- * grouping and scope that produced it, so changing any of those resets the
- * page to zero synchronously before the next query asks for it.
- */
-export function ComputeChargesSection({
+function AllOrganizationsComputeNotice() {
+  const { t } = useTranslation();
+  return (
+    <Card>
+      <Text variant="muted">{t('usage.compute.selectOneOrg')}</Text>
+    </Card>
+  );
+}
+
+function ComputeChargesConnected({
   scope,
   range,
-}: Readonly<{ scope: UsageScope; range: UsageRange }>) {
+}: Readonly<{ scope: SingleOrganizationUsageScope; range: UsageRange }>) {
   const [groupBy, setGroupBy] = useState<ComputeChargesGroupBy>('day');
   const resetKey = `${range}:${groupBy}:${usageScopeKey(scope)}`;
   const [pageState, setPageState] = useState(() => ({ key: resetKey, page: 0 }));
@@ -255,4 +266,21 @@ export function ComputeChargesSection({
       onRetry={handleRetry}
     />
   );
+}
+
+/**
+ * The compute charges tab's connected body. A page belongs to the window,
+ * grouping and scope that produced it, so changing any of those resets the
+ * page to zero synchronously before the next query asks for it. The
+ * all-organizations aggregate has no single organization to inspect and shows
+ * the select-one-organization notice without reading compute charges.
+ */
+export function ComputeChargesSection({
+  scope,
+  range,
+}: Readonly<{ scope: UsageScope; range: UsageRange }>) {
+  if (scope.kind === 'all-organizations') {
+    return <AllOrganizationsComputeNotice />;
+  }
+  return <ComputeChargesConnected scope={scope} range={range} />;
 }

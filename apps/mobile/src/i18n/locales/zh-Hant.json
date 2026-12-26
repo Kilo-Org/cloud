@@ -4887,7 +4887,8 @@
       "unassignedMember": "未指派",
       "page": "第 {{page}} 頁 · 最多 100 列",
       "previous": "上一頁",
-      "next": "下一頁"
+      "next": "下一頁",
+      "selectOneOrg": "選擇一個組織以檢視其運算費用。"
     },
     "filters": {
       "title": "篩選用量",
@@ -4926,6 +4927,15 @@
       "csvCost": "費用 (USD)",
       "rowSummary": "{{requests}} 次請求 · {{tokens}}",
       "emptyTitle": "沒有用量資料"
+    },
+    "scope": {
+      "title": "範圍",
+      "allUsage": "所有用量",
+      "myUsage": "我的用量",
+      "allOrganizations": "所有組織",
+      "myUsageNotice": "你正在檢視 {{organization}} 中的「我的用量」。",
+      "thisOrganization": "此組織",
+      "viewOrgWide": "檢視整個組織的用量"
     }
   },
   "integrations": {

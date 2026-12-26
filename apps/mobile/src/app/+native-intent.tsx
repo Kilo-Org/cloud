@@ -368,6 +368,9 @@ export function redirectSystemPath({
     if (usageBreakdownFixture) {
       return `/(auth)/usage-breakdown-fixture?state=${usageBreakdownFixture[1]}`;
     }
+    const usageScopeFixture = /dev\/usage-scope-fixture\/([^/?#]+)/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (usageScopeFixture) return `/(auth)/usage-scope-fixture?state=${usageScopeFixture[1]}`;
     // Dev-only Session Changes review verification states
     // (`kiloapp:///dev/session-changes-review-fixture/<state>`).
     const sessionChangesReviewFixture =

@@ -4974,7 +4974,8 @@
       "unassignedMember": "Kan hin ramadamne",
       "page": "Fuula {{page}} · Sararoota hanga 100",
       "previous": "Kan duraa",
-      "next": "Kan itti aanu"
+      "next": "Kan itti aanu",
+      "selectOneOrg": "Baasii kompiitii isaa ilaaluuf dhaabbata tokko filadhu."
     },
     "filters": {
       "title": "Itti fayyadama filtaruu",
@@ -5013,6 +5014,15 @@
       "csvCost": "Baasii (USD)",
       "rowSummary": "gaaffiiwwan {{requests}} · {{tokens}}",
       "emptyTitle": "Daataa itti fayyadamaa hin jiru"
+    },
+    "scope": {
+      "title": "Bal'ina",
+      "allUsage": "Itti fayyadama hunda",
+      "myUsage": "Itti fayyadama koo",
+      "allOrganizations": "Dhaabbilee hunda",
+      "myUsageNotice": "Itti fayyadama koo {{organization}} keessatti argaa jirta.",
+      "thisOrganization": "dhaabbata kana",
+      "viewOrgWide": "Itti fayyadama dhaabbata guutuu ilaali"
     }
   },
   "integrations": {

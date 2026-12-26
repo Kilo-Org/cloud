@@ -13,6 +13,10 @@
     },
     { "name": "a11y-button-name", "specifier": "./tools/oxlint/a11y-button-name/index.ts" },
     {
+      "name": "new-tab-noopener",
+      "specifier": "./tools/oxlint/new-tab-noopener/index.ts"
+    },
+    {
       "name": "service-fetch-deadline",
       "specifier": "./tools/oxlint/service-fetch-deadline/index.ts"
     },
@@ -255,6 +259,29 @@
       ],
       "rules": {
         "cloned-upstream-response/no-unbounded-body-read": "error"
+      }
+    },
+    {
+      // New-tab links and popups must keep noopener and noreferrer so opened
+      // pages cannot reach window.opener. Tests and fixtures exercise invalid
+      // shapes and stay outside this rule.
+      "files": ["apps/web/src/components/organizations/**/*.tsx"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "new-tab-noopener/require-noopener-noreferrer": "error"
       }
     },
     {

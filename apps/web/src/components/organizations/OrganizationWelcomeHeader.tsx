@@ -55,6 +55,7 @@ export function OrganizationWelcomeHeader({
               <a
                 href={`${LANDING_URL}/docs`}
                 target="_blank"
+                rel="noopener noreferrer"
                 className="bg-background inline-flex items-center justify-center gap-2 rounded-md border border-blue-700 px-4 py-2 text-sm font-medium text-blue-400 hover:bg-blue-950/50 focus:ring-2 focus:ring-blue-400 focus:ring-blue-500 focus:outline-none"
               >
                 Read documentation

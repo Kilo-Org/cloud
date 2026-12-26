@@ -3,6 +3,7 @@ import {
   type BriefingReport,
   isBriefingVisible,
 } from '@kilocode/app-shared/agent-briefing';
+import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
 import { parseTimestamp } from '@kilocode/app-shared/utils';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
@@ -18,7 +19,9 @@ type BriefingMembership = Pick<
 export function readableBriefingOrganizationIds(
   memberships: readonly BriefingMembership[]
 ): string[] {
-  return memberships.filter(org => org.role !== 'billing_manager').map(org => org.organizationId);
+  return memberships
+    .filter(org => ORGANIZATION_SESSION_ACCESS_ROLES.some(role => role === org.role))
+    .map(org => org.organizationId);
 }
 
 export function canReadBriefingContext(

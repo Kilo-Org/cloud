@@ -315,3 +315,191 @@ describe('admin webhook request policy', () => {
     });
   });
 });
+
+describe('canonical trigger configuration', () => {
+  beforeEach(() => {
+    mockGetWorkerTrigger.mockReset();
+  });
+
+  it('prefers canonical postgres config and keeps DO scheduling timestamps', async () => {
+    const owner = await insertTestUser();
+    const admin = await insertTestUser({ is_admin: true });
+    const triggerId = 'canonical-trigger';
+    const environmentId = '11111111-1111-4111-8111-111111111111';
+    const bodySchema = { type: 'object', properties: { action: { type: 'string' } } };
+    const storedSecretHash = 'synthetic-secret-hash-fixture';
+    await db.insert(cloud_agent_webhook_triggers).values({
+      trigger_id: triggerId,
+      user_id: owner.id,
+      organization_id: null,
+      github_repo: 'example/canonical',
+      target_type: 'cloud_agent',
+      activation_mode: 'scheduled',
+      cron_expression: '* * * * *',
+      cron_timezone: 'Europe/Berlin',
+      execution_user_id: owner.id,
+      mode: 'code',
+      model: 'canonical/model',
+      variant: 'high',
+      sandbox_allocation: 'isolated-standard',
+      environment_id: environmentId,
+      prompt_template: 'Canonical {{body}}',
+      body_schema: bodySchema,
+      auto_commit: true,
+      condense_on_complete: false,
+      skip_if_running: true,
+      webhook_auth_header: 'x-webhook-auth',
+      webhook_auth_secret_hash: storedSecretHash,
+      is_active: false,
+    });
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: true,
+      config: {
+        triggerId,
+        namespace: `user/${owner.id}`,
+        userId: owner.id,
+        orgId: null,
+        executionUserId: null,
+        createdAt: '2025-01-01T00:00:00.000Z',
+        isActive: true,
+        targetType: 'cloud_agent',
+        githubRepo: 'stale/repo',
+        mode: 'stale-mode',
+        model: 'stale-model',
+        promptTemplate: 'Stale {{body}}',
+        webhookAuthConfigured: false,
+        activationMode: 'webhook',
+        lastScheduledAt: '2026-01-01T01:00:00.000Z',
+        nextScheduledAt: '2026-01-01T02:00:00.000Z',
+      },
+    });
+
+    const response = await createCaller({
+      user: admin,
+      credential: 'session',
+      webSessionId: 'webhook-session',
+    }).get({ scope: 'user', userId: owner.id, triggerId });
+
+    expect(response).toMatchObject({
+      triggerId,
+      executionUserId: owner.id,
+      githubRepo: 'example/canonical',
+      mode: 'code',
+      model: 'canonical/model',
+      variant: 'high',
+      sandboxAllocation: 'isolated-standard',
+      environmentId,
+      promptTemplate: 'Canonical {{body}}',
+      bodySchema,
+      autoCommit: true,
+      condenseOnComplete: false,
+      skipIfRunning: true,
+      webhookAuthHeader: 'x-webhook-auth',
+      webhookAuthConfigured: true,
+      activationMode: 'scheduled',
+      cronExpression: '* * * * *',
+      cronTimezone: 'Europe/Berlin',
+      isActive: false,
+      lastScheduledAt: '2026-01-01T01:00:00.000Z',
+      nextScheduledAt: '2026-01-01T02:00:00.000Z',
+      inboundUrl: 'https://gateway.example/inbound/trigger',
+    });
+    expect(response).not.toHaveProperty('webhookAuthSecretHash');
+    expect(JSON.stringify(response)).not.toContain(storedSecretHash);
+    expect(mockGetWorkerTrigger).toHaveBeenCalledWith(owner.id, undefined, triggerId);
+  });
+
+  it('falls back to worker webhook auth state when the stored secret hash is missing', async () => {
+    const owner = await insertTestUser();
+    const admin = await insertTestUser({ is_admin: true });
+    const triggerId = 'partial-auth-trigger';
+    await db.insert(cloud_agent_webhook_triggers).values({
+      trigger_id: triggerId,
+      user_id: owner.id,
+      organization_id: null,
+      github_repo: 'example/partial-auth',
+      target_type: 'cloud_agent',
+      prompt_template: 'Canonical {{body}}',
+      webhook_auth_header: 'x-projected-header',
+      webhook_auth_secret_hash: null,
+    });
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: true,
+      config: {
+        triggerId,
+        namespace: `user/${owner.id}`,
+        userId: owner.id,
+        orgId: null,
+        executionUserId: null,
+        createdAt: '2025-01-01T00:00:00.000Z',
+        isActive: true,
+        targetType: 'cloud_agent',
+        githubRepo: 'example/partial-auth',
+        mode: 'code',
+        model: 'canonical/model',
+        promptTemplate: 'Canonical {{body}}',
+        webhookAuthHeader: 'x-projected-header',
+        webhookAuthConfigured: true,
+        activationMode: 'webhook',
+      },
+    });
+
+    const response = await createCaller({
+      user: admin,
+      credential: 'session',
+      webSessionId: 'webhook-session',
+    }).get({ scope: 'user', userId: owner.id, triggerId });
+
+    expect(response).toMatchObject({
+      triggerId,
+      promptTemplate: 'Canonical {{body}}',
+      webhookAuthHeader: 'x-projected-header',
+      webhookAuthConfigured: true,
+    });
+  });
+
+  it('falls back to the worker config for legacy rows without a prompt template', async () => {
+    const owner = await insertTestUser();
+    const admin = await insertTestUser({ is_admin: true });
+    const triggerId = 'legacy-trigger';
+    await db.insert(cloud_agent_webhook_triggers).values({
+      trigger_id: triggerId,
+      user_id: owner.id,
+      organization_id: null,
+      github_repo: 'example/legacy',
+    });
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: true,
+      config: {
+        triggerId,
+        namespace: `user/${owner.id}`,
+        userId: owner.id,
+        orgId: null,
+        executionUserId: null,
+        createdAt: '2025-01-01T00:00:00.000Z',
+        isActive: true,
+        targetType: 'cloud_agent',
+        githubRepo: 'example/legacy',
+        mode: 'legacy-mode',
+        model: 'legacy-model',
+        promptTemplate: 'Legacy {{body}}',
+        webhookAuthConfigured: false,
+        activationMode: 'webhook',
+      },
+    });
+
+    const response = await createCaller({
+      user: admin,
+      credential: 'session',
+      webSessionId: 'webhook-session',
+    }).get({ scope: 'user', userId: owner.id, triggerId });
+
+    expect(response).toMatchObject({
+      triggerId,
+      mode: 'legacy-mode',
+      model: 'legacy-model',
+      promptTemplate: 'Legacy {{body}}',
+      inboundUrl: 'https://gateway.example/inbound/trigger',
+    });
+  });
+});

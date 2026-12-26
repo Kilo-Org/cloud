@@ -21,6 +21,7 @@ import {
   listWorkerAdminRequestSummaries,
   buildInboundUrl,
 } from '@/lib/webhook-agent/webhook-agent-client';
+import { triggerConfigFromRegistryRow } from '@/lib/webhook-agent/trigger-config-registry';
 import {
   summarizeRequestForAdmin,
   type AdminWebhookRequestSummary,
@@ -109,6 +110,30 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
       });
     }
 
+    const [row] = await db
+      .select()
+      .from(cloud_agent_webhook_triggers)
+      .where(
+        and(
+          eq(cloud_agent_webhook_triggers.trigger_id, input.triggerId),
+          scope === 'org'
+            ? eq(cloud_agent_webhook_triggers.organization_id, id)
+            : and(
+                eq(cloud_agent_webhook_triggers.user_id, id),
+                isNull(cloud_agent_webhook_triggers.organization_id)
+              )
+        )
+      )
+      .limit(1);
+    const registryConfig = row ? triggerConfigFromRegistryRow(row, workerResult.config) : null;
+    const config = registryConfig
+      ? {
+          ...registryConfig,
+          lastScheduledAt: workerResult.config.lastScheduledAt,
+          nextScheduledAt: workerResult.config.nextScheduledAt,
+        }
+      : workerResult.config;
+
     const inboundUrl = buildInboundUrl(
       scope === 'user' ? id : undefined,
       scope === 'org' ? id : undefined,
@@ -116,7 +141,7 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
     );
 
     return {
-      ...workerResult.config,
+      ...config,
       inboundUrl,
       canEdit: true,
       canEditReason: null as WebhookTriggerEditRestriction,

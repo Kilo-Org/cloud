@@ -24,7 +24,12 @@ import {
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { validateCronExpression, enforcesMinimumInterval, isValidTimezone } from '../util/cron';
-import { readTriggerConfig } from '../util/trigger-config';
+import { getWorkerDb, type WorkerDb } from '../db/queries';
+import {
+  persistCanonicalTriggerConfig,
+  readTriggerConfig,
+  sanitizeTriggerConfigForResponse,
+} from '../util/trigger-config';
 
 /** A trigger may still read a saved Vercel allocation, but it cannot newly choose one. */
 const writableSandboxAllocationSchema = sandboxAllocationSchema.refine(
@@ -483,6 +488,7 @@ async function handleCreateTrigger(
       return c.json(resError('Failed to configure trigger'), 500);
     }
 
+    await persistStoredTriggerConfig(c, triggerConfigDb(c), doKey);
     const storedConfig = await readStoredConfigForResponse(c, doKey, namespace, triggerId);
 
     // Generate inbound URL (encode userId for OAuth IDs that contain '/')
@@ -530,7 +536,9 @@ async function handleGetTrigger(c: RouteContext, namespace: string, triggerId: s
   const doKey = buildDOKey(namespace, triggerId);
 
   try {
-    const config = await triggerStub(c, doKey).getConfigForResponse();
+    const config = sanitizeTriggerConfigForResponse(
+      await readTriggerConfig(triggerStub(c, doKey), triggerConfigDb(c))
+    );
 
     if (!config) {
       return c.json(resError('Trigger not found'), 404);
@@ -595,7 +603,8 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
   }
 
   try {
-    const existingConfig = await readTriggerConfig(triggerStub(c, doKey));
+    const db = triggerConfigDb(c);
+    const existingConfig = await readTriggerConfig(triggerStub(c, doKey), db);
 
     if (!existingConfig) {
       return c.json(resError('Trigger not found'), 404);
@@ -644,6 +653,7 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
       triggerId,
     });
 
+    await persistStoredTriggerConfig(c, db, doKey);
     const updatedConfig = await readStoredConfigForResponse(c, doKey, namespace, triggerId);
 
     return c.json(resSuccess(updatedConfig));
@@ -767,6 +777,22 @@ function buildDOKey(namespace: string, triggerId: string): string {
 
 function triggerStub(c: RouteContext, doKey: string) {
   return c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey));
+}
+
+function triggerConfigDb(c: RouteContext): WorkerDb | undefined {
+  const connectionString = c.env.HYPERDRIVE?.connectionString;
+  return connectionString ? getWorkerDb(connectionString) : undefined;
+}
+
+async function persistStoredTriggerConfig(
+  c: RouteContext,
+  db: WorkerDb | undefined,
+  doKey: string
+): Promise<void> {
+  const stored = await readTriggerConfig(triggerStub(c, doKey));
+  if (stored) {
+    await persistCanonicalTriggerConfig(db, stored);
+  }
 }
 
 export { api };

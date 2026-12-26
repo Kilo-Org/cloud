@@ -92,6 +92,7 @@ import {
   type EnrichedCapturedRequest,
   type TriggerConfigResponse,
 } from '@/lib/webhook-agent/webhook-agent-client';
+import { triggerConfigFromRegistryRow } from '@/lib/webhook-agent/trigger-config-registry';
 import {
   summarizeRequest,
   type WebhookRequestSummary,
@@ -378,8 +379,9 @@ async function cleanupOrphanDbRecord(dbTriggerId: string, triggerId: string): Pr
 }
 
 /**
- * The PostgreSQL row is an ownership/listing index. Its configuration columns are
- * projections written only from an authoritative worker trigger config response.
+ * The PostgreSQL row is the canonical trigger configuration. The webhook secret
+ * hash is intentionally omitted: it is written by the worker and never included
+ * in worker responses.
  */
 function triggerRegistryProjection(config: TriggerConfigResponse) {
   return {
@@ -392,6 +394,18 @@ function triggerRegistryProjection(config: TriggerConfigResponse) {
     github_repo: config.githubRepo,
     is_active: config.isActive,
     profile_id: config.profileId ?? null,
+    execution_user_id: config.executionUserId ?? null,
+    mode: config.mode ?? null,
+    model: config.model ?? null,
+    variant: config.variant ?? null,
+    sandbox_allocation: config.sandboxAllocation ?? null,
+    environment_id: config.environmentId ?? null,
+    prompt_template: config.promptTemplate,
+    body_schema: config.bodySchema ?? null,
+    auto_commit: config.autoCommit ?? null,
+    condense_on_complete: config.condenseOnComplete ?? null,
+    skip_if_running: config.skipIfRunning ?? false,
+    webhook_auth_header: config.webhookAuthHeader ?? null,
   };
 }
 
@@ -1125,7 +1139,16 @@ export const webhookTriggersRouter = createTRPCRouter({
         input.triggerId
       );
 
-      const executionUserId = workerResult.config.executionUserId ?? null;
+      const registryConfig = triggerConfigFromRegistryRow(dbTrigger, workerResult.config);
+      const config = registryConfig
+        ? {
+            ...registryConfig,
+            lastScheduledAt: workerResult.config.lastScheduledAt,
+            nextScheduledAt: workerResult.config.nextScheduledAt,
+          }
+        : workerResult.config;
+
+      const executionUserId = config.executionUserId ?? null;
       // A trigger of the viewer's own is always theirs to change.
       const { canEdit, canEditReason } = input.organizationId
         ? triggerEditability(actorRole, executionUserId, userId)
@@ -1136,7 +1159,7 @@ export const webhookTriggersRouter = createTRPCRouter({
           TRIGGER_WRITE_ROLES.includes(actorRole) &&
           (!executionUserId || executionUserId === userId);
 
-      const result: typeof workerResult.config & {
+      const result: typeof config & {
         inboundUrl: string;
         canEdit: boolean;
         canEditReason: WebhookTriggerEditRestriction | null;
@@ -1145,7 +1168,7 @@ export const webhookTriggersRouter = createTRPCRouter({
         sandboxSelection?: SandboxSelectionCapabilities;
         capabilitiesError?: boolean;
       } = {
-        ...workerResult.config,
+        ...config,
         inboundUrl,
         canEdit,
         canEditReason,

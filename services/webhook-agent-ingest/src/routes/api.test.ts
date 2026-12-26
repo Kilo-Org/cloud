@@ -11,6 +11,27 @@ import type {
 } from '../dos/TriggerDO';
 import type { SandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
 
+const { mockWorkerDb } = vi.hoisted(() => ({
+  mockWorkerDb: {
+    select: vi.fn(() => ({
+      from: vi.fn(() => ({
+        where: vi.fn(() => ({
+          limit: vi.fn(async () => []),
+        })),
+      })),
+    })),
+    update: vi.fn(() => ({
+      set: vi.fn(() => ({
+        where: vi.fn(async () => undefined),
+      })),
+    })),
+  },
+}));
+
+vi.mock('../db/queries', () => ({
+  getWorkerDb: vi.fn(() => mockWorkerDb),
+}));
+
 describe('trigger variant validation', () => {
   const createInput = {
     githubRepo: 'owner/repo',
@@ -271,6 +292,7 @@ function createRouteHarness(
   const env = {
     STS_ENVIRONMENT: 'production',
     STS_RESOURCE_ORIGIN: 'https://webhook-agent.test',
+    HYPERDRIVE: { connectionString: 'postgres://test' },
     TRIGGER_DO: {
       idFromName,
       get,
@@ -508,6 +530,26 @@ describe('trigger sandbox allocation routes', () => {
     const body = (await response.json()) as { data: Record<string, unknown> };
     expect(body).toMatchObject({ data: { targetType: 'kiloclaw_chat' } });
     expect(body.data).not.toHaveProperty('sandboxAllocation');
+  });
+
+  it('fails the update when canonical persistence fails', async () => {
+    const { env, updateConfig } = createRouteHarness(existingConfig('cloud_agent'));
+    mockWorkerDb.update.mockImplementationOnce(() => ({
+      set: vi.fn(() => ({
+        where: vi.fn(async () => {
+          throw new Error('database unavailable');
+        }),
+      })),
+    }));
+
+    const response = await requestTrigger(env, 'PUT', { sandboxAllocation: null });
+
+    expect(response.status).toBe(500);
+    expect(updateConfig).toHaveBeenCalledWith({ sandboxAllocation: null });
+
+    const retry = await requestTrigger(env, 'PUT', { sandboxAllocation: null });
+
+    expect(retry.status).toBe(200);
   });
 
   it.each([

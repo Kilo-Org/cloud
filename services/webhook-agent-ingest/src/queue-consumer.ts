@@ -322,9 +322,10 @@ async function processWebhookMessage(
     const doId = env.TRIGGER_DO.idFromName(doKey);
     const stub = env.TRIGGER_DO.get(doId);
 
+    const triggerDb = env.HYPERDRIVE ? getWorkerDb(env.HYPERDRIVE.connectionString) : undefined;
     const [request, triggerConfig] = await Promise.all([
       stub.getRequest(webhook.requestId),
-      readTriggerConfig(stub),
+      readTriggerConfig(stub, triggerDb),
     ]);
     requestRead = true;
 

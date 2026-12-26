@@ -1554,7 +1554,10 @@ describe('SLA notification materialization', () => {
       /WHEN "security_findings"\."sla_due_at" IS NULL THEN NULL\s+WHEN "security_findings"\."sla_due_at" <= .*?::timestamptz THEN 'sla_breach'\s+WHEN "security_findings"\."sla_due_at" <= [\s\S]*?interval '1 day'[\s\S]*? THEN 'sla_warning'/
     );
     expect(candidateQuery.sql).toMatch(
-      /ROW_NUMBER\(\) OVER \(\s*PARTITION BY owner_position\s+ORDER BY\s+CASE kind\s+WHEN 'sla_breach' THEN 0\s+WHEN 'sla_warning' THEN 1/
+      /array_agg\(org_owner\.recipient_user_id ORDER BY org_owner\.recipient_user_id\) AS recipient_user_ids/
+    );
+    expect(candidateQuery.sql).toMatch(
+      /array_agg\(user_owner\.recipient_user_id ORDER BY user_owner\.recipient_user_id\) AS recipient_user_ids/
     );
     expect(candidateQuery.sql).toMatch(
       /n\.kind = CASE[\s\S]*?THEN 'sla_breach'[\s\S]*?THEN 'sla_warning'/
@@ -1574,15 +1577,95 @@ describe('SLA notification materialization', () => {
     expect(candidateQuery.sql).toMatch(
       /"security_findings"\."owned_by_user_id" = user_owner\.user_id/
     );
+    expect(candidateQuery.sql).not.toMatch(/ROW_NUMBER\(\)/);
+    expect(candidateQuery.sql).toMatch(
+      /CROSS JOIN LATERAL \([\s\S]*?ORDER BY\s+"security_findings"\."sla_due_at",\s+"security_findings"\."id",\s+recipient\.recipient_user_id\s+LIMIT \$\d+/
+    );
     expect(candidateQuery.params).toContain('superseded:%');
     expect(candidateQuery.sql).toMatch(/"security_findings"\."sla_due_at" IS NOT NULL/);
     expect(candidateQuery.sql).toMatch(/interval '1 day'/);
     expect(candidateQuery.params).toContainEqual([3]);
     expect(candidateQuery.params).toContainEqual([1]);
-    expect(candidateQuery.sql).toMatch(/WHERE owner_rn <= \$\d+/);
     expect(candidateQuery.sql).toMatch(/LIMIT \$\d+/);
     expect(candidateQuery.params).toContainEqual(['user-1']);
     expect(candidateQuery.params).toContain(251);
+  });
+
+  it('bounds owner batch input and stops scanning owners once the admission budget is filled', async () => {
+    const ownerCount = 120;
+    const userIds = Array.from({ length: ownerCount }, (_, index) => `user-${index}`);
+    const { db, candidateQueries, insertBatches } = createSlaMaterializationDb({
+      states: userIds.map(userId => ({
+        ownedByOrganizationId: null,
+        ownedByUserId: userId,
+        isEnabled: true,
+        config: slaConfig(),
+      })),
+      userRecipients: userIds,
+      pendingCount: 249,
+      candidateRowsByQuery: [
+        [
+          {
+            findingId: 'finding-0',
+            recipientUserId: 'user-0',
+            kind: 'sla_breach',
+            notificationId: null,
+            slaDueAt: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+      ],
+      insertResult: values => values.map((_, index) => ({ id: `inserted-${index}` })),
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    const result = await runSecurityNotificationSweep({
+      HYPERDRIVE: { connectionString: 'stub-connection' },
+    });
+
+    expect(candidateQueries).toHaveLength(1);
+    const userOwnerPositions = candidateQueries[0]!.params[5];
+    expect(Array.isArray(userOwnerPositions)).toBe(true);
+    expect((userOwnerPositions as number[]).length).toBeLessThan(ownerCount);
+    expect(candidateQueries[0]!.params).toContain(2);
+    expect(insertBatches).toHaveLength(1);
+    expect(insertBatches[0]).toHaveLength(1);
+    expect(result).toMatchObject({
+      materialized: 1,
+      materializationCapReached: true,
+    });
+  });
+
+  it('batches owner input across every eligible owner when no candidates consume the budget', async () => {
+    const ownerCount = 120;
+    const userIds = Array.from({ length: ownerCount }, (_, index) => `user-${index}`);
+    const { db, candidateQueries } = createSlaMaterializationDb({
+      states: userIds.map(userId => ({
+        ownedByOrganizationId: null,
+        ownedByUserId: userId,
+        isEnabled: true,
+        config: slaConfig(),
+      })),
+      userRecipients: userIds,
+      pendingCount: 249,
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    const result = await runSecurityNotificationSweep({
+      HYPERDRIVE: { connectionString: 'stub-connection' },
+    });
+
+    expect(candidateQueries.length).toBeGreaterThan(1);
+    const ownerPositionsPerQuery = candidateQueries.map(query => {
+      const positions = query.params[5];
+      expect(Array.isArray(positions)).toBe(true);
+      return (positions as number[]).length;
+    });
+    expect(ownerPositionsPerQuery).toEqual([50, 50, 20]);
+    expect(ownerPositionsPerQuery.reduce((total, count) => total + count, 0)).toBe(ownerCount);
+    expect(result).toMatchObject({
+      materialized: 0,
+      materializationCapReached: false,
+    });
   });
 
   it('stops SLA admission at the pending backlog cap while dispatch drains pending rows', async () => {
@@ -1780,7 +1863,7 @@ describe('SLA notification materialization', () => {
     if (Math.floor(fixedNowMs / 3_600_000) % 2 !== 1) fixedNowMs += 3_600_000;
     vi.useFakeTimers();
     vi.setSystemTime(new Date(fixedNowMs));
-    const orgWarningDays = 1;
+    const orgWarningDays = 2;
     const userWarningDays = 5;
     const orgDueAt = new Date(fixedNowMs + 12 * 60 * 60 * 1000).toISOString();
     const orgBreachDueAt = new Date(fixedNowMs - 24 * 60 * 60 * 1000).toISOString();
@@ -1795,7 +1878,7 @@ describe('SLA notification materialization', () => {
             isEnabled: true,
             config: slaConfig({
               sla_notification_warning_days: orgWarningDays,
-              sla_notification_min_severity: 'high',
+              sla_notification_min_severity: 'low',
             }),
           },
           {
@@ -1804,7 +1887,7 @@ describe('SLA notification materialization', () => {
             isEnabled: true,
             config: slaConfig({
               sla_notification_warning_days: userWarningDays,
-              sla_notification_min_severity: 'critical',
+              sla_notification_min_severity: 'medium',
             }),
           },
         ],
@@ -1858,17 +1941,21 @@ describe('SLA notification materialization', () => {
 
     expect(candidateQueries).toHaveLength(1);
     const candidateQuery = candidateQueries[0]!;
-    expect(candidateQuery.sql).toMatch(/ROW_NUMBER\(\) OVER \(\s*PARTITION BY owner_position/);
-    expect(candidateQuery.sql).toMatch(/WHERE owner_rn <= \$\d+/);
+    expect(candidateQuery.sql).not.toMatch(/ROW_NUMBER\(\)/);
+    expect(candidateQuery.sql).toMatch(/CROSS JOIN LATERAL \(/);
     expect(candidateQuery.sql).toMatch(/LIMIT \$\d+/);
-    expect(candidateQuery.params).toContainEqual([0]);
-    expect(candidateQuery.params).toContainEqual([1, 1]);
-    expect(candidateQuery.params).toContainEqual(['org-1', 'org-1']);
-    expect(candidateQuery.params).toContainEqual(['org-user-1', 'org-user-2']);
-    expect(candidateQuery.params).toContainEqual([orgWarningDays, orgWarningDays]);
-    expect(candidateQuery.params).toContainEqual([userWarningDays]);
-    expect(candidateQuery.params).toContainEqual([1, 1]);
-    expect(candidateQuery.params).toContainEqual([0]);
+    expect(candidateQuery.params.slice(0, 10)).toEqual([
+      [1, 1],
+      ['org-1', 'org-1'],
+      ['org-user-1', 'org-user-2'],
+      [orgWarningDays, orgWarningDays],
+      [3, 3],
+      [0],
+      ['user-1'],
+      ['user-1'],
+      [userWarningDays],
+      [2],
+    ]);
     expect(reactivationUpdates).toHaveLength(1);
     expect(reactivationUpdates[0]!.where.params).toEqual(
       expect.arrayContaining(['cancelled-user', 'cancelled-org', 'cancelled'])

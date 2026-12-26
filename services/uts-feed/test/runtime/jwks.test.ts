@@ -5,6 +5,7 @@ import {
   feedListHash,
   oidcKid,
   tokenKid,
+  UTS_FEED_READ_SCOPE,
   UTS_SIGNER_COUNT,
   UTS_SIGNER_KEYS_HOLD_MS,
   UtsJwksSchema,
@@ -16,7 +17,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readConfig, type Env } from '../../src/env';
 import { handleRequest } from '../../src/http';
-import { resetFeedVerifier } from '../../src/https-auth';
+import { admitFeedRequest, resetFeedVerifier, verifyFeedToken } from '../../src/https-auth';
 import {
   KEY_SET_FRESH_MS,
   KEY_SET_MAX_SERVED_AGE_MS,
@@ -483,6 +484,13 @@ describe('waiter pools', () => {
     const headGate = Promise.withResolvers<void>();
     let httpsHeadCalls = 0;
     let rpcHeadCalls = 0;
+    // Release both heads as soon as each entrypoint reaches its own read, so the test's own
+    // scheduling cannot race the production head timeout held by the gate.
+    const noteHead = (kind: 'https' | 'rpc'): void => {
+      if (kind === 'https') httpsHeadCalls += 1;
+      else rpcHeadCalls += 1;
+      if (httpsHeadCalls >= 1 && rpcHeadCalls >= 1) headGate.resolve();
+    };
     const mint = mintBinding(async () => await stall.promise);
     const list =
       '{"revoked_before":{},"revoked_sids":["g-1"],"revoked_kids":[],"revoked_pat_ids":[],"blocked_accounts":[]}';
@@ -514,16 +522,38 @@ describe('waiter pools', () => {
     const httpsEnv: Env = {
       ...baseEnv,
       UTS_FEED_READS: readsFor(() => {
-        httpsHeadCalls += 1;
+        noteHead('https');
       }),
     };
     const rpcEnv: Env = {
       ...baseEnv,
       UTS_FEED_READS: readsFor(() => {
-        rpcHeadCalls += 1;
+        noteHead('rpc');
       }),
     };
     try {
+      // Sign both tokens and warm both verifier surfaces before the head reads start, so first
+      // signing, key-set fetch and key import cannot spend the head's deadline.
+      const webToken = await stsToken({ workload: 'web' });
+      const readerToken = await stsToken({ workload: 'session-sync' });
+      const warmHttpsCtx = createExecutionContext();
+      const warmRpcCtx = createExecutionContext();
+      expect(
+        (
+          await admitFeedRequest(
+            new Request('https://example.test/revocation/bootstrap', {
+              headers: { Authorization: `Bearer ${webToken}` },
+            }),
+            readConfig(httpsEnv),
+            warmHttpsCtx
+          )
+        ).status
+      ).toBe('admitted');
+      expect(
+        await verifyFeedToken(readerToken, readConfig(rpcEnv), warmRpcCtx, UTS_FEED_READ_SCOPE)
+      ).toEqual({ ok: true, workload: 'session-sync' });
+      await waitOnExecutionContext(warmHttpsCtx);
+      await waitOnExecutionContext(warmRpcCtx);
       const publicWaiters = Array.from({ length: KEY_SET_MAX_WAITERS }, async () => {
         const ctx = createExecutionContext();
         const response = await handleRequest(jwksRequest(), baseEnv, ctx);
@@ -537,7 +567,7 @@ describe('waiter pools', () => {
       const httpsCtx = createExecutionContext();
       const httpsBootstrap = handleRequest(
         new Request('https://example.test/revocation/bootstrap', {
-          headers: { Authorization: `Bearer ${await stsToken({ workload: 'web' })}` },
+          headers: { Authorization: `Bearer ${webToken}` },
         }),
         httpsEnv,
         httpsCtx
@@ -546,10 +576,7 @@ describe('waiter pools', () => {
         props: { caller: 'session-sync' },
       });
       const reader = new FeedReader(readerCtx, rpcEnv);
-      const readerBootstrap = reader.bootstrap(
-        undefined,
-        await stsToken({ workload: 'session-sync' })
-      );
+      const readerBootstrap = reader.bootstrap(undefined, readerToken);
       // Each entrypoint must reach its own head read while the public pool is full and the
       // shared mint fill is still stalled; one entrypoint's hedge alone must not satisfy this.
       await vi.waitFor(() => {

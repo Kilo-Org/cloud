@@ -1,4 +1,4 @@
-import { byocOwnerSchema } from '../../byoc/owner.js';
+import { withAwsSetupOwner } from '@kilocode/worker-utils/aws-onboarding';
 import { z } from 'zod';
 import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
 import { PROVIDER_DESCRIPTORS } from '../../shared/sandbox-provider.js';
@@ -28,7 +28,7 @@ export const controlPlaneSandboxSelectionSchema = egressPolicySchema
     containment: credentialContainmentSchema.optional(),
     /** The stored kind of a placed (`sbx-`) key; absent for a legacy prefixed key. */
     sandboxKind: sandboxKindSchema.optional(),
-    byoc: z.object({ credentialId: z.uuid() }).and(byocOwnerSchema).optional(),
+    byoc: withAwsSetupOwner({ credentialId: z.uuid() }).optional(),
   })
   .strict()
   .refine(

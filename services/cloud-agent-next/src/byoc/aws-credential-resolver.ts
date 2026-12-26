@@ -5,10 +5,13 @@ import {
   awsEc2ByocConfigurationSchema,
   type AwsEc2ByocConfiguration,
 } from '@kilocode/worker-utils/aws-ec2';
-import { awsEc2ConfigurationEnvelope } from '@kilocode/worker-utils/aws-onboarding';
+import {
+  awsEc2ConfigurationEnvelope,
+  withAwsSetupOwner,
+} from '@kilocode/worker-utils/aws-onboarding';
 import { AWS_BYOC_ENVELOPE_KEY_ID } from '@kilocode/worker-utils/aws-byoc';
 import { z } from 'zod';
-import { byocOwnerKey, byocOwnerSchema, type ByocOwner, type ByocSource } from './owner.js';
+import { byocOwnerKey, type ByocOwner, type ByocSource } from './owner.js';
 import type { Env } from '../types.js';
 import { stsBrokerProof, readCloudAgentNextStoreSecret } from '../secrets.js';
 import { SecretUnavailableError, type SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -20,13 +23,11 @@ import { cloudAgentEnvelopeKeys, openByocEnvelope } from '../kms-envelope.js';
 export { ByocAwsProviderError } from './aws-errors.js';
 export { assumeAwsKiloRole } from './aws-account-access.js';
 
-const connectionSchema = z
-  .object({
-    credentialId: z.uuid(),
-    setupStatus: z.enum(['pending', 'building', 'ready', 'failed']),
-    credentialsEncrypted: z.unknown(),
-  })
-  .and(byocOwnerSchema);
+const connectionSchema = withAwsSetupOwner({
+  credentialId: z.uuid(),
+  setupStatus: z.enum(['pending', 'building', 'ready', 'failed']),
+  credentialsEncrypted: z.unknown(),
+});
 
 type AwsByocConnection = z.infer<typeof connectionSchema>;
 

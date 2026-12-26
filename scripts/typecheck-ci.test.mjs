@@ -3004,6 +3004,89 @@ test('main pushes reuse a verified merge-queue tree in kilo-app and extension CI
   );
 });
 
+// The warm hosts keep a RAM git mirror and a warm object cache, so the
+// checkout that reads them takes ~2s instead of 13-19s. Every mobile job that
+// can land on a kwf runner uses the exact ci.yml copy its history depth needs:
+// `prepare-trpc` keeps depth 2 for the probe base it diffs against, and the
+// rest take the depth-1 shallow copy. Byte-for-byte equality here keeps a
+// mobile copy from drifting from the ci.yml script.
+test('kilo-app CI jobs on kwf runners use the ci.yml warm checkout variants', () => {
+  const variants = new Map();
+  for (const job of Object.values(ciJobs)) {
+    const warm = (job.steps ?? []).find(step => step.name === 'Fast warm checkout');
+    if (!warm) continue;
+    variants.set(warm.run.includes('have_depth2') ? 2 : 1, warm);
+  }
+  assert.deepEqual(
+    [...variants.keys()].sort(),
+    [1, 2],
+    'ci.yml carries the depth-1 and depth-2 warm checkout variants'
+  );
+  const depthTwoJobs = new Set(['mobile-changes', 'prepare-trpc']);
+  // Named, so a job that loses its fallback or its warm-runner label fails here
+  // instead of dropping out of the loop below.
+  const checkoutJobs = [
+    'mobile-changes',
+    'prepare-harness-sdk',
+    'prepare-trpc',
+    'mobile-typecheck',
+    'mobile-lint',
+    'i18n-leftover',
+    'i18n-catalogs',
+    'check-unused',
+    'mobile-test',
+  ];
+  assert.deepEqual(
+    Object.entries(kiloAppJobs)
+      .filter(([, job]) =>
+        (job.steps ?? []).some(
+          step =>
+            step.name === 'Fast warm checkout' || /(^|\/)checkout@/.test(String(step.uses ?? ''))
+        )
+      )
+      .map(([name]) => name),
+    checkoutJobs,
+    'every kilo-app job that checks out the repository is listed'
+  );
+  for (const name of checkoutJobs) {
+    const job = kiloAppJobs[name];
+    const steps = job.steps ?? [];
+    const checkouts = steps.filter(step =>
+      String(step.uses ?? '').startsWith('useblacksmith/checkout@')
+    );
+    assert.match(
+      String(job['runs-on'] ?? ''),
+      /KWF_/,
+      `${name}: the job can land on a warm runner`
+    );
+    assert.equal(checkouts.length, 1, `${name}: one Blacksmith checkout`);
+    const [checkout] = checkouts;
+    const warms = steps.filter(step => step.name === 'Fast warm checkout');
+    assert.equal(warms.length, 1, `${name}: one warm checkout`);
+    const [warm] = warms;
+    assert.equal(
+      warm.if,
+      "${{ startsWith(runner.name, 'kwf-spot-') }}",
+      `${name}: the warm branch runs only on warm hosts`
+    );
+    assert.equal(
+      checkout.if,
+      "${{ !startsWith(runner.name, 'kwf-spot-') }}",
+      `${name}: the Blacksmith fallback runs only off warm hosts`
+    );
+    const depth = depthTwoJobs.has(name) ? 2 : 1;
+    assert.deepEqual(
+      warm,
+      variants.get(depth),
+      `${name}: the warm checkout matches the ci.yml depth-${depth} copy`
+    );
+    assert.ok(
+      steps.indexOf(warm) < steps.indexOf(checkout),
+      `${name}: the warm branch checks out before the fallback`
+    );
+  }
+});
+
 test('mobile-ssh-rust runs on the large runner and caches its cargo target tree', () => {
   const job = ciJobs['mobile-ssh-rust'];
   assert.equal(job['runs-on'], "${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}");

@@ -88,8 +88,6 @@ function priorMainMigrateSucceeded({ gh, repository, beforeSha }) {
       '-f',
       'event=push',
       '-f',
-      'status=success',
-      '-f',
       `head_sha=${beforeSha}`,
       '-F',
       'per_page=100',

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { i18n } from '@/i18n';
 import { formatNumber } from '@/lib/format';
 
+import { classifySessionCostShape } from './session-cost-shape';
 import { formatSpokenCost } from './session-row-accessibility-label';
 import {
   composeStoredSessionSpokenMeta,
@@ -195,6 +196,40 @@ describe('formatSpokenCost (a11y)', () => {
       expect(formatSpokenCost(1_100_000)).toBe('1 dollar 10 senti');
     } finally {
       await i18n.changeLanguage('en');
+    }
+  });
+});
+
+describe('classifySessionCostShape (shared visible/spoken boundary)', () => {
+  it('omits null, undefined, non-positive, non-finite, and the 1..49 µ$ band', () => {
+    for (const value of [null, undefined, 0, -1, Number.NaN, Number.POSITIVE_INFINITY, 1, 49]) {
+      expect(classifySessionCostShape(value)).toEqual({ kind: 'omit' });
+    }
+  });
+
+  it('classifies fractional cents from 50 to 4999 µ$ and whole cents from 5000 µ$', () => {
+    expect(classifySessionCostShape(50)).toEqual({
+      kind: 'fractional-cents',
+      usd: 0.00005,
+      microdollars: 50,
+    });
+    expect(classifySessionCostShape(4999)).toEqual({
+      kind: 'fractional-cents',
+      usd: 0.004999,
+      microdollars: 4999,
+    });
+    expect(classifySessionCostShape(5000)).toEqual({
+      kind: 'whole-cents',
+      usd: 0.005,
+      microdollars: 5000,
+    });
+  });
+
+  it('keeps visible and spoken formatters on the same side of each boundary', () => {
+    for (const microdollars of [0, 49, 50, 4000, 4999, 5000, 10_000]) {
+      const shape = classifySessionCostShape(microdollars);
+      expect(formatSessionTotalCost(microdollars) === null).toBe(shape.kind === 'omit');
+      expect(formatSpokenCost(microdollars) === null).toBe(shape.kind === 'omit');
     }
   });
 });

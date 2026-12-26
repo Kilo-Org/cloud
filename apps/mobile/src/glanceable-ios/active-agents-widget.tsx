@@ -41,8 +41,10 @@ import {
 import { createWidget, type WidgetEnvironment } from 'expo-widgets';
 
 import { i18n } from '@/i18n';
+import { LAUNCHER_SESSION_URL_PREFIX } from '@/lib/launcher-surfaces';
 
 import { withGlanceableCopy } from './layout-copy';
+import { withGlanceableLayoutConstants } from './layout-constants';
 import {
   buildGalleryPreviewProps,
   buildWidgetPlaceholderProps,
@@ -151,7 +153,7 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
       (row): row is Record<string, unknown> => row !== null && typeof row === 'object'
     );
   const localeModifier = environment({ key: 'locale', value: COPY.locale ?? 'en' });
-  const bodyURL = widgetURL('kiloapp:///cloud/sessions');
+  const bodyURL = widgetURL(LAUNCHER_SESSION_URL_PREFIX);
   const genericA11y = [
     localeModifier,
     accessibilityElement('combine'),
@@ -1255,7 +1257,7 @@ export const activeAgentsWidgetLayout = layout;
 const registerLayout = () =>
   createWidget<WidgetProps>(
     WIDGET_NAME,
-    withGlanceableCopy(withWidgetLogo(layout)),
+    withGlanceableLayoutConstants(withGlanceableCopy(withWidgetLogo(layout))),
     // WidgetKit draws these for its placeholder, an empty stored timeline and
     // the first add before the app writes a frame; an empty object would leave
     // the neutral state to the layout's defaults.
@@ -1277,7 +1279,7 @@ export function refreshActiveAgentsWidgetCopy(): void {
   const previewProps = buildGalleryPreviewProps(key => i18n.t(key));
   createWidget<WidgetProps>(
     WIDGET_GALLERY_PREVIEW_NAME,
-    withGlanceableCopy(withWidgetLogo(layout)),
+    withGlanceableLayoutConstants(withGlanceableCopy(withWidgetLogo(layout))),
     previewProps
   ).updateSnapshot(previewProps);
 }

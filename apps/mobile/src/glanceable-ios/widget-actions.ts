@@ -6,7 +6,7 @@ import { getHomeWidgetDataForSnapshot } from '@/lib/glanceable/home-widget-data'
 import { getGlanceableSnapshotForSignedInScope } from '@/lib/glanceable/persist';
 import { getSurfaceExtras, setSurfaceExtras } from '@/lib/glanceable/surface-extras';
 import { runWidgetApprove } from '@/lib/glanceable/widget-actions';
-import { LAUNCHER_NEW_AGENT_URL } from '@/lib/launcher-surfaces';
+import { LAUNCHER_NEW_AGENT_URL, LAUNCHER_SESSION_URL_PREFIX } from '@/lib/launcher-surfaces';
 
 import { ActiveAgentsWidget, WIDGET_NAME, type WidgetProps } from './active-agents-widget';
 import {
@@ -163,7 +163,7 @@ function republishWidgetProps(): void {
 }
 
 /** Where an Approve with nothing to answer lands: the agents list the body tap opens. */
-const OPEN_AGENTS_URI = 'kiloapp:///cloud/sessions';
+const OPEN_AGENTS_URI = LAUNCHER_SESSION_URL_PREFIX;
 
 /**
  * Open a Kilo deep link from a press. A host that cannot bring the app up

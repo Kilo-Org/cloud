@@ -1,13 +1,10 @@
-/* eslint-disable eslint-plugin-import/no-nodejs-modules, eslint-plugin-unicorn/prefer-module -- the press handler loads native modules, so its target literal is read from disk */
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-
 import { buildGlanceableSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { describe, expect, it, vi } from 'vitest';
 
 import { type LiveActivityEnvironment } from 'expo-widgets';
 
 import { activeAgentsLiveActivityLayout, LIVE_ACTIVITY_NAME } from './active-agents-live-activity';
+import { GLANCEABLE_APPROVE_TARGET } from './layout-constants';
 import { buildGlanceableLiveActivityContentState } from './view-props';
 
 describe('Live Activity registration', () => {
@@ -262,14 +259,11 @@ describe('Live Activity Dynamic Island (round 7)', () => {
 
 describe('Live Activity press target', () => {
   it('declares only the target interaction.ts routes', () => {
-    const declared = /export const GLANCEABLE_APPROVE_TARGET = '([^']+)'/.exec(
-      readFileSync(join(__dirname, 'interaction.ts'), 'utf8')
-    )?.[1];
     const layout = render(PERMISSION);
     const targets = Object.values(layout).flatMap(surface =>
       buttons(surface).map(button => button.props.target)
     );
-    expect(new Set(targets)).toEqual(new Set([declared]));
+    expect(new Set(targets)).toEqual(new Set([GLANCEABLE_APPROVE_TARGET]));
   });
 });
 

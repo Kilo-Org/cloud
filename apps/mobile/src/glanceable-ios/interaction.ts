@@ -18,6 +18,7 @@ import { organizationIdFromStoredSelection } from '@/lib/organization-selection-
 import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
 import { getActiveAgentsLiveActivity, LIVE_ACTIVITY_NAME } from './active-agents-live-activity';
+import { GLANCEABLE_APPROVE_TARGET } from './layout-constants';
 import {
   renderStoredSnapshotWithNotice,
   setGlanceableActionApproving,
@@ -45,8 +46,7 @@ import { isSessionCardScopeCurrent, readSessionCardScopes } from './session-card
  * shows; its body and its Open control open that session by deep link.
  */
 
-/** The Approve target the layout's button carries. */
-export const GLANCEABLE_APPROVE_TARGET = 'approve';
+export { GLANCEABLE_APPROVE_TARGET };
 
 /** The one failure line the toast carries; the card keeps its Approve tap. */
 const APPROVE_FAILED_KEY = 'glanceable.approveFailed';

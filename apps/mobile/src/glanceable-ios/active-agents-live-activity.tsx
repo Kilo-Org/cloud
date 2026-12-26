@@ -29,7 +29,10 @@ import {
 import { ACTIVE_AGENTS_LIVE_ACTIVITY_NAME } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { type GlanceableLiveActivityContentState } from '@kilocode/notifications/schemas';
 
+import { LAUNCHER_SESSION_URL_PREFIX } from '@/lib/launcher-surfaces';
+
 import { withGlanceableCopy } from './layout-copy';
+import { GLANCEABLE_APPROVE_TARGET, withGlanceableLayoutConstants } from './layout-constants';
 import { withWidgetLogo } from './widget-logo';
 
 // The layout function below is marked with the `'widget'` directive, so Babel
@@ -326,8 +329,8 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
   );
 
   // The Approve pill, or the muted Approving… pill while the press is in
-  // flight. The target literal must stay equal to `GLANCEABLE_APPROVE_TARGET`
-  // in `interaction.ts`, which `active-agents-live-activity.test.ts` holds it to.
+  // flight. The target comes from the canonical `GLANCEABLE_APPROVE_TARGET`
+  // binding, which registration bakes into the stringified layout.
   const pill = (label: string, width: number, tone: { fill: string; color: string }) => (
     <Text
       modifiers={[
@@ -356,7 +359,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
     }
     return (
       <Button
-        target="approve"
+        target={GLANCEABLE_APPROVE_TARGET}
         modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
       >
         {pill(COPY.approve ?? 'Approve', 96, {
@@ -535,7 +538,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
             ) : null}
             {!approving && canApprove ? (
               <Button
-                target="approve"
+                target={GLANCEABLE_APPROVE_TARGET}
                 modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
               >
                 <Text
@@ -645,13 +648,13 @@ export const LIVE_ACTIVITY_NAME = ACTIVE_AGENTS_LIVE_ACTIVITY_NAME;
  * push-to-start creates the activity with no JavaScript running, so a URL
  * supplied only at `start` would leave a remotely started card untappable.
  */
-export const OPEN_AGENTS_URL = 'kiloapp:///cloud/sessions';
+export const OPEN_AGENTS_URL = LAUNCHER_SESSION_URL_PREFIX;
 
 export const activeAgentsLiveActivityLayout = layout;
 const registerLayout = () =>
   createLiveActivity<ContentState>(
     LIVE_ACTIVITY_NAME,
-    withGlanceableCopy(withWidgetLogo(layout)),
+    withGlanceableLayoutConstants(withGlanceableCopy(withWidgetLogo(layout))),
     OPEN_AGENTS_URL
   );
 

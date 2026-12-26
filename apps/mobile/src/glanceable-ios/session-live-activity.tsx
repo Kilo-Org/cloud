@@ -43,7 +43,10 @@ import {
   type SessionLiveActivityContentState,
 } from '@kilocode/notifications/schemas';
 
+import { LAUNCHER_SESSION_URL_PREFIX } from '@/lib/launcher-surfaces';
+
 import { withGlanceableCopy } from './layout-copy';
+import { GLANCEABLE_APPROVE_TARGET, withGlanceableLayoutConstants } from './layout-constants';
 import { withWidgetLogo } from './widget-logo';
 
 // The layout function below is marked with the `'widget'` directive, so Babel
@@ -339,7 +342,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
   const notice = approving || kind !== 'needsInput' ? null : (props.notice ?? null);
   const sessionId = props.sessionId ?? '';
   const openUrl =
-    sessionId.length > 0 ? `kiloapp:///cloud/sessions/${encodeURIComponent(sessionId)}` : null;
+    sessionId.length > 0 ? `${LAUNCHER_SESSION_URL_PREFIX}/${encodeURIComponent(sessionId)}` : null;
 
   // eslint-disable-next-line max-params -- a text run is its copy, size, colour and weight, named as the design names them
   const text = (
@@ -789,8 +792,8 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
     </ZStack>
   );
   // Approve (or the muted Approving… pill while the press runs) and Open. The
-  // target literal must stay equal to `GLANCEABLE_APPROVE_TARGET` in
-  // `interaction.ts`, which `session-live-activity.test.ts` holds it to.
+  // target comes from the canonical `GLANCEABLE_APPROVE_TARGET` binding, which
+  // registration bakes into the stringified layout.
   const actions = (scheme: Scheme) => {
     const open =
       openUrl === null ? null : (
@@ -819,7 +822,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
           })
         ) : (
           <Button
-            target="approve"
+            target={GLANCEABLE_APPROVE_TARGET}
             modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
           >
             {pill(COPY.approve ?? 'Approve', { fill: scheme.primary, color: scheme.primaryFg })}
@@ -1075,7 +1078,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
           <Spacer minLength={4} />
           {canApprove && !approving ? (
             <Button
-              target="approve"
+              target={GLANCEABLE_APPROVE_TARGET}
               modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
             >
               <Text
@@ -1139,7 +1142,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
 const registerLayout = () =>
   createLiveActivity<ContentState>(
     SESSION_LIVE_ACTIVITY_NAME,
-    withGlanceableCopy(withWidgetLogo(layout))
+    withGlanceableLayoutConstants(withGlanceableCopy(withWidgetLogo(layout)))
   );
 
 export type SessionLiveActivityProps = ContentState;

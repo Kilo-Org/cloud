@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 
 import { useSshBackup, useSshExportMinPassphraseChars } from './use-backup';
 
@@ -22,6 +22,9 @@ vi.mock('./backup-payload', () => ({ readSshBackup: () => ({}) }));
 vi.mock('./native', () => ({
   sshPackage: () => Promise.resolve({ exportMinPassphraseChars: () => state.minPassphraseChars }),
 }));
+afterEach(() => {
+  state.minPassphraseChars = 8;
+});
 
 it('reads the on-device backup instead of waiting for the connectivity manager', () => {
   useSshBackup();

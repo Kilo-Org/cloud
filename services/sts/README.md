@@ -738,8 +738,8 @@ so a policy without it requests nothing. No policy may name a minting credential
 (`CLOUDFLARE_MINTING_TOKEN`, `KILOCODE_MAINTAINER_APP_PRIVATE_KEY`,
 `KWF_READONLY_APP_PRIVATE_KEY`, `KWF_PUBLISHER_APP_PRIVATE_KEY`,
 `KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY`, `KILO_ENV_SYNC_APP_PRIVATE_KEY`,
-`KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY`) in `secrets`, whatever its
-identity.
+`KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY`, `KILO_INFRA_GITHUB_APP_PRIVATE_KEY`) in `secrets`,
+whatever its identity.
 
 ```yaml
 scopes: ['web:sts.canary']

@@ -23,6 +23,10 @@
     {
       "name": "no-unguarded-parse-in-math",
       "specifier": "./tools/oxlint/no-unguarded-parse-in-math/index.ts"
+    },
+    {
+      "name": "query-retry-error",
+      "specifier": "./tools/oxlint/query-retry-error/index.ts"
     }
   ],
   "options": {
@@ -314,6 +318,29 @@
       ],
       "rules": {
         "service-fetch-deadline/require-abort-deadline": "error"
+      }
+    },
+    {
+      // React Query retry predicates must delegate non-retryable tRPC error
+      // filtering to isRetryableQueryError or cover all canonical codes. Tests
+      // exercise invalid shapes, and three pre-existing UI call sites are
+      // excluded so this guard lands without changing their behavior.
+      "files": ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts",
+        "apps/web/src/components/security-agent/SecurityAuditReportPage.tsx",
+        "apps/web/src/app/(app)/cloud/webhooks/**/WebhookRequestLogs.tsx",
+        "apps/web/src/components/code-reviews/CodeReviewStreamView.tsx"
+      ],
+      "rules": {
+        "query-retry-error/require-canonical-non-retryable-check": "error"
       }
     },
     {

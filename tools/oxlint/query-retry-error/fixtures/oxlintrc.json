@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "query-retry-error", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "query-retry-error/require-canonical-non-retryable-check": "error"
+  }
+}

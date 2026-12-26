@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
 import {
   copyFileSync,
   existsSync,
@@ -13,7 +14,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { after, describe, test as nodeTest } from 'node:test';
 import { runInNewContext } from 'node:vm';
@@ -869,10 +870,14 @@ test('the deploy uses the coalesced 10-minute schedule and manual dispatch on ca
       admitted('schedule', 'Kilo-Org/cloud', { DEPLOY_RECONCILER_PAUSED: 'true' }),
       false
     );
-    assert.equal(admitted('workflow_dispatch'), true);
+    assert.equal(
+      admitted('workflow_dispatch'),
+      false,
+      `${name} must skip the supersession lookup on a manual dispatch`
+    );
     assert.equal(
       admitted('workflow_dispatch', 'Kilo-Org/cloud', { DEPLOY_RECONCILER_PAUSED: 'true' }),
-      true
+      false
     );
     for (const eventName of ['schedule', 'workflow_dispatch']) {
       assert.equal(
@@ -895,17 +900,34 @@ test('the deploy uses the coalesced 10-minute schedule and manual dispatch on ca
           needs: { 'check-superseded': { outputs: { superseded } } },
         }
       );
-    assert.equal(lookupAdmitted('schedule'), true);
-    assert.equal(lookupAdmitted('schedule', 'true'), false);
+    assert.equal(lookupAdmitted('schedule'), true, 'scheduled');
+    assert.equal(lookupAdmitted('schedule', 'true'), false, 'scheduled + superseded');
+    assert.equal(
+      lookupAdmitted('schedule', 'false', {
+        vars: { DEPLOY_RECONCILER_PAUSED: 'true' },
+      }),
+      false,
+      'scheduled + paused'
+    );
     assert.equal(lookupAdmitted('schedule', ''), true, 'a failed lookup proceeds with the deploy');
-    assert.equal(lookupAdmitted('workflow_dispatch', 'false'), true);
+    assert.equal(lookupAdmitted('workflow_dispatch', 'false'), true, 'dispatch on main');
     assert.equal(
       lookupAdmitted('workflow_dispatch', 'false', {
         vars: { DEPLOY_RECONCILER_PAUSED: 'true' },
       }),
-      true
+      true,
+      'dispatch while paused'
     );
-    assert.equal(lookupAdmitted('schedule', 'false', { repository: 'fork/cloud' }), false);
+    assert.equal(
+      lookupAdmitted('schedule', 'false', { repository: 'fork/cloud' }),
+      false,
+      'fork schedule'
+    );
+    assert.equal(
+      lookupAdmitted('workflow_dispatch', 'false', { repository: 'fork/cloud' }),
+      false,
+      'fork dispatch'
+    );
     // The first job is the admission and supersession guard; every other job
     // reaches the guarded candidate lookup through `needs`.
     const reachesCheckChanges = id => {
@@ -956,9 +978,37 @@ test('production scheduled runs coalesce behind the deploy lock instead of deplo
     production.concurrency,
     'every workflow on the production deploy lock must queue instead of replacing a waiting run'
   );
-  assert.equal(guard.outputs.superseded, '${{ steps.lookup.outputs.superseded }}');
-  assert.deepEqual(guard.permissions, { contents: 'read', actions: 'read' });
+  const output = guard.outputs.superseded.replace(/^\$\{\{\s*|\s*\}\}$/g, '');
+  const evaluateOutput = context => runInNewContext(output, { steps: { lookup: context } });
+  assert.equal(evaluateOutput({ outcome: 'success', outputs: { superseded: 'true' } }), 'true');
+  assert.equal(evaluateOutput({ outcome: 'success', outputs: { superseded: 'false' } }), 'false');
+  assert.equal(evaluateOutput({ outcome: 'success', outputs: {} }), '');
+  for (const outcome of ['failure', 'cancelled', 'skipped']) {
+    assert.equal(
+      evaluateOutput({ outcome, outputs: { superseded: 'true' } }),
+      '',
+      `a ${outcome} lookup publishes no superseded output`
+    );
+  }
+  assert.equal(guard['timeout-minutes'], 5);
+  assert.equal(guard['continue-on-error'], true);
+  assert.deepEqual(
+    guard.steps.map(step => step.name),
+    ['Checkout supersession check', 'Check for a newer waiting run'],
+    'the guard has only the checkout and lookup steps'
+  );
+  const checkout = guard.steps.find(step => step.with?.['sparse-checkout']);
+  assert.ok(checkout, 'the guard sparse-checks out the script it runs');
   const lookup = guard.steps.find(step => step.id === 'lookup');
+  for (const step of [checkout, lookup]) {
+    assert.equal(step['timeout-minutes'], 2, `${step.name} has a short step timeout`);
+    assert.equal(step['continue-on-error'], true, `${step.name} must not fail the job`);
+  }
+  assert.ok(
+    checkout['timeout-minutes'] + lookup['timeout-minutes'] < guard['timeout-minutes'],
+    'the job timeout must outlast both step timeouts so neither cancel the job'
+  );
+  assert.deepEqual(guard.permissions, { contents: 'read', actions: 'read' });
   assert.equal(lookup.env.GITHUB_TOKEN, '${{ github.token }}');
   assert.equal(lookup.env.WORKFLOW_FILE, 'deploy-production.yml');
   assert.match(lookup.run, /node scripts\/ci\/deploy-run-superseded\.mjs/);
@@ -1073,6 +1123,14 @@ test('production scheduled runs coalesce behind the deploy lock instead of deplo
   const dispatched = running(
     evaluate({ eventName: 'workflow_dispatch', vars, superseded: false, outputs: deployOutputs })
   );
+  const dispatchedWhilePaused = running(
+    evaluate({
+      eventName: 'workflow_dispatch',
+      vars: { ...vars, DEPLOY_RECONCILER_PAUSED: 'true' },
+      superseded: false,
+      outputs: deployOutputs,
+    })
+  );
 
   const beforeGuard = [...jobsBeforeGuard].sort();
   assert.deepEqual(
@@ -1086,6 +1144,11 @@ test('production scheduled runs coalesce behind the deploy lock instead of deplo
     beforeGuard,
     'a manual dispatch runs exactly the jobs it ran before the guard'
   );
+  assert.deepEqual(
+    dispatchedWhilePaused.filter(id => id !== guardId),
+    beforeGuard,
+    'a manual dispatch while scheduled deploys are paused runs exactly the jobs it ran before'
+  );
   assert.deepEqual(superseded, [guardId], 'a superseded run runs only the guard job');
   for (const id of jobsBeforeGuard) {
     assert.equal(
@@ -1093,6 +1156,89 @@ test('production scheduled runs coalesce behind the deploy lock instead of deplo
       false,
       `${id} must not run after a newer waiting production deploy run supersedes this one`
     );
+  }
+});
+
+test('the sparse-checkout copy of the supersession script runs against a loopback API', async () => {
+  const guard = production.jobs['check-superseded'];
+  const checkout = guard.steps.find(step => step.with?.['sparse-checkout']);
+  assert.ok(checkout, 'the guard sparse-checks out the script it runs');
+  const sparsePaths = String(checkout.with['sparse-checkout'])
+    .split('\n')
+    .map(path => path.trim())
+    .filter(Boolean);
+  assert.ok(sparsePaths.length > 0, 'the guard must sparse-check out at least one path');
+
+  const directory = mkdtempSync(join(tmpdir(), 'deploy-superseded-sparse-'));
+  const requests = [];
+  const server = createServer((request, response) => {
+    requests.push(request.url);
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(
+      JSON.stringify({
+        total_count: 1,
+        workflow_runs: [
+          {
+            id: 98765,
+            run_number: 101,
+            status: 'pending',
+            event: 'schedule',
+            head_branch: 'main',
+            path: '.github/workflows/deploy-production.yml',
+            repository: { full_name: 'Kilo-Org/cloud' },
+          },
+        ],
+      })
+    );
+  });
+  try {
+    const root = fileURLToPath(new URL('../', import.meta.url));
+    for (const path of sparsePaths) {
+      const destination = join(directory, path);
+      mkdirSync(dirname(destination), { recursive: true });
+      copyFileSync(join(root, path), destination);
+    }
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const { port } = server.address();
+    const result = await new Promise((resolve, reject) => {
+      const child = spawn('node', ['scripts/ci/deploy-run-superseded.mjs'], {
+        cwd: directory,
+        env: {
+          ...process.env,
+          GITHUB_API_URL: `http://127.0.0.1:${port}`,
+          GITHUB_RUN_NUMBER: '100',
+          GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+          GITHUB_EVENT_NAME: 'schedule',
+          WORKFLOW_FILE: 'deploy-production.yml',
+          GITHUB_TOKEN: 'dummy-token',
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.setEncoding('utf8').on('data', chunk => {
+        stdout += chunk;
+      });
+      child.stderr.setEncoding('utf8').on('data', chunk => {
+        stderr += chunk;
+      });
+      child.on('error', reject);
+      child.on('close', status => resolve({ status, stdout, stderr }));
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const output = JSON.parse(result.stdout.trim());
+    assert.equal(output.superseded, true);
+    assert.equal(output.runNumber, 101);
+    assert.equal(output.runId, 98765);
+    assert.deepEqual(requests, [
+      '/repos/Kilo-Org/cloud/actions/workflows/deploy-production.yml/runs?branch=main&per_page=100&page=1',
+    ]);
+  } finally {
+    if (server.listening) await new Promise(resolve => server.close(resolve));
+    rmSync(directory, { recursive: true, force: true });
   }
 });
 

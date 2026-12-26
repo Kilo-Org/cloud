@@ -24,30 +24,35 @@ env:
 
 jobs:
   # Scheduled ticks enqueue behind the deploy lock (`queue: max`) instead of
-  # replacing a pending run. A newer waiting run of this workflow deploys the
-  # latest CI-green main when it starts, so an older waiting run is redundant:
-  # this first lightweight job asks whether one is already waiting and lets the
-  # run conclude success without deploy work. Manual dispatches are never
-  # coalesced away, and a failed lookup always proceeds with the deployment.
+  # replacing a pending run. A newer waiting run checks out a newer or equal
+  # `github.sha` on main and deploys the latest CI-green ancestor of that commit,
+  # so an older waiting run is redundant: this first lightweight job asks
+  # whether one is already waiting and lets the run conclude success without
+  # deploy work. Manual dispatches skip this lookup, and a failed lookup always
+  # proceeds with the deployment.
   check-superseded:
-    # Guard: privileged workflow — only the canonical repo may run it. Paused
-    # schedules skip the lookup the same way they skip the deployment.
+    # Guard: privileged workflow — only the canonical repo's scheduled runs may
+    # run it. Paused schedules skip the lookup the same way they skip the
+    # deployment; manual dispatches never coalesce.
     if: >-
       github.repository == 'Kilo-Org/cloud' &&
-      (github.event_name != 'schedule' || vars.DEPLOY_RECONCILER_PAUSED != 'true')
+      github.event_name == 'schedule' &&
+      vars.DEPLOY_RECONCILER_PAUSED != 'true'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 5
-    # The lookup only saves redundant work. A lost runner or a failed checkout
-    # here must neither fail the run nor stop the deployment.
+    # The lookup only saves redundant work. A lost runner, a failed checkout,
+    # or a timed-out step must neither fail the run nor stop the deployment.
     continue-on-error: true
     permissions:
       contents: read
       actions: read
     outputs:
-      superseded: ${{ steps.lookup.outputs.superseded }}
+      superseded: ${{ steps.lookup.outcome == 'success' && steps.lookup.outputs.superseded || '' }}
     steps:
       - name: Checkout supersession check
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        timeout-minutes: 2
+        continue-on-error: true
         env:
           BLACKSMITH_VM_ID: ''
         with:
@@ -57,6 +62,8 @@ jobs:
 
       - name: Check for a newer waiting run
         id: lookup
+        timeout-minutes: 2
+        continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ github.token }}
           WORKFLOW_FILE: deploy-production.yml
@@ -83,12 +90,14 @@ jobs:
           fi
 
   # Scheduled coalesced deploys (unless paused via vars.DEPLOY_RECONCILER_PAUSED)
-  # and manual dispatches look up the latest CI-green canonical main push.
+  # and manual dispatches look up the latest CI-green canonical main push
+  # reachable from the commit the run checked out.
   check-changes:
     needs: check-superseded
-    # Guard: privileged workflow — only the canonical repo may run it. A failed
-    # supersession lookup (empty output, no failure guard here) proceeds with
-    # the deployment instead of blocking it.
+    # Guard: privileged workflow — only the canonical repo may run it. The
+    # supersession lookup runs only for schedules; manual dispatches and an
+    # empty output from a failed or incomplete lookup proceed with the
+    # deployment instead of blocking it.
     if: >-
       github.repository == 'Kilo-Org/cloud' &&
       (github.event_name != 'schedule' || vars.DEPLOY_RECONCILER_PAUSED != 'true') &&

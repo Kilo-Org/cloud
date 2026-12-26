@@ -1960,6 +1960,133 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
   );
 });
 
+test('sync-env-vars hoists one shared prepare-engine and forwards its verified artifact', () => {
+  const syncWf = workflow('sync-env-vars');
+  const reconcileWf = workflow('reconcile-env-vars');
+
+  assert.equal(syncWf.jobs['detect-manifest'], undefined);
+  assert.equal(syncWf.jobs.validate.needs, undefined);
+  assert.doesNotMatch(String(syncWf.jobs.validate.if), /has_manifest/);
+
+  const prepare = syncWf.jobs['prepare-engine'];
+  assert.ok(prepare, 'sync-env-vars must define a hoisted prepare-engine job');
+  assert.match(String(prepare.if), /github\.repository == 'Kilo-Org\/cloud'/);
+  assert.match(String(prepare.if), /github\.ref == 'refs\/heads\/main'/);
+  assert.match(String(prepare.if), /github\.event_name != 'pull_request'/);
+  assert.equal(prepare.permissions.contents, 'read');
+  assert.equal(prepare.permissions['id-token'], undefined);
+  assert.match(String(prepare['runs-on']), /blacksmith-2vcpu-ubuntu-2404/);
+  assert.equal(prepare.outputs.artifact_name, '${{ steps.pack.outputs.artifact_name }}');
+  assert.equal(prepare.outputs.sha256, '${{ steps.pack.outputs.sha256 }}');
+  const pack = prepare.steps.find(step => step.id === 'pack');
+  assert.ok(pack, 'prepare-engine must pack and hash the artifact');
+  for (const path of [
+    'packages/env-config',
+    'services/sts/policy',
+    'node_modules',
+    'package.json',
+    'scripts/sync-eas-secrets.mjs',
+  ]) {
+    assert.ok(pack.run.includes(path), `prepare-engine artifact must include ${path}`);
+  }
+  assert.match(pack.run, /sha256sum/);
+  assert.ok(
+    prepare.steps.some(step => String(step.uses).startsWith('actions/upload-artifact@')),
+    'prepare-engine must upload the verified artifact'
+  );
+
+  for (const jobName of ['sync-github', 'sync-eas', 'drift-vercel']) {
+    const job = syncWf.jobs[jobName];
+    assert.deepEqual(
+      job.needs,
+      ['validate', 'prepare-engine'],
+      `${jobName} must wait for validate and the shared prepare-engine`
+    );
+    assert.equal(
+      job.with.engine_artifact_name,
+      '${{ needs.prepare-engine.outputs.artifact_name }}'
+    );
+    assert.equal(job.with.engine_artifact_sha256, '${{ needs.prepare-engine.outputs.sha256 }}');
+  }
+
+  const reconcileInputs = reconcileWf.on.workflow_call.inputs;
+  assert.equal(reconcileInputs.engine_artifact_name.required, false);
+  assert.equal(reconcileInputs.engine_artifact_name.default, '');
+  assert.equal(reconcileInputs.engine_artifact_sha256.required, false);
+  assert.equal(reconcileInputs.engine_artifact_sha256.default, '');
+
+  const prepareIf = String(reconcileWf.jobs['prepare-engine'].if);
+  assert.match(prepareIf, /inputs\.engine_artifact_name == ''/);
+  assert.match(prepareIf, /inputs\.engine_artifact_sha256 == ''/);
+  assert.match(String(reconcileWf.jobs.reconcile.if), /!cancelled\(\)/);
+
+  const steps = reconcileWf.jobs.reconcile.steps;
+  const validateStep = steps.find(step => step.name === 'Validate reconciliation inputs');
+  assert.ok(validateStep, 'reconcile must validate all inputs when prepare-engine is skipped');
+  assert.equal(
+    steps[0],
+    validateStep,
+    'input validation must run before provenance, unpack, or mint'
+  );
+  assert.match(validateStep.run, /ENGINE_ARTIFACT_NAME/);
+  assert.match(validateStep.run, /ENGINE_ARTIFACT_SHA256/);
+  assert.match(validateStep.run, /\^\[0-9a-f\]\{64\}\$/);
+  assert.match(validateStep.run, /must be provided together/);
+
+  const downloadIndex = steps.findIndex(step => step.name === 'Download verified engine artifact');
+  const verifyIndex = steps.findIndex(
+    step => step.name === 'Verify engine artifact SHA-256 and unpack'
+  );
+  const firstMintIndex = steps.findIndex(step =>
+    ['gh-token', 'vercel-token', 'eas-bundle'].includes(step.id)
+  );
+  assert.ok(downloadIndex >= 0 && verifyIndex > downloadIndex);
+  assert.ok(firstMintIndex > verifyIndex, 'artifact verification must precede every OIDC mint');
+  assert.equal(
+    steps[downloadIndex].with.name,
+    '${{ inputs.engine_artifact_name || needs.prepare-engine.outputs.artifact_name }}'
+  );
+  assert.equal(
+    steps[verifyIndex].env.EXPECTED_SHA256,
+    '${{ inputs.engine_artifact_sha256 || needs.prepare-engine.outputs.sha256 }}'
+  );
+
+  const runValidation = overrides =>
+    spawnSync('bash', ['-eo', 'pipefail', '-c', validateStep.run], {
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH,
+        MODE: 'plan',
+        ENGINE_REF: 'a'.repeat(40),
+        SOURCE_SHA: '',
+        VISIBILITY: 'public',
+        KIND: 'github-repo',
+        FAIL_ON_DIFF: 'false',
+        TARGET_ENVIRONMENT: 'production-env-sync',
+        STS_WORKLOAD: '',
+        VERCEL_OIDC_POLICY_ID: '',
+        VERCEL_TEAM_ID: '',
+        ENGINE_ARTIFACT_NAME: '',
+        ENGINE_ARTIFACT_SHA256: '',
+        ...overrides,
+      },
+    });
+  const unpaired = runValidation({ ENGINE_ARTIFACT_NAME: 'env-config-engine-1-1-abc' });
+  assert.equal(unpaired.status, 1);
+  assert.match(unpaired.stderr, /must be provided together/);
+  const badDigest = runValidation({
+    ENGINE_ARTIFACT_NAME: 'env-config-engine-1-1-abc',
+    ENGINE_ARTIFACT_SHA256: 'abc',
+  });
+  assert.equal(badDigest.status, 1);
+  assert.match(badDigest.stderr, /64-character hex SHA-256/);
+  const valid = runValidation({
+    ENGINE_ARTIFACT_NAME: 'env-config-engine-1-1-abc',
+    ENGINE_ARTIFACT_SHA256: 'a'.repeat(64),
+  });
+  assert.equal(valid.status, 0, valid.stderr);
+});
+
 test('reconcile-env-vars source_sha provenance step refuses non-main commits and accepts main ancestors', t => {
   const reconcileWf = workflow('reconcile-env-vars');
   const provenanceStep = reconcileWf.jobs.reconcile.steps.find(

@@ -537,6 +537,7 @@ const UNCACHED_INSTALL_JOBS = new Set([
   // pnpm/action-setup for strict-allowlist sibling repos) and install only
   // @kilocode/env-config cold so reconciled engines never trust a mutable cache.
   'reconcile-env-vars.yml:prepare-engine',
+  'sync-env-vars.yml:prepare-engine',
   'validate-env-vars.yml:validate',
 ]);
 test('every workflow install job restores a pnpm dependency cache', () => {

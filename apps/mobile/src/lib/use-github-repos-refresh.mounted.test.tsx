@@ -3,9 +3,10 @@
 // must not write repositories into the cache or report stale outcomes.
 
 import { createElement } from 'react';
-import { toast } from 'sonner-native';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { i18n } from '@/i18n';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { act, TestRenderer } from '@/test/renderer';
@@ -36,7 +37,9 @@ const world = vi.hoisted(() => ({
 
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }));
 
-vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
+vi.mock('@/lib/a11y/announcing-toast', () => ({
+  announcingToast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
+}));
 
 vi.mock('@tanstack/react-query', () => ({
   useQueryClient: () => ({ query: world.query, setQueryData: world.setQueryData }),
@@ -96,7 +99,7 @@ function mount() {
 }
 
 beforeEach(() => {
-  vi.mocked(toast.error).mockClear();
+  vi.mocked(announcingToast.error).mockClear();
   world.query.mockReset();
   world.setQueryData.mockReset();
   world.appShellHandoffUrl.mockReset();
@@ -202,7 +205,7 @@ describe('useGitHubReposRefresh auth fencing', () => {
     expect(world.openAuthorizationAndWaitForReturn).not.toHaveBeenCalled();
     expect(world.query).not.toHaveBeenCalled();
     expect(world.setQueryData).not.toHaveBeenCalled();
-    expect(toast.error).not.toHaveBeenCalled();
+    expect(announcingToast.error).not.toHaveBeenCalled();
     unmount();
   });
 
@@ -227,7 +230,7 @@ describe('useGitHubReposRefresh auth fencing', () => {
     expect(world.openAuthorizationAndWaitForReturn).toHaveBeenCalledTimes(1);
     expect(world.query).not.toHaveBeenCalled();
     expect(world.setQueryData).not.toHaveBeenCalled();
-    expect(toast.error).not.toHaveBeenCalled();
+    expect(announcingToast.error).not.toHaveBeenCalled();
     unmount();
   });
 
@@ -242,6 +245,49 @@ describe('useGitHubReposRefresh auth fencing', () => {
     });
     expect(world.query).toHaveBeenCalledTimes(1);
     expect(world.setQueryData).toHaveBeenCalledWith(['github'], fresh);
+    unmount();
+  });
+
+  it('announces a GitHub connect failure to assistive technologies', async () => {
+    world.appShellHandoffUrl.mockRejectedValue(new Error('network'));
+    const unmount = mount();
+    await act(async () => {
+      await world.open?.();
+    });
+    expect(announcingToast.error).toHaveBeenCalledWith(
+      i18n.t('codeReviewer.providerConnect.githubError')
+    );
+    unmount();
+  });
+
+  it('announces a late browser-launch failure to assistive technologies', async () => {
+    world.appShellHandoffUrl.mockResolvedValue('https://github.example.com');
+    world.openAuthorizationAndWaitForReturn.mockResolvedValue({ settledByLaunch: false });
+    world.reportLateLaunchFailure.mockImplementation((_wait, handlers) => {
+      handlers.onFailure();
+    });
+    world.query.mockResolvedValue({ integrationInstalled: true, repositories: [] });
+    const unmount = mount();
+    await act(async () => {
+      await world.open?.();
+    });
+    expect(announcingToast.error).toHaveBeenCalledWith(
+      i18n.t('codeReviewer.providerConnect.githubError')
+    );
+    unmount();
+  });
+
+  it('announces a post-connect repository refresh failure to assistive technologies', async () => {
+    world.appShellHandoffUrl.mockResolvedValue('https://github.example.com');
+    world.openAuthorizationAndWaitForReturn.mockResolvedValue({ settledByLaunch: true });
+    world.query.mockRejectedValue(new Error('network'));
+    const unmount = mount();
+    await act(async () => {
+      await world.open?.();
+    });
+    expect(announcingToast.error).toHaveBeenCalledWith(
+      i18n.t('agentChat.newSession.couldNotRefreshRepositories')
+    );
     unmount();
   });
 });

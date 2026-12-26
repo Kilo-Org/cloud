@@ -920,7 +920,10 @@ export async function deleteInstallationByTeamId(teamId: string) {
  * This is useful for development when you want to re-test the OAuth flow without
  * having to re-install the app in Slack.
  */
-export async function removeDbRowOnly(owner: Owner) {
+export async function removeDbRowOnly(
+  owner: Owner,
+  options: Pick<SlackUninstallOptions, 'deleteChatSdkInstallation'> = {}
+) {
   const integration = await getInstallation(owner);
 
   if (!integration) {
@@ -928,6 +931,18 @@ export async function removeDbRowOnly(owner: Owner) {
       code: 'NOT_FOUND',
       message: 'Slack installation not found',
     });
+  }
+
+  const teamId = integration.platform_installation_id ?? integration.platform_account_id;
+  if (options.deleteChatSdkInstallation) {
+    if (!teamId) {
+      throw new TRPCError({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Slack installation is missing a team ID',
+      });
+    }
+
+    await options.deleteChatSdkInstallation(teamId);
   }
 
   await db.delete(platform_integrations).where(eq(platform_integrations.id, integration.id));

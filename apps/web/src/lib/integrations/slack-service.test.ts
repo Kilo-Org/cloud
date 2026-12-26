@@ -766,6 +766,21 @@ describe('slack-service Slack bot token cache', () => {
     expect(mockGetSlackCredentialByIntegrationId).toHaveBeenCalledTimes(2);
   });
 
+  it('removes the chat SDK installation before deleting the database row', async () => {
+    mockLimit.mockReset();
+    mockLimit.mockResolvedValue([buildSlackIntegration()]);
+    mockDeleteWhere.mockReset();
+    mockDeleteWhere.mockResolvedValue(undefined);
+    const deleteChatSdkInstallation = jest.fn(async (_teamId: string): Promise<void> => {});
+
+    await removeDbRowOnly(owner, { deleteChatSdkInstallation });
+
+    expect(deleteChatSdkInstallation).toHaveBeenCalledWith('T123');
+    expect(deleteChatSdkInstallation.mock.invocationCallOrder[0]).toBeLessThan(
+      mockDeleteWhere.mock.invocationCallOrder[0]!
+    );
+  });
+
   it.each(['revoked', 'already_invalid'] as const)(
     'invalidates the cached token when Slack reports it %s',
     async outcome => {

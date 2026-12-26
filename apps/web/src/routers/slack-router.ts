@@ -159,6 +159,8 @@ export const slackRouter = createTRPCRouter({
       await requireActiveSubscriptionOrTrial(input.organizationId);
     }
     const owner = await resolveAuthorizedOwner(ctx, input?.organizationId);
-    return slackService.removeDbRowOnly(owner);
+    return slackService.removeDbRowOnly(owner, {
+      deleteChatSdkInstallation: deleteChatSdkSlackInstallation,
+    });
   }),
 });

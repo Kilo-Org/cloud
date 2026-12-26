@@ -32,7 +32,6 @@ import {
 } from '@/lib/integrations/oauth/common';
 import { consumeProviderOAuthAttempt } from '@/lib/integrations/provider-oauth-attempts';
 import { withWorkspaceInstallationLock } from '@/lib/integrations/oauth/workspace-installation-lock';
-import { restoreProviderInstallation } from '@/lib/integrations/oauth/provider-installation-restore';
 import { getDefaultAllowedModel } from '@/lib/slack-bot/model-allow-list';
 import { DEFAULT_BOT_MODEL } from '@/lib/bot/constants';
 
@@ -215,7 +214,7 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
 
     // Seal the bot credential before taking the workspace locks, so the Cloud KMS round
     // trip never holds them. A seal a concurrent install made stale fails the locked
-    // write, which restores the installation store; the whole attempt then repeats.
+    // write, so the whole attempt repeats.
     return await retryStaleCredentialSeal(async () => {
       const prepared = await prepareSlackInstallation({
         owner,
@@ -231,9 +230,6 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
           if (conflicting) {
             return { response: conflictRedirect, installedIntegrationId: null };
           }
-
-          const previousInstallation = await slackAdapter.getInstallation(installationId);
-          await slackAdapter.setInstallation(installationId, installation);
 
           try {
             const installed = await upsertSlackInstallation(
@@ -257,15 +253,6 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
               installedIntegrationId: installed.id,
             };
           } catch (error) {
-            // The installation store is not part of the database transaction, so a
-            // rolled-back write must put back what this install replaced.
-            await restoreProviderInstallation({
-              provider: 'slack',
-              previousInstallation,
-              setInstallation: restored => slackAdapter.setInstallation(installationId, restored),
-              deleteInstallation: () => slackAdapter.deleteInstallation(installationId),
-            });
-
             if (error instanceof SlackWorkspaceAlreadyConnectedError) {
               return { response: conflictRedirect, installedIntegrationId: null };
             }
@@ -275,10 +262,20 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
         }
       );
 
-      // Invalidate after the outer transaction has committed: invalidating while
-      // it is still open lets a concurrent read cache the pre-write token.
+      // Sync the adapter installation cache and invalidate the in-process token
+      // cache only after the outer transaction has committed: doing either while
+      // it is still open lets a rolled-back write leave a stale token behind, and
+      // invalidating early lets a concurrent read cache the pre-write token.
       if (installedIntegrationId !== null) {
         invalidateSlackBotTokenCache(installedIntegrationId);
+        try {
+          await slackAdapter.setInstallation(installationId, installation);
+        } catch (error) {
+          captureException(error, {
+            tags: { endpoint: 'slack/callback', source: 'slack_oauth' },
+            extra: { stage: 'sync_adapter_installation' },
+          });
+        }
       }
 
       return response;

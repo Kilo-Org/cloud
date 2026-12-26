@@ -36,6 +36,28 @@ function responseFactory(): Promise<unknown> {
   return response.json();
 }
 
+function clonedResponseFactory(): Promise<unknown> {
+  return Response.json({ ok: true }).clone().json();
+}
+
+function clonedRequest(request: Request): Promise<unknown> {
+  return request.clone().json();
+}
+
+function clonedResponseParameter(response: Response): Promise<unknown> {
+  return response.clone().json();
+}
+
+function unrelatedClone(): Promise<unknown> {
+  const custom = { clone: () => ({ json: async () => ({}) }) };
+  return custom.clone().json();
+}
+
+async function inspectMethodNames(): Promise<boolean> {
+  const response = await fetch(url);
+  return typeof response.json === 'function' && typeof response.text === 'function';
+}
+
 function unrelatedObject(): string {
   const record = { text: () => 'value' };
   return record.text();

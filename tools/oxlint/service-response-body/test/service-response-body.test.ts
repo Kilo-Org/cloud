@@ -67,7 +67,7 @@ test('reports every unbounded body read on fetch responses and their clones', as
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 27);
+  assert.equal(expected.length, 26);
   assert.equal(exitCode, 1);
 });
 

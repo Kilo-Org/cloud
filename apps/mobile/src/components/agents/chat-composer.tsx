@@ -393,9 +393,6 @@ export function ChatComposer({
   const voiceBaseDraftRef = useRef('');
   const voiceBaseSelectionRef = useRef<VoiceInputSelection | null>(null);
   const voiceExpectedDraftRef = useRef('');
-  // RN 0.86 exposes no IME composition event, so this stays false; the draft
-  // divergence above is what aborts dictation when an IME session edits text.
-  const isComposingRef = useRef(false);
   const abortVoiceInputRef = useRef<(() => Promise<boolean>) | null>(null);
   const inputFocusedRef = useRef(false);
   const restoreFocusOnActiveRef = useRef(false);
@@ -930,14 +927,13 @@ export function ChatComposer({
         currentDraft: textRef.current,
         expectedDraft: voiceExpectedDraftRef.current,
         mergedDraft: draft,
-        isComposing: isComposingRef.current,
         input: inputRef.current,
         maxLength: CLOUD_AGENT_PROMPT_MAX_LENGTH,
         onChangeText: handleChangeText,
       });
       if (result.kind === 'aborted') {
-        // The user edited the live speech range or an IME session is composing:
-        // keep their text, stop recognition, and announce the stop once.
+        // The user edited the live speech range: keep their text, stop
+        // recognition, and announce the stop once.
         AccessibilityInfo.announceForAccessibility(i18n.t('voiceInput.listeningStopped'));
         void abortVoiceInputRef.current?.();
         return;

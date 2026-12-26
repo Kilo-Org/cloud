@@ -48,10 +48,12 @@ async function assignmentExpression(): Promise<unknown> {
   return (captured = await fetch(url)).json(); // reported
 }
 
-async function clonedParameter(response: Response): Promise<unknown> {
-  await response.clone().json(); // reported
-  await (response.clone() as Response)?.text(); // reported
-  return response.body?.cancel();
+let assignedLater: Response;
+function readAssignedLater(): Promise<unknown> {
+  return assignedLater.json(); // reported
+}
+async function assignLater(): Promise<void> {
+  assignedLater = await fetch(url);
 }
 
 function localVariable(): Promise<unknown> {

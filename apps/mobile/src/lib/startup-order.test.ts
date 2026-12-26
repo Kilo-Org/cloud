@@ -11,6 +11,9 @@ import { describe, expect, it } from 'vitest';
 const layoutPath = fileURLToPath(new URL('../app/_layout.tsx', import.meta.url));
 const layoutSource = readFileSync(layoutPath, 'utf8');
 
+const notificationsPath = fileURLToPath(new URL('notifications.ts', import.meta.url));
+const notificationsSource = readFileSync(notificationsPath, 'utf8');
+
 // The startup language preparation (channel rename, category re-registration,
 // return navigation) lives in the extracted hook since the startup-once fix;
 // contracts over that section read its source.
@@ -135,5 +138,96 @@ describe('root layout startup order (text contract)', () => {
     expect(layoutSource.includes(identifier), `_layout.tsx must not contain "${identifier}"`).toBe(
       false
     );
+  });
+
+  it('defers iOS widget registration past root layout module evaluation', () => {
+    const codeSource = stripComments(layoutSource);
+    const staticImport = /^\s*import\s+(?:[^'"]*from\s+)?['"]@\/glanceable-ios\/register['"]/m.exec(
+      codeSource
+    );
+    expect(
+      staticImport,
+      '_layout.tsx must not statically import @/glanceable-ios/register at module scope'
+    ).toBe(null);
+
+    const registrationEffect =
+      /if\s*\(\s*Platform\.OS\s*!==\s*'ios'\s*\)\s*\{\s*return;\s*\}[\s\S]{0,200}?require\(\s*['"]@\/glanceable-ios\/register['"]\s*\)/.exec(
+        codeSource
+      );
+    expect(
+      registrationEffect,
+      '_layout.tsx must require @/glanceable-ios/register inside a Platform.OS-guarded effect'
+    ).not.toBe(null);
+  });
+
+  it('does not load the iOS widget sink from the foreground notification setup', () => {
+    const codeSource = stripComments(notificationsSource);
+    const foregroundSetup =
+      /export function setupNotificationBackgroundHandler\(\): void \{[\s\S]*?\n\}/.exec(
+        codeSource
+      );
+    expect(
+      foregroundSetup,
+      'notifications.ts must define setupNotificationBackgroundHandler'
+    ).not.toBe(null);
+    expect(
+      foregroundSetup?.[0].includes('registerGlanceableBaseSinks();'),
+      'setupNotificationBackgroundHandler must register only the base sinks at module scope'
+    ).toBe(true);
+    expect(
+      foregroundSetup?.[0].includes('ensureGlanceableSinksLoaded'),
+      'setupNotificationBackgroundHandler must not load the platform sinks; root layout module evaluation calls it synchronously'
+    ).toBe(false);
+    expect(
+      foregroundSetup?.[0].includes('glanceable-ios/register'),
+      'setupNotificationBackgroundHandler must not require @/glanceable-ios/register'
+    ).toBe(false);
+
+    // The base-sink registration itself touches no platform register file.
+    const baseSinks =
+      /function registerGlanceableBaseSinks\(\): void \{[\s\S]*?\n\}/.exec(codeSource)?.[0] ?? '';
+    expect(
+      baseSinks.includes('ensureGlanceableSinksLoaded') ||
+        baseSinks.includes('glanceable-ios/register') ||
+        baseSinks.includes('glanceable-android/register'),
+      'registerGlanceableBaseSinks must stay platform-register-free'
+    ).toBe(false);
+
+    // The platform-sink loader is headless-only: the one call site is the
+    // background runner's preparation step, and the only requires of the iOS
+    // register module live inside that loader. Together with the checks above,
+    // no foreground module-scope handler can reach the widget graph.
+    const ensureCalls = codeSource.match(/\bensureGlanceableSinksLoaded\(\);/g) ?? [];
+    expect(
+      ensureCalls,
+      'ensureGlanceableSinksLoaded() must be called only from the headless background path'
+    ).toHaveLength(1);
+    const headlessPrep =
+      /async function prepareHeadlessGlanceableRun\(\): Promise<void> \{[\s\S]*?\n\}/.exec(
+        codeSource
+      );
+    expect(
+      headlessPrep?.[0].includes('ensureGlanceableSinksLoaded();'),
+      'prepareHeadlessGlanceableRun must register the platform sinks for a headless start'
+    ).toBe(true);
+
+    const staticRegisterImport =
+      /^\s*import\s+(?:[^'"]*from\s+)?['"]@\/glanceable-ios\/register['"]/m.exec(codeSource);
+    expect(
+      staticRegisterImport,
+      'notifications.ts must not statically import @/glanceable-ios/register'
+    ).toBe(null);
+    const registerRequires =
+      codeSource.match(/\brequire\(\s*['"]@\/glanceable-ios\/register['"]\s*\)/g) ?? [];
+    expect(
+      registerRequires,
+      'notifications.ts must require @/glanceable-ios/register only from ensureGlanceableSinksLoaded'
+    ).toHaveLength(1);
+    const ensureLoader =
+      /function ensureGlanceableSinksLoaded\(\): void \{[\s\S]*?\n\}/.exec(codeSource)?.[0] ?? '';
+    expect(
+      ensureLoader.includes("require('@/glanceable-ios/register')"),
+      'ensureGlanceableSinksLoaded must own the lazy iOS register require'
+    ).toBe(true);
   });
 });

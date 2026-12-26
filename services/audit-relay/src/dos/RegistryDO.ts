@@ -817,108 +817,127 @@ export class RegistryDO extends DurableObject<Env> {
   }
 
   /**
-   * The atomic baseline seed: runs in one synchronous storage turn, after every remote
-   * call for the stream has finished, so the row it merges is the freshest — a receipt
-   * that landed mid-sweep is folded in, never overwritten. The 744 h warm-up starts
-   * only when seeding actually skips an unproved range: when the already-folded acks
-   * reach the archived head, the baseline is the legacy floor and the stream is clean
-   * immediately. Already-seeded rows are repaired and persisted when they are trapped
-   * below the override floor or carry foldable ahead ranges; otherwise they are returned
-   * untouched.
+   * Reconciles one stream's custody ack row in a single synchronous storage turn: seeds
+   * or repairs the rollout baseline from a complete verifier scan, then persists the
+   * folded effective watermark once that baseline is trusted. The row is read after every
+   * remote call for the stream has finished, so a receipt that landed mid-sweep is folded
+   * in, never overwritten. The 744 h warm-up starts only when seeding actually skips an
+   * unproved range: when the already-folded acks reach the archived head, the baseline is
+   * the legacy floor and the stream is clean immediately. Incomplete scans never seed or
+   * repair; an unseeded stream stays read-only.
    */
-  #seedBaseline(stream: string, holes: { highSeq: number; legacyFloor: number }): AxiomAckState {
+  #reconcileCustodyAck(
+    stream: string,
+    holes: { highSeq: number; legacyFloor: number },
+    complete: boolean
+  ): { baselineWarming: boolean; effective: { through: number; ahead: [number, number][] } } {
     return this.ctx.storage.transactionSync(() => {
       const kv = this.ctx.storage.kv;
       const key = `axiom_acked:${stream}`;
-      const current = kv.get<AxiomAckState>(key);
       const floor = holes.legacyFloor;
-      if (current !== undefined && current.baselineSeeded) {
+      const current = kv.get<AxiomAckState>(key);
+      let ackState: AxiomAckState;
+      let dirty = false;
+      let deleteThrottle = false;
+      if (!complete) {
+        ackState = current ?? {
+          through: floor,
+          ahead: [],
+          baselineSeq: floor,
+          baselineAt: 0,
+          baselineSeeded: false,
+        };
+      } else if (current !== undefined && current.baselineSeeded) {
         // A pre-fix seeded row can be trapped below the override floor: fold it up to
         // the floor (and any contiguous ahead ranges with it) and persist the repair.
         const folded = foldAck(Math.max(current.through, floor), current.ahead);
         if (folded.through === current.through && folded.ahead.length === current.ahead.length) {
-          return current;
+          ackState = current;
+        } else {
+          const reached = folded.through >= current.baselineSeq;
+          ackState = {
+            through: folded.through,
+            ahead: folded.ahead,
+            baselineSeq: reached ? floor : current.baselineSeq,
+            baselineAt: reached ? 0 : current.baselineAt,
+            baselineSeeded: true,
+            lastPruneAt: current.lastPruneAt,
+            acksSincePrune: current.acksSincePrune,
+          };
+          dirty = true;
         }
-        const reached = folded.through >= current.baselineSeq;
-        const repaired: AxiomAckState = {
-          through: folded.through,
-          ahead: folded.ahead,
-          baselineSeq: reached ? floor : current.baselineSeq,
-          baselineAt: reached ? 0 : current.baselineAt,
+      } else {
+        const separateThrottle =
+          current === undefined
+            ? kv.get<ReceiptPruneThrottle>(pruneThrottleKey(stream))
+            : undefined;
+        deleteThrottle = separateThrottle !== undefined;
+        const lastPruneAt =
+          current !== undefined ? current.lastPruneAt : separateThrottle?.lastPruneAt;
+        const acksSincePrune =
+          current !== undefined ? current.acksSincePrune : separateThrottle?.acksSincePrune;
+        const folded = foldAck(Math.max(current?.through ?? 0, floor), current?.ahead ?? []);
+        const existingThrough = folded.through;
+        if (existingThrough >= holes.highSeq) {
+          ackState = {
+            through: existingThrough,
+            ahead: folded.ahead,
+            baselineSeq: floor,
+            baselineAt: 0,
+            baselineSeeded: true,
+            lastPruneAt,
+            acksSincePrune,
+          };
+        } else {
+          // An unproved range is actually skipped: record the baseline separately and keep
+          // the REAL watermark where the receipts left it — jumping `through` to the
+          // baseline would forge receipts for batches that were never acked.
+          const baselineSeq = holes.highSeq;
+          ackState = {
+            through: existingThrough,
+            ahead: folded.ahead,
+            baselineSeq,
+            baselineAt: baselineSeq > floor ? Date.now() : 0,
+            baselineSeeded: true,
+            lastPruneAt,
+            acksSincePrune,
+          };
+        }
+        dirty = true;
+      }
+      const baselineSeq = ackState.baselineSeeded ? ackState.baselineSeq : floor;
+      const baselineAt = ackState.baselineSeeded ? ackState.baselineAt : 0;
+      // The baseline counts as covered only once it has aged out of the 744 h proof
+      // window; until then only real receipts (which clear it on reaching it) count.
+      const baselineWarming =
+        baselineSeq > floor &&
+        ackState.through < baselineSeq &&
+        Date.now() - baselineAt < ROLLOUT_BASELINE_WARMUP_MS;
+      const effective = baselineWarming
+        ? { through: ackState.through, ahead: ackState.ahead }
+        : foldAck(Math.max(ackState.through, baselineSeq), ackState.ahead);
+      // A trusted baseline's fold is persisted, so a folded `ahead` range leaves storage
+      // instead of being re-folded (and counted against the cap) every sweep.
+      if (
+        !baselineWarming &&
+        ackState.baselineSeeded &&
+        (effective.through !== ackState.through || effective.ahead.length !== ackState.ahead.length)
+      ) {
+        const reached = effective.through >= ackState.baselineSeq;
+        ackState = {
+          through: effective.through,
+          ahead: effective.ahead,
+          baselineSeq: reached ? floor : ackState.baselineSeq,
+          baselineAt: reached ? 0 : ackState.baselineAt,
           baselineSeeded: true,
-          lastPruneAt: current.lastPruneAt,
-          acksSincePrune: current.acksSincePrune,
+          lastPruneAt: ackState.lastPruneAt,
+          acksSincePrune: ackState.acksSincePrune,
         };
-        kv.put(key, repaired);
-        return repaired;
+        dirty = true;
       }
-      const separateThrottle =
-        current === undefined ? kv.get<ReceiptPruneThrottle>(pruneThrottleKey(stream)) : undefined;
-      const lastPruneAt =
-        current !== undefined ? current.lastPruneAt : separateThrottle?.lastPruneAt;
-      const acksSincePrune =
-        current !== undefined ? current.acksSincePrune : separateThrottle?.acksSincePrune;
-      const folded = foldAck(Math.max(current?.through ?? 0, floor), current?.ahead ?? []);
-      const existingThrough = folded.through;
-      if (existingThrough >= holes.highSeq) {
-        const seeded: AxiomAckState = {
-          through: existingThrough,
-          ahead: folded.ahead,
-          baselineSeq: floor,
-          baselineAt: 0,
-          baselineSeeded: true,
-          lastPruneAt,
-          acksSincePrune,
-        };
-        kv.put(key, seeded);
-        if (separateThrottle !== undefined) kv.delete(pruneThrottleKey(stream));
-        return seeded;
-      }
-      // An unproved range is actually skipped: record the baseline separately and keep
-      // the REAL watermark where the receipts left it — jumping `through` to the
-      // baseline would forge receipts for batches that were never acked.
-      const baselineSeq = holes.highSeq;
-      const seeded: AxiomAckState = {
-        through: existingThrough,
-        ahead: folded.ahead,
-        baselineSeq,
-        baselineAt: baselineSeq > floor ? Date.now() : 0,
-        baselineSeeded: true,
-        lastPruneAt,
-        acksSincePrune,
-      };
-      kv.put(key, seeded);
-      if (separateThrottle !== undefined) kv.delete(pruneThrottleKey(stream));
-      return seeded;
-    });
-  }
-
-  /**
-   * Persists a custody sweep's folded effective watermark: once the baseline is trusted
-   * (warm-up expired or real receipts reached it), the folded `through` and the shrunken
-   * `ahead` are written back in one synchronous turn that re-folds the freshest row, so
-   * `ahead` never stays non-empty (or grows toward its 64-entry cap) forever.
-   */
-  #persistFolded(stream: string, baselineSeq: number, floor: number): void {
-    this.ctx.storage.transactionSync(() => {
-      const kv = this.ctx.storage.kv;
-      const key = `axiom_acked:${stream}`;
-      const current = kv.get<AxiomAckState>(key);
-      if (current === undefined) return;
-      const folded = foldAck(Math.max(current.through, baselineSeq), current.ahead);
-      if (folded.through === current.through && folded.ahead.length === current.ahead.length) {
-        return;
-      }
-      const reached = current.baselineSeeded && folded.through >= current.baselineSeq;
-      kv.put(key, {
-        through: folded.through,
-        ahead: folded.ahead,
-        baselineSeq: reached ? floor : current.baselineSeq,
-        baselineAt: reached ? 0 : current.baselineAt,
-        baselineSeeded: current.baselineSeeded,
-        lastPruneAt: current.lastPruneAt,
-        acksSincePrune: current.acksSincePrune,
-      });
+      if (dirty) kv.put(key, ackState);
+      if (deleteThrottle) kv.delete(pruneThrottleKey(stream));
+      return { baselineWarming, effective };
     });
   }
 
@@ -1019,31 +1038,11 @@ export class RegistryDO extends DurableObject<Env> {
         // to the baseline; receipts advance it contiguously from where they left it.
         // Seeding waits for a complete scan: a truncated first sweep must not persist
         // a baseline at a head the archive has not yet proven.
-        const ackState = holes.complete
-          ? this.#seedBaseline(stream, holes)
-          : ((await this.ctx.storage.get<AxiomAckState>(`axiom_acked:${stream}`)) ?? {
-              through: holes.legacyFloor,
-              ahead: [],
-              baselineSeq: holes.legacyFloor,
-              baselineAt: 0,
-              baselineSeeded: false,
-            });
-        const baselineSeq = ackState.baselineSeeded ? ackState.baselineSeq : holes.legacyFloor;
-        const baselineAt = ackState.baselineSeeded ? ackState.baselineAt : 0;
-        // The baseline counts as covered only once it has aged out of the 744 h proof
-        // window; until then only real receipts (which clear it on reaching it) count.
-        const baselineWarming =
-          baselineSeq > holes.legacyFloor &&
-          ackState.through < baselineSeq &&
-          Date.now() - baselineAt < ROLLOUT_BASELINE_WARMUP_MS;
-        const effective = baselineWarming
-          ? { through: ackState.through, ahead: ackState.ahead }
-          : foldAck(Math.max(ackState.through, baselineSeq), ackState.ahead);
-        // A trusted baseline's fold is persisted, so a folded `ahead` range leaves
-        // storage instead of being re-folded (and counted against the cap) every sweep.
-        if (!baselineWarming && ackState.baselineSeeded) {
-          this.#persistFolded(stream, baselineSeq, holes.legacyFloor);
-        }
+        const { baselineWarming, effective } = this.#reconcileCustodyAck(
+          stream,
+          holes,
+          holes.complete
+        );
         if (effective.through < holes.highSeq || effective.ahead.length > 0 || baselineWarming) {
           directAxiomPending += 1;
         }

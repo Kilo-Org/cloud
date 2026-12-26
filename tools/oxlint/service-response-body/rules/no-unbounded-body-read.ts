@@ -50,6 +50,29 @@ function memberPropertyName(member: ESTree.MemberExpression): string | null {
     : null;
 }
 
+function isTransparentParent(node: ESTree.Node): boolean {
+  switch (node.type) {
+    case 'ParenthesizedExpression':
+    case 'ChainExpression':
+    case 'TSAsExpression':
+    case 'TSTypeAssertion':
+    case 'TSNonNullExpression':
+    case 'TSSatisfiesExpression':
+      return true;
+    default:
+      return false;
+  }
+}
+
+function isCallCallee(node: ESTree.MemberExpression): boolean {
+  let current: ESTree.Node = node;
+  while (isTransparentParent(current.parent)) {
+    current = current.parent;
+  }
+  const parent = current.parent;
+  return parent.type === 'CallExpression' && parent.callee === current;
+}
+
 function resolveVariable(
   sourceCode: SourceCode,
   identifier: ESTree.IdentifierReference
@@ -145,7 +168,11 @@ function isUpstreamResponse(
     case 'CallExpression': {
       if (calleeIsGlobalFetch(sourceCode, target.callee)) return true;
       const callee = unwrap(target.callee);
-      return callee.type === 'MemberExpression' && memberPropertyName(callee) === 'clone';
+      return (
+        callee.type === 'MemberExpression' &&
+        memberPropertyName(callee) === 'clone' &&
+        isUpstreamResponse(sourceCode, callee.object as ESTree.Expression, assignments, seen)
+      );
     }
     case 'LogicalExpression':
       return (
@@ -196,7 +223,29 @@ export const noUnboundedBodyReadRule = defineRule({
   },
   createOnce(context) {
     const assignments = new Map<Variable, ESTree.Expression[]>();
+    const pending: { node: ESTree.MemberExpression; method: string }[] = [];
     return {
+      before() {
+        assignments.clear();
+        pending.length = 0;
+      },
+      'Program:exit'() {
+        for (const { node, method } of pending) {
+          const upstream = isUpstreamResponse(
+            context.sourceCode,
+            node.object as ESTree.Expression,
+            assignments,
+            new Set()
+          );
+          if (!upstream) continue;
+          context.report({
+            node,
+            messageId: 'noUnboundedBodyRead',
+            data: { method },
+          });
+        }
+        pending.length = 0;
+      },
       AssignmentExpression(node) {
         if (node.operator !== '=' || node.left.type !== 'Identifier') return;
         const variable = resolveVariable(context.sourceCode, node.left);
@@ -209,20 +258,10 @@ export const noUnboundedBodyReadRule = defineRule({
         }
       },
       MemberExpression(node) {
+        if (!isCallCallee(node)) return;
         const method = memberPropertyName(node);
         if (method === null || !UNBOUNDED_BODY_READ_METHODS.has(method)) return;
-        const upstream = isUpstreamResponse(
-          context.sourceCode,
-          node.object as ESTree.Expression,
-          assignments,
-          new Set()
-        );
-        if (!upstream) return;
-        context.report({
-          node,
-          messageId: 'noUnboundedBodyRead',
-          data: { method },
-        });
+        pending.push({ node, method });
       },
     };
   },

@@ -1,4 +1,5 @@
-import type { Handler, Hono } from 'hono';
+import type { Context, Handler, Hono } from 'hono';
+import { matchedRoutes } from 'hono/route';
 import {
   STS_AI_ATTRIBUTION_ADMIN_READ,
   STS_AI_ATTRIBUTION_ADMIN_WRITE,
@@ -45,23 +46,7 @@ export const ADMIN_WRITE_ROUTE: InternalRouteContract = {
 
 type AdminMethod = 'GET' | 'POST' | 'DELETE';
 
-type AdminRouteEntry = {
-  method: AdminMethod;
-  matcher: RegExp;
-  route: InternalRouteContract;
-};
-
-const adminRoutes: AdminRouteEntry[] = [];
-
-function compileAdminPath(path: string): RegExp {
-  const pattern = path
-    .split('/')
-    .map(segment =>
-      segment.startsWith(':') ? '[^/]+' : segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    )
-    .join('/');
-  return new RegExp(`^${pattern}$`);
-}
+const adminRoutes = new Map<string, InternalRouteContract>();
 
 /**
  * Registers an admin route on the Hono app and records its STS contract in the lookup table used
@@ -74,7 +59,7 @@ export function registerAdminRoute<Path extends string>(
   contract: InternalRouteContract,
   handler: Handler<HonoContext, Path>
 ): void {
-  adminRoutes.push({ method, matcher: compileAdminPath(path), route: contract });
+  adminRoutes.set(`${method} ${path}`, contract);
   if (method === 'GET') app.get(path, handler);
   else if (method === 'POST') app.post(path, handler);
   else app.delete(path, handler);
@@ -105,11 +90,10 @@ export function adminDelete<Path extends string>(
 }
 
 /** The STS contract of one admin request, or null when the route has none. */
-export function adminRouteFor(method: string, pathname: string): InternalRouteContract | null {
-  return (
-    adminRoutes.find(entry => entry.method === method && entry.matcher.test(pathname))?.route ??
-    null
-  );
+export function adminRouteFor(c: Context): InternalRouteContract | null {
+  const handler = matchedRoutes(c).at(-1);
+  if (handler === undefined) return null;
+  return adminRoutes.get(`${handler.method} ${handler.path}`) ?? null;
 }
 
 export const adminReceiver = createInternalServiceReceiver({

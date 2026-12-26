@@ -173,7 +173,7 @@ describe('router contracts and database isolation', () => {
       await listRuns(db, 20, { router });
       await getRunningRun(db, 'decider', 'platform', router);
       await getLatestRoutingTable(db, router);
-      expect(queries).toHaveLength(3);
+      expect(queries).toHaveLength(4);
       for (const query of queries) {
         expect(query.sql).toContain('"router" = ?');
         expect(query.params).toContain(router);

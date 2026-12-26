@@ -631,6 +631,33 @@ describe('BitbucketAuthorizationService', () => {
     expect(database.depth).toBe(0);
   });
 
+  it('treats a token response without a body as temporary unavailability', async () => {
+    database.row = activeRow(BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS - 1);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 200 })));
+
+    await expect(
+      service().getAuthorization({ userId: 'user-1' }, BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS)
+    ).resolves.toEqual({ status: 'temporarily_unavailable' });
+    expect(database.updates.filter(update => 'credential_version' in update)).toEqual([]);
+  });
+
+  it('rejects an oversized token response as temporary unavailability', async () => {
+    database.row = activeRow(BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS - 1);
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(
+          new Response(JSON.stringify({ access_token: 'a'.repeat(64 * 1024) }), { status: 200 })
+        )
+    );
+
+    await expect(
+      service().getAuthorization({ userId: 'user-1' }, BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS)
+    ).resolves.toEqual({ status: 'temporarily_unavailable' });
+    expect(database.updates.filter(update => 'credential_version' in update)).toEqual([]);
+  });
+
   it('classifies an unanswered token request as temporary unavailability', async () => {
     database.row = activeRow(BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS - 1);
     vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => {

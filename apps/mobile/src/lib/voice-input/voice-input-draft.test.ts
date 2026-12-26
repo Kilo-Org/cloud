@@ -223,7 +223,6 @@ describe('applyVoiceDraftAtSelection', () => {
       currentDraft: 'hello world',
       expectedDraft: 'hello world',
       mergedDraft,
-      isComposing: false,
       input,
       onChangeText: draft => {
         changeCalls.push(draft);
@@ -251,7 +250,6 @@ describe('applyVoiceDraftAtSelection', () => {
       currentDraft: baseDraft,
       expectedDraft: baseDraft,
       mergedDraft: firstMerged,
-      isComposing: false,
       input,
       onChangeText: () => undefined,
     });
@@ -261,7 +259,6 @@ describe('applyVoiceDraftAtSelection', () => {
       currentDraft: first.kind === 'inserted' ? first.draft : baseDraft,
       expectedDraft: first.kind === 'inserted' ? first.draft : baseDraft,
       mergedDraft: secondMerged,
-      isComposing: false,
       input,
       onChangeText: () => undefined,
     });
@@ -284,28 +281,6 @@ describe('applyVoiceDraftAtSelection', () => {
       currentDraft: 'hello edited world',
       expectedDraft: 'hello world',
       mergedDraft,
-      isComposing: false,
-      input,
-      onChangeText,
-    });
-
-    expect(result).toEqual({ kind: 'aborted' });
-    expect(calls).toEqual([]);
-    expect(onChangeText).not.toHaveBeenCalled();
-  });
-
-  it('aborts and skips the insert when an IME composition is active', () => {
-    const { input, calls } = makeSelectionInput();
-    const onChangeText = vi.fn<(draft: string) => void>();
-    const mergedDraft = appendVoiceTranscript('hello world', 'there');
-
-    const result = applyVoiceDraftAtSelection({
-      baseDraft: 'hello world',
-      baseSelection: { start: 5, end: 5 },
-      currentDraft: 'hello world',
-      expectedDraft: 'hello world',
-      mergedDraft,
-      isComposing: true,
       input,
       onChangeText,
     });
@@ -324,7 +299,6 @@ describe('applyVoiceDraftAtSelection', () => {
       currentDraft: 'hello',
       expectedDraft: 'hello',
       mergedDraft,
-      isComposing: false,
       input: null,
       onChangeText: () => undefined,
     });

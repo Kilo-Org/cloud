@@ -20,7 +20,11 @@ import {
   type UsageScope,
   useUsageAnalytics,
 } from '@/lib/hooks/use-usage-analytics';
-import { type UsageRange } from '@/lib/hooks/usage-window';
+import {
+  DEFAULT_USAGE_RANGE,
+  USAGE_RANGE_OPTIONS,
+  type UsageRange,
+} from '@/lib/hooks/usage-window';
 import { isolateLtrBidiText } from '@/lib/bidi';
 
 import { ComputeChargesSection } from './compute-charges-section';
@@ -43,12 +47,6 @@ import {
 } from './usage-filters';
 import { UsageFiltersBar } from './usage-filters-bar';
 import { formatUsageCost, formatUsageCostPrecise } from './usage-format';
-
-const RANGE_OPTIONS = [
-  { value: '7d', labelKey: 'spendAlerts.window7d' },
-  { value: '30d', labelKey: 'spendAlerts.window30d' },
-  { value: '90d', labelKey: 'usage.range90d' },
-] as const;
 
 const VIEW_OPTIONS = [
   { value: 'usage', labelKey: 'usage.title' },
@@ -140,7 +138,7 @@ export function UsageContent({
   onOpenBreakdown?: (selection: { range: UsageRange; filters: UsageFilters }) => void;
 }>) {
   const { t, i18n } = useTranslation();
-  const [range, setRange] = useState<UsageRange>('30d');
+  const [range, setRange] = useState<UsageRange>(DEFAULT_USAGE_RANGE);
   const [metric, setMetric] = useState<UsageMetric>('cost');
   const [view, setView] = useState<UsageView>('usage');
   const [filters, setFilters] = useState<UsageFilters>(EMPTY_USAGE_FILTERS);
@@ -177,7 +175,7 @@ export function UsageContent({
     value: option.value,
     label: t(option.labelKey),
   }));
-  const rangeOptions = RANGE_OPTIONS.map(option => ({
+  const rangeOptions = USAGE_RANGE_OPTIONS.map(option => ({
     value: option.value,
     label: t(option.labelKey),
   }));

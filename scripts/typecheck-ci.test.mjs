@@ -1006,11 +1006,7 @@ test('kilo-app and extension warm checkout steps equal the canonical copy for th
       const step = workflows[file].jobs[name].steps.find(
         candidate => candidate.name === 'Fast warm checkout'
       );
-      assert.deepEqual(
-        step,
-        canonical[depth],
-        `${file}:${name} depth-${depth} warm checkout copy`
-      );
+      assert.deepEqual(step, canonical[depth], `${file}:${name} depth-${depth} warm checkout copy`);
     }
   }
 });
@@ -1024,15 +1020,9 @@ test('depth-2 warm checkouts fetch HEAD parents and keep the shallow boundary', 
       const checkout = job.steps.find(step =>
         String(step.uses ?? '').startsWith('useblacksmith/checkout@')
       );
-      assert.equal(
-        checkout.with['fetch-depth'],
-        2,
-        `${file}:${name} Blacksmith keeps depth 2`
-      );
+      assert.equal(checkout.with['fetch-depth'], 2, `${file}:${name} Blacksmith keeps depth 2`);
       assert.ok(
-        warm.run.includes(
-          'for p in $(git -C "$CACHE" show -s --format=%P "$SHA" 2>/dev/null); do'
-        ),
+        warm.run.includes('for p in $(git -C "$CACHE" show -s --format=%P "$SHA" 2>/dev/null); do'),
         `${file}:${name} checks HEAD's parents are present and not shallow`
       );
       assert.ok(

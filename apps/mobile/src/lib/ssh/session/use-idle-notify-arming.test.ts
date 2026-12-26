@@ -240,6 +240,75 @@ describe('useIdleNotifyArming', () => {
     expect(sshMock.armed.has('shell-1')).toBe(true);
   });
 
+  it('cancels the previous shell when its toggle clears after the shell goes away', async () => {
+    setIdleNotify('session-1', true);
+    const renderer = await mountProbe({
+      sessionId: 'session-1',
+      shellId: 'shell-1',
+      phase: 'connected',
+    });
+    expect(sshMock.armed.has('shell-1')).toBe(true);
+
+    await updateProbe(renderer, {
+      sessionId: 'session-1',
+      shellId: null,
+      phase: 'connected',
+    });
+    expect(sshMock.cancelIdleNotify).not.toHaveBeenCalled();
+
+    await act(() => {
+      clearIdleNotify();
+    });
+    await settle();
+
+    expect(sshMock.cancelIdleNotify).toHaveBeenCalledWith('shell-1');
+    expect(sshMock.armed.has('shell-1')).toBe(false);
+  });
+
+  it('cancels the previous shell when the shell and toggle clear together', async () => {
+    setIdleNotify('session-1', true);
+    const renderer = await mountProbe({
+      sessionId: 'session-1',
+      shellId: 'shell-1',
+      phase: 'connected',
+    });
+    expect(sshMock.armed.has('shell-1')).toBe(true);
+
+    await act(() => {
+      clearIdleNotify();
+      renderer.update(
+        createElement(Probe, {
+          sessionId: 'session-1',
+          shellId: null,
+          phase: 'connected',
+        })
+      );
+    });
+    await settle();
+
+    expect(sshMock.cancelIdleNotify).toHaveBeenCalledWith('shell-1');
+    expect(sshMock.armed.has('shell-1')).toBe(false);
+  });
+
+  it('keeps an armed watch when moving to a session without a shell', async () => {
+    sshMock.armed.add('shell-1');
+    setIdleNotify('session-1', true);
+    const renderer = await mountProbe({
+      sessionId: 'session-1',
+      shellId: 'shell-1',
+      phase: 'connected',
+    });
+
+    await updateProbe(renderer, {
+      sessionId: 'session-2',
+      shellId: null,
+      phase: 'connected',
+    });
+
+    expect(sshMock.cancelIdleNotify).not.toHaveBeenCalled();
+    expect(sshMock.armed.has('shell-1')).toBe(true);
+  });
+
   it('ignores stale async arming attempts after the shell changes', async () => {
     const gate = Promise.withResolvers<typeof sshMock>();
     sshPackageMock.fn.mockReset();
@@ -343,5 +412,40 @@ describe('useIdleNotifyArming', () => {
     expect(sshMock.cancelIdleNotify).toHaveBeenCalledWith('shell-1');
     expect(sshMock.armed.has('shell-1')).toBe(false);
     expect(sshMock.notifyWhenIdle).not.toHaveBeenCalled();
+  });
+
+  it('contains arming failures raised from the completion callback', async () => {
+    setIdleNotify('session-1', true);
+    await mountProbe({
+      sessionId: 'session-1',
+      shellId: 'shell-1',
+      phase: 'connected',
+    });
+    expect(sshMock.armed.has('shell-1')).toBe(true);
+
+    sshMock.isIdleNotifyArmed.mockImplementationOnce(() => {
+      throw new Error('context lost');
+    });
+    await act(() => {
+      sshMock.armed.delete('shell-1');
+      sshMock.emitCommandFinished('shell-1');
+    });
+    expect(sshMock.notifyWhenIdle).toHaveBeenCalledTimes(1);
+
+    sshMock.notifyWhenIdle.mockImplementationOnce(() => {
+      throw new Error('module torn down');
+    });
+    await act(() => {
+      sshMock.armed.delete('shell-1');
+      sshMock.emitCommandFinished('shell-1');
+    });
+    expect(sshMock.notifyWhenIdle).toHaveBeenCalledTimes(2);
+
+    await act(() => {
+      sshMock.armed.delete('shell-1');
+      sshMock.emitCommandFinished('shell-1');
+    });
+    expect(sshMock.notifyWhenIdle).toHaveBeenCalledTimes(3);
+    expect(sshMock.armed.has('shell-1')).toBe(true);
   });
 });

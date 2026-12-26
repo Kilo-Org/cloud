@@ -42,6 +42,12 @@ const BACKGROUND_SOURCE = readFileSync(
   ),
   'utf8'
 );
+const SSH_REGISTRY_SOURCE = readFileSync(
+  fileURLToPath(
+    new URL('android/src/main/java/ai/kilo/reactnativessh/SshRegistry.kt', import.meta.url)
+  ),
+  'utf8'
+);
 
 type Token = { kind: 'ident' | 'number' | 'string' | 'symbol' | 'nl'; value: string };
 
@@ -217,6 +223,9 @@ class Parser {
   parseClass(): ClassDecl {
     this.expect('class');
     const name = this.next().value;
+    if (this.accept('<')) {
+      while (!this.accept('>')) this.next();
+    }
     const params: string[] = [];
     if (this.accept('(')) {
       this.skipNewlines();
@@ -266,11 +275,14 @@ class Parser {
         const methodName = this.next().value;
         const methodParams: string[] = [];
         if (this.accept('(')) {
+          this.skipNewlines();
           while (!this.accept(')')) {
             const paramName = this.next().value;
             methodParams.push(paramName);
             if (this.accept(':')) this.skipType();
+            this.skipNewlines();
             this.accept(',');
+            this.skipNewlines();
           }
         }
         if (this.accept(':')) this.skipTypeUntilBrace();
@@ -294,15 +306,22 @@ class Parser {
 
   private skipType(): void {
     let depth = 0;
+    let angle = 0;
     while (true) {
       const token = this.peek();
       if (token === undefined) return;
-      if (depth === 0 && (token.value === ',' || token.value === ')' || token.value === '=')) {
+      if (
+        depth === 0 &&
+        angle === 0 &&
+        (token.value === ',' || token.value === ')' || token.value === '=')
+      ) {
         return;
       }
       if (token.kind === 'nl') return;
       if (token.value === '(') depth += 1;
       if (token.value === ')') depth -= 1;
+      if (token.value === '<') angle += 1;
+      if (token.value === '>') angle -= 1;
       this.next();
     }
   }
@@ -397,6 +416,7 @@ class Parser {
       '-': 5,
       '*': 6,
       '/': 6,
+      to: 7,
     };
     while (true) {
       const token = this.peek();
@@ -430,11 +450,16 @@ class Parser {
         this.skipNewlines();
         if (!this.accept(')')) {
           while (true) {
+            if (this.peek()?.kind === 'ident' && this.at('=', 1)) {
+              this.next();
+              this.next();
+            }
             args.push(this.parseExpression());
             this.skipNewlines();
             if (this.accept(')')) break;
             this.expect(',');
             this.skipNewlines();
+            if (this.accept(')')) break;
           }
         }
         expression = { kind: 'call', callee: expression, args };
@@ -580,6 +605,32 @@ function createGlobals(): Map<string, unknown> {
   globals.set('Runnable', (args: unknown[]) => args[0]);
   globals.set('emptyArray', () => []);
   globals.set('maxOf', (args: unknown[]) => Math.max(args[0] as number, args[1] as number));
+  globals.set('EVENT_COMMAND_FINISHED', 'onCommandFinished');
+  globals.set('mapOf', (args: unknown[]) => {
+    const result: Record<string, unknown> = {};
+    for (const arg of args) {
+      if (Array.isArray(arg) && arg.length === 2) {
+        result[String(arg[0])] = arg[1];
+      }
+    }
+    return result;
+  });
+  globals.set('HashMap', () => {
+    const entries = new Map<string, unknown>();
+    return {
+      get: (args: unknown[]) => entries.get(String(args[0])) ?? null,
+      put: (args: unknown[]) => {
+        entries.set(String(args[0]), args[1]);
+        return undefined;
+      },
+      remove: (args: unknown[]) => {
+        const value = entries.get(String(args[0]));
+        entries.delete(String(args[0]));
+        return value ?? null;
+      },
+      containsKey: (args: unknown[]) => entries.has(String(args[0])),
+    };
+  });
   globals.set('synchronized', (args: unknown[]) => {
     const block = args[1] as MethodValue;
     return block([]);
@@ -686,6 +737,8 @@ function evaluate(expression: Expr, env: Env): unknown {
           return (left as number) > (right as number);
         case '>=':
           return (left as number) >= (right as number);
+        case 'to':
+          return [left, right];
         default:
           throw new Error(`unsupported operator: ${expression.op}`);
       }
@@ -808,7 +861,13 @@ class FakeTimer {
 
 const ShellActivity = extractClass(SHELL_SOURCE, 'ShellActivity');
 const IdleWatch = extractClass(IDLE_SOURCE, 'IdleWatch');
+const Watch = extractClass(IDLE_SOURCE, 'Watch');
+const IdleNotificationRegistry = extractClass(IDLE_SOURCE, 'IdleNotificationRegistry');
+const SshEventChannel = extractClass(SSH_REGISTRY_SOURCE, 'SshEventChannel');
+const IdleNotify = extractClass(SSH_REGISTRY_SOURCE, 'IdleNotify');
 const BackgroundSessionMachine = extractClass(BACKGROUND_SOURCE, 'BackgroundSessionMachine');
+GLOBALS.set('IdleWatch', (args: unknown[]) => instantiate(IdleWatch, args));
+GLOBALS.set('Watch', (args: unknown[]) => instantiate(Watch, args));
 
 function createHarness(quietMs: number) {
   const clock = { nowMs: 0 };
@@ -920,6 +979,20 @@ describe('IdleWatch and ShellActivity Kotlin behavior', () => {
     expect(harness.state.quietCount).toBe(0);
   });
 
+  it('rearms an on-screen watch after a quiet completion', () => {
+    const harness = createHarness(100);
+    harness.clock.nowMs = 0;
+    callMethod(harness.activity, 'markOutput');
+    harness.timer.advance(harness.clock, 100);
+    expect(harness.state.quietCount).toBe(1);
+
+    callMethod(harness.watch, 'restart');
+    harness.clock.nowMs = 200;
+    callMethod(harness.activity, 'markOutput');
+    harness.timer.advance(harness.clock, 300);
+    expect(harness.state.quietCount).toBe(2);
+  });
+
   it('dispatches ShellActivity listeners and tolerates re-entrant removal', () => {
     const activity = instantiate(ShellActivity, []);
     const calls: string[] = [];
@@ -940,6 +1013,137 @@ describe('IdleWatch and ShellActivity Kotlin behavior', () => {
     calls.length = 0;
     callMethod(activity, 'markOutput');
     expect(calls).toEqual(['first']);
+  });
+});
+
+function createIdleRegistryHarness(initialForeground: boolean) {
+  const clock = { nowMs: 0 };
+  const timer = new FakeTimer();
+  const activity = instantiate(ShellActivity, []);
+  const state = {
+    foreground: initialForeground,
+    notifications: [] as { shellId: string; title: string; body: string | null }[],
+  };
+  const appForeground: MethodValue = () => state.foreground;
+  const nowMs: MethodValue = () => clock.nowMs;
+  const post: MethodValue = args => {
+    timer.post(args[0] as () => void, args[1] as number, clock.nowMs);
+    return undefined;
+  };
+  const cancel: MethodValue = args => {
+    timer.cancel(args[0] as () => void);
+    return undefined;
+  };
+  const postIdle: MethodValue = args => {
+    state.notifications.push({
+      shellId: args[1] as string,
+      title: args[2] as string,
+      body: args[3] as string | null,
+    });
+    return undefined;
+  };
+  const registry = instantiate(IdleNotificationRegistry, [
+    appForeground,
+    nowMs,
+    post,
+    cancel,
+    postIdle,
+  ]);
+  return { clock, timer, activity, state, registry };
+}
+
+function createEventCollector() {
+  const events: { name: string; payload: unknown }[] = [];
+  return {
+    events,
+    sink: {
+      emit: (args: unknown[]) => {
+        events.push({ name: args[0] as string, payload: args[1] });
+        return undefined;
+      },
+    },
+  };
+}
+
+describe('IdleNotificationRegistry quiet completion behavior', () => {
+  it('keeps a watch armed when a quiet period completes on screen', () => {
+    const harness = createIdleRegistryHarness(true);
+    const finished = { count: 0 };
+    const onFinished: MethodValue = () => {
+      finished.count += 1;
+      return undefined;
+    };
+    callMethod(harness.registry, 'watch', [
+      'context',
+      'shell-1',
+      100,
+      harness.activity,
+      'Command finished',
+      'session body',
+      onFinished,
+    ]);
+
+    harness.clock.nowMs = 0;
+    callMethod(harness.activity, 'markOutput');
+    harness.timer.advance(harness.clock, 100);
+
+    expect(harness.state.notifications).toHaveLength(0);
+    expect(finished.count).toBe(0);
+    expect(callMethod(harness.registry, 'isArmed', ['shell-1'])).toBe(true);
+
+    harness.state.foreground = false;
+    harness.clock.nowMs = 200;
+    callMethod(harness.activity, 'markOutput');
+    harness.timer.advance(harness.clock, 300);
+
+    expect(harness.state.notifications).toEqual([
+      { shellId: 'shell-1', title: 'Command finished', body: 'session body' },
+    ]);
+    expect(finished.count).toBe(1);
+    expect(callMethod(harness.registry, 'isArmed', ['shell-1'])).toBe(false);
+  });
+});
+
+describe('IdleNotify reload delivery', () => {
+  it('routes a restored watch completion to the module attached after reload', () => {
+    const harness = createIdleRegistryHarness(false);
+    const first = createEventCollector();
+    const second = createEventCollector();
+    const channel = instantiate(SshEventChannel, []);
+    callMethod(channel, 'attach', [first.sink]);
+
+    const notify = instantiate(IdleNotify, [channel, harness.registry]);
+    callMethod(notify, 'watch', [
+      'context',
+      'shell-1',
+      100,
+      harness.activity,
+      'Command finished',
+      null,
+    ]);
+    harness.clock.nowMs = 0;
+    callMethod(harness.activity, 'markOutput');
+
+    callMethod(channel, 'detach', [first.sink]);
+    callMethod(channel, 'attach', [second.sink]);
+    harness.timer.advance(harness.clock, 100);
+
+    expect(first.events).toHaveLength(0);
+    expect(second.events).toEqual([{ name: 'onCommandFinished', payload: { shellId: 'shell-1' } }]);
+  });
+
+  it('keeps a newer module sink attached when the previous module detaches later', () => {
+    const first = createEventCollector();
+    const second = createEventCollector();
+    const channel = instantiate(SshEventChannel, []);
+
+    callMethod(channel, 'attach', [first.sink]);
+    callMethod(channel, 'attach', [second.sink]);
+    callMethod(channel, 'detach', [first.sink]);
+    callMethod(channel, 'emitCommandFinished', ['shell-1']);
+
+    expect(first.events).toHaveLength(0);
+    expect(second.events).toEqual([{ name: 'onCommandFinished', payload: { shellId: 'shell-1' } }]);
   });
 });
 

@@ -14,6 +14,21 @@ type ToggleOwner = Readonly<{
   enabled: boolean;
 }>;
 
+/** Removes the watch once its session's toggle has stayed off across the call. */
+function cancelIdleWatch(sessionId: string, shellId: string): void {
+  void (async () => {
+    try {
+      const ssh = await sshPackage();
+      if (getIdleNotify(sessionId)) {
+        return;
+      }
+      ssh.cancelIdleNotify(shellId);
+    } catch {
+      // A build without the module has no shell to watch.
+    }
+  })();
+}
+
 /**
  * Arms the one-shot "command finished" watch on the native shell while the
  * session asks for it, and keeps the JavaScript toggle aligned with the native
@@ -65,12 +80,20 @@ export function useIdleNotifyArming(
   }, [sessionId, shellId]);
 
   useEffect(() => {
+    const previous = previousToggle.current;
     if (shellId === null) {
+      if (previous === null || !previous.enabled) {
+        previousToggle.current = null;
+        return undefined;
+      }
+      if (getIdleNotify(previous.sessionId)) {
+        return undefined;
+      }
       previousToggle.current = null;
+      cancelIdleWatch(previous.sessionId, previous.shellId);
       return undefined;
     }
 
-    const previous = previousToggle.current;
     let shouldCancel = false;
     if (previous?.sessionId === sessionId && previous.shellId === shellId) {
       if (previous.enabled !== enabled) {
@@ -84,17 +107,7 @@ export function useIdleNotifyArming(
       if (!shouldCancel) {
         return undefined;
       }
-      void (async () => {
-        try {
-          const ssh = await sshPackage();
-          if (getIdleNotify(sessionId)) {
-            return;
-          }
-          ssh.cancelIdleNotify(shellId);
-        } catch {
-          // A build without the module has no shell to watch.
-        }
-      })();
+      cancelIdleWatch(sessionId, shellId);
       return undefined;
     }
 
@@ -113,12 +126,16 @@ export function useIdleNotifyArming(
           return;
         }
         const arm = () => {
-          if (isCancelled() || !getIdleNotify(sessionId) || ssh.isIdleNotifyArmed(shellId)) {
-            return;
+          try {
+            if (isCancelled() || !getIdleNotify(sessionId) || ssh.isIdleNotifyArmed(shellId)) {
+              return;
+            }
+            ssh.notifyWhenIdle(shellId, QUIET_MS, {
+              title: t('ssh.session.commandFinished'),
+            });
+          } catch {
+            // The module can go away during teardown or reload.
           }
-          ssh.notifyWhenIdle(shellId, QUIET_MS, {
-            title: t('ssh.session.commandFinished'),
-          });
         };
         arm();
         if (isCancelled()) {

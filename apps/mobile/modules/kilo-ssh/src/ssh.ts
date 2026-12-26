@@ -90,11 +90,12 @@ export function configureBackgroundSessions(texts: BackgroundSessionTexts): void
 }
 
 /**
- * Arms a one-shot "command finished" signal on a shell: once its output has been
- * silent for `quietMs`, a notification is posted and `onCommandFinished` fires.
- * It stays silent when the app is on screen or the shell closes first, and
- * returns `false` when the shell is not open. iOS always returns `false` and
- * never posts a notification or fires `onCommandFinished`.
+ * Arms a "command finished" signal on a shell: while the app is off screen,
+ * once its output has been silent for `quietMs`, a notification is posted and
+ * `onCommandFinished` fires. Quiet periods on screen leave the watch armed
+ * without posting or firing. It returns `false` when the shell is not open.
+ * iOS always returns `false` and never posts a notification or fires
+ * `onCommandFinished`.
  */
 export function notifyWhenIdle(
   shellId: string,

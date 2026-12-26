@@ -14446,6 +14446,13 @@ export const analytics_event_outbox = pgTable(
       .on(table.created_at)
       .where(sql`${table.status} = 'failed'`)
       .concurrently(),
+    // Due claims order oldest-first without reading terminal or in-flight
+    // rows, and user soft deletion looks up rows by distinct_id.
+    index('IDX_analytics_event_outbox_pending_claim')
+      .on(table.created_at, table.id)
+      .where(sql`${table.status} = 'pending'`)
+      .concurrently(),
+    index('IDX_analytics_event_outbox_distinct_id').on(table.distinct_id).concurrently(),
   ]
 );
 
@@ -14704,6 +14711,16 @@ export const bouncer_credit_event_outbox = pgTable(
       .on(table.created_at)
       .where(sql`${table.status} = 'failed'`)
       .concurrently(),
+    // Due claims order oldest-first, and stale in-flight claims are reclaimed
+    // oldest-first, without reading terminal or other-state rows.
+    index('IDX_bouncer_credit_event_outbox_pending_claim')
+      .on(table.created_at, table.id)
+      .where(sql`${table.status} = 'pending'`)
+      .concurrently(),
+    index('IDX_bouncer_credit_event_outbox_sending_reclaim')
+      .on(table.claimed_at, table.id)
+      .where(sql`${table.status} = 'sending'`)
+      .concurrently(),
   ]
 );
 
@@ -14770,6 +14787,12 @@ export const bouncer_usage_event_outbox = pgTable(
         table.id
       )
       .where(sql`${table.status} = 'pending'`)
+      .concurrently(),
+    // Stale in-flight claims are reclaimed oldest-first without reading
+    // terminal or other-state rows.
+    index('IDX_bouncer_usage_event_outbox_sending_reclaim')
+      .on(table.claimed_at, table.id)
+      .where(sql`${table.status} = 'sending'`)
       .concurrently(),
   ]
 );

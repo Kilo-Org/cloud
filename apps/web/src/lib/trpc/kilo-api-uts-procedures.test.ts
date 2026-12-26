@@ -498,6 +498,10 @@ describe('kiloApiUtsProcedurePolicy', () => {
     ['mutation', 'autoRouting.registerClientEntry', KILO_API_UTS_SCOPES.autoRoutingWrite],
     ['mutation', 'autoRouting.removeClientEntry', KILO_API_UTS_SCOPES.autoRoutingWrite],
     ['mutation', 'autoRouting.setMode', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.customRouterDecide', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.customRouterEvalPlan', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.customRouterEvalCase', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.customRouterEvalResult', KILO_API_UTS_SCOPES.autoRoutingWrite],
   ] as const)('%s %s binds the verified tenant', (kind, path, scope) => {
     const organizationId = crypto.randomUUID();
     expect(kiloApiUtsProcedurePolicy(calls(kind, path), null, organizationId)).toMatchObject({

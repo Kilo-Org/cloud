@@ -1,13 +1,22 @@
 import {
   AutoRoutingClassifierModelResponseSchema,
   AutoRoutingModeResponseSchema,
+  ClientEvalCaseRequestSchema,
+  ClientEvalCaseResponseSchema,
+  ClientEvalPlanRequestSchema,
+  ClientEvalPlanResponseSchema,
+  ClientEvalResultResponseSchema,
+  ClientEvalResultUploadSchema,
   CreateCustomRouterRequestSchema,
   CustomRouterClientEntryIdSchema,
+  CustomRouterDecideRequestSchema,
+  CustomRouterDecideResponseSchema,
   CustomRouterListResponseSchema,
   CustomRouterResponseSchema,
   PlatformMeasurementsResponseSchema,
   RegisterClientEntryRequestSchema,
   UpdateCustomRouterRequestSchema,
+  parseCustomRouterModelId,
   type AutoRoutingModeResponse,
   type OwnerType,
 } from '@kilocode/auto-routing-contracts';
@@ -37,8 +46,16 @@ import {
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
+import {
+  customRouterDecideWithWorker,
+  customRouterEvalCaseWithWorker,
+  customRouterEvalPlanWithWorker,
+  customRouterEvalResultWithWorker,
+  type CustomRouterCliCaller,
+} from '@/lib/auto-routing-custom-router-cli-client';
 import {
   CustomRouterApiError,
   CustomRouterStaffRefusal,
@@ -96,6 +113,10 @@ const ClassifierBlockSchema = z.discriminatedUnion('reason', [
   z.object({ reason: z.literal('model_access'), model: z.string() }),
 ]);
 const SetModeInput = OrganizationIdInput.extend({ mode: AutoRoutingModeInput.nullable() });
+const CustomRouterDecideInput = OrganizationIdInput.extend(CustomRouterDecideRequestSchema.shape);
+const CustomRouterEvalPlanInput = OrganizationIdInput.extend(ClientEvalPlanRequestSchema.shape);
+const CustomRouterEvalCaseInput = OrganizationIdInput.extend(ClientEvalCaseRequestSchema.shape);
+const CustomRouterEvalResultInput = OrganizationIdInput.extend(ClientEvalResultUploadSchema.shape);
 
 function parseContractInput<T>(schema: z.ZodType<T>, value: unknown): T {
   const parsed = schema.safeParse(value);
@@ -187,6 +208,27 @@ async function resolveCustomRouterContext(
     bearerFamily: ctx.userBearerFamily === 'uts' ? 'uts' : 'legacy',
     verifiedOrganizationId,
   };
+}
+
+async function resolveCustomRouterCliCaller(
+  ctx: TRPCContext,
+  organizationId: string | undefined,
+  access: 'read' | 'write'
+): Promise<CustomRouterCliCaller> {
+  const authorization = requestHeaders(ctx).get('authorization');
+  if (extractBearerToken(authorization) === null) {
+    throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Authentication required' });
+  }
+  const canonicalOrganizationId = organizationId?.toLowerCase();
+  assertSignedOrganizationScope(ctx, canonicalOrganizationId);
+  if (canonicalOrganizationId !== undefined) {
+    if (access === 'write') {
+      await ensureOrganizationAccess(ctx, canonicalOrganizationId, ORGANIZATION_BILLING_ROLES);
+    } else {
+      await ensureOrganizationAccess(ctx, canonicalOrganizationId);
+    }
+  }
+  return { authorization, organizationId: canonicalOrganizationId ?? null };
 }
 
 async function resolveModeOwner(
@@ -378,6 +420,55 @@ export const autoRoutingRouter = createTRPCRouter({
         },
         write
       );
+    }),
+
+  /** Decide which custom-router entry a chat request should use through the Worker. */
+  customRouterDecide: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingWrite, utsOrganizationBound: true })
+    .input(CustomRouterDecideInput)
+    .output(CustomRouterDecideResponseSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { organizationId, ...request } = parseContractInput(CustomRouterDecideInput, input);
+      const reference = parseCustomRouterModelId(request.model);
+      if (reference === null) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'Not a custom router model ID' });
+      }
+      assertScopeMatchesOrganization(reference.scope, organizationId);
+      const caller = await resolveCustomRouterCliCaller(ctx, organizationId, 'read');
+      return customRouterDecideWithWorker(request, caller);
+    }),
+
+  /** Load the client-eval execution plan for a custom router through the Worker. */
+  customRouterEvalPlan: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingWrite, utsOrganizationBound: true })
+    .input(CustomRouterEvalPlanInput)
+    .output(ClientEvalPlanResponseSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { organizationId, ...request } = parseContractInput(CustomRouterEvalPlanInput, input);
+      const caller = await resolveCustomRouterCliCaller(ctx, organizationId, 'write');
+      return customRouterEvalPlanWithWorker(request, caller);
+    }),
+
+  /** Load one client-eval case prompt and timeout for a custom router through the Worker. */
+  customRouterEvalCase: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingWrite, utsOrganizationBound: true })
+    .input(CustomRouterEvalCaseInput)
+    .output(ClientEvalCaseResponseSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { organizationId, ...request } = parseContractInput(CustomRouterEvalCaseInput, input);
+      const caller = await resolveCustomRouterCliCaller(ctx, organizationId, 'write');
+      return customRouterEvalCaseWithWorker(request, caller);
+    }),
+
+  /** Upload one client-eval result for a custom router and return its score through the Worker. */
+  customRouterEvalResult: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingWrite, utsOrganizationBound: true })
+    .input(CustomRouterEvalResultInput)
+    .output(ClientEvalResultResponseSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { organizationId, ...request } = parseContractInput(CustomRouterEvalResultInput, input);
+      const caller = await resolveCustomRouterCliCaller(ctx, organizationId, 'write');
+      return customRouterEvalResultWithWorker(request, caller);
     }),
 
   getPlatformMeasurements: baseProcedure

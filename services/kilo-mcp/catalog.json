@@ -4052,6 +4052,335 @@
     ],
     "searchBlob": "autoRouting.createCustomRouter Create a personal or organization custom router pool with a base router, mode, entries, and default member. Organization writes require an editor role and active subscription. autorouting createcustomrouter organizationid scope slug name baserouter mode entries defaultentrykey organizationId scope slug name baseRouter mode entries defaultEntryKey"
   },
+  "autoRouting.customRouterDecide": {
+    "path": "autoRouting.customRouterDecide",
+    "kind": "mutation",
+    "summary": "Ask the auto-routing Worker to choose a model, entry, and variant for a custom router from a chat request. Forwards the caller's bearer and optional organization scope; organization decisions require membership.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "model": {
+          "type": "string"
+        },
+        "messages": {
+          "type": "array",
+          "items": {}
+        },
+        "tools": {
+          "type": "array",
+          "items": {}
+        },
+        "sessionId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "machineId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "clientRequestId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "clientEntries": {
+          "maxItems": 20,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string",
+                "minLength": 1
+              },
+              "model": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "provider",
+              "model"
+            ]
+          }
+        }
+      },
+      "required": [
+        "model",
+        "messages",
+        "sessionId",
+        "clientEntries"
+      ]
+    },
+    "tags": [
+      "autorouting",
+      "customrouterdecide",
+      "organizationid",
+      "model",
+      "messages",
+      "tools",
+      "sessionid",
+      "machineid",
+      "clientrequestid",
+      "mode",
+      "cliententries"
+    ],
+    "searchBlob": "autoRouting.customRouterDecide Ask the auto-routing Worker to choose a model, entry, and variant for a custom router from a chat request. Forwards the caller's bearer and optional organization scope; organization decisions require membership. autorouting customrouterdecide organizationid model messages tools sessionid machineid clientrequestid mode cliententries organizationId model messages tools sessionId machineId clientRequestId mode clientEntries"
+  },
+  "autoRouting.customRouterEvalCase": {
+    "path": "autoRouting.customRouterEvalCase",
+    "kind": "mutation",
+    "summary": "Load one client-eval case prompt and timeout for a custom router so a CLI or benchmark runner can execute it locally. Requires edit access to the router's owner organization when scoped to an organization.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "routerId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "caseId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "routerId",
+        "caseId"
+      ]
+    },
+    "tags": [
+      "autorouting",
+      "customrouterevalcase",
+      "organizationid",
+      "routerid",
+      "caseid"
+    ],
+    "searchBlob": "autoRouting.customRouterEvalCase Load one client-eval case prompt and timeout for a custom router so a CLI or benchmark runner can execute it locally. Requires edit access to the router's owner organization when scoped to an organization. autorouting customrouterevalcase organizationid routerid caseid organizationId routerId caseId"
+  },
+  "autoRouting.customRouterEvalPlan": {
+    "path": "autoRouting.customRouterEvalPlan",
+    "kind": "mutation",
+    "summary": "Fetch the client-eval execution plan for a custom router, including the base router, engine identity, repetitions, and case items. Requires edit access to the router's owner organization when scoped to an organization.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "routerId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "routerId"
+      ]
+    },
+    "tags": [
+      "autorouting",
+      "customrouterevalplan",
+      "organizationid",
+      "routerid"
+    ],
+    "searchBlob": "autoRouting.customRouterEvalPlan Fetch the client-eval execution plan for a custom router, including the base router, engine identity, repetitions, and case items. Requires edit access to the router's owner organization when scoped to an organization. autorouting customrouterevalplan organizationid routerid organizationId routerId"
+  },
+  "autoRouting.customRouterEvalResult": {
+    "path": "autoRouting.customRouterEvalResult",
+    "kind": "mutation",
+    "summary": "Upload one client-eval measurement result for a custom router and return its score. Requires edit access to the router's owner organization when scoped to an organization.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "routerId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "engineIdentity": {
+          "type": "string",
+          "minLength": 1
+        },
+        "entry": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "gateway"
+                },
+                "model": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "kind",
+                "model"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "model": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "kind": {
+                  "type": "string",
+                  "const": "client"
+                }
+              },
+              "required": [
+                "provider",
+                "model",
+                "kind"
+              ]
+            }
+          ]
+        },
+        "variant": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "caseId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rep": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "output": {
+          "type": "string",
+          "maxLength": 1000000
+        },
+        "costUsd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "durationMs": {
+          "type": "number",
+          "minimum": 0
+        },
+        "exitCode": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "timedOut": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "routerId",
+        "engineIdentity",
+        "entry",
+        "variant",
+        "caseId",
+        "rep",
+        "output",
+        "costUsd",
+        "durationMs",
+        "exitCode",
+        "timedOut"
+      ]
+    },
+    "tags": [
+      "autorouting",
+      "customrouterevalresult",
+      "organizationid",
+      "routerid",
+      "engineidentity",
+      "entry",
+      "variant",
+      "caseid",
+      "rep",
+      "output",
+      "costusd",
+      "durationms",
+      "exitcode",
+      "timedout"
+    ],
+    "searchBlob": "autoRouting.customRouterEvalResult Upload one client-eval measurement result for a custom router and return its score. Requires edit access to the router's owner organization when scoped to an organization. autorouting customrouterevalresult organizationid routerid engineidentity entry variant caseid rep output costusd durationms exitcode timedout organizationId routerId engineIdentity entry variant caseId rep output costUsd durationMs exitCode timedOut"
+  },
   "autoRouting.deleteCustomRouter": {
     "path": "autoRouting.deleteCustomRouter",
     "kind": "mutation",

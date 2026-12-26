@@ -2,6 +2,10 @@ import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import {
   customRouterEntryKey,
   type ClientCustomRouterEntry,
+  type ClientEvalCaseRequest,
+  type ClientEvalPlanRequest,
+  type ClientEvalResultUpload,
+  type CustomRouterDecideRequest,
 } from '@kilocode/auto-routing-contracts';
 import { auto_routing_custom_routers, type Organization, type User } from '@kilocode/db/schema';
 import {
@@ -23,11 +27,21 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { TRPCError } from '@trpc/server';
 import { eq } from 'drizzle-orm';
 import { invalidatePlatformMeasurementsCache } from '@/lib/auto-routing-custom-routers';
+import {
+  customRouterDecideWithWorker,
+  customRouterEvalCaseWithWorker,
+  customRouterEvalPlanWithWorker,
+  customRouterEvalResultWithWorker,
+} from '@/lib/auto-routing-custom-router-cli-client';
 import { autoRoutingRouter } from '@/routers/auto-routing-router';
 
 const mockedStatus = jest.mocked(getCustomRouterStatus);
 const mockedPlatform = jest.mocked(getPlatformMeasurements);
 const mockedPause = jest.mocked(pausePoolBenchmark);
+const mockedDecide = jest.mocked(customRouterDecideWithWorker);
+const mockedEvalPlan = jest.mocked(customRouterEvalPlanWithWorker);
+const mockedEvalCase = jest.mocked(customRouterEvalCaseWithWorker);
+const mockedEvalResult = jest.mocked(customRouterEvalResultWithWorker);
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-admin-client', () => ({
   getAutoRoutingClassifierModel: jest.fn(),
@@ -43,6 +57,12 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-clie
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/trial-middleware', () => ({
   requireActiveSubscriptionOrTrial: jest.fn(),
+}));
+jest.mock('@/lib/auto-routing-custom-router-cli-client', () => ({
+  customRouterDecideWithWorker: jest.fn(),
+  customRouterEvalPlanWithWorker: jest.fn(),
+  customRouterEvalCaseWithWorker: jest.fn(),
+  customRouterEvalResultWithWorker: jest.fn(),
 }));
 
 const mockedGetMode = jest.mocked(getAutoRoutingMode);
@@ -123,6 +143,74 @@ function callerFor(user: User, overrides: Partial<TRPCContext> = {}) {
   });
 }
 
+const ROUTER_ID = '00000000-0000-4000-8000-000000000002';
+const CLI_AUTH_HEADERS = new Headers({ authorization: 'Bearer caller-token' });
+
+function cliCallerFor(user: User, overrides: Partial<TRPCContext> = {}) {
+  return callerFor(user, { headersList: new Headers(CLI_AUTH_HEADERS), ...overrides });
+}
+
+function decideInput(
+  overrides: Partial<CustomRouterDecideRequest> = {}
+): CustomRouterDecideRequest {
+  return {
+    model: 'kilo-auto/custom/coding',
+    messages: [{ role: 'user', content: 'hello' }],
+    sessionId: null,
+    clientEntries: [],
+    ...overrides,
+  };
+}
+
+const decideResponse = {
+  decision: {
+    entry: { kind: 'client' as const, provider: 'ollama', model: 'qwen3:8b' },
+    model: 'client:ollama/qwen3:8b',
+    variant: null,
+    stale: false,
+    fallback: false,
+    sticky: false,
+    taskType: null,
+    subtaskType: null,
+    tableVersion: null,
+  },
+  decisionId: 'v1.payload.signature',
+};
+
+const evalPlanResponse = {
+  baseRouter: 'efficient' as const,
+  engineIdentity: 'engine:v1',
+  repetitions: 1,
+  items: [],
+  staleEntries: [],
+};
+
+const evalCaseResponse = {
+  caseId: 'case-1',
+  baseRouter: 'efficient' as const,
+  prompt: 'Run the case',
+  timeoutMs: 1000,
+};
+
+const evalResultResponse = { score: 0.75 };
+
+const evalResultInput = (
+  overrides: Partial<ClientEvalResultUpload> = {}
+): ClientEvalResultUpload => ({
+  routerId: ROUTER_ID,
+  engineIdentity: 'engine:v1',
+  entry: { kind: 'client', provider: 'ollama', model: 'qwen3:8b' },
+  variant: null,
+  caseId: 'case-1',
+  rep: 0,
+  output: 'answer',
+  costUsd: 0,
+  durationMs: 10,
+  exitCode: 0,
+  timedOut: false,
+  ...overrides,
+});
+
 describe('autoRouting router', () => {
   let user: User;
 
@@ -137,6 +225,10 @@ describe('autoRouting router', () => {
     } as never);
     mockedPause.mockResolvedValue({ ok: true, body: { status: 'empty' } } as never);
     mockedRequireActiveSubscription.mockResolvedValue({ isReadOnly: false, daysRemaining: 30 });
+    mockedDecide.mockResolvedValue(decideResponse);
+    mockedEvalPlan.mockResolvedValue(evalPlanResponse);
+    mockedEvalCase.mockResolvedValue(evalCaseResponse);
+    mockedEvalResult.mockResolvedValue(evalResultResponse);
     mockedGetMode.mockImplementation(
       async owner =>
         ({
@@ -346,6 +438,149 @@ describe('autoRouting router', () => {
     const measurements = await caller.getPlatformMeasurements({ router: 'efficient' });
     expect(measurements).toEqual({ baseRouter: 'efficient', models: [] });
     expect(mockedPlatform).toHaveBeenCalledWith('efficient');
+  });
+
+  test('customRouterDecide proxies personal and organization decisions with the caller bearer and canonical organization', async () => {
+    const personal = cliCallerFor(user);
+    await expect(personal.customRouterDecide(decideInput())).resolves.toEqual(decideResponse);
+    expect(mockedDecide).toHaveBeenLastCalledWith(decideInput(), {
+      authorization: 'Bearer caller-token',
+      organizationId: null,
+    });
+
+    const organization = await createTestOrganization('Decide Org', user.id, 0);
+    const orgInput = {
+      ...decideInput({ model: 'kilo-auto/custom/org/team' }),
+      organizationId: organization.id.toUpperCase(),
+    };
+    await expect(personal.customRouterDecide(orgInput)).resolves.toEqual(decideResponse);
+    expect(mockedDecide).toHaveBeenLastCalledWith(
+      decideInput({ model: 'kilo-auto/custom/org/team' }),
+      { authorization: 'Bearer caller-token', organizationId: organization.id }
+    );
+  });
+
+  test('customRouterDecide requires a bearer token and matching model scope before calling the Worker', async () => {
+    await expect(callerFor(user).customRouterDecide(decideInput())).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+    await expect(
+      cliCallerFor(user).customRouterDecide(decideInput({ model: 'kilo-auto/custom/org/team' }))
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      cliCallerFor(user).customRouterDecide({
+        ...decideInput(),
+        organizationId: crypto.randomUUID(),
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(mockedDecide).not.toHaveBeenCalled();
+  });
+
+  test('customRouterDecide refuses signed-organization mismatches and non-members before calling the Worker', async () => {
+    const organization = await createTestOrganization('Decision Org', user.id, 0);
+    const orgDecide = {
+      ...decideInput({ model: 'kilo-auto/custom/org/team' }),
+      organizationId: organization.id,
+    };
+    await expect(
+      cliCallerFor(user, { signedOrganizationId: crypto.randomUUID() }).customRouterDecide(
+        orgDecide
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      cliCallerFor(user, { signedOrganizationId: organization.id }).customRouterDecide(
+        decideInput()
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    const outsider = await insertTestUser();
+    await expect(cliCallerFor(outsider).customRouterDecide(orgDecide)).rejects.toBeInstanceOf(
+      TRPCError
+    );
+    expect(mockedDecide).not.toHaveBeenCalled();
+
+    const member = await insertTestUser();
+    await addUserToOrganization(organization.id, member.id, 'member');
+    await expect(cliCallerFor(member).customRouterDecide(orgDecide)).resolves.toEqual(
+      decideResponse
+    );
+    expect(mockedDecide).toHaveBeenCalledWith(decideInput({ model: 'kilo-auto/custom/org/team' }), {
+      authorization: 'Bearer caller-token',
+      organizationId: organization.id,
+    });
+  });
+
+  test('customRouterEval mutations proxy personal calls and require organization billing roles', async () => {
+    const caller = cliCallerFor(user);
+    const plan: ClientEvalPlanRequest = { routerId: ROUTER_ID };
+    const evalCase: ClientEvalCaseRequest = { routerId: ROUTER_ID, caseId: 'case-1' };
+    const result = evalResultInput();
+
+    await expect(caller.customRouterEvalPlan(plan)).resolves.toEqual(evalPlanResponse);
+    await expect(caller.customRouterEvalCase(evalCase)).resolves.toEqual(evalCaseResponse);
+    await expect(caller.customRouterEvalResult(result)).resolves.toEqual(evalResultResponse);
+    expect(mockedEvalPlan).toHaveBeenCalledWith(plan, {
+      authorization: 'Bearer caller-token',
+      organizationId: null,
+    });
+    expect(mockedEvalCase).toHaveBeenCalledWith(evalCase, {
+      authorization: 'Bearer caller-token',
+      organizationId: null,
+    });
+    expect(mockedEvalResult).toHaveBeenCalledWith(result, {
+      authorization: 'Bearer caller-token',
+      organizationId: null,
+    });
+
+    const organization = await createTestOrganization('Eval Org', user.id, 0);
+    const member = await insertTestUser();
+    await addUserToOrganization(organization.id, member.id, 'member');
+    mockedEvalPlan.mockClear();
+    await expect(
+      cliCallerFor(member).customRouterEvalPlan({ organizationId: organization.id, ...plan })
+    ).rejects.toBeInstanceOf(TRPCError);
+    expect(mockedEvalPlan).not.toHaveBeenCalled();
+
+    const orgOwner = cliCallerFor(user);
+    await expect(
+      orgOwner.customRouterEvalPlan({
+        organizationId: organization.id.toUpperCase(),
+        ...plan,
+      })
+    ).resolves.toEqual(evalPlanResponse);
+    await expect(
+      orgOwner.customRouterEvalCase({ organizationId: organization.id, ...evalCase })
+    ).resolves.toEqual(evalCaseResponse);
+    await expect(
+      orgOwner.customRouterEvalResult({ organizationId: organization.id, ...result })
+    ).resolves.toEqual(evalResultResponse);
+    expect(mockedEvalPlan).toHaveBeenLastCalledWith(plan, {
+      authorization: 'Bearer caller-token',
+      organizationId: organization.id,
+    });
+    expect(mockedEvalCase).toHaveBeenLastCalledWith(evalCase, {
+      authorization: 'Bearer caller-token',
+      organizationId: organization.id,
+    });
+    expect(mockedEvalResult).toHaveBeenLastCalledWith(result, {
+      authorization: 'Bearer caller-token',
+      organizationId: organization.id,
+    });
+  });
+
+  test('customRouterEval mutations refuse missing bearers and cross-tenant organization input', async () => {
+    const organization = await createTestOrganization('Eval Tenant Org', user.id, 0);
+    const plan: ClientEvalPlanRequest = { routerId: ROUTER_ID };
+    await expect(
+      callerFor(user).customRouterEvalPlan({ organizationId: organization.id, ...plan })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(
+      cliCallerFor(user, { signedOrganizationId: crypto.randomUUID() }).customRouterEvalPlan({
+        organizationId: organization.id,
+        ...plan,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockedEvalPlan).not.toHaveBeenCalled();
   });
 
   test('organization mode writes require an editor role and active subscription', async () => {

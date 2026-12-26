@@ -18,6 +18,7 @@ import {
   FEED_HEAD_MIN_OBJECT_CALL_RESERVE_MS,
   FEED_HEAD_TOTAL_CALL_DEADLINE_MS,
   FEED_OBJECT_CALL_DEADLINE_MS,
+  FEED_OBJECT_MIN_OBJECT_CALL_RESERVE_MS,
   FeedReads,
   feedCall,
   invalidateFeedReadsAuthCaches,
@@ -685,7 +686,7 @@ describe('UTS feed RPC caller admission', () => {
         bundleTimeoutMs: FEED_DO_RPC_MINT_TIMEOUT_MS,
       });
 
-      clock.mockReturnValueOnce(NOW).mockReturnValue(NOW + 700);
+      clock.mockReturnValueOnce(NOW).mockReturnValue(NOW + 200);
       expect(
         await feedCall(
           configuredEnv,
@@ -702,7 +703,8 @@ describe('UTS feed RPC caller admission', () => {
       ).toEqual(listAnswer);
       expect(mintOptions.calls.at(-1)).toEqual({
         nowMs: NOW,
-        bundleTimeoutMs: FEED_OBJECT_CALL_DEADLINE_MS - 700,
+        bundleTimeoutMs:
+          FEED_OBJECT_CALL_DEADLINE_MS - 200 - FEED_OBJECT_MIN_OBJECT_CALL_RESERVE_MS,
       });
       await waitOnExecutionContext(ctx);
     });
@@ -967,6 +969,77 @@ describe('UTS feed RPC caller admission', () => {
             authGate.onEnter = null;
             await waitOnExecutionContext(ctx);
           }
+        }
+      );
+
+      it.each(['list', 'lists'] as const)(
+        'caps an uncached %s mint to the object reserve and keeps native retries enabled',
+        async method => {
+          const clock = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+          const ctx = createExecutionContext();
+          const presented = await proof(operationFor(method), CURRENT, NOW);
+          const gate = Promise.withResolvers<void>();
+          const entered = Promise.withResolvers<void>();
+          authGate.gate = gate.promise;
+          authGate.onEnter = () => {
+            if (authCalls.admit === 1 && authCalls.mint === 1) entered.resolve();
+          };
+          const captured: CapturedOptions[] = [];
+          const answer = answerFor(method);
+          const pending = listCall(method, ctx, {
+            bindings: { ...configuredEnv, UTS_FEED_DO: captureNamespace(captured) },
+            feedAuth: presented,
+            call: async () => answer,
+          });
+          try {
+            await entered.promise;
+            expect(authCalls).toEqual({ admit: 1, mint: 1 });
+            clock.mockReturnValue(NOW + 450);
+            gate.resolve();
+            await expect(pending).resolves.toEqual(answer);
+            expect(mintOptions.calls.at(-1)).toEqual({
+              nowMs: NOW,
+              bundleTimeoutMs:
+                FEED_OBJECT_CALL_DEADLINE_MS - FEED_OBJECT_MIN_OBJECT_CALL_RESERVE_MS,
+            });
+            expect(captured).toHaveLength(1);
+            expect(captured[0]?.retry).toEqual({
+              timeoutMs: FEED_OBJECT_MIN_OBJECT_CALL_RESERVE_MS,
+            });
+          } finally {
+            gate.resolve();
+            authGate.gate = null;
+            authGate.onEnter = null;
+            await waitOnExecutionContext(ctx);
+          }
+        }
+      );
+
+      it.each(['list', 'lists'] as const)(
+        'returns unavailable without minting a %s token when only the object reserve remains',
+        async method => {
+          const clock = vi.spyOn(Date, 'now');
+          const ctx = createExecutionContext();
+          const presented = await proof(operationFor(method), CURRENT, NOW);
+          clock
+            .mockReturnValueOnce(NOW)
+            .mockReturnValue(
+              NOW + FEED_OBJECT_CALL_DEADLINE_MS - FEED_OBJECT_MIN_OBJECT_CALL_RESERVE_MS
+            );
+          const captured: CapturedOptions[] = [];
+          const call = vi.fn(async () => answerFor(method));
+          await expect(
+            listCall(method, ctx, {
+              bindings: { ...configuredEnv, UTS_FEED_DO: captureNamespace(captured) },
+              feedAuth: presented,
+              call,
+            })
+          ).resolves.toEqual({ status: 'unavailable' });
+          expect(authCalls.mint).toBe(0);
+          expect(mintOptions.calls).toHaveLength(0);
+          expect(call).not.toHaveBeenCalled();
+          expect(captured).toHaveLength(0);
+          await waitOnExecutionContext(ctx);
         }
       );
 

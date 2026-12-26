@@ -1,6 +1,8 @@
 import {
+  audienceOfScope,
   KILO_API_HOME_WIDGET_SCOPE,
   KILO_MOBILE_CLIENT_ID,
+  resourceOfAudience,
   UTS_MAX_TOKENS_PER_CALL,
   UTS_NATIVE_EMAIL_START_PATH,
   UTS_NATIVE_SIGNIN_CHALLENGE_PATH,
@@ -184,14 +186,7 @@ function authorizationBody(
     client_id: KILO_MOBILE_CLIENT_ID,
     redirect_uri: MOBILE_UTS_REDIRECT,
     scope: [...scopes],
-    resource: [
-      ...new Set(
-        scopes.map(scope => {
-          const audience = scope.split(':')[0] ?? '';
-          return `urn:kilo:service:${audience}`;
-        })
-      ),
-    ],
+    resource: [...new Set(scopes.map(scope => resourceOfAudience(audienceOfScope(scope))))],
   };
 }
 

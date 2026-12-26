@@ -2,10 +2,7 @@ import * as Sentry from '@sentry/nextjs';
 import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
-import { AdminStepUpGate } from '@/lib/admin/require-admin-page';
-import { AdminAccessDenied } from '@/app/admin/components/AdminAccessDenied';
-import { adminNetworkRefusalFor } from '@kilocode/web-shared/lib/admin/admin-network';
-import { signInUrlWithCallbackPath } from '@kilocode/web-shared/lib/user/server';
+import { renderOrgAuthFailure } from '@/components/organizations/render-org-auth-failure';
 import { OrganizationContextProvider } from '@/components/organizations/OrganizationContext';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { rootRouter } from '@/routers/root-router';
@@ -13,7 +10,6 @@ import {
   buildOrganizationOnboardingChecklist,
   getOrganizationOnboardingStateForOrganization,
 } from '@/lib/organizations/onboarding-checklist';
-import { redirect } from 'next/navigation';
 
 /** A slow backend must not hold the page; the client loads what the server did not. */
 const WELCOME_PREFETCH_TIMEOUT_MS = 1500;
@@ -31,16 +27,7 @@ export default async function WelcomeLayout({
     surface: 'server-component',
   });
   if (!result.success) {
-    if (result.nextResponse.status === 401) redirect(await signInUrlWithCallbackPath());
-    // A staff grant that needs a fresh proof renders the ceremony, not a redirect.
-    if (result.stepUp) return <AdminStepUpGate requirement={result.stepUp} />;
-    // Staff off the admin network get the admin refusal, not a generic redirect.
-    if (result.adminNetworkDenial) {
-      return (
-        <AdminAccessDenied message={adminNetworkRefusalFor(result.adminNetworkDenial).message} />
-      );
-    }
-    redirect('/profile');
+    return renderOrgAuthFailure({ organizationId, result });
   }
   const { user, organization } = result.data;
 

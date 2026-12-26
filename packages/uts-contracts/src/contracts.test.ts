@@ -156,9 +156,11 @@ import {
 } from './subjects';
 import { AuthorityHoldPrepareSchema } from './authority-holds';
 import {
+  NON_INTERACTIVE_LEGACY_TOKEN_SOURCES,
   UTS_ACCESS_TOKEN_TYPE,
   UtsAccessTokenClaimsSchema,
   UtsClientAccessTokenClaimsSchema,
+  isInteractiveLegacyCredential,
 } from './token';
 import {
   decodeBase64Url,
@@ -3946,6 +3948,67 @@ describe('ticket scope mapping grants', () => {
       scope: 'cloud-agent-next:terminal',
       audience: CLOUD_AGENT_TERMINAL_TICKET_AUDIENCE,
     });
+  });
+});
+
+describe('legacy interactive credential classification', () => {
+  it('treats exactly the non-interactive token sources as non-interactive', () => {
+    expect([...NON_INTERACTIVE_LEGACY_TOKEN_SOURCES].sort()).toEqual(
+      [
+        'cloud-agent',
+        'webhook-trigger',
+        'code-review',
+        'security-agent',
+        'kilo-bot',
+        'mcp-catalog',
+        'internal-bot',
+        'discord-bot',
+      ].sort()
+    );
+    for (const tokenSource of NON_INTERACTIVE_LEGACY_TOKEN_SOURCES) {
+      expect(isInteractiveLegacyCredential({ tokenSource })).toBe(false);
+    }
+    expect(isInteractiveLegacyCredential({ tokenSource: 'kilo-chat' })).toBe(true);
+  });
+
+  it('applies classification precedence in order', () => {
+    expect(
+      isInteractiveLegacyCredential({
+        deletionAudience: true,
+        botId: 'bot',
+        tokenSource: 'kilo-chat',
+      })
+    ).toBe(false);
+    expect(isInteractiveLegacyCredential({ botId: 'bot', tokenPurpose: 'human-api' })).toBe(false);
+    expect(
+      isInteractiveLegacyCredential({ cloudAgentAuthority: {}, tokenPurpose: 'human-api' })
+    ).toBe(false);
+    expect(isInteractiveLegacyCredential({ internalApiUse: true, tokenPurpose: 'human-api' })).toBe(
+      false
+    );
+    expect(isInteractiveLegacyCredential({ tokenPurpose: 'human-api' })).toBe(true);
+    expect(isInteractiveLegacyCredential({ tokenPurpose: 'device-access' })).toBe(true);
+    expect(isInteractiveLegacyCredential({ tokenPurpose: 'delegated-workload' })).toBe(false);
+    expect(
+      isInteractiveLegacyCredential({
+        tokenPurpose: 'human-api',
+        runtimeAdmissionSource: 'automation',
+      })
+    ).toBe(true);
+    expect(
+      isInteractiveLegacyCredential({
+        runtimeAdmissionSource: 'automation',
+        tokenSource: 'kilo-chat',
+      })
+    ).toBe(false);
+    expect(
+      isInteractiveLegacyCredential({
+        runtimeAdmissionSource: 'user',
+        tokenSource: 'cloud-agent',
+      })
+    ).toBe(true);
+    expect(isInteractiveLegacyCredential({ tokenSource: 'webhook-trigger' })).toBe(false);
+    expect(isInteractiveLegacyCredential({})).toBe(true);
   });
 });
 

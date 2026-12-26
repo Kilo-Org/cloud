@@ -1086,6 +1086,52 @@ describe('BackgroundSessionMachine foreground service lifecycle', () => {
     expect(harness.state.refreshes).toBe(0);
   });
 
+  it('stops a running service when a reopen and close race the queued stop', () => {
+    const harness = createBackgroundHarness(true);
+    harness.state.count = 1;
+    harness.sync();
+    harness.drainPosted();
+    expect(harness.state.starts).toBe(1);
+
+    // Close, reopen, and close again before any queued runnable executes.
+    harness.state.count = 0;
+    harness.sync();
+    harness.state.count = 1;
+    harness.sync();
+    harness.state.count = 0;
+    harness.sync();
+    harness.drainPosted();
+
+    expect(harness.state.stops).toBe(1);
+    expect(harness.state.starts).toBe(1);
+    expect(harness.state.refreshes).toBe(1);
+  });
+
+  it('still stops the earlier service when a reopened attempt defers', () => {
+    const harness = createBackgroundHarness(true);
+    harness.state.count = 1;
+    harness.sync();
+    harness.drainPosted();
+    expect(harness.state.starts).toBe(1);
+
+    // A reopen queues a new start while the old stop is still pending; that
+    // start defers because the app moved to the background.
+    harness.state.foreground = false;
+    harness.state.count = 0;
+    harness.sync();
+    harness.state.count = 1;
+    harness.sync();
+    harness.drainPosted();
+    expect(harness.state.stops).toBe(0);
+
+    // Closing before the deferred start ever runs must still stop the old
+    // service rather than assume the new attempt owns it.
+    harness.state.count = 0;
+    harness.sync();
+    harness.drainPosted();
+    expect(harness.state.stops).toBe(1);
+  });
+
   it('refreshes the ongoing notification only while running', () => {
     const harness = createBackgroundHarness(true);
     harness.refresh();

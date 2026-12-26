@@ -45,15 +45,22 @@ internal class BackgroundSessionMachine(
   private var phase = 0
   private var attempt = 0L
 
+  // Set once startService succeeds and cleared once stopService runs, so an
+  // idle transition still stops a service left behind by an earlier attempt
+  // that a reopen raced past before the queued stop executed. It is
+  // deliberately kept across new attempts: the earlier service is still alive
+  // until a stop actually runs.
+  private var serviceRunning = false
+
   fun sync(context: Context) {
     synchronized(lock) {
       val count = sessionCount()
       if (count == 0) {
         if (phase != idle) {
-          val wasRunning = phase == running
+          val hasService = serviceRunning || phase == running
           phase = idle
           attempt += 1
-          if (wasRunning) {
+          if (hasService) {
             val token = attempt
             post { stopIfCurrent(token, context) }
           }
@@ -134,6 +141,7 @@ internal class BackgroundSessionMachine(
       synchronized(lock) {
         if (token == attempt && phase == starting) {
           if (started) {
+            serviceRunning = true
             phase = running
             runningNow = true
           } else {
@@ -146,6 +154,9 @@ internal class BackgroundSessionMachine(
       }
       if (compensate) {
         stopService(context)
+        synchronized(lock) {
+          serviceRunning = false
+        }
       } else if (runningNow) {
         refresh(context)
       } else if (deferNow) {
@@ -158,6 +169,7 @@ internal class BackgroundSessionMachine(
     var stopNow = false
     synchronized(lock) {
       if (token == attempt && phase == idle) {
+        serviceRunning = false
         stopNow = true
       }
     }

@@ -6,7 +6,7 @@ import {
 import { and, eq, count, asc } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
-import type { ProfileOwner, ProfileInstructionResponse } from './types';
+import type { ProfileInstructionMetadata, ProfileInstructionResponse, ProfileOwner } from './types';
 import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
 import {
   MAX_IMPORT_INSTRUCTIONS,
@@ -31,11 +31,31 @@ export type InstructionUpdateInput = z.infer<typeof instructionUpdateInputSchema
 
 type InstructionWriteTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0];
 
-function toResponse(row: AgentEnvironmentProfileInstruction): ProfileInstructionResponse {
+function toResponse(
+  row: Pick<
+    AgentEnvironmentProfileInstruction,
+    'id' | 'name' | 'content' | 'enabled' | 'created_at' | 'updated_at'
+  >
+): ProfileInstructionResponse {
   return {
     id: row.id,
     name: row.name,
     content: row.content,
+    enabled: row.enabled,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function toMetadata(
+  row: Pick<
+    AgentEnvironmentProfileInstruction,
+    'id' | 'name' | 'enabled' | 'created_at' | 'updated_at'
+  >
+): ProfileInstructionMetadata {
+  return {
+    id: row.id,
+    name: row.name,
     enabled: row.enabled,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -82,6 +102,71 @@ export async function getProfileInstructions(
 ): Promise<ProfileInstructionResponse[]> {
   await verifyProfileOwnership(db, profileId, owner);
   return listInstructionsForProfile(db, profileId);
+}
+
+/**
+ * List only the metadata columns a profile's instruction rows render, never
+ * selecting the potentially large markdown `content`.
+ */
+export async function listInstructionMetadataForProfile(
+  db: WorkerDb,
+  profileId: string
+): Promise<ProfileInstructionMetadata[]> {
+  const rows = await db
+    .select({
+      id: agent_environment_profile_instructions.id,
+      name: agent_environment_profile_instructions.name,
+      enabled: agent_environment_profile_instructions.enabled,
+      created_at: agent_environment_profile_instructions.created_at,
+      updated_at: agent_environment_profile_instructions.updated_at,
+    })
+    .from(agent_environment_profile_instructions)
+    .where(eq(agent_environment_profile_instructions.profile_id, profileId))
+    .orderBy(asc(agent_environment_profile_instructions.name));
+  return rows.map(toMetadata);
+}
+
+export async function getProfileInstructionMetadata(
+  db: WorkerDb,
+  profileId: string,
+  owner: ProfileOwner
+): Promise<ProfileInstructionMetadata[]> {
+  await verifyProfileOwnership(db, profileId, owner);
+  return listInstructionMetadataForProfile(db, profileId);
+}
+
+/**
+ * Load one instruction, including its content, for a caller who holds the
+ * profile. The lookup is scoped to both the instruction id and its profile.
+ */
+export async function getProfileInstruction(
+  db: WorkerDb,
+  profileId: string,
+  instructionId: string,
+  owner: ProfileOwner
+): Promise<ProfileInstructionResponse> {
+  await verifyProfileOwnership(db, profileId, owner);
+  const [row] = await db
+    .select({
+      id: agent_environment_profile_instructions.id,
+      name: agent_environment_profile_instructions.name,
+      content: agent_environment_profile_instructions.content,
+      enabled: agent_environment_profile_instructions.enabled,
+      created_at: agent_environment_profile_instructions.created_at,
+      updated_at: agent_environment_profile_instructions.updated_at,
+    })
+    .from(agent_environment_profile_instructions)
+    .where(
+      and(
+        eq(agent_environment_profile_instructions.id, instructionId),
+        eq(agent_environment_profile_instructions.profile_id, profileId)
+      )
+    )
+    .limit(1);
+  if (!row) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Instruction not found' });
+  }
+  return toResponse(row);
 }
 
 export async function createInstruction(

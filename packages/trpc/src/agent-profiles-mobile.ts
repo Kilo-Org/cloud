@@ -6,7 +6,7 @@ import { agentProfilesRouter } from '@/routers/agent-profiles-router';
  * Mobile-scoped agent profiles router. Exposes the profile-management
  * procedures the mobile profiles screens call — the read-side helpers
  * (`list`, `listMetadata`, `listCombined`, `get`, plus the narrower `overview`, `agents`, and per-section
- * `vars`/`commands`/`mcpServers`/`skills`/`kiloCommands` reads the profile-editor screens use) plus the mutations for creating,
+ * `vars`/`commands`/`mcpServers`/`skills`/`kiloCommands`/`instructions`/`instructionsMetadata`/`instruction` reads the profile-editor screens use) plus the mutations for creating,
  * editing, deleting, and configuring profiles. Every procedure keeps the
  * server-side `baseProcedure` auth and the per-call `ensureOrganizationAccess`
  * check inside `agentProfilesRouter`; this mount only re-exposes them to the
@@ -48,6 +48,8 @@ export const agentProfilesMobileRouter = createTRPCRouter({
   deleteInstruction: agentProfilesRouter.deleteInstruction,
   setInstructionEnabled: agentProfilesRouter.setInstructionEnabled,
   instructions: agentProfilesRouter.instructions,
+  instructionsMetadata: agentProfilesRouter.instructionsMetadata,
+  instruction: agentProfilesRouter.instruction,
   previewConfigImport: agentProfilesRouter.previewConfigImport,
   applyConfigImport: agentProfilesRouter.applyConfigImport,
   createKiloCommand: agentProfilesRouter.createKiloCommand,

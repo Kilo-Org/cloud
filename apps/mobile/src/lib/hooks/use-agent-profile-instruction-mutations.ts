@@ -3,16 +3,18 @@ import { toast } from 'sonner-native';
 
 import { agentProfileMutationErrorMessage } from '@/lib/agent-profile-error-copy';
 import {
-  applyOptimisticFilterUpdate,
   invalidateAgentProfileLists,
   invalidateAgentProfileSection,
-  invalidateAgentProfileSectionToggle,
   invalidateAgentProfileSummary,
   rollbackOptimisticMutation,
+  snapshotOptimisticQueries,
   withOrganization,
   withRowEnabled,
 } from '@/lib/hooks/agent-profile-mutation-helpers';
-import { type AgentProfileInstructionRow } from '@/lib/hooks/agent-profile-types';
+import {
+  type AgentProfileInstructionMetadataRow,
+  type AgentProfileInstructionRow,
+} from '@/lib/hooks/agent-profile-types';
 import { useTRPC } from '@/lib/trpc';
 
 // Optimistic writes on the same cache region are generation-stamped so an older
@@ -24,9 +26,10 @@ const INSTRUCTION_MUTATION_KEY = 'agentProfiles:instruction';
  * `error.message` once, and each success invalidates only the section, profile
  * summary, and owner-scoped lists that the change can affect.
  *
- * `setInstructionEnabled` is optimistic: it snapshots the section read in
- * `onMutate`, rolls back in `onError` (latest generation only), and invalidates
- * again in `onSettled` to reconcile.
+ * `setInstructionEnabled` is optimistic: it snapshots the metadata list, full
+ * instruction list, and any cached single-instruction reads, applies the
+ * confirmed `enabled` flag directly to each cache, and rolls back in `onError`
+ * (latest generation only) instead of refetching the section or profile summary.
  */
 export function useAgentProfileInstructionMutations(organizationId?: string) {
   const trpc = useTRPC();
@@ -43,6 +46,12 @@ export function useAgentProfileInstructionMutations(organizationId?: string) {
       profileId,
       organizationId,
     });
+    void queryClient.invalidateQueries(
+      trpc.agentProfiles.instructionsMetadata.queryFilter({ profileId, organizationId })
+    );
+    void queryClient.invalidateQueries(
+      trpc.agentProfiles.instruction.queryFilter({ profileId, organizationId })
+    );
   };
   const toastError = (error: { message: string }) => {
     toast.error(agentProfileMutationErrorMessage(error.message));
@@ -94,28 +103,42 @@ export function useAgentProfileInstructionMutations(organizationId?: string) {
     withOrganization(
       trpc.agentProfiles.setInstructionEnabled.mutationOptions({
         ...callbacks,
-        onMutate: variables => {
+        onMutate: async variables => {
+          const metadataFilter = trpc.agentProfiles.instructionsMetadata.queryFilter({
+            profileId: variables.profileId,
+            organizationId,
+          });
           const sectionFilter = trpc.agentProfiles.instructions.queryFilter({
             profileId: variables.profileId,
             organizationId,
           });
-          return applyOptimisticFilterUpdate<AgentProfileInstructionRow>({
-            queryClient,
-            mutationKey: INSTRUCTION_MUTATION_KEY,
-            filter: sectionFilter,
-            update: old => withRowEnabled(old, variables.instructionId, variables.enabled),
+          const instructionFilter = trpc.agentProfiles.instruction.queryFilter({
+            profileId: variables.profileId,
+            organizationId,
           });
+          const context = await snapshotOptimisticQueries(queryClient, INSTRUCTION_MUTATION_KEY, [
+            metadataFilter,
+            sectionFilter,
+            instructionFilter,
+          ]);
+          queryClient.setQueriesData<AgentProfileInstructionMetadataRow[]>(metadataFilter, old =>
+            old ? withRowEnabled(old, variables.instructionId, variables.enabled) : old
+          );
+          queryClient.setQueriesData<AgentProfileInstructionRow[]>(sectionFilter, old =>
+            old ? withRowEnabled(old, variables.instructionId, variables.enabled) : old
+          );
+          queryClient.setQueriesData<AgentProfileInstructionRow | undefined>(
+            instructionFilter,
+            old =>
+              old && old.id === variables.instructionId
+                ? { ...old, enabled: variables.enabled }
+                : old
+          );
+          return context;
         },
         onError: (error, _variables, context) => {
           rollbackOptimisticMutation(queryClient, INSTRUCTION_MUTATION_KEY, context);
           toastError(error);
-        },
-        onSettled: (_data, _error, variables) => {
-          invalidateAgentProfileSectionToggle(queryClient, trpc.agentProfiles, {
-            section: 'instructions',
-            profileId: variables.profileId,
-            organizationId,
-          });
         },
       }),
       organizationId

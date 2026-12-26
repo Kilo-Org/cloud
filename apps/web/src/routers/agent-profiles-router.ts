@@ -34,6 +34,7 @@ import {
   profileAgentResponseSchema as ProfileAgentResponseSchema,
   profileCommandResponseSchema as ProfileCommandResponseSchema,
   profileCommandsInputSchema,
+  profileInstructionMetadataSchema as ProfileInstructionMetadataSchema,
   profileInstructionResponseSchema as ProfileInstructionResponseSchema,
   profileKiloCommandResponseSchema as ProfileKiloCommandResponseSchema,
   profileMcpServerResponseSchema as ProfileMcpServerResponseSchema,
@@ -433,6 +434,43 @@ export const agentProfilesRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
       return profileInstructionsService.getProfileInstructions(db, input.profileId, owner);
+    }),
+
+  /**
+   * Returns only a profile's instruction metadata (id, name, enabled, and
+   * timestamps) without the file contents, for list screens that do not render
+   * markdown.
+   */
+  instructionsMetadata: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
+    .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
+    .output(z.array(ProfileInstructionMetadataSchema))
+    .query(async ({ ctx, input }) => {
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
+      return profileInstructionsService.getProfileInstructionMetadata(db, input.profileId, owner);
+    }),
+
+  /**
+   * Returns one instruction including its content, scoped to its profile, for
+   * edit and detail sheets.
+   */
+  instruction: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
+    .input(
+      ProfileIdSchema.extend({
+        organizationId: z.uuid().optional(),
+        instructionId: z.uuid(),
+      })
+    )
+    .output(ProfileInstructionResponseSchema)
+    .query(async ({ ctx, input }) => {
+      const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
+      return profileInstructionsService.getProfileInstruction(
+        db,
+        input.profileId,
+        input.instructionId,
+        owner
+      );
     }),
 
   /**

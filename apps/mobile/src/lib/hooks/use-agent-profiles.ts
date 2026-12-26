@@ -7,6 +7,7 @@ import { useTRPC } from '@/lib/trpc';
 
 export type {
   AgentProfileDetail,
+  AgentProfileInstructionMetadataRow,
   AgentProfileInstructionRow,
   AgentProfileListItem,
 } from '@/lib/hooks/agent-profile-types';
@@ -239,6 +240,34 @@ export function useAgentProfileInstructions(profileId: string, organizationId?: 
   const trpc = useTRPC();
   return useQuery({
     ...trpc.agentProfiles.instructions.queryOptions({ profileId, organizationId }),
+    ...PROFILE_READ_OPTIONS,
+  });
+}
+
+/** Instruction list metadata without file contents. See `vars`. */
+export function useAgentProfileInstructionsMetadata(profileId: string, organizationId?: string) {
+  const trpc = useTRPC();
+  return useQuery({
+    ...trpc.agentProfiles.instructionsMetadata.queryOptions({ profileId, organizationId }),
+    ...PROFILE_READ_OPTIONS,
+  });
+}
+
+/**
+ * One instruction with its content for edit and detail sheets. The query stays
+ * idle until a target instruction is opened.
+ */
+export function useAgentProfileInstruction(
+  profileId: string,
+  instructionId: string | null,
+  organizationId?: string
+) {
+  const trpc = useTRPC();
+  return useQuery({
+    ...trpc.agentProfiles.instruction.queryOptions(
+      { profileId, instructionId: instructionId ?? '', organizationId },
+      { enabled: instructionId !== null }
+    ),
     ...PROFILE_READ_OPTIONS,
   });
 }

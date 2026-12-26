@@ -6,6 +6,7 @@ import type {
   mcpServerConfigFragmentSchema,
   profileAgentResponseSchema,
   profileCommandResponseSchema,
+  profileInstructionMetadataSchema,
   profileInstructionResponseSchema,
   profileKiloCommandResponseSchema,
   profileMcpServerResponseSchema,
@@ -69,8 +70,15 @@ export type ProfileAgentResponse = z.infer<typeof profileAgentResponseSchema>;
 export type ProfileKiloCommandResponse = z.infer<typeof profileKiloCommandResponseSchema>;
 
 /**
- * Instruction response (as returned from the API). The name is the rules
+ * Instruction metadata response without file content. The name is the rules
  * filename slug; the file is materialized as `.kilocode/rules/<name>.md`.
+ */
+export type ProfileInstructionMetadata = z.infer<typeof profileInstructionMetadataSchema>;
+
+/**
+ * Instruction response (as returned from the API), including file content. The
+ * name is the rules filename slug; the file is materialized as
+ * `.kilocode/rules/<name>.md`.
  */
 export type ProfileInstructionResponse = z.infer<typeof profileInstructionResponseSchema>;
 

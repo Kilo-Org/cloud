@@ -21,6 +21,9 @@ describe('agentProfilesMobileRouter', () => {
     'mcpServers',
     'skills',
     'kiloCommands',
+    'instructions',
+    'instructionsMetadata',
+    'instruction',
     // profile mutations the mobile profiles screens call
     'create',
     'update',

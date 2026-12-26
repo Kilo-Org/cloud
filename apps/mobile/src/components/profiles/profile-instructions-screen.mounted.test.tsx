@@ -8,32 +8,62 @@ import { i18n } from '@/i18n';
 import { ProfileInstructionsScreen } from '@/components/profiles/profile-instructions-screen';
 import { isolateLtrBidiText } from '@/lib/bidi';
 import { resetFormDraftsForTests } from '@/lib/form-draft';
+import type * as InstructionMutationHookModule from '@/lib/hooks/use-agent-profile-instruction-mutations';
 import { MAX_PROFILE_INSTRUCTIONS } from '@/lib/agent-profile-forms';
 import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
-import { renderWithProviders, waitFor } from '@/test/render-with-providers';
+import { createTestQueryClient, renderWithProviders, waitFor } from '@/test/render-with-providers';
 
 /** The default destination the Profile tab's routes pass: their own Profiles list. */
 const PROFILES_LIST_HREF = '/(app)/(tabs)/(3_profile)/profiles' as Href;
 
-const h = vi.hoisted(() => ({
-  confirm: vi.fn(),
-  error: vi.fn(),
-  connectivity: 'online' as string,
-  query: {
-    data: undefined as unknown,
-    error: undefined as unknown,
-    isError: false,
-    isPending: true,
-    isRefetching: false,
-    refetch: vi.fn(),
-  },
-  mutations: {
-    createInstruction: { mutateAsync: vi.fn(), isPending: false },
-    updateInstruction: { mutateAsync: vi.fn(), isPending: false },
-    deleteInstruction: { mutateAsync: vi.fn(), isPending: false },
-    setInstructionEnabled: { mutate: vi.fn(), isPending: false },
-  },
-}));
+type TestInstructionMetadata = {
+  id: string;
+  name: string;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+};
+
+type TestInstructionDetail = TestInstructionMetadata & { content: string };
+
+const h = vi.hoisted(() => {
+  const detailData: Record<string, TestInstructionDetail> = {};
+  const detailCalls: {
+    profileId: string;
+    instructionId: string | null;
+    organizationId?: string;
+  }[] = [];
+  return {
+    confirm: vi.fn(),
+    error: vi.fn(),
+    connectivity: 'online' as string,
+    query: {
+      data: undefined as unknown,
+      error: undefined as unknown,
+      isError: false,
+      isPending: true,
+      isRefetching: false,
+      refetch: vi.fn(),
+    },
+    detailData,
+    detailCalls,
+    detailQuery: {
+      error: undefined as unknown,
+      isError: false,
+      isRefetching: false,
+      refetch: vi.fn(),
+    },
+    mutations: {
+      createInstruction: { mutateAsync: vi.fn(), isPending: false },
+      updateInstruction: { mutateAsync: vi.fn(), isPending: false },
+      deleteInstruction: { mutateAsync: vi.fn(), isPending: false },
+      setInstructionEnabled: { mutate: vi.fn(), isPending: false },
+    },
+    mutationFns: {
+      setInstructionEnabled: vi.fn(),
+    },
+  };
+});
 
 /** The manage permission the mocked profile hook reports; read-only drops every control. */
 const permission = vi.hoisted(() => ({
@@ -44,12 +74,71 @@ vi.mock('@/lib/hooks/use-can-manage-profiles', () => ({
   useOrganizationProfilePermission: () => permission.value,
 }));
 vi.mock('@/lib/hooks/use-agent-profiles', () => ({
-  useAgentProfileInstructions: () => h.query,
+  useAgentProfileInstructionsMetadata: () => h.query,
+  useAgentProfileInstructions: () => {
+    throw new Error('the instructions list must not select full file content');
+  },
+  useAgentProfileInstruction: (
+    profileId: string,
+    instructionId: string | null,
+    organizationId?: string
+  ) => {
+    h.detailCalls.push({ profileId, instructionId, organizationId });
+    const active = instructionId !== null;
+    const isError = active && h.detailQuery.isError;
+    return {
+      data: active ? h.detailData[instructionId] : undefined,
+      isPending: active && h.detailData[instructionId] === undefined && !isError,
+      isError,
+      error: active ? h.detailQuery.error : undefined,
+      isRefetching: active && h.detailQuery.isRefetching,
+      refetch: h.detailQuery.refetch,
+    };
+  },
   useAgentProfileOverview: () => ({ data: { name: 'Team profile' }, isPending: false }),
 }));
 vi.mock('@/lib/hooks/use-agent-profile-instruction-mutations', () => ({
   useAgentProfileInstructionMutations: () => h.mutations,
 }));
+vi.mock('@/lib/trpc', () => {
+  const queryProcedure = (path: string) => ({
+    pathFilter: () => ({ queryKey: ['agentProfiles', path] }),
+    queryFilter: () => ({ queryKey: ['agentProfiles', path] }),
+    queryKey: (input: unknown) => ['agentProfiles', path, input],
+  });
+  const mutationProcedure = (path: string, fn: (input: unknown) => unknown) => ({
+    mutationOptions: (options: Record<string, unknown>) => ({
+      ...options,
+      mutationFn: (input: unknown) => fn(input),
+      mutationKey: ['agentProfiles', path],
+    }),
+  });
+  return {
+    useTRPC: () => ({
+      agentProfiles: {
+        list: queryProcedure('list'),
+        listCombined: queryProcedure('listCombined'),
+        overview: queryProcedure('overview'),
+        get: queryProcedure('get'),
+        instructionsMetadata: queryProcedure('instructionsMetadata'),
+        instructions: queryProcedure('instructions'),
+        instruction: queryProcedure('instruction'),
+        createInstruction: mutationProcedure('createInstruction', () =>
+          Promise.resolve({ id: 'new' })
+        ),
+        updateInstruction: mutationProcedure('updateInstruction', () =>
+          Promise.resolve({ success: true })
+        ),
+        deleteInstruction: mutationProcedure('deleteInstruction', () =>
+          Promise.resolve({ success: true })
+        ),
+        setInstructionEnabled: mutationProcedure('setInstructionEnabled', input =>
+          h.mutationFns.setInstructionEnabled(input)
+        ),
+      },
+    }),
+  };
+});
 vi.mock('sonner-native', () => ({ toast: { error: h.error } }));
 vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
   useCommittedConnectivityStatus: () => h.connectivity,
@@ -105,6 +194,8 @@ vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'TabScrollView'
 vi.mock('@/components/profiles/profile-section-header', () => ({
   ProfileSectionHeader: 'ProfileSectionHeader',
 }));
+vi.mock('@/components/agents/session-page-sheet', () => ({ SessionPageSheet: 'SessionPageSheet' }));
+vi.mock('@/components/sheet-header', () => ({ SheetHeader: 'SheetHeader' }));
 vi.mock('@/components/profiles/instruction-view-sheet', () => ({
   InstructionViewSheet: 'InstructionViewSheet',
 }));
@@ -151,14 +242,25 @@ const INSTRUCTION_NAME = 'zalgo-2026';
 const LONG_INSTRUCTION_NAME =
   'release-checklist-for-the-hindi-and-urdu-partner-team-handoff-before-every-quarter-close-safety-revi';
 
-type TestInstruction = { id: string; name: string; content: string; enabled: boolean };
-
-function testInstruction(overrides: Partial<TestInstruction> = {}): TestInstruction {
+function testInstruction(
+  overrides: Partial<TestInstructionMetadata> = {}
+): TestInstructionMetadata {
   return {
     id: 'inst-1',
     name: INSTRUCTION_NAME,
-    content: '# Rules',
     enabled: true,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-02T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function testInstructionDetail(
+  overrides: Partial<TestInstructionDetail> = {}
+): TestInstructionDetail {
+  return {
+    ...testInstruction(),
+    content: '# Rules',
     ...overrides,
   };
 }
@@ -307,6 +409,14 @@ beforeEach(() => {
   vi.clearAllMocks();
   permission.value = 'allowed';
   h.connectivity = 'online';
+  h.detailCalls = [];
+  h.detailData = { 'inst-1': testInstructionDetail() };
+  h.detailQuery.error = undefined;
+  h.detailQuery.isError = false;
+  h.detailQuery.isRefetching = false;
+  h.detailQuery.refetch.mockReset();
+  h.mutationFns.setInstructionEnabled.mockReset();
+  h.mutationFns.setInstructionEnabled.mockResolvedValue({ success: true });
   h.query.data = [testInstruction()];
   h.query.error = undefined;
   h.query.isError = false;
@@ -592,12 +702,22 @@ describe('ProfileInstructionsScreen read-only row', () => {
     const { renderer, unmount } = await mountScreen();
 
     expect(sheetInstruction(renderer.root)).toBeNull();
+    expect(h.detailCalls.at(-1)).toEqual({
+      profileId: 'profile-1',
+      instructionId: null,
+      organizationId: undefined,
+    });
 
     pressRowControl(
       renderer.root,
       [INSTRUCTION_NAME, `.kilocode/rules/${INSTRUCTION_NAME}.md`].join(', ')
     );
 
+    expect(h.detailCalls.at(-1)).toEqual({
+      profileId: 'profile-1',
+      instructionId: 'inst-1',
+      organizationId: undefined,
+    });
     expect(sheetInstruction(renderer.root)).toMatchObject({
       name: INSTRUCTION_NAME,
       content: '# Rules',
@@ -610,6 +730,9 @@ describe('ProfileInstructionsScreen read-only row', () => {
   // reaches the sheet unchanged and the sheet is what makes it readable.
   it('hands a 100-character file name to the sheet unchanged', async () => {
     h.query.data = [testInstruction({ name: LONG_INSTRUCTION_NAME })];
+    h.detailData = {
+      'inst-1': testInstructionDetail({ name: LONG_INSTRUCTION_NAME }),
+    };
     const { renderer, unmount } = await mountScreen();
 
     expect(LONG_INSTRUCTION_NAME).toHaveLength(100);
@@ -698,6 +821,70 @@ describe('ProfileInstructionsScreen load errors', () => {
       queryError?.onRetry?.();
     });
     expect(h.query.refetch).toHaveBeenCalledTimes(1);
+
+    unmount();
+  });
+});
+
+describe('ProfileInstructionsScreen instruction detail load', () => {
+  beforeEach(() => {
+    h.detailData = {};
+    h.detailQuery.error = { data: { code: 'INTERNAL_SERVER_ERROR' } };
+    h.detailQuery.isError = true;
+  });
+
+  it('shows a dismissible error with Retry when the edit detail fails to load', async () => {
+    const { renderer, unmount } = await mountScreen();
+    pressRowControl(
+      renderer.root,
+      [
+        i18n.t('profiles.instructionEdit', { name: INSTRUCTION_NAME }),
+        `.kilocode/rules/${INSTRUCTION_NAME}.md`,
+      ].join(', ')
+    );
+
+    expect(findAll(renderer.root, 'InstructionFormSheet')).toHaveLength(0);
+    expect(findAll(renderer.root, 'SessionPageSheet')).toHaveLength(1);
+    const queryError = findAll(renderer.root, 'QueryError')[0]?.props as
+      | RenderedQueryError
+      | undefined;
+    expect(queryError?.variant).toBe('server');
+    expect(typeof queryError?.onRetry).toBe('function');
+    act(() => {
+      queryError?.onRetry?.();
+    });
+    expect(h.detailQuery.refetch).toHaveBeenCalledTimes(1);
+
+    const header = findAll(renderer.root, 'SheetHeader')[0]?.props as
+      | { onDone?: () => void }
+      | undefined;
+    act(() => {
+      header?.onDone?.();
+    });
+    expect(findAll(renderer.root, 'SessionPageSheet')).toHaveLength(0);
+    expect(findAll(renderer.root, 'InstructionFormSheet')).toHaveLength(0);
+
+    unmount();
+  });
+
+  it('shows a dismissible error when the preview detail fails to load', async () => {
+    permission.value = 'read-only';
+    const { renderer, unmount } = await mountScreen();
+    pressRowControl(
+      renderer.root,
+      [INSTRUCTION_NAME, `.kilocode/rules/${INSTRUCTION_NAME}.md`].join(', ')
+    );
+
+    expect(findAll(renderer.root, 'SessionPageSheet')).toHaveLength(1);
+    expect(findAll(renderer.root, 'QueryError')).toHaveLength(1);
+    const header = findAll(renderer.root, 'SheetHeader')[0]?.props as
+      | { onDone?: () => void }
+      | undefined;
+    act(() => {
+      header?.onDone?.();
+    });
+    expect(findAll(renderer.root, 'SessionPageSheet')).toHaveLength(0);
+    expect(sheetInstruction(renderer.root)).toBeNull();
 
     unmount();
   });
@@ -799,5 +986,221 @@ describe('ProfileInstructionsScreen manage permission', () => {
     expect(findAll(renderer.root, 'InstructionFormSheet')).toHaveLength(0);
 
     unmount();
+  });
+});
+
+describe('ProfileInstructionsScreen edit content loading', () => {
+  it('loads full content only for the instruction opened in the edit sheet', async () => {
+    const second = testInstruction({ id: 'inst-2', name: 'other-rules' });
+    h.query.data = [testInstruction(), second];
+    h.detailData = {
+      'inst-1': testInstructionDetail(),
+      'inst-2': testInstructionDetail({
+        id: 'inst-2',
+        name: 'other-rules',
+        content: '# Other rules',
+      }),
+    };
+
+    const { renderer, unmount } = await mountScreen();
+
+    expect(h.detailCalls.every(call => call.instructionId === null)).toBe(true);
+
+    pressRowControl(
+      renderer.root,
+      [
+        i18n.t('profiles.instructionEdit', { name: INSTRUCTION_NAME }),
+        `.kilocode/rules/${INSTRUCTION_NAME}.md`,
+      ].join(', ')
+    );
+
+    expect(h.detailCalls.at(-1)?.instructionId).toBe('inst-1');
+    expect(findAll(renderer.root, 'InstructionFormSheet')[0]?.props.instruction).toMatchObject({
+      name: INSTRUCTION_NAME,
+      content: '# Rules',
+    });
+    expect(h.detailCalls.some(call => call.instructionId === 'inst-2')).toBe(false);
+
+    unmount();
+  });
+});
+
+describe('ProfileInstructionsScreen toggle cache updates', () => {
+  type MutationHookModule = typeof InstructionMutationHookModule;
+
+  async function mountMutationHook(queryClient: ReturnType<typeof createTestQueryClient>) {
+    const actual = await vi.importActual<MutationHookModule>(
+      '@/lib/hooks/use-agent-profile-instruction-mutations'
+    );
+    const captured: {
+      mutations: ReturnType<MutationHookModule['useAgentProfileInstructionMutations']> | null;
+    } = { mutations: null };
+    function Harness() {
+      captured.mutations = actual.useAgentProfileInstructionMutations();
+      return null;
+    }
+    const mounted = await renderWithProviders(createElement(Harness), { queryClient });
+    if (captured.mutations === null) {
+      throw new Error('the instruction mutation hook did not mount');
+    }
+    return { mounted, mutations: captured.mutations };
+  }
+
+  function seedInstructionCaches(queryClient: ReturnType<typeof createTestQueryClient>) {
+    const keys = {
+      metadata: ['agentProfiles', 'instructionsMetadata', { profileId: 'profile-1' }],
+      section: ['agentProfiles', 'instructions', { profileId: 'profile-1' }],
+      instruction: [
+        'agentProfiles',
+        'instruction',
+        { profileId: 'profile-1', instructionId: 'inst-1' },
+      ],
+    } as const;
+    queryClient.setQueryData(keys.metadata, [
+      { ...testInstruction(), id: 'inst-1', enabled: true },
+      { ...testInstruction(), id: 'inst-2', name: 'other-rules', enabled: true },
+    ]);
+    queryClient.setQueryData(keys.section, [
+      { ...testInstructionDetail(), id: 'inst-1', enabled: true },
+      {
+        ...testInstructionDetail({ id: 'inst-2', name: 'other-rules', content: '# Other' }),
+        enabled: true,
+      },
+    ]);
+    queryClient.setQueryData(keys.instruction, {
+      ...testInstructionDetail(),
+      id: 'inst-1',
+      enabled: true,
+    });
+    return keys;
+  }
+
+  it('updates cached metadata, full list, and single instruction directly without invalidation', async () => {
+    const queryClient = createTestQueryClient();
+    const keys = seedInstructionCaches(queryClient);
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    const { mounted, mutations } = await mountMutationHook(queryClient);
+
+    await act(async () => {
+      await mutations.setInstructionEnabled.mutateAsync({
+        profileId: 'profile-1',
+        instructionId: 'inst-1',
+        enabled: false,
+      });
+    });
+
+    expect(invalidateSpy).not.toHaveBeenCalled();
+    expect(queryClient.getQueryData(keys.metadata)).toEqual([
+      expect.objectContaining({ id: 'inst-1', enabled: false }),
+      expect.objectContaining({ id: 'inst-2', enabled: true }),
+    ]);
+    expect(queryClient.getQueryData(keys.section)).toEqual([
+      expect.objectContaining({ id: 'inst-1', enabled: false, content: '# Rules' }),
+      expect.objectContaining({ id: 'inst-2', enabled: true, content: '# Other' }),
+    ]);
+    expect(queryClient.getQueryData(keys.instruction)).toMatchObject({
+      id: 'inst-1',
+      enabled: false,
+      content: '# Rules',
+    });
+    expect(h.error).not.toHaveBeenCalled();
+    mounted.unmount();
+  });
+
+  it('rolls back all optimistic cache writes and toasts once when the toggle fails', async () => {
+    const queryClient = createTestQueryClient();
+    const keys = seedInstructionCaches(queryClient);
+    h.mutationFns.setInstructionEnabled.mockRejectedValueOnce(new Error('toggle failed'));
+    const { mounted, mutations } = await mountMutationHook(queryClient);
+
+    await act(async () => {
+      await expect(
+        mutations.setInstructionEnabled.mutateAsync({
+          profileId: 'profile-1',
+          instructionId: 'inst-1',
+          enabled: false,
+        })
+      ).rejects.toThrow('toggle failed');
+    });
+
+    expect(queryClient.getQueryData(keys.metadata)).toEqual([
+      expect.objectContaining({ id: 'inst-1', enabled: true }),
+      expect.objectContaining({ id: 'inst-2', enabled: true }),
+    ]);
+    expect(queryClient.getQueryData(keys.section)).toEqual([
+      expect.objectContaining({ id: 'inst-1', enabled: true }),
+      expect.objectContaining({ id: 'inst-2', enabled: true }),
+    ]);
+    expect(queryClient.getQueryData(keys.instruction)).toMatchObject({
+      id: 'inst-1',
+      enabled: true,
+      content: '# Rules',
+    });
+    expect(h.error).toHaveBeenCalledTimes(1);
+    mounted.unmount();
+  });
+
+  it('invalidates metadata, single-instruction, summary, and lists when an instruction is deleted', async () => {
+    const queryClient = createTestQueryClient();
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    const { mounted, mutations } = await mountMutationHook(queryClient);
+
+    await act(async () => {
+      await mutations.deleteInstruction.mutateAsync({
+        profileId: 'profile-1',
+        instructionId: 'inst-1',
+      });
+    });
+
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ['agentProfiles', 'instructions'],
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ['agentProfiles', 'instructionsMetadata'],
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ['agentProfiles', 'instruction'],
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ['agentProfiles', 'overview', { profileId: 'profile-1' }],
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ['agentProfiles', 'get', { profileId: 'profile-1' }],
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ['agentProfiles', 'list', { organizationId: undefined }],
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ['agentProfiles', 'listCombined'],
+    });
+    mounted.unmount();
+  });
+
+  it('invalidates metadata and single-instruction caches when an instruction is updated', async () => {
+    const queryClient = createTestQueryClient();
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    const { mounted, mutations } = await mountMutationHook(queryClient);
+
+    await act(async () => {
+      await mutations.updateInstruction.mutateAsync({
+        profileId: 'profile-1',
+        instructionId: 'inst-1',
+        content: '# Updated',
+      });
+    });
+
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ['agentProfiles', 'instructions'],
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ['agentProfiles', 'instructionsMetadata'],
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ['agentProfiles', 'instruction'],
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ['agentProfiles', 'get', { profileId: 'profile-1' }],
+    });
+    mounted.unmount();
   });
 });

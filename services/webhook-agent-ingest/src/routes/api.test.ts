@@ -172,10 +172,15 @@ const NAMESPACE = 'user/user-1';
 const TRIGGER_ID = 'trigger-1';
 
 type StoredConfig = {
-  targetType: 'cloud_agent' | 'kiloclaw_chat';
+  targetType: 'cloud_agent' | 'kiloclaw_chat' | 'cloud_agent_chat';
   activationMode: string;
   sandboxAllocation?: SandboxAllocation;
   isActive?: boolean;
+  executionUserId?: string | null;
+  cronExpression?: string | null;
+  cronTimezone?: string | null;
+  webhookAuthHeader?: string;
+  webhookAuthSecretHash?: string;
 };
 
 type ScheduledInvocation = { success: true; requestId: string } | { success: false; error: string };
@@ -631,6 +636,121 @@ describe('trigger environment selection routes', () => {
     const response = await requestTrigger(env, 'PUT', { environmentId });
 
     expect(response.status).toBe(400);
+    expect(updateConfig).not.toHaveBeenCalled();
+  });
+});
+
+describe('trigger configuration validation parity', () => {
+  const cloudAgentInput = {
+    githubRepo: 'owner/repo',
+    mode: 'code',
+    model: 'openai/gpt-4.1',
+    promptTemplate: 'Process {{body}}',
+  };
+  const kiloclawId = '00000000-0000-4000-8000-000000000001';
+  const webhookAuth = { header: 'x-secret', secret: 'shared-secret-0123' };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('validates create target settings with canonical messages', async () => {
+    const sandbox = createRouteHarness(null);
+    const sandboxResponse = await requestTrigger(sandbox.env, 'POST', {
+      targetType: 'kiloclaw_chat',
+      kiloclawInstanceId: kiloclawId,
+      promptTemplate: 'Process {{body}}',
+      sandboxAllocation: 'isolated-standard',
+    });
+    expect(sandboxResponse.status).toBe(400);
+    expect(await sandboxResponse.json()).toMatchObject({
+      success: false,
+      error: 'Sandbox allocation is only supported for cloud agent triggers',
+    });
+    expect(sandbox.configure).not.toHaveBeenCalled();
+
+    const environment = createRouteHarness(null);
+    const environmentResponse = await requestTrigger(environment.env, 'POST', {
+      targetType: 'kiloclaw_chat',
+      kiloclawInstanceId: kiloclawId,
+      promptTemplate: 'Process {{body}}',
+      environmentId: '00000000-0000-4000-8000-000000000002',
+    });
+    expect(environmentResponse.status).toBe(400);
+    expect(await environmentResponse.json()).toMatchObject({
+      success: false,
+      error: 'Environment selection is only supported for Cloud Agent triggers',
+    });
+    expect(environment.configure).not.toHaveBeenCalled();
+
+    const execution = createRouteHarness(null);
+    const executionResponse = await requestTrigger(execution.env, 'POST', {
+      ...cloudAgentInput,
+      executionUserId: 'creator',
+      webhookAuth,
+    });
+    expect(executionResponse.status).toBe(400);
+    expect(await executionResponse.json()).toMatchObject({
+      success: false,
+      error: 'Execution user is only supported for organization Cloud Agent triggers',
+    });
+    expect(execution.configure).not.toHaveBeenCalled();
+  });
+
+  it('validates update target settings with canonical messages', async () => {
+    const sandbox = createRouteHarness(existingConfig('kiloclaw_chat'));
+    const sandboxResponse = await requestTrigger(sandbox.env, 'PUT', {
+      sandboxAllocation: 'isolated-standard',
+    });
+    expect(sandboxResponse.status).toBe(400);
+    expect(await sandboxResponse.json()).toMatchObject({
+      success: false,
+      error: 'Sandbox allocation is only supported for cloud agent triggers',
+    });
+    expect(sandbox.updateConfig).not.toHaveBeenCalled();
+
+    const environment = createRouteHarness(existingConfig('kiloclaw_chat'));
+    const environmentResponse = await requestTrigger(environment.env, 'PUT', {
+      environmentId: '00000000-0000-4000-8000-000000000002',
+    });
+    expect(environmentResponse.status).toBe(400);
+    expect(await environmentResponse.json()).toMatchObject({
+      success: false,
+      error: 'Environment selection is only supported for Cloud Agent triggers',
+    });
+    expect(environment.updateConfig).not.toHaveBeenCalled();
+
+    const creator = createRouteHarness({
+      ...existingConfig('cloud_agent'),
+      executionUserId: 'creator',
+      webhookAuthHeader: 'x-secret',
+      webhookAuthSecretHash: 'hash',
+    });
+    const creatorResponse = await requestTrigger(creator.env, 'PUT', {
+      webhookAuth: { header: null, secret: null },
+    });
+    expect(creatorResponse.status).toBe(400);
+    expect(await creatorResponse.json()).toMatchObject({
+      success: false,
+      error: 'Webhook auth is required for creator execution',
+    });
+    expect(creator.updateConfig).not.toHaveBeenCalled();
+  });
+
+  it('validates cron-only updates against the stored timezone', async () => {
+    const { env, updateConfig } = createRouteHarness({
+      ...existingConfig('cloud_agent', 'scheduled'),
+      cronExpression: '*/5 * * * *',
+      cronTimezone: 'Not/AZone',
+    });
+
+    const response = await requestTrigger(env, 'PUT', { cronExpression: '* * * * *' });
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      success: false,
+      error: 'Schedule interval must be at least 1 minute',
+    });
     expect(updateConfig).not.toHaveBeenCalled();
   });
 });

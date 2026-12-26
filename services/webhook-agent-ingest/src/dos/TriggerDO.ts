@@ -7,12 +7,10 @@ import {
   type WebhookBodyIssue,
 } from '@kilocode/worker-utils/webhook-body-validation';
 import {
-  existingChatWorkspaceSettingsError,
   hasExistingChatWorkspaceSettings,
   skipIfRunningUnsupported,
   supportsSkipIfRunning,
   triggerChatIdSchema,
-  triggerChatRequiresCreator,
   webhookTriggerTargetSchema,
   type WebhookTriggerTarget,
 } from '@kilocode/worker-utils/webhook-trigger-target';
@@ -54,6 +52,12 @@ import {
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { computeNextCronTime } from '../util/cron';
+import {
+  validateTriggerCreateCron,
+  validateTriggerCreateExecution,
+  validateTriggerTargetSettings,
+  validateTriggerUpdateCrossFields,
+} from '../util/trigger-config';
 
 export type { ProcessStatus, RequestUpdates } from '../db/types';
 
@@ -304,54 +308,59 @@ export class TriggerDO extends DurableObject<Env> {
     }
 
     const targetType = configOverrides.targetType ?? 'cloud_agent';
-    this.assertSkipIfRunningTarget(targetType, configOverrides.skipIfRunning);
+    const activationMode = configOverrides.activationMode ?? 'webhook';
     const cloudAgentSessionId =
       targetType === 'cloud_agent_chat'
         ? triggerChatIdSchema.parse(configOverrides.cloudAgentSessionId)
         : undefined;
-    if (targetType === 'cloud_agent_chat' && hasExistingChatWorkspaceSettings(configOverrides)) {
-      throw new Error(existingChatWorkspaceSettingsError);
-    }
     const sandboxAllocation = sandboxAllocationSchema
       .optional()
       .parse(configOverrides.sandboxAllocation);
-    if (sandboxAllocation !== undefined && targetType === 'kiloclaw_chat') {
-      throw new Error('Sandbox allocation is only supported for cloud agent triggers');
-    }
-
     const environmentId = z
       .string()
       .uuid()
       .nullable()
       .optional()
       .parse(configOverrides.environmentId);
-    if (environmentId != null && targetType === 'kiloclaw_chat') {
-      throw new Error('Environment selection is only supported for Cloud Agent triggers');
-    }
-
     const bodySchema = webhookBodySchema.nullish().parse(configOverrides.bodySchema);
-    if (
-      bodySchema != null &&
-      (targetType === 'kiloclaw_chat' || configOverrides.activationMode === 'scheduled')
-    ) {
-      throw new Error('Body validation is only available for Cloud Agent webhooks');
-    }
-
     const webhookAuth = await this.resolveWebhookAuthOnCreate(configOverrides.webhookAuth);
     const executionUserId =
       z.string().min(1).optional().parse(configOverrides.executionUserId) ?? null;
-    if (executionUserId !== null && (!orgId || targetType === 'kiloclaw_chat')) {
-      throw new Error('Execution user is only supported for organization Cloud Agent triggers');
+
+    const configIssues = [
+      ...validateTriggerTargetSettings({
+        targetType,
+        activationMode,
+        bodySchema,
+        sandboxAllocation,
+        environmentId,
+        skipIfRunning: configOverrides.skipIfRunning,
+        existingChatWorkspaceSettings:
+          targetType === 'cloud_agent_chat' && hasExistingChatWorkspaceSettings(configOverrides),
+      }),
+      ...validateTriggerCreateExecution({
+        targetType,
+        activationMode,
+        executionUserId,
+        hasWebhookAuth: webhookAuth !== null,
+        isOrganization: Boolean(orgId),
+      }),
+      ...validateTriggerCreateCron({
+        activationMode,
+        cronExpression: configOverrides.cronExpression,
+        cronTimezone: configOverrides.cronTimezone,
+        hasWebhookAuth: webhookAuth !== null,
+      }),
+    ];
+    if (configIssues.some(issue => issue.message === skipIfRunningUnsupported)) {
+      logger.warn(skipIfRunningUnsupported, {
+        event: 'webhook_trigger_skip_option_rejected',
+        target: targetType,
+      });
     }
-    if (targetType === 'cloud_agent_chat' && orgId && executionUserId === null) {
-      throw new Error(triggerChatRequiresCreator);
-    }
-    if (
-      executionUserId !== null &&
-      configOverrides.activationMode !== 'scheduled' &&
-      !webhookAuth
-    ) {
-      throw new Error('Webhook auth is required for creator execution');
+    const [firstConfigIssue] = configIssues;
+    if (firstConfigIssue) {
+      throw new Error(firstConfigIssue.message);
     }
     const existing = this.db.select().from(triggerConfigTable).limit(1).get();
     const workGrantId = TriggerConfig.shape.utsWorkGrantId.parse(configOverrides.utsWorkGrantId);
@@ -557,38 +566,28 @@ export class TriggerDO extends DurableObject<Env> {
     if (!existingConfig) {
       return { success: false };
     }
-    this.assertSkipIfRunningTarget(existingConfig.targetType, updates.skipIfRunning);
-    if (
-      existingConfig.targetType === 'cloud_agent_chat' &&
-      hasExistingChatWorkspaceSettings(updates)
-    ) {
-      throw new Error(existingChatWorkspaceSettingsError);
+    const updateIssues = validateTriggerUpdateCrossFields(updates, existingConfig);
+    if (updateIssues.some(issue => issue.message === skipIfRunningUnsupported)) {
+      logger.warn(skipIfRunningUnsupported, {
+        event: 'webhook_trigger_skip_option_rejected',
+        target: existingConfig.targetType,
+      });
+    }
+    const [firstUpdateIssue] = updateIssues;
+    if (firstUpdateIssue) {
+      throw new Error(firstUpdateIssue.message);
     }
 
     const bodySchemaUpdate = webhookBodySchema.nullish().parse(updates.bodySchema);
-    if (
-      bodySchemaUpdate != null &&
-      (existingConfig.targetType === 'kiloclaw_chat' || existingConfig.activationMode !== 'webhook')
-    ) {
-      throw new Error('Body validation is only available for Cloud Agent webhooks');
-    }
-
     const sandboxAllocationUpdate = sandboxAllocationSchema
       .nullish()
       .parse(updates.sandboxAllocation);
-    if (sandboxAllocationUpdate !== undefined && existingConfig.targetType === 'kiloclaw_chat') {
-      throw new Error('Sandbox allocation is only supported for cloud agent triggers');
-    }
-
     const environmentIdUpdate = z
       .string()
       .uuid()
       .nullable()
       .optional()
       .parse(updates.environmentId);
-    if (environmentIdUpdate != null && existingConfig.targetType === 'kiloclaw_chat') {
-      throw new Error('Environment selection is only supported for Cloud Agent triggers');
-    }
 
     const resolveNullable = <T>(
       update: T | null | undefined,
@@ -600,11 +599,6 @@ export class TriggerDO extends DurableObject<Env> {
     };
 
     const webhookAuth = await this.resolveWebhookAuthOnUpdate(existingConfig, updates.webhookAuth);
-    if (existingConfig.executionUserId) {
-      if (existingConfig.activationMode !== 'scheduled' && !webhookAuth) {
-        throw new Error('Webhook auth is required for creator execution');
-      }
-    }
 
     const updatedConfig: TriggerConfig = {
       ...existingConfig,
@@ -1564,16 +1558,6 @@ export class TriggerDO extends DurableObject<Env> {
     }
 
     return { success: true, requestId };
-  }
-
-  private assertSkipIfRunningTarget(target: WebhookTriggerTarget, skipIfRunning?: boolean): void {
-    if (skipIfRunning && !supportsSkipIfRunning(target)) {
-      logger.warn(skipIfRunningUnsupported, {
-        event: 'webhook_trigger_skip_option_rejected',
-        target,
-      });
-      throw new Error(skipIfRunningUnsupported);
-    }
   }
 
   private hasReachedInflightLimit(): boolean {

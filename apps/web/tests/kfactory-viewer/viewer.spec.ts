@@ -8,8 +8,10 @@ import {
   createViewerOwner,
   expectNoHorizontalOverflow,
   expectOrdinaryCloudPage,
+  gotoHydratedAppPage,
   openAccountMenu,
   readViewerStateSnapshot,
+  reloadHydratedAppPage,
   seedViewerScenario,
   setFactoryPermission,
   setupViewerStorage,
@@ -104,7 +106,7 @@ test('desktop viewer browses both task shapes, old versions, readiness and journ
   const page = await context.newPage();
   const kfactoryRequests = trackKFactoryApiWrites(context);
 
-  await page.goto('/kfactory', { waitUntil: 'domcontentloaded', timeout: 60_000 });
+  await gotoHydratedAppPage(page, '/kfactory');
   await expect(page.locator('header').first()).toContainText('KFactory');
   const tree = page.getByRole('navigation', { name: 'Task explorer' });
   await expect(tree.getByTitle(scenario.featureTaskV1.id)).toBeVisible();
@@ -134,16 +136,14 @@ test('desktop viewer browses both task shapes, old versions, readiness and journ
   await expect(page).toHaveURL(new RegExp(`revision=${scenario.quickTaskV1.currentRevisionId}`));
   await expect(page.getByLabel('Task prompt')).toContainText(viewerText.quickPromptV1);
   await expect(page.getByLabel('Task prompt')).not.toContainText(viewerText.quickPromptV2);
-  await page.reload({ waitUntil: 'domcontentloaded' });
+  await reloadHydratedAppPage(page);
   await expect(page.getByLabel('Task prompt')).toContainText(viewerText.quickPromptV1);
   const priorPromptSection = page.getByText('Selected prior prompt version').locator('..');
   await expect(priorPromptSection).toContainText(scenario.quickTaskV1.currentRevisionId);
   await priorPromptSection.scrollIntoViewIfNeeded();
   await page.screenshot({ path: join(screenshotDir, 'desktop-quick-old-prompt.png') });
 
-  await page.goto(`/kfactory?task=${scenario.featureTaskV1.id}`, {
-    waitUntil: 'domcontentloaded',
-  });
+  await gotoHydratedAppPage(page, `/kfactory?task=${scenario.featureTaskV1.id}`);
   await expect(page.getByRole('link', { name: 'Open file engineering-prd.md' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Open file validation.md' })).toHaveCount(0);
   await expect(page.getByRole('button').filter({ hasText: owner.email }).first()).toBeVisible();
@@ -188,7 +188,7 @@ test('desktop viewer browses both task shapes, old versions, readiness and journ
 
   await page.getByRole('tab', { name: 'Documents' }).click();
   await browsePriorDocument(page);
-  await page.reload({ waitUntil: 'domcontentloaded' });
+  await reloadHydratedAppPage(page);
   await expect(page.getByLabel('Document content')).toHaveText(viewerText.featureDocV1);
   await page.getByText('Version history', { exact: true }).click();
   await expect(page.getByRole('article', { name: 'Document detail' })).toContainText(
@@ -207,7 +207,7 @@ test('desktop viewer browses both task shapes, old versions, readiness and journ
     .click();
   await expect(page.getByLabel('Handoff summary')).toContainText(viewerText.handoffSummaryV1);
   await expect(page.getByLabel('Handoff notes')).toContainText(viewerText.handoffNotesV1);
-  await page.reload({ waitUntil: 'domcontentloaded' });
+  await reloadHydratedAppPage(page);
   await expect(page.getByLabel('Handoff summary')).toContainText(viewerText.handoffSummaryV1);
 
   await openSection(page, 'Messages');
@@ -221,9 +221,7 @@ test('desktop viewer browses both task shapes, old versions, readiness and journ
     .click();
   await expect(page.getByLabel('Message body')).toContainText(viewerText.openQuestionBody);
 
-  await page.goto(`/kfactory?task=${scenario.featureTaskV1.id}&tab=execution`, {
-    waitUntil: 'domcontentloaded',
-  });
+  await gotoHydratedAppPage(page, `/kfactory?task=${scenario.featureTaskV1.id}&tab=execution`);
   await openSection(page, 'Journal');
   const journalRegion = page.getByRole('region', { name: 'Journal' });
   await expect(journalRegion).not.toContainText('create_task');
@@ -251,7 +249,7 @@ test('desktop viewer browses both task shapes, old versions, readiness and journ
     scenario.quickConfigurationRevisionV1.prompt
   );
   await expect(page.getByLabel('Profile prompt')).not.toContainText(viewerText.quickConfigPromptV2);
-  await page.reload({ waitUntil: 'domcontentloaded' });
+  await reloadHydratedAppPage(page);
   await expect(page.getByLabel('Profile prompt')).toContainText(
     scenario.quickConfigurationRevisionV1.prompt
   );
@@ -266,9 +264,7 @@ test('desktop viewer browses both task shapes, old versions, readiness and journ
   const after = await readViewerStateSnapshot(api, scenario);
   expect(after).toEqual(before);
 
-  await page.goto(`/kfactory?task=${scenario.quickTaskV1.id}`, {
-    waitUntil: 'domcontentloaded',
-  });
+  await gotoHydratedAppPage(page, `/kfactory?task=${scenario.quickTaskV1.id}`);
   await openSection(page, 'Task details and prompt history');
   await expect(page.getByLabel('Task prompt')).toContainText(viewerText.quickPromptV2);
   const refreshed = await apiCall<{ currentRevisionId: string }>(
@@ -302,21 +298,22 @@ test('milestones isolate files and units and identify dependencies across milest
   const page = await context.newPage();
   const tree = page.getByRole('navigation', { name: 'Task explorer' });
   const requests = trackKFactoryApiWrites(context);
-  await page.goto(`/kfactory?task=${scenario.featureTaskV1.id}`);
+  await gotoHydratedAppPage(page, `/kfactory?task=${scenario.featureTaskV1.id}`);
   await tree.getByRole('link', { name: 'foundation' }).click();
   await expect(page.getByRole('link', { name: 'Open file validation.md' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Open file engineering-prd.md' })).toHaveCount(0);
   await page.getByRole('link', { name: 'Open folder docs' }).click();
   await page.getByRole('link', { name: 'Open file prd.md' }).click();
   await expect(page.getByLabel('Document content')).toHaveText('Foundation scope only');
-  await page.reload();
+  await reloadHydratedAppPage(page);
   await expect(page.getByLabel('Document content')).toHaveText('Foundation scope only');
   await tree.getByRole('link', { name: 'proof' }).click();
   await expect(page.getByLabel('Document content')).toHaveCount(0);
   await page.getByRole('link', { name: 'Open folder docs' }).click();
   await page.getByRole('link', { name: 'Open file prd.md' }).click();
   await expect(page.getByLabel('Document content')).toHaveText('Proof scope only');
-  await page.goto(
+  await gotoHydratedAppPage(
+    page,
     `/kfactory?task=${scenario.featureTaskV1.id}&milestone=proof&document=${scenario.foundationFile.id}`
   );
   await expect(
@@ -367,10 +364,7 @@ test('mobile viewer selects plans and old versions without horizontal overflow',
   const page = await context.newPage();
   const kfactoryRequests = trackKFactoryApiWrites(context);
 
-  await page.goto(`/kfactory?task=${scenario.featureTaskV1.id}`, {
-    waitUntil: 'domcontentloaded',
-    timeout: 60_000,
-  });
+  await gotoHydratedAppPage(page, `/kfactory?task=${scenario.featureTaskV1.id}`);
   await openSection(page, 'Task details and prompt history');
   await expect(page.getByLabel('Task prompt')).toContainText(viewerText.featurePromptV2);
   await expectNoHorizontalOverflow(page);
@@ -463,9 +457,9 @@ test('second owner cannot read another owner data through direct links', async (
     viewport: desktopViewport,
   });
   const page = await context.newPage();
-  await page.goto(
-    `/kfactory?task=${scenario.featureTaskV1.id}&document=${scenario.featureDocumentV1.id}&message=${scenario.openQuestion.id}`,
-    { waitUntil: 'domcontentloaded' }
+  await gotoHydratedAppPage(
+    page,
+    `/kfactory?task=${scenario.featureTaskV1.id}&document=${scenario.featureDocumentV1.id}&message=${scenario.openQuestion.id}`
   );
   await expect(page.getByText('The selected plan is not available.')).toBeVisible();
   await expect(

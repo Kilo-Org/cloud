@@ -28,10 +28,11 @@ import {
   type VoiceInputLifecycleInput,
   type VoiceInputStatus,
 } from './voice-input-state';
-import { resolveVoiceInputRecognitionMode } from './voice-input-recognition-mode';
+import { resolveVoiceInputRouting } from './voice-input-recognition-mode';
 import { readVoiceNetworkConsent, writeVoiceNetworkConsent } from './voice-network-consent';
 import { resolveOwnerVoiceInputView } from './voice-input-view-state';
 import { isGatewayTranscriptionEnabled } from './gateway/gateway-transcription-preference';
+import { resolveVoiceInputEngineName } from './voice-input-engine-mode';
 
 type VoiceInputControllerLike = {
   abort: (owner?: string) => Promise<boolean>;
@@ -251,16 +252,12 @@ export function createVoiceInputActions(config: VoiceInputActionsConfig): VoiceI
       return;
     }
 
-    const gatewayMode = isGatewayTranscriptionEnabled();
-    // A persisted tag is reconciled against the active mode's list before it
-    // starts: a tag saved in the other mode (gateway `zh-Hans` in device mode)
+    const engine = resolveVoiceInputEngineName(isGatewayTranscriptionEnabled());
+    // A persisted tag is reconciled against the active engine's list before it
+    // starts: a tag saved for the other engine (gateway `zh-Hans` in OS mode)
     // matches no option and would fail with `language-not-supported`.
     const storedTag = getLanguageTag?.() ?? null;
-    const languageTag = await resolveVoiceInputSessionLanguageTag(
-      storedTag,
-      gatewayMode ? 'gateway' : 'device',
-      i18n.language
-    );
+    const languageTag = await resolveVoiceInputSessionLanguageTag(storedTag, engine, i18n.language);
 
     const startWith = async (requiresOnDeviceRecognition: boolean): Promise<void> => {
       const startOptions: VoiceInputStartOptions = {
@@ -276,7 +273,7 @@ export function createVoiceInputActions(config: VoiceInputActionsConfig): VoiceI
       await controller.start(startOptions);
     };
 
-    if (gatewayMode) {
+    if (engine === 'gateway') {
       // Gateway mode: the switch itself is the consent to send the recording
       // to the Kilo gateway, so no OS network-recognition disclosure applies.
       // The chosen model is resolved by the engine (the stored choice, else
@@ -342,22 +339,24 @@ export function createVoiceInputActions(config: VoiceInputActionsConfig): VoiceI
     // The service-level check alone is not enough: on-device recognition also
     // needs the offline model for the resolved language. `requiresOnDeviceRecognition`
     // without it fails on every attempt (`language-not-supported`) — that is
-    // the German-locale bug — so the mode gate refines the service check with
-    // the per-language installation state.
-    const supportsOnDevice =
-      supportsOnDeviceByService && (await isVoiceInputLanguageInstalledOnDevice(languageTag));
-    const mode = resolveVoiceInputRecognitionMode(supportsOnDevice, consent);
+    // the German-locale bug — so the routing decision refines the service check
+    // with the per-language installation state.
+    const languageInstalledOnDevice = supportsOnDeviceByService
+      ? await isVoiceInputLanguageInstalledOnDevice(languageTag)
+      : false;
+    const routing = resolveVoiceInputRouting({
+      engine,
+      serviceSupportsOnDevice: supportsOnDeviceByService,
+      languageInstalledOnDevice,
+      consent,
+    });
 
-    if (mode === 'on-device') {
-      await startWith(true);
+    if (routing.recognitionMode !== 'blocked') {
+      await startWith(routing.requiresOnDeviceRecognition);
       return;
     }
-    if (mode === 'network') {
-      await startWith(false);
-      return;
-    }
-    // mode === 'blocked'
-    if (consent === 'declined' && supportsOnDeviceByService) {
+    // routing.recognitionMode === 'blocked'
+    if (consent === 'declined' && routing.onDeviceSupport === 'model-missing') {
       // The device can recognize on-device, but the offline model for the
       // resolved language is missing and network transcription was declined.
       // Both ways out stay reachable from the microphone: the download, and the

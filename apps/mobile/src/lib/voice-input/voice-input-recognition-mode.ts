@@ -1,62 +1,152 @@
+import { type VoiceInputEngineName } from './voice-input-engine-mode';
 import { type VoiceNetworkConsent } from './voice-network-consent';
 
-export type VoiceInputRecognitionMode = 'on-device' | 'network' | 'blocked';
-
 /**
- * Resolves the recognition mode for a start attempt (P1-I-68a). On-device is
- * preferred: when on-device recognition is possible the mode is `on-device`
- * regardless of consent. `supportsOnDevice` is the refined check — the
- * recognition service must be available AND the resolved language must have
- * an offline model installed (`isVoiceInputLanguageInstalledOnDevice`), since
- * `requiresOnDeviceRecognition` for a model-less language fails on every
- * start. Network recognition is allowed only after the per-user consent is
- * `granted`; otherwise the attempt is `blocked` until the user decides.
+ * How a start attempt runs once the engine is the OS recogniser and the
+ * resolved language has been checked. `on-device` needs both service support
+ * and the language's installed offline model; `network` needs granted consent;
+ * `blocked` waits for the consent disclosure.
  */
-export function resolveVoiceInputRecognitionMode(
-  supportsOnDevice: boolean,
-  consent: VoiceNetworkConsent
-): VoiceInputRecognitionMode {
-  if (supportsOnDevice) {
-    return 'on-device';
-  }
-  if (consent === 'granted') {
-    return 'network';
-  }
-  return 'blocked';
-}
+export type VoiceInputRecognitionMode = 'on-device' | 'network' | 'blocked';
 
 /**
  * The transcription state a privacy review may claim. `gateway` means every
  * dictation is sent through the Kilo gateway; `on-device` means dictation
  * stays local; `online` means dictation needs the per-user network consent
- * and sends the recording to the OS recognition provider.
+ * and sends the recording to the OS recognition provider; `loading` means the
+ * on-device language-model probe has not resolved yet.
  */
-export type VoiceTranscriptionReviewMode = 'gateway' | 'on-device' | 'online';
+export type VoiceInputPrivacyClaim = 'gateway' | 'on-device' | 'online' | 'loading';
+
+type VoiceInputRoutingInputBase = {
+  engine: VoiceInputEngineName;
+  serviceSupportsOnDevice: boolean;
+  consent: VoiceNetworkConsent;
+};
 
 /**
- * Resolve what the privacy review's voice-transcription row states, from the
- * same inputs a start attempt uses (use-voice-input-actions.ts): the gateway
- * switch owns the session while it is on, and an on-device claim needs the
- * refined check — the recognition service must be available AND the resolved
- * language must have its offline model installed. `serviceSupportsOnDevice`
- * is the service-level value alone; `languageInstalledOnDevice` is the
- * per-language refinement, which the mic treats as installed when its probe
- * fails so a possible start is never blocked.
+ * The engine and recognition routing for a session, with the privacy claim
+ * derived from the same decision so the privacy row, the start flow, and
+ * language reconciliation cannot drift apart.
  */
-export function resolveVoiceTranscriptionReviewMode({
-  gatewayTranscriptionEnabled,
+export type VoiceInputGatewayRoutingDecision = {
+  engine: 'gateway';
+  status: 'ready';
+  privacyClaim: 'gateway';
+  recognitionMode: 'network';
+  requiresOnDeviceRecognition: false;
+};
+
+export type VoiceInputOsReadyRoutingDecision = {
+  engine: 'os';
+  status: 'ready';
+  privacyClaim: 'on-device' | 'online';
+  recognitionMode: VoiceInputRecognitionMode;
+  requiresOnDeviceRecognition: boolean;
+  onDeviceSupport: 'available' | 'model-missing' | 'unsupported';
+};
+
+export type VoiceInputLoadingRoutingDecision = {
+  engine: 'os';
+  status: 'loading';
+  privacyClaim: 'loading';
+};
+
+export type VoiceInputReadyRoutingDecision =
+  | VoiceInputGatewayRoutingDecision
+  | VoiceInputOsReadyRoutingDecision;
+
+export type VoiceInputRoutingDecision =
+  | VoiceInputReadyRoutingDecision
+  | VoiceInputLoadingRoutingDecision;
+
+type VoiceInputRoutingInputs = VoiceInputRoutingInputBase & {
+  /**
+   * Whether the resolved language has its offline model installed. `null`
+   * means the per-language probe for a supported service has not resolved
+   * yet; callers that have awaited the probe pass a boolean.
+   */
+  languageInstalledOnDevice: boolean | null;
+};
+
+/**
+ * Resolve the single routing decision every voice-input surface consumes.
+ *
+ * Gateway mode owns the session while enabled: it claims the gateway and
+ * starts network recognition without consulting the OS on-device state or
+ * network consent. With the OS engine, on-device recognition is selected only
+ * when the recognition service supports it AND the resolved language's offline
+ * model is installed — `requiresOnDeviceRecognition` for a model-less language
+ * fails on every start — and it takes precedence over consent. A pending
+ * language probe reports `loading` instead of making a privacy claim, while
+ * gateway mode and services without on-device support resolve immediately.
+ * Without usable on-device recognition, network recognition requires granted
+ * consent and otherwise blocks until the user decides.
+ */
+export function resolveVoiceInputRouting(
+  inputs: VoiceInputRoutingInputs & { engine: 'gateway'; languageInstalledOnDevice: boolean | null }
+): VoiceInputGatewayRoutingDecision;
+export function resolveVoiceInputRouting(
+  inputs: VoiceInputRoutingInputs & { engine: 'os'; languageInstalledOnDevice: boolean }
+): VoiceInputOsReadyRoutingDecision;
+export function resolveVoiceInputRouting(
+  inputs: VoiceInputRoutingInputs & { engine: 'os' }
+): VoiceInputOsReadyRoutingDecision | VoiceInputLoadingRoutingDecision;
+export function resolveVoiceInputRouting(
+  inputs: VoiceInputRoutingInputs
+): VoiceInputRoutingDecision;
+export function resolveVoiceInputRouting({
+  engine,
   serviceSupportsOnDevice,
   languageInstalledOnDevice,
-}: {
-  gatewayTranscriptionEnabled: boolean;
-  serviceSupportsOnDevice: boolean;
-  languageInstalledOnDevice: boolean;
-}): VoiceTranscriptionReviewMode {
-  if (gatewayTranscriptionEnabled) {
-    return 'gateway';
+  consent,
+}: VoiceInputRoutingInputs): VoiceInputRoutingDecision {
+  if (engine === 'gateway') {
+    return {
+      engine: 'gateway',
+      status: 'ready',
+      privacyClaim: 'gateway',
+      recognitionMode: 'network',
+      requiresOnDeviceRecognition: false,
+    };
   }
-  if (serviceSupportsOnDevice && languageInstalledOnDevice) {
-    return 'on-device';
+
+  if (!serviceSupportsOnDevice) {
+    return {
+      engine: 'os',
+      status: 'ready',
+      privacyClaim: 'online',
+      recognitionMode: consent === 'granted' ? 'network' : 'blocked',
+      requiresOnDeviceRecognition: false,
+      onDeviceSupport: 'unsupported',
+    };
   }
-  return 'online';
+
+  if (languageInstalledOnDevice === null) {
+    return {
+      engine: 'os',
+      status: 'loading',
+      privacyClaim: 'loading',
+    };
+  }
+
+  if (languageInstalledOnDevice) {
+    return {
+      engine: 'os',
+      status: 'ready',
+      privacyClaim: 'on-device',
+      recognitionMode: 'on-device',
+      requiresOnDeviceRecognition: true,
+      onDeviceSupport: 'available',
+    };
+  }
+
+  return {
+    engine: 'os',
+    status: 'ready',
+    privacyClaim: 'online',
+    recognitionMode: consent === 'granted' ? 'network' : 'blocked',
+    requiresOnDeviceRecognition: false,
+    onDeviceSupport: 'model-missing',
+  };
 }

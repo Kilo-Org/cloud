@@ -90,7 +90,7 @@ vi.mock('@/lib/voice-input/native-voice-input', () => ({
 const voiceLanguageGateMock = vi.hoisted(() => ({
   resolveVoiceInputSessionLanguageTag:
     vi.fn<
-      (storedTag: string | null, mode: 'device' | 'gateway', appLanguage: string) => Promise<string>
+      (storedTag: string | null, engine: 'os' | 'gateway', appLanguage: string) => Promise<string>
     >(),
   isVoiceInputLanguageInstalledOnDevice: vi.fn<() => Promise<boolean>>(),
   useVoiceInputLanguage: vi.fn(() => null as string | null),
@@ -396,7 +396,7 @@ describe('Voice transcription section', () => {
     // The gate resolved the same session tag the mic would use.
     expect(voiceLanguageGateMock.resolveVoiceInputSessionLanguageTag).toHaveBeenCalledWith(
       null,
-      'device',
+      'os',
       'en'
     );
     expect(voiceLanguageGateMock.isVoiceInputLanguageInstalledOnDevice).toHaveBeenCalledWith(

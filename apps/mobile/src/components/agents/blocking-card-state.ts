@@ -8,6 +8,8 @@
 import { type RefObject } from 'react';
 import { type HostInstance } from 'react-native';
 
+import { type PermissionResponse } from '@kilocode/cloud-agent-sdk';
+
 import { i18n } from '@/i18n';
 import { formatNumber } from '@/lib/format';
 import { isPermissionNotPendingError } from '@/lib/glanceable/permission-not-pending';
@@ -20,9 +22,6 @@ type BlockingCardKind = 'question' | 'permission';
 type BlockingCardUiState = 'happy' | 'retryable' | 'non-retryable';
 
 export type BlockingCardRetryAction = 'answer' | 'reject' | 'respond';
-
-/** Tool-permission decision carried by the submission that failed. */
-export type PermissionResponse = 'once' | 'always' | 'reject';
 
 export type BlockingCardSubmissionError =
   | {

@@ -5,7 +5,8 @@
     { "name": "drizzle", "specifier": "./oxlint-plugin-drizzle.js" },
     { "name": "credentialed-fetch", "specifier": "./tools/oxlint/credentialed-fetch/index.ts" },
     { "name": "strict-utf8-json", "specifier": "./tools/oxlint/strict-utf8-json/index.ts" },
-    { "name": "canonical-org-uuid", "specifier": "./tools/oxlint/canonical-org-uuid/index.ts" }
+    { "name": "canonical-org-uuid", "specifier": "./tools/oxlint/canonical-org-uuid/index.ts" },
+    { "name": "fetch-response-body", "specifier": "./tools/oxlint/fetch-response-body/index.ts" }
   ],
   "options": {
     "typeAware": true
@@ -191,6 +192,25 @@
       ],
       "rules": {
         "strict-utf8-json/require-fatal-utf8-decoder": "error"
+      }
+    },
+    {
+      // fetchWithTimeout keeps its abort timer and upstream body stream armed until
+      // the response body is consumed, cancelled, or transferred. Worker-service
+      // handlers that return or throw on a status check before teardown leak both.
+      "files": ["services/**/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "fetch-response-body/require-response-body-teardown": "error"
       }
     },
     {

@@ -1,0 +1,5 @@
+{
+  "jsPlugins": [{ "name": "fetch-response-body", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": { "fetch-response-body/require-response-body-teardown": "error" }
+}

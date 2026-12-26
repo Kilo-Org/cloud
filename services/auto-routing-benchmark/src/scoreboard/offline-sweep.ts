@@ -15,6 +15,7 @@ import { parseKiloRunEvents } from '../kilo-events';
 import { createDeciderJudge } from '../decider-judge';
 import { gradeDeciderOutput } from '../grading';
 import { OPENROUTER_APP_TITLE, OPENROUTER_HTTP_REFERER } from '../openrouter';
+import { BenchmarkModelCatalogSchema, fetchBenchmarkModelCatalog } from '../platform-models';
 import { OfflineSweepSchema, type OfflineSweep } from './schema';
 import { createScreenCheckpoint } from './screen-runtime';
 import {
@@ -26,20 +27,6 @@ import {
   summarizeSweep,
 } from './sweep';
 
-const catalogSchema = z.object({
-  data: z.array(
-    z.object({
-      id: z.string().min(1),
-      opencode: z
-        .object({
-          variants: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
-          reasoning_options: z.array(z.unknown()).nullable().catch(null).optional(),
-          ai_sdk_provider: z.string().nullable().catch(null).optional(),
-        })
-        .optional(),
-    })
-  ),
-});
 const containerResponseSchema = z.object({
   exitCode: z.number().int(),
   durationMs: z.number().nonnegative(),
@@ -130,15 +117,13 @@ export async function runOfflineSweep(
   const pairKeys = new Set(pairs.map(benchmarkPairKey));
   if (pairKeys.size !== pairs.length) throw new Error('Pairs must be unique');
   const catalogPath = values.catalog ?? 'live';
-  let catalog: z.infer<typeof catalogSchema>;
+  let catalog: z.infer<typeof BenchmarkModelCatalogSchema>;
   if (catalogPath === 'live') {
-    const response = await fetch('https://app.kilo.ai/api/openrouter/models', {
-      signal: AbortSignal.timeout(30_000),
+    catalog = await fetchBenchmarkModelCatalog({
+      KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
     });
-    if (!response.ok) throw new Error(`Catalog request failed: HTTP ${response.status}`);
-    catalog = catalogSchema.parse(await response.json());
   } else {
-    catalog = catalogSchema.parse(JSON.parse(await readFile(catalogPath, 'utf8')));
+    catalog = BenchmarkModelCatalogSchema.parse(JSON.parse(await readFile(catalogPath, 'utf8')));
   }
   const catalogModels = new Map(catalog.data.map(model => [model.id, model]));
   const fragments = pairs.map(pair => {

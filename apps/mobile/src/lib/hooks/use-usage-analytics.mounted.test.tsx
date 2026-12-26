@@ -54,6 +54,7 @@ const state = vi.hoisted(() => {
       table: [] as Record<string, unknown>[],
     },
     dashboardErrors: undefined as Record<string, WidgetFailure> | undefined,
+    dashboardFailure: undefined as Error | undefined,
     tableRows: [] as unknown[],
     breakdownRows: [] as BreakdownRow[],
   };
@@ -112,9 +113,13 @@ vi.mock('@/lib/trpc', () => {
         getDashboard: {
           queryOptions: (input: Record<string, unknown>) => ({
             queryKey: ['usageAnalytics', 'getDashboard', input],
+            retry: false,
             queryFn: () => {
               state.requests.dashboard += 1;
               state.inputs.dashboard.push(input);
+              if (state.dashboardFailure !== undefined) {
+                return Promise.reject(state.dashboardFailure);
+              }
               return Promise.resolve(dashboardAnswer());
             },
           }),
@@ -284,6 +289,7 @@ beforeEach(() => {
   state.inputs.features = [];
   state.inputs.table = [];
   state.dashboardErrors = undefined;
+  state.dashboardFailure = undefined;
   state.tableRows = [];
   state.breakdownRows = [];
 });
@@ -315,6 +321,8 @@ describe('useUsageAnalytics window across a foreground resume', () => {
       metric: 'cost',
       modelLimit: 10,
       featureLimit: 20,
+      includeProjectBreakdown: false,
+      includeBenchmarkCharges: false,
       granularity: 'day',
     });
   });
@@ -747,5 +755,43 @@ describe('useUsageAnalytics per-widget dashboard errors', () => {
     expect(holder.current?.summaryError).toBeNull();
     expect(holder.current?.seriesError).toBeNull();
     expect(holder.current?.breakdownError).toBeNull();
+  });
+
+  it('prefers a fresh top-level failure over stale per-widget errors', async () => {
+    state.dashboardErrors = {
+      summary: { code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' },
+      timeseries: { code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' },
+      modelBreakdown: { code: 'NOT_FOUND', message: 'missing' },
+    };
+    const { holder, queryClient } = await mountProbe();
+    expect(selectUsageErrorView(holder.current?.summaryError)).toEqual({
+      name: 'server',
+      variant: 'server',
+      showRetry: true,
+    });
+
+    state.dashboardFailure = Object.assign(new Error('dashboard failed'), {
+      data: { code: 'FORBIDDEN', message: 'denied' },
+    });
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['usageAnalytics'] });
+    });
+    await settle();
+
+    expect(selectUsageErrorView(holder.current?.summaryError)).toEqual({
+      name: 'permission',
+      variant: 'permission',
+      showRetry: false,
+    });
+    expect(selectUsageErrorView(holder.current?.seriesError)).toEqual({
+      name: 'permission',
+      variant: 'permission',
+      showRetry: false,
+    });
+    expect(selectUsageErrorView(holder.current?.breakdownError)).toEqual({
+      name: 'permission',
+      variant: 'permission',
+      showRetry: false,
+    });
   });
 });

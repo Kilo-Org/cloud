@@ -210,6 +210,8 @@ export function useUsageAnalytics(
       metric,
       modelLimit: 10,
       featureLimit: 20,
+      includeProjectBreakdown: false,
+      includeBenchmarkCharges: false,
     }),
     ...SETTLE_WHILE_OFFLINE,
   });
@@ -240,11 +242,11 @@ export function useUsageAnalytics(
     historyPartial,
     models,
     features,
-    summaryError: dashboardWidgetError(errors?.summary) ?? dashboard.error ?? null,
-    seriesError: dashboardWidgetError(errors?.timeseries) ?? dashboard.error ?? null,
+    summaryError: dashboard.error ?? dashboardWidgetError(errors?.summary) ?? null,
+    seriesError: dashboard.error ?? dashboardWidgetError(errors?.timeseries) ?? null,
     breakdownError:
-      dashboardWidgetError(errors?.modelBreakdown ?? errors?.featureBreakdown) ??
       dashboard.error ??
+      dashboardWidgetError(errors?.modelBreakdown ?? errors?.featureBreakdown) ??
       null,
     isFetching: queries.some(query => query.isFetching),
     refetch: () => {

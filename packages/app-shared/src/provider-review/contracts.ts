@@ -98,7 +98,7 @@ export function gitlabInstanceOrigin(instanceHint?: string): string {
 
 /**
  * The normalized legacy `owner/repo#number` base every pre-provider
- * persistence surface (route slots, viewed files, recents, banner state) was
+ * persistence surface (route slots, viewed files, recents) was
  * written against. Case folding lives here so the bytes cannot drift between
  * surfaces.
  */

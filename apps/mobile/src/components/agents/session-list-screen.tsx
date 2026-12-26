@@ -29,7 +29,6 @@ import { useLiveSessionQuery } from '@/components/agents/use-live-session-query'
 import { usePullRefresh } from '@/components/agents/use-pull-refresh';
 import { SessionListFab } from '@/components/agents/session-list-fab';
 import { RemoteSessionRow } from '@/components/agents/remote-session-row';
-import { FAB_MARGIN, FAB_SIZE } from '@/components/ui/fab';
 import {
   useAgentsBottomBands,
   useSessionListInsets,
@@ -128,7 +127,11 @@ export function AgentSessionListScreen({ tabHeader }: Readonly<AgentSessionListS
   // up. Both read the same value in the same render, so the reserved band
   // cannot fall a commit behind the pad.
   const keyboardLift = useKeyboardLiftPad(keyboard.occlusion);
-  const { rowsFrameBand, listBand } = useAgentsBottomBands(tabBarHeight, showFab, keyboardLift.pad);
+  const { fabBand, rowsFrameBand, keyboardUp } = useAgentsBottomBands(
+    tabBarHeight,
+    showFab,
+    keyboardLift.pad
+  );
   const [showFilterModal, setShowFilterModal] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const showSearch = searchOpen || query.searchQuery.length > 0;
@@ -272,9 +275,9 @@ export function AgentSessionListScreen({ tabHeader }: Readonly<AgentSessionListS
 
   // The FAB style, the side padding, the body measurement, and the centered
   // states' reserve and presentation come from the list-chrome owner (see
-  // `useAgentsListChrome`). The rows list's bottom split stays here: the FAB
-  // clearance rides on the list's content, so the frame keeps only the tab bar
-  // (see `listInsets` below).
+  // `useAgentsListChrome`). The rows list's keyboard-down split stays here: the
+  // FAB clearance rides on the list's content, so the frame keeps only the tab
+  // bar (see `listInsets` below).
   const {
     onBodyLayout,
     fabStyle,
@@ -301,18 +304,13 @@ export function AgentSessionListScreen({ tabHeader }: Readonly<AgentSessionListS
   // plus content padding together match the screen's `StateSurfaceInsets`. The
   // landscape side insets keep row text clear of the sensor housing; portrait
   // insets are 0, keeping the geometry unchanged.
-  const listInsets = useMemo(() => {
-    const fabPad = showFab ? FAB_SIZE + FAB_MARGIN : 0;
-    return {
+  const listInsets = useMemo(
+    () => ({
       frame: { marginBottom: tabBarHeight },
-      content: { paddingTop: 0, paddingBottom: fabPad, paddingLeft: left, paddingRight: right },
-    };
-  }, [showFab, tabBarHeight, left, right]);
-
-  // The keyboard container's padding is exactly what `rowsFrameBand` falls
-  // short of the rows list's total band (`listBand`), so
-  // `rowsFrameBand < listBand` holds exactly while the IME is up.
-  const keyboardUp = rowsFrameBand < listBand;
+      content: { paddingTop: 0, paddingBottom: fabBand, paddingLeft: left, paddingRight: right },
+    }),
+    [fabBand, tabBarHeight, left, right]
+  );
 
   // The rows list's frame and content insets. While the keyboard is down the
   // screen's own split owns them: the frame ends at the tab bar (no bare band)

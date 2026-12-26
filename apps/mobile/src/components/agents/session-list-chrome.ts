@@ -1,30 +1,24 @@
 import { useMemo } from 'react';
 
 import { FAB_MARGIN, FAB_SIZE } from '@/components/ui/fab';
-
-/** The FAB's own height plus its fixed margin above the tab bar. */
-const FAB_BAND = FAB_SIZE + FAB_MARGIN;
+import { getAgentsBottomBands } from '@/lib/agents-bottom-chrome';
 
 /**
  * Fixed overlay clearance left after the native keyboard container resizes the
- * body by `keyboardOcclusion`, the screen's own keyboard height.
+ * body by `keyboardPad`, the screen's own clamped keyboard pad.
  */
-export function useAgentsBottomBands(
-  tabBarHeight: number,
-  showFab: boolean,
-  keyboardOcclusion: number
-): { surfaceBand: number; rowsFrameBand: number; listBand: number } {
-  return useMemo(() => {
-    const surfaceBand = keyboardOcclusion > 0 ? keyboardOcclusion : tabBarHeight;
-    // The band the button's overlay covers from the screen bottom, `0` while the
-    // button is not admitted.
-    const fabBand = showFab ? tabBarHeight + FAB_BAND : 0;
-    const listBand = Math.max(surfaceBand, fabBand);
-    // The frame carries only the part of the total band the keyboard container
-    // does not already cover: the container has moved the viewport's bottom
-    // edge up by `keyboardOcclusion`.
-    return { surfaceBand, rowsFrameBand: Math.max(0, listBand - keyboardOcclusion), listBand };
-  }, [keyboardOcclusion, tabBarHeight, showFab]);
+export function useAgentsBottomBands(tabBarHeight: number, showFab: boolean, keyboardPad: number) {
+  return useMemo(
+    () =>
+      getAgentsBottomBands({
+        tabBarHeight,
+        showFab,
+        fabSize: FAB_SIZE,
+        fabMargin: FAB_MARGIN,
+        keyboardPad,
+      }),
+    [keyboardPad, tabBarHeight, showFab]
+  );
 }
 
 /**

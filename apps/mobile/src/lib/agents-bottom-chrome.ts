@@ -13,6 +13,52 @@
 export const SESSION_ROW_PITCH = 88;
 
 /**
+ * The Agents live list's bottom overlay bands.
+ *
+ * - `fabBand` is the FAB's own band (its height plus its margin above the tab
+ *   bar) while it shows, and `0` while it is hidden.
+ * - `centeredBottomInset` is the hard reserve the centered states clear: the
+ *   tab bar plus the FAB band while the button shows, the tab bar alone when
+ *   hidden.
+ * - `surfaceBand` is the overlay the visible surface must clear: the keyboard
+ *   pad while the keyboard is up, the tab bar otherwise.
+ * - `listBand` is the total band the rows list must clear: the larger of the
+ *   surface band and the FAB band.
+ * - `rowsFrameBand` is the part of `listBand` the keyboard container does not
+ *   already cover, i.e. the remainder the rows frame keeps while the keyboard
+ *   is up. A short-window clamped pad subtracts only the pad the body actually
+ *   gave up.
+ * - `keyboardUp` is true exactly while the reserved keyboard pad is positive.
+ */
+export function getAgentsBottomBands({
+  tabBarHeight,
+  showFab,
+  fabSize,
+  fabMargin,
+  keyboardPad = 0,
+}: {
+  tabBarHeight: number;
+  showFab: boolean;
+  fabSize: number;
+  fabMargin: number;
+  keyboardPad?: number;
+}) {
+  const fabBand = showFab ? fabSize + fabMargin : 0;
+  const centeredBottomInset = tabBarHeight + fabBand;
+  const keyboardUp = keyboardPad > 0;
+  const surfaceBand = keyboardUp ? keyboardPad : tabBarHeight;
+  const listBand = Math.max(surfaceBand, showFab ? centeredBottomInset : 0);
+  return {
+    fabBand,
+    centeredBottomInset,
+    surfaceBand,
+    listBand,
+    rowsFrameBand: Math.max(0, listBand - keyboardPad),
+    keyboardUp,
+  };
+}
+
+/**
  * Split the bottom reserve between the list's frame and its content.
  *
  * - The tab bar is a hard clearance and is never yielded: the frame keeps at

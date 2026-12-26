@@ -6,6 +6,7 @@ import { eq, sql } from 'drizzle-orm';
 import {
   createProjectWebhook,
   deleteProjectWebhook,
+  GitLabWebhookNotFoundError,
   type GitLabWebhook,
   updateProjectWebhook,
 } from './adapter';
@@ -815,7 +816,165 @@ describe('rotateGitLabWebhookSecretAndReconcile', () => {
       webhook_secret: result.webhookSecret,
       configured_webhooks: {
         '101': { hook_id: 7, signing_key_version: currentSigningKeyVersion },
-        '303': { hook_id: 9, signing_key_version: currentSigningKeyVersion },
+        '303': { hook_id: 9, created_at: '2026-01-02T00:00:00.000Z' },
+      },
+    });
+    const storedWebhooks = (
+      stored.metadata as {
+        configured_webhooks?: Record<string, Record<string, unknown> | undefined>;
+      }
+    ).configured_webhooks;
+    expect(storedWebhooks?.['101']?.updated_at).toEqual(expect.any(String));
+    expect(storedWebhooks?.['303']).not.toHaveProperty('signing_key_version');
+    expect(storedWebhooks).not.toHaveProperty('202');
+  });
+
+  it('invalidates concurrently added webhooks when the snapshot has no configured webhooks', async () => {
+    const user = await insertTestUser();
+    const { version: currentSigningKeyVersion } = await readGitLabProjectWebhookSigningKey();
+    const [integration] = await db
+      .insert(platform_integrations)
+      .values({
+        owned_by_user_id: user.id,
+        platform: 'gitlab',
+        integration_type: 'oauth',
+        integration_status: 'active',
+        platform_account_id: '404',
+        metadata: {
+          webhook_secret: 'old-secret',
+          configured_webhooks: {
+            '404': {
+              hook_id: 55,
+              created_at: '2026-01-01T00:00:00.000Z',
+              signing_key_version: currentSigningKeyVersion,
+            },
+          },
+        },
+      })
+      .returning({ id: platform_integrations.id });
+
+    const result = await rotateGitLabWebhookSecretAndReconcile({
+      integration: {
+        id: integration.id,
+        metadata: { webhook_secret: 'old-secret', configured_webhooks: {} },
+      },
+      userId: user.id,
+    });
+
+    expect(result.webhookSecret).toMatch(/^[0-9a-f]{64}$/);
+    expect(result.webhookSync).toEqual({ created: 0, updated: 0, deleted: 0, errors: [] });
+    expect(result.configuredWebhookCount).toBe(1);
+    expect(mockGetValidGitLabToken).not.toHaveBeenCalled();
+
+    const [stored] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, integration.id));
+    expect(stored.metadata).toMatchObject({
+      webhook_secret: result.webhookSecret,
+      configured_webhooks: {
+        '404': { hook_id: 55, created_at: '2026-01-01T00:00:00.000Z' },
+      },
+    });
+    expect(
+      (
+        stored.metadata as {
+          configured_webhooks?: Record<string, Record<string, unknown> | undefined>;
+        }
+      ).configured_webhooks?.['404']
+    ).not.toHaveProperty('signing_key_version');
+  });
+
+  it('deletes a fresh hook created for a repository removed by a concurrent save', async () => {
+    const user = await insertTestUser();
+    const { version: currentSigningKeyVersion } = await readGitLabProjectWebhookSigningKey();
+    const [integration] = await db
+      .insert(platform_integrations)
+      .values({
+        owned_by_user_id: user.id,
+        platform: 'gitlab',
+        integration_type: 'oauth',
+        integration_status: 'active',
+        platform_account_id: '606',
+        metadata: {
+          webhook_secret: 'old-secret',
+          configured_webhooks: {
+            '101': {
+              hook_id: 7,
+              created_at: '2026-01-01T00:00:00.000Z',
+              signing_key_version: currentSigningKeyVersion,
+            },
+            '202': {
+              hook_id: 8,
+              created_at: '2026-01-01T00:00:00.000Z',
+              signing_key_version: currentSigningKeyVersion,
+            },
+          },
+        },
+      })
+      .returning({ id: platform_integrations.id });
+
+    mockUpdateProjectWebhook.mockResolvedValueOnce(
+      makeWebhook(7, 101, projectUrl(integration.id, 101))
+    );
+    mockUpdateProjectWebhook.mockImplementationOnce(async () => {
+      await db
+        .update(platform_integrations)
+        .set({
+          metadata: {
+            webhook_secret: 'old-secret',
+            configured_webhooks: {
+              '101': {
+                hook_id: 7,
+                created_at: '2026-01-01T00:00:00.000Z',
+                signing_key_version: currentSigningKeyVersion,
+              },
+            },
+          },
+        })
+        .where(eq(platform_integrations.id, integration.id));
+      throw new GitLabWebhookNotFoundError(202, 8, 'GitLab update webhook failed: 404');
+    });
+    mockCreateProjectWebhook.mockResolvedValueOnce(
+      makeWebhook(108, 202, projectUrl(integration.id, 202))
+    );
+    mockDeleteProjectWebhook.mockResolvedValueOnce(undefined);
+
+    const result = await rotateGitLabWebhookSecretAndReconcile({
+      integration: {
+        id: integration.id,
+        metadata: {
+          webhook_secret: 'old-secret',
+          configured_webhooks: {
+            '101': {
+              hook_id: 7,
+              created_at: '2026-01-01T00:00:00.000Z',
+              signing_key_version: currentSigningKeyVersion,
+            },
+            '202': {
+              hook_id: 8,
+              created_at: '2026-01-01T00:00:00.000Z',
+              signing_key_version: currentSigningKeyVersion,
+            },
+          },
+        },
+      },
+      userId: user.id,
+    });
+
+    expect(result.webhookSync).toEqual({ created: 1, updated: 1, deleted: 0, errors: [] });
+    expect(result.configuredWebhookCount).toBe(1);
+    expect(mockDeleteProjectWebhook).toHaveBeenCalledTimes(1);
+    expect(mockDeleteProjectWebhook).toHaveBeenCalledWith('token', 202, 108, 'https://gitlab.com');
+
+    const [stored] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, integration.id));
+    expect(stored.metadata).toMatchObject({
+      webhook_secret: result.webhookSecret,
+      configured_webhooks: {
+        '101': { hook_id: 7, signing_key_version: currentSigningKeyVersion },
       },
     });
     expect(

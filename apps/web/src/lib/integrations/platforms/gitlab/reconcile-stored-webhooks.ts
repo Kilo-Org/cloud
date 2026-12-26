@@ -59,28 +59,40 @@ export async function rotateGitLabWebhookSecretAndReconcile(input: {
     .filter(id => Number.isFinite(id));
 
   if (configuredRepoIds.length === 0) {
-    await mutateGitLabMetadata(input.integration.id, {
-      set: { webhook_secret: newSecret },
+    let configuredWebhookCount = 0;
+    await mutateGitLabMetadata(input.integration.id, currentMetadata => {
+      const currentWebhooks = parseConfiguredGitLabWebhooks(currentMetadata.configured_webhooks);
+      configuredWebhookCount = Object.keys(currentWebhooks).length;
+      const set: Record<string, unknown> = { webhook_secret: newSecret };
+      if (configuredWebhookCount > 0) {
+        // Concurrent additions were derived from the previous secret, so they
+        // must be re-synced with the new one by a later reconcile.
+        set.configured_webhooks = clearSigningKeyVersions(currentWebhooks);
+      }
+      return { set };
     });
     return {
       webhookSecret: newSecret,
       webhookSync: { created: 0, updated: 0, deleted: 0, errors: [] },
-      configuredWebhookCount: 0,
+      configuredWebhookCount,
     };
   }
 
   let webhookSync: GitLabWebhookSyncSummary = { created: 0, updated: 0, deleted: 0, errors: [] };
   let reconciledWebhooks: Record<string, ConfiguredWebhook> = configuredWebhooks;
+  let createdProjectIds = new Set<string>();
+  let accessToken: string | null = null;
 
   try {
-    const accessToken = await getValidGitLabToken(input.integration, {
+    const token = await getValidGitLabToken(input.integration, {
       userId: input.userId,
       organizationId: input.organizationId,
     });
+    accessToken = token;
     // previous=[] makes every currently-configured repo an "added" repo, so
     // each existing Kilo webhook is UPDATED in place with the new secret.
     const syncOutcome = await syncWebhooksForRepositories(
-      accessToken,
+      token,
       { secret: newSecret, integrationId: input.integration.id },
       configuredRepoIds,
       [],
@@ -88,6 +100,7 @@ export async function rotateGitLabWebhookSecretAndReconcile(input: {
       instanceUrl
     );
     reconciledWebhooks = syncOutcome.updatedWebhooks;
+    createdProjectIds = new Set(syncOutcome.result.created.map(entry => String(entry.projectId)));
     webhookSync = {
       created: syncOutcome.result.created.length,
       updated: syncOutcome.result.updated.length,
@@ -107,12 +120,7 @@ export async function rotateGitLabWebhookSecretAndReconcile(input: {
       integrationId: input.integration.id,
       error: errorMessage,
     });
-    reconciledWebhooks = Object.fromEntries(
-      Object.entries(configuredWebhooks).map(([id, hook]) => [
-        id,
-        { ...hook, signing_key_version: undefined },
-      ])
-    );
+    reconciledWebhooks = clearSigningKeyVersions(configuredWebhooks);
     webhookSync = {
       created: 0,
       updated: 0,
@@ -121,15 +129,26 @@ export async function rotateGitLabWebhookSecretAndReconcile(input: {
     };
   }
 
+  const orphanedHooks: Array<{ projectId: number; hookId: number }> = [];
   let configuredWebhookCount = 0;
   await mutateGitLabMetadata(input.integration.id, currentMetadata => {
     const currentWebhooks = parseConfiguredGitLabWebhooks(currentMetadata.configured_webhooks);
     const merged: Record<string, ConfiguredWebhook> = { ...currentWebhooks };
     for (const [projectId, entry] of Object.entries(reconciledWebhooks)) {
       // Only update entries that still exist: a concurrent addition is
-      // preserved, and a concurrent removal is not resurrected.
+      // preserved, and a concurrent removal is not resurrected. A hook the
+      // sync created for a concurrently removed project is cleaned up below.
       if (projectId in currentWebhooks) {
         merged[projectId] = entry;
+      } else if (createdProjectIds.has(projectId)) {
+        orphanedHooks.push({ projectId: Number(projectId), hookId: entry.hook_id });
+      }
+    }
+    for (const [projectId, entry] of Object.entries(currentWebhooks)) {
+      // Concurrent additions were derived from the previous secret, so clear
+      // their signing key version to force a later reconcile to refresh them.
+      if (!(projectId in reconciledWebhooks)) {
+        merged[projectId] = { ...entry, signing_key_version: undefined };
       }
     }
     configuredWebhookCount = Object.keys(merged).length;
@@ -141,7 +160,40 @@ export async function rotateGitLabWebhookSecretAndReconcile(input: {
     };
   });
 
+  for (const orphan of orphanedHooks) {
+    if (!accessToken) break;
+    try {
+      await deleteProjectWebhook(accessToken, orphan.projectId, orphan.hookId, instanceUrl);
+      logExceptInTest('[rotateGitLabWebhookSecretAndReconcile] Deleted orphaned webhook', {
+        integrationId: input.integration.id,
+        projectId: orphan.projectId,
+        hookId: orphan.hookId,
+      });
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      webhookSync.errors.push({
+        projectId: orphan.projectId,
+        error: errorMessage,
+        operation: 'delete',
+      });
+      logExceptInTest('[rotateGitLabWebhookSecretAndReconcile] Failed to delete orphaned webhook', {
+        integrationId: input.integration.id,
+        projectId: orphan.projectId,
+        hookId: orphan.hookId,
+        error: errorMessage,
+      });
+    }
+  }
+
   return { webhookSecret: newSecret, webhookSync, configuredWebhookCount };
+}
+
+function clearSigningKeyVersions(
+  webhooks: Record<string, ConfiguredWebhook>
+): Record<string, ConfiguredWebhook> {
+  return Object.fromEntries(
+    Object.entries(webhooks).map(([id, hook]) => [id, { ...hook, signing_key_version: undefined }])
+  );
 }
 
 type ReconcileStoredGitLabWebhooksInput = {

@@ -343,6 +343,27 @@ describe('shareMaterializedRemoteFile', () => {
     expect(tempFileRegistryMock.registerTempFile).not.toHaveBeenCalled();
   });
 
+  it('preserves the original share error when cleanup also fails', async () => {
+    const deleted: string[] = [];
+    await expect(
+      shareMaterializedRemoteFile(
+        {
+          uri: 'file:///cache/org-invoices/a.pdf',
+          delete: () => {
+            deleted.push('file:///cache/org-invoices/a.pdf');
+            throw new Error('cleanup failed');
+          },
+        },
+        async () => {
+          await Promise.resolve();
+          throw new Error('share failed');
+        }
+      )
+    ).rejects.toThrow('share failed');
+    expect(deleted).toEqual(['file:///cache/org-invoices/a.pdf']);
+    expect(tempFileRegistryMock.registerTempFile).not.toHaveBeenCalled();
+  });
+
   it('keeps the copy and registers it for the reap when the auth epoch changes during sharing', async () => {
     const share = Promise.withResolvers<undefined>();
     const deleted: string[] = [];

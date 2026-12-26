@@ -404,26 +404,19 @@ export async function shareMaterializedRemoteFile(
     | ((uri: string) => Promise<void>) = shareLocalFile
 ): Promise<ShareCancelled | undefined> {
   if (!isShareFenceCurrent(currentAuthEpoch())) {
-    try {
-      file.delete();
-    } catch {
-      // Best-effort: the copy belongs to an account that is already gone.
-    }
+    deleteMaterializedQuietly(file);
     return 'cancelled';
   }
   try {
     const outcome = await shareFile(file.uri);
     if (outcome === 'cancelled') {
-      try {
-        file.delete();
-      } catch {
-        // Best-effort: the copy belongs to an account that is already gone.
-      }
+      deleteMaterializedQuietly(file);
       return 'cancelled';
     }
   } catch (error) {
-    // Nothing consumed the copy on the failure path, so drop it now.
-    file.delete();
+    // Nothing consumed the copy on the failure path, so drop it now, but never
+    // let a cleanup failure replace the original share error.
+    deleteMaterializedQuietly(file);
     throw error;
   }
   // `shareAsync` resolves when the share sheet closes, not when the
@@ -474,11 +467,7 @@ export async function shareRemoteFile({
     signal,
   });
   if (!isShareFenceCurrent(epoch)) {
-    try {
-      materialized.delete();
-    } catch {
-      // Best-effort: the copy belongs to an account that is already gone.
-    }
+    deleteMaterializedQuietly(materialized);
     return 'cancelled';
   }
   return shareMaterializedRemoteFile(materialized);
@@ -517,6 +506,15 @@ function tokenizedFilename(filename: string, token: string, infix: string): stri
   const suffix = utf8ByteLength(withExtension) > MAX_CACHE_FILENAME_BYTES ? marker : withExtension;
   const stemBudget = MAX_CACHE_FILENAME_BYTES - utf8ByteLength(suffix);
   return `${truncateUtf8(stem, Math.max(stemBudget, 0))}${suffix}`;
+}
+
+/** Best-effort delete of a materialized share copy; cleanup never masks the outcome. */
+function deleteMaterializedQuietly(file: MaterializedRemoteFile): void {
+  try {
+    file.delete();
+  } catch {
+    // Best-effort: a cleanup failure must not mask the share outcome.
+  }
 }
 
 function deleteQuietly(file: File): void {

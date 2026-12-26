@@ -1,4 +1,5 @@
 import { hasVisibleText } from '@kilocode/app-shared/text';
+import type { OrganizationServiceAccountStatus } from '@kilocode/db/schema';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import {
@@ -44,6 +45,13 @@ export const MonthlyLimitUsdSchema = z
   .max(SERVICE_ACCOUNT_MONTHLY_LIMIT_MAX_USD)
   .nullable()
   .optional();
+
+const SERVICE_ACCOUNT_STATUS_VALUES = [
+  'active',
+  'suspended',
+] as const satisfies readonly OrganizationServiceAccountStatus[];
+
+export const ServiceAccountStatusSchema = z.enum(SERVICE_ACCOUNT_STATUS_VALUES);
 
 export function mapServiceAccountError(err: unknown): never {
   if (err instanceof ServiceAccountNotFoundError) {

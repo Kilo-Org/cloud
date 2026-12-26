@@ -10,7 +10,7 @@ import { toCondition, toCurrentAllocations, toDetailPresentation } from './mappe
 import { OrgKiloPassDetailView } from './OrgKiloPassDetailView';
 import { childAllocationInput } from './selection';
 import type { OrgKiloPassCondition } from './types';
-import { useOpenBillingPortal } from './useOpenBillingPortal';
+import { useOpenBillingPortal } from '../useOpenBillingPortal';
 
 export function OrgKiloPassDetail({
   organizationId,

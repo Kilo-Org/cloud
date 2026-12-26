@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 
-const MAX_EMAIL_ATTEMPTS = 4;
+export const MAX_EMAIL_ATTEMPTS = 4;
 
 type Execute = (query: ReturnType<typeof sql>) => Promise<{ rows: Array<{ id: string }> }>;
 

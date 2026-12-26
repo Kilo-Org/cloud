@@ -1,4 +1,3 @@
-import { z } from 'zod';
 import {
   parseLegacyWorkspaceTabImport,
   workspaceTabImportLimits,
@@ -86,13 +85,10 @@ export function resolveWorkspaceControlSession({
 
 const CLOSED_WORKTREE_CHAT_TABS_STORAGE_KEY_PREFIX = 'cloud-agent:closed-worktree-chat-tabs';
 
-const sessionIdsSchema = z.array(z.string()).transform(sessionIds => [...new Set(sessionIds)]);
-const worktreeChatTabsSchema = z.object({
-  closedSessionIds: sessionIdsSchema,
-  sessionOrderByWorktree: z.record(z.string(), sessionIdsSchema),
-});
-
-export type WorktreeChatTabsState = z.infer<typeof worktreeChatTabsSchema>;
+export type WorktreeChatTabsState = {
+  closedSessionIds: string[];
+  sessionOrderByWorktree: Record<string, string[]>;
+};
 
 export type WorktreeChatTabsAction =
   | { type: 'open'; sessionId: string }
@@ -121,21 +117,6 @@ export function getClosedWorktreeChatTabsStorageKey(
 
   const scope = organizationId ? `organization:${encodeURIComponent(organizationId)}` : 'personal';
   return `${CLOSED_WORKTREE_CHAT_TABS_STORAGE_KEY_PREFIX}:user:${encodeURIComponent(userId)}:${scope}`;
-}
-
-export function parseWorktreeChatTabs(rawValue: string | null): WorktreeChatTabsState {
-  const emptyState: WorktreeChatTabsState = { closedSessionIds: [], sessionOrderByWorktree: {} };
-  if (!rawValue) return emptyState;
-
-  try {
-    const parsed: unknown = JSON.parse(rawValue);
-    const result = worktreeChatTabsSchema.safeParse(
-      Array.isArray(parsed) ? { closedSessionIds: parsed, sessionOrderByWorktree: {} } : parsed
-    );
-    return result.success ? result.data : emptyState;
-  } catch {
-    return emptyState;
-  }
 }
 
 export function legacyWorkspaceTabImportBatches(rawValue: string): WorktreeChatTabsState[] {

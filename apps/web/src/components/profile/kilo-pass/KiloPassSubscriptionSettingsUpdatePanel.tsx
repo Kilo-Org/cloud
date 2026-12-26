@@ -1,7 +1,6 @@
 import { ArrowRight, Check, Loader2 } from 'lucide-react';
 import Link from 'next/link';
 
-import { Badge } from '@/components/ui/badge';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import {
@@ -33,8 +32,6 @@ type UpdatePanelProps = {
   updateSummary: UpdateSummary;
   planChangeBlockedReason: string | null;
   onOpenSubscriptionDetails: () => void;
-  hasScheduledChange: boolean;
-  effectiveAtLabel: string | null;
   onSelectTier: (tier: KiloPassTier) => void;
   onSelectCadence: (cadence: KiloPassCadence) => void;
 };
@@ -51,8 +48,6 @@ export function UpdatePanel(props: UpdatePanelProps) {
     updateSummary,
     planChangeBlockedReason,
     onOpenSubscriptionDetails,
-    hasScheduledChange,
-    effectiveAtLabel,
     onSelectTier,
     onSelectCadence,
   } = props;
@@ -112,7 +107,6 @@ export function UpdatePanel(props: UpdatePanelProps) {
       <div className="bg-muted/20 border-border/60 grid gap-1 rounded-lg border px-3 py-2">
         <div className="flex items-center justify-between text-sm">
           <span className="font-medium">{updateSummary.title}</span>
-          {hasScheduledChange ? <Badge variant="secondary">Scheduled</Badge> : null}
         </div>
         <p className="text-muted-foreground text-sm">{updateSummary.body}</p>
       </div>
@@ -132,21 +126,14 @@ export function UpdatePanel(props: UpdatePanelProps) {
           </AlertDescription>
         </Alert>
       ) : null}
-
-      {hasScheduledChange && effectiveAtLabel ? (
-        <div className="text-muted-foreground text-xs">Scheduled for {effectiveAtLabel}</div>
-      ) : null}
     </div>
   );
 }
 
 type UpdateFooterProps = {
   onBack: () => void;
-  onCancelPendingChange: () => void;
   onScheduleChange: () => void;
   isMutating: boolean;
-  hasPendingChange: boolean;
-  isCancelingPendingChange: boolean;
   isSchedulingChange: boolean;
   isSameSelection: boolean;
   isPlanChangeBlocked: boolean;
@@ -156,11 +143,8 @@ export function UpdateFooter(props: UpdateFooterProps) {
   const policyReady = usePaidCreditPolicyReady();
   const {
     onBack,
-    onCancelPendingChange,
     onScheduleChange,
     isMutating,
-    hasPendingChange,
-    isCancelingPendingChange,
     isSchedulingChange,
     isSameSelection,
     isPlanChangeBlocked,
@@ -172,30 +156,19 @@ export function UpdateFooter(props: UpdateFooterProps) {
         Back
       </Button>
       <div className="flex flex-1 items-center justify-end gap-2">
-        {hasPendingChange ? (
-          <Button
-            variant="outline"
-            onClick={onCancelPendingChange}
-            disabled={isCancelingPendingChange}
-          >
-            {isCancelingPendingChange ? 'Canceling...' : 'Cancel pending change'}
-          </Button>
-        ) : null}
-        {!hasPendingChange ? (
-          <Button
-            onClick={() => {
-              if (policyReady) onScheduleChange();
-            }}
-            disabled={isSameSelection || isMutating || !policyReady || isPlanChangeBlocked}
-          >
-            {isSchedulingChange ? (
-              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-            ) : (
-              <Check className="mr-2 h-4 w-4" />
-            )}
-            Schedule change
-          </Button>
-        ) : null}
+        <Button
+          onClick={() => {
+            if (policyReady) onScheduleChange();
+          }}
+          disabled={isSameSelection || isMutating || !policyReady || isPlanChangeBlocked}
+        >
+          {isSchedulingChange ? (
+            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+          ) : (
+            <Check className="mr-2 h-4 w-4" />
+          )}
+          Schedule change
+        </Button>
       </div>
     </div>
   );

@@ -98,7 +98,6 @@ export {
   GCP_TOKEN_EXPIRY_MARGIN_MS,
   GCP_BEARER_TOKEN_PATTERN,
   gcpBearerTokenSchema,
-  createServiceAccountJwtTokenSource,
   createVercelWifAccessTokenSource,
 } from './gcp-kms-auth';
 
@@ -106,7 +105,6 @@ export type {
   GcpAccessToken,
   GcpAccessTokenSource,
   GcpFetch,
-  ServiceAccountJwtTokenSourceOptions,
   VercelWifTokenMinter,
   VercelWifAccessTokenSourceOptions,
 } from './gcp-kms-auth';

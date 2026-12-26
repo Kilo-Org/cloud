@@ -1,0 +1,35 @@
+import { createGitUrlMatcher } from './session-filters';
+import { normalizeGitUrl } from '@/lib/integrations/platforms/github/normalize-git-url';
+
+jest.mock('@/lib/integrations/platforms/github/normalize-git-url', () => ({
+  normalizeGitUrl: jest.fn((url: string) =>
+    url === 'git@github.com:Kilo/Repo.git' ? 'https://github.com/kilo/repo' : url
+  ),
+}));
+
+const normalizeMock = jest.mocked(normalizeGitUrl);
+
+describe('createGitUrlMatcher', () => {
+  beforeEach(() => {
+    normalizeMock.mockClear();
+  });
+
+  it('normalizes the filter once and matches normalized and legacy URLs', () => {
+    const matcher = createGitUrlMatcher(['git@github.com:Kilo/Repo.git', 'https://a.test/other']);
+    expect(normalizeMock).toHaveBeenCalledTimes(2);
+
+    for (let index = 0; index < 1000; index += 1) {
+      expect(matcher('https://github.com/kilo/repo')).toBe(true);
+      expect(matcher('git@github.com:Kilo/Repo.git')).toBe(true);
+      expect(matcher('https://a.test/other')).toBe(true);
+      expect(matcher('https://a.test/missing')).toBe(false);
+    }
+    expect(normalizeMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects rows without a URL only when a filter is present', () => {
+    expect(createGitUrlMatcher(undefined)(null)).toBe(true);
+    expect(createGitUrlMatcher(undefined)('https://a.test/repo')).toBe(true);
+    expect(createGitUrlMatcher('https://a.test/repo')(null)).toBe(false);
+  });
+});

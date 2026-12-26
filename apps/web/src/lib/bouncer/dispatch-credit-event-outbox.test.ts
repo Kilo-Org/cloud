@@ -14,7 +14,11 @@ import {
   bouncerAccountId,
   deliverCreditEventWireBody,
 } from '@kilocode/web-shared/lib/bouncer/client';
-import { BOUNCER_ADMISSION_WAIT } from '@kilocode/web-shared/lib/bouncer/sts-auth';
+import {
+  BOUNCER_ADMISSION_WAIT,
+  BOUNCER_CREDIT_EVENT_OUTBOX_WAIT,
+  primeBouncerAuth,
+} from '@kilocode/web-shared/lib/bouncer/sts-auth';
 import { db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { bouncer_credit_event_outbox, kilocode_users } from '@kilocode/db/schema';
@@ -32,6 +36,15 @@ jest.mock('@kilocode/web-shared/lib/bouncer/client', () => {
   };
 });
 
+jest.mock('@kilocode/web-shared/lib/bouncer/sts-auth', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/bouncer/sts-auth');
+  return {
+    __esModule: true,
+    ...actual,
+    primeBouncerAuth: jest.fn(),
+  };
+});
+
 jest.mock('@sentry/nextjs', () => ({
   captureMessage: jest.fn(),
   captureException: jest.fn(),
@@ -39,9 +52,11 @@ jest.mock('@sentry/nextjs', () => ({
 
 const mockDeliver = jest.mocked(deliverCreditEventWireBody);
 const mockBouncerAccountId = jest.mocked(bouncerAccountId);
+const mockPrimeBouncerAuth = jest.mocked(primeBouncerAuth);
 
 beforeEach(() => {
   mockBouncerAccountId.mockClear();
+  mockPrimeBouncerAuth.mockClear();
 });
 
 type CapturedQuery = { text: string; params: unknown[] };
@@ -107,7 +122,30 @@ describe('dispatchQueuedBouncerCreditEvents', () => {
       .where(eq(bouncer_credit_event_outbox.id, row.id));
     expect(after?.status).toBe('delivered');
     expect(after?.delivered_at).not.toBeNull();
-    expect(mockDeliver).toHaveBeenCalledWith(expect.objectContaining({ type: 'charge.failed' }));
+    expect(mockDeliver).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'charge.failed' }),
+      undefined,
+      BOUNCER_CREDIT_EVENT_OUTBOX_WAIT
+    );
+    expect(mockDeliver.mock.calls[0]?.[2]).toBe(BOUNCER_CREDIT_EVENT_OUTBOX_WAIT);
+  });
+
+  it('primes bouncer:usage.write before delivering on a cron pass', async () => {
+    await insertPending();
+    const order: string[] = [];
+    mockPrimeBouncerAuth.mockImplementation(() => {
+      order.push('prime');
+    });
+    mockDeliver.mockImplementation(async () => {
+      order.push('deliver');
+      return { delivered: true, status: 200 };
+    });
+
+    const summary = await dispatchQueuedBouncerCreditEvents({ limit: 10 });
+
+    expect(summary.delivered).toBe(1);
+    expect(mockPrimeBouncerAuth).toHaveBeenCalledWith('bouncer:usage.write');
+    expect(order).toEqual(['prime', 'deliver']);
   });
 
   it('never marks a row delivered when the transport reports failure', async () => {
@@ -412,7 +450,11 @@ describe('dispatchQueuedBouncerCreditEvents', () => {
     expect(summary.delivered).toBe(1);
     expect(summary.failed).toBe(1);
     expect(mockDeliver).toHaveBeenCalledTimes(1);
-    expect(mockDeliver).toHaveBeenCalledWith(expect.objectContaining({ eventId: 'batch-active' }));
+    expect(mockDeliver).toHaveBeenCalledWith(
+      expect.objectContaining({ eventId: 'batch-active' }),
+      undefined,
+      BOUNCER_CREDIT_EVENT_OUTBOX_WAIT
+    );
     const deletedRows = await db
       .select()
       .from(bouncer_credit_event_outbox)
@@ -535,7 +577,11 @@ describe('dispatchQueuedBouncerCreditEvents', () => {
     const summary = await dispatch;
 
     expect(mockDeliver).toHaveBeenCalledTimes(1);
-    expect(mockDeliver).toHaveBeenCalledWith(expect.objectContaining({ eventId: 'fresh-old' }));
+    expect(mockDeliver).toHaveBeenCalledWith(
+      expect.objectContaining({ eventId: 'fresh-old' }),
+      undefined,
+      BOUNCER_CREDIT_EVENT_OUTBOX_WAIT
+    );
     expect(summary.delivered).toBe(1);
     expect(summary.failed).toBe(1);
     const [firstAfter] = await db
@@ -594,7 +640,11 @@ describe('dispatchQueuedBouncerCreditEvents', () => {
     const summary = await dispatch;
 
     expect(mockDeliver).toHaveBeenCalledTimes(1);
-    expect(mockDeliver).toHaveBeenCalledWith(expect.objectContaining({ eventId: 'lane-first' }));
+    expect(mockDeliver).toHaveBeenCalledWith(
+      expect.objectContaining({ eventId: 'lane-first' }),
+      undefined,
+      BOUNCER_CREDIT_EVENT_OUTBOX_WAIT
+    );
     expect(summary.delivered).toBe(1);
     expect(summary.failed).toBe(1);
     const waitingRows = await db
@@ -648,7 +698,11 @@ describe('dispatchQueuedBouncerCreditEvents', () => {
     expect(summary.deliveredPurged).toBe(1);
     expect(summary.failedPurged).toBe(1);
     expect(mockDeliver).toHaveBeenCalledTimes(2);
-    expect(mockDeliver).toHaveBeenCalledWith(expect.objectContaining({ eventId: 'unrelated' }));
+    expect(mockDeliver).toHaveBeenCalledWith(
+      expect.objectContaining({ eventId: 'unrelated' }),
+      undefined,
+      BOUNCER_CREDIT_EVENT_OUTBOX_WAIT
+    );
     const stoppedRows = await db
       .select()
       .from(bouncer_credit_event_outbox)

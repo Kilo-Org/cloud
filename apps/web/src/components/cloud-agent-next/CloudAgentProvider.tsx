@@ -502,12 +502,34 @@ export function CloudAgentProvider({ children, userId, organizationId }: CloudAg
     });
   }
 
+  const lifecycleRef = useRef<{
+    connection: UserWebConnection;
+    release: () => void;
+    generation: number;
+  } | null>(null);
+
   useEffect(() => {
-    const manager = managerRef.current;
-    const release = sharedConnection.retain();
+    let lifecycle = lifecycleRef.current;
+    if (lifecycle === null || lifecycle.connection !== sharedConnection) {
+      lifecycle = {
+        connection: sharedConnection,
+        release: sharedConnection.retain(),
+        generation: 0,
+      };
+      lifecycleRef.current = lifecycle;
+    }
+    const generation = ++lifecycle.generation;
     return () => {
-      manager?.destroy();
-      release();
+      // React StrictMode replays effects synchronously on mount. Deferring
+      // disposal lets that replay cancel it, so the manager and shared
+      // connection stay live; only a true unmount tears both down once.
+      queueMicrotask(() => {
+        const latest = lifecycleRef.current;
+        if (latest !== lifecycle || latest.generation !== generation) return;
+        lifecycleRef.current = null;
+        managerRef.current?.destroy();
+        lifecycle.release();
+      });
     };
   }, [sharedConnection]);
 

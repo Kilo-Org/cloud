@@ -75,7 +75,7 @@ jest.mock('@/lib/workos', () => {
 const { __getGroup: getWorkOsGroup } = jest.requireMock<{ __getGroup: jest.Mock }>('@/lib/workos');
 
 import { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
-import { KiloPassOrgBonusMode } from '@kilocode/db/schema-types';
+import { KiloPassOrgBonusMode, OrganizationPlanSchema } from '@kilocode/db/schema-types';
 import { fetchExpiringTransactionsForOrganization } from '@kilocode/web-shared/lib/creditExpiration';
 import type { User, Organization } from '@kilocode/db/schema';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
@@ -1668,6 +1668,112 @@ describe('organization admin router', () => {
       }
       if (orgIds.length > 0) {
         await db.delete(organizations).where(inArray(organizations.id, orgIds));
+      }
+    }
+  });
+
+  it('derives plan metrics from the canonical organization plan values', async () => {
+    const caller = await createSessionCallerForUser(adminUser.id);
+    const prefix = 'Admin metrics plan fixture';
+    const suffix = crypto.randomUUID();
+    const before = await caller.organizations.admin.getMetrics();
+    const originalPlanOptions = OrganizationPlanSchema.options;
+    const orgIds: string[] = [];
+    const purchaseIds: string[] = [];
+
+    try {
+      const payingTeams = await createTestOrganization(
+        `${prefix} paying teams ${suffix}`,
+        adminUser.id,
+        0
+      );
+      const payingEnterprise = await createTestOrganization(
+        `${prefix} paying enterprise ${suffix}`,
+        adminUser.id,
+        0
+      );
+      const deletedTeams = await createTestOrganization(
+        `${prefix} deleted teams ${suffix}`,
+        adminUser.id,
+        0
+      );
+      const nonPayingEnterprise = await createTestOrganization(
+        `${prefix} non-paying enterprise ${suffix}`,
+        adminUser.id,
+        0
+      );
+      orgIds.push(payingTeams.id, payingEnterprise.id, deletedTeams.id, nonPayingEnterprise.id);
+
+      await db
+        .update(organizations)
+        .set({ plan: 'teams', seat_count: 3 })
+        .where(eq(organizations.id, payingTeams.id));
+      await db
+        .update(organizations)
+        .set({ plan: 'enterprise', seat_count: 5 })
+        .where(eq(organizations.id, payingEnterprise.id));
+      await db
+        .update(organizations)
+        .set({ plan: 'teams', seat_count: 4, deleted_at: new Date().toISOString() })
+        .where(eq(organizations.id, deletedTeams.id));
+      await db
+        .update(organizations)
+        .set({ plan: 'enterprise', seat_count: 7 })
+        .where(eq(organizations.id, nonPayingEnterprise.id));
+
+      for (const [index, organization] of [payingTeams, payingEnterprise, deletedTeams].entries()) {
+        const [purchase] = await db
+          .insert(organization_seats_purchases)
+          .values({
+            organization_id: organization.id,
+            subscription_stripe_id: `sub_test_admin_metrics_${suffix}_${index}`,
+            subscription_status: 'active',
+            seat_count: 1,
+            amount_usd: 10,
+            starts_at: '2026-04-01T00:00:00.000Z',
+            expires_at: '2027-04-01T00:00:00.000Z',
+            billing_cycle: 'yearly',
+          })
+          .returning();
+        if (purchase) purchaseIds.push(purchase.id);
+      }
+
+      const after = await caller.organizations.admin.getMetrics();
+      expect(after).toEqual({
+        activeOrgCount: before.activeOrgCount + 2,
+        teamsCount: before.teamsCount + 1,
+        enterpriseCount: before.enterpriseCount + 1,
+        totalSeats: before.totalSeats + 8,
+      });
+
+      // Simulate canonical plan drift: if 'enterprise' were removed from the
+      // canonical schema, metrics must stop counting it rather than relying on
+      // a hardcoded literal.
+      Object.defineProperty(OrganizationPlanSchema, 'options', {
+        configurable: true,
+        writable: true,
+        value: ['teams'],
+      });
+      const afterDrift = await caller.organizations.admin.getMetrics();
+      expect(afterDrift).toEqual({
+        activeOrgCount: before.activeOrgCount + 2,
+        teamsCount: before.teamsCount + 1,
+        enterpriseCount: before.enterpriseCount,
+        totalSeats: before.totalSeats + 8,
+      });
+    } finally {
+      Object.defineProperty(OrganizationPlanSchema, 'options', {
+        configurable: true,
+        writable: true,
+        value: originalPlanOptions,
+      });
+      if (purchaseIds.length > 0) {
+        await db
+          .delete(organization_seats_purchases)
+          .where(inArray(organization_seats_purchases.id, purchaseIds));
+      }
+      if (orgIds.length > 0) {
+        await cleanupHierarchyFixtures([], orgIds);
       }
     }
   });

@@ -540,5 +540,5 @@ export async function fetchKiloServer(
   for (const [name, value] of Object.entries(kiloServerHeaders(server))) {
     headers.set(name, value);
   }
-  return fetch(target, { ...init, headers });
+  return fetch(target, { ...init, headers, redirect: 'error' });
 }

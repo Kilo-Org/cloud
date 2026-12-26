@@ -668,13 +668,25 @@ test('the required CI check runs the scoped webhook execution callback fixtures'
   assert.match(install.run, /--filter 'cloudflare-webhook-agent-ingest\.\.\.'/);
   const test = job.steps.at(-1);
   assert.equal(test['working-directory'], 'services/webhook-agent-ingest');
-  assert.deepEqual(test.run.split(/\s+/), [
-    './node_modules/.bin/vitest',
-    'run',
-    '--config',
-    'vitest.workers.config.ts',
-    'test/integration/execution-callback-settlement.test.ts',
-  ]);
+  // The command line itself, without the comment lines and line continuations.
+  const command = test.run
+    .split('\n')
+    .filter(line => !line.trim().startsWith('#'))
+    .join('\n')
+    .replace(/\\\n/g, ' ')
+    .replace(/[ \t]+/g, ' ');
+  assert.match(
+    command,
+    /timeout --signal=TERM --kill-after=15s 300s \.\/node_modules\/\.bin\/vitest run --config vitest\.workers\.config\.ts test\/integration\/execution-callback-settlement\.test\.ts \|\| status=\$\?/,
+    'the bounded command still runs exactly the scoped callback settlement suite'
+  );
+  // The bound must not turn a failed or stalled run green.
+  assert.match(command, /^\s*status=0$/m);
+  assert.match(command, /exit "\$status"\s*$/);
+  assert.ok(
+    test['timeout-minutes'] * 60 > 300 + 15,
+    'the step timeout must outlast the command bound and its kill grace'
+  );
 });
 
 for (const [file, name, command, condition] of [

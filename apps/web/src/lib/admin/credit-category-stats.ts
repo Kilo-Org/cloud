@@ -1,6 +1,17 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { credit_transactions, kilocode_users } from '@kilocode/db/schema';
+import type { GuiCreditCategory } from '@kilocode/web-shared/lib/PromoCreditCategoryConfig';
 import { sql, eq, isNull } from 'drizzle-orm';
+
+// Virtual category sentinel for paid credits (credit_transactions.credit_category IS NULL).
+export const PAID_CREDIT_CATEGORY_KEY = '<null:paid>';
+export const PAID_CREDIT_CATEGORY_METADATA: GuiCreditCategory = {
+  credit_category: PAID_CREDIT_CATEGORY_KEY,
+  adminUI_label: 'Paid Credits',
+  description: 'Credits purchased by users',
+  customer_requirement_name: undefined,
+  organization_requirement_name: undefined,
+};
 
 export type CreditCategoryAggregateStats = {
   credit_category: string | null;
@@ -48,7 +59,7 @@ async function queryCreditCategoryStats(
 
   const whereCondition = !key
     ? undefined
-    : key === '<null:paid>'
+    : key === PAID_CREDIT_CATEGORY_KEY
       ? isNull(credit_transactions.credit_category)
       : eq(credit_transactions.credit_category, key);
 

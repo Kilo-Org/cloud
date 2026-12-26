@@ -204,7 +204,7 @@ function serializeSecurityFindingAnalysisInput(
   ]);
 }
 
-function securityFindingAnalysisInputMatches(
+export function securityFindingAnalysisInputMatches(
   analyzedInput: SecurityFindingAnalysisInput,
   finding: SecurityFindingAnalysisInputSource
 ): boolean {

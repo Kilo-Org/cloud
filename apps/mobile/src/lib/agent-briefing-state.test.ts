@@ -232,6 +232,7 @@ describe('briefing safeguard ranges', () => {
   });
 
   it('rejects a duration the server would refuse', () => {
+    expect(briefingDurationSeconds(601 / 60)).toBeNull();
     expect(briefingDurationSeconds(10.1)).toBeNull();
     expect(briefingDurationSeconds(60)).toBeNull();
     expect(briefingDurationSeconds(0)).toBeNull();

@@ -529,13 +529,14 @@ type PostResult =
  * separator therefore still reaches the worker's own path, and a value outside the rule is
  * `unconfigured` and sends nothing. The STS headers are read within
  * the call's own deadline: one signal bounds the token wait (the call's `BouncerTokenWait`,
- * `sts-auth.ts`; outbox drainers never wait) and the request, so the call never takes longer
- * than `timeoutMs`. A token goes only to `BOUNCER_STS_ORIGIN`. In `sts`, a missing token fails
- * locally without sending. The body is serialized once, before the first await: every send carries
- * the same bytes, so a caller cannot change a resend or its dedup id. A call that
- * carried a token and got Bouncer's pre-handler STS refusal (`isStsUnavailable`) is sent once
- * more with the same headers and body, within the same deadline, when enough of it is left
- * (`retryStsUnavailable`). A 401 or 403 to a call that carried a token is reported with its
+ * `sts-auth.ts`; usage-event outbox deliveries never wait, while the credit-event cron drain uses
+ * `BOUNCER_CREDIT_EVENT_OUTBOX_WAIT`, a 250 ms wait bounded by its pass budget) and the request, so
+ * the call never takes longer than `timeoutMs`. A token goes only to `BOUNCER_STS_ORIGIN`. In
+ * `sts`, a missing token fails locally without sending. The body is serialized once, before the
+ * first await: every send carries the same bytes, so a caller cannot change a resend or its dedup
+ * id. A call that carried a token and got Bouncer's pre-handler STS refusal (`isStsUnavailable`) is
+ * sent once more with the same headers and body, within the same deadline, when enough of it is
+ * left (`retryStsUnavailable`). A 401 or 403 to a call that carried a token is reported with its
  * reason and never resent: without the token a call is a certain refusal.
  */
 async function postWithResult(
@@ -785,9 +786,12 @@ type BouncerApiPath =
 /**
  * The STS scope Bouncer requires on each route (`ROUTE_SCOPES` in bouncer's `src/api-auth.ts`),
  * and how long a call on it waits for a token it does not hold (`BouncerTokenWait`): the admission
- * calls wait; release waits after the response; the credit and usage event routes
- * belong to the outbox drainers, whose refused rows are retried, so they default to no wait (the
- * inline usage event and immediate declined-charge credit delivery pass their own wait).
+ * calls wait; release waits after the response; the credit and usage event routes default to no
+ * wait for callers whose refused rows are retried by an outbox. The inline usage event and the
+ * immediate declined-charge credit delivery pass their own wait, and the credit-event cron drain
+ * deliberately passes `BOUNCER_CREDIT_EVENT_OUTBOX_WAIT` (after priming `bouncer:usage.write`) so
+ * a declined charge is not left for the next minute; its 45 s budget, 100-row limit, and payer
+ * lanes bound the pass's waiting.
  */
 const BOUNCER_ROUTES: Readonly<
   Record<BouncerApiPath, { scope: BouncerScope; wait: BouncerTokenWait }>

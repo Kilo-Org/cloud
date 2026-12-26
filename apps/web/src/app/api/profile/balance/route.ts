@@ -1,12 +1,7 @@
-import {
-  admitsSsoPolicy,
-  browserSsoProof,
-  NO_SSO_PROOF,
-  type EffectiveOrganizationSsoPolicy,
-} from '@kilocode/app-shared/organizations/sso-policy';
+import { browserSsoProof, NO_SSO_PROOF } from '@kilocode/app-shared/organizations/sso-policy';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getProfileBalance } from '@kilocode/web-shared/lib/organizations/organization-usage';
-import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { enforceOrganizationSsoPolicy } from '@/lib/organizations/organization-sso-admission';
 import { getUserFromAuth, uuidSchema } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { captureException } from '@sentry/nextjs';
@@ -97,16 +92,6 @@ export async function GET(
     botId === undefined &&
     cloudAgentAuthority === undefined
   ) {
-    let policy: EffectiveOrganizationSsoPolicy;
-    try {
-      policy = await resolveEffectiveOrganizationSsoPolicy(organizationId.toLowerCase());
-    } catch (error) {
-      reportSsoPolicyResolutionError(error);
-      return NextResponse.json(
-        { error: 'Organization SSO policy is unavailable' },
-        { status: 503, headers: { 'Cache-Control': 'no-store' } }
-      );
-    }
     const proof =
       webSessionId !== undefined
         ? browserSsoProof({
@@ -114,12 +99,13 @@ export async function GET(
             workosOrganizationId: browserSessionSsoOrganization,
           })
         : NO_SSO_PROOF;
-    if (!admitsSsoPolicy(policy, proof)) {
-      return NextResponse.json(
-        { error: 'sso_required' },
-        { status: 403, headers: { 'Cache-Control': 'no-store' } }
-      );
-    }
+    const refusal = await enforceOrganizationSsoPolicy({
+      organizationId,
+      proof,
+      deniedError: 'sso_required',
+      onPolicyError: reportSsoPolicyResolutionError,
+    });
+    if (refusal) return refusal;
   }
 
   const balance = await getProfileBalance(organizationId, user, { fromDb: readDb });

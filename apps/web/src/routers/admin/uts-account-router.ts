@@ -1,23 +1,17 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { UTS_CREATED_ACCOUNT_ID } from '@kilocode/uts-contracts';
-import { assertPrivilegedPermission } from '@/lib/admin/require-privileged-actor';
+import { superadminProcedure } from '@/lib/trpc/admin-procedures';
 import { setAdminAuditTarget } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
-import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { loadUtsAccountSnapshot } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import { utsAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
 
 const accountInput = z.strictObject({ userId: z.string().min(1).max(200) });
 
-// The base guard binds operation step-up to the requested account before this role check.
-const superadminUtsAccountProcedure = adminProcedure.use(async ({ ctx, next }) => {
-  assertPrivilegedPermission('superadmin', ctx.user);
-  return next();
-});
-
 export const adminUtsAccountRouter = createTRPCRouter({
-  importAccount: superadminUtsAccountProcedure
+  importAccount: superadminProcedure
     .meta({ adminAudit: { kind: 'declarative', action: 'user.uts_account.import' } })
     .input(accountInput)
     .mutation(async ({ input }) => {
@@ -65,7 +59,7 @@ export const adminUtsAccountRouter = createTRPCRouter({
           });
       }
     }),
-  checkAccount: superadminUtsAccountProcedure
+  checkAccount: superadminProcedure
     .meta({
       adminAudit: {
         kind: 'exempt',
@@ -84,7 +78,7 @@ export const adminUtsAccountRouter = createTRPCRouter({
       }
       return result;
     }),
-  retireUtsOnlyAccount: superadminUtsAccountProcedure
+  retireUtsOnlyAccount: superadminProcedure
     .meta({ adminAudit: { kind: 'declarative', action: 'user.uts_account.retire' } })
     .input(accountInput)
     .mutation(async ({ ctx, input }) => {

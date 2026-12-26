@@ -6,6 +6,7 @@ import {
   buildTriagePrompt,
   createFallbackTriage,
   enforceTriageGuardrails,
+  isFallbackTriage,
   parseAndFinalizeTriageResult,
   parseTriageResult,
 } from './security-finding-triage';
@@ -136,5 +137,20 @@ describe('security finding triage contract', () => {
       suggestedAction: 'analyze_codebase',
       confidence: 'low',
     });
+  });
+
+  it('identifies only fallback triage results', () => {
+    expect(isFallbackTriage(createFallbackTriage('API error: 500'))).toBe(true);
+    expect(isFallbackTriage(createFallbackTriage('timeout'))).toBe(true);
+    expect(
+      isFallbackTriage({
+        needsSandboxReasoning: 'Runtime dependency reaches an unauthenticated handler.',
+      })
+    ).toBe(false);
+    expect(
+      isFallbackTriage({
+        needsSandboxReasoning: 'Triage failed: API error: 500. Defaulting to sandbox analysis.',
+      })
+    ).toBe(true);
   });
 });

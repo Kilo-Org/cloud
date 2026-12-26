@@ -53,7 +53,7 @@ export function createKiloPassChurnkeyCancelFlow() {
         const invalidateAfterFailedCancellation = () => {
           if (didInvalidateAfterFailedCancellation) return;
           didInvalidateAfterFailedCancellation = true;
-          void invalidateKiloPassQueries(params);
+          void invalidateKiloPassQueries(params).catch(() => undefined);
         };
 
         await params.showCancelFlow({
@@ -76,7 +76,7 @@ export function createKiloPassChurnkeyCancelFlow() {
           },
           onClose: () => {
             if (!cancellationPromise) {
-              void invalidateKiloPassQueries(params);
+              void invalidateKiloPassQueries(params).catch(() => undefined);
             } else {
               void cancellationPromise.catch(() => undefined);
             }

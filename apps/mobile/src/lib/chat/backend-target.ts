@@ -4,6 +4,7 @@ import { z } from 'zod';
 
 import { i18n } from '@/i18n';
 
+import { type BackendHttpStatusClass, classifyBackendHttpStatus } from './backend-http-status';
 import { type BackendModel, type StoredChatBackend } from './backend-store';
 import { LocalModelError } from './local-model-error';
 
@@ -46,24 +47,12 @@ const PAYMENT_REQUIRED = 402;
 const CREDITS_ERROR_TYPE = 'usage_limit_exceeded';
 
 /** The provider answers a status class stands for, named by what the person can change. */
-type ProviderStatusProblem = 'keyRefused' | 'modelMissing' | 'rateLimited' | 'unavailable';
-
 const PROVIDER_STATUS_KEYS = {
-  keyRefused: 'modelChat.providerKeyRefused',
-  modelMissing: 'modelChat.providerModelMissing',
+  unauthorized: 'modelChat.providerKeyRefused',
+  notFound: 'modelChat.providerModelMissing',
   rateLimited: 'modelChat.providerRateLimited',
   unavailable: 'modelChat.providerUnavailable',
-} as const satisfies Record<ProviderStatusProblem, string>;
-
-/** The provider refused the credential it was given. */
-const UNAUTHORIZED = 401;
-const FORBIDDEN = 403;
-/** The provider does not serve the model at the path it was asked for. */
-const NOT_FOUND = 404;
-const METHOD_NOT_ALLOWED = 405;
-const TOO_MANY_REQUESTS = 429;
-/** The first status that says the provider itself failed, not the request. */
-const SERVER_ERROR = 500;
+} as const satisfies Record<BackendHttpStatusClass, string>;
 
 /** What a gateway refusal body names, which is how its cause is told apart. */
 const errorBodySchema = z.object({ error_type: z.string() });
@@ -123,18 +112,12 @@ function providerStatusKey(error: unknown, model: string | undefined): string | 
   // The routed model client reports a status failure as a ModelError cause.
   for (const failure of [error, error instanceof ModelError ? error.cause : undefined]) {
     if (failure instanceof ModelError && failure.reason === 'status') {
-      const status = failure.status;
-      if (custom && (status === UNAUTHORIZED || status === FORBIDDEN)) {
-        return PROVIDER_STATUS_KEYS.keyRefused;
-      }
-      if (custom && (status === NOT_FOUND || status === METHOD_NOT_ALLOWED)) {
-        return PROVIDER_STATUS_KEYS.modelMissing;
-      }
-      if (status === TOO_MANY_REQUESTS) {
-        return PROVIDER_STATUS_KEYS.rateLimited;
-      }
-      if (status !== undefined && status >= SERVER_ERROR) {
-        return PROVIDER_STATUS_KEYS.unavailable;
+      const statusClass = classifyBackendHttpStatus(failure.status);
+      if (
+        statusClass !== null &&
+        (custom || (statusClass !== 'unauthorized' && statusClass !== 'notFound'))
+      ) {
+        return PROVIDER_STATUS_KEYS[statusClass];
       }
     }
   }

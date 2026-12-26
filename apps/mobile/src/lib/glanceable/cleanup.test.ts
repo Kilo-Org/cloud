@@ -29,8 +29,10 @@ import {
   restorePersistedGlanceable,
 } from './persist';
 import {
+  getGlanceableDelivery,
   type GlanceableSink,
   registerGlanceableSink,
+  setGlanceableDelivery,
   unregisterGlanceableSink,
 } from './sink-registry';
 import { getSurfaceExtras, setSurfaceExtras } from './surface-extras';
@@ -116,6 +118,27 @@ describe('cleanup', () => {
       expect(snapshot.running + snapshot.needsInput + snapshot.idle).toBe(0);
     } finally {
       unregisterGlanceableSink(sink);
+    }
+  });
+
+  it('skips token cleanup when the caller already retired the scope tokens', () => {
+    const previousDelivery = getGlanceableDelivery();
+    const cleanupTokens = vi.fn(() => undefined);
+    setGlanceableDelivery({ ...previousDelivery, cleanupTokens });
+    const { sink, calls } = makeSink();
+    registerGlanceableSink(sink);
+    try {
+      setSurfaceExtras({ newestSessionTitle: 'Private title', actionFeedback: 'approving' });
+
+      writeSignedOutSnapshotAndEnd({ skipTokenCleanup: true });
+
+      expect(cleanupTokens).not.toHaveBeenCalled();
+      expect(calls.map(call => call.type)).toEqual(['publish', 'endImmediate']);
+      expect(lastSnapshot(calls).status).toBe('signed_out');
+      expect(getSurfaceExtras()).toEqual({ newestSessionTitle: null, actionFeedback: null });
+    } finally {
+      unregisterGlanceableSink(sink);
+      setGlanceableDelivery(previousDelivery);
     }
   });
 

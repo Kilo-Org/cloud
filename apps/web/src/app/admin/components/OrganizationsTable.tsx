@@ -6,7 +6,7 @@ import { Table } from '@/components/ui/table';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { OrganizationTableHeader } from './OrganizationTableHeader';
 import { OrganizationTableBody } from './OrganizationTableBody';
-import { OrganizationTablePagination } from './OrganizationTablePagination';
+import { AdminTablePagination } from './AdminTablePagination';
 import { OrganizationFilters } from './OrganizationFilters';
 import { CreateOrganizationDialog } from './CreateOrganizationDialog';
 import { OrganizationMetricCards } from './OrganizationMetricCards';
@@ -379,7 +379,7 @@ export function OrganizationsTable({
       </div>
 
       <div className="mt-4">
-        <OrganizationTablePagination
+        <AdminTablePagination
           pagination={
             data?.pagination || {
               page: 1,

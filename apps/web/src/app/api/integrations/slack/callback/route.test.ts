@@ -150,6 +150,18 @@ describe('GET /api/integrations/slack/callback', () => {
         '@/lib/integrations/slack-service'
       ).upsertSlackInstallation
     );
+    let rowVisibleAtAdapterSync: { platform_installation_id: string | null } | null = null;
+    setInstallation.mockImplementation(async () => {
+      // A separate connection sees the row only after the install transaction
+      // committed, so this observes the post-commit boundary directly.
+      const [row] = await db
+        .select()
+        .from(platform_integrations)
+        .where(eq(platform_integrations.owned_by_user_id, USER_ID));
+      rowVisibleAtAdapterSync = row
+        ? { platform_installation_id: row.platform_installation_id }
+        : null;
+    });
     try {
       const state = await createProviderState();
       const response = await callSlackCallback(
@@ -158,6 +170,7 @@ describe('GET /api/integrations/slack/callback', () => {
 
       expectRedirectLocation(response, '/integrations/slack?success=installed');
       expect(setInstallation).toHaveBeenCalledWith(TEAM_ID, INSTALLATION);
+      expect(rowVisibleAtAdapterSync).toEqual({ platform_installation_id: TEAM_ID });
       const [stored] = await db
         .select()
         .from(platform_integrations)
@@ -205,13 +218,7 @@ describe('GET /api/integrations/slack/callback', () => {
     expectRedirectLocation(response, '/integrations/slack?error=workspace_already_connected');
   });
 
-  test('restores the installation it replaced when the workspace is claimed after the check', async () => {
-    const previousInstallation = {
-      botToken: 'xoxb-prior-token',
-      botUserId: 'U0PRIOR',
-      teamName: 'Prior Workspace',
-    };
-    getInstallation.mockResolvedValue(previousInstallation);
+  test('does not write the adapter installation when the workspace is claimed after the check', async () => {
     mockedUpsertSlackInstallation.mockRejectedValue(
       new SlackWorkspaceAlreadyConnectedError('Prior Workspace')
     );
@@ -221,46 +228,15 @@ describe('GET /api/integrations/slack/callback', () => {
       makeRequest(`/api/integrations/slack/callback?code=abc&state=${state}`)
     );
 
-    expect(setInstallation).toHaveBeenCalledTimes(2);
-    expect(setInstallation).toHaveBeenLastCalledWith(TEAM_ID, previousInstallation);
+    expect(getInstallation).not.toHaveBeenCalled();
+    expect(setInstallation).not.toHaveBeenCalled();
     expect(deleteInstallation).not.toHaveBeenCalled();
     expectRedirectLocation(response, '/integrations/slack?error=workspace_already_connected');
   });
 
-  test('drops only the installation it created when the workspace is claimed after the check', async () => {
-    mockedUpsertSlackInstallation.mockRejectedValue(
-      new SlackWorkspaceAlreadyConnectedError('Acme Workspace')
-    );
-    const state = await createProviderState();
-
-    const response = await callSlackCallback(
-      makeRequest(`/api/integrations/slack/callback?code=abc&state=${state}`)
-    );
-
-    expect(getInstallation).toHaveBeenCalledWith(TEAM_ID);
-    expect(deleteInstallation).toHaveBeenCalledTimes(1);
-    expect(deleteInstallation).toHaveBeenCalledWith(TEAM_ID);
-    expectRedirectLocation(response, '/integrations/slack?error=workspace_already_connected');
-  });
-
-  test('puts back the installation it replaced when the integration write fails', async () => {
+  test('does not write the adapter installation when the integration write fails', async () => {
     await insertTestUser({ id: USER_ID });
     try {
-      const previousInstallation = {
-        botToken: 'xoxb-prior-token',
-        botUserId: 'U0PRIOR',
-        teamName: 'Prior Workspace',
-      };
-      const storedInstallations = new Map<string, unknown>().set(TEAM_ID, previousInstallation);
-      getInstallation.mockImplementation(async (teamId: string) => {
-        return storedInstallations.get(teamId) ?? null;
-      });
-      setInstallation.mockImplementation(async (teamId: string, installation: unknown) => {
-        storedInstallations.set(teamId, installation);
-      });
-      deleteInstallation.mockImplementation(async (teamId: string) => {
-        storedInstallations.delete(teamId);
-      });
       mockedUpsertSlackInstallation.mockRejectedValue(new Error('integration write failed'));
       const state = await createProviderState();
 
@@ -269,14 +245,49 @@ describe('GET /api/integrations/slack/callback', () => {
       );
 
       expectRedirectLocation(response, '/integrations/slack?error=installation_failed');
-      expect(storedInstallations.get(TEAM_ID)).toEqual(previousInstallation);
-      expect(storedInstallations.size).toBe(1);
+      expect(getInstallation).not.toHaveBeenCalled();
+      expect(setInstallation).not.toHaveBeenCalled();
+      expect(deleteInstallation).not.toHaveBeenCalled();
       const stored = await db
         .select()
         .from(platform_integrations)
         .where(eq(platform_integrations.owned_by_user_id, USER_ID));
       expect(stored).toHaveLength(0);
     } finally {
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, USER_ID));
+    }
+  });
+
+  test('completes the install when the post-commit adapter sync fails', async () => {
+    await insertTestUser({ id: USER_ID });
+    mockedUpsertSlackInstallation.mockImplementation(
+      jest.requireActual<{ upsertSlackInstallation: typeof upsertSlackInstallation }>(
+        '@/lib/integrations/slack-service'
+      ).upsertSlackInstallation
+    );
+    setInstallation.mockRejectedValue(new Error('adapter store unavailable'));
+    const { captureException } = jest.requireMock<{ captureException: jest.Mock }>(
+      '@sentry/nextjs'
+    );
+    try {
+      const state = await createProviderState();
+
+      const response = await callSlackCallback(
+        makeRequest(`/api/integrations/slack/callback?code=abc&state=${state}`)
+      );
+
+      expectRedirectLocation(response, '/integrations/slack?success=installed');
+      expect(setInstallation).toHaveBeenCalledWith(TEAM_ID, INSTALLATION);
+      expect(setInstallation).toHaveBeenCalledTimes(3);
+      expect(captureException).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'adapter store unavailable' }),
+        expect.objectContaining({
+          tags: { endpoint: 'slack/callback', source: 'slack_oauth' },
+          extra: { stage: 'sync_adapter_installation', attempts: 3 },
+        })
+      );
+    } finally {
+      mockedUpsertSlackInstallation.mockReset();
       await db.delete(kilocode_users).where(eq(kilocode_users.id, USER_ID));
     }
   });

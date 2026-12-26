@@ -47,7 +47,10 @@ import {
   type SkippedGitLabRepository,
 } from '@/lib/integrations/platforms/gitlab/forge-grant';
 import { hasForgeGrantMetadataKey } from '@/lib/integrations/platforms/git-forge-grants';
-import type { ConfiguredWebhook } from '@/lib/integrations/platforms/gitlab/webhook-sync';
+import {
+  parseGitLabWebhookMetadata,
+  type ConfiguredWebhook,
+} from '@/lib/integrations/platforms/gitlab/webhook-sync';
 import {
   fetchGitLabProjects,
   fetchGitLabBranches,
@@ -71,8 +74,8 @@ import {
 } from '@/lib/integrations/platforms/gitlab/adapter';
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { DEFAULT_GITLAB_INSTANCE_URL } from '@kilocode/worker-utils/gitlab-url';
 import {
-  DEFAULT_GITLAB_INSTANCE_URL,
   GitLabInstanceUrlError,
   normalizeGitLabInstanceUrl,
 } from '@/lib/integrations/platforms/gitlab/instance-url';
@@ -224,6 +227,12 @@ export async function getGitLabIntegration(owner: Owner): Promise<PlatformIntegr
  */
 export const GITLAB_INSTALLATION_REPOSITORY_PREVIEW_LIMIT = 10;
 
+export type GitLabAuthType = 'oauth' | 'pat';
+
+export function normalizeGitLabAuthType(authType: unknown): GitLabAuthType {
+  return authType === 'pat' ? 'pat' : 'oauth';
+}
+
 export type GitLabInstallationStatus = {
   id: string;
   accountId: string | null;
@@ -238,7 +247,7 @@ export type GitLabInstallationStatus = {
   repositoriesSyncedAt: string | null;
   installedAt: string;
   tokenExpiresAt: string | null;
-  authType: 'oauth' | 'pat';
+  authType: GitLabAuthType;
 };
 
 /**
@@ -288,8 +297,9 @@ export async function getGitLabInstallationStatus(
 
   if (!row) return null;
 
-  const instanceUrl =
-    row.instanceUrl && row.instanceUrl.length > 0 ? row.instanceUrl : DEFAULT_GITLAB_INSTANCE_URL;
+  const instanceUrl = parseGitLabWebhookMetadata({
+    gitlab_instance_url: row.instanceUrl,
+  }).instanceUrl;
 
   return {
     id: row.id,
@@ -305,7 +315,7 @@ export async function getGitLabInstallationStatus(
     repositoriesSyncedAt: row.repositoriesSyncedAt,
     installedAt: row.installedAt,
     tokenExpiresAt: row.tokenExpiresAt ?? null,
-    authType: row.authType === 'pat' ? 'pat' : 'oauth',
+    authType: normalizeGitLabAuthType(row.authType),
   };
 }
 
@@ -2605,7 +2615,7 @@ async function cacheConnectedGitLabRepositories(
 export async function connectWithPAT(
   owner: Owner,
   token: string,
-  instanceUrl: string = 'https://gitlab.com',
+  instanceUrl: string = DEFAULT_GITLAB_INSTANCE_URL,
   authorizedByUserId: string
 ): Promise<{
   success: boolean;

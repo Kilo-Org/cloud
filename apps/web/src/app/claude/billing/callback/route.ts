@@ -1,10 +1,8 @@
 import 'server-only';
-import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { TRPCError } from '@trpc/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
-import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import {
   canCompleteClaudeBillingConnection,
@@ -17,28 +15,19 @@ import {
   ClaudeBillingExchangeError,
   exchangeClaudeBillingCode,
 } from '@/lib/claude-billing/protocol';
-import {
-  CLAUDE_BILLING_CALLBACK_PATH,
-  claudeBillingOutcomeParam,
-} from '@/lib/claude-billing/constants';
+import { CLAUDE_BILLING_CALLBACK_PATH } from '@/lib/claude-billing/constants';
 import { canManageClaudeBillingOrganization } from '@/lib/claude-billing/access';
-import { claudeBillingSsoContext } from '@/lib/claude-billing/sso';
+import {
+  checkClaudeBillingOrganizationSso,
+  claudeBillingOutcomeRedirect,
+  rejectClaudeBillingAuthorizationHeader,
+} from '@/lib/claude-billing/routes';
 
 /**
  * Completes a Claude billing connection. The pending cookie must belong to the
  * signed-in person and the `state` must match, so a callback cannot be replayed
  * into another session.
  */
-
-function outcomeRedirect(
-  returnPath: string,
-  owner: Pick<ClaudeBillingOwner, 'kind'>,
-  outcome: string
-): NextResponse {
-  const url = new URL(returnPath, APP_URL);
-  url.searchParams.set(claudeBillingOutcomeParam(owner), outcome);
-  return NextResponse.redirect(url);
-}
 
 /** The URL `auth.claude.com` reported an error on, before any cookie is read. */
 function errorOutcome(error: string): string {
@@ -55,12 +44,8 @@ async function mayComplete(owner: ClaudeBillingOwner, userId: string): Promise<b
 }
 
 export async function GET(request: NextRequest) {
-  if (request.headers.has('authorization')) {
-    return NextResponse.json(
-      { error: 'Authorization header is not allowed' },
-      { status: 403, headers: { 'Cache-Control': 'no-store' } }
-    );
-  }
+  const rejected = rejectClaudeBillingAuthorizationHeader(request);
+  if (rejected) return rejected;
   const params = request.nextUrl.searchParams;
   // The standard authorized session, so a blocked account or a revoked web
   // session cannot complete a link: the person is reported before the code is
@@ -73,14 +58,14 @@ export async function GET(request: NextRequest) {
   if (auth.sessionCheckUnavailable) return auth.authFailedResponse;
   const pending = await consumeClaudeBillingPending();
   if (auth.authorizationRefused) {
-    return outcomeRedirect(
+    return claudeBillingOutcomeRedirect(
       validateReturnPath(pending?.returnPath ?? '/byok') ?? '/byok',
       pending?.owner ?? { kind: 'personal' },
       'forbidden'
     );
   }
   if (!pending || !auth.user || pending.kiloUserId !== auth.user.id) {
-    return outcomeRedirect('/byok', { kind: 'personal' }, 'failed');
+    return claudeBillingOutcomeRedirect('/byok', { kind: 'personal' }, 'failed');
   }
   const { user } = auth;
   const owner: ClaudeBillingOwner =
@@ -94,7 +79,7 @@ export async function GET(request: NextRequest) {
 
   // auth.claude.com returns the state with every outcome, including a refusal.
   if (params.get('state') !== pending.state) {
-    return outcomeRedirect(returnPath, owner, 'failed');
+    return claudeBillingOutcomeRedirect(returnPath, owner, 'failed');
   }
   try {
     assertSignedOrganizationScope(
@@ -103,29 +88,19 @@ export async function GET(request: NextRequest) {
     );
   } catch (error) {
     if (!(error instanceof TRPCError)) throw error;
-    return outcomeRedirect(returnPath, owner, 'forbidden');
+    return claudeBillingOutcomeRedirect(returnPath, owner, 'forbidden');
   }
   // Role can change while the person is on Claude's approval page.
   if (!(await mayComplete(owner, user.id))) {
-    return outcomeRedirect(returnPath, owner, 'forbidden');
+    return claudeBillingOutcomeRedirect(returnPath, owner, 'forbidden');
   }
-  if (owner.kind === 'organization') {
-    try {
-      await assertOrganizationSso(claudeBillingSsoContext(auth), owner.organizationId);
-    } catch (error) {
-      if (!(error instanceof TRPCError)) throw error;
-      return outcomeRedirect(
-        returnPath,
-        owner,
-        error.code === 'SERVICE_UNAVAILABLE' ? 'failed' : 'forbidden'
-      );
-    }
-  }
+  const ssoRejection = await checkClaudeBillingOrganizationSso(returnPath, owner, auth);
+  if (ssoRejection) return ssoRejection;
   const error = params.get('error');
-  if (error) return outcomeRedirect(returnPath, owner, errorOutcome(error));
+  if (error) return claudeBillingOutcomeRedirect(returnPath, owner, errorOutcome(error));
 
   const code = params.get('code');
-  if (!code) return outcomeRedirect(returnPath, owner, 'failed');
+  if (!code) return claudeBillingOutcomeRedirect(returnPath, owner, 'failed');
   try {
     if (
       !(await canCompleteClaudeBillingConnection(
@@ -134,12 +109,12 @@ export async function GET(request: NextRequest) {
         pending.connectionVersion
       ))
     ) {
-      return outcomeRedirect(returnPath, owner, 'failed');
+      return claudeBillingOutcomeRedirect(returnPath, owner, 'failed');
     }
   } catch {
     // A failed preflight read must not redeem the code or surface a server error
     // after the single-use pending cookie has already been consumed.
-    return outcomeRedirect(returnPath, owner, 'failed');
+    return claudeBillingOutcomeRedirect(returnPath, owner, 'failed');
   }
 
   let connectionId: string;
@@ -152,7 +127,11 @@ export async function GET(request: NextRequest) {
   } catch (exchangeError) {
     const oauthError =
       exchangeError instanceof ClaudeBillingExchangeError ? exchangeError.oauthError : null;
-    return outcomeRedirect(returnPath, owner, oauthError ? errorOutcome(oauthError) : 'failed');
+    return claudeBillingOutcomeRedirect(
+      returnPath,
+      owner,
+      oauthError ? errorOutcome(oauthError) : 'failed'
+    );
   }
 
   try {
@@ -164,8 +143,8 @@ export async function GET(request: NextRequest) {
       createdBy: user.id,
     });
   } catch {
-    return outcomeRedirect(returnPath, owner, 'failed');
+    return claudeBillingOutcomeRedirect(returnPath, owner, 'failed');
   }
 
-  return outcomeRedirect(returnPath, owner, 'connected');
+  return claudeBillingOutcomeRedirect(returnPath, owner, 'connected');
 }

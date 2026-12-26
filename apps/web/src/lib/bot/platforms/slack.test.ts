@@ -2,6 +2,7 @@ import type { PlatformIntegration } from '@kilocode/db';
 import type { Message } from 'chat';
 import type { SlackAdapter } from '@chat-adapter/slack';
 import { getSlackBotToken } from '@/lib/integrations/slack-service';
+import { createSlackAttachmentUrlFetcher } from '@/lib/bot/platforms/slack-attachment-fetcher';
 import { getSlackMessagePermalink } from '@/lib/slack-bot/slack-utils';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { WebClient } from '@slack/web-api';
@@ -10,6 +11,10 @@ import { createSlackBotPlatform } from './slack';
 
 jest.mock('@/lib/integrations/slack-service', () => ({
   getSlackBotToken: jest.fn(),
+}));
+
+jest.mock('@/lib/bot/platforms/slack-attachment-fetcher', () => ({
+  createSlackAttachmentUrlFetcher: jest.fn((token: string) => `fetcher:${token}`),
 }));
 
 jest.mock('@/lib/slack-bot/slack-utils', () => ({
@@ -62,12 +67,17 @@ function createPlatformIntegration(
 
 const installationValue = ['fixture', 'installation'].join('-');
 
-function createPlatform(installation: { botToken?: string } | null) {
-  const getInstallation = jest.fn(async () => installation);
+function createPlatform() {
+  const getInstallation = jest.fn();
+  const withBotToken = jest.fn(
+    async (token: string, fn: (client: unknown) => Promise<unknown>, options: unknown) =>
+      await fn({ token, options })
+  );
   const platform = createSlackBotPlatform({
     getInstallation,
+    withBotToken,
   } as unknown as SlackAdapter);
-  return { platform, getInstallation };
+  return { platform, getInstallation, withBotToken };
 }
 
 beforeEach(() => {
@@ -75,17 +85,19 @@ beforeEach(() => {
 });
 
 describe('createSlackBotPlatform.getRequesterInfo', () => {
-  it('reuses the adapter installation token without reading stored Slack credentials', async () => {
-    const { platform, getInstallation } = createPlatform({ botToken: installationValue });
+  it('resolves the requester permalink token from the credential store', async () => {
+    const { platform, getInstallation } = createPlatform();
+    const integration = createPlatformIntegration();
+    jest.mocked(getSlackBotToken).mockResolvedValue(installationValue);
 
     const result = await platform.getRequesterInfo({
       message: createMessage(),
-      platformIntegration: createPlatformIntegration(),
+      platformIntegration: integration,
       displayName: 'Requester',
     });
 
-    expect(getSlackBotToken).not.toHaveBeenCalled();
-    expect(getInstallation).toHaveBeenCalledWith('T123');
+    expect(getSlackBotToken).toHaveBeenCalledWith(integration);
+    expect(getInstallation).not.toHaveBeenCalled();
     const logger = jest.mocked(WebClient).mock.calls[0]?.[1]?.logger;
     const consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     logger?.error('response metadata', { secret: 'raw provider value' });
@@ -104,7 +116,7 @@ describe('createSlackBotPlatform.getRequesterInfo', () => {
   });
 
   it('returns without credential lookup when the message has no channel', async () => {
-    const { platform, getInstallation } = createPlatform({ botToken: installationValue });
+    const { platform } = createPlatform();
     const message = createMessage();
     (message as unknown as { raw: Record<string, unknown> }).raw = {};
 
@@ -114,14 +126,13 @@ describe('createSlackBotPlatform.getRequesterInfo', () => {
       displayName: 'Requester',
     });
 
-    expect(getInstallation).not.toHaveBeenCalled();
     expect(getSlackBotToken).not.toHaveBeenCalled();
     expect(getSlackMessagePermalink).not.toHaveBeenCalled();
     expect(result).toEqual({ displayName: 'Requester', platform: PLATFORM.SLACK });
   });
 
   it('returns without credential lookup when the message has no id', async () => {
-    const { platform, getInstallation } = createPlatform({ botToken: installationValue });
+    const { platform } = createPlatform();
 
     const result = await platform.getRequesterInfo({
       message: createMessage({ id: '' }),
@@ -129,14 +140,13 @@ describe('createSlackBotPlatform.getRequesterInfo', () => {
       displayName: 'Requester',
     });
 
-    expect(getInstallation).not.toHaveBeenCalled();
     expect(getSlackBotToken).not.toHaveBeenCalled();
     expect(getSlackMessagePermalink).not.toHaveBeenCalled();
     expect(result).toEqual({ displayName: 'Requester', platform: PLATFORM.SLACK });
   });
 
   it('returns without throwing when the platform account id is missing', async () => {
-    const { platform, getInstallation } = createPlatform({ botToken: installationValue });
+    const { platform } = createPlatform();
 
     const result = await platform.getRequesterInfo({
       message: createMessage(),
@@ -144,15 +154,13 @@ describe('createSlackBotPlatform.getRequesterInfo', () => {
       displayName: 'Requester',
     });
 
-    expect(getInstallation).not.toHaveBeenCalled();
+    expect(getSlackBotToken).not.toHaveBeenCalled();
     expect(result).toEqual({ displayName: 'Requester', platform: PLATFORM.SLACK });
   });
 
-  it.each([
-    ['no installation', null],
-    ['an installation without a bot token', {}],
-  ])('returns without throwing for %s', async (_label, installation) => {
-    const { platform } = createPlatform(installation);
+  it('returns without throwing when no bot token is stored', async () => {
+    const { platform } = createPlatform();
+    jest.mocked(getSlackBotToken).mockResolvedValue(null);
 
     const result = await platform.getRequesterInfo({
       message: createMessage(),
@@ -162,5 +170,80 @@ describe('createSlackBotPlatform.getRequesterInfo', () => {
 
     expect(getSlackMessagePermalink).not.toHaveBeenCalled();
     expect(result).toEqual({ displayName: 'Requester', platform: PLATFORM.SLACK });
+  });
+});
+
+describe('createSlackBotPlatform.withAuthContext', () => {
+  it('authorizes with the stored token and preserves installation cache scoping', async () => {
+    const { platform, getInstallation, withBotToken } = createPlatform();
+    const integration = createPlatformIntegration();
+    jest.mocked(getSlackBotToken).mockResolvedValue(installationValue);
+    const fn = jest.fn(async () => 'handled');
+
+    const result = await platform.withAuthContext({
+      platformIntegration: integration,
+      fn,
+    } as never);
+
+    expect(result).toBe('handled');
+    expect(getSlackBotToken).toHaveBeenCalledWith(integration);
+    expect(getInstallation).not.toHaveBeenCalled();
+    expect(withBotToken).toHaveBeenCalledWith(installationValue, fn, {
+      installationId: 'T123',
+    });
+  });
+
+  it('throws when no bot token is stored without reading the adapter installation', async () => {
+    const { platform, getInstallation, withBotToken } = createPlatform();
+    jest.mocked(getSlackBotToken).mockResolvedValue(null);
+    const fn = jest.fn(async () => 'handled');
+
+    await expect(
+      platform.withAuthContext({
+        platformIntegration: createPlatformIntegration(),
+        fn,
+      } as never)
+    ).rejects.toThrow('No Slack installation for platform integration bot-integration-1');
+
+    expect(getInstallation).not.toHaveBeenCalled();
+    expect(withBotToken).not.toHaveBeenCalled();
+  });
+});
+
+describe('createSlackBotPlatform.createAttachmentUrlFetcher', () => {
+  it('builds the attachment fetcher from the stored token', async () => {
+    const { platform, getInstallation } = createPlatform();
+    const integration = createPlatformIntegration();
+    jest.mocked(getSlackBotToken).mockResolvedValue(installationValue);
+
+    const createAttachment = platform.createAttachmentUrlFetcher;
+    if (!createAttachment) {
+      throw new Error('Expected createAttachmentUrlFetcher to be defined');
+    }
+    const fetcher = await createAttachment({
+      platformIntegration: integration,
+    } as never);
+
+    expect(getSlackBotToken).toHaveBeenCalledWith(integration);
+    expect(getInstallation).not.toHaveBeenCalled();
+    expect(createSlackAttachmentUrlFetcher).toHaveBeenCalledWith(installationValue);
+    expect(fetcher).toBe(`fetcher:${installationValue}`);
+  });
+
+  it('returns undefined when no bot token is stored', async () => {
+    const { platform, getInstallation } = createPlatform();
+    jest.mocked(getSlackBotToken).mockResolvedValue(null);
+
+    const createAttachment = platform.createAttachmentUrlFetcher;
+    if (!createAttachment) {
+      throw new Error('Expected createAttachmentUrlFetcher to be defined');
+    }
+    const fetcher = await createAttachment({
+      platformIntegration: createPlatformIntegration(),
+    } as never);
+
+    expect(getInstallation).not.toHaveBeenCalled();
+    expect(createSlackAttachmentUrlFetcher).not.toHaveBeenCalled();
+    expect(fetcher).toBeUndefined();
   });
 });

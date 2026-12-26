@@ -13,6 +13,7 @@ const executeFn = vi.hoisted(() => vi.fn());
 const signOutFn = vi.hoisted(() => vi.fn());
 const toastSuccess = vi.hoisted(() => vi.fn());
 const toastError = vi.hoisted(() => vi.fn());
+const announceForAccessibility = vi.hoisted(() => vi.fn());
 const authToken = vi.hoisted(() => ({ value: 'token-1' as string | null }));
 const providersQueryFn = vi.hoisted(() => vi.fn());
 const organizationsQueryFn = vi.hoisted(() => vi.fn());
@@ -58,6 +59,7 @@ vi.mock('sonner-native', () => ({
 }));
 
 vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility },
   Alert: { alert: vi.fn() },
   View: 'View',
 }));
@@ -185,6 +187,7 @@ describe('useDeleteAccount', () => {
     signOutFn.mockReset();
     toastSuccess.mockReset();
     toastError.mockReset();
+    announceForAccessibility.mockReset();
   });
 
   it('happy: challenge then valid code deletes and signs out', async () => {
@@ -203,7 +206,8 @@ describe('useDeleteAccount', () => {
 
     expect(executeFn).toHaveBeenCalledTimes(1);
     expect(executeFn.mock.calls[0]?.[0]).toEqual({ challengeId: 'challenge-1', code: '123456' });
-    expect(toastSuccess).toHaveBeenCalledWith('Your account has been deleted.');
+    expect(toastSuccess).toHaveBeenCalledWith('Your account has been deleted.', undefined);
+    expect(announceForAccessibility).toHaveBeenCalledWith('Your account has been deleted.');
   });
 
   it('retryable: a failed challenge toasts and stays retryable', async () => {
@@ -216,7 +220,8 @@ describe('useDeleteAccount', () => {
     });
     await waitFor(() => toastError.mock.calls.length > 0);
 
-    expect(toastError).toHaveBeenCalledWith('Network error');
+    expect(toastError).toHaveBeenCalledWith('Network error', undefined);
+    expect(announceForAccessibility).toHaveBeenCalledWith('Network error');
     expect(signOutFn).not.toHaveBeenCalled();
     // Back to idle: the caller can re-request a code (retry / resend).
     expect(current(holder).phase).toBe('idle');
@@ -236,7 +241,8 @@ describe('useDeleteAccount', () => {
     enterCode(holder, '123456');
     await waitFor(() => toastError.mock.calls.length > 0);
 
-    expect(toastError).toHaveBeenCalledWith('Network error');
+    expect(toastError).toHaveBeenCalledWith('Network error', undefined);
+    expect(announceForAccessibility).toHaveBeenCalledWith('Network error');
     expect(signOutFn).not.toHaveBeenCalled();
     // Challenge kept: the user can resubmit the same code.
     expect(current(holder).phase).toBe('awaiting-code');
@@ -259,7 +265,13 @@ describe('useDeleteAccount', () => {
     enterCode(holder, '654321');
     await waitFor(() => toastError.mock.calls.length > 0);
 
-    expect(toastError).toHaveBeenCalledWith('Cancel the subscription before deleting the account.');
+    expect(toastError).toHaveBeenCalledWith(
+      'Cancel the subscription before deleting the account.',
+      undefined
+    );
+    expect(announceForAccessibility).toHaveBeenCalledWith(
+      'Cancel the subscription before deleting the account.'
+    );
     expect(signOutFn).not.toHaveBeenCalled();
     // Challenge kept: the user can fix the blocker and resubmit the same code.
     expect(current(holder).phase).toBe('awaiting-code');
@@ -282,7 +294,8 @@ describe('useDeleteAccount', () => {
     enterCode(holder, '000000');
     await waitFor(() => toastError.mock.calls.length > 0);
 
-    expect(toastError).toHaveBeenCalledWith('Invalid confirmation code');
+    expect(toastError).toHaveBeenCalledWith('Invalid confirmation code', undefined);
+    expect(announceForAccessibility).toHaveBeenCalledWith('Invalid confirmation code');
     expect(signOutFn).not.toHaveBeenCalled();
     // Challenge kept: the user can re-enter a correct code.
     expect(current(holder).phase).toBe('awaiting-code');

@@ -91,7 +91,13 @@ describe('GET /admin/api/credit-categories', () => {
       const secondBody = await secondResponse.json();
       expect(secondBody).toEqual(firstBody);
       expect(secondBody.creditCategories).toEqual(
-        expect.arrayContaining([expect.objectContaining({ credit_category: '<null:paid>' })])
+        expect.arrayContaining([
+          expect.objectContaining({
+            credit_category: '<null:paid>',
+            adminUI_label: 'Paid Credits',
+            description: 'Credits purchased by users',
+          }),
+        ])
       );
 
       invalidateCreditCategoryStatsCache();

@@ -14,6 +14,10 @@ import {
   BreadcrumbSeparator,
 } from '@/components/ui/breadcrumb';
 import { requireAdminPage, AdminStepUpGate } from '@/lib/admin/require-admin-page';
+import {
+  PAID_CREDIT_CATEGORY_KEY,
+  PAID_CREDIT_CATEGORY_METADATA,
+} from '@/lib/admin/credit-category-stats';
 
 interface CreditCategoryDetailPageProps {
   params: Promise<{
@@ -31,8 +35,8 @@ export default async function CreditCategoryDetailPage({ params }: CreditCategor
   // The dynamic segment arrives percent-encoded; Next rejects malformed encodings with 400 first.
   const categoryKey = decodeURIComponent(key);
 
-  const category =
-    categoryKey === '<null:paid>' ? undefined : await getPromoCreditCategory(categoryKey);
+  const isPaidCreditCategory = categoryKey === PAID_CREDIT_CATEGORY_KEY;
+  const category = isPaidCreditCategory ? undefined : await getPromoCreditCategory(categoryKey);
 
   const breadcrumbs = (
     <>
@@ -51,12 +55,23 @@ export default async function CreditCategoryDetailPage({ params }: CreditCategor
       <div className="space-y-6">
         {/* Credit Category Summary */}
         <div className="space-y-4">
-          {category && (
-            <div className="prose prose-sm prose-invert max-w-none">
-              <ReactMarkdown>
-                {formatCategoryAsMarkdown(toGuiCreditCategory(category))}
-              </ReactMarkdown>
+          {isPaidCreditCategory ? (
+            <div>
+              <h2 className="text-xl font-semibold">
+                {PAID_CREDIT_CATEGORY_METADATA.adminUI_label}
+              </h2>
+              <p className="text-muted-foreground mt-2 text-sm">
+                {PAID_CREDIT_CATEGORY_METADATA.description}
+              </p>
             </div>
+          ) : (
+            category && (
+              <div className="prose prose-sm prose-invert max-w-none">
+                <ReactMarkdown>
+                  {formatCategoryAsMarkdown(toGuiCreditCategory(category))}
+                </ReactMarkdown>
+              </div>
+            )
           )}
         </div>
         <CreditCategoryStats creditCategoryKey={categoryKey} />

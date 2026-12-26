@@ -27,7 +27,11 @@ import {
   type ContainerUsageInterval,
   type ContainerUsageSegment,
 } from '@kilocode/db/schema';
-import { CONTAINER_USAGE_CLOSE_REASONS } from '@kilocode/db/schema-types';
+import {
+  CONTAINER_USAGE_CLOSE_REASONS,
+  CONTAINER_USAGE_INTERVAL_STATUSES,
+  CONTAINER_USAGE_SUBJECT_TYPES,
+} from '@kilocode/db/schema-types';
 import { TRPCError } from '@trpc/server';
 import { inputFieldTarget } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { and, asc, desc, eq, gt, gte, inArray, lt, or, sql, type SQL } from 'drizzle-orm';
@@ -58,13 +62,13 @@ const usageSearchSchema = z
       }),
       z.object({
         kind: z.literal('subject'),
-        subjectType: z.enum(['user', 'org']),
+        subjectType: z.enum(CONTAINER_USAGE_SUBJECT_TYPES),
         subjectId: z.string().trim().min(1).max(256),
         start: z.iso.datetime(),
         end: z.iso.datetime(),
       }),
     ]),
-    status: z.enum(['open', 'closed']).optional(),
+    status: z.enum(CONTAINER_USAGE_INTERVAL_STATUSES).optional(),
     closeReason: z.enum(CONTAINER_USAGE_CLOSE_REASONS).optional(),
     skuId: cloudBillingSkuIdSchema.optional(),
     cursor: z
@@ -123,7 +127,7 @@ const MAX_RECONCILIATION_RUNS = 15;
 
 const usageSummarySchema = z
   .object({
-    subjectType: z.enum(['user', 'org']),
+    subjectType: z.enum(CONTAINER_USAGE_SUBJECT_TYPES),
     subjectId: z.string().trim().min(1).max(256),
     start: z.iso.datetime(),
     end: z.iso.datetime(),
@@ -135,7 +139,7 @@ const usageSummarySchema = z
 
 const usageReconciliationSchema = z
   .object({
-    subjectType: z.enum(['user', 'org']),
+    subjectType: z.enum(CONTAINER_USAGE_SUBJECT_TYPES),
     subjectId: z.string().trim().min(1).max(256),
     start: z.iso.datetime(),
     end: z.iso.datetime(),

@@ -58,12 +58,6 @@ export function sandboxComputeInstance(data: unknown): SandboxComputeInstance | 
   return sandboxDescriptorForObservedType(parsed.data.runtime?.sandboxType).computeInstance;
 }
 
-export async function observeSandboxStatus(read: () => Promise<unknown>) {
-  const requestedAt = Date.now();
-  const snapshot = await read();
-  return { snapshot, requestedAt, receivedAt: Date.now() };
-}
-
 export function isSandboxStatusEligible({
   currentUserId,
   sessionId,

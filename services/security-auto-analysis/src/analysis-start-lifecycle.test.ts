@@ -297,6 +297,7 @@ describe('analysis lifecycle transition query shape', () => {
     expect(fake.transaction).not.toHaveBeenCalled();
     expect(fake.execute).toHaveBeenCalledTimes(1);
     expect(fake.statements[0]).toMatch(/claim_token = NULL/);
+    expect(fake.statements[0]).not.toMatch(/analysis_completed_at/);
     expect(insertSecurityFindingAuditEvent).not.toHaveBeenCalled();
   });
 

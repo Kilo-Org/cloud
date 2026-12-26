@@ -39,6 +39,8 @@ const mockFetchMoreBilling = jest.fn(async () => ({
   cursor: null,
   hasMore: false,
 }));
+const mockOpenBillingPortal = jest.fn();
+let mockIsOpeningPortal = false;
 let mockCursorPaginationOptions: CursorPaginationOptions | undefined;
 let mockBillingState: {
   data: undefined;
@@ -89,6 +91,13 @@ jest.mock('@/components/subscriptions/useCursorPagination', () => ({
   },
 }));
 
+jest.mock('@/components/subscriptions/useOpenBillingPortal', () => ({
+  useOpenBillingPortal: () => ({
+    openBillingPortal: mockOpenBillingPortal,
+    isOpeningPortal: mockIsOpeningPortal,
+  }),
+}));
+
 jest.mock('@/components/subscriptions/BillingHistoryTable', () => ({
   BillingHistoryTable: () => null,
 }));
@@ -135,6 +144,8 @@ describe('SeatsDetail', () => {
     mockGetBillingHistoryQueryOptions.mockClear();
     mockGetKiloPassSummaryQueryOptions.mockClear();
     mockFetchMoreBilling.mockClear();
+    mockOpenBillingPortal.mockClear();
+    mockIsOpeningPortal = false;
     mockCursorPaginationOptions = undefined;
     mockBillingState = { data: undefined, isLoading: true, isPending: true };
 
@@ -190,6 +201,16 @@ describe('SeatsDetail', () => {
     expect(html).toContain('<div class="font-medium break-all">Organization</div>');
     expect(html).toContain('<div class="font-medium break-all">Teams</div>');
     expect(mockUseOrganizationWithMembers).not.toHaveBeenCalled();
+  });
+
+  test('disables the payment method button and shows progress while opening the portal', () => {
+    mockIsOpeningPortal = true;
+
+    const html = render();
+
+    expect(html).toContain('Opening...');
+    expect(html).not.toContain('Manage Payment Method');
+    expect(html).toMatch(/<button[^>]*disabled=""/);
   });
 
   test('loads additional billing history pages unbatched', async () => {

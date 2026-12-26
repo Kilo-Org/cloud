@@ -28,4 +28,7 @@ declare global {
   }
 
   const defineBackground: typeof WxtDefineBackground;
+
+  // E2E-only capture-path counters read by the background-tab screenshot spec.
+  var __kiloE2eScreenshotPaths: { forced: number; plain: number } | undefined;
 }

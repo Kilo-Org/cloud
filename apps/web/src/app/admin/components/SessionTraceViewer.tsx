@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useMemo, useEffect, useRef } from 'react';
+import dynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
 import AdminPage from '@/app/admin/components/AdminPage';
 import { BreadcrumbItem, BreadcrumbPage } from '@/components/ui/breadcrumb';
@@ -8,13 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { MessageBubble as V1MessageBubble } from '@/components/cloud-agent/MessageBubble';
-import { MessageErrorBoundary as V1MessageErrorBoundary } from '@/components/cloud-agent/MessageErrorBoundary';
 import { convertToCloudMessages } from '@/components/cloud-agent-next/legacy-session-types';
-import { CloudReadOnlyThread } from '@/components/cloud-agent-next/assistant-ui/CloudThread';
-import { CloudMessage as V2Message } from '@/components/cloud-agent-next/assistant-ui/CloudMessage';
-import { useCloudMessagePresentation } from '@/components/cloud-agent-next/assistant-ui/cloud-presentation-context';
-import { MessageErrorBoundary as V2MessageErrorBoundary } from '@/components/cloud-agent-next/MessageErrorBoundary';
 import {
   formatSessionCost,
   isRenderableSessionCost,
@@ -39,16 +34,36 @@ import {
   Tag,
   DollarSign,
 } from 'lucide-react';
-import type { CloudMessage, Message } from '@/components/cloud-agent/types';
+import type { CloudMessage } from '@/components/cloud-agent/types';
 import type { StoredMessage } from '@/components/cloud-agent-next/types';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
 import { SessionContainerTelemetryContent } from './SessionContainerTelemetry';
+import type { SessionTraceV1Message } from './SessionTraceV1Messages';
 import {
   KILO_SESSION_ID_PREFIX,
   LOWERCASE_UUID_PATTERN,
   RETIRED_CLOUD_AGENT_SESSION_PREFIXES,
   WORKSPACE_SESSION_ID_PREFIX,
 } from '@kilocode/session-ingest-contracts';
+
+function TranscriptLoading() {
+  return (
+    <div className="text-muted-foreground flex items-center gap-2">
+      <Loader2 className="h-4 w-4 animate-spin" />
+      <span>Loading messages...</span>
+    </div>
+  );
+}
+
+const SessionTraceV1Messages = dynamic(
+  () => import('./SessionTraceV1Messages').then(mod => mod.SessionTraceV1Messages),
+  { ssr: false, loading: TranscriptLoading }
+);
+
+const SessionTraceV2Messages = dynamic(
+  () => import('./SessionTraceV2Messages').then(mod => mod.SessionTraceV2Messages),
+  { ssr: false, loading: TranscriptLoading }
+);
 
 const UUID_REGEX = new RegExp(`^${LOWERCASE_UUID_PATTERN}$`, 'i');
 const CLOUD_AGENT_SESSION_PREFIXES = [
@@ -113,31 +128,7 @@ function getV2MessageModelLabel(message: StoredMessage): string | null {
   return formatModelLabel(message.info.providerID, message.info.modelID);
 }
 
-function V2TraceMessage() {
-  const presentation = useCloudMessagePresentation();
-  const message = presentation.sources[0];
-  const model = message?.info.role === 'user' ? getV2MessageModelLabel(message) : null;
-  return (
-    <V2MessageErrorBoundary>
-      <div className="mb-2 space-y-1 last:mb-0">
-        {model && (
-          <div className="text-muted-foreground flex items-center gap-2 px-3 text-xs">
-            <span className="font-medium">Model:</span>
-            <code className="bg-muted rounded px-1 py-0.5 font-mono">{model}</code>
-          </div>
-        )}
-        <V2Message />
-      </div>
-    </V2MessageErrorBoundary>
-  );
-}
-
-function convertToMessage(cloudMessage: CloudMessage): Message & {
-  say?: string;
-  ask?: string;
-  metadata?: Record<string, unknown>;
-  partial?: boolean;
-} {
+function convertToMessage(cloudMessage: CloudMessage): SessionTraceV1Message {
   const content = cloudMessage.text || cloudMessage.content || '';
   const timestamp = new Date(cloudMessage.ts).toISOString();
   const role =
@@ -275,8 +266,6 @@ export function SessionTraceViewer() {
     // guaranteed by the session-ingest worker that originally created the data.
     return messagesQuery.data.messages as unknown as StoredMessage[];
   }, [messagesQuery.data]);
-
-  const v2MessageGroups = useMemo(() => v2Messages.map(message => [message]), [v2Messages]);
 
   const messageCount = isV2 ? v2Messages.length : v1Messages.length;
   const incompleteMessageCount =
@@ -559,21 +548,12 @@ export function SessionTraceViewer() {
                   <p className="text-muted-foreground">No messages in this session</p>
                 )
               ) : isV2 ? (
-                <div className="space-y-2">
-                  <CloudReadOnlyThread
-                    messages={v2Messages}
-                    messageGroups={v2MessageGroups}
-                    messageComponent={V2TraceMessage}
-                  />
-                </div>
+                <SessionTraceV2Messages
+                  messages={v2Messages}
+                  getModelLabel={getV2MessageModelLabel}
+                />
               ) : (
-                <div className="space-y-2">
-                  {v1Messages.map((msg, index) => (
-                    <V1MessageErrorBoundary key={`${msg.role}-${msg.timestamp}-${index}`}>
-                      <V1MessageBubble message={msg} isStreaming={false} />
-                    </V1MessageErrorBoundary>
-                  ))}
-                </div>
+                <SessionTraceV1Messages messages={v1Messages} />
               )}
             </CardContent>
           </Card>

@@ -254,7 +254,7 @@ export async function restoreSalesDemoOrganization(args: {
   organizationId: string;
   actorUser: User;
   txn: DrizzleTransaction;
-}): Promise<string> {
+}): Promise<{ organizationId: string; organizationName: string }> {
   const { organizationId, actorUser, txn } = args;
 
   if (!actorUser) {
@@ -343,5 +343,5 @@ export async function restoreSalesDemoOrganization(args: {
     now,
   });
 
-  return organizationId;
+  return { organizationId: reloadedOrg.id, organizationName: reloadedOrg.name };
 }

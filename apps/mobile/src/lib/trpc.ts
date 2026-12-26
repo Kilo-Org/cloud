@@ -109,8 +109,10 @@ const e2eFetch =
  * Optional caller-supplied header carrying the instant a request's
  * control-plane budget started. `deadlineFetch` charges the elapsed time since
  * that stamp against the deadline and removes the header before the request
- * reaches the wire. No current caller sets it; without it the full
- * `CONTROL_PLANE_DEADLINE_MS` is used.
+ * reaches the wire when headers arrive as a `Headers` instance (matched
+ * case-insensitively) or as a record with this exact lowercase key; entry
+ * arrays are passed through untouched. No current caller sets it; without it
+ * the full `CONTROL_PLANE_DEADLINE_MS` is used.
  */
 const REQUEST_BUDGET_START_HEADER = 'x-kilo-request-budget-start';
 
@@ -133,8 +135,9 @@ function remainingBudgetMs(startedAt: string | null | undefined): number {
 
 /**
  * The budget a request has left once its timing stamp is consumed, plus the
- * headers to send — the same headers without the bookkeeping stamp. Headers
- * carrying no stamp keep the full deadline.
+ * headers to send — a `Headers` instance or record without the bookkeeping
+ * stamp, while entry arrays pass through untouched. Headers carrying no
+ * recognized stamp keep the full deadline.
  */
 function takeRequestBudget(headers: RequestInit['headers']) {
   if (headers === undefined || Array.isArray(headers)) {
@@ -155,7 +158,8 @@ function takeRequestBudget(headers: RequestInit['headers']) {
 /**
  * Fetch wrapper that adds a control-plane deadline (15 s), less whatever
  * elapsed time an optional `x-kilo-request-budget-start` header reports; that
- * header is stripped before sending, and without it the full deadline applies.
+ * header is stripped before sending when headers are a `Headers` instance or a
+ * record with that exact key, and without it the full deadline applies.
  * When E2E latency values are set the deadline is extended by the applicable
  * delay so the synthetic latency does not eat into the real request budget.
  */

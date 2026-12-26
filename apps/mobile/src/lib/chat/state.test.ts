@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { change, forgetState, moveState, notifyChatsChanged, watch, watchChats } from './state';
+import {
+  change,
+  forgetState,
+  moveState,
+  notifyChatsChanged,
+  snapshotOf,
+  watch,
+  watchChats,
+} from './state';
 
 const tick = () =>
   new Promise<void>(resolve => {
@@ -112,6 +120,41 @@ describe('chat list invalidations', () => {
 
     await tick();
     expect(listWatcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a per-session watcher receiving updates across chained moves', () => {
+    const watcher = vi.fn<() => void>();
+    const from = trackSession('watch-move-from');
+    const middle = trackSession('watch-move-middle');
+    const to = trackSession('watch-move-to');
+    cleanups.push(watch(from, watcher));
+
+    change(from, { status: 'working' });
+    expect(watcher).toHaveBeenCalledTimes(1);
+
+    moveState(from, middle);
+    moveState(middle, to);
+    change(to, { status: 'idle' });
+
+    expect(watcher).toHaveBeenCalledTimes(4);
+    expect(snapshotOf(from).sessionId).toBe(to);
+    expect(snapshotOf(from).status).toBe('idle');
+  });
+
+  it('only notifies the watchers that resolve to the changed chat', () => {
+    const moved = vi.fn<() => void>();
+    const unrelated = vi.fn<() => void>();
+    const from = trackSession('index-move-from');
+    const to = trackSession('index-move-to');
+    const other = trackSession('index-unrelated');
+    cleanups.push(watch(from, moved));
+    cleanups.push(watch(other, unrelated));
+
+    moveState(from, to);
+    change(to, { status: 'working' });
+
+    expect(moved).toHaveBeenCalledTimes(2);
+    expect(unrelated).not.toHaveBeenCalled();
   });
 
   it('keeps per-session watchers synchronous for every change', async () => {

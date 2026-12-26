@@ -1594,7 +1594,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
                 role="combobox"
                 aria-expanded={showAutocomplete}
                 aria-autocomplete="list"
-                aria-controls={commandListId}
+                aria-controls={showAutocomplete ? commandListId : undefined}
                 aria-activedescendant={activeCommandId}
               />
             </PopoverAnchor>

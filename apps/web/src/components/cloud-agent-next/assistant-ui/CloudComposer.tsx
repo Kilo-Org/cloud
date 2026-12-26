@@ -777,7 +777,7 @@ export function CloudComposer({
                 role="combobox"
                 aria-expanded={showAutocomplete}
                 aria-autocomplete="list"
-                aria-controls={commandListId}
+                aria-controls={showAutocomplete ? commandListId : undefined}
                 aria-activedescendant={activeCommandId}
               />
             </ComposerPrimitive.Input>

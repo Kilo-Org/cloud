@@ -49,9 +49,11 @@ function useRefWithId<T extends HTMLElement>(
 ): React.RefCallback<T> {
   return React.useCallback(
     node => {
-      if (typeof ref === 'function') ref(node);
+      let cleanup: void | (() => void) = undefined;
+      if (typeof ref === 'function') cleanup = ref(node);
       else if (ref) (ref as React.MutableRefObject<T | null>).current = node;
       if (node && id) node.id = id;
+      return cleanup;
     },
     [ref, id]
   );

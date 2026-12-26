@@ -375,6 +375,7 @@ describe('CloudComposer slash-command combobox', () => {
       act(() => pressKey(dom.container, 'Escape'));
       expect(textarea.getAttribute('aria-expanded')).toBe('false');
       expect(textarea.hasAttribute('aria-activedescendant')).toBe(false);
+      expect(textarea.hasAttribute('aria-controls')).toBe(false);
     } finally {
       act(() => root.unmount());
       dom.cleanup();

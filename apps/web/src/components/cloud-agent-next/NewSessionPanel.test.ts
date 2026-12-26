@@ -656,6 +656,10 @@ describe('NewSessionPanel slash-command combobox', () => {
       expect(activeOption?.getAttribute('role')).toBe('option');
       expect(activeOption?.getAttribute('aria-selected')).toBe('true');
       expect(activeOption?.textContent).toContain('/help');
+
+      act(() => changeTextareaValue(dom.container, ''));
+      expect(textarea.getAttribute('aria-expanded')).toBe('false');
+      expect(textarea.hasAttribute('aria-controls')).toBe(false);
     } finally {
       act(() => root.unmount());
       dom.cleanup();

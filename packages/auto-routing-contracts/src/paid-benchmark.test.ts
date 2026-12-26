@@ -8,6 +8,9 @@ import {
   PaidBenchmarkCaseStatusSchema,
   PaidBenchmarkPauseReasonSchema,
   PaidBenchmarkProgressSchema,
+  PaidBenchmarkQuoteAliasSchema,
+  PaidBenchmarkQuoteCountsSchema,
+  PaidBenchmarkQuoteSchema,
   PaidBenchmarkRequestStatusSchema,
   PaidBenchmarkStartResultSchema,
 } from './index';
@@ -106,6 +109,30 @@ describe('paid benchmark canonical status and pause reason contracts', () => {
     expect(
       PaidBenchmarkAdminRequestSchema.safeParse({ ...adminRequest, status: 'unknown' }).success
     ).toBe(false);
+  });
+
+  it('shares quote counts and alias schemas without narrowing quote parsing', () => {
+    expect(Object.keys(PaidBenchmarkQuoteCountsSchema.shape)).toEqual([
+      'reused',
+      'covered',
+      'shared',
+      'exclusive',
+    ]);
+    expect(PaidBenchmarkQuoteAliasSchema.parse({ model: '', target: '' })).toEqual({
+      model: '',
+      target: '',
+    });
+    expect(
+      PaidBenchmarkQuoteSchema.safeParse({
+        status: 'ready',
+        id: REQUEST_ID,
+        expiresAt: '2026-01-01T00:00:00.000Z',
+        estimateMicrodollars: 1,
+        maximumMicrodollars: 2,
+        cases: { reused: 0, covered: 0, shared: 0, exclusive: 1 },
+        aliases: [{ model: '', target: '' }],
+      }).success
+    ).toBe(true);
   });
 
   it('canonicalizes a legacy in-progress start result to the started shape', () => {

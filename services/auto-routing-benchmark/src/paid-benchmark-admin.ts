@@ -108,7 +108,9 @@ function detachKey(requestId: string, ownerType: string | null, ownerId: string 
 }
 
 function emptyCounts(): AdminCaseCounts {
-  return { queued: 0, running: 0, reused: 0, done: 0, failed: 0, paused: 0 };
+  return Object.fromEntries(
+    PaidBenchmarkCaseStatusSchema.options.map(status => [status, 0])
+  ) as AdminCaseCounts;
 }
 
 /** Adds one grouped count to a bucket, ignoring a status the contract does not know. */

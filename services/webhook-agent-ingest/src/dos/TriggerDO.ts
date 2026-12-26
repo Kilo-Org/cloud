@@ -724,6 +724,9 @@ export class TriggerDO extends DurableObject<Env> {
         await this.ctx.storage.delete('alarmRetry');
         await this.scheduleNextAlarm(updatedConfig);
       }
+    } else if (updatedConfig.isActive) {
+      // Reactivating a webhook trigger must re-arm recovery for pending enqueues left by a crash.
+      await this.armRecoveryAlarmForOrphanedWebhookEnqueues();
     }
 
     logger.info('Trigger config updated', {
@@ -1486,7 +1489,11 @@ export class TriggerDO extends DurableObject<Env> {
     }
 
     const orphanedEnqueues = this.getOrphanedPendingEnqueues();
+    let recoveredScheduledRequestIds: string[] = [];
     if (orphanedEnqueues.length > 0) {
+      recoveredScheduledRequestIds = orphanedEnqueues
+        .filter(row => row.triggerSource === 'scheduled')
+        .map(row => row.id);
       await this.recoverPendingEnqueues(config, generation, orphanedEnqueues);
       if (this.wasDeletedSince(generation)) {
         return;
@@ -1515,21 +1522,40 @@ export class TriggerDO extends DurableObject<Env> {
     }
 
     const timestamp = new Date().toISOString();
-    const captureResult = await this.captureScheduledRequest(config, timestamp);
-    // The awaited delivery let a delete land: there is no trigger to mark or reschedule.
-    if (this.wasDeletedSince(generation)) {
-      return;
-    }
-    if (!captureResult.success && captureResult.error === 'INFLIGHT_LIMIT') {
-      logger.warn('Scheduled run skipped: too many in-flight', {
+    let requestId: string | undefined;
+    if (recoveredScheduledRequestIds.length > 0) {
+      // This alarm was retried after a crash or eviction left its scheduled request queued for
+      // enqueue. Recovery above sent it again; do not create a second request for the occurrence.
+      requestId = recoveredScheduledRequestIds[0];
+      logger.info('Recovered pending scheduled request for alarm occurrence', {
         triggerId: config.triggerId,
+        requestId,
       });
-      await this.scheduleNextAlarm(config, generation);
-      return;
-    }
-    if (!captureResult.success && captureResult.error === 'RUN_IN_PROGRESS') {
-      await this.scheduleNextAlarm(config, generation);
-      return;
+    } else {
+      const captureResult = await this.captureScheduledRequest(config, timestamp);
+      // The awaited delivery let a delete land: there is no trigger to mark or reschedule.
+      if (this.wasDeletedSince(generation)) {
+        return;
+      }
+      if (!captureResult.success && captureResult.error === 'NOT_FOUND') {
+        return;
+      }
+      if (!captureResult.success && captureResult.error === 'INFLIGHT_LIMIT') {
+        logger.warn('Scheduled run skipped: too many in-flight', {
+          triggerId: config.triggerId,
+        });
+        await this.scheduleNextAlarm(config, generation);
+        return;
+      }
+      if (!captureResult.success && captureResult.error === 'RUN_IN_PROGRESS') {
+        await this.scheduleNextAlarm(config, generation);
+        return;
+      }
+      requestId = captureResult.success ? captureResult.requestId : undefined;
+      logger.info('Scheduled trigger fired', {
+        triggerId: config.triggerId,
+        requestId,
+      });
     }
 
     const updatedConfig = { ...config, lastScheduledAt: timestamp };
@@ -1538,11 +1564,6 @@ export class TriggerDO extends DurableObject<Env> {
       .set({ last_scheduled_at: timestamp })
       .where(eq(triggerConfigTable.trigger_id, config.triggerId))
       .run();
-
-    logger.info('Scheduled trigger fired', {
-      triggerId: config.triggerId,
-      requestId: captureResult.success ? captureResult.requestId : undefined,
-    });
 
     await this.scheduleNextAlarm(updatedConfig, generation);
   }
@@ -1651,6 +1672,7 @@ export class TriggerDO extends DurableObject<Env> {
     this.activeEnqueues.set(requestId, deferred.promise);
     void (async () => {
       try {
+        let sent = false;
         let enqueued = false;
         try {
           await enqueueWebhookDelivery(this.env.WEBHOOK_DELIVERY_QUEUE, {
@@ -1658,14 +1680,7 @@ export class TriggerDO extends DurableObject<Env> {
             triggerId: config.triggerId,
             requestId,
           });
-          // A delete during the send wiped the row this branch would update.
-          if (!this.wasDeletedSince(generation)) {
-            this.db
-              .update(requestsTable)
-              .set({ enqueue_pending: 0 })
-              .where(eq(requestsTable.id, requestId))
-              .run();
-          }
+          sent = true;
           enqueued = true;
         } catch (enqueueError) {
           // A delete during the send wiped the row this branch would mark failed.
@@ -1701,8 +1716,24 @@ export class TriggerDO extends DurableObject<Env> {
                 .from(requestsTable)
                 .where(eq(requestsTable.id, requestId))
                 .get();
-              enqueued = row !== undefined;
+              enqueued = row !== undefined && row.processStatus !== 'failed';
             }
+          }
+        }
+        if (sent && !this.wasDeletedSince(generation)) {
+          // The send already succeeded: a failed confirmation write must not mark the request
+          // failed, or the consumer would skip a delivery that is in the queue.
+          try {
+            this.db
+              .update(requestsTable)
+              .set({ enqueue_pending: 0 })
+              .where(eq(requestsTable.id, requestId))
+              .run();
+          } catch (confirmError) {
+            logger.error('Failed to confirm webhook delivery enqueue', {
+              requestId,
+              error: confirmError instanceof Error ? confirmError.message : String(confirmError),
+            });
           }
         }
         deferred.resolve(enqueued);
@@ -1715,23 +1746,23 @@ export class TriggerDO extends DurableObject<Env> {
     return deferred.promise;
   }
 
-  private getOrphanedPendingEnqueues(): string[] {
+  private getOrphanedPendingEnqueues(): Array<{ id: string; triggerSource: string }> {
     const rows = this.db
-      .select({ id: requestsTable.id })
+      .select({ id: requestsTable.id, triggerSource: requestsTable.trigger_source })
       .from(requestsTable)
       .where(
         and(eq(requestsTable.process_status, 'captured'), eq(requestsTable.enqueue_pending, 1))
       )
       .all();
-    return rows.map(row => row.id).filter(id => !this.activeEnqueues.has(id));
+    return rows.filter(row => !this.activeEnqueues.has(row.id));
   }
 
   private async recoverPendingEnqueues(
     config: TriggerConfig,
     generation: number,
-    orphaned: readonly string[]
+    orphaned: readonly { id: string; triggerSource: string }[]
   ): Promise<void> {
-    for (const requestId of orphaned) {
+    for (const { id: requestId } of orphaned) {
       if (this.wasDeletedSince(generation)) {
         return;
       }

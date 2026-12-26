@@ -2842,4 +2842,188 @@ describe('enqueue pending recovery', () => {
       completed_at: null,
     });
   });
+
+  it('does not create a duplicate scheduled request when an alarm recovers its pending enqueue', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'scheduled-alarm-recovery-no-duplicate';
+    const stub = await configuredTrigger(namespace, triggerId, {
+      activationMode: 'scheduled',
+      cronExpression: '* * * * *',
+    });
+    await seedRequest(stub, {
+      id: 'orphan-scheduled-current',
+      enqueuePending: 1,
+      triggerSource: 'scheduled',
+    });
+
+    const sendSpy = vi.spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send').mockImplementation(async () => {});
+    try {
+      await runInDurableObject(stub, async instance => {
+        await instance.alarm();
+      });
+      expect(sendSpy).toHaveBeenCalledTimes(1);
+      expect(sendSpy).toHaveBeenCalledWith(
+        { namespace, triggerId, requestId: 'orphan-scheduled-current' },
+        { contentType: 'json' }
+      );
+    } finally {
+      sendSpy.mockRestore();
+    }
+
+    const rows = await runInDurableObject(stub, async (_instance, state) =>
+      drizzle(state.storage).select().from(requests).all()
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      id: 'orphan-scheduled-current',
+      process_status: 'captured',
+      enqueue_pending: 0,
+    });
+    const config = await stub.getConfig();
+    expect(config?.lastScheduledAt).toEqual(expect.any(String));
+    expect(config?.nextScheduledAt).toEqual(expect.any(String));
+  });
+
+  it('does not mutate scheduling state when scheduled capture reports NOT_FOUND during an alarm', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'alarm-capture-not-found';
+    const stub = await configuredTrigger(namespace, triggerId, {
+      activationMode: 'scheduled',
+      cronExpression: '* * * * *',
+    });
+    const before = await stub.getConfig();
+    const beforeAlarm = await runInDurableObject(stub, async (_instance, state) =>
+      state.storage.getAlarm()
+    );
+
+    await runInDurableObject(stub, async instance => {
+      const spy = vi
+        .spyOn(
+          instance as unknown as {
+            captureScheduledRequest: () => Promise<{ success: false; error: 'NOT_FOUND' }>;
+          },
+          'captureScheduledRequest'
+        )
+        .mockResolvedValue({ success: false, error: 'NOT_FOUND' });
+      try {
+        await instance.alarm();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    expect((await stub.listRequests()).requests).toHaveLength(0);
+    const after = await stub.getConfig();
+    expect(after?.lastScheduledAt).toBe(before?.lastScheduledAt);
+    expect(after?.nextScheduledAt).toBe(before?.nextScheduledAt);
+    const afterAlarm = await runInDurableObject(stub, async (_instance, state) =>
+      state.storage.getAlarm()
+    );
+    expect(afterAlarm).toBe(beforeAlarm);
+  });
+
+  it('keeps a request enqueued when confirming its enqueue_pending flag fails', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'confirm-write-failure';
+    const stub = await configuredTrigger(namespace, triggerId);
+
+    const sendSpy = vi.spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send').mockImplementation(async () => {});
+    let captured: Awaited<ReturnType<TriggerDO['captureRequest']>> | undefined;
+    try {
+      captured = await runInDurableObject(stub, async instance => {
+        const db = (instance as unknown as { db: { update: (...args: unknown[]) => unknown } }).db;
+        const updateSpy = vi.spyOn(db, 'update').mockImplementation(() => {
+          throw new Error('sqlite busy');
+        });
+        try {
+          return await instance.captureRequest(webhookRequest);
+        } finally {
+          updateSpy.mockRestore();
+        }
+      });
+      expect(sendSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      sendSpy.mockRestore();
+    }
+
+    expect(captured).toMatchObject({ success: true });
+    if (!captured?.success) throw new Error('Expected capture to succeed');
+    expect(await readRow(stub, captured.requestId)).toMatchObject({
+      process_status: 'captured',
+      error_message: null,
+    });
+  });
+
+  it('returns a queue failure when the request fails while its duplicate enqueue is in flight', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'orphan-failed-race';
+    const stub = await configuredTrigger(namespace, triggerId);
+    await seedRequest(stub, {
+      id: 'orphan-becomes-failed',
+      enqueuePending: 1,
+      idempotencyKey: 'orphan-failed-key',
+    });
+
+    const result = await runInDurableObject(stub, async instance => {
+      const started = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      const sendSpy = vi
+        .spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send')
+        .mockImplementationOnce(async () => {
+          started.resolve();
+          await gate.promise;
+          throw new Error('queue unavailable');
+        });
+      try {
+        const duplicatePromise = instance.captureRequest({
+          ...webhookRequest,
+          headers: { 'idempotency-key': 'orphan-failed-key' },
+        });
+        await started.promise;
+        await instance.updateRequest('orphan-becomes-failed', { process_status: 'failed' });
+        gate.resolve();
+        return await duplicatePromise;
+      } finally {
+        sendSpy.mockRestore();
+      }
+    });
+
+    expect(result).toEqual({ success: false, error: 'Failed to queue request for processing' });
+    expect(await readRow(stub, 'orphan-becomes-failed')).toMatchObject({
+      process_status: 'failed',
+      enqueue_pending: 0,
+    });
+  });
+
+  it('arms orphan recovery when a webhook trigger is reactivated', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'webhook-reactivate-orphan';
+    const stub = await configuredTrigger(namespace, triggerId);
+    await seedRequest(stub, { id: 'orphan-reactivated', enqueuePending: 1 });
+    await stub.updateConfig({ isActive: false });
+    await runInDurableObject(stub, async (_instance, state) => {
+      expect(await state.storage.getAlarm()).toBeNull();
+    });
+
+    const sendSpy = vi.spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send').mockImplementation(async () => {});
+    try {
+      await stub.updateConfig({ isActive: true });
+      await runInDurableObject(stub, async (_instance, state) => {
+        expect(await state.storage.getAlarm()).not.toBeNull();
+      });
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(sendSpy).toHaveBeenCalledTimes(1);
+      expect(sendSpy).toHaveBeenCalledWith(
+        { namespace, triggerId, requestId: 'orphan-reactivated' },
+        { contentType: 'json' }
+      );
+    } finally {
+      sendSpy.mockRestore();
+    }
+
+    expect(await readRow(stub, 'orphan-reactivated')).toMatchObject({
+      process_status: 'captured',
+      enqueue_pending: 0,
+    });
+  });
 });

@@ -65,6 +65,19 @@ describe('fix failed top ups script entrypoint', () => {
     expect(process.exitCode).toBeUndefined();
   });
 
+  test('sets a failing exit code when closing connections rejects after success', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const closeFailure = new Error('close failed');
+    findAdminUserMock.mockResolvedValue(undefined);
+    closeAllDrizzleConnectionsMock.mockRejectedValue(closeFailure);
+
+    await loadScript();
+
+    expect(await waitFor(() => closeAllDrizzleConnectionsMock.mock.calls.length > 0)).toBe(true);
+    expect(await waitFor(() => process.exitCode === 1)).toBe(true);
+    expect(errorSpy).toHaveBeenCalledWith('Error closing database connections:', closeFailure);
+  });
+
   test('logs rejections, sets a failing exit code, and still closes connections', async () => {
     const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
     const failure = new Error('database unavailable');

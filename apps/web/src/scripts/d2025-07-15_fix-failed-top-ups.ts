@@ -134,6 +134,7 @@ async function main() {
       await closeAllDrizzleConnections();
     } catch (closeError) {
       console.error('Error closing database connections:', closeError);
+      process.exitCode = 1;
     }
   }
 }

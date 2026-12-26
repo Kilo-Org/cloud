@@ -118,6 +118,19 @@ describe('glanceable action notice', () => {
     expect(getActionNotice()).toBeNull();
   });
 
+  it('binds a failure notice recorded before the ask is recorded, then prunes on change', () => {
+    _resetWaitingAskForTests();
+    setGlanceableActionNotice('Approval failed');
+
+    recordWaitingAsk(ask());
+    pruneActionNotice(snapshot(1));
+    expect(getActionNotice()).toBe('Approval failed');
+
+    recordWaitingAsk(ask({ kiloSessionId: 'session-2' }));
+    pruneActionNotice(snapshot(1));
+    expect(getActionNotice()).toBeNull();
+  });
+
   it('exposes widget feedback through the canonical store and its surface API', () => {
     setGlanceableActionFeedback('approving');
     expect(getGlanceableActionFeedback()).toBe('approving');
@@ -147,6 +160,22 @@ describe('glanceable action notice', () => {
       expect(getGlanceableActionFeedback()).toBeNull();
       expect(isActionApproving()).toBe(false);
       expect(getActionNotice()).toBeNull();
+    }
+  );
+
+  it.each(['approving', 'couldNotApprove'] as const)(
+    'binds widget %s feedback recorded before the ask is recorded, then prunes on change',
+    feedback => {
+      _resetWaitingAskForTests();
+      setGlanceableActionFeedback(feedback);
+
+      recordWaitingAsk(ask());
+      pruneActionNotice(snapshot(1));
+      expect(getGlanceableActionFeedback()).toBe(feedback);
+
+      recordWaitingAsk(ask({ kiloSessionId: 'session-2' }));
+      pruneActionNotice(snapshot(1));
+      expect(getGlanceableActionFeedback()).toBeNull();
     }
   );
 

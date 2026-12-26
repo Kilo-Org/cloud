@@ -27,7 +27,7 @@ type ActionNoticeState =
 
 let state: ActionNoticeState = { kind: 'idle' };
 
-/** The recorded ask identity the state describes; '' means "no ask". */
+/** The recorded ask identity the state describes; '' means no ask was known yet. */
 function askKey(ask: WaitingAsk | null): string {
   return ask === null ? '' : `${ask.kiloSessionId}|${ask.status}|${ask.statusUpdatedAt ?? ''}`;
 }
@@ -36,11 +36,28 @@ function currentAskKey(): string {
   return askKey(getWaitingAsk());
 }
 
-/** Drop state whose recorded ask no longer matches the current one. */
+/**
+ * Drop state whose recorded ask no longer matches the current one. State
+ * recorded before any ask was known binds to the first ask that appears, so a
+ * cold-launch widget failure is not cleared when the publisher records the ask
+ * it belongs to; a later ask change still drops it.
+ */
 function settledState(): ActionNoticeState {
-  if (state.kind !== 'idle' && state.askKey !== currentAskKey()) {
-    state = { kind: 'idle' };
+  if (state.kind === 'idle') {
+    return state;
   }
+  const current = currentAskKey();
+  if (state.askKey === current) {
+    return state;
+  }
+  if (state.askKey === '' && current !== '') {
+    state =
+      state.kind === 'approving'
+        ? { kind: 'approving', askKey: current }
+        : { kind: 'failed', notice: state.notice, askKey: current };
+    return state;
+  }
+  state = { kind: 'idle' };
   return state;
 }
 

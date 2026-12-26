@@ -61,13 +61,13 @@
 // queryKey surface area narrow.
 
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { toast } from 'sonner-native';
 
 import { prIntentFingerprint } from '@kilocode/app-shared/pr-review';
 import { type ProviderPrRef } from '@kilocode/app-shared/provider-review';
 
 import { i18n } from '@/i18n';
 import { announceForA11y } from '@/lib/a11y/announce';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-review-query-state';
 import {
   isLatestMutationGeneration,
@@ -355,7 +355,7 @@ export function useReplyToCommentMutation(ref?: ProviderPrRef) {
       }
     },
     onError: (error: { message: string }) => {
-      toast.error(discussionErrorToastMessage(error, 'reply'));
+      announcingToast.error(discussionErrorToastMessage(error, 'reply'));
       reconcileDiscussionCaches(queryClient, keys);
     },
     onSuccess: () => {
@@ -437,7 +437,7 @@ export function useAddPrCommentMutation(ref?: ProviderPrRef) {
       reconcileDiscussionCaches(queryClient, discussionKeysForInput({ trpc, scope, keys, input }));
     },
     onError: (error: { message: string }, input: AddPrCommentInput) => {
-      toast.error(discussionErrorToastMessage(error, 'pr-comment'));
+      announcingToast.error(discussionErrorToastMessage(error, 'pr-comment'));
       // A UI-deadline/ambiguous failure may have posted the comment; reconcile
       // the commented PR's page one without awaiting the refetch.
       reconcileDiscussionCaches(queryClient, discussionKeysForInput({ trpc, scope, keys, input }));
@@ -523,7 +523,7 @@ function useResolveToggleMutation(
         }
       }
       if (!(error instanceof AccountChangedError)) {
-        toast.error(error.message);
+        announcingToast.error(error.message);
       }
       reconcileDiscussionCaches(queryClient, keys);
     },
@@ -613,7 +613,7 @@ export function useAddReactionMutation(threadId: string, ref?: ProviderPrRef) {
             queryClient.setQueryData<ReviewThreadsInfiniteData>(key, data);
           }
         }
-        toast.error(error.message);
+        announcingToast.error(error.message);
         reconcileDiscussionCaches(queryClient, keys);
       },
       onSuccess: () => {
@@ -660,7 +660,7 @@ export function useRemoveReactionMutation(threadId: string, ref?: ProviderPrRef)
             queryClient.setQueryData<ReviewThreadsInfiniteData>(key, data);
           }
         }
-        toast.error(error.message);
+        announcingToast.error(error.message);
         reconcileDiscussionCaches(queryClient, keys);
       },
       onSuccess: () => {

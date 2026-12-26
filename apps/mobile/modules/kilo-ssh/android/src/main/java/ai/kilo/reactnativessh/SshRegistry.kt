@@ -36,6 +36,8 @@ internal class ForwardEntry(
   val handle: ForwardHandle,
 )
 
+internal class SftpEntry(val sessionId: String, val client: SftpClient)
+
 /** The event channel of whichever module instance is attached, if any. */
 internal fun interface SshEventSink {
   fun emit(name: String, payload: Map<String, Any?>)
@@ -65,8 +67,7 @@ internal object SshRegistry {
   private val sessions = ConcurrentHashMap<String, SshSession>()
   private val targets = ConcurrentHashMap<String, SessionTarget>()
   private val shells = ConcurrentHashMap<String, SshShellSource>()
-  private val sftps = ConcurrentHashMap<String, SftpClient>()
-  private val sftpSessions = ConcurrentHashMap<String, String>()
+  private val sftps = ConcurrentHashMap<String, SftpEntry>()
   private val forwards = ConcurrentHashMap<String, ForwardEntry>()
   private val cancels = ConcurrentHashMap<String, CancelToken>()
   private val hostKeyRequests = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
@@ -142,20 +143,15 @@ internal object SshRegistry {
     shells.filterValues { it.sessionId == sessionId }.keys.toList()
 
   fun putSftp(sftpId: String, sessionId: String, client: SftpClient) {
-    sftpSessions[sftpId] = sessionId
-    sftps[sftpId] = client
+    sftps[sftpId] = SftpEntry(sessionId, client)
   }
 
-  fun sftp(sftpId: String): SftpClient? = sftps[sftpId]
+  fun sftp(sftpId: String): SftpClient? = sftps[sftpId]?.client
 
-  fun removeSftp(sftpId: String): SftpClient? {
-    sftpSessions.remove(sftpId)
-
-    return sftps.remove(sftpId)
-  }
+  fun removeSftp(sftpId: String): SftpClient? = sftps.remove(sftpId)?.client
 
   fun sftpIdsOf(sessionId: String): List<String> =
-    sftpSessions.filterValues { it == sessionId }.keys.toList()
+    sftps.filterValues { it.sessionId == sessionId }.keys.toList()
 
   fun putForward(forwardId: String, entry: ForwardEntry) {
     forwards[forwardId] = entry

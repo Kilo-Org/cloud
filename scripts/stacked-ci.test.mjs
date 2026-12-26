@@ -285,6 +285,7 @@ function runDetect(
     base = 'resolved',
     eventName = 'pull_request',
     resolvedBase = '',
+    resolverExit = 0,
     mergeGroupBaseSha = 'fixture',
     eventBaseSha = '',
     eventFiles = '',
@@ -341,7 +342,7 @@ function runDetect(
         'printf \'%s\\n\' "$*" >> "$DETECT_CALLS"',
         'if [ "$1" = "scripts/ci/resolve-base-sha.mjs" ]; then',
         '  printf \'%s\\n\' "$DETECT_RESOLVED_BASE"',
-        '  exit 0',
+        '  exit "${DETECT_RESOLVER_EXIT:-0}"',
         'fi',
         'case " $* " in',
         '  *" --omit-reader-edge apps/mobile:packages/trpc "*)',
@@ -381,6 +382,7 @@ function runDetect(
         DETECT_BASE: base,
         DETECT_FILES: files.join('\n'),
         DETECT_RESOLVED_BASE: resolvedBase,
+        DETECT_RESOLVER_EXIT: String(resolverExit),
         DETECT_EVENT_BASE: eventBaseSha,
         DETECT_EVENT_FILES: eventFiles,
         MAIN_REUSED: mainReused,
@@ -599,6 +601,25 @@ test('mobile change detection runs the suite when a merge group base is unresolv
   const output = runDetect(['README.md'], {
     eventName: 'merge_group',
     resolvedBase: '',
+    mergeGroupBaseSha: eventBase,
+    eventBaseSha: eventBase,
+    eventFiles: ['README.md'],
+  });
+  assert.deepEqual(output, {
+    mobile: 'true',
+    lint_only: 'false',
+    catalogs: 'false',
+    trpc_only: 'false',
+    base: '',
+  });
+});
+
+test('mobile change detection runs the full suite when the resolver exits nonzero', () => {
+  const eventBase = 'b'.repeat(40);
+  const output = runDetect(['README.md'], {
+    eventName: 'merge_group',
+    resolvedBase: 'a'.repeat(40),
+    resolverExit: 1,
     mergeGroupBaseSha: eventBase,
     eventBaseSha: eventBase,
     eventFiles: ['README.md'],

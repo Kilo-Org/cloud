@@ -71,13 +71,23 @@ previous queue entry's group commit, so diffing from it would skip the paths
 selected by earlier entries, and under a HEADGREEN queue a later entry could
 merge without re-running those checks.
 
-The resolved base is never newer than the event base. When the base cannot be
-resolved (invalid ref, failed fetch, HEAD already on the target, or an event
-base that is not a descendant of the candidate), the resolver returns empty and
-every consumer treats empty as "run the full set": path filters select
+The resolved base is never newer than the event base, and an event base equal
+to the result is accepted. When the base cannot be resolved (invalid ref,
+failed fetch, HEAD already on the target, or an event base that is neither the
+candidate nor a descendant of it), the resolver returns empty and every
+consumer treats empty as "run the full set": `ci.yml` path filters select
 everything, `scripts/changed-workspaces.sh` selects every workspace with tests
-from the `BASE_SHA` the step passes, mobile and extension detection run their
-full suites, and secret scanning falls back to the full-history scan.
+from the `BASE_SHA` the step passes, mobile detection runs its full suite, and
+the extension workspace matrix selects every workspace while its e2e output
+fails closed (its explicit path filter does not itself select everything).
+Secret scanning falls back to the full-history scan, and its step sets
+`MERGE_GROUP_FETCH_FILTER=` so the resolver fetches without a blob filter,
+because a filtered fetch turns the checkout into a partial clone that the local
+`file://` clone the scanner uses cannot lazily fetch from.
+
+The cost is the union of the per-entry selections, which is a lower bound:
+narrow test modes do not combine, so a one-component web entry followed by a
+`services/cloud-agent-next` entry runs all web shards.
 
 ## Aggregators
 

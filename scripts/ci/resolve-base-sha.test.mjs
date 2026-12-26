@@ -1,11 +1,25 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { resolveBaseSha } from './resolve-base-sha.mjs';
+
+const resolverScript = fileURLToPath(new URL('./resolve-base-sha.mjs', import.meta.url));
+
+// Run the real CLI with only the resolver's own environment inputs (plus PATH
+// so the child can exec git), so the env var names themselves are pinned.
+function runResolverScript(cwd, env) {
+  return execFileSync(process.execPath, [resolverScript], {
+    cwd,
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH, ...env },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
 
 const A = 'a'.repeat(40);
 const B = 'b'.repeat(40);
@@ -108,7 +122,38 @@ function createQueueClone(t, build) {
       return '';
     }
   };
-  return { ...fixture, git };
+  return { ...fixture, clone, git };
+}
+
+// A plain depth-50 clone (no blob filter) of a queue entry whose target branch
+// rewrites one file in 60 commits, so old versions are blobs only old commits
+// reach; a partial fetch leaves them missing.
+function createRewriteHistoryClone(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'resolve-base-filter-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const origin = join(dir, 'origin.git');
+  gitRaw(dir, ['init', '--quiet', '--bare', origin]);
+  gitRaw(origin, ['config', 'uploadpack.allowFilter', 'true']);
+  gitRaw(origin, ['config', 'uploadpack.allowAnySHA1InWant', 'true']);
+  const seed = join(dir, 'seed');
+  mkdirSync(seed);
+  gitRaw(seed, ['init', '--quiet', '--initial-branch=main']);
+  gitRaw(seed, ['config', 'user.email', 'fixture@example.invalid']);
+  gitRaw(seed, ['config', 'user.name', 'fixture']);
+  for (let index = 1; index <= 60; index++) {
+    writeFileSync(join(seed, 'data.txt'), `version ${index}\n`);
+    gitRaw(seed, ['add', 'data.txt']);
+    gitRaw(seed, ['commit', '--quiet', '--message', `main ${index}`]);
+  }
+  const main = gitValue(seed, ['rev-parse', 'HEAD']);
+  gitRaw(seed, ['checkout', '--quiet', '--branch', 'entry']);
+  writeFileSync(join(seed, 'entry.txt'), 'entry\n');
+  gitRaw(seed, ['add', 'entry.txt']);
+  gitRaw(seed, ['commit', '--quiet', '--message', 'entry']);
+  gitRaw(seed, ['push', '--quiet', origin, 'refs/heads/main', 'refs/heads/entry']);
+  const work = join(dir, 'work');
+  gitRaw(dir, ['clone', '--quiet', '--depth=50', '--branch', 'entry', `file://${origin}`, work]);
+  return { dir, work, main };
 }
 
 function resolveMergeGroup(fixture, git = fixture.git) {
@@ -336,6 +381,70 @@ test('merge_group stops after two failed fetches', t => {
   };
   assert.equal(resolveMergeGroup(fixture, git), '');
   assert.equal(fetches, 2);
+});
+
+test('the resolver CLI reads its merge group base inputs from the environment', t => {
+  const fixture = createQueueClone(t, ({ commit }) => {
+    const main = commit('main tip');
+    const pr1 = commit('pr 1', main);
+    const entry1 = commit('entry 1', main, pr1);
+    const pr2 = commit('pr 2', main);
+    const entry2 = commit('entry 2', entry1, pr2);
+    return {
+      branches: {
+        main,
+        'gh-readonly-queue/main/pr-2': entry2,
+      },
+      headBranch: 'gh-readonly-queue/main/pr-2',
+      eventBase: entry1,
+      baseRef: 'refs/heads/main',
+      expected: main,
+    };
+  });
+  assert.equal(
+    runResolverScript(fixture.clone, {
+      GITHUB_EVENT_NAME: 'merge_group',
+      MERGE_GROUP_BASE_SHA: fixture.eventBase,
+      MERGE_GROUP_BASE_REF: fixture.baseRef,
+    }),
+    fixture.expected
+  );
+});
+
+test('merge_group can disable the fetch blob filter without leaving missing objects', t => {
+  const fixture = createRewriteHistoryClone(t);
+  assert.equal(
+    runResolverScript(fixture.work, {
+      GITHUB_EVENT_NAME: 'merge_group',
+      MERGE_GROUP_BASE_SHA: fixture.main,
+      MERGE_GROUP_BASE_REF: 'refs/heads/main',
+      MERGE_GROUP_FETCH_FILTER: '',
+    }),
+    fixture.main
+  );
+  const config = args => {
+    try {
+      return gitRaw(fixture.work, args).trim();
+    } catch {
+      return '';
+    }
+  };
+  assert.equal(config(['config', '--get', 'remote.origin.promisor']), '');
+  const listing = gitRaw(fixture.work, ['rev-list', '--objects', '--missing=print', 'HEAD'], {
+    env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
+  });
+  assert.equal(
+    listing.split('\n').filter(line => line.startsWith('?')).length,
+    0,
+    'the unfiltered fetch must not leave reachable objects missing'
+  );
+  gitRaw(fixture.work, ['fetch', '--unshallow', '--no-tags', '--quiet']);
+  const clone = spawnSync(
+    'git',
+    ['clone', '--quiet', `file://${fixture.work}`, join(fixture.dir, 'full')],
+    { encoding: 'utf8' }
+  );
+  assert.equal(clone.status, 0, clone.stderr);
 });
 
 test('merge_group rejects a target ref that is not a branch', t => {

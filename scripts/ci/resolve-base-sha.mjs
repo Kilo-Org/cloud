@@ -23,7 +23,7 @@ export function isValidCommit(sha, git = runGit) {
   return git(['rev-parse', '--verify', `${sha}^{commit}`]) !== '';
 }
 
-function resolveMergeGroupBase(baseRef, eventBase, git) {
+function resolveMergeGroupBase(baseRef, eventBase, fetchFilter, git) {
   if (!baseRef.startsWith('refs/heads/')) return '';
   const head = git(['rev-parse', '--verify', 'HEAD^{commit}']);
   if (!isValidCommit(head, git)) return '';
@@ -33,7 +33,7 @@ function resolveMergeGroupBase(baseRef, eventBase, git) {
       'fetch',
       '--quiet',
       '--no-tags',
-      '--filter=blob:none',
+      ...(fetchFilter ? [`--filter=${fetchFilter}`] : []),
       '--depth=50',
       'origin',
       head,
@@ -63,12 +63,13 @@ function resolveMergeGroupBase(baseRef, eventBase, git) {
  *   a PR's diff. Otherwise fall back to `git merge-base PR_BASE_SHA HEAD`, or
  *   PR_BASE_SHA itself if valid.
  * - merge_group: the merge base of HEAD and the target branch tip
- *   (`MERGE_GROUP_BASE_REF`), after fetching both at depth 50. This is
- *   cumulative over every queued entry since the target branch moved, and is
- *   never newer than `MERGE_GROUP_BASE_SHA` (the previous queue entry's group
- *   commit). An invalid target ref, a failed fetch, HEAD already on the
- *   target, or an event base that is not a descendant of the result fails
- *   closed to '' (full set).
+ *   (`MERGE_GROUP_BASE_REF`), after fetching both at depth 50 with
+ *   `--filter=MERGE_GROUP_FETCH_FILTER` (default `blob:none`; an empty value
+ *   omits the blob filter). This is cumulative over every queued entry since
+ *   the target branch moved, and is never newer than `MERGE_GROUP_BASE_SHA`
+ *   (the previous queue entry's group commit). An invalid target ref, a
+ *   failed fetch, HEAD already on the target, or an event base that is not
+ *   the candidate or a descendant of it fails closed to '' (full set).
  * - push: use `PUSH_BEFORE_SHA` when it is a valid non-zero commit in the
  *   checkout.
  * - Anything else or missing/unreachable commit: return '' (fail closed -> full).
@@ -80,6 +81,7 @@ export function resolveBaseSha(
     prHeadSha = process.env.PR_HEAD_SHA ?? '',
     mergeGroupBaseSha = process.env.MERGE_GROUP_BASE_SHA ?? '',
     mergeGroupBaseRef = process.env.MERGE_GROUP_BASE_REF ?? '',
+    mergeGroupFetchFilter = process.env.MERGE_GROUP_FETCH_FILTER ?? 'blob:none',
     pushBeforeSha = process.env.PUSH_BEFORE_SHA ?? '',
   } = {},
   git = runGit
@@ -102,7 +104,7 @@ export function resolveBaseSha(
     return '';
   }
   if (eventName === 'merge_group') {
-    return resolveMergeGroupBase(mergeGroupBaseRef, mergeGroupBaseSha, git);
+    return resolveMergeGroupBase(mergeGroupBaseRef, mergeGroupBaseSha, mergeGroupFetchFilter, git);
   }
   if (eventName === 'push') {
     return isValidCommit(pushBeforeSha, git) ? pushBeforeSha : '';

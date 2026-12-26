@@ -2690,6 +2690,82 @@ test('the extension explicit filter uses the resolved merge group base', () => {
   );
 });
 
+test('the extension base step falls back to an empty base when the resolver fails', t => {
+  const changes = workflows['extension-ci.yml'].jobs.changes;
+  const baseStep = changes.steps.find(step => step.id === 'base');
+  const work = mkdtempSync(join(tmpdir(), 'extension-base-step-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const bin = join(work, 'bin');
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, 'node'),
+    ['#!/bin/sh', 'printf \'%s\\n\' "$STUB_RESOLVED_BASE"', 'exit 1', ''].join('\n'),
+    { mode: 0o755 }
+  );
+  const output = join(work, 'output');
+  writeFileSync(output, '');
+  const eventBase = 'b'.repeat(40);
+  const stepEnv = Object.fromEntries(
+    Object.entries(baseStep.env ?? {}).map(([key, value]) => [
+      key,
+      String(value).replace(/\$\{\{[^}]*\}\}/g, 'fixture'),
+    ])
+  );
+  const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', baseStep.run], {
+    cwd: work,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      ...stepEnv,
+      GITHUB_EVENT_NAME: 'merge_group',
+      MERGE_GROUP_BASE_SHA: eventBase,
+      MERGE_GROUP_BASE_REF: 'refs/heads/main',
+      STUB_RESOLVED_BASE: 'a'.repeat(40),
+      GITHUB_OUTPUT: output,
+      PATH: `${bin}:${process.env.PATH}`,
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(output, 'utf8').trim(), 'base_sha=');
+  assert.equal(
+    evaluateTemplate(changes.outputs.extension_e2e, {
+      github: { event_name: 'merge_group' },
+      steps: {
+        filter: { outputs: { extension_e2e: 'false' } },
+        base: { outputs: { base_sha: '' } },
+      },
+    }),
+    true,
+    'an empty base fails the extension e2e output closed to the full set'
+  );
+});
+
+test('only trufflehog disables the merge group resolver blob filter', () => {
+  const trufflehog = load(
+    readFileSync(new URL('../.github/workflows/trufflehog.yml', import.meta.url), 'utf8')
+  );
+  const step = trufflehog.jobs.trufflehog.steps.find(
+    candidate => candidate.name === 'Secret Scanning (commit range diff)'
+  );
+  assert.ok(step, 'trufflehog commit range step must exist');
+  assert.equal(step.env.MERGE_GROUP_FETCH_FILTER, '');
+  assert.match(step.run, /node scripts\/ci\/resolve-base-sha\.mjs/);
+  for (const [file, workflow] of Object.entries({
+    'ci.yml': workflows['ci.yml'],
+    'kilo-app-ci.yml': workflows['kilo-app-ci.yml'],
+    'extension-ci.yml': workflows['extension-ci.yml'],
+  })) {
+    const steps = Object.values(workflow.jobs ?? {}).flatMap(job => job?.steps ?? []);
+    for (const candidate of steps) {
+      assert.equal(
+        candidate.env?.MERGE_GROUP_FETCH_FILTER,
+        undefined,
+        `${file}: ${candidate.name ?? candidate.id ?? 'step'} must keep the default resolver fetch filter`
+      );
+    }
+  }
+});
+
 // The extension declares @kilocode/trpc and @kilocode/cloud-agent-sdk and no
 // other workspace package, so the extension's closure is what links its
 // Firefox build and its unit suite. `verify` also builds the tRPC declarations,
@@ -3057,7 +3133,6 @@ test('main pushes reuse a verified merge-queue tree in kilo-app and extension CI
   const extensionBase = extensionChanges.steps.find(step => step.id === 'base');
   assert.equal(extensionBase.env.MERGE_GROUP_BASE_SHA, '${{ github.event.merge_group.base_sha }}');
   assert.equal(extensionBase.env.MERGE_GROUP_BASE_REF, '${{ github.event.merge_group.base_ref }}');
-  assert.match(extensionBase.run, /node scripts\/ci\/resolve-base-sha\.mjs/);
   assert.equal(
     extensionChanges.steps.find(step => step.id === 'workspaces').env.BASE_SHA,
     '${{ steps.base.outputs.base_sha }}',

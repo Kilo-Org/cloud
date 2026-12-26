@@ -174,9 +174,10 @@ function boundStrings(
 }
 
 function applyPatchPaths(patchText: string): string[] {
-  return readApplyPatchPaths(patchText)
-    .filter(path => path.length <= MAX_SUMMARY_PATH_LENGTH)
-    .slice(0, MAX_SUMMARY_PATHS);
+  return readApplyPatchPaths(patchText, {
+    limit: MAX_SUMMARY_PATHS,
+    maxPathLength: MAX_SUMMARY_PATH_LENGTH,
+  });
 }
 
 function marker(

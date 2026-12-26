@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  BYOK_INVALID_REQUEST_MESSAGE,
+  CLOUD_AGENT_ASSISTANT_FAILURE_MESSAGES,
+  CLOUD_AGENT_CONTROL_REASON_MESSAGES,
   CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE,
+  CLOUD_AGENT_SAFE_FAILURE_MESSAGES,
+  CLOUD_AGENT_USER_FAILURE_MESSAGES,
+  CLOUD_AGENT_WORKSPACE_FAILURE_MESSAGES,
+  isCloudAgentModelCatalogUnavailableMessage,
   isCloudAgentRefusalStatus,
   isTerminalCloudAgentAccessError,
   readCloudAgentErrorFields,
@@ -182,5 +189,45 @@ describe('sessionReadUnavailableMessage', () => {
     expect(sessionReadUnavailableMessage(workerError('NOT_FOUND', 'Session not found'))).toBe(
       undefined
     );
+  });
+});
+
+describe('CLOUD_AGENT_SAFE_FAILURE_MESSAGES', () => {
+  it('derives every canonical server failure message into the safe list', () => {
+    for (const messages of [
+      CLOUD_AGENT_USER_FAILURE_MESSAGES,
+      CLOUD_AGENT_WORKSPACE_FAILURE_MESSAGES,
+      CLOUD_AGENT_ASSISTANT_FAILURE_MESSAGES,
+      CLOUD_AGENT_CONTROL_REASON_MESSAGES,
+    ]) {
+      for (const message of Object.values(messages)) {
+        expect(CLOUD_AGENT_SAFE_FAILURE_MESSAGES).toContain(message);
+      }
+    }
+  });
+
+  it('keeps the BYOK invalid-request message out of the prefix-matching list', () => {
+    expect(CLOUD_AGENT_SAFE_FAILURE_MESSAGES).not.toContain(BYOK_INVALID_REQUEST_MESSAGE);
+  });
+});
+
+describe('isCloudAgentModelCatalogUnavailableMessage', () => {
+  it.each([
+    'The Kilo model catalog could not be loaded',
+    'The Kilo model catalog could not be loaded (network error)',
+    'The Kilo model catalog could not be loaded (unreadable response)',
+    'The Kilo model catalog could not be loaded (HTTP error)',
+    'The Kilo model catalog could not be loaded (HTTP 404)',
+  ])('accepts %s', message => {
+    expect(isCloudAgentModelCatalogUnavailableMessage(message)).toBe(true);
+  });
+
+  it.each([
+    'The Kilo model catalog could not be loaded (unknown)',
+    'The Kilo model catalog could not be loaded (HTTP 40)',
+    'The Kilo model catalog could not be loaded (network error) extra',
+    'The Kilo model catalog could not be loaded: detail',
+  ])('rejects %s', message => {
+    expect(isCloudAgentModelCatalogUnavailableMessage(message)).toBe(false);
   });
 });

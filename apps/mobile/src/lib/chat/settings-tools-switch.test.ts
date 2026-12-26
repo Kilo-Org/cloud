@@ -40,7 +40,7 @@ const { captureException } = vi.hoisted(() => ({ captureException: vi.fn() }));
 vi.mock('@sentry/react-native', () => ({ captureException }));
 
 const { toastError } = vi.hoisted(() => ({ toastError: vi.fn() }));
-vi.mock('sonner-native', () => ({ toast: { error: toastError } }));
+vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: { error: toastError } }));
 
 beforeEach(() => {
   disk.clear();

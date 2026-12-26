@@ -1,6 +1,39 @@
 import { type ResourceKey } from 'i18next';
 
-import { type SupportedLanguage } from './languages';
+import { type SupportedLanguage } from './languages.ts';
+
+type NodeModuleBuiltin = {
+  createRequire: (filename: string | URL) => (id: string) => ResourceKey;
+};
+
+type ProcessWithBuiltinModule = {
+  process?: { getBuiltinModule?: (id: string) => NodeModuleBuiltin };
+};
+
+// `app.config.ts` imports the Focus-filter catalog builder under Node's native
+// TypeScript ESM loader, where module-scoped `require` is unavailable. Install a
+// module-relative fallback there; Metro and Node CJS keep their injected
+// `require`, whose literal catalog specifiers the resolver above depends on.
+const nodeModule = (globalThis as ProcessWithBuiltinModule).process?.getBuiltinModule?.(
+  'node:module'
+);
+
+function hasRequireBinding(): boolean {
+  try {
+    // CommonJS and Metro bundles expose `require` as a module-scoped binding;
+    // Node's ESM loader omits it, so reading it throws a ReferenceError there.
+    const binding: unknown = require;
+    return binding !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+if (nodeModule && !hasRequireBinding()) {
+  (globalThis as { require?: (id: string) => ResourceKey }).require = nodeModule.createRequire(
+    import.meta.url
+  );
+}
 
 /**
  * One loader per language. `require` is deliberate: a static `import` would

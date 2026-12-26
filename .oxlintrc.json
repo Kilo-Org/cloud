@@ -11,6 +11,10 @@
       "name": "cloned-upstream-response",
       "specifier": "./tools/oxlint/cloned-upstream-response/index.ts"
     },
+    {
+      "name": "error-narrowing",
+      "specifier": "./tools/oxlint/error-narrowing/index.ts"
+    },
     { "name": "a11y-button-name", "specifier": "./tools/oxlint/a11y-button-name/index.ts" },
     {
       "name": "new-tab-noopener",
@@ -31,6 +35,10 @@
     {
       "name": "no-unguarded-parse-in-math",
       "specifier": "./tools/oxlint/no-unguarded-parse-in-math/index.ts"
+    },
+    {
+      "name": "no-nested-component",
+      "specifier": "./tools/oxlint/no-nested-component/index.ts"
     }
   ],
   "options": {
@@ -270,6 +278,24 @@
       }
     },
     {
+      // An Error-only instanceof guard misses DOMException timeout and abort errors
+      // where DOMException is not an Error subclass, so name checks must accept both.
+      "files": ["packages/web-shared/src/lib/ai-gateway/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "error-narrowing/no-error-only-abort-timeout-check": "error"
+      }
+    },
+    {
       // New-tab links and popups must keep noopener and noreferrer so opened
       // pages cannot reach window.opener. Tests and fixtures exercise invalid
       // shapes and stay outside this rule.
@@ -304,6 +330,32 @@
       ],
       "rules": {
         "a11y-button-name/require-accessible-name": "error"
+      }
+    },
+    {
+      // Components defined inside another function get a new identity on every
+      // render, so React unmounts and remounts them instead of updating. Tests,
+      // fixtures, and end-of-life Kiloclaw trees stay outside this rule.
+      "files": ["apps/web/src/**/*.tsx"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx",
+        "apps/web/src/app/(app)/claw/**/*.tsx",
+        "apps/web/src/app/admin/components/Kiloclaw*/**/*.tsx",
+        "apps/web/src/app/admin/components/Kiloclaw*.tsx"
+      ],
+      "rules": {
+        "no-nested-component/no-nested-component": "error"
       }
     },
     {

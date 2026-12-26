@@ -37,7 +37,6 @@ import {
 import { openExternalUrl } from '@/lib/external-link';
 import { useOfflineBannerState } from '@/lib/hooks/use-offline-banner-state';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
-import { useOrganization } from '@/lib/organization-context';
 import { parseParam } from '@/lib/route-params';
 import { useTRPC } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
@@ -83,7 +82,6 @@ export function BriefingDetailScreen() {
   const router = useRouter();
   const { t } = useTranslation();
   const locale = useBriefingLocale();
-  const { setOrganizationId } = useOrganization();
   const access = useBriefingAccess();
   const offline = useOfflineBannerState();
   const dismissals = useBriefingDismissals();
@@ -240,7 +238,6 @@ export function BriefingDetailScreen() {
                           void openExternalUrl(source.url, { label });
                           return;
                         }
-                        setOrganizationId(report.context.organizationId);
                         router.push(href);
                       }}
                     >

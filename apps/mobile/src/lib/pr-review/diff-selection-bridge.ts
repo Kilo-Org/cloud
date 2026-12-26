@@ -10,8 +10,8 @@
 // returns null unless the requested PR matches the stored selection.
 
 import { type ReviewSide } from '@kilocode/app-shared/pr-review';
-import { providerPrScopedKey } from '@kilocode/app-shared/provider-review';
-import { prDiffSelectionSlot, prRouteKey, type RouteKey } from '../route-registry';
+import { providerPrIdentityKey } from '@kilocode/app-shared/provider-review';
+import { prDiffSelectionSlot, type RouteKey } from '../route-registry';
 import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
 
 type DiffSelectionSide = ReviewSide;
@@ -46,8 +46,7 @@ export type DiffSelection = PrIdentity & {
  * the full provider identity (rule 17).
  */
 export function prBridgeRouteKey(pr: PrIdentity): RouteKey {
-  const legacy = prRouteKey(pr);
-  return pr.ref ? providerPrScopedKey(pr.ref, legacy) : legacy;
+  return providerPrIdentityKey(pr, pr.ref);
 }
 
 export function setDiffSelection(next: DiffSelection) {

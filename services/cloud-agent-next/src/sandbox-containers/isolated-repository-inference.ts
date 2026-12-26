@@ -36,6 +36,7 @@ const requestFields = new Set([
   'truncation',
   'verbosity',
   'user',
+  'cache_control',
 ]);
 
 const localContentTypes = new Set([
@@ -91,8 +92,20 @@ const reasoningDetailTypes = new Set([
   'reasoning.summary',
 ]);
 
+const cacheControlTtlValues = new Set(['5m', '1h']);
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function cacheControl(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    value.type === 'ephemeral' &&
+    Object.keys(value).every(key => key === 'type' || key === 'ttl') &&
+    (value.ttl === undefined ||
+      (typeof value.ttl === 'string' && cacheControlTtlValues.has(value.ttl)))
+  );
 }
 
 function base64Image(value: unknown): boolean {
@@ -223,7 +236,8 @@ export async function isolatedInferenceBody(request: Request): Promise<string | 
         localModelInput(value)
       ) ||
       (body.tools !== undefined && (!Array.isArray(body.tools) || !body.tools.every(clientTool))) ||
-      !clientToolChoice(body.tool_choice)
+      !clientToolChoice(body.tool_choice) ||
+      (body.cache_control !== undefined && !cacheControl(body.cache_control))
     ) {
       return null;
     }

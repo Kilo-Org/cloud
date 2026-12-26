@@ -674,6 +674,24 @@ describe('GitHubIntegrationDetails fromApp outcome CTA behavior', () => {
     );
   });
 
+  it('non-retryable shared-access refusals: Back and no retry', () => {
+    const sharedDisabled = buildAppReturnOutcomeView({ error: 'shared_installation_disabled' });
+    expect(sharedDisabled.kind).toBe('blocked');
+    expect(sharedDisabled.cta).toBe('Back');
+    expect(sharedDisabled.description).toBe(
+      'That GitHub installation is connected elsewhere, and shared access is not approved for this organization.'
+    );
+    expect(sharedDisabled.href).toBe('/cloud/sessions?error=shared_installation_disabled');
+
+    const incompatible = buildAppReturnOutcomeView({ error: 'incompatible_workflow' });
+    expect(incompatible.kind).toBe('blocked');
+    expect(incompatible.cta).toBe('Back');
+    expect(incompatible.description).toBe(
+      'That GitHub installation has an existing workflow that is not yet compatible with shared access.'
+    );
+    expect(incompatible.href).toBe('/cloud/sessions?error=incompatible_workflow');
+  });
+
   it('non-retryable user mismatch: Back, no retry, mismatch copy preserved', () => {
     const view = buildAppReturnOutcomeView({ error: 'install_state_user_mismatch' });
     expect(view.kind).toBe('blocked');

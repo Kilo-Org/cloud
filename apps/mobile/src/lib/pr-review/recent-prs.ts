@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
 import {
   gitlabInstanceOrigin,
+  providerPrLegacyKey,
   type ProviderPrPlatform,
   type ProviderPrRef,
 } from '@kilocode/app-shared/provider-review';
@@ -103,7 +104,7 @@ export type RecentPrRef = {
 export function recentPrKey(item: RecentPrRef): string {
   const platform = item.platform ?? 'github';
   const instance = platform === 'gitlab' ? gitlabInstanceOrigin(item.instanceHint) : '';
-  return `${platform}|${instance}|${item.owner.toLowerCase()}/${item.repo.toLowerCase()}#${item.number}`;
+  return `${platform}|${instance}|${providerPrLegacyKey(item)}`;
 }
 
 /**

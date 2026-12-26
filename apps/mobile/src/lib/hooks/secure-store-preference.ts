@@ -1,7 +1,6 @@
 /* eslint-disable max-lines -- one preference store owns load, write serialization, and pending-clear marker reconciliation */
-import { toast } from 'sonner-native';
-
 import { i18n } from '@/i18n';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import {
   deleteAccountMetadataWithRetry,
   setAccountMetadata,
@@ -313,7 +312,7 @@ export function createSecureStorePreference<T>(options: {
           // showing it: the toast is the only claim the new choice failed.
           requested = undefined;
           requestedMutationEpoch = 0;
-          toast.error(i18n.t('common.couldNotSaveSetting'));
+          announcingToast.error(i18n.t('common.couldNotSaveSetting'));
           if (!loadSettled && !cleared) {
             // Nothing of the user's is pending any more; let the in-flight
             // initial read describe what is actually stored.
@@ -836,7 +835,7 @@ export function createSecureStorePreference<T>(options: {
         // A superseded choice is not a save failure, so it does not toast: the
         // reset already explains why the value is gone.
         if (epoch === clearEpoch) {
-          toast.error(
+          announcingToast.error(
             toastLng
               ? i18n.t('common.couldNotSaveSetting', { lng: toastLng })
               : i18n.t('common.couldNotSaveSetting')

@@ -61,7 +61,6 @@ type DeleteCachedFile = (uri: string) => void | Promise<void>;
 export type StagedSharePayload = { payload: SharePayload; stagedUserId: string | null };
 
 const payloads = new Map<ShareId, StagedSharePayload>();
-const insertionOrder: ShareId[] = [];
 
 /**
  * Listeners the account boundary notifies after it dropped staged payloads,
@@ -144,11 +143,11 @@ export function discardUnstoredSharePayload(payload: SharePayload): void {
  * (DEC-01), so it can never be restored under an account that did not stage it.
  */
 function sharePayloadsDraftSnapshot(userId: string): DraftsModule.SharePayloadsDraft {
-  const order = insertionOrder.filter(id => payloads.get(id)?.stagedUserId === userId);
+  const order: ShareId[] = [];
   const entries: DraftsModule.SharePayloadsDraft['entries'] = {};
-  for (const id of order) {
-    const entry = payloads.get(id);
-    if (entry !== undefined) {
+  for (const [id, entry] of payloads) {
+    if (entry.stagedUserId === userId) {
+      order.push(id);
       entries[id] = {
         text: entry.payload.text,
         files: entry.payload.files.map(file => ({ name: file.name, uri: file.uri })),
@@ -220,14 +219,15 @@ export async function loadPendingShareIdDraft(userId: string): Promise<ShareId |
 }
 
 function evictOldestIfNeeded(): void {
-  while (payloads.size > SHARE_PAYLOAD_MAX_ENTRIES && insertionOrder.length > 0) {
-    const oldest = insertionOrder.shift();
-    if (oldest !== undefined) {
-      const evicted = payloads.get(oldest);
-      payloads.delete(oldest);
-      if (evicted) {
-        discardPayloadCacheFiles(evicted.payload);
-      }
+  while (payloads.size > SHARE_PAYLOAD_MAX_ENTRIES) {
+    const oldest = payloads.keys().next().value;
+    if (oldest === undefined) {
+      return;
+    }
+    const evicted = payloads.get(oldest);
+    payloads.delete(oldest);
+    if (evicted) {
+      discardPayloadCacheFiles(evicted.payload);
     }
   }
 }
@@ -236,7 +236,6 @@ function evictOldestIfNeeded(): void {
 export function putSharePayload(payload: SharePayload): ShareId {
   const id = Crypto.randomUUID();
   payloads.set(id, { payload, stagedUserId: sharePersistUserId });
-  insertionOrder.push(id);
   evictOldestIfNeeded();
   void persistSharePayloadsNow();
   return id;
@@ -257,10 +256,6 @@ export function takeSharePayload(id: ShareId): StagedSharePayload | null {
     return null;
   }
   payloads.delete(id);
-  const index = insertionOrder.indexOf(id);
-  if (index !== -1) {
-    insertionOrder.splice(index, 1);
-  }
   void persistSharePayloadsNow();
   void clearPendingShareIdDraft(id);
   return entry;
@@ -293,7 +288,6 @@ export function restoreSharePayload(
     return;
   }
   payloads.set(id, { payload, stagedUserId });
-  insertionOrder.push(id);
   evictOldestIfNeeded();
   void persistSharePayloadsNow();
 }
@@ -310,10 +304,6 @@ export function clearSharePayload(id: ShareId): void {
     return;
   }
   payloads.delete(id);
-  const index = insertionOrder.indexOf(id);
-  if (index !== -1) {
-    insertionOrder.splice(index, 1);
-  }
   discardPayloadCacheFiles(entry.payload);
   void persistSharePayloadsNow();
   void clearPendingShareIdDraft(id);
@@ -423,7 +413,6 @@ export async function restoreSharePayloads(
       };
       const payload = reconcilePayloadFiles(restored);
       payloads.set(id, { payload, stagedUserId: userId });
-      insertionOrder.push(id);
     }
   }
 }
@@ -455,10 +444,6 @@ export function clearAccountStagedSharePayloads(): void {
   const droppedIds: ShareId[] = [];
   for (const [id, entry] of dropped) {
     payloads.delete(id);
-    const index = insertionOrder.indexOf(id);
-    if (index !== -1) {
-      insertionOrder.splice(index, 1);
-    }
     discardPayloadCacheFiles(entry.payload);
     droppedIds.push(id);
   }
@@ -540,7 +525,6 @@ export function subscribeAccountStagedShareClear(
 /** Test-only: wipe the module store between cases. */
 export function __resetSharePayloadStoreForTests(): void {
   payloads.clear();
-  insertionOrder.length = 0;
   accountStagedClearListeners.clear();
   deleteCachedFile = defaultDeleteCachedFile;
   checkFileExists = defaultFileExists;

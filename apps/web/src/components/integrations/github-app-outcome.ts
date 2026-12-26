@@ -1,3 +1,5 @@
+import { isGitHubAppInstallNonRetryableErrorCode } from '@kilocode/app-shared/integrations-errors';
+
 import { APP_SHELL_PREFIX } from '@/lib/app-shell/shell-paths';
 
 /**
@@ -117,18 +119,9 @@ export function buildAppReturnOutcomeView(input: {
 }): AppReturnOutcomeView {
   const isSuccess = Boolean(input.success);
   const isPending = !isSuccess && Boolean(input.pendingApproval);
-  const isNonRetryable =
-    input.error === 'install_state_user_mismatch' ||
-    input.error === 'not_installation_admin' ||
-    input.error === 'installation_already_claimed' ||
-    input.error === 'shared_installation_disabled' ||
-    input.error === 'incompatible_workflow' ||
-    input.error === 'installation_unavailable' ||
-    input.error === 'multiple_installations_disabled' ||
-    // The start route refused to mint an install state for this reader's
-    // organization role, so no retry can mint one either; the card names who
-    // can start it instead of offering a press that fails the same way.
-    input.error === 'installation_start_refused';
+  // Shared with mobile so a refusal that cannot succeed never offers a retry,
+  // including an organization role that refused to mint an install state.
+  const isNonRetryable = isGitHubAppInstallNonRetryableErrorCode(input.error);
   const returnQuery = isSuccess
     ? 'github_install=success'
     : isPending

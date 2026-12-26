@@ -56,11 +56,19 @@ export function TriggerFormAgent({
 }: TriggerFormAgentProps) {
   const { t } = useTranslation();
   const models = useAvailableModels(organizationId, 'shared_services');
-  const environments = useTriggerEnvironments(organizationId, draft.repository);
+  // Each list is only rendered inside its picker; the closed row needs it just
+  // to resolve an already saved selection's name.
+  const environments = useTriggerEnvironments(
+    organizationId,
+    draft.repository,
+    draft.environmentId !== null || openSheet === 'environment'
+  );
   // The server checks a profile against the run's owner: a trigger that runs as
   // its creator takes the caller's own profiles, never the organization's.
-  // Loaded up front so a saved profile's name shows before the sheet is opened.
-  const profiles = useTriggerProfiles(draft.runAsCreator ? undefined : organizationId, true);
+  const profiles = useTriggerProfiles(
+    draft.runAsCreator ? undefined : organizationId,
+    draft.profileId !== null || openSheet === 'profile'
+  );
   const isCustomAgent = !BUILTIN_AGENT_MODES.some(mode => mode === draft.agent);
   const { markTouched, shownProblem } = useTouchedProblems(problems);
   // TanStack Query v5 resets a no-data query to `pending` when it refetches,
@@ -198,6 +206,11 @@ export function TriggerFormAgent({
         onClose={() => {
           onOpenSheetChange(null);
         }}
+        isLoading={environments.isLoading}
+        isError={environments.isError}
+        onRetry={() => {
+          environments.refetch();
+        }}
       />
       <TriggerChoiceSheet
         visible={openSheet === 'profile'}
@@ -215,6 +228,11 @@ export function TriggerFormAgent({
         }}
         onClose={() => {
           onOpenSheetChange(null);
+        }}
+        isLoading={profiles.isLoading}
+        isError={profiles.isError}
+        onRetry={() => {
+          profiles.refetch();
         }}
       />
     </View>

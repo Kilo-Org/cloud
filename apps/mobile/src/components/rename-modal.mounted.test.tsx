@@ -87,6 +87,7 @@ type MountOverrides = {
   onClose?: () => void;
   initialValue?: string;
   isAcceptableValue?: (trimmed: string) => boolean;
+  announceError?: boolean;
 };
 
 function modalElement(
@@ -101,6 +102,7 @@ function modalElement(
     multiline,
     maxLength: 500,
     isAcceptableValue: overrides.isAcceptableValue,
+    announceError: overrides.announceError,
     onSave: overrides.onSave ?? resolveSave,
     onClose: overrides.onClose ?? (() => undefined),
   });
@@ -317,11 +319,13 @@ describe('RenameModal save gate', () => {
 });
 
 describe('RenameModal save failure announcement', () => {
-  async function submitFailingSave(): Promise<TestRenderer.ReactTestRenderer> {
+  async function submitFailingSave(
+    overrides: MountOverrides = {}
+  ): Promise<TestRenderer.ReactTestRenderer> {
     const onSave = vi
       .fn<(name: string) => Promise<void>>()
       .mockRejectedValueOnce(new Error('Rename refused'));
-    const renderer = mount(false, { onSave, initialValue: 'Old name' });
+    const renderer = mount(false, { ...overrides, onSave, initialValue: 'Old name' });
     act(() => {
       fieldProps(renderer).onChangeText?.('Neue Organisation');
     });
@@ -352,5 +356,22 @@ describe('RenameModal save failure announcement', () => {
     expect(errorNode(renderer).props.accessibilityLiveRegion).toBeUndefined();
     expect(accessibilityMock.announceForAccessibility).toHaveBeenCalledTimes(1);
     expect(accessibilityMock.announceForAccessibility).toHaveBeenCalledWith('Rename refused');
+  });
+
+  it('keeps the inline save error visible but silent when the caller already announced it', async () => {
+    const renderer = await submitFailingSave({ announceError: false });
+
+    expect(errorNode(renderer).props.children).toBe('Rename refused');
+    expect(errorNode(renderer).props.accessibilityLiveRegion).toBeUndefined();
+    expect(accessibilityMock.announceForAccessibility).not.toHaveBeenCalled();
+  });
+
+  it('keeps the suppressed inline save error silent on Android', async () => {
+    platform.os = 'android';
+    const renderer = await submitFailingSave({ announceError: false });
+
+    expect(errorNode(renderer).props.children).toBe('Rename refused');
+    expect(errorNode(renderer).props.accessibilityLiveRegion).toBeUndefined();
+    expect(accessibilityMock.announceForAccessibility).not.toHaveBeenCalled();
   });
 });

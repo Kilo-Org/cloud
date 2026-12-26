@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Platform } from 'react-native';
 import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
 
@@ -21,12 +22,19 @@ type WorkingIndicatorProps = {
    * unfinished, because the command has not started.
    */
   blockingInteraction?: BlockingInteraction;
+  /**
+   * Whether the status channel should speak the row's opening status. Callers
+   * that announce the reply start themselves pass false so the shared channel
+   * only speaks later transitions.
+   */
+  announceInitial?: boolean;
 };
 
 export function WorkingIndicator({
   messages,
   isStreaming,
   blockingInteraction = 'none',
+  announceInitial = true,
 }: Readonly<WorkingIndicatorProps>) {
   const colors = useThemeColors();
   const [elapsed, setElapsed] = useState(0);
@@ -67,10 +75,6 @@ export function WorkingIndicator({
     };
   }, [isStreaming, blockingInteraction]);
 
-  if (!isStreaming) {
-    return null;
-  }
-
   // Find the last assistant message and its status part for the label.
   // `computeMessageStatus` skips the empty text placeholder opencode creates
   // before the response block, so a reasoning stream reads "Thinking" instead
@@ -86,6 +90,27 @@ export function WorkingIndicator({
   const statusText =
     blockingInteraction === 'none' ? messageStatus : computeBlockingAskStatus(blockingInteraction);
 
+  // A status that changes once has left its opening state for good; returning
+  // to the opening label is still a change and is announced again.
+  const initialStatusRef = useRef(statusText);
+  const [hasStatusChanged, setHasStatusChanged] = useState(false);
+  useEffect(() => {
+    if (statusText !== initialStatusRef.current) {
+      setHasStatusChanged(true);
+    }
+  }, [statusText]);
+
+  if (!isStreaming) {
+    return null;
+  }
+
+  // The blocking card announces itself and focuses its title, so the row stays
+  // silent while an ask owns the screen. The ask's return to work is a real
+  // transition and rides the status channel again.
+  const announcementMessage =
+    blockingInteraction !== 'none' || (!announceInitial && !hasStatusChanged) ? null : statusText;
+  const hiddenStatusIsLiveRegion = Platform.OS === 'android' && announcementMessage !== null;
+
   const time = formatDurationIncludingZero(elapsed, i18n.language);
 
   return (
@@ -95,15 +120,24 @@ export function WorkingIndicator({
       className={`flex-row items-center gap-2 ${SESSION_FOOTER_ROW_ITEM_PADDING}`}
     >
       <ActivityIndicator size="small" color={colors.mutedForeground} />
-      <Text className="text-sm text-muted-foreground">
+      <Text
+        className="text-sm text-muted-foreground"
+        accessible={hiddenStatusIsLiveRegion ? false : undefined}
+        importantForAccessibility={hiddenStatusIsLiveRegion ? 'no' : undefined}
+      >
         {statusText} · {time}
       </Text>
       {/* The elapsed time ticks every second, so only the status label rides
-          the shared status channel; the visible line keeps both. */}
+          the shared status channel; the visible line keeps both. The hidden
+          node is only the Android live region; iOS announces imperatively and
+          hides it from the tree, where the visible line already exposes the
+          status once. */}
       <AccessibleStatus
-        message={statusText}
+        message={announcementMessage}
         tone="status"
         className="absolute size-px overflow-hidden"
+        accessibilityElementsHidden={Platform.OS === 'ios'}
+        importantForAccessibility={Platform.OS === 'ios' ? 'no-hide-descendants' : undefined}
       />
     </Animated.View>
   );

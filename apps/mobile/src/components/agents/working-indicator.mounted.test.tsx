@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the row's status, live-region, and hidden-copy a11y contracts each carry their own mounted assertions. */
 import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -78,6 +79,8 @@ function blockedBashMessages(): StoredMessage[] {
 type MountProps = {
   blockingInteraction?: 'none' | 'permission' | 'question';
   isStreaming?: boolean;
+  announceInitial?: boolean;
+  messages?: StoredMessage[];
 };
 
 async function mount(props: MountProps = {}) {
@@ -87,9 +90,10 @@ async function mount(props: MountProps = {}) {
   await act(() => {
     rendererRef.current = TestRenderer.create(
       createElement(WorkingIndicator, {
-        messages: blockedBashMessages(),
+        messages: props.messages ?? blockedBashMessages(),
         isStreaming: props.isStreaming ?? true,
         blockingInteraction: props.blockingInteraction ?? 'none',
+        announceInitial: props.announceInitial,
       })
     );
   });
@@ -116,9 +120,48 @@ function statusLiveRegions(renderer: TestRenderer.ReactTestRenderer) {
   );
 }
 
+/** The row's visible status line, as opposed to the hidden announcement node. */
+function visibleStatusNode(renderer: TestRenderer.ReactTestRenderer) {
+  return renderer.root.find(
+    node =>
+      (node.type as string) === 'Text' && node.props.className === 'text-sm text-muted-foreground'
+  );
+}
+
+/** The hidden status node that carries the announcement channel. */
+function hiddenStatusNode(renderer: TestRenderer.ReactTestRenderer) {
+  return renderer.root.findAll(
+    node =>
+      (node.type as string) === 'Text' &&
+      typeof node.props.className === 'string' &&
+      node.props.className.includes('absolute size-px overflow-hidden')
+  );
+}
+
 /** Every imperative announcement the row made on iOS. */
 function announcements(): string[] {
   return accessibilityMock.announceForAccessibility.mock.calls.map(call => call[0] as string);
+}
+
+function textMessages(): StoredMessage[] {
+  const [message] = blockedBashMessages();
+  if (message === undefined) {
+    throw new Error('missing assistant fixture');
+  }
+  return [
+    {
+      ...message,
+      parts: [
+        {
+          id: 'prt-text',
+          sessionID: 'ses-1',
+          messageID: 'msg-blocked',
+          type: 'text',
+          text: 'Done',
+        },
+      ],
+    },
+  ];
 }
 
 /** Advances the clock inside `act`, so the interval's tick reaches the tree. */
@@ -217,6 +260,10 @@ describe('WorkingIndicator', () => {
     expect(initial).toHaveLength(1);
     expect(initial[0]?.props.children).toBe(en.agentChat.computeStatus.runningCommands);
     expect(initial[0]?.props.children).not.toContain('·');
+    // The visible line is hidden while the polite node owns the status, so
+    // TalkBack does not traverse the same status twice.
+    expect(visibleStatusNode(renderer).props.importantForAccessibility).toBe('no');
+    expect(visibleStatusNode(renderer).props.accessible).toBe(false);
 
     await tick(3000);
     const ticking = statusLiveRegions(renderer);
@@ -233,8 +280,24 @@ describe('WorkingIndicator', () => {
         })
       );
     });
+    // The blocking card owns the ask announcement and focus, so the row
+    // publishes no second live region for it.
+    expect(statusLiveRegions(renderer)).toHaveLength(0);
+    expect(visibleStatusNode(renderer).props.importantForAccessibility).toBeUndefined();
+    expect(visibleStatusNode(renderer).props.accessible).toBeUndefined();
+    expect(accessibilityMock.announceForAccessibility).not.toHaveBeenCalled();
+
+    await act(() => {
+      renderer.update(
+        createElement(WorkingIndicator, {
+          messages: blockedBashMessages(),
+          isStreaming: true,
+          blockingInteraction: 'none',
+        })
+      );
+    });
     expect(statusLiveRegions(renderer)[0]?.props.children).toBe(
-      en.agentChat.computeStatus.waitingForPermission
+      en.agentChat.computeStatus.runningCommands
     );
     expect(accessibilityMock.announceForAccessibility).not.toHaveBeenCalled();
   });
@@ -245,6 +308,10 @@ describe('WorkingIndicator', () => {
 
     expect(announcements()).toEqual([en.agentChat.computeStatus.runningCommands]);
     expect(statusLiveRegions(renderer)).toHaveLength(0);
+    // The imperative channel is the only iOS path; the hidden node stays out
+    // of the accessibility tree so VoiceOver reads the visible line once.
+    expect(hiddenStatusNode(renderer)).toHaveLength(1);
+    expect(hiddenStatusNode(renderer)[0]?.props.accessibilityElementsHidden).toBe(true);
 
     await tick(3000);
     expect(announcements()).toEqual([en.agentChat.computeStatus.runningCommands]);
@@ -258,23 +325,12 @@ describe('WorkingIndicator', () => {
         })
       );
     });
-    expect(announcements()).toEqual([
-      en.agentChat.computeStatus.runningCommands,
-      en.agentChat.computeStatus.waitingForPermission,
-    ]);
+    // The blocking card announces itself and focuses its title; the row does
+    // not announce the ask a second time.
+    expect(announcements()).toEqual([en.agentChat.computeStatus.runningCommands]);
+    expect(hiddenStatusNode(renderer)).toHaveLength(0);
 
     // A repeated status does not announce again.
-    await act(() => {
-      renderer.update(
-        createElement(WorkingIndicator, {
-          messages: blockedBashMessages(),
-          isStreaming: true,
-          blockingInteraction: 'permission',
-        })
-      );
-    });
-    expect(announcements()).toHaveLength(2);
-
     await act(() => {
       renderer.update(
         createElement(WorkingIndicator, {
@@ -284,8 +340,7 @@ describe('WorkingIndicator', () => {
         })
       );
     });
-    expect(announcements()).toHaveLength(3);
-    expect(announcements()[2]).toBe(en.agentChat.computeStatus.askingQuestion);
+    expect(announcements()).toEqual([en.agentChat.computeStatus.runningCommands]);
 
     await act(() => {
       renderer.update(
@@ -296,7 +351,57 @@ describe('WorkingIndicator', () => {
         })
       );
     });
-    expect(announcements()).toHaveLength(4);
-    expect(announcements()[3]).toBe(en.agentChat.computeStatus.runningCommands);
+    expect(announcements()).toEqual([
+      en.agentChat.computeStatus.runningCommands,
+      en.agentChat.computeStatus.runningCommands,
+    ]);
+
+    await act(() => {
+      renderer.update(
+        createElement(WorkingIndicator, {
+          messages: blockedBashMessages(),
+          isStreaming: true,
+          blockingInteraction: 'none',
+        })
+      );
+    });
+    expect(announcements()).toHaveLength(2);
+  });
+
+  it('suppresses the opening status when the caller announces the reply start, then speaks later transitions', async () => {
+    vi.useFakeTimers();
+    const renderer = await mount({ announceInitial: false });
+
+    expect(announcements()).toEqual([]);
+
+    await act(() => {
+      renderer.update(
+        createElement(WorkingIndicator, {
+          messages: textMessages(),
+          isStreaming: true,
+          announceInitial: false,
+        })
+      );
+    });
+    expect(announcements()).toEqual([en.agentChat.computeStatus.writingResponse]);
+
+    await act(() => {
+      renderer.update(
+        createElement(WorkingIndicator, {
+          messages: textMessages(),
+          isStreaming: true,
+          announceInitial: false,
+        })
+      );
+    });
+    expect(announcements()).toHaveLength(1);
+  });
+
+  it('does not expose the hidden status node when the initial status is suppressed on iOS', async () => {
+    vi.useFakeTimers();
+    const renderer = await mount({ announceInitial: false });
+
+    expect(hiddenStatusNode(renderer)).toHaveLength(0);
+    expect(visibleStatusNode(renderer).props.importantForAccessibility).toBeUndefined();
   });
 });

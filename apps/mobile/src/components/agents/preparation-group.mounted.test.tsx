@@ -426,84 +426,98 @@ describe('PreparationGroup incomplete restore', () => {
   });
 });
 
+async function expectSilentMount(attempt: PreparationAttempt): Promise<void> {
+  const mounted = await mount(attempt);
+  expect(announcements()).toEqual([]);
+  expect(politeStatusNodes(mounted.renderer)).toHaveLength(0);
+  mounted.unmount();
+}
+
 describe('PreparationGroup status announcements', () => {
-  it('publishes the header title as a polite live region on Android without announcing imperatively', async () => {
-    platformMock.OS = 'android';
-    const mounted = await mount(restoreAttempt({ status: 'running' }));
-    const expectHeader = (title: string) => {
-      const statuses = politeStatusNodes(mounted.renderer);
-      expect(statuses).toHaveLength(1);
-      expect(statuses[0]?.props.accessibilityLabel).toBe(title);
-      expect(mounted.group().props.accessibilityLabel).toBe(title);
-    };
+  it.each(['ios', 'android'] as const)(
+    'keeps historical and initial mounts silent on %s',
+    async platform => {
+      platformMock.OS = platform;
+      accessibilityMock.announceForAccessibility.mockClear();
 
-    expectHeader('Preparing environment');
-    expect(mounted.group().props.accessibilityState).toEqual({ expanded: true });
+      await expectSilentMount(
+        restoreAttempt({ status: 'completed', completedAt: 13_400, steps: [] })
+      );
+      await expectSilentMount(
+        restoreAttempt({ status: 'failed', safeError: 'preparation_timeout', steps: [] })
+      );
+      await expectSilentMount(INCOMPLETE_ATTEMPT);
+      await expectSilentMount(restoreAttempt({ status: 'running' }));
+    }
+  );
 
-    mounted.update(restoreAttempt({ status: 'completed', completedAt: 13_400, steps: [] }));
-    expectHeader('Preparation complete');
-    expect(mounted.group().props.accessibilityState).toEqual({ expanded: false });
+  it.each(['ios', 'android'] as const)(
+    'announces transitions of the active attempt once on %s without a live region',
+    async platform => {
+      platformMock.OS = platform;
+      accessibilityMock.announceForAccessibility.mockClear();
+      const mounted = await mount(restoreAttempt({ status: 'running' }));
 
-    mounted.update(
-      restoreAttempt({ status: 'failed', safeError: 'preparation_cancelled', steps: [] })
-    );
-    expectHeader('Session stopped');
-    expect(mounted.group().props.accessibilityState).toEqual({ expanded: true });
+      expect(announcements()).toEqual([]);
+      expect(politeStatusNodes(mounted.renderer)).toHaveLength(0);
 
-    mounted.update(INCOMPLETE_ATTEMPT);
-    expectHeader('Session restore incomplete');
+      mounted.update(restoreAttempt({ status: 'running' }));
+      expect(announcements()).toEqual([]);
 
-    mounted.update(
-      restoreAttempt({ status: 'failed', safeError: 'preparation_timeout', steps: [] })
-    );
-    expectHeader('Environment preparation timed out');
+      mounted.update(restoreAttempt({ status: 'completed', completedAt: 13_400, steps: [] }));
+      expect(announcements()).toEqual(['Preparation complete']);
+      expect(mounted.group().props.accessibilityState).toEqual({ expanded: false });
 
-    expect(accessibilityMock.announceForAccessibility).not.toHaveBeenCalled();
-    mounted.unmount();
-  });
+      mounted.update(
+        restoreAttempt({ status: 'failed', safeError: 'preparation_cancelled', steps: [] })
+      );
+      expect(announcements()).toEqual(['Preparation complete', 'Session stopped']);
+      expect(mounted.group().props.accessibilityState).toEqual({ expanded: true });
 
-  it('announces each header title transition once on iOS and stays silent for a repeat', async () => {
-    const mounted = await mount(restoreAttempt({ status: 'running' }));
+      mounted.update(INCOMPLETE_ATTEMPT);
+      expect(announcements()).toEqual([
+        'Preparation complete',
+        'Session stopped',
+        'Session restore incomplete',
+      ]);
 
-    expect(announcements()).toEqual(['Preparing environment']);
-    expect(politeStatusNodes(mounted.renderer)).toHaveLength(0);
+      mounted.update(
+        restoreAttempt({ status: 'failed', safeError: 'preparation_timeout', steps: [] })
+      );
+      expect(announcements()).toEqual([
+        'Preparation complete',
+        'Session stopped',
+        'Session restore incomplete',
+        'Environment preparation timed out',
+      ]);
+      expect(mounted.group().props.accessibilityLabel).toBe('Environment preparation timed out');
+      expect(politeStatusNodes(mounted.renderer)).toHaveLength(0);
+      mounted.unmount();
+    }
+  );
 
-    mounted.update(restoreAttempt({ status: 'running' }));
-    expect(announcements()).toEqual(['Preparing environment']);
+  it.each(['ios', 'android'] as const)(
+    'stays silent when a recycled row swaps a live attempt for a historical one on %s',
+    async platform => {
+      platformMock.OS = platform;
+      accessibilityMock.announceForAccessibility.mockClear();
+      const mounted = await mount(restoreAttempt({ id: 'attempt-live', status: 'running' }));
 
-    mounted.update(restoreAttempt({ status: 'completed', completedAt: 13_400, steps: [] }));
-    expect(announcements()).toEqual(['Preparing environment', 'Preparation complete']);
+      mounted.update(
+        restoreAttempt({ id: 'attempt-old', status: 'completed', completedAt: 13_400, steps: [] })
+      );
+      mounted.update(
+        restoreAttempt({
+          id: 'attempt-older',
+          status: 'failed',
+          safeError: 'preparation_timeout',
+          steps: [],
+        })
+      );
 
-    mounted.update(
-      restoreAttempt({ status: 'failed', safeError: 'preparation_cancelled', steps: [] })
-    );
-    expect(announcements()).toEqual([
-      'Preparing environment',
-      'Preparation complete',
-      'Session stopped',
-    ]);
-
-    mounted.update(INCOMPLETE_ATTEMPT);
-    expect(announcements()).toEqual([
-      'Preparing environment',
-      'Preparation complete',
-      'Session stopped',
-      'Session restore incomplete',
-    ]);
-
-    mounted.update(
-      restoreAttempt({ status: 'failed', safeError: 'preparation_timeout', steps: [] })
-    );
-    expect(announcements()).toEqual([
-      'Preparing environment',
-      'Preparation complete',
-      'Session stopped',
-      'Session restore incomplete',
-      'Environment preparation timed out',
-    ]);
-    expect(mounted.group().props.accessibilityLabel).toBe('Environment preparation timed out');
-    expect(mounted.group().props.accessibilityState).toEqual({ expanded: true });
-    expect(politeStatusNodes(mounted.renderer)).toHaveLength(0);
-    mounted.unmount();
-  });
+      expect(announcements()).toEqual([]);
+      expect(politeStatusNodes(mounted.renderer)).toHaveLength(0);
+      mounted.unmount();
+    }
+  );
 });

@@ -3289,6 +3289,9 @@ export function SessionDetailContent({
               maxLength={SESSION_TITLE_MAX_LENGTH}
               onSave={handleRenameSave}
               onClose={handleRenameClose}
+              // The shared rename mutation toasts and announces the failure;
+              // the inline copy stays visible without a second announcement.
+              announceError={false}
             />
           ) : null}
 

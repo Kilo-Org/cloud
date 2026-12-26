@@ -104,8 +104,8 @@ export function ChatComposerArea({
     [bottom]
   );
 
-  // The working row is drawn text, not a live region, so a screen reader hears
-  // the reply start once here instead of on every tick of its elapsed time.
+  // The reply start is announced once here; the working row suppresses its
+  // opening status so later status transitions speak without doubling this.
   const generatingLabel = t('common.generating');
   useEffect(() => {
     if (status === 'working') {
@@ -119,7 +119,7 @@ export function ChatComposerArea({
           while a reply is generating, so an idle chat ends at the composer. */}
       {status === 'working' ? (
         <View className="bg-background">
-          <WorkingIndicator messages={messages} isStreaming />
+          <WorkingIndicator messages={messages} isStreaming announceInitial={false} />
         </View>
       ) : null}
 

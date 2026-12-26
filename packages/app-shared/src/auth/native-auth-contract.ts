@@ -10,8 +10,11 @@
 
 import { z } from 'zod';
 
+/** Platforms a native admission payload may be produced on. */
+export const ADMISSION_PLATFORMS = ['ios', 'android'] as const;
+
 /** Platform a native admission payload was produced on. */
-export type AdmissionPlatform = 'ios' | 'android';
+export type AdmissionPlatform = (typeof ADMISSION_PLATFORMS)[number];
 
 /** Proof kind: a fresh key attestation, or an assertion over a stored key. */
 export type AdmissionKind = 'attestation' | 'assertion';
@@ -43,6 +46,11 @@ export const DEV_SENTINEL_PAYLOAD = 'native-admission-dev-sentinel';
 
 /** Wire shape of the server admission challenge response. */
 export const AdmissionChallengeResponseSchema = z.object({ challenge: z.string().min(1) });
+
+/** Wire shape of the admission challenge request body. */
+export const AdmissionChallengeRequestSchema = z.object({
+  platform: z.enum(ADMISSION_PLATFORMS),
+});
 
 /**
  * The one refused-admission recovery the client may run itself: this device

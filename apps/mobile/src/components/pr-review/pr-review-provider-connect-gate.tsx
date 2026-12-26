@@ -108,21 +108,11 @@ export function ProviderConnectGate({
   const organization = useOrganization();
   // The restore reports a failure through `error` without ever reporting
   // `isLoaded`, so its failure is the other settled signal — otherwise the gate
-  // would wait for a selection that will never arrive. And a restore re-runs on
-  // a token change, briefly reporting the selection as unrestored again, so
-  // once it has landed this keeps that answer: the review subtree must not be
-  // replaced by the spinner under a reader who is already reviewing.
-  //
-  // The latch is state, adjusted synchronously during render (React's "adjust
-  // state when props change" pattern, as in `agents/markdown-image.tsx`): a
-  // render React discards drops the adjustment with it, and the re-render it
-  // schedules happens before the selector below runs, so no frame shows the
-  // spinner for a selection that has already landed.
-  const selectionSettledNow = organization.isLoaded || organization.error !== null;
-  const [selectionSettled, setSelectionSettled] = useState(selectionSettledNow);
-  if (selectionSettledNow && !selectionSettled) {
-    setSelectionSettled(true);
-  }
+  // would wait for a selection that will never arrive. Derive this from the
+  // canonical provider on every render: an account switch clears the previous
+  // selection and reports the new one as unrestored, and the gate must wait for
+  // it rather than keep rendering the previous account's resolved scope.
+  const organizationSelectionLoaded = organization.isLoaded || organization.error !== null;
 
   // The providers — and the two GitLab scopes, whose payloads now differ by
   // the personal reconnect marker — answer with different status shapes, so
@@ -237,7 +227,7 @@ export function ProviderConnectGate({
     // on when the stored selection has landed. Reading it here too keeps the
     // gate from asking the personal scope for an organization reader's first
     // answer.
-    organizationSelectionLoaded: selectionSettled,
+    organizationSelectionLoaded,
   });
 
   // The arms render into the keeper below instead of replacing the review

@@ -668,13 +668,25 @@ test('the required CI check runs the scoped webhook execution callback fixtures'
   assert.match(install.run, /--filter 'cloudflare-webhook-agent-ingest\.\.\.'/);
   const test = job.steps.at(-1);
   assert.equal(test['working-directory'], 'services/webhook-agent-ingest');
-  assert.deepEqual(test.run.split(/\s+/), [
-    './node_modules/.bin/vitest',
-    'run',
-    '--config',
-    'vitest.workers.config.ts',
-    'test/integration/execution-callback-settlement.test.ts',
-  ]);
+  // The command line itself, without the comment lines and line continuations.
+  const command = test.run
+    .split('\n')
+    .filter(line => !line.trim().startsWith('#'))
+    .join('\n')
+    .replace(/\\\n/g, ' ')
+    .replace(/[ \t]+/g, ' ');
+  assert.match(
+    command,
+    /timeout --signal=TERM --kill-after=15s 300s \.\/node_modules\/\.bin\/vitest run --config vitest\.workers\.config\.ts test\/integration\/execution-callback-settlement\.test\.ts \|\| status=\$\?/,
+    'the bounded command still runs exactly the scoped callback settlement suite'
+  );
+  // The bound must not turn a failed or stalled run green.
+  assert.match(command, /^\s*status=0$/m);
+  assert.match(command, /exit "\$status"\s*$/);
+  assert.ok(
+    test['timeout-minutes'] * 60 > 300 + 15,
+    'the step timeout must outlast the command bound and its kill grace'
+  );
 });
 
 for (const [file, name, command, condition] of [
@@ -1026,6 +1038,29 @@ test('kilo-app CI builds the harness SDK once and every suite downloads it', () 
   assert.equal(buildStep['continue-on-error'], undefined, 'a failed build fails its job');
   assert.equal(upload.if, undefined, 'the upload requires a successful build');
 
+  const trpcJobs = jobs;
+  assert.equal(
+    trpcJobs[trpcProducer].outputs.types_changed,
+    '${{ steps.trpc.outputs.types_changed }}',
+    'the declaration producer publishes the probe verdict'
+  );
+  const declarationSteps = trpcJobs[trpcProducer].steps;
+  const declarationAction = declarationSteps.find(step => step.uses === trpcAction);
+  assert.equal(declarationAction.id, 'trpc');
+  assert.equal(
+    declarationAction.with['probe-base'],
+    "${{ needs.mobile-changes.outputs.trpc_only == 'true' && needs.mobile-changes.outputs.base || '' }}",
+    'the action probes only for a trpc-only change'
+  );
+  const declarationUpload = declarationSteps.find(
+    step => step.uses?.startsWith('actions/upload-artifact@') && step.with?.name === trpcArtifact
+  );
+  assert.equal(
+    declarationUpload.if,
+    "needs.mobile-changes.outputs.trpc_only != 'true' || steps.trpc.outputs.types_changed != 'false'",
+    'an unchanged declaration program uploads nothing'
+  );
+
   const aggregateStep = jobs['mobile-test-result'].steps.find(
     step => step.name === 'Check test results'
   );
@@ -1045,11 +1080,13 @@ test('the required mobile test check passes skips and rejects failures', t => {
   const step = workflows['kilo-app-ci.yml'].jobs['mobile-test-result'].steps.find(
     step => step.name === 'Check test results'
   );
-  const aggregate = results =>
+  assert.equal(step.env.TRPC_ONLY, '${{ needs.mobile-changes.outputs.trpc_only }}');
+  assert.equal(step.env.TYPES_CHANGED, '${{ needs.prepare-trpc.outputs.types_changed }}');
+  const aggregate = (results, extra = {}) =>
     spawnSync('bash', ['-c', step.run], {
       encoding: 'utf8',
       cwd: work,
-      env: { ...process.env, RESULTS: JSON.stringify(results) },
+      env: { ...process.env, RESULTS: JSON.stringify(results), ...extra },
     }).status;
 
   assert.equal(aggregate(['success', 'success']), 0);
@@ -1062,6 +1099,34 @@ test('the required mobile test check passes skips and rejects failures', t => {
       assert.equal(aggregate(results), 1, `needed job ${index} returned ${bad}`);
     }
   }
+  for (const typesChanged of ['', 'unknown', 'TRUE']) {
+    assert.equal(
+      aggregate(['success', 'success', 'success', 'skipped', 'skipped'], {
+        TRPC_ONLY: 'true',
+        TYPES_CHANGED: typesChanged,
+      }),
+      1,
+      `trpc-only run with types_changed=${JSON.stringify(typesChanged)}`
+    );
+  }
+  for (const typesChanged of ['true', 'false']) {
+    assert.equal(
+      aggregate(['success', 'success', 'success', 'skipped', 'skipped'], {
+        TRPC_ONLY: 'true',
+        TYPES_CHANGED: typesChanged,
+      }),
+      0,
+      `trpc-only run with types_changed=${typesChanged}`
+    );
+  }
+  assert.equal(
+    aggregate(['success', 'success', 'success', 'skipped', 'skipped'], {
+      TRPC_ONLY: 'false',
+      TYPES_CHANGED: '',
+    }),
+    0,
+    'a non-trpc-only run does not need a probe verdict'
+  );
 });
 
 test('the required test result denies a missing repo-guards (ACL + PQC + plugin contract) check or invalid dependency results', () => {
@@ -1449,15 +1514,70 @@ test('the tRPC declarations action rebuilds a hit that misses an entry point', (
   );
   assert.equal(restored.id, 'restored');
   assert.equal(restored.shell, 'bash');
-  assert.equal(restored.if, undefined, 'the check runs on a miss too');
+  assert.equal(
+    restored.if,
+    "steps.probe.outputs.types_changed != 'false'",
+    'the check runs on a miss too, and skips a proven unchanged program'
+  );
   for (const entry of ['packages/trpc/dist/index.d.ts', 'packages/trpc/dist/mobile.d.ts']) {
     assert.ok(restored.run.includes(entry), `the check requires ${entry}`);
   }
   assert.match(restored.run, /^usable='false'$/m);
   assert.match(restored.run, /echo "usable=\$usable" >> "\$GITHUB_OUTPUT"/m);
-  const rebuild = "steps.restored.outputs.usable != 'true'";
-  assert.equal(build.if, rebuild, 'the build gates on the check, not the raw cache hit');
+  const rebuild =
+    "steps.probe.outputs.types_changed != 'false' && steps.restored.outputs.usable != 'true'";
+  assert.equal(
+    build.if,
+    rebuild,
+    'the build gates on the probe and the check, not the raw cache hit'
+  );
   assert.doesNotMatch(build.if, /cache-hit/, 'the raw cache hit no longer gates the build');
+});
+
+test('the tRPC declarations action probes first only when a base is provided', () => {
+  const action = load(
+    readFileSync(
+      new URL('../.github/actions/trpc-declarations/action.yml', import.meta.url),
+      'utf8'
+    )
+  );
+  assert.equal(action.inputs['probe-base']?.default, '');
+  assert.equal(action.inputs['probe-base']?.required, false);
+  assert.equal(action.outputs.types_changed?.value, '${{ steps.probe.outputs.types_changed }}');
+  const steps = action.runs.steps;
+  const probe = steps.find(step => step.id === 'probe');
+  assert.ok(probe, 'the probe step exists');
+  assert.equal(probe.if, "inputs.probe-base != ''");
+  assert.equal(probe.env.TRPC_PROBE_BASE, '${{ inputs.probe-base }}');
+  const fetchBase = steps.find(step => step.name === 'Fetch missing tRPC probe base');
+  assert.ok(fetchBase && steps.indexOf(fetchBase) < steps.indexOf(probe));
+  assert.equal(fetchBase.if, "inputs.probe-base != ''");
+  assert.equal(fetchBase.env.base, '${{ inputs.probe-base }}');
+  assert.ok(!fetchBase.run.includes('${{'));
+  assert.equal(
+    fetchBase.run.trim(),
+    'git cat-file -e "${base}^{commit}" 2>/dev/null ||\n' +
+      '  git fetch --no-tags --filter=blob:none --depth=1 origin "$base" 2>/dev/null || true'
+  );
+  assert.equal(probe.run, 'node scripts/ci/trpc-program-probe.mjs >> "$GITHUB_OUTPUT"');
+  const key = steps.find(step => step.name === 'Hash tRPC declaration inputs');
+  const cache = steps.find(step => step.name === 'Restore tRPC declarations');
+  const restored = steps.find(step => step.name === 'Check the restored declarations');
+  const build = steps.find(step => step.name === 'Build trpc types');
+  assert.ok(
+    steps.indexOf(probe) < steps.indexOf(key) &&
+      steps.indexOf(key) < steps.indexOf(cache) &&
+      steps.indexOf(cache) < steps.indexOf(restored) &&
+      steps.indexOf(restored) < steps.indexOf(build),
+    'the probe runs before the key, restore and build'
+  );
+  for (const step of [key, cache, restored]) {
+    assert.equal(
+      step.if,
+      "steps.probe.outputs.types_changed != 'false'",
+      `${step.name} skips a proven unchanged program and still runs without a probe`
+    );
+  }
 });
 
 // The CI action runs on multi-vCPU runners while local builds stay capped for
@@ -3992,10 +4112,46 @@ test('every workflow service container image is pinned to a digest', () => {
   assert.deepEqual(unpinned, [], 'every CI service image must be pinned by @sha256 digest');
 });
 
-test('setup-smoke isolates issue commenting from PR-executing code', () => {
-  const setupSmoke = loadWorkflow(
-    readFileSync(new URL('../.github/workflows/setup-smoke.yml', import.meta.url), 'utf8')
+const setupSmoke = loadWorkflow(
+  readFileSync(new URL('../.github/workflows/setup-smoke.yml', import.meta.url), 'utf8')
+);
+
+test('setup-smoke covers local sign-in but not unrelated web or database edits', () => {
+  const matches = path =>
+    setupSmoke.on.pull_request.paths.some(pattern => posix.matchesGlob(path, pattern));
+  const signInInputs = [
+    'apps/web/playwright.setup-smoke.config.ts',
+    'apps/web/tests/setup-smoke/profile.spec.ts',
+    'apps/web/src/app/users/sign_in/page.tsx',
+    'apps/web/src/app/users/after-sign-in/route.tsx',
+    'apps/web/src/app/users/continue/ContinueClient.tsx',
+    'apps/web/src/app/api/auth/uts/start/route.ts',
+    'apps/web/src/app/api/auth/uts/callback/route.ts',
+    'apps/web/src/app/api/auth/uts/session/route.ts',
+    'apps/web/src/app/api/internal/uts/sign-in/resolve/route.ts',
+    'apps/web/src/app/api/internal/uts/sso/resolve/route.ts',
+    'apps/web/src/lib/auth/uts-start-path.ts',
+    'packages/web-shared/src/lib/auth/constants.ts',
+    'packages/web-shared/src/lib/uts-bff/browser-session-config.ts',
+    'packages/web-shared/src/lib/uts-bff/browser-session.ts',
+    'packages/web-shared/src/lib/uts-bff/browser-signin.ts',
+    'services/uts/src/dev.ts',
+    'services/uts/src/http.ts',
+    'services/uts/src/signin/flows.ts',
+    'services/uts/src/signin/email/routes.ts',
+    'services/uts/wrangler.dev.jsonc',
+    'dev/local/auth/identity-db.sh',
+    'dev/local/services.ts',
+  ];
+  assert.deepEqual(
+    signInInputs.filter(path => !matches(path)),
+    []
   );
+  assert.equal(matches('packages/db/src/schema.ts'), false);
+  assert.equal(matches('apps/web/src/components/admin/CopyJsonButton.tsx'), false);
+});
+
+test('setup-smoke isolates issue commenting from PR-executing code', () => {
   assert.deepEqual(setupSmoke.permissions, { contents: 'read' });
   assert.equal(setupSmoke.jobs['setup-smoke'].permissions, undefined);
   const checkout = setupSmoke.jobs['setup-smoke'].steps.find(step =>

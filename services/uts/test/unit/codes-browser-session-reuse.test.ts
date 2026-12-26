@@ -2,6 +2,7 @@ import {
   KILO_API_AUDIENCE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_EXTENSION_CLIENT_ID,
+  KILO_EXTENSION_ORG_AGENT_LEGACY_SCOPES,
   KILO_EXTENSION_ORG_AGENT_SCOPES,
   KILO_MCP_AUDIENCE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
@@ -413,6 +414,28 @@ describe('codes browser session query reuse', () => {
     expect(result).toEqual({ outcome: 'issued', orgRole: 'member' });
   });
 
+  it('issueCode accepts the previous extension organization scope set during rollout', async () => {
+    const result = await issueCode(
+      fakeTx(),
+      {
+        ...issueInput(),
+        browserSessionId: null,
+        client: {
+          kind: 'first_party',
+          clientId: KILO_EXTENSION_CLIENT_ID,
+          dpopJkt: new Uint8Array(32).fill(2),
+        },
+        redirectUri: `https://${'a'.repeat(32)}.chromiumapp.org/kilo-account`,
+        audiences: [KILO_API_AUDIENCE],
+        scopes: [...KILO_EXTENSION_ORG_AGENT_LEGACY_SCOPES],
+      },
+      optionalAuthority(),
+      null
+    );
+
+    expect(result).toEqual({ outcome: 'issued', orgRole: 'member' });
+  });
+
   it('issueCode refuses extension scopes from outside the canonical contract', async () => {
     const result = await issueCode(
       fakeTx(),
@@ -426,7 +449,7 @@ describe('codes browser session query reuse', () => {
         },
         redirectUri: `https://${'a'.repeat(32)}.chromiumapp.org/kilo-account`,
         audiences: [KILO_API_AUDIENCE],
-        scopes: ['kilo-api:cloud-agent.sessions.read', 'kilo-api:cloud-agent.sessions.write'],
+        scopes: ['kilo-api:cloud-agent.sessions.read', 'kilo-api:profile.read'],
       },
       optionalAuthority(),
       null

@@ -18,7 +18,18 @@ import {
   resumeAnchorForTranscript,
   sendTakesOverResume,
 } from '../resume-anchor';
+import { useTranscriptAutoScroll } from '../transcript-auto-scroll';
 const MAX_RESUME_OLDER_PAGES = 8;
+
+function pauseWhenAwayOrScrolledUp({
+  scrolledUp,
+  distanceFromBottom,
+}: {
+  scrolledUp: boolean;
+  distanceFromBottom: number;
+}) {
+  return scrolledUp || distanceFromBottom >= OLDER_MESSAGES_NEAR_BOTTOM_PX;
+}
 
 type ResumeState = {
   key: string;
@@ -89,28 +100,50 @@ export function useCloudThreadScroll({
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const messagesContentRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const [showScrollButton, setShowScrollButton] = useState(false);
   const chatUI = useAtomValue(manager.atoms.chatUI);
   const setChatUI = useSetAtom(manager.atoms.chatUI);
-
-  // Flag to distinguish programmatic scrolls from user scrolls.
-  // Without this, auto-scroll's scrollTo fires handleScroll which re-enables
-  // shouldAutoScroll, making it impossible for the user to scroll away during streaming.
-  const isAutoScrollingRef = useRef(false);
-  const autoScrollRunRef = useRef(0);
   const transcriptPositionedRef = useRef(false);
-  const lastScrollTopRef = useRef(0);
-  // Mirrors `chatUI.shouldAutoScroll` so a scroll already scheduled (rAF or
-  // timeout) re-checks the latest intent when it runs, not the value captured
-  // when it was scheduled. The resume sets this false synchronously, before the
-  // atom update lands, so an in-flight auto-scroll cannot override the anchor.
-  const shouldAutoScrollRef = useRef(true);
   const wasNearBottomRef = useRef(true);
   const olderArrivalInitializedRef = useRef(false);
   const olderArrivalCountRef = useRef(0);
   const olderArrivalNewestKeyRef = useRef<string | null>(null);
   const [olderArrivalAnnouncement, setOlderArrivalAnnouncement] = useState('');
   const resumeStateRef = useRef<ResumeState | null>(null);
+
+  const setTranscriptFollow = useCallback(
+    (follow: boolean) => setChatUI({ shouldAutoScroll: follow }),
+    [setChatUI]
+  );
+  const handleBeforeUserScroll = useCallback(() => {
+    // A real user scroll takes over from a resume that is still looking for its
+    // anchor, so the transcript stops moving under the user.
+    const resumeState = resumeStateRef.current;
+    if (resumeState && !resumeState.done) {
+      resumeState.done = true;
+    }
+  }, []);
+  const {
+    showScrollButton,
+    setShowScrollButton,
+    shouldAutoScrollRef,
+    isAutoScrollingRef,
+    lastScrollTopRef,
+    scrollToBottomNow,
+    scheduleScrollToBottom,
+    scrollToBottom,
+    cancelScheduledAutoScroll,
+    resetAutoScroll,
+    scrollToProgrammaticPosition,
+    handleScroll: handleTranscriptScroll,
+    setFollow,
+  } = useTranscriptAutoScroll({
+    scrollContainerRef,
+    setFollow: setTranscriptFollow,
+    pauseWhen: pauseWhenAwayOrScrolledUp,
+    resumeDistancePx: OLDER_MESSAGES_NEAR_BOTTOM_PX,
+    scrollEnabled: transcriptVisible,
+    onBeforeUserScroll: handleBeforeUserScroll,
+  });
 
   const loadOlderMessages = useCallback(() => manager.loadOlderMessages(), [manager]);
   const { requestOlderMessages, tryLoadOlderFromScroll } = useOlderMessagesPagination({
@@ -128,67 +161,17 @@ export function useCloudThreadScroll({
     initialPositionedRef: transcriptPositionedRef,
   });
 
-  const autoScrollFrameRef = useRef(0);
-  const followUpAutoScrollFrameRef = useRef(0);
-  const delayedAutoScrollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const handleScroll = useCallback(() => {
+    handleTranscriptScroll(({ scrollElement, distanceFromBottom }) => {
+      tryLoadOlderFromScroll(scrollElement.scrollTop);
 
-  const cancelScheduledAutoScroll = useCallback(() => {
-    cancelAnimationFrame(autoScrollFrameRef.current);
-    cancelAnimationFrame(followUpAutoScrollFrameRef.current);
-    autoScrollFrameRef.current = 0;
-    followUpAutoScrollFrameRef.current = 0;
-    if (delayedAutoScrollRef.current !== null) {
-      clearTimeout(delayedAutoScrollRef.current);
-      delayedAutoScrollRef.current = null;
-    }
-  }, []);
-
-  const scrollToBottomNow = useCallback(() => {
-    const el = scrollContainerRef.current;
-    if (!el || el.hidden) return;
-    if (!shouldAutoScrollRef.current) return;
-
-    setShowScrollButton(false);
-    // Already pinned: no scroll event will follow, so do not mark the next
-    // frame's scroll as programmatic or a reader's scroll in it is ignored.
-    if (el.scrollHeight - el.scrollTop - el.clientHeight <= 1) {
-      lastScrollTopRef.current = el.scrollTop;
-      return;
-    }
-    const scrollRun = autoScrollRunRef.current + 1;
-    autoScrollRunRef.current = scrollRun;
-    isAutoScrollingRef.current = true;
-    el.scrollTop = el.scrollHeight;
-    lastScrollTopRef.current = el.scrollTop;
-
-    requestAnimationFrame(() => {
-      if (autoScrollRunRef.current === scrollRun) {
-        isAutoScrollingRef.current = false;
+      const isNearBottom = distanceFromBottom < OLDER_MESSAGES_NEAR_BOTTOM_PX;
+      if (isNearBottom && !wasNearBottomRef.current) {
+        manager.trimRetainedHistory();
       }
+      wasNearBottomRef.current = isNearBottom;
     });
-  }, []);
-
-  const scheduleScrollToBottom = useCallback(() => {
-    if (!shouldAutoScrollRef.current) return;
-
-    cancelScheduledAutoScroll();
-
-    autoScrollFrameRef.current = requestAnimationFrame(() => {
-      autoScrollFrameRef.current = 0;
-      if (!shouldAutoScrollRef.current) return;
-      scrollToBottomNow();
-      followUpAutoScrollFrameRef.current = requestAnimationFrame(() => {
-        followUpAutoScrollFrameRef.current = 0;
-        if (shouldAutoScrollRef.current) scrollToBottomNow();
-      });
-      delayedAutoScrollRef.current = setTimeout(() => {
-        delayedAutoScrollRef.current = null;
-        if (shouldAutoScrollRef.current) scrollToBottomNow();
-      }, 100);
-    });
-  }, [cancelScheduledAutoScroll, scrollToBottomNow]);
-
-  useEffect(() => cancelScheduledAutoScroll, [cancelScheduledAutoScroll]);
+  }, [handleTranscriptScroll, manager, tryLoadOlderFromScroll]);
 
   useLayoutEffect(() => {
     // An in-progress resume has already paused auto-scroll and owns the
@@ -199,9 +182,7 @@ export function useCloudThreadScroll({
   }, [chatUI.shouldAutoScroll]);
 
   useLayoutEffect(() => {
-    cancelScheduledAutoScroll();
-    autoScrollRunRef.current += 1;
-    isAutoScrollingRef.current = false;
+    resetAutoScroll();
     transcriptPositionedRef.current = false;
     resumeStateRef.current =
       sessionIdFromParams && anchorMessageIdFromParams
@@ -211,8 +192,7 @@ export function useCloudThreadScroll({
             done: false,
           }
         : null;
-    shouldAutoScrollRef.current = !resumeStateRef.current;
-    setChatUI({ shouldAutoScroll: shouldAutoScrollRef.current });
+    setFollow(!resumeStateRef.current);
     lastScrollTopRef.current = 0;
     wasNearBottomRef.current = true;
     olderArrivalInitializedRef.current = false;
@@ -220,7 +200,14 @@ export function useCloudThreadScroll({
     olderArrivalNewestKeyRef.current = null;
     setOlderArrivalAnnouncement('');
     setShowScrollButton(false);
-  }, [anchorMessageIdFromParams, cancelScheduledAutoScroll, sessionIdFromParams, setChatUI]);
+  }, [
+    anchorMessageIdFromParams,
+    lastScrollTopRef,
+    resetAutoScroll,
+    sessionIdFromParams,
+    setFollow,
+    setShowScrollButton,
+  ]);
 
   useLayoutEffect(() => {
     if (!chatTabActive || !transcriptVisible) {
@@ -300,59 +287,6 @@ export function useCloudThreadScroll({
     olderArrivalNewestKeyRef.current = newestTranscriptMessageId;
   }, [newestTranscriptMessageId, transcriptMessageCount, transcriptReady]);
 
-  const handleScroll = useCallback(() => {
-    const el = scrollContainerRef.current;
-    if (!el) return;
-    if (!transcriptVisible) {
-      lastScrollTopRef.current = el.scrollTop;
-      return;
-    }
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    setShowScrollButton(distanceFromBottom > 20);
-
-    if (isAutoScrollingRef.current) {
-      lastScrollTopRef.current = el.scrollTop;
-      return;
-    }
-
-    // A real user scroll takes over from a resume that is still looking for its
-    // anchor, so the transcript stops moving under the user.
-    const resumeState = resumeStateRef.current;
-    if (resumeState && !resumeState.done) {
-      resumeState.done = true;
-    }
-
-    const scrolledUp = el.scrollTop < lastScrollTopRef.current;
-    lastScrollTopRef.current = el.scrollTop;
-
-    if (scrolledUp || distanceFromBottom >= OLDER_MESSAGES_NEAR_BOTTOM_PX) {
-      if (shouldAutoScrollRef.current) {
-        shouldAutoScrollRef.current = false;
-        setChatUI({ shouldAutoScroll: false });
-      }
-      cancelScheduledAutoScroll();
-    } else if (distanceFromBottom < OLDER_MESSAGES_NEAR_BOTTOM_PX) {
-      if (!shouldAutoScrollRef.current) {
-        shouldAutoScrollRef.current = true;
-        setChatUI({ shouldAutoScroll: true });
-      }
-    }
-
-    tryLoadOlderFromScroll(el.scrollTop);
-
-    const isNearBottom = distanceFromBottom < OLDER_MESSAGES_NEAR_BOTTOM_PX;
-    if (isNearBottom && !wasNearBottomRef.current) {
-      manager.trimRetainedHistory();
-    }
-    wasNearBottomRef.current = isNearBottom;
-  }, [cancelScheduledAutoScroll, manager, setChatUI, transcriptVisible, tryLoadOlderFromScroll]);
-
-  const scrollToBottom = useCallback(() => {
-    shouldAutoScrollRef.current = true;
-    setChatUI({ shouldAutoScroll: true });
-    scheduleScrollToBottom();
-  }, [scheduleScrollToBottom, setChatUI]);
-
   // One shot per (session, anchor): land the anchor message at the top of the
   // transcript, loading older pages while it still sits before the loaded
   // window. A real user scroll or a send ends the attempt, and so does an
@@ -378,8 +312,7 @@ export function useCloudThreadScroll({
     // cancel anything already scheduled, so neither an in-flight frame nor the
     // auto-scroll effect can snap the transcript to the bottom while older
     // pages load toward the anchor.
-    shouldAutoScrollRef.current = false;
-    setChatUI({ shouldAutoScroll: false });
+    setFollow(false);
     cancelScheduledAutoScroll();
 
     // The snapshot for this session has not painted yet; wait for its commit.
@@ -410,16 +343,7 @@ export function useCloudThreadScroll({
 
     if (step === 'scroll' && element && container) {
       state.done = true;
-      isAutoScrollingRef.current = true;
-      container.scrollTop = element.offsetTop;
-      lastScrollTopRef.current = container.scrollTop;
-      const scrollRun = autoScrollRunRef.current + 1;
-      autoScrollRunRef.current = scrollRun;
-      requestAnimationFrame(() => {
-        if (autoScrollRunRef.current === scrollRun) {
-          isAutoScrollingRef.current = false;
-        }
-      });
+      scrollToProgrammaticPosition(element.offsetTop);
       return;
     }
 
@@ -430,8 +354,7 @@ export function useCloudThreadScroll({
       // an anchor-less link opens: follow the tail again, so the reader lands
       // at the bottom instead of staying paused on the oldest loaded message
       // with follow off (the mobile `?at=` contract).
-      shouldAutoScrollRef.current = true;
-      setChatUI({ shouldAutoScroll: true });
+      setFollow(true);
       scheduleScrollToBottom();
       state.done = true;
       return;
@@ -454,8 +377,9 @@ export function useCloudThreadScroll({
     preparationByMessageId,
     requestOlderMessages,
     scheduleScrollToBottom,
+    scrollToProgrammaticPosition,
     sessionIdFromParams,
-    setChatUI,
+    setFollow,
     staticMessages,
     transcriptReady,
     transcriptVisible,
@@ -466,11 +390,10 @@ export function useCloudThreadScroll({
     (previous: ResumeState | null) => {
       if (!sendTakesOverResume(previous, resumeStateRef.current)) return;
       if (previous) previous.done = true;
-      shouldAutoScrollRef.current = true;
-      setChatUI({ shouldAutoScroll: true });
+      setFollow(true);
       scheduleScrollToBottom();
     },
-    [setChatUI, scheduleScrollToBottom]
+    [scheduleScrollToBottom, setFollow]
   );
   return {
     scrollContainerRef,

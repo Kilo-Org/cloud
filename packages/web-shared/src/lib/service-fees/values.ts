@@ -1,3 +1,5 @@
+import type Stripe from 'stripe';
+
 export const ISO_CURRENCY_PATTERN = /^[a-z]{3}$/;
 
 const SERVICE_FEE_FAILURE_CODE_PATTERN = /^[a-z][a-z0-9_]{0,99}$/;
@@ -18,6 +20,21 @@ export function failureCodeFromUnknown(error: unknown, fallback: string): string
     return error.message;
   }
   return fallback;
+}
+
+export function customerId(
+  customer: string | Stripe.Customer | Stripe.DeletedCustomer | null | undefined
+): string | null {
+  if (typeof customer === 'string' && customer.trim()) return customer;
+  if (customer && typeof customer === 'object' && 'id' in customer && customer.id) {
+    return customer.id;
+  }
+  return null;
+}
+
+export function unixToDate(value: number | null | undefined): Date | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null;
+  return new Date(value * 1000);
 }
 
 export function assertNonNegativeSafeInteger(value: number, label: string): void {

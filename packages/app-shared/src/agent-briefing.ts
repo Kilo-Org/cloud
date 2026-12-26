@@ -21,6 +21,7 @@ export const BRIEFING_MAX_TITLE_BYTES = BRIEFING_MAX_TITLE_LENGTH;
 export const BRIEFING_MAX_URL_LENGTH = 2048;
 export const BRIEFING_MAX_EXCERPT_BYTES = 1024;
 export const BRIEFING_MAX_SNAPSHOT_BYTES = 48 * 1024;
+export const BRIEFING_MAX_DURATION_SECONDS = 600;
 
 /**
  * An amount of money in microdollars, one millionth of a US dollar. Every producer of these
@@ -28,8 +29,12 @@ export const BRIEFING_MAX_SNAPSHOT_BYTES = 48 * 1024;
  * this contract can receive.
  */
 const microdollarsSchema = z.number().int();
-/** A duration in whole seconds. */
-const secondsSchema = z.number().int();
+/** A briefing generation duration in whole seconds, from 1 through the shared ceiling. */
+export const briefingMaxDurationSecondsSchema = z
+  .number()
+  .int()
+  .min(1)
+  .max(BRIEFING_MAX_DURATION_SECONDS);
 
 export const briefingContextSchema = z.object({
   id: z.string(),
@@ -132,7 +137,7 @@ export const briefingEstimateSchema = z.object({
   model: z.string(),
   estimatedCostMicrodollars: microdollarsSchema,
   maximumCostMicrodollars: microdollarsSchema,
-  maxDurationSeconds: secondsSchema,
+  maxDurationSeconds: briefingMaxDurationSecondsSchema,
   estimateToken: z.string(),
   canGenerate: z.boolean(),
   unavailableReason: briefingSummaryErrorSchema.nullable(),
@@ -141,7 +146,7 @@ export const briefingContextPreferencesSchema = z.object({
   context: briefingContextSchema,
   enabled: z.boolean(),
   model: z.string(),
-  maxDurationSeconds: secondsSchema,
+  maxDurationSeconds: briefingMaxDurationSecondsSchema,
   maxSpendMicrodollars: microdollarsSchema,
 });
 export const briefingPreferencesSchema = z.object({
@@ -169,7 +174,7 @@ export const DEFAULT_BRIEFING_SCHEDULE = {
   morningStart: '08:00',
   morningEnd: '12:00',
 } as const;
-export const DEFAULT_BRIEFING_MAX_DURATION_SECONDS = 600;
+export const DEFAULT_BRIEFING_MAX_DURATION_SECONDS = BRIEFING_MAX_DURATION_SECONDS;
 export const DEFAULT_BRIEFING_MAX_SPEND_MICRODOLLARS = 2_000_000;
 export function briefingHasActivity(scorecard: BriefingScorecard): boolean {
   return scorecard.sessions > 0;

@@ -8,6 +8,7 @@ import {
   useQueries,
   useQueryClient,
   type QueryClient,
+  type QueryKey,
 } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import type { SecurityFinding } from '@kilocode/db/schema';
@@ -542,6 +543,62 @@ type SecurityAgentProviderProps = {
 };
 
 type SecurityAgentTrpcUtils = ReturnType<typeof useTRPC>;
+type SecurityAgentOrgNamespace = SecurityAgentTrpcUtils['organizations']['securityAgent'];
+type SecurityAgentPersonalNamespace = SecurityAgentTrpcUtils['securityAgent'];
+
+type SecurityAgentMutationProcedureName =
+  | 'triggerSync'
+  | 'dismissFinding'
+  | 'saveConfig'
+  | 'setEnabled'
+  | 'startAnalysis'
+  | 'startRemediation'
+  | 'retryRemediation'
+  | 'cancelRemediation'
+  | 'deleteFindingsByRepository';
+
+type SecurityAgentMutationOptions<TName extends SecurityAgentMutationProcedureName> = NonNullable<
+  Parameters<SecurityAgentTrpcUtils['securityAgent'][TName]['mutationOptions']>[0]
+>;
+
+type SecurityAgentQueryProcedureName = keyof SecurityAgentOrgNamespace &
+  keyof SecurityAgentPersonalNamespace;
+
+const SECURITY_AGENT_SCOPE_PROCEDURES = [
+  { scope: 'findings', procedure: 'listFindings' },
+  { scope: 'findingDetails', procedure: 'getFinding' },
+  { scope: 'analysis', procedure: 'getAnalysis' },
+  { scope: 'stats', procedure: 'getStats' },
+  { scope: 'dashboardStats', procedure: 'getDashboardStats' },
+  { scope: 'lastSyncTime', procedure: 'getLastSyncTime' },
+  { scope: 'repositories', procedure: 'getRepositories' },
+  { scope: 'orphanedRepositories', procedure: 'getOrphanedRepositories' },
+  { scope: 'autoDismissEligible', procedure: 'getAutoDismissEligible' },
+  { scope: 'permissionStatus', procedure: 'getPermissionStatus' },
+  { scope: 'config', procedure: 'getConfig' },
+] as const satisfies ReadonlyArray<{
+  scope: SecurityAgentInvalidationScope;
+  procedure: SecurityAgentQueryProcedureName;
+}>;
+
+type SecurityAgentQueryKeyProcedure = {
+  queryKey: (input: { organizationId: string }) => QueryKey;
+};
+
+type SecurityAgentPersonalQueryKeyProcedure = {
+  queryKey: () => QueryKey;
+};
+
+function getSecurityAgentScopeQueryKey(
+  namespace: SecurityAgentOrgNamespace | SecurityAgentPersonalNamespace,
+  procedure: SecurityAgentQueryProcedureName,
+  ownerInput: { organizationId: string } | undefined
+): QueryKey {
+  const queryProcedure = namespace[procedure];
+  return ownerInput !== undefined
+    ? (queryProcedure as unknown as SecurityAgentQueryKeyProcedure).queryKey(ownerInput)
+    : (queryProcedure as unknown as SecurityAgentPersonalQueryKeyProcedure).queryKey();
+}
 
 function invalidateSecurityAgentQueryScopesForOwner(
   input: {
@@ -555,151 +612,16 @@ function invalidateSecurityAgentQueryScopesForOwner(
   const { isOrg, organizationId, queryClient, trpc } = input;
   const scopeSet = new Set(scopes);
   const invalidations: Promise<unknown>[] = [];
+  const ownerInput = isOrg && organizationId ? { organizationId } : undefined;
+  const namespace =
+    ownerInput !== undefined ? trpc.organizations.securityAgent : trpc.securityAgent;
 
-  if (isOrg && organizationId) {
-    const ownerInput = { organizationId };
-    if (scopeSet.has('findings')) {
-      invalidations.push(
-        queryClient.invalidateQueries({
-          queryKey: trpc.organizations.securityAgent.listFindings.queryKey(ownerInput),
-        })
-      );
-    }
-    if (scopeSet.has('findingDetails')) {
-      invalidations.push(
-        queryClient.invalidateQueries({
-          queryKey: trpc.organizations.securityAgent.getFinding.queryKey(ownerInput),
-        })
-      );
-    }
-    if (scopeSet.has('analysis')) {
-      invalidations.push(
-        queryClient.invalidateQueries({
-          queryKey: trpc.organizations.securityAgent.getAnalysis.queryKey(ownerInput),
-        })
-      );
-    }
-    if (scopeSet.has('stats')) {
-      invalidations.push(
-        queryClient.invalidateQueries({
-          queryKey: trpc.organizations.securityAgent.getStats.queryKey(ownerInput),
-        })
-      );
-    }
-    if (scopeSet.has('dashboardStats')) {
-      invalidations.push(
-        queryClient.invalidateQueries({
-          queryKey: trpc.organizations.securityAgent.getDashboardStats.queryKey(ownerInput),
-        })
-      );
-    }
-    if (scopeSet.has('lastSyncTime')) {
-      invalidations.push(
-        queryClient.invalidateQueries({
-          queryKey: trpc.organizations.securityAgent.getLastSyncTime.queryKey(ownerInput),
-        })
-      );
-    }
-    if (scopeSet.has('repositories')) {
-      invalidations.push(
-        queryClient.invalidateQueries({
-          queryKey: trpc.organizations.securityAgent.getRepositories.queryKey(ownerInput),
-        })
-      );
-    }
-    if (scopeSet.has('orphanedRepositories')) {
-      invalidations.push(
-        queryClient.invalidateQueries({
-          queryKey: trpc.organizations.securityAgent.getOrphanedRepositories.queryKey(ownerInput),
-        })
-      );
-    }
-    if (scopeSet.has('autoDismissEligible')) {
-      invalidations.push(
-        queryClient.invalidateQueries({
-          queryKey: trpc.organizations.securityAgent.getAutoDismissEligible.queryKey(ownerInput),
-        })
-      );
-    }
-    if (scopeSet.has('permissionStatus')) {
-      invalidations.push(
-        queryClient.invalidateQueries({
-          queryKey: trpc.organizations.securityAgent.getPermissionStatus.queryKey(ownerInput),
-        })
-      );
-    }
-    if (scopeSet.has('config')) {
-      invalidations.push(
-        queryClient.invalidateQueries({
-          queryKey: trpc.organizations.securityAgent.getConfig.queryKey(ownerInput),
-        })
-      );
-    }
-    void Promise.all(invalidations);
-    return;
-  }
-
-  if (scopeSet.has('findings')) {
-    invalidations.push(
-      queryClient.invalidateQueries({ queryKey: trpc.securityAgent.listFindings.queryKey() })
-    );
-  }
-  if (scopeSet.has('findingDetails')) {
-    invalidations.push(
-      queryClient.invalidateQueries({ queryKey: trpc.securityAgent.getFinding.queryKey() })
-    );
-  }
-  if (scopeSet.has('analysis')) {
-    invalidations.push(
-      queryClient.invalidateQueries({ queryKey: trpc.securityAgent.getAnalysis.queryKey() })
-    );
-  }
-  if (scopeSet.has('stats')) {
-    invalidations.push(
-      queryClient.invalidateQueries({ queryKey: trpc.securityAgent.getStats.queryKey() })
-    );
-  }
-  if (scopeSet.has('dashboardStats')) {
+  for (const { scope, procedure } of SECURITY_AGENT_SCOPE_PROCEDURES) {
+    if (!scopeSet.has(scope)) continue;
     invalidations.push(
       queryClient.invalidateQueries({
-        queryKey: trpc.securityAgent.getDashboardStats.queryKey(),
+        queryKey: getSecurityAgentScopeQueryKey(namespace, procedure, ownerInput),
       })
-    );
-  }
-  if (scopeSet.has('lastSyncTime')) {
-    invalidations.push(
-      queryClient.invalidateQueries({ queryKey: trpc.securityAgent.getLastSyncTime.queryKey() })
-    );
-  }
-  if (scopeSet.has('repositories')) {
-    invalidations.push(
-      queryClient.invalidateQueries({ queryKey: trpc.securityAgent.getRepositories.queryKey() })
-    );
-  }
-  if (scopeSet.has('orphanedRepositories')) {
-    invalidations.push(
-      queryClient.invalidateQueries({
-        queryKey: trpc.securityAgent.getOrphanedRepositories.queryKey(),
-      })
-    );
-  }
-  if (scopeSet.has('autoDismissEligible')) {
-    invalidations.push(
-      queryClient.invalidateQueries({
-        queryKey: trpc.securityAgent.getAutoDismissEligible.queryKey(),
-      })
-    );
-  }
-  if (scopeSet.has('permissionStatus')) {
-    invalidations.push(
-      queryClient.invalidateQueries({
-        queryKey: trpc.securityAgent.getPermissionStatus.queryKey(),
-      })
-    );
-  }
-  if (scopeSet.has('config')) {
-    invalidations.push(
-      queryClient.invalidateQueries({ queryKey: trpc.securityAgent.getConfig.queryKey() })
     );
   }
   void Promise.all(invalidations);
@@ -941,216 +863,241 @@ function useSecurityAgentProviderValue(
     trpc,
   ]);
 
+  // ---- Shared mutation callbacks ----
+  const triggerSyncMutationCallbacks = {
+    onSuccess: data => {
+      dispatchProviderState({ type: 'set-github-error', error: null });
+      if ('replayed' in data) {
+        toast.info(securityCommandReplayedCopy.sync.title, {
+          description: securityCommandReplayedCopy.sync.description,
+        });
+      } else {
+        toast.success(securityAgentCommandAdmissionCopy.sync.successTitle);
+      }
+      trackCommand(data.commandId);
+    },
+    onError: error => {
+      const message = error instanceof Error ? error.message : String(error);
+      const inProgress = securityCommandInProgressCopy('sync');
+      if (inProgress && isSecurityCommandInProgressError(error)) {
+        toast.info(inProgress.title, { description: inProgress.description });
+        return;
+      }
+      if (isGitHubIntegrationError(error)) {
+        dispatchProviderState({ type: 'set-github-error', error: message });
+        toast.error('GitHub integration error', {
+          description: 'GitHub App may have been uninstalled. Check integrations, then retry.',
+        });
+      } else {
+        toast.error(securityAgentCommandAdmissionCopy.sync.failureTitle, {
+          description: message,
+        });
+      }
+    },
+  } satisfies Pick<SecurityAgentMutationOptions<'triggerSync'>, 'onSuccess' | 'onError'>;
+
+  const dismissFindingMutationCallbacks = {
+    onSuccess: data => {
+      if ('replayed' in data) {
+        toast.info(securityCommandReplayedCopy.dismiss_finding.title, {
+          description: securityCommandReplayedCopy.dismiss_finding.description,
+        });
+      } else {
+        toast.success(securityAgentCommandAdmissionCopy.dismiss_finding.successTitle);
+      }
+      trackCommand(data.commandId);
+    },
+    onError: error => {
+      const inProgress = securityCommandInProgressCopy('dismiss_finding');
+      if (inProgress && isSecurityCommandInProgressError(error)) {
+        toast.info(inProgress.title, { description: inProgress.description });
+        return;
+      }
+      toast.error('Failed to dismiss finding', { description: error.message });
+    },
+  } satisfies Pick<SecurityAgentMutationOptions<'dismissFinding'>, 'onSuccess' | 'onError'>;
+
+  const saveConfigMutationCallbacks = {
+    onSuccess: async data => {
+      toast.success('Configuration saved');
+      if (data.existingRemediationCommandId) {
+        trackCommand(data.existingRemediationCommandId);
+      }
+      await refetchConfig();
+      invalidateSecurityAgentQueryScopes([
+        'config',
+        'findings',
+        'analysis',
+        'stats',
+        'dashboardStats',
+      ]);
+    },
+    onError: error => {
+      toast.error('Failed to save configuration', { description: error.message });
+      refetchConfigOnConflictError(error, refetchConfig);
+    },
+  } satisfies Pick<SecurityAgentMutationOptions<'saveConfig'>, 'onSuccess' | 'onError'>;
+
+  const setEnabledMutationCallbacks = {
+    onSuccess: async data => {
+      if ('initialSyncAdmissionFailed' in data && data.initialSyncAdmissionFailed) {
+        toast.warning(securityAgentCommandAdmissionCopy.enable_initial_sync.successTitle, {
+          description: securityAgentCommandAdmissionCopy.enable_initial_sync.failureDescription,
+        });
+      } else if ('initialSync' in data && data.initialSync) {
+        toast.success(securityAgentCommandAdmissionCopy.enable_initial_sync.successTitle, {
+          description: securityAgentCommandAdmissionCopy.enable_initial_sync.successDescription,
+        });
+        trackCommand(data.initialSync.commandId);
+      } else {
+        toast.success('Security Agent setting updated');
+      }
+      await refetchConfig();
+      invalidateSecurityAgentQueryScopes(['config', 'repositories', 'permissionStatus']);
+    },
+    onError: error => {
+      toast.error('Failed to toggle Security Agent', { description: error.message });
+    },
+    onSettled: () => {
+      toggleEnabledInFlightRef.current = false;
+    },
+  } satisfies Pick<
+    SecurityAgentMutationOptions<'setEnabled'>,
+    'onSuccess' | 'onError' | 'onSettled'
+  >;
+
+  const startAnalysisMutationCallbacks = {
+    onSuccess: async (data, variables) => {
+      dispatchProviderState({ type: 'set-github-error', error: null });
+      toast.success(
+        variables.restartActive
+          ? 'Analysis restart queued'
+          : securityAgentCommandAdmissionCopy.start_analysis.successTitle
+      );
+      trackCommand(data.commandId);
+    },
+    onError: (error, variables) => {
+      const message = error instanceof Error ? error.message : String(error);
+      const isRestart = variables.restartActive === true;
+      const failureTitle = isRestart
+        ? 'Failed to restart analysis'
+        : securityAgentCommandAdmissionCopy.start_analysis.failureTitle;
+      if (isGitHubIntegrationError(error)) {
+        dispatchProviderState({ type: 'set-github-error', error: message });
+        toast.error(isRestart ? failureTitle : 'GitHub integration error', {
+          description: 'GitHub App may have been uninstalled. Check integrations, then retry.',
+        });
+      } else {
+        toast.error(failureTitle, {
+          description: message,
+          duration: 8000,
+        });
+      }
+      invalidateSecurityAgentQueryScopes(
+        getSecurityAgentInvalidationScopesForCommand('start_analysis')
+      );
+      dispatchProviderState({
+        type: 'remove-optimistic-analysis',
+        findingId: variables.findingId,
+      });
+    },
+  } satisfies Pick<SecurityAgentMutationOptions<'startAnalysis'>, 'onSuccess' | 'onError'>;
+
+  const startRemediationMutationCallbacks = {
+    onSuccess: (data, variables) => {
+      settleRemediationAdmission(data, variables.findingId, {
+        queued: 'Remediation queued',
+        unavailable: 'Remediation unavailable',
+      });
+    },
+    onError: (error, variables) => {
+      settleRemediationError(error, variables.findingId, 'Failed to queue remediation');
+    },
+  } satisfies Pick<SecurityAgentMutationOptions<'startRemediation'>, 'onSuccess' | 'onError'>;
+
+  const retryRemediationMutationCallbacks = {
+    onSuccess: (data, variables) => {
+      settleRemediationAdmission(data, variables.findingId, {
+        queued: 'Remediation retry queued',
+        unavailable: 'Remediation retry unavailable',
+      });
+    },
+    onError: (error, variables) => {
+      settleRemediationError(error, variables.findingId, 'Failed to retry remediation');
+    },
+  } satisfies Pick<SecurityAgentMutationOptions<'retryRemediation'>, 'onSuccess' | 'onError'>;
+
+  const cancelRemediationMutationCallbacks = {
+    onSuccess: async (_data, variables) => {
+      toast.success('Remediation cancellation requested');
+      dispatchProviderState({
+        type: 'remove-cancelling-remediation',
+        attemptId: variables.attemptId,
+      });
+      invalidateRemediationQueries();
+    },
+    onError: (error, variables) => {
+      toast.error('Failed to cancel remediation', { description: error.message, duration: 8000 });
+      dispatchProviderState({
+        type: 'remove-cancelling-remediation',
+        attemptId: variables.attemptId,
+      });
+    },
+  } satisfies Pick<SecurityAgentMutationOptions<'cancelRemediation'>, 'onSuccess' | 'onError'>;
+
+  const deleteFindingsMutationCallbacks = {
+    onSuccess: data => {
+      toast.success('Findings deleted', {
+        description: `${data.deletedCount} findings were permanently deleted`,
+      });
+      invalidateSecurityAgentQueryScopes(deletedSecurityAgentFindingsScopes);
+    },
+    onError: error => {
+      toast.error('Failed to delete findings', { description: error.message });
+    },
+  } satisfies Pick<
+    SecurityAgentMutationOptions<'deleteFindingsByRepository'>,
+    'onSuccess' | 'onError'
+  >;
+
   // ---- Mutations (org) ----
   const { mutate: orgTrackUiInteractionMutate } = useMutation(
     trpc.organizations.securityAgent.trackUiInteraction.mutationOptions()
   );
   const { mutate: orgSyncMutate, isPending: isOrgSyncPending } = useMutation(
-    trpc.organizations.securityAgent.triggerSync.mutationOptions({
-      onSuccess: data => {
-        dispatchProviderState({ type: 'set-github-error', error: null });
-        if ('replayed' in data) {
-          toast.info(securityCommandReplayedCopy.sync.title, {
-            description: securityCommandReplayedCopy.sync.description,
-          });
-        } else {
-          toast.success(securityAgentCommandAdmissionCopy.sync.successTitle);
-        }
-        trackCommand(data.commandId);
-      },
-      onError: error => {
-        const message = error instanceof Error ? error.message : String(error);
-        const inProgress = securityCommandInProgressCopy('sync');
-        if (inProgress && isSecurityCommandInProgressError(error)) {
-          toast.info(inProgress.title, { description: inProgress.description });
-          return;
-        }
-        if (isGitHubIntegrationError(error)) {
-          dispatchProviderState({ type: 'set-github-error', error: message });
-          toast.error('GitHub integration error', {
-            description: 'GitHub App may have been uninstalled. Check integrations, then retry.',
-          });
-        } else {
-          toast.error(securityAgentCommandAdmissionCopy.sync.failureTitle, {
-            description: message,
-          });
-        }
-      },
-    })
+    trpc.organizations.securityAgent.triggerSync.mutationOptions(triggerSyncMutationCallbacks)
   );
-
   const { mutate: orgDismissMutate, isPending: isOrgDismissPending } = useMutation(
-    trpc.organizations.securityAgent.dismissFinding.mutationOptions({
-      onSuccess: data => {
-        if ('replayed' in data) {
-          toast.info(securityCommandReplayedCopy.dismiss_finding.title, {
-            description: securityCommandReplayedCopy.dismiss_finding.description,
-          });
-        } else {
-          toast.success(securityAgentCommandAdmissionCopy.dismiss_finding.successTitle);
-        }
-        trackCommand(data.commandId);
-      },
-      onError: error => {
-        const inProgress = securityCommandInProgressCopy('dismiss_finding');
-        if (inProgress && isSecurityCommandInProgressError(error)) {
-          toast.info(inProgress.title, { description: inProgress.description });
-          return;
-        }
-        toast.error('Failed to dismiss finding', { description: error.message });
-      },
-    })
+    trpc.organizations.securityAgent.dismissFinding.mutationOptions(dismissFindingMutationCallbacks)
   );
-
   const { mutate: orgSaveConfigMutate, isPending: isOrgSaveConfigPending } = useMutation(
-    trpc.organizations.securityAgent.saveConfig.mutationOptions({
-      onSuccess: async data => {
-        toast.success('Configuration saved');
-        if (data.existingRemediationCommandId) {
-          trackCommand(data.existingRemediationCommandId);
-        }
-        await refetchConfig();
-        invalidateSecurityAgentQueryScopes([
-          'config',
-          'findings',
-          'analysis',
-          'stats',
-          'dashboardStats',
-        ]);
-      },
-      onError: error => {
-        toast.error('Failed to save configuration', { description: error.message });
-        refetchConfigOnConflictError(error, refetchConfig);
-      },
-    })
+    trpc.organizations.securityAgent.saveConfig.mutationOptions(saveConfigMutationCallbacks)
   );
-
   const { mutate: orgSetEnabledMutate, isPending: isOrgSetEnabledPending } = useMutation(
-    trpc.organizations.securityAgent.setEnabled.mutationOptions({
-      onSuccess: async data => {
-        if ('initialSyncAdmissionFailed' in data && data.initialSyncAdmissionFailed) {
-          toast.warning(securityAgentCommandAdmissionCopy.enable_initial_sync.successTitle, {
-            description: securityAgentCommandAdmissionCopy.enable_initial_sync.failureDescription,
-          });
-        } else if ('initialSync' in data && data.initialSync) {
-          toast.success(securityAgentCommandAdmissionCopy.enable_initial_sync.successTitle, {
-            description: securityAgentCommandAdmissionCopy.enable_initial_sync.successDescription,
-          });
-          trackCommand(data.initialSync.commandId);
-        } else {
-          toast.success('Security Agent setting updated');
-        }
-        await refetchConfig();
-        invalidateSecurityAgentQueryScopes(['config', 'repositories', 'permissionStatus']);
-      },
-      onError: error => {
-        toast.error('Failed to toggle Security Agent', { description: error.message });
-      },
-      onSettled: () => {
-        toggleEnabledInFlightRef.current = false;
-      },
-    })
+    trpc.organizations.securityAgent.setEnabled.mutationOptions(setEnabledMutationCallbacks)
   );
-
   const { mutate: orgStartAnalysisMutate } = useMutation(
-    trpc.organizations.securityAgent.startAnalysis.mutationOptions({
-      onSuccess: async (data, variables) => {
-        dispatchProviderState({ type: 'set-github-error', error: null });
-        toast.success(
-          variables.restartActive
-            ? 'Analysis restart queued'
-            : securityAgentCommandAdmissionCopy.start_analysis.successTitle
-        );
-        trackCommand(data.commandId);
-      },
-      onError: (error, variables) => {
-        const message = error instanceof Error ? error.message : String(error);
-        const isRestart = variables.restartActive === true;
-        const failureTitle = isRestart
-          ? 'Failed to restart analysis'
-          : securityAgentCommandAdmissionCopy.start_analysis.failureTitle;
-        if (isGitHubIntegrationError(error)) {
-          dispatchProviderState({ type: 'set-github-error', error: message });
-          toast.error(isRestart ? failureTitle : 'GitHub integration error', {
-            description: 'GitHub App may have been uninstalled. Check integrations, then retry.',
-          });
-        } else {
-          toast.error(failureTitle, {
-            description: message,
-            duration: 8000,
-          });
-        }
-        invalidateSecurityAgentQueryScopes(
-          getSecurityAgentInvalidationScopesForCommand('start_analysis')
-        );
-        dispatchProviderState({
-          type: 'remove-optimistic-analysis',
-          findingId: variables.findingId,
-        });
-      },
-    })
+    trpc.organizations.securityAgent.startAnalysis.mutationOptions(startAnalysisMutationCallbacks)
   );
-
   const { mutate: orgStartRemediationMutate } = useMutation(
-    trpc.organizations.securityAgent.startRemediation.mutationOptions({
-      onSuccess: (data, variables) => {
-        settleRemediationAdmission(data, variables.findingId, {
-          queued: 'Remediation queued',
-          unavailable: 'Remediation unavailable',
-        });
-      },
-      onError: (error, variables) => {
-        settleRemediationError(error, variables.findingId, 'Failed to queue remediation');
-      },
-    })
+    trpc.organizations.securityAgent.startRemediation.mutationOptions(
+      startRemediationMutationCallbacks
+    )
   );
-
   const { mutate: orgRetryRemediationMutate } = useMutation(
-    trpc.organizations.securityAgent.retryRemediation.mutationOptions({
-      onSuccess: (data, variables) => {
-        settleRemediationAdmission(data, variables.findingId, {
-          queued: 'Remediation retry queued',
-          unavailable: 'Remediation retry unavailable',
-        });
-      },
-      onError: (error, variables) => {
-        settleRemediationError(error, variables.findingId, 'Failed to retry remediation');
-      },
-    })
+    trpc.organizations.securityAgent.retryRemediation.mutationOptions(
+      retryRemediationMutationCallbacks
+    )
   );
-
   const { mutate: orgCancelRemediationMutate } = useMutation(
-    trpc.organizations.securityAgent.cancelRemediation.mutationOptions({
-      onSuccess: async (_data, variables) => {
-        toast.success('Remediation cancellation requested');
-        dispatchProviderState({
-          type: 'remove-cancelling-remediation',
-          attemptId: variables.attemptId,
-        });
-        invalidateRemediationQueries();
-      },
-      onError: (error, variables) => {
-        toast.error('Failed to cancel remediation', { description: error.message, duration: 8000 });
-        dispatchProviderState({
-          type: 'remove-cancelling-remediation',
-          attemptId: variables.attemptId,
-        });
-      },
-    })
+    trpc.organizations.securityAgent.cancelRemediation.mutationOptions(
+      cancelRemediationMutationCallbacks
+    )
   );
-
   const { mutate: orgDeleteFindingsMutate, isPending: isOrgDeleteFindingsPending } = useMutation(
-    trpc.organizations.securityAgent.deleteFindingsByRepository.mutationOptions({
-      onSuccess: data => {
-        toast.success('Findings deleted', {
-          description: `${data.deletedCount} findings were permanently deleted`,
-        });
-        invalidateSecurityAgentQueryScopes(deletedSecurityAgentFindingsScopes);
-      },
-      onError: error => {
-        toast.error('Failed to delete findings', { description: error.message });
-      },
-    })
+    trpc.organizations.securityAgent.deleteFindingsByRepository.mutationOptions(
+      deleteFindingsMutationCallbacks
+    )
   );
 
   // ---- Mutations (personal) ----
@@ -1158,212 +1105,32 @@ function useSecurityAgentProviderValue(
     trpc.securityAgent.trackUiInteraction.mutationOptions()
   );
   const { mutate: personalSyncMutate, isPending: isPersonalSyncPending } = useMutation(
-    trpc.securityAgent.triggerSync.mutationOptions({
-      onSuccess: data => {
-        dispatchProviderState({ type: 'set-github-error', error: null });
-        if ('replayed' in data) {
-          toast.info(securityCommandReplayedCopy.sync.title, {
-            description: securityCommandReplayedCopy.sync.description,
-          });
-        } else {
-          toast.success(securityAgentCommandAdmissionCopy.sync.successTitle);
-        }
-        trackCommand(data.commandId);
-      },
-      onError: error => {
-        const message = error instanceof Error ? error.message : String(error);
-        const inProgress = securityCommandInProgressCopy('sync');
-        if (inProgress && isSecurityCommandInProgressError(error)) {
-          toast.info(inProgress.title, { description: inProgress.description });
-          return;
-        }
-        if (isGitHubIntegrationError(error)) {
-          dispatchProviderState({ type: 'set-github-error', error: message });
-          toast.error('GitHub integration error', {
-            description: 'GitHub App may have been uninstalled. Check integrations, then retry.',
-          });
-        } else {
-          toast.error(securityAgentCommandAdmissionCopy.sync.failureTitle, {
-            description: message,
-          });
-        }
-      },
-    })
+    trpc.securityAgent.triggerSync.mutationOptions(triggerSyncMutationCallbacks)
   );
-
   const { mutate: personalDismissMutate, isPending: isPersonalDismissPending } = useMutation(
-    trpc.securityAgent.dismissFinding.mutationOptions({
-      onSuccess: data => {
-        if ('replayed' in data) {
-          toast.info(securityCommandReplayedCopy.dismiss_finding.title, {
-            description: securityCommandReplayedCopy.dismiss_finding.description,
-          });
-        } else {
-          toast.success(securityAgentCommandAdmissionCopy.dismiss_finding.successTitle);
-        }
-        trackCommand(data.commandId);
-      },
-      onError: error => {
-        const inProgress = securityCommandInProgressCopy('dismiss_finding');
-        if (inProgress && isSecurityCommandInProgressError(error)) {
-          toast.info(inProgress.title, { description: inProgress.description });
-          return;
-        }
-        toast.error('Failed to dismiss finding', { description: error.message });
-      },
-    })
+    trpc.securityAgent.dismissFinding.mutationOptions(dismissFindingMutationCallbacks)
   );
-
   const { mutate: personalSaveConfigMutate, isPending: isPersonalSaveConfigPending } = useMutation(
-    trpc.securityAgent.saveConfig.mutationOptions({
-      onSuccess: async data => {
-        toast.success('Configuration saved');
-        if (data.existingRemediationCommandId) {
-          trackCommand(data.existingRemediationCommandId);
-        }
-        await refetchConfig();
-        invalidateSecurityAgentQueryScopes([
-          'config',
-          'findings',
-          'analysis',
-          'stats',
-          'dashboardStats',
-        ]);
-      },
-      onError: error => {
-        toast.error('Failed to save configuration', { description: error.message });
-        refetchConfigOnConflictError(error, refetchConfig);
-      },
-    })
+    trpc.securityAgent.saveConfig.mutationOptions(saveConfigMutationCallbacks)
   );
-
   const { mutate: personalSetEnabledMutate, isPending: isPersonalSetEnabledPending } = useMutation(
-    trpc.securityAgent.setEnabled.mutationOptions({
-      onSuccess: async data => {
-        if ('initialSyncAdmissionFailed' in data && data.initialSyncAdmissionFailed) {
-          toast.warning(securityAgentCommandAdmissionCopy.enable_initial_sync.successTitle, {
-            description: securityAgentCommandAdmissionCopy.enable_initial_sync.failureDescription,
-          });
-        } else if ('initialSync' in data && data.initialSync) {
-          toast.success(securityAgentCommandAdmissionCopy.enable_initial_sync.successTitle, {
-            description: securityAgentCommandAdmissionCopy.enable_initial_sync.successDescription,
-          });
-          trackCommand(data.initialSync.commandId);
-        } else {
-          toast.success('Security Agent setting updated');
-        }
-        await refetchConfig();
-        invalidateSecurityAgentQueryScopes(['config', 'repositories', 'permissionStatus']);
-      },
-      onError: error => {
-        toast.error('Failed to toggle Security Agent', { description: error.message });
-      },
-      onSettled: () => {
-        toggleEnabledInFlightRef.current = false;
-      },
-    })
+    trpc.securityAgent.setEnabled.mutationOptions(setEnabledMutationCallbacks)
   );
-
   const { mutate: personalStartAnalysisMutate } = useMutation(
-    trpc.securityAgent.startAnalysis.mutationOptions({
-      onSuccess: async (data, variables) => {
-        dispatchProviderState({ type: 'set-github-error', error: null });
-        toast.success(
-          variables.restartActive
-            ? 'Analysis restart queued'
-            : securityAgentCommandAdmissionCopy.start_analysis.successTitle
-        );
-        trackCommand(data.commandId);
-      },
-      onError: (error, variables) => {
-        const message = error instanceof Error ? error.message : String(error);
-        const isRestart = variables.restartActive === true;
-        const failureTitle = isRestart
-          ? 'Failed to restart analysis'
-          : securityAgentCommandAdmissionCopy.start_analysis.failureTitle;
-        if (isGitHubIntegrationError(error)) {
-          dispatchProviderState({ type: 'set-github-error', error: message });
-          toast.error(isRestart ? failureTitle : 'GitHub integration error', {
-            description: 'GitHub App may have been uninstalled. Check integrations, then retry.',
-          });
-        } else {
-          toast.error(failureTitle, {
-            description: message,
-            duration: 8000,
-          });
-        }
-        invalidateSecurityAgentQueryScopes(
-          getSecurityAgentInvalidationScopesForCommand('start_analysis')
-        );
-        dispatchProviderState({
-          type: 'remove-optimistic-analysis',
-          findingId: variables.findingId,
-        });
-      },
-    })
+    trpc.securityAgent.startAnalysis.mutationOptions(startAnalysisMutationCallbacks)
   );
-
   const { mutate: personalStartRemediationMutate } = useMutation(
-    trpc.securityAgent.startRemediation.mutationOptions({
-      onSuccess: (data, variables) => {
-        settleRemediationAdmission(data, variables.findingId, {
-          queued: 'Remediation queued',
-          unavailable: 'Remediation unavailable',
-        });
-      },
-      onError: (error, variables) => {
-        settleRemediationError(error, variables.findingId, 'Failed to queue remediation');
-      },
-    })
+    trpc.securityAgent.startRemediation.mutationOptions(startRemediationMutationCallbacks)
   );
-
   const { mutate: personalRetryRemediationMutate } = useMutation(
-    trpc.securityAgent.retryRemediation.mutationOptions({
-      onSuccess: (data, variables) => {
-        settleRemediationAdmission(data, variables.findingId, {
-          queued: 'Remediation retry queued',
-          unavailable: 'Remediation retry unavailable',
-        });
-      },
-      onError: (error, variables) => {
-        settleRemediationError(error, variables.findingId, 'Failed to retry remediation');
-      },
-    })
+    trpc.securityAgent.retryRemediation.mutationOptions(retryRemediationMutationCallbacks)
   );
-
   const { mutate: personalCancelRemediationMutate } = useMutation(
-    trpc.securityAgent.cancelRemediation.mutationOptions({
-      onSuccess: async (_data, variables) => {
-        toast.success('Remediation cancellation requested');
-        dispatchProviderState({
-          type: 'remove-cancelling-remediation',
-          attemptId: variables.attemptId,
-        });
-        invalidateRemediationQueries();
-      },
-      onError: (error, variables) => {
-        toast.error('Failed to cancel remediation', { description: error.message, duration: 8000 });
-        dispatchProviderState({
-          type: 'remove-cancelling-remediation',
-          attemptId: variables.attemptId,
-        });
-      },
-    })
+    trpc.securityAgent.cancelRemediation.mutationOptions(cancelRemediationMutationCallbacks)
   );
-
   const { mutate: personalDeleteFindingsMutate, isPending: isPersonalDeleteFindingsPending } =
     useMutation(
-      trpc.securityAgent.deleteFindingsByRepository.mutationOptions({
-        onSuccess: data => {
-          toast.success('Findings deleted', {
-            description: `${data.deletedCount} findings were permanently deleted`,
-          });
-          invalidateSecurityAgentQueryScopes(deletedSecurityAgentFindingsScopes);
-        },
-        onError: error => {
-          toast.error('Failed to delete findings', { description: error.message });
-        },
-      })
+      trpc.securityAgent.deleteFindingsByRepository.mutationOptions(deleteFindingsMutationCallbacks)
     );
 
   // ---- Handlers ----

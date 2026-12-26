@@ -109,10 +109,9 @@ vi.mock('@/lib/analytics/posthog', () => ({
 }));
 vi.mock('@/lib/chat/sign-out', () => ({
   clearChatsForSignOut: vi.fn(() => Promise.resolve(undefined)),
+  forgetMcpState: vi.fn(),
   releaseChatsForAccountSwitch: vi.fn(() => Promise.resolve(undefined)),
 }));
-vi.mock('@/lib/chat/remote-mcp', () => ({ forgetRemoteMcp: vi.fn() }));
-vi.mock('@/lib/chat/remote-mcp-store', () => ({ clearRemoteMcpServers: vi.fn() }));
 vi.mock('@/lib/consent', () => ({ clearPendingConsentOutcome: vi.fn() }));
 vi.mock('@/lib/appsflyer', () => ({
   resetAppsFlyerState: vi.fn(),

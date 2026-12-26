@@ -1,6 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-import { AI_ATTRIBUTION_AUDIENCE, type BrowserInheritedMembership } from '@kilocode/uts-contracts';
+import { type BrowserInheritedMembership, utsScopeEntry } from '@kilocode/uts-contracts';
+import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { z } from 'zod';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
@@ -64,12 +65,21 @@ async function issueUtsOrganizationResourceToken(request: NextRequest, organizat
   const { user, organization, webSessionId, membershipSso } = context;
   const role = user.role;
   const inherited = context.membershipSource === 'inherited';
+  const inheritedRole = ORGANIZATION_MANAGE_ROLES.find(allowed => allowed === role);
   const inheritedMembership: BrowserInheritedMembership | undefined =
-    inherited && (role === 'owner' || role === 'admin') ? { source: 'inherited', role } : undefined;
+    inherited && inheritedRole !== undefined
+      ? { source: 'inherited', role: inheritedRole }
+      : undefined;
+  const scopeSubjects = utsScopeEntry(scope)?.subjects;
+  const scopeRoleDisallowed =
+    scopeSubjects === undefined ||
+    (scopeSubjects.kind === 'org_member' &&
+      scopeSubjects.roles !== 'any' &&
+      !scopeSubjects.roles.includes(role));
   if (
     (inherited && inheritedMembership === undefined) ||
     role === 'billing_manager' ||
-    (scope.startsWith(`${AI_ATTRIBUTION_AUDIENCE}:`) && role === 'admin')
+    scopeRoleDisallowed
   ) {
     return NextResponse.json(
       { error: 'Organization role cannot issue this resource token' },

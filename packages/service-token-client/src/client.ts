@@ -630,6 +630,16 @@ export function createServiceTokens(
     return Promise.race([settled, bound.promise]).finally(() => clearTimeout(handle));
   }
 
+  function recoverRunning(entry: Entry, at: number): 'abandoned' | 'timed_out' | null {
+    if (entry.fetch.state !== 'running') return null;
+    if (abandoned(entry.fetch.attempt, at, openAttemptStaleMs)) return 'abandoned';
+    if (at >= entry.fetch.attempt.startedAt + attemptTimeoutMs) {
+      timeOut(entry, entry.fetch.attempt);
+      return 'timed_out';
+    }
+    return null;
+  }
+
   async function read(
     entry: Entry,
     owned: Owned[],
@@ -647,18 +657,14 @@ export function createServiceTokens(
       }
       const at = Date.now();
       const { fetch, held } = entry;
-      if (fetch.state === 'running') {
-        if (abandoned(fetch.attempt, at, openAttemptStaleMs)) {
-          // Its batch timer died with the request that opened it: send this key now instead of
-          // waiting out the attempt timeout and a backoff for a call STS never received.
-          mine = start(entry, at, owned, ctx);
-          continue;
-        }
-        if (at >= fetch.attempt.startedAt + attemptTimeoutMs) {
-          timeOut(entry, fetch.attempt);
-          continue;
-        }
+      const recovery = recoverRunning(entry, at);
+      if (recovery === 'abandoned') {
+        // Its batch timer died with the request that opened it: send this key now instead of
+        // waiting out the attempt timeout and a backoff for a call STS never received.
+        mine = start(entry, at, owned, ctx);
+        continue;
       }
+      if (recovery === 'timed_out') continue;
       if (entry.denied !== null) {
         // Sticky until a mint succeeds: while the cooldown is active throw immediately, but once
         // the recheck window is due, wait for our own attempt or an already-running recheck
@@ -814,12 +820,8 @@ export function createServiceTokens(
         entry.readSinceMint = true;
         return { status: 'token', token: fresh.token };
       }
-      const running = entry.fetch.state === 'running' ? entry.fetch.attempt : null;
-      if (running !== null) {
-        // A batch whose timer died with its request: send this key again now, as `get` does.
-        if (abandoned(running, at, openAttemptStaleMs)) startInBackground(entry, at, ctx);
-        else if (at >= running.startedAt + attemptTimeoutMs) timeOut(entry, running);
-      }
+      // A batch whose timer died with its request: send this key again now, as `get` does.
+      if (recoverRunning(entry, at) === 'abandoned') startInBackground(entry, at, ctx);
       const { fetch, held, denied } = entry;
       const due =
         fetch.state === 'idle' || (fetch.state === 'backing_off' && at >= fetch.failure.retryAt);

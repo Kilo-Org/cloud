@@ -1,4 +1,8 @@
-import { type BriefingReport, isBriefingVisible } from '@kilocode/app-shared/agent-briefing';
+import {
+  BRIEFING_MAX_DURATION_SECONDS,
+  type BriefingReport,
+  isBriefingVisible,
+} from '@kilocode/app-shared/agent-briefing';
 import { parseTimestamp } from '@kilocode/app-shared/utils';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
@@ -267,9 +271,6 @@ export function selectBriefingSettingsPhase(input: {
   return briefingReadPhase({ ...input, hasData: input.hasPreferences });
 }
 
-/** `agentBriefing.safeguardInput`: whole seconds, 1 to 600, and a positive safe-integer spend. */
-const MAX_BRIEFING_DURATION_SECONDS = 600;
-
 type BriefingSafeguards = { maxDurationSeconds: number; maxSpendMicrodollars: number };
 
 /** Whether two safeguard limits carry the same numeric values. */
@@ -288,10 +289,10 @@ export type BriefingSafeguardInput =
   | { readonly kind: 'valid'; readonly limits: BriefingSafeguards }
   | { readonly kind: 'invalid'; readonly fields: readonly BriefingSafeguardField[] };
 
-/** Whole seconds from 1 to 600, or null when the minutes fall outside the server range. */
+/** Whole seconds from 1 through the shared ceiling, or null when the minutes fall outside it. */
 export function briefingDurationSeconds(minutes: number): number | null {
   const seconds = Math.round(minutes * 60);
-  return Number.isFinite(minutes) && seconds >= 1 && seconds <= MAX_BRIEFING_DURATION_SECONDS
+  return Number.isFinite(minutes) && seconds >= 1 && seconds <= BRIEFING_MAX_DURATION_SECONDS
     ? seconds
     : null;
 }

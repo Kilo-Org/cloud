@@ -1,5 +1,4 @@
 export { SeverityBadge } from './SeverityBadge';
-export { SecurityStatsSummary } from './SecurityStatsSummary';
 export { SecurityFindingRow } from './SecurityFindingRow';
 export { SecurityFindingsCard } from './SecurityFindingsCard';
 export { FindingDetailDialog } from './FindingDetailDialog';
@@ -8,7 +7,6 @@ export { SecurityConfigForm } from './SecurityConfigForm';
 export type { SlaConfig } from './security-config-types';
 export { RepositoryFilter } from './RepositoryFilter';
 export { MarkdownProse } from './MarkdownProse';
-export { FindingStatusBadge } from './FindingStatusBadge';
 export { ClearFindingsCard } from './ClearFindingsCard';
 export { SecurityAgentLayout } from './SecurityAgentLayout';
 export { SecurityAgentProvider, useSecurityAgent } from './SecurityAgentContext';

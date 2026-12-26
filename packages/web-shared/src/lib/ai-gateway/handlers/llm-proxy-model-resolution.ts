@@ -1,6 +1,6 @@
 import {
   isOrganizationBot,
-  organizationBotUsageUserId,
+  resolveGatewayPrincipalUserId,
 } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { after, type NextResponse } from 'next/server';
 import {
@@ -187,9 +187,7 @@ function rejected(
 
 /** The principal every personal accounting field of this request names. */
 function routingPrincipalKiloUserId(caller: RoutingCaller): string {
-  return isOrganizationBot(caller.botId) && caller.organizationId
-    ? organizationBotUsageUserId(caller.organizationId)
-    : caller.userId;
+  return resolveGatewayPrincipalUserId(caller);
 }
 
 // Custom routers and signed CLI decisions bill an account, so they never fall through to

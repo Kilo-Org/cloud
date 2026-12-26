@@ -1,10 +1,25 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import React, { act, createElement } from 'react';
 import { parseHTML } from 'linkedom';
-import type { EnkryptUsageTab as EnkryptUsageTabComponent } from './EnkryptUsageTab';
+import type * as UsageContracts from '@kilocode/usage-contracts';
+import type {
+  EnkryptUsageTab as EnkryptUsageTabComponent,
+  parseEnkryptFilters as ParseEnkryptFilters,
+} from './EnkryptUsageTab';
+
+// Add a synthetic canonical direction so the tests fail if the consumer
+// falls back to a hardcoded list instead of deriving from the shared contract.
+jest.mock('@kilocode/usage-contracts', () => {
+  const actual = jest.requireActual<typeof UsageContracts>('@kilocode/usage-contracts');
+  return {
+    ...actual,
+    ENKRYPT_GUARDRAIL_DIRECTIONS: [...actual.ENKRYPT_GUARDRAIL_DIRECTIONS, 'synthetic_direction'],
+  };
+});
 
 let mockUsageData: unknown[] = [];
 let EnkryptUsageTab: typeof EnkryptUsageTabComponent;
+let parseEnkryptFilters: typeof ParseEnkryptFilters;
 const mockEnkryptUsageQueryOptions = jest.fn<(input: object) => object>(() => ({}));
 const mockEnkryptRequestSheet = jest.fn<
   (props: { call: { id: string; charged_microdollars: number } | null }) => null
@@ -73,7 +88,7 @@ const previousGlobals = new Map(
 
 beforeAll(async () => {
   Object.assign(globalThis, browserGlobals);
-  ({ EnkryptUsageTab } = await import('./EnkryptUsageTab'));
+  ({ EnkryptUsageTab, parseEnkryptFilters } = await import('./EnkryptUsageTab'));
 });
 
 afterAll(() => {
@@ -94,6 +109,27 @@ const filters = {
   outcome: null,
   guardrail: null,
 };
+
+describe('parseEnkryptFilters', () => {
+  const params = (entries: Record<string, string>) => ({
+    get: (name: string) => entries[name] ?? null,
+  });
+
+  it.each(['input', 'output', 'synthetic_direction'])(
+    'accepts canonical guardrail %s',
+    guardrail => {
+      expect(parseEnkryptFilters(params({ guardrail })).guardrail).toBe(guardrail);
+    }
+  );
+
+  it.each(['Input', 'guardrail', ''])('rejects non-canonical guardrail %s', guardrail => {
+    expect(parseEnkryptFilters(params({ guardrail })).guardrail).toBeNull();
+  });
+
+  it('returns null when guardrail is absent', () => {
+    expect(parseEnkryptFilters(params({})).guardrail).toBeNull();
+  });
+});
 
 describe('EnkryptUsageTab selected row derivation', () => {
   it('passes refreshed query rows to the open sheet and closes it when the row disappears', async () => {

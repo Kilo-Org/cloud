@@ -1,5 +1,17 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -296,10 +308,10 @@ function assertPnpmCacheSteps(job, gate, jobName) {
   );
 }
 
-/** The `grep -Eq '…'` pattern a change-detection step runs. */
+/** The `grep -E '…'` pattern a change-detection step runs. */
 function detectionPattern(step, jobName) {
-  const match = /\| grep -Eq '([^']+)'/.exec(step.run ?? '');
-  assert.ok(match, `${jobName}: the change-detection step must grep the changed paths with -Eq`);
+  const match = /\bgrep -Eq? '([^']+)'/.exec(step.run ?? '');
+  assert.ok(match, `${jobName}: the change-detection step must grep the changed paths with -E`);
   return match[1];
 }
 
@@ -495,7 +507,19 @@ function validate(workflow) {
     2,
     'preparation needs only HEAD and its parent'
   );
-  assert.equal(prepareCheckout.with?.filter, 'blob:none', 'preparation skips unrelated blobs');
+  // A blobless fetch pays off only when the checkout writes few files (a sparse
+  // cone) or walks history without the old file versions (full depth). A
+  // shallow blobless checkout of the whole tree downloads every file it writes
+  // after the fetch, which takes about twice as long as one pack.
+  for (const [jobName, job] of Object.entries(workflow.jobs)) {
+    for (const step of job.steps.filter(candidate => /\/checkout@/.test(candidate.uses ?? ''))) {
+      if (step.with?.filter !== 'blob:none') continue;
+      assert.ok(
+        step.with['sparse-checkout'] !== undefined || step.with['fetch-depth'] === 0,
+        `${jobName}: a blobless checkout must be sparse or carry the full history`
+      );
+    }
+  }
   assert.equal(prepare.needs, detectJobName);
   assert.equal(
     prepare.if,
@@ -1424,6 +1448,22 @@ for (const [name, defect] of [
     },
   ],
   [
+    'the detection checkout writes the whole tree',
+    workflow => {
+      const step = workflow.jobs[detectJobName].steps.find(item =>
+        /\/checkout@/.test(item.uses ?? '')
+      );
+      delete step.with['sparse-checkout'];
+    },
+  ],
+  [
+    'the PR checkout fetches without file contents',
+    workflow => {
+      const step = workflow.jobs[prJobName].steps.find(item => /\/checkout@/.test(item.uses ?? ''));
+      step.with.filter = 'blob:none';
+    },
+  ],
+  [
     'the PR job also mounts a shared pnpm store',
     workflow => addStep(workflow, prJobName, { uses: './.github/actions/pnpm-store' }),
   ],
@@ -1457,3 +1497,92 @@ function dropStep(workflow, jobName, predicate) {
 function addStep(workflow, jobName, step) {
   workflow.jobs[jobName].steps.push(step);
 }
+
+/**
+ * Runs the workflow's own change-detection script in a throwaway repository
+ * whose HEAD is `change` applied on top of a base commit, and returns the
+ * `catalog` output it wrote. `damage` runs after the head commit exists.
+ */
+function detectCatalog(change, damage = () => {}) {
+  const step = readWorkflow().jobs[detectJobName].steps.find(item => item.id === 'catalog_changes');
+  const repo = mkdtempSync(join(tmpdir(), 'catalog-detect-'));
+  // The developer's Git configuration (hooks, signing) and a caller's GIT_*
+  // variables must not reach the throwaway repository.
+  const env = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))),
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+  };
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', env }).trim();
+  try {
+    git('init', '-q');
+    git('config', 'user.email', 'test@example.com');
+    git('config', 'user.name', 'test');
+    mkdirSync(join(repo, 'services/kilo-mcp'), { recursive: true });
+    mkdirSync(join(repo, 'docs'), { recursive: true });
+    writeFileSync(join(repo, 'services/kilo-mcp/moved.txt'), 'the same content on both sides\n');
+    writeFileSync(join(repo, 'docs/note.md'), 'one\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'base');
+    const base = git('rev-parse', 'HEAD');
+    change({ repo, git });
+    git('add', '-A');
+    git('commit', '-q', '-m', 'head');
+    damage({ repo, git, base });
+    const output = join(repo, 'github-output');
+    writeFileSync(output, '');
+    execFileSync('bash', ['-c', step.run], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: { ...env, GITHUB_EVENT_NAME: 'push', BASE_SHA: base, GITHUB_OUTPUT: output },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return /^catalog=(.*)$/m.exec(readFileSync(output, 'utf8'))?.[1];
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+}
+
+test('change detection skips the catalog work for an unrelated change', () => {
+  assert.equal(
+    detectCatalog(({ repo }) => writeFileSync(join(repo, 'docs/note.md'), 'two\n')),
+    'false'
+  );
+});
+
+test('change detection counts a file moved out of a catalog path', () => {
+  assert.equal(
+    detectCatalog(({ repo }) =>
+      renameSync(join(repo, 'services/kilo-mcp/moved.txt'), join(repo, 'docs/moved.txt'))
+    ),
+    'true'
+  );
+});
+
+test('change detection finds a catalog path in a change too large for one pipe buffer', () => {
+  assert.equal(
+    detectCatalog(({ repo }) => {
+      const dir = join(repo, 'apps/web/src', 'd'.repeat(100));
+      mkdirSync(dir, { recursive: true });
+      for (let index = 0; index < 4000; index += 1) {
+        writeFileSync(join(dir, `file-${index}.ts`), '');
+      }
+    }),
+    'true'
+  );
+});
+
+test('change detection runs the catalog work when the changed paths cannot be listed', () => {
+  assert.equal(
+    detectCatalog(
+      ({ repo }) => writeFileSync(join(repo, 'docs/note.md'), 'two\n'),
+      // Losing the base tree makes the diff fail, as an unreachable object does
+      // in a partial clone.
+      ({ repo, git, base }) => {
+        const tree = git('rev-parse', `${base}^{tree}`);
+        rmSync(join(repo, '.git/objects', tree.slice(0, 2), tree.slice(2)));
+      }
+    ),
+    'true'
+  );
+});

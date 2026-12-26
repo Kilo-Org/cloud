@@ -136,14 +136,18 @@ const FAILURE_MESSAGE_BY_RESULT_CODE = {
   INSUFFICIENT_CREDITS: 'Not enough credits for this action. Add credits, then retry.',
 } satisfies Record<string, string>;
 
+const failureMessageByResultCode: Readonly<Record<string, string>> = FAILURE_MESSAGE_BY_RESULT_CODE;
+
 export type SecurityCommandFailureResultCode = keyof typeof FAILURE_MESSAGE_BY_RESULT_CODE;
 export const SECURITY_COMMAND_FAILURE_RESULT_CODES = Object.keys(
   FAILURE_MESSAGE_BY_RESULT_CODE
 ) as readonly SecurityCommandFailureResultCode[];
 
 export function getSecurityCommandFailureMessage(command: SecurityCommand): string {
-  const knownMessage = command.resultCode
-    ? FAILURE_MESSAGE_BY_RESULT_CODE[command.resultCode as SecurityCommandFailureResultCode]
-    : undefined;
+  const { resultCode } = command;
+  const knownMessage =
+    resultCode && Object.hasOwn(FAILURE_MESSAGE_BY_RESULT_CODE, resultCode)
+      ? failureMessageByResultCode[resultCode]
+      : undefined;
   return knownMessage ?? 'Queued action failed. Retry action.';
 }

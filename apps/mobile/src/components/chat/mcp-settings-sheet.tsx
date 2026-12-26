@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- the chat-tools sheet and its store-backed model stay together. */
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ScrollView, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner-native';
 
@@ -212,6 +213,7 @@ function McpSettingsSheetBody({
 }: Readonly<McpSettingsSheetProps & { onDismiss: () => void }>) {
   const { confirm, dialog } = useConfirmDialog();
   const { t } = useTranslation();
+  const insets = useSafeAreaInsets();
   const [form, setForm] = useState<McpServerFormTarget | null>(null);
   // Each open is a new native form. Android recycles EditTexts across two
   // mounts of the same add sheet, so the second open would otherwise keep the
@@ -354,6 +356,7 @@ function McpSettingsSheetBody({
           onAdd={openAdd}
         />
       </ScrollView>
+      <View style={{ height: insets.bottom }} className="bg-background" />
       {form === null ? null : (
         <McpServerFormSheet
           key={formGeneration.current}

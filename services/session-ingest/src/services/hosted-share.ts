@@ -1,4 +1,5 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { projectPublicSharedSnapshot } from '@kilocode/session-ingest-contracts';
 import {
   STS_SESSION_SYNC_SUMMARIES_READ,
   STS_SESSION_SYNC_TRANSCRIPT_READ,
@@ -430,9 +431,8 @@ export async function readHostedShareTranscript(
       }
       throw error;
     }
-    return {
-      kind: 'snapshot',
-      body: JSON.stringify({
+    const publicSnapshot = projectPublicSharedSnapshot(
+      {
         info: {
           id: projected.session.id,
           ...(projected.session.parentID ? { parentID: projected.session.parentID } : {}),
@@ -441,7 +441,12 @@ export async function readHostedShareTranscript(
         messages: projected.messages,
         // A public share never exposes the cumulative whole-session diff.
         sessionDiff: [],
-      }),
+      },
+      [projected.session.location, snapshot.session?.origin]
+    );
+    return {
+      kind: 'snapshot',
+      body: JSON.stringify(publicSnapshot),
     };
   } catch {
     return { kind: 'unavailable', reason: 'read_failed' };

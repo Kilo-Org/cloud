@@ -108,7 +108,6 @@ import { validatedRootManifestEntries } from './worktree-session-manifest';
 import { projectSessionGoal } from '@kilocode/cloud-agent-sdk';
 import { SESSION_ID_RE } from '@cloud-agent-shared/protocol';
 import { encodePercentEncodedSegments } from '@kilocode/app-shared/percent-encoded-segments';
-import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
 import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
@@ -119,6 +118,20 @@ import {
   personalUtsBearerSsoContext,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { resolveAccessibleOrganizationIds, tenantCondition } from './accessible-organizations';
+import {
+  MAX_SEARCH_OFFSET,
+  PAGE_SIZE,
+  RECENT_DAYS_LIMIT,
+  SESSION_SEARCH_MAX_LIMIT,
+  createdOnPlatformCondition,
+  createdOnPlatformFilter,
+  createdOnPlatformMatches,
+  createGitUrlMatcher,
+  gitUrlCondition,
+  gitUrlFilter,
+  sessionSearchOffsetSchema,
+  sessionSearchStringSchema,
+} from './session-filters';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   fetchPullRequestByNumber,
@@ -201,12 +214,16 @@ import {
 } from '@/lib/cloud-agent/session-sync-summaries';
 import {
   readLatestSessionRuns,
+  readWorkspacePullRequests,
   readWorkspaceRegistryRows,
+  workspacePullRequestKey,
+  type WorkspacePullRequest,
 } from '@/lib/cloud-agent/worktree-session-manifest';
 import {
   readHostedSessionCandidates,
   readHostedSessionRow,
   type HostedSessionCandidate,
+  type HostedSessionRow,
 } from '@/lib/cloud-agent/hosted-session-rows';
 import { mergeOrderedSessionPages } from '@/lib/cloud-agent/session-list-merge';
 import {
@@ -326,17 +343,8 @@ function projectGroupedSessionTranscript<T extends object>(
   return projected;
 }
 
-const PAGE_SIZE = 10;
-const RECENT_DAYS_LIMIT = 200;
 /** One Session Sync read budget shared by every tenant of a list or search. */
 const HOSTED_CANDIDATES_READ_BUDGET_MS = 5_000;
-/**
- * The largest row offset a search page may name. With Session Sync answering, the legacy arm
- * reads from the start so the merged page can be sliced, and its `LIMIT` is the requested offset
- * plus one page; an unbounded offset would let one request materialize the caller's whole session
- * set. Twenty maximum-size pages cover any list a client can reach through paging.
- */
-const MAX_SESSION_SEARCH_OFFSET = 20 * RECENT_DAYS_LIMIT;
 /** Upper bound of PostgreSQL `integer`; a larger needle cannot be a `pr_number`. */
 const PG_MAX_INTEGER = 2_147_483_647;
 
@@ -446,8 +454,6 @@ export function getPrLinkVerificationKey(
     )
     .digest('hex');
 }
-
-const createdOnPlatformField = z.string().min(1).max(100);
 
 type LatestRunOutcome = {
   latest_run_status: CloudAgentSessionRunStatus | null;
@@ -847,8 +853,114 @@ export async function loadAuthorizedCliSession(
   return row;
 }
 
+type RuntimeStateSessionRow = AssociatedPrRow & {
+  session: CliSessionV2;
+  latest_run_status: CloudAgentSessionRunStatus | null;
+  latest_run_failure_kind: LatestRunFailureKind | null;
+  latest_run_terminal_at: string | null;
+};
+
+type HostedSessionPrColumns = Pick<
+  RuntimeStateSessionRow,
+  | 'pr_url'
+  | 'pr_number'
+  | 'pr_state'
+  | 'pr_title'
+  | 'pr_head_sha'
+  | 'pr_observations'
+  | 'pr_last_synced_at'
+  | 'pr_review_decision'
+  | 'review_decision_pending'
+  | 'pr_base_ref'
+  | 'stack_number'
+  | 'stack_position'
+  | 'stack_size'
+  | 'pr_from_workspace'
+>;
+
+function emptyHostedPrColumns(updatedAt: string): HostedSessionPrColumns {
+  return {
+    pr_url: null,
+    pr_number: null,
+    pr_state: null,
+    pr_title: null,
+    pr_head_sha: null,
+    pr_observations: null,
+    pr_last_synced_at: updatedAt,
+    pr_review_decision: null,
+    review_decision_pending: false,
+    pr_base_ref: null,
+    stack_number: null,
+    stack_position: null,
+    stack_size: null,
+    pr_from_workspace: false,
+  };
+}
+
+function hostedWorkspacePrColumns(pr: WorkspacePullRequest): HostedSessionPrColumns {
+  return {
+    pr_url: pr.prUrl,
+    pr_number: pr.prNumber,
+    pr_state: pr.prState,
+    pr_title: pr.prTitle,
+    pr_head_sha: pr.prHeadSha,
+    pr_observations: pr.prObservations,
+    pr_last_synced_at: pr.prLastSyncedAt,
+    pr_review_decision: pr.prReviewDecision,
+    review_decision_pending: pr.reviewDecisionPending,
+    pr_base_ref: pr.prBaseRef,
+    stack_number: pr.stackNumber,
+    stack_position: pr.stackPosition,
+    stack_size: pr.stackSize,
+    pr_from_workspace: true,
+  };
+}
+
+/**
+ * Present a Session Sync hosted row in the JOINed row shape the runtime-state builder reads. The
+ * Session Sync row owns the identity fields, while the dual-written legacy row keeps its recorded
+ * profile and PR link evidence, and the workspace PR cache fills the workspace PR when the joined
+ * row did not carry one.
+ */
+function asRuntimeStateRow(
+  row: HostedSessionRow,
+  legacy: AuthorizedCliSessionRow | undefined,
+  workspacePr: WorkspacePullRequest | null
+): RuntimeStateSessionRow {
+  const session: CliSessionV2 = {
+    ...row,
+    profile_id: row.profile_id ?? legacy?.session.profile_id ?? null,
+    git_url: row.git_url ?? legacy?.session.git_url ?? null,
+    git_branch: row.git_branch ?? legacy?.session.git_branch ?? null,
+    cloud_agent_worktree_id:
+      row.cloud_agent_worktree_id ?? legacy?.session.cloud_agent_worktree_id ?? null,
+    platform: row.platform ?? legacy?.session.platform ?? null,
+    pr_url: row.pr_url ?? legacy?.session.pr_url ?? null,
+    pr_number: row.pr_number ?? legacy?.session.pr_number ?? null,
+    pr_head_ref: row.pr_head_ref ?? legacy?.session.pr_head_ref ?? null,
+    pr_head_sha: row.pr_head_sha ?? legacy?.session.pr_head_sha ?? null,
+    pr_link_verified_at: row.pr_link_verified_at ?? legacy?.session.pr_link_verified_at ?? null,
+  };
+  const latestRun = {
+    latest_run_status: row.latest_run_status,
+    latest_run_failure_kind: row.latest_run_failure_kind,
+    latest_run_terminal_at: row.latest_run_terminal_at,
+  };
+  if (workspacePr !== null) {
+    return { session, ...latestRun, ...hostedWorkspacePrColumns(workspacePr) };
+  }
+  if (legacy !== undefined) {
+    return { ...legacy, session, ...latestRun };
+  }
+  return {
+    session,
+    ...latestRun,
+    ...emptyHostedPrColumns(row.updated_at),
+  };
+}
+
 export function buildCliSessionWithRuntimeState(
-  row: AuthorizedCliSessionRow,
+  row: RuntimeStateSessionRow,
   runtimeState: RuntimeSessionState
 ) {
   const { session } = row;
@@ -1132,13 +1244,6 @@ function sessionOrderColumn(orderBy: 'created_at' | 'updated_at' | 'activity'): 
   return sql<string>`${cli_sessions_v2.updated_at}`;
 }
 
-const createdOnPlatformFilter = z.union([
-  createdOnPlatformField,
-  z.array(createdOnPlatformField).min(1).max(100),
-]);
-const gitUrlFilterField = z.string().max(2048);
-const gitUrlFilter = z.union([gitUrlFilterField, z.array(gitUrlFilterField).min(1).max(100)]);
-
 const WorkspaceListInputSchema = z.object({
   organizationId: z.uuid().nullable(),
   createdOnPlatform: createdOnPlatformFilter.optional(),
@@ -1195,15 +1300,15 @@ const ListSessionsInputSchema = z.object({
 });
 
 const SearchInputSchema = z.object({
-  search_string: z.string().min(1).max(WORKSPACE_LIST_SEARCH_MAX_LENGTH),
-  limit: z.number().min(1).max(50).optional().default(PAGE_SIZE),
-  offset: z.number().min(0).max(MAX_SESSION_SEARCH_OFFSET).optional().default(0),
+  search_string: sessionSearchStringSchema,
+  limit: z.number().min(1).max(SESSION_SEARCH_MAX_LIMIT).optional().default(PAGE_SIZE),
+  offset: sessionSearchOffsetSchema,
   /**
    * Row offset for `useInfiniteQuery`. The tRPC TanStack integration injects
    * the page param under `cursor` and no other key, so offset paging has to
    * name it that. Takes precedence over `offset` when both arrive.
    */
-  cursor: z.number().int().min(0).max(MAX_SESSION_SEARCH_OFFSET).optional(),
+  cursor: z.number().int().min(0).max(MAX_SEARCH_OFFSET).optional(),
   orderBy: z.enum(['created_at', 'updated_at', 'activity']).optional().default('updated_at'),
   createdOnPlatform: createdOnPlatformFilter.optional(),
   organizationId: z.uuid().nullable().optional(),
@@ -1249,63 +1354,30 @@ const ShareSessionInputSchema = UnshareSessionInputSchema.extend(sessionShareOpt
  */
 const GetSharedSessionInputSchema = z.object({
   share_token: z.string().min(1).max(4096),
+  /**
+   * Cursor returned by a previous older-page read. The tRPC TanStack
+   * integration supplies the page param under `cursor`, so pagination needs no
+   * other key. Omitted keeps the full transcript answer.
+   */
+  cursor: z.string().min(1).max(4096).optional(),
+  /** Page size; clamped by the client to 1..200, default 50 when paginating. */
+  limit: z.number().int().optional(),
 });
 
 function addCreatedOnPlatformConditions(
   whereConditions: SQL[],
   createdOnPlatform: string | string[] | undefined
 ): void {
-  if (!createdOnPlatform) {
-    return;
-  }
-
-  const platforms = Array.isArray(createdOnPlatform) ? createdOnPlatform : [createdOnPlatform];
-  const hasOther = platforms.includes('other');
-  const concretePlatforms = platforms.filter(platform => platform !== 'other');
-
-  if (hasOther && concretePlatforms.length > 0) {
-    whereConditions.push(
-      sql`(${inArray(cli_sessions_v2.created_on_platform, concretePlatforms)} OR ${notInArray(
-        cli_sessions_v2.created_on_platform,
-        [...KNOWN_PLATFORMS]
-      )})`
-    );
-    return;
-  }
-
-  if (hasOther) {
-    whereConditions.push(notInArray(cli_sessions_v2.created_on_platform, [...KNOWN_PLATFORMS]));
-    return;
-  }
-
-  if (concretePlatforms.length === 1) {
-    const [platform] = concretePlatforms;
-    if (platform === undefined) {
-      return;
-    }
-    whereConditions.push(eq(cli_sessions_v2.created_on_platform, platform));
-    return;
-  }
-
-  whereConditions.push(inArray(cli_sessions_v2.created_on_platform, concretePlatforms));
+  const condition = createdOnPlatformCondition(
+    cli_sessions_v2.created_on_platform,
+    createdOnPlatform
+  );
+  if (condition) whereConditions.push(condition);
 }
 
 function addGitUrlConditions(whereConditions: SQL[], gitUrl: string | string[] | undefined): void {
-  if (!gitUrl) {
-    return;
-  }
-
-  const urls = (Array.isArray(gitUrl) ? gitUrl : [gitUrl]).map(normalizeGitUrl);
-  if (urls.length === 1) {
-    const [url] = urls;
-    if (url === undefined) {
-      return;
-    }
-    whereConditions.push(eq(cli_sessions_v2.git_url, url));
-    return;
-  }
-
-  whereConditions.push(inArray(cli_sessions_v2.git_url, urls));
+  const condition = gitUrlCondition(cli_sessions_v2.git_url, gitUrl);
+  if (condition) whereConditions.push(condition);
 }
 
 /**
@@ -1507,18 +1579,6 @@ function hostedSessionRow(candidate: HostedSessionCandidate) {
     session_pr_verified_at: null,
     total_cost_microdollars: null as number | null,
   };
-}
-
-function createdOnPlatformMatches(
-  platform: string | null,
-  filter: string | string[] | undefined
-): boolean {
-  if (filter === undefined) return true;
-  const platforms = Array.isArray(filter) ? filter : [filter];
-  if (platform === null) return false;
-  const concrete = platforms.filter(value => value !== 'other');
-  if (concrete.includes(platform)) return true;
-  return platforms.includes('other') && !(KNOWN_PLATFORMS as readonly string[]).includes(platform);
 }
 
 function hostedOrderValue(
@@ -2738,6 +2798,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       } = input;
 
       const orderColumn = sessionOrderColumn(orderBy);
+      const matchesGitUrl = createGitUrlMatcher(gitUrl);
 
       const tenants = await resolveSessionTenants(ctx, organizationId);
       const whereConditions: SQL[] = [
@@ -2826,10 +2887,7 @@ export const cliSessionsV2Router = createTRPCRouter({
                 if (!createdOnPlatformMatches(summary.createdOnPlatform, createdOnPlatform)) {
                   return false;
                 }
-                if (gitUrl !== undefined) {
-                  const urls = (Array.isArray(gitUrl) ? gitUrl : [gitUrl]).map(normalizeGitUrl);
-                  if (candidate.gitUrl === null || !urls.includes(candidate.gitUrl)) return false;
-                }
+                if (!matchesGitUrl(candidate.gitUrl)) return false;
                 const orderValue = hostedOrderValue(candidate, orderBy);
                 if (cursor !== undefined && orderValue >= cursor) return false;
                 if (
@@ -2896,7 +2954,8 @@ export const cliSessionsV2Router = createTRPCRouter({
         gitUrl,
       } = input;
 
-      const pageOffset = Math.min(cursor ?? offset, MAX_SESSION_SEARCH_OFFSET);
+      const pageOffset = Math.min(cursor ?? offset, MAX_SEARCH_OFFSET);
+      const matchesGitUrl = createGitUrlMatcher(gitUrl);
 
       const orderColumn = sessionOrderColumn(orderBy);
 
@@ -3014,10 +3073,7 @@ export const cliSessionsV2Router = createTRPCRouter({
                 if (!createdOnPlatformMatches(summary.createdOnPlatform, createdOnPlatform)) {
                   return false;
                 }
-                if (gitUrl !== undefined) {
-                  const urls = (Array.isArray(gitUrl) ? gitUrl : [gitUrl]).map(normalizeGitUrl);
-                  if (candidate.gitUrl === null || !urls.includes(candidate.gitUrl)) return false;
-                }
+                if (!matchesGitUrl(candidate.gitUrl)) return false;
                 return true;
               })
               .map(hostedSessionRow)
@@ -3388,12 +3444,65 @@ export const cliSessionsV2Router = createTRPCRouter({
       //    identity through the shared predicate. A session with no verified
       //    stored link joins nothing and shows no PR.
       const row = await loadCliSessionWithMetadata(session_id, ctx.user.id);
+      const ownedSession = row?.session;
+
+      // A hosted session is read from Session Sync first, whether or not the dual-written legacy
+      // row still exists — matching `get` so the mobile route keeps supported hosted opens. A
+      // local CLI session and a Session Sync outage keep the legacy row.
+      if (
+        hostedSummariesConfigured() &&
+        (ownedSession === undefined || ownedSession.cloud_agent_session_id !== null)
+      ) {
+        const hosted = await readHostedSessionRow(db, ctx.user.id, { sessionId: session_id });
+        if (hosted !== null) {
+          await assertCliSessionTenant(ctx, hosted.organizationId);
+          throwIfCallerAborted(signal);
+          // The joined legacy row already carries the workspace PR or the verified session link
+          // PR when it exists. Hydrate the workspace PR for a hosted-only row (or one whose legacy
+          // query had no PR) so a Session Sync row does not drop a cached workspace PR.
+          let workspacePr: WorkspacePullRequest | null = null;
+          const gitUrl = hosted.row.git_url ?? row?.session.git_url ?? null;
+          const gitBranch = hosted.row.git_branch ?? row?.session.git_branch ?? null;
+          if (
+            (row === undefined || (row.pr_url === null && row.pr_number === null)) &&
+            gitUrl !== null &&
+            gitBranch !== null
+          ) {
+            const prs = await readWorkspacePullRequests(
+              db,
+              { userId: ctx.user.id, organizationId: hosted.organizationId },
+              [{ gitUrl, gitBranch }]
+            );
+            workspacePr = prs.get(workspacePullRequestKey(gitUrl, gitBranch)) ?? null;
+          }
+          throwIfCallerAborted(signal);
+          const runtimeState = await readCliSessionRuntimeState(ctx, hosted.row, signal);
+          return buildCliSessionWithRuntimeState(
+            asRuntimeStateRow(hosted.row, row, workspacePr),
+            runtimeState
+          );
+        }
+        if (ownedSession !== undefined && ownedSession.cloud_agent_session_id !== null) {
+          logHostedSummaryFallback('session_get', {
+            userId: ctx.user.id,
+            organizationId: ownedSession.organization_id,
+          });
+        }
+      }
 
       if (!row) {
-        throw new TRPCError({
-          code: 'NOT_FOUND',
-          message: 'Session not found',
-        });
+        // Distinguish another account's session from a missing one, like `get`: the mobile route
+        // renders an access denial immediately instead of spending its NOT_FOUND retry budget.
+        const [existing] = await db
+          .select({ session_id: cli_sessions_v2.session_id })
+          .from(cli_sessions_v2)
+          .where(eq(cli_sessions_v2.session_id, session_id))
+          .limit(1);
+        throw new TRPCError(
+          existing === undefined
+            ? { code: 'NOT_FOUND', message: 'Session not found' }
+            : { code: 'UNAUTHORIZED', message: 'You do not have access to this session' }
+        );
       }
 
       const { session } = row;
@@ -4098,7 +4207,26 @@ export const cliSessionsV2Router = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(GetSharedSessionInputSchema)
     .query(async ({ input }) => {
-      const shared = await fetchSharedSession(input.share_token);
+      let shared: Awaited<ReturnType<typeof fetchSharedSession>>;
+      try {
+        shared = await fetchSharedSession(
+          input.share_token,
+          input.cursor === undefined && input.limit === undefined
+            ? undefined
+            : { cursor: input.cursor, limit: input.limit }
+        );
+      } catch (error) {
+        // A stalled worker or a worker 503 is retryable upstream unavailability,
+        // matching the other session-ingest procedures instead of reporting an
+        // internal server error for an expected outage.
+        if (
+          error instanceof ServiceFetchTimeoutError ||
+          error instanceof SessionIngestUnavailableError
+        ) {
+          throw sessionIngestTrpcError('Failed to fetch shared session', error);
+        }
+        throw error;
+      }
       if (!shared) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Shared session not found' });
       }

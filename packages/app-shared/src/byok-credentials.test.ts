@@ -29,6 +29,13 @@ describe('structured credentials', () => {
     }
   );
 
+  it.each(['constructor', 'toString', 'hasOwnProperty', '__proto__'])(
+    'uses a single API key for inherited prototype key %j',
+    providerId => {
+      expect(getStructuredCredentialKind(providerId)).toBeNull();
+    }
+  );
+
   it('accepts a single API key for any non-structured provider', () => {
     expect(validateStructuredCredential('anthropic', 'sk-test')).toBeNull();
     expect(validateStructuredCredential('anthropic', { apiKey: '' })).toBeNull();

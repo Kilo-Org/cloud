@@ -5,6 +5,10 @@ import {
   ORGANIZATION_LOCAL_SESSION_SYNC_SETTING_KEY,
 } from '@kilocode/app-shared/organizations';
 import {
+  PASSKEY_MANAGEMENT_OPERATION_SQL,
+  type PasskeyManagementOperation,
+} from '@kilocode/app-shared/auth';
+import {
   USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
   USER_DATA_EXPORT_STATUS_SQL,
   type UserDataExportStatus,
@@ -215,8 +219,14 @@ import type {
   DirectByokModel,
   ByokApiKeySettings,
   ContainerUsageCloseReason,
+  ContainerUsageSubjectType,
+  ContainerUsageIntervalStatus,
 } from './schema-types';
-export type { ContainerUsageCloseReason } from './schema-types';
+export type {
+  ContainerUsageCloseReason,
+  ContainerUsageSubjectType,
+  ContainerUsageIntervalStatus,
+} from './schema-types';
 import { KILOCLAW_PRICE_VERSIONS, type KiloClawPriceVersion } from './kiloclaw-pricing-catalog';
 import type {
   OrganizationModeConfig,
@@ -760,6 +770,10 @@ export const kilocode_users = pgTable(
       .concurrently(),
     index('IDX_kilocode_users_blocked_at').on(table.blocked_at),
     index('IDX_kilocode_users_blocked_by_kilo_user_id').on(table.blocked_by_kilo_user_id),
+    index('IDX_kilocode_users_blocked_reason')
+      .on(table.blocked_reason)
+      .where(sql`${table.blocked_reason} IS NOT NULL`)
+      .concurrently(),
     index('IDX_kilocode_users_external_id')
       .on(table.external_id)
       .where(sql`${table.external_id} IS NOT NULL`)
@@ -9739,7 +9753,7 @@ export const passkey_management_authorizations = pgTable(
     // or the UTS grant (`sid`) behind a verified UTS bearer.
     device_session_id: uuid().references(() => device_sessions.id, { onDelete: 'cascade' }),
     uts_sid: text(),
-    operation: text().notNull().$type<'enroll' | 'rename' | 'remove'>(),
+    operation: text().notNull().$type<PasskeyManagementOperation>(),
     state: text().notNull().default('issued').$type<'pending' | 'approved' | 'issued'>(),
     // The WorkOS organization the approving browser session must be signed in
     // to, captured when an SSO request starts. Null for email and passkey
@@ -9764,7 +9778,7 @@ export const passkey_management_authorizations = pgTable(
     index('IDX_passkey_management_authorizations_expires_at').on(table.expires_at),
     check(
       'check_passkey_management_authorizations_operation',
-      sql`${table.operation} IN ('enroll', 'rename', 'remove')`
+      sql`${table.operation} IN (${sql.raw(PASSKEY_MANAGEMENT_OPERATION_SQL)})`
     ),
     check(
       'check_passkey_management_authorizations_state',
@@ -14048,9 +14062,7 @@ export const cloud_billing_sku = pgTable(
 export type CloudBillingSku = typeof cloud_billing_sku.$inferSelect;
 export type NewCloudBillingSku = typeof cloud_billing_sku.$inferInsert;
 
-export type ContainerUsageSubjectType = 'user' | 'org';
 export type ContainerUsageActorType = 'user' | 'bot';
-export type ContainerUsageIntervalStatus = 'open' | 'closed';
 export type ContainerUsageBillingMode = 'shadow' | 'paid';
 
 // One authoritative row per continuous awake period. All boundary timestamps
@@ -14446,6 +14458,13 @@ export const analytics_event_outbox = pgTable(
       .on(table.created_at)
       .where(sql`${table.status} = 'failed'`)
       .concurrently(),
+    // Due claims order oldest-first without reading terminal or in-flight
+    // rows, and user soft deletion looks up rows by distinct_id.
+    index('IDX_analytics_event_outbox_pending_claim')
+      .on(table.created_at, table.id)
+      .where(sql`${table.status} = 'pending'`)
+      .concurrently(),
+    index('IDX_analytics_event_outbox_distinct_id').on(table.distinct_id).concurrently(),
   ]
 );
 
@@ -14704,6 +14723,16 @@ export const bouncer_credit_event_outbox = pgTable(
       .on(table.created_at)
       .where(sql`${table.status} = 'failed'`)
       .concurrently(),
+    // Due claims order oldest-first, and stale in-flight claims are reclaimed
+    // oldest-first, without reading terminal or other-state rows.
+    index('IDX_bouncer_credit_event_outbox_pending_claim')
+      .on(table.created_at, table.id)
+      .where(sql`${table.status} = 'pending'`)
+      .concurrently(),
+    index('IDX_bouncer_credit_event_outbox_sending_reclaim')
+      .on(table.claimed_at, table.id)
+      .where(sql`${table.status} = 'sending'`)
+      .concurrently(),
   ]
 );
 
@@ -14770,6 +14799,12 @@ export const bouncer_usage_event_outbox = pgTable(
         table.id
       )
       .where(sql`${table.status} = 'pending'`)
+      .concurrently(),
+    // Stale in-flight claims are reclaimed oldest-first without reading
+    // terminal or other-state rows.
+    index('IDX_bouncer_usage_event_outbox_sending_reclaim')
+      .on(table.claimed_at, table.id)
+      .where(sql`${table.status} = 'sending'`)
       .concurrently(),
   ]
 );

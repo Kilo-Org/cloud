@@ -1031,6 +1031,21 @@ describe('ChildSessionDrawer header', () => {
     expect(scroller.scrollTop).toBe(500);
   });
 
+  it('does not scroll a hidden child transcript to the bottom', () => {
+    drawerStore.set(drawerSource, [childMessageWithTools(1)]);
+    renderDrawer({ sessionId: childSessionId, description: 'Hidden child history' });
+    const scroller = container.querySelector<HTMLElement>('.overflow-y-auto');
+    if (!scroller) throw new Error('Child drawer scroller missing');
+    Object.defineProperties(scroller, {
+      clientHeight: { configurable: true, value: 100 },
+      scrollHeight: { configurable: true, value: 1000 },
+      scrollTop: { configurable: true, value: 0, writable: true },
+      hidden: { configurable: true, value: true },
+    });
+    act(() => drawerStore.set(drawerSource, [childMessageWithTools(2)]));
+    expect(scroller.scrollTop).toBe(0);
+  });
+
   it('keeps earlier child history available through an explicit load button', () => {
     drawerStore.set(hasOlderMessages, true);
     manager.loadOlderChildMessages.mockClear();

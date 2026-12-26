@@ -27,6 +27,13 @@ import {
   withLocalSignOutNotice,
   type BrowserSignOutAttemptOptions,
 } from './browser-sign-out';
+import {
+  utsEndEndedResponseSchema,
+  utsEndNothingPendingResponseSchema,
+  utsEndPreparedResponseSchema,
+  utsEndReceiptSchema,
+  utsEndRequestSchema,
+} from './uts-end-contract';
 
 const REVOKE = '/api/auth/revoke-web-session';
 const END = '/api/auth/uts/end';
@@ -869,5 +876,24 @@ describe('useBrowserSignOut admits one UTS sign-out at a time', () => {
     expect(mockSignOut.mock.calls).toEqual([[{ callbackUrl: '/a' }], [{ callbackUrl: '/b' }]]);
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     expect(mockToastError).not.toHaveBeenCalled();
+  });
+});
+
+describe('UTS end wire contract', () => {
+  test('accepts only 43-character base64url receipts for requests and responses', () => {
+    const receipt = 'r'.repeat(43);
+    expect(utsEndReceiptSchema.safeParse(receipt).success).toBe(true);
+    expect(utsEndReceiptSchema.safeParse('r'.repeat(44)).success).toBe(false);
+    expect(utsEndRequestSchema.safeParse({ action: 'commit', receipt }).success).toBe(true);
+    expect(utsEndPreparedResponseSchema.safeParse({ status: 'prepared', receipt }).success).toBe(
+      true
+    );
+    expect(
+      utsEndPreparedResponseSchema.safeParse({ status: 'prepared', receipt: `${receipt}r` }).success
+    ).toBe(false);
+    expect(utsEndEndedResponseSchema.safeParse({ status: 'ended' }).success).toBe(true);
+    expect(
+      utsEndNothingPendingResponseSchema.safeParse({ status: 'nothing_pending' }).success
+    ).toBe(true);
   });
 });

@@ -1,7 +1,6 @@
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 
-import { hostTarget } from '../host-target';
 import { type SshHost } from '../hosts';
 import { newId } from '../id';
 import { sshPackage } from '../native';
@@ -16,7 +15,6 @@ import {
   live,
   type LiveSession,
   openingNativeSessionIds,
-  setPhase,
   stillOpen,
 } from './live';
 import {
@@ -38,7 +36,7 @@ import {
   handlePrompts,
   respondToHostKey,
 } from './server-requests';
-import { dropSession, patchSession, sessionById, writeSession } from './session-store';
+import { dropSession, patchSession, sessionById, setPhase, writeSession } from './session-store';
 import { type SshHostKeyDecision } from './types';
 
 /** Opens a session for `host` and starts connecting. Returns the screen's id. */
@@ -72,13 +70,9 @@ export function openSession(host: SshHost): string {
   live.set(id, entry);
   writeSession({
     id,
-    hostId: host.id,
-    label: host.label,
-    target: hostTarget(host),
     startedAt: Date.now(),
     phase: { kind: 'connecting', attempt: 0 },
     shellId: null,
-    nativeSessionId: null,
     pendingCommand: null,
   });
   void begin(entry);

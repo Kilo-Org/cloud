@@ -98,6 +98,34 @@ type EndpointValidationResult =
   | { type: 'http-error'; status: number }
   | { type: 'unavailable' };
 
+type ModelValidationFailureCategory =
+  | 'fetch-timeout'
+  | 'fetch-error'
+  | 'invalid-json'
+  | 'invalid-schema'
+  | 'http-error'
+  | 'cooldown';
+
+type FetchWithTimeoutResult =
+  | { response: Response }
+  | { failureCategory: Extract<ModelValidationFailureCategory, 'fetch-timeout' | 'fetch-error'> };
+
+function logValidationAttemptFailure(
+  source: 'official' | 'override',
+  attempt: number,
+  failureCategory: ModelValidationFailureCategory,
+  httpStatus?: number
+): void {
+  logger
+    .withFields({
+      catalogSource: source,
+      attempt,
+      failureCategory,
+      ...(httpStatus === undefined ? {} : { httpStatus }),
+    })
+    .warn('Model validation attempt failed');
+}
+
 type CachedModelValidationResult = {
   result: Extract<ModelValidationResult, { type: 'valid' }>;
   expiresAt: number;
@@ -226,14 +254,21 @@ function requestHeaders(context: EffectiveCatalogContext): Headers {
   return headers;
 }
 
-async function fetchWithTimeout(url: string, init: RequestInit): Promise<Response | undefined> {
+async function fetchWithTimeout(url: string, init: RequestInit): Promise<FetchWithTimeoutResult> {
   try {
-    return await fetch(url, {
-      ...init,
-      signal: AbortSignal.timeout(MODEL_VALIDATION_TIMEOUT_MS),
-    });
-  } catch {
-    return undefined;
+    return {
+      response: await fetch(url, {
+        ...init,
+        signal: AbortSignal.timeout(MODEL_VALIDATION_TIMEOUT_MS),
+      }),
+    };
+  } catch (error) {
+    const isTimeout =
+      typeof error === 'object' &&
+      error !== null &&
+      'name' in error &&
+      (error as { name?: unknown }).name === 'TimeoutError';
+    return { failureCategory: isTimeout ? 'fetch-timeout' : 'fetch-error' };
   }
 }
 
@@ -305,7 +340,11 @@ async function waitBeforeValidationRetry(delayMs: number): Promise<void> {
   await new Promise(resolve => setTimeout(resolve, delayMs));
 }
 
-async function validateEndpoint(url: string, init: RequestInit): Promise<EndpointValidationResult> {
+async function validateEndpoint(
+  url: string,
+  init: RequestInit,
+  source: 'official' | 'override'
+): Promise<EndpointValidationResult> {
   let ownCooldownUntil = 0;
   let remainingWaitBudgetMs = MODEL_VALIDATION_RETRY_WAIT_BUDGET_MS;
 
@@ -323,16 +362,19 @@ async function validateEndpoint(url: string, init: RequestInit): Promise<Endpoin
     const now = Date.now();
     const cooldownUntil = activeRateLimitCooldownUntil(url, now);
     if (cooldownUntil > ownCooldownUntil) {
+      logValidationAttemptFailure(source, attempt + 1, 'cooldown');
       return { type: 'unavailable' };
     }
 
-    const response = await fetchWithTimeout(url, init);
-    if (!response) {
+    const fetched = await fetchWithTimeout(url, init);
+    if ('failureCategory' in fetched) {
+      logValidationAttemptFailure(source, attempt + 1, fetched.failureCategory);
       if (attempt < MODEL_VALIDATION_MAX_ATTEMPTS - 1) {
         await waitForRetry(boundedJitteredBackoffMs(attempt));
       }
       continue;
     }
+    const response = fetched.response;
 
     const responseNow = Date.now();
     const retryAfterHeader =
@@ -341,6 +383,7 @@ async function validateEndpoint(url: string, init: RequestInit): Promise<Endpoin
         : null;
 
     if (!response.ok) {
+      logValidationAttemptFailure(source, attempt + 1, 'http-error', response.status);
       try {
         await response.body?.cancel();
       } catch {
@@ -398,6 +441,7 @@ async function validateEndpoint(url: string, init: RequestInit): Promise<Endpoin
     try {
       body = await response.json();
     } catch {
+      logValidationAttemptFailure(source, attempt + 1, 'invalid-json');
       if (attempt < MODEL_VALIDATION_MAX_ATTEMPTS - 1) {
         await waitForRetry(boundedJitteredBackoffMs(attempt));
       }
@@ -408,6 +452,7 @@ async function validateEndpoint(url: string, init: RequestInit): Promise<Endpoin
     if (parsed.success) {
       return { type: 'validated', valid: parsed.data.valid };
     }
+    logValidationAttemptFailure(source, attempt + 1, 'invalid-schema');
     if (attempt < MODEL_VALIDATION_MAX_ATTEMPTS - 1) {
       await waitForRetry(boundedJitteredBackoffMs(attempt));
     }
@@ -453,12 +498,16 @@ async function validateFromSource(
   modelId: string,
   context: EffectiveCatalogContext
 ): Promise<ModelValidationResult> {
-  const result = await validateEndpoint(validationUrl, {
-    method: 'POST',
-    headers: requestHeaders(context),
-    ...(context.runtimeCredential ? { redirect: 'manual' as const } : {}),
-    body: JSON.stringify({ modelId }),
-  });
+  const result = await validateEndpoint(
+    validationUrl,
+    {
+      method: 'POST',
+      headers: requestHeaders(context),
+      ...(context.runtimeCredential ? { redirect: 'manual' as const } : {}),
+      body: JSON.stringify({ modelId }),
+    },
+    source
+  );
   if (result.type === 'unavailable') {
     return { type: 'validation-unavailable', source };
   }

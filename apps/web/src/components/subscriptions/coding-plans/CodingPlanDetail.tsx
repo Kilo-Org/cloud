@@ -24,9 +24,9 @@ import { DetailPageHeader } from '@/components/subscriptions/DetailPageHeader';
 import { DetailRow } from '@/components/subscriptions/DetailRow';
 import {
   formatCodingPlanBillingAmount,
+  formatCodingPlanBillingDate,
   formatCodingPlanPrice,
   formatDateLabel,
-  formatLocalDateTimeLabel,
   getCodingPlanBillingDate,
   getCodingPlanDisplayStatus,
 } from '@/components/subscriptions/helpers';
@@ -109,9 +109,10 @@ export function CodingPlanDetail({ subscriptionId }: { subscriptionId: string })
   const isCanceled = subscription.status === 'canceled';
   const displayStatus = getCodingPlanDisplayStatus(subscription);
   const billingDate = getCodingPlanBillingDate(subscription);
-  const formattedBillingDate = isPastDue
-    ? formatLocalDateTimeLabel(billingDate.date)
-    : formatDateLabel(billingDate.date);
+  const formattedBillingDate = formatCodingPlanBillingDate({
+    status: subscription.status,
+    date: billingDate.date,
+  });
   const periodEnd = formatDateLabel(subscription.currentPeriodEnd);
   const hasInstalledPlanKey = subscription.hasInstalledByokKey;
   const subscriptionTitle = `${subscription.providerName} ${subscription.planName}`;

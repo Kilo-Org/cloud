@@ -1,9 +1,15 @@
+/* eslint-disable max-lines -- one suite owns every admission case for the shared to-do start store */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as OrganizationsModule from '@kilocode/app-shared/organizations';
-import type * as SurfaceFeedbackModule from '@/lib/surface-feedback';
 import { i18n } from '@/i18n';
 import { AGENT_SESSION_NAV_GUARD_MS } from '@/components/agents/agent-session-nav-guard';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
+import {
+  beginTodoStart,
+  clearTodoStarts,
+  getTodoStartsSnapshot,
+} from '@/lib/todos/todo-start-store';
 import { act } from '@/test/renderer';
 
 import { createHarness, LIST, TODO } from './use-start-todo.mounted.test-helpers';
@@ -61,25 +67,6 @@ vi.mock('@/lib/hooks/use-organization-queries', async () => {
   };
 });
 
-/** The one part of a surface store a case can read from outside the hook. */
-type RecordedSnapshot = { readonly states: ReadonlyMap<string, unknown> };
-type RecordedStore = { getSnapshot: () => RecordedSnapshot };
-
-/** Every surface store the adapters created, so a case can see what a settle left. */
-const stores = vi.hoisted(() => ({ all: [] as RecordedStore[] }));
-
-vi.mock('@/lib/surface-feedback', async importOriginal => {
-  const actual = await importOriginal<typeof SurfaceFeedbackModule>();
-  return {
-    ...actual,
-    createSurfaceFeedbackStore: () => {
-      const created: RecordedStore = actual.createSurfaceFeedbackStore();
-      stores.all.push(created);
-      return created;
-    },
-  };
-});
-
 const todo = TODO;
 const list = LIST;
 const harness = createHarness();
@@ -99,12 +86,15 @@ beforeEach(async () => {
   state.orgs = [];
   state.link.mockResolvedValue(undefined);
   state.invalidate.mockResolvedValue(undefined);
-  stores.all.length = 0;
+  setSignOutActive(false);
+  clearTodoStarts();
   harness.mount();
 });
 
 afterEach(() => {
   harness.unmount();
+  clearTodoStarts();
+  setSignOutActive(false);
   vi.restoreAllMocks();
 });
 
@@ -216,11 +206,105 @@ describe('useStartTodo start now', () => {
 
     // The toast owns the refusal copy and the row reads only a pending phase, so
     // a settled failure would sit in the store for the life of this surface.
-    expect(stores.all.map(store => store.getSnapshot().states.size)).toEqual([0]);
+    expect(getTodoStartsSnapshot().states.size).toBe(0);
 
     state.startAgent.mockRejectedValue(new Error('exploded'));
     await start();
-    expect(stores.all.map(store => store.getSnapshot().states.size)).toEqual([0]);
+    expect(getTodoStartsSnapshot().states.size).toBe(0);
+    expect(mounted().isStarting(todo.id)).toBe(false);
+  });
+
+  it('shares in-flight admission across mounted surfaces', async () => {
+    const pending = Promise.withResolvers<unknown>();
+    state.startAgent.mockReturnValueOnce(pending.promise);
+    const other = createHarness();
+    other.mount();
+    try {
+      let firstStart: Promise<void> | undefined = undefined;
+      await act(async () => {
+        firstStart = mounted().startNow(todo, list);
+        await Promise.resolve();
+      });
+
+      expect(other.mounted().isStarting(todo.id)).toBe(true);
+      await act(async () => {
+        await other.mounted().startNow(todo, list);
+      });
+      expect(state.startAgent).toHaveBeenCalledOnce();
+
+      await act(async () => {
+        pending.resolve({ ok: true, sessionId: 'session-shared', message: '' });
+        await firstStart;
+      });
+      expect(other.mounted().isStarting(todo.id)).toBe(false);
+      expect(state.navigate).toHaveBeenCalledExactlyOnceWith('session-shared', 'organization-1');
+    } finally {
+      other.unmount();
+    }
+  });
+
+  it('keeps in-flight admission across an unmount and remount', async () => {
+    const pending = Promise.withResolvers<unknown>();
+    state.startAgent.mockReturnValueOnce(pending.promise);
+    let firstStart: Promise<void> | undefined = undefined;
+    await act(async () => {
+      firstStart = mounted().startNow(todo, list);
+      await Promise.resolve();
+    });
+    expect(mounted().isStarting(todo.id)).toBe(true);
+
+    harness.unmount();
+    const remounted = createHarness();
+    remounted.mount();
+    try {
+      expect(remounted.mounted().isStarting(todo.id)).toBe(true);
+      await act(async () => {
+        await remounted.mounted().startNow(todo, list);
+      });
+      expect(state.startAgent).toHaveBeenCalledOnce();
+
+      await act(async () => {
+        pending.resolve({ ok: true, sessionId: 'session-remount', message: '' });
+        await firstStart;
+      });
+      expect(remounted.mounted().isStarting(todo.id)).toBe(false);
+      expect(state.navigate).toHaveBeenCalledExactlyOnceWith('session-remount', 'organization-1');
+    } finally {
+      remounted.unmount();
+    }
+  });
+
+  it('invalidates in-flight admission at the account boundary without releasing a newer start', async () => {
+    const pending = Promise.withResolvers<unknown>();
+    state.startAgent.mockReturnValueOnce(pending.promise);
+    let firstStart: Promise<void> | undefined = undefined;
+    await act(async () => {
+      firstStart = mounted().startNow(todo, list);
+      await Promise.resolve();
+    });
+    expect(mounted().isStarting(todo.id)).toBe(true);
+
+    const admitted: (NonNullable<ReturnType<typeof beginTodoStart>> | null)[] = [];
+    act(() => {
+      clearTodoStarts();
+      admitted.push(beginTodoStart(todo.id));
+    });
+    const newer = admitted[0];
+    expect(mounted().isStarting(todo.id)).toBe(true);
+
+    await act(async () => {
+      pending.resolve({ ok: false, message: 'refused after boundary' });
+      await firstStart;
+    });
+    expect(state.navigate).not.toHaveBeenCalled();
+    expect(state.toastError).not.toHaveBeenCalled();
+    expect(newer?.owns()).toBe(true);
+    expect(getTodoStartsSnapshot().states.get(todo.id)?.status).toBe('pending');
+
+    act(() => {
+      newer?.abandon();
+    });
+    expect(getTodoStartsSnapshot().states.size).toBe(0);
     expect(mounted().isStarting(todo.id)).toBe(false);
   });
 

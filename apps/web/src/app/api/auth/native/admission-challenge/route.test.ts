@@ -44,6 +44,25 @@ describe('POST /api/auth/native/admission-challenge', () => {
     expect(mockIssueAdmissionChallenge).not.toHaveBeenCalled();
   });
 
+  it.each(['ios', 'android'])('accepts the %s platform', async platform => {
+    const response = await POST(createRequest({}, JSON.stringify({ platform })));
+
+    expect(response.status).toBe(200);
+    expect(mockIssueAdmissionChallenge).toHaveBeenCalled();
+  });
+
+  it.each([
+    ['missing', {}],
+    ['empty', { platform: '' }],
+    ['unrecognized', { platform: 'windows' }],
+  ])('rejects %s platform without issuing a challenge', async (_label, body) => {
+    const response = await POST(createRequest({}, JSON.stringify(body)));
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'INVALID_REQUEST' });
+    expect(mockIssueAdmissionChallenge).not.toHaveBeenCalled();
+  });
+
   it('issues the challenge for the platform-observed address', async () => {
     const response = await POST(
       createRequest({

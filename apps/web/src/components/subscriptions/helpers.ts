@@ -1,10 +1,11 @@
 import { formatDollars, formatIsoDateString_UsaDateOnlyFormat } from '@/lib/utils';
 import {
+  getKiloPassTierDisplayName,
   isKiloPassSubscriptionEndedStatus,
   isTerminalOrganizationSeatPurchaseStatus,
 } from '@kilocode/app-shared/commerce';
 import { getMonthlyPriceUsd } from '@kilocode/web-shared/lib/kilo-pass/bonus';
-import { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import { KiloPassCadence, type KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { formatKiloClawPlanPrice } from '@/app/(app)/claw/components/billing/billing-types';
 import { isMonthlyCodingPlan } from '@/lib/coding-plans/pricing';
 
@@ -20,14 +21,7 @@ export function isCodingPlanTerminal(status: string): boolean {
   return status === 'canceled';
 }
 
-export function getCodingPlanDisplayStatus(params: {
-  status: string;
-  cancelAtPeriodEnd: boolean;
-}): string {
-  return params.status === 'active' && params.cancelAtPeriodEnd
-    ? 'pending_cancellation'
-    : params.status;
-}
+export { getCodingPlanDisplayStatus } from '@/lib/coding-plans/admin-contract';
 
 export function getCodingPlanBillingDate(params: {
   status: string;
@@ -136,9 +130,7 @@ export function formatKiloPassPrice(tier: KiloPassTier, cadence: KiloPassCadence
 }
 
 export function formatKiloPassTierLabel(tier: KiloPassTier): string {
-  if (tier === KiloPassTier.Tier19) return 'Starter';
-  if (tier === KiloPassTier.Tier49) return 'Pro';
-  return 'Expert';
+  return getKiloPassTierDisplayName(tier);
 }
 
 export function formatKiloPassCadenceLabel(cadence: KiloPassCadence): string {
@@ -181,6 +173,15 @@ export function formatLocalDateTimeLabel(date: string | null, fallback: string =
   return date
     ? new Date(date).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
     : fallback;
+}
+
+export function formatCodingPlanBillingDate(params: {
+  status: string;
+  date: string | null;
+}): string {
+  return params.status === 'past_due'
+    ? formatLocalDateTimeLabel(params.date)
+    : formatDateLabel(params.date);
 }
 
 export function formatPaymentSummary(params: {

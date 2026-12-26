@@ -31,7 +31,10 @@ import { useTRPC } from '@/lib/trpc/utils';
 import { formatMicrodollars, STALE_OPEN_INTERVAL_MINUTES } from '@/lib/cloud-billing-sku';
 import {
   CONTAINER_USAGE_CLOSE_REASONS,
+  CONTAINER_USAGE_INTERVAL_STATUSES,
   type ContainerUsageCloseReason,
+  type ContainerUsageIntervalStatus,
+  type ContainerUsageSubjectType,
 } from '@kilocode/db/schema-types';
 import type { ReconciliationStatus } from '@/routers/admin/cloud-billing-skus-router';
 import {
@@ -143,7 +146,7 @@ function toDateTimeLocalValue(value: Date): string {
   return new Date(value.getTime() - offset).toISOString().slice(0, 16);
 }
 
-function adminSubjectHref(type: 'user' | 'org', id: string): string {
+function adminSubjectHref(type: ContainerUsageSubjectType, id: string): string {
   return type === 'user'
     ? `/admin/users/${encodeURIComponent(id)}`
     : `/admin/organizations/${encodeURIComponent(id)}`;
@@ -302,7 +305,7 @@ export default function UsageRecordsContent() {
   const [value, setValue] = useState(() =>
     appliedSearch.kind === 'recent' ? '' : appliedSearch.value
   );
-  const [status, setStatus] = useState<'all' | 'open' | 'closed'>(
+  const [status, setStatus] = useState<'all' | ContainerUsageIntervalStatus>(
     () => appliedSearch.status ?? 'all'
   );
   const [closeReason, setCloseReason] = useState<'all' | ContainerUsageCloseReason>(
@@ -568,8 +571,11 @@ export default function UsageRecordsContent() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">Any status</SelectItem>
-                    <SelectItem value="open">Open</SelectItem>
-                    <SelectItem value="closed">Closed</SelectItem>
+                    {CONTAINER_USAGE_INTERVAL_STATUSES.map(item => (
+                      <SelectItem key={item} value={item}>
+                        {item === 'open' ? 'Open' : 'Closed'}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>

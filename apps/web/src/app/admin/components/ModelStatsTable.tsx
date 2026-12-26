@@ -46,6 +46,12 @@ type ModelUpdatePatch = {
   isStealth?: boolean;
 };
 
+type IsActiveFilter = '' | 'true' | 'false';
+
+function parseIsActiveFilter(value: string | null): IsActiveFilter {
+  return value === 'true' || value === 'false' ? value : '';
+}
+
 export function ModelStatsTable() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -59,7 +65,7 @@ export function ModelStatsTable() {
   const currentPage = parsePageNumber(searchParams.get('page'));
   const currentPageSize = parsePageSize(searchParams.get('limit'));
   const currentSearch = searchParams.get('search') || '';
-  const currentIsActive = (searchParams.get('isActive') || '') as '' | 'true' | 'false';
+  const currentIsActive = parseIsActiveFilter(searchParams.get('isActive'));
 
   const { data, isLoading } = useModelStatsList({
     page: currentPage,
@@ -159,11 +165,7 @@ export function ModelStatsTable() {
 
   const handleTriggerUpdate = async () => {
     try {
-      const result = (await triggerStatsUpdate.mutateAsync()) as {
-        newModels?: number;
-        updatedModels?: number;
-        duration?: string;
-      };
+      const result = await triggerStatsUpdate.mutateAsync();
       toast.success(
         `Stats updated successfully! ${result.newModels ?? 0} new, ${result.updatedModels ?? 0} updated (${result.duration ?? 'unknown'})`
       );

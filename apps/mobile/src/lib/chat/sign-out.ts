@@ -1,13 +1,13 @@
 import { encryptedDatabase } from '@/lib/persist/encrypted-kv';
-import { clearChatBackends } from './backend-store';
+import { clearChatBackends, waitForChatBackendsClear } from './backend-store';
 import { forgetKiloMcp, forgetMcpEnabled } from './kilo-mcp';
 import { clearNativeToolSchemaCache } from './native-request';
 import { forgetQuestions } from './pending';
 import { releaseEveryChat } from './registry';
 import { forgetRemoteMcp } from './remote-mcp';
-import { clearRemoteMcpServers } from './remote-mcp-store';
+import { clearRemoteMcpServers, waitForRemoteMcpServersClear } from './remote-mcp-store';
 import { forgetChatPlaces } from './scope';
-import { clearSettingsToolsEnabled } from './settings-tools-switch';
+import { clearSettingsToolsEnabled, waitForSettingsToolsClear } from './settings-tools-switch';
 import { wipeChats } from './store';
 import { forgetWebSearchEnabled } from './web-search-setting';
 
@@ -20,13 +20,33 @@ import { forgetWebSearchEnabled } from './web-search-setting';
  * settings-tools group switch is account-scoped too: the next account starts
  * from its default rather than inheriting the previous account's choice.
  */
-function forgetMcpState(): void {
-  forgetKiloMcp();
-  forgetRemoteMcp();
-  clearRemoteMcpServers();
-  clearSettingsToolsEnabled();
-  clearChatBackends();
-  clearNativeToolSchemaCache();
+export function forgetMcpState(): void {
+  const clears = [
+    forgetKiloMcp,
+    forgetRemoteMcp,
+    clearRemoteMcpServers,
+    clearSettingsToolsEnabled,
+    clearChatBackends,
+    clearNativeToolSchemaCache,
+  ] as const;
+  for (const clear of clears) {
+    try {
+      clear();
+    } catch {
+      // One failed clear never stops the clears that follow it.
+    }
+  }
+}
+
+/**
+ * Waits for the durable deletes scheduled by `forgetMcpState` to settle.
+ */
+export async function waitForMcpStateClears(): Promise<void> {
+  await Promise.allSettled([
+    waitForRemoteMcpServersClear(),
+    waitForChatBackendsClear(),
+    waitForSettingsToolsClear(),
+  ]);
 }
 
 /** The failure a refused wipe names, which never carries the account or a chat. */
@@ -50,9 +70,7 @@ const wipeFailure = (error: unknown): string =>
  * a refusal, because they belong to the chats that survived.
  */
 export async function clearChatsForSignOut(userId: string | null): Promise<void> {
-  await releaseEveryChat();
-  forgetChatPlaces();
-  forgetMcpState();
+  await releaseChatsForAccountSwitch();
   let sessionIds: readonly string[] = [];
   try {
     sessionIds = await wipeChats(await encryptedDatabase(), userId);

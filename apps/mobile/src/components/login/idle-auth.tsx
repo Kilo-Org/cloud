@@ -423,7 +423,7 @@ export function IdleAuth({
   }
 
   return (
-    <View className={compact ? 'gap-3' : 'gap-6'}>
+    <View className={compact ? 'gap-3' : 'flex-1 gap-6'}>
       {/* The controls split into a tight provider section and a roomier email
           form, with the 'or' divider between them, so the provider actions and
           the field read as distinct steps instead of one flat stack. */}
@@ -546,7 +546,7 @@ export function IdleAuth({
             // primary Continue action. Button's default size carries the 44px
             // minimum touch target.
             variant="ghost"
-            className="border border-border bg-secondary active:opacity-80"
+            className="border border-border bg-secondary active:opacity-80 dark:bg-transparent"
             disabled={authBusy}
             onPress={() => {
               void startBrowserAuth();
@@ -560,8 +560,10 @@ export function IdleAuth({
       </View>
       {/* The legal notice is its own trailing group below a hairline divider
           that separates it from the sign-in controls, scrolling clear of the
-          form on compact screens and when the keyboard is open. */}
-      <View className="gap-1 border-t-[0.5px] border-hair-soft pt-3">
+          form on compact screens and when the keyboard is open. On tall
+          viewports the flex-1 column and mt-auto anchor it near the bottom
+          safe area instead of leaving it floating below the form. */}
+      <View className={cn('gap-1 border-t-[0.5px] border-hair-soft pt-3', !compact && 'mt-auto')}>
         {/* A concise consent lead-in sits above the two standalone legal links,
             so the document names appear once, on the controls that open them.
             One `Text` lets the platform lay out LTR, RTL, and unspaced scripts
@@ -586,7 +588,7 @@ export function IdleAuth({
               openLegalDocument('terms');
             }}
           >
-            <Text className="text-sm text-ink2">{t('common.termsOfService')}</Text>
+            <Text className="text-sm text-ink2 underline">{t('common.termsOfService')}</Text>
           </Pressable>
           <Text
             accessible={false}
@@ -603,7 +605,7 @@ export function IdleAuth({
               openLegalDocument('privacy');
             }}
           >
-            <Text className="text-sm text-ink2">{t('common.privacyPolicy')}</Text>
+            <Text className="text-sm text-ink2 underline">{t('common.privacyPolicy')}</Text>
           </Pressable>
         </View>
       </View>

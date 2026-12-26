@@ -1,9 +1,5 @@
-import { gitLabReviewProjectSelected } from '@/lib/agent-config/db/agent-configs';
 import { getPostgresErrorCode } from '@/lib/db-errors';
-import {
-  activeCanonicalGitHubInstallation,
-  reviewWorkflowGitHubConnection,
-} from '@/lib/integrations/db/predicates';
+import { activeCanonicalGitHubInstallation } from '@/lib/integrations/db/predicates';
 import { githubForgeGrantRetirementPending } from '@/lib/integrations/platforms/github/forge-grant';
 import {
   verifyServiceToken,
@@ -11,7 +7,6 @@ import {
   type WebStsDeployment,
 } from '@/lib/internal-api-auth';
 import { parseSecurityAgentConfig } from '@/lib/security-agent/core/constants';
-import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
 import {
   agent_configs,
   cloud_agent_code_review_attempts as attempts,
@@ -33,24 +28,20 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { alias } from 'drizzle-orm/pg-core';
-import {
-  and,
-  eq,
-  gt,
-  inArray,
-  isNotNull,
-  isNull,
-  notExists,
-  or,
-  sql,
-  type SQLWrapper,
-} from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, notExists, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { hasLiveGitHubRepository, hasLiveGitLabProject } from '../live-repository-access';
+import {
+  matchingOwner,
+  matchingTenant,
+  noLaterReviewAttempt,
+  repositoryNotExcluded,
+  reviewRepositoryAccess,
+  workflowGitHubConnectionRole,
+} from '../job-link';
 
 const GRANTS = [{ scope: UTS_WORK_GRANT_LINK_SCOPE, workload: 'uts', caller: 'uts' }];
 const NO_STORE = { 'Cache-Control': 'no-store' };
-const laterAttempt = alias(attempts, 'later_attempt');
 const knownInstallation = alias(installations, 'known_installation');
 
 type WorkGrantLink = z.infer<typeof WorkGrantLinkSchema>;
@@ -66,12 +57,6 @@ const RemovedWorkGrantRevokeSchema = z.strictObject({
 
 function reviewIntegrationId(root: string) {
   return root.slice('review-installation:'.length);
-}
-
-function repositoryNotExcluded(root: string, repositoryId: SQLWrapper) {
-  return sql`NOT COALESCE((
-    ${agent_configs.runtime_state} -> 'uts_work_grant_removed_repository_ids' -> ${root}
-  ) ? (${repositoryId}), false)`;
 }
 
 async function pendingWebRevocation(
@@ -143,18 +128,11 @@ async function activeFinding(input: WorkGrantLink): Promise<boolean> {
         eq(integrations.platform, 'github'),
         eq(integrations.integration_status, 'active'),
         isNull(integrations.auth_invalid_at),
-        sql`${integrations.owned_by_organization_id} IS NOT DISTINCT FROM ${findings.owned_by_organization_id}`,
-        sql`${integrations.owned_by_user_id} IS NOT DISTINCT FROM ${findings.owned_by_user_id}`
+        matchingOwner(input.org, integrations, findings)
       )
     )
     .leftJoin(installations, eq(installations.id, integrations.github_installation_id))
-    .innerJoin(
-      agent_configs,
-      and(
-        sql`${agent_configs.owned_by_organization_id} IS NOT DISTINCT FROM ${findings.owned_by_organization_id}`,
-        sql`${agent_configs.owned_by_user_id} IS NOT DISTINCT FROM ${findings.owned_by_user_id}`
-      )
-    )
+    .innerJoin(agent_configs, matchingOwner(input.org, agent_configs, findings))
     .where(
       and(
         eq(findings.id, findingId),
@@ -166,8 +144,7 @@ async function activeFinding(input: WorkGrantLink): Promise<boolean> {
               isNull(organizations.deleted_at)
             ),
         eq(findings.status, 'open'),
-        sql`${queue.owned_by_organization_id} IS NOT DISTINCT FROM ${findings.owned_by_organization_id}`,
-        sql`${queue.owned_by_user_id} IS NOT DISTINCT FROM ${findings.owned_by_user_id}`,
+        matchingTenant(queue, findings),
         or(
           activeCanonicalGitHubInstallation(),
           and(
@@ -189,10 +166,7 @@ async function activeFinding(input: WorkGrantLink): Promise<boolean> {
           )
         ),
         isNotNull(integrations.platform_installation_id),
-        or(
-          eq(integrations.github_connection_role, 'workflow'),
-          organizationWorkflowGitHubConnectionSql()
-        ),
+        workflowGitHubConnectionRole(),
         sql`${repositoryId} IS NOT NULL`,
         sql`(${mode} IS NULL OR ${mode} = 'all' OR (${mode} = 'selected' AND
           (${agent_configs.config} -> 'selected_repository_ids') @> jsonb_build_array(${repositoryId})))`,
@@ -211,37 +185,6 @@ async function activeFinding(input: WorkGrantLink): Promise<boolean> {
     .limit(1);
   if (!match || !parseSecurityAgentConfig(match.config).auto_analysis_enabled) return false;
   return hasLiveGitHubRepository(match);
-}
-
-function reviewRepositoryAccess() {
-  const mode = sql`${agent_configs.config} ->> 'repository_selection_mode'`;
-  const selectedIds = sql`${agent_configs.config} -> 'selected_repository_ids'`;
-  const id = reviews.provider_repository_id;
-  const numericId = sql`CASE WHEN ${id} ~ '^[1-9][0-9]{0,19}$' THEN ${id}::numeric END`;
-  return or(
-    and(
-      eq(integrations.platform, 'gitlab'),
-      isNotNull(reviews.platform_project_id),
-      gitLabReviewProjectSelected(reviews.platform_project_id),
-      sql`(${integrations.metadata} -> 'gitlab_instance_url' IS NULL
-        OR jsonb_typeof(${integrations.metadata} -> 'gitlab_instance_url') = 'string')`
-    ),
-    and(
-      eq(integrations.platform, 'github'),
-      reviewWorkflowGitHubConnection(),
-      sql`${numericId} IS NOT NULL`,
-      sql`(${installations.repositories} @> jsonb_build_array(jsonb_build_object('id', ${numericId}))
-        OR ${installations.repositories} @> jsonb_build_array(jsonb_build_object('id', ${id})))`,
-      sql`(${mode} IS NULL OR ${mode} = 'all' OR (${mode} = 'selected' AND (
-        ${selectedIds} @> jsonb_build_array(${numericId}) OR ${selectedIds} @> jsonb_build_array(${id})
-      )))`
-    ),
-    and(
-      eq(integrations.platform, 'bitbucket'),
-      sql`${integrations.repositories} @> jsonb_build_array(jsonb_build_object('id', ${id}))`,
-      sql`${mode} = 'selected' AND ${selectedIds} @> jsonb_build_array(${id})`
-    )
-  );
 }
 
 async function activeReview(input: WorkGrantLink): Promise<boolean> {
@@ -269,8 +212,7 @@ async function activeReview(input: WorkGrantLink): Promise<boolean> {
       and(
         eq(integrations.id, reviews.platform_integration_id),
         eq(integrations.platform, reviews.platform),
-        sql`${integrations.owned_by_organization_id} IS NOT DISTINCT FROM ${reviews.owned_by_organization_id}`,
-        sql`${integrations.owned_by_user_id} IS NOT DISTINCT FROM ${reviews.owned_by_user_id}`
+        matchingOwner(input.org, integrations, reviews)
       )
     )
     .leftJoin(installations, eq(installations.id, integrations.github_installation_id))
@@ -278,8 +220,7 @@ async function activeReview(input: WorkGrantLink): Promise<boolean> {
       agent_configs,
       and(
         eq(agent_configs.platform, reviews.platform),
-        sql`${agent_configs.owned_by_organization_id} IS NOT DISTINCT FROM ${reviews.owned_by_organization_id}`,
-        sql`${agent_configs.owned_by_user_id} IS NOT DISTINCT FROM ${reviews.owned_by_user_id}`
+        matchingOwner(input.org, agent_configs, reviews)
       )
     )
     .where(
@@ -302,17 +243,7 @@ async function activeReview(input: WorkGrantLink): Promise<boolean> {
         eq(agent_configs.agent_type, 'code_review'),
         eq(agent_configs.is_enabled, true),
         sql`${agent_configs.runtime_state} -> 'uts_work_grants' ->> ${input.root} = ${input.grant_id}`,
-        notExists(
-          db
-            .select({ id: laterAttempt.id })
-            .from(laterAttempt)
-            .where(
-              and(
-                eq(laterAttempt.code_review_id, attempts.code_review_id),
-                gt(laterAttempt.attempt_number, attempts.attempt_number)
-              )
-            )
-        ),
+        noLaterReviewAttempt(),
         input.scope === 'cloud-agent-next:review-session.resume'
           ? and(
               eq(reviews.status, 'running'),

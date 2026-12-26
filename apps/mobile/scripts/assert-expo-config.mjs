@@ -12,6 +12,7 @@ import {
   SILENT_ANDROID_NOTIFICATION_CHANNEL_IDS,
 } from '../src/lib/android-notification-channels.js';
 import { ANDROID_PACKAGE_NAME } from '../src/lib/android-app-identity.js';
+import IOS_APP_CONTRACT from '../plugins/ios-app-contract.json' with { type: 'json' };
 import {
   SPLASH_BACKGROUND_COLOR,
   SPLASH_LOGO_IMAGE,
@@ -480,14 +481,15 @@ check(
 // this assertion share one evaluation, so a production config that carried it
 // would fail here before Apple sees it.
 if (profile === 'production') {
-  const FILE_PROVIDER_TESTING_MODE = 'com.apple.developer.fileprovider.testing-mode';
+  const FILE_PROVIDER_TESTING_MODE = IOS_APP_CONTRACT.fileProviderTestingModeEntitlement;
+  const FILE_PROVIDER_TESTING_INFO_PLIST_KEY = IOS_APP_CONTRACT.fileProviderTestingInfoPlistKey;
   check(
     !(FILE_PROVIDER_TESTING_MODE in (config.ios?.entitlements ?? {})),
     `a production build must not carry the ${FILE_PROVIDER_TESTING_MODE} app entitlement`
   );
   check(
-    !('KiloArtifactsFileProviderTesting' in (config.ios?.infoPlist ?? {})),
-    'a production build must not carry the KiloArtifactsFileProviderTesting Info.plist key'
+    !(FILE_PROVIDER_TESTING_INFO_PLIST_KEY in (config.ios?.infoPlist ?? {})),
+    `a production build must not carry the ${FILE_PROVIDER_TESTING_INFO_PLIST_KEY} Info.plist key`
   );
   check(
     !(FILE_PROVIDER_TESTING_MODE in (fileProviderExtension?.entitlements ?? {})),

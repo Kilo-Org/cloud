@@ -8,8 +8,9 @@ const {
   withXcodeProject,
 } = require('expo/config-plugins');
 
+const IOS_APP_CONTRACT = require('./ios-app-contract.json');
 const TARGET = 'ExpoWidgetsTarget';
-const GROUP = 'group.com.kilocode.kiloapp';
+const GROUP = IOS_APP_CONTRACT.appGroupIdentifier;
 const KEYCHAIN = '$(AppIdentifierPrefix)com.kilocode.kiloapp.home-widget-refresh';
 const MODULE_FILES = [
   'HomeWidgetRefreshStore.swift',

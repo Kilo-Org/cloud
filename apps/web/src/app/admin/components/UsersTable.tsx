@@ -9,7 +9,7 @@ import { Table } from '@/components/ui/table';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { UserTableHeader } from './UserTableHeader';
 import { UserTableBody } from './UserTableBody';
-import { UserTablePagination } from './UserTablePagination';
+import { AdminTablePagination } from './AdminTablePagination';
 import { UserFilters } from './UserFilters';
 import type {
   UsersApiResponse,
@@ -226,7 +226,7 @@ export function UsersTable() {
         </Table>
       </div>
 
-      <UserTablePagination
+      <AdminTablePagination
         pagination={
           data?.pagination || {
             page: 1,

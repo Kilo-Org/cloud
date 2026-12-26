@@ -73,6 +73,8 @@ jobs:
       mobile: ${{ steps.detect.outputs.mobile }}
       lint_only: ${{ steps.detect.outputs.lint_only }}
       catalogs: ${{ steps.detect.outputs.catalogs }}
+      trpc_only: ${{ steps.detect.outputs.trpc_only }}
+      base: ${{ steps.detect.outputs.base }}
     steps:
       # Full history so the detection below resolves the PR's base sha or
       # `github.event.before`, and no blobs up front: the detection's own diff is
@@ -197,6 +199,11 @@ jobs:
       # `i18n-leftover` runs the audit.
       # A lockfile change matches the patterns first, so the detector below
       # never parses the lockfile and needs no installed dependencies.
+      # `trpc_only` marks a change whose only route to the app is the tRPC
+      # declaration program: none of the explicit families matched, and the
+      # workspace selection drops the direct apps/mobile -> packages/trpc
+      # manifest edge without selecting anything else for the app. Any error
+      # in that second selection keeps trpc_only=false.
       - name: Detect mobile-relevant changes
         id: detect
         env:
@@ -206,7 +213,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${MAIN_REUSED:-}" = "true" ]; then
-            printf '%s\n' mobile=false lint_only=false catalogs=false >> "$GITHUB_OUTPUT"
+            printf '%s\n' mobile=false lint_only=false catalogs=false trpc_only=false base= >> "$GITHUB_OUTPUT"
             exit 0
           fi
           # On a PR, diff against the base sha; on a main push (or a
@@ -233,16 +240,27 @@ jobs:
           fi
           if ! git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1; then
             # i18n-leftover runs the audit when mobile=true.
-            printf '%s\n' mobile=true lint_only=false catalogs=false >> "$GITHUB_OUTPUT"
+            printf '%s\n' mobile=true lint_only=false catalogs=false trpc_only=false base= >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          resolved_base=$(git rev-parse "${base}^{commit}")
+          echo "base=$resolved_base" >> "$GITHUB_OUTPUT"
           # Rename detection reports only the destination of a rename, so a
           # move out of an app path into tools/oxlint would list only the
           # destination and read as lint-only, skipping the suite after app
           # code was removed. `--no-renames` lists both sides, so such a move
           # keeps `lint_only=false`, while a rename between two tools/oxlint
           # paths stays lint-only.
-          changed=$(git diff --name-only --no-renames "$base" HEAD)
+          # Read NUL-delimited paths once: Git's default quoting of unusual
+          # names (non-ASCII, quotes, control characters) would otherwise hide
+          # a path from the anchored family greps. Splitting an embedded
+          # newline can only add prefix-family matches and can only clear
+          # lint_only, so it stays conservative. A failed diff runs the full
+          # suite.
+          if ! changed=$(git diff --name-only --no-renames -z "$base" HEAD | tr '\0' '\n'); then
+            printf '%s\n' mobile=true lint_only=false catalogs=false trpc_only=false >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # Lint-only: the whole changed-path set is under tools/oxlint, so no
           # type program or test reads this commit. Derived from the complete
           # list, never from a second any-match grep: a change that also carries
@@ -263,19 +281,36 @@ jobs:
           fi
           if grep -Eq '^tools/oxlint/' <<< "$changed"; then
             echo "mobile=true" >> "$GITHUB_OUTPUT"
+            echo "trpc_only=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if grep -Eq '^apps/mobile/|^packages/trpc/|^apps/web/src/routers/|^packages/web-shared/src/routers/|^packages/app-shared/|^packages/event-service/|^packages/notifications/|^packages/cloud-agent-sdk/|^pnpm-lock\.yaml$|^\.github/workflows/kilo-app-ci\.yml$|^\.github/workflows/ci\.yml$|^scripts/stacked-ci\.test\.mjs$' <<< "$changed"; then
+          # The probe, its inputs and the selector are explicit families: a
+          # change there runs the full suite with trpc_only=false, so an edited
+          # gate cannot supply its own skip verdict.
+          # Install hooks and manifest scripts run before the probe in the same job.
+          if grep -Eq '^apps/mobile/|^packages/app-shared/|^packages/event-service/|^packages/notifications/|^packages/cloud-agent-sdk/|^pnpm-lock\.yaml$|^\.github/workflows/kilo-app-ci\.yml$|^\.github/workflows/ci\.yml$|^scripts/stacked-ci\.test\.mjs$|^scripts/ci/trpc-program-probe\.mjs$|^scripts/ci/trpc-program-probe\.test\.mjs$|^scripts/trpc-declaration-key\.mjs$|^scripts/build-key-inputs\.mjs$|^scripts/affected-workspaces\.mjs$|^scripts/ci-wiring-suites\.mjs$|^scripts/validate\.mjs$|^\.github/actions/trpc-declarations/' <<< "$changed" ||
+             grep -Eq '^scripts/check-pnpm\.mjs$|^scripts/prepare\.sh$|(^|/)package\.json$|^patches/|^\.pnpmfile\.cjs$|^pnpm-workspace\.yaml$|^\.npmrc$' <<< "$changed"; then
             echo "mobile=true" >> "$GITHUB_OUTPUT"
+            echo "trpc_only=false" >> "$GITHUB_OUTPUT"
           # The app also reads every workspace it depends on, directly or
           # through a relative import, and its tests may read other
           # workspaces' files as data. A detection error runs the suite.
-          elif ! affected=$(node scripts/affected-workspaces.mjs "$(git rev-parse "${base}^{commit}")") \
-            || ! selected=$(jq -r '.full or (.packages + .test_only_packages | index("kilo-app") != null)' <<< "$affected") \
-            || [ "$selected" != false ]; then
+          elif ! affected=$(node scripts/affected-workspaces.mjs "$resolved_base") \
+            || ! selected=$(jq -r '.full or (.packages + .test_only_packages | index("kilo-app") != null)' <<< "$affected"); then
             echo "mobile=true" >> "$GITHUB_OUTPUT"
-          else
+            echo "trpc_only=false" >> "$GITHUB_OUTPUT"
+          elif [ "$selected" = false ]; then
             echo "mobile=false" >> "$GITHUB_OUTPUT"
+            echo "trpc_only=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "mobile=true" >> "$GITHUB_OUTPUT"
+            trpc_only=false
+            if projection=$(node scripts/affected-workspaces.mjs "$resolved_base" --omit-reader-edge apps/mobile:packages/trpc) \
+              && projected=$(jq -r '.full or (.packages + .test_only_packages | index("kilo-app") != null)' <<< "$projection") \
+              && [ "$projected" = false ]; then
+              trpc_only=true
+            fi
+            echo "trpc_only=$trpc_only" >> "$GITHUB_OUTPUT"
           fi
 
   # One harness SDK build per run. The mobile-test shards below import
@@ -349,12 +384,15 @@ jobs:
   prepare-trpc:
     needs: mobile-changes
     if: needs.mobile-changes.outputs.mobile == 'true'
+    outputs:
+      types_changed: ${{ steps.trpc.outputs.types_changed }}
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 20
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
+          fetch-depth: 2
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
@@ -376,10 +414,14 @@ jobs:
         run: pnpm install --frozen-lockfile --filter '@kilocode/trpc...' --filter 'web...' --filter kilocode-monorepo
 
       - name: Restore or build tRPC declarations
+        id: trpc
         uses: ./.github/actions/trpc-declarations
+        with:
+          probe-base: ${{ needs.mobile-changes.outputs.trpc_only == 'true' && needs.mobile-changes.outputs.base || '' }}
 
       # Same directory-root rule as the harness SDK artifact in the job above.
       - name: Upload the tRPC declarations
+        if: needs.mobile-changes.outputs.trpc_only != 'true' || steps.trpc.outputs.types_changed != 'false'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: trpc-declarations
@@ -394,7 +436,7 @@ jobs:
   # reports on every run.
   mobile-typecheck:
     needs: [mobile-changes, prepare-harness-sdk, prepare-trpc]
-    if: needs.mobile-changes.outputs.mobile == 'true' && needs.mobile-changes.outputs.lint_only != 'true'
+    if: needs.mobile-changes.outputs.mobile == 'true' && needs.mobile-changes.outputs.lint_only != 'true' && (needs.mobile-changes.outputs.trpc_only != 'true' || needs.prepare-trpc.outputs.types_changed == 'true')
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
@@ -456,7 +498,7 @@ jobs:
 
   mobile-lint:
     needs: [mobile-changes, prepare-harness-sdk, prepare-trpc]
-    if: needs.mobile-changes.outputs.mobile == 'true'
+    if: needs.mobile-changes.outputs.mobile == 'true' && (needs.mobile-changes.outputs.trpc_only != 'true' || needs.prepare-trpc.outputs.types_changed == 'true')
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
@@ -501,7 +543,7 @@ jobs:
   # required check unreported. Uniqueness is about colliding names, not this.
   i18n-leftover:
     needs: mobile-changes
-    if: needs.mobile-changes.outputs.mobile == 'true'
+    if: needs.mobile-changes.outputs.mobile == 'true' && needs.mobile-changes.outputs.trpc_only != 'true'
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
@@ -547,12 +589,14 @@ jobs:
   # still cannot slip past CI. The workspace selection usually reports
   # `mobile: true` for a tools/i18n change (OWNED in
   # scripts/affected-workspaces.mjs), so the second term keeps this job from
-  # paying for the audit twice on one change. It installs the app as well as
-  # the root project, because the audit reads the plural data the app bundle
-  # ships to decide which plural forms a language can select.
+  # paying for the audit twice on one change. In a trpc_only run i18n-leftover
+  # stands down, so this job carries the audit for the push catalog's service
+  # scan. It installs the app as well as the root project, because the audit
+  # reads the plural data the app bundle ships to decide which plural forms a
+  # language can select.
   i18n-catalogs:
     needs: mobile-changes
-    if: needs.mobile-changes.outputs.catalogs == 'true' && needs.mobile-changes.outputs.mobile != 'true'
+    if: needs.mobile-changes.outputs.catalogs == 'true' && (needs.mobile-changes.outputs.mobile != 'true' || needs.mobile-changes.outputs.trpc_only == 'true')
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 10
     steps:
@@ -582,7 +626,9 @@ jobs:
         run: node --test tools/i18n/check-plurals.test.mjs
 
   # The unused-export check reads the harness SDK build only, so it starts when
-  # that producer finishes instead of waiting for the declaration build.
+  # that producer finishes instead of waiting for the declaration build. It
+  # resolves the app's dependency manifests, including packages/trpc/package.json
+  # exports, so a trpc_only change can alter it and it keeps running.
   # Required check `check-unused` on main, so this job keeps its name for the
   # same reason as `i18n-leftover`: no other workflow publishes it.
   check-unused:
@@ -633,7 +679,7 @@ jobs:
   # A shard peaks at 0.6 GB, so the 4 vCPU medium runner fits the suite.
   mobile-test:
     needs: [mobile-changes, prepare-harness-sdk]
-    if: needs.mobile-changes.outputs.mobile == 'true' && needs.mobile-changes.outputs.lint_only != 'true'
+    if: needs.mobile-changes.outputs.mobile == 'true' && needs.mobile-changes.outputs.lint_only != 'true' && needs.mobile-changes.outputs.trpc_only != 'true'
     name: mobile-test (${{ matrix.shard }}/6)
     strategy:
       fail-fast: false
@@ -695,8 +741,14 @@ jobs:
       - name: Check test results
         env:
           RESULTS: ${{ toJSON(needs.*.result) }}
+          TRPC_ONLY: ${{ needs.mobile-changes.outputs.trpc_only }}
+          TYPES_CHANGED: ${{ needs.prepare-trpc.outputs.types_changed }}
         run: |
           echo "$RESULTS"
           if jq -e 'any(.[]; . == "failure" or . == "cancelled")' <<< "$RESULTS" > /dev/null; then
+            exit 1
+          fi
+          if [ "$TRPC_ONLY" = 'true' ] && [ "$TYPES_CHANGED" != 'true' ] && [ "$TYPES_CHANGED" != 'false' ]; then
+            echo "::error::prepare-trpc published no types_changed verdict for a trpc-only change"
             exit 1
           fi

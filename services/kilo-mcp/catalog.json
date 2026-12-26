@@ -4052,6 +4052,74 @@
     ],
     "searchBlob": "autoRouting.createCustomRouter Create a personal or organization custom router pool with a base router, mode, entries, and default member. Organization writes require an editor role and active subscription. autorouting createcustomrouter organizationid scope slug name baserouter mode entries defaultentrykey organizationId scope slug name baseRouter mode entries defaultEntryKey"
   },
+  "autoRouting.customRouterEvalCase": {
+    "path": "autoRouting.customRouterEvalCase",
+    "kind": "mutation",
+    "summary": "Load one client-eval case prompt and timeout for a custom router so a CLI or benchmark runner can execute it locally. Requires edit access to the router's owner organization when scoped to an organization.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "routerId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "caseId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "routerId",
+        "caseId"
+      ]
+    },
+    "tags": [
+      "autorouting",
+      "customrouterevalcase",
+      "organizationid",
+      "routerid",
+      "caseid"
+    ],
+    "searchBlob": "autoRouting.customRouterEvalCase Load one client-eval case prompt and timeout for a custom router so a CLI or benchmark runner can execute it locally. Requires edit access to the router's owner organization when scoped to an organization. autorouting customrouterevalcase organizationid routerid caseid organizationId routerId caseId"
+  },
+  "autoRouting.customRouterEvalPlan": {
+    "path": "autoRouting.customRouterEvalPlan",
+    "kind": "mutation",
+    "summary": "Fetch the client-eval execution plan for a custom router, including the base router, engine identity, repetitions, and case items. Requires edit access to the router's owner organization when scoped to an organization.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "routerId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "routerId"
+      ]
+    },
+    "tags": [
+      "autorouting",
+      "customrouterevalplan",
+      "organizationid",
+      "routerid"
+    ],
+    "searchBlob": "autoRouting.customRouterEvalPlan Fetch the client-eval execution plan for a custom router, including the base router, engine identity, repetitions, and case items. Requires edit access to the router's owner organization when scoped to an organization. autorouting customrouterevalplan organizationid routerid organizationId routerId"
+  },
   "autoRouting.deleteCustomRouter": {
     "path": "autoRouting.deleteCustomRouter",
     "kind": "mutation",
@@ -10868,6 +10936,7 @@
           "anyOf": [
             {
               "type": "string",
+              "minLength": 1,
               "maxLength": 100
             },
             {
@@ -10876,6 +10945,7 @@
               "type": "array",
               "items": {
                 "type": "string",
+                "minLength": 1,
                 "maxLength": 100
               }
             }
@@ -10900,6 +10970,23 @@
               "type": "null"
             }
           ]
+        },
+        "gitUrl": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 2048
+            },
+            {
+              "minItems": 1,
+              "maxItems": 100,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 2048
+              }
+            }
+          ]
         }
       }
     },
@@ -10910,9 +10997,10 @@
       "limit",
       "createdonplatform",
       "orderby",
-      "organizationid"
+      "organizationid",
+      "giturl"
     ],
-    "searchBlob": "cliSessions.list List a user's CLI/kilo sessions with pagination, filtering by creation platform or organization, and sorting by created or updated date. clisessions list cursor limit createdonplatform orderby organizationid cursor limit createdOnPlatform orderBy organizationId"
+    "searchBlob": "cliSessions.list List a user's CLI/kilo sessions with pagination, filtering by creation platform or organization, and sorting by created or updated date. clisessions list cursor limit createdonplatform orderby organizationid giturl cursor limit createdOnPlatform orderBy organizationId gitUrl"
   },
   "cliSessions.search": {
     "path": "cliSessions.search",
@@ -10943,6 +11031,7 @@
           "anyOf": [
             {
               "type": "string",
+              "minLength": 1,
               "maxLength": 100
             },
             {
@@ -10951,6 +11040,7 @@
               "type": "array",
               "items": {
                 "type": "string",
+                "minLength": 1,
                 "maxLength": 100
               }
             }
@@ -10967,6 +11057,23 @@
               "type": "null"
             }
           ]
+        },
+        "gitUrl": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 2048
+            },
+            {
+              "minItems": 1,
+              "maxItems": 100,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 2048
+              }
+            }
+          ]
         }
       },
       "required": [
@@ -10980,9 +11087,10 @@
       "limit",
       "offset",
       "createdonplatform",
-      "organizationid"
+      "organizationid",
+      "giturl"
     ],
-    "searchBlob": "cliSessions.search Search a user's CLI sessions by title or session id with full-text style matching, pagination, and total result count. clisessions search search_string limit offset createdonplatform organizationid search_string limit offset createdOnPlatform organizationId"
+    "searchBlob": "cliSessions.search Search a user's CLI sessions by title or session id with full-text style matching, pagination, and total result count. clisessions search search_string limit offset createdonplatform organizationid giturl search_string limit offset createdOnPlatform organizationId gitUrl"
   },
   "cliSessions.share": {
     "path": "cliSessions.share",
@@ -11539,6 +11647,16 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 4096
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
         }
       },
       "required": [
@@ -11548,9 +11666,11 @@
     "tags": [
       "clisessionsv2",
       "getsharedsession",
-      "share_token"
+      "share_token",
+      "cursor",
+      "limit"
     ],
-    "searchBlob": "cliSessionsV2.getSharedSession Retrieve a shared CLI session using its share link token, returning the session details for viewing or resuming. clisessionsv2 getsharedsession share_token share_token"
+    "searchBlob": "cliSessionsV2.getSharedSession Retrieve a shared CLI session using its share link token, returning the session details for viewing or resuming. clisessionsv2 getsharedsession share_token cursor limit share_token cursor limit"
   },
   "cliSessionsV2.getWatchPr": {
     "path": "cliSessionsV2.getWatchPr",
@@ -12334,7 +12454,7 @@
         },
         "offset": {
           "default": 0,
-          "type": "number",
+          "type": "integer",
           "minimum": 0,
           "maximum": 4000
         },

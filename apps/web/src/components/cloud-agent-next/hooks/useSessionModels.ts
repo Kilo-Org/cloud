@@ -131,8 +131,7 @@ export function useSessionModels(input: UseSessionModelsInput): UseSessionModels
   const gatewayModels = useOrganizationModels(
     gatewayOrganization.organizationId,
     usesGateway && gatewayOrganization.resolved,
-    selectedModel,
-    sessionIdFromParams
+    selectedModel
   );
   const catalogLoaded = gatewayOrganization.resolved && gatewayModels.hasLoadedModels;
   const gatewaySelectionAvailability = !selectedModel
@@ -249,10 +248,7 @@ export function buildSessionModels(input: BuildSessionModelsInput): SessionModel
     source: 'cloud-agent-gateway',
     modelOptions: input.gatewayModels,
     selectedValue: selection.model,
-    selectedVariant:
-      selection.variant && selectedOption?.variants?.includes(selection.variant)
-        ? selection.variant
-        : undefined,
+    selectedVariant: supportedRemoteVariant(selection.variant, selectedOption),
     availableVariants: selectedOption?.variants ?? [],
     modelPickerDisabled: false,
     isLoadingModels: input.gatewayModelsLoading,
@@ -312,30 +308,11 @@ function buildLegacyGatewayModels(input: BuildSessionModelsInput): SessionModels
     modelRef: { providerID: 'kilo', modelID: model.id },
     overrideSource: 'legacy-gateway' as const,
   }));
-  const currentSelection = currentRemoteSelection(input);
-  let selectedOption = currentSelection
-    ? modelOptions.find(
-        option => option.modelRef && modelRefsEqual(option.modelRef, currentSelection.model)
-      )
-    : undefined;
-
-  if (currentSelection && !selectedOption) {
-    const unavailableOption = createUnavailableOption(currentSelection.model);
-    modelOptions.unshift(unavailableOption);
-    selectedOption = unavailableOption;
-  }
-
-  const selectedVariant =
-    currentSelection?.variant && selectedOption?.variants?.includes(currentSelection.variant)
-      ? currentSelection.variant
-      : undefined;
+  const projection = projectRemoteSelection(currentRemoteSelection(input), modelOptions);
 
   return {
     source: 'remote-legacy-gateway',
-    modelOptions,
-    selectedValue: selectedOption?.id,
-    selectedVariant,
-    availableVariants: selectedOption?.variants ?? [],
+    ...projection,
     modelPickerDisabled: input.gatewayModelsLoading,
     isLoadingModels: input.gatewayModelsLoading,
     gatewayOrganizationId: input.gatewayOrganizationId,
@@ -375,7 +352,21 @@ function buildCliCatalogModels(input: BuildSessionModelsInput): SessionModels {
       } satisfies SessionModelOption;
     })
   );
-  const currentSelection = currentRemoteSelection(input);
+  const projection = projectRemoteSelection(currentRemoteSelection(input), modelOptions);
+
+  return {
+    source: 'remote-cli-catalog',
+    ...projection,
+    modelPickerDisabled: false,
+    isLoadingModels: false,
+    gatewayOrganizationId: input.gatewayOrganizationId,
+  };
+}
+
+function projectRemoteSelection(
+  currentSelection: ModelSelection | null,
+  modelOptions: SessionModelOption[]
+) {
   let selectedOption = currentSelection
     ? modelOptions.find(
         option => option.modelRef && modelRefsEqual(option.modelRef, currentSelection.model)
@@ -388,21 +379,19 @@ function buildCliCatalogModels(input: BuildSessionModelsInput): SessionModels {
     selectedOption = unavailableOption;
   }
 
-  const selectedVariant =
-    currentSelection?.variant && selectedOption?.variants?.includes(currentSelection.variant)
-      ? currentSelection.variant
-      : undefined;
-
   return {
-    source: 'remote-cli-catalog',
     modelOptions,
     selectedValue: selectedOption?.id,
-    selectedVariant,
+    selectedVariant: supportedRemoteVariant(currentSelection?.variant, selectedOption),
     availableVariants: selectedOption?.variants ?? [],
-    modelPickerDisabled: false,
-    isLoadingModels: false,
-    gatewayOrganizationId: input.gatewayOrganizationId,
   };
+}
+
+function supportedRemoteVariant(
+  variant: string | null | undefined,
+  option: SessionModelOption | undefined
+): string | undefined {
+  return variant && option?.variants?.includes(variant) ? variant : undefined;
 }
 
 function currentRemoteSelection(input: BuildSessionModelsInput): ModelSelection | null {
@@ -446,7 +435,7 @@ export function validateRemoteModelOverride(
   if (!selectedOption) return null;
 
   const variant = override.selection.variant;
-  if (!variant || selectedOption.variants?.includes(variant)) return override;
+  if (!variant || supportedRemoteVariant(variant, selectedOption)) return override;
 
   return {
     source: override.source,
@@ -459,7 +448,7 @@ export function createRemoteModelOverride(
   variant?: string
 ): RemoteModelOverride | null {
   if (!option?.modelRef || !option.overrideSource || option.unavailable) return null;
-  const validVariant = variant && option.variants?.includes(variant) ? variant : undefined;
+  const validVariant = supportedRemoteVariant(variant, option);
   return {
     source: option.overrideSource,
     selection: {

@@ -18,7 +18,11 @@ import {
   type DurableOutboxConfig,
   type DurableOutboxSummary,
 } from '@kilocode/web-shared/lib/bouncer/outbox-dispatch';
-import { BOUNCER_ADMISSION_WAIT } from '@kilocode/web-shared/lib/bouncer/sts-auth';
+import {
+  BOUNCER_ADMISSION_WAIT,
+  BOUNCER_CREDIT_EVENT_OUTBOX_WAIT,
+  primeBouncerAuth,
+} from '@kilocode/web-shared/lib/bouncer/sts-auth';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import {
   claimBouncerCreditEventByEventId,
@@ -65,7 +69,7 @@ const creditOutboxConfig: DurableOutboxConfig<
   deliver: (body, source) =>
     source === 'immediate'
       ? deliverCreditEventWireBody(body, undefined, BOUNCER_ADMISSION_WAIT)
-      : deliverCreditEventWireBody(body),
+      : deliverCreditEventWireBody(body, undefined, BOUNCER_CREDIT_EVENT_OUTBOX_WAIT),
   eventName: 'credit-event',
   logFields: outboxLogFields,
   logInfo,
@@ -121,6 +125,7 @@ export async function dispatchQueuedBouncerCreditEvents(params?: {
   const limit = params?.limit ?? DEFAULT_CLAIM_LIMIT;
   const budgetMs = params?.budgetMs ?? DURABLE_OUTBOX_DEFAULT_BUDGET_MS;
   const concurrency = normalizeConcurrency(params?.concurrency);
+  primeBouncerAuth('bouncer:usage.write');
   return dispatchDurableOutboxPass(creditOutboxConfig, { limit, budgetMs, concurrency });
 }
 

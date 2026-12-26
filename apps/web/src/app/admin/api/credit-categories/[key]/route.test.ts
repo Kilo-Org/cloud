@@ -61,6 +61,13 @@ describe('GET /admin/api/credit-categories/[key]', () => {
     expect(response.status).toBe(200);
     expect(mockedGetUserFromAuth).toHaveBeenCalledWith({ adminOnly: true });
     const body = await response.json();
+    expect(body.creditCategory).toEqual(
+      expect.objectContaining({
+        credit_category: '<null:paid>',
+        adminUI_label: 'Paid Credits',
+        description: 'Credits purchased by users',
+      })
+    );
     expect(body).toHaveProperty('users');
     expect(body.users.map((u: { kilo_user_id: string }) => u.kilo_user_id)).toContain(user.id);
   });

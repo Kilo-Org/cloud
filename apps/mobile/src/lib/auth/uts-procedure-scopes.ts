@@ -149,6 +149,9 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'organizations.cloudAgentNext.listRepositoryBranches': KILO_API_UTS_SCOPES.hostedRepositoriesRead,
   // kilo-api:cloud-agent.session-history.hydrate
   'cloudAgentNext.getSessionMessagesPage': KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
+  // kilo-api:cloud-agent.org-session-history.hydrate
+  'organizations.cloudAgentNext.getSessionMessagesPage':
+    KILO_API_UTS_SCOPES.cloudAgentOrgSessionHistoryHydrate,
   // kilo-api:cloud-agent.sessions.read
   'activeSessions.list': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'activeSessions.listInstances': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
@@ -172,7 +175,6 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'cloudEnvironments.list': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'organizations.cloudAgentNext.getSandboxStatus': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'organizations.cloudAgentNext.getSession': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-  'organizations.cloudAgentNext.getSessionMessagesPage': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'organizations.cloudAgentNext.getWorkspaceSnapshotRecovery':
     KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'organizations.cloudAgentNext.getWorktreeChanges': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,

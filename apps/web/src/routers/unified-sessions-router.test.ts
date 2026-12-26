@@ -328,6 +328,13 @@ describe('unifiedSessionsRouter unfiltered SSO policy enforcement', () => {
       new Set(expectedIds)
     );
     expect(searched.total).toBe(expectedIds.length);
+    for (const session of searched.results) {
+      expect(session).not.toHaveProperty('total_count');
+    }
+
+    const pastEnd = await caller.search({ search_string: needle, offset: 100 });
+    expect(pastEnd.results).toEqual([]);
+    expect(pastEnd.total).toBe(expectedIds.length);
 
     const repositories = await caller.recentRepositories({ updatedSince });
     expect(new Set(repositories.repositories.map(repository => repository.gitUrl))).toEqual(
@@ -395,5 +402,117 @@ describe('unifiedSessionsRouter unfiltered SSO policy enforcement', () => {
       headersList: new Headers(),
     });
     await expectUnfilteredScope(nonSsoAmr, ['personal', 'nonSso']);
+  });
+});
+
+describe('unifiedSessionsRouter filter parity', () => {
+  let user: User;
+  let needle: string;
+  const ids: Record<string, string> = {};
+
+  beforeAll(async () => {
+    user = await insertTestUser();
+    needle = `unifiedfilter${crypto.randomUUID().replaceAll('-', '')}`;
+    const v1Normalized = crypto.randomUUID();
+    const v1Legacy = crypto.randomUUID();
+    const v2Normalized = `ses_unified_filter_${crypto.randomUUID()}`;
+    const v2Legacy = `ses_unified_filter_${crypto.randomUUID()}`;
+    const v2Known = `ses_unified_filter_${crypto.randomUUID()}`;
+    ids.v1Normalized = v1Normalized;
+    ids.v1Legacy = v1Legacy;
+    ids.v2Normalized = v2Normalized;
+    ids.v2Legacy = v2Legacy;
+    ids.v2Known = v2Known;
+
+    await db.insert(cliSessions).values([
+      {
+        session_id: v1Normalized,
+        kilo_user_id: user.id,
+        title: `${needle} v1 normalized`,
+        created_on_platform: 'vscode',
+        git_url: 'https://github.com/kilo/unifiedparity',
+      },
+      {
+        session_id: v1Legacy,
+        kilo_user_id: user.id,
+        title: `${needle} v1 legacy`,
+        created_on_platform: 'custom-platform',
+        git_url: 'git@github.com:Kilo/UnifiedLegacy.git',
+      },
+    ]);
+    await db.insert(cli_sessions_v2).values([
+      {
+        session_id: v2Normalized,
+        kilo_user_id: user.id,
+        title: `${needle} v2 normalized`,
+        created_on_platform: 'vscode',
+        git_url: 'https://github.com/kilo/unifiedparity',
+      },
+      {
+        session_id: v2Legacy,
+        kilo_user_id: user.id,
+        title: `${needle} v2 legacy`,
+        created_on_platform: 'custom-platform',
+        git_url: 'git@github.com:Kilo/UnifiedLegacy.git',
+      },
+      {
+        session_id: v2Known,
+        kilo_user_id: user.id,
+        title: `${needle} v2 cli`,
+        created_on_platform: 'cli',
+      },
+    ]);
+  });
+
+  afterAll(async () => {
+    await db.delete(cliSessions).where(eq(cliSessions.kilo_user_id, user.id));
+    await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.kilo_user_id, user.id));
+  });
+
+  it('normalizes git URL filters and preserves exact legacy matches on list and search', async () => {
+    const caller = unifiedSessionsRouter.createCaller({ user, headersList: new Headers() });
+
+    const listed = await caller.list({
+      gitUrl: 'git@github.com:Kilo/UnifiedParity.git',
+      includeSubSessions: true,
+    });
+    expect(new Set(listed.cliSessions.map(session => session.session_id))).toEqual(
+      new Set([ids.v1Normalized, ids.v2Normalized])
+    );
+
+    const searched = await caller.search({
+      search_string: needle,
+      gitUrl: 'ssh://git@github.com/Kilo/UnifiedParity.git',
+      includeSubSessions: true,
+    });
+    expect(new Set(searched.results.map(session => session.session_id))).toEqual(
+      new Set([ids.v1Normalized, ids.v2Normalized])
+    );
+
+    const legacyListed = await caller.list({
+      gitUrl: 'git@github.com:Kilo/UnifiedLegacy.git',
+      includeSubSessions: true,
+    });
+    expect(new Set(legacyListed.cliSessions.map(session => session.session_id))).toEqual(
+      new Set([ids.v1Legacy, ids.v2Legacy])
+    );
+  });
+
+  it('treats other combined with concrete platforms as their union', async () => {
+    const caller = unifiedSessionsRouter.createCaller({ user, headersList: new Headers() });
+
+    const listed = await caller.list({
+      createdOnPlatform: ['other', 'vscode'],
+      includeSubSessions: true,
+    });
+    const expected = new Set([ids.v1Normalized, ids.v2Normalized, ids.v1Legacy, ids.v2Legacy]);
+    expect(new Set(listed.cliSessions.map(session => session.session_id))).toEqual(expected);
+
+    const searched = await caller.search({
+      search_string: needle,
+      createdOnPlatform: ['other', 'vscode'],
+      includeSubSessions: true,
+    });
+    expect(new Set(searched.results.map(session => session.session_id))).toEqual(expected);
   });
 });

@@ -65,36 +65,57 @@ async function getOrganizationOwner(
 }
 
 /**
- * Whether an organization is due for a top-up in the current window. Evaluated
- * both for candidate discovery and again under the row lock, so a run that lost
- * the window to a concurrent run sees the committed reset timestamp.
+ * Eligibility predicate for an OSS organization in the current reset window.
+ * Shared verbatim by candidate discovery and the locked recheck so the two
+ * queries cannot drift as eligibility rules change.
  */
-function isDueForReset(settings: OrganizationSettings | null | undefined, cutoff: Date): boolean {
-  if (!settings) return false;
-  if (settings.oss_sponsorship_tier == null) return false;
-  const monthlyAmountMicrodollars = settings.oss_monthly_credit_amount_microdollars ?? 0;
-  if (!(monthlyAmountMicrodollars > 0)) return false;
-
-  const lastResetAt = settings.oss_credits_last_reset_at;
-  if (!lastResetAt) return true;
-  return new Date(lastResetAt).getTime() < cutoff.getTime();
+function ossMonthlyResetEligibility(cutoff: Date) {
+  return and(
+    // Is an OSS organization (has oss_sponsorship_tier in settings)
+    sql`${organizations.settings}->>'oss_sponsorship_tier' IS NOT NULL`,
+    // Has a monthly credit amount configured and > 0
+    sql`(${organizations.settings}->>'oss_monthly_credit_amount_microdollars')::bigint > 0`,
+    // Not deleted
+    isNull(organizations.deleted_at),
+    // Due for reset: never reset OR last reset was 30+ days ago
+    or(
+      sql`${organizations.settings}->>'oss_credits_last_reset_at' IS NULL`,
+      lt(
+        sql`(${organizations.settings}->>'oss_credits_last_reset_at')::timestamptz`,
+        cutoff.toISOString()
+      )
+    )
+  );
 }
+
+type BalanceColumns = {
+  total_microdollars_acquired: number;
+  microdollars_used: number;
+};
 
 /**
  * Records the reset window without touching any other settings key: the merge
- * happens in Postgres against the row's current value.
+ * happens in Postgres against the row's current value. Returns the updated
+ * balance columns so callers can observe the post-update balance without a
+ * follow-up query.
  */
 async function markResetTimestamp(
   tx: DrizzleTransaction,
   organizationId: string,
   resetAt: string
-): Promise<void> {
-  await tx
+): Promise<BalanceColumns | undefined> {
+  const [updatedOrg] = await tx
     .update(organizations)
     .set({
       settings: sql`jsonb_set(coalesce(${organizations.settings}, '{}'::jsonb), '{oss_credits_last_reset_at}', to_jsonb(${resetAt}::text))`,
     })
-    .where(eq(organizations.id, organizationId));
+    .where(eq(organizations.id, organizationId))
+    .returning({
+      total_microdollars_acquired: organizations.total_microdollars_acquired,
+      microdollars_used: organizations.microdollars_used,
+    });
+
+  return updatedOrg;
 }
 
 async function processOrganizationReset(
@@ -125,10 +146,13 @@ async function processOrganizationReset(
         const [lockedOrg] = await tx
           .select()
           .from(organizations)
-          .where(eq(organizations.id, org.id))
+          .where(and(eq(organizations.id, org.id), ossMonthlyResetEligibility(thirtyDaysAgo)))
           .for('update');
 
         if (!lockedOrg) {
+          console.log(
+            `[oss-monthly-reset] Skipped org ${org.name} (${org.id}): not due for a reset`
+          );
           return {
             previousBalance: org.currentBalance,
             newBalance: org.currentBalance,
@@ -140,18 +164,6 @@ async function processOrganizationReset(
         const currentBalance = lockedOrg.total_microdollars_acquired - lockedOrg.microdollars_used;
 
         const settings: OrganizationSettings = lockedOrg.settings ?? {};
-        if (lockedOrg.deleted_at !== null || !isDueForReset(settings, thirtyDaysAgo)) {
-          console.log(
-            `[oss-monthly-reset] Skipped org ${lockedOrg.name} (${lockedOrg.id}): not due for a reset`
-          );
-          return {
-            previousBalance: currentBalance,
-            newBalance: currentBalance,
-            creditsGranted: 0,
-            skippedReason: 'not_due_anymore',
-          };
-        }
-
         const monthlyAmountMicrodollars = settings.oss_monthly_credit_amount_microdollars ?? 0;
 
         // Calculate how much to top up (only if below monthly allocation).
@@ -210,18 +222,9 @@ async function processOrganizationReset(
           throw new Error(`Failed to grant credits: ${creditResult.message}`);
         }
 
-        await markResetTimestamp(tx, lockedOrg.id, now);
-
-        // Re-read after the grant because granting reconciles expired credit
-        // lots, which can lower the persisted balance before the new credits
-        // are added.
-        const [updatedOrg] = await tx
-          .select({
-            total_microdollars_acquired: organizations.total_microdollars_acquired,
-            microdollars_used: organizations.microdollars_used,
-          })
-          .from(organizations)
-          .where(eq(organizations.id, lockedOrg.id));
+        // The update returns the balance after the grant, which already reflects
+        // the expired-lot reconciliation performed while granting credits.
+        const updatedOrg = await markResetTimestamp(tx, lockedOrg.id, now);
 
         const newBalance = updatedOrg
           ? updatedOrg.total_microdollars_acquired - updatedOrg.microdollars_used
@@ -295,24 +298,7 @@ export async function GET(request: Request) {
       microdollars_used: organizations.microdollars_used,
     })
     .from(organizations)
-    .where(
-      and(
-        // Is an OSS organization (has oss_sponsorship_tier in settings)
-        sql`${organizations.settings}->>'oss_sponsorship_tier' IS NOT NULL`,
-        // Has a monthly credit amount configured and > 0
-        sql`(${organizations.settings}->>'oss_monthly_credit_amount_microdollars')::bigint > 0`,
-        // Not deleted
-        isNull(organizations.deleted_at),
-        // Due for reset: never reset OR last reset was 30+ days ago
-        or(
-          sql`${organizations.settings}->>'oss_credits_last_reset_at' IS NULL`,
-          lt(
-            sql`(${organizations.settings}->>'oss_credits_last_reset_at')::timestamptz`,
-            thirtyDaysAgo.toISOString()
-          )
-        )
-      )
-    )
+    .where(ossMonthlyResetEligibility(thirtyDaysAgo))
     .orderBy(asc(organizations.name), asc(organizations.id))
     .limit(BATCH_SIZE + 1);
 

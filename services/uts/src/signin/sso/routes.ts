@@ -18,11 +18,12 @@ import {
   readForm,
   returnPathOf,
 } from '../flows';
+import { mailAddress } from '../email/address';
 import { requiresReauthentication } from '../reauthentication';
 import { isSameOriginPost } from '../requests';
 import { appSignInHref, messagePage, unavailablePage } from '../pages';
 import { type SsoConfig, logMisconfigured } from '../providers/config';
-import { normalizeEmail, workosAuthorizationUrl, workosIdentity } from '../providers/exchange';
+import { workosAuthorizationUrl, workosIdentity } from '../providers/exchange';
 import { sessionCookieValue } from '../session';
 
 /**
@@ -115,7 +116,7 @@ async function ssoStart(
       deviceRecovery
     );
   }
-  const email = normalizeEmail(form?.get('email'));
+  const email = form === null ? null : mailAddress(form.get('email'));
   if (form === null || email === null) {
     return messagePage(
       'Sign in to Kilo',

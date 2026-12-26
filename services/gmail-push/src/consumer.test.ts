@@ -232,6 +232,10 @@ describe('handleQueue', () => {
     const statusDispatched = new Promise<void>(resolve => {
       statusRequested = resolve;
     });
+    let gatewayRequested!: () => void;
+    const gatewayDispatched = new Promise<void>(resolve => {
+      gatewayRequested = resolve;
+    });
     const paths: string[] = [];
     const kiloclawFetch = vi.fn((req: Request) => {
       const path = new URL(req.url).pathname;
@@ -241,6 +245,7 @@ describe('handleQueue', () => {
         return pendingStatus;
       }
       if (path.includes('gateway-token')) {
+        gatewayRequested();
         return Promise.resolve(new Response(JSON.stringify({ gatewayToken: 'gw-token-xyz' })));
       }
       return Promise.resolve(new Response('not found', { status: 404 }));
@@ -256,9 +261,8 @@ describe('handleQueue', () => {
 
     try {
       await statusDispatched;
-      await vi.waitFor(() => {
-        expect(paths).toContain('/api/platform/gateway-token');
-      });
+      await gatewayDispatched;
+      expect(paths).toContain('/api/platform/gateway-token');
     } finally {
       resolveStatus(
         new Response(
@@ -404,7 +408,9 @@ describe('handleQueue', () => {
   });
 
   it('aborts a stalled controller request after the timeout and retries with backoff', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    // Fake Date with the timers so the STS client's attempt-age checks use the same clock
+    // as the batch and deadline timers; a wall-clock stall cannot restart its attempts.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const kiloclawFetch = mockKiloclawResponses(
       {
         flyAppName: 'test-app',
@@ -439,10 +445,12 @@ describe('handleQueue', () => {
     });
 
     const pending = handleQueue(createBatch([msg]), env);
-    // Advance fake timers iteratively until the STS mint batch window flushes and reaches the controller fetch.
-    for (let i = 0; i < 40 && !controllerFetchStarted; i += 1) {
-      await vi.advanceTimersByTimeAsync(25);
-    }
+    // vi.waitFor polls on safe real timers while advancing the fake timers, so the unfaked
+    // WebCrypto broker-proof work can settle before the mint batch reaches the controller fetch.
+    await vi.waitFor(() => expect(controllerFetchStarted).toBe(true), {
+      timeout: 5_000,
+      interval: 50,
+    });
     await fetchStarted.promise;
     await vi.advanceTimersByTimeAsync(10_000);
     await pending;

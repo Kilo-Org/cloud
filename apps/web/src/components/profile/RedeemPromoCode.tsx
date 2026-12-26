@@ -19,6 +19,51 @@ import {
 import { cn } from '@/lib/utils';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { RedemptionResult } from '@/app/api/profile/redeem-promocode/route';
+import type { PromoRedemptionErrorCode } from '@kilocode/web-shared/lib/promo-redemption-error-codes';
+import {
+  isPromoRedemptionErrorCode,
+  PROMO_REDEMPTION_ERROR_CODES,
+} from '@kilocode/web-shared/lib/promo-redemption-error-codes';
+
+type PromoRedemptionError = Error & { errorCode?: PromoRedemptionErrorCode };
+
+export function getErrorGuidance(error: { message: string; errorCode?: unknown }): string {
+  if (isPromoRedemptionErrorCode(error.errorCode)) {
+    switch (error.errorCode) {
+      case PROMO_REDEMPTION_ERROR_CODES.expired:
+        return 'This promo code has expired. Check our Discord server for current promotions and deals!';
+      case PROMO_REDEMPTION_ERROR_CODES.not_found:
+      case PROMO_REDEMPTION_ERROR_CODES.invalid:
+        return 'Double-check the code spelling and try again.';
+      case PROMO_REDEMPTION_ERROR_CODES.already_applied:
+        return 'Each code can only be used once.';
+      case PROMO_REDEMPTION_ERROR_CODES.cap_reached:
+        return 'Unfortunately, this promo code has already reached its redemption limit and can no longer be used. Check our Discord server for current promotions and deals!';
+      case PROMO_REDEMPTION_ERROR_CODES.requirement_not_met:
+        return '';
+      default:
+        return 'Please try again or contact support if the problem persists.';
+    }
+  }
+
+  const message = error.message.toLowerCase();
+  if (message.includes('expired')) {
+    return 'This promo code has expired. Check our Discord server for current promotions and deals!';
+  }
+  if (message.includes('not found') || message.includes('invalid')) {
+    return 'Double-check the code spelling and try again.';
+  }
+  if (message.includes('already been') || message.includes('redeemed')) {
+    return 'Each code can only be used once.';
+  }
+  if (message.includes('limit') || message.includes('maximum')) {
+    return 'Unfortunately, this promo code has already reached its redemption limit and can no longer be used. Check our Discord server for current promotions and deals!';
+  }
+  if (message.includes('you must have')) {
+    return '';
+  }
+  return 'Please try again or contact support if the problem persists.';
+}
 
 export function RedeemPromoCode() {
   const queryClient = useQueryClient();
@@ -40,11 +85,15 @@ export function RedeemPromoCode() {
       const data = await response.json();
 
       if (!response.ok || data.error) {
-        throw new Error(
+        const error: PromoRedemptionError = new Error(
           data.error ||
             data.message ||
             "Hmm, that code doesn't seem to be valid. Double-check the spelling and try again."
         );
+        if (isPromoRedemptionErrorCode(data.errorCode)) {
+          error.errorCode = data.errorCode;
+        }
+        throw error;
       }
 
       return {
@@ -121,28 +170,6 @@ export function RedeemPromoCode() {
 
   const handleContinue = () => {
     setResult(null);
-  };
-
-  const getErrorGuidance = (message: string): string => {
-    if (message.toLowerCase().includes('expired')) {
-      return 'This promo code has expired. Check our Discord server for current promotions and deals!';
-    }
-    if (message.toLowerCase().includes('not found') || message.toLowerCase().includes('invalid')) {
-      return 'Double-check the code spelling and try again.';
-    }
-    if (
-      message.toLowerCase().includes('already been') ||
-      message.toLowerCase().includes('redeemed')
-    ) {
-      return 'Each code can only be used once.';
-    }
-    if (message.toLowerCase().includes('limit') || message.toLowerCase().includes('maximum')) {
-      return 'Unfortunately, this promo code has already reached its redemption limit and can no longer be used. Check our Discord server for current promotions and deals!';
-    }
-    if (message.toLowerCase().includes('you must have')) {
-      return '';
-    }
-    return 'Please try again or contact support if the problem persists.';
   };
 
   if (result) {
@@ -278,7 +305,7 @@ export function RedeemPromoCode() {
             <AlertTitle>Redemption Failed</AlertTitle>
             <AlertDescription className="space-y-2">
               <p>{redeemMutation.error.message}</p>
-              <p className="text-sm">{getErrorGuidance(redeemMutation.error.message)}</p>
+              <p className="text-sm">{getErrorGuidance(redeemMutation.error)}</p>
             </AlertDescription>
           </Alert>
         )}

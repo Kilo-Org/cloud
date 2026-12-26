@@ -14,12 +14,12 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { ENKRYPT_GUARDRAIL_DIRECTIONS } from '@kilocode/usage-contracts';
 import {
   ENKRYPT_USAGE_OUTCOMES,
   ENKRYPT_USAGE_WINDOW_HOURS,
   REQUEST_LOGS_LIMIT,
-  REQUEST_LOGS_START_TIME_MAX_AGE_DAYS,
-  isRequestLogStartTimeInBounds,
+  getRequestLogStartTimeError,
   type EnkryptUsageOutcome,
 } from '@/lib/request-logs/filters';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -54,7 +54,7 @@ const OUTCOME_OPTIONS = ENKRYPT_USAGE_OUTCOMES.map(outcome => ({
   label: OUTCOMES[outcome].label,
 }));
 
-const GUARDRAIL_OPTIONS = (['input', 'output'] as const).map(guardrail => ({
+const GUARDRAIL_OPTIONS = ENKRYPT_GUARDRAIL_DIRECTIONS.map(guardrail => ({
   value: guardrail,
   label: GUARDRAIL_LABELS[guardrail],
 }));
@@ -80,7 +80,7 @@ export function parseEnkryptFilters(params: {
     startTime: parseStartParam(params.get('start')),
     userId: params.get('user') || null,
     outcome: ENKRYPT_USAGE_OUTCOMES.find(value => value === outcome) ?? null,
-    guardrail: guardrail === 'input' || guardrail === 'output' ? guardrail : null,
+    guardrail: ENKRYPT_GUARDRAIL_DIRECTIONS.find(value => value === guardrail) ?? null,
   };
 }
 
@@ -174,10 +174,7 @@ export function EnkryptUsageTab({
   const trpc = useTRPC();
   const [selectedRowId, setSelectedRowId] = useState<string | null>(null);
   const [mountedAt] = useState(() => Date.now());
-  const startTimeError =
-    filters.startTime && !isRequestLogStartTimeInBounds(Date.parse(filters.startTime), mountedAt)
-      ? `Choose a start time within the past ${REQUEST_LOGS_START_TIME_MAX_AGE_DAYS} days.`
-      : null;
+  const startTimeError = getRequestLogStartTimeError(filters.startTime, mountedAt);
   const usageQuery = useQuery({
     ...trpc.organizations.requestLogs.listEnkryptUsage.queryOptions({
       organizationId,

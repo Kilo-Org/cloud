@@ -1,15 +1,20 @@
 import { describe, expect, it, jest } from '@jest/globals';
-import type { SQL } from 'drizzle-orm';
+import { and, eq, isNull, type SQL } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/node-postgres';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import {
+  closedCreditGrantIds,
   computeCreditLotAllocations,
   computeExpiration,
+  CREDIT_EXPIRATION_CLOSURE_CATEGORIES,
   earliestUnexpiredExpiry,
+  nextExpirationPointerCondition,
   ORGANIZATION_CREDIT_ACTOR,
   reconcileCreditExpirationsInTransaction,
   type DrizzleTransaction,
   type ExpiringTransaction,
 } from './credit-expiration';
+import { credit_transactions } from './schema';
 
 type Entity = { id: string; microdollars_used: number };
 type LotInit = Partial<ExpiringTransaction> & {
@@ -154,6 +159,23 @@ function refEarliestUnexpiredExpiry(
 
 const NOW = new Date('2026-05-01T00:00:00.000Z');
 
+describe('closedCreditGrantIds', () => {
+  it('collects grant ids closed by every shared closure category and ignores open lots', () => {
+    const transactions = [
+      ...CREDIT_EXPIRATION_CLOSURE_CATEGORIES.map((credit_category, index) => ({
+        original_transaction_id: `closed-${index}`,
+        credit_category,
+      })),
+      { original_transaction_id: 'open', credit_category: 'promotional' },
+      { original_transaction_id: null, credit_category: CREDIT_EXPIRATION_CLOSURE_CATEGORIES[0] },
+    ];
+
+    expect(closedCreditGrantIds(transactions)).toEqual(
+      new Set(CREDIT_EXPIRATION_CLOSURE_CATEGORIES.map((_, index) => `closed-${index}`))
+    );
+  });
+});
+
 describe('earliestUnexpiredExpiry', () => {
   it('ignores fully consumed and retired lots when selecting the next expiration', () => {
     const lots = [
@@ -192,6 +214,37 @@ describe('earliestUnexpiredExpiry', () => {
 
     expect(earliestUnexpiredExpiry(lots, new Set(['expiring-now']))).toBe(
       '2026-02-01T00:00:00.000Z'
+    );
+  });
+});
+
+describe('nextExpirationPointerCondition', () => {
+  it('selects only open lots with remaining exposure and excludes closed grants', () => {
+    const queryDb = drizzle({ client: {} as never });
+    const condition = nextExpirationPointerCondition(
+      queryDb as unknown as DrizzleTransaction,
+      and(
+        eq(credit_transactions.kilo_user_id, 'user-1'),
+        isNull(credit_transactions.organization_id)
+      )
+    );
+    const rendered = new PgDialect().sqlToQuery(condition);
+    const sql = rendered.sql;
+
+    expect(sql).toContain('"credit_transactions"."kilo_user_id" = $');
+    expect(sql).toContain('"credit_transactions"."organization_id" is null');
+    expect(sql).toContain('"credit_transactions"."amount_microdollars" > $');
+    expect(sql).toContain(
+      '"credit_transactions"."amount_microdollars" > "credit_transactions"."consumed_microdollars" + "credit_transactions"."retired_microdollars"'
+    );
+    expect(sql).toContain('"credit_transactions"."expiry_date" is not null');
+    expect(sql).toContain('not exists');
+    expect(sql).toContain(
+      '"pointer_closures"."original_transaction_id" = "credit_transactions"."id"'
+    );
+    expect(sql).toContain('"pointer_closures"."credit_category" in');
+    expect(rendered.params).toEqual(
+      expect.arrayContaining(['user-1', ...CREDIT_EXPIRATION_CLOSURE_CATEGORIES])
     );
   });
 });

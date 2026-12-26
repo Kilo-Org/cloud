@@ -60,7 +60,6 @@ import {
   organizationSortableFields,
 } from '@/types/admin';
 import { STRIPE_SUBSCRIPTION_STATUS_VALUES } from '@/lib/admin/stripe-subscription-statuses';
-import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
 import { isValidUUID } from '@/lib/utils';
@@ -77,6 +76,7 @@ import {
 import {
   OrganizationPlanSchema,
   OrganizationRoleSchema,
+  type OrganizationPlan,
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { OrganizationIdInputSchema } from '@kilocode/web-shared/routers/organizations/utils';
 import {
@@ -90,7 +90,7 @@ import { isSeatConsumingRoleSql } from '@kilocode/web-shared/lib/organizations/s
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { invalidateCreditCategoryStatsCache } from '@/lib/admin/credit-category-stats';
 import { hasVisibleText } from '@kilocode/app-shared/text';
-import { KILO_PASS_TIERS, KiloPassTier } from '@kilocode/app-shared/commerce';
+import { KILO_PASS_TIERS, getKiloPassTierDisplayName } from '@kilocode/app-shared/commerce';
 import {
   getOrCreateStripeCustomerIdForOrganization,
   syncOrganizationStripeRootMetadata,
@@ -99,9 +99,11 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { TRPCError } from '@trpc/server';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { getMostRecentSeatPurchase } from '@kilocode/web-shared/lib/organizations/organization-seat-purchases';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import {
   findIneligibleHumanMembersForSsoDomains,
   formatIneligibleHumanMembersMessage,
+  normalizedDomainFromEmail,
   OrganizationSsoDomainMismatchError,
   resolveEffectiveOrganizationSsoPolicy,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -1288,12 +1290,7 @@ export const organizationAdminRouter = createTRPCRouter({
               state: agreementRow.agreement.state,
               processingCondition: agreementRow.agreement.processing_condition,
               tier: agreementRow.tier,
-              tierName:
-                agreementRow.tier === KiloPassTier.Tier19
-                  ? 'Starter'
-                  : agreementRow.tier === KiloPassTier.Tier49
-                    ? 'Pro'
-                    : 'Expert',
+              tierName: getKiloPassTierDisplayName(agreementRow.tier),
               cadence: agreementRow.agreement.cadence,
               purchasedPassCapacity: agreementRow.agreement.purchased_pass_capacity,
               paidUntil: agreementRow.agreement.paid_until
@@ -1718,15 +1715,18 @@ export const organizationAdminRouter = createTRPCRouter({
       .from(organizations)
       .where(payingCondition);
 
-    const [teamsResult] = await db
-      .select({ orgCount: count() })
+    const planCountRows = await db
+      .select({ plan: organizations.plan, orgCount: count() })
       .from(organizations)
-      .where(and(payingCondition, eq(organizations.plan, 'teams')));
+      .where(and(payingCondition, inArray(organizations.plan, OrganizationPlanSchema.options)))
+      .groupBy(organizations.plan);
 
-    const [enterpriseResult] = await db
-      .select({ orgCount: count() })
-      .from(organizations)
-      .where(and(payingCondition, eq(organizations.plan, 'enterprise')));
+    const planCounts: Record<OrganizationPlan, number> = Object.fromEntries(
+      OrganizationPlanSchema.options.map(plan => [plan, 0])
+    ) as Record<OrganizationPlan, number>;
+    for (const row of planCountRows) {
+      planCounts[row.plan] = row.orgCount;
+    }
 
     const [seatsResult] = await db
       .select({ totalSeats: sql<number>`COALESCE(SUM(${organizations.seat_count}), 0)::int` })
@@ -1735,8 +1735,8 @@ export const organizationAdminRouter = createTRPCRouter({
 
     return {
       activeOrgCount: activeResult?.orgCount ?? 0,
-      teamsCount: teamsResult?.orgCount ?? 0,
-      enterpriseCount: enterpriseResult?.orgCount ?? 0,
+      teamsCount: planCounts.teams ?? 0,
+      enterpriseCount: planCounts.enterprise ?? 0,
       totalSeats: seatsResult?.totalSeats ?? 0,
     };
   }),
@@ -1853,19 +1853,27 @@ export const organizationAdminRouter = createTRPCRouter({
         });
       }
 
-      const userDomain = getLowerDomainFromEmail(existingUser.google_user_email);
+      const userDomain = normalizedDomainFromEmail(existingUser.google_user_email);
       if (
         !existingUser.is_bot &&
         ssoPolicy.status === 'required' &&
         userDomain !== null &&
         ssoPolicy.domains.includes(userDomain)
       ) {
-        const workosProvider = await db.query.user_auth_provider.findFirst({
-          where: and(
-            eq(user_auth_provider.kilo_user_id, userId),
-            eq(user_auth_provider.provider, 'workos'),
-            inArray(user_auth_provider.hosted_domain, ssoPolicy.domains)
-          ),
+        const workosProviders = await db
+          .select({ hostedDomain: user_auth_provider.hosted_domain })
+          .from(user_auth_provider)
+          .where(
+            and(
+              eq(user_auth_provider.kilo_user_id, userId),
+              eq(user_auth_provider.provider, 'workos')
+            )
+          );
+        const workosProvider = workosProviders.find(provider => {
+          if (provider.hostedDomain === null) return false;
+          const hostedDomain =
+            normalizeSsoDomain(provider.hostedDomain) ?? provider.hostedDomain.trim().toLowerCase();
+          return ssoPolicy.domains.includes(hostedDomain);
         });
         if (!workosProvider) {
           throw new TRPCError({

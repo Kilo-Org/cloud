@@ -2,7 +2,7 @@ import { resetSessionForwards } from '../forwards-runtime';
 import { sshPackage } from '../native';
 import { forgetIdleNotify } from './idle-notify';
 import { live } from './live';
-import { patchSession } from './session-store';
+import { patchSession, refreshSession } from './session-store';
 
 /**
  * A session whose socket died while nothing was listening: the app keeps its
@@ -18,9 +18,9 @@ export function closeStale(id: string): void {
   patchSession(id, {
     phase: { kind: 'closed', reason: 'disconnected', retryable: false },
     shellId: null,
-    nativeSessionId: null,
     pendingCommand: null,
   });
+  refreshSession(id);
   forgetIdleNotify(id);
   void resetSessionForwards(id);
 }

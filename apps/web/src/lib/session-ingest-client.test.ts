@@ -28,6 +28,11 @@ import {
   fetchSharedSessionMetadata,
   fetchSharedSessionSnapshot,
   fetchSharedSessionWithMetadata,
+  invalidateSharedSessionCache,
+  SHARED_SESSION_CACHE_MAX_BYTES,
+  SHARED_SESSION_CACHE_MAX_ENTRIES,
+  SHARED_SESSION_CACHE_MAX_ENTRY_BYTES,
+  SHARED_SESSION_CACHE_TTL_MS,
 } from './session-ingest-client';
 
 jest.mock('@sentry/nextjs', () => ({
@@ -838,21 +843,58 @@ describe('fetchSharedSessionMetadata', () => {
   it('throws on an operational response without capturing the token', async () => {
     mockFetch.mockResolvedValue({
       ok: false,
-      status: 503,
-      statusText: 'Service Unavailable',
+      status: 500,
+      statusText: 'Internal Server Error',
     });
 
     await expect(fetchSharedSessionMetadata('secret.share.jwt.token')).rejects.toThrow(
-      'Session ingest metadata failed: 503 Service Unavailable'
+      'Session ingest metadata failed: 500 Internal Server Error'
     );
     expect(mockCaptureException).toHaveBeenCalledWith(
       expect.any(Error),
       expect.objectContaining({
         tags: { source: 'session-ingest-client', endpoint: 'metadata' },
-        extra: { status: 503 },
+        extra: { status: 500 },
       })
     );
     expect(JSON.stringify(mockCaptureException.mock.calls)).not.toContain('secret.share.jwt.token');
+  });
+
+  it('classifies a worker 503 as retryable unavailability without capturing it', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 503,
+      statusText: 'Service Unavailable',
+      headers: new Headers({ 'Retry-After': '9' }),
+    });
+
+    const error = await fetchSharedSessionMetadata('secret.share.jwt.token').catch(
+      (cause: unknown) => cause
+    );
+
+    expect(error).toBeInstanceOf(SessionIngestUnavailableError);
+    expect((error as SessionIngestUnavailableError).retryAfterSeconds).toBe(9);
+    const trpcError = sessionIngestTrpcError('Failed to fetch shared session', error);
+    expect(trpcError.code).toBe('SERVICE_UNAVAILABLE');
+    expect(sessionIngestResponseHeaders([trpcError])).toEqual({ 'Retry-After': '9' });
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it('bounds reading the metadata body by the upstream budget', async () => {
+    jest.useFakeTimers();
+    try {
+      const stalledStream = new ReadableStream({ start() {} });
+      mockFetch.mockResolvedValueOnce(new Response(stalledStream, { status: 200 }));
+
+      const pending = fetchSharedSessionMetadata('secret.share.jwt.token').catch(
+        (error: unknown) => error
+      );
+      await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+      await expect(pending).resolves.toBeInstanceOf(ServiceFetchTimeoutError);
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('throws on a malformed successful response without capturing the token', async () => {
@@ -1214,6 +1256,7 @@ describe('fetchSharedSession', () => {
   beforeEach(() => {
     mockFetch.mockReset();
     mockCaptureException.mockReset();
+    invalidateSharedSessionCache();
   });
 
   const metadata = {
@@ -1245,6 +1288,64 @@ describe('fetchSharedSession', () => {
     ],
   };
 
+  function transcriptMessages(count: number) {
+    return Array.from({ length: count }, (_, index) => ({
+      info: {
+        id: `msg_${index}`,
+        sessionID: 'ses_test',
+        role: 'user',
+        time: { created: 1_700_000_000_000 + index * 1000 },
+        agent: 'build',
+        model: { providerID: 'anthropic', modelID: 'claude' },
+      },
+      parts: [
+        {
+          id: `prt_${index}`,
+          sessionID: 'ses_test',
+          messageID: `msg_${index}`,
+          type: 'text',
+          text: `message ${index}`,
+        },
+      ],
+    }));
+  }
+
+  function fullSharedSessionResponse(messages: unknown[]) {
+    return {
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ metadata, snapshot: { info: {}, messages } }),
+    };
+  }
+
+  function unavailableSharedSessionResponse() {
+    return {
+      ok: false,
+      status: 503,
+      statusText: 'Service Unavailable',
+      json: () =>
+        Promise.resolve({
+          success: false,
+          error: 'transcript_unavailable',
+          reason: 'read_failed',
+          metadata,
+        }),
+    };
+  }
+
+  function mockSharedSessionResponse(messages: unknown[]) {
+    mockFetch.mockImplementation((url: string) => {
+      if (url.endsWith('/metadata')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve(metadata),
+        });
+      }
+      return Promise.resolve(fullSharedSessionResponse(messages));
+    });
+  }
+
   it('returns the metadata and the renderable transcript from one request', async () => {
     mockFetch.mockResolvedValue({
       ok: true,
@@ -1271,6 +1372,9 @@ describe('fetchSharedSession', () => {
     });
     expect(shared?.transcriptUnavailable).toBe(false);
     expect(shared?.messages.map(message => message.info.id)).toEqual(['msg_1']);
+    // Calls without options stay on the full-transcript contract.
+    expect(shared?.nextCursor).toBeNull();
+    expect(shared?.hasMore).toBe(false);
   });
 
   it('replaces a private worktree directory everywhere in the public transcript', async () => {
@@ -1299,6 +1403,48 @@ describe('fetchSharedSession', () => {
     expect(JSON.stringify(shared?.messages)).toContain('/src/a.ts');
   });
 
+  it('replaces a private non-worktree Cloud Agent session directory in public transcripts', async () => {
+    const orgId = '33c8c114-791f-463c-9f7f-fe74b284cfcf';
+    const userId = `bot-code-review-${orgId}`;
+    const sessionId = 'agent_420ae020-e3c4-4e67-878b-66672c3d997e';
+    const directory = `/workspace/${orgId}/${userId}/sessions/${sessionId}`;
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () =>
+        Promise.resolve({
+          metadata,
+          snapshot: {
+            info: { id: 'ses_1' },
+            messages: [
+              {
+                info: {
+                  ...transcriptMessage.info,
+                  role: 'assistant',
+                  parentID: 'msg_0',
+                  modelID: 'test-model',
+                  providerID: 'test-provider',
+                  mode: 'code',
+                  path: { cwd: directory, root: directory },
+                  cost: 0,
+                  tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+                },
+                parts: [{ ...transcriptMessage.parts[0], text: `edited ${directory}/src/a.ts` }],
+              },
+            ],
+          },
+        }),
+    });
+
+    const shared = await fetchSharedSession('share.jwt.token');
+
+    const serialized = JSON.stringify(shared?.messages);
+    expect(serialized).not.toContain(orgId);
+    expect(serialized).not.toContain(userId);
+    expect(serialized).not.toContain(sessionId);
+    expect(serialized).toContain('/cloud-agent/workspace/src/a.ts');
+  });
+
   it('returns null when the token names no live share', async () => {
     mockFetch.mockResolvedValue({ ok: false, status: 404, statusText: 'Not Found' });
 
@@ -1325,6 +1471,230 @@ describe('fetchSharedSession', () => {
     expect(shared?.metadata.ownerName).toBe('Sam');
     expect(shared?.messages).toEqual([]);
     expect(shared?.transcriptUnavailable).toBe(true);
+    expect(shared?.nextCursor).toBeNull();
+    expect(shared?.hasMore).toBe(false);
+  });
+
+  it('walks backwards through chronological pages from the cached transcript', async () => {
+    mockSharedSessionResponse(transcriptMessages(5));
+
+    const first = await fetchSharedSession('share.jwt.token', { limit: 2 });
+    expect(first?.messages.map(message => message.info.id)).toEqual(['msg_3', 'msg_4']);
+    expect(first?.nextCursor).toBe('msg_3');
+    expect(first?.hasMore).toBe(true);
+    expect(first?.olderMessageCount).toBe(3);
+    expect(first?.transcriptUnavailable).toBe(false);
+
+    const second = await fetchSharedSession('share.jwt.token', {
+      cursor: first?.nextCursor ?? undefined,
+      limit: 2,
+    });
+    expect(second?.messages.map(message => message.info.id)).toEqual(['msg_1', 'msg_2']);
+    expect(second?.nextCursor).toBe('msg_1');
+    expect(second?.hasMore).toBe(true);
+    expect(second?.olderMessageCount).toBe(1);
+
+    const third = await fetchSharedSession('share.jwt.token', {
+      cursor: second?.nextCursor ?? undefined,
+      limit: 2,
+    });
+    expect(third?.messages.map(message => message.info.id)).toEqual(['msg_0']);
+    expect(third?.nextCursor).toBeNull();
+    expect(third?.hasMore).toBe(false);
+    expect(third?.olderMessageCount).toBe(0);
+
+    // Page reads reuse the cached full transcript without mutating it, while
+    // every read still re-validates the capability with the worker.
+    const full = await fetchSharedSession('share.jwt.token');
+    expect(full?.messages.map(message => message.info.id)).toEqual([
+      'msg_0',
+      'msg_1',
+      'msg_2',
+      'msg_3',
+      'msg_4',
+    ]);
+    expect(full?.olderMessageCount).toBe(0);
+    expect(mockFetch).toHaveBeenCalledTimes(4);
+    expect(mockFetch.mock.calls[0]?.[0]).toContain('include_metadata=1');
+    for (const call of mockFetch.mock.calls.slice(1)) {
+      expect(call[0]).toContain('/session/share.jwt.token/metadata');
+    }
+  });
+
+  it('clamps limit to the supported page bounds and defaults to 50 when paginating', async () => {
+    mockSharedSessionResponse(transcriptMessages(201));
+
+    const smallest = await fetchSharedSession('share.jwt.token', { limit: 0 });
+    expect(smallest?.messages.map(message => message.info.id)).toEqual(['msg_200']);
+    expect(smallest?.nextCursor).toBe('msg_200');
+
+    const largest = await fetchSharedSession('share.jwt.token', { limit: 10_000 });
+    expect(largest?.messages).toHaveLength(200);
+    expect(largest?.messages[0]?.info.id).toBe('msg_1');
+    expect(largest?.messages.at(-1)?.info.id).toBe('msg_200');
+    expect(largest?.nextCursor).toBe('msg_1');
+
+    const defaulted = await fetchSharedSession('share.jwt.token', { cursor: 'msg_200' });
+    expect(defaulted?.messages).toHaveLength(50);
+    expect(defaulted?.messages[0]?.info.id).toBe('msg_150');
+    expect(defaulted?.messages.at(-1)?.info.id).toBe('msg_199');
+  });
+
+  it('does not cache an unavailable transcript so Retry re-reads the snapshot', async () => {
+    mockFetch
+      .mockResolvedValueOnce(unavailableSharedSessionResponse())
+      .mockResolvedValueOnce(fullSharedSessionResponse(transcriptMessages(1)));
+
+    const first = await fetchSharedSession('share.jwt.token');
+    expect(first?.transcriptUnavailable).toBe(true);
+    expect(first?.messages).toEqual([]);
+
+    const second = await fetchSharedSession('share.jwt.token');
+    expect(second?.transcriptUnavailable).toBe(false);
+    expect(second?.messages.map(message => message.info.id)).toEqual(['msg_0']);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    for (const call of mockFetch.mock.calls) {
+      expect(call[0]).toContain('include_metadata=1');
+    }
+  });
+
+  it('fails closed with retryable unavailability when a warm revalidation is unavailable', async () => {
+    mockFetch
+      .mockResolvedValueOnce(fullSharedSessionResponse(transcriptMessages(1)))
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 503,
+        statusText: 'Service Unavailable',
+        headers: new Headers({ 'Retry-After': '9' }),
+      });
+
+    await expect(fetchSharedSession('share.jwt.token')).resolves.toMatchObject({
+      transcriptUnavailable: false,
+    });
+
+    const error = await fetchSharedSession('share.jwt.token').catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(SessionIngestUnavailableError);
+    expect((error as SessionIngestUnavailableError).retryAfterSeconds).toBe(9);
+    expect(mockFetch.mock.calls[1]?.[0]).toContain('/session/share.jwt.token/metadata');
+    expect(mockCaptureException).not.toHaveBeenCalled();
+
+    // A transient revalidation failure does not evict the cached transcript, so
+    // the warm read serves it again once the worker recovers.
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve(metadata),
+    });
+    const recovered = await fetchSharedSession('share.jwt.token');
+    expect(recovered?.transcriptUnavailable).toBe(false);
+    expect(recovered?.messages.map(message => message.info.id)).toEqual(['msg_0']);
+  });
+
+  it('revalidates the capability on a cache hit and drops a revoked transcript', async () => {
+    mockFetch
+      .mockResolvedValueOnce(fullSharedSessionResponse(transcriptMessages(3)))
+      .mockResolvedValueOnce({ ok: false, status: 404, statusText: 'Not Found' });
+
+    const first = await fetchSharedSession('share.jwt.token', { limit: 2 });
+    expect(first?.messages.map(message => message.info.id)).toEqual(['msg_1', 'msg_2']);
+
+    await expect(
+      fetchSharedSession('share.jwt.token', { cursor: 'msg_1', limit: 2 })
+    ).resolves.toBeNull();
+    expect(mockFetch.mock.calls[1]?.[0]).toContain('/session/share.jwt.token/metadata');
+
+    // The revoked entry was evicted, so the next read returns to the snapshot
+    // endpoint instead of the metadata check.
+    mockFetch.mockResolvedValueOnce({ ok: false, status: 404, statusText: 'Not Found' });
+    await expect(fetchSharedSession('share.jwt.token')).resolves.toBeNull();
+    expect(mockFetch.mock.calls[2]?.[0]).toContain('include_metadata=1');
+  });
+
+  it('does not cache a transcript larger than the per-entry byte budget', async () => {
+    const messages = transcriptMessages(1);
+    messages[0]!.parts[0]!.text = 'x'.repeat(SHARED_SESSION_CACHE_MAX_ENTRY_BYTES + 1);
+    mockSharedSessionResponse(messages);
+
+    const first = await fetchSharedSession('share.jwt.token', { limit: 50 });
+    expect(first?.messages).toHaveLength(1);
+    const second = await fetchSharedSession('share.jwt.token', { limit: 50 });
+    expect(second?.messages).toHaveLength(1);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(mockFetch.mock.calls[1]?.[0]).toContain('include_metadata=1');
+  });
+
+  it('evicts the oldest transcript once the total byte budget is exceeded', async () => {
+    const messages = transcriptMessages(1);
+    messages[0]!.parts[0]!.text = 'x'.repeat(Math.floor(SHARED_SESSION_CACHE_MAX_BYTES / 5) + 1024);
+    mockSharedSessionResponse(messages);
+    const tokens = ['share_0', 'share_1', 'share_2', 'share_3', 'share_4'];
+    for (const token of tokens) {
+      await fetchSharedSession(token, { limit: 50 });
+    }
+    expect(mockFetch).toHaveBeenCalledTimes(5);
+
+    await fetchSharedSession('share_0', { limit: 50 });
+    expect(mockFetch).toHaveBeenCalledTimes(6);
+    expect(mockFetch.mock.calls[5]?.[0]).toContain('include_metadata=1');
+    await fetchSharedSession('share_4', { limit: 50 });
+    expect(mockFetch).toHaveBeenCalledTimes(7);
+    expect(mockFetch.mock.calls[6]?.[0]).toContain('/metadata');
+  });
+
+  it('expires cached transcripts after the TTL', async () => {
+    let now = Date.now();
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      mockSharedSessionResponse(transcriptMessages(1));
+
+      await fetchSharedSession('share.jwt.token');
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+
+      now += SHARED_SESSION_CACHE_TTL_MS;
+      await fetchSharedSession('share.jwt.token');
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      expect(mockFetch.mock.calls[1]?.[0]).toContain('include_metadata=1');
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('invalidates a cached transcript by token or for the whole cache', async () => {
+    mockSharedSessionResponse(transcriptMessages(1));
+
+    await fetchSharedSession('share.jwt.token');
+    invalidateSharedSessionCache('share.jwt.token');
+    await fetchSharedSession('share.jwt.token');
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+
+    invalidateSharedSessionCache();
+    await fetchSharedSession('share.jwt.token');
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('evicts the least recently used transcript past the cache bound', async () => {
+    mockSharedSessionResponse([]);
+
+    for (let index = 0; index < SHARED_SESSION_CACHE_MAX_ENTRIES; index++) {
+      await fetchSharedSession(`share_${index}`);
+    }
+    expect(mockFetch).toHaveBeenCalledTimes(SHARED_SESSION_CACHE_MAX_ENTRIES);
+
+    // Refresh the first entry so the second becomes the least recently used.
+    await fetchSharedSession('share_0');
+    expect(mockFetch).toHaveBeenCalledTimes(SHARED_SESSION_CACHE_MAX_ENTRIES + 1);
+    expect(mockFetch.mock.calls.at(-1)?.[0]).toContain('/metadata');
+
+    await fetchSharedSession('share_next');
+    expect(mockFetch).toHaveBeenCalledTimes(SHARED_SESSION_CACHE_MAX_ENTRIES + 2);
+    expect(mockFetch.mock.calls.at(-1)?.[0]).toContain('include_metadata=1');
+
+    await fetchSharedSession('share_0');
+    expect(mockFetch).toHaveBeenCalledTimes(SHARED_SESSION_CACHE_MAX_ENTRIES + 3);
+    expect(mockFetch.mock.calls.at(-1)?.[0]).toContain('/metadata');
+    await fetchSharedSession('share_1');
+    expect(mockFetch).toHaveBeenCalledTimes(SHARED_SESSION_CACHE_MAX_ENTRIES + 4);
+    expect(mockFetch.mock.calls.at(-1)?.[0]).toContain('include_metadata=1');
   });
 });
 

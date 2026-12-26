@@ -1,3 +1,4 @@
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { supervisorStartup } from '../../test/fixtures/supervisor-startup.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -283,8 +284,35 @@ function setup(
   const pendingTasks: Promise<unknown>[] = [];
   let putGate: ((value: unknown) => PutDecision) | undefined;
   let releaseHeldPut: (() => void) | undefined;
+  let sqlite: DatabaseSync | undefined;
+  const database = () => (sqlite ??= new DatabaseSync(':memory:'));
   const storage = {
     map: new Map<string, unknown>(),
+    sql: {
+      exec(query: string, ...params: SQLInputValue[]) {
+        const db = database();
+        const statement = db.prepare(query);
+        const columns = statement.columns();
+        const rows = statement.all(...params);
+        return {
+          toArray: () => rows,
+          raw: () => ({ toArray: () => rows.map(row => columns.map(column => row[column.name])) }),
+          [Symbol.iterator]: () => rows[Symbol.iterator](),
+        };
+      },
+    },
+    transactionSync<T>(action: () => T): T {
+      const db = database();
+      db.exec('BEGIN');
+      try {
+        const result = action();
+        db.exec('COMMIT');
+        return result;
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    },
     async get<T>(key: string | string[]): Promise<T | undefined | Map<string, T>> {
       if (Array.isArray(key)) {
         return new Map(
@@ -2773,6 +2801,10 @@ describe('SandboxContainers outbound credential target', () => {
 
   it('marks the target lookup retryable', () => {
     expect(retryableMethodNames(SandboxContainers.prototype)).toContain('outboundCredentialTarget');
+  });
+
+  it('does not mark egress audit reads retryable because cold initialization writes', () => {
+    expect(retryableMethodNames(SandboxContainers.prototype)).not.toContain('getEgressAudit');
   });
 
   it('records the sandbox role for a legacy record on same-allocation launch and lease renewal', async () => {

@@ -6,6 +6,8 @@ import {
 } from '@kilocode/app-shared/model-variants';
 import {
   encodeOrganizationPathSegment,
+  type OrganizationDefaultsResponse,
+  OrganizationDefaultsResponseSchema,
   type OrganizationModelAudience,
   organizationModelsPath,
 } from '@kilocode/app-shared/organizations';
@@ -13,7 +15,6 @@ import { type Effort } from '@kilocode/harness-sdk';
 import { useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import * as z from 'zod';
 
 import { WEB_BASE_URL } from '@/lib/config';
 import { i18n } from '@/i18n';
@@ -150,11 +151,6 @@ export function thinkingEffortLabel(variant: string): string {
 export const OpenRouterModelsResponseSchema = OpenRouterClientModelsResponseSchema;
 
 /**
- * Wire contract for the organization defaults endpoint.
- */
-export const OrganizationDefaultsResponseSchema = z.object({ defaultModel: z.string() });
-
-/**
  * The catalogue is a small static list from our own API, and the row that
  * consumes it shows a loading caption while the request is pending. A wall-clock
  * abort turned a slow-but-alive backend into a hard "could not load models"
@@ -211,7 +207,9 @@ async function fetchOrganizationModels(
   });
 }
 
-export async function fetchOrgDefaults(organizationId: string): Promise<{ defaultModel: string }> {
+export async function fetchOrgDefaults(
+  organizationId: string
+): Promise<OrganizationDefaultsResponse> {
   const { kiloApiAccessToken } = await import('@/lib/auth/uts-api');
   const { ORGANIZATIONS_SCOPE } = await import('@/lib/auth/uts-config');
   const token = await kiloApiAccessToken(ORGANIZATIONS_SCOPE);

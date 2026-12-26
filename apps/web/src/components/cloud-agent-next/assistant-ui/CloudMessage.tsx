@@ -40,13 +40,14 @@ export function CloudMessage({ child = false }: { child?: boolean }) {
   const presentation = useCloudMessagePresentation();
   const actions = useCloudPresentationActions();
   const first = presentation.sources[0];
-  if (!first) return null;
+  const last = presentation.sources.at(-1);
+  if (!first || !last) return null;
   const parts = presentation.parts.map(part => part.source);
   const isUser = first.info.role === 'user';
   const userText = isUser ? getUserTextContent(parts) : '';
   const compaction = parts.find(isCompactionPart);
   const compactionSummary = parts.find(isCompactionSummaryPart);
-  const error = first.info.role === 'assistant' ? first.info.error : undefined;
+  const error = presentation.error;
   const showError = !presentation.isStreaming && error != null;
   const interrupted = error != null && isAssistantInterruptError(error);
   const errorMessage = error != null && !interrupted ? getAssistantErrorMessage(error) : undefined;
@@ -91,15 +92,15 @@ export function CloudMessage({ child = false }: { child?: boolean }) {
                     ? 'interrupted'
                     : error != null
                       ? 'failed'
-                      : first.info.role === 'assistant' && first.info.time.completed === undefined
+                      : last.info.role === 'assistant' && last.info.time.completed === undefined
                         ? presentation.isStreaming
                           ? 'running'
                           : 'interrupted'
                         : 'completed'
                 }
               />
-              {first.info.role === 'assistant' &&
-                first.info.time.completed !== undefined &&
+              {last.info.role === 'assistant' &&
+                last.info.time.completed !== undefined &&
                 !error && <CompactionSummary text={compactionSummary?.text} />}
               {errorMessage && errorMessage !== 'Context compaction failed' && (
                 <p className="text-destructive text-sm">{errorMessage}</p>

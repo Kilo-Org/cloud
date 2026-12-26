@@ -50,7 +50,10 @@ import {
   defaultCouncilSelections,
   type CouncilSpecialistSelection,
 } from '@/lib/code-reviews/core/council-selection';
-import type { StoredCodeReviewSandboxAllocation } from '@kilocode/db/schema-types';
+import type {
+  CodeReviewCouncilConfig,
+  StoredCodeReviewSandboxAllocation,
+} from '@kilocode/db/schema-types';
 import {
   COUNCIL_AGGREGATION_STRATEGIES,
   COUNCIL_MAX_REQUIRED_LABELS,
@@ -204,6 +207,135 @@ function comparableGuidelineSources(input: string): string[] {
         .filter(Boolean);
 }
 
+export type SavedReviewConfigSource = {
+  reviewStyle: ReviewStyle;
+  focusAreas: readonly string[];
+  customInstructions: string | null | undefined;
+  modelSlug: string;
+  thinkingEffort: string | null | undefined;
+  gateThreshold: GateThreshold | null | undefined;
+  repositorySelectionMode: 'all' | 'selected' | null | undefined;
+  repositoryModelOverrides:
+    | ReadonlyArray<{
+        repositoryId: string | number;
+        repoFullName: string;
+        modelSlug: string;
+        thinkingEffort: string | null | undefined;
+      }>
+    | null
+    | undefined;
+  excludedBaseBranches: readonly string[] | null | undefined;
+  repositoryExcludedBaseBranches:
+    | ReadonlyArray<{
+        repositoryId: string | number;
+        repoFullName: string;
+        branches: readonly string[];
+      }>
+    | null
+    | undefined;
+  council: CodeReviewCouncilConfig | null | undefined;
+  councilEnabledRepositoryIds: readonly (string | number)[] | null | undefined;
+  disableReviewMd: boolean | null | undefined;
+  reviewGuidelineSourceRepositories: readonly string[] | null | undefined;
+  skipBotPullRequests: boolean | null | undefined;
+  autoResolveFixedThreads: boolean | null | undefined;
+  sandboxAllocation: StoredCodeReviewSandboxAllocation | null | undefined;
+};
+
+export type NormalizedSavedReviewConfig = {
+  reviewStyle: ReviewStyle;
+  focusAreas: string[];
+  customInstructions: string;
+  hasCustomInstructions: boolean;
+  selectedModel: string;
+  thinkingEffort: string | null;
+  gateThreshold: GateThreshold;
+  repositorySelectionMode: 'all' | 'selected';
+  selectedRepositoryIds: number[];
+  repositoryModelOverrides: Map<number, RepositoryModelOverrideValue>;
+  excludedBaseBranches: string[];
+  repositoryExcludedBaseBranches: NumericBranchExclusionEntry[];
+  councilAggregation: CouncilAggregationStrategy;
+  councilSelections: Record<string, CouncilSpecialistSelection>;
+  councilRequiredLabelsInput: string;
+  councilEnabledRepositoryIds: Set<number>;
+  useReviewMd: boolean;
+  guidelineSourcesInput: string;
+  skipBotPullRequests: boolean;
+  autoResolveFixedThreads: boolean;
+  sandboxAllocation: StoredCodeReviewSandboxAllocation | null;
+};
+
+export function normalizeSavedReviewConfig(
+  config: SavedReviewConfigSource,
+  options: {
+    selectionModePicker: boolean;
+    selectedRepositoryIds: readonly number[];
+    savedModelVariants: readonly string[];
+    isLoadingModels: boolean;
+  }
+): NormalizedSavedReviewConfig {
+  const savedThinkingEffort = config.thinkingEffort ?? null;
+  const normalizedThinkingEffort =
+    !options.isLoadingModels &&
+    savedThinkingEffort &&
+    !options.savedModelVariants.includes(savedThinkingEffort)
+      ? null
+      : savedThinkingEffort;
+  const loadedCouncil = config.council ?? null;
+  const repositoryModelOverrides = new Map<number, RepositoryModelOverrideValue>();
+  for (const override of config.repositoryModelOverrides ?? []) {
+    if (typeof override.repositoryId === 'number') {
+      repositoryModelOverrides.set(override.repositoryId, {
+        repoFullName: override.repoFullName,
+        modelSlug: override.modelSlug,
+        thinkingEffort: override.thinkingEffort ?? null,
+      });
+    }
+  }
+  return {
+    reviewStyle: config.reviewStyle,
+    focusAreas: [...config.focusAreas],
+    customInstructions: config.customInstructions || '',
+    hasCustomInstructions: Boolean(config.customInstructions?.trim()),
+    selectedModel: config.modelSlug,
+    thinkingEffort: normalizedThinkingEffort,
+    gateThreshold: config.gateThreshold ?? 'off',
+    repositorySelectionMode: options.selectionModePicker
+      ? (config.repositorySelectionMode ?? 'all')
+      : 'selected',
+    selectedRepositoryIds: [...options.selectedRepositoryIds],
+    repositoryModelOverrides,
+    excludedBaseBranches: [...(config.excludedBaseBranches ?? [])],
+    repositoryExcludedBaseBranches: (config.repositoryExcludedBaseBranches ?? []).flatMap(entry =>
+      typeof entry.repositoryId === 'number'
+        ? [
+            {
+              repositoryId: entry.repositoryId,
+              repoFullName: entry.repoFullName,
+              branches: [...entry.branches],
+            },
+          ]
+        : []
+    ),
+    councilAggregation: loadedCouncil?.aggregation_strategy ?? DEFAULT_COUNCIL_AGGREGATION_STRATEGY,
+    councilSelections: loadedCouncil
+      ? councilSelectionsFromConfig(loadedCouncil)
+      : defaultCouncilSelections(),
+    councilRequiredLabelsInput: (loadedCouncil?.required_labels ?? []).join(', '),
+    councilEnabledRepositoryIds: new Set(
+      (config.councilEnabledRepositoryIds ?? []).filter(
+        (repositoryId): repositoryId is number => typeof repositoryId === 'number'
+      )
+    ),
+    useReviewMd: !(config.disableReviewMd ?? false),
+    guidelineSourcesInput: (config.reviewGuidelineSourceRepositories ?? []).join('\n'),
+    skipBotPullRequests: config.skipBotPullRequests ?? true,
+    autoResolveFixedThreads: config.autoResolveFixedThreads ?? false,
+    sandboxAllocation: config.sandboxAllocation ?? null,
+  };
+}
+
 export type ReviewCoverageState =
   | 'disconnected'
   | 'loading'
@@ -260,6 +392,13 @@ type WebhookSyncSummary = {
   updated: number;
   deleted: number;
   errors: Array<{ projectId: number; error: string; operation: string }>;
+};
+
+type SkippedRepository = {
+  projectId: number;
+  repoFullName: string;
+  reason: string;
+  webhookCleanupFailed?: boolean;
 };
 
 export function ReviewConfigForm({
@@ -433,12 +572,7 @@ export function ReviewConfigForm({
   // Webhook sync result from last save or explicit setup
   const [webhookSyncResult, setWebhookSyncResult] = useState<WebhookSyncSummary | null>(null);
   const [skippedRepositoriesOnEnable, setSkippedRepositoriesOnEnable] = useState<
-    Array<{
-      projectId: number;
-      repoFullName: string;
-      reason: string;
-      webhookCleanupFailed?: boolean;
-    }>
+    SkippedRepository[]
   >([]);
   const [isToggleFlowPending, setIsToggleFlowPending] = useState(false);
   const preserveDraftOnNextHydrationRef = useRef(false);
@@ -464,6 +598,12 @@ export function ReviewConfigForm({
   const availableVariants = useMemo(
     () => modelOptions.find(model => model.id === selectedModel)?.variants ?? [],
     [modelOptions, selectedModel]
+  );
+  // Saved config is normalized against the saved model's variants, not the
+  // pre-hydration `selectedModel` state (which is still the default model).
+  const savedModelVariants = useMemo(
+    () => modelOptions.find(model => model.id === configData?.modelSlug)?.variants ?? [],
+    [configData?.modelSlug, modelOptions]
   );
 
   // Stored GitLab configs may carry legacy canonical decimal-string project IDs in
@@ -686,77 +826,33 @@ export function ReviewConfigForm({
     [capabilities, isGitLab, organizationId, platform]
   );
 
+  const normalizedSavedConfig = useMemo(
+    () =>
+      configData
+        ? normalizeSavedReviewConfig(configData, {
+            selectionModePicker: capabilities.selectionModePicker,
+            selectedRepositoryIds: savedCoverageSelectedRepositoryIds,
+            savedModelVariants,
+            isLoadingModels,
+          })
+        : null,
+    [
+      capabilities.selectionModePicker,
+      configData,
+      isLoadingModels,
+      savedCoverageSelectedRepositoryIds,
+      savedModelVariants,
+    ]
+  );
+
   const savedConfigSnapshot = useMemo(() => {
-    if (!configData) return null;
-    const savedThinkingEffort = configData.thinkingEffort ?? null;
-    const normalizedThinkingEffort =
-      !isLoadingModels && savedThinkingEffort && !availableVariants.includes(savedThinkingEffort)
-        ? null
-        : savedThinkingEffort;
-    const loadedCouncil = configData.council ?? null;
-    const overridesMap = new Map<number, RepositoryModelOverrideValue>();
-    for (const override of configData.repositoryModelOverrides ?? []) {
-      if (typeof override.repositoryId === 'number') {
-        overridesMap.set(override.repositoryId, {
-          repoFullName: override.repoFullName,
-          modelSlug: override.modelSlug,
-          thinkingEffort: override.thinkingEffort ?? null,
-        });
-      }
-    }
+    if (!normalizedSavedConfig) return null;
+    const { hasCustomInstructions, ...state } = normalizedSavedConfig;
     return serializeComparableConfig({
-      reviewStyle: configData.reviewStyle,
-      focusAreas: configData.focusAreas,
-      customInstructions: configData.customInstructions || '',
-      showCustomInstructions:
-        showCustomInstructions || Boolean(configData.customInstructions?.trim()),
-      selectedModel: configData.modelSlug,
-      thinkingEffort: normalizedThinkingEffort,
-      gateThreshold: configData.gateThreshold ?? 'off',
-      repositorySelectionMode: capabilities.selectionModePicker
-        ? configData.repositorySelectionMode || 'all'
-        : 'selected',
-      selectedRepositoryIds: savedCoverageSelectedRepositoryIds,
-      repositoryModelOverrides: overridesMap,
-      excludedBaseBranches: configData.excludedBaseBranches ?? [],
-      repositoryExcludedBaseBranches: (configData.repositoryExcludedBaseBranches ?? []).flatMap(
-        entry =>
-          typeof entry.repositoryId === 'number'
-            ? [
-                {
-                  repositoryId: entry.repositoryId,
-                  repoFullName: entry.repoFullName,
-                  branches: entry.branches,
-                },
-              ]
-            : []
-      ),
-      councilAggregation:
-        loadedCouncil?.aggregation_strategy ?? DEFAULT_COUNCIL_AGGREGATION_STRATEGY,
-      councilSelections: loadedCouncil
-        ? councilSelectionsFromConfig(loadedCouncil)
-        : defaultCouncilSelections(),
-      councilRequiredLabelsInput: (loadedCouncil?.required_labels ?? []).join(', '),
-      councilEnabledRepositoryIds: new Set(
-        (configData.councilEnabledRepositoryIds ?? []).filter(
-          (repositoryId): repositoryId is number => typeof repositoryId === 'number'
-        )
-      ),
-      useReviewMd: !(configData.disableReviewMd ?? false),
-      guidelineSourcesInput: (configData.reviewGuidelineSourceRepositories ?? []).join('\n'),
-      skipBotPullRequests: configData.skipBotPullRequests ?? true,
-      autoResolveFixedThreads: configData.autoResolveFixedThreads ?? false,
-      sandboxAllocation: configData.sandboxAllocation ?? null,
+      ...state,
+      showCustomInstructions: showCustomInstructions || hasCustomInstructions,
     });
-  }, [
-    availableVariants,
-    capabilities,
-    configData,
-    isLoadingModels,
-    savedCoverageSelectedRepositoryIds,
-    serializeComparableConfig,
-    showCustomInstructions,
-  ]);
+  }, [normalizedSavedConfig, serializeComparableConfig, showCustomInstructions]);
 
   const currentConfigSnapshot = useMemo(
     () =>
@@ -819,7 +915,7 @@ export function ReviewConfigForm({
 
   // Runs before the ref sync below so it sees whether the previous render had unsaved edits.
   useEffect(() => {
-    if (!configData) return;
+    if (!configData || !normalizedSavedConfig) return;
     const isNewHydrationContext = hydratedContextKeyRef.current !== hydrationContextKey;
     const hadUnsavedChanges = hasUnsavedChangesRef.current;
     hydratedContextKeyRef.current = hydrationContextKey;
@@ -849,65 +945,30 @@ export function ReviewConfigForm({
     }
     savedDraftSnapshotBeforeToggleRef.current = null;
     toggleFlowRefetchPendingRef.current = false;
-    setReviewStyle(configData.reviewStyle);
-    setFocusAreas(configData.focusAreas);
-    setCustomInstructions(configData.customInstructions || '');
-    if (configData.customInstructions?.trim()) {
+    setReviewStyle(normalizedSavedConfig.reviewStyle);
+    setFocusAreas(normalizedSavedConfig.focusAreas);
+    setCustomInstructions(normalizedSavedConfig.customInstructions);
+    if (normalizedSavedConfig.hasCustomInstructions) {
       setShowCustomInstructions(true);
     }
-    setSelectedModel(configData.modelSlug);
-    setThinkingEffort(configData.thinkingEffort ?? null);
-    setGateThreshold(configData.gateThreshold ?? 'off');
-    // For GitLab, default to 'selected' mode since 'all' is not supported
-    const repoMode = configData.repositorySelectionMode || 'all';
-    setRepositorySelectionMode(capabilities.selectionModePicker ? repoMode : 'selected');
-    setSelectedRepositoryIds(savedCoverageSelectedRepositoryIds);
-    const overridesMap = new Map<number, RepositoryModelOverrideValue>();
-    for (const override of configData.repositoryModelOverrides ?? []) {
-      if (typeof override.repositoryId === 'number') {
-        overridesMap.set(override.repositoryId, {
-          repoFullName: override.repoFullName,
-          modelSlug: override.modelSlug,
-          thinkingEffort: override.thinkingEffort ?? null,
-        });
-      }
-    }
-    setRepositoryModelOverrides(overridesMap);
+    setSelectedModel(normalizedSavedConfig.selectedModel);
+    setThinkingEffort(normalizedSavedConfig.thinkingEffort);
+    setGateThreshold(normalizedSavedConfig.gateThreshold);
+    setRepositorySelectionMode(normalizedSavedConfig.repositorySelectionMode);
+    setSelectedRepositoryIds(normalizedSavedConfig.selectedRepositoryIds);
+    setRepositoryModelOverrides(normalizedSavedConfig.repositoryModelOverrides);
     setDraftRepositories(new Map());
-    setExcludedBaseBranches(configData.excludedBaseBranches ?? []);
-    setRepositoryExcludedBaseBranches(
-      (configData.repositoryExcludedBaseBranches ?? []).flatMap(entry =>
-        typeof entry.repositoryId === 'number'
-          ? [
-              {
-                repositoryId: entry.repositoryId,
-                repoFullName: entry.repoFullName,
-                branches: entry.branches,
-              },
-            ]
-          : []
-      )
-    );
-    const loadedCouncil = configData.council ?? null;
-    setCouncilAggregation(
-      loadedCouncil?.aggregation_strategy ?? DEFAULT_COUNCIL_AGGREGATION_STRATEGY
-    );
-    setCouncilSelections(
-      loadedCouncil ? councilSelectionsFromConfig(loadedCouncil) : defaultCouncilSelections()
-    );
-    setCouncilRequiredLabelsInput((loadedCouncil?.required_labels ?? []).join(', '));
-    setCouncilEnabledRepositoryIds(
-      new Set(
-        (configData.councilEnabledRepositoryIds ?? []).filter(
-          (repositoryId): repositoryId is number => typeof repositoryId === 'number'
-        )
-      )
-    );
-    setUseReviewMd(!(configData.disableReviewMd ?? false));
-    setGuidelineSourcesInput((configData.reviewGuidelineSourceRepositories ?? []).join('\n'));
-    setSkipBotPullRequests(configData.skipBotPullRequests ?? true);
-    setAutoResolveFixedThreads(configData.autoResolveFixedThreads ?? false);
-    setSandboxAllocation(configData.sandboxAllocation ?? null);
+    setExcludedBaseBranches(normalizedSavedConfig.excludedBaseBranches);
+    setRepositoryExcludedBaseBranches(normalizedSavedConfig.repositoryExcludedBaseBranches);
+    setCouncilAggregation(normalizedSavedConfig.councilAggregation);
+    setCouncilSelections(normalizedSavedConfig.councilSelections);
+    setCouncilRequiredLabelsInput(normalizedSavedConfig.councilRequiredLabelsInput);
+    setCouncilEnabledRepositoryIds(normalizedSavedConfig.councilEnabledRepositoryIds);
+    setUseReviewMd(normalizedSavedConfig.useReviewMd);
+    setGuidelineSourcesInput(normalizedSavedConfig.guidelineSourcesInput);
+    setSkipBotPullRequests(normalizedSavedConfig.skipBotPullRequests);
+    setAutoResolveFixedThreads(normalizedSavedConfig.autoResolveFixedThreads);
+    setSandboxAllocation(normalizedSavedConfig.sandboxAllocation);
   }, [capabilities, configData, hydrationContextKey, savedCoverageSelectedRepositoryIds]);
 
   useEffect(() => {
@@ -942,137 +1003,95 @@ export function ReviewConfigForm({
     toggleFlowRefetchPendingRef.current = true;
   };
 
+  const handleToggleSuccess = async (data: {
+    isEnabled: boolean;
+    skippedRepositories?: SkippedRepository[];
+  }) => {
+    setMutationError(null);
+    const skipped = data.skippedRepositories ?? [];
+    setSkippedRepositoriesOnEnable(skipped);
+    if (data.isEnabled && skipped.length > 0) {
+      toast.warning('Code Reviewer enabled with skipped repositories', {
+        description: `${skipped.length} ${skipped.length === 1 ? 'repository was' : 'repositories were'} turned off. Review the details below.`,
+      });
+    } else {
+      toast.success(data.isEnabled ? 'Code Reviewer enabled' : 'Code Reviewer disabled');
+    }
+    setIsEnabled(data.isEnabled);
+    if (!data.isEnabled && hasUnsavedChangesRef.current) {
+      preserveDraftOnNextHydrationRef.current = true;
+    }
+    armToggleFlowRefetchHydration();
+    await refetch();
+  };
+
+  const handleToggleError = (error: { message: string }) => {
+    setMutationError(error.message);
+    toast.error('Failed to toggle Code Reviewer', {
+      description: error.message,
+    });
+  };
+
+  const handleSaveSuccess = async (data: { webhookSync?: WebhookSyncSummary | null }) => {
+    setMutationError(null);
+    if (data.webhookSync) {
+      setWebhookSyncResult(data.webhookSync);
+      const { created, updated, deleted, errors } = data.webhookSync;
+      if (errors.length > 0) {
+        toast.warning('Configuration saved with webhook errors', {
+          description: `${errors.length} webhook(s) failed to configure`,
+        });
+      } else if (created > 0 || updated > 0 || deleted > 0) {
+        toast.success('Configuration saved', {
+          description: `Webhooks: ${created} created, ${updated} updated, ${deleted} removed`,
+        });
+      } else {
+        toast.success('Review configuration saved');
+      }
+    } else {
+      toast.success('Review configuration saved');
+    }
+    if (skipNextSaveRefetchRef.current) {
+      skipNextSaveRefetchRef.current = false;
+      return;
+    }
+    const refreshed = await refetch();
+    reconcileSkippedRepositoriesAfterSave(refreshed.data);
+  };
+
+  const handleSaveError = (error: { message: string }) => {
+    skipNextSaveRefetchRef.current = false;
+    setMutationError(error.message);
+    toast.error('Failed to save configuration', {
+      description: error.message,
+    });
+  };
+
   const orgToggleMutation = useMutation(
     trpc.organizations.reviewAgent.toggleReviewAgent.mutationOptions({
-      onSuccess: async data => {
-        setMutationError(null);
-        const skipped = data.skippedRepositories ?? [];
-        setSkippedRepositoriesOnEnable(skipped);
-        if (data.isEnabled && skipped.length > 0) {
-          toast.warning('Code Reviewer enabled with skipped repositories', {
-            description: `${skipped.length} ${skipped.length === 1 ? 'repository was' : 'repositories were'} turned off. Review the details below.`,
-          });
-        } else {
-          toast.success(data.isEnabled ? 'Code Reviewer enabled' : 'Code Reviewer disabled');
-        }
-        setIsEnabled(data.isEnabled);
-        if (!data.isEnabled && hasUnsavedChangesRef.current) {
-          preserveDraftOnNextHydrationRef.current = true;
-        }
-        armToggleFlowRefetchHydration();
-        await refetch();
-      },
-      onError: error => {
-        setMutationError(error.message);
-        toast.error('Failed to toggle Code Reviewer', {
-          description: error.message,
-        });
-      },
+      onSuccess: handleToggleSuccess,
+      onError: handleToggleError,
     })
   );
 
   const orgSaveMutation = useMutation(
     trpc.organizations.reviewAgent.patchReviewConfig.mutationOptions({
-      onSuccess: async data => {
-        setMutationError(null);
-        if (data.webhookSync) {
-          setWebhookSyncResult(data.webhookSync);
-          const { created, updated, deleted, errors } = data.webhookSync;
-          if (errors.length > 0) {
-            toast.warning('Configuration saved with webhook errors', {
-              description: `${errors.length} webhook(s) failed to configure`,
-            });
-          } else if (created > 0 || updated > 0 || deleted > 0) {
-            toast.success('Configuration saved', {
-              description: `Webhooks: ${created} created, ${updated} updated, ${deleted} removed`,
-            });
-          } else {
-            toast.success('Review configuration saved');
-          }
-        } else {
-          toast.success('Review configuration saved');
-        }
-        if (skipNextSaveRefetchRef.current) {
-          skipNextSaveRefetchRef.current = false;
-          return;
-        }
-        const refreshed = await refetch();
-        reconcileSkippedRepositoriesAfterSave(refreshed.data);
-      },
-      onError: error => {
-        skipNextSaveRefetchRef.current = false;
-        setMutationError(error.message);
-        toast.error('Failed to save configuration', {
-          description: error.message,
-        });
-      },
+      onSuccess: handleSaveSuccess,
+      onError: handleSaveError,
     })
   );
 
   const personalToggleMutation = useMutation(
     trpc.personalReviewAgent.toggleReviewAgent.mutationOptions({
-      onSuccess: async data => {
-        setMutationError(null);
-        const skipped = data.skippedRepositories ?? [];
-        setSkippedRepositoriesOnEnable(skipped);
-        if (data.isEnabled && skipped.length > 0) {
-          toast.warning('Code Reviewer enabled with skipped repositories', {
-            description: `${skipped.length} ${skipped.length === 1 ? 'repository was' : 'repositories were'} turned off. Review the details below.`,
-          });
-        } else {
-          toast.success(data.isEnabled ? 'Code Reviewer enabled' : 'Code Reviewer disabled');
-        }
-        setIsEnabled(data.isEnabled);
-        if (!data.isEnabled && hasUnsavedChangesRef.current) {
-          preserveDraftOnNextHydrationRef.current = true;
-        }
-        armToggleFlowRefetchHydration();
-        await refetch();
-      },
-      onError: error => {
-        setMutationError(error.message);
-        toast.error('Failed to toggle Code Reviewer', {
-          description: error.message,
-        });
-      },
+      onSuccess: handleToggleSuccess,
+      onError: handleToggleError,
     })
   );
 
   const personalSaveMutation = useMutation(
     trpc.personalReviewAgent.patchReviewConfig.mutationOptions({
-      onSuccess: async data => {
-        setMutationError(null);
-        if (data.webhookSync) {
-          setWebhookSyncResult(data.webhookSync);
-          const { created, updated, deleted, errors } = data.webhookSync;
-          if (errors.length > 0) {
-            toast.warning('Configuration saved with webhook errors', {
-              description: `${errors.length} webhook(s) failed to configure`,
-            });
-          } else if (created > 0 || updated > 0 || deleted > 0) {
-            toast.success('Configuration saved', {
-              description: `Webhooks: ${created} created, ${updated} updated, ${deleted} removed`,
-            });
-          } else {
-            toast.success('Review configuration saved');
-          }
-        } else {
-          toast.success('Review configuration saved');
-        }
-        if (skipNextSaveRefetchRef.current) {
-          skipNextSaveRefetchRef.current = false;
-          return;
-        }
-        const refreshed = await refetch();
-        reconcileSkippedRepositoriesAfterSave(refreshed.data);
-      },
-      onError: error => {
-        skipNextSaveRefetchRef.current = false;
-        setMutationError(error.message);
-        toast.error('Failed to save configuration', {
-          description: error.message,
-        });
-      },
+      onSuccess: handleSaveSuccess,
+      onError: handleSaveError,
     })
   );
 

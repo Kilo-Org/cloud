@@ -51,9 +51,11 @@ import {
   type ServiceFeeOutcome,
 } from '@kilocode/web-shared/lib/service-fees/types';
 import {
+  customerId,
   failureCodeFromUnknown,
   toIsoTimestamp,
   trimToNull,
+  unixToDate,
 } from '@kilocode/web-shared/lib/service-fees/values';
 import {
   AUTO_TOP_UP_METADATA_TYPE,
@@ -1399,19 +1401,6 @@ function parseMinor(value: string | null | undefined): number | null {
   const parsed = Number(raw);
   if (!Number.isSafeInteger(parsed) || parsed < 0) return null;
   return parsed;
-}
-
-function unixToDate(value: number | null | undefined): Date | null {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null;
-  return new Date(value * 1000);
-}
-
-function customerId(
-  customer: string | Stripe.Customer | Stripe.DeletedCustomer | null | undefined
-): string | null {
-  if (typeof customer === 'string') return customer;
-  if (customer && typeof customer === 'object' && 'id' in customer) return customer.id;
-  return null;
 }
 
 export type { ServiceFeeLineMetadata };

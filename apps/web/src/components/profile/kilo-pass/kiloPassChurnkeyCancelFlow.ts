@@ -13,7 +13,6 @@ export type OpenKiloPassChurnkeyCancelFlowParams = {
   showCancelFlow: (params: ShowCancelFlowParams) => Promise<void>;
   cancelSubscription: () => Promise<unknown>;
   invalidateKiloPassState: () => MaybePromise<unknown>;
-  invalidateKiloPassScheduledChange: () => MaybePromise<unknown>;
   fallbackCancelSubscription: () => void;
   confirmFallbackCancel: () => MaybePromise<boolean>;
   notifyCancellationScheduled: () => void;
@@ -34,7 +33,7 @@ export function createKiloPassChurnkeyCancelFlow() {
   };
 
   const invalidateKiloPassQueries = (params: OpenKiloPassChurnkeyCancelFlowParams) =>
-    Promise.all([params.invalidateKiloPassState(), params.invalidateKiloPassScheduledChange()]);
+    Promise.resolve(params.invalidateKiloPassState());
 
   return {
     getIsInFlight: () => isInFlight,

@@ -92,6 +92,26 @@ export const CloudAgentMessageResultBaseOutputSchema = z.object({
 });
 
 /**
+ * Canonical runtime agent metadata, shared by the Cloud Agent worker, SDK
+ * session metadata, and web session outputs.
+ */
+export const CloudRuntimeAgentSchema = z.object({
+  slug: z.string(),
+  name: z.string(),
+  mode: z.enum(['primary', 'subagent', 'all']).optional(),
+  hidden: z.boolean().optional(),
+  disable: z.boolean().optional(),
+  model: z.string().optional(),
+  variant: z.string().optional(),
+});
+
+export type CloudRuntimeAgent = z.infer<typeof CloudRuntimeAgentSchema>;
+
+export const CloudRuntimeAgentsSchema = z.array(CloudRuntimeAgentSchema).optional();
+
+export type CloudRuntimeAgents = z.infer<typeof CloudRuntimeAgentsSchema>;
+
+/**
  * Shared sanitized session output fields projected by the Cloud Agent worker
  * and web routers. Excludes the worker's internal `updateCursor` event-log
  * offset; the worker adds that field at its own boundary.
@@ -159,22 +179,9 @@ export const CloudAgentSessionOutputSchema = z.object({
   upstreamBranch: z.string().optional().describe('Upstream branch name'),
   branchName: z.string().optional().describe('Assigned workspace branch name'),
 
-  runtimeAgents: z
-    .array(
-      z.object({
-        slug: z.string(),
-        name: z.string(),
-        mode: z.enum(['primary', 'subagent', 'all']).optional(),
-        hidden: z.boolean().optional(),
-        disable: z.boolean().optional(),
-        model: z.string().optional(),
-        variant: z.string().optional(),
-      })
-    )
-    .optional()
-    .describe(
-      'Custom agents installed on this session, including picker visibility and model overrides'
-    ),
+  runtimeAgents: CloudRuntimeAgentsSchema.describe(
+    'Custom agents installed on this session, including picker visibility and model overrides'
+  ),
 
   execution: CloudAgentExecutionStatusProjectionSchema,
 

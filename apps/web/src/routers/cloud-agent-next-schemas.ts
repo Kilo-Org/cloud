@@ -13,7 +13,6 @@ import {
   CloudAgentSafeFailureSchema,
 } from '@kilocode/worker-utils/cloud-agent-failure';
 import {
-  cloudRuntimeAgentsSchema,
   cloudSessionMetadataSchema,
   cloudSessionMessagesPageInputSchema,
   cloudSessionMessagesPageWireSchema,
@@ -853,9 +852,6 @@ export const baseGetSessionNextOutputSchema = CloudAgentSessionOutputSchema.exte
   totalCostMicrodollars: cloudSessionMetadataSchema.shape.totalCostMicrodollars,
   createdOnPlatform: cloudSessionMetadataSchema.shape.createdOnPlatform,
   profileId: cloudSessionMetadataSchema.shape.profileId,
-
-  /** Custom agents stored on this session, including agents excluded from the chat picker. */
-  runtimeAgents: cloudRuntimeAgentsSchema,
 
   // Initial message ID for correlation
   initialMessageId: messageIdNextSchema.optional(),

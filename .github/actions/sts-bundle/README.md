@@ -14,9 +14,9 @@ a port of Kilo-Org/kilocode's `.github/actions/kilo-credentials` with this repos
 | `.github/workflows/kilo-app-release.yml` | `annotate-release` | `ci-kilo-app-release` | `AXIOM_ANNOTATION_TOKEN` (best-effort) |
 | `.github/workflows/extension-store-release.yml` | `annotate-release` | `ci-cloud-extension-release` | `AXIOM_ANNOTATION_TOKEN` (best-effort) |
 | `Kilo-Org/community-contributions-dashboard/.github/workflows/cron-sync.yml` | `sync` | `ci-community-dashboard-cron` | `COMMUNITY_CONTRIBUTIONS_APP_KEY`, `COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY`, `COMMUNITY_CONTRIBUTIONS_CRON_SECRET` |
-| `Kilo-Org/bouncer/.github/workflows/infra-apply.yml` | `apply` | `ci-infra-bouncer-apply` | one per run: `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY` or `BOUNCER_INFRA_SUPABASE_TOKEN` |
+| `Kilo-Org/bouncer/.github/workflows/infra-apply.yml` | `apply` | `ci-infra-bouncer-apply` | one per run: `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_INFISICAL_TOKEN`, `BOUNCER_INFRA_SENTRY_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY` or `BOUNCER_INFRA_SUPABASE_TOKEN` |
 | `Kilo-Org/byok_lambda/.github/workflows/infra-apply.yml` | `notify` | `ci-infra-byok-apply` | `KWF_SLACK_ALERT_WEBHOOK_URL` |
-| `Kilo-Org/bouncer/.github/workflows/infra-drift.yml` | `drift` | `ci-infra-bouncer-drift` | one per step: `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY`, `BOUNCER_INFRA_SUPABASE_TOKEN` |
+| `Kilo-Org/bouncer/.github/workflows/infra-drift.yml` | `drift` | `ci-infra-bouncer-drift` | one per step: `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_INFISICAL_TOKEN`, `BOUNCER_INFRA_SENTRY_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY`, `BOUNCER_INFRA_SUPABASE_TOKEN` |
 | `Kilo-Org/bouncer/.github/workflows/infra-drift.yml` | `notify` | `ci-infra-bouncer-drift` | `KWF_SLACK_ALERT_WEBHOOK_URL` |
 
 These callers are outside this repository:
@@ -32,8 +32,8 @@ These callers are outside this repository:
   (`community-contributions-dashboard`) reads the same value, so there is no `/ci` copy.
 - `Kilo-Org/bouncer/.github/workflows/infra-apply.yml` pins this action from `Kilo-Org/cloud` at a
   `main` SHA. A person runs one OpenTofu root, and the run requests only the key of that root:
-  `BOUNCER_INFRA_AXIOM_TOKEN` (`infra/axiom`), `BOUNCER_INFRA_STRIPE_KEY` (`infra/stripe`) or
-  `BOUNCER_INFRA_SUPABASE_TOKEN` (`infra/supabase`). STS delivers all three in the bundle; the
+  `BOUNCER_INFRA_AXIOM_TOKEN` (`infra/axiom`), `BOUNCER_INFRA_INFISICAL_TOKEN`, `BOUNCER_INFRA_SENTRY_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY` (`infra/stripe`) or
+  `BOUNCER_INFRA_SUPABASE_TOKEN` (`infra/supabase`). STS delivers all available keys in the bundle; the
   action masks them and sets only the requested one as an output. The policy
   `ci-infra-bouncer-apply` pins `refs/heads/main`, the GitHub environment `production` and the
   `workflow_dispatch` event. The values live only in `/ci/ci-infra-bouncer-apply`.
@@ -42,11 +42,11 @@ These callers are outside this repository:
   `ci-infra-byok-apply` pins `refs/heads/main`, the GitHub environment `production` and the
   `schedule` event only; it reads the webhook from `/shared` and grants no Cloudflare token.
 - `Kilo-Org/bouncer/.github/workflows/infra-drift.yml` pins this action from `Kilo-Org/cloud` at a
-  `main` SHA. Its `drift` job reads each of the three `BOUNCER_INFRA_*` keys in a step of its own,
+  `main` SHA. Its `drift` job reads each of the `BOUNCER_INFRA_*` keys in a step of its own,
   so a missing key leaves only its root unchecked; its `notify` job requests
   `KWF_SLACK_ALERT_WEBHOOK_URL`. The policy `ci-infra-bouncer-drift` pins `refs/heads/main`, the
   GitHub environment `infra-drift` (no reviewer, so scheduled runs never wait) and the `schedule`
-  event only. The three keys live only in `/ci/ci-infra-bouncer-drift` and are separate from those
+  event only. The provider keys live only in `/ci/ci-infra-bouncer-drift` and are separate from those
   of `ci-infra-bouncer-apply`; the webhook comes from `/shared`. The drift job mints its read-only
   Cloudflare token directly from STS and signs in to Google Cloud via WIF.
 

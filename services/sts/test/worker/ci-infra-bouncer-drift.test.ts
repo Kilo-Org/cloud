@@ -56,7 +56,7 @@ async function verify(body: Record<string, string>): Promise<VerifyOutcome> {
 }
 
 describe(`shipped ${WORKLOAD} policy`, () => {
-  it('grants the webhook and the three read-only keys of its own folder, in production', () => {
+  it('grants the webhook and the read-only keys of its own folder, in production', () => {
     const policy = policyIndex.get('production', WORKLOAD);
     if (policy === null) throw new Error(`${WORKLOAD} is not served in production`);
     expect(policy.environments).toEqual(['production']);
@@ -66,11 +66,15 @@ describe(`shipped ${WORKLOAD} policy`, () => {
     expect(policy.secrets).toEqual([
       'KWF_SLACK_ALERT_WEBHOOK_URL',
       'BOUNCER_INFRA_AXIOM_TOKEN',
+      'BOUNCER_INFRA_INFISICAL_TOKEN',
+      'BOUNCER_INFRA_SENTRY_TOKEN',
       'BOUNCER_INFRA_STRIPE_KEY',
       'BOUNCER_INFRA_SUPABASE_TOKEN',
     ]);
     expect(policy.localOnlySecrets).toEqual([
       'BOUNCER_INFRA_AXIOM_TOKEN',
+      'BOUNCER_INFRA_INFISICAL_TOKEN',
+      'BOUNCER_INFRA_SENTRY_TOKEN',
       'BOUNCER_INFRA_STRIPE_KEY',
       'BOUNCER_INFRA_SUPABASE_TOKEN',
     ]);

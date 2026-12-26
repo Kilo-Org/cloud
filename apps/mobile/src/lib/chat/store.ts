@@ -17,6 +17,7 @@ import { z } from 'zod';
 
 import { type ChatUsage, parseChatUsage } from './chat-usage';
 import { effortOf } from './effort';
+import { accountScopePrefix } from './scope';
 import { DERIVED_CHAT_TEXT_SOURCE_WINDOW, derivedChatText } from './title';
 
 /** The tool names the SDK's store writes for a session: a JSON array of names. */
@@ -361,10 +362,14 @@ export async function wipeChats(
   db: ChatDatabase,
   userId: string | null
 ): Promise<readonly string[]> {
+  const prefix = userId === null ? null : accountScopePrefix(userId);
   const account =
-    userId === null
+    prefix === null
       ? { where: '', args: [] as SqlValue[] }
-      : { where: 'where scope like ?', args: [`${userId}:%`] as SqlValue[] };
+      : {
+          where: 'where substr(scope, 1, length(?)) = ?',
+          args: [prefix, prefix] as SqlValue[],
+        };
   await ownUnit(db);
   const owned = `(select session_id from chats ${account.where})`;
   let stored: readonly string[] = [];

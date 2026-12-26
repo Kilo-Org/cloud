@@ -360,13 +360,18 @@ Blast radius:
 - `KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY` (`kilo-kwf-gh-runner` App): minting `actions: write` and
   `organization_self_hosted_runners: write` tokens for `kwf-webhook` on `Kilo-Org/cloud` only
   (GCP Spot GitHub Actions runner JIT registration; zero repo `administration`/`contents`/`workflows` access).
+- `KILO_INFRA_GITHUB_APP_PRIVATE_KEY` (`kilo-infra-github` App): read access to administration
+  settings, workflow logs, artifacts and environments of `Kilo-Org/cloud`, `Kilo-Org/bouncer`,
+  `Kilo-Org/byok_lambda` and `Kilo-Org/kilo-workflow`, plus organization members and teams.
+  No write access.
 
 1. Open the affected GitHub App's settings (`Kilo Maintainer`, `kilo-kwf-publisher`,
-   `kilo-release-committer`, `kilo-env-sync`, or `kilo-kwf-gh-runner`) → `Key pairs` → `New key`. Download the PEM once.
+   `kilo-release-committer`, `kilo-env-sync`, `kilo-kwf-gh-runner`, or `kilo-infra-github`) →
+   `Key pairs` → `New key`. Download the PEM once.
 2. Write it to Infisical EU under `/ci/minting/<APP_PRIVATE_KEY_SECRET>`
    (`KILOCODE_MAINTAINER_APP_PRIVATE_KEY`, `KWF_PUBLISHER_APP_PRIVATE_KEY`,
-   `KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY`, `KILO_ENV_SYNC_APP_PRIVATE_KEY`, or
-   `KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY`; keep
+   `KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY`, `KILO_ENV_SYNC_APP_PRIVATE_KEY`,
+   `KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY`, or `KILO_INFRA_GITHUB_APP_PRIVATE_KEY`; keep
    `/shared/KILOCODE_MAINTAINER_APP_KEY` only while a legacy caller still reads it).
 3. Wait for the STS bundle (≤10 minutes) and for `GithubAppTokenDO` / `github-app-relay` to pick
    up the rotated key on its next mint.

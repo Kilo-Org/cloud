@@ -1,7 +1,6 @@
 import { persistQueryClientSubscribe } from '@tanstack/react-query-persist-client';
 import { useEffect } from 'react';
 
-import { setAccountMetadata } from '@/lib/auth/account-metadata-write';
 import { useAuth } from '@/lib/auth/auth-context';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { awaitSaveChain, chainSave } from '@/lib/hooks/save-chain';
@@ -23,7 +22,6 @@ import {
   clearToolSummaryTranslationMemoryForSignOut,
 } from '@/lib/tool-summary-translation/tool-summary-translation-runtime';
 import { queryClient } from '@/lib/query-client';
-import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
 
 /** FIFO queue serializing account-switch cleanup before a new subscription. */
 const CACHE_CLEANUP_CHAIN_KEY = 'cache-persistence-account-cleanup';
@@ -51,10 +49,11 @@ async function resolvePendingHintLookup(
 
 /**
  * Owner of the encrypted read cache for the authenticated identity. Renders
- * null. On identity resolution it takes over from the cold-start restore,
- * writes the identity hint, and subscribes one scoped persister for
- * `cache:<userId>:<SCHEMA_VERSION>`. Cleanup unsubscribes on epoch change,
- * user change, or unmount.
+ * null. On identity resolution it takes over from the cold-start restore and
+ * subscribes one scoped persister for `cache:<userId>:<SCHEMA_VERSION>`.
+ * Cleanup unsubscribes on epoch change, user change, or unmount. The active
+ * user id hint (`ACTIVE_USER_ID_KEY`) is owned by `auth-context.tsx`; this
+ * mount never writes it from query state.
  */
 export function CachePersistenceMount() {
   const { userId, isLoading, isError } = useCurrentUserId();
@@ -219,19 +218,6 @@ export function CachePersistenceMount() {
       if (isCancelled()) {
         return;
       }
-      // Record the identity hint for the next cold start independently of
-      // subscribing: `setAccountMetadata` fences the write on the auth epoch
-      // and gives this key the class a locked push needs, and a slow or stuck
-      // SecureStore write must not block `persistQueryClientSubscribe` (which
-      // does not replay cache events that land before it attaches). Best
-      // effort: a failed hint only costs a future warm start.
-      void (async () => {
-        try {
-          await setAccountMetadata(ACTIVE_USER_ID_KEY, activeUserId);
-        } catch {
-          // Best effort: a failed identity hint only costs a future warm start.
-        }
-      })();
 
       const persister = createReadCachePersister({ queryClient, userId: activeUserId, epoch });
       // Subscribe-only persistence: the root layout already performed the single

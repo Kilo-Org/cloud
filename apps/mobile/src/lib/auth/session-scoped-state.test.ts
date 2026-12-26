@@ -1,4 +1,6 @@
 /* eslint-disable max-lines -- one suite owns every member the account boundary clears */
+// eslint-disable-next-line import/no-nodejs-modules -- vitest-only graph guard, runs in node, never bundled into the app
+import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const nativeSearchMock = vi.hoisted(() => ({
@@ -38,6 +40,10 @@ const shareMock = vi.hoisted(() => ({
 
 const mergeOperationKeyMock = vi.hoisted(() => ({
   clearMergeOperationKeys: vi.fn(),
+}));
+
+const startAgentRuntimeMock = vi.hoisted(() => ({
+  rotateKey: vi.fn(),
 }));
 
 const sshNativeMock = vi.hoisted(() => ({
@@ -124,6 +130,11 @@ vi.mock('@/lib/form-draft', () => formDraftMock);
 // call is spied here and the store's own behavior is pinned in
 // `lib/operation-key-store.test.ts`.
 vi.mock('@/lib/pr-review/merge/pr-merge-operation-key', () => mergeOperationKeyMock);
+
+// The headless start-agent runtime's native module graph is loaded lazily on
+// the action path; its operation key lives in a dependency-light module the
+// boundary imports directly.
+vi.mock('@/lib/app-actions/start-agent-operation-key', () => startAgentRuntimeMock);
 
 /* eslint-disable import/first */
 // vi.mock is hoisted by Vitest before the real import resolves.
@@ -1202,6 +1213,18 @@ describe('clearSessionScopedState', () => {
     void clearSessionScopedState();
 
     expect(mergeOperationKeyMock.clearMergeOperationKeys).toHaveBeenCalled();
+  });
+
+  it('rotates the headless start-agent operation key, so no start replays across accounts', () => {
+    void clearSessionScopedState();
+
+    expect(startAgentRuntimeMock.rotateKey).toHaveBeenCalledTimes(1);
+  });
+
+  it('imports the headless key without loading the native start-agent runtime at startup', () => {
+    const source = readFileSync(new URL('session-scoped-state.ts', import.meta.url), 'utf8');
+
+    expect(source).not.toMatch(/from '@\/lib\/app-actions\/start-agent-runtime'/);
   });
 
   it('clears failed SFTP transfer retry metadata synchronously at sign-out', async () => {

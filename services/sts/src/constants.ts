@@ -327,6 +327,8 @@ export const KILO_ENV_SYNC_APP_PRIVATE_KEY_SECRET = 'KILO_ENV_SYNC_APP_PRIVATE_K
  */
 export const KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY_SECRET = 'KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY';
 
+export const KILO_INFRA_GITHUB_APP_PRIVATE_KEY_SECRET = 'KILO_INFRA_GITHUB_APP_PRIVATE_KEY';
+
 /**
  * Passwords of the dedicated `kilo_lease_issuer` database logins for direct-mode targets, stored
  * in `MINTING_FOLDER` and never grantable in any bundle policy.
@@ -342,6 +344,7 @@ export const MINTING_SECRET_NAMES: readonly string[] = [
   KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY_SECRET,
   KILO_ENV_SYNC_APP_PRIVATE_KEY_SECRET,
   KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY_SECRET,
+  KILO_INFRA_GITHUB_APP_PRIVATE_KEY_SECRET,
   DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
   DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET,
 ];
@@ -387,6 +390,12 @@ export const GITHUB_APP_INSTALLATIONS = {
     owner: STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-kwf-gh-runner'].owner,
     slug: STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-kwf-gh-runner'].appSlug,
     privateKeySecret: KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY_SECRET,
+  },
+  'kilo-infra-github': {
+    clientId: STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-infra-github'].clientId,
+    owner: STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-infra-github'].owner,
+    slug: STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-infra-github'].appSlug,
+    privateKeySecret: KILO_INFRA_GITHUB_APP_PRIVATE_KEY_SECRET,
   },
 } as const;
 

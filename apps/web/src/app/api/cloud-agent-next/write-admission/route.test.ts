@@ -8,6 +8,7 @@ import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-
 import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import { POST } from './route';
 
 const admits = jest.mocked(admitsInteractiveOrganizationCredential);
@@ -339,4 +340,49 @@ test('admits a personal session-less prepare against the personal payer', async 
   );
   expect(requireActiveSubscriptionOrTrial).not.toHaveBeenCalled();
   expect(admits).not.toHaveBeenCalled();
+});
+
+function expectBearerChallenge(response: Response) {
+  expect(response.status).toBe(401);
+  expect(response.headers.get('www-authenticate')).toBe('Bearer');
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  expect(response.body).toBeNull();
+}
+
+test.each([
+  { label: 'missing', headers: undefined },
+  {
+    label: 'overlong',
+    headers: { Authorization: `Bearer ${'a'.repeat(MAX_AUTHORIZATION_LENGTH)}` },
+  },
+])(
+  'returns a Bearer challenge without reading auth on a $label Authorization header',
+  async ({ headers }) => {
+    const response = await POST(
+      new Request('https://example.test/api/cloud-agent-next/write-admission', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ operation: 'prepare', organizationId: ORG, requiresBalance: false }),
+      })
+    );
+
+    expectBearerChallenge(response);
+    expect(getUserFromAuth).not.toHaveBeenCalled();
+    expect(getBalanceAndOrgSettings).not.toHaveBeenCalled();
+    expect(queryAccessibleCloudAgentSession).not.toHaveBeenCalled();
+  }
+);
+
+test('returns a Bearer challenge when the credential is not a UTS bearer', async () => {
+  jest.mocked(getUserFromAuth).mockResolvedValueOnce({
+    user: { id: 'fixture-user' },
+    userBearerFamily: 'pat',
+  } as never);
+
+  const response = await postPrepare();
+
+  expectBearerChallenge(response);
+  expect(requireActiveSubscriptionOrTrial).not.toHaveBeenCalled();
+  expect(getBalanceAndOrgSettings).not.toHaveBeenCalled();
+  expect(queryAccessibleCloudAgentSession).not.toHaveBeenCalled();
 });

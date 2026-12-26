@@ -75,17 +75,11 @@ import { maybeAskAfterSuccessfulOutcome } from '@/lib/feedback';
 import { buildReviewFooter } from '@/lib/pr-review/review-footer';
 import {
   selectPartialSubmitMessage,
+  selectProviderReviewEvent,
   selectSubmitCtaLabel,
 } from '@/components/pr-review/pr-review-submit-view';
 
 const COMMENT_COMPOSER_PATH = '/(app)/pr-review/[owner]/[repo]/[number]/comment-composer' as const;
-
-/** The review event a provider `submitReview` input accepts, per chip event. */
-const EVENT_TO_PROVIDER = {
-  APPROVE: 'approve',
-  REQUEST_CHANGES: 'request_changes',
-  COMMENT: 'comment',
-} satisfies Record<ReviewEvent, ProviderReviewEvent>;
 
 type PrReviewSubmitProps = Readonly<{
   owner: string;
@@ -267,7 +261,7 @@ export function PrReviewSubmit(props: PrReviewSubmitProps) {
       await submitReview.mutateAsync(
         prRef
           ? {
-              event: EVENT_TO_PROVIDER[event],
+              event: selectProviderReviewEvent(event),
               ...(provider.body.length > 0 ? { body: provider.body } : {}),
               ...(provider.comments.length > 0 ? { comments: provider.comments } : {}),
             }

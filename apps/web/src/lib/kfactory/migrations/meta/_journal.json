@@ -85,6 +85,20 @@
       "when": 1798256201880,
       "tag": "0011_milestone_documents_factory_api",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1798256201881,
+      "tag": "0012_owner_erasure_function",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1798256201882,
+      "tag": "0013_owner_erasure_indexes",
+      "breakpoints": true
     }
   ]
 }

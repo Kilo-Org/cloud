@@ -10,6 +10,7 @@
  * cost the rest of its page.
  */
 
+import { CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
 import {
   PERSONAL_SECURITY_SCOPE,
   SECURITY_FINDING_QUERY_NARROWING_KEYS,
@@ -467,9 +468,12 @@ const NOT_ENUMERATED: QueryDocuments = {
 };
 
 const sessionScopeInputSchema = z.object({ organizationId: z.string().min(1).nullish() });
+const providerInboxPlatformSchema = z
+  .enum(CODE_REVIEW_PLATFORMS)
+  .refine(platform => platform !== 'github');
 const providerInboxInputSchema = z
   .object({
-    platform: z.enum(['gitlab', 'bitbucket']),
+    platform: providerInboxPlatformSchema,
     organizationId: z.string().optional(),
   })
   .strict();

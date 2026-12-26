@@ -124,8 +124,9 @@ export const PERSIST_RESET_NOTICE_KEY = 'persist-reset-notice';
 export const PERSIST_MIGRATION_FAILURES_KEY = 'persist-db-migration-failures';
 /**
  * Identity hint for the cold-start read-cache restore (DEC-01). Class
- * `account-metadata`: written when the authenticated identity resolves and
- * deleted on sign-out via `deleteAccountMetadata`.
+ * `account-metadata`: `auth-context.tsx` is its sole writer, recording the
+ * authenticated `session.subject.userId` on cold-start restore and sign-in
+ * and deleting it on account switch and sign-out via `deleteAccountMetadata`.
  */
 export const ACTIVE_USER_ID_KEY = 'active-user-id';
 /**

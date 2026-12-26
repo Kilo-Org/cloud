@@ -34,6 +34,7 @@ const readMobileFile = (relativePath: string): string =>
 
 const pluginSource = readMobileFile('plugins/withAndroidAlertDialogButtonCase.js');
 const helperSource = readMobileFile('plugins/android-style-helpers.js');
+const buttonStyleSource = readMobileFile('plugins/android-alert-dialog-button-style.js');
 const appConfigSource = readMobileFile('app.config.ts');
 
 const PLUGIN_PATH = './plugins/withAndroidAlertDialogButtonCase';
@@ -98,15 +99,27 @@ function captureStylesMod(): { mod: StylesMod; apiAccesses: string[]; requiredId
       },
     }
   );
+  const loadHelper = (id: string) => {
+    if (id === './android-style-helpers') {
+      const helperModule = { exports: {} };
+      runInNewContext(helperSource, { module: helperModule });
+      return helperModule.exports;
+    }
+    const helperModule = { exports: {} };
+    runInNewContext(buttonStyleSource, {
+      __dirname: '/mobile/plugins',
+      module: helperModule,
+      require: loadHelper,
+    });
+    return helperModule.exports;
+  };
   runInNewContext(pluginSource, {
     __dirname: '/mobile/plugins',
     module: pluginModule,
     require: (id: string) => {
       requiredIds.push(id);
-      if (id === './android-style-helpers') {
-        const helperModule = { exports: {} };
-        runInNewContext(helperSource, { module: helperModule });
-        return helperModule.exports;
+      if (id === './android-style-helpers' || id === './android-alert-dialog-button-style') {
+        return loadHelper(id);
       }
       return pluginApi;
     },
@@ -163,6 +176,22 @@ describe('Android alert-dialog button case plugin', () => {
     expect(caps?._).toBe('false');
   });
 
+  it('repairs a drifted button style through the shared definition', () => {
+    const { mod } = captureStylesMod();
+    const tree = appThemeTree();
+    tree.resources.style.push({
+      $: { name: BUTTON_STYLE_NAME, parent: 'Widget.AppCompat.Button' },
+      item: [{ $: { name: TEXT_ALL_CAPS_ITEM }, _: 'true' }],
+    });
+    const result = mod({ modResults: tree });
+    const buttonStyle = result.modResults.resources.style.find(
+      style => style.$?.name === BUTTON_STYLE_NAME
+    );
+    expect(buttonStyle?.$?.parent).toBe(BUTTON_STYLE_PARENT);
+    const caps = buttonStyle?.item?.find(item => item.$?.name === TEXT_ALL_CAPS_ITEM);
+    expect(caps?._).toBe('false');
+  });
+
   it('returns the tree unchanged when the activity theme is absent', () => {
     const { mod } = captureStylesMod();
     const tree: StylesTree = {
@@ -182,7 +211,11 @@ describe('Android alert-dialog button case plugin', () => {
     // One platform-specific piece: the plugin reads withAndroidStyles only, so
     // there is no iOS mod and no other mod type on this path.
     expect(apiAccesses).toEqual(['withAndroidStyles']);
-    expect(requiredIds).toEqual(['expo/config-plugins', './android-style-helpers']);
+    expect(requiredIds).toEqual([
+      'expo/config-plugins',
+      './android-style-helpers',
+      './android-alert-dialog-button-style',
+    ]);
   });
 
   it('is registered in the evaluated app config exactly once', () => {

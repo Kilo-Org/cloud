@@ -20,6 +20,10 @@ public final class ReactNativeSshModule: Module {
       coreVersion()
     }
 
+    Function("exportMinPassphraseChars") { () -> Int in
+      Int(exportMinPassphraseChars())
+    }
+
     AsyncFunction("generateEd25519Key") { (comment: String) throws -> GeneratedKeyRecord in
       let key = try translate { try generateEd25519Key(comment: comment) }
 
@@ -413,8 +417,10 @@ public final class ReactNativeSshModule: Module {
       )
     }
 
-    state.store(shell: source, id: shellId)
-    TerminalSourceRegistry.shared.register(shellId, source)
+    guard state.store(shell: source, id: shellId, sessionId: sessionId) else {
+      source.close()
+      throw channelClosed(sessionId)
+    }
 
     // The channel can end before it is registered, in which case the callback
     // above had nothing to remove yet.
@@ -472,7 +478,7 @@ private func releaseShell(_ shellId: String) {
 }
 
 private func closeShell(_ shellId: String, _ source: SshShellSource) {
-  TerminalSourceRegistry.shared.unregister(shellId)
+  _ = shellId
   source.close()
 }
 

@@ -1,9 +1,8 @@
-# Kilo-Org/bouncer's daily OpenTofu drift check of all six roots (infra-drift.yml on main).
+# Kilo-Org/bouncer's daily OpenTofu drift check (infra-drift.yml on main).
 # Schedule only: a manual run reads no secret. The infra-drift environment has no reviewer, so
 # scheduled runs never wait; the identity below still pins repository, main ref, environment and
-# workflow file. Every credential is read-only: one key each for infra/axiom, infra/stripe and
-# infra/supabase, which live only in /ci/ci-infra-bouncer-drift and never fall back to /shared, and
-# the Cloudflare grant of ci-infra-bouncer-apply. The job signs in to Google Cloud via WIF.
+# workflow file. Provider keys live only in /ci/ci-infra-bouncer-drift, never in /shared.
+# Cloudflare uses the same read-only grant as apply. Google Cloud uses WIF.
 workload: ci-infra-bouncer-drift
 environments: [production]
 identity:
@@ -20,6 +19,7 @@ identity:
 secrets: [KWF_SLACK_ALERT_WEBHOOK_URL]
 localOnlySecrets:
   - BOUNCER_INFRA_AXIOM_TOKEN
+  - BOUNCER_INFRA_INFISICAL_TOKEN
   - BOUNCER_INFRA_STRIPE_KEY
   - BOUNCER_INFRA_SUPABASE_TOKEN
 dynamic:
@@ -60,3 +60,16 @@ dynamic:
     ttlSeconds: 900
     maxActive: 1
     maxPerHour: 6
+  - grant: github-app-token
+    installation: kilo-infra-github
+    repositories:
+      - Kilo-Org/cloud
+      - Kilo-Org/bouncer
+      - Kilo-Org/byok_lambda
+      - Kilo-Org/kilo-workflow
+    permissions:
+      administration: read
+      actions: read
+      members: read
+    maxPerHour: 6
+    maxPerRun: 1

@@ -16,7 +16,7 @@ mod transfer;
 mod validation;
 
 pub use error::SshError;
-pub use export::{decrypt_export, encrypt_export};
+pub use export::{decrypt_export, encrypt_export, export_min_passphrase_chars};
 pub use forward::{ForwardConfig, ForwardHandle, ForwardSink};
 pub use key::{GeneratedKey, ParsedKey, generate_ed25519_key, parse_private_key};
 pub use session::{AuthMethod, ConnectConfig, ExecResult, Prompt, SessionHandler, SshSession};

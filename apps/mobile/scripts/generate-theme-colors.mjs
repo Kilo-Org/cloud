@@ -32,6 +32,7 @@ export const TOKEN_KEYS = [
   ['destructiveSolidForeground', '--destructive-solid-foreground'],
   ['border', '--border'],
   ['card', '--card'],
+  ['popover', '--popover'],
   ['selection', '--selection'],
   ['selectionForeground', '--selection-foreground'],
   ['ink2', '--ink2'],

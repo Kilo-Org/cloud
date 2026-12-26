@@ -1,11 +1,14 @@
-import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
+import {
+  canManageOrganizationBilling,
+  REQUEST_LOGS_LIMIT,
+} from '@kilocode/app-shared/organizations';
 import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
 import { type ReactNode, useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View, type ViewStyle } from 'react-native';
 
 import { EmptyState } from '@/components/empty-state';
-import { canStepOlderTo, HOUR_MS } from '@/components/organization/request-log-window';
+import { canStepOlderTo, WINDOW_MS } from '@/components/organization/request-log-window';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
 import { PermissionDenied } from '@/components/organization/permission-denied';
 import { RequestLogRow } from '@/components/organization/request-log-row';
@@ -39,11 +42,10 @@ import { useSideInsetStyle } from '@/lib/screen-insets';
 import { cn } from '@/lib/utils';
 
 /**
- * The server caps one window at 100 rows (`REQUEST_LOGS_LIMIT`,
- * `REQUEST_LOGS_WINDOW_HOURS` in apps/web). A full window therefore means older
- * rows inside it exist and the window is the only way to reach them.
+ * The server caps one window at `REQUEST_LOGS_LIMIT` rows over the shared
+ * `REQUEST_LOGS_WINDOW_HOURS` window. A full window therefore means older rows
+ * inside it exist and the window is the only way to reach them.
  */
-const REQUEST_LOG_LIMIT = 100;
 
 // The cards carry the page gutter themselves. The tab bar's own bottom padding
 // rides on the footer, which `gap` would not cover, and the body's top pad sits
@@ -75,7 +77,7 @@ function requestLogsBody(
   if (rows !== undefined) {
     return rows.length === 0
       ? { kind: 'empty' }
-      : { kind: 'list', rows, truncated: rows.length >= REQUEST_LOG_LIMIT };
+      : { kind: 'list', rows, truncated: rows.length >= REQUEST_LOGS_LIMIT };
   }
   if (error === null || error === undefined) {
     return { kind: 'loading' };
@@ -95,7 +97,8 @@ function requestLogsBody(
  * The organization's request logs, read-only.
  *
  * The web page is the same table over `organizations.requestLogs.list`, which
- * answers the newest 100 gateway requests from the hour before a start time.
+ * answers the newest `REQUEST_LOGS_LIMIT` gateway requests from the shared
+ * window before a start time.
  * This screen turns that window into the phone's paging control — one step per
  * hour, backwards from now — and keeps the table's own fields on each row:
  * time, user, model, provider, cost, input and output tokens, and whether the
@@ -153,9 +156,9 @@ export function OrganizationRequestLogsScreen() {
     );
   }
 
-  const windowStart = new Date(windowEndMs - HOUR_MS);
+  const windowStart = new Date(windowEndMs - WINDOW_MS);
   const windowEnd = new Date(windowEndMs);
-  const canStepOlder = canStepOlderTo(windowEndMs - HOUR_MS, anchorMs);
+  const canStepOlder = canStepOlderTo(windowEndMs - WINDOW_MS, anchorMs);
   const canStepNewer = windowEndMs < anchorMs;
   const refreshControl = <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />;
 
@@ -285,7 +288,7 @@ export function OrganizationRequestLogsScreen() {
               className={cn('flex-1', !canStepOlder && 'bg-muted opacity-100')}
               disabled={!canStepOlder}
               onPress={() => {
-                setWindowEndMs(current => current - HOUR_MS);
+                setWindowEndMs(current => current - WINDOW_MS);
               }}
               accessibilityLabel={t('organization.requestLogs.older')}
             >
@@ -303,7 +306,7 @@ export function OrganizationRequestLogsScreen() {
               className={cn('flex-1', !canStepNewer && 'bg-muted opacity-100')}
               disabled={!canStepNewer}
               onPress={() => {
-                setWindowEndMs(current => Math.min(current + HOUR_MS, anchorMs));
+                setWindowEndMs(current => Math.min(current + WINDOW_MS, anchorMs));
               }}
               accessibilityLabel={t('organization.requestLogs.newer')}
             >

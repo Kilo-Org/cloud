@@ -132,6 +132,9 @@ function buildMixedFixture(idSuffix) {
   return {
     title: 'Mixed discussion fixture',
     body: 'PR body for mixed fixture.',
+    author: 'alice',
+    isDraft: false,
+    updatedAt: T0,
     files: stubFiles(),
     threads: [
       {
@@ -290,10 +293,14 @@ function buildMixedFixture(idSuffix) {
 /** @type {Record<string, object>} */
 const FIXTURES = {
   'kilo-stub/discussion-mixed/1': buildMixedFixture(1),
-  'kilo-stub/discussion-mixed/11': buildMixedFixture(11),
+  // Parallel-platform fixture for mutation tests; not listed in the inbox.
+  'kilo-stub/discussion-mixed/11': { ...buildMixedFixture(11), hiddenFromInbox: true },
   'kilo-stub/discussion-conversation-only/2': {
     title: 'Conversation-only fixture',
     body: 'PR body for conversation-only fixture.',
+    author: 'alice',
+    isDraft: false,
+    updatedAt: T0,
     files: stubFiles(),
     threads: [],
     conversationComments: [
@@ -304,6 +311,9 @@ const FIXTURES = {
   'kilo-stub/discussion-empty/3': {
     title: 'Empty discussion fixture',
     body: 'PR body for empty fixture.',
+    author: 'alice',
+    isDraft: false,
+    updatedAt: T0,
     files: stubFiles(),
     threads: [],
     conversationComments: [],
@@ -385,7 +395,7 @@ function restPull(owner, repo, number, fx) {
     body: fx.body,
     state: 'open',
     locked: false,
-    draft: false,
+    draft: fx.isDraft,
     merged: false,
     mergeable: true,
     mergeable_state: 'clean',
@@ -394,7 +404,7 @@ function restPull(owner, repo, number, fx) {
     changed_files: fx.files.length,
     additions,
     deletions,
-    user: restUser('alice'),
+    user: restUser(fx.author),
     head: {
       ref: 'feature/stub',
       sha,
@@ -421,7 +431,20 @@ function restPull(owner, repo, number, fx) {
     },
     html_url: `https://github.com/${full}/pull/${number}`,
     created_at: T0,
-    updated_at: T0,
+    updated_at: fx.updatedAt,
+  };
+}
+
+/** GraphQL search node derived from a fixture key and its registry entry. */
+function inboxNode(key, fx) {
+  const [owner, repo, number] = key.split('/');
+  return {
+    number: Number(number),
+    title: fx.title,
+    isDraft: fx.isDraft,
+    updatedAt: fx.updatedAt,
+    author: author(fx.author),
+    repository: { name: repo, owner: { login: owner } },
   };
 }
 
@@ -484,39 +507,14 @@ function handleGraphql(body, res) {
   if (op === 'PrReviewInbox') {
     // The inbox search is server-fixed (the web router hardcodes the query
     // string), so the local fixtures own the result: the three fixture PRs.
+    const nodes = Object.entries(FIXTURES)
+      .filter(([, fx]) => !fx.hiddenFromInbox)
+      .map(([key, fx]) => inboxNode(key, fx));
     return json(res, 200, {
       data: {
         search: {
           pageInfo: { hasNextPage: false, endCursor: null },
-          nodes: [
-            {
-              number: 1,
-              title: 'Add CODEOWNERS and discussion fixtures',
-              isDraft: false,
-              updatedAt: T0,
-              author: { login: 'kilo-stub-user', avatarUrl: AVATAR },
-              repository: { name: 'discussion-mixed', owner: { login: 'kilo-stub' } },
-            },
-            {
-              number: 2,
-              title: 'Conversation-only fixture PR',
-              isDraft: false,
-              updatedAt: T0,
-              author: { login: 'kilo-stub-user', avatarUrl: AVATAR },
-              repository: {
-                name: 'discussion-conversation-only',
-                owner: { login: 'kilo-stub' },
-              },
-            },
-            {
-              number: 3,
-              title: 'Empty discussion fixture PR',
-              isDraft: false,
-              updatedAt: T0,
-              author: { login: 'kilo-stub-user', avatarUrl: AVATAR },
-              repository: { name: 'discussion-empty', owner: { login: 'kilo-stub' } },
-            },
-          ],
+          nodes,
         },
       },
     });

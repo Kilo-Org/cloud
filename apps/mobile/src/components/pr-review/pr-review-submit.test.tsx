@@ -362,6 +362,20 @@ describe('PrReviewSubmit footer preference', () => {
 // ── c3: provider arm submits anchored comments ───────────────────────
 
 describe('PrReviewSubmit provider arm (c3)', () => {
+  function selectEvent(renderer: TestRenderer.ReactTestRenderer, event: string): void {
+    const chips = renderer.root.findAll(node => String(node.type) === 'ReviewEventChips')[0];
+    if (!chips) {
+      throw new Error('Review event chips not found');
+    }
+    const onChange = chips.props.onChange;
+    if (typeof onChange !== 'function') {
+      throw new TypeError('Review event chips have no onChange prop');
+    }
+    act(() => {
+      (onChange as (next: string) => void)(event);
+    });
+  }
+
   const ITEM_FRESH_RANGE: PendingReviewItem = {
     id: 'fresh-r',
     path: 'src/r.ts',
@@ -446,6 +460,36 @@ describe('PrReviewSubmit provider arm (c3)', () => {
       body: '---\nReviewed via the [Kilo iOS app](https://apps.apple.com/app/id6761193135)',
       comments: [{ path: 'src/a.ts', side: 'RIGHT', line: 1, body: 'A' }],
     });
+  });
+
+  it('sends the provider event matching the selected request-changes chip', async () => {
+    const renderer = mount(GITLAB_REF);
+    selectEvent(renderer, 'REQUEST_CHANGES');
+
+    act(() => {
+      addCommentFn?.(ITEM_FRESH_A);
+    });
+    act(() => {
+      submitOnPress(renderer, 'Submit review')();
+    });
+    await flush();
+
+    expect(submitMutationMock.mutateAsync).toHaveBeenCalledWith({
+      event: 'request_changes',
+      comments: [{ path: 'src/a.ts', side: 'RIGHT', line: 1, body: 'A' }],
+    });
+  });
+
+  it('sends the provider event matching the selected approve chip', async () => {
+    const renderer = mount(GITLAB_REF);
+    selectEvent(renderer, 'APPROVE');
+
+    act(() => {
+      submitOnPress(renderer, 'Submit review')();
+    });
+    await flush();
+
+    expect(submitMutationMock.mutateAsync).toHaveBeenCalledWith({ event: 'approve' });
   });
 });
 

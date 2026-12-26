@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { RefreshControl } from '@/components/ui/refresh-control';
@@ -20,6 +20,7 @@ import { CONTEXT_CONTROL_INLINE_MIN_DP, ContextControl } from '@/components/cont
 import { ScreenHeader } from '@/components/screen-header';
 import { UpNextSection } from '@/components/todos/up-next-section';
 import { useLiveAgentSessions } from '@/lib/hooks/use-agent-sessions';
+import { useManualRefresh } from '@/lib/hooks/use-manual-refresh';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
 import { SCREEN_BODY_CLASS, SCREEN_SECTION_GAP_CLASS } from '@/lib/layout';
 import { useSideInsetStyle } from '@/lib/screen-insets';
@@ -27,29 +28,23 @@ import { useSideInsetStyle } from '@/lib/screen-insets';
 export function HomeScreen() {
   const { t } = useTranslation();
   const sideInsetStyle = useSideInsetStyle();
-  const [refreshing, setRefreshing] = useState(false);
   const context = useLiveSessionContext();
   const sessions = useLiveAgentSessions({
     organizationId: context.organizationId,
     enabled: context.isReady,
   });
   const homeBriefing = useHomeBriefing();
-  const refetch = context.isError ? context.refetch : sessions.refetch;
+  const { isError: contextIsError, refetch: contextRefetch } = context;
+  const { refetch: sessionsRefetch } = sessions;
+  const refetch = useCallback(
+    async () => (contextIsError ? contextRefetch() : { isError: !(await sessionsRefetch()) }),
+    [contextIsError, contextRefetch, sessionsRefetch]
+  );
+  const [refreshing, handleRefresh] = useManualRefresh(refetch, t('common.couldNotRefresh'));
   const headerTitle = buildTimedGreeting();
   const connectivity = useCommittedConnectivityStatus();
   const liveContent = liveSessionContent(context, sessions, connectivity);
   const centerFeedback = liveContent === 'error' && !context.isReady && !context.accountReady;
-
-  const handleRefresh = useCallback(() => {
-    void (async () => {
-      setRefreshing(true);
-      try {
-        await refetch();
-      } finally {
-        setRefreshing(false);
-      }
-    })();
-  }, [refetch]);
 
   return (
     <AgentSessionNavGuardProvider>

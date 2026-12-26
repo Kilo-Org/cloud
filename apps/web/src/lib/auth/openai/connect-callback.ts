@@ -18,6 +18,7 @@ import {
 } from '@/lib/auth/uts-account-import';
 import { findUserIdByAuthProvider, linkAccountToExistingUser } from '@/lib/user';
 import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-config';
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
 import {
   createOpenAiChatGptConnectionSealingKey,
@@ -89,7 +90,7 @@ function redirectWithClearedCookie(
     safeCode === undefined
       ? destinationPath
       : openAiChatGptConnectErrorUrl(destinationPath, safeCode, scope),
-    request.nextUrl.origin
+    APP_URL
   );
   const headers = new Headers({
     Location: url.toString(),

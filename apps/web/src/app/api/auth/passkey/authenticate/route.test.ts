@@ -302,11 +302,11 @@ describe('POST /api/auth/passkey/authenticate', () => {
     const bodies = [
       // Only the inner response object: no credential id or type.
       { action: 'verify', challengeId, response: assertion.response },
-      // A credential id but no raw id to compare it with.
+      // An empty raw id is not a credential id.
       {
         action: 'verify',
         challengeId,
-        response: { ...assertion, rawId: undefined },
+        response: { ...assertion, rawId: '' },
       },
       // Anything other than a public-key credential is not an assertion.
       { action: 'verify', challengeId, response: { ...assertion, type: 'password' } },

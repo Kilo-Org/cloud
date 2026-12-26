@@ -19,6 +19,7 @@ import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { takeCreatedKeyId } from '@/lib/ssh/created-key';
 import {
+  hostAuthMethodOptions,
   type HostFormErrorKind,
   type HostFormIssue,
   hostFormIssue,
@@ -105,11 +106,7 @@ export function HostEditorForm({
     return t('ssh.editor.fieldRequired');
   }
 
-  const authOptions: { value: SshAuthMethod; label: string }[] = [
-    { value: 'password', label: t('ssh.editor.password') },
-    { value: 'key', label: t('ssh.editor.key') },
-    { value: 'keyboard_interactive', label: t('ssh.editor.interactive') },
-  ];
+  const authOptions = hostAuthMethodOptions(t);
 
   const jumpOptions: MenuSheetOption[] = [
     { label: t('ssh.editor.directConnection'), selected: jumpHostId === null },

@@ -3,14 +3,12 @@ import {
   applyVoiceRecognitionResult,
   classifyVoiceInputError,
   type VoiceInputFeedback,
-  type VoiceInputStatus,
   type VoiceTranscriptState,
 } from './voice-input-state';
 import { type VoiceInputNative, type VoiceInputNativeEvent } from './voice-input-controller';
+
 export type VoiceInputSession = {
   baseDraft: string;
-  expectedAbort: boolean;
-  failed: boolean;
   onDraftChange: (nextDraft: string) => void;
   onFeedback: (feedback: VoiceInputFeedback) => void;
   owner: string;
@@ -21,67 +19,128 @@ export type VoiceInputSession = {
    * short.
    */
   progressAt: number;
-  /**
-   * True once this session received its own `start`. A recognizer cannot
-   * report a transcript before it started, so anything that arrives earlier
-   * belongs to a session the controller already abandoned.
-   */
-  started: boolean;
   terminalPromise: Promise<boolean>;
   terminalResolve: (ok: boolean) => void;
-  terminalized: boolean;
   transcriptState: VoiceTranscriptState;
 };
 
+/**
+ * The one authoritative lifecycle phase of the controller. Ownership and
+ * status are derived from it instead of being stored separately, so an active
+ * phase always carries its owning session and `idle` always means no session.
+ */
+export type VoiceInputPhase =
+  | { kind: 'idle' }
+  | { kind: 'starting'; session: VoiceInputSession; failed: boolean }
+  | { kind: 'listening'; session: VoiceInputSession; failed: boolean }
+  | { kind: 'transcribing'; session: VoiceInputSession; failed: boolean }
+  | {
+      kind: 'stopping';
+      session: VoiceInputSession;
+      failed: boolean;
+      /**
+       * A recognizer can report `start` after `stop()` was requested. The
+       * stopping phase records that fact without leaving `stopping`, so a
+       * legitimate stop while the recognizer was still preparing can later
+       * report `transcribing`.
+       */
+      started: boolean;
+      cancellation: 'stop' | 'abort';
+    };
+
+export type VoiceInputActivePhase = Exclude<VoiceInputPhase, { kind: 'idle' }>;
+
 export type VoiceInputSessionController = {
-  getSession(): VoiceInputSession | null;
-  notify(): void;
+  getPhase(): VoiceInputPhase;
+  setPhase(phase: VoiceInputPhase): void;
   reportFeedback(
     feedback: VoiceInputFeedback,
     onFeedback: (feedback: VoiceInputFeedback) => void
   ): void;
-  setStatus(status: VoiceInputStatus): void;
-  terminalize(failed: boolean): void;
+  terminalize(session: VoiceInputSession, failed: boolean): void;
 };
 
 type Subscription = { remove(): void };
+
+/** Whether this phase has observed its own `start`, so transcripts can belong to it. */
+function hasStarted(phase: VoiceInputActivePhase): boolean {
+  if (phase.kind === 'starting') {
+    return false;
+  }
+  if (phase.kind === 'stopping') {
+    return phase.started;
+  }
+  return true;
+}
+
+/** An abort suppresses results, transcribing progress, nomatch, and expected abort errors. */
+function isAborting(phase: VoiceInputActivePhase): boolean {
+  return phase.kind === 'stopping' && phase.cancellation === 'abort';
+}
+
+/** Mark the active phase as failed without changing its lifecycle kind. */
+export function withFailedPhase(phase: VoiceInputActivePhase): VoiceInputPhase {
+  return { ...phase, failed: true };
+}
 
 export function installVoiceInputListeners(
   native: VoiceInputNative,
   controller: VoiceInputSessionController
 ): Subscription[] {
   const onStart: (event: VoiceInputNativeEvent['start']) => void = () => {
-    const current = controller.getSession();
-    if (!current || current.terminalized || current.expectedAbort) {
+    const phase = controller.getPhase();
+    if (phase.kind === 'starting') {
+      controller.setPhase({
+        kind: 'listening',
+        session: phase.session,
+        failed: phase.failed,
+      });
       return;
     }
-    current.started = true;
-    controller.setStatus('listening');
-    controller.notify();
+    if (phase.kind === 'stopping' && phase.cancellation === 'stop' && !phase.started) {
+      controller.setPhase({
+        kind: 'stopping',
+        session: phase.session,
+        failed: phase.failed,
+        started: true,
+        cancellation: phase.cancellation,
+      });
+    }
   };
 
   const onTranscribing: (event: VoiceInputNativeEvent['transcribing']) => void = () => {
-    const current = controller.getSession();
-    if (!current || current.terminalized || current.expectedAbort || !current.started) {
+    const phase = controller.getPhase();
+    if (phase.kind === 'listening') {
+      controller.setPhase({
+        kind: 'transcribing',
+        session: phase.session,
+        failed: phase.failed,
+      });
       return;
     }
-    controller.setStatus('transcribing');
-    controller.notify();
+    if (phase.kind === 'stopping' && phase.cancellation === 'stop' && phase.started) {
+      controller.setPhase({
+        kind: 'transcribing',
+        session: phase.session,
+        failed: phase.failed,
+      });
+    }
   };
 
   const onProgress: (event: VoiceInputNativeEvent['progress']) => void = () => {
-    const current = controller.getSession();
-    if (!current || current.terminalized) {
+    const phase = controller.getPhase();
+    if (phase.kind === 'idle') {
       return;
     }
-    current.progressAt = Date.now();
+    phase.session.progressAt = Date.now();
   };
 
   const onResult: (event: VoiceInputNativeEvent['result']) => void = event => {
-    const current = controller.getSession();
-    if (!current || current.terminalized || current.expectedAbort || !current.started) {
+    const phase = controller.getPhase();
+    if (phase.kind === 'idle' || !hasStarted(phase) || isAborting(phase)) {
       return;
     }
+    const current = phase.session;
     const first = event.results[0];
     if (!first) {
       return;
@@ -102,41 +161,35 @@ export function installVoiceInputListeners(
   };
 
   const onNomatch: (event: VoiceInputNativeEvent['nomatch']) => void = () => {
-    const current = controller.getSession();
-    if (
-      !current ||
-      current.terminalized ||
-      current.expectedAbort ||
-      current.failed ||
-      !current.started
-    ) {
+    const phase = controller.getPhase();
+    if (phase.kind === 'idle' || !hasStarted(phase) || isAborting(phase) || phase.failed) {
       return;
     }
-    current.failed = true;
-    controller.reportFeedback(classifyVoiceInputError('no-speech'), current.onFeedback);
+    controller.setPhase(withFailedPhase(phase));
+    controller.reportFeedback(classifyVoiceInputError('no-speech'), phase.session.onFeedback);
   };
 
   const onError: (event: VoiceInputNativeEvent['error']) => void = event => {
-    const current = controller.getSession();
-    if (!current || current.terminalized) {
+    const phase = controller.getPhase();
+    if (phase.kind === 'idle') {
       return;
     }
-    if (current.expectedAbort && event.error === 'aborted') {
+    if (isAborting(phase) && event.error === 'aborted') {
       return;
     }
-    if (current.failed) {
+    if (phase.failed) {
       return;
     }
-    current.failed = true;
-    controller.reportFeedback(classifyVoiceInputError(event.error), current.onFeedback);
+    controller.setPhase(withFailedPhase(phase));
+    controller.reportFeedback(classifyVoiceInputError(event.error), phase.session.onFeedback);
   };
 
   const onEnd: (event: VoiceInputNativeEvent['end']) => void = () => {
-    const current = controller.getSession();
-    if (!current || current.terminalized) {
+    const phase = controller.getPhase();
+    if (phase.kind === 'idle') {
       return;
     }
-    controller.terminalize(current.failed);
+    controller.terminalize(phase.session, phase.failed);
   };
 
   return [

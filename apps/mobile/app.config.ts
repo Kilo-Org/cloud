@@ -1,5 +1,6 @@
 import type { ExpoConfig } from 'expo/config';
 import { ANDROID_PACKAGE_NAME } from './src/lib/android-app-identity';
+import { ANDROID_DEFAULT_NOTIFICATION_CHANNEL } from './src/lib/android-notification-channels';
 import { ENV_KEYS, OPTIONAL_ENV_KEYS } from './src/lib/env-keys';
 import { DEV_CLIENT_PLUGIN_OPTIONS } from './src/lib/dev-client-plugin';
 import { SUPPORTED_LANGUAGES } from './src/i18n/languages.ts';
@@ -56,7 +57,6 @@ const isProductionBuild = process.env.EAS_BUILD_PROFILE === 'production';
 // `runBackgroundNotificationTask`) because a headless start never evaluates the
 // root layout. Naming it in the manifest as Firebase's default silences
 // "Missing Default Notification Channel metadata".
-const ANDROID_DEFAULT_NOTIFICATION_CHANNEL = 'needs-input';
 
 // expo-task-manager resolves its headless app loader by name from
 // AndroidManifest metadata (`org.unimodules.core.AppLoader#react-native-headless`

@@ -19,6 +19,7 @@ import ai.kilo.reactnativessh.uniffi.categoryIsRetryable
 import ai.kilo.reactnativessh.uniffi.coreVersion
 import ai.kilo.reactnativessh.uniffi.decryptExport
 import ai.kilo.reactnativessh.uniffi.encryptExport
+import ai.kilo.reactnativessh.uniffi.exportMinPassphraseChars
 import ai.kilo.reactnativessh.uniffi.generateEd25519Key
 import ai.kilo.reactnativessh.uniffi.parsePrivateKey
 import ai.kilo.reactnativessh.uniffi.validateConnectConfig
@@ -75,6 +76,10 @@ class ReactNativeSshModule : Module() {
 
     Function("coreVersion") {
       coreVersion()
+    }
+
+    Function("exportMinPassphraseChars") {
+      exportMinPassphraseChars().toInt()
     }
 
     AsyncFunction("generateEd25519Key") { comment: String ->
@@ -337,7 +342,10 @@ class ReactNativeSshModule : Module() {
       }
     }
 
-    sshRegistry.putShell(shellId, source)
+    if (!sshRegistry.putShell(sessionId, shellId, source)) {
+      source.close()
+      throw SshException.ChannelClosed("session $sessionId is not connected").toCodedException()
+    }
 
     return shellId
   }

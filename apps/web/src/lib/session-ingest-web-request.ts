@@ -57,17 +57,22 @@ async function buildSessionIngestWebRequest(
   request: RouteScope,
   label: string
 ): Promise<{ url: string; init: { headers: Record<string, string>; redirect: 'error' } }> {
-  const headers = await serviceSenderHeaders({
+  const serviceHeaders = serviceSenderHeaders({
     sender,
     variable: 'SESSION_INGEST_WORKER_URL',
     label,
     request,
     authorizationHeader: INTERNAL_SERVICE_AUTHORIZATION_HEADER,
   });
+  // A refused sender is known before any credential mint; stop before
+  // preparing the user assertion as well.
+  if (sender.kind === 'refused') await serviceHeaders;
   // The service credential authenticates Web, not the user who owns the session.
+  // Both credentials are independent, so they are minted concurrently.
+  const [headers, userAuthHeaders] = await Promise.all([serviceHeaders, userHeaders()]);
   return {
     url: `${sendOrigin(sender)}${path}`,
-    init: { headers: { ...(await userHeaders()), ...headers }, redirect: 'error' },
+    init: { headers: { ...userAuthHeaders, ...headers }, redirect: 'error' },
   };
 }
 

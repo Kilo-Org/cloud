@@ -7,6 +7,7 @@ import { STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE } from '@kilocode/sts-contract
 import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
 import { timingSafeEqual } from '@kilocode/encryption';
 import { Hono, type Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
 import { createMiddleware } from 'hono/factory';
 import {
@@ -505,7 +506,7 @@ app.get(
   c => deviceSessionCloseReceiver.stsProtectedResourceMetadata(c.env) ?? c.notFound()
 );
 
-app.post(DEVICE_CLOSE_PATH, async c => {
+app.post(DEVICE_CLOSE_PATH, bodyLimit({ maxSize: 32 * 1024 }), async c => {
   const ctx = requestContext(c);
   const refusal = await deviceSessionCloseReceiver.admitSts(
     c.req.raw,
@@ -557,6 +558,7 @@ app.post(
   '/internal/session-access/invalidate',
   rejectUtsBearerOnInvalidation,
   requireSessionAccessInvalidate,
+  bodyLimit({ maxSize: 2048 }),
   async c => {
     const parsed = invalidateSessionAccessSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) {

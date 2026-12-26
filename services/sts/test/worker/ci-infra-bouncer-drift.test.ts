@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { IdentityVerifier, type VerifyOutcome } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
-import { bundleFolder } from '../../src/policy/schema';
+import { bundleFolder, policyFileProblems } from '../../src/policy/schema';
 import { createProvider, providerFetch, signToken } from './support';
 
 // The daily OpenTofu drift job of Kilo-Org/bouncer: infra-drift.yml on main,
@@ -56,7 +56,7 @@ async function verify(body: Record<string, string>): Promise<VerifyOutcome> {
 }
 
 describe(`shipped ${WORKLOAD} policy`, () => {
-  it('grants the webhook and the three read-only keys of its own folder, in production', () => {
+  it('grants the webhook and the read-only keys of its own folder, in production', () => {
     const policy = policyIndex.get('production', WORKLOAD);
     if (policy === null) throw new Error(`${WORKLOAD} is not served in production`);
     expect(policy.environments).toEqual(['production']);
@@ -66,17 +66,28 @@ describe(`shipped ${WORKLOAD} policy`, () => {
     expect(policy.secrets).toEqual([
       'KWF_SLACK_ALERT_WEBHOOK_URL',
       'BOUNCER_INFRA_AXIOM_TOKEN',
+      'BOUNCER_INFRA_INFISICAL_TOKEN',
       'BOUNCER_INFRA_STRIPE_KEY',
       'BOUNCER_INFRA_SUPABASE_TOKEN',
     ]);
     expect(policy.localOnlySecrets).toEqual([
       'BOUNCER_INFRA_AXIOM_TOKEN',
+      'BOUNCER_INFRA_INFISICAL_TOKEN',
       'BOUNCER_INFRA_STRIPE_KEY',
       'BOUNCER_INFRA_SUPABASE_TOKEN',
     ]);
     expect(policy.scopes).toEqual([]);
     expect(bundleFolder(policy).path).toBe(`/ci/${WORKLOAD}`);
     expect(policyIndex.get('development', WORKLOAD)).toBeNull();
+  });
+
+  it('cannot deliver the inventory App signing key through a bundle', () => {
+    const policy = policyIndex.get('production', WORKLOAD);
+    if (!policy) throw new Error('missing drift policy');
+    const key = 'KILO_INFRA_GITHUB_APP_PRIVATE_KEY';
+    expect(policyFileProblems({ ...policy, secrets: [...policy.secrets, key] })).toContain(
+      `secret ${key} is a minting credential (/ci/minting); no policy may be granted it`
+    );
   });
 
   it('accepts infra-drift.yml on main in infra-drift for schedule', async () => {

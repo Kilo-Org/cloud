@@ -9,6 +9,7 @@ import {
   parseStreamTicketResponse,
   readStreamTicketRefusalMessage,
 } from '@kilocode/cloud-agent-sdk';
+import { sessionSnapshotPageOutcomeFromMessagesPage } from '@kilocode/cloud-agent-sdk/snapshot-page';
 import type {
   CloudAgentSessionId,
   FetchedSessionData,
@@ -18,7 +19,6 @@ import type {
   KiloSdkMessageHistoryPage,
   ResolvedSession,
   SessionManager,
-  SessionSnapshotPage,
   SessionSnapshotPageOutcome,
   UserWebConnection,
 } from '@kilocode/cloud-agent-sdk';
@@ -330,39 +330,10 @@ async function readActiveHistoryWithLivenessGrace(
 }
 
 /**
- * Pin a replayed page to the active kilo session.
- *
- * The manager renders the root transcript only for messages whose
- * `sessionID` equals the adopted root session id, which `onSessionCreated`
- * seeds from the page's `info.id`. The session-ingest worker can persist
- * messages under a session id that differs from the one the extension opened
- * (the session-scoped page fetch is authoritative for the viewer), so without
- * this normalization every replayed message is filtered out and the reopened
- * live transcript renders empty. Rewriting the page id and each message and
- * part session id to the requested `kiloSessionId` keeps live and replayed
- * messages in the same root transcript while leaving the pagination cursor
- * and older-message behavior untouched.
- */
-function pinPageToSession(
-  page: SessionSnapshotPage & { kind: 'success' },
-  kiloSessionId: KiloSessionId
-): SessionSnapshotPage & { kind: 'success' } {
-  return {
-    ...page,
-    info: { ...page.info, id: kiloSessionId },
-    messages: page.messages.map(message => ({
-      info: { ...message.info, sessionID: kiloSessionId },
-      parts: message.parts.map(part => ({ ...part, sessionID: kiloSessionId })),
-    })),
-  };
-}
-
-/**
  * Adapt `cliSessionsV2.getSessionMessagesPage` result to the SDK's
- * `SessionSnapshotPageOutcome` union. Extension-owned; mirrors the mobile
- * `fetchMobileSessionSnapshotPage` adapter and pins the replayed page to the
- * requested `kiloSessionId` so the manager's root transcript filter keeps the
- * loaded history on screen.
+ * `SessionSnapshotPageOutcome` union through the shared mapper, pinning the
+ * replayed page to the requested `kiloSessionId` so the manager's root
+ * transcript filter keeps the loaded history on screen.
  *
  * A running CLI session can read empty for a long stretch: the CLI batches
  * session-ingest until the turn completes, so the persisted page lags the
@@ -485,51 +456,10 @@ async function fetchExtensionSessionSnapshotPage(
   }
 
   const history = pageHistory(result);
-  /*
-   * Forward the event-log watermark from the tRPC result. A present
-   * watermark makes the transport seed its first WebSocket connect with
-   * `fromId=0` so the DO replays every stored event from the start, closing
-   * the gap between the page snapshot and the live stream when session-ingest
-   * materialization lags a running turn. Dropping it here connects with
-   * `replay=false`, and a reopened running session's already-persisted user
-   * message never reaches the renderer even though the message API carries
-   * it. Absent or null watermarks (fresh sessions, failed watermark read)
-   * stay absent to keep `replay=false` for sessions with nothing to replay.
-   */
-  const watermark =
-    result.watermarkEventId === null || result.watermarkEventId === undefined
-      ? {}
-      : { watermarkEventId: result.watermarkEventId };
-  if (history === null) {
-    return pinPageToSession(
-      {
-        info: { id: result.kiloSessionId },
-        kind: 'success',
-        messages: [],
-        nextCursor: null,
-        omittedItemCount: 0,
-        ...watermark,
-      },
-      kiloSessionId
-    );
-  }
-
-  if (isHistoryPage(history)) {
-    return pinPageToSession(
-      {
-        info: { id: result.kiloSessionId },
-        kind: 'success',
-        // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- server-validated shape
-        messages: history.messages as SessionSnapshotPage['messages'],
-        nextCursor: history.nextCursor,
-        omittedItemCount: history.omittedItemCount,
-        ...watermark,
-      },
-      kiloSessionId
-    );
-  }
-
-  return history;
+  return sessionSnapshotPageOutcomeFromMessagesPage(
+    { ...result, history },
+    { pinSessionId: kiloSessionId }
+  );
 }
 
 interface CreateExtensionAgentSessionManagerOptions {

@@ -1,6 +1,18 @@
 import ReactNativeSsh from './ReactNativeSshModule';
 import { guard } from './errors';
 
+/** The minimum older native builds without the binding enforce. */
+const LEGACY_MIN_PASSPHRASE_CHARS = 8;
+
+/**
+ * The minimum passphrase length accepted by the native export core, counted in
+ * Unicode code points. Older native builds without the binding report the
+ * legacy 8-character minimum they enforce.
+ */
+export function exportMinPassphraseChars(): number {
+  return ReactNativeSsh.exportMinPassphraseChars?.() ?? LEGACY_MIN_PASSPHRASE_CHARS;
+}
+
 /**
  * Encrypts an app-defined JSON payload into an ASCII-armored age file that the
  * `age` CLI can decrypt with the same passphrase.

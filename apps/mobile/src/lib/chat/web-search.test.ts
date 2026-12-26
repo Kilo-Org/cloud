@@ -562,6 +562,9 @@ describe('whether a chat offers web search', () => {
     expect(webSearchDefault(localTargetId('gguf', 'qwen.gguf'))).toBe(false);
     expect(webSearchDefault(localTargetId('apple'))).toBe(false);
     expect(webSearchDefault(backendTargetId(backend, 'llama'))).toBe(false);
+    // Classification follows the target prefix without decoding malformed targets.
+    expect(webSearchDefault('local:invalid')).toBe(false);
+    expect(webSearchDefault('backend:invalid')).toBe(false);
   });
 
   it('follows the person once they choose, and moves with the chat', async () => {

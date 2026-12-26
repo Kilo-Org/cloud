@@ -14,6 +14,10 @@ const moduleSource = readFileSync(
   'utf8'
 );
 const stateSource = readFileSync(new URL('ios/SshModuleState.swift', import.meta.url), 'utf8');
+const registrySource = readFileSync(
+  new URL('ios/Terminal/TerminalSourceRegistry.swift', import.meta.url),
+  'utf8'
+);
 const toolchain = swiftToolchain();
 
 function bodyOf(source: string, declaration: string): string {
@@ -102,6 +106,33 @@ it('ReleasedSession stops remote resources in independent tasks and local forwar
   expect(stateSource).not.toMatch(/func shutDown\(\)/);
 });
 
+it('SshModuleState rejects shells for missing sessions and removes them on release', () => {
+  const storeBody = bodyOf(stateSource, 'func store(shell:');
+  expect(storeBody).toMatch(/sessions\[sessionId\]\s*!=\s*nil/);
+  expect(storeBody).toContain('return false');
+  expect(storeBody).toContain('shells[id] = shell');
+
+  const releaseBody = bodyOf(stateSource, 'func releaseSession(');
+  expect(releaseBody).toMatch(/shells\.removeValue\(forKey:\s*\$0\.id\)/);
+  expect(releaseBody).toContain('TerminalSourceRegistry.shared.shellsChanged()');
+
+  const exclusiveBody = bodyOf(moduleSource, 'private func openShell(');
+  expect(exclusiveBody).toMatch(
+    /guard\s+state\.store\(shell:\s*source,\s*id:\s*shellId,\s*sessionId:\s*sessionId\)/
+  );
+  expect(exclusiveBody).toContain('source.close()');
+  expect(exclusiveBody).not.toContain('TerminalSourceRegistry.shared.register');
+});
+
+it('TerminalSourceRegistry resolves shells through the installed owner lookup', () => {
+  expect(registrySource).toContain('shellLookup');
+  expect(registrySource).toMatch(/func\s+installShellLookup/);
+  expect(registrySource).toMatch(/func\s+shellsChanged/);
+  const findBody = bodyOf(registrySource, 'func find(');
+  expect(findBody).toContain('lookup?(sourceId)');
+  expect(findBody).not.toContain('sources[sourceId] =');
+});
+
 function runSwiftReleasedSessionChecks([command, ...compilerArgs]: SwiftToolchain): void {
   const directory = mkdtempSync(join(tmpdir(), 'released-session-'));
   const binary = join(directory, 'released-session-tests');
@@ -109,6 +140,8 @@ function runSwiftReleasedSessionChecks([command, ...compilerArgs]: SwiftToolchai
     execFileSync(command, [
       ...compilerArgs,
       '-parse-as-library',
+      fileURLToPath(new URL('ios/Terminal/TerminalByteSource.swift', import.meta.url)),
+      fileURLToPath(new URL('ios/Terminal/TerminalSourceRegistry.swift', import.meta.url)),
       fileURLToPath(new URL('ios/SshModuleState.swift', import.meta.url)),
       fileURLToPath(new URL('tests/ReleasedSessionTests.swift', import.meta.url)),
       '-o',

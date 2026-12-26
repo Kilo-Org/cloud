@@ -22,6 +22,7 @@ import {
   toolsOfSession,
   wipeChats,
 } from './store';
+import { chatPlaceOf } from './scope';
 import { DERIVED_CHAT_TEXT_MAX_LENGTH, DERIVED_CHAT_TEXT_SOURCE_WINDOW } from './title';
 
 /**
@@ -468,6 +469,31 @@ describe('wipeChats', () => {
     await wipeChats(db, 'me');
 
     expect(listChats(db, 'mendel:personal')).toHaveLength(1);
+  });
+
+  it('treats SQL wildcard characters in the account as literal', async () => {
+    const mine = chatPlaceOf('me_x', null)?.chatScope;
+    const wildcard = chatPlaceOf('me%x', null)?.chatScope;
+    const otherUnderscore = chatPlaceOf('meax', null)?.chatScope;
+    const otherPercent = chatPlaceOf('meZZx', null)?.chatScope;
+    for (const [sessionId, scope] of [
+      ['mine', mine],
+      ['wildcard', wildcard],
+      ['otherUnderscore', otherUnderscore],
+      ['otherPercent', otherPercent],
+    ] as const) {
+      if (scope === undefined) {
+        throw new Error('missing chat scope');
+      }
+      rememberChat(db, { sessionId, scope, at: 100 });
+    }
+
+    expect(await wipeChats(db, 'me_x')).toEqual(['mine']);
+    expect(scopeOfChat(db, 'otherUnderscore')).toBe(otherUnderscore);
+    expect(scopeOfChat(db, 'wildcard')).toBe(wildcard);
+
+    expect(await wipeChats(db, 'me%x')).toEqual(['wildcard']);
+    expect(scopeOfChat(db, 'otherPercent')).toBe(otherPercent);
   });
 
   it('answers with the chats it removed, so their settings go with them', async () => {

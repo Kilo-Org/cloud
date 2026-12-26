@@ -373,3 +373,37 @@ describe('WriteToolCardBody — smart render routing', () => {
     expect(findByType(root, 'ReadMarkdownBody')).toHaveLength(1);
   });
 });
+
+describe('WriteToolCardBody — tolerant input projection', () => {
+  it('keeps the valid filePath when content has the wrong type', () => {
+    const base = makeWritePart({ filePath: 'README.md', content: 'hello' });
+    const part: ToolPart = {
+      ...base,
+      state: {
+        ...base.state,
+        input: { filePath: 'README.md', content: 42 },
+      },
+    };
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = WriteToolCardBody({ part }) as unknown as React.ReactElement;
+    const bodies = findByType(root, 'ReadMarkdownBody');
+    expect(bodies).toHaveLength(1);
+    expect((bodies[0] as { props: { body: { text: string } } }).props.body.text).toBe('');
+  });
+
+  it('keeps the valid content when filePath has the wrong type', () => {
+    const base = makeWritePart({ filePath: 'src/new.ts', content: 'hello' });
+    const part: ToolPart = {
+      ...base,
+      state: {
+        ...base.state,
+        input: { filePath: 42, content: 'hello' },
+      },
+    };
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = WriteToolCardBody({ part }) as unknown as React.ReactElement;
+    const blocks = findByType(root, 'CodeBlock');
+    expect(blocks).toHaveLength(1);
+    expect((blocks[0] as { props: { code?: string } }).props.code).toBe('hello');
+  });
+});

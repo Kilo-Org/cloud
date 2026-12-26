@@ -22,10 +22,17 @@ const MIN_PASSPHRASE_CHARS: usize = 8;
 // memory a supplied file may demand.
 const SCRYPT_WORK_FACTOR: u8 = 18;
 
+/// The minimum passphrase length accepted by [`encrypt_export`], counted in
+/// Unicode scalar values.
+#[uniffi::export]
+pub fn export_min_passphrase_chars() -> u32 {
+    MIN_PASSPHRASE_CHARS as u32
+}
+
 /// Encrypts `plaintext_json` into an ASCII-armored age file.
 ///
 /// Fails with [`SshError::InvalidExport`] when the payload exceeds 16 MiB or the
-/// passphrase is shorter than 8 characters.
+/// passphrase is shorter than [`export_min_passphrase_chars`] characters.
 #[uniffi::export]
 pub fn encrypt_export(plaintext_json: String, passphrase: String) -> Result<String, SshError> {
     if passphrase.chars().count() < MIN_PASSPHRASE_CHARS {

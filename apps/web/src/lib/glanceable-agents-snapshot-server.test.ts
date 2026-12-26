@@ -7,7 +7,7 @@ import {
 } from '@/lib/cloud-agent-next/cloud-agent-internal-api';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { SESSION_LIVE_ACTIVITY_MAX_AGE_MS } from '@kilocode/notifications/schemas';
-import type { SQL } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
 jest.mock('@/lib/active-sessions-list', () => ({
@@ -17,7 +17,9 @@ jest.mock('@/lib/cloud-agent-next/cloud-agent-internal-api', () => ({
   readCloudAgentWidgetApprovalKey: jest.fn(),
   readCloudAgentWidgetApprovalKeys: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: { select: jest.fn() } }));
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
+  db: { select: jest.fn(), selectDistinct: jest.fn() },
+}));
 
 import {
   buildGlanceableDeliveryForUser,
@@ -46,6 +48,7 @@ describe('buildHomeWidgetResponseForUser', () => {
     limit.mockReset();
     limit.mockResolvedValue([]);
     jest.mocked(db.select).mockReset();
+    jest.mocked(db.selectDistinct).mockReset();
     jest.mocked(db.select).mockReturnValue({ from: () => ({ where }) } as never);
   });
 
@@ -372,20 +375,37 @@ describe('buildGlanceableDeliveryForUser', () => {
   let storedRows: Fields[];
   let cloudRows: { cloudAgentSessionId: string | null }[];
   let followedWhere: SQL | undefined;
-  let storedWhere: SQL | undefined;
   let storedFields: Fields | undefined;
+  let joinPredicates: SQL[];
   let tokenSelectCalls: number;
   let identitySelectCalls: number;
   let storedSelectCalls: number;
+  let followedGate: Promise<void> | undefined;
   let onStoredResolved: (() => void) | undefined;
 
-  const storedById = (predicate: SQL): Fields[] => {
-    storedWhere = predicate;
-    const query = new PgDialect().sqlToQuery(predicate);
-    const wanted = new Set(
-      (query.params as unknown[]).filter((value): value is string => typeof value === 'string')
-    );
-    return storedRows.filter(row => wanted.has(row.sessionId as string));
+  const joinedFollowedRows = (): Fields[] => {
+    const joined: Fields[] = [];
+    for (const token of followedRows) {
+      if (token.sessionId === null) continue;
+      const stored = storedRows.find(row => row.sessionId === token.sessionId);
+      joined.push({
+        followedSessionId: token.sessionId,
+        sessionId: stored?.sessionId ?? null,
+        title: stored?.title ?? null,
+        statusUpdatedAt: stored?.statusUpdatedAt ?? null,
+        // A joined cli_sessions_v2 row always carries these non-null timestamps.
+        updatedAt: stored?.updatedAt ?? '2026-10-12 09:00:00+00',
+        summary: stored?.summary ?? null,
+        lastActivityAt: stored?.lastActivityAt ?? null,
+        costMicrodollars: stored?.costMicrodollars ?? null,
+        createdAt: stored?.createdAt ?? '2026-10-12 08:00:00+00',
+        prVerifiedAt: stored?.prVerifiedAt ?? null,
+        prState: stored?.prState ?? null,
+        prFromWorkspace: stored?.prFromWorkspace ?? null,
+        cloudAgentSessionId: stored?.cloudAgentSessionId ?? null,
+      });
+    }
+    return joined;
   };
 
   beforeEach(() => {
@@ -396,37 +416,56 @@ describe('buildGlanceableDeliveryForUser', () => {
     storedRows = [];
     cloudRows = [];
     followedWhere = undefined;
+    storedFields = undefined;
+    joinPredicates = [];
     tokenSelectCalls = 0;
     identitySelectCalls = 0;
     storedSelectCalls = 0;
+    followedGate = undefined;
     onStoredResolved = undefined;
-    // Route each query by its selected fields: the followed token read, the
-    // approval identity read, and the read of followed sessions off the list.
-    // The awaited form and the `.limit()` form both work, because the parent
-    // token read awaits the predicate and the follow gate chains `.limit(1)`.
+    // Route each query by its selected fields: the approval identity read and
+    // the single followed-sessions read (a distinct token subquery left joined
+    // to the scoped session, worktree and pull request rows).
     jest.mocked(db.select).mockReset();
     jest.mocked(db.select).mockImplementation(((fields: Fields) => {
-      const where = (predicate: SQL) => {
-        if ('prState' in fields) {
-          storedSelectCalls += 1;
-          storedFields = fields;
-          return Promise.resolve(storedById(predicate)).then(rows => {
-            onStoredResolved?.();
-            return rows;
-          });
-        }
-        if ('cloudAgentSessionId' in fields) {
-          identitySelectCalls += 1;
-          return { limit: async () => cloudRows };
-        }
-        tokenSelectCalls += 1;
-        followedWhere = predicate;
-        const rows = [...followedRows];
-        return Object.assign(rows, { limit: async (_count: number) => rows });
-      };
-      // The followed session read joins the pull request cache.
+      if ('prState' in fields) {
+        storedSelectCalls += 1;
+        storedFields = fields;
+        const rows = joinedFollowedRows();
+        return {
+          from: () => ({
+            leftJoin: (_target: unknown, predicate: SQL) => {
+              joinPredicates.push(predicate);
+              return {
+                leftJoin: (_next: unknown, nextPredicate: SQL) => {
+                  joinPredicates.push(nextPredicate);
+                  return {
+                    leftJoinLateral: async () => {
+                      if (followedGate !== undefined) await followedGate;
+                      onStoredResolved?.();
+                      return rows;
+                    },
+                  };
+                },
+              };
+            },
+          }),
+        };
+      }
+      identitySelectCalls += 1;
+      return { from: () => ({ where: () => ({ limit: async () => cloudRows }) }) };
+    }) as never);
+    jest.mocked(db.selectDistinct).mockReset();
+    jest.mocked(db.selectDistinct).mockImplementation((() => {
+      const sessionId = sql`followed_sessions.session_id`;
       return {
-        from: () => ({ where, leftJoin: () => ({ leftJoinLateral: () => ({ where }) }) }),
+        from: () => ({
+          where: (predicate: SQL) => {
+            tokenSelectCalls += 1;
+            followedWhere = predicate;
+            return { sessionId, as: () => ({ sessionId }) };
+          },
+        }),
       };
     }) as never);
   });
@@ -637,16 +676,43 @@ describe('buildGlanceableDeliveryForUser', () => {
     expect(delivery.sessionCards[0]?.row?.prOpened).toBe(false);
   });
 
-  it('reads a followed session row in one scope-filtered query', async () => {
+  it('reads followed tokens and stored rows in one scope-filtered query', async () => {
     mockedListActiveSessions.mockResolvedValue({ sessions: [running] });
-    followedRows = [{ sessionId: 'ses_running' }];
+    followedRows = [
+      { sessionId: 'ses_running' },
+      // The same session followed on another device must not duplicate rows.
+      { sessionId: 'ses_running' },
+      { sessionId: 'ses_missing' },
+    ];
+    storedRows = [
+      {
+        sessionId: 'ses_running',
+        title: 'Running work',
+        statusUpdatedAt: '2026-10-12 09:00:00+00',
+        updatedAt: '2026-10-12 09:00:00+00',
+        summary: null,
+        lastActivityAt: null,
+        costMicrodollars: null,
+        createdAt: '2026-10-12 08:00:00+00',
+        prVerifiedAt: null,
+        prState: null,
+        prFromWorkspace: null,
+      },
+    ];
 
-    await buildGlanceableDeliveryForUser({ userId: 'oauth/user-1', organizationId: null });
+    const delivery = await buildGlanceableDeliveryForUser({
+      userId: 'oauth/user-1',
+      organizationId: null,
+    });
 
-    if (storedWhere === undefined) throw new Error('expected the followed session read');
-    const query = new PgDialect().sqlToQuery(storedWhere);
+    expect(tokenSelectCalls).toBe(1);
+    expect(storedSelectCalls).toBe(1);
+    expect(identitySelectCalls).toBe(0);
+    expect(db.select).toHaveBeenCalledTimes(1);
+    expect(db.selectDistinct).toHaveBeenCalledTimes(1);
     expect(Object.keys(storedFields ?? {})).toEqual(
       expect.arrayContaining([
+        'followedSessionId',
         'sessionId',
         'title',
         'statusUpdatedAt',
@@ -660,8 +726,18 @@ describe('buildGlanceableDeliveryForUser', () => {
         'cloudAgentSessionId',
       ])
     );
-    expect(query.params).toContain('ses_running');
-    expect(query.params).toContain('oauth/user-1');
+    const joinedPredicates = joinPredicates.map(predicate => new PgDialect().sqlToQuery(predicate));
+    expect(joinedPredicates.some(predicate => predicate.params.includes('oauth/user-1'))).toBe(
+      true
+    );
+    expect(
+      joinedPredicates.some(predicate => predicate.sql.includes('"cli_sessions_v2"."kilo_user_id"'))
+    ).toBe(true);
+    expect(delivery.sessionCards.map(card => card.sessionId)).toEqual([
+      'ses_running',
+      'ses_missing',
+    ]);
+    expect(delivery.sessionCards[1]).toEqual({ sessionId: 'ses_missing', row: null });
   });
 
   it('ignores session card tokens older than the ActivityKit lifetime', async () => {
@@ -734,6 +810,7 @@ describe('buildGlanceableDeliveryForUser', () => {
     });
 
     expect(tokenSelectCalls).toBe(1);
+    // The front card resolves its cloud session id through the scoped lookup.
     expect(identitySelectCalls).toBe(1);
     expect(storedSelectCalls).toBe(1);
     expect(mockedReadApprovalKey).toHaveBeenCalledTimes(1);
@@ -897,6 +974,118 @@ describe('buildGlanceableDeliveryForUser', () => {
       [malformedCloud.id, null],
       [malformedKiloSession, null],
     ]);
+  });
+
+  it('starts the front approval and the followed approval batch in one wave', async () => {
+    const secondCloudSession = 'workspace_00000000-0000-4000-8000-000000000002';
+    const secondKey = 'b'.repeat(64);
+    const front: ActiveSession = {
+      id: 'ses_front',
+      status: 'permission',
+      title: 'Front approval',
+      connectionId: 'cloud-agent',
+      statusUpdatedAt: '2026-10-12T09:00:00.000Z',
+      cloudAgentSessionId: CLOUD_SESSION,
+    };
+    const followedApproval: ActiveSession = {
+      id: 'ses_00000000000000000000000002',
+      status: 'permission',
+      title: 'Followed approval',
+      connectionId: 'cloud-agent',
+      statusUpdatedAt: '2026-10-12T09:30:00.000Z',
+    };
+    const frontReply = Promise.withResolvers<{
+      approvalKey: string | null;
+      command: string | null;
+    }>();
+    const batchReply =
+      Promise.withResolvers<{ approvalKey: string | null; command: string | null }[]>();
+    let frontStarted = false;
+    let batchStarted = false;
+    mockedReadApprovalKey.mockImplementation(() => {
+      frontStarted = true;
+      return frontReply.promise;
+    });
+    mockedReadApprovalKeys.mockImplementation(() => {
+      batchStarted = true;
+      return batchReply.promise;
+    });
+    mockedListActiveSessions.mockResolvedValue({ sessions: [front, followedApproval] });
+    followedRows = [{ sessionId: front.id }, { sessionId: followedApproval.id }];
+    storedRows = [
+      { sessionId: front.id, cloudAgentSessionId: CLOUD_SESSION },
+      { sessionId: followedApproval.id, cloudAgentSessionId: secondCloudSession },
+    ];
+
+    const deliveryPromise = buildGlanceableDeliveryForUser({
+      userId: 'oauth/user-1',
+      organizationId: null,
+    });
+    try {
+      for (let i = 0; i < 50 && !(frontStarted && batchStarted); i += 1) {
+        await Promise.resolve();
+      }
+      // Neither approval read resolves until both have started.
+      expect(frontStarted).toBe(true);
+      expect(batchStarted).toBe(true);
+    } finally {
+      frontReply.resolve({ approvalKey: KEY, command: 'front command' });
+      batchReply.resolve([{ approvalKey: secondKey, command: 'followed command' }]);
+    }
+
+    const delivery = await deliveryPromise;
+    expect(
+      delivery.sessionCards.map(card => [card.row?.approvalKey, card.row?.permissionCommand])
+    ).toEqual([
+      [KEY, 'front command'],
+      [secondKey, 'followed command'],
+    ]);
+  });
+
+  it('starts the front approval while the followed-session query is pending', async () => {
+    const gate = Promise.withResolvers<void>();
+    followedGate = gate.promise;
+    const front: ActiveSession = {
+      id: 'ses_front',
+      status: 'permission',
+      title: 'Front approval',
+      connectionId: 'cloud-agent',
+      statusUpdatedAt: '2026-10-12T09:00:00.000Z',
+      cloudAgentSessionId: CLOUD_SESSION,
+    };
+    const frontReply = Promise.withResolvers<{
+      approvalKey: string | null;
+      command: string | null;
+    }>();
+    let frontStarted = false;
+    mockedReadApprovalKey.mockImplementation(() => {
+      frontStarted = true;
+      return frontReply.promise;
+    });
+    mockedListActiveSessions.mockResolvedValue({ sessions: [front] });
+    followedRows = [{ sessionId: front.id }];
+    storedRows = [{ sessionId: front.id, cloudAgentSessionId: CLOUD_SESSION }];
+
+    const deliveryPromise = buildGlanceableDeliveryForUser({
+      userId: 'oauth/user-1',
+      organizationId: null,
+    });
+    try {
+      for (let i = 0; i < 50 && !frontStarted; i += 1) {
+        await Promise.resolve();
+      }
+      // The front approval starts even though the followed query has not settled.
+      expect(frontStarted).toBe(true);
+    } finally {
+      gate.resolve();
+      frontReply.resolve({ approvalKey: KEY, command: 'front command' });
+    }
+
+    const delivery = await deliveryPromise;
+    expect(delivery.sessionCards[0]?.row).toMatchObject({
+      approvalKey: KEY,
+      permissionCommand: 'front command',
+    });
   });
 
   it('loads followed facts while the front approval is pending', async () => {

@@ -14,11 +14,13 @@
  * the OS hands back when the result is picked.
  */
 
+import { CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
 import { z } from 'zod';
 
 import { getAgentSessionPath } from '@/components/agents/session-detail-routes';
 import {
   githubPrRef,
+  isProviderPrPlatform,
   providerPrNumber,
   type ProviderPrRef,
   providerPrRefLabel,
@@ -280,9 +282,6 @@ export function recentPrSearchDocument(row: SystemSearchRecentPrRow): SystemSear
   );
 }
 
-/** The providers the stored recents list can carry, so one read enumerates them all. */
-const RECENT_PR_PLATFORMS = ['github', 'gitlab', 'bitbucket'] as const;
-
 /** The account-level recents list's scope name, distinct from any inbox scope. */
 const RECENTS_SOURCE_SCOPE = 'recents';
 
@@ -302,7 +301,7 @@ export function recentsSourceScope(platform: string): string {
  * scope is observed from that one read.
  */
 export function recentPrSourceScopes(): string[] {
-  return RECENT_PR_PLATFORMS.map(platform => recentsSourceScope(platform));
+  return CODE_REVIEW_PLATFORMS.map(platform => recentsSourceScope(platform));
 }
 
 /**
@@ -452,13 +451,13 @@ function organizationIdOfSessionId(id: string): string | null {
 
 /**
  * The provider an indexed pull-request id belongs to. A GitHub id is
- * `<owner>/<repo>/<number>` and carries no platform segment, so anything that
- * is not the `gitlab`/`bitbucket` discriminator is GitHub; misreading a GitHub
- * repo literally named `gitlab` only ever keeps an entry longer.
+ * `<owner>/<repo>/<number>` and carries no platform segment, so a first
+ * segment that is not a canonical provider is GitHub; misreading a GitHub repo
+ * literally named after a provider only ever keeps an entry longer.
  */
 function providerOfPullRequestId(id: string): string {
   const first = id.slice(PULL_REQUEST_HREF_PREFIX.length).split(/[/?#]/, 1)[0] ?? '';
-  return first === 'gitlab' || first === 'bitbucket' ? first : 'github';
+  return isProviderPrPlatform(first) ? first : 'github';
 }
 
 /** The `personal`/organization scope segment of an indexed finding id. */

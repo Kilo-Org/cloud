@@ -3,11 +3,15 @@ import {
   ClassifierSubtaskTypeSchema,
   ClassifierTaskTypeSchema,
 } from '@kilocode/auto-routing-contracts';
+import { REQUEST_LOGS_START_TIME_MAX_AGE_DAYS } from '@kilocode/app-shared/organizations';
 import * as z from 'zod';
 
-export const REQUEST_LOGS_LIMIT = 100;
-export const REQUEST_LOGS_WINDOW_HOURS = 1;
-export const REQUEST_LOGS_START_TIME_MAX_AGE_DAYS = 365;
+export {
+  REQUEST_LOGS_LIMIT,
+  REQUEST_LOGS_START_TIME_MAX_AGE_DAYS,
+  REQUEST_LOGS_WINDOW_HOURS,
+} from '@kilocode/app-shared/organizations';
+
 export const REQUEST_LOGS_MODEL_PREFIX_MAX_LENGTH = 200;
 export const REQUEST_LOGS_PROJECT_ID_MAX_LENGTH = 256;
 export const ENKRYPT_USAGE_WINDOW_HOURS = 24;

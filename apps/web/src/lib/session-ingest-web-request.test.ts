@@ -248,7 +248,37 @@ it('bounds a cold STS mint by the read budget and reports it as an upstream fail
   }
   expect(mockGetToken).toHaveBeenCalledTimes(1);
   expect(fetchMock).not.toHaveBeenCalled();
-  expect(mockSignUser).not.toHaveBeenCalled();
+  // The user assertion is prepared concurrently with the service credential.
+  expect(mockSignUser).toHaveBeenCalledTimes(1);
+});
+
+it('prepares the user assertion while the service credential is pending', async () => {
+  const client = await clients();
+  const mint = Promise.withResolvers<string>();
+  const sign = Promise.withResolvers<string>();
+  mockGetToken.mockImplementationOnce(() => mint.promise);
+  mockSignUser.mockImplementationOnce(() => sign.promise);
+  fetchMock.mockResolvedValueOnce(Response.json({ sessions: [] }));
+
+  const listed = client.list();
+  try {
+    for (
+      let i = 0;
+      i < 50 && (mockGetToken.mock.calls.length === 0 || mockSignUser.mock.calls.length === 0);
+      i += 1
+    ) {
+      await Promise.resolve();
+    }
+    // Both credentials are requested before either one answers.
+    expect(mockGetToken).toHaveBeenCalledTimes(1);
+    expect(mockSignUser).toHaveBeenCalledTimes(1);
+  } finally {
+    mint.resolve(fixtureServiceToken);
+    sign.resolve(fixtureUserAssertion);
+  }
+
+  await expect(listed).resolves.toEqual({ sessions: [] });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 
 it('bounds a cold STS mint by the notify deadline', async () => {
@@ -321,7 +351,9 @@ it('does not send a user-only request after a mint or service transport failure'
   // upstream answer rather than escaping as a bare credential error.
   await expect(client.list()).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
   expect(fetchMock).not.toHaveBeenCalled();
-  expect(mockSignUser).not.toHaveBeenCalled();
+  // The user assertion is prepared alongside the failed mint, but no request
+  // is sent without the service credential.
+  expect(mockSignUser).toHaveBeenCalledTimes(1);
 
   fetchMock.mockRejectedValueOnce(new TypeError('unexpected redirect'));
   await expect(client.rename()).rejects.toThrow('unexpected redirect');

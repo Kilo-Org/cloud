@@ -139,6 +139,7 @@ internal object SshRegistry {
   fun attach(context: Context, sink: SshEventSink) {
     appContext = context.applicationContext
     events.attach(sink)
+    TerminalSourceRegistry.installShellLookup { shellId -> shell(shellId) }
   }
 
   /** Drops a module that is going away, keeping every session it opened. */
@@ -173,23 +174,37 @@ internal object SshRegistry {
     connecting.remove(sessionId)
   }
 
-  fun removeSession(sessionId: String): SshSession? {
+  fun removeSession(sessionId: String): SshSession? = synchronized(this) {
     targets.remove(sessionId)
 
-    return sessions.remove(sessionId)
+    sessions.remove(sessionId)
   }
 
   fun shell(shellId: String): SshShellSource? = shells[shellId]
 
-  fun putShell(shellId: String, source: SshShellSource) {
-    shells[shellId] = source
-    TerminalSourceRegistry.register(shellId, source)
+  fun putShell(sessionId: String, shellId: String, source: SshShellSource): Boolean {
+    val stored = synchronized(this) {
+      if (!sessions.containsKey(sessionId)) {
+        false
+      } else {
+        shells[shellId] = source
+        true
+      }
+    }
+    if (stored) {
+      TerminalSourceRegistry.notifyChanged()
+    }
+
+    return stored
   }
 
   fun removeShell(shellId: String): SshShellSource? {
-    TerminalSourceRegistry.unregister(shellId)
+    val removed = synchronized(this) { shells.remove(shellId) }
+    if (removed != null) {
+      TerminalSourceRegistry.notifyChanged()
+    }
 
-    return shells.remove(shellId)
+    return removed
   }
 
   fun notifyWhenIdle(
@@ -305,15 +320,33 @@ internal object SshRegistry {
    * scope, because the transport's disconnect callback cannot wait on them.
    */
   fun releaseSession(sessionId: String): SshSession? {
-    val session = removeSession(sessionId) ?: return null
+    val ownedShells = mutableListOf<Pair<String, SshShellSource>>()
+    val ownedSftps = mutableListOf<SftpClient>()
+    val ownedForwards = mutableListOf<ForwardEntry>()
+    val session = synchronized(this) {
+      val active = sessions.remove(sessionId) ?: return null
+      targets.remove(sessionId)
+      shells.filterValues { it.sessionId == sessionId }.keys.toList().forEach { shellId ->
+        shells.remove(shellId)?.let { source -> ownedShells.add(shellId to source) }
+      }
+      sftps.filterValues { it.sessionId == sessionId }.keys.toList().forEach { sftpId ->
+        sftps.remove(sftpId)?.let { entry -> ownedSftps.add(entry.client) }
+      }
+      forwards.filterValues { it.sessionId == sessionId }.keys.toList().forEach { forwardId ->
+        forwards.remove(forwardId)?.let { entry -> ownedForwards.add(entry) }
+      }
+      active
+    }
 
-    shellIdsOf(sessionId).forEach(::closeShell)
-    sftpIdsOf(sessionId).forEach { sftpId ->
-      removeSftp(sftpId)?.let { client -> scope.launch { runCatching { client.shutdown() } } }
+    ownedShells.forEach { (shellId, source) ->
+      IdleNotifications.release(shellId)
+      source.close()
     }
-    forwardIdsOf(sessionId).forEach { forwardId ->
-      removeForward(forwardId)?.let { entry -> scope.launch { runCatching { entry.handle.stop() } } }
+    if (ownedShells.isNotEmpty()) {
+      TerminalSourceRegistry.notifyChanged()
     }
+    ownedSftps.forEach { client -> scope.launch { runCatching { client.shutdown() } } }
+    ownedForwards.forEach { entry -> scope.launch { runCatching { entry.handle.stop() } } }
 
     return session
   }

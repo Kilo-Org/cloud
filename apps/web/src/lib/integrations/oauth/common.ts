@@ -259,7 +259,7 @@ export function redirectToSignInForOAuthConnect(
   request: NextRequest,
   callbackPath = `${request.nextUrl.pathname}${request.nextUrl.search}`
 ): Response {
-  const signInUrl = new URL('/users/sign_in', request.url);
+  const signInUrl = new URL('/users/sign_in', APP_URL);
   signInUrl.searchParams.set('callbackPath', callbackPath);
   return NextResponse.redirect(signInUrl);
 }

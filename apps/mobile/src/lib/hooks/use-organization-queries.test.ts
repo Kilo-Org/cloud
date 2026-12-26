@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- Retains existing infinite-list retention coverage alongside parent-link resolution tests. */
 import {
   InfiniteQueryObserver,
   type InfiniteQueryObserverOptions,
@@ -9,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildOrgCreditTransactionsPageQueryOptions,
   buildOrgInvoicesPageQueryOptions,
+  resolveOrgParentLink,
 } from '@/lib/hooks/use-organization-queries';
 import { INFINITE_QUERY_MAX_PAGES } from '@/lib/query/infinite-retention';
 
@@ -397,5 +399,58 @@ describe('org infinite-list retention', () => {
     expect(ids).toEqual(['entry-0', 'entry-1', 'entry-2', 'entry-3', 'entry-4']);
     expect(fetched).toBe(INFINITE_QUERY_MAX_PAGES);
     expect(hasNextPage).toBe(false);
+  });
+});
+
+describe('resolveOrgParentLink', () => {
+  const snapshot = (parentLink: string | null | undefined, updatedAt: number) => ({
+    parentLink,
+    updatedAt,
+  });
+
+  it('prefers a newer list null over a stale membership parent id', () => {
+    expect(resolveOrgParentLink(snapshot(null, 2_000), snapshot('parent-1', 1_000))).toBeNull();
+  });
+
+  it('prefers a newer membership null over a stale list parent id', () => {
+    expect(resolveOrgParentLink(snapshot('parent-1', 1_000), snapshot(null, 2_000))).toBeNull();
+  });
+
+  it('prefers a newer list parent link over a stale membership null', () => {
+    expect(resolveOrgParentLink(snapshot('parent-1', 2_000), snapshot(null, 1_000))).toBe(
+      'parent-1'
+    );
+  });
+
+  it('prefers a newer membership parent link over a stale list null', () => {
+    expect(resolveOrgParentLink(snapshot(null, 1_000), snapshot('parent-1', 2_000))).toBe(
+      'parent-1'
+    );
+  });
+
+  it('keeps non-null precedence when timestamps tie or are unknown', () => {
+    expect(resolveOrgParentLink(snapshot(null, 0), snapshot('parent-1', 0))).toBe('parent-1');
+    expect(resolveOrgParentLink(snapshot('parent-1', 0), snapshot(null, 0))).toBe('parent-1');
+    expect(
+      resolveOrgParentLink(snapshot('parent-list', 1_000), snapshot('parent-membership', 1_000))
+    ).toBe('parent-list');
+    expect(resolveOrgParentLink(snapshot(null, 0), snapshot(null, 0))).toBeNull();
+  });
+
+  it('leaves a null list link unknown until membership reports one', () => {
+    expect(resolveOrgParentLink(snapshot(null, 1_000), snapshot(undefined, 0))).toBeUndefined();
+    expect(
+      resolveOrgParentLink(snapshot(undefined, 1_000), snapshot(undefined, 0))
+    ).toBeUndefined();
+    expect(resolveOrgParentLink(snapshot('parent-1', 1_000), snapshot(undefined, 0))).toBe(
+      'parent-1'
+    );
+  });
+
+  it('accepts either payload alone when the other is absent', () => {
+    expect(resolveOrgParentLink(snapshot(undefined, 1_000), snapshot(null, 2_000))).toBeNull();
+    expect(resolveOrgParentLink(snapshot(undefined, 1_000), snapshot('parent-1', 2_000))).toBe(
+      'parent-1'
+    );
   });
 });

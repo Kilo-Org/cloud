@@ -20,7 +20,7 @@ export {
   openShell,
   parsePrivateKey,
 } from './ssh';
-export { decryptExport, encryptExport } from './export';
+export { decryptExport, encryptExport, exportMinPassphraseChars } from './export';
 export { listForwards, listSessions, stopForwardById } from './registry';
 export { startLocalForward, startRemoteForward } from './forward';
 export {

@@ -45,6 +45,14 @@ import {
   runKFactoryIdempotentWrite,
 } from './idempotency';
 import {
+  countKFactoryOwnerBlobRows,
+  decodeKFactoryErasureCursor,
+  encodeKFactoryErasureCursor,
+  eraseKFactoryOwnerData,
+  listKFactoryOwnerBlobBatch,
+  type KFactoryErasureCursor,
+} from './erasure';
+import {
   cleanAbandonedKFactoryInstructions,
   pinKFactoryInstructions,
   readKFactoryInstructions,
@@ -192,7 +200,7 @@ describe('KFactory storage with real PostgreSQL', () => {
     const result = await db.execute(
       'select count(*)::int as count from factory_migrations.__drizzle_migrations'
     );
-    expect(result.rows).toEqual([{ count: 12 }]);
+    expect(result.rows).toEqual([{ count: 14 }]);
     const columns = await client!.query<{ table_name: string; column_name: string }>(
       "select table_name, column_name from information_schema.columns where table_schema = 'factory' and column_name in ('owner_id', 'actor_kind') order by table_name, column_name"
     );
@@ -400,6 +408,421 @@ describe('KFactory storage with real PostgreSQL', () => {
     await expect(
       migrateKFactoryDatabase('postgres://user:secret@127.0.0.1/postgres')
     ).rejects.toThrow('dedicated factory database');
+  });
+
+  it('erases only the target owner through the security definer erasure function', async () => {
+    const fn = await client!.query<{ prosecdef: boolean; proconfig: string[] | null }>(
+      "select prosecdef, proconfig from pg_proc where oid = 'factory.erase_owner_data(text)'::regprocedure"
+    );
+    expect(fn.rows[0]?.prosecdef).toBe(true);
+    expect(
+      fn.rows[0]?.proconfig?.some(value => /search_path=.*pg_catalog.*factory/i.test(value))
+    ).toBe(true);
+    const publicExecute = await client!.query<{ allowed: boolean }>(
+      `select exists(
+         select 1
+         from pg_catalog.pg_proc p,
+              pg_catalog.aclexplode(
+                coalesce(p.proacl, pg_catalog.acldefault('f'::"char", p.proowner))
+              ) a
+         where p.oid = 'factory.erase_owner_data(text)'::regprocedure
+           and a.grantee = 0
+           and a.privilege_type = 'EXECUTE'
+       ) as allowed`
+    );
+    expect(publicExecute.rows[0]?.allowed).toBe(false);
+    await expect(client!.query('select factory.erase_owner_data(null)')).rejects.toThrow(
+      /owner id is required/
+    );
+    await expect(client!.query("select factory.erase_owner_data('   ')")).rejects.toThrow(
+      /owner id is required/
+    );
+
+    const ownerId = `erasure-owner-${randomUUID()}`;
+    const otherOwnerId = `erasure-other-${randomUUID()}`;
+
+    async function seedOwner(owner: string) {
+      const ids = {
+        contentId: randomUUID(),
+        instructionId: randomUUID(),
+        attemptId: `attempt-${randomUUID()}`,
+        configId: randomUUID(),
+        configRevId: randomUUID(),
+        profileId: randomUUID(),
+        managedCloudId: randomUUID(),
+        taskId: randomUUID(),
+        taskRevId: randomUUID(),
+        docId: randomUUID(),
+        docRevId: randomUUID(),
+        msgRootId: randomUUID(),
+        msgReplyId: randomUUID(),
+        pubId: randomUUID(),
+        pub2Id: randomUUID(),
+        acceptanceId: randomUUID(),
+        consumptionId: randomUUID(),
+        acknowledgmentId: randomUUID(),
+        handoffId: randomUUID(),
+        handoffRevId: randomUUID(),
+        contextLinkId: randomUUID(),
+        assertionId: randomUUID(),
+      };
+      await client!.query('begin');
+      try {
+        await client!.query('insert into factory.access_grants (user_id) values ($1)', [owner]);
+        await client!.query(
+          `insert into factory.journal (owner_id, actor, actor_kind, action, target, outcome)
+           values ($1, $1, 'user', 'test', 'target', 'ok'), (null, $1, 'user', 'test', 'target', 'ok')`,
+          [owner]
+        );
+        await client!.query(
+          `insert into factory.instruction_versions (id, owner_id, object_key, state)
+           values ($1, $2, $3, 'ready')`,
+          [ids.instructionId, owner, `instructions/${ids.instructionId}`]
+        );
+        await client!.query(
+          'insert into factory.attempt_instructions (attempt_id, version_id) values ($1, $2)',
+          [ids.attemptId, ids.instructionId]
+        );
+        await client!.query(
+          `insert into factory.content_versions (id, owner_id, object_key, state)
+           values ($1, $2, $3, 'ready')`,
+          [ids.contentId, owner, `content/${ids.contentId}`]
+        );
+        await client!.query(
+          `insert into factory.idempotency_records (owner_id, scope, key, request_hash)
+           values ($1, 'scope', 'key', $2)`,
+          [owner, 'a'.repeat(64)]
+        );
+        await client!.query(
+          `insert into factory.configurations (id, owner_id, version, current_revision_id)
+           values ($1, $2, 1, $3)`,
+          [ids.configId, owner, ids.configRevId]
+        );
+        await client!.query(
+          `insert into factory.configuration_revisions
+             (id, configuration_id, version, prompt_content_id)
+           values ($1, $2, 1, $3)`,
+          [ids.configRevId, ids.configId, ids.contentId]
+        );
+        await client!.query(
+          `insert into factory.configuration_revision_skills (revision_id, name, content_id)
+           values ($1, 'skill', $2)`,
+          [ids.configRevId, ids.contentId]
+        );
+        await client!.query(
+          `insert into factory.configuration_profile_bindings
+             (configuration_id, owner_id, profile_id, status, pending_profile_name)
+           values ($1, $2, $3, 'connected', null)`,
+          [ids.configId, owner, ids.profileId]
+        );
+        await client!.query(
+          `insert into factory.configuration_profile_managed_items
+             (configuration_id, kind, name, cloud_id)
+           values ($1, 'skill', 'skill', $2)`,
+          [ids.configId, ids.managedCloudId]
+        );
+        await client!.query(
+          `insert into factory.configuration_profile_publications
+             (configuration_id, owner_id, revision_id, status, confirmed_revision_id, confirmed_at)
+           values ($1, $2, $3, 'confirmed', $3, now())`,
+          [ids.configId, owner, ids.configRevId]
+        );
+        await client!.query(
+          `insert into factory.tasks (id, owner_id, version, current_revision_id)
+           values ($1, $2, 1, $3)`,
+          [ids.taskId, owner, ids.taskRevId]
+        );
+        await client!.query(
+          `insert into factory.task_revisions
+             (id, task_id, version, prompt_content_id, configuration_id, configuration_revision_id)
+           values ($1, $2, 1, $3, $4, $5)`,
+          [ids.taskRevId, ids.taskId, ids.contentId, ids.configId, ids.configRevId]
+        );
+        await client!.query(
+          `insert into factory.task_revision_milestones
+             (revision_id, milestone_id, position, plan_content_id, exit_criteria_content_id, outline)
+           values ($1, 'M', 0, $2, $2, false)`,
+          [ids.taskRevId, ids.contentId]
+        );
+        await client!.query(
+          `insert into factory.task_revision_units
+             (revision_id, unit_id, milestone_id, position, description_content_id)
+           values ($1, 'U', 'M', 0, $2)`,
+          [ids.taskRevId, ids.contentId]
+        );
+        await client!.query(
+          `insert into factory.task_revision_unit_conditions
+             (revision_id, unit_id, position, prerequisite_unit_id, prerequisite_state)
+           values ($1, 'U', 0, 'U', 'pending')`,
+          [ids.taskRevId]
+        );
+        await client!.query(
+          `insert into factory.task_revision_unit_checklist
+             (revision_id, unit_id, checklist_item_id, position, label_content_id)
+           values ($1, 'U', 'C', 0, $2)`,
+          [ids.taskRevId, ids.contentId]
+        );
+        await client!.query(
+          `insert into factory.documents
+             (id, owner_id, task_id, name, version, current_revision_id)
+           values ($1, $2, $3, 'doc', 1, $4)`,
+          [ids.docId, owner, ids.taskId, ids.docRevId]
+        );
+        await client!.query(
+          `insert into factory.document_revisions
+             (id, document_id, task_id, version, content_id, media_type, created_by)
+           values ($1, $2, $3, 1, $4, 'text/plain', $5)`,
+          [ids.docRevId, ids.docId, ids.taskId, ids.contentId, owner]
+        );
+        await client!.query(
+          `insert into factory.messages
+             (id, owner_id, task_id, kind, actor_kind, actor_id, thread_id,
+              document_id, document_revision_id, body_content_id)
+           values ($1, $2, $3, 'update', 'user', $2, $1, $4, $5, $6)`,
+          [ids.msgRootId, owner, ids.taskId, ids.docId, ids.docRevId, ids.contentId]
+        );
+        await client!.query(
+          `insert into factory.messages
+             (id, owner_id, task_id, kind, actor_kind, actor_id, reply_to_message_id,
+              thread_id, body_content_id)
+           values ($1, $2, $3, 'reply', 'user', $2, $4, $4, $5)`,
+          [ids.msgReplyId, owner, ids.taskId, ids.msgRootId, ids.contentId]
+        );
+        await client!.query(
+          `insert into factory.artifact_publications
+             (id, owner_id, task_id, producer_unit_id, document_id, document_revision_id,
+              version, created_by)
+           values ($1, $2, $3, 'U', $4, $5, 1, $2)`,
+          [ids.pubId, owner, ids.taskId, ids.docId, ids.docRevId]
+        );
+        await client!.query(
+          `insert into factory.artifact_publications
+             (id, owner_id, task_id, producer_unit_id, document_id, document_revision_id,
+              version, supersedes_publication_id, created_by)
+           values ($1, $2, $3, 'U', $4, $5, 2, $6, $2)`,
+          [ids.pub2Id, owner, ids.taskId, ids.docId, ids.docRevId, ids.pubId]
+        );
+        await client!.query(
+          `insert into factory.artifact_acceptances
+             (id, owner_id, task_id, publication_id, action, actor, version)
+           values ($1, $2, $3, $4, 'accept', $2, 1)`,
+          [ids.acceptanceId, owner, ids.taskId, ids.pubId]
+        );
+        await client!.query(
+          `insert into factory.artifact_consumptions
+             (id, owner_id, task_id, consumer_unit_id, publication_id, document_id,
+              document_revision_id, version, created_by)
+           values ($1, $2, $3, 'U', $4, $5, $6, 1, $2)`,
+          [ids.consumptionId, owner, ids.taskId, ids.pubId, ids.docId, ids.docRevId]
+        );
+        await client!.query(
+          `insert into factory.artifact_acknowledgments
+             (id, owner_id, task_id, consumption_id, consumer_unit_id, publication_id,
+              document_id, document_revision_id, actor)
+           values ($1, $2, $3, $4, 'U', $5, $6, $7, $2)`,
+          [
+            ids.acknowledgmentId,
+            owner,
+            ids.taskId,
+            ids.consumptionId,
+            ids.pubId,
+            ids.docId,
+            ids.docRevId,
+          ]
+        );
+        await client!.query(
+          `insert into factory.handoffs
+             (id, owner_id, task_id, producer_unit_id, version, current_revision_id)
+           values ($1, $2, $3, 'U', 1, $4)`,
+          [ids.handoffId, owner, ids.taskId, ids.handoffRevId]
+        );
+        await client!.query(
+          `insert into factory.handoff_revisions
+             (id, handoff_id, task_id, producer_unit_id, version, kind,
+              summary_content_id, notes_content_id, created_by)
+           values ($1, $2, $3, 'U', 1, 'final', $4, $4, $5)`,
+          [ids.handoffRevId, ids.handoffId, ids.taskId, ids.contentId, owner]
+        );
+        await client!.query(
+          `insert into factory.handoff_revision_outputs
+             (revision_id, task_id, producer_unit_id, position, publication_id,
+              document_id, document_revision_id)
+           values ($1, $2, 'U', 0, $3, $4, $5)`,
+          [ids.handoffRevId, ids.taskId, ids.pubId, ids.docId, ids.docRevId]
+        );
+        await client!.query(
+          `insert into factory.context_links
+             (id, owner_id, task_id, source_unit_id, target_kind, target_unit_id, created_by)
+           values ($1, $2, $3, 'U', 'unit', 'W', $2)`,
+          [ids.contextLinkId, owner, ids.taskId]
+        );
+        await client!.query(
+          `insert into factory.manual_assertions
+             (id, owner_id, task_id, target_kind, condition_id, asserted, version, actor)
+           values ($1, $2, $3, 'task', 'gate', true, 1, $2)`,
+          [ids.assertionId, owner, ids.taskId]
+        );
+        await client!.query('commit');
+      } catch (error) {
+        await client!.query('rollback');
+        throw error;
+      }
+      return {
+        ids,
+        checks: [
+          { table: 'access_grants', column: 'user_id', value: owner },
+          { table: 'journal', column: 'owner_id', value: owner },
+          { table: 'content_versions', column: 'owner_id', value: owner },
+          { table: 'instruction_versions', column: 'owner_id', value: owner },
+          { table: 'idempotency_records', column: 'owner_id', value: owner },
+          { table: 'configurations', column: 'owner_id', value: owner },
+          { table: 'tasks', column: 'owner_id', value: owner },
+          { table: 'documents', column: 'owner_id', value: owner },
+          { table: 'messages', column: 'owner_id', value: owner, remaining: 2 },
+          { table: 'artifact_publications', column: 'owner_id', value: owner, remaining: 2 },
+          { table: 'artifact_acceptances', column: 'owner_id', value: owner },
+          { table: 'artifact_consumptions', column: 'owner_id', value: owner },
+          { table: 'artifact_acknowledgments', column: 'owner_id', value: owner },
+          { table: 'handoffs', column: 'owner_id', value: owner },
+          { table: 'context_links', column: 'owner_id', value: owner },
+          { table: 'manual_assertions', column: 'owner_id', value: owner },
+          { table: 'attempt_instructions', column: 'attempt_id', value: ids.attemptId },
+          { table: 'configuration_revisions', column: 'configuration_id', value: ids.configId },
+          { table: 'configuration_revision_skills', column: 'revision_id', value: ids.configRevId },
+          {
+            table: 'configuration_profile_bindings',
+            column: 'configuration_id',
+            value: ids.configId,
+          },
+          {
+            table: 'configuration_profile_managed_items',
+            column: 'configuration_id',
+            value: ids.configId,
+          },
+          {
+            table: 'configuration_profile_publications',
+            column: 'configuration_id',
+            value: ids.configId,
+          },
+          { table: 'task_revisions', column: 'task_id', value: ids.taskId },
+          { table: 'task_revision_milestones', column: 'revision_id', value: ids.taskRevId },
+          { table: 'task_revision_units', column: 'revision_id', value: ids.taskRevId },
+          { table: 'task_revision_unit_conditions', column: 'revision_id', value: ids.taskRevId },
+          { table: 'task_revision_unit_checklist', column: 'revision_id', value: ids.taskRevId },
+          { table: 'document_revisions', column: 'document_id', value: ids.docId },
+          { table: 'handoff_revisions', column: 'handoff_id', value: ids.handoffId },
+          { table: 'handoff_revision_outputs', column: 'revision_id', value: ids.handoffRevId },
+        ] as Array<{ table: string; column: string; value: string; remaining?: number }>,
+      };
+    }
+
+    const target = await seedOwner(ownerId);
+    const other = await seedOwner(otherOwnerId);
+
+    try {
+      const erased = await client!.query<{ deleted: number }>(
+        'select factory.erase_owner_data($1) as deleted',
+        [ownerId]
+      );
+      expect(Number(erased.rows[0]?.deleted ?? 0)).toBeGreaterThan(0);
+      for (const check of target.checks) {
+        const remaining = await client!.query<{ count: number }>(
+          `select count(*)::int as count from factory.${check.table}
+           where ${check.column} = $1`,
+          [check.value]
+        );
+        expect({ table: check.table, count: remaining.rows[0]?.count }).toEqual({
+          table: check.table,
+          count: 0,
+        });
+      }
+      for (const check of other.checks) {
+        const remaining = await client!.query<{ count: number }>(
+          `select count(*)::int as count from factory.${check.table}
+           where ${check.column} = $1`,
+          [check.value]
+        );
+        expect({ table: check.table, count: remaining.rows[0]?.count }).toEqual({
+          table: check.table,
+          count: check.remaining ?? 1,
+        });
+      }
+      const targetActorJournal = await client!.query<{ count: number }>(
+        'select count(*)::int as count from factory.journal where owner_id is null and actor = $1',
+        [ownerId]
+      );
+      expect(targetActorJournal.rows[0]).toEqual({ count: 0 });
+      const otherActorJournal = await client!.query<{ count: number }>(
+        'select count(*)::int as count from factory.journal where owner_id is null and actor = $1',
+        [otherOwnerId]
+      );
+      expect(otherActorJournal.rows[0]).toEqual({ count: 1 });
+    } finally {
+      for (const owner of [ownerId, otherOwnerId]) {
+        try {
+          await client!.query('select factory.erase_owner_data($1)', [owner]);
+        } catch {
+          // Ignore cleanup failures so the original assertion result is preserved.
+        }
+      }
+    }
+  });
+
+  it('paginates owner blob rows by exact microsecond cursor without duplicates or skips', async () => {
+    const ownerId = `erasure-pagination-${randomUUID()}`;
+    await client!.query(
+      `with rows as (
+         select gen_random_uuid() as id, g
+         from generate_series(1, 23) as g
+       )
+       insert into factory.content_versions (id, owner_id, object_key, state, created_at)
+       select id, $1, 'content/' || id, 'ready',
+              timestamptz '2026-01-01 00:00:00.123456+00' + g * interval '1 microsecond'
+       from rows`,
+      [ownerId]
+    );
+    await client!.query(
+      `with rows as (
+         select gen_random_uuid() as id, g
+         from generate_series(1, 14) as g
+       )
+       insert into factory.instruction_versions (id, owner_id, object_key, state, created_at)
+       select id, $1, 'instructions/' || id, 'ready',
+              timestamptz '2026-01-02 00:00:00.654321+00' + g * interval '1 microsecond'
+       from rows`,
+      [ownerId]
+    );
+
+    const seen = new Map<string, string>();
+    let cursor: KFactoryErasureCursor | undefined;
+    let batches = 0;
+    const batchSize = 10;
+    while (true) {
+      const batch = await listKFactoryOwnerBlobBatch(db, ownerId, cursor, batchSize);
+      if (batch.rows.length === 0) break;
+      batches += 1;
+      expect(batch.rows.length).toBeLessThanOrEqual(batchSize);
+      for (const row of batch.rows) {
+        expect(seen.has(row.id)).toBe(false);
+        seen.set(row.id, row.objectKey);
+      }
+      if (batch.lastCursor) {
+        cursor = decodeKFactoryErasureCursor(encodeKFactoryErasureCursor(batch.lastCursor));
+        expect(cursor).toEqual(batch.lastCursor);
+      } else {
+        cursor = undefined;
+      }
+    }
+
+    expect(batches).toBeGreaterThanOrEqual(4);
+    expect(seen.size).toBe(37);
+    expect(await countKFactoryOwnerBlobRows(db, ownerId)).toBe(37);
+    expect([...seen.values()].filter(key => key.startsWith('content/'))).toHaveLength(23);
+    expect([...seen.values()].filter(key => key.startsWith('instructions/'))).toHaveLength(14);
+
+    const deleted = await eraseKFactoryOwnerData(db, ownerId);
+    expect(deleted).toBe(37);
+    expect(await countKFactoryOwnerBlobRows(db, ownerId)).toBe(0);
   });
 
   it('checks the Cloud primary on each browser request, never historical grants or session flags', async () => {
@@ -6004,6 +6427,10 @@ describe('KFactory storage with real PostgreSQL', () => {
         await expect(client!.query('delete from factory.context_links')).rejects.toThrow(
           /permission denied/
         );
+        const erasurePrivilege = await client!.query<{ allowed: boolean }>(
+          "select has_function_privilege(current_user, 'factory.erase_owner_data(text)', 'EXECUTE') as allowed"
+        );
+        expect(erasurePrivilege.rows[0]?.allowed).toBe(true);
         await expect(
           client!.query('select * from factory_migrations.__drizzle_migrations')
         ).rejects.toThrow(/permission denied/);
@@ -6017,6 +6444,9 @@ describe('KFactory storage with real PostgreSQL', () => {
       await client!.query(`REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA factory FROM ${role}`);
       await client!.query(`REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA factory FROM ${role}`);
       await client!.query(`REVOKE ALL PRIVILEGES ON SCHEMA factory FROM ${role}`);
+      await client!.query(
+        `REVOKE ALL PRIVILEGES ON FUNCTION factory.erase_owner_data(text) FROM ${role}`
+      );
       await client!.query(`DROP ROLE ${role}`);
     }
   });

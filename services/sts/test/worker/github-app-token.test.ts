@@ -18,6 +18,7 @@ import {
   GITHUB_APP_TOKEN_MINT_BUDGET_MS,
   GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
   GITHUB_APP_TOKEN_ROW_RETENTION_MS,
+  KILO_INFRA_GITHUB_APP_PRIVATE_KEY_SECRET,
   KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY_SECRET,
   KWF_PUBLISHER_APP_PRIVATE_KEY_SECRET,
   KWF_READONLY_APP_PRIVATE_KEY_SECRET,
@@ -33,6 +34,7 @@ import {
 import { getDenialStub, getGithubAppTokenStub, getTokenKeySetStub } from '../../src/dos/stubs';
 import { GithubAppTokens, RELAY_AUTHORIZATION_HEADER } from '../../src/github/app-tokens';
 import { handleRequest } from '../../src/http';
+import { policyIndex } from '../../src/policy';
 import { loadPolicies, type PolicyIndex } from '../../src/policy/load';
 import { githubAppTokenGrant, type GithubAppTokenGrant } from '../../src/policy/schema';
 import type { MintAuthority } from '../../src/tokens/mint';
@@ -55,6 +57,8 @@ const PUB_SLUG = 'kilo-kwf-publisher';
 const RUNNER_CLIENT_ID = 'Iv23li0082Ov52Kq90Dt';
 const RUNNER_INSTALLATION_ID = 196514838;
 const RUNNER_SLUG = 'kilo-kwf-gh-runner';
+const INFRA_CLIENT_ID = 'Iv23liaFaTAPuzCEENG1';
+const INFRA_INSTALLATION_ID = 197822711;
 /** The installation's owner: every repository in the grant must belong to it. */
 const OWNER = 'Kilo-Org';
 const TOKEN_PATH = '/v1/ci/github-app-token';
@@ -297,6 +301,15 @@ function installFakes(
                   secretValueHidden: false,
                 },
                 {
+                  id: 'inventory-key-id',
+                  secretKey: KILO_INFRA_GITHUB_APP_PRIVATE_KEY_SECRET,
+                  secretValue: infraKey.pem,
+                  version: 1,
+                  type: 'shared',
+                  secretPath: MINTING_FOLDER,
+                  secretValueHidden: false,
+                },
+                {
                   id: 'kilo-kwf-gh-runner-key-id',
                   secretKey: KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY_SECRET,
                   secretValue: runnerKey.pem,
@@ -356,19 +369,26 @@ function installFakes(
               slug: PUB_SLUG,
               installationId: PUB_INSTALLATION_ID,
             }
-          : iss === RUNNER_CLIENT_ID
+          : iss === INFRA_CLIENT_ID
             ? {
-                publicKey: runnerKey.publicKey,
-                clientId: RUNNER_CLIENT_ID,
-                slug: RUNNER_SLUG,
-                installationId: RUNNER_INSTALLATION_ID,
+                publicKey: infraKey.publicKey,
+                clientId: INFRA_CLIENT_ID,
+                slug: 'kilo-infra-github',
+                installationId: INFRA_INSTALLATION_ID,
               }
-            : {
-                publicKey,
-                clientId: CLIENT_ID,
-                slug: 'kilo-maintainer',
-                installationId: INSTALLATION_ID,
-              };
+            : iss === RUNNER_CLIENT_ID
+              ? {
+                  publicKey: runnerKey.publicKey,
+                  clientId: RUNNER_CLIENT_ID,
+                  slug: RUNNER_SLUG,
+                  installationId: RUNNER_INSTALLATION_ID,
+                }
+              : {
+                  publicKey,
+                  clientId: CLIENT_ID,
+                  slug: 'kilo-maintainer',
+                  installationId: INSTALLATION_ID,
+                };
     const jwtIss = (value: string | null): unknown => {
       if (value === null) return null;
       try {
@@ -433,6 +453,7 @@ function installFakes(
       (path === `/app/installations/${INSTALLATION_ID}/access_tokens` ||
         path === `/app/installations/${KWF_INSTALLATION_ID}/access_tokens` ||
         path === `/app/installations/${PUB_INSTALLATION_ID}/access_tokens` ||
+        path === `/app/installations/${INFRA_INSTALLATION_ID}/access_tokens` ||
         path === `/app/installations/${RUNNER_INSTALLATION_ID}/access_tokens`) &&
       method === 'POST'
     ) {
@@ -456,16 +477,7 @@ function installFakes(
         return new Response('unauthorized', { status: 401, headers: relayUpstreamHeaders });
       }
       // The mint path pins its installation: a JWT for the other App is refused here.
-      const pathApp = appFor(
-        path === `/app/installations/${KWF_INSTALLATION_ID}/access_tokens`
-          ? KWF_CLIENT_ID
-          : path === `/app/installations/${PUB_INSTALLATION_ID}/access_tokens`
-            ? PUB_CLIENT_ID
-            : path === `/app/installations/${RUNNER_INSTALLATION_ID}/access_tokens`
-              ? RUNNER_CLIENT_ID
-              : CLIENT_ID
-      );
-      if (app.clientId !== pathApp.clientId) {
+      if (path !== `/app/installations/${app.installationId}/access_tokens`) {
         return new Response('unauthorized', { status: 401, headers: relayUpstreamHeaders });
       }
       try {
@@ -546,6 +558,7 @@ let key: { publicKey: CryptoKey; pem: string };
 let kwfKey: { publicKey: CryptoKey; pem: string };
 let pubKey: { publicKey: CryptoKey; pem: string };
 let runnerKey: { publicKey: CryptoKey; pem: string };
+let infraKey: { publicKey: CryptoKey; pem: string };
 
 beforeAll(async () => {
   github = await createProvider(GITHUB_ISSUER, config.issuer);
@@ -558,6 +571,8 @@ beforeAll(async () => {
   pubKey = { publicKey: pubPair.publicKey, pem: await exportPKCS8(pubPair.privateKey) };
   const runnerPair = await generateKeyPair('RS256', { extractable: true });
   runnerKey = { publicKey: runnerPair.publicKey, pem: await exportPKCS8(runnerPair.privateKey) };
+  const infraPair = await generateKeyPair('RS256', { extractable: true });
+  infraKey = { publicKey: infraPair.publicKey, pem: await exportPKCS8(infraPair.privateKey) };
   GithubAppTokenDO.policyIndexOverride = authority.policies;
 });
 
@@ -779,6 +794,54 @@ async function flushedDenials(): Promise<Event[]> {
 }
 
 describe('mint', () => {
+  it('mints the pinned inventory grant and refuses writes or other repositories before minting', async () => {
+    const workload = 'ci-infra-bouncer-drift';
+    const policy = policyIndex.get('production', workload);
+    const grant = policy && githubAppTokenGrant(policy);
+    if (!grant) throw new Error('missing inventory grant');
+    GithubAppTokenDO.policyIndexOverride = {
+      ...policyIndex,
+      get: (_environment, name) => policyIndex.get('production', name),
+    };
+    const installed = fake();
+    const stub = getGithubAppTokenStub(env, config);
+    const input: GithubAppTokenMintRequest = {
+      environment: config.environment,
+      policyIdentityDigest: await fixtureIdentityDigest(policyIndex, 'production', workload),
+      caller: {
+        workload,
+        identity: 'github',
+        channel: 'http',
+        run: {
+          jobWorkflowRef: 'Kilo-Org/bouncer/.github/workflows/infra-drift.yml@refs/heads/main',
+          runId: '1',
+        },
+      },
+      grant,
+      repositories: grant.repositories,
+      permissions: grant.permissions,
+      requestedAt: Date.now(),
+    };
+    for (const change of [
+      { repositories: ['Kilo-Org/other'] },
+      { permissions: { actions: 'write' as const } },
+    ]) {
+      expect(await stub.mint({ ...input, ...change })).toEqual({
+        status: 'denied',
+        reason: 'request_exceeds_grant',
+      });
+    }
+    expect(installed.manager.reads).toEqual([]);
+    expect(installed.calls).toEqual([]);
+    expect((await stub.mint(input)).status).toBe('minted');
+    const create = installed.calls.find(call => call.method === 'POST');
+    expect(create?.path).toBe(`/app/installations/${INFRA_INSTALLATION_ID}/access_tokens`);
+    expect(create?.body).toEqual({
+      repositories: ['cloud', 'bouncer', 'byok_lambda', 'kilo-workflow'],
+      permissions: { actions: 'read', administration: 'read', members: 'read' },
+    });
+  });
+
   it('signs the App JWT itself and returns only GitHub’s installation token', async () => {
     const installed = fake();
     const spies = [vi.spyOn(console, 'log'), vi.spyOn(console, 'warn'), vi.spyOn(console, 'error')];

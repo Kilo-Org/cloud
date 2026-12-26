@@ -6,7 +6,66 @@
 
 import { i18n } from '@/i18n';
 import { formatNumber } from '@/lib/format';
+import { type ReviewEvent } from '@kilocode/app-shared/pr-review';
 import { type ProviderReviewEvent } from '@kilocode/app-shared/provider-review';
+
+/**
+ * Canonical metadata for every review event the submit sheet offers: the
+ * GitHub `ReviewEvent` value, the provider submit event, and its label key.
+ */
+type ReviewEventOption = {
+  readonly event: ReviewEvent;
+  readonly providerEvent: ProviderReviewEvent;
+  readonly labelKey: string;
+};
+
+const REVIEW_EVENT_OPTIONS_BY_EVENT = {
+  APPROVE: {
+    event: 'APPROVE',
+    providerEvent: 'approve',
+    labelKey: 'common.approve',
+  },
+  REQUEST_CHANGES: {
+    event: 'REQUEST_CHANGES',
+    providerEvent: 'request_changes',
+    labelKey: 'prReview.eventChips.requestChanges',
+  },
+  COMMENT: {
+    event: 'COMMENT',
+    providerEvent: 'comment',
+    labelKey: 'prReview.eventChips.comment',
+  },
+} as const satisfies Record<ReviewEvent, ReviewEventOption>;
+
+const DEFAULT_REVIEW_EVENT_ORDER = ['COMMENT', 'REQUEST_CHANGES', 'APPROVE'] as const;
+
+/** The fixed chip row when the caller supplies no provider capability list. */
+const DEFAULT_REVIEW_EVENT_OPTIONS: readonly ReviewEventOption[] = DEFAULT_REVIEW_EVENT_ORDER.map(
+  event => REVIEW_EVENT_OPTIONS_BY_EVENT[event]
+);
+
+/** The options to render, preserving a supplied provider list's order. */
+export function selectReviewEventOptions(
+  events?: readonly ProviderReviewEvent[]
+): readonly ReviewEventOption[] {
+  if (!events) {
+    return DEFAULT_REVIEW_EVENT_OPTIONS;
+  }
+  return events.map(providerEvent => {
+    const option = Object.values(REVIEW_EVENT_OPTIONS_BY_EVENT).find(
+      candidate => candidate.providerEvent === providerEvent
+    );
+    if (!option) {
+      throw new Error(`Unknown provider review event: ${providerEvent}`);
+    }
+    return option;
+  });
+}
+
+/** The provider submit event matching a selected GitHub review event. */
+export function selectProviderReviewEvent(event: ReviewEvent): ProviderReviewEvent {
+  return REVIEW_EVENT_OPTIONS_BY_EVENT[event].providerEvent;
+}
 
 /**
  * The review events to offer on a GitHub pull request. GitHub rejects an

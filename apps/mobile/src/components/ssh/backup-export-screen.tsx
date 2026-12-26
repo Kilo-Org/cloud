@@ -5,6 +5,7 @@ import { View } from 'react-native';
 
 import { DetailScreenScrollView } from '@/components/detail-screen';
 import { EmptyState, StateAction } from '@/components/empty-state';
+import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
 import { SshBackupLoading } from '@/components/ssh/backup-loading';
 import { SshBackupSummary } from '@/components/ssh/backup-summary';
@@ -16,19 +17,26 @@ import { FormField } from '@/components/ui/form-field';
 import { Lock, Plus, Server } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
+import { formatNumber } from '@/lib/format';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { trackSshExport } from '@/lib/ssh/analytics';
 import { shareSshBackup, sshBackupFailure } from '@/lib/ssh/backup-file';
 import { BACKUP_COLLECTIONS } from '@/lib/ssh/backup-payload';
 import { SSH_HOST_NEW_ROUTE, SSH_HOSTS_ROUTE } from '@/lib/ssh/routes';
 import { requireKeyAccess } from '@/lib/ssh/session/biometric';
-import { useSshBackup } from '@/lib/ssh/use-backup';
+import { useSshBackup, useSshExportMinPassphraseChars } from '@/lib/ssh/use-backup';
+
+function passphraseLength(value: string): number {
+  return value.match(/[\s\S]/gu)?.length ?? 0;
+}
 
 export function SshBackupExportScreen({ dev }: { dev?: string }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const colors = useThemeColors();
   const router = useRouter();
   const backup = useSshBackup();
+  const minPassphrase = useSshExportMinPassphraseChars();
+  const minPassphraseChars = minPassphrase.data;
   const passphrase = useRef('');
   const confirmation = useRef('');
   const [length, setLength] = useState(0);
@@ -44,7 +52,8 @@ export function SshBackupExportScreen({ dev }: { dev?: string }) {
     if (
       backup.data === undefined ||
       busy ||
-      passphrase.current.length < 8 ||
+      minPassphraseChars === undefined ||
+      passphraseLength(passphrase.current) < minPassphraseChars ||
       passphrase.current !== confirmation.current
     ) {
       return;
@@ -68,14 +77,30 @@ export function SshBackupExportScreen({ dev }: { dev?: string }) {
     }
   }
 
+  const strengthThresholds =
+    minPassphraseChars === undefined
+      ? undefined
+      : { good: minPassphraseChars, long: minPassphraseChars + 4 };
   let strengthKey = 'ssh.backup.strengthShort';
-  if (length >= 12) {
-    strengthKey = 'ssh.backup.strengthLong';
-  } else if (length >= 8) {
-    strengthKey = 'ssh.backup.strengthGood';
+  let strengthThreshold = strengthThresholds?.good;
+  if (strengthThresholds !== undefined) {
+    if (length >= strengthThresholds.long) {
+      strengthKey = 'ssh.backup.strengthLong';
+      strengthThreshold = undefined;
+    } else if (length >= strengthThresholds.good) {
+      strengthKey = 'ssh.backup.strengthGood';
+      strengthThreshold = strengthThresholds.long;
+    }
   }
+  // Catalogs carry the default core threshold as a numeral; rewrite it so the
+  // guidance follows whatever minimum the native core reports.
+  const strengthCopy = t(strengthKey);
+  const strengthGuidance =
+    strengthThreshold === undefined
+      ? strengthCopy
+      : strengthCopy.replace(/\p{Nd}+/u, formatNumber(strengthThreshold, i18n.language));
   let body: ReactNode = null;
-  if (backup.isPending || dev === 'loading') {
+  if (backup.isPending || minPassphrase.isPending || dev === 'loading') {
     body = <SshBackupLoading exporting />;
   } else if (backup.isError || dev === 'error') {
     body = (
@@ -83,6 +108,15 @@ export function SshBackupExportScreen({ dev }: { dev?: string }) {
         error={backup.error ?? new Error('Backup fixture storage unavailable')}
         onRetry={() => void backup.refetch()}
         isRetrying={backup.isFetching}
+      />
+    );
+  } else if (minPassphrase.isError) {
+    body = (
+      <QueryError
+        title={t('common.somethingWentWrong')}
+        message={t('ssh.backup.unavailable')}
+        onRetry={() => void minPassphrase.refetch()}
+        isRetrying={minPassphrase.isFetching}
       />
     );
   } else if (empty || dev === 'empty') {
@@ -120,11 +154,11 @@ export function SshBackupExportScreen({ dev }: { dev?: string }) {
             disabled={busy}
             onChangeText={value => {
               passphrase.current = value;
-              setLength(value.length);
+              setLength(passphraseLength(value));
               setConfirmed(value === confirmation.current);
             }}
           />
-          <Text className="min-h-10 text-sm text-muted-foreground">{t(strengthKey)}</Text>
+          <Text className="min-h-10 text-sm text-muted-foreground">{strengthGuidance}</Text>
         </View>
         <FormField
           label={t('ssh.backup.confirmPassphrase')}
@@ -142,7 +176,9 @@ export function SshBackupExportScreen({ dev }: { dev?: string }) {
         />
         <Button
           className={STATE_ACTION_CLASS}
-          disabled={busy || length < 8 || !confirmed}
+          disabled={
+            busy || minPassphraseChars === undefined || length < minPassphraseChars || !confirmed
+          }
           onPress={() => void exportBackup()}
         >
           <View className="h-5 w-5 items-center justify-center">

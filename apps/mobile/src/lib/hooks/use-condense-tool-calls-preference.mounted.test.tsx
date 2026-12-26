@@ -15,7 +15,7 @@ vi.mock('expo-secure-store', () => ({ getItemAsync, setItemAsync, deleteItemAsyn
 vi.mock('@sentry/react-native', () => ({ captureException: vi.fn() }));
 
 const { toastError } = vi.hoisted(() => ({ toastError: vi.fn() }));
-vi.mock('sonner-native', () => ({ toast: { error: toastError } }));
+vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: { error: toastError } }));
 
 const KEY = 'condense-tool-calls';
 

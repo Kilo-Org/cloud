@@ -11,10 +11,9 @@
  * set. Legacy payloads keep their exact current shapes. New terminal outcome
  * events (`*_settled`) carry the DEC-05 base fields.
  */
+import { PERMISSION_RESPONSES } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
-
 import type { SecurityCommandType } from '@kilocode/app-shared/security-agent';
-
 import {
   KILO_PASS_CADENCES,
   KILO_PASS_PURCHASE_KINDS,
@@ -23,6 +22,8 @@ import {
 import { ORGANIZATION_ROLES } from '../organizations/roles';
 import { PR_INTENTS } from '../pr-review/intent-fingerprint';
 import { isProhibitedPropertyKey, normalizePropertyKey } from './privacy';
+
+export { PERMISSION_RESPONSES };
 
 // ----- shared enums -------------------------------------------------------
 
@@ -38,7 +39,6 @@ export const ANALYTICS_OUTCOMES = [
 
 export const ANALYTICS_SURFACES = ['cloud-agent', 'remote-session'] as const;
 export const SESSION_OPENED_VIA = ['push', 'app'] as const;
-export const PERMISSION_RESPONSES = ['once', 'always', 'reject'] as const;
 export const FEEDBACK_SENTIMENTS = ['positive', 'negative'] as const;
 export const CONSENT_OUTCOME_ACTIONS = ['accepted', 'optional_changed', 'revoked'] as const;
 export const NOTIFICATION_PERMISSION_OUTCOMES = ['granted', 'denied'] as const;

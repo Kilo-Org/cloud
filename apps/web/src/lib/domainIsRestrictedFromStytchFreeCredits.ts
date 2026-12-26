@@ -3,7 +3,9 @@ import { kilocode_users } from '@kilocode/db/schema';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { count, eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
+
+const MAX_FREE_CREDIT_USERS_PER_DOMAIN = 5;
 
 export const domainIsRestrictedFromStytchFreeCredits = async (user: User): Promise<boolean> => {
   if (
@@ -17,10 +19,16 @@ export const domainIsRestrictedFromStytchFreeCredits = async (user: User): Promi
     return true; //shouldn't be possible; we auto-backfill hosted_domain on legacy accounts upon login.  Also, none of the new accounts have hosted_domain missing.
   }
 
-  const userCount = await db
-    .select({ count: count() })
+  const rows = await db
+    .select({ one: sql<number>`1` })
     .from(kilocode_users)
-    .where(eq(kilocode_users.hosted_domain, user.hosted_domain));
-  logExceptInTest(`Domain: ${user.hosted_domain}, User Count: ${userCount[0]?.count}`);
-  return userCount[0]?.count > 5;
+    .where(eq(kilocode_users.hosted_domain, user.hosted_domain))
+    .limit(MAX_FREE_CREDIT_USERS_PER_DOMAIN + 1);
+  const restricted = rows.length > MAX_FREE_CREDIT_USERS_PER_DOMAIN;
+  logExceptInTest(
+    `Domain: ${user.hosted_domain}, User Count: ${
+      restricted ? `>${MAX_FREE_CREDIT_USERS_PER_DOMAIN}` : rows.length
+    }`
+  );
+  return restricted;
 };

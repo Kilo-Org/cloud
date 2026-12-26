@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
   confirmStart: vi.fn(),
   resolveRepository: vi.fn(),
   startAgent: vi.fn(),
+  announcingError: vi.fn(),
   toastError: vi.fn(),
   billingAction: undefined as { label: string; onPress: () => void } | undefined,
 }));
@@ -43,8 +44,14 @@ vi.mock('sonner-native', () => ({ toast: { error: mocks.toastError } }));
 // a toast carrying a step stay distinguishable.
 vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: {
-    error: (msg: string, options?: unknown) =>
-      options === undefined ? mocks.toastError(msg) : mocks.toastError(msg, options),
+    error: (msg: string, options?: unknown) => {
+      if (options === undefined) {
+        mocks.announcingError(msg);
+        return mocks.toastError(msg);
+      }
+      mocks.announcingError(msg, options);
+      return mocks.toastError(msg, options);
+    },
     success: vi.fn(),
     warning: vi.fn(),
   },
@@ -199,7 +206,7 @@ describe('usePendingAppAction', () => {
     });
     const renderer = mount(SETTLED);
     expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith('/(app)/pr-review/o/r/7');
-    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(mocks.announcingError).not.toHaveBeenCalled();
     expect(getPendingAppAction()).toBeNull();
     renderer.unmount();
   });
@@ -207,14 +214,14 @@ describe('usePendingAppAction', () => {
   it('reports the refusal for an open action that names no destination and opens nothing', async () => {
     setPendingAppAction({ action: 'OpenPullRequest', pullRequest: 'https://example.com/x' });
     const renderer = mount(SETTLED);
-    expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(
+    expect(mocks.announcingError).toHaveBeenCalledExactlyOnceWith(
       i18n.t('prReview.linkPasteNotAPullRequest')
     );
     expect(mocks.navigate).not.toHaveBeenCalled();
     expect(getPendingAppAction()).toBeNull();
     // A later re-render cannot re-fire the consumed refusal.
     await update(renderer, SETTLED);
-    expect(mocks.toastError).toHaveBeenCalledOnce();
+    expect(mocks.announcingError).toHaveBeenCalledOnce();
     renderer.unmount();
   });
 
@@ -233,7 +240,7 @@ describe('usePendingAppAction', () => {
       action: 'StartAgent',
       prompt: 'fix the build',
     });
-    expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(
+    expect(mocks.announcingError).toHaveBeenCalledExactlyOnceWith(
       i18n.t('agentChat.session.serviceUnavailable')
     );
     expect(mocks.navigate).not.toHaveBeenCalled();
@@ -255,7 +262,7 @@ describe('usePendingAppAction', () => {
     const renderer = mount(SETTLED);
     await update(renderer, SETTLED);
 
-    expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(
+    expect(mocks.announcingError).toHaveBeenCalledExactlyOnceWith(
       i18n.t('common.organizationTrialEndedBilling'),
       { action: { label: 'Manage billing', onClick: expect.any(Function) } }
     );
@@ -283,7 +290,7 @@ describe('usePendingAppAction', () => {
     expect(i18n.t('common.organizationTrialEndedBilling')).not.toBe(
       i18n.t('common.organizationTrialEnded')
     );
-    expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(
+    expect(mocks.announcingError).toHaveBeenCalledExactlyOnceWith(
       i18n.t('common.organizationTrialEndedBilling'),
       { action: { label: 'Manage billing', onClick: expect.any(Function) } }
     );
@@ -304,7 +311,7 @@ describe('usePendingAppAction', () => {
     const renderer = mount(SETTLED);
     await update(renderer, SETTLED);
 
-    expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(
+    expect(mocks.announcingError).toHaveBeenCalledExactlyOnceWith(
       i18n.t('agentChat.session.serviceUnavailable')
     );
     expect(mocks.navigate).not.toHaveBeenCalled();
@@ -353,7 +360,7 @@ describe('usePendingAppAction', () => {
       repository: 'o/r',
     });
     expect(mocks.startAgent).not.toHaveBeenCalled();
-    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(mocks.announcingError).not.toHaveBeenCalled();
     expect(mocks.navigate).not.toHaveBeenCalled();
     renderer.unmount();
   });
@@ -392,7 +399,7 @@ describe('usePendingAppAction', () => {
     const renderer = mountWithLock(SETTLED, lockStatus);
 
     expect(mocks.dispatch).not.toHaveBeenCalled();
-    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(mocks.announcingError).not.toHaveBeenCalled();
     expect(mocks.navigate).not.toHaveBeenCalled();
     expect(getPendingAppAction()).toEqual({ action: 'StartAgent', prompt: 'fix the build' });
 
@@ -412,7 +419,7 @@ describe('usePendingAppAction', () => {
     });
     const renderer = mountWithLock(SETTLED, 'locked');
     expect(mocks.navigate).not.toHaveBeenCalled();
-    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(mocks.announcingError).not.toHaveBeenCalled();
     expect(getPendingAppAction()).not.toBeNull();
 
     await updateLock(renderer, SETTLED, 'unlocked');
@@ -421,11 +428,11 @@ describe('usePendingAppAction', () => {
 
     setPendingAppAction({ action: 'OpenPullRequest', pullRequest: 'https://example.com/x' });
     const refusalRenderer = mountWithLock(SETTLED, 'locked');
-    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(mocks.announcingError).not.toHaveBeenCalled();
     expect(getPendingAppAction()).not.toBeNull();
 
     await updateLock(refusalRenderer, SETTLED, 'unlocked');
-    expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(
+    expect(mocks.announcingError).toHaveBeenCalledExactlyOnceWith(
       i18n.t('prReview.linkPasteNotAPullRequest')
     );
     refusalRenderer.unmount();
@@ -449,7 +456,7 @@ describe('usePendingAppAction', () => {
       });
       await Promise.resolve();
     });
-    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(mocks.announcingError).not.toHaveBeenCalled();
     renderer.unmount();
   });
 

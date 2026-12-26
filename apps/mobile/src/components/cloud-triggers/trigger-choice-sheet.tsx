@@ -12,11 +12,15 @@ import { useTranslation } from 'react-i18next';
 import { ScrollView } from 'react-native';
 
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
+import { QueryError } from '@/components/query-error';
 import { SheetHeader } from '@/components/sheet-header';
 import { ChoiceRow } from '@/components/ui/choice-row';
 import { RowGroup } from '@/components/ui/row-group';
+import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useDetailScreenBottomPadding } from '@/lib/screen-insets';
+
+const SKELETON_ROW_COUNT = 4;
 
 export type TriggerChoice = Readonly<{
   /** `null` is the sheet's "nothing chosen" row: no environment, no profile. */
@@ -32,6 +36,12 @@ type TriggerChoiceSheetProps = Readonly<{
   selected: string | null;
   onSelect: (value: string | null) => void;
   onClose: () => void;
+  /** The lazy list behind the sheet's extra choices is still loading. */
+  isLoading?: boolean;
+  /** The lazy list behind the sheet's extra choices failed to load. */
+  isError?: boolean;
+  /** Retries the failed lazy list read. */
+  onRetry?: () => void;
 }>;
 
 export function TriggerChoiceSheet({
@@ -41,9 +51,46 @@ export function TriggerChoiceSheet({
   selected,
   onSelect,
   onClose,
+  isLoading = false,
+  isError = false,
+  onRetry,
 }: TriggerChoiceSheetProps) {
   const { t } = useTranslation();
   const bottomPadding = useDetailScreenBottomPadding();
+  let body = (
+    <RowGroup>
+      {options.map(option => (
+        <ChoiceRow
+          key={option.value ?? '__default__'}
+          label={option.label}
+          description={option.description}
+          selected={option.value === selected}
+          onPress={() => {
+            onSelect(option.value);
+            onClose();
+          }}
+        />
+      ))}
+    </RowGroup>
+  );
+  if (isLoading) {
+    body = (
+      <RowGroup>
+        {Array.from({ length: SKELETON_ROW_COUNT }, (_, index) => (
+          <RowSkeleton key={index} subtitle />
+        ))}
+      </RowGroup>
+    );
+  } else if (isError) {
+    body = (
+      <QueryError
+        placement="top"
+        variant="server"
+        title={t('common.couldNotLoad')}
+        onRetry={onRetry}
+      />
+    );
+  }
   return (
     <SessionPageSheet visible={visible} onClose={onClose}>
       <SheetHeader
@@ -58,20 +105,7 @@ export function TriggerChoiceSheet({
         contentContainerStyle={{ paddingBottom: bottomPadding }}
         showsVerticalScrollIndicator={false}
       >
-        <RowGroup>
-          {options.map(option => (
-            <ChoiceRow
-              key={option.value ?? '__default__'}
-              label={option.label}
-              description={option.description}
-              selected={option.value === selected}
-              onPress={() => {
-                onSelect(option.value);
-                onClose();
-              }}
-            />
-          ))}
-        </RowGroup>
+        {body}
       </ScrollView>
     </SessionPageSheet>
   );

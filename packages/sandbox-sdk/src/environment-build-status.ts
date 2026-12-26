@@ -44,6 +44,145 @@ export function isEnvironmentBuildTerminal(
   return (ENVIRONMENT_BUILD_TERMINAL_STATES as readonly string[]).includes(state);
 }
 
+/**
+ * Presentation-neutral build stage codes shared by every client. The stage
+ * precedence is canonical here: preparing steps, stopping outcomes and cleanup
+ * retries, then each terminal state.
+ */
+export const ENVIRONMENT_BUILD_STAGE_CODES = [
+  'queued',
+  'preparing_clone',
+  'preparing_setup',
+  'preparing_cleanup',
+  'preparing_other',
+  'capturing',
+  'publishing',
+  'stopping_succeeded',
+  'stopping_canceled',
+  'stopping_cleanup_failing',
+  'stopping',
+  'succeeded',
+  'failed',
+  'canceled',
+  'obsolete',
+] as const;
+export type EnvironmentBuildStageCode = (typeof ENVIRONMENT_BUILD_STAGE_CODES)[number];
+
+export function classifyEnvironmentBuildStage(
+  summary: Pick<EnvironmentBuildSummary, 'state' | 'step' | 'outcome' | 'cleanup'>
+): EnvironmentBuildStageCode {
+  switch (summary.state) {
+    case 'queued':
+      return 'queued';
+    case 'preparing':
+      if (summary.step === 'clone') return 'preparing_clone';
+      if (summary.step === 'setup') return 'preparing_setup';
+      if (summary.step === 'cleanup') return 'preparing_cleanup';
+      return 'preparing_other';
+    case 'capturing':
+      return 'capturing';
+    case 'publishing':
+      return 'publishing';
+    case 'stopping':
+      if (summary.outcome === 'succeeded') return 'stopping_succeeded';
+      if (summary.outcome === 'canceled') return 'stopping_canceled';
+      return summary.cleanup === 'failing' ? 'stopping_cleanup_failing' : 'stopping';
+    case 'succeeded':
+      return 'succeeded';
+    case 'failed':
+      return 'failed';
+    case 'canceled':
+      return 'canceled';
+    case 'obsolete':
+      return 'obsolete';
+  }
+}
+
+/**
+ * The canonical known failure reasons. Clients map every one of these codes,
+ * plus the runtime and unknown fallbacks, so a new reason cannot silently drift
+ * to different copy on one platform.
+ */
+export const ENVIRONMENT_BUILD_FAILURE_REASONS = [
+  'clone_failed',
+  'setup_failed',
+  'setup_timeout',
+  'cleanup_failed',
+  'capture_failed',
+  'capture_uncertain',
+  'deadline',
+  'builder_lost',
+  'builder_start_failed',
+  'input_unavailable',
+  'repository_unauthorized',
+  'actor_unauthorized',
+  'account_blocked',
+  'billing_blocked',
+  'billing_unavailable',
+  'container_limit_reached',
+  'configuration_changed',
+  'runtime_changed',
+  'snapshots_disabled',
+  'environment_deleted',
+  'canceled',
+  'not_found',
+  'unsupported_provider',
+  'unsupported',
+  'sandbox_v1_not_enabled',
+  'byoc_not_enrolled',
+  'byoc_or_paid_compute_required',
+  'provider_retired',
+  'organization_access_revoked',
+  'network_secrets_require_cloudflare',
+  'network_secret_configuration_invalid',
+] as const;
+export type EnvironmentBuildFailureReason = (typeof ENVIRONMENT_BUILD_FAILURE_REASONS)[number];
+export const ENVIRONMENT_BUILD_FAILURE_CODES = [
+  ...ENVIRONMENT_BUILD_FAILURE_REASONS,
+  'runtime',
+  'unknown',
+] as const;
+export type EnvironmentBuildFailureCode = (typeof ENVIRONMENT_BUILD_FAILURE_CODES)[number];
+
+const KNOWN_FAILURE_REASONS = new Set<string>(ENVIRONMENT_BUILD_FAILURE_REASONS);
+
+export function classifyEnvironmentBuildFailure(
+  reason: string | null
+): EnvironmentBuildFailureCode | null {
+  if (reason === null) return null;
+  if (KNOWN_FAILURE_REASONS.has(reason)) return reason as EnvironmentBuildFailureReason;
+  if (reason.startsWith('runtime_')) return 'runtime';
+  return 'unknown';
+}
+
+export type EnvironmentBuildActionDescriptor =
+  | { kind: 'not_manager' }
+  | { kind: 'loading' }
+  | { kind: 'unsupported'; unsupportedReason: string | null }
+  | { kind: 'stopping' }
+  | { kind: 'cancel'; buildId: string }
+  | { kind: 'build' }
+  | { kind: 'refresh' };
+
+export function classifyEnvironmentBuildAction(
+  status:
+    | Pick<EnvironmentBuildStatus, 'supported' | 'unsupportedReason' | 'activeBuild' | 'published'>
+    | undefined,
+  options: { canManage: boolean }
+): EnvironmentBuildActionDescriptor {
+  if (!options.canManage) return { kind: 'not_manager' };
+  if (status === undefined) return { kind: 'loading' };
+  if (!status.supported) {
+    return { kind: 'unsupported', unsupportedReason: status.unsupportedReason };
+  }
+  const active = status.activeBuild;
+  if (active !== null) {
+    if (active.state === 'stopping') return { kind: 'stopping' };
+    return { kind: 'cancel', buildId: active.buildId };
+  }
+  return { kind: status.published === null ? 'build' : 'refresh' };
+}
+
 export const environmentBuildSummarySchema = z
   .object({
     buildId: z.string().uuid(),

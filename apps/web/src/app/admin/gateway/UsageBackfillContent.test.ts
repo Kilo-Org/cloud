@@ -223,7 +223,9 @@ describe('UsageBackfillContent', () => {
     render();
     fill('backfill-rows', '2000');
     act(() => toggleSwitch().click());
-    act(() => mockToggleOptions.mock.calls[0][0].onSuccess?.(undefined, { enabled: false }));
+    act(() => {
+      mockToggleOptions.mock.calls[0][0].onSuccess?.(undefined, { enabled: false });
+    });
     mockStatusQuery.data = { ...baseStatus(), state: 'paused', enabled: false };
     render();
     act(() => saveButton().click());

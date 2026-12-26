@@ -18,6 +18,7 @@ import {
   SPLASH_LOGO_IMAGE,
   SPLASH_LOGO_SIZE,
 } from '../src/lib/splash-branding.js';
+import { PERMISSION_PROMPT_PLIST_KEYS } from '../src/i18n/permission-prompt-locales.ts';
 
 // Contract values mirrored from app.config.ts (bundle id, package, scheme,
 // orientation, associated domain, blocked and requested permissions, and
@@ -145,15 +146,6 @@ const DEV_CLIENT_PLUGIN_OPTIONS = {
   showMenuAtLaunch: false,
   skipOnboarding: true,
 };
-const PERMISSION_PROMPT_PLIST_KEYS = [
-  'NSCameraUsageDescription',
-  'NSPhotoLibraryUsageDescription',
-  'NSLocalNetworkUsageDescription',
-  'NSMicrophoneUsageDescription',
-  'NSSpeechRecognitionUsageDescription',
-  'NSFaceIDUsageDescription',
-  'NSUserTrackingUsageDescription',
-];
 
 const mobileDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 

@@ -212,12 +212,12 @@ describe('ProfileVariablesScreen', () => {
     unmount();
   });
 
-  it('happy: an added variable is saved with a cleaned key and shown', async () => {
+  it('happy: an added variable is saved with a cleaned key and shown from a refetch', async () => {
     h.query.data = testVars();
     h.query.isPending = false;
     h.mutations.setVar.mutateAsync.mockResolvedValue({ success: true });
 
-    const { renderer, unmount } = await mountScreen();
+    const { renderer, queryClient, unmount } = await mountScreen();
     pressButton(renderer.root, 'Add variable');
     changeText(renderer.root, 'Key', 'api key');
     changeText(renderer.root, 'Value', 'shh');
@@ -230,9 +230,57 @@ describe('ProfileVariablesScreen', () => {
       value: 'shh',
       isSecret: false,
     });
-    await waitFor(() =>
+    // The screen keeps no local mirror: until the invalidated query refetches,
+    // the stale snapshot still renders no row, and the form has closed.
+    await waitFor(() => findAll(renderer.root, 'FormField').length === 0);
+    expect(
       findAll(renderer.root, 'Pressable').some(node => node.props.accessibilityLabel === 'API_KEY')
+    ).toBe(false);
+
+    h.query.data = testVars([{ key: 'API_KEY', value: 'shh', isSecret: false }]);
+    await act(async () => {
+      rerenderScreen(renderer, queryClient);
+      await Promise.resolve();
+    });
+    expect(findPressable(renderer.root, 'API_KEY')).toBeDefined();
+
+    unmount();
+  });
+
+  it('happy: a saved secret renders only the masked value the server returns', async () => {
+    h.query.data = testVars();
+    h.query.isPending = false;
+    h.mutations.setVar.mutateAsync.mockResolvedValue({ success: true });
+
+    const { renderer, queryClient, unmount } = await mountScreen();
+    pressButton(renderer.root, 'Add variable');
+    changeText(renderer.root, 'Key', 'API_TOKEN');
+    changeText(renderer.root, 'Value', 'plaintext-secret');
+    toggleSecret(renderer.root, true);
+    pressButton(renderer.root, 'Save');
+
+    await waitFor(() => h.mutations.setVar.mutateAsync.mock.calls.length > 0);
+    await waitFor(() => findAll(renderer.root, 'FormField').length === 0);
+    // With the snapshot unchanged, no locally mirrored plaintext row appears.
+    expect(
+      findAll(renderer.root, 'Pressable').some(
+        node => node.props.accessibilityLabel === 'API_TOKEN'
+      )
+    ).toBe(false);
+    expect(findAll(renderer.root, 'Text').map(node => node.props.children)).not.toContain(
+      'plaintext-secret'
     );
+
+    h.query.data = testVars([{ key: 'API_TOKEN', value: '***', isSecret: true }]);
+    await act(async () => {
+      rerenderScreen(renderer, queryClient);
+      await Promise.resolve();
+    });
+    expect(findPressable(renderer.root, 'API_TOKEN')).toBeDefined();
+    const texts = findAll(renderer.root, 'Text').map(node => node.props.children);
+    expect(texts).toContain(SECRET_MASK);
+    expect(texts).not.toContain('***');
+    expect(texts).not.toContain('plaintext-secret');
 
     unmount();
   });
@@ -647,11 +695,11 @@ describe('ProfileVariablesScreen', () => {
     unmount();
   });
 
-  it('happy: confirming delete calls deleteVar and drops the row', async () => {
+  it('happy: confirming delete calls deleteVar and drops the row from the refetch', async () => {
     h.query.data = testVars([{ key: 'API_KEY', value: '1', isSecret: false }]);
     h.query.isPending = false;
     h.mutations.deleteVar.mutateAsync.mockResolvedValue({ success: true });
-    const { renderer, unmount } = await mountScreen();
+    const { renderer, queryClient, unmount } = await mountScreen();
     pressPressable(renderer.root, 'Delete variable API_KEY');
     await act(async () => {
       confirmRequest(h.confirm as TestConfirmMock);
@@ -663,7 +711,16 @@ describe('ProfileVariablesScreen', () => {
       profileId: 'profile-1',
       key: 'API_KEY',
     });
-    await waitFor(() => findAll(renderer.root, 'Pressable').length === 0);
+    // Until the invalidated query refetches, the stale snapshot still renders
+    // the row: the screen does not filter its own copy.
+    expect(findPressable(renderer.root, 'API_KEY')).toBeDefined();
+
+    h.query.data = testVars();
+    await act(async () => {
+      rerenderScreen(renderer, queryClient);
+      await Promise.resolve();
+    });
+    expect(findAll(renderer.root, 'Pressable')).toHaveLength(0);
 
     unmount();
   });

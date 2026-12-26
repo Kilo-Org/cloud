@@ -247,9 +247,13 @@ export function sessionStatusErrorMessage(input: {
     return i18n.t('agentChat.messageFailure.deliveryTitle');
   }
   if (isSafeFailureMessage(raw)) {
-    // The DO writes the credits failure as safe copy with a lowercase phrase;
-    // the reader still gets the actionable credits line.
-    return classifyTerminalError(raw) === 'credits' ? messageForClass('credits') : raw;
+    // The DO writes the credits failure as safe copy with a lowercase phrase
+    // and the sandbox-unreachable copy through the shared failure contract; the
+    // reader still gets their catalog copy.
+    const failureClass = classifyTerminalError(raw);
+    return failureClass === 'credits' || failureClass === 'sandbox-connection'
+      ? messageForClass(failureClass)
+      : raw;
   }
   const codedClass = code === undefined ? undefined : errorClassForCode(code);
   const cls = codedClass ?? classifyTerminalError(raw);

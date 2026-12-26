@@ -8,7 +8,10 @@ import {
   CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
   type CloudAgentFailureResponsibility,
 } from '@kilocode/app-shared/cloud-agent';
-import { REPOSITORY_CLONE_TIMEOUT_MESSAGE } from '@kilocode/app-shared/code-review';
+import {
+  CLOUD_AGENT_USER_FAILURE_MESSAGES,
+  CLOUD_AGENT_WORKSPACE_FAILURE_MESSAGES,
+} from '@kilocode/app-shared/cloud-agent-error';
 
 export {
   CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
@@ -85,62 +88,17 @@ export const WORKSPACE_FAILURE_SUBTYPES = [
 export const WorkspaceFailureSubtypeSchema = z.enum(WORKSPACE_FAILURE_SUBTYPES);
 export type WorkspaceFailureSubtype = z.infer<typeof WorkspaceFailureSubtypeSchema>;
 
-const USER_FAILURE_MESSAGES = {
-  sandbox_connect_failed: 'Could not connect to the sandbox',
-  workspace_setup_failed: 'Workspace setup failed',
-  kilo_server_failed: 'Kilo server failed to start',
-  wrapper_start_failed: 'Agent wrapper failed to start',
-  invalid_delivery_request: 'The message could not be delivered',
-  session_metadata_missing: 'Session metadata is unavailable',
-  model_missing: 'No model was selected',
-  delivery_failure_unknown: 'The message could not be delivered',
-  wrapper_disconnected: 'Agent wrapper disconnected',
-  wrapper_no_output: 'Agent wrapper made no execution progress during the watchdog window',
-  wrapper_ping_timeout: 'Agent wrapper stopped responding',
-  wrapper_error_before_activity: 'Agent wrapper failed before processing the message',
-  assistant_error: 'Assistant request failed',
-  wrapper_error_after_activity: 'Agent wrapper failed while processing the message',
-  missing_assistant_reply: 'No assistant reply was produced',
-  payment_required: 'Assistant request failed: insufficient credits',
-  admission_billing_unavailable:
-    'Sandbox billing or capacity verification is unavailable. Try again shortly.',
-  container_limit_reached:
-    'Concurrent container limit reached. Stop an existing container before starting another.',
-  compute_account_limit_reached:
-    'The compute account reached its quota limit. Free unused resources or request a quota increase in the compute account, then try again.',
-  account_blocked: 'This account is blocked.',
-  user_interrupt: 'The message was interrupted by the user',
-  container_shutdown: 'The agent container shut down',
-  system_interrupt: 'The message was interrupted',
-  unclassified: 'The message failed',
-} as const satisfies Record<CloudAgentFailureCode, string>;
+// Adding a failure code to the union forces its copy into the shared map.
+const USER_FAILURE_MESSAGES = CLOUD_AGENT_USER_FAILURE_MESSAGES satisfies Record<
+  CloudAgentFailureCode,
+  string
+>;
 
-const WORKSPACE_FAILURE_MESSAGES = {
-  git_clone_timeout: REPOSITORY_CLONE_TIMEOUT_MESSAGE,
-  git_checkout_timeout: 'Repository checkout timed out',
-  commit_read_timeout: 'Reading the repository commit timed out',
-  git_authentication_failed: 'Repository authentication failed',
-  git_ip_allow_list_blocked:
-    "GitHub refused the repository operation because the organization has an IP allow list and this container's address is not on it. Start the session on AWS compute, whose fixed egress address can be added to the allow list.",
-  git_rate_limited: 'Repository request was rate limited',
-  git_network_failed: 'Repository network request failed',
-  git_remote_server_error: 'Repository server error',
-  git_pack_corrupt: 'Repository data is corrupt',
-  git_checkout_conflict: 'Repository checkout conflict',
-  git_branch_missing: 'Requested repository branch was not found',
-  base_branch_changed: 'Base branch changed while the workspace was starting',
-  base_branch_missing: 'Base branch has not been pushed',
-  base_branch_stale:
-    'Base branch no longer contains this workspace’s recorded base; recreate the stacked workspace',
-  sandbox_storage_full: 'Workspace setup failed: sandbox storage full',
-  kilo_import_timeout: 'Session import timed out',
-  kilo_import_failed: 'Session import failed',
-  setup_command_timeout: 'Setup command timed out',
-  setup_command_failed: 'Setup command failed',
-  workspace_snapshot_start_failed: 'Workspace snapshot could not be restored',
-  environment_snapshot_required: 'Sandbox could not start from the environment snapshot',
-  workspace_setup_unknown: 'Workspace setup failed',
-} as const satisfies Record<WorkspaceFailureSubtype, string>;
+// Adding a workspace subtype forces its copy into the shared map.
+const WORKSPACE_FAILURE_MESSAGES = CLOUD_AGENT_WORKSPACE_FAILURE_MESSAGES satisfies Record<
+  WorkspaceFailureSubtype,
+  string
+>;
 
 export function userVisibleFailureMessage(code: CloudAgentFailureCode): string {
   return USER_FAILURE_MESSAGES[code];

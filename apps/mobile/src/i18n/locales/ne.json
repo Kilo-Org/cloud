@@ -263,14 +263,7 @@
     "continueInBrowser": "ब्राउजरमा जारी राख्नुहोस्",
     "startAgain": "फेरि सुरु गर्नुहोस्",
     "expired": "{{provider}} थप्ने यो अनुरोधको म्याद सकियो।",
-    "noMethods": "यो खातामा साइन इन गर्ने अर्को विधि छैन, त्यसैले {{provider}} थप्न सकिँदैन।",
-    "linked": "{{provider}} तपाईंको खातामा थपियो।",
-    "failedExpired": "अनुरोधको म्याद सकिएकाले {{provider}} थपिएन।",
-    "failedWrongAccount": "तपाईंले अर्कै खातामा साइन इन गर्नुभएकाले {{provider}} थपिएन।",
-    "failedAccountAlreadyLinked": "{{provider}} पहिले नै अर्को खातासँग जोडिएकाले थपिएन।",
-    "failedProviderAlreadyLinked": "तपाईंको खातामा पहिले नै फरक {{provider}} साइन इन भएकाले {{provider}} थपिएन।",
-    "failedLinking": "{{provider}} तपाईंको खातामा थप्न सकिएन।",
-    "notAdded": "तपाईं साइन इन हुनुभएको छ। {{provider}} तपाईंको खातामा थपिएन।"
+    "noMethods": "यो खातामा साइन इन गर्ने अर्को विधि छैन, त्यसैले {{provider}} थप्न सकिँदैन।"
   },
   "profile": {
     "creditHistorySubtitle": "खरिद, रसिद र क्रेडिट गतिविधि",

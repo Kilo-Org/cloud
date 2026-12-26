@@ -264,14 +264,7 @@
     "continueInBrowser": "Continuar en el navegador",
     "startAgain": "Empezar de nuevo",
     "expired": "Esta solicitud para añadir {{provider}} ha caducado.",
-    "noMethods": "Esta cuenta no tiene otro método de inicio de sesión, así que no se puede añadir {{provider}}.",
-    "linked": "{{provider}} se añadió a tu cuenta.",
-    "failedExpired": "No se añadió {{provider}} porque la solicitud caducó.",
-    "failedWrongAccount": "No se añadió {{provider}} porque iniciaste sesión en otra cuenta.",
-    "failedAccountAlreadyLinked": "No se añadió {{provider}} porque ya está vinculado a otra cuenta.",
-    "failedProviderAlreadyLinked": "No se añadió {{provider}} porque tu cuenta ya tiene otro inicio de sesión de {{provider}}.",
-    "failedLinking": "No se pudo añadir {{provider}} a tu cuenta.",
-    "notAdded": "Has iniciado sesión. No se añadió {{provider}} a tu cuenta."
+    "noMethods": "Esta cuenta no tiene otro método de inicio de sesión, así que no se puede añadir {{provider}}."
   },
   "profile": {
     "creditHistorySubtitle": "Compras, recibos y actividad de créditos",

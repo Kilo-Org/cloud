@@ -263,14 +263,7 @@
     "continueInBrowser": "බ්‍රවුසරයේ ඉදිරියට යන්න",
     "startAgain": "නැවත අරඹන්න",
     "expired": "{{provider}} එක් කිරීමේ මෙම ඉල්ලීම කල් ඉකුත් වී ඇත.",
-    "noMethods": "මෙම ගිණුමට වෙනත් පිවිසුම් ක්‍රමයක් නැති නිසා {{provider}} එක් කළ නොහැක.",
-    "linked": "{{provider}} ඔබේ ගිණුමට එක් කරන ලදී.",
-    "failedExpired": "ඉල්ලීම කල් ඉකුත් වූ නිසා {{provider}} එක් නොකෙරිණි.",
-    "failedWrongAccount": "ඔබ වෙනත් ගිණුමකට පිවිසි නිසා {{provider}} එක් නොකෙරිණි.",
-    "failedAccountAlreadyLinked": "{{provider}} දැනටමත් වෙනත් ගිණුමකට සම්බන්ධ කර ඇති නිසා එක් නොකෙරිණි.",
-    "failedProviderAlreadyLinked": "ඔබේ ගිණුමට දැනටමත් වෙනත් {{provider}} පිවිසුමක් ඇති නිසා {{provider}} එක් නොකෙරිණි.",
-    "failedLinking": "{{provider}} ඔබේ ගිණුමට එක් කළ නොහැකි විය.",
-    "notAdded": "ඔබ පිවිස ඇත. {{provider}} ඔබේ ගිණුමට එක් නොකෙරිණි."
+    "noMethods": "මෙම ගිණුමට වෙනත් පිවිසුම් ක්‍රමයක් නැති නිසා {{provider}} එක් කළ නොහැක."
   },
   "profile": {
     "creditHistorySubtitle": "මිලදී ගැනීම්, රිසිට්පත් සහ ක්‍රෙඩිට් ක්‍රියාකාරකම්",

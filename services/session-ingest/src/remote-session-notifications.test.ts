@@ -57,7 +57,6 @@ describe('dispatchRemoteSessionAttentionSignal', () => {
       {
         hasActiveCliSession,
         sendPush,
-        sendAgentSessionNotification: vi.fn(async () => ({ dispatched: true })),
       }
     );
 
@@ -87,7 +86,6 @@ describe('dispatchRemoteSessionAttentionSignal', () => {
       {
         hasActiveCliSession,
         sendPush,
-        sendAgentSessionNotification: vi.fn(async () => ({ dispatched: true })),
       }
     );
 
@@ -116,7 +114,6 @@ describe('dispatchRemoteSessionAttentionSignal', () => {
       {
         hasActiveCliSession: vi.fn(async () => true),
         sendPush,
-        sendAgentSessionNotification: vi.fn(async () => ({ dispatched: true })),
       }
     );
 
@@ -145,7 +142,6 @@ describe('dispatchRemoteSessionAttentionSignal', () => {
       {
         hasActiveCliSession: vi.fn(async () => true),
         sendPush,
-        sendAgentSessionNotification: vi.fn(async () => ({ dispatched: true })),
       }
     );
 
@@ -169,7 +165,6 @@ describe('dispatchRemoteSessionAttentionSignal', () => {
       {
         hasActiveCliSession,
         sendPush,
-        sendAgentSessionNotification: vi.fn(async () => ({ dispatched: true })),
       }
     );
 
@@ -191,7 +186,6 @@ describe('dispatchRemoteSessionAttentionSignal', () => {
       {
         hasActiveCliSession,
         sendPush,
-        sendAgentSessionNotification: vi.fn(async () => ({ dispatched: true })),
       }
     );
 
@@ -214,7 +208,6 @@ describe('dispatchRemoteSessionAttentionSignal', () => {
       {
         hasActiveCliSession,
         sendPush,
-        sendAgentSessionNotification: vi.fn(async () => ({ dispatched: true })),
       }
     );
 
@@ -234,7 +227,6 @@ describe('dispatchRemoteSessionAttentionSignal', () => {
       {
         hasActiveCliSession: vi.fn(async () => true),
         sendPush: vi.fn(async () => ({ dispatched: false, reason: 'missing_session' }) as const),
-        sendAgentSessionNotification: vi.fn(async () => ({ dispatched: true })),
       }
     );
 

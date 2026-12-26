@@ -37,6 +37,7 @@ import { HIDDEN_LABEL_PROPS } from '@/lib/a11y/hidden-label';
 import { useProfileFormDraft } from '@/lib/hooks/use-profile-form-draft';
 import { MAX_PROFILE_SKILLS } from '@/lib/agent-profile-forms';
 import { isolateLtrBidiText } from '@/lib/bidi';
+import { hasUsableMessage } from '@/lib/error-message';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useSheetRowTapGuard } from '@/lib/hooks/use-sheet-row-tap-guard';
 import { readTrpcErrorField } from '@/lib/trpc-error';
@@ -62,14 +63,6 @@ type SkillRowProps = Readonly<{
   onEdit?: () => void;
   onDelete?: () => void;
 }>;
-
-/**
- * The mutation hook toasts `error.message`; the screen only supplies a
- * fallback when the server sent nothing readable.
- */
-function hasUsableMessage(error: unknown): boolean {
-  return error instanceof Error && error.message.trim().length > 0;
-}
 
 /**
  * One skill row: the name in mono, its source when the list mixes sources, the

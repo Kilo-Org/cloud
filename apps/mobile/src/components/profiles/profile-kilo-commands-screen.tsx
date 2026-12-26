@@ -32,6 +32,7 @@ import {
 } from '@/lib/hooks/use-agent-profiles';
 import { MAX_PROFILE_KILO_COMMANDS } from '@/lib/agent-profile-forms';
 import { isolateLtrBidiText } from '@/lib/bidi';
+import { hasUsableMessage } from '@/lib/error-message';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useSheetRowTapGuard } from '@/lib/hooks/use-sheet-row-tap-guard';
 import { useCloseEditorOnDeniedPermission } from '@/lib/hooks/use-close-editor-on-denied-permission';
@@ -41,11 +42,6 @@ import { useProfileFormDraft } from '@/lib/hooks/use-profile-form-draft';
 
 /** Stable empty fallback so the derived list is not a new array each render. */
 const NO_COMMANDS: AgentProfileDetail['kiloCommands'] = [];
-
-/** The mutation hook toasts `error.message`; the screen supplies a fallback otherwise. */
-function hasUsableMessage(error: unknown): boolean {
-  return error instanceof Error && error.message.trim().length > 0;
-}
 
 export function ProfileKiloCommandsScreen({
   profileId,

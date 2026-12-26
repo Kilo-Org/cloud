@@ -45,6 +45,7 @@ import { RowValue } from '@/components/ui/row-value';
 import { Section } from '@/components/ui/section';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
+import { hasUsableMessage } from '@/lib/error-message';
 import { useAgentProfileMutations, useAgentProfileOverview } from '@/lib/hooks/use-agent-profiles';
 import { useOrganizationProfilePermission } from '@/lib/hooks/use-can-manage-profiles';
 import { useLeaveMissingProfileRoute } from '@/lib/hooks/use-leave-missing-profile-route';
@@ -101,14 +102,6 @@ const LazyProfileConfigImportSheet = lazy(async () => {
   const { ProfileConfigImportSheet } = await import('./profile-config-import-sheet');
   return { default: ProfileConfigImportSheet };
 });
-
-/**
- * The mutation hook toasts `error.message`; the screen only supplies a
- * fallback when the server sent nothing readable.
- */
-function hasUsableMessage(error: unknown): boolean {
-  return error instanceof Error && error.message.trim().length > 0;
-}
 
 export function ProfileOverviewScreen({
   profileId,

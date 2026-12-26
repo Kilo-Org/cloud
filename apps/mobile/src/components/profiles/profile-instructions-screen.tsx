@@ -33,6 +33,7 @@ import { NEUTRAL_TINT } from '@/lib/agent-color';
 import { HIDDEN_LABEL_PROPS } from '@/lib/a11y/hidden-label';
 import { MAX_PROFILE_INSTRUCTIONS } from '@/lib/agent-profile-forms';
 import { isolateLtrBidiText } from '@/lib/bidi';
+import { hasUsableMessage } from '@/lib/error-message';
 import { useIsLargeFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import {
@@ -65,14 +66,6 @@ type InstructionRowProps = Readonly<{
   /** Opens the read-only detail sheet. The row uses it only while it is read-only. */
   onView?: () => void;
 }>;
-
-/**
- * The mutation hook toasts `error.message`; the screen only supplies a
- * fallback when the server sent nothing readable.
- */
-function hasUsableMessage(error: unknown): boolean {
-  return error instanceof Error && error.message.trim().length > 0;
-}
 
 /**
  * One instruction row: the rules file name in mono, the enabled switch and

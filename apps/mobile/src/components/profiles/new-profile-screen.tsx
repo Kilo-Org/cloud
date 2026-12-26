@@ -22,6 +22,7 @@ import { FormFieldLabel } from '@/components/ui/form-field-label';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Text } from '@/components/ui/text';
 import { validateProfileDescription } from '@/lib/agent-profile-forms';
+import { hasUsableMessage } from '@/lib/error-message';
 import { useAgentProfileMutations } from '@/lib/hooks/use-agent-profiles';
 import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';
 import { useProfileNameField } from '@/lib/hooks/use-profile-name-field';
@@ -48,14 +49,6 @@ const OWNER_CHOICE_FALLBACK_KEYS = {
   personal: 'common.personal',
   organization: 'common.organization',
 } as const satisfies Record<ProfileOwnerChoice, string>;
-
-/**
- * The mutation hook toasts `error.message`; this screen only supplies a
- * fallback when the server sent nothing readable.
- */
-function hasUsableMessage(error: unknown): boolean {
-  return error instanceof Error && error.message.trim().length > 0;
-}
 
 export function NewProfileScreen({
   stack,

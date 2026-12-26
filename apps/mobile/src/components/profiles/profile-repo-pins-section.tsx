@@ -29,6 +29,7 @@ import {
   useRepoOptions,
 } from '@/lib/hooks/use-repo-bindings';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
+import { hasUsableMessage } from '@/lib/error-message';
 import { connectedServicesHref } from '@/lib/profile-navigation';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
 import {
@@ -37,11 +38,6 @@ import {
   ROW_TARGET_CLASS,
 } from '@/lib/a11y/tap-target';
 import { cn } from '@/lib/utils';
-
-/** The mutation hook toasts `error.message`; the section supplies a fallback otherwise. */
-function hasUsableMessage(error: unknown): boolean {
-  return error instanceof Error && error.message.trim().length > 0;
-}
 
 /** The section's label, description and first row while the bindings load. */
 function RepoPinsSkeleton() {

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner-native';
 
 import { nonBlankCommands, sameCommands } from '@/components/profiles/profile-commands-model';
+import { hasUsableMessage } from '@/lib/error-message';
 import { AccountChangedError, chainAccountSave } from '@/lib/hooks/account-save-chain';
 import { useAgentProfileMutations } from '@/lib/hooks/use-agent-profiles';
 
@@ -14,10 +15,6 @@ export type ProfileCommandsSaveQueue = Readonly<{
   /** Persist the whole list after any earlier write. */
   save: (commands: readonly string[]) => Promise<boolean>;
 }>;
-
-function hasUsableMessage(error: unknown): boolean {
-  return error instanceof Error && error.message.trim().length > 0;
-}
 
 /**
  * Serialized whole-list saves for one profile's Setup commands. `setCommands`

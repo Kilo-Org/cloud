@@ -31,6 +31,7 @@ import { Section } from '@/components/ui/section';
 import { Text } from '@/components/ui/text';
 import { useSheetDismissGuard } from '@/components/ui/use-sheet-dismiss-guard';
 import { configImportArchiveFromTextAsync } from '@/lib/config-import-archive';
+import { hasUsableMessage } from '@/lib/error-message';
 import { useConfigImportMutations } from '@/lib/hooks/use-config-import-mutations';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -48,7 +49,7 @@ type ProfileConfigImportSheetProps = Readonly<{
  * A refusal without a readable message falls back to the sheet's own copy.
  */
 function errorMessage(error: unknown): string | null {
-  return error instanceof Error && error.message.trim().length > 0 ? error.message : null;
+  return hasUsableMessage(error) ? error.message : null;
 }
 
 /**

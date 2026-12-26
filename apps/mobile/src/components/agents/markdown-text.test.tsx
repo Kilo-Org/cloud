@@ -191,14 +191,14 @@ type RenderHtmlHostProps = {
   source: { html: string };
   tagsStyles: Record<string, Record<string, unknown>>;
 };
-const RenderHTMLType = 'RenderHTML' as unknown as ComponentType;
-const AnchorType = 'Anchor' as unknown as ComponentType;
-const MarkdownImageType = 'MarkdownImage' as unknown as ComponentType;
-const EnrichedType = 'EnrichedMarkdownText' as unknown as ComponentType;
-const CodeFenceType = 'MarkdownCodeFence' as unknown as ComponentType;
-const MermaidType = 'MarkdownMermaid' as unknown as ComponentType;
-const ImageViewerType = 'ImageViewer' as unknown as ComponentType;
-const TextType = 'Text' as unknown as ComponentType;
+const RenderHTMLType = 'RenderHTML';
+const AnchorType = 'Anchor';
+const MarkdownImageType = 'MarkdownImage';
+const EnrichedType = 'EnrichedMarkdownText';
+const CodeFenceType = 'MarkdownCodeFence';
+const MermaidType = 'MarkdownMermaid';
+const ImageViewerType = 'ImageViewer';
+const TextType = 'Text';
 
 type CodeFenceProps = { code: string; language: string | null };
 

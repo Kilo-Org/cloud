@@ -1,6 +1,6 @@
 import {
   isOrganizationBot,
-  organizationBotUsageUserId,
+  resolveGatewayPrincipalUserId as resolveGatewayPrincipal,
 } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
@@ -233,10 +233,9 @@ export async function prepareAutoRoutingPreview(request: Request) {
     const parsed = await readPreviewInput(request);
     if (parsed instanceof NextResponse) return { kind: 'error', response: parsed } as const;
     const { profile, prompt, currentModel } = parsed;
-    const { user, organizationId } = caller;
-    const organizationBot = isOrganizationBot(caller.botId);
-    const principalKiloUserId =
-      organizationBot && organizationId ? organizationBotUsageUserId(organizationId) : user.id;
+    const { user, organizationId, botId } = caller;
+    const organizationBot = isOrganizationBot(botId);
+    const principalKiloUserId = resolveGatewayPrincipal({ userId: user.id, organizationId, botId });
     const limited = await takePreviewQuota(principalKiloUserId);
     if (limited) return { kind: 'error', response: limited } as const;
     const account = await getBalanceAndOrgSettings(

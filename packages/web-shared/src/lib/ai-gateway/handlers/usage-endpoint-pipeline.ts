@@ -1,6 +1,6 @@
 import {
   isOrganizationBot,
-  organizationBotUsageUserId,
+  resolveGatewayPrincipalUserId as resolveGatewayPrincipal,
 } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { NextResponse, type NextRequest, type NextResponse as NextResponseType } from 'next/server';
@@ -258,9 +258,9 @@ export async function handleUsageEndpointRequest<Body>(
 
   const usageBase = gatewayUsageContextBase(request, caller, { requestStartedAt });
 
-  const organizationBot = caller.kind === 'signed-in' && isOrganizationBot(caller.botId);
-  const principalKiloUserId =
-    organizationBot && organizationId ? organizationBotUsageUserId(organizationId) : user.id;
+  const botId = caller.kind === 'signed-in' ? caller.botId : undefined;
+  const organizationBot = isOrganizationBot(botId);
+  const principalKiloUserId = resolveGatewayPrincipal({ userId: user.id, organizationId, botId });
   // Start the organization model-policy read alongside the balance read instead of waiting for it
   // to finish first. Keep a handled branch so an early rejection return cannot surface a later
   // policy failure as an unhandled rejection.

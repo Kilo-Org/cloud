@@ -1,10 +1,7 @@
 import 'server-only';
 
 import type { NextResponse } from 'next/server';
-import {
-  isOrganizationBot,
-  organizationBotUsageUserId,
-} from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
+import { resolveGatewayPrincipalUserId as resolveGatewayPrincipal } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { accountBalanceMicrodollars } from '@kilocode/worker-utils/account-access';
 import { isAutoTopUpInFlight } from '@kilocode/web-shared/lib/autoTopUpInFlight';
@@ -75,11 +72,8 @@ export async function admitEnkryptGuardrail(
   if (caller.kind !== 'signed-in' || !caller.organizationId) {
     return { kind: 'admitted', inputGuardrail: null };
   }
-  const { organizationId, user } = caller;
-  const principalKiloUserId =
-    isOrganizationBot(caller.botId) && caller.organizationId
-      ? organizationBotUsageUserId(caller.organizationId)
-      : user.id;
+  const { organizationId, user, botId } = caller;
+  const principalKiloUserId = resolveGatewayPrincipal({ userId: user.id, organizationId, botId });
   const resolvedInputConfig = resolveEnkryptInputGuardrail(organizationId, account.settings);
   const inputConfig =
     resolvedInputConfig &&

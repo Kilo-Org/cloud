@@ -1,21 +1,6 @@
 import { highlightLine, type HighlightToken } from '@/lib/pr-review/diff/highlight';
 
 /**
- * Resolve a markdown fence info string to the language name used by the
- * highlighter, or `null` for no language. Only the first word counts
- * (`'TS extra'` → `'ts'`); alias resolution is left to lowlight, and unknown
- * names fall back to plain text inside `highlightLine`. `undefined`, empty,
- * and whitespace-only info strings all return `null`.
- */
-export function normalizeFenceLanguage(raw: string | undefined): string | null {
-  if (!raw) {
-    return null;
-  }
-  const first = raw.trim().split(/\s+/)[0];
-  return first ? first.toLowerCase() : null;
-}
-
-/**
  * Chunks a fence mounts in its first render.
  *
  * The chunk cap bounds the spans one `Text` holds, but RN still applies every

@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { type DiffSelection } from './pr-review/diff-selection-bridge';
 import { type ModelPickerBridge, type ModePickerBridge } from './picker-bridge';
 import {
+  clearAllRouteSlots,
   modelPickerSlot,
   modePickerSlot,
   prDiffSelectionSlot,
@@ -92,6 +93,32 @@ describe('route registry', () => {
     expect(modelPickerSlot.get('session-b')).toBeUndefined();
     expect(modePickerSlot.get('session-b')).toBeUndefined();
     expect(prDiffSelectionSlot.get('session-b')).toBeUndefined();
+  });
+
+  it('notifies subscribers on set, clear, clearAll, and route unmount', () => {
+    const listener = vi.fn<() => void>();
+    const unsubscribe = prDiffSelectionSlot.subscribe(listener);
+    const renderer = mountRegistrar('session-subscribed');
+
+    prDiffSelectionSlot.set('session-subscribed', makeDiffSelection());
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    prDiffSelectionSlot.clear('session-subscribed');
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    prDiffSelectionSlot.set('session-subscribed', makeDiffSelection());
+    expect(listener).toHaveBeenCalledTimes(3);
+    TestRenderer.act(() => {
+      renderer.unmount();
+    });
+    expect(listener).toHaveBeenCalledTimes(4);
+
+    clearAllRouteSlots();
+    expect(listener).toHaveBeenCalledTimes(5);
+
+    unsubscribe();
+    prDiffSelectionSlot.set('session-subscribed', makeDiffSelection());
+    expect(listener).toHaveBeenCalledTimes(5);
   });
 
   it('clears only the unmounted route key and keeps the other key intact', () => {

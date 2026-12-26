@@ -167,7 +167,8 @@ describe('glanceable locale script', () => {
     }
   });
 
-  it('resolves Serbian to the Latin script and English to itself', () => {
+  it('resolves Portuguese to the European variant, Serbian to Latin, and English to itself', () => {
+    expect(resolveGlanceableLocale('pt')).toBe('pt_PT');
     expect(resolveGlanceableLocale('sr')).toBe('sr_Latn');
     expect(resolveGlanceableLocale('en')).toBe('en');
   });

@@ -10,6 +10,7 @@
  */
 
 import { foldForSearch } from '@/i18n/fold-for-search';
+import { filterRepoPickerOptions } from '@/lib/repo-picker-filter';
 
 /** The two providers a binding can name; Bitbucket has no profile bindings. */
 export type RepoBindingPlatform = 'github' | 'gitlab';
@@ -68,28 +69,7 @@ export function filterRepositoryOptions(
   repositories: readonly RepoOption[],
   query: string
 ): RepoOption[] {
-  const needle = foldForSearch(query.trim());
-  if (needle === '') {
-    return [...repositories];
-  }
-  return repositories.filter(repo =>
-    (repo.foldedFullName ?? foldForSearch(repo.fullName)).includes(needle)
-  );
-}
-
-/**
- * Find the binding that already pins `repoFullName` on `platform`, matching the
- * server's lower-cased full name. Returns `undefined` when the repo is free.
- */
-export function findRepoBinding<T extends RepoBindingLike>(
-  bindings: readonly T[],
-  repoFullName: string,
-  platform: RepoBindingPlatform
-): T | undefined {
-  const target = repoFullName.toLowerCase();
-  return bindings.find(
-    binding => binding.platform === platform && binding.repoFullName.toLowerCase() === target
-  );
+  return filterRepoPickerOptions({ repositories: [...repositories], search: query });
 }
 
 /** The bindings that belong to one profile, for the Overview pins section. */

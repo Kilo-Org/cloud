@@ -6,7 +6,7 @@ import {
   glanceableStatusLabelKey,
 } from '@/lib/glanceable/presentation';
 import { formatPrefixedMoney } from '@/lib/format';
-import { numberFormat } from '@/lib/intl-cache';
+import { localeOrEnglish, numberFormat } from '@/lib/intl-cache';
 
 import ACTIVE_AGENTS_WIDGET_CONTRACT from '../../plugins/active-agents-widget-contract.json';
 
@@ -128,26 +128,13 @@ export function glanceableLayoutCopy() {
 }
 
 /**
- * App languages whose catalog script differs from the script a bare language
- * tag makes SwiftUI pick. Serbian ships a Latin catalog here, but a bare `sr`
- * tag formats the relative wait in Cyrillic ("мин"), beside Latin labels. The
- * override names the script; `resolveGlanceableLocale` normalizes it.
- */
-function glanceableLocaleScriptOverride(language: string): string | undefined {
-  if (language === 'sr') {
-    return 'sr-Latn';
-  }
-  return undefined;
-}
-
-/**
  * The SwiftUI locale tag for an app language, in the underscore form the
  * `@expo/ui` locale modifier accepts (see the note on `glanceableLayoutCopy`).
- * Languages that write a non-default script for their tag are mapped so the
- * relative wait uses the same script as the baked labels.
+ * The mapping comes from `intl-cache` so the widget and the app's formatters
+ * resolve a bare tag to the same script and region.
  */
 export function resolveGlanceableLocale(language: string): string {
-  return (glanceableLocaleScriptOverride(language) ?? language).replace('-', '_');
+  return localeOrEnglish(language).replaceAll('-', '_');
 }
 
 /** A sample amount whose localized number part the cost template replaces. */

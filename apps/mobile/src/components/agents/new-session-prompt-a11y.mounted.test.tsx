@@ -1,13 +1,16 @@
-import { createElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
+import { act, type ReactTestRenderer } from '@/test/renderer';
 
-import { type AppLockStatus, AppUnlockStatusContext } from '@/lib/app-unlock-status-context';
+import { type AppLockStatus } from '@/lib/app-unlock-status-context';
 import { i18n } from '@/i18n';
-import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits';
 
-import { NewSessionPrompt } from '@/components/agents/new-session-prompt';
+import {
+  findPromptInput,
+  mountPrompt,
+  type PromptProps,
+  promptView,
+} from './new-session-prompt.mounted.test-helpers';
 
 const promptInput = vi.hoisted(() => ({
   focus: vi.fn<() => void>(),
@@ -118,71 +121,6 @@ vi.mock('@/lib/agent-attachments/use-clipboard-paste', () => ({
 }));
 
 const PROMPT_PLACEHOLDER = i18n.t('agentChat.newSession.promptPlaceholder');
-
-type PromptProps = Parameters<typeof NewSessionPrompt>[0];
-
-function noop() {
-  return undefined;
-}
-
-function makeProps(overrides: Partial<PromptProps> = {}): PromptProps {
-  return {
-    attachmentMax: 5,
-    attachments: [],
-    isCreating: false,
-    isLoadingModels: false,
-    isModelsError: false,
-    mode: 'code',
-    model: 'anthropic/claude-sonnet-4',
-    modelOptions: [],
-    onChangeText: noop,
-    onAddAttachment: noop,
-    onModeChange: noop,
-    onModelSelect: noop,
-    onMoveAttachment: noop,
-    onPrefillAttachments: () => Promise.resolve(),
-    onRefetchModels: noop,
-    onRemoveAttachment: noop,
-    onReorderAttachments: noop,
-    onRetryAttachment: noop,
-    variant: 'medium',
-    voiceInputSettlerRef: { current: null },
-    ...overrides,
-  };
-}
-
-/** The prompt surface's one editable field, found by its own character cap. */
-function findPromptInput(renderer: ReactTestRenderer) {
-  return renderer.root.find(
-    node =>
-      typeof node.type === 'string' &&
-      (node.type as string) === 'TextInput' &&
-      node.props.maxLength === CLOUD_AGENT_PROMPT_MAX_LENGTH
-  );
-}
-
-function promptView(overrides: Partial<PromptProps>, appLockStatus: AppLockStatus) {
-  return createElement(
-    AppUnlockStatusContext.Provider,
-    { value: appLockStatus },
-    createElement(NewSessionPrompt, makeProps(overrides))
-  );
-}
-
-async function mountPrompt(
-  overrides: Partial<PromptProps> = {},
-  appLockStatus: AppLockStatus = 'unlocked'
-): Promise<ReactTestRenderer> {
-  const holder: { current?: ReactTestRenderer } = {};
-  await act(async () => {
-    await Promise.resolve();
-    holder.current = TestRenderer.create(promptView(overrides, appLockStatus));
-  });
-  if (!holder.current) {
-    throw new Error('prompt did not mount');
-  }
-  return holder.current;
-}
 
 async function rerenderPrompt(
   renderer: ReactTestRenderer,

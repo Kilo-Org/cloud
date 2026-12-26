@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { API_BASE_URL } from '@/lib/config';
 import { clearAttestKeyOnRefusal, getAdmission, persistAttestKey } from '@/lib/auth/admission';
 import { ADMISSION_RECOVERY_FAILED } from '@/lib/auth/auth-error-messages';
+import { PASSKEY_ROUTES } from '@/lib/auth/passkey-routes';
 import {
   type AuthTerminalRoute,
   classifyAuthResponse,
@@ -24,9 +25,9 @@ const stringCodeErrorSchema = z.object({ code: z.string() });
  */
 const ADMISSION_RECOVERY_ROUTES: ReadonlySet<AuthTerminalRoute> = new Set<AuthTerminalRoute>([
   '/api/auth/native/token',
-  '/api/auth/passkey/management/authorize',
-  '/api/auth/passkey/management/email-code',
-  '/api/auth/passkey/management/sso/start',
+  PASSKEY_ROUTES.managementAuthorize,
+  PASSKEY_ROUTES.managementEmailCode,
+  PASSKEY_ROUTES.managementSsoStart,
 ]);
 
 const retryableAssertionBodySchema = z.looseObject({

@@ -42,18 +42,9 @@ import {
   SECURITY_ANALYSIS_OWNER_CAP,
 } from '../core/constants';
 import type { Owner } from '@/lib/owner';
+import { toOwner } from './owner';
 
 export { AUTO_ANALYSIS_MAX_ATTEMPTS, AUTO_ANALYSIS_OWNER_CAP, SECURITY_ANALYSIS_OWNER_CAP };
-
-function toOwner(owner: SecurityReviewOwner): Owner {
-  if ('organizationId' in owner && owner.organizationId) {
-    return { type: 'org', id: owner.organizationId };
-  }
-  if ('userId' in owner && owner.userId) {
-    return { type: 'user', id: owner.userId };
-  }
-  throw new Error('Invalid owner: must have either organizationId or userId');
-}
 
 type TerminalAnalysisFinding = SecurityFindingAuditEventFinding & {
   analysis_completed_at: string | null;

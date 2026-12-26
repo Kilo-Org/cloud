@@ -167,7 +167,7 @@ describe('classifyTerminalFailure', () => {
     });
   });
 
-  it.each(['access_denied', 'invalid_target', 'invalid_grant', 'resource_not_available'])(
+  it.each(['access_denied', 'invalid_target', 'invalid_grant', 'resource_not_available'] as const)(
     'stops on a UTS ticket refusal (%s) a retry cannot change',
     code => {
       expect(classifyTerminalFailure(new MobileUtsError(code))).toEqual({
@@ -184,14 +184,14 @@ describe('classifyTerminalFailure', () => {
     'invalid_client',
     'unauthorized_client',
     'server_error',
-  ])('stops on a permanent UTS ticket refusal (%s)', code => {
+  ] as const)('stops on a permanent UTS ticket refusal (%s)', code => {
     expect(classifyTerminalFailure(new MobileUtsError(code))).toEqual({
       kind: 'final',
       reason: 'unavailable',
     });
   });
 
-  it.each(['temporarily_unavailable', 'use_dpop_nonce', 'invalid_response'])(
+  it.each(['temporarily_unavailable', 'use_dpop_nonce', 'invalid_response'] as const)(
     'retries a transient UTS ticket refusal (%s)',
     code => {
       expect(classifyTerminalFailure(new MobileUtsError(code))).toEqual({

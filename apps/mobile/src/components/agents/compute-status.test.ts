@@ -1,6 +1,8 @@
 import { type ReasoningPart, type TextPart, type ToolPart } from '@kilocode/cloud-agent-sdk';
 import { describe, expect, it } from 'vitest';
 
+import { i18n } from '@/i18n';
+
 import {
   computeBlockingAskStatus,
   computeMessageStatus,
@@ -65,13 +67,19 @@ describe('computeStatus', () => {
     expect(computeStatus(makeReasoningPart())).toBe('Thinking');
   });
 
-  it('maps known tool parts via the tool status map', () => {
+  it('maps known tool parts via the shared tool activity classifier', () => {
     expect(computeStatus(makeToolPart('bash'))).toBe('Running commands');
     expect(computeStatus(makeToolPart('read'))).toBe('Exploring');
   });
 
-  it('maps unknown tool parts to Considering next steps', () => {
+  it('maps the skill tool to the localized loading-skill label', () => {
+    expect(computeStatus(makeToolPart('skill'))).toBe(i18n.t('agentChat.toolCard.toolSkill'));
+    expect(computeStatus(makeToolPart('skill'))).not.toBe('Considering next steps');
+  });
+
+  it('maps unknown tools, including inherited names, to Considering next steps', () => {
     expect(computeStatus(makeToolPart('unknown-tool'))).toBe('Considering next steps');
+    expect(computeStatus(makeToolPart('toString'))).toBe('Considering next steps');
   });
 });
 

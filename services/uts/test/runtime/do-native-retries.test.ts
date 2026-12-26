@@ -1,6 +1,11 @@
 import { runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import { getFeedStub, getLoginRotationStub, getManagerAuthStub } from '../../src/dos/stubs';
+import {
+  getFeedStub,
+  getLoginRotationStub,
+  getManagerAuthStub,
+  getSignerStub,
+} from '../../src/dos/stubs';
 import { fixtureRpcAuth } from './support';
 import { config, env } from './test-env';
 
@@ -35,6 +40,27 @@ describe('native Durable Object retries', () => {
     expect(
       await runInDurableObject(stub, (_instance, state) => state.storage.get('manager-login-key'))
     ).toBeUndefined();
+  });
+
+  it('answers repeated marked signer public-key reads identically and leaves the stored state alone', async () => {
+    const stub = getSignerStub(env, config, 0);
+    // The first read bootstraps the object; it is the only write of this case.
+    expect(
+      await stub.publicKeys(fixtureRpcAuth('signer', 'publicKeys', 0), { oidcAlgs: true })
+    ).toMatchObject({ status: 'ok' });
+    const stored = await runInDurableObject(stub, (_instance, state) =>
+      state.storage.get('signer-state')
+    );
+
+    const keys = await stub.publicKeys(fixtureRpcAuth('signer', 'publicKeys', 0), {
+      oidcAlgs: true,
+    });
+    expect(
+      await stub.publicKeys(fixtureRpcAuth('signer', 'publicKeys', 0), { oidcAlgs: true })
+    ).toEqual(keys);
+    expect(
+      await runInDurableObject(stub, (_instance, state) => state.storage.get('signer-state'))
+    ).toEqual(stored);
   });
 
   it('answers repeated marked rotation phase reads identically and writes nothing', async () => {

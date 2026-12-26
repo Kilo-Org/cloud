@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- one screen: the paged list, its state scroller with the refresh band, the chip filter and the push banner share the read state */
 import { FlashList } from '@shopify/flash-list';
-import { onlineManager, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { type Href, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -31,6 +31,7 @@ import {
   notificationHistoryFilters,
   notificationHistoryTarget,
 } from '@/lib/notification-history';
+import { useInfiniteRetentionRefresh } from '@/lib/hooks/use-infinite-retention-refresh';
 import { useNotificationMasterGate } from '@/lib/hooks/use-notification-master-gate';
 import { isRetiredPushType, RETIRED_PUSH_TYPE_LIST } from '@/lib/retired-push-types';
 import { type HistoryRow, HistoryRowView } from '@/components/notification-history-row';
@@ -41,7 +42,7 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
 import {
   hasRetentionBudget,
-  reconcileFirstPage,
+  stoppedAtRetentionBound,
   withInfiniteRetention,
 } from '@/lib/query/infinite-retention';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
@@ -54,13 +55,6 @@ const PAGE_SIZE = 30;
 const MAX_PAGES = 10;
 
 const listStyle = { flex: 1 } satisfies ViewStyle;
-
-/**
- * A reconnect retry of a cold open asks for page one only. The option is only
- * typed on `queryClient.infiniteQuery`, so it joins the fetch options by spread
- * rather than as a written property.
- */
-const FIRST_PAGE_ONLY = { pages: 1 };
 
 /**
  * Space under the list's last element, past the tab bar's own clearance, so the
@@ -194,9 +188,17 @@ function NotificationHistoryView({
   const trpc = useTRPC();
   const { t } = useTranslation();
   const now = useRelativeTimeNow();
-  const queryClient = useQueryClient();
   const paddingBottom = useTabBarBottomPadding();
-  const [refreshing, setRefreshing] = useState(false);
+  const queryKey = useMemo(
+    () =>
+      trpc.user.getNotificationHistory.infiniteQueryKey({
+        category: category ?? undefined,
+        excludePushTypes: RETIRED_PUSH_TYPE_LIST,
+        limit: PAGE_SIZE,
+      }),
+    [category, trpc]
+  );
+  const pathKey = useMemo(() => trpc.user.getNotificationHistory.pathKey(), [trpc]);
 
   const query = useInfiniteQuery(
     withInfiniteRetention(
@@ -232,56 +234,14 @@ function NotificationHistoryView({
     )
   );
 
-  // Returning to a stale cached screen or category reads the server, and reads
-  // one page of it. The helper keeps the retained rows until that page arrives,
-  // so a paused or failed refresh never blanks the list into its empty or
-  // full-screen error state; a cold open or fresh cache hit is left alone.
-  useEffect(() => {
-    if (!hasSession) {
-      return undefined;
-    }
-    const key = trpc.user.getNotificationHistory.infiniteQueryKey({
-      category: category ?? undefined,
-      excludePushTypes: RETIRED_PUSH_TYPE_LIST,
-      limit: PAGE_SIZE,
-    });
-    const entry = queryClient.getQueryCache().find({ queryKey: key, exact: true });
-    if (entry?.state.data !== undefined && entry.isStale()) {
-      void reconcileFirstPage(queryClient, key);
-    }
-    return onlineManager.subscribe(online => {
-      if (!online) {
-        return;
-      }
-      const current = queryClient.getQueryCache().find({ queryKey: key, exact: true });
-      if (current === undefined) {
-        return;
-      }
-      if (current.state.data !== undefined) {
-        if (current.isStale()) {
-          // A reconnect over retained pages is the same refresh as a reopen:
-          // page one replaces the pages only when it arrives, so the rows stay
-          // put.
-          void reconcileFirstPage(queryClient, key);
-        }
-        return;
-      }
-      if (current.state.status !== 'error') {
-        // A first load still in flight is left to finish; retrying here would
-        // cancel or duplicate the request the screen is already waiting on.
-        return;
-      }
-      const retryFirstPage = async () => {
-        try {
-          await current.fetch({ ...current.options, ...FIRST_PAGE_ONLY }, { cancelRefetch: false });
-        } catch {
-          // A failed reconnect keeps the failure surface as it was; the next
-          // reconnect or Retry asks again.
-        }
-      };
-      void retryFirstPage();
-    });
-  }, [category, hasSession, queryClient, trpc]);
+  const [refreshing, handleRefresh] = useInfiniteRetentionRefresh({
+    queryKey,
+    reconcileKey: queryKey,
+    refreshKey: pathKey,
+    exact: true,
+    staleOnly: true,
+    enabled: hasSession,
+  });
 
   const flatItems = useMemo(
     () => query.data?.pages.flatMap(page => page.items) ?? [],
@@ -354,38 +314,13 @@ function NotificationHistoryView({
     [now, openRow, items.length]
   );
 
-  const handleRefresh = () => {
-    void (async () => {
-      setRefreshing(true);
-      try {
-        // A retained page is a keyset window that only stays contiguous with
-        // the page above it while page one's newest row is unchanged. Rows that
-        // arrived since would move page one's tail past the older pages'
-        // cursors, so a refresh collapses the list and reloads from the newest
-        // row instead of re-requesting every retained window.
-        //
-        // Three different keys: the path resets every variant of this read, the
-        // infinite key is the entry the list observes, and `getQueryState` only
-        // answers an exact key.
-        const path = trpc.user.getNotificationHistory.pathKey();
-        const key = trpc.user.getNotificationHistory.infiniteQueryKey({
-          category: category ?? undefined,
-          excludePushTypes: RETIRED_PUSH_TYPE_LIST,
-          limit: PAGE_SIZE,
-        });
-        await reconcileFirstPage(queryClient, path);
-        if (queryClient.getQueryState(key)?.status === 'error') {
-          toast.error(t('common.couldNotRefresh'));
-        }
-      } finally {
-        setRefreshing(false);
-      }
-    })();
-  };
   const refreshControl = <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />;
 
   // The page bound, not the server, ends the list: say so.
-  const capped = !query.hasNextPage && (query.data?.pages.at(-1)?.nextCursor ?? null) !== null;
+  const pages = query.data?.pages;
+  const capped =
+    pages !== undefined &&
+    stoppedAtRetentionBound(pages.length, pages.at(-1)?.nextCursor != null, MAX_PAGES);
   let footer = (
     <View className="px-4" style={{ paddingBottom: paddingBottom + FOOTER_BOTTOM_GAP }}>
       {capped ? (

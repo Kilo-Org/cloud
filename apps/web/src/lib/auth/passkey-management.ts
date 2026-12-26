@@ -14,8 +14,26 @@ import { liveDeviceSessionCondition } from '@kilocode/db/device-session-conditio
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 
 export type { PasskeyManagementOperation };
+
+export async function resolvePasskeyManagementSsoAuthority(email: string) {
+  const domain = getLowerDomainFromEmail(email);
+  return domain ? resolveSsoAuthorityForDomain(domain) : ({ status: 'not_required' } as const);
+}
+
+export async function resolveRequiredPasskeyManagementSsoOrganization(
+  email: string,
+  expectedOrganizationId: string | null | undefined
+) {
+  if (!expectedOrganizationId) return null;
+  const source = await resolvePasskeyManagementSsoAuthority(email);
+  return source.status === 'required' && source.sourceOrganizationId === expectedOrganizationId
+    ? source.sourceOrganizationId
+    : null;
+}
 
 /**
  * A management grant is redeemed within minutes of the primary proof that

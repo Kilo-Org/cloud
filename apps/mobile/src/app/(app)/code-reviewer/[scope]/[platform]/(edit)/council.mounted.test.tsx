@@ -66,6 +66,7 @@ const state = vi.hoisted(() => ({
   gate: { allowed: true, pending: false },
   configEnabled: [] as boolean[],
   config: { data: null as unknown, isFetching: false, isError: false, refetch: vi.fn() },
+  bodyStatus: 'ready' as 'ready' | 'loading',
   repositories: [{ id: 1, fullName: 'kilo/app' }],
   toastErrors: [] as string[],
   toggleProps: [] as ToggleProps[],
@@ -233,7 +234,11 @@ vi.mock('@/lib/hooks/use-code-reviewer', async () => {
   };
 });
 vi.mock('@/lib/hooks/use-query-body-state', () => ({
-  useQueryBodyState: () => ({ body: { status: 'ready' } }),
+  useQueryBodyState: () => ({
+    body: { status: state.bodyStatus },
+    exhausted: false,
+    retry: vi.fn(),
+  }),
   queryBodyFailure: () => null,
 }));
 vi.mock('@/lib/a11y/announcing-toast', () => ({
@@ -337,6 +342,8 @@ const repositoryChoice = (label: string) =>
 
 type LabelFieldProps = {
   value: string;
+  editable?: boolean;
+  accessibilityState?: { disabled?: boolean };
   onChangeText: (value: string) => void;
   onEndEditing: () => void;
 };
@@ -376,6 +383,7 @@ beforeEach(() => {
   state.platform = 'github';
   state.gate.allowed = true;
   state.gate.pending = false;
+  state.bodyStatus = 'ready';
   state.configEnabled.length = 0;
   state.toggleProps.length = 0;
   state.choiceProps.length = 0;
@@ -790,6 +798,18 @@ describe('council unit of write', () => {
 });
 
 describe('council label gate', () => {
+  it('announces the labels field as disabled while the configuration body loads', async () => {
+    state.bodyStatus = 'loading';
+
+    const mounted = await renderWithProviders(createElement(CouncilRoute));
+    const { renderer } = mounted;
+    await act(() => undefined);
+
+    expect(labelField(renderer)?.editable).toBe(false);
+    expect(labelField(renderer)?.accessibilityState).toEqual({ disabled: true });
+
+    mounted.unmount();
+  });
   const commitLabels = async (mounted: RenderWithProvidersResult, text: string): Promise<void> => {
     const { renderer } = mounted;
     await act(() => {

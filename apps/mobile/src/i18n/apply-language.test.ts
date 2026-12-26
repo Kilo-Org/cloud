@@ -1,5 +1,7 @@
 /* eslint-disable max-lines -- one suite for the device language, the picker preference and the RTL relaunch. */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+/* eslint-disable promise/prefer-await-to-callbacks -- the i18next backend contract hands its result to a callback, not a promise */
+import { type BackendModule } from 'i18next';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import {
@@ -26,7 +28,57 @@ const mocks = vi.hoisted(() => ({
   getLanguagePickerBridge: vi.fn(),
   setLanguagePickerBridge: vi.fn(),
   flushAllDrafts: vi.fn(),
+  failNextReads: new Set<string>(),
+  resetI18n: vi.fn(),
 }));
+
+// Use a real i18next instance rather than a stub so the catalog-recovery path
+// exercises actual backend caching and `reloadResources` invalidation.
+vi.mock('@/i18n', async () => {
+  const { createInstance } = await import('i18next');
+  const { CATALOG_LOADERS } = await import('./catalogs');
+  const { isSupportedLanguage } = await import('./languages');
+  const { default: en } = await import('./locales/en.json');
+  const backend: BackendModule = {
+    type: 'backend',
+    init: () => undefined,
+    read: (language, _namespace, callback) => {
+      if (mocks.failNextReads.delete(language)) {
+        callback(new Error(`transient read failure: ${language}`), false);
+        return;
+      }
+      if (!isSupportedLanguage(language)) {
+        callback(new Error(`unsupported language: ${language}`), false);
+        return;
+      }
+      callback(null, CATALOG_LOADERS[language]());
+    },
+  };
+  const buildInstance = () => {
+    const instance = createInstance();
+    void instance.use(backend).init({
+      resources: { en: { translation: en } },
+      partialBundledLanguages: true,
+      lng: 'en',
+      fallbackLng: 'en',
+      interpolation: { escapeValue: false },
+      initAsync: false,
+      returnNull: false,
+    });
+    return instance;
+  };
+  let instance = buildInstance();
+  // Each test gets a clean instance so a catalog loaded by an earlier case
+  // cannot mask the failed-read recovery path or leave a cached `-1` entry.
+  mocks.resetI18n.mockImplementation(() => {
+    instance = buildInstance();
+  });
+  return {
+    get i18n() {
+      return instance;
+    },
+  };
+});
 
 vi.mock('expo', () => ({ reloadAppAsync: mocks.reloadAppAsync }));
 vi.mock('react-native', () => ({ I18nManager: mocks.i18nManager }));
@@ -62,6 +114,10 @@ vi.mock('@/lib/picker-bridge', () => ({
 // dynamic import resolves is the mocked one.
 vi.mock('@/lib/persist/drafts', () => ({ flushAllDrafts: mocks.flushAllDrafts }));
 
+afterEach(() => {
+  mocks.failNextReads.clear();
+});
+
 // The launch-time category registration resolves the button titles from the
 // active i18n instance, so every test records the language (and the copy the
 // registration would read) at the moment it runs. The production call site
@@ -91,6 +147,7 @@ describe('applyLanguagePreference — needs-input category re-registration', () 
     mocks.preference = 'device';
     mocks.getLanguagePreference.mockImplementation(() => mocks.preference);
     mocks.i18nManager.forceRTL.mockReset();
+    mocks.resetI18n();
     await i18n.changeLanguage('en');
   });
 
@@ -211,16 +268,38 @@ describe('applyLanguagePreference — needs-input category re-registration', () 
     // returns, so an undefined resolve keeps the spy's real signature.
     const changeLanguageSpy = vi
       .spyOn(i18n, 'changeLanguage')
-      .mockResolvedValueOnce(undefined as never);
-    const hasBundleSpy = vi.spyOn(i18n, 'hasResourceBundle').mockReturnValueOnce(false);
+      .mockResolvedValue(undefined as never);
+    const reloadResourcesSpy = vi
+      .spyOn(i18n, 'reloadResources')
+      .mockResolvedValue(undefined as never);
+    const hasBundleSpy = vi.spyOn(i18n, 'hasResourceBundle').mockReturnValue(false);
 
     await expect(applyLanguagePreference('es', 'es', 'login')).resolves.toEqual({
       kind: 'catalog-failed',
     });
 
     expect(mocks.registerNeedsInputCategories).not.toHaveBeenCalled();
+    expect(reloadResourcesSpy).toHaveBeenCalledWith('es', 'translation');
+    expect(changeLanguageSpy).toHaveBeenCalledTimes(2);
     changeLanguageSpy.mockRestore();
+    reloadResourcesSpy.mockRestore();
     hasBundleSpy.mockRestore();
+  });
+
+  it('retries a catalog cached as failed and applies it instead of reporting failure', async () => {
+    // i18next remembers a failed backend read as `-1`, so the first
+    // changeLanguage swallows the error; clearing it and retrying lets a
+    // transient asset failure land the language.
+    mocks.failNextReads.add('es');
+
+    await expect(applyLanguagePreference('es', 'es', 'login')).resolves.toEqual({
+      kind: 'applied-ltr',
+    });
+
+    expect(mocks.failNextReads.size).toBe(0);
+    expect(i18n.resolvedLanguage).toBe('es');
+    expect(i18n.t('common.approve')).toBe('Aprobar');
+    expect(mocks.registerNeedsInputCategories).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -232,6 +311,7 @@ describe('restorePickedLanguage', () => {
     mocks.preference = 'device';
     mocks.getLanguagePreference.mockImplementation(() => mocks.preference);
     mocks.getPendingWriteTarget.mockReset().mockReturnValue(undefined);
+    mocks.resetI18n();
     await i18n.changeLanguage('en');
   });
 
@@ -284,12 +364,18 @@ describe('restorePickedLanguage', () => {
     mocks.preference = 'es';
     const changeLanguageSpy = vi
       .spyOn(i18n, 'changeLanguage')
-      .mockResolvedValueOnce(undefined as never);
-    const hasBundleSpy = vi.spyOn(i18n, 'hasResourceBundle').mockReturnValueOnce(false);
+      .mockResolvedValue(undefined as never);
+    const reloadResourcesSpy = vi
+      .spyOn(i18n, 'reloadResources')
+      .mockResolvedValue(undefined as never);
+    const hasBundleSpy = vi.spyOn(i18n, 'hasResourceBundle').mockReturnValue(false);
 
     await expect(restorePickedLanguage()).resolves.toEqual({ kind: 'catalog-failed' });
 
+    expect(reloadResourcesSpy).toHaveBeenCalledWith('es', 'translation');
+    expect(changeLanguageSpy).toHaveBeenCalledTimes(2);
     changeLanguageSpy.mockRestore();
+    reloadResourcesSpy.mockRestore();
     hasBundleSpy.mockRestore();
   });
 });
@@ -310,6 +396,7 @@ describe('automatic relaunch — login draft flush', () => {
     mocks.getLanguagePickerBridge.mockReset().mockReturnValue(null);
     mocks.persistLoginDrafts.mockReset().mockResolvedValue(undefined);
     mocks.flushAllDrafts.mockReset().mockResolvedValue(undefined);
+    mocks.resetI18n();
     await i18n.changeLanguage('en');
   });
 

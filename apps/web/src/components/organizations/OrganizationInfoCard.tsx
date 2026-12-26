@@ -20,7 +20,7 @@ import {
 import { ErrorCard } from '@/components/ErrorCard';
 import { LoadingCard } from '@/components/LoadingCard';
 import { AnimatedDollars } from './AnimatedDollars';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import {
   Edit,
   Check,
@@ -123,6 +123,8 @@ function Inner(props: InnerProps) {
     auto_top_up_enabled,
   } = info;
 
+  const nameInputId = useId();
+  const domainInputId = useId();
   const [isEditing, setIsEditing] = useState(false);
   const [editedName, setEditedName] = useState(name);
   const [isEditingDomain, setIsEditingDomain] = useState(false);
@@ -316,10 +318,16 @@ function Inner(props: InnerProps) {
           <OrganizationHierarchySection parent={hierarchyQuery.data.parent} />
         ) : null}
         <div>
-          <label className="text-muted-foreground text-sm font-medium">Name</label>
+          <label
+            htmlFor={isEditing ? nameInputId : undefined}
+            className="text-muted-foreground text-sm font-medium"
+          >
+            Name
+          </label>
           {isEditing ? (
             <div className="mt-1 flex items-center gap-2">
               <Input
+                id={nameInputId}
                 value={editedName}
                 onChange={e => setEditedName(e.target.value)}
                 onKeyDown={handleKeyDown}
@@ -365,11 +373,17 @@ function Inner(props: InnerProps) {
           )}
         </div>
         <div>
-          <label className="text-muted-foreground text-sm font-medium">Company Domain</label>
+          <label
+            htmlFor={isEditingDomain ? domainInputId : undefined}
+            className="text-muted-foreground text-sm font-medium"
+          >
+            Company Domain
+          </label>
           {isEditingDomain ? (
             <div className="mt-1">
               <div className="flex items-center gap-2">
                 <Input
+                  id={domainInputId}
                   value={editedDomain}
                   onChange={e => {
                     setEditedDomain(e.target.value);

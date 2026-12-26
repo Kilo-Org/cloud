@@ -13,12 +13,20 @@
     },
     { "name": "a11y-button-name", "specifier": "./tools/oxlint/a11y-button-name/index.ts" },
     {
+      "name": "new-tab-noopener",
+      "specifier": "./tools/oxlint/new-tab-noopener/index.ts"
+    },
+    {
       "name": "service-fetch-deadline",
       "specifier": "./tools/oxlint/service-fetch-deadline/index.ts"
     },
     {
       "name": "fetch-response-body",
       "specifier": "./tools/oxlint/fetch-response-body/index.ts"
+    },
+    {
+      "name": "no-abort-signal-timeout",
+      "specifier": "./tools/oxlint/no-abort-signal-timeout/index.ts"
     },
     {
       "name": "no-unguarded-parse-in-math",
@@ -262,6 +270,29 @@
       }
     },
     {
+      // New-tab links and popups must keep noopener and noreferrer so opened
+      // pages cannot reach window.opener. Tests and fixtures exercise invalid
+      // shapes and stay outside this rule.
+      "files": ["apps/web/src/components/organizations/**/*.tsx"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "new-tab-noopener/require-noopener-noreferrer": "error"
+      }
+    },
+    {
       // Icon-only buttons must expose an accessible name so assistive
       // technology can announce their purpose. End-of-life product trees are
       // excluded because repository tooling may not edit them.
@@ -309,6 +340,25 @@
       ],
       "rules": {
         "fetch-response-body/require-cancel-on-early-exit": "error"
+      }
+    },
+    {
+      // AbortSignal.timeout timers cannot be cancelled in workerd, so they stay
+      // pinned open after the bounded work settles. Use fetchWithTimeout or
+      // withTimeoutSignal from worker-utils instead.
+      "files": ["packages/worker-utils/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "no-abort-signal-timeout/no-abort-signal-timeout": "error"
       }
     },
     {

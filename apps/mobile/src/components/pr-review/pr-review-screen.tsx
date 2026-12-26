@@ -105,11 +105,11 @@ export function PrReviewScreen({ owner, repo, number }: PrReviewScreenProps) {
   const [partialMergeReason, setPartialMergeReason] = useState<string | null>(null);
   useFocusEffect(
     useCallback(() => {
-      const value = consumeMergePartialSuccess({ owner, repo, number });
+      const value = consumeMergePartialSuccess(queries.ref);
       if (value) {
         setPartialMergeReason(value.reason);
       }
-    }, [owner, repo, number])
+    }, [queries.ref])
   );
 
   // The screen owns the PR query so it can drive the recents backfill

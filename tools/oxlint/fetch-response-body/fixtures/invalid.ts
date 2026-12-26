@@ -2,6 +2,7 @@ import { fetchWithTimeout } from '@kilocode/worker-utils';
 
 declare const url: string;
 declare const flag: boolean;
+declare function risky(): Promise<void>;
 
 export async function returnsBeforeUsingResponse() {
   const response = await fetch(url);
@@ -59,4 +60,62 @@ export async function switchEarlyExit() {
     default:
       return response;
   }
+}
+
+export async function cloneConsumeBeforeReturn() {
+  const response = await fetch(url);
+  response.clone();
+  if (flag) return { ok: false }; // reported
+  return response;
+}
+
+export async function readerConsumeBeforeReturn() {
+  const response = await fetch(url);
+  if (!response.body) throw new Error('empty');
+  void response.body.getReader();
+  if (flag) return { ok: false }; // reported
+  return response;
+}
+
+export async function streamValuesBeforeReturn() {
+  const response = await fetch(url);
+  if (!response.body) throw new Error('empty');
+  void response.body.values();
+  if (flag) return { ok: false }; // reported
+  return response;
+}
+
+export async function streamPipeThroughBeforeReturn() {
+  const response = await fetch(url);
+  if (!response.body) throw new Error('empty');
+  void response.body.pipeThrough(new TransformStream());
+  if (flag) return { ok: false }; // reported
+  return response;
+}
+
+export async function swallowTryConsumeBeforeReturn() {
+  const response = await fetch(url);
+  try {
+    await risky();
+    await response.body?.cancel();
+  } catch {}
+  if (flag) return { ok: false }; // reported
+  return response;
+}
+
+export async function catchExitAfterRiskyInTry() {
+  let response: Response;
+  try {
+    response = await fetch(url);
+    risky();
+  } catch {
+    return { ok: false }; // reported
+  }
+  return response;
+}
+
+export async function thenResponseIdentityEarlyThrow() {
+  const response = await fetch(url).then(result => result);
+  if (flag) throw new Error('flagged'); // reported
+  return response;
 }

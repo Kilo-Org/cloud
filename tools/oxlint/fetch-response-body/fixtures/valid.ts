@@ -3,6 +3,7 @@ declare const flag: boolean;
 declare function cancelUnreadResponseBody(response: Response): void;
 declare function readBoundedBody(body: ReadableStream, limit: number): Promise<Uint8Array>;
 declare function readResponse(response: Response): Promise<string>;
+declare function risky(): Promise<void>;
 const fetchWithTimeout = async (url: string, init: RequestInit) => {
   void url;
   void init;
@@ -79,21 +80,6 @@ export async function jsonConsumeBeforeThrow() {
   return data;
 }
 
-export async function cloneConsumeBeforeReturn() {
-  const response = await fetch(url);
-  const cloned = response.clone();
-  if (flag) return { ok: false };
-  return cloned;
-}
-
-export async function readerConsumeBeforeReturn() {
-  const response = await fetch(url);
-  if (!response.body) throw new Error('empty');
-  void response.body.getReader();
-  if (flag) return { ok: false };
-  return { ok: true };
-}
-
 export async function readHelperBeforeThrow() {
   const response = await fetch(url);
   if (!response.body) return { ok: false };
@@ -154,4 +140,35 @@ export async function locallyDefinedFetchWithTimeout() {
   const fetched = await fetchWithTimeout(url, {});
   if ('failure' in fetched && flag) throw new Error('failed');
   return fetched;
+}
+
+export async function thenConsumesBeforeReturn() {
+  const data = await fetch(url).then(response => response.json());
+  if (flag) return { ok: false };
+  return { ok: true, data };
+}
+
+export async function returnWrappedResponse() {
+  const response = await fetch(url);
+  if (flag) return new Response(response.body, { status: response.status });
+  return response;
+}
+
+export async function returnObjectWithBody() {
+  const response = await fetch(url);
+  if (flag) return { body: response.body };
+  return response;
+}
+
+export async function tryRethrowConsumeBeforeReturn() {
+  const response = await fetch(url);
+  try {
+    await risky();
+    await response.body?.cancel();
+  } catch (error) {
+    await response.body?.cancel();
+    throw error;
+  }
+  if (flag) return { ok: false };
+  return response;
 }

@@ -62,7 +62,7 @@ function connectionSubtitle(status: {
     connected: status.data?.connected,
     hasData: status.data !== undefined,
     refetch: status.refetch,
-    errorCode: (status.error as { data?: { code?: string } } | null)?.data?.code,
+    error: status.error,
   });
   // Reserve the subtitle line with a placeholder while loading, including a
   // paused query with no cached data, instead of omitting it or reading as

@@ -1,8 +1,8 @@
 import { useCallback, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
@@ -113,12 +113,12 @@ export function useGitHubReposRefresh({
           if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
             return;
           }
-          toast.error(i18n.t('codeReviewer.providerConnect.githubError'));
+          announcingToast.error(i18n.t('codeReviewer.providerConnect.githubError'));
         },
       });
     } catch (error: unknown) {
       if (isCurrentAuthEpoch(epoch) && !isSignOutActive() && !isExpectedAuthFailure(error)) {
-        toast.error(i18n.t('codeReviewer.providerConnect.githubError'));
+        announcingToast.error(i18n.t('codeReviewer.providerConnect.githubError'));
       }
       return;
     }
@@ -133,7 +133,7 @@ export function useGitHubReposRefresh({
         !isSignOutActive() &&
         shouldToastRepositoryRefreshFailure([error])
       ) {
-        toast.error(i18n.t('agentChat.newSession.couldNotRefreshRepositories'));
+        announcingToast.error(i18n.t('agentChat.newSession.couldNotRefreshRepositories'));
       }
     }
   }, [organizationId, performForceFresh]);

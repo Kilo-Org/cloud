@@ -60,6 +60,7 @@ export function ProviderCard({
           <div className="flex items-center gap-3">
             <div data-provider-checkbox className="leading-0" onClick={e => e.stopPropagation()}>
               <Checkbox
+                aria-label={`Select provider ${provider.displayName}`}
                 checked={isFullySelected}
                 ref={el => {
                   if (el && isPartiallySelected && !isFullySelected) {

@@ -106,9 +106,7 @@ export function PoolBenchmarkDialog({ router, organizationId, onClose }: Props) 
     trpc.customRouterBenchmarks.start.mutationOptions({
       onSuccess: result => {
         const copy = startFailureCopy(result);
-        const joinedLiveRequest =
-          result.status === 'already_in_progress' ||
-          (result.status === 'started' && result.alreadyInProgress === true);
+        const joinedLiveRequest = result.status === 'started' && result.alreadyInProgress === true;
         if (joinedLiveRequest) {
           // Another tab, or a quote taken before this request existed: show the request that
           // is already staging instead of failing. Nothing new was created or charged. The

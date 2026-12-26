@@ -4,7 +4,11 @@ import { type LayoutChangeEvent } from 'react-native';
 import { FAB_GUTTER, FAB_MARGIN, FAB_SIZE } from '@/components/ui/fab';
 import { REFRESH_PROGRESS_REDUCED_MOTION_HEIGHT } from '@/components/ui/refresh-progress';
 import { useProvidedMotionPolicy } from '@/lib/a11y/motion-context';
-import { getAgentsListBottomInset, getEmptyStatePresentation } from '@/lib/agents-bottom-chrome';
+import {
+  getAgentsBottomBands,
+  getAgentsListBottomInset,
+  getEmptyStatePresentation,
+} from '@/lib/agents-bottom-chrome';
 
 /**
  * Bottom-chrome geometry for the Agents live list: the measurement that keeps
@@ -42,8 +46,12 @@ export function useAgentsListChrome({
   // action (the load failure's Retry, the boundary's back-to-profile) cannot
   // run under the corner overlay. The list's own inset splits the band (see
   // `getAgentsListBottomInset`); the centered states keep all of it.
-  const fabBand = showFab ? FAB_SIZE + FAB_MARGIN : 0;
-  const centeredBottomInset = tabBarHeight + fabBand;
+  const { fabBand, centeredBottomInset } = getAgentsBottomBands({
+    tabBarHeight,
+    showFab,
+    fabSize: FAB_SIZE,
+    fabMargin: FAB_MARGIN,
+  });
   // `CenteredState` publishes the band above the pull-to-refresh line it renders
   // above the children, and under reduced motion that line reserves its `h-9`
   // box whether or not a pull is in flight (`RefreshProgress`). The decision

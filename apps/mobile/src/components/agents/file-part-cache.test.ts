@@ -19,9 +19,11 @@ import {
   overwriteFilePartCacheEntry,
   useFilePartCache,
 } from '@/components/agents/file-part-cache';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 
 type FileInstance = {
   uri: string;
+  exists?: boolean;
   written?: { content: string; encoding?: string };
   write: (content: string, options?: { encoding?: string }) => Promise<void>;
   delete?: () => void;
@@ -42,25 +44,51 @@ function expectedCacheUri(partId: string, filename: string): string {
 
 const expoFileSystemMock = vi.hoisted(() => {
   const deletedUris: string[] = [];
-  const directoryCreate = vi.fn();
-  const directoryDelete = vi.fn();
+  const directoryEntries = new Set<string>();
+  let directoryExists = false;
+  const markFileWritten = (uri: string) => {
+    directoryEntries.add(uri);
+  };
+  const markFileDeleted = (uri: string) => {
+    deletedUris.push(uri);
+    directoryEntries.delete(uri);
+  };
+  const resetFileSystem = () => {
+    directoryExists = false;
+    directoryEntries.clear();
+  };
+  const directoryCreate = vi.fn(() => {
+    directoryExists = true;
+  });
+  const directoryDelete = vi.fn(() => {
+    directoryExists = false;
+    directoryEntries.clear();
+  });
   const Directory = vi.fn(function DirectoryMock(_base: unknown, name: string) {
     return {
       name,
       create: directoryCreate,
-      exists: true,
+      get exists() {
+        return directoryExists;
+      },
+      list: () => [...directoryEntries],
       delete: directoryDelete,
     };
   });
-  const File = vi.fn(function FileMock(_directory: { name?: string }, filename: string) {
+  const File = vi.fn(function FileMock(directoryOrUri: { name?: string }, filename: string) {
+    const rawDirectory: unknown = directoryOrUri;
+    const baseUri =
+      typeof rawDirectory === 'string' ? rawDirectory : 'file:///cache/session-file-parts';
+    const uri = filename ? `${baseUri}/${filename}` : baseUri;
     const instance: FileInstance = {
-      uri: `file:///cache/session-file-parts/${filename}`,
+      uri,
       write(content, options) {
         this.written = { content, encoding: options?.encoding };
+        markFileWritten(uri);
         return Promise.resolve();
       },
       delete() {
-        deletedUris.push(instance.uri);
+        markFileDeleted(instance.uri);
       },
       filename,
     };
@@ -74,6 +102,9 @@ const expoFileSystemMock = vi.hoisted(() => {
     directoryCreate,
     directoryDelete,
     deletedUris,
+    markFileWritten,
+    markFileDeleted,
+    resetFileSystem,
   };
 });
 
@@ -92,10 +123,13 @@ beforeEach(() => {
   vi.clearAllMocks();
   fileInstances.length = 0;
   expoFileSystemMock.deletedUris.length = 0;
+  expoFileSystemMock.resetFileSystem();
+  setSignOutActive(false);
   __resetFilePartCacheForTests();
 });
 
 afterEach(() => {
+  setSignOutActive(false);
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -800,6 +834,7 @@ describe('clearFilePartCache', () => {
         name,
         create: expoFileSystemMock.directoryCreate,
         exists: false,
+        list: () => [],
         delete: expoFileSystemMock.directoryDelete,
       };
     });
@@ -921,6 +956,142 @@ describe('cacheFilePart write lifetime', () => {
     expect(getFilePartCacheEntry('part-generation')?.url).toBe(newUri);
     expect(expoFileSystemMock.deletedUris).toContain(oldUri);
     expect(expoFileSystemMock.deletedUris).not.toContain(newUri);
+    expect(expoFileSystemMock.directoryDelete).toHaveBeenCalledTimes(1);
+  });
+
+  it('deletes an old-generation file after clear without recreating the removed cache directory', async () => {
+    const oldWrite = Promise.withResolvers<undefined>();
+    expoFileSystemMock.File.mockImplementationOnce(function FileOld(
+      _directory: { name?: string },
+      filename: string
+    ) {
+      const instance = {
+        uri: `file:///cache/session-file-parts/${filename}`,
+        write: vi.fn(() => {
+          expoFileSystemMock.markFileWritten(instance.uri);
+          return oldWrite.promise;
+        }),
+        delete: () => {
+          expoFileSystemMock.markFileDeleted(instance.uri);
+        },
+        filename,
+      };
+      fileInstances.push(instance);
+      return instance;
+    });
+
+    cacheFilePart('part-cleanup', {
+      url: 'data:application/pdf;base64,QUJD',
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+    });
+    const oldUri = fileInstances[0]?.uri;
+    clearFilePartCache();
+    expect(expoFileSystemMock.directoryDelete).toHaveBeenCalledTimes(1);
+
+    oldWrite.resolve(undefined);
+    await drainCacheWrites();
+
+    expect(expoFileSystemMock.deletedUris).toContain(oldUri);
+    expect(expoFileSystemMock.directoryDelete).toHaveBeenCalledTimes(1);
+    expect(getFilePartCacheEntry('part-cleanup')).toBeUndefined();
+  });
+
+  it('removes a recreated cache directory when a stale current-generation write settles after an old-generation cleanup was deferred', async () => {
+    const oldWrite = Promise.withResolvers<undefined>();
+    const newWrite = Promise.withResolvers<undefined>();
+    const pendingFile = (pending: Promise<undefined>) =>
+      function PendingFile(_directory: { name?: string }, filename: string) {
+        const instance = {
+          uri: `file:///cache/session-file-parts/${filename}`,
+          write: vi.fn(() => {
+            expoFileSystemMock.markFileWritten(instance.uri);
+            return pending;
+          }),
+          delete: () => {
+            expoFileSystemMock.markFileDeleted(instance.uri);
+          },
+          filename,
+        };
+        fileInstances.push(instance);
+        return instance;
+      };
+    expoFileSystemMock.File.mockImplementationOnce(pendingFile(oldWrite.promise));
+    expoFileSystemMock.File.mockImplementationOnce(pendingFile(newWrite.promise));
+
+    cacheFilePart('part-deferred', {
+      url: 'data:application/pdf;base64,QUJD',
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+    });
+    const oldUri = fileInstances[0]?.uri;
+    clearFilePartCache();
+    cacheFilePart('part-deferred', {
+      url: 'data:application/pdf;base64,REVG',
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+    });
+    const newUri = fileInstances[1]?.uri;
+
+    oldWrite.resolve(undefined);
+    await drainCacheWrites();
+    expect(expoFileSystemMock.deletedUris).toContain(oldUri);
+    expect(expoFileSystemMock.directoryDelete).toHaveBeenCalledTimes(1);
+
+    setSignOutActive(true);
+    newWrite.resolve(undefined);
+    await drainCacheWrites();
+
+    expect(expoFileSystemMock.deletedUris).toContain(newUri);
+    expect(expoFileSystemMock.directoryDelete).toHaveBeenCalledTimes(2);
+    expect(getFilePartCacheEntry('part-deferred')).toEqual({
+      url: 'data:application/pdf;base64,REVG',
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+    });
+  });
+
+  it('settles a pending entry with the raw data URL when a write goes stale without a cache clear', async () => {
+    const write = Promise.withResolvers<undefined>();
+    expoFileSystemMock.File.mockImplementationOnce(function FilePending(
+      _directory: { name?: string },
+      filename: string
+    ) {
+      const instance = {
+        uri: `file:///cache/session-file-parts/${filename}`,
+        write: vi.fn(() => {
+          expoFileSystemMock.markFileWritten(instance.uri);
+          return write.promise;
+        }),
+        delete: () => {
+          expoFileSystemMock.markFileDeleted(instance.uri);
+        },
+        filename,
+      };
+      fileInstances.push(instance);
+      return instance;
+    });
+
+    cacheFilePart('part-stale-fallback', {
+      url: 'data:application/pdf;base64,QUJD',
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+    });
+    await drainCacheWrites();
+    expect(getFilePartCacheEntry('part-stale-fallback')).toHaveProperty('writePending', true);
+
+    // A sign-out that aborts before clearFilePartCache must still settle the
+    // pending record instead of leaving it pinned until the session ends.
+    setSignOutActive(true);
+    write.resolve(undefined);
+    await drainCacheWrites();
+    setSignOutActive(false);
+
+    expect(getFilePartCacheEntry('part-stale-fallback')).toEqual({
+      url: 'data:application/pdf;base64,QUJD',
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+    });
   });
 });
 

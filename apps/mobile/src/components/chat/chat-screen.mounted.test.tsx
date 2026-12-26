@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import { ChatScreen } from '@/components/chat/chat-screen';
+import { WorkingIndicator } from '@/components/agents/working-indicator';
 import { type SessionContextMetrics } from '@/components/agents/session-context-metrics';
 import { shouldStackHeaderActions } from '@/components/screen-header';
 import type * as ScreenHeaderModule from '@/components/screen-header';
@@ -26,7 +27,7 @@ import { type AddCreditsDestination } from '@/lib/credits/add-credits-destinatio
 
 const state = vi.hoisted(() => ({
   status: 'opening' as 'opening' | 'idle' | 'working',
-  messages: [] as { info: { id: string; role?: string } }[],
+  messages: [] as { info: { id: string; role?: string }; parts?: unknown[] }[],
   asked: null as string | null,
   askedFrom: null as string | null,
   askedAnswer: null as string | null,
@@ -232,7 +233,20 @@ vi.mock('@/components/ui/icons', () => ({
   RotateCcw: 'RotateCcw',
 }));
 vi.mock('@/components/ui/status-dot', () => ({ StatusDot: 'StatusDot' }));
-vi.mock('@/components/ui/accessible-status', () => ({ AccessibleStatus: 'AccessibleStatus' }));
+vi.mock('@/components/ui/accessible-status', async () => {
+  const React = await import('react');
+  const { useStatusAnnouncement } = await import('@/lib/a11y/status-announcement');
+  return {
+    AccessibleStatus: function AccessibleStatus({ message }: { message: string | null }) {
+      useStatusAnnouncement(message);
+      if (message == null) {
+        return null;
+      }
+      return React.createElement('AccessibleStatus', { message });
+    },
+  };
+});
+vi.mock('@/components/ui/activity-indicator', () => ({ ActivityIndicator: 'ActivityIndicator' }));
 vi.mock('@/components/ui/blur-bar', () => ({ BlurBar: 'BlurBar' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
@@ -248,9 +262,6 @@ vi.mock('@/components/chat/chat-details-sheet', () => ({ ChatDetailsSheet: 'Chat
 vi.mock('@/components/agents/session-context-metrics', () => ({
   SessionContextMetrics: 'SessionContextMetrics',
 }));
-vi.mock('@/components/agents/working-indicator', () => ({
-  WorkingIndicator: 'WorkingIndicator',
-}));
 const announce = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/a11y/announce', () => ({ announceForA11y: announce }));
 vi.mock('@/components/chat/web-search-row', () => ({
@@ -264,6 +275,8 @@ vi.mock('react-native-keyboard-controller', () => ({
 vi.mock('react-native-reanimated', () => ({
   default: { View: 'Animated.View' },
   Extrapolation: { CLAMP: 'clamp' },
+  FadeIn: { duration: () => ({}) },
+  FadeOut: { duration: () => ({}) },
   // Two-point interpolation, which is all the composer's safe-area inset asks
   // for: closed (0) takes the first output, open (1) the second.
   interpolate: (
@@ -458,16 +471,21 @@ describe('the chat transcript while it opens', () => {
     async ({ status, rows, announced }) => {
       announce.mockClear();
       state.status = status;
-      state.messages = [{ info: { id: 'm1', role: 'assistant' } }];
+      state.messages = [{ info: { id: 'm1', role: 'assistant' }, parts: [] }];
       const tree = await mount();
-      const working = tree.root.findAll(node => (node.type as string) === 'WorkingIndicator');
+      const working = tree.root.findAllByType(WorkingIndicator);
 
       // An idle chat reserves no status space: the transcript ends at the composer.
       expect(working).toHaveLength(rows);
       if (rows === 1) {
-        expect(working[0]?.props).toMatchObject({ isStreaming: true, messages: state.messages });
+        expect(working[0]?.props).toMatchObject({
+          isStreaming: true,
+          messages: state.messages,
+          announceInitial: false,
+        });
       }
-      // The row is not a live region, so the reply start is announced once.
+      // The real row suppresses its opening status, so the reply start is
+      // announced once by the composer.
       expect(announce.mock.calls).toEqual(announced);
     }
   );

@@ -1,6 +1,7 @@
 import { after } from 'next/server';
 import * as z from 'zod';
 import {
+  countAndStoreChatCompletionsUsage,
   countAndStoreUsage,
   logMicrodollarUsageAndReportToBouncer,
   prepareTokenData,
@@ -40,6 +41,28 @@ export function accountForMicrodollarUsage(
   debugSaveProxyResponseStream(clonedReponse, logFileExtension);
   const accounting = countAndStoreUsage(
     clonedReponse,
+    usageContext,
+    openrouterRequestSpan,
+    servingProvider
+  );
+  after(accounting.usagePromise);
+  return accounting;
+}
+
+/**
+ * Starts chat completions usage accounting without cloning the upstream response. The response
+ * rewriter feeds `usageTap` with each upstream body value it decoded and parsed for the client.
+ */
+export function accountForChatCompletionsMicrodollarUsage(
+  response: Response,
+  usageContext: MicrodollarUsageContext,
+  openrouterRequestSpan: Span | undefined,
+  servingProvider: Provider
+) {
+  const logFileExtension = usageContext.isStreaming ? '.log.resp.sse' : '.log.resp.json';
+  debugSaveProxyResponseStream(response, logFileExtension);
+  const accounting = countAndStoreChatCompletionsUsage(
+    response,
     usageContext,
     openrouterRequestSpan,
     servingProvider

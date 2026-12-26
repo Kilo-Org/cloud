@@ -398,8 +398,6 @@ vi.mock('@/components/agents/use-session-config-sync', () => ({
     currentModel: undefined,
     currentVariant: '',
     setCurrentMode: vi.fn(),
-    setCurrentModel: vi.fn(),
-    setCurrentVariant: vi.fn(),
   }),
 }));
 vi.mock('@/components/agents/use-session-detail-rename', () => ({

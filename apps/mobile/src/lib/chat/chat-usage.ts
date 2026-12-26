@@ -1,4 +1,11 @@
-import { type ModelUsage, zeroUsage } from '@kilocode/harness-sdk';
+import {
+  addUsage,
+  isZeroUsage,
+  type ModelUsage,
+  parseUsage,
+  subtractUsage,
+  zeroUsage,
+} from '@kilocode/harness-sdk';
 import { z } from 'zod';
 
 import { chatTargetKind } from './backend-target';
@@ -13,39 +20,23 @@ import { chatTargetKind } from './backend-target';
  */
 export type ChatUsage = Readonly<Record<string, ModelUsage>>;
 
-const count = z.number().nonnegative();
-
 /** The column holds one entry per model, and nothing else is a column this reader knows. */
-const storedSchema = z.record(z.string(), z.unknown());
-
-/**
- * One model's stored count. The column is this app's own, but an older build or
- * a crash can leave it holding anything, so each entry is parsed on its own: one
- * unreadable entry drops that model and leaves the chat's other models intact.
- */
-const storedEntrySchema = z.object({
-  inputTokens: count,
-  outputTokens: count,
-  cacheReadTokens: count,
-  cacheWriteTokens: count,
-  cost: count.optional(),
-});
+const storedColumnSchema = z.record(z.string(), z.unknown());
 
 export function parseChatUsage(stored: string | null): ChatUsage {
   if (stored === null) {
     return {};
   }
   try {
-    const column = storedSchema.safeParse(JSON.parse(stored));
+    const column = storedColumnSchema.safeParse(JSON.parse(stored));
     if (!column.success) {
       return {};
     }
     const entries: [string, ModelUsage][] = [];
     for (const [model, value] of Object.entries(column.data)) {
-      const entry = storedEntrySchema.safeParse(value);
-      if (entry.success) {
-        const { cost, ...tokens } = entry.data;
-        entries.push([model, cost === undefined ? tokens : { ...tokens, cost }]);
+      const entry = parseUsage(value);
+      if (entry !== undefined) {
+        entries.push([model, entry]);
       }
     }
     return Object.fromEntries(entries);
@@ -54,36 +45,17 @@ export function parseChatUsage(stored: string | null): ChatUsage {
   }
 }
 
-const costOf = (held: number | undefined, part: number | undefined) =>
-  held === undefined && part === undefined ? {} : { cost: (held ?? 0) + (part ?? 0) };
-
-function sumUsage(held: ModelUsage, part: ModelUsage): ModelUsage {
-  return {
-    inputTokens: held.inputTokens + part.inputTokens,
-    outputTokens: held.outputTokens + part.outputTokens,
-    cacheReadTokens: held.cacheReadTokens + part.cacheReadTokens,
-    cacheWriteTokens: held.cacheWriteTokens + part.cacheWriteTokens,
-    ...costOf(held.cost, part.cost),
-  };
-}
-
 /**
  * What a session used since it was last read: its total now, less the total
  * already counted. The SDK's total includes the summary calls a full window
  * makes, which no answer stream reports, so a count read this way misses none.
  */
 export function usageSince(now: ModelUsage, counted: ModelUsage): ModelUsage {
-  return {
-    inputTokens: now.inputTokens - counted.inputTokens,
-    outputTokens: now.outputTokens - counted.outputTokens,
-    cacheReadTokens: now.cacheReadTokens - counted.cacheReadTokens,
-    cacheWriteTokens: now.cacheWriteTokens - counted.cacheWriteTokens,
-    ...(now.cost === undefined ? {} : { cost: now.cost - (counted.cost ?? 0) }),
-  };
+  return subtractUsage(now, counted);
 }
 
 export function countUsage(usage: ChatUsage, model: string, part: ModelUsage) {
-  return { ...usage, [model]: sumUsage(usage[model] ?? zeroUsage, part) } satisfies ChatUsage;
+  return { ...usage, [model]: addUsage(usage[model] ?? zeroUsage, part) } satisfies ChatUsage;
 }
 
 export function countSessionUsage({
@@ -100,14 +72,7 @@ export function countSessionUsage({
   let next = usage;
   for (const [served, total] of totals) {
     const spent = usageSince(total, counted.get(served) ?? zeroUsage);
-    if (
-      !counted.has(served) ||
-      spent.inputTokens !== 0 ||
-      spent.outputTokens !== 0 ||
-      spent.cacheReadTokens !== 0 ||
-      spent.cacheWriteTokens !== 0 ||
-      (spent.cost ?? 0) !== 0
-    ) {
+    if (!counted.has(served) || !isZeroUsage(spent)) {
       const kind = chatTargetKind(requested);
       let model = requested;
       if (kind === 'kilo') {
@@ -124,7 +89,7 @@ export function countSessionUsage({
 export function totalUsage(usage: ChatUsage): ModelUsage {
   let total = zeroUsage;
   for (const used of Object.values(usage)) {
-    total = sumUsage(total, used);
+    total = addUsage(total, used);
   }
   return total;
 }

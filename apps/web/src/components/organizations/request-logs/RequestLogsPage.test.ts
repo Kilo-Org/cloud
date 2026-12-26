@@ -190,10 +190,13 @@ describe('RequestLogsPage filters', () => {
     jest.useFakeTimers();
     try {
       act(() => root.render(page()));
+      expect(mockRequestLogDetailsSheet).toHaveBeenCalledTimes(1);
       editProject('Team/Repo_% ');
+      expect(mockRequestLogDetailsSheet).toHaveBeenCalledTimes(1);
       act(() => {
         jest.advanceTimersByTime(300);
       });
+      expect(mockRequestLogDetailsSheet).toHaveBeenCalledTimes(2);
 
       expect(mockListQueryOptions).toHaveBeenLastCalledWith(
         expect.objectContaining({ projectId: 'Team/Repo_% ', taskType: 'implementation' })
@@ -212,6 +215,66 @@ describe('RequestLogsPage filters', () => {
       );
       expect(container.querySelector<HTMLInputElement>('#request-logs-project')?.value).toBe('');
       expect(mockReplaceState).not.toHaveBeenCalled();
+    } finally {
+      act(() => root.unmount());
+      jest.useRealTimers();
+    }
+  });
+
+  it('resets the project ID input and query when the scope changes', async () => {
+    const container = testDocument.getElementById('root');
+    if (!container) throw new Error('Test root missing');
+    const { createRoot } = await import('react-dom/client');
+    const root = createRoot(container);
+    const page = (organizationId: string) =>
+      createElement(RequestLogsPage, {
+        scope: { kind: 'organization', organizationId, enkryptEnabled: false },
+      });
+    const editProject = (value: string) => {
+      const input = container.querySelector('#request-logs-project');
+      if (!(input instanceof testWindow.HTMLInputElement))
+        throw new Error('Project filter missing');
+      act(() => {
+        input.value = value;
+        input.dispatchEvent(new testWindow.Event('input', { bubbles: true }));
+      });
+    };
+
+    jest.useFakeTimers();
+    try {
+      act(() => root.render(page('org-1')));
+      editProject('Team/PrivateRepo');
+      act(() => {
+        jest.advanceTimersByTime(300);
+      });
+      expect(mockListQueryOptions).toHaveBeenLastCalledWith(
+        expect.objectContaining({ organizationId: 'org-1', projectId: 'Team/PrivateRepo' })
+      );
+
+      mockListQueryOptions.mockClear();
+      act(() => root.render(page('org-2')));
+      act(() => {
+        jest.advanceTimersByTime(300);
+      });
+
+      expect(container.querySelector<HTMLInputElement>('#request-logs-project')?.value).toBe('');
+      expect(mockListQueryOptions).toHaveBeenLastCalledWith(
+        expect.objectContaining({ organizationId: 'org-2', projectId: undefined })
+      );
+      for (const [input] of mockListQueryOptions.mock.calls) {
+        expect(input).not.toHaveProperty('projectId', 'Team/PrivateRepo');
+      }
+
+      mockListQueryOptions.mockClear();
+      act(() => root.render(page('org-1')));
+      act(() => {
+        jest.advanceTimersByTime(300);
+      });
+
+      expect(container.querySelector<HTMLInputElement>('#request-logs-project')?.value).toBe('');
+      expect(mockListQueryOptions).toHaveBeenLastCalledWith(
+        expect.objectContaining({ organizationId: 'org-1', projectId: undefined })
+      );
     } finally {
       act(() => root.unmount());
       jest.useRealTimers();

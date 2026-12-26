@@ -193,12 +193,12 @@ function formatLine(line) {
   return `${line.address}: ${line.actions.join(',')}${attrs}\n`;
 }
 
-function printReport({ root, state, counts, lines, undeclared }) {
+function printReport({ root, state, counts, lines, notInPlan }) {
   const countLine = CATEGORIES.map(category => `${category}=${counts[category] ?? 0}`).join(' ');
   process.stdout.write(`root: ${root}\nstate: ${state}\ncounts: ${countLine}\n`);
   for (const line of lines) process.stdout.write(formatLine(line));
-  process.stdout.write(`undeclared: ${undeclared.length}\n`);
-  for (const line of undeclared) process.stdout.write(formatLine(line));
+  process.stdout.write(`not in plan: ${notInPlan.length}\n`);
+  for (const line of notInPlan) process.stdout.write(formatLine(line));
 }
 
 const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -240,6 +240,8 @@ function changedAttributeNames(change) {
     )
     .sort();
 }
+
+const WHOLE_RESOURCE_ACTIONS = new Set(['create', 'delete', 'replace', 'forget']);
 
 function summarizePlan(plan, keys) {
   if (!isObject(plan) || plan.errored === true) throw new Error('malformed plan');
@@ -289,11 +291,10 @@ function summarizePlan(plan, keys) {
       }
     }
   }
-  const undeclared = [];
+  const notInPlan = [];
   for (const resource of plan.resource_drift ?? []) {
-    // A planned update names only its own attributes; any other planned action covers the resource.
     const plannedChange = planned.get(resource.address);
-    if (plannedChange && !plannedChange.labels.includes('update')) continue;
+    if (plannedChange?.labels.some(label => WHOLE_RESOURCE_ACTIONS.has(label))) continue;
     const { change } = resource;
     const labels =
       change.actions.includes('delete') && change.actions.includes('create')
@@ -305,7 +306,7 @@ function summarizePlan(plan, keys) {
       name => !UNREPORTED_ATTRIBUTES.has(name) && !plannedChange?.attributes.includes(name)
     );
     if (attributes.length === 0) continue;
-    undeclared.push({
+    notInPlan.push({
       address: sanitizeAddress(resource.address, keys),
       actions: labels,
       attributes,
@@ -323,7 +324,7 @@ function summarizePlan(plan, keys) {
     for (const action of labels) if (Object.hasOwn(counts, action)) counts[action] += 1;
     lines.push({ address: `output.${name}`, actions: labels, attributes: [] });
   }
-  return { counts, lines, undeclared };
+  return { counts, lines, notInPlan };
 }
 
 function rejectTfLog(root) {

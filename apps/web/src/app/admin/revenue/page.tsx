@@ -3,14 +3,23 @@
 import { adminFetch } from '@/lib/admin/admin-fetch';
 
 import { useState, useEffect } from 'react';
+import dynamic from 'next/dynamic';
 import { useQuery } from '@tanstack/react-query';
 import { RevenueStats } from '@/app/admin/components/RevenueStats';
-import { RevenueDailyChart } from '@/app/admin/components/RevenueDailyChart';
+import { Skeleton } from '@/components/ui/skeleton';
 import type { RevenueKpiResponse } from '@/lib/revenueKpi';
 import { format, subDays } from 'date-fns';
 import AdminPage from '@/app/admin/components/AdminPage';
 import { BreadcrumbItem, BreadcrumbPage } from '@/components/ui/breadcrumb';
 import { revenueDashboardStatus } from '@/app/admin/revenue/revenue-dashboard-status';
+
+const RevenueDailyChart = dynamic(
+  () =>
+    import('@/app/admin/components/RevenueDailyChart').then(module => ({
+      default: module.RevenueDailyChart,
+    })),
+  { ssr: false, loading: () => <Skeleton className="h-[500px] w-full" /> }
+);
 
 const breadcrumbs = (
   <>

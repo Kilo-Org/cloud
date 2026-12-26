@@ -19,6 +19,11 @@ jest.mock('posthog-js/react', () => ({
   usePostHog: () => mockPosthog,
 }));
 
+jest.mock('posthog-js', () => ({
+  __esModule: true,
+  default: { init: jest.fn(), capture: jest.fn() },
+}));
+
 let VSCodeMarketplaceRedirectPage: typeof VSCodeMarketplaceRedirectPageComponent;
 
 beforeAll(async () => {
@@ -113,6 +118,13 @@ afterEach(() => {
 });
 
 describe('VSCodeMarketplaceRedirectPage', () => {
+  it('eagerly registers the SDK for immediate cold-load redirect capture', () => {
+    expect(
+      (globalThis as typeof globalThis & { __KILO_EAGER_POSTHOG__?: unknown })
+        .__KILO_EAGER_POSTHOG__
+    ).toBeDefined();
+  });
+
   it('captures with sendBeacon and redirects immediately without timers', async () => {
     jest.useFakeTimers({ doNotFake: ['queueMicrotask'] });
     const mounted = mount();

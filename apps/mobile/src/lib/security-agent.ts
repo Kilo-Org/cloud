@@ -66,23 +66,6 @@ export function parseSecurityScope(rawScope: string | string[] | undefined): str
 // on top, so the total can exceed this cap.
 export const BATCH_COMMAND_LIMIT = 100;
 
-// The tRPC procedure-missing signature: a NOT_FOUND whose message matches
-// `No "query"-procedure`. A bare NOT_FOUND is the per-command purge path and
-// must never engage the old-server fallback.
-export function isMissingBatchProcedureError(error: unknown): boolean {
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- the tRPC client error is an untyped boundary value; decode its shape before branching
-  if (typeof error !== 'object' || error === null) {
-    return false;
-  }
-  const err = error as { message?: unknown; data?: { code?: unknown } };
-  return (
-    err.data?.code === 'NOT_FOUND' &&
-    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- decode the message field before matching the signature
-    typeof err.message === 'string' &&
-    err.message.includes('No "query"-procedure')
-  );
-}
-
 export function splitTrackedCommandIds(trackedIds: readonly string[]) {
   return {
     batchIds: trackedIds.slice(0, BATCH_COMMAND_LIMIT),

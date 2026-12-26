@@ -2,9 +2,9 @@
 import { hashKey, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { toast } from 'sonner-native';
 import { type PasskeyManagementOperation } from '@kilocode/app-shared/auth';
 
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { passkeysSupported, registerPasskey } from '@/lib/auth/passkey-client';
 import {
   isLatestMutationGeneration,
@@ -157,7 +157,7 @@ export function usePasskeyManagement(options: {
         // A management refusal is answered by the verification panel, in the
         // app; its server code is not copy the person can act on.
         if (managementRefusal(error) === null) {
-          toast.error(error.message);
+          announcingToast.error(error.message);
         }
       },
       onSuccess: (_result, { id }, context) => {
@@ -167,7 +167,7 @@ export function usePasskeyManagement(options: {
         if (isLatestMutationGeneration(removalKey, context.generation)) {
           setFailedRemoveId(current => (current === id ? null : current));
         }
-        toast.success(t('profile.passkeyRemoved'));
+        announcingToast.success(t('profile.passkeyRemoved'));
       },
       // Reconcile with the server either way, so a rollback cannot leave a row
       // the server does not have or hide one it does.
@@ -187,7 +187,7 @@ export function usePasskeyManagement(options: {
         if (!guardHolds(context)) {
           return;
         }
-        toast.success(t('profile.passkeyRenamed'));
+        announcingToast.success(t('profile.passkeyRenamed'));
         options.onListChanged();
       },
       // A failed rename must reach the user even if the modal is dismissed,
@@ -198,7 +198,7 @@ export function usePasskeyManagement(options: {
           return;
         }
         if (managementRefusal(error) === null) {
-          toast.error(error.message);
+          announcingToast.error(error.message);
         }
       },
     })
@@ -216,7 +216,7 @@ export function usePasskeyManagement(options: {
   ) => {
     if (refusal === 'device') {
       setAddFailure('device-unsupported');
-      toast.error(t('profile.passkeyManagementUnavailable'));
+      announcingToast.error(t('profile.passkeyManagementUnavailable'));
       return;
     }
     verification.open(
@@ -237,14 +237,14 @@ export function usePasskeyManagement(options: {
         return;
       }
       if (result.status === 'ok') {
-        toast.success(t('profile.passkeyAdded'));
+        announcingToast.success(t('profile.passkeyAdded'));
         options.onListChanged();
         return;
       }
       switch (result.failure) {
         case 'cancelled': {
           // The sheet was dismissed: nothing was written.
-          toast.error(t('profile.passkeyAddCancelled'));
+          announcingToast.error(t('profile.passkeyAddCancelled'));
           return;
         }
         case 'management-required': {
@@ -256,7 +256,7 @@ export function usePasskeyManagement(options: {
           return;
         }
         case 'session-ended': {
-          toast.error(t('login.sessionEnded'));
+          announcingToast.error(t('login.sessionEnded'));
           return;
         }
         // A plain failure keeps the control as the retry; the two device

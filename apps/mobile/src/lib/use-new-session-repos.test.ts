@@ -4,6 +4,7 @@ import * as React from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
 import {
   getSelectedBranchOverride,
   type NewSessionRepository,
@@ -40,6 +41,8 @@ const mocks = vi.hoisted(() => ({
 function emptyQueryResult(): Record<string, unknown> {
   return {};
 }
+
+vi.mock('@kilocode/event-service', () => ({ CONTROL_PLANE_DEADLINE_MS: 12_345 }));
 
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }));
 
@@ -330,6 +333,10 @@ describe('useNewSessionRepos provider staleTime', () => {
 describe('useNewSessionRepos provider settle bound', () => {
   const ALL_PROVIDERS = ['github', 'gitlab', 'bitbucket'];
 
+  it('derives the settle bound from the control-plane deadline', () => {
+    expect(PROVIDER_QUERY_SETTLE_BOUND_MS).toBe(CONTROL_PLANE_DEADLINE_MS);
+  });
+
   it('stops waiting for provider lists that outlive the bound and keeps them settled', () => {
     vi.useFakeTimers();
     try {
@@ -339,14 +346,14 @@ describe('useNewSessionRepos provider settle bound', () => {
       expect(mounted.result().providerQueriesResolved).toBe(false);
 
       act(() => {
-        vi.advanceTimersByTime(PROVIDER_QUERY_SETTLE_BOUND_MS);
+        vi.advanceTimersByTime(CONTROL_PLANE_DEADLINE_MS);
       });
       expect(mounted.result().providerQueriesResolved).toBe(true);
 
       // The lists are still in flight, so the bound — not their answer —
       // released the region, and the same wait stays released.
       act(() => {
-        vi.advanceTimersByTime(PROVIDER_QUERY_SETTLE_BOUND_MS);
+        vi.advanceTimersByTime(CONTROL_PLANE_DEADLINE_MS);
       });
       expect(mounted.result().providerQueriesResolved).toBe(true);
     } finally {
@@ -372,7 +379,7 @@ describe('useNewSessionRepos provider settle bound', () => {
       expect(mounted.result().providerQueriesResolved).toBe(false);
 
       act(() => {
-        vi.advanceTimersByTime(PROVIDER_QUERY_SETTLE_BOUND_MS);
+        vi.advanceTimersByTime(CONTROL_PLANE_DEADLINE_MS);
       });
 
       expect(mounted.result().providerQueriesResolved).toBe(true);
@@ -387,7 +394,7 @@ describe('useNewSessionRepos provider settle bound', () => {
       mocks.pendingProviders = ALL_PROVIDERS;
       const mounted = mountReposScoped('org-1');
       act(() => {
-        vi.advanceTimersByTime(PROVIDER_QUERY_SETTLE_BOUND_MS);
+        vi.advanceTimersByTime(CONTROL_PLANE_DEADLINE_MS);
       });
       expect(mounted.result().providerQueriesResolved).toBe(true);
 
@@ -412,7 +419,7 @@ describe('useNewSessionRepos provider settle bound', () => {
       mocks.pendingProviders = ALL_PROVIDERS;
       const mounted = mountReposScoped('org-1');
       act(() => {
-        vi.advanceTimersByTime(PROVIDER_QUERY_SETTLE_BOUND_MS);
+        vi.advanceTimersByTime(CONTROL_PLANE_DEADLINE_MS);
       });
       expect(mounted.result().providerQueriesResolved).toBe(true);
 
@@ -421,7 +428,7 @@ describe('useNewSessionRepos provider settle bound', () => {
       expect(mounted.changeScope('org-2').providerQueriesResolved).toBe(false);
 
       act(() => {
-        vi.advanceTimersByTime(PROVIDER_QUERY_SETTLE_BOUND_MS - 1);
+        vi.advanceTimersByTime(CONTROL_PLANE_DEADLINE_MS - 1);
       });
       expect(mounted.result().providerQueriesResolved).toBe(false);
 
@@ -442,7 +449,7 @@ describe('useNewSessionRepos provider settle bound', () => {
       expect(mounted.result().reposSettled).toBe(false);
 
       act(() => {
-        vi.advanceTimersByTime(PROVIDER_QUERY_SETTLE_BOUND_MS);
+        vi.advanceTimersByTime(CONTROL_PLANE_DEADLINE_MS);
       });
 
       // The bound releases the form's rows; it never reports that a repository
@@ -767,7 +774,7 @@ describe('useRepositoryBranches', () => {
 // A request that never answers must not present as progress forever: after the
 // settle bound the row offers the retry while the query keeps running.
 describe('useRepositoryBranches settle bound', () => {
-  const SETTLE_BOUND_MS = 15_000;
+  const SETTLE_BOUND_MS = CONTROL_PLANE_DEADLINE_MS;
 
   function mountBound(repository: NewSessionRepository) {
     const resultRef: { current: BranchesResult | null } = { current: null };

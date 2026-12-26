@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "mobile-mutation-network-mode", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "mobile-mutation-network-mode/require-network-mode": "error"
+  }
+}

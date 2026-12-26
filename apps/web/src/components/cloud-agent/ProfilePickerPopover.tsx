@@ -247,6 +247,8 @@ type PickerRowProps = {
 function PickerRow({ label, meta, isSelected, onClick }: PickerRowProps) {
   return (
     <button
+      type="button"
+      aria-pressed={isSelected}
       className={cn(
         'flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors',
         'hover:bg-accent text-left',
@@ -255,7 +257,7 @@ function PickerRow({ label, meta, isSelected, onClick }: PickerRowProps) {
       onClick={onClick}
     >
       <span className="flex h-4 w-4 shrink-0 items-center justify-center">
-        {isSelected && <Check className="text-primary h-3 w-3" />}
+        {isSelected && <Check className="text-primary h-3 w-3" aria-hidden="true" />}
       </span>
       <span className={cn('flex-1', isSelected ? 'font-medium' : 'text-muted-foreground')}>
         {label}

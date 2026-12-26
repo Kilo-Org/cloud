@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Skeleton } from '@/components/ui/skeleton';
 import { convertToCloudMessages } from '@/components/cloud-agent-next/legacy-session-types';
 import {
   formatSessionCost,
@@ -37,7 +38,6 @@ import {
 import type { CloudMessage } from '@/components/cloud-agent/types';
 import type { StoredMessage } from '@/components/cloud-agent-next/types';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
-import { SessionContainerTelemetryContent } from './SessionContainerTelemetry';
 import type { SessionTraceV1Message } from './SessionTraceV1Messages';
 import {
   KILO_SESSION_ID_PREFIX,
@@ -45,6 +45,12 @@ import {
   RETIRED_CLOUD_AGENT_SESSION_PREFIXES,
   WORKSPACE_SESSION_ID_PREFIX,
 } from '@kilocode/session-ingest-contracts';
+
+const SessionContainerTelemetryContent = dynamic(
+  () =>
+    import('./SessionContainerTelemetry').then(module => module.SessionContainerTelemetryContent),
+  { ssr: false, loading: () => <Skeleton className="h-64 w-full" /> }
+);
 
 function TranscriptLoading() {
   return (

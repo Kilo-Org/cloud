@@ -8,7 +8,7 @@ import {
   type SubmittedDraft,
 } from './composer-bridge';
 import type { KeyboardEvent } from 'react';
-import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useCallback, useId } from 'react';
 import { toast } from 'sonner';
 import { Button as UIButton } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverAnchor } from '@/components/ui/popover';
@@ -206,6 +206,7 @@ export function CloudComposer({
   const textareaRef = inputRef ?? internalTextareaRef;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const commandListRef = useRef<HTMLDivElement>(null);
+  const commandListId = useId();
 
   const writeInputValue = useCallback(
     (nextValue: string) => {
@@ -613,6 +614,9 @@ export function CloudComposer({
     listRef: commandListRef,
   });
 
+  const activeCommand = showAutocomplete ? filteredCommands[selectedIndex] : undefined;
+  const activeCommandId = activeCommand ? `${commandListId}-option-${selectedIndex}` : undefined;
+
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
 
@@ -773,7 +777,8 @@ export function CloudComposer({
                 role="combobox"
                 aria-expanded={showAutocomplete}
                 aria-autocomplete="list"
-                aria-controls="slash-command-list"
+                aria-controls={showAutocomplete ? commandListId : undefined}
+                aria-activedescendant={activeCommandId}
               />
             </ComposerPrimitive.Input>
           </PopoverAnchor>
@@ -787,7 +792,7 @@ export function CloudComposer({
             <Command shouldFilter={false} value={filteredCommands[selectedIndex]?.trigger ?? ''}>
               <CommandList
                 ref={commandListRef}
-                id="slash-command-list"
+                id={commandListId}
                 role="listbox"
                 className="max-h-64 overflow-auto"
               >
@@ -795,7 +800,9 @@ export function CloudComposer({
                 {filteredCommands.map((cmd, index) => (
                   <CommandItem
                     key={cmd.trigger}
+                    id={`${commandListId}-option-${index}`}
                     value={cmd.trigger}
+                    aria-selected={index === selectedIndex}
                     onSelect={() => handleSelectCommand(cmd)}
                     className="flex cursor-pointer flex-col items-start gap-1 px-3 py-2"
                     onMouseEnter={() => setSelectedIndex(index)}

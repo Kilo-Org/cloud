@@ -22,7 +22,8 @@ import {
   useKiloPassSubscriptionInfo,
 } from './useKiloPassSubscriptionInfo';
 import { KiloPassCadence } from '@kilocode/web-shared/lib/kilo-pass/enums';
-import { getTierName } from './utils';
+import { getKiloPassTierDisplayName } from '@kilocode/app-shared/commerce';
+import { formatKiloPassCadenceLabel } from '@/components/subscriptions/helpers';
 import {
   computeCurrentPeriodBonusModel,
   computeNextBillingDateRowDateLabel,
@@ -307,11 +308,11 @@ function NextBillingDateRow() {
   if (subscription.cadence !== KiloPassCadence.Yearly || !nextBillingDateLabel) return null;
   if (view.pendingCancellation || subscription.status === 'paused') return null;
 
-  const changeTierLabel = scheduledChange?.toTier ? getTierName(scheduledChange.toTier) : null;
+  const changeTierLabel = scheduledChange?.toTier
+    ? getKiloPassTierDisplayName(scheduledChange.toTier)
+    : null;
   const changeCadenceLabel = scheduledChange?.toCadence
-    ? scheduledChange.toCadence === KiloPassCadence.Monthly
-      ? 'Monthly'
-      : 'Yearly'
+    ? formatKiloPassCadenceLabel(scheduledChange.toCadence)
     : null;
   const changeSuffix =
     scheduledChange && !view.pendingCancellation && changeTierLabel && changeCadenceLabel

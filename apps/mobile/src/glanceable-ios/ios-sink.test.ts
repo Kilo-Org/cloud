@@ -61,7 +61,6 @@ import {
   sweepStrayActivities,
 } from './ios-sink';
 import {
-  buildExpiredWidgetProps,
   buildGlanceableLiveActivityContentState,
   buildGlanceableViewProps,
   type GlanceableViewProps,
@@ -2283,7 +2282,13 @@ describe('buildGlanceableViewProps', () => {
     expect(staleTimelineFrame(happy, translateCopy)[0]?.props.newestTitle).toBe(
       'Newest: Fix the flaky test'
     );
-    expect(buildExpiredWidgetProps(happy, key => key).newestTitle).toBeUndefined();
+    const expired = buildGlanceableViewProps(
+      snapshotFor([{ status: 'busy' }], 0, 'expired'),
+      {},
+      translateCopy
+    );
+    expect(expired.newestTitle).toBeNull();
+    expect('newestTitle' in toWidgetProps(expired)).toBe(false);
   });
 
   it('carries the newest-result fact and the label of its count row', () => {

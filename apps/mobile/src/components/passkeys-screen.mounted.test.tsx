@@ -1,4 +1,5 @@
 import {
+  announceForAccessibility,
   buttonByLabel,
   type CapturedConfirm,
   confirmRemoval,
@@ -169,7 +170,8 @@ describe('PasskeysScreen', () => {
       releaseDelete();
     });
     await waitFor(() => toastSuccess.mock.calls.length > 0);
-    expect(toastSuccess).toHaveBeenCalledWith('Passkey removed.');
+    expect(toastSuccess).toHaveBeenCalledWith('Passkey removed.', undefined);
+    expect(announceForAccessibility).toHaveBeenCalledWith('Passkey removed.');
     expect(nodes(view, 'EmptyState')).toHaveLength(1);
     view.unmount();
   });
@@ -187,7 +189,8 @@ describe('PasskeysScreen', () => {
     // the server's own message.
     await waitFor(() => texts(view).includes('Could not remove that passkey. Try again.'));
     expect(texts(view)).toContain('MacBook');
-    expect(toastError).toHaveBeenCalledWith('nope');
+    expect(toastError).toHaveBeenCalledWith('nope', undefined);
+    expect(announceForAccessibility).toHaveBeenCalledWith('nope');
 
     // The retry asks for proof again before it re-sends the delete.
     await press(buttonByLabel(view, 'Retry'));
@@ -250,7 +253,8 @@ describe('PasskeysScreen', () => {
       name: 'Work laptop',
       managementAuthorization: 'auth-1',
     });
-    expect(toastSuccess).toHaveBeenCalledWith('Passkey renamed.');
+    expect(toastSuccess).toHaveBeenCalledWith('Passkey renamed.', undefined);
+    expect(announceForAccessibility).toHaveBeenCalledWith('Passkey renamed.');
     view.unmount();
   });
 
@@ -267,7 +271,8 @@ describe('PasskeysScreen', () => {
     await verifyWithCode(view);
     await waitFor(() => toastError.mock.calls.length > 0);
 
-    expect(toastError).toHaveBeenCalledWith('nope');
+    expect(toastError).toHaveBeenCalledWith('nope', undefined);
+    expect(announceForAccessibility).toHaveBeenCalledWith('nope');
     view.unmount();
   });
 
@@ -305,7 +310,7 @@ describe('PasskeysScreen', () => {
       releaseRetry();
     });
     await waitFor(() => toastSuccess.mock.calls.length > 0);
-    expect(toastSuccess).toHaveBeenCalledWith('Passkey removed.');
+    expect(toastSuccess).toHaveBeenCalledWith('Passkey removed.', undefined);
     view.unmount();
   });
 

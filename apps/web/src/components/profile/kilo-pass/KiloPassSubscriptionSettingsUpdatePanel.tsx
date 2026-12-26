@@ -7,10 +7,11 @@ import {
   KILO_PASS_ORDERED_CADENCES,
   KILO_PASS_ORDERED_TIERS,
 } from '@kilocode/web-shared/lib/kilo-pass/constants';
-import { KiloPassCadence, type KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import type { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { cn } from '@/lib/utils';
 
-import { getTierName } from './utils';
+import { getKiloPassTierDisplayName } from '@kilocode/app-shared/commerce';
+import { formatKiloPassCadenceLabel } from '@/components/subscriptions/helpers';
 import {
   CreditExpiryNotice,
   usePaidCreditPolicyReady,
@@ -68,7 +69,7 @@ export function UpdatePanel(props: UpdatePanelProps) {
         <div className="bg-muted/20 border-border/60 flex-1 rounded-lg border px-3 py-2 text-center">
           <div className="text-muted-foreground text-xs">New plan</div>
           <div className="text-sm font-semibold">
-            {getTierName(targetTier)} · {getCadenceLabel(targetCadence)}
+            {getKiloPassTierDisplayName(targetTier)} · {formatKiloPassCadenceLabel(targetCadence)}
           </div>
           <div className="text-xs font-semibold text-white">{newPriceLabel}</div>
         </div>
@@ -194,7 +195,7 @@ function TierOptionButton(props: {
         isDisabled && 'cursor-not-allowed opacity-60'
       )}
     >
-      <div className="font-semibold">{getTierName(tier)}</div>
+      <div className="font-semibold">{getKiloPassTierDisplayName(tier)}</div>
     </button>
   );
 }
@@ -206,7 +207,7 @@ function CadenceOptionButton(props: {
   onSelect: () => void;
 }) {
   const { cadence, isSelected, isDisabled, onSelect } = props;
-  const label = getCadenceLabel(cadence);
+  const label = formatKiloPassCadenceLabel(cadence);
 
   return (
     <button
@@ -223,8 +224,4 @@ function CadenceOptionButton(props: {
       <div className="font-semibold">{label}</div>
     </button>
   );
-}
-
-export function getCadenceLabel(cadence: KiloPassCadence) {
-  return cadence === KiloPassCadence.Monthly ? 'Monthly' : 'Yearly';
 }

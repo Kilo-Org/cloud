@@ -10,7 +10,6 @@ import {
   AGENT_ATTACHMENT_MAX_BYTES,
   AGENT_ATTACHMENT_MAX_FILES,
   AGENT_ATTACHMENT_MIME_BY_EXTENSION,
-  type AgentAttachmentExtension,
 } from './constants';
 import {
   canAddAttachments,
@@ -335,7 +334,7 @@ describe('mimeForExtension (cross-surface parity)', () => {
     // The compose-time `normalizeAttachmentExtension` keeps the original
     // extension so the server can still distinguish `mov` vs `mp4`; the
     // caller's `mimeForExtension` lookup is the safety net.
-    expect(mimeForExtension('mov' as AgentAttachmentExtension)).toBe('application/octet-stream');
+    expect(mimeForExtension('mov')).toBe('application/octet-stream');
   });
 });
 

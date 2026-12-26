@@ -4,7 +4,10 @@
  * hosts), so the profile fixture and the tree readers live here once.
  */
 
+import { findAll, findOne } from '@/test/mounted-tree.test-helpers';
 import { type ReactTestInstance } from '@/test/renderer';
+
+export { findAll, findOne };
 
 /** The catalog title of the repo-defaults entry the list hosts. */
 const REPO_DEFAULTS_TITLE = 'Default profiles';
@@ -38,18 +41,6 @@ export function profile(overrides: Partial<ProfileSummary> & { id: string }): Pr
     agentCount: 0,
     ...overrides,
   };
-}
-
-export function findAll(root: ReactTestInstance, type: string): ReactTestInstance[] {
-  return root.findAll(node => typeof node.type === 'string' && node.type === type);
-}
-
-export function findOne(root: ReactTestInstance, type: string): ReactTestInstance {
-  const node = findAll(root, type)[0];
-  if (!node) {
-    throw new Error(`${type} was not rendered`);
-  }
-  return node;
 }
 
 export function rowTitles(root: ReactTestInstance): string[] {

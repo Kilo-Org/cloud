@@ -581,6 +581,61 @@ describe('Home live section', () => {
       )
     ).not.toHaveLength(0);
   });
+
+  it('shares one retry lock and retrying flag across header and body failures', async () => {
+    let resolveRefetch: ((value: boolean) => void) | null = null;
+    const sessionsRefetch = vi.fn(
+      () =>
+        new Promise<boolean>(resolve => {
+          resolveRefetch = resolve;
+        })
+    );
+    const failedRows = {
+      ...settled,
+      activeSessions: [session('a1', 'running')],
+      terminalError: { kind: 'retryable', error: new Error('temporary') } as const,
+      refetch: sessionsRefetch,
+    };
+    await render(failedRows);
+
+    // The header notice owns the failed load beside readable rows.
+    const headerRetry = nodes('Pressable').find(
+      candidate => candidate.props.accessibilityLabel === i18n.t('common.retry')
+    );
+    if (!headerRetry) {
+      throw new Error('Missing header retry');
+    }
+    expect(nodes('QueryError')).toHaveLength(0);
+
+    await act(async () => {
+      (headerRetry.props.onPress as () => void)();
+      await Promise.resolve();
+    });
+    expect(sessionsRefetch).toHaveBeenCalledTimes(1);
+    const busyHeaderRetry = nodes('Pressable').find(
+      candidate => candidate.props.accessibilityLabel === i18n.t('common.retry')
+    );
+    expect(busyHeaderRetry?.props.accessibilityState).toEqual({ busy: true, disabled: true });
+
+    // The same query transitions from readable rows to a full-surface failure
+    // while the retry is still pending.
+    await render({ ...failedRows, activeSessions: [] });
+    const queryError = node('QueryError');
+    expect(queryError.props.isRetrying).toBe(true);
+    await act(async () => {
+      (queryError.props.onRetry as () => void)();
+      await Promise.resolve();
+    });
+    // The shared lock blocks a second request from the body.
+    expect(sessionsRefetch).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveRefetch?.(true);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(node('QueryError').props.isRetrying).toBe(false);
+  });
 });
 
 describe('Home live section status box', () => {

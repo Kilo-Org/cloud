@@ -20,13 +20,13 @@ import { formatIsoDateString_UsaDateOnlyFormat } from '@/lib/utils';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 
-import { getTierName } from './utils';
+import { getKiloPassTierDisplayName } from '@kilocode/app-shared/commerce';
+import { formatKiloPassCadenceLabel } from '@/components/subscriptions/helpers';
 import { getPlanChangeBlockedReason } from './kiloPassPlanChange.logic';
 import { invalidateKiloPassSubscriptionCache } from './kiloPassSubscriptionCache';
 import { useKiloPassSubscriptionInfo } from './useKiloPassSubscriptionInfo';
 import { useKiloPassChurnkeyCancelFlow } from './useKiloPassChurnkeyCancelFlow';
 import {
-  getCadenceLabel,
   UpdateFooter,
   UpdatePanel,
 } from '@/components/profile/kilo-pass/KiloPassSubscriptionSettingsUpdatePanel';
@@ -120,8 +120,8 @@ export function KiloPassSubscriptionSettingsModal(props: SettingsModalProps) {
     : null;
 
   const updateSummary = useMemo(() => {
-    const toTierLabel = getTierName(targetTier);
-    const toCadenceLabel = getCadenceLabel(targetCadence);
+    const toTierLabel = getKiloPassTierDisplayName(targetTier);
+    const toCadenceLabel = formatKiloPassCadenceLabel(targetCadence);
 
     const isTierChange = targetTier !== subscription.tier;
     const isCadenceChange = targetCadence !== subscription.cadence;

@@ -88,19 +88,26 @@ function isParseCall(node: ESTree.Expression): node is ESTree.CallExpression {
 
 /**
  * Returns the parseInt/parseFloat call that reaches a Math.max/Math.min argument
- * without a NaN guard. Logical OR (`||`) catches NaN and is accepted; nullish
- * coalescing (`??`) does not and is traversed.
+ * without a NaN guard. For logical OR (`||`), NaN is falsy so parse calls on the
+ * left are guarded by the fallback; the right operand is still inspected because
+ * it becomes the result when the left is falsy. Nullish coalescing (`??`) does
+ * not catch NaN, so both operands are traversed.
  */
 function findUnguardedParse(expression: ESTree.Expression): ESTree.CallExpression | null {
   const target = unwrap(expression);
   if (isParseCall(target)) {
     return target;
   }
-  if (target.type === 'LogicalExpression' && target.operator === '??') {
-    return (
-      findUnguardedParse(target.left as ESTree.Expression) ??
-      findUnguardedParse(target.right as ESTree.Expression)
-    );
+  if (target.type === 'LogicalExpression') {
+    if (target.operator === '||') {
+      return findUnguardedParse(target.right as ESTree.Expression);
+    }
+    if (target.operator === '??') {
+      return (
+        findUnguardedParse(target.left as ESTree.Expression) ??
+        findUnguardedParse(target.right as ESTree.Expression)
+      );
+    }
   }
   return null;
 }

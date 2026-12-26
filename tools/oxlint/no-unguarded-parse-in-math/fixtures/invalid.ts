@@ -12,3 +12,5 @@ export const bracketMath = Math['max'](1, parseInt(raw, 10)); // reported
 export const nullishFallback = Math.max(1, parseInt(raw, 10) ?? 1); // reported
 export const asserted = Math.max(1, parseInt(raw, 10) as number); // reported
 export const nestedNullish = Math.min(59, Number(input) ?? parseInt(raw, 10)); // reported
+export const orSecondParse = Math.max(1, parseInt(raw, 10) || parseInt(input, 10)); // reported
+export const orLeftFalsy = Math.max(1, 0 || parseInt(raw, 10)); // reported

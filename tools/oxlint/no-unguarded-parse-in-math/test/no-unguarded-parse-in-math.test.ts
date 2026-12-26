@@ -67,7 +67,7 @@ test('reports every unguarded parseInt/parseFloat argument form in Math.max/Math
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 11);
+  assert.equal(expected.length, 13);
   assert.equal(exitCode, 1);
 });
 

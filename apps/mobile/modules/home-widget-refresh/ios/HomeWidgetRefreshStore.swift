@@ -9,11 +9,12 @@ enum HomeWidgetRefreshStore {
   static let widgetName = "ActiveAgentsWidget"
   static let service = "com.kilocode.home-widget-refresh"
   static let dpopNoncesKey = "homeWidgetUtsDpopNonces"
-  static let group = Bundle.main.object(forInfoDictionaryKey: "ExpoWidgetsAppGroupIdentifier") as? String ?? "group.com.kilocode.kiloapp"
+  static let group = Bundle.main.object(forInfoDictionaryKey: "ExpoWidgetsAppGroupIdentifier") as? String
   /// Nil when the app group is unusable; `locked` then skips the work instead of trapping.
-  static let defaults = UserDefaults(suiteName: group)
-  static let lockURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)?
-    .appendingPathComponent("home-widget-refresh.lock")
+  static let defaults = group.flatMap { UserDefaults(suiteName: $0) }
+  static let lockURL = group.flatMap {
+    FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0)
+  }?.appendingPathComponent("home-widget-refresh.lock")
   static let accessGroup = Bundle.main.object(forInfoDictionaryKey: "HomeWidgetKeychainAccessGroup") as? String
   static let session: URLSession = {
     let config = URLSessionConfiguration.ephemeral

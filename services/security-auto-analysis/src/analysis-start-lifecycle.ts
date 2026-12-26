@@ -13,7 +13,11 @@ import {
   type SecurityFindingAuditWriterDb,
 } from '@kilocode/worker-utils/security-finding-audit';
 import { sql, type SQL } from 'drizzle-orm';
-import type { AutoAnalysisFailureCode, SecurityFindingAnalysis } from './types.js';
+import type {
+  AutoAnalysisFailureCode,
+  SecurityFindingAnalysis,
+  SecurityFindingSandboxAnalysis,
+} from './types.js';
 
 export type AnalysisStartLifecycleClaim =
   | {
@@ -386,6 +390,44 @@ export async function transitionAnalysisCallbackLifecycle(
 
     return { status: outcome.type };
   });
+}
+
+export async function persistSandboxAnalysisForAttempt(
+  db: WorkerDb,
+  params: {
+    findingId: string;
+    attemptToken: string;
+    extractionAttempt: string;
+    sandboxAnalysis: SecurityFindingSandboxAnalysis;
+    rawMarkdown: string;
+  }
+): Promise<{ status: 'persisted' | 'stale' }> {
+  const checkpoint = JSON.stringify({
+    sandboxAnalysis: params.sandboxAnalysis,
+    rawMarkdown: params.rawMarkdown,
+    extractionAttempt: params.extractionAttempt,
+  });
+  const result = await db.execute<{ updated_count: number }>(sql`
+    WITH active_queue AS MATERIALIZED (
+      SELECT id
+      FROM security_analysis_queue
+      WHERE finding_id = ${params.findingId}::uuid
+        AND claim_token = ${params.attemptToken}
+        AND queue_status IN ('pending', 'running')
+      FOR UPDATE
+    ),
+    finding_update AS (
+      UPDATE security_findings
+      SET analysis = coalesce(analysis, '{}'::jsonb) || ${checkpoint}::jsonb,
+          updated_at = now()
+      WHERE id = ${params.findingId}::uuid
+        AND EXISTS (SELECT 1 FROM active_queue)
+        AND ${ignoredReasonGuard}
+      RETURNING id
+    )
+    SELECT (SELECT count(*)::int FROM finding_update) AS updated_count
+  `);
+  return (result.rows[0]?.updated_count ?? 0) > 0 ? { status: 'persisted' } : { status: 'stale' };
 }
 
 export async function transitionAnalysisStartLifecycle(

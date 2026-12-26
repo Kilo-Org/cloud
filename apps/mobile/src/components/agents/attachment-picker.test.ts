@@ -316,7 +316,7 @@ describe('agent attachment picker', () => {
     });
   });
 
-  it('attempts both launch record writes even when the first one rejects', async () => {
+  it('writes only the canonical launch record when the launch write rejects', async () => {
     vi.mocked(SecureStore.setItemAsync).mockClear();
     vi.mocked(SecureStore.setItemAsync).mockRejectedValueOnce(new Error('store write failed'));
     const result: Awaited<ReturnType<typeof ImagePicker.launchImageLibraryAsync>> = {
@@ -329,7 +329,6 @@ describe('agent attachment picker', () => {
 
     expect(vi.mocked(SecureStore.setItemAsync).mock.calls.map(([key]) => key)).toEqual([
       PICKER_LAUNCH_CONTEXT_KEY,
-      PICKER_RESTORE_RECORD_KEY,
     ]);
   });
 });
@@ -565,11 +564,12 @@ describe('agent picture picker', () => {
       userId: 'user-1',
       surface: 'agent-picture',
       sessionId: null,
+      restorePending: true,
     });
-    // The composer record is written beside it and retired when the picker
-    // comes back, so the next app start has nothing to reopen.
-    const recordWrite = writes.findLast(([key]) => key === PICKER_RESTORE_RECORD_KEY);
-    expect(recordWrite?.[1]).toEqual(contextWrite?.[1]);
+    // The launch context is the single record: the legacy restore key is never
+    // written and is cleaned up when the picker comes back, so the next app
+    // start has nothing to reopen.
+    expect(writes.findLast(([key]) => key === PICKER_RESTORE_RECORD_KEY)).toBeUndefined();
     expect(vi.mocked(SecureStore.deleteItemAsync)).toHaveBeenCalledWith(PICKER_RESTORE_RECORD_KEY);
   });
 

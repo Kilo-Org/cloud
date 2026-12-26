@@ -64,12 +64,6 @@ export type SystemSearchDocument = {
 /** The route families an indexed id can name, one per source the app indexes. */
 export type SystemSearchFamily = 'sessions' | 'pullRequests' | 'findings';
 
-/**
- * The three route groups an indexed id is allowed to name. A valid entry is
- * kept even when its source could not be enumerated this run (a cold start
- * hydrates only some queries); {@link planSystemSearchUpdate} decides removal
- * from the source scopes the run did observe.
- */
 // A non-empty segment that is never `.` or `..`, so traversal and extra
 // segments cannot pass the allowlist and reach `router.navigate` verbatim.
 const ID_SEGMENT = String.raw`(?!\.\.?(?:[/?#]|$))[^/?#]+`;
@@ -78,6 +72,12 @@ const escapeRegExp = (value: string) => value.replaceAll(/[.*+?^${}()|[\]\\]/g, 
 
 // The canonical prefix and shape tail of each route group, so the allowlist
 // and every other prefix consumer share one source of truth.
+/**
+ * The three route groups an indexed id is allowed to name. A valid entry is
+ * kept even when its source could not be enumerated this run (a cold start
+ * hydrates only some queries); {@link planSystemSearchUpdate} decides removal
+ * from the source scopes the run did observe.
+ */
 const HREF_FAMILIES: readonly { prefix: string; tail: string }[] = [
   { prefix: SESSION_HREF_PREFIX, tail: '' },
   { prefix: PULL_REQUEST_HREF_PREFIX, tail: `(?:/${ID_SEGMENT})*` },

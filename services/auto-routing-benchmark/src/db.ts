@@ -45,7 +45,7 @@ import * as z from 'zod';
 import { BenchmarkCaseStopSchema, CliRunResultSchema } from './cli-runner';
 import { ToolEvidenceSchema } from './kilo-events';
 import { settledPendingRecoveryCutoffIso } from './settled-pending-recovery';
-import { readyProfileSql } from './profile-readiness';
+import { readyProfileSql, terminalProfileSql } from './profile-readiness';
 import {
   activePlatformRequestedProfileSql,
   benchmarkConfig,
@@ -1834,7 +1834,9 @@ export async function failPaidCasesForUnavailablePair(
  * of a custom-only model needs the row created. It is created `pending` with **both demand
  * flags off**: the platform queue never picks it up, and only the confirmed request's own
  * claim moves it to `running`. An existing row is left exactly as it is
- * (`ON CONFLICT DO NOTHING`), so a ready pair is reused rather than re-queued.
+ * (`ON CONFLICT DO NOTHING`), so a ready pair is reused rather than re-queued. A pair with a
+ * terminal (`unavailable`) verdict at any repetition count is never enrolled: the verdict
+ * covers the whole pair, so a new repetition row would be measured despite it.
  */
 export function enrollPaidPairStatements(
   db: D1Database,
@@ -1852,7 +1854,19 @@ export function enrollPaidPairStatements(
         `INSERT INTO benchmark_profiles (router, model, variant, engine_identity,
           repetitions, status, run_id, failure_reason, requested_at, updated_at,
           completed_at, platform_requested, user_requested)
-        VALUES (?, ?, ?, ?, ?, 'pending', NULL, NULL, ?, ?, NULL, 0, 0)
+        SELECT wanted.router, wanted.model, wanted.variant, wanted.engine_identity,
+          wanted.repetitions, 'pending', NULL, NULL, wanted.requested_at, wanted.requested_at,
+          NULL, 0, 0
+        FROM (SELECT ? AS router, ? AS model, ? AS variant, ? AS engine_identity,
+          ? AS repetitions, ? AS requested_at) AS wanted
+        WHERE NOT EXISTS (
+          SELECT 1 FROM benchmark_profiles AS terminal
+          WHERE terminal.router = wanted.router
+            AND terminal.engine_identity = wanted.engine_identity
+            AND terminal.model = wanted.model
+            AND terminal.variant = wanted.variant
+            AND ${terminalProfileSql('terminal')}
+        )
         ON CONFLICT (router, model, variant, engine_identity, repetitions) DO NOTHING`
       )
       .bind(
@@ -1861,7 +1875,6 @@ export function enrollPaidPairStatements(
         variantToStorage(entry.variant),
         input.engineIdentity,
         input.repetitions,
-        input.requestedAt,
         input.requestedAt
       )
   );
@@ -3273,6 +3286,17 @@ export async function markProfilesRunningForRun(
   const orm = drizzle(db);
   const router = current.router ?? 'efficient';
   const activePlatformRequested = activePlatformRequestedProfileCondition();
+  // A terminal verdict on the pair blocks claiming it at every repetition count: admission
+  // and enrollment already refuse such a pair, and a pending sibling row left from another
+  // repetition count must not start measuring it either.
+  const noTerminalPair = sql`NOT EXISTS (
+    SELECT 1 FROM benchmark_profiles AS terminal
+    WHERE terminal.router = ${benchmarkProfiles.router}
+      AND terminal.engine_identity = ${benchmarkProfiles.engine_identity}
+      AND terminal.model = ${benchmarkProfiles.model}
+      AND terminal.variant = ${benchmarkProfiles.variant}
+      AND ${sql.raw(terminalProfileSql('terminal'))}
+  )`;
   // Returns the entries this run actually claimed, in input order. An entry
   // already claimed by another run updates 0 rows and is dropped, so the pair
   // is measured once instead of being benchmarked (and billed) twice.
@@ -3298,6 +3322,7 @@ export async function markProfilesRunningForRun(
           eq(benchmarkProfiles.router, router),
           eq(benchmarkProfiles.engine_identity, current.engineIdentity),
           eq(benchmarkProfiles.repetitions, current.repetitions),
+          noTerminalPair,
           or(
             eq(benchmarkProfiles.status, 'pending'),
             and(eq(benchmarkProfiles.status, 'running'), eq(benchmarkProfiles.run_id, runId))

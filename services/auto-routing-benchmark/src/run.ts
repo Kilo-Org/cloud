@@ -186,7 +186,12 @@ import {
   warmUpCliContainer,
   type PaidLaunchExecutionKey,
 } from './cli-runner';
-import { hasMeasuringRun, liveBenchmarkRunSql, unrankedReadyProfileSql } from './profile-readiness';
+import {
+  hasMeasuringRun,
+  liveBenchmarkRunSql,
+  terminalProfileSql,
+  unrankedReadyProfileSql,
+} from './profile-readiness';
 import { variantFromStorage, variantToStorage } from './reasoning-effort';
 import {
   benchmarkPairUnavailability,
@@ -6273,14 +6278,14 @@ function reopenRetryableFailedPairStatements(
 }
 
 /**
- * One row when any of these exact pairs is permanently unavailable in the current registry.
- * A paid plan naming one can never be measured to completion, so the launch refuses it instead
- * of leaving the request attached to work nobody will do. Designed to ride in the release batch,
- * so the diagnosis costs no extra round trip.
+ * One row when any of these exact pairs is permanently unavailable in the current registry,
+ * at any repetition count. A paid plan naming one can never be measured to completion, so the
+ * launch refuses it instead of leaving the request attached to work nobody will do. Designed
+ * to ride in the release batch, so the diagnosis costs no extra round trip.
  */
 function unavailablePaidPairStatement(
   db: D1Database,
-  current: { router: string; engineIdentity: string; repetitions: number },
+  current: { router: string; engineIdentity: string },
   entries: readonly { model: string; variant: string | null }[]
 ): D1PreparedStatement {
   const asked = entries.map(entry => ({
@@ -6290,16 +6295,16 @@ function unavailablePaidPairStatement(
   return db
     .prepare(
       `SELECT 1 AS unavailable FROM benchmark_profiles
-      WHERE router = ?1 AND engine_identity = ?2 AND repetitions = ?3
-        AND status = 'unavailable'
+      WHERE router = ?1 AND engine_identity = ?2
+        AND ${terminalProfileSql('benchmark_profiles')}
         AND EXISTS (
-          SELECT 1 FROM json_each(?4) AS wanted
+          SELECT 1 FROM json_each(?3) AS wanted
           WHERE json_extract(wanted.value, '$.model') = benchmark_profiles.model
             AND json_extract(wanted.value, '$.variant') = benchmark_profiles.variant
         )
       LIMIT 1`
     )
-    .bind(current.router, current.engineIdentity, current.repetitions, JSON.stringify(asked));
+    .bind(current.router, current.engineIdentity, JSON.stringify(asked));
 }
 
 /** The request id a paid run id names, or null when the id is not a paid run. */
@@ -6676,7 +6681,6 @@ export async function startPaidRequestRun(
           runId,
           router,
           engineIdentity,
-          repetitions: current.repetitions,
           pairs: unclaimed.map(entry => ({
             model: entry.model,
             variant: variantToStorage(entry.variant),

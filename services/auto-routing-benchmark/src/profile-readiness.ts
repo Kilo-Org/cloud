@@ -12,6 +12,9 @@ export const READY_PROFILE_STATUS = 'ready';
 /** The status of a benchmark run that still owns its profile rows. */
 export const LIVE_BENCHMARK_RUN_STATUS = 'running';
 
+/** The profile status that permanently blocks its benchmark pair. */
+export const UNAVAILABLE_PROFILE_STATUS = 'unavailable';
+
 /** SQL predicate: `alias.run_id` names a measuring run (non-null and non-empty). */
 export function measuringRunSql(alias: string): string {
   return `${alias}.run_id IS NOT NULL AND ${alias}.run_id <> ''`;
@@ -20,6 +23,16 @@ export function measuringRunSql(alias: string): string {
 /** SQL predicate: the profile row is serving evidence (`ready` with a measuring run). */
 export function readyProfileSql(alias: string): string {
   return `${alias}.status = '${READY_PROFILE_STATUS}' AND ${measuringRunSql(alias)}`;
+}
+
+/**
+ * SQL predicate: the profile row is a terminal (`unavailable`) verdict for its
+ * `(router, engine_identity, model, variant)` pair. Repetitions are deliberately not part of
+ * a terminal verdict: one terminal row blocks the pair at every repetition count, so callers
+ * must never add a `repetitions` constraint to this predicate.
+ */
+export function terminalProfileSql(alias: string): string {
+  return `${alias}.status = '${UNAVAILABLE_PROFILE_STATUS}'`;
 }
 
 /**

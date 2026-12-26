@@ -888,7 +888,6 @@ describe('new indexes serve their production queries', () => {
       runId: 'run-1',
       router: 'efficient',
       engineIdentity: ENGINE,
-      repetitions: 1,
       pairs: [{ model: 'vendor/alpha', variant: '' }],
       reason: 'unavailable',
     });

@@ -45,7 +45,7 @@ import {
 } from './db-schema';
 import { STAGE_SLICE_MAX_SLOTS } from './d1-limits';
 import { formatError } from './error-log';
-import { liveBenchmarkRunSql, readyProfileSql } from './profile-readiness';
+import { liveBenchmarkRunSql, readyProfileSql, terminalProfileSql } from './profile-readiness';
 import {
   SCHEDULER_SETTLED_RUN_PREDICATE,
   SCHEDULER_UNRECORDED_FAILED_CHUNK_PREDICATE,
@@ -2007,7 +2007,7 @@ export function admitPaidModelRequestStatements(
       AND run.rep = paid_model_requests.rep
       AND run.case_id = paid_model_requests.case_id
       AND run.generation = paid_model_requests.generation
-      AND profile.status = 'unavailable'
+      AND ${terminalProfileSql('profile')}
   )`;
   const notDetached = `NOT EXISTS (
     SELECT 1 FROM benchmark_case_payers AS detached
@@ -4307,7 +4307,6 @@ export function failUnavailablePaidRequestStatements(
     runId: string;
     router: string;
     engineIdentity: string;
-    repetitions: number;
     /** Refused pairs, storage variant keys ('' = default). */
     pairs: readonly { model: string; variant: string }[];
     reason: string;
@@ -4326,8 +4325,7 @@ export function failUnavailablePaidRequestStatements(
       AND EXISTS (
         SELECT 1 FROM benchmark_profiles AS unavailable_pair
         WHERE unavailable_pair.router = ? AND unavailable_pair.engine_identity = ?
-          AND unavailable_pair.repetitions = ?
-          AND unavailable_pair.status = 'unavailable'
+          AND ${terminalProfileSql('unavailable_pair')}
           AND (unavailable_pair.model || char(31) || unavailable_pair.variant)
             IN (SELECT value FROM json_each(?))
       )`,
@@ -4335,7 +4333,6 @@ export function failUnavailablePaidRequestStatements(
       input.runId,
       input.router,
       input.engineIdentity,
-      input.repetitions,
       JSON.stringify(input.pairs.map(pair => `${pair.model}\u001f${pair.variant}`)),
     ],
     now: input.now,

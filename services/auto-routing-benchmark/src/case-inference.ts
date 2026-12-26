@@ -84,6 +84,7 @@ import {
 } from './paid-case-store';
 import { PaidBenchmarkPlanSchema } from './paid-benchmark-plan';
 import { reconcilePaidPayerReceipts, reconcilePaidUsageReceipts } from './paid-benchmark';
+import { terminalProfileSql } from './profile-readiness';
 
 export { BENCHMARK_CASE_STOP_HEADER, BENCHMARK_CASE_STOP_REASONS, type BenchmarkCaseStopReason };
 
@@ -190,18 +191,19 @@ async function permanentFailureReason(
   key: PaidCaseKey,
   scope: { router: string; repetitions: number }
 ): Promise<string | null> {
-  // The veto is scoped to the exact authoritative row for this measurement: another router's
-  // or another engine's verdict says nothing about this one, and a matching row at a
-  // different repetition count is a different measurement. A neighbouring engine's failure
-  // must never block a pair that is still permitted here.
+  // The veto is scoped to the exact (router, engine identity, model, variant) pair: another
+  // router's or another engine's verdict says nothing about this one. Repetitions are not
+  // part of a terminal verdict: a permanently failed pair is failed for every repetition
+  // count, matching admission, quote planning and permit selection. A neighbouring engine's
+  // failure must never block a pair that is still permitted here.
   const row = await db
     .prepare(
       `SELECT status, failure_class, failure_reason FROM benchmark_profiles
       WHERE router = ? AND engine_identity = ? AND model = ? AND variant = ?
-        AND repetitions = ? AND status = 'unavailable'
+        AND ${terminalProfileSql('benchmark_profiles')}
       LIMIT 1`
     )
-    .bind(scope.router, key.engineIdentity, key.model, key.variant, scope.repetitions)
+    .bind(scope.router, key.engineIdentity, key.model, key.variant)
     .first<{ status: string; failure_class: string | null; failure_reason: string | null }>();
   return row ? (row.failure_reason ?? 'permanently_failed') : null;
 }
@@ -1151,7 +1153,7 @@ export async function createCaseInferenceDeps(
            LEFT JOIN benchmark_profiles AS profile
              ON profile.router = run.router
             AND profile.engine_identity = ? AND profile.model = ? AND profile.variant = ?
-            AND profile.repetitions = run.repetitions AND profile.status = 'unavailable'
+            AND ${terminalProfileSql('profile')}
            WHERE run.id = ?
            LIMIT 1`
         )
@@ -1165,7 +1167,7 @@ export async function createCaseInferenceDeps(
            LEFT JOIN benchmark_profiles AS profile
              ON profile.router = run.router
             AND profile.engine_identity = ? AND profile.model = ? AND profile.variant = ?
-            AND profile.repetitions = run.repetitions AND profile.status = 'unavailable'
+            AND ${terminalProfileSql('profile')}
            WHERE case_run.engine_identity = ? AND case_run.model = ? AND case_run.variant = ?
              AND case_run.rep = ? AND case_run.case_id = ?
              AND case_run.status = 'running' AND case_run.generation = ?

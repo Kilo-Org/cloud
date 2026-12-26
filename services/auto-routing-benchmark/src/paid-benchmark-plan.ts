@@ -36,7 +36,7 @@ import * as z from 'zod';
 import { getBenchmarkConfig } from './config';
 import caseComplexity from './datasets/case-complexity.json';
 import { exactPairKey, listReadyCurrentProfilesForEntries } from './db';
-import { hasMeasuringRun } from './profile-readiness';
+import { hasMeasuringRun, terminalProfileSql } from './profile-readiness';
 import { activePlatformRequestedProfileSql } from './db-schema';
 import {
   deciderRunScopeSql,
@@ -871,7 +871,7 @@ export async function readTerminalPairReasons(
         AND profile.model = wanted.value ->> 0
         AND profile.variant = wanted.value ->> 1
         AND profile.engine_identity = ?
-      WHERE profile.status = 'unavailable'`
+      WHERE ${terminalProfileSql('profile')}`
     )
     .bind(JSON.stringify(pairs), input.router, input.engineIdentity)
     .all<{ model: string; variant: string; failure_reason: string | null }>();

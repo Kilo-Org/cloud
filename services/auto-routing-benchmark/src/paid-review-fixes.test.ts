@@ -538,16 +538,25 @@ describe('paid-benchmark review fixes (production migrations and real SQLite)', 
     expect(scoped.map(intent => intent.case_id)).toEqual(['new-case']);
   });
 
-  it('scopes the permanent veto to the exact router, engine and repetition count', async () => {
-    const profile = (engine: string, router: string, repetitions: number, status: string) =>
+  it('scopes the permanent veto to the exact router, engine, model and variant pair', async () => {
+    const profile = (
+      engine: string,
+      router: string,
+      repetitions: number,
+      status: string,
+      model = 'vendor/m',
+      variant = ''
+    ) =>
       sqlite
         .prepare(
           `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions,
             status, run_id, requested_at, updated_at, platform_requested, user_requested)
-          VALUES (?, 'vendor/m', '', ?, ?, ?, NULL, ?, ?, 1, 0)`
+          VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, 1, 0)`
         )
         .run(
           router,
+          model,
+          variant,
           engine,
           repetitions,
           status,
@@ -563,7 +572,12 @@ describe('paid-benchmark review fixes (production migrations and real SQLite)', 
     expect(await permanentFailureVetoes(db, key, { router: 'efficient', repetitions: 3 })).toBe(
       true
     );
-    // A different router, engine or repetition count is a different measurement: permitted.
+    // A terminal verdict covers the pair at every repetition count, even when the queried
+    // count has its own non-terminal row.
+    expect(await permanentFailureVetoes(db, key, { router: 'efficient', repetitions: 1 })).toBe(
+      true
+    );
+    // A different router, engine, model or variant is a different pair: permitted.
     expect(await permanentFailureVetoes(db, key, { router: 'frontier', repetitions: 3 })).toBe(
       false
     );
@@ -574,8 +588,19 @@ describe('paid-benchmark review fixes (production migrations and real SQLite)', 
         { router: 'efficient', repetitions: 3 }
       )
     ).toBe(false);
-    expect(await permanentFailureVetoes(db, key, { router: 'efficient', repetitions: 1 })).toBe(
-      false
-    );
+    expect(
+      await permanentFailureVetoes(
+        db,
+        { ...key, model: 'vendor/other' },
+        { router: 'efficient', repetitions: 3 }
+      )
+    ).toBe(false);
+    expect(
+      await permanentFailureVetoes(
+        db,
+        { ...key, variant: 'high' },
+        { router: 'efficient', repetitions: 3 }
+      )
+    ).toBe(false);
   });
 });

@@ -797,14 +797,14 @@ describe('case inference end to end through the store (A/B, refusal rotation)', 
     ).toEqual({ state: 'accepted', usage_id: '33333333-3333-4333-8333-cccccccccccc' });
   });
 
-  it('stops a permanently failed pair without selecting or detaching a payer', async () => {
+  it('stops a permanently failed pair at another repetition count without selecting or detaching a payer', async () => {
     seedPool();
     sqlite
       .prepare(
         `INSERT INTO benchmark_profiles
           (model, variant, engine_identity, repetitions, status, failure_reason, requested_at,
             updated_at)
-        VALUES ('vendor/alpha', 'high', 'engine-test', 3, 'unavailable',
+        VALUES ('vendor/alpha', 'high', 'engine-test', 1, 'unavailable',
           'Model or variant is unavailable in the executable benchmark catalog.', ?, ?)`
       )
       .run(AT, AT);

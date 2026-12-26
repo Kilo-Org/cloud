@@ -83,6 +83,9 @@ function createQueueClone(t, build) {
   for (const [branch, sha] of Object.entries(fixture.branches)) {
     gitRaw(work, ['push', '--quiet', origin, `${sha}:refs/heads/${branch}`]);
   }
+  for (const [tag, sha] of Object.entries(fixture.tags ?? {})) {
+    gitRaw(work, ['push', '--quiet', origin, `${sha}:refs/tags/${tag}`]);
+  }
   const clone = join(dir, 'clone');
   gitRaw(dir, [
     'clone',
@@ -108,7 +111,7 @@ function createQueueClone(t, build) {
   return { ...fixture, git };
 }
 
-function resolveMergeGroup(fixture) {
+function resolveMergeGroup(fixture, git = fixture.git) {
   const original = console.error;
   console.error = () => {};
   try {
@@ -118,7 +121,7 @@ function resolveMergeGroup(fixture) {
         mergeGroupBaseSha: fixture.eventBase,
         mergeGroupBaseRef: fixture.baseRef,
       },
-      fixture.git
+      git
     );
   } finally {
     console.error = original;
@@ -278,6 +281,63 @@ test('merge_group resolves against a non-main target branch', t => {
   assert.equal(resolveMergeGroup(fixture), fixture.expected);
 });
 
+test('merge_group retries a failed fetch once', t => {
+  const fixture = createQueueClone(t, ({ commit }) => {
+    const main = commit('main tip');
+    const pr1 = commit('pr 1', main);
+    const entry1 = commit('entry 1', main, pr1);
+    const pr2 = commit('pr 2', main);
+    const entry2 = commit('entry 2', entry1, pr2);
+    return {
+      branches: {
+        main,
+        'gh-readonly-queue/main/pr-2': entry2,
+      },
+      headBranch: 'gh-readonly-queue/main/pr-2',
+      eventBase: entry1,
+      baseRef: 'refs/heads/main',
+      expected: main,
+    };
+  });
+  let fetches = 0;
+  const git = args => {
+    if (args[0] === 'fetch') {
+      fetches++;
+      if (fetches === 1) return '';
+    }
+    return fixture.git(args);
+  };
+  assert.equal(resolveMergeGroup(fixture, git), fixture.expected);
+  assert.equal(fetches, 2);
+});
+
+test('merge_group stops after two failed fetches', t => {
+  const fixture = createQueueClone(t, ({ commit }) => {
+    const main = commit('main tip');
+    const entry = commit('entry', main);
+    return {
+      branches: {
+        main,
+        'gh-readonly-queue/main/pr-1': entry,
+      },
+      headBranch: 'gh-readonly-queue/main/pr-1',
+      eventBase: main,
+      baseRef: 'refs/heads/main',
+      expected: '',
+    };
+  });
+  let fetches = 0;
+  const git = args => {
+    if (args[0] === 'fetch') {
+      fetches++;
+      return '';
+    }
+    return fixture.git(args);
+  };
+  assert.equal(resolveMergeGroup(fixture, git), '');
+  assert.equal(fetches, 2);
+});
+
 test('merge_group rejects a target ref that is not a branch', t => {
   const fixture = createQueueClone(t, ({ commit }) => {
     const main = commit('main tip');
@@ -288,6 +348,7 @@ test('merge_group rejects a target ref that is not a branch', t => {
         main,
         'gh-readonly-queue/main/pr-1': entry1,
       },
+      tags: { v1: main },
       headBranch: 'gh-readonly-queue/main/pr-1',
       eventBase: entry1,
       baseRef: 'refs/tags/v1',

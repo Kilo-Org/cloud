@@ -36,6 +36,13 @@ const FLAG_CACHE_TTL_MS = 30_000;
 const FLAG_READ_TIMEOUT_MS = 1_000;
 
 /**
+ * Upper bound on one shared Redis L2 read, including credential acquisition, so
+ * a stalled Redis or STS read leaves most of `FLAG_READ_TIMEOUT_MS` for the
+ * PostHog fallback.
+ */
+const FLAG_L2_READ_TIMEOUT_MS = 200;
+
+/**
  * Window a second consecutive miss of the same key opens. Reads of that key
  * answer with their caller's default for this window, so an unreachable PostHog
  * costs one deadline per key per window instead of one per request, and reports
@@ -159,19 +166,20 @@ function cacheKey({ flagName, distinctId, personProperties, read }: FlagRead): s
 }
 
 /**
- * Shared L2 answer stored as JSON. JSON omits keys with undefined values, which
- * is how `value: undefined` and `payload: undefined` (an unavailable payload)
- * round-trip; `null` remains an evaluated payload. The version and shape reject
- * any entry this deployment did not write.
+ * Shared L2 answer stored as JSON. `posthog-node` resolves `undefined` for both
+ * a flag with no value and a swallowed transport or HTTP 5xx error, so an
+ * undefined answer (`value: undefined` or `payload: undefined`, an unavailable
+ * payload) is never stored in L2; an evaluated `false` and `payload: null` are.
+ * The version and shape reject any entry this deployment did not write.
  */
 const StoredFlagAnswerSchema = z.discriminatedUnion('read', [
   z.object({
     read: z.literal('value'),
-    value: z.union([z.string(), z.boolean()]).optional(),
+    value: z.union([z.string(), z.boolean()]),
   }),
   z.object({
     read: z.literal('payload'),
-    payload: z.json().optional(),
+    payload: z.json(),
   }),
 ]);
 
@@ -201,7 +209,8 @@ async function readCachedFlag(
   if (!getEnvVariable('UPSTASH_REDIS_REST_URL') && !getEnvVariable('KV_REST_API_URL')) {
     return undefined;
   }
-  try {
+
+  const lookup = (async (): Promise<{ answer: FlagAnswer; readAt: number } | undefined> => {
     const redis = await getReplicaReadRedisClient();
     const raw = await redis.get<string>(flagRedisKey(key));
     if (typeof raw !== 'string') return undefined;
@@ -225,9 +234,26 @@ async function readCachedFlag(
           ? { read: 'value', value: answer.value }
           : { read: 'payload', payload: answer.payload },
     };
+  })().catch(() => undefined);
+
+  const deadline = Promise.withResolvers<undefined>();
+  const timer = setTimeout(() => deadline.resolve(undefined), FLAG_L2_READ_TIMEOUT_MS);
+  try {
+    return await Promise.race([lookup, deadline.promise]);
   } catch {
     return undefined;
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+/**
+ * Whether one PostHog answer may enter the shared L2 cache. `undefined` is what
+ * `posthog-node` returns when a read fails inside the SDK, so caching it would
+ * broadcast one instance's transient failure to the fleet.
+ */
+function isCacheableInL2(answer: FlagAnswer): boolean {
+  return answer.read === 'value' ? answer.value !== undefined : answer.payload !== undefined;
 }
 
 /**
@@ -264,16 +290,20 @@ function writeCachedFlag(key: string, answer: FlagAnswer, readAt: number): void 
  * L2; a failure is never cached there.
  */
 async function resolveFlagRead(meta: FlagRead, key: string): Promise<FlagReadSettled> {
+  const startedAt = Date.now();
   const cached = await readCachedFlag(key);
   if (cached) {
     return { ok: true, answer: cached.answer, readAt: cached.readAt };
   }
 
-  const settled = await readFromPostHog(meta);
+  const remainingBudgetMs = Math.max(1, FLAG_READ_TIMEOUT_MS - (Date.now() - startedAt));
+  const settled = await readFromPostHog(meta, remainingBudgetMs);
   if (!settled.ok) return settled;
 
   const readAt = Date.now();
-  writeCachedFlag(key, settled.answer, readAt);
+  if (isCacheableInL2(settled.answer)) {
+    writeCachedFlag(key, settled.answer, readAt);
+  }
   return { ok: true, answer: settled.answer, readAt };
 }
 
@@ -306,15 +336,12 @@ function storeEntry(key: string, entry: FlagCacheEntry): void {
  * the shared client's `featureFlagsRequestTimeoutMs` releases its request one
  * second later, and its answer is dropped here.
  */
-async function readFromPostHog({
-  flagName,
-  distinctId,
-  personProperties,
-  read,
-  op,
-}: FlagRead): Promise<FlagReadResult> {
+async function readFromPostHog(
+  { flagName, distinctId, personProperties, read, op }: FlagRead,
+  timeoutMs: number
+): Promise<FlagReadResult> {
   const deadline = Promise.withResolvers<typeof READ_TIMED_OUT>();
-  const timer = setTimeout(deadline.resolve, FLAG_READ_TIMEOUT_MS, READ_TIMED_OUT);
+  const timer = setTimeout(deadline.resolve, timeoutMs, READ_TIMED_OUT);
 
   try {
     const answer = await Promise.race([

@@ -556,7 +556,7 @@ describe('shared Redis L2 flag cache', () => {
     await drainWaitUntil();
   });
 
-  test('round-trips every answer shape without losing undefined or null', async () => {
+  test('round-trips every cacheable answer shape without losing null', async () => {
     const cases: Array<{
       name: string;
       payload: boolean;
@@ -586,13 +586,6 @@ describe('shared Redis L2 flag cache', () => {
         expected: 'variant',
       },
       {
-        name: 'undefined value',
-        payload: false,
-        mockValue: undefined,
-        read: () => readFeatureFlagValue('rt-undef-value', 'user-rt'),
-        expected: undefined,
-      },
-      {
         name: 'null payload',
         payload: true,
         mockValue: null,
@@ -605,13 +598,6 @@ describe('shared Redis L2 flag cache', () => {
         mockValue: { a: 1 },
         read: () => readFeatureFlagPayload('rt-object'),
         expected: { status: 'ok', payload: { a: 1 } },
-      },
-      {
-        name: 'undefined payload',
-        payload: true,
-        mockValue: undefined,
-        read: () => readFeatureFlagPayload('rt-undef-payload'),
-        expected: { status: 'unavailable' },
       },
     ];
 
@@ -632,6 +618,42 @@ describe('shared Redis L2 flag cache', () => {
       expect(mockGetFeatureFlag).not.toHaveBeenCalled();
       expect(mockGetFeatureFlagPayload).not.toHaveBeenCalled();
     }
+  });
+
+  test('does not cache an undefined flag value in Redis', async () => {
+    mockGetFeatureFlag.mockResolvedValue(undefined);
+
+    await expect(readFeatureFlagValue('l2-undef-value', 'user-undef')).resolves.toBeUndefined();
+    await drainWaitUntil();
+    expect(mockRedis.set).not.toHaveBeenCalled();
+    expect(mockRedis.store.size).toBe(0);
+
+    resetFeatureFlagCache();
+    mockGetFeatureFlag.mockClear();
+    await expect(readFeatureFlagValue('l2-undef-value', 'user-undef')).resolves.toBeUndefined();
+    expect(mockGetFeatureFlag).toHaveBeenCalledTimes(1);
+    expect(mockRedis.get).toHaveBeenCalledTimes(2);
+    await drainWaitUntil();
+  });
+
+  test('does not cache an undefined payload in Redis', async () => {
+    mockGetFeatureFlagPayload.mockResolvedValue(undefined);
+
+    await expect(readFeatureFlagPayload('l2-undef-payload')).resolves.toEqual({
+      status: 'unavailable',
+    });
+    await drainWaitUntil();
+    expect(mockRedis.set).not.toHaveBeenCalled();
+    expect(mockRedis.store.size).toBe(0);
+
+    resetFeatureFlagCache();
+    mockGetFeatureFlagPayload.mockClear();
+    await expect(readFeatureFlagPayload('l2-undef-payload')).resolves.toEqual({
+      status: 'unavailable',
+    });
+    expect(mockGetFeatureFlagPayload).toHaveBeenCalledTimes(1);
+    expect(mockRedis.get).toHaveBeenCalledTimes(2);
+    await drainWaitUntil();
   });
 
   test('never writes a failed PostHog read to Redis', async () => {
@@ -697,16 +719,24 @@ describe('shared Redis L2 flag cache', () => {
   });
 
   test.each([
-    'not-json',
-    '{"v":2,"readAt":1,"answer":{"read":"value","value":true}}',
-    '{"v":1,"readAt":1,"answer":{"read":"value","value":null}}',
-  ])('ignores a malformed Redis entry: %s', async corrupted => {
+    { name: 'not JSON', corrupt: () => 'not-json' },
+    {
+      name: 'wrong version',
+      corrupt: () =>
+        JSON.stringify({ v: 2, readAt: Date.now(), answer: { read: 'value', value: true } }),
+    },
+    {
+      name: 'null value',
+      corrupt: () =>
+        JSON.stringify({ v: 1, readAt: Date.now(), answer: { read: 'value', value: null } }),
+    },
+  ])('ignores a malformed Redis entry: $name', async ({ corrupt }) => {
     mockGetFeatureFlag.mockResolvedValueOnce(true);
     await isFeatureFlagEnabled('l2-malformed', 'user-malformed');
     await drainWaitUntil();
     const key = [...mockRedis.store.keys()][0];
     if (key === undefined) throw new Error('expected a stored Redis entry');
-    mockRedis.store.set(key, corrupted);
+    mockRedis.store.set(key, corrupt());
 
     resetFeatureFlagCache();
     mockGetFeatureFlag.mockClear();
@@ -714,6 +744,67 @@ describe('shared Redis L2 flag cache', () => {
     await expect(isFeatureFlagEnabled('l2-malformed', 'user-malformed')).resolves.toBe(false);
     expect(mockGetFeatureFlag).toHaveBeenCalledTimes(1);
     await drainWaitUntil();
+  });
+
+  test.each(['value', 'payload'] as const)(
+    'rejects a fresh Redis entry missing its %s',
+    async read => {
+      if (read === 'value') {
+        mockGetFeatureFlag.mockResolvedValueOnce(true);
+        await isFeatureFlagEnabled('l2-missing-value', 'user-missing');
+      } else {
+        mockGetFeatureFlagPayload.mockResolvedValueOnce({ a: 1 });
+        await readFeatureFlagPayload('l2-missing-payload');
+      }
+      await drainWaitUntil();
+      const key = [...mockRedis.store.keys()][0];
+      if (key === undefined) throw new Error('expected a stored Redis entry');
+      mockRedis.store.set(key, JSON.stringify({ v: 1, readAt: Date.now(), answer: { read } }));
+      resetFeatureFlagCache();
+      mockGetFeatureFlag.mockClear();
+      mockGetFeatureFlagPayload.mockClear();
+
+      if (read === 'value') {
+        mockGetFeatureFlag.mockResolvedValueOnce(false);
+        await expect(isFeatureFlagEnabled('l2-missing-value', 'user-missing')).resolves.toBe(false);
+        expect(mockGetFeatureFlag).toHaveBeenCalledTimes(1);
+      } else {
+        mockGetFeatureFlagPayload.mockResolvedValueOnce(null);
+        await expect(readFeatureFlagPayload('l2-missing-payload')).resolves.toEqual({
+          status: 'ok',
+          payload: null,
+        });
+        expect(mockGetFeatureFlagPayload).toHaveBeenCalledTimes(1);
+      }
+      await drainWaitUntil();
+    }
+  );
+
+  test('bounds a stalled Redis lookup and keeps the PostHog fallback within the 1s deadline', async () => {
+    jest.useFakeTimers();
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      mockGetReplicaReadRedisClient.mockReturnValueOnce(new Promise(() => {}));
+      mockGetFeatureFlag.mockReturnValue(new Promise(() => {}));
+      const read = isReleaseToggleEnabled('l2-stalled', 'user-stalled');
+
+      await jest.advanceTimersByTimeAsync(199);
+      expect(mockGetFeatureFlag).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(1);
+      expect(mockGetFeatureFlag).toHaveBeenCalledTimes(1);
+
+      const settled = jest.fn();
+      void read.then(settled);
+      await jest.advanceTimersByTimeAsync(799);
+      expect(settled).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(1);
+      await expect(read).resolves.toBe(false);
+      expect(settled).toHaveBeenCalledWith(false);
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 
   test('ignores a Redis entry older than the flag TTL', async () => {

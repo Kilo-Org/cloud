@@ -139,4 +139,76 @@ describe('TerminalConnection reconnect bounds', () => {
     expect(harness.operations.close).toHaveBeenCalledWith({ ptyId: 'pty_1' });
     expect(harness.states.at(-1)).toEqual({ kind: 'failed', reason: 'forbidden' });
   });
+
+  it('does not open a refreshed socket after the terminal is replaced', async () => {
+    const ticket = Promise.withResolvers<{ wsUrl: string }>();
+    const refreshTicket = vi.fn<TerminalOperations['refreshTicket']>(() => ticket.promise);
+    const harness = createHarness({ refreshTicket });
+
+    harness.connection.start();
+    await flush();
+    const socket = harness.sockets.at(-1);
+    socket?.open();
+    harness.connection.retry();
+    expect(refreshTicket).toHaveBeenCalledOnce();
+
+    socket?.end(4000, 'Terminal connection replaced');
+    expect(harness.states.at(-1)).toEqual({ kind: 'failed', reason: 'disconnected' });
+
+    ticket.resolve({ wsUrl: '/terminal?ptyId=pty_1&refreshed=late' });
+    await flush();
+
+    expect(harness.sockets).toHaveLength(1);
+    expect(harness.states.at(-1)).toEqual({ kind: 'failed', reason: 'disconnected' });
+    expect(harness.operations.close).not.toHaveBeenCalled();
+  });
+
+  it('ignores a ticket refresh failure after the terminal is replaced', async () => {
+    const ticket = Promise.withResolvers<{ wsUrl: string }>();
+    const refreshTicket = vi.fn<TerminalOperations['refreshTicket']>(() => ticket.promise);
+    const harness = createHarness({ refreshTicket });
+
+    harness.connection.start();
+    await flush();
+    const socket = harness.sockets.at(-1);
+    socket?.open();
+    harness.connection.retry();
+
+    socket?.end(4000, 'Terminal connection replaced');
+    ticket.reject(new Error('Network request failed'));
+    await flush();
+
+    expect(harness.states.at(-1)).toEqual({ kind: 'failed', reason: 'disconnected' });
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    await flush();
+    expect(harness.operations.create).toHaveBeenCalledTimes(1);
+    expect(harness.sockets).toHaveLength(1);
+  });
+
+  it('cancels a pending reconnect when the terminal is replaced', async () => {
+    const refreshTicket = vi
+      .fn<TerminalOperations['refreshTicket']>()
+      .mockRejectedValueOnce(new Error('Network request failed'));
+    const harness = createHarness({ refreshTicket });
+
+    harness.connection.start();
+    await flush();
+    const socket = harness.sockets.at(-1);
+    socket?.open();
+    harness.connection.retry();
+    await flush();
+    expect(refreshTicket).toHaveBeenCalledOnce();
+    expect(harness.states.at(-1)).toEqual({ kind: 'reconnecting', attempt: 1 });
+
+    socket?.end(4000, 'Terminal connection replaced');
+    expect(harness.states.at(-1)).toEqual({ kind: 'failed', reason: 'disconnected' });
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    await flush();
+    expect(harness.operations.create).toHaveBeenCalledTimes(1);
+    expect(harness.sockets).toHaveLength(1);
+    expect(harness.states.at(-1)).toEqual({ kind: 'failed', reason: 'disconnected' });
+    expect(harness.operations.close).not.toHaveBeenCalled();
+  });
 });

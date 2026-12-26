@@ -70,6 +70,7 @@ export class TerminalConnection {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private stoppedBy: 'unmount' | 'sleep' | null = null;
   private socketOpen = false;
+  private generation = 0;
 
   constructor(options: TerminalConnectionOptions) {
     this.options = options;
@@ -77,6 +78,7 @@ export class TerminalConnection {
   }
 
   start(): void {
+    this.invalidatePending();
     this.attempt = 0;
     void this.createAndConnect();
   }
@@ -84,6 +86,7 @@ export class TerminalConnection {
   /** The screen's Retry, and its resume after a sleeping sandbox. */
   retry(): void {
     this.clearReconnect();
+    this.invalidatePending();
     this.attempt = 0;
     this.stoppedBy = null;
     if (this.ptyId === null) {
@@ -96,10 +99,9 @@ export class TerminalConnection {
 
   /** Bytes from the terminal view; a closed socket drops them, as a closed pty would. */
   send(bytes: Uint8Array): void {
-    if (!this.socketOpen) {
-      return;
+    if (this.socketOpen) {
+      this.socket?.send(bytes);
     }
-    this.socket?.send(bytes);
   }
 
   /** The view reported a new geometry; a pty that exists follows it. */
@@ -109,11 +111,10 @@ export class TerminalConnection {
   }
 
   stop(): void {
-    if (this.stoppedBy === 'unmount') {
-      return;
+    if (this.stoppedBy !== 'unmount') {
+      this.stoppedBy = 'unmount';
+      this.teardown();
     }
-    this.stoppedBy = 'unmount';
-    this.teardown();
   }
 
   private publish(state: TerminalState): void {
@@ -122,18 +123,34 @@ export class TerminalConnection {
     }
   }
 
+  /**
+   * Fence async continuations from an earlier connection attempt. A step that
+   * started before this bump must not connect, create, or report a failure.
+   */
+  private invalidatePending(): void {
+    this.generation += 1;
+  }
+
+  private isCurrent(generation: number, ptyId: string | null): boolean {
+    return this.generation === generation && this.ptyId === ptyId && this.stoppedBy === null;
+  }
+
   private async connectOrCreate(): Promise<void> {
     const ptyId = this.ptyId;
     if (ptyId === null) {
       await this.createAndConnect();
       return;
     }
+    const generation = this.generation;
 
     if (this.consecutiveHandshakeCloses >= 3 && this.options.operations.verifySession) {
       this.consecutiveHandshakeCloses = 0;
       try {
         await this.options.operations.verifySession();
       } catch (error) {
+        if (!this.isCurrent(generation, ptyId)) {
+          return;
+        }
         const failure = classifyTerminalFailure(error);
         if (
           failure.kind === 'final' &&
@@ -143,33 +160,41 @@ export class TerminalConnection {
           return;
         }
       }
-      if (this.stoppedBy !== null) {
+      if (!this.isCurrent(generation, ptyId)) {
         return;
       }
     }
 
     try {
       const result = await this.options.operations.refreshTicket({ ptyId });
-      if (this.stoppedBy !== null) {
+      if (!this.isCurrent(generation, ptyId)) {
         return;
       }
       this.connectSocket(result.wsUrl);
     } catch (error) {
+      if (!this.isCurrent(generation, ptyId)) {
+        return;
+      }
       this.applyFailure(error);
     }
   }
 
   private async createAndConnect(): Promise<void> {
+    const generation = this.generation;
+    const ptyId = this.ptyId;
     this.publish({ kind: 'connecting' });
     try {
       const result = await this.options.operations.create({ ...this.size });
-      if (this.stoppedBy !== null) {
+      if (!this.isCurrent(generation, ptyId)) {
         this.options.operations.close({ ptyId: result.ptyId });
         return;
       }
       this.ptyId = result.ptyId;
       this.connectSocket(result.wsUrl);
     } catch (error) {
+      if (!this.isCurrent(generation, ptyId)) {
+        return;
+      }
       this.applyFailure(error);
     }
   }
@@ -242,6 +267,18 @@ export class TerminalConnection {
       return;
     }
 
+    if (outcome.kind === 'replaced') {
+      // Another connection owns this PTY now: stop reconnecting, fence any
+      // in-flight ticket refresh, surface the final failure, and forget the
+      // PTY without closing the shared shell.
+      this.clearReconnect();
+      this.invalidatePending();
+      this.ptyId = null;
+      this.consecutiveHandshakeCloses = 0;
+      this.publish({ kind: 'failed', reason: 'disconnected' });
+      return;
+    }
+
     this.closePty();
 
     if (outcome.kind === 'exited') {
@@ -256,6 +293,7 @@ export class TerminalConnection {
 
   private scheduleReconnect(): void {
     this.clearReconnect();
+    this.invalidatePending();
     const delay = terminalReconnectDelayMs(this.attempt);
     this.attempt += 1;
     this.publish({ kind: 'reconnecting', attempt: this.attempt });
@@ -284,6 +322,7 @@ export class TerminalConnection {
 
   private enterSleeping(): void {
     this.clearReconnect();
+    this.invalidatePending();
     this.attempt = 0;
     this.consecutiveHandshakeCloses = 0;
     this.ptyId = null;
@@ -292,8 +331,7 @@ export class TerminalConnection {
   }
 
   private resizePty(): void {
-    const ptyId = this.ptyId;
-    const size = this.size;
+    const { ptyId, size } = this;
     if (ptyId === null || size === null) {
       return;
     }
@@ -317,6 +355,7 @@ export class TerminalConnection {
   private closePty(): void {
     const ptyId = this.ptyId;
     this.ptyId = null;
+    this.invalidatePending();
     this.consecutiveHandshakeCloses = 0;
     if (ptyId !== null) {
       this.options.operations.close({ ptyId });

@@ -589,11 +589,13 @@ export function ReviewConfigForm({
   const [regeneratedSecret, setRegeneratedSecret] = useState<string | null>(null);
   const [mutationError, setMutationError] = useState<string | null>(null);
   const [hydratedContextKey, setHydratedContextKey] = useState<string | null>(null);
+  const [webhookOrigin, setWebhookOrigin] = useState('');
 
-  const webhookUrl =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}/api/webhooks/gitlab`
-      : '/api/webhooks/gitlab';
+  useEffect(() => {
+    setWebhookOrigin(window.location.origin);
+  }, []);
+
+  const webhookUrl = `${webhookOrigin}/api/webhooks/gitlab`;
 
   const availableVariants = useMemo(
     () => modelOptions.find(model => model.id === selectedModel)?.variants ?? [],

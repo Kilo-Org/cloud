@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
+import { usePathname } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { KeyRound, Loader2, ShieldCheck } from 'lucide-react';
 import { startAuthentication } from '@simplewebauthn/browser';
@@ -143,6 +144,7 @@ export function StepUpCeremonyContent({
   const [isRunning, setIsRunning] = useState(false);
   const [isRetrying, setIsRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const currentPathname = usePathname() ?? '';
   // A verification the server refused because this session must sign in again first.
   const [signInRefusal, setSignInRefusal] = useState<
     typeof PASSKEY_STEP_UP_ERROR_CODES.sessionUnbound | 'REAUTH_REQUIRED' | null
@@ -363,11 +365,7 @@ export function StepUpCeremonyContent({
               {utsStepUp !== null &&
               statusKnown &&
               !unavailable &&
-              (!enrolled ||
-                (error !== null &&
-                  !isUtsStepUpAdminPath(
-                    typeof window !== 'undefined' ? (window.location?.pathname ?? '') : ''
-                  ))) ? (
+              (!enrolled || (error !== null && !isUtsStepUpAdminPath(currentPathname))) ? (
                 <Button
                   variant="outline"
                   onClick={() => void runCeremony({ preferUts: true })}

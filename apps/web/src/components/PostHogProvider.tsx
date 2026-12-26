@@ -3,7 +3,7 @@
 import type posthog from 'posthog-js';
 import { PostHogProvider as PHProvider, usePostHog } from 'posthog-js/react';
 import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
-import { Suspense, useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { usePathname, useSearchParams } from 'next/navigation';
 import {
   isSharedSessionPath,
@@ -55,6 +55,19 @@ type DeferredPostHogClient = {
 function getEagerPostHogClient(): PostHogClient | undefined {
   return (globalThis as typeof globalThis & { __KILO_EAGER_POSTHOG__?: PostHogClient })
     .__KILO_EAGER_POSTHOG__;
+}
+
+function subscribeToWindowLocation(onStoreChange: () => void): () => void {
+  window.addEventListener('popstate', onStoreChange);
+  return () => window.removeEventListener('popstate', onStoreChange);
+}
+
+function getWindowLocationPathname(): string | undefined {
+  return typeof window !== 'undefined' && window.location ? window.location.pathname : undefined;
+}
+
+function getServerWindowLocationPathname(): string | undefined {
+  return undefined;
 }
 
 function createDeferredPostHogClient(): DeferredPostHogClient {
@@ -164,8 +177,11 @@ export function PostHogProvider({ children }: { children: React.ReactNode }) {
   const deferred = deferredRef.current;
   const [posthogLoaded, setPosthogLoaded] = useState(false);
   const [sdkAttached, setSdkAttached] = useState(false);
-  const windowPathname =
-    typeof window !== 'undefined' && window.location ? window.location.pathname : undefined;
+  const windowPathname = useSyncExternalStore(
+    subscribeToWindowLocation,
+    getWindowLocationPathname,
+    getServerWindowLocationPathname
+  );
   if (pathname !== initialPathnameRef.current) {
     hasNavigatedRef.current = true;
   }

@@ -4,7 +4,7 @@
 // the importing suite's module graph loads, which is before any case runs.
 
 import { createElement, type ElementType } from 'react';
-import { afterEach, vi } from 'vitest';
+import { afterEach, expect, vi } from 'vitest';
 
 import { act, type ReactTestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
@@ -232,6 +232,7 @@ afterEach(() => {
   for (const unmount of mountedViews.splice(0)) {
     unmount();
   }
+  expect(statusStore.listenerCount()).toBe(0);
 });
 
 export async function mount(): Promise<ReactTestRenderer['root']> {

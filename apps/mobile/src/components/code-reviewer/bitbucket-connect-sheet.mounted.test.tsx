@@ -76,10 +76,6 @@ describe('BitbucketConnectSheet', () => {
     expect(statusStore.listenerCount()).toBe(1);
   });
 
-  it('releases the status-store subscription when a mounted case ends', () => {
-    expect(statusStore.listenerCount()).toBe(0);
-  });
-
   it('names an existing Bitbucket OAuth connection and says where it is managed', async () => {
     state.status.data = { method: 'oauth', integrationId: 'bitbucket-4' };
     const root = await mount();

@@ -63,6 +63,9 @@ describe('trigger config migrations', () => {
         })
         .run();
       await migrate(db, migrations);
+      // The object was constructed before storage was wiped and manually migrated, so refresh
+      // its cached schema state before reading through it.
+      (instance as unknown as { schemaDropped: boolean }).schemaDropped = false;
       expect(await instance.getConfig()).toMatchObject({
         triggerId: 'preserved',
         profileId: 'saved-profile',

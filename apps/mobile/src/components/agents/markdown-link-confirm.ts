@@ -5,11 +5,34 @@ import { i18n } from '@/i18n';
 import { openExternalUrl } from '@/lib/external-link';
 import { getTrustedHostsHasLoaded, isTrustedHost, trustHost } from '@/lib/hooks/use-trusted-hosts';
 import { parseHttpUrlAuthority } from '@/lib/url-authority';
+import { canonicalizeHttpUrlHost } from '@/lib/url-host-canonical';
 
 type ParsedLink = {
-  url: URL;
+  href: string;
   host: string;
 };
+
+/**
+ * Rebuilds an HTTP(S) link with the canonical scheme, host, and port from the
+ * shared authority parser, preserving userinfo and the path, query, and
+ * fragment. The opened URL and its confirmed host therefore come from the same
+ * parsing, never from React Native's URL polyfill.
+ */
+function buildCanonicalHttpHref(href: string, scheme: string, host: string): string {
+  const schemeEnd = href.indexOf('://');
+  const remainder = href.slice(schemeEnd + 3);
+  const authorityEnd = remainder.search(/[/?#]/);
+  const authority = authorityEnd === -1 ? remainder : remainder.slice(0, authorityEnd);
+  const userInfoEnd = authority.lastIndexOf('@');
+  const userInfo = userInfoEnd === -1 ? '' : authority.slice(0, userInfoEnd + 1);
+  let suffix = authorityEnd === -1 ? '' : remainder.slice(authorityEnd);
+  if (suffix === '') {
+    suffix = '/';
+  } else if (!suffix.startsWith('/')) {
+    suffix = `/${suffix}`;
+  }
+  return `${scheme}://${userInfo}${host}${suffix}`;
+}
 
 /**
  * Parses an absolute link and normalizes its host for display. Rejects URLs
@@ -27,18 +50,18 @@ function parseLinkUrl(href: string): ParsedLink | null {
 
   if (scheme === 'http' || scheme === 'https') {
     // HTTP(S) requires a well-formed "//" authority; the shared authority
-    // parser rejects backslashes and malformed authorities. Display and trust
-    // the host the WHATWG URL parser canonicalizes, since that is the endpoint
-    // the browser opens (IDNA, Unicode dots, and numeric IPv4 all fold).
-    if (parseHttpUrlAuthority(href) === null) {
+    // parser rejects backslashes and malformed authorities. Canonicalize its
+    // host explicitly so IDNA, Unicode-dot, numeric-IPv4, and IPv6 spellings
+    // key the endpoint the browser reaches without trusting the URL polyfill.
+    const authority = parseHttpUrlAuthority(href);
+    if (authority === null) {
       return null;
     }
-    try {
-      const url = new URL(href);
-      return { url, host: formatParsedHost(url) };
-    } catch {
+    const host = canonicalizeHttpUrlHost(authority);
+    if (host === null) {
       return null;
     }
+    return { href: buildCanonicalHttpHref(href, authority.protocol, host), host };
   }
 
   if (rest.startsWith('//') || rest.startsWith('\\')) {
@@ -51,7 +74,7 @@ function parseLinkUrl(href: string): ParsedLink | null {
 
   try {
     const url = new URL(href);
-    return { url, host: formatParsedHost(url) };
+    return { href: url.href, host: formatParsedHost(url) };
   } catch {
     return null;
   }
@@ -93,7 +116,7 @@ export function confirmAndOpenMarkdownLink(href: string, { label }: { label?: st
     return;
   }
   const { host } = parsed;
-  const canonicalHref = parsed.url.href;
+  const canonicalHref = parsed.href;
 
   // Never skip confirm before the trusted-host store has loaded: an untrusted
   // default must still show the Alert.
@@ -141,7 +164,7 @@ export function confirmAndOpenViewLink(href: string): void {
     return;
   }
   const { host } = parsed;
-  const canonicalHref = parsed.url.href;
+  const canonicalHref = parsed.href;
   if (viewLinkConfirmOpen) {
     return;
   }

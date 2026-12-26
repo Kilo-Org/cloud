@@ -1,3 +1,4 @@
+/* oxlint-disable max-lines -- link confirmation, canonical-host, and invalid-link regressions share one Alert/trust mock harness */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -71,6 +72,7 @@ describe('formatLinkHost', () => {
     expect(formatLinkHost('https://example.com:65536/p')).toBeNull();
     const bracketedV6 = `[${['2001', 'DB8', '', '1'].join(':')}]:8443`;
     expect(formatLinkHost(`https://${bracketedV6}/p`)).toBe(bracketedV6.toLowerCase());
+    expect(formatLinkHost('https://[2001:0DB8:0:0:0:0:0:1]:8443/p')).toBe('[2001:db8::1]:8443');
     expect(formatLinkHost('https://attacker.com/x@example.test/p')).toBe('attacker.com');
   });
 
@@ -79,11 +81,44 @@ describe('formatLinkHost', () => {
     expect(formatLinkHost('https://')).toBeNull();
   });
 
+  it.each([
+    'https://0x100000000/p',
+    'https://127.0.0.0x100000000/p',
+    'https://4294967296/p',
+    'https://08/p',
+  ])('fails closed for an overflowing or ambiguous IPv4 host in %s', href => {
+    expect(formatLinkHost(href)).toBeNull();
+  });
+
   it('keys the same canonical host that the browser opens', () => {
     expect(formatLinkHost('https://аpple.com/p')).toBe('xn--pple-43d.com');
     expect(formatLinkHost('https://example。com/p')).toBe('example.com');
     expect(formatLinkHost('https://2130706433/p')).toBe('127.0.0.1');
     expect(formatLinkHost('https://0x7f.1/p')).toBe('127.0.0.1');
+    expect(formatLinkHost('https://xn--mnchen-3ya.de/p')).toBe('xn--mnchen-3ya.de');
+  });
+
+  it('maps UTS #46 compatibility letters instead of punycoding them', () => {
+    expect(formatLinkHost('https://\u017Fecure.com/p')).toBe('secure.com');
+    expect(formatLinkHost('https://\u1E9B.com/p')).toBe('xn--tig.com');
+  });
+
+  it.each([
+    'https://ex\u200Bample.com/p',
+    'https://ex\u202Eample.com/p',
+    'https://ex\uFEFFample.com/p',
+    'https://a\u200Cb.com/p',
+    'https://a\u200Db.com/p',
+    'https://\u2488\u2489\u248A/p',
+    'https://\u2488com/p',
+    'https://a\u2044b.com/p',
+    'https://a\u06DDb.com/p',
+    'https://./p',
+    'https://example..com/p',
+    'https://xn--a.com/p',
+    'https://xn---.com/p',
+  ])('fails closed instead of rewriting a disallowed IDNA host in %s', href => {
+    expect(formatLinkHost(href)).toBeNull();
   });
 
   it.each([
@@ -179,6 +214,38 @@ describe('confirmAndOpenMarkdownLink', () => {
     expect(alert).not.toHaveBeenCalled();
   });
 
+  it('rejects an overflowing IPv4 spelling instead of trusting it as a name', () => {
+    confirmAndOpenMarkdownLink('https://0x100000000/path', { label: 'link' });
+
+    expect(toastError).toHaveBeenCalledWith("This link can't be opened.");
+    expect(openExternalUrl).not.toHaveBeenCalled();
+    expect(alert).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'https://ex\u200Bample.com/path',
+    'https://ex\u202Eample.com/path',
+    'https://ex\uFEFFample.com/path',
+    'https://a\u200Cb.com/path',
+    'https://a\u200Db.com/path',
+    'https://\u2488\u2489\u248A/path',
+    'https://\u2488com/path',
+    'https://a\u2044b.com/path',
+    'https://a\u06DDb.com/path',
+    'https://./path',
+    'https://example..com/path',
+    'https://xn--a.com/path',
+    'https://xn---.com/path',
+  ])('rejects a disallowed IDNA host in %s even when the rewritten host is trusted', href => {
+    trusted.add('example.com');
+
+    confirmAndOpenMarkdownLink(href, { label: 'link' });
+
+    expect(toastError).toHaveBeenCalledWith("This link can't be opened.");
+    expect(alert).not.toHaveBeenCalled();
+    expect(openExternalUrl).not.toHaveBeenCalled();
+  });
+
   it.each([
     String.raw`https://trusted.com\@evil.com/path`,
     String.raw`https:///trusted.com\@evil.com/path`,
@@ -191,6 +258,57 @@ describe('confirmAndOpenMarkdownLink', () => {
     expect(toastError).toHaveBeenCalledWith("This link can't be opened.");
     expect(alert).not.toHaveBeenCalled();
     expect(openExternalUrl).not.toHaveBeenCalled();
+  });
+
+  it('ignores a URL polyfill whose hostname reads across the path @', () => {
+    class PolyfilledUrl {
+      readonly hostname = 'example.test';
+      readonly port = '';
+      readonly href = 'https://example.test/path';
+      readonly protocol = 'https:';
+    }
+    vi.stubGlobal('URL', PolyfilledUrl);
+    try {
+      expect(formatLinkHost('https://attacker.com/x@example.test/path')).toBe('attacker.com');
+
+      confirmAndOpenMarkdownLink('https://attacker.com/x@example.test/path', { label: 'link' });
+
+      const [, message, buttons] = alert.mock.calls[0] as AlertCall;
+      expect(message).toBe('This link opens attacker.com in your browser.');
+      buttons[2]?.onPress?.();
+      expect(trustHost).toHaveBeenCalledWith('attacker.com');
+      expect(openExternalUrl).toHaveBeenCalledWith('https://attacker.com/x@example.test/path', {
+        label: 'link',
+        retryOnError: true,
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('canonicalizes HTTP(S) hosts without the URL polyfill', () => {
+    function UnusableUrl(): never {
+      throw new Error('URL polyfill must not parse HTTP(S) links');
+    }
+    vi.stubGlobal('URL', UnusableUrl);
+    try {
+      expect(formatLinkHost('https://аpple.com/p')).toBe('xn--pple-43d.com');
+      expect(formatLinkHost('https://example。com/p')).toBe('example.com');
+      expect(formatLinkHost('https://2130706433/p')).toBe('127.0.0.1');
+      expect(formatLinkHost('https://0x7f.1/p')).toBe('127.0.0.1');
+      expect(formatLinkHost('https://[2001:0DB8:0:0:0:0:0:1]:8443/p')).toBe('[2001:db8::1]:8443');
+
+      confirmAndOpenMarkdownLink('https://Example.COM:443/path#section', { label: 'link' });
+
+      expect(alert.mock.calls[0]?.[1]).toBe('This link opens example.com in your browser.');
+      (alert.mock.calls[0] as AlertCall)[2][1]?.onPress?.();
+      expect(openExternalUrl).toHaveBeenCalledWith('https://example.com/path#section', {
+        label: 'link',
+        retryOnError: true,
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('opens the canonicalized href whose host was confirmed', () => {

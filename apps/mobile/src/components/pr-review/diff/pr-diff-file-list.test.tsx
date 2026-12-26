@@ -353,6 +353,20 @@ describe('PrReviewFileList full-body states', () => {
     expect(renderer.root.findAll(node => String(node.type) === 'FlashList')).toHaveLength(1);
     expect(renderer.root.findAll(node => String(node.type) === 'QueryError')).toHaveLength(0);
   });
+
+  it('marks the header truncated when the overview reports more files than listed', () => {
+    listQueryState.files = [{ path: 'src/file.ts' }];
+    const renderer = mountList(2);
+    const header = renderer.root.find(node => String(node.type) === 'PrDiffFileListHeader');
+    expect(header.props.isTruncated).toBe(true);
+  });
+
+  it('leaves the header untruncated when the listed count matches the overview', () => {
+    listQueryState.files = [{ path: 'src/file.ts' }];
+    const renderer = mountList(1);
+    const header = renderer.root.find(node => String(node.type) === 'PrDiffFileListHeader');
+    expect(header.props.isTruncated).toBe(false);
+  });
 });
 
 // The comment composer and the review-submit sheet are route siblings on

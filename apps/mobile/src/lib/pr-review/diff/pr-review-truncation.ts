@@ -17,6 +17,22 @@ export function shouldShowTruncationBanner(changedFiles: number): boolean {
   return changedFiles > PR_REVIEW_TRUNCATION_BANNER_THRESHOLD;
 }
 
+export type PrReviewFileListTruncationInput = {
+  readonly hasNextPage: boolean;
+  readonly fetchAllFailed: boolean;
+  readonly changedFiles: number;
+  readonly listedCount: number;
+};
+
+export function isPrReviewFileListTruncated({
+  hasNextPage,
+  fetchAllFailed,
+  changedFiles,
+  listedCount,
+}: PrReviewFileListTruncationInput): boolean {
+  return hasNextPage || fetchAllFailed || changedFiles > listedCount;
+}
+
 export function truncationBannerCopy(changedFiles: number): string {
   // i18n-dup-ok: 'prReview.diff.truncationBanner_other' is this counted message's plural other category — the bare key carries that copy by i18next convention, and every catalog inflects the family by its own count rules.
   return i18n.t('prReview.diff.truncationBanner', {

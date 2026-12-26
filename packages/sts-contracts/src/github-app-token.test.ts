@@ -324,6 +324,16 @@ describe('STS GitHub App relay installations', () => {
     });
   });
 
+  it('pins kilo-maintainer to the live kilo-maintainer App identity', () => {
+    expect(STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-maintainer']).toEqual({
+      owner: 'Kilo-Org',
+      appSlug: 'kilo-maintainer',
+      appId: 2837726,
+      clientId: 'Iv23liaoCOSZgYYc58tR',
+      installationId: 109297838,
+    });
+  });
+
   it('pins kwf-publisher to the live kilo-kwf-publisher App identity', () => {
     expect(STS_GITHUB_APP_RELAY_INSTALLATIONS['kwf-publisher']).toEqual({
       owner: 'Kilo-Org',
@@ -342,8 +352,9 @@ describe('STS GitHub App relay installations', () => {
     });
   });
 
-  it('keeps every installation client id and installation id distinct', () => {
+  it('keeps every installation app id, client id and installation id distinct', () => {
     const installations = Object.values(STS_GITHUB_APP_RELAY_INSTALLATIONS);
+    expect(new Set(installations.map(({ appId }) => appId)).size).toBe(installations.length);
     expect(new Set(installations.map(({ clientId }) => clientId)).size).toBe(installations.length);
     expect(new Set(installations.map(({ installationId }) => installationId)).size).toBe(
       installations.length

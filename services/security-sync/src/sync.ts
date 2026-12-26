@@ -151,7 +151,7 @@ type SecurityReviewOwner =
   | { organizationId: string; userId?: never }
   | { userId: string; organizationId?: never };
 
-export const SECURITY_SYNC_OWNER_BUDGET_MS = 8 * 60 * 1000;
+export const SECURITY_SYNC_OWNER_BUDGET_MS = 2 * 60 * 1000;
 /** Outlives the 15-minute queue consumer wall time, so a live chunk is never taken over. */
 export const SECURITY_SYNC_LEASE_TTL_MS = 20 * 60 * 1000;
 export const SECURITY_SYNC_NO_PROGRESS_CHUNK_LIMIT = 2;

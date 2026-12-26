@@ -47,6 +47,10 @@
     {
       "name": "no-nested-component",
       "specifier": "./tools/oxlint/no-nested-component/index.ts"
+    },
+    {
+      "name": "web-trpc-error-envelope",
+      "specifier": "./tools/oxlint/web-trpc-error-envelope/index.ts"
     }
   ],
   "options": {
@@ -393,6 +397,34 @@
       ],
       "rules": {
         "no-nested-component/no-nested-component": "error"
+      }
+    },
+    {
+      // Web cloud-agent-next query error classifiers must read tRPC envelope
+      // fields through the shared helpers so direct `data` and serialized
+      // `shape.data` envelopes are classified consistently. Tests, fixtures,
+      // and the non-tRPC assistant message error reader stay outside this rule.
+      "files": [
+        "apps/web/src/components/cloud-agent-next/**/*.ts",
+        "apps/web/src/components/cloud-agent-next/**/*.tsx"
+      ],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx",
+        "apps/web/src/components/cloud-agent-next/message-error.ts"
+      ],
+      "rules": {
+        "web-trpc-error-envelope/require-envelope-helper": "error"
       }
     },
     {

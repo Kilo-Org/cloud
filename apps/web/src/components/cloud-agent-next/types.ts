@@ -9,6 +9,7 @@
  */
 
 import type { BuiltinAgentMode } from '@kilocode/app-shared/agent-profile';
+import { readTrpcErrorEnvelopeField } from '@kilocode/app-shared/control-plane';
 import {
   CREATION_IN_PROGRESS_MESSAGE,
   OPERATION_IN_PROGRESS_MESSAGE,
@@ -353,12 +354,10 @@ export function getCloudSessionCreationOperation(
 
 /** Another attempt with the same operation key is still running on the server. */
 export function isCloudSessionCreationInProgressError(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null || !('data' in error)) return false;
-  if (typeof error.data !== 'object' || error.data === null || !('code' in error.data)) {
-    return false;
-  }
   return (
-    error.data.code === 'CONFLICT' &&
+    readTrpcErrorEnvelopeField(error, 'code') === 'CONFLICT' &&
+    typeof error === 'object' &&
+    error !== null &&
     'message' in error &&
     (error.message === CREATION_IN_PROGRESS_MESSAGE ||
       error.message === OPERATION_IN_PROGRESS_MESSAGE)
@@ -366,12 +365,13 @@ export function isCloudSessionCreationInProgressError(error: unknown): boolean {
 }
 
 export function isAmbiguousCloudSessionCreationError(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null || !('data' in error)) return true;
-  if (typeof error.data !== 'object' || error.data === null || !('code' in error.data)) return true;
-  if (typeof error.data.code !== 'string') return true;
+  const code = readTrpcErrorEnvelopeField(error, 'code');
+  if (typeof code !== 'string') return true;
 
-  if (error.data.code === 'CONFLICT') {
+  if (code === 'CONFLICT') {
     return (
+      typeof error === 'object' &&
+      error !== null &&
       'message' in error &&
       (error.message === CREATION_IN_PROGRESS_MESSAGE ||
         error.message === OPERATION_IN_PROGRESS_MESSAGE)
@@ -384,7 +384,7 @@ export function isAmbiguousCloudSessionCreationError(error: unknown): boolean {
     'BAD_GATEWAY',
     'SERVICE_UNAVAILABLE',
     'GATEWAY_TIMEOUT',
-  ].includes(error.data.code);
+  ].includes(code);
 }
 
 export type StoredSession = {

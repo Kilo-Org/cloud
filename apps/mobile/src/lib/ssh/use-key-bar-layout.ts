@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner-native';
 
@@ -23,6 +23,11 @@ const SAVE_KEY = 'ssh-key-bar';
 
 type KeyBarLayoutStatus = 'loading' | 'ready' | 'error';
 
+type KeyBarLayoutSnapshot = Readonly<{
+  layout: KeyBarLayout;
+  status: KeyBarLayoutStatus;
+}>;
+
 export type KeyBarLayoutState = Readonly<{
   layout: KeyBarLayout;
   status: KeyBarLayoutStatus;
@@ -33,110 +38,169 @@ export type KeyBarLayoutState = Readonly<{
   retry: () => void;
 }>;
 
+// Every mounted key bar reads this one snapshot, so an edit in one terminal
+// shows up in the others and the next edit builds on the latest layout instead
+// of overwriting it with a stale per-mount copy.
+let snapshot: KeyBarLayoutSnapshot = {
+  layout: DEFAULT_KEY_BAR_LAYOUT,
+  status: 'loading',
+};
+let saveState: KeyBarLayoutSave = {
+  shown: DEFAULT_KEY_BAR_LAYOUT,
+  persisted: DEFAULT_KEY_BAR_LAYOUT,
+};
+let editVersion = 0;
+let loadToken = 0;
+let loadStarted = false;
+const listeners = new Set<() => void>();
+
+function publish(layout: KeyBarLayout, status: KeyBarLayoutStatus): void {
+  if (snapshot.layout === layout && snapshot.status === status) {
+    return;
+  }
+  snapshot = { layout, status };
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+function getSnapshot(): KeyBarLayoutSnapshot {
+  return snapshot;
+}
+
+function startLoad(): void {
+  loadStarted = true;
+  loadToken += 1;
+  const token = loadToken;
+  const version = editVersion;
+  publish(snapshot.layout, 'loading');
+  void (async () => {
+    try {
+      const stored = await loadKeyBarLayout();
+      if (loadToken !== token || editVersion !== version) {
+        return;
+      }
+      saveState = { shown: stored, persisted: stored };
+      publish(stored, 'ready');
+    } catch {
+      if (loadToken === token && editVersion === version) {
+        publish(snapshot.layout, 'error');
+      }
+    }
+  })();
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  if (listeners.size === 1 && !loadStarted) {
+    startLoad();
+  }
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+function applyKeyBarLayout(
+  next: KeyBarLayout,
+  write: () => Promise<void>,
+  onError: (error: unknown) => void
+): void {
+  if (next === saveState.shown) {
+    return;
+  }
+  editVersion += 1;
+  saveState = startKeyBarLayoutSave(saveState, next);
+  publish(next, 'ready');
+  void (async () => {
+    try {
+      await chainSave(SAVE_KEY, write);
+      saveState = settleKeyBarLayoutSave(saveState, next, false);
+    } catch (error) {
+      const settled = settleKeyBarLayoutSave(saveState, next, true);
+      saveState = settled;
+      if (settled.shown !== snapshot.layout) {
+        publish(settled.shown, snapshot.status);
+      }
+      onError(error);
+    }
+  })();
+}
+
+function editKeyBarLayout(
+  transform: (shown: KeyBarLayout) => KeyBarLayout,
+  onError: (error: unknown) => void
+): void {
+  const next = transform(saveState.shown);
+  applyKeyBarLayout(next, () => saveKeyBarLayout(next), onError);
+}
+
+function restoreDefaultKeyBarLayout(onError: (error: unknown) => void): void {
+  applyKeyBarLayout(DEFAULT_KEY_BAR_LAYOUT, resetKeyBarLayout, onError);
+}
+
+function retryKeyBarLayout(): void {
+  startLoad();
+}
+
 /**
- * The bar's layout for this device.
+ * The bar's layout for this device, shared by every mounted terminal.
  *
  * The bar paints the default order until the stored one arrives, so a terminal
- * opened on a locked database still has its keys. Every edit shows at once and
- * is written behind the previous write, so two quick moves land in the order
- * they were made; a write that fails puts the bar back on the last layout the
- * store confirmed and says why. A read that fails keeps the default layout on
- * screen and reports `error`, which the editor answers with a Retry and the
- * default order.
+ * opened on a locked database still has its keys. Every edit shows at once in
+ * all mounted bars and is written behind the previous write, so two quick moves
+ * land in the order they were made; a write that fails puts every bar back on
+ * the last layout the store confirmed and says why. A read that fails keeps the
+ * default layout on screen and reports `error`, which the editor answers with a
+ * Retry and the default order.
  */
 export function useKeyBarLayout(): KeyBarLayoutState {
   const { t } = useTranslation();
-  const [layout, setLayout] = useState<KeyBarLayout>(DEFAULT_KEY_BAR_LAYOUT);
-  const [status, setStatus] = useState<KeyBarLayoutStatus>('loading');
-  const [attempt, setAttempt] = useState(0);
-  const saveRef = useRef<KeyBarLayoutSave>({
-    shown: DEFAULT_KEY_BAR_LAYOUT,
-    persisted: DEFAULT_KEY_BAR_LAYOUT,
-  });
-  const editedRef = useRef(false);
-  const loadTokenRef = useRef(0);
-
-  useEffect(() => {
-    loadTokenRef.current += 1;
-    const token = loadTokenRef.current;
-    void (async () => {
-      try {
-        const stored = await loadKeyBarLayout();
-        if (loadTokenRef.current !== token || editedRef.current) {
-          return;
-        }
-        saveRef.current = { shown: stored, persisted: stored };
-        setLayout(stored);
-        setStatus('ready');
-      } catch {
-        if (loadTokenRef.current === token) {
-          setStatus('error');
-        }
-      }
-    })();
-    return () => {
-      loadTokenRef.current += 1;
-    };
-  }, [attempt]);
-
-  const apply = useCallback(
-    (next: KeyBarLayout, write: () => Promise<void>) => {
-      if (next === saveRef.current.shown) {
-        return;
-      }
-      editedRef.current = true;
-      saveRef.current = startKeyBarLayoutSave(saveRef.current, next);
-      setLayout(next);
-      setStatus('ready');
-      void (async () => {
-        try {
-          await chainSave(SAVE_KEY, write);
-          saveRef.current = settleKeyBarLayoutSave(saveRef.current, next, false);
-        } catch (error) {
-          const settled = settleKeyBarLayoutSave(saveRef.current, next, true);
-          saveRef.current = settled;
-          if (settled.shown !== next) {
-            setLayout(settled.shown);
-          }
-          toast.error(error instanceof Error ? error.message : t('common.somethingWentWrong'));
-        }
-      })();
+  const { layout, status } = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const showError = useCallback(
+    (error: unknown) => {
+      toast.error(error instanceof Error ? error.message : t('common.somethingWentWrong'));
     },
     [t]
   );
 
   const setHidden = useCallback(
     (id: TerminalKeyId, hidden: boolean) => {
-      const next = setKeyBarKeyHidden(saveRef.current.shown, id, hidden);
-      apply(next, () => saveKeyBarLayout(next));
+      editKeyBarLayout(shown => setKeyBarKeyHidden(shown, id, hidden), showError);
     },
-    [apply]
+    [showError]
   );
 
   const move = useCallback(
     (id: TerminalKeyId, offset: -1 | 1) => {
-      const next = moveKeyBarKey(saveRef.current.shown, id, offset);
-      apply(next, () => saveKeyBarLayout(next));
+      editKeyBarLayout(shown => moveKeyBarKey(shown, id, offset), showError);
     },
-    [apply]
+    [showError]
   );
 
   const moveTo = useCallback(
     (from: number, to: number) => {
-      const next = moveKeyBarKeyTo(saveRef.current.shown, from, to);
-      apply(next, () => saveKeyBarLayout(next));
+      editKeyBarLayout(shown => moveKeyBarKeyTo(shown, from, to), showError);
     },
-    [apply]
+    [showError]
   );
 
   const restoreDefault = useCallback(() => {
-    apply(DEFAULT_KEY_BAR_LAYOUT, resetKeyBarLayout);
-  }, [apply]);
+    restoreDefaultKeyBarLayout(showError);
+  }, [showError]);
 
   const retry = useCallback(() => {
-    setStatus('loading');
-    setAttempt(current => current + 1);
+    retryKeyBarLayout();
   }, []);
 
   return { layout, status, setHidden, move, moveTo, restoreDefault, retry };
+}
+
+/** Resets the shared store so a test starts from a fresh, unloaded device. */
+export function _resetKeyBarLayoutStoreForTests(): void {
+  loadToken += 1;
+  editVersion += 1;
+  loadStarted = false;
+  snapshot = { layout: DEFAULT_KEY_BAR_LAYOUT, status: 'loading' };
+  saveState = { shown: DEFAULT_KEY_BAR_LAYOUT, persisted: DEFAULT_KEY_BAR_LAYOUT };
+  listeners.clear();
 }

@@ -681,6 +681,15 @@
       }
     },
     {
+      // Agent-profile mutations share one cache-invalidation contract with the
+      // optimistic list writers and the effective-agent reads, so the helpers
+      // stay in one module.
+      "files": ["src/lib/hooks/agent-profile-mutation-helpers.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 340, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // Reviewer config writes wrap their optimistic, network, error, and
       // settle callbacks with auth-epoch fences; keep the hooks together.
       "files": ["src/lib/hooks/use-code-reviewer.ts"],

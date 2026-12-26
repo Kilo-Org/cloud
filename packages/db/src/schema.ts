@@ -5,6 +5,10 @@ import {
   ORGANIZATION_LOCAL_SESSION_SYNC_SETTING_KEY,
 } from '@kilocode/app-shared/organizations';
 import {
+  PASSKEY_MANAGEMENT_OPERATION_SQL,
+  type PasskeyManagementOperation,
+} from '@kilocode/app-shared/auth';
+import {
   USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
   USER_DATA_EXPORT_STATUS_SQL,
   type UserDataExportStatus,
@@ -9729,7 +9733,7 @@ export const passkey_management_authorizations = pgTable(
     // or the UTS grant (`sid`) behind a verified UTS bearer.
     device_session_id: uuid().references(() => device_sessions.id, { onDelete: 'cascade' }),
     uts_sid: text(),
-    operation: text().notNull().$type<'enroll' | 'rename' | 'remove'>(),
+    operation: text().notNull().$type<PasskeyManagementOperation>(),
     state: text().notNull().default('issued').$type<'pending' | 'approved' | 'issued'>(),
     // The WorkOS organization the approving browser session must be signed in
     // to, captured when an SSO request starts. Null for email and passkey
@@ -9754,7 +9758,7 @@ export const passkey_management_authorizations = pgTable(
     index('IDX_passkey_management_authorizations_expires_at').on(table.expires_at),
     check(
       'check_passkey_management_authorizations_operation',
-      sql`${table.operation} IN ('enroll', 'rename', 'remove')`
+      sql`${table.operation} IN (${sql.raw(PASSKEY_MANAGEMENT_OPERATION_SQL)})`
     ),
     check(
       'check_passkey_management_authorizations_state',

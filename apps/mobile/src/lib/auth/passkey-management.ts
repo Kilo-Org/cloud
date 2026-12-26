@@ -1,5 +1,7 @@
 import * as z from 'zod';
 
+import { type PasskeyManagementOperation } from '@kilocode/app-shared/auth';
+
 import { buildAuthHeaders } from '@/lib/auth/auth-header';
 import { postAuth } from '@/lib/auth/auth-fetch';
 import { ADMISSION_RECOVERY_FAILED } from '@/lib/auth/auth-error-messages';
@@ -22,7 +24,7 @@ const SSO_COLLECT_ROUTE = '/api/auth/passkey/management/sso/collect';
  * authorization to one operation, so an enrollment proof can never rename or
  * remove a credential, and the reverse.
  */
-export type PasskeyManagementOperation = 'enroll' | 'rename' | 'remove';
+export type { PasskeyManagementOperation };
 
 const authorizationSchema = z.object({
   authorization: z.string().min(1),

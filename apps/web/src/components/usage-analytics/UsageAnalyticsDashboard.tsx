@@ -9,6 +9,7 @@ import {
   type ComponentProps,
   type ReactNode,
 } from 'react';
+import dynamic from 'next/dynamic';
 import { useSearchParams } from 'next/navigation';
 import { skipToken, useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -38,8 +39,6 @@ import { SummarySection } from './SummarySection';
 import { PrimaryChart } from './PrimaryChart';
 import { BreakdownPieChart } from './BreakdownPieChart';
 import { BreakdownBarChart } from './BreakdownBarChart';
-import { AIAdoptionScoreCard } from './AIAdoptionScoreCard';
-import { ActiveKiloclawsTable } from './ActiveKiloclawsTable';
 import { UsageDataErrorState } from './UsageDataErrorState';
 import { UsageDataPendingState } from './UsageDataPendingState';
 import { resolveUsageDashboardState, usageQueryOutcome } from './usageDataState';
@@ -95,13 +94,9 @@ import {
 import { humanize } from './format';
 import { exportUsageTableToCsv } from './csvExport';
 import { buildUsageTableColumnSpecs } from './table-columns';
-import { FeatureAdoptionView } from './FeatureAdoptionView';
-import { RecommendationsView } from './RecommendationsView';
 import { UsageViewNavigation, resolveUsageView, usageViewTabs } from './UsageViewNavigation';
-import { SpendAlertsPanel } from '@/components/spend-alerts/SpendAlertsPanel';
-import { ComputeUsageSection } from './ComputeUsageSection';
 import { UsageHistoryNotice } from './UsageHistoryNotice';
-import { BenchmarkChargesCard } from './BenchmarkChargesCard';
+import type { BenchmarkChargesCard as BenchmarkChargesCardComponent } from './BenchmarkChargesCard';
 import { UsageScopeIndicator } from './UsageScopeIndicator';
 import { projectDisplayLabel } from './project-labels';
 import { useEffectiveOrganizationRole } from '@/components/organizations/OrganizationContextWrapper';
@@ -110,6 +105,49 @@ import {
   type DashboardErrors,
   type DashboardWidgetError,
 } from '@/routers/usage-analytics-schemas';
+
+function UsagePanelLoading() {
+  return (
+    <div
+      className="border-border bg-card text-muted-foreground rounded-xl border p-4 text-sm"
+      role="status"
+    >
+      Loading…
+    </div>
+  );
+}
+
+const AIAdoptionScoreCard = dynamic(
+  () => import('./AIAdoptionScoreCard').then(module => ({ default: module.AIAdoptionScoreCard })),
+  { loading: UsagePanelLoading }
+);
+const ActiveKiloclawsTable = dynamic(
+  () => import('./ActiveKiloclawsTable').then(module => ({ default: module.ActiveKiloclawsTable })),
+  { loading: UsagePanelLoading }
+);
+const FeatureAdoptionView = dynamic(
+  () => import('./FeatureAdoptionView').then(module => ({ default: module.FeatureAdoptionView })),
+  { loading: UsagePanelLoading }
+);
+const RecommendationsView = dynamic(
+  () => import('./RecommendationsView').then(module => ({ default: module.RecommendationsView })),
+  { loading: UsagePanelLoading }
+);
+const SpendAlertsPanel = dynamic(
+  () =>
+    import('@/components/spend-alerts/SpendAlertsPanel').then(module => ({
+      default: module.SpendAlertsPanel,
+    })),
+  { loading: UsagePanelLoading }
+);
+const ComputeUsageSection = dynamic(
+  () => import('./ComputeUsageSection').then(module => ({ default: module.ComputeUsageSection })),
+  { loading: UsagePanelLoading }
+);
+const BenchmarkChargesCard = dynamic(
+  () => import('./BenchmarkChargesCard').then(module => ({ default: module.BenchmarkChargesCard })),
+  { loading: UsagePanelLoading }
+);
 
 /**
  * Personal usage never targets a single organization, so org-only props
@@ -866,7 +904,7 @@ const BreakdownBarPanel = memo(function BreakdownBarPanel(
 });
 
 const BenchmarkChargesPanel = memo(function BenchmarkChargesPanel(
-  props: ComponentProps<typeof BenchmarkChargesCard>
+  props: ComponentProps<typeof BenchmarkChargesCardComponent>
 ) {
   return <BenchmarkChargesCard {...props} />;
 });

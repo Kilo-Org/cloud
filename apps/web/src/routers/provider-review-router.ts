@@ -30,7 +30,7 @@ import {
 } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { OperationLedgerRow } from '@kilocode/db/schema';
-import { PR_OPERATION_SETTLED_EVENT } from '@kilocode/app-shared/analytics';
+import { buildPrOperationSettledOutboxEvent } from '@kilocode/app-shared/analytics';
 import {
   OPERATION_IN_PROGRESS_MESSAGE,
   OPERATION_KEY_REUSE_MISMATCH_MESSAGE,
@@ -57,7 +57,6 @@ import {
   markReconcilePending,
   recordOperationAcceptance,
   settleOperation,
-  type OutboxEventInput,
 } from '@kilocode/db/operation-ledger';
 import {
   assertSignedOrganizationScope,
@@ -460,29 +459,6 @@ async function bestEffortLedgerWrite(work: () => Promise<unknown>): Promise<void
   }
 }
 
-/** `pr_operation_settled` outbox payload (DEC-05): no free text, no resource keys. */
-function providerSettledOutboxEvent(params: {
-  distinctId: string;
-  intent: PrLedgerIntent;
-  outcome: 'completed' | 'failed' | 'ambiguous';
-  reconcileResult?: 'confirmed_completed' | 'confirmed_absent' | 'unresolved';
-  startedAt: number;
-}): OutboxEventInput {
-  return {
-    eventName: PR_OPERATION_SETTLED_EVENT,
-    distinctId: params.distinctId,
-    properties: {
-      source: 'web',
-      surface: 'pr',
-      phase: 'terminal',
-      intent: params.intent,
-      outcome: params.outcome,
-      ...(params.reconcileResult !== undefined ? { reconcile_result: params.reconcileResult } : {}),
-      duration_ms: Math.max(0, Date.now() - params.startedAt),
-    },
-  };
-}
-
 type ReplayedResult<T> = T & { replayed: true };
 
 /** The canonical result replayed under the same key carries `replayed: true`. */
@@ -513,7 +489,7 @@ async function settleCompletedProviderRow(
       status: 'completed',
       outcomeCode: 'ok',
       canonicalResult,
-      outboxEvent: providerSettledOutboxEvent({
+      outboxEvent: buildPrOperationSettledOutboxEvent({
         distinctId: base.distinctId,
         intent: base.intent,
         outcome: 'completed',
@@ -554,7 +530,7 @@ async function settleFailedProviderRow(
       rowId: row.id,
       status: 'failed',
       outcomeCode,
-      outboxEvent: providerSettledOutboxEvent({
+      outboxEvent: buildPrOperationSettledOutboxEvent({
         distinctId: base.distinctId,
         intent: base.intent,
         outcome: 'failed',
@@ -578,7 +554,7 @@ async function failProviderRowAmbiguous(
   try {
     const updated = await markReconcilePending(db, {
       rowId: row.id,
-      outboxEvent: providerSettledOutboxEvent({
+      outboxEvent: buildPrOperationSettledOutboxEvent({
         distinctId: base.distinctId,
         intent: base.intent,
         outcome: 'ambiguous',

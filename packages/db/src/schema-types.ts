@@ -311,8 +311,6 @@ export const TodoItemSessionOrigin = {
 export type TodoItemSessionOrigin =
   (typeof TodoItemSessionOrigin)[keyof typeof TodoItemSessionOrigin];
 
-// --- SecurityAuditLogAction ---
-
 export enum SecurityFindingAuditSourceContext {
   SecuritySync = 'security_sync',
   Web = 'web',

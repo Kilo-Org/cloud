@@ -75,8 +75,8 @@ function actorLabel(actor: SecurityAgentAuditReportActor, t: TFunction): string 
   return t(MASKED_ACTOR_LABEL_KEYS[actor.maskedKind ?? 'user']);
 }
 
-// Literal keys, never a template: the catalog check scans the source for the
-// keys a lookup passes on, and a computed key is invisible to it. An action
+// Literal catalog keys, never a template: the catalog check scans the source
+// for the keys passed to `t`, and a computed key is invisible to it. An action
 // the server adds before this app learns it falls back to the server label.
 const EVENT_ACTION_LABEL_KEYS: Record<string, string> = Object.freeze({
   [SecurityAuditLogAction.FindingCreated]: 'securityAgent.auditReport.eventActions.findingCreated',

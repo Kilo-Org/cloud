@@ -6,7 +6,7 @@ import {
   consumeMergePartialSuccess,
 } from './merge-result-banner-store';
 
-const REF = { owner: 'octocat', repo: 'hello', number: 1 };
+const REF = { platform: 'github', owner: 'octocat', repo: 'hello', number: 1 } as const;
 
 beforeEach(() => {
   clearAllMergePartialSuccess();

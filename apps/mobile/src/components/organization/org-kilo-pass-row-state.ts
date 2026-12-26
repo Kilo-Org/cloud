@@ -19,8 +19,14 @@ import { parseTimestamp } from '@/lib/utils';
  * tRPC/RN imports and testable in a node environment. The screen passes the
  * real tRPC result; structural typing keeps the two in lockstep.
  */
+/**
+ * Summary states the shared contract does not name. The row renders them as
+ * before so a payload carrying one does not fall through to "Not subscribed".
+ */
+type LegacyOrgKiloPassSummaryState = 'requires_action' | 'activating';
+
 export type OrgKiloPassSummary = {
-  state: KiloPassOrgSummaryState;
+  state: KiloPassOrgSummaryState | LegacyOrgKiloPassSummaryState;
   commercialState: KiloPassOrgAgreementState | null;
   processingCondition: KiloPassOrgProcessingCondition | null;
   agreement: {
@@ -187,6 +193,12 @@ export function getOrgKiloPassRowState(params: {
   }
   if (data.commercialState === 'pending_payment' || data.state === 'pending_payment') {
     return held(i18n.t('organization.kiloPass.paymentPending'));
+  }
+  if (data.state === 'requires_action') {
+    return settled(i18n.t('organization.kiloPass.paymentNeedsAttention'), true);
+  }
+  if (data.state === 'activating') {
+    return held(i18n.t('organization.kiloPass.activating'));
   }
   if (data.commercialState === 'ended' || data.state === 'ended') {
     return settled(i18n.t('organization.kiloPass.ended'));

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { toast } from 'sonner-native';
 
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
 import { type ReviewerPlatform } from '@/lib/code-reviewer-config';
 import {
@@ -109,7 +109,7 @@ export function useManageRepositoryAccess(
   const open = useCallback(async (): Promise<boolean> => {
     const label = t('codeReviewer.repos.repositoryAccess');
     const couldNotOpen = () => {
-      toast.error(t('common.couldNotOpen', { label }));
+      announcingToast.error(t('common.couldNotOpen', { label }));
     };
     const launch = async (url: string): Promise<AuthorizationWait | undefined> => {
       try {
@@ -140,7 +140,7 @@ export function useManageRepositoryAccess(
         });
         return await openSettings(url);
       } catch {
-        toast.error(t('prReview.couldNotOpenGitHubAppSettings'));
+        announcingToast.error(t('prReview.couldNotOpenGitHubAppSettings'));
         return false;
       }
     }

@@ -1,6 +1,6 @@
 import { type TerminalViewHandle } from '../../../../modules/kilo-ssh/src';
 import { useRouter } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
@@ -29,6 +29,7 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { type TerminalFailureReason } from '@/lib/ssh/cloud-agent/terminal-connection';
 import { useSandboxTerminal } from '@/lib/ssh/cloud-agent/use-sandbox-terminal';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
+import { useOrganization } from '@/lib/organization-context';
 import { SSH_HOSTS_ROUTE, SSH_SNIPPETS_ROUTE } from '@/lib/ssh/routes';
 import { type SshSnippet } from '@/lib/ssh/snippets';
 
@@ -52,14 +53,16 @@ export function SandboxTerminalScreen({
   sessionTitle,
 }: SandboxTerminalScreenProps) {
   const { t } = useTranslation();
-  useUserSessionTitlesRevision();
+  const titlesRevision = useUserSessionTitlesRevision();
   const router = useRouter();
   const stackSafeRouter = useStackSafeReplace();
   const colors = useThemeColors();
   const { fontSize, setFontSize } = useTerminalFontSize();
-  // Match the cache the SSH hosts screen reads from: it queries with the route
-  // organization scope, so the live row for this cloud session is found here.
-  const activeSessions = useActiveSessions({ organizationId });
+  const { organizationId: selectedOrganizationId } = useOrganization();
+  // Match the selected context's cache, which is the scope the app-level live
+  // sync attaches to, so the header follows socket updates and floor polls. A
+  // route opened outside that context falls back to its route props below.
+  const activeSessions = useActiveSessions({ organizationId: selectedOrganizationId });
   const liveSession = activeSessions.data?.sessions.find(
     session =>
       session.connectionId === CLOUD_AGENT_CONNECTION_ID &&
@@ -70,9 +73,14 @@ export function SandboxTerminalScreen({
   const effectiveOrganizationId = liveSession
     ? (liveSession.organizationId ?? undefined)
     : organizationId;
-  const title = liveSession
-    ? (namedSessionTitle(liveSession.title, liveSession.id) ?? t('ssh.sandboxes.unnamed'))
-    : (sessionTitle ?? t('ssh.sandboxes.unnamed'));
+  const title = useMemo(
+    () =>
+      liveSession
+        ? (namedSessionTitle(liveSession.title, liveSession.id) ?? t('ssh.sandboxes.unnamed'))
+        : (sessionTitle ?? t('ssh.sandboxes.unnamed')),
+    // eslint-disable-next-line react/exhaustive-deps -- the titles revision is a real input: `namedSessionTitle` reads the recorded-titles store, so the header must re-derive when it ticks.
+    [liveSession, sessionTitle, t, titlesRevision]
+  );
   const { sourceId, state, retry } = useSandboxTerminal({
     cloudAgentSessionId,
     organizationId: effectiveOrganizationId,

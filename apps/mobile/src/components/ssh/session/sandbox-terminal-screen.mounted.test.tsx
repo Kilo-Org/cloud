@@ -3,7 +3,6 @@ import { createElement, type ReactNode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { rememberUserSessionTitle } from '@/components/agents/session-detail-rename-state';
-import type * as SessionDetailRenameState from '@/components/agents/session-detail-rename-state';
 import { __resetUserSessionTitlesForTests } from '@/components/agents/session-user-titles';
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 
@@ -24,27 +23,23 @@ type TerminalOptions = {
 
 const state = vi.hoisted(() => ({
   activeSessions: { data: { sessions: [] as ActiveRow[] } },
-  activeSessionsOptions: undefined as { organizationId?: string } | undefined,
+  activeSessionsOptions: undefined as { organizationId?: string | null } | undefined,
   terminalOptions: undefined as TerminalOptions | undefined,
-  titlesRevision: 0,
+  organization: { organizationId: null as string | null },
 }));
 
-vi.mock('@/components/agents/session-detail-rename-state', async importOriginal => {
-  const actual = await importOriginal<typeof SessionDetailRenameState>();
-  return {
-    ...actual,
-    useUserSessionTitlesRevision: () => state.titlesRevision,
-  };
-});
 vi.mock('@/lib/active-sessions-live', async () => {
   const shared = await import('@kilocode/app-shared/cloud-agent');
   return { CLOUD_AGENT_CONNECTION_ID: shared.CLOUD_AGENT_CONNECTION_ID };
 });
 vi.mock('@/lib/active-sessions-query', () => ({
-  useActiveSessions: (options?: { organizationId?: string }) => {
+  useActiveSessions: (options?: { organizationId?: string | null }) => {
     state.activeSessionsOptions = options;
     return state.activeSessions;
   },
+}));
+vi.mock('@/lib/organization-context', () => ({
+  useOrganization: () => state.organization,
 }));
 vi.mock('@/lib/ssh/cloud-agent/use-sandbox-terminal', () => ({
   useSandboxTerminal: (options: { cloudAgentSessionId: string; organizationId?: string }) => {
@@ -127,7 +122,7 @@ beforeEach(() => {
   state.activeSessions = { data: { sessions: [] } };
   state.activeSessionsOptions = undefined;
   state.terminalOptions = undefined;
-  state.titlesRevision = 0;
+  state.organization = { organizationId: null };
 });
 
 afterEach(() => {
@@ -168,7 +163,7 @@ it('follows the live active row for the header title and terminal organization s
     sessionTitle: 'Route title',
   });
 
-  expect(state.activeSessionsOptions).toEqual({ organizationId: 'route-org' });
+  expect(state.activeSessionsOptions).toEqual({ organizationId: null });
   expect(headerTitle(renderer)).toBe('Live title');
   expect(state.terminalOptions).toEqual({
     cloudAgentSessionId: 'cloud-s1',
@@ -222,6 +217,27 @@ it('falls back to route props when no live row exists and uses the unnamed fallb
   });
 });
 
+it('matches the live-sync scope over the route organization scope', () => {
+  state.organization = { organizationId: 'selected-org' };
+  state.activeSessions = {
+    data: {
+      sessions: [row('s1', { title: 'Live title', organizationId: 'selected-org' })],
+    },
+  };
+  const renderer = renderScreen({
+    cloudAgentSessionId: 'cloud-s1',
+    organizationId: 'route-org',
+    sessionTitle: 'Route title',
+  });
+
+  expect(state.activeSessionsOptions).toEqual({ organizationId: 'selected-org' });
+  expect(headerTitle(renderer)).toBe('Live title');
+  expect(state.terminalOptions).toEqual({
+    cloudAgentSessionId: 'cloud-s1',
+    organizationId: 'selected-org',
+  });
+});
+
 it('uses the unnamed fallback for a live placeholder title and repaints on user-title revision', () => {
   const placeholder = 'New session - 2026-09-22T02:05:22.778Z';
   state.activeSessions = {
@@ -241,14 +257,6 @@ it('uses the unnamed fallback for a live placeholder title and repaints on user-
 
   act(() => {
     rememberUserSessionTitle('s1', placeholder);
-    state.titlesRevision += 1;
-    renderer.update(
-      <SandboxTerminalScreen
-        cloudAgentSessionId="cloud-s1"
-        organizationId="route-org"
-        sessionTitle="Route title"
-      />
-    );
   });
   expect(headerTitle(renderer)).toBe(placeholder);
 });

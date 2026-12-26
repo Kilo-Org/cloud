@@ -32,6 +32,7 @@ import {
   sshSandboxPath,
   sshSessionPath,
 } from '@/lib/ssh/routes';
+import { useOrganization } from '@/lib/organization-context';
 import { openSession } from '@/lib/ssh/session/manager';
 import { useSshHostMutations, useSshHosts } from '@/lib/ssh/use-ssh';
 import { useDetailScreenBottomPadding, useSideInsetStyle } from '@/lib/screen-insets';
@@ -49,9 +50,12 @@ export function SshHostsScreen() {
   const { confirm, dialog } = useConfirmDialog();
   // The row, its spoken label and the terminal route all derive from one
   // canonical title, and repaint when the user-title store changes.
-  useUserSessionTitlesRevision();
+  const titlesRevision = useUserSessionTitlesRevision();
+  const { organizationId } = useOrganization();
   const hosts = useSshHosts();
-  const activeSessions = useActiveSessions();
+  // Read the selected context's cache, which is the scope the app-level live
+  // sync attaches to, so the sandbox rows follow socket updates and floor polls.
+  const activeSessions = useActiveSessions({ organizationId });
   const { remove } = useSshHostMutations();
   const bottomClearance = useDetailScreenBottomPadding();
   const sideInsetStyle = useSideInsetStyle();
@@ -157,25 +161,32 @@ export function SshHostsScreen() {
     [hostsById, openHostSession, openHostMenu]
   );
 
-  const sandboxRows = sandboxes.map(({ session, cloudAgentSessionId }) => {
-    const title = namedSessionTitle(session.title, session.id) ?? t('ssh.sandboxes.unnamed');
-    return (
-      <SandboxListRow
-        key={session.id}
-        session={session}
-        accessibilityLabel={t('ssh.sandboxes.open', { title })}
-        onPress={() => {
-          router.push(
-            sshSandboxPath({
-              cloudAgentSessionId,
-              title,
-              ...(session.organizationId == null ? {} : { organizationId: session.organizationId }),
-            })
-          );
-        }}
-      />
-    );
-  });
+  const sandboxRows = useMemo(
+    () =>
+      sandboxes.map(({ session, cloudAgentSessionId }) => {
+        const title = namedSessionTitle(session.title, session.id) ?? t('ssh.sandboxes.unnamed');
+        return (
+          <SandboxListRow
+            key={session.id}
+            session={session}
+            accessibilityLabel={t('ssh.sandboxes.open', { title })}
+            onPress={() => {
+              router.push(
+                sshSandboxPath({
+                  cloudAgentSessionId,
+                  title,
+                  ...(session.organizationId == null
+                    ? {}
+                    : { organizationId: session.organizationId }),
+                })
+              );
+            }}
+          />
+        );
+      }),
+    // eslint-disable-next-line react/exhaustive-deps -- the titles revision is a real input: `namedSessionTitle` reads the recorded-titles store, so the rows and route titles must re-derive when it ticks.
+    [sandboxes, router, t, titlesRevision]
+  );
   const addHostAction = (
     <StateAction
       label={t('ssh.hosts.addHost')}

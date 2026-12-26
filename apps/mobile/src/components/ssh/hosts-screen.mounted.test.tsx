@@ -48,6 +48,8 @@ const state = vi.hoisted(() => ({
   activeSessions: {
     data: { sessions: [] as Sandbox[] },
   },
+  activeSessionsOptions: undefined as { organizationId?: string | null } | undefined,
+  organization: { organizationId: null as string | null },
   pressableRenders: new Map<string, number>(),
   router: { push: vi.fn() },
   confirm: vi.fn(),
@@ -128,7 +130,13 @@ vi.mock('@/lib/active-sessions-live', async () => {
   return { CLOUD_AGENT_CONNECTION_ID: shared.CLOUD_AGENT_CONNECTION_ID };
 });
 vi.mock('@/lib/active-sessions-query', () => ({
-  useActiveSessions: () => state.activeSessions,
+  useActiveSessions: (options?: { organizationId?: string | null }) => {
+    state.activeSessionsOptions = options;
+    return state.activeSessions;
+  },
+}));
+vi.mock('@/lib/organization-context', () => ({
+  useOrganization: () => state.organization,
 }));
 vi.mock('@/lib/ssh/use-ssh', () => ({
   useSshHosts: () => state.hosts,
@@ -194,6 +202,8 @@ afterEach(() => {
     refetch: vi.fn(),
   };
   state.activeSessions = { data: { sessions: [] } };
+  state.activeSessionsOptions = undefined;
+  state.organization = { organizationId: null };
   state.pressableRenders.clear();
   state.router.push.mockReset();
   state.confirm.mockReset();
@@ -344,6 +354,7 @@ it('keeps loading, storage error and fully empty states outside the list', () =>
 
 it('derives the sandbox row label and route title from namedSessionTitle', () => {
   const placeholder = 'New session - 2026-09-22T02:05:22.778Z';
+  state.organization = { organizationId: 'org-1' };
   state.activeSessions = {
     data: {
       sessions: [{ ...sandbox('s1', placeholder), organizationId: 'org-1' }],
@@ -351,6 +362,7 @@ it('derives the sandbox row label and route title from namedSessionTitle', () =>
   };
   const renderer = renderScreen();
 
+  expect(state.activeSessionsOptions).toEqual({ organizationId: 'org-1' });
   let row = renderer.root.findByType('SandboxListRow');
   expect(row.props.accessibilityLabel).toBe('ssh.sandboxes.open:ssh.sandboxes.unnamed');
   act(() => {

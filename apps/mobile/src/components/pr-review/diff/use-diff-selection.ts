@@ -4,7 +4,7 @@
 // the selection. Extracted to keep `pr-diff-file-list.tsx` under the
 // max-lines limit.
 
-import { useCallback, useEffect, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 
 import { type LineTapArgs } from '@/components/pr-review/diff/pr-diff-file-list-render';
 import {
@@ -48,7 +48,10 @@ export function useDiffSelection({
     [owner, repo, number, ref]
   );
   const bridgeSelection = useSyncExternalStore(subscribeDiffSelection, getSnapshot);
-  const selection = bridgeSelection ? selectionStateFromBridge(bridgeSelection) : null;
+  const selection = useMemo(
+    () => (bridgeSelection ? selectionStateFromBridge(bridgeSelection) : null),
+    [bridgeSelection]
+  );
 
   // Selection/commenting is a unified-view interaction; switching to
   // side-by-side drops any active selection so a stale unified

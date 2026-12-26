@@ -209,6 +209,20 @@ describe('useDiffSelection', () => {
     expect(getDiffSelection(PR_A)).toBeNull();
   });
 
+  it('keeps the derived selection identity stable across unrelated rerenders', () => {
+    const hook = mountHook(baseArgs());
+
+    TestRenderer.act(() => {
+      hook.result().handleLineTap(tap());
+    });
+    const first = hook.result().selection;
+    expect(first).not.toBeNull();
+
+    hook.rerender(baseArgs());
+
+    expect(hook.result().selection).toBe(first);
+  });
+
   it('reacts to direct bridge updates without a local state write', () => {
     const hook = mountHook(baseArgs());
 

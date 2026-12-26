@@ -25,7 +25,7 @@
 // makes cold match warm.
 
 import { FlashList, type FlashListRef } from '@shopify/flash-list';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { RefreshControl } from '@/components/ui/refresh-control';
@@ -55,7 +55,6 @@ import {
 import { usePrDiffListScroll } from '@/lib/pr-review/diff/use-pr-diff-list-scroll';
 import { usePrDiffListContentPadding } from '@/lib/pr-review/diff/use-pr-diff-list-content-padding';
 import { usePrDiffPageGate } from '@/lib/pr-review/diff/use-pr-diff-page-gate';
-import { clearDiffSelection } from '@/lib/pr-review/diff-selection-bridge';
 import { useIsTablet } from '@/lib/hooks/use-is-tablet';
 
 type PrReviewFileListProps = {
@@ -113,18 +112,6 @@ export function PrReviewFileList({
     viewMode,
     isTablet,
   });
-
-  // When the component unmounts (user navigates away from the PR or
-  // pops the PR screen off the stack), drop the bridge so a stale
-  // selection can never leak into the next mount. Re-mounting this
-  // list always starts with no selection. The identity rule 17 ref
-  // keeps the clear under the same provider-scoped key the writes use.
-  useEffect(
-    () => () => {
-      clearDiffSelection({ owner, repo, number, ref: scope.ref });
-    },
-    [owner, repo, number, scope.ref]
-  );
 
   // The write bar renders on every provider (s6): its two routes — the
   // comment composer and the review-submit sheet — are siblings of the

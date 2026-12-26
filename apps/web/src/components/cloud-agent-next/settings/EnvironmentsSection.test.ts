@@ -347,8 +347,6 @@ jest.mock('@tanstack/react-query', () => ({
 
 jest.mock('../EnvironmentSandboxField', () => ({ EnvironmentSandboxField: () => null }));
 
-jest.mock('../EnvironmentNetworkField', () => ({ EnvironmentNetworkField: () => null }));
-
 jest.mock('../EnvironmentBuildPanel', () => {
   const react = jest.requireActual<typeof React>('react');
   return {

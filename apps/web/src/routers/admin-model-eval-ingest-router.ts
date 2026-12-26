@@ -3,10 +3,10 @@ import { inputFieldTarget } from '@kilocode/web-shared/lib/admin/admin-action-au
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { model_eval_ingestions } from '@kilocode/db/schema';
 import { desc, sql } from 'drizzle-orm';
-import { revalidatePath } from 'next/cache';
 import * as z from 'zod';
 import { ModelEvalRepullRequestSchema } from '@kilocode/sts-contracts';
 import { syncModelEvalPromotions } from '@/lib/model-eval-ingest-client';
+import { invalidateAndRevalidateModelStats } from '@/lib/model-stats/invalidate-model-stats';
 
 const ModelEvalIngestListSchema = z.object({
   page: z.number().int().positive().default(1),
@@ -57,7 +57,7 @@ export const adminModelEvalIngestRouter = createTRPCRouter({
     .meta({ adminAudit: { kind: 'declarative', action: 'model_eval.promotions.sync' } })
     .mutation(async () => {
       const result = await syncModelEvalPromotions();
-      revalidateModelStatsRoutes();
+      invalidateAndRevalidateModelStats();
       return result;
     }),
 
@@ -72,12 +72,7 @@ export const adminModelEvalIngestRouter = createTRPCRouter({
     .input(ModelEvalRepullRequestSchema)
     .mutation(async ({ input }) => {
       const result = await syncModelEvalPromotions({ promotionName: input.promotionName });
-      revalidateModelStatsRoutes();
+      invalidateAndRevalidateModelStats();
       return result;
     }),
 });
-
-function revalidateModelStatsRoutes(): void {
-  revalidatePath('/api/models/stats');
-  revalidatePath('/api/models/stats/[slug]', 'page');
-}

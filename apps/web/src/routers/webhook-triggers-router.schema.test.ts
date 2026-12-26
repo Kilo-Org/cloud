@@ -3,7 +3,11 @@ import type { SQL } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import type { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
-import { organization_audit_logs, type User } from '@kilocode/db/schema';
+import {
+  cloud_agent_webhook_triggers,
+  organization_audit_logs,
+  type User,
+} from '@kilocode/db/schema';
 import type { CloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
 import type * as OrganizationsUtilsModule from '@kilocode/web-shared/routers/organizations/utils';
 import type { adminWebhookTriggersRouter as AdminWebhookTriggersRouter } from './admin-webhook-triggers-router';
@@ -89,6 +93,9 @@ const mockDbUpdateSet = jest.fn();
 const mockDbDelete = jest.fn();
 const mockFindAdmin = jest.fn<() => Promise<Partial<User> | undefined>>();
 const mockSelectWhere = jest.fn<(condition?: SQL) => Promise<Array<Record<string, unknown>>>>();
+const mockSelectOrderBy = jest.fn();
+const mockSelectLimit = jest.fn();
+const mockSelectOffset = jest.fn();
 const mockSelectV1Sessions = jest.fn<() => Promise<Array<Record<string, unknown>>>>(() =>
   Promise.resolve([])
 );
@@ -121,12 +128,36 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
             else if (table === cloud_agent_worktrees) result = mockSelectManifest();
             else if (table === cloud_agent_environment_vars) result = Promise.resolve([]);
             else result = mockSelectWhere(condition);
+            let limitValue: number | undefined;
+            let offsetValue: number | undefined;
             const builder = {
-              limit: () => result,
+              limit: (value: number) => {
+                mockSelectLimit(value);
+                limitValue = value;
+                return builder;
+              },
+              offset: (value: number) => {
+                mockSelectOffset(value);
+                offsetValue = value;
+                return builder;
+              },
               // `orderBy` keeps the chain: the owner/tenant-scoped manifest lookup orders before
               // it limits, and the suite must model that builder shape.
-              orderBy: () => builder,
-              then: result.then.bind(result),
+              orderBy: (...columns: unknown[]) => {
+                mockSelectOrderBy(...columns);
+                return builder;
+              },
+              then: (
+                onFulfilled?: (rows: Array<Record<string, unknown>>) => unknown,
+                onRejected?: (reason: unknown) => unknown
+              ) => {
+                const sliced = result.then(rows => {
+                  const start = offsetValue ?? 0;
+                  const end = limitValue === undefined ? undefined : start + limitValue;
+                  return rows.slice(start, end);
+                });
+                return sliced.then(onFulfilled, onRejected);
+              },
             };
             return builder;
           },
@@ -3103,6 +3134,85 @@ describe('webhook trigger list editability', () => {
     expect(rows).toHaveLength(2);
     expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
     expect(rows[1]).toMatchObject({ canEdit: false, canEditReason: 'creator_run' });
+  });
+
+  it('orders paginated reads by created_at and id and applies the requested slice', async () => {
+    const rows = [
+      { ...listRow, id: '00000000-0000-4000-8000-000000000004', triggerId: 'trigger-a' },
+      { ...listRow, id: '00000000-0000-4000-8000-000000000005', triggerId: 'trigger-b' },
+      { ...listRow, id: '00000000-0000-4000-8000-000000000006', triggerId: 'trigger-c' },
+    ];
+    mockSelectWhere.mockResolvedValue(rows);
+    mockGetOrgWorkerTriggerExecutionUserIds.mockResolvedValue({
+      supported: true,
+      executionUserIds: new Map([
+        ['trigger-b', null],
+        ['trigger-c', null],
+      ]),
+    });
+
+    const result = await createCaller({ user }).list({
+      organizationId,
+      withEditability: true,
+      limit: 2,
+      offset: 1,
+    });
+
+    expect(mockSelectOrderBy).toHaveBeenCalledWith(
+      cloud_agent_webhook_triggers.created_at,
+      cloud_agent_webhook_triggers.id
+    );
+    expect(mockSelectLimit).toHaveBeenCalledWith(2);
+    expect(mockSelectOffset).toHaveBeenCalledWith(1);
+    expect(result.map(row => row.triggerId)).toEqual(['trigger-b', 'trigger-c']);
+    expect(mockGetOrgWorkerTriggerExecutionUserIds).toHaveBeenCalledTimes(1);
+    expect(mockGetOrgWorkerTriggerExecutionUserIds).toHaveBeenCalledWith(organizationId, [
+      'trigger-b',
+      'trigger-c',
+    ]);
+    expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+  });
+
+  it('keeps the unpaginated order and array shape when no page was requested', async () => {
+    const rows = await createCaller({ user }).list({ organizationId });
+
+    expect(Array.isArray(rows)).toBe(true);
+    expect(mockSelectOrderBy).toHaveBeenCalledWith(cloud_agent_webhook_triggers.created_at);
+    expect(mockSelectLimit).not.toHaveBeenCalled();
+    expect(mockSelectOffset).not.toHaveBeenCalled();
+  });
+
+  it('applies an offset-only request with the deterministic page order', async () => {
+    mockSelectWhere.mockResolvedValue([
+      listRow,
+      { ...listRow, id: '00000000-0000-4000-8000-000000000004', triggerId: 'other-trigger' },
+    ]);
+
+    const rows = await createCaller({ user }).list({ organizationId, offset: 1 });
+
+    expect(rows.map(row => row.triggerId)).toEqual(['other-trigger']);
+    expect(mockSelectOrderBy).toHaveBeenCalledWith(
+      cloud_agent_webhook_triggers.created_at,
+      cloud_agent_webhook_triggers.id
+    );
+    expect(mockSelectLimit).not.toHaveBeenCalled();
+    expect(mockSelectOffset).toHaveBeenCalledWith(1);
+  });
+
+  it('rejects out-of-range pagination inputs', async () => {
+    await expect(createCaller({ user }).list({ limit: 0 })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    await expect(createCaller({ user }).list({ limit: 102 })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    await expect(createCaller({ user }).list({ limit: 1.5 })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    await expect(createCaller({ user }).list({ offset: -1 })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    await expect(createCaller({ user }).list({ limit: 101, offset: 0 })).resolves.toHaveLength(1);
   });
 });
 

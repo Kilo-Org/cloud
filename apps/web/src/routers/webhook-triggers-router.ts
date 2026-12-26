@@ -945,6 +945,8 @@ export const webhookTriggersRouter = createTRPCRouter({
         targetType: webhookTriggerTargetSchema.optional(),
         activationMode: z.enum(['webhook', 'scheduled']).optional(),
         withEditability: z.boolean().optional(),
+        limit: z.number().int().min(1).max(101).optional(),
+        offset: z.number().int().min(0).optional(),
       })
     )
     .query(async ({ ctx, input }) => {
@@ -971,7 +973,7 @@ export const webhookTriggersRouter = createTRPCRouter({
         filters.push(eq(cloud_agent_webhook_triggers.activation_mode, input.activationMode));
       const whereClause = and(...filters);
 
-      const triggers = await db
+      const baseQuery = db
         .select({
           id: cloud_agent_webhook_triggers.id,
           triggerId: cloud_agent_webhook_triggers.trigger_id,
@@ -986,8 +988,25 @@ export const webhookTriggersRouter = createTRPCRouter({
           updatedAt: cloud_agent_webhook_triggers.updated_at,
         })
         .from(cloud_agent_webhook_triggers)
-        .where(whereClause)
-        .orderBy(cloud_agent_webhook_triggers.created_at);
+        .where(whereClause);
+      // Paginated callers get a deterministic total order so consecutive
+      // offsets cannot repeat or skip rows that share a created_at.
+      const paged = input.limit !== undefined || input.offset !== undefined;
+      const orderedQuery = paged
+        ? baseQuery.orderBy(
+            cloud_agent_webhook_triggers.created_at,
+            cloud_agent_webhook_triggers.id
+          )
+        : baseQuery.orderBy(cloud_agent_webhook_triggers.created_at);
+      const sliceQuery =
+        input.limit !== undefined && input.offset !== undefined
+          ? orderedQuery.limit(input.limit).offset(input.offset)
+          : input.limit !== undefined
+            ? orderedQuery.limit(input.limit)
+            : input.offset !== undefined
+              ? orderedQuery.offset(input.offset)
+              : orderedQuery;
+      const triggers = await sliceQuery;
 
       const rows = triggers.map(trigger => ({
         ...trigger,

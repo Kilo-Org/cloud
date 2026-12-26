@@ -7,7 +7,14 @@
  * the detail screen never disagree about what a trigger is.
  */
 
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  type InfiniteData,
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
+import { useMemo } from 'react';
 import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
@@ -16,9 +23,24 @@ import {
   isLatestMutationGeneration,
   nextMutationGeneration,
 } from '@/lib/hooks/mutation-generations';
-import { useTRPC } from '@/lib/trpc';
+import { hasRetentionBudget, withInfiniteRetention } from '@/lib/query/infinite-retention';
+import { trpcClient, useTRPC } from '@/lib/trpc';
 
 import { type CloudTriggerListRow } from './trigger-draft';
+import {
+  flattenTriggerListPages,
+  nextTriggerListOffset,
+  TRIGGERS_LIST_PAGE_SIZE,
+  TRIGGERS_LIST_REQUEST_SIZE,
+} from './trigger-list-pagination';
+
+export { TRIGGERS_LIST_PAGE_SIZE, TRIGGERS_LIST_REQUEST_SIZE };
+
+/** Retained pages bound the cached list and the fan-out of a full refetch. */
+export const TRIGGERS_LIST_MAX_PAGES = 20;
+
+type TriggerListPage = CloudTriggerListRow[];
+type TriggerListData = InfiniteData<TriggerListPage, number>;
 
 /** The procedures' scope input: an organization, or the caller's own triggers. */
 function triggerScope(organizationId: string | undefined): { organizationId?: string } {
@@ -39,11 +61,58 @@ function triggerListInput(organizationId: string | undefined) {
   };
 }
 
+/**
+ * Build the offset-paged infinite-query options for the triggers list. Kept as
+ * a pure builder so the paging contract is testable without mounting the hook.
+ *
+ * Deliberately not tRPC's `infiniteQueryOptions`: it injects `{ cursor }`, which
+ * this `limit`/`offset` schema does not read, and its infinite key helpers only
+ * exist for cursor procedures. The procedure's query key still sits under the
+ * list path, so mutations and route refreshes invalidate the list by path.
+ *
+ * The server accepts up to 101 rows per request. Asking for one past the page
+ * size tells the next-page calculation whether more rows exist without adding a
+ * total or cursor to the response.
+ */
+export function buildTriggerListQueryOptions(
+  trpc: ReturnType<typeof useTRPC>,
+  organizationId: string | undefined,
+  enabled: boolean
+) {
+  const input = triggerListInput(organizationId);
+  return withInfiniteRetention(
+    {
+      queryKey: trpc.webhookTriggers.list.queryKey(input),
+      initialPageParam: 0,
+      enabled,
+      queryFn: ({ pageParam }: { pageParam: number }): Promise<TriggerListPage> =>
+        trpcClient.webhookTriggers.list.query({
+          ...input,
+          limit: TRIGGERS_LIST_REQUEST_SIZE,
+          offset: pageParam,
+        }),
+      getNextPageParam: (
+        lastPage: TriggerListPage,
+        pages: TriggerListPage[],
+        lastPageParam: number
+      ) =>
+        hasRetentionBudget(pages.length, TRIGGERS_LIST_MAX_PAGES)
+          ? nextTriggerListOffset(lastPage, lastPageParam)
+          : undefined,
+    },
+    TRIGGERS_LIST_MAX_PAGES
+  );
+}
+
 export function useCloudTriggers(organizationId: string | undefined, enabled: boolean) {
   const trpc = useTRPC();
-  return useQuery(
-    trpc.webhookTriggers.list.queryOptions(triggerListInput(organizationId), { enabled })
+  const query = useInfiniteQuery(buildTriggerListQueryOptions(trpc, organizationId, enabled));
+  const pages = query.data?.pages;
+  const data = useMemo(
+    () => (pages === undefined ? undefined : flattenTriggerListPages(pages)),
+    [pages]
   );
+  return { ...query, data };
 }
 
 export function useCloudTrigger(
@@ -102,13 +171,20 @@ export function useTriggerMutations(triggerId: string | null, organizationId: st
       onMutate: async input => {
         await queryClient.cancelQueries({ queryKey: listKey });
         const generation = nextMutationGeneration(listGenerationKey);
-        const previous = queryClient.getQueryData<CloudTriggerListRow[]>(listKey);
-        queryClient.setQueryData<CloudTriggerListRow[]>(listKey, rows =>
-          rows?.map(row =>
-            row.triggerId === input.triggerId
-              ? { ...row, isActive: input.isActive ?? row.isActive }
-              : row
-          )
+        const previous = queryClient.getQueryData<TriggerListData>(listKey);
+        queryClient.setQueryData<TriggerListData>(listKey, data =>
+          data === undefined
+            ? data
+            : {
+                ...data,
+                pages: data.pages.map(page =>
+                  page.map(row =>
+                    row.triggerId === input.triggerId
+                      ? { ...row, isActive: input.isActive ?? row.isActive }
+                      : row
+                  )
+                ),
+              }
         );
         return { generation, previous };
       },
@@ -120,7 +196,7 @@ export function useTriggerMutations(triggerId: string | null, organizationId: st
           isLatestMutationGeneration(listGenerationKey, context.generation) &&
           context.previous !== undefined
         ) {
-          queryClient.setQueryData(listKey, context.previous);
+          queryClient.setQueryData<TriggerListData>(listKey, context.previous);
         }
         toast.error(error.message);
       },

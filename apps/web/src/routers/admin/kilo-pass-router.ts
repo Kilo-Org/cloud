@@ -10,9 +10,14 @@ import { getKiloPassStatesForUsers } from '@kilocode/web-shared/lib/kilo-pass/st
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import {
   cancelAndRefundKiloPassForUser,
-  type CancelAndRefundKiloPassBlockOutcome,
   type CancelAndRefundKiloPassStripeClient,
 } from '@/lib/kilo-pass/cancel-and-refund';
+import {
+  KILO_PASS_BULK_CANCEL_MAX_EMAILS,
+  KILO_PASS_BULK_CANCEL_MAX_REASON_LENGTH,
+  type KiloPassBulkCancelResultRow,
+  type KiloPassBulkCancelResultStatus,
+} from '@/lib/admin/kilo-pass-bulk-cancel';
 import { isReservedDeletionBlockReason } from '@/lib/user/block';
 import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 import {
@@ -25,32 +30,10 @@ import {
 import { superadminProcedure } from '@/lib/trpc/admin-procedures';
 
 const BulkCancelSchema = z.object({
-  emails: z.array(z.string().email()).min(1).max(500),
-  reason: z.string().trim().min(1).max(500),
+  emails: z.array(z.string().email()).min(1).max(KILO_PASS_BULK_CANCEL_MAX_EMAILS),
+  reason: z.string().trim().min(1).max(KILO_PASS_BULK_CANCEL_MAX_REASON_LENGTH),
   refundLatestPayment: z.boolean().default(true),
 });
-
-type BulkResultStatus =
-  | 'cancelled'
-  | 'cancelled_and_refunded'
-  | 'skipped_no_user'
-  | 'skipped_no_subscription'
-  | 'skipped_already_canceled'
-  | 'skipped_store_managed'
-  | 'error';
-
-type BulkResultRow = {
-  email: string;
-  userId: string | null;
-  status: BulkResultStatus;
-  refundedAmountCents: number | null;
-  balanceResetAmountUsd: number | null;
-  alreadyBlocked: boolean;
-  blockOutcome: CancelAndRefundKiloPassBlockOutcome | null;
-  error: string | null;
-  /** A stable code for a thrown error (its class or tRPC code), never its message. */
-  errorCode?: string;
-};
 
 function dedupeEmails(emails: readonly string[]): string[] {
   const seen = new Set<string>();
@@ -80,11 +63,11 @@ export async function runBulkCancelAndRefundKiloPass({
   stripe: CancelAndRefundKiloPassStripeClient;
   refundLatestPayment: boolean;
   /** Called once per account as soon as its outcome is known, so a partial batch stays attributable. */
-  onResult?: (row: BulkResultRow) => Promise<void>;
+  onResult?: (row: KiloPassBulkCancelResultRow) => Promise<void>;
   /** Maximum external Stripe calls that run in parallel. */
   concurrency?: number;
 }): Promise<{
-  results: BulkResultRow[];
+  results: KiloPassBulkCancelResultRow[];
   summary: {
     total: number;
     cancelled: number;
@@ -94,7 +77,7 @@ export async function runBulkCancelAndRefundKiloPass({
   };
 }> {
   const uniqueEmails = dedupeEmails(emails);
-  const results: BulkResultRow[] = new Array(uniqueEmails.length);
+  const results: KiloPassBulkCancelResultRow[] = new Array(uniqueEmails.length);
 
   if (uniqueEmails.length === 0) {
     return {
@@ -103,7 +86,7 @@ export async function runBulkCancelAndRefundKiloPass({
     };
   }
 
-  async function record(index: number, row: BulkResultRow): Promise<void> {
+  async function record(index: number, row: KiloPassBulkCancelResultRow): Promise<void> {
     results[index] = row;
     await onResult?.(row);
   }
@@ -235,7 +218,7 @@ export async function runBulkCancelAndRefundKiloPass({
 
       if (result.status === 'skipped') {
         const reasonKind = result.reason.kind;
-        const status: BulkResultStatus =
+        const status: KiloPassBulkCancelResultStatus =
           reasonKind === 'no_subscription'
             ? 'skipped_no_subscription'
             : reasonKind === 'already_canceled'
@@ -327,7 +310,7 @@ export async function runBulkCancelAndRefundKiloPass({
  * wording keys off the refunded amount instead.
  */
 function bulkAuditEntry(
-  row: BulkResultRow,
+  row: KiloPassBulkCancelResultRow,
   params: { batchId: string; reason: string; refundLatestPayment: boolean }
 ): AdminActionEntry | null {
   if (!row.userId) return null;

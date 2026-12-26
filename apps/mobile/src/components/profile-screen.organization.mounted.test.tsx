@@ -107,11 +107,14 @@ describe('ProfileScreen Organization section', () => {
     await waitFor(() => findConfigureRows(root, i18n.t('profile.manageOrganization')).length === 1);
 
     // The mocked context reads its state at render time, so the cache write is
-    // what re-renders the screen after the context switches to Personal.
+    // what re-renders the screen after the context switches to Personal. The
+    // write adds a membership so the cached list itself changes and the query
+    // observer re-renders even though the selected organization was unchanged.
     act(() => {
       organizationState.organizationId = null;
       queryClient.setQueryData(keys.organizations, [
         { organizationId: 'org-1', organizationName: 'Kilo', role: 'admin' },
+        { organizationId: 'org-2', organizationName: 'Acme', role: 'member' },
       ]);
     });
 
@@ -229,6 +232,32 @@ describe('ProfileScreen Organization section', () => {
     expect(nodeCountWithChildren(renderer.root, 'Text', i18n.t('common.organization'))).toBe(0);
     expect(
       findConfigureRows(renderer.root, i18n.t('organization.boundary.selectOrganization'))
+    ).toHaveLength(0);
+
+    unmount();
+  });
+
+  it('labels the active organization row by management role', async () => {
+    providersQueryFn.mockResolvedValue({ providers: [] });
+    organizationsQueryFn.mockResolvedValue([
+      { organizationId: 'org-1', organizationName: 'Kilo', role: 'billing_manager' },
+    ]);
+
+    const { renderer, unmount } = await mountProfile();
+    const root = renderer.root;
+
+    flushIdle();
+    const viewTitle = i18n.t('profile.viewOrganization');
+    // The row shows the same view title and stays disabled until the active
+    // membership resolves, so wait for the role label to settle.
+    await waitFor(() => {
+      const [row] = findConfigureRows(root, viewTitle);
+      return row?.props.disabled === false;
+    });
+
+    expect(findConfigureRows(root, i18n.t('profile.manageOrganization'))).toHaveLength(0);
+    expect(
+      findConfigureRows(root, i18n.t('organization.boundary.selectOrganization'))
     ).toHaveLength(0);
 
     unmount();

@@ -145,7 +145,7 @@ overrides:
   baseline-browser-mapping: 2.11.20
   browserslist: 4.28.7
   glob: 14.0.6
-  google-auth-library: 10.6.2
+  google-auth-library: 11.4.0
   esbuild: '>=0.28.1 <0.29'
   lodash: 4.18.1
   diff: 8.0.3
@@ -1377,8 +1377,8 @@ importers:
         specifier: 0.4.0-next.21.g640db46
         version: 0.4.0-next.21.g640db46
       google-auth-library:
-        specifier: 10.6.2
-        version: 10.6.2
+        specifier: 11.4.0
+        version: 11.4.0
       jose:
         specifier: 'catalog:'
         version: 6.2.17
@@ -1943,7 +1943,7 @@ importers:
         version: 0.31.11
       openai:
         specifier: 7.55.0
-        version: 7.55.0(@aws-sdk/credential-provider-node@3.972.21)(google-auth-library@10.6.2)(undici@7.30.1)(ws@8.23.2(bufferutil@4.2.0)(utf-8-validate@6.0.6))(zod@4.6.7)
+        version: 7.55.0(@aws-sdk/credential-provider-node@3.972.21)(google-auth-library@11.4.0)(undici@7.30.1)(ws@8.23.2(bufferutil@4.2.0)(utf-8-validate@6.0.6))(zod@4.6.7)
       ttsc:
         specifier: 'catalog:'
         version: 0.36.4(typescript@7.0.2)
@@ -2449,8 +2449,8 @@ importers:
         specifier: 4.0.6
         version: 4.0.6
       google-auth-library:
-        specifier: 10.6.2
-        version: 10.6.2
+        specifier: 11.4.0
+        version: 11.4.0
       jose:
         specifier: 'catalog:'
         version: 6.2.17
@@ -16570,13 +16570,13 @@ packages:
     resolution: {integrity: sha512-YGGyuEdVIjqxkxVH1pUTMY/XtmmsApXrCVv5EU25iX6inEPbV+VakJfLealkBtJN69AQmh1eGOdCl9Sm1UP6XQ==}
     engines: {node: '>=18'}
 
-  gaxios@7.1.4:
-    resolution: {integrity: sha512-bTIgTsM2bWn3XklZISBTQX7ZSddGW+IO3bMdGaemHZ3tbqExMENHLx6kKZ/KlejgrMtj8q7wBItt51yegqalrA==}
-    engines: {node: '>=18'}
+  gaxios@8.4.0:
+    resolution: {integrity: sha512-O9Ayh2q7xUkvanXvKfR8E1b1wb9wWTLygHCbzcowF8qtZhrB41GJ2CVr8gM95TJ2QAhjvZc3q6SfBisA8GKQdQ==}
+    engines: {node: '>=22'}
 
-  gcp-metadata@8.1.2:
-    resolution: {integrity: sha512-zV/5HKTfCeKWnxG0Dmrw51hEWFGfcF2xiXqcA3+J90WDuP0SvoiSO5ORvcBsifmx/FoIjgQN3oNOGaQ5PhLFkg==}
-    engines: {node: '>=18'}
+  gcp-metadata@9.3.0:
+    resolution: {integrity: sha512-yhdCX17vSQOSwHPsKgTeY/4D/FnD1xgA2tUJ+tvyIlmQUd09xd/2Mt9uot2/QTWc8qlahH0Gjm79nrj1at25AQ==}
+    engines: {node: '>=22'}
 
   generator-function@2.0.1:
     resolution: {integrity: sha512-SFdFmIJi+ybC0vjlHN0ZGVGHc3lgE0DxPAT0djjVg+kjOnSqclqmj0KQ7ykTOLP6YxoqOvuAODGdcHJn+43q3g==}
@@ -16692,13 +16692,17 @@ packages:
   golden-fleece@1.0.9:
     resolution: {integrity: sha512-YSwLaGMOgSBx9roJlNLL12c+FRiw7VECphinc6mGucphc/ZxTHgdEz6gmJqH6NOzYEd/yr64hwjom5pZ+tJVpg==}
 
-  google-auth-library@10.6.2:
-    resolution: {integrity: sha512-e27Z6EThmVNNvtYASwQxose/G57rkRuaRbQyxM2bvYLLX/GqWZ5chWq2EBoUchJbCc57eC9ArzO5wMsEmWftCw==}
-    engines: {node: '>=18'}
+  google-auth-library@11.4.0:
+    resolution: {integrity: sha512-srwp45k3yG3hyZhE/RphOhRyFO5bEW7uSKtDfJ8qBL76bgP7gRO16rFbXAF1yzltPPaPLzSG+irOCrtnMONiQg==}
+    engines: {node: '>=22'}
 
   google-logging-utils@1.1.3:
     resolution: {integrity: sha512-eAmLkjDjAFCVXg7A1unxHsLf961m6y17QFqXqAXGj/gVkKFrEICfStRfwUlGNfeCEjNRa32JEWOUTlYXPyyKvA==}
     engines: {node: '>=14'}
+
+  google-logging-utils@2.4.0:
+    resolution: {integrity: sha512-4HXp/fPuY9ikEz1oCZeYe8fPGvOo0jF9uB2SSSWsDCzHRUeZhTjmpHOHxxeH4V2LnKUFDeHmjYnmvQo+94XpMg==}
+    engines: {node: '>=22'}
 
   googleapis-common@8.0.3:
     resolution: {integrity: sha512-7g1yzQKx0mmNTjiK0H9dJ8eqKqDBveES9vLHeg5neb3BMQy/d1oQefIMhIpOVT8a+f+LOcixMEdRbFIW/cQUJw==}
@@ -19055,7 +19059,7 @@ packages:
       '@aws-sdk/credential-provider-node': '>=3.972.0 <4'
       '@smithy/hash-node': '>=4.3.0 <5'
       '@smithy/signature-v4': '>=5.4.0 <6'
-      google-auth-library: 10.6.2
+      google-auth-library: 11.4.0
       undici: 7.30.1
       ws: 8.23.2
       zod: 4.6.7
@@ -25731,7 +25735,7 @@ snapshots:
 
   '@google/genai@2.10.0(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.6)(zod@4.6.7))(bufferutil@4.2.0)(utf-8-validate@6.0.6)':
     dependencies:
-      google-auth-library: 10.6.2
+      google-auth-library: 11.4.0
       p-retry: 4.6.2
       protobufjs: 7.6.5
       ws: 8.23.2(bufferutil@4.2.0)(utf-8-validate@6.0.6)
@@ -25744,7 +25748,7 @@ snapshots:
 
   '@google/genai@3.9.0(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.6)(zod@4.6.7))(bufferutil@4.2.0)(utf-8-validate@6.0.6)':
     dependencies:
-      google-auth-library: 10.6.2
+      google-auth-library: 11.4.0
       p-retry: 4.6.2
       protobufjs: 7.6.5
       ws: 8.23.2(bufferutil@4.2.0)(utf-8-validate@6.0.6)
@@ -36151,7 +36155,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  gaxios@7.1.4:
+  gaxios@8.4.0:
     dependencies:
       extend: 3.0.2
       https-proxy-agent: 7.0.6
@@ -36159,10 +36163,10 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  gcp-metadata@8.1.2:
+  gcp-metadata@9.3.0:
     dependencies:
-      gaxios: 7.1.4
-      google-logging-utils: 1.1.3
+      gaxios: 8.4.0
+      google-logging-utils: 2.4.0
       json-bigint: 1.0.0
     transitivePeerDependencies:
       - supports-color
@@ -36268,24 +36272,26 @@ snapshots:
 
   golden-fleece@1.0.9: {}
 
-  google-auth-library@10.6.2:
+  google-auth-library@11.4.0:
     dependencies:
       base64-js: 1.5.1
       ecdsa-sig-formatter: 1.0.11
-      gaxios: 7.1.4
-      gcp-metadata: 8.1.2
-      google-logging-utils: 1.1.3
+      gaxios: 8.4.0
+      gcp-metadata: 9.3.0
+      google-logging-utils: 2.4.0
       jws: 4.0.1
     transitivePeerDependencies:
       - supports-color
 
   google-logging-utils@1.1.3: {}
 
+  google-logging-utils@2.4.0: {}
+
   googleapis-common@8.0.3:
     dependencies:
       extend: 3.0.2
       gaxios: 7.1.3
-      google-auth-library: 10.6.2
+      google-auth-library: 11.4.0
       google-logging-utils: 1.1.3
       qs: 6.16.1
       url-template: 2.0.8
@@ -39551,10 +39557,10 @@ snapshots:
       ws: 8.23.2(bufferutil@4.2.0)(utf-8-validate@6.0.6)
       zod: 4.6.7
 
-  openai@7.55.0(@aws-sdk/credential-provider-node@3.972.21)(google-auth-library@10.6.2)(undici@7.30.1)(ws@8.23.2(bufferutil@4.2.0)(utf-8-validate@6.0.6))(zod@4.6.7):
+  openai@7.55.0(@aws-sdk/credential-provider-node@3.972.21)(google-auth-library@11.4.0)(undici@7.30.1)(ws@8.23.2(bufferutil@4.2.0)(utf-8-validate@6.0.6))(zod@4.6.7):
     optionalDependencies:
       '@aws-sdk/credential-provider-node': 3.972.21
-      google-auth-library: 10.6.2
+      google-auth-library: 11.4.0
       undici: 7.30.1
       ws: 8.23.2(bufferutil@4.2.0)(utf-8-validate@6.0.6)
       zod: 4.6.7

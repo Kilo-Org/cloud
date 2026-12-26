@@ -14,6 +14,10 @@
 
 import * as z from 'zod';
 
+import {
+  isFixedMessageEvent,
+  projectAllowlistedDiagnosticEvent,
+} from '@/lib/telemetry/allowlisted-diagnostic-event';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
 
 /** Fixed message: the projection's discriminator, so it is never templated. */
@@ -107,30 +111,16 @@ export function reportActiveSessionsRefreshStorm(report: ActiveSessionsStormRepo
 
 /**
  * True only for this app's diagnostic: the fixed message, never its field set.
- * A field comparison, not a schema, because `beforeSend` runs for every event.
  */
 export function isActiveSessionsStormEvent(event: unknown): boolean {
-  // SAFETY: only `message` is read, and a non-object has none of its own.
-  return (
-    (event as { message?: unknown } | null | undefined)?.message === ACTIVE_SESSIONS_STORM_MESSAGE
-  );
+  return isFixedMessageEvent(event, ACTIVE_SESSIONS_STORM_MESSAGE);
 }
 
 /**
- * The event fields a projected diagnostic keeps: Sentry's own event identity
- * and release metadata, the fixed message, the fixed fingerprint and the
- * validated counts.
+ * The event fields a projected diagnostic keeps beyond the shared identity
+ * set: the fixed fingerprint and the validated counts.
  */
 const KEPT_EVENT_FIELDS = {
-  event_id: true,
-  timestamp: true,
-  platform: true,
-  level: true,
-  release: true,
-  dist: true,
-  environment: true,
-  sdk: true,
-  message: true,
   fingerprint: true,
   extra: true,
 } satisfies Readonly<Record<string, true>>;
@@ -141,23 +131,12 @@ const KEPT_EVENT_FIELDS = {
  * diagnostic is never forwarded unprojected.
  */
 export function projectActiveSessionsStormEvent<T>(event: T): T | null {
-  if (!isActiveSessionsStormEvent(event)) {
-    return null;
-  }
-  // SAFETY: The SDK supplies the event object. Only allowlisted fields are read.
-  const fields = event as Record<string, unknown>;
-  const extra = stormExtraSchema.safeParse(fields.extra);
-  if (!extra.success) {
-    return null;
-  }
-  const projected: Record<string, unknown> = {};
-  for (const key of Object.keys(fields)) {
-    if (Object.hasOwn(KEPT_EVENT_FIELDS, key)) {
-      projected[key] = fields[key];
-    }
-  }
-  projected.message = ACTIVE_SESSIONS_STORM_MESSAGE;
-  projected.extra = extra.data;
-  // SAFETY: `projected` is the shipped event type's own key set, rebuilt.
-  return projected as T;
+  return projectAllowlistedDiagnosticEvent(event, {
+    message: ACTIVE_SESSIONS_STORM_MESSAGE,
+    additionalFields: KEPT_EVENT_FIELDS,
+    rewriteFields: fields => {
+      const extra = stormExtraSchema.safeParse(fields.extra);
+      return extra.success ? { extra: extra.data } : null;
+    },
+  });
 }

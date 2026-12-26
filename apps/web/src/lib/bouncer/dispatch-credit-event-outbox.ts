@@ -20,7 +20,7 @@ import {
 } from '@kilocode/web-shared/lib/bouncer/outbox-dispatch';
 import {
   BOUNCER_ADMISSION_WAIT,
-  BOUNCER_AFTER_RESPONSE_WAIT,
+  BOUNCER_CREDIT_EVENT_OUTBOX_WAIT,
   primeBouncerAuth,
 } from '@kilocode/web-shared/lib/bouncer/sts-auth';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
@@ -69,7 +69,7 @@ const creditOutboxConfig: DurableOutboxConfig<
   deliver: (body, source) =>
     source === 'immediate'
       ? deliverCreditEventWireBody(body, undefined, BOUNCER_ADMISSION_WAIT)
-      : deliverCreditEventWireBody(body, undefined, BOUNCER_AFTER_RESPONSE_WAIT),
+      : deliverCreditEventWireBody(body, undefined, BOUNCER_CREDIT_EVENT_OUTBOX_WAIT),
   eventName: 'credit-event',
   logFields: outboxLogFields,
   logInfo,

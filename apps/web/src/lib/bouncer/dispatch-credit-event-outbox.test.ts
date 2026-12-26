@@ -16,7 +16,7 @@ import {
 } from '@kilocode/web-shared/lib/bouncer/client';
 import {
   BOUNCER_ADMISSION_WAIT,
-  BOUNCER_AFTER_RESPONSE_WAIT,
+  BOUNCER_CREDIT_EVENT_OUTBOX_WAIT,
   primeBouncerAuth,
 } from '@kilocode/web-shared/lib/bouncer/sts-auth';
 import { db, pool } from '@kilocode/web-shared/lib/drizzle';
@@ -125,8 +125,9 @@ describe('dispatchQueuedBouncerCreditEvents', () => {
     expect(mockDeliver).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'charge.failed' }),
       undefined,
-      BOUNCER_AFTER_RESPONSE_WAIT
+      BOUNCER_CREDIT_EVENT_OUTBOX_WAIT
     );
+    expect(mockDeliver.mock.calls[0]?.[2]).toBe(BOUNCER_CREDIT_EVENT_OUTBOX_WAIT);
   });
 
   it('primes bouncer:usage.write before delivering on a cron pass', async () => {
@@ -452,7 +453,7 @@ describe('dispatchQueuedBouncerCreditEvents', () => {
     expect(mockDeliver).toHaveBeenCalledWith(
       expect.objectContaining({ eventId: 'batch-active' }),
       undefined,
-      BOUNCER_AFTER_RESPONSE_WAIT
+      BOUNCER_CREDIT_EVENT_OUTBOX_WAIT
     );
     const deletedRows = await db
       .select()
@@ -579,7 +580,7 @@ describe('dispatchQueuedBouncerCreditEvents', () => {
     expect(mockDeliver).toHaveBeenCalledWith(
       expect.objectContaining({ eventId: 'fresh-old' }),
       undefined,
-      BOUNCER_AFTER_RESPONSE_WAIT
+      BOUNCER_CREDIT_EVENT_OUTBOX_WAIT
     );
     expect(summary.delivered).toBe(1);
     expect(summary.failed).toBe(1);
@@ -642,7 +643,7 @@ describe('dispatchQueuedBouncerCreditEvents', () => {
     expect(mockDeliver).toHaveBeenCalledWith(
       expect.objectContaining({ eventId: 'lane-first' }),
       undefined,
-      BOUNCER_AFTER_RESPONSE_WAIT
+      BOUNCER_CREDIT_EVENT_OUTBOX_WAIT
     );
     expect(summary.delivered).toBe(1);
     expect(summary.failed).toBe(1);
@@ -700,7 +701,7 @@ describe('dispatchQueuedBouncerCreditEvents', () => {
     expect(mockDeliver).toHaveBeenCalledWith(
       expect.objectContaining({ eventId: 'unrelated' }),
       undefined,
-      BOUNCER_AFTER_RESPONSE_WAIT
+      BOUNCER_CREDIT_EVENT_OUTBOX_WAIT
     );
     const stoppedRows = await db
       .select()

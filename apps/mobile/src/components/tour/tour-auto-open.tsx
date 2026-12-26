@@ -30,10 +30,12 @@ type ConsentGateState = 'loading' | 'pending' | 'accepted';
  * so the hold releases as the bootstrap redirect out of the gate lands.
  */
 function useConsentGateState(userId: string | undefined): ConsentGateState {
-  const [state, setState] = useState<ConsentGateState>('loading');
+  const ownerRef = useRef(userId);
+  const [status, setStatus] = useState<ConsentGateState>('loading');
   useEffect(() => {
     // Never inherit the previous account's answer across a switch.
-    setState('loading');
+    ownerRef.current = userId;
+    setStatus('loading');
     if (userId === undefined) {
       return undefined;
     }
@@ -43,7 +45,7 @@ function useConsentGateState(userId: string | undefined): ConsentGateState {
       if (cancelled) {
         return;
       }
-      setState(result.status === 'accepted' ? 'accepted' : 'pending');
+      setStatus(result.status === 'accepted' ? 'accepted' : 'pending');
     };
     void read();
     const unsubscribe = subscribeToConsentChanges(change => {
@@ -56,7 +58,12 @@ function useConsentGateState(userId: string | undefined): ConsentGateState {
       unsubscribe();
     };
   }, [userId]);
-  return state;
+  // The stored status belongs to the account that produced it: a synchronous
+  // switch to another account must not briefly see the previous `accepted`.
+  if (ownerRef.current !== userId) {
+    return 'loading';
+  }
+  return status;
 }
 
 /**
@@ -104,10 +111,19 @@ export function TourAutoOpen() {
   const { userId } = useCurrentUserId();
   const { isLoaded, isCompleted } = useTourCompletion(userId);
   const consentGate = useConsentGateState(userId);
-  const { isLoaded: usageLoaded, hasUsage } = useTourGatewayUsage(
-    userId,
-    !isTourAutoOpenAttemptSpent()
-  );
+  // Only ask the server whether the account has gateway usage once every local
+  // eligibility condition is already met, so a cold launch for an account that
+  // can never auto-open makes no unnecessary backend round trip.
+  const locallyEligible =
+    Boolean(userId) &&
+    !isTourAutoOpenAttemptSpent() &&
+    isLoaded &&
+    !isCompleted &&
+    consentGate === 'accepted';
+  const consentRoute = locallyEligible && isConsentRoutePath(pathname);
+  const tourRoute = locallyEligible && isTourRoutePath(pathname);
+  const usageEnabled = locallyEligible && !consentRoute && !tourRoute;
+  const { isLoaded: usageLoaded, hasUsage } = useTourGatewayUsage(userId, usageEnabled);
   const openedForRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -146,12 +162,12 @@ export function TourAutoOpen() {
     if (consentGate !== 'accepted') {
       return;
     }
-    if (isConsentRoutePath(pathname)) {
+    if (consentRoute) {
       return;
     }
     // An explicit Profile open put the tour on screen: consume the launch
     // attempt so it never pushes behind the person later in this process.
-    if (isTourRoutePath(pathname)) {
+    if (tourRoute) {
       openedForRef.current = userId;
       spendTourAutoOpenAttempt();
       return;
@@ -167,7 +183,17 @@ export function TourAutoOpen() {
       return;
     }
     router.push(TOUR_ROUTE_HREF as Href);
-  }, [userId, isLoaded, isCompleted, consentGate, pathname, router, usageLoaded, hasUsage]);
+  }, [
+    userId,
+    isLoaded,
+    isCompleted,
+    consentGate,
+    consentRoute,
+    tourRoute,
+    router,
+    usageLoaded,
+    hasUsage,
+  ]);
 
   return null;
 }

@@ -21,6 +21,9 @@ const {
 const widgetConfigPath = fileURLToPath(
   new URL('../src/glanceable-android/widget-config.json', import.meta.url)
 );
+const sharedContract = JSON.parse(
+  readFileSync(fileURLToPath(new URL('./home-widget-contract.json', import.meta.url)), 'utf8')
+) as { widgetName: string };
 
 describe('android widget contract', () => {
   it('takes the canonical widget name from widget-config.json', () => {
@@ -28,8 +31,9 @@ describe('android widget contract', () => {
       widgets?: { name?: string }[];
     };
 
-    expect(config.widgets?.[0]?.name).toBe('ActiveAgentsWidget');
-    expect(ANDROID_WIDGET_NAME).toBe(config.widgets?.[0]?.name);
+    expect(sharedContract.widgetName).toBe('ActiveAgentsWidget');
+    expect(config.widgets?.[0]?.name).toBe(sharedContract.widgetName);
+    expect(ANDROID_WIDGET_NAME).toBe(sharedContract.widgetName);
   });
 
   it('derives label and description resource names from the canonical name', () => {

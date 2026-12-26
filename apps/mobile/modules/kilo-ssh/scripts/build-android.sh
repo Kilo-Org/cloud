@@ -23,6 +23,7 @@ BINDGEN_MANIFEST="$RUST_DIR/uniffi-bindgen/Cargo.toml"
 UNIFFI_CONFIG="$RUST_DIR/uniffi-bindgen.toml"
 JNI_DIR="$ROOT/android/src/main/jniLibs"
 KOTLIN_OUT_DIR="$ROOT/android/src/generated/java"
+LEGACY_KOTLIN_OUT_DIR="$ROOT/android/src/main/java/ai/kilo/reactnativessh/uniffi"
 ANDROID_API=24
 CARGO_NDK_VERSION=3.5.4
 
@@ -104,7 +105,7 @@ echo "==> Building a host library for the bindings generator"
 cargo build --manifest-path "$MANIFEST" --package ssh-core --release
 
 echo "==> Generating Kotlin bindings into ${KOTLIN_OUT_DIR#"$ROOT"/}"
-rm -rf "$KOTLIN_OUT_DIR"
+rm -rf "$KOTLIN_OUT_DIR" "$LEGACY_KOTLIN_OUT_DIR"
 cargo run --quiet \
   --manifest-path "$BINDGEN_MANIFEST" \
   --bin uniffi-bindgen -- \

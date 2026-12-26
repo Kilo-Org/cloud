@@ -64,7 +64,7 @@ describe('Home widget geometry per cell and state', () => {
         const { light, dark } = render(props, [width, height], rtl);
         expect(texts(light), label).toEqual(texts(dark));
         expect(light.props.clickActionData, label).toEqual({ uri: 'kiloapp:///cloud/sessions' });
-        expect(light.props.accessibilityLabel, label).toBe(props.homeCopy?.accessibilityLabel);
+        expect(light.props.accessibilityLabel, label).toBe(props.homeCopy.accessibilityLabel);
         expect(hasKey(light, 'logo'), `${label} logo`).toBe(true);
         if (sizeClass === 'small' || sizeClass === 'medium' || sizeClass === 'large') {
           // The 24dp mark tops the band at 16dp, with or without the header buttons.
@@ -83,7 +83,7 @@ describe('Home widget geometry per cell and state', () => {
         expectInsideBand(light, [width, height], label);
         for (const node of nodes(light).filter(child => child.props.text !== undefined)) {
           expect(node.props.maxLines, label).toBeGreaterThanOrEqual(1);
-          if (node.props.text !== props.homeCopy?.primaryCount) {
+          if (node.props.text !== props.homeCopy.primaryCount) {
             expect(node.props.truncate, `${label} ${node.props.text}`).toBe('END');
           }
         }

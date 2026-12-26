@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next';
 
 import { ConfigOptionRoute } from '@/components/code-reviewer/config-option-route';
 import { GATE_THRESHOLDS } from '@/lib/code-reviewer-config';
+import { GATE_LABEL_KEYS, translateLabelKeys } from '@/lib/code-reviewer-labels';
 
 export default function GateThresholdRoute() {
   const { t } = useTranslation();
@@ -10,12 +11,7 @@ export default function GateThresholdRoute() {
       title={t('codeReviewer.gate.title')}
       options={GATE_THRESHOLDS}
       select={data => data.gateThreshold}
-      labels={{
-        off: t('common.off'),
-        all: t('common.all'),
-        warning: t('codeReviewer.gateThreshold.warning'),
-        critical: t('common.critical'),
-      }}
+      labels={translateLabelKeys(GATE_LABEL_KEYS)}
       descriptions={{
         off: t('codeReviewer.gate.off'),
         all: t('codeReviewer.gate.all'),

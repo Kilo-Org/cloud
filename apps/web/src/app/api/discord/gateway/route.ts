@@ -67,10 +67,11 @@ function serializeError(
  * - On startup, the listener first connects to Discord and waits for ClientReady
  * - Only after a healthy connection does it claim the "active listener" slot in Postgres
  * - This prevents a failed startup from killing the previous active listener
- * - Each forward confirms current ownership on the primary database
- * - Heartbeats also check ownership while the connection is idle
+ * - Heartbeats check ownership while the listener is running; a replacement may
+ *   overlap until the next successful heartbeat check
  * - Listener shutdown cancels outstanding requests
- * - The webhook admits message IDs through a shared, expiring Redis claim
+ * - The webhook admits message IDs through a shared, expiring Redis claim,
+ *   deduplicating forwards during listener overlap
  * - Forwarding has a fixed in-flight limit and a per-request deadline
  */
 export async function GET(request: NextRequest) {
@@ -267,22 +268,6 @@ async function runGatewayListener(
     const signal = AbortSignal.any([abortSignal, AbortSignal.timeout(FORWARD_TIMEOUT_MS)]);
     const body = JSON.stringify(event);
     for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        if (!(await isActiveListener(listenerId, signal))) {
-          abortController.abort();
-          return;
-        }
-      } catch (error) {
-        if (!signal.aborted) {
-          console.error('[DiscordGateway] Ownership check failed', {
-            listenerId,
-            eventId: event.data.id,
-            error: serializeError(error),
-          });
-        }
-        return;
-      }
-
       if (signal.aborted) return;
 
       try {

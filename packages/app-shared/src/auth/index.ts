@@ -1,5 +1,6 @@
 export * from './account-blocked';
 export * from './account-blocked-reason';
+export * from './email-verification-code';
 export * from './error-codes';
 export * from './self-cleanup-procedures';
 export * from './provider-ids';

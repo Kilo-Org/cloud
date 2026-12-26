@@ -2191,6 +2191,28 @@ describe('getDashboard read scope', () => {
       benchmarkCharges: { code: 'TIMEOUT' },
     });
   });
+
+  test('skips opted-out widgets instead of querying them', async () => {
+    await usage();
+
+    const result = await withUsageReadScope(
+      () =>
+        callerFor().getDashboard({
+          ...baseInput,
+          includeProjectBreakdown: false,
+          includeBenchmarkCharges: false,
+        }),
+      { deadlineAt: Date.parse(NOW) }
+    );
+
+    expect(result.errors).toMatchObject({
+      summary: { code: 'TIMEOUT' },
+      featureBreakdown: { code: 'TIMEOUT' },
+      modelBreakdown: { code: 'TIMEOUT' },
+    });
+    expect(result.errors).not.toHaveProperty('projectBreakdown');
+    expect(result.errors).not.toHaveProperty('benchmarkCharges');
+  });
 });
 
 describe('input validation', () => {

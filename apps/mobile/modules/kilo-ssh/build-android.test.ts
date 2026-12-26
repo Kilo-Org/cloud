@@ -25,7 +25,12 @@ afterEach(() => {
   }
 });
 
-type RunResult = { log: string; root: string; stalePath: string };
+type RunResult = {
+  log: string;
+  root: string;
+  stalePath: string;
+  legacyStalePath: string;
+};
 
 function runBuild({ cargoNdkInstalled }: { cargoNdkInstalled: boolean }): RunResult {
   const root = mkdtempSync(join(tmpdir(), 'build-android-'));
@@ -38,6 +43,19 @@ function runBuild({ cargoNdkInstalled }: { cargoNdkInstalled: boolean }): RunRes
   const jniDir = join(root, 'module', 'android', 'src', 'main', 'jniLibs');
   const kotlinOutDir = join(root, 'module', 'android', 'src', 'generated', 'java');
   const stalePath = join(kotlinOutDir, 'Stale.kt');
+  const legacyKotlinOutDir = join(
+    root,
+    'module',
+    'android',
+    'src',
+    'main',
+    'java',
+    'ai',
+    'kilo',
+    'reactnativessh',
+    'uniffi'
+  );
+  const legacyStalePath = join(legacyKotlinOutDir, 'Legacy.kt');
   const logPath = join(root, 'commands.log');
   for (const directory of [
     binDir,
@@ -47,10 +65,12 @@ function runBuild({ cargoNdkInstalled }: { cargoNdkInstalled: boolean }): RunRes
     ndkDir,
     jniDir,
     kotlinOutDir,
+    legacyKotlinOutDir,
   ]) {
     mkdirSync(directory, { recursive: true });
   }
   writeFileSync(stalePath, 'stale generated binding');
+  writeFileSync(legacyStalePath, 'stale legacy generated binding');
   copyFileSync(
     join(moduleDir, 'scripts', 'build-android.sh'),
     join(scriptsDir, 'build-android.sh')
@@ -84,15 +104,16 @@ function runBuild({ cargoNdkInstalled }: { cargoNdkInstalled: boolean }): RunRes
     },
     stdio: 'pipe',
   });
-  return { log: readFileSync(logPath, 'utf8'), root, stalePath };
+  return { log: readFileSync(logPath, 'utf8'), root, stalePath, legacyStalePath };
 }
 
 it('writes Kotlin bindings to the dedicated generated directory and clears stale output', () => {
-  const { log, root, stalePath } = runBuild({ cargoNdkInstalled: true });
+  const { log, root, stalePath, legacyStalePath } = runBuild({ cargoNdkInstalled: true });
   const outDir = join(root, 'module', 'android', 'src', 'generated', 'java');
   expect(log).toContain(`--out-dir ${outDir}`);
   expect(log).not.toContain(join(root, 'module', 'android', 'src', 'main', 'java'));
   expect(existsSync(stalePath)).toBe(false);
+  expect(existsSync(legacyStalePath)).toBe(false);
 });
 
 it('pins cargo-ndk to an exact version when installing it', () => {

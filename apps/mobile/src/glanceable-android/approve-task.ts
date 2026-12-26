@@ -29,7 +29,7 @@ import {
  * The JS bodies the ongoing notification's Approve action runs headless.
  *
  * Two registrations share this module. `handleApproveTask` answers the ask the
- * app recorded, and the entry registers it under `KiloActiveAgentsApprove`,
+ * app recorded, and the entry registers it under `APPROVE_WORKER_TASK_KEY`,
  * the Kotlin worker's `TASK_NAME`; `runApproveTask` runs the front-approval
  * service and is registered under `APPROVE_AGENT_TASK_KEY` by
  * `registerApproveTask`, the key the `ActiveAgentsApproveTaskService` chain
@@ -40,10 +40,17 @@ import {
  * needs.
  *
  * The key the `ActiveAgentsApproveTaskService` chain starts. One literal,
- * shared by the Kotlin service and this registration: a mismatch would leave
- * that notification action with no task.
+ * exported so contract tests can check it against the Kotlin service: a
+ * mismatch would leave that notification action with no task.
  */
-const APPROVE_AGENT_TASK_KEY = 'ActiveAgentsApprove';
+export const APPROVE_AGENT_TASK_KEY = 'ActiveAgentsApprove';
+
+/**
+ * The key the `ActiveAgentsApproveWorker` chain starts. The app entry
+ * registers `handleApproveTask` under this exported key, so the JS side has a
+ * single definition checked against the Kotlin worker's `TASK_NAME`.
+ */
+export const APPROVE_WORKER_TASK_KEY = 'KiloActiveAgentsApprove';
 
 /** The approval the task runs. Injected so the flow is unit-testable. */
 export type ApproveRunner = () => Promise<void>;

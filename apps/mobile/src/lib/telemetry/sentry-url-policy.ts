@@ -2,18 +2,18 @@
  * payload is external and arbitrarily shaped, and the scrubber must never
  * throw on a malformed shape. */
 
+import { redactSharePaths as redactSharedSharePaths } from '@kilocode/app-shared/universal-links';
+
 import { stripQueryString } from '@/lib/telemetry/request-target';
 
-/**
- * A share-link segment and the credential after it: the web `/s/<share JWT>`
- * and legacy `/share/<id>` links, and the app's `/shared/<token>` route they
- * map to (`packages/app-shared` universal links).
- */
-const SHARE_PATH_SEGMENT = /(^|[\s/])(s|share|shared)\/[^/?#\s"']+/gu;
+const SHARE_PATH_PLACEHOLDERS = {
+  shareToken: '[redacted]',
+  shareId: '[redacted]',
+} as const;
 
 /** Replace each share-link credential in a URL, path, or text with `[redacted]`. */
 export function redactSharePaths(text: string): string {
-  return text.replace(SHARE_PATH_SEGMENT, '$1$2/[redacted]');
+  return redactSharedSharePaths(text, SHARE_PATH_PLACEHOLDERS);
 }
 
 /**

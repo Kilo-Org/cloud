@@ -1,4 +1,11 @@
-import { hasVisibleText } from '@kilocode/app-shared/text';
+import {
+  isOrganizationGroupsEnabled,
+  ORGANIZATION_GROUP_DESCRIPTION_MAX_LENGTH,
+  ORGANIZATION_GROUP_NAME_MAX_LENGTH,
+  ORGANIZATION_GROUPS_ENTERPRISE_ONLY_MESSAGE,
+  OrganizationGroupMetadataSchema,
+  OrganizationGroupNameSchema,
+} from '@kilocode/app-shared/organizations';
 import type {
   OrganizationGroupPolicies,
   OrganizationGroupPolicy,
@@ -27,28 +34,14 @@ export type {
 
 export const MAX_ORGANIZATION_GROUP_POLICIES = 20;
 
-/** The longest group name the platform stores and accepts, and the field's `maxLength`. */
-export const ORGANIZATION_GROUP_NAME_MAX_LENGTH = 80;
-
-/**
- * A group name a person can read on the row that shows it.
- *
- * `trim()` keeps zero-width and control characters, which would let a name of
- * nothing visible pass the length check and save as a nameless row — the same
- * reason `OrganizationNameSchema` refines with `hasVisibleText`. The order is
- * the organization schema's: trim, then visibility, then the bound.
- */
-export const OrganizationGroupNameSchema = z
-  .string()
-  .trim()
-  .refine(hasVisibleText, 'Group name is required')
-  .max(
-    ORGANIZATION_GROUP_NAME_MAX_LENGTH,
-    `Group name must be ${ORGANIZATION_GROUP_NAME_MAX_LENGTH} characters or fewer`
-  );
-
-export const ORGANIZATION_GROUPS_ENTERPRISE_ONLY_MESSAGE =
-  'Groups are available to Enterprise organizations.';
+export {
+  isOrganizationGroupsEnabled,
+  ORGANIZATION_GROUP_DESCRIPTION_MAX_LENGTH,
+  ORGANIZATION_GROUP_NAME_MAX_LENGTH,
+  ORGANIZATION_GROUPS_ENTERPRISE_ONLY_MESSAGE,
+  OrganizationGroupMetadataSchema,
+  OrganizationGroupNameSchema,
+};
 
 export const OrganizationGroupPolicyTypeSchema = z.enum([
   ORGANIZATION_GROUP_MODEL_ACCESS_POLICY_TYPE,
@@ -76,13 +69,6 @@ export const OrganizationGroupPoliciesSchema = z
       seen.add(policy.type);
     });
   });
-
-export const OrganizationGroupMetadataSchema = z
-  .object({
-    name: OrganizationGroupNameSchema,
-    description: z.string().max(500).nullable().optional(),
-  })
-  .strict();
 
 export const OrganizationGroupInputSchema = OrganizationGroupMetadataSchema.extend({
   policies: OrganizationGroupPoliciesSchema,

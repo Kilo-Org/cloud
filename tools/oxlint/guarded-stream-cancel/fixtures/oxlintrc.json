@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "guarded-stream-cancel", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "guarded-stream-cancel/require-rejection-handling": "error"
+  }
+}

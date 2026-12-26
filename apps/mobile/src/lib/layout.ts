@@ -50,3 +50,20 @@ export const NESTED_SECTION_GAP_CLASS = 'mt-4';
  * nothing, because the scroller already pads the end.
  */
 export const CONTROL_TO_STATE_GAP_CLASS = 'mt-3';
+
+/**
+ * Bottom-tab label typography: the one class string `TabBarLabel` renders and
+ * `tab-bar-layout` measures against. NativeWind's rem is 14pt, so
+ * `leading-[1rem]` is the 14dp line box the layout estimator reserves per line.
+ */
+export const TAB_LABEL_TYPOGRAPHY_CLASS =
+  'font-mono-medium text-[11px] leading-[1rem] uppercase tracking-[0.2px]';
+
+/** Font size in dp of `TAB_LABEL_TYPOGRAPHY_CLASS` (`text-[11px]`). */
+export const TAB_LABEL_FONT_SIZE_DP = 11;
+
+/** Line box in dp of `TAB_LABEL_TYPOGRAPHY_CLASS` (`leading-[1rem]` at 14pt rem). */
+export const TAB_LABEL_LINE_HEIGHT_DP = 14;
+
+/** Tracking in px of `TAB_LABEL_TYPOGRAPHY_CLASS` (`tracking-[0.2px]`). */
+export const TAB_LABEL_LETTER_SPACING_PX = 0.2;

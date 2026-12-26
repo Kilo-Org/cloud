@@ -603,6 +603,14 @@
       }
     },
     {
+      // The auto-open suite pins launch eligibility, consent holds, and the
+      // once-only attempt lifecycle together over one shared mounted harness.
+      "files": ["src/components/tour/tour-auto-open.mounted.test.tsx"],
+      "rules": {
+        "max-lines": ["error", { "max": 400, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // The streaming fence walk holds the incremental chunk buffer, the bounded
       // walk cache, and its secondary lookup indexes together; the compact
       // representation trades lines for quadratic clone avoidance.

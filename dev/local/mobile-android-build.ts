@@ -82,6 +82,9 @@ export function buildAndroidFingerprintOptions(): {
       'modules/kilo-ssh/rust/target/**',
       'modules/kilo-ssh/android/src/main/jniLibs/**',
       'modules/kilo-ssh/android/src/generated/java/**',
+      // Legacy generated bindings location, still present in existing checkouts
+      // until build-android.sh runs and removes it.
+      'modules/kilo-ssh/android/src/main/java/ai/kilo/reactnativessh/uniffi/**',
       // The same module's iOS artifacts, which the Android hash covers because
       // it hashes the whole modules/ tree: only a Mac that ran the iOS build
       // has them, so they would key Android builds on the producer's machine.

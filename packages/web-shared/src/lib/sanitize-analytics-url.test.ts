@@ -351,6 +351,16 @@ describe('sanitizeAnalyticsUrl', () => {
     );
   });
 
+  it('redacts app /shared/* pathnames with the share-token placeholder', () => {
+    expect(sanitizeAnalyticsUrl('https://app.kilo.ai', '/shared/abc', 'tab=preview')).toBe(
+      'https://app.kilo.ai/shared/:share_token?tab=preview'
+    );
+    expect(sanitizeAnalyticsText('%2Fshared%2Fshare-secret')).toBe('%2Fshared%2F:share_token');
+    expect(sanitizeAnalyticsPathname('/shared/secret%20suffix')).toBe(
+      '/shared/:share_token%20suffix'
+    );
+  });
+
   it('redacts share capabilities embedded in editor URLs', () => {
     expect(
       sanitizeAnalyticsUrlValue(

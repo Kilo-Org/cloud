@@ -2200,16 +2200,17 @@ export async function retryKiloMcp(sessionId: string): Promise<void> {
  * adds nothing.
  */
 export async function stopChat(sessionId: string): Promise<void> {
-  const chat = chats.get(sessionId);
+  const current = resolveSessionId(sessionId);
+  const chat = chats.get(current);
   if (chat === undefined) {
     return;
   }
-  const stopped = await halt(sessionId, chat);
+  const stopped = await halt(current, chat);
   if (stopped !== null) {
-    await keepPartialAnswer(sessionId, stopped);
+    await keepPartialAnswer(current, stopped);
     const runtime = await runtimeFor(chat);
-    await countCall(sessionId, chat, { total: await runtime.runPromise(chat.handle.usageByModel) });
-    await drain(sessionId, chat, false);
+    await countCall(current, chat, { total: await runtime.runPromise(chat.handle.usageByModel) });
+    await drain(current, chat, false);
   }
 }
 

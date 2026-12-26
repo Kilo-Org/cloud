@@ -374,9 +374,7 @@ export function ReplyInput({
           variant="outline"
           loading={feedback.status === 'pending'}
           disabled={!draft.settled || (failure !== null && REPLY_BLOCKING.has(failure.kind))}
-          onPress={() => {
-            void submit();
-          }}
+          onPress={() => void submit()}
           accessibilityLabel={t('prReview.discussion.submitReply')}
         >
           <Text>{t('common.reply')}</Text>

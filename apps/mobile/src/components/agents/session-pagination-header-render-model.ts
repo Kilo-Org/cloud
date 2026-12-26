@@ -41,19 +41,6 @@ export function selectSessionPaginationHeaderRenderModel(
     return { kind: 'hidden' };
   }
 
-  // Suppress the transient loading placeholder so FlashList mVCP is not
-  // disturbed by a header height collapse when the older page arrives.
-  // When an omitted banner is already visible (count > 0), keep it stable
-  // through the load instead of hiding it — a hide/show flap would reintroduce
-  // the same jump. The state layer still prioritizes `loading` over `omitted`;
-  // this mapping is render-model only.
-  if (state.kind === 'loading') {
-    if (inputs.olderMessagesOmittedItemCount > 0) {
-      return omittedRenderModel(inputs.olderMessagesOmittedItemCount);
-    }
-    return { kind: 'hidden' };
-  }
-
   if (state.kind === 'retryable') {
     return {
       kind: 'retryable',

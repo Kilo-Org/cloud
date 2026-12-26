@@ -37,7 +37,10 @@ import {
   modelNameStatesFree,
 } from '@/lib/free-model-data-disclosure';
 import { type ModelOption, thinkingEffortLabel } from '@/lib/hooks/use-available-models';
-import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
+import {
+  createGatewayOption,
+  type SessionModelOption,
+} from '@/lib/hooks/use-session-model-options';
 import { type SinglePushRoute, useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { modelPickerCostLabel } from '@/lib/model-cost';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -122,7 +125,7 @@ function toSessionModelOption(option: ModelOption | SessionModelOption): Session
     };
   }
 
-  return { ...option, displayId: option.id, showGatewayMetadata: true };
+  return createGatewayOption(option);
 }
 
 export function openModelPicker(

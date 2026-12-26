@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one mounted suite covers delete scoping, scoped invalidation, create cache insertion, and toast copy */
 import { type MobileRouter } from '@kilocode/trpc/mobile';
 import { type ReactNode } from 'react';
 import { act } from '@/test/renderer';
@@ -5,13 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
+import { useTriggerProfiles } from '@/lib/cloud-triggers/use-trigger-options';
 import { useAgentProfileMutations } from '@/lib/hooks/use-agent-profile-mutations';
 import {
   useAgentProfileList,
   useAgentProfileOverview,
   useAgentProfileVars,
 } from '@/lib/hooks/use-agent-profiles';
-import { trpcClient, TRPCProvider } from '@/lib/trpc';
+import { trpcClient, TRPCProvider, useTRPC } from '@/lib/trpc';
 import { createTestQueryClient, renderWithProviders, waitFor } from '@/test/render-with-providers';
 
 const transport = vi.hoisted(() =>
@@ -162,7 +164,16 @@ describe('useAgentProfileMutations scoped invalidation', () => {
   });
 });
 
-type CreateProfile = (input: { name: string; description?: string }) => Promise<unknown>;
+type CreateProfileInput = {
+  name: string;
+  description?: string;
+  vars?: { key: string; value: string; isSecret: boolean }[];
+  commands?: string[];
+  setAsDefault?: boolean;
+  organizationId?: string;
+};
+
+type CreateProfile = (input: CreateProfileInput) => Promise<unknown>;
 
 /** The composer's Save as profile path: a write under the session's organization. */
 function CreateProfileProbe({ holder }: { holder: { current: CreateProfile | null } }) {
@@ -198,6 +209,146 @@ function mountCreateProbe(holder: { current: CreateProfile | null }) {
       </TRPCProvider>
     ),
   });
+}
+
+type CreateCacheHolder = {
+  create: CreateProfile;
+  trpc: ReturnType<typeof useTRPC>;
+};
+
+/** The create path plus the tRPC key helpers, so a test can seed and inspect caches. */
+function CreateCacheProbe({
+  holder,
+  organizationId,
+}: {
+  holder: { current: CreateCacheHolder | null };
+  organizationId?: string;
+}) {
+  const trpc = useTRPC();
+  holder.current = {
+    create: useAgentProfileMutations(organizationId).create.mutateAsync,
+    trpc,
+  };
+  return null;
+}
+
+async function mountCreateCacheProbe(organizationId?: string) {
+  const queryClient = createTestQueryClient();
+  const holder: { current: CreateCacheHolder | null } = { current: null };
+  const { unmount } = await renderWithProviders(
+    <CreateCacheProbe holder={holder} organizationId={organizationId} />,
+    {
+      queryClient,
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <TRPCProvider trpcClient={trpcClient} queryClient={queryClient}>
+          {children}
+        </TRPCProvider>
+      ),
+    }
+  );
+  const current = holder.current;
+  if (current === null) {
+    throw new Error('create cache probe did not render');
+  }
+  return { queryClient, holder: current, unmount };
+}
+
+/** The mounted list plus the create mutation, to race the list read against create. */
+function CreateWithListProbe({
+  holder,
+  organizationId,
+}: {
+  holder: { current: CreateCacheHolder | null };
+  organizationId?: string;
+}) {
+  const trpc = useTRPC();
+  useAgentProfileList(organizationId);
+  holder.current = {
+    create: useAgentProfileMutations(organizationId).create.mutateAsync,
+    trpc,
+  };
+  return null;
+}
+
+/** The trigger picker's organization list alongside a personal create. */
+function PersonalCreateWithOrgListProbe({
+  holder,
+}: {
+  holder: { current: CreateCacheHolder | null };
+}) {
+  const trpc = useTRPC();
+  useTriggerProfiles('org-1', true);
+  holder.current = {
+    create: useAgentProfileMutations().create.mutateAsync,
+    trpc,
+  };
+  return null;
+}
+
+async function mountCreateWithListProbe(organizationId?: string) {
+  const queryClient = createTestQueryClient();
+  const holder: { current: CreateCacheHolder | null } = { current: null };
+  const { unmount } = await renderWithProviders(
+    <CreateWithListProbe holder={holder} organizationId={organizationId} />,
+    {
+      queryClient,
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <TRPCProvider trpcClient={trpcClient} queryClient={queryClient}>
+          {children}
+        </TRPCProvider>
+      ),
+    }
+  );
+  const current = holder.current;
+  if (current === null) {
+    throw new Error('create with list probe did not render');
+  }
+  return { queryClient, holder: current, unmount };
+}
+
+function deferredResponse() {
+  return Promise.withResolvers<Response>();
+}
+
+type ProfileSummaryFixture = {
+  id: string;
+  name: string;
+  description: null;
+  isDefault: boolean;
+  createdAt: string;
+  updatedAt: string;
+  varCount: number;
+  commandCount: number;
+  mcpServerCount: number;
+  skillCount: number;
+  agentCount: number;
+  kiloCommandCount: number;
+  instructionCount: number;
+};
+
+function profileSummary(
+  overrides: Partial<ProfileSummaryFixture> & { ownerType: 'organization' | 'user' }
+): ProfileSummaryFixture & { ownerType: 'organization' | 'user' };
+function profileSummary(overrides?: Partial<ProfileSummaryFixture>): ProfileSummaryFixture;
+function profileSummary(
+  overrides: Partial<ProfileSummaryFixture> = {}
+): ProfileSummaryFixture & { ownerType?: 'organization' | 'user' } {
+  return {
+    id: 'profile-1',
+    name: 'Profile',
+    description: null,
+    isDefault: false,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    varCount: 0,
+    commandCount: 0,
+    mcpServerCount: 0,
+    skillCount: 0,
+    agentCount: 0,
+    kiloCommandCount: 0,
+    instructionCount: 0,
+    ...overrides,
+  };
 }
 
 /** The Advanced Configuration panel's Save as profile path: it states the refusal itself. */
@@ -245,6 +396,369 @@ function mountUpdateProbe(holder: { current: UpdateProfile | null }) {
     ),
   });
 }
+
+describe('useAgentProfileMutations create cache insertion', () => {
+  beforeEach(() => {
+    transport.mockReset().mockImplementation(async input => {
+      await Promise.resolve();
+      const procedure = procedureOf(input);
+      const data =
+        procedure === 'agentProfiles.create' ? { id: 'created-profile' } : responses[procedure];
+      return Response.json({ result: { data } });
+    });
+  });
+
+  it('writes an organization create into that organization cache and keeps personal-default precedence', async () => {
+    const { queryClient, holder, unmount } = await mountCreateCacheProbe('org-1');
+    const trpc = holder.trpc;
+    const orgListKey = trpc.agentProfiles.list.queryKey({ organizationId: 'org-1' });
+    const personalListKey = trpc.agentProfiles.list.queryKey({});
+    const orgCombinedKey = trpc.agentProfiles.listCombined.queryKey({ organizationId: 'org-1' });
+    const otherCombinedKey = trpc.agentProfiles.listCombined.queryKey({ organizationId: 'org-2' });
+    queryClient.setQueryData(orgListKey, [
+      profileSummary({ id: 'old-org', name: 'Old org', isDefault: true }),
+    ]);
+    queryClient.setQueryData(personalListKey, [
+      profileSummary({ id: 'personal-default', isDefault: true }),
+    ]);
+    queryClient.setQueryData(orgCombinedKey, {
+      orgProfiles: [
+        profileSummary({
+          id: 'old-org',
+          name: 'Old org',
+          isDefault: true,
+          ownerType: 'organization',
+        }),
+      ],
+      personalProfiles: [
+        profileSummary({ id: 'personal-default', isDefault: true, ownerType: 'user' }),
+      ],
+      effectiveDefaultId: 'personal-default',
+    });
+    const otherCombined = {
+      orgProfiles: [profileSummary({ id: 'other', isDefault: true, ownerType: 'organization' })],
+      personalProfiles: [
+        profileSummary({ id: 'other-personal', isDefault: false, ownerType: 'user' }),
+      ],
+      effectiveDefaultId: 'other',
+    };
+    queryClient.setQueryData(otherCombinedKey, otherCombined);
+
+    await act(async () => {
+      await holder.create({
+        name: 'Team setup',
+        description: 'Shared',
+        vars: [
+          { key: 'API_KEY', value: 'a', isSecret: false },
+          { key: 'TOKEN', value: 'b', isSecret: true },
+        ],
+        commands: ['pnpm install', '   '],
+        setAsDefault: true,
+      });
+    });
+
+    const orgList = queryClient.getQueryData<Record<string, unknown>[]>(orgListKey);
+    expect(orgList).toMatchObject([
+      { id: 'old-org', isDefault: false },
+      {
+        id: 'created-profile',
+        name: 'Team setup',
+        description: 'Shared',
+        isDefault: true,
+        varCount: 2,
+        commandCount: 1,
+        mcpServerCount: 0,
+        skillCount: 0,
+        agentCount: 0,
+        kiloCommandCount: 0,
+        instructionCount: 0,
+        createdAt: expect.any(String),
+        updatedAt: expect.any(String),
+      },
+    ]);
+    expect(orgList?.[1]).not.toHaveProperty('ownerType');
+    expect(queryClient.getQueryData(personalListKey)).toMatchObject([
+      { id: 'personal-default', isDefault: true },
+    ]);
+    expect(queryClient.getQueryData(orgCombinedKey)).toEqual({
+      orgProfiles: [
+        expect.objectContaining({ id: 'old-org', isDefault: false }),
+        expect.objectContaining({
+          id: 'created-profile',
+          ownerType: 'organization',
+          isDefault: true,
+          varCount: 2,
+          commandCount: 1,
+        }),
+      ],
+      personalProfiles: [expect.objectContaining({ id: 'personal-default', isDefault: true })],
+      effectiveDefaultId: 'personal-default',
+    });
+    expect(queryClient.getQueryData(otherCombinedKey)).toEqual(otherCombined);
+    unmount();
+  });
+
+  it('makes a created organization default effective when no personal default exists', async () => {
+    const { queryClient, holder, unmount } = await mountCreateCacheProbe('org-1');
+    const trpc = holder.trpc;
+    const orgCombinedKey = trpc.agentProfiles.listCombined.queryKey({ organizationId: 'org-1' });
+    queryClient.setQueryData(orgCombinedKey, {
+      orgProfiles: [profileSummary({ id: 'old-org', isDefault: true, ownerType: 'organization' })],
+      personalProfiles: [profileSummary({ id: 'personal', isDefault: false, ownerType: 'user' })],
+      effectiveDefaultId: 'old-org',
+    });
+    // A second organization's cache must never move with this scope's create.
+    const otherCombinedKey = trpc.agentProfiles.listCombined.queryKey({ organizationId: 'org-2' });
+    const otherCombined = {
+      orgProfiles: [profileSummary({ id: 'other', isDefault: true, ownerType: 'organization' })],
+      personalProfiles: [],
+      effectiveDefaultId: 'other',
+    };
+    queryClient.setQueryData(otherCombinedKey, otherCombined);
+
+    await act(async () => {
+      await holder.create({ name: 'Team default', setAsDefault: true });
+    });
+
+    expect(queryClient.getQueryData(orgCombinedKey)).toMatchObject({
+      orgProfiles: [
+        { id: 'old-org', isDefault: false },
+        { id: 'created-profile', ownerType: 'organization', isDefault: true },
+      ],
+      personalProfiles: [{ id: 'personal', isDefault: false }],
+      effectiveDefaultId: 'created-profile',
+    });
+    expect(queryClient.getQueryData(otherCombinedKey)).toEqual(otherCombined);
+    unmount();
+  });
+
+  it('writes a personal create into the personal list and every combined personal bucket', async () => {
+    const { queryClient, holder, unmount } = await mountCreateCacheProbe();
+    const trpc = holder.trpc;
+    const personalListKey = trpc.agentProfiles.list.queryKey({});
+    const orgListKey = trpc.agentProfiles.list.queryKey({ organizationId: 'org-1' });
+    const combinedOneKey = trpc.agentProfiles.listCombined.queryKey({ organizationId: 'org-1' });
+    const combinedTwoKey = trpc.agentProfiles.listCombined.queryKey({ organizationId: 'org-2' });
+    queryClient.setQueryData(personalListKey, [
+      profileSummary({ id: 'personal-old', isDefault: true }),
+    ]);
+    queryClient.setQueryData(orgListKey, [profileSummary({ id: 'org-old', isDefault: true })]);
+    const combined = {
+      orgProfiles: [
+        profileSummary({ id: 'org-default', isDefault: true, ownerType: 'organization' }),
+      ],
+      personalProfiles: [
+        profileSummary({ id: 'personal-old', isDefault: true, ownerType: 'user' }),
+      ],
+      effectiveDefaultId: 'personal-old',
+    };
+    queryClient.setQueryData(combinedOneKey, combined);
+    queryClient.setQueryData(combinedTwoKey, combined);
+
+    await act(async () => {
+      await holder.create({
+        name: 'Personal setup',
+        vars: [{ key: 'API_KEY', value: 'a', isSecret: false }],
+        commands: ['pnpm test'],
+        setAsDefault: true,
+      });
+    });
+
+    const personalList = queryClient.getQueryData<Record<string, unknown>[]>(personalListKey);
+    expect(personalList).toMatchObject([
+      { id: 'personal-old', isDefault: false },
+      {
+        id: 'created-profile',
+        name: 'Personal setup',
+        description: null,
+        isDefault: true,
+        varCount: 1,
+        commandCount: 1,
+      },
+    ]);
+    expect(personalList?.[1]).not.toHaveProperty('ownerType');
+    expect(queryClient.getQueryData(orgListKey)).toMatchObject([
+      { id: 'org-old', isDefault: true },
+    ]);
+    for (const key of [combinedOneKey, combinedTwoKey]) {
+      expect(queryClient.getQueryData(key)).toMatchObject({
+        orgProfiles: [{ id: 'org-default', isDefault: true }],
+        personalProfiles: [
+          { id: 'personal-old', isDefault: false },
+          { id: 'created-profile', ownerType: 'user', isDefault: true },
+        ],
+        effectiveDefaultId: 'created-profile',
+      });
+    }
+    unmount();
+  });
+
+  it('cancels an in-flight organization list read before inserting the created profile', async () => {
+    const initialRead = deferredResponse();
+    let combinedReads = 0;
+    transport.mockImplementation(async input => {
+      await Promise.resolve();
+      const procedure = procedureOf(input);
+      if (procedure === 'agentProfiles.create') {
+        return Response.json({ result: { data: { id: 'created-profile' } } });
+      }
+      if (procedure === 'agentProfiles.listCombined') {
+        combinedReads += 1;
+        if (combinedReads === 1) {
+          return initialRead.promise;
+        }
+        return Response.json({
+          result: {
+            data: {
+              orgProfiles: [
+                profileSummary({
+                  id: 'created-profile',
+                  name: 'Team setup',
+                  ownerType: 'organization',
+                }),
+              ],
+              personalProfiles: [],
+              effectiveDefaultId: 'created-profile',
+            },
+          },
+        });
+      }
+      return Response.json({ result: { data: responses[procedure] } });
+    });
+
+    const { queryClient, holder, unmount } = await mountCreateWithListProbe('org-1');
+    await waitFor(() => combinedReads === 1);
+
+    await act(async () => {
+      await holder.create({ name: 'Team setup' });
+    });
+    // The pre-create response lands late and must not overwrite the created row.
+    initialRead.resolve(
+      Response.json({
+        result: {
+          data: {
+            orgProfiles: [
+              profileSummary({ id: 'old-org', ownerType: 'organization', isDefault: false }),
+            ],
+            personalProfiles: [],
+            effectiveDefaultId: 'old-org',
+          },
+        },
+      })
+    );
+
+    const combinedKey = holder.trpc.agentProfiles.listCombined.queryKey({
+      organizationId: 'org-1',
+    });
+    await waitFor(() => {
+      const combined = queryClient.getQueryData<{ orgProfiles: { id: string }[] }>(combinedKey);
+      return (
+        combined?.orgProfiles.length === 1 && combined.orgProfiles[0]?.id === 'created-profile'
+      );
+    });
+    const combined = queryClient.getQueryData<{ orgProfiles: { id: string }[] }>(combinedKey);
+    expect(combined?.orgProfiles.map(profile => profile.id)).toEqual(['created-profile']);
+    expect(combinedReads).toBe(2);
+    unmount();
+  });
+
+  it('cancels an in-flight personal list read before inserting the created profile', async () => {
+    const initialRead = deferredResponse();
+    let personalReads = 0;
+    transport.mockImplementation(async input => {
+      await Promise.resolve();
+      const procedure = procedureOf(input);
+      if (procedure === 'agentProfiles.create') {
+        return Response.json({ result: { data: { id: 'created-profile' } } });
+      }
+      if (procedure === 'agentProfiles.list') {
+        personalReads += 1;
+        if (personalReads === 1) {
+          return initialRead.promise;
+        }
+        return Response.json({
+          result: {
+            data: [profileSummary({ id: 'created-profile', name: 'Personal setup' })],
+          },
+        });
+      }
+      return Response.json({ result: { data: responses[procedure] } });
+    });
+
+    const { queryClient, holder, unmount } = await mountCreateWithListProbe();
+    await waitFor(() => personalReads === 1);
+
+    await act(async () => {
+      await holder.create({ name: 'Personal setup' });
+    });
+    initialRead.resolve(
+      Response.json({
+        result: { data: [profileSummary({ id: 'personal-old' })] },
+      })
+    );
+
+    const personalKey = holder.trpc.agentProfiles.list.queryKey({});
+    await waitFor(() => {
+      const rows = queryClient.getQueryData<{ id: string }[]>(personalKey);
+      return rows?.length === 1 && rows[0]?.id === 'created-profile';
+    });
+    const rows = queryClient.getQueryData<{ id: string }[]>(personalKey);
+    expect(rows?.map(profile => profile.id)).toEqual(['created-profile']);
+    expect(personalReads).toBe(2);
+    unmount();
+  });
+
+  it('leaves an in-flight organization list read running on personal create', async () => {
+    const orgRead = deferredResponse();
+    transport.mockImplementation(async input => {
+      await Promise.resolve();
+      const procedure = procedureOf(input);
+      if (procedure === 'agentProfiles.create') {
+        return Response.json({ result: { data: { id: 'created-profile' } } });
+      }
+      if (procedure === 'agentProfiles.list') {
+        return orgRead.promise;
+      }
+      return Response.json({ result: { data: responses[procedure] } });
+    });
+
+    const queryClient = createTestQueryClient();
+    const holder: { current: CreateCacheHolder | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      <PersonalCreateWithOrgListProbe holder={holder} />,
+      {
+        queryClient,
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <TRPCProvider trpcClient={trpcClient} queryClient={queryClient}>
+            {children}
+          </TRPCProvider>
+        ),
+      }
+    );
+    const current = holder.current;
+    if (current === null) {
+      throw new Error('personal create probe did not render');
+    }
+    await waitFor(() => callsTo('agentProfiles.list') === 1);
+
+    await act(async () => {
+      await current.create({ name: 'Personal setup' });
+    });
+    orgRead.resolve(
+      Response.json({
+        result: { data: [profileSummary({ id: 'org-profile', name: 'Team setup' })] },
+      })
+    );
+
+    const orgListKey = current.trpc.agentProfiles.list.queryKey({ organizationId: 'org-1' });
+    await waitFor(() => {
+      const rows = queryClient.getQueryData<{ id: string }[]>(orgListKey);
+      return rows?.length === 1 && rows[0]?.id === 'org-profile';
+    });
+    expect(callsTo('agentProfiles.list')).toBe(1);
+    unmount();
+  });
+});
 
 describe('useAgentProfileMutations toast copy', () => {
   beforeEach(() => {

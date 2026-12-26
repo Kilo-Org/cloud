@@ -199,7 +199,7 @@ describe('fresh widget props reuse', () => {
     expect(buildSpy).toHaveBeenCalledTimes(1);
     expect(mocks.renderCalls).toHaveLength(2);
     expect(mocks.renderCalls[0]?.props).toBe(mocks.renderCalls[1]?.props);
-    expect(mocks.renderCalls[0]?.props.homeCopy?.primaryCount).toBe('2');
+    expect(mocks.renderCalls[0]?.props.homeCopy.primaryCount).toBe('2');
   });
 
   it('keeps direct getCurrentWidgetProps calls reading native storage', () => {
@@ -217,7 +217,7 @@ describe('fresh widget props reuse', () => {
     const current = getCurrentWidgetProps();
 
     expect(mocks.native.getWidgetSnapshot).toHaveBeenCalledTimes(1);
-    expect(current?.homeCopy?.primaryCount).toBe('2');
+    expect(current?.homeCopy.primaryCount).toBe('2');
   });
 });
 
@@ -241,7 +241,7 @@ describe('widget props cache invalidation', () => {
 
     expect(mocks.native.getWidgetSnapshot).toHaveBeenCalledTimes(1);
     expect(buildSpy).toHaveBeenCalledTimes(1);
-    expect(mocks.renderCalls[0]?.props.homeCopy?.title).toBe('Beta');
+    expect(mocks.renderCalls[0]?.props.homeCopy.title).toBe('Beta');
     expect(mocks.renderCalls[0]?.props).toBe(mocks.renderCalls[1]?.props);
   });
 
@@ -328,7 +328,7 @@ describe('widget props cache invalidation', () => {
     expect(mocks.native.getWidgetSnapshot).toHaveBeenCalledTimes(1);
     expect(buildSpy).toHaveBeenCalledTimes(1);
     expect(mocks.renderCalls[0]?.props.home?.awaitingUpdate).toBe(true);
-    expect(mocks.renderCalls[0]?.props.homeCopy?.wake).toBe(i18n.t('glanceable.awaitingUpdate'));
+    expect(mocks.renderCalls[0]?.props.homeCopy.wake).toBe(i18n.t('glanceable.awaitingUpdate'));
   });
 
   it('drops cached props at a scheduled agent wake boundary before the TTL', () => {
@@ -353,7 +353,7 @@ describe('widget props cache invalidation', () => {
 
     expect(mocks.native.getWidgetSnapshot).toHaveBeenCalledTimes(1);
     expect(buildSpy).toHaveBeenCalledTimes(1);
-    expect(mocks.renderCalls[0]?.props.homeCopy?.scheduledAgents[0]?.time).toBe(
+    expect(mocks.renderCalls[0]?.props.homeCopy.scheduledAgents[0]?.time).toBe(
       i18n.t('glanceable.awaitingUpdate')
     );
   });
@@ -369,6 +369,6 @@ describe('widget props cache invalidation', () => {
 
     expect(mocks.native.getWidgetSnapshot).toHaveBeenCalledTimes(1);
     expect(buildSpy).toHaveBeenCalledTimes(1);
-    expect(mocks.renderCalls[0]?.props.homeCopy?.footer).not.toBe(props.homeCopy?.footer);
+    expect(mocks.renderCalls[0]?.props.homeCopy.footer).not.toBe(props.homeCopy.footer);
   });
 });

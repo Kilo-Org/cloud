@@ -8,7 +8,7 @@
  */
 
 import { i18n } from '@/i18n';
-import { isTerminalTrpcCode, readTrpcErrorField } from '@/lib/trpc-error';
+import { isTerminalTrpcCode, isTrpcClientError, readTrpcErrorField } from '@/lib/trpc-error';
 
 import { type AgentAttachmentExtension, type AgentAttachmentMime } from './constants';
 
@@ -80,13 +80,15 @@ export type AgentAttachmentSubmissionPayload = {
 
 /**
  * Status code → retryable / terminal classifier (pinned by the plan).
- * Terminal codes come from the shared {@link isTerminalTrpcCode} policy, read
+ * Terminal codes come from the shared {@link isTerminalTrpcCode} policy, gated
+ * on {@link isTrpcClientError} so a filesystem or transport error carrying a
+ * bare top-level `code` is not mistaken for a server verdict, then read
  * through both direct `data` and shaped `shape.data` envelopes; anything else
  * the upload task throws (network, timeout, 408/429/5xx, generic PUT failure)
  * is retryable.
  */
 export function classifyUploadFailure(error: unknown) {
-  const code = readTrpcErrorField(error, 'code');
+  const code = isTrpcClientError(error) ? readTrpcErrorField(error, 'code') : undefined;
   if (isTerminalTrpcCode(code)) {
     const message = readTrpcErrorField(error, 'message');
     return { retryable: false, reason: message ?? i18n.t('chat.attachment.cantUpload') };

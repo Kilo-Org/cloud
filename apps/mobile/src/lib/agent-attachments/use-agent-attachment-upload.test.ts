@@ -224,6 +224,18 @@ describe('classifyUploadFailure — retryable (network/timeout/408/429/5xx/PUT)'
     ).toEqual({ retryable: true, reason: 'Upload failed' });
   });
 
+  it('treats a bare top-level terminal code outside a tRPC envelope as retryable', () => {
+    expect(classifyUploadFailure({ code: 'NOT_FOUND', message: 'file missing' })).toEqual({
+      retryable: true,
+      reason: 'Upload failed',
+    });
+    const nativeError = Object.assign(new Error('file missing'), { code: 'CONFLICT' });
+    expect(classifyUploadFailure(nativeError)).toEqual({
+      retryable: true,
+      reason: 'Upload failed',
+    });
+  });
+
   it('marks an abort/cancel/expiry message as retryable', () => {
     expect(classifyUploadFailure(new Error('request aborted'))).toEqual({
       retryable: true,

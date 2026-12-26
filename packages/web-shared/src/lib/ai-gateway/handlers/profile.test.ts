@@ -92,12 +92,7 @@ import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { getTableName, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { KILO_GATEWAY_PROFILE_READ_SCOPE } from '@kilocode/uts-contracts';
-import {
-  kilocode_users,
-  organization_memberships,
-  organization_service_accounts,
-  organizations,
-} from '@kilocode/db/schema';
+import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
 import type { VerifyResult } from '@kilocode/verify';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { decideGatewayProfileUtsAccess } from './gateway-uts-access';
@@ -348,9 +343,6 @@ describe('handleGatewayProfileRequest', () => {
         directRole: 'member',
         inheritedRole: null,
         isBot: false,
-        serviceAccountId: null,
-        serviceAccountStatus: null,
-        serviceAccountDeletedAt: null,
         microdollar_limit: null,
         microdollar_usage: null,
         monthly_microdollar_limit: null,
@@ -442,9 +434,6 @@ describe('handleGatewayProfileRequest', () => {
         directRole: null,
         inheritedRole: 'owner',
         isBot: false,
-        serviceAccountId: null,
-        serviceAccountStatus: null,
-        serviceAccountDeletedAt: null,
         microdollar_limit: 5_000_000,
         microdollar_usage: 1_000_000,
         monthly_microdollar_limit: null,
@@ -473,9 +462,6 @@ describe('handleGatewayProfileRequest', () => {
         directRole: null,
         inheritedRole: null,
         isBot: false,
-        serviceAccountId: null,
-        serviceAccountStatus: null,
-        serviceAccountDeletedAt: null,
         microdollar_limit: null,
         microdollar_usage: null,
         monthly_microdollar_limit: null,
@@ -525,11 +511,6 @@ describe('handleGatewayProfileRequest', () => {
       column: 'role',
     });
     expect(capture.selection.isBot).toBe(kilocode_users.is_bot);
-    expect(capture.selection.serviceAccountId).toBe(organization_service_accounts.id);
-    expect(capture.selection.serviceAccountStatus).toBe(organization_service_accounts.status);
-    expect(capture.selection.serviceAccountDeletedAt).toBe(
-      organization_service_accounts.deleted_at
-    );
     expect(columnBinding(capture.selection.microdollar_limit)).toEqual({
       table: 'daily_member_limit',
       column: 'microdollar_limit',
@@ -558,9 +539,6 @@ describe('handleGatewayProfileRequest', () => {
       'monthly_microdollar_usage',
       'name',
       'require_seats',
-      'serviceAccountDeletedAt',
-      'serviceAccountId',
-      'serviceAccountStatus',
       'total_microdollars_acquired',
     ]);
 
@@ -569,7 +547,6 @@ describe('handleGatewayProfileRequest', () => {
     ).toEqual([
       'organization_memberships',
       'kilocode_users',
-      'organization_service_accounts',
       'daily_member_limit',
       'daily_member_usage',
       'monthly_member_limit',
@@ -579,10 +556,9 @@ describe('handleGatewayProfileRequest', () => {
     ]);
     expect(capture.joins[0]?.table).toBe(organization_memberships);
     expect(capture.joins[1]?.table).toBe(kilocode_users);
-    expect(capture.joins[2]?.table).toBe(organization_service_accounts);
 
     const joinQueries = capture.joins.map(join => renderSql(join.condition));
-    expect(joinQueries).toHaveLength(9);
+    expect(joinQueries).toHaveLength(8);
     expect(joinQueries[0]).toEqual({
       sql: `("organization_memberships"."organization_id" = "organizations"."id" and "organization_memberships"."kilo_user_id" = $1 and ${serviceAccountExclusionSql('organization_memberships')})`,
       params: [USER_ID],
@@ -592,30 +568,26 @@ describe('handleGatewayProfileRequest', () => {
       params: [USER_ID],
     });
     expect(joinQueries[2]).toEqual({
-      sql: '("organization_service_accounts"."kilo_user_id" = $1 and "organization_service_accounts"."organization_id" = "organizations"."id")',
-      params: [USER_ID],
-    });
-    expect(joinQueries[3]).toEqual({
       sql: '("daily_member_limit"."organization_id" = "organizations"."id" and "daily_member_limit"."kilo_user_id" = $1 and "daily_member_limit"."limit_type" = $2)',
       params: [USER_ID, 'daily'],
     });
-    expect(joinQueries[4]).toEqual({
+    expect(joinQueries[3]).toEqual({
       sql: '("daily_member_usage"."organization_id" = "organizations"."id" and "daily_member_usage"."kilo_user_id" = $1 and "daily_member_usage"."limit_type" = $2 and "daily_member_usage"."usage_date" = (now() AT TIME ZONE \'UTC\')::date)',
       params: [USER_ID, 'daily'],
     });
-    expect(joinQueries[5]).toEqual({
+    expect(joinQueries[4]).toEqual({
       sql: '("monthly_member_limit"."organization_id" = "organizations"."id" and "monthly_member_limit"."kilo_user_id" = $1 and "monthly_member_limit"."limit_type" = $2)',
       params: [USER_ID, 'monthly'],
     });
-    expect(joinQueries[6]).toEqual({
+    expect(joinQueries[5]).toEqual({
       sql: '("monthly_member_usage"."organization_id" = "organizations"."id" and "monthly_member_usage"."kilo_user_id" = $1 and "monthly_member_usage"."limit_type" = $2 and "monthly_member_usage"."usage_date" = date_trunc(\'month\', now() AT TIME ZONE \'UTC\')::date)',
       params: [USER_ID, 'monthly'],
     });
-    expect(joinQueries[7]).toEqual({
+    expect(joinQueries[6]).toEqual({
       sql: '("parent_organizations"."id" = "organizations"."parent_organization_id" and "parent_organizations"."deleted_at" is null)',
       params: [],
     });
-    expect(joinQueries[8]).toEqual({
+    expect(joinQueries[7]).toEqual({
       sql: `(("parent_organization_memberships"."organization_id" = "organizations"."parent_organization_id" and "parent_organization_memberships"."kilo_user_id" = $1 and "parent_organization_memberships"."role" in ($2, $3, $4) and ${serviceAccountExclusionSql('parent_organization_memberships')}) and "parent_organizations"."id" is not null)`,
       params: [USER_ID, 'owner', 'admin', 'billing_manager'],
     });
@@ -641,9 +613,6 @@ describe('handleGatewayProfileRequest', () => {
       directRole: 'member',
       inheritedRole: null,
       isBot: false,
-      serviceAccountId: null,
-      serviceAccountStatus: null,
-      serviceAccountDeletedAt: null,
       microdollar_limit: 5_000_000,
       microdollar_usage: 1_000_000,
       monthly_microdollar_limit: null,
@@ -658,14 +627,8 @@ describe('handleGatewayProfileRequest', () => {
       balance: { credits: 4, isDepleted: false },
     });
 
-    // An active service account still uses the direct member allowance.
-    mockOrgRows.mockResolvedValue([
-      {
-        ...limitedMemberRow,
-        serviceAccountId: '44444444-4444-4444-8444-444444444444',
-        serviceAccountStatus: 'active',
-      },
-    ]);
+    // An active service account resolves a direct non-billing role and uses the member allowance.
+    mockOrgRows.mockResolvedValue([limitedMemberRow]);
     const activeServiceAccountResponse = await handleGatewayProfileRequest(
       profileRequest({ authorization: `Bearer ${UTS_JWT_SAMPLE}` })
     );
@@ -680,9 +643,6 @@ describe('handleGatewayProfileRequest', () => {
       {
         ...limitedMemberRow,
         directRole: null,
-        serviceAccountId: '44444444-4444-4444-8444-444444444444',
-        serviceAccountStatus: 'active',
-        serviceAccountDeletedAt: '2026-12-01T00:00:00.000Z',
       },
     ]);
     const deletedServiceAccountResponse = await handleGatewayProfileRequest(
@@ -699,8 +659,6 @@ describe('handleGatewayProfileRequest', () => {
       {
         ...limitedMemberRow,
         directRole: null,
-        serviceAccountId: '44444444-4444-4444-8444-444444444444',
-        serviceAccountStatus: 'suspended',
       },
     ]);
     const suspendedResponse = await handleGatewayProfileRequest(
@@ -847,9 +805,6 @@ describe('handleGatewayProfileRequest', () => {
         directRole: null,
         inheritedRole: null,
         isBot: false,
-        serviceAccountId: null,
-        serviceAccountStatus: null,
-        serviceAccountDeletedAt: null,
         microdollar_limit: null,
         microdollar_usage: null,
         monthly_microdollar_limit: null,

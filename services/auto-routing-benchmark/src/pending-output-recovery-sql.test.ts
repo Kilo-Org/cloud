@@ -1,7 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
-import { listPendingOutputRecoveries } from './db';
+import type { CliRunResult } from './cli-runner';
+import { listPendingOutputRecoveries, savePendingDeciderOutput } from './db';
 
 const ENGINE = 'efficient:test';
 
@@ -24,7 +25,11 @@ describe('pending output recovery sweep (production migrations and real SQLite)'
 
   afterEach(() => sqlite.close());
 
-  function insertPending(caseId: string, result: Record<string, unknown>) {
+  function insertPending(
+    caseId: string,
+    result: Record<string, unknown>,
+    extra: Record<string, unknown> = {}
+  ) {
     sqlite
       .prepare(`
         INSERT INTO pending_decider_outputs (run_id, model, variant, case_id, rep, payload)
@@ -44,8 +49,13 @@ describe('pending output recovery sweep (production migrations and real SQLite)'
             ...result,
           },
           retried: false,
+          ...extra,
         })
       );
+  }
+
+  function recoveryKeys(limit = 10) {
+    return listPendingOutputRecoveries(sqliteD1(sqlite), 'efficient', ENGINE, limit);
   }
 
   it('does not let retained unavailable-model outputs fill the bounded recovery page', async () => {
@@ -81,5 +91,193 @@ describe('pending output recovery sweep (production migrations and real SQLite)'
     const keys = await listPendingOutputRecoveries(sqliteD1(sqlite), 'efficient', ENGINE, 10);
 
     expect(keys.map(key => key.case_id)).toEqual(['b-catalog']);
+  });
+
+  it('anchors legacy diagnostics to a line start and accepts the empty-catalog diagnostic', async () => {
+    insertPending('a-wrapped-provider', {
+      stderrTail: 'Provider error: Failed to load the Kilo model catalog (network).',
+      unavailableModelId: 'vendor/model',
+    });
+    insertPending('b-error-upstream', {
+      stderrTail: 'Error: upstream said failed to load the model catalog',
+      unavailableModelId: 'vendor/model',
+    });
+    insertPending('c-line-start', {
+      stderrTail: 'boot log\n  Error: Failed to load the model catalog (HTTP 500).',
+      unavailableModelId: 'vendor/model',
+    });
+    insertPending('d-empty-catalog', {
+      stderrTail: 'Error: No models are currently available',
+      unavailableModelId: 'vendor/model',
+    });
+
+    const keys = await recoveryKeys();
+
+    expect(keys.map(key => key.case_id).sort()).toEqual(['c-line-start', 'd-empty-catalog']);
+  });
+
+  it('mirrors the classifier for legacy model ids, word boundaries, and ANSI prefixes', async () => {
+    insertPending('a-wrapped-model-id', {
+      stderrTail: 'Model not found: some detail. Failed to load the model catalog',
+      unavailableModelId: 'vendor/model',
+    });
+    insertPending('b-dot-on-next-line', {
+      stderrTail: 'Model not found: kilo/vendor/model\n. Failed to load the model catalog',
+      unavailableModelId: 'vendor/model',
+    });
+    insertPending('c-plural-catalog', {
+      stderrTail: 'Failed to load the model catalogs',
+      unavailableModelId: 'vendor/model',
+    });
+    insertPending('d-model-plural-catalog', {
+      stderrTail: 'Model not found: kilo/vendor/model. Failed to load the model catalogs',
+      unavailableModelId: 'vendor/model',
+    });
+    insertPending('e-ansi-catalog', {
+      stderrTail: '\u001b[31mError: Failed to load the Kilo model catalog (HTTP 503).\u001b[0m',
+      unavailableModelId: 'vendor/model',
+    });
+    insertPending('f-ansi-model', {
+      stderrTail:
+        '\u001b[31mModel not found: kilo/vendor/model. Failed to load the Kilo model catalog (network).\u001b[0m',
+      unavailableModelId: 'vendor/model',
+    });
+    insertPending('g-ansi-midline', {
+      stderrTail: '\u001b[31mError:\u001b[0m Failed to load the Kilo model catalog (HTTP 503).',
+      unavailableModelId: 'vendor/model',
+    });
+    insertPending('h-dotted-model-id', {
+      stderrTail: 'Model not found: kilo/vendor/model.v1. Failed to load the model catalog.',
+      unavailableModelId: 'vendor/model',
+    });
+
+    const keys = await recoveryKeys();
+
+    expect(keys.map(key => key.case_id).sort()).toEqual([
+      'e-ansi-catalog',
+      'f-ansi-model',
+      'g-ansi-midline',
+      'h-dotted-model-id',
+    ]);
+  });
+
+  it('requires legacy catalog output to be unbilled, empty, and not timed out', async () => {
+    insertPending('a-answer', {
+      text: 'answer',
+      stderrTail: 'Failed to load the model catalog (network).',
+      unavailableModelId: 'vendor/model',
+    });
+    insertPending('b-billed', {
+      costUsd: 0.01,
+      stderrTail: 'Failed to load the model catalog (network).',
+      unavailableModelId: 'vendor/model',
+    });
+    insertPending('c-timed-out', {
+      timedOut: true,
+      stderrTail: 'Failed to load the model catalog (network).',
+      unavailableModelId: 'vendor/model',
+    });
+    insertPending('d-unbilled', {
+      stderrTail: 'Failed to load the model catalog (network).',
+      unavailableModelId: 'vendor/model',
+    });
+
+    const keys = await recoveryKeys();
+
+    expect(keys.map(key => key.case_id)).toEqual(['d-unbilled']);
+  });
+
+  it('treats an explicit catalog-load marker as authoritative over stderr text', async () => {
+    insertPending(
+      'a-marked-catalog',
+      {
+        stderrTail: 'Provider error: wrapped provider text',
+        unavailableModelId: 'vendor/model',
+      },
+      { catalogLoadFailure: true }
+    );
+    insertPending(
+      'b-marked-not-catalog',
+      {
+        stderrTail: 'Failed to load the Kilo model catalog (network).',
+        unavailableModelId: 'vendor/model',
+      },
+      { catalogLoadFailure: false }
+    );
+    insertPending(
+      'c-gradeable',
+      { stderrTail: 'Provider error: wrapped provider text', unavailableModelId: null },
+      { catalogLoadFailure: false }
+    );
+
+    const keys = await recoveryKeys();
+
+    expect(keys.map(key => key.case_id).sort()).toEqual(['a-marked-catalog', 'c-gradeable']);
+  });
+
+  it('persists the TypeScript catalog-load verdict on saved pending outputs', async () => {
+    const baseResult: CliRunResult = {
+      text: '',
+      costUsd: 0,
+      inputTokens: null,
+      cachedInputTokens: null,
+      outputTokens: null,
+      reasoningTokens: null,
+      latencyMs: 1,
+      exitCode: 1,
+      stderrTail: '',
+      eventCount: 0,
+      lastEventTypes: [],
+      tools: { calls: 0, names: [], steps: 0, finalFinishReason: null },
+      timedOut: false,
+    };
+    const cases = [
+      {
+        caseId: 'catalog',
+        result: {
+          ...baseResult,
+          stderrTail: 'Error: Failed to load the Kilo model catalog (HTTP 503).',
+        },
+        expected: true,
+      },
+      {
+        caseId: 'empty',
+        result: { ...baseResult, stderrTail: 'No models are currently available' },
+        expected: true,
+      },
+      {
+        caseId: 'wrapped',
+        result: {
+          ...baseResult,
+          stderrTail: 'Provider error: Failed to load the model catalog.',
+          unavailableModelId: 'vendor/model',
+        },
+        expected: false,
+      },
+      {
+        caseId: 'inference',
+        result: {
+          ...baseResult,
+          stderrTail: 'Failed to load the model catalog.',
+          inferenceAttempted: true,
+        },
+        expected: false,
+      },
+    ];
+
+    for (const entry of cases) {
+      await savePendingDeciderOutput(
+        sqliteD1(sqlite),
+        { run_id: 'terminal', model: 'vendor/model', variant: '', case_id: entry.caseId, rep: 0 },
+        { result: entry.result, retried: false, promptRevision: 1 }
+      );
+    }
+
+    for (const entry of cases) {
+      const row = sqlite
+        .prepare('SELECT payload FROM pending_decider_outputs WHERE case_id = ?')
+        .get(entry.caseId) as { payload: string };
+      expect(JSON.parse(row.payload).catalogLoadFailure).toBe(entry.expected);
+    }
   });
 });

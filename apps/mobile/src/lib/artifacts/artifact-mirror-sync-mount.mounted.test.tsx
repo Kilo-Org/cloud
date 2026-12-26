@@ -33,8 +33,6 @@ const appState = vi.hoisted(() => {
   };
 });
 
-const clock = vi.hoisted(() => ({ now: 0 }));
-
 const auth = vi.hoisted(() => ({
   value: {
     authEpoch: 0,
@@ -62,7 +60,6 @@ const unlock = vi.hoisted(() => ({
 
 const mocks = vi.hoisted(() => ({
   BACKGROUND_LOCK_MS: 300_000,
-  MIRROR_SYNC_MIN_INTERVAL_MS: 5 * 60 * 1000,
   registerArtifactsProviderDomain: vi.fn(),
   setArtifactsProviderLock: vi.fn(),
   setArtifactsProviderVisible: vi.fn(),
@@ -71,7 +68,6 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('react-native', () => ({ AppState: { addEventListener: appState.register } }));
 vi.mock('@/lib/artifacts/artifact-mirror-sync', () => ({
-  MIRROR_SYNC_MIN_INTERVAL_MS: mocks.MIRROR_SYNC_MIN_INTERVAL_MS,
   syncArtifactMirror: mocks.syncArtifactMirror,
 }));
 vi.mock('@/lib/artifacts/artifact-provider-native', () => ({
@@ -85,9 +81,6 @@ vi.mock('@/lib/app-unlock-context', () => ({
 }));
 vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => auth.value }));
 vi.mock('@/lib/hooks/use-current-user-id', () => ({ useCurrentUserId: () => user.value }));
-
-/** Mount time the policy's window is measured from. */
-const MOUNT_TIME = 1_700_000_000_000;
 
 /** Named so a renderer held across the `act` boundary reads as an owned contract. */
 type PendingRendererRef = { current: TestRenderer.ReactTestRenderer | undefined };
@@ -131,8 +124,6 @@ function currentRenderer(): TestRenderer.ReactTestRenderer {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.useFakeTimers();
-  clock.now = MOUNT_TIME;
-  vi.spyOn(Date, 'now').mockImplementation(() => clock.now);
   appState.reset();
   auth.value = {
     authEpoch: 0,
@@ -191,10 +182,9 @@ describe('ArtifactMirrorSyncMount', () => {
     await mount();
     expect(mocks.syncArtifactMirror).toHaveBeenCalledTimes(1);
 
-    // The launch's own forced run happened at the mount timestamp; the mount
-    // does not short-circuit the foreground trigger locally, leaving the
-    // engine's persisted `lastRunAt` to decide.
-    clock.now = MOUNT_TIME;
+    // The launch's own forced run already happened; the mount does not
+    // short-circuit the foreground trigger locally, leaving the engine's
+    // persisted `lastRunAt` to decide.
     await act(async () => {
       appState.emit('background');
       appState.emit('active');
@@ -217,7 +207,6 @@ describe('ArtifactMirrorSyncMount', () => {
   it('drops a scheduled foreground run when the app leaves the foreground', async () => {
     await mount();
 
-    clock.now = MOUNT_TIME;
     await act(() => {
       appState.emit('active');
       appState.emit('background');

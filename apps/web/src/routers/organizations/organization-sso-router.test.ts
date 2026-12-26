@@ -106,10 +106,15 @@ describe('organization SSO router', () => {
     return user;
   }
 
+  type SsoSessionCallerOptions = NonNullable<Parameters<typeof createSessionCallerForUser>[1]> & {
+    browserSso?: { ssoOrganizationId?: string };
+  };
+
   async function createSsoSessionCaller(userId: string, ssoOrganizationId: string) {
-    return createSessionCallerForUser(userId, {
+    const options: SsoSessionCallerOptions = {
       browserSso: { ssoOrganizationId },
-    });
+    };
+    return createSessionCallerForUser(userId, options);
   }
 
   async function createSsoOrganization(name: string, ssoDomain: string | null, addCreator = true) {

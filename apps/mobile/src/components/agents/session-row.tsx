@@ -18,7 +18,7 @@ import {
   useSessionAttentionRevision,
 } from '@/lib/session-attention';
 import { sessionBranchLabel } from '@/lib/session-branch-label';
-import { resolveSessionPrTapTarget } from '@/lib/session-pr-navigation';
+import { openSessionPr } from '@/lib/session-pr-navigation';
 import { namedSessionTitle, useUserSessionTitlesRevision } from './session-detail-rename-state';
 import {
   composeStoredSessionSpokenMeta,
@@ -41,23 +41,6 @@ import { formatSpokenCost, sessionRowAccessibilityLabel } from './session-row-ac
  * draws its own edge. Content flags (`live`, `needsInput`, `subtitle`, `meta`,
  * `metaWhileLive`) are passed identically in both. */
 export type RowVariant = 'list' | 'card';
-
-/**
- * Opens a session's associated PR through the provider-aware route.
- * The native router and browser imports are lazy: they cannot load under the
- * mounted row tests' node environment, and only the long-press entry reaches
- * them.
- */
-async function openSessionPr(url: string | null | undefined, label: string): Promise<void> {
-  const target = resolveSessionPrTapTarget({ url });
-  if (target.kind === 'in-app') {
-    const { router } = await import('expo-router');
-    router.push(target.href);
-    return;
-  }
-  const { openExternalUrl } = await import('@/lib/external-link');
-  await openExternalUrl(target.url, { label });
-}
 
 type StoredSessionRowProps = {
   session: {

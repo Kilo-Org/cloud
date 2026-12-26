@@ -1,26 +1,15 @@
 import { createHash } from 'node:crypto';
+import {
+  AI_CATALOG_MEDIA_TYPE,
+  buildAiCatalog,
+  DISCOVERY_CACHE_CONTROL,
+  DISCOVERY_CORS_HEADERS,
+} from '@kilocode/uts-contracts';
 import type { NextRequest } from 'next/server';
 
-const AI_CATALOG_MEDIA_TYPE = 'application/ai-catalog+json';
-const CACHE_CONTROL = 'public, max-age=3600';
+const AI_CATALOG_ORIGIN = 'https://mcp.kiloapps.io';
 
-const CORS_HEADERS: Readonly<Record<string, string>> = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Accept, If-None-Match',
-  'Access-Control-Expose-Headers': 'ETag',
-};
-
-const AI_CATALOG_BODY = JSON.stringify({
-  specVersion: '1.0',
-  entries: [
-    {
-      identifier: 'urn:air:kilo.ai:mcp:kilo-mcp',
-      type: 'application/mcp-server-card+json',
-      url: 'https://mcp.kiloapps.io/mcp/server-card',
-    },
-  ],
-});
+const AI_CATALOG_BODY = JSON.stringify(buildAiCatalog(AI_CATALOG_ORIGIN));
 
 const AI_CATALOG_ETAG = `"${createHash('sha256').update(AI_CATALOG_BODY).digest('hex').slice(0, 32)}"`;
 
@@ -36,8 +25,8 @@ function ifNoneMatchMatches(header: string | null, etag: string): boolean {
 
 function serveCatalog(request: NextRequest, headOnly: boolean): Response {
   const headers: Record<string, string> = {
-    ...CORS_HEADERS,
-    'Cache-Control': CACHE_CONTROL,
+    ...DISCOVERY_CORS_HEADERS,
+    'Cache-Control': DISCOVERY_CACHE_CONTROL,
     ETag: AI_CATALOG_ETAG,
   };
   if (ifNoneMatchMatches(request.headers.get('if-none-match'), AI_CATALOG_ETAG)) {
@@ -58,5 +47,5 @@ export function HEAD(request: NextRequest): Response {
 }
 
 export function OPTIONS(): Response {
-  return new Response(null, { status: 204, headers: CORS_HEADERS });
+  return new Response(null, { status: 204, headers: DISCOVERY_CORS_HEADERS });
 }

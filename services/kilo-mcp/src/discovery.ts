@@ -7,12 +7,26 @@
  * internal topology, user state, or dynamic primitives (tools remain runtime-listed).
  */
 
-export const SERVER_CARD_SCHEMA_URL =
-  'https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json';
-export const SERVER_CARD_MEDIA_TYPE = 'application/mcp-server-card+json';
-export const AI_CATALOG_MEDIA_TYPE = 'application/ai-catalog+json';
-export const KILO_MCP_REGISTRY_NAME = 'ai.kilo/kilo-mcp';
-export const KILO_MCP_AI_CATALOG_ID = 'urn:air:kilo.ai:mcp:kilo-mcp';
+import {
+  AI_CATALOG_MEDIA_TYPE,
+  buildAiCatalog,
+  DISCOVERY_CACHE_CONTROL,
+  DISCOVERY_CORS_HEADERS,
+  KILO_MCP_REGISTRY_NAME,
+  MCP_SERVER_CARD_PATH,
+  SERVER_CARD_MEDIA_TYPE,
+  SERVER_CARD_SCHEMA_URL,
+} from '@kilocode/uts-contracts';
+
+export {
+  AI_CATALOG_MEDIA_TYPE,
+  KILO_MCP_AI_CATALOG_ID,
+  KILO_MCP_REGISTRY_NAME,
+  SERVER_CARD_MEDIA_TYPE,
+  SERVER_CARD_SCHEMA_URL,
+  buildAiCatalog,
+} from '@kilocode/uts-contracts';
+export type { AiCatalogDocument } from '@kilocode/uts-contracts';
 
 export type ServerIdentityMetadata = {
   readonly name: string;
@@ -57,24 +71,6 @@ export type ServerCardDocument = {
   }>;
 };
 
-export type AiCatalogDocument = {
-  specVersion: '1.0';
-  entries: Array<{
-    identifier: typeof KILO_MCP_AI_CATALOG_ID;
-    type: typeof SERVER_CARD_MEDIA_TYPE;
-    url: string;
-  }>;
-};
-
-const DISCOVERY_CORS_HEADERS: Readonly<Record<string, string>> = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Accept, If-None-Match',
-  'Access-Control-Expose-Headers': 'ETag',
-};
-
-const DISCOVERY_CACHE_CONTROL = 'public, max-age=3600';
-
 /** Build the SEP-2127 Server Card for the serving origin. */
 export function buildServerCard(
   origin: string,
@@ -111,20 +107,6 @@ export function buildServerCard(
             isSecret: false,
           },
         ],
-      },
-    ],
-  };
-}
-
-/** Build the domain-level AI Catalog pointing to the hosted Server Card. */
-export function buildAiCatalog(origin: string): AiCatalogDocument {
-  return {
-    specVersion: '1.0',
-    entries: [
-      {
-        identifier: KILO_MCP_AI_CATALOG_ID,
-        type: SERVER_CARD_MEDIA_TYPE,
-        url: `${origin}/mcp/server-card`,
       },
     ],
   };
@@ -190,7 +172,7 @@ export async function discoveryRoute(
   supportedProtocolVersions: readonly string[]
 ): Promise<Response | null> {
   const url = new URL(request.url);
-  if (url.pathname === '/mcp/server-card') {
+  if (url.pathname === MCP_SERVER_CARD_PATH) {
     return serveDiscoveryDocument(
       request,
       SERVER_CARD_MEDIA_TYPE,

@@ -24,6 +24,7 @@ export * from './jwks';
 export * from './key-revocation';
 export * from './latency-ingest';
 export * from './mcp-catalog';
+export * from './mcp-discovery';
 export * from './mcp-invoke';
 export * from './metadata';
 export * from './native-signin';

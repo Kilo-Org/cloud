@@ -2,16 +2,16 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseJsonc } from 'jsonc-parser';
-import { describe, expect, it } from 'vitest';
-import worker, { SERVER_INFO, SUPPORTED_PROTOCOL_VERSIONS_ORDERED } from './index';
 import {
   AI_CATALOG_MEDIA_TYPE,
   KILO_MCP_AI_CATALOG_ID,
   KILO_MCP_REGISTRY_NAME,
   SERVER_CARD_MEDIA_TYPE,
   SERVER_CARD_SCHEMA_URL,
-  discoveryRoute,
-} from './discovery';
+} from '@kilocode/uts-contracts';
+import { describe, expect, it } from 'vitest';
+import worker, { SERVER_INFO, SUPPORTED_PROTOCOL_VERSIONS_ORDERED } from './index';
+import { discoveryRoute } from './discovery';
 
 const ROOT_DIR = join(dirname(fileURLToPath(import.meta.url)), '..');
 const TEST_CTX = {

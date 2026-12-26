@@ -12,84 +12,6 @@ import type { SessionConfig, ResumeConfig, AgentMode } from './types';
 export type { AgentMode };
 export { isBuiltinAgentMode };
 
-type ResumeConfigInput = {
-  mode: string;
-  model: string;
-  envVars?: Record<string, string>;
-  setupCommands?: string[];
-};
-
-export type DbSessionInfo = {
-  last_mode: string | null;
-  last_model: string | null;
-};
-
-export type BuildSessionConfigOptions = {
-  /** Session ID (cloud agent or kilo session) */
-  sessionId: string;
-
-  /** Repository in owner/repo format */
-  repository?: string | null;
-
-  /** Resume config from user modal (highest priority) */
-  resumeConfig?: ResumeConfigInput | null;
-
-  /** Session info from database (second priority) */
-  dbSession?: DbSessionInfo | null;
-
-  defaultMode?: AgentMode;
-
-  defaultModel?: string;
-};
-
-/**
- * Build a SessionConfig with clear precedence order.
- *
- * Precedence for mode/model:
- *   1. resumeConfig (from ResumeConfigModal or CLI resume flow)
- *   2. dbSession (last_mode/last_model from database)
- *   3. defaults (defaultMode/defaultModel or 'code'/'')
- *
- * @param options - Configuration sources and defaults
- * @returns Complete SessionConfig object
- *
- * @example
- * // Loading from DB (prepared session)
- * const config = buildSessionConfig({
- *   sessionId: session.cloud_agent_session_id,
- *   repository: extractRepoFromGitUrl(session.git_url),
- *   dbSession: { last_mode: session.last_mode, last_model: session.last_model },
- * });
- *
- * @example
- * // Resume modal confirmed
- * const config = buildSessionConfig({
- *   sessionId: session.session_id,
- *   repository: resumeConfig.githubRepo,
- *   resumeConfig,
- * });
- */
-export function buildSessionConfig(options: BuildSessionConfigOptions): SessionConfig {
-  const {
-    sessionId,
-    repository,
-    resumeConfig,
-    dbSession,
-    defaultMode = 'code',
-    defaultModel = '',
-  } = options;
-
-  const mode = resumeConfig?.mode || dbSession?.last_mode || defaultMode;
-  const model = resumeConfig?.model || dbSession?.last_model || defaultModel;
-
-  return {
-    sessionId,
-    repository: repository || '',
-    mode,
-    model,
-  };
-}
-
 /**
  * Check if a SessionConfig has valid mode and model for sendMessage.
  *
@@ -207,47 +129,6 @@ export function filterSessionCustomModeOptions(
       .map(agent => agent.slug)
   );
   return options.filter(option => !excludedSlugs.has(option.value));
-}
-
-/**
- * Get mode and model from various sources with debug info.
- *
- * Useful for logging which source provided the values.
- *
- * @param options - Configuration sources
- * @returns Object with mode, model, and source info
- */
-export function getModeModelWithSource(options: {
-  resumeConfig?: ResumeConfigInput | null;
-  dbSession?: DbSessionInfo | null;
-  defaults?: { mode: string; model: string };
-}): { mode: string; model: string; modeSource: string; modelSource: string } {
-  const { resumeConfig, dbSession, defaults = { mode: 'code', model: '' } } = options;
-
-  let mode: string = defaults.mode;
-  let model: string = defaults.model;
-  let modeSource = 'default';
-  let modelSource = 'default';
-
-  if (dbSession?.last_mode) {
-    mode = dbSession.last_mode;
-    modeSource = 'dbSession';
-  }
-  if (dbSession?.last_model) {
-    model = dbSession.last_model;
-    modelSource = 'dbSession';
-  }
-
-  if (resumeConfig?.mode) {
-    mode = resumeConfig.mode;
-    modeSource = 'resumeConfig';
-  }
-  if (resumeConfig?.model) {
-    model = resumeConfig.model;
-    modelSource = 'resumeConfig';
-  }
-
-  return { mode, model, modeSource, modelSource };
 }
 
 /** Check if a session needs configuration before sending messages. */

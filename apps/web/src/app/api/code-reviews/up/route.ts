@@ -1,16 +1,11 @@
-import { timingSafeEqual } from '@kilocode/encryption';
-import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
-import {
-  INTERNAL_CALLER_HEADER,
-  callerLabel,
-  observeInternalAuth,
-} from '@kilocode/worker-utils/internal-auth-observation';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { captureException } from '@sentry/nextjs';
 import { NextResponse } from 'next/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { WEB_HEALTH_OUTCOME_HEADER, type WebHealthOutcome } from '@kilocode/sts-contracts';
-import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
+import {
+  authorizeInternalServiceRequest,
+  authorizeLegacyBearerSecret,
+} from '@/lib/internal-api-auth';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import {
   evaluateErrorSpike,
@@ -103,28 +98,18 @@ async function evaluateHealth(): Promise<HealthResult> {
   };
 }
 
-/** The external monitor's bearer secret; the `web-health-check` STS token retires it. */
-async function authorizeLegacy(request: Request): Promise<NextResponse | null> {
-  const token = extractBearerToken(request.headers.get('authorization'));
-  const secret = token ? await readServerSecret('CODE_REVIEW_HEALTH_SECRET').catch(() => '') : '';
-  if (!token || !secret || !timingSafeEqual(token, secret)) {
-    return NextResponse.json({ healthy: false }, { status: 401, headers: UNAUTHORIZED_HEADERS });
-  }
-  observeInternalAuth(
-    'web',
-    'code_review_health',
-    'legacy_shared_secret',
-    callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
-  );
-  return null;
-}
-
 export async function GET(request: Request): Promise<Response> {
   const auth = await authorizeInternalServiceRequest(
     request,
     'code_review_health',
     'code_review_health',
-    () => authorizeLegacy(request)
+    () =>
+      authorizeLegacyBearerSecret(request, {
+        secretName: 'CODE_REVIEW_HEALTH_SECRET',
+        route: 'code_review_health',
+        unauthorizedBody: { healthy: false },
+        unauthorizedHeaders: UNAUTHORIZED_HEADERS,
+      })
   );
   if (auth instanceof Response) return auth;
 

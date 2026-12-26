@@ -2,18 +2,13 @@ import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import { z } from 'zod';
 import { queryAnalyticsEngine, sqlDateTime, sqlString } from '@/lib/cloudflare/analytics-engine';
-import { timingSafeEqual } from '@kilocode/encryption';
-import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
-import {
-  INTERNAL_CALLER_HEADER,
-  callerLabel,
-  observeInternalAuth,
-} from '@kilocode/worker-utils/internal-auth-observation';
 import { MODELS_HEALTH_OUTCOME_HEADER } from '@kilocode/sts-contracts';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { getMonitoredModels } from '@kilocode/web-shared/lib/ai-gateway/preferred-models';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
-import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
+import {
+  authorizeInternalServiceRequest,
+  authorizeLegacyBearerSecret,
+} from '@/lib/internal-api-auth';
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' } as const;
 
@@ -157,23 +152,15 @@ export async function GET(request: Request): Promise<Response> {
     request,
     'models_health',
     'models_health',
-    async () => {
-      const token = extractBearerToken(request.headers.get('authorization'));
-      const secret = token ? await readServerSecret('MODELS_HEALTH_SECRET').catch(() => '') : '';
-      return token && secret && timingSafeEqual(token, secret)
-        ? null
-        : NextResponse.json({ healthy: false }, { status: 401, headers: NO_STORE_HEADERS });
-    }
+    () =>
+      authorizeLegacyBearerSecret(request, {
+        secretName: 'MODELS_HEALTH_SECRET',
+        route: 'models_health',
+        unauthorizedBody: { healthy: false },
+        unauthorizedHeaders: NO_STORE_HEADERS,
+      })
   );
   if (auth instanceof Response) return auth;
-  if (auth.credential === 'legacy') {
-    observeInternalAuth(
-      'web',
-      'models_health',
-      'legacy_shared_secret',
-      callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
-    );
-  }
 
   const { searchParams } = new URL(request.url);
   // Optional `at` parameter: ISO 8601 timestamp to anchor the query window.

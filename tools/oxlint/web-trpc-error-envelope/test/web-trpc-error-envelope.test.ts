@@ -49,7 +49,7 @@ test('reports web error predicates that read only flat tRPC error data code', as
   const source = readFileSync(path.join(fixtureDirectory, fixture), 'utf8');
   const lines = source.split('\n');
   const expected = lines.flatMap((line, index) =>
-    line.endsWith('// reported') ? [index + 1] : []
+    line.endsWith('// expect diagnostic') ? [index + 1] : []
   );
   const { exitCode, stdout } = await runOxlint(fixture);
   const report = JSON.parse(stdout) as OxlintOutput;
@@ -67,7 +67,7 @@ test('reports web error predicates that read only flat tRPC error data code', as
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 10);
+  assert.equal(expected.length, 14);
   assert.equal(exitCode, 1);
 });
 

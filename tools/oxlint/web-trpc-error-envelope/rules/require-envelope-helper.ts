@@ -361,6 +361,99 @@ function isShapedDataCodeRead(node: ESTree.MemberExpression): boolean {
   return shapeMember.type === 'MemberExpression' && memberPropertyName(shapeMember) === 'shape';
 }
 
+function isReflectGetCall(node: ESTree.CallExpression): boolean {
+  const callee = unwrap(node.callee as ESTree.Expression);
+  return (
+    callee.type === 'MemberExpression' &&
+    callee.object.type === 'Identifier' &&
+    callee.object.name === 'Reflect' &&
+    memberPropertyName(callee) === 'get'
+  );
+}
+
+function reflectGetTarget(node: ESTree.CallExpression): ESTree.Expression | null {
+  if (!isReflectGetCall(node)) {
+    return null;
+  }
+  const [target] = node.arguments;
+  if (target === undefined || target.type === 'SpreadElement') {
+    return null;
+  }
+  return unwrap(target);
+}
+
+function reflectGetPropertyName(node: ESTree.CallExpression): string | null {
+  if (!isReflectGetCall(node)) {
+    return null;
+  }
+  const property = node.arguments[1];
+  if (property === undefined || property.type !== 'Literal') {
+    return null;
+  }
+  return typeof property.value === 'string' ? property.value : null;
+}
+
+function isReflectGetErrorDataRead(node: ESTree.CallExpression): boolean {
+  if (reflectGetPropertyName(node) !== 'data') {
+    return false;
+  }
+  const target = reflectGetTarget(node);
+  return target !== null && isErrorExpression(target);
+}
+
+function isShapeValueExpression(
+  sourceCode: SourceCode,
+  expression: ESTree.Expression,
+  visitedVariables = new Set<Variable>()
+): boolean {
+  const target = unwrap(expression);
+  if (target.type === 'MemberExpression' && memberPropertyName(target) === 'shape') {
+    return true;
+  }
+  if (target.type === 'CallExpression') {
+    return reflectGetPropertyName(target) === 'shape';
+  }
+  if (target.type !== 'Identifier') {
+    return false;
+  }
+  if (target.name === 'shape') {
+    return true;
+  }
+  const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
+  if (variable === null || visitedVariables.has(variable)) {
+    return false;
+  }
+  const declarator = variableDeclarator(variable);
+  if (declarator === null || declarator.init === null || !isStableVariable(variable, declarator)) {
+    return false;
+  }
+  visitedVariables.add(variable);
+  return isShapeValueExpression(sourceCode, declarator.init, visitedVariables);
+}
+
+function isShapedReflectDataRead(sourceCode: SourceCode, node: ESTree.CallExpression): boolean {
+  if (reflectGetPropertyName(node) !== 'data') {
+    return false;
+  }
+  const target = reflectGetTarget(node);
+  return target !== null && isShapeValueExpression(sourceCode, target);
+}
+
+function isTrpcClientErrorNameCheck(node: ESTree.BinaryExpression): boolean {
+  if (node.operator !== '===' && node.operator !== '!==') {
+    return false;
+  }
+  const left = unwrap(node.left as ESTree.Expression);
+  const right = unwrap(node.right as ESTree.Expression);
+  const isNameComparison = (member: ESTree.Expression, literal: ESTree.Expression): boolean =>
+    member.type === 'MemberExpression' &&
+    memberPropertyName(member) === 'name' &&
+    isErrorExpression(member.object as ESTree.Expression) &&
+    literal.type === 'Literal' &&
+    literal.value === 'TRPCClientError';
+  return isNameComparison(left, right) || isNameComparison(right, left);
+}
+
 function isTrpcClientErrorInstanceof(node: ESTree.BinaryExpression): boolean {
   if (node.operator !== 'instanceof') {
     return false;
@@ -431,27 +524,25 @@ function hasTrpcClientErrorParameter(node: PredicateFunction): boolean {
   );
 }
 
-function analyzeFunction(node: PredicateFunction): FunctionState {
+function analyzeFunction(node: PredicateFunction, sourceCode: SourceCode): FunctionState {
   const namedPredicate = isNamedPredicate(node);
   const queryPredicate = isQueryPredicateCallback(node);
-  if (!namedPredicate && !queryPredicate) {
-    return {
-      namedPredicate: false,
-      queryPredicate: false,
-      envelopeAware: false,
-      checksTrpcClientError: false,
-    };
-  }
   let envelopeAware = false;
   let checksTrpcClientError = hasTrpcClientErrorParameter(node);
   walkNode(node, current => {
     if (current.type === 'CallExpression' && isEnvelopeHelperCall(current)) {
       envelopeAware = true;
     }
+    if (current.type === 'CallExpression' && isShapedReflectDataRead(sourceCode, current)) {
+      envelopeAware = true;
+    }
     if (current.type === 'MemberExpression' && isShapedDataCodeRead(current)) {
       envelopeAware = true;
     }
     if (current.type === 'BinaryExpression' && isTrpcClientErrorInstanceof(current)) {
+      checksTrpcClientError = true;
+    }
+    if (current.type === 'BinaryExpression' && isTrpcClientErrorNameCheck(current)) {
       checksTrpcClientError = true;
     }
     if (current.type === 'CallExpression' && isTrpcClientErrorGuardCall(current)) {
@@ -464,6 +555,19 @@ function analyzeFunction(node: PredicateFunction): FunctionState {
     envelopeAware,
     checksTrpcClientError,
   };
+}
+
+function functionState(
+  states: WeakMap<PredicateFunction, FunctionState>,
+  node: PredicateFunction,
+  sourceCode: SourceCode
+): FunctionState {
+  let state = states.get(node);
+  if (state === undefined) {
+    state = analyzeFunction(node, sourceCode);
+    states.set(node, state);
+  }
+  return state;
 }
 
 /**
@@ -508,15 +612,28 @@ export const requireEnvelopeHelperRule = defineRule({
         if (fn === null) {
           return;
         }
-        let state = states.get(fn);
-        if (state === undefined) {
-          state = analyzeFunction(fn);
-          states.set(fn, state);
-        }
+        const state = functionState(states, fn, context.sourceCode);
         if ((!state.namedPredicate && !state.queryPredicate) || state.envelopeAware) {
           return;
         }
         if (state.namedPredicate && !state.checksTrpcClientError) {
+          return;
+        }
+        context.report({
+          node,
+          messageId: 'requireEnvelopeHelper',
+        });
+      },
+      CallExpression(node) {
+        if (!isReflectGetErrorDataRead(node)) {
+          return;
+        }
+        const fn = enclosingFunction(node);
+        if (fn === null) {
+          return;
+        }
+        const state = functionState(states, fn, context.sourceCode);
+        if (state.envelopeAware || !state.checksTrpcClientError) {
           return;
         }
         context.report({

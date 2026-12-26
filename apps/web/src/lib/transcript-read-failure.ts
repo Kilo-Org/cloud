@@ -1,5 +1,6 @@
 import { isServiceFetchTimeoutError } from '@kilocode/web-shared/lib/service-fetch-timeout';
 import { SESSION_INGEST_UNAVAILABLE_ERROR_NAME } from '@kilocode/web-shared/lib/trpc/session-messages-page-retryable';
+import { getQueryErrorCode } from '@/lib/trpc/query-error';
 
 /**
  * Our own terminal read outcomes. Their text names a source and a reason and
@@ -43,13 +44,6 @@ function cloudAgentFailureReason(code: string | undefined): string {
   }
 }
 
-function trpcErrorCode(error: Error): string | undefined {
-  if (error.name !== 'TRPCClientError') return undefined;
-  const data: unknown = Reflect.get(error, 'data');
-  if (typeof data !== 'object' || data === null || !('code' in data)) return undefined;
-  return typeof data.code === 'string' ? data.code : undefined;
-}
-
 /**
  * A bounded, allowlisted reason for the admin error banner.
  *
@@ -72,7 +66,7 @@ export function describeTranscriptFailure(error: unknown): string {
       return `Session Ingest ${endpoint} failed: ${status}`;
     }
     if (Object.hasOwn(KNOWN_READ_FAILURES, error.message)) return error.message;
-    if (error.name === 'TRPCClientError') return cloudAgentFailureReason(trpcErrorCode(error));
+    if (error.name === 'TRPCClientError') return cloudAgentFailureReason(getQueryErrorCode(error));
   }
   return 'the transcript source did not answer';
 }

@@ -97,6 +97,11 @@ function isMissingPepper(pepper: string | null | undefined): boolean {
   return pepper == null || pepper.trim().length === 0;
 }
 
+// Must match every code point removed by String.prototype.trim() so the SQL
+// backfill guard and isMissingPepper agree on what counts as a blank pepper.
+const PEPPER_WHITESPACE_ESCAPES =
+  ' \\t\\n\\r\\f\\013\\u00a0\\u1680\\u2000\\u2001\\u2002\\u2003\\u2004\\u2005\\u2006\\u2007\\u2008\\u2009\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff';
+
 function randomHex(byteLength: number): string {
   const bytes = new Uint8Array(byteLength);
   crypto.getRandomValues(bytes);
@@ -330,7 +335,7 @@ export async function provisionBotUserForOrg(
           eq(kilocode_users.id, user.id),
           or(
             isNull(kilocode_users.api_token_pepper),
-            sql`btrim(${kilocode_users.api_token_pepper}, E' \\t\\n\\r\\f\\013') = ''`
+            sql`btrim(${kilocode_users.api_token_pepper}, E'${sql.raw(PEPPER_WHITESPACE_ESCAPES)}') = ''`
           )
         )
       )

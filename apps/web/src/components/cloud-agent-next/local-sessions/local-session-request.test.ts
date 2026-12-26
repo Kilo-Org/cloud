@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type { TRPCClient } from '@trpc/client';
 import type { RootRouter } from '@/routers/root-router';
-import { releaseLocalSessionUploads, type LocalSessionRequest } from './local-session-request';
+import {
+  localSessionRequestSchema,
+  releaseLocalSessionUploads,
+  type LocalSessionRequest,
+} from './local-session-request';
 
 const personalRelease =
   jest.fn<TRPCClient<RootRouter>['cloudAgentNext']['releasePendingUploads']['mutate']>();
@@ -23,6 +27,24 @@ const input = {
   model: 'test/model',
   attachments: { path: 'message-1', files: ['notes.txt', 'image.png'] },
 };
+
+describe('localSessionRequestSchema', () => {
+  it.each<unknown>([undefined, null, 'prompt', 42, []])(
+    'rejects new-session inputs that are not objects: %j',
+    input => {
+      expect(localSessionRequestSchema.safeParse({ kind: 'new-session', input }).success).toBe(
+        false
+      );
+      expect(
+        localSessionRequestSchema.safeParse({ kind: 'new-organization-session', input }).success
+      ).toBe(false);
+    }
+  );
+
+  it('rejects a missing input payload', () => {
+    expect(localSessionRequestSchema.safeParse({ kind: 'new-session' }).success).toBe(false);
+  });
+});
 
 describe('releaseLocalSessionUploads', () => {
   beforeEach(() => {

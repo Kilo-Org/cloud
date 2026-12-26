@@ -146,6 +146,10 @@ import {
   CODE_REVIEW_CONTAINERS_BILLING_SERVICE,
   containersBillingIdentity,
 } from './container-usage-context.js';
+import type {
+  CodeReviewBillingStatus,
+  ContainersBillingStatus,
+} from '@kilocode/worker-utils/cloud-agent-compute';
 import {
   CLOUDFLARE_CONTAINERS_INSTANCES,
   getSandboxAllocationProvider,
@@ -409,9 +413,18 @@ app.get('/internal/code-review/billing/:type/:id', async (c: Context<HonoContext
       ) {
         // BYOC compute is billed by the customer's cloud provider, not by Kilo.
         const policy: BillingPolicyAdmission['policy'] = 'exempt';
-        return c.json({ enabled: false, policy, admitted: true, placement: 'byoc' }, 200, {
-          'Cache-Control': 'no-store',
-        });
+        return c.json(
+          {
+            enabled: false,
+            policy,
+            admitted: true,
+            placement: 'byoc',
+          } satisfies CodeReviewBillingStatus,
+          200,
+          {
+            'Cache-Control': 'no-store',
+          }
+        );
       }
     }
   }
@@ -425,7 +438,7 @@ app.get('/internal/code-review/billing/:type/:id', async (c: Context<HonoContext
       policy: admission.policy,
       admitted: admission.admitted,
       placement: 'dedicated',
-    },
+    } satisfies CodeReviewBillingStatus,
     200,
     { 'Cache-Control': 'no-store' }
   );
@@ -450,7 +463,7 @@ app.get('/internal/containers/billing/:type/:id/:instance', async (c: Context<Ho
       billingMode: admission.policy === 'charged' ? 'paid' : 'shadow',
       policy: admission.policy,
       admitted: admission.admitted,
-    },
+    } satisfies ContainersBillingStatus,
     200,
     { 'Cache-Control': 'no-store' }
   );

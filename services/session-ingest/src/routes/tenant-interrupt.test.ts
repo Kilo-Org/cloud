@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { signConnectionTicket } from '../dos/connection-ticket';
 import type { Env } from '../env';
 import type { KiloJwtAuthVariables } from '../middleware/kilo-jwt-auth';
@@ -86,10 +86,16 @@ function mintTicket(body: unknown = selection, requestEnv: Env = env) {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   readInterruptFence.mockResolvedValue({ leaseExpiresAt: Date.now() + 60_000 });
   instanceForSelection.mockResolvedValue(INSTANCE);
   dispatchInterrupt.mockResolvedValue('interrupted');
+  mintInterrupt.mockResolvedValue(undefined);
+  consumeInterrupt.mockResolvedValue(undefined);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 describe('scoped interrupt dispatch', () => {
@@ -290,5 +296,116 @@ describe('scoped interrupt ticket signing secret availability', () => {
     expect(get).not.toHaveBeenCalled();
     expect(mintInterrupt).not.toHaveBeenCalled();
     expect(consumeInterrupt).not.toHaveBeenCalled();
+  });
+});
+
+describe('scoped interrupt failure reporting', () => {
+  it('logs one bounded record for a rejected fence read without request or error details', async () => {
+    const sensitive = `fence read failed for ${USER} ${ORGANIZATION} ${SID} ${SECRET}`;
+    const failure = Object.assign(new Error(sensitive), { code: '40001' });
+    readInterruptFence.mockRejectedValue(failure);
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const response = await mintTicket();
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({ error: 'Roster unavailable' });
+    expect(errorLog).toHaveBeenCalledTimes(1);
+    expect(errorLog).toHaveBeenCalledWith({
+      event: 'tenant_interrupt_unavailable',
+      stage: 'resolve_selection',
+      errorClass: 'Error',
+      sqlState: '40001',
+      reason: 'serialization',
+    });
+    const logged = JSON.stringify(errorLog.mock.calls);
+    for (const value of [sensitive, USER, ORGANIZATION, SID, SECRET]) {
+      expect(logged).not.toContain(value);
+    }
+  });
+
+  it('attributes a rejected interrupt dispatch to the dispatch stage', async () => {
+    dispatchInterrupt.mockRejectedValue(new Error(`dispatch failed for ${USER} ${SID}`));
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const response = await interrupt();
+
+    expect(response.status).toBe(503);
+    expect(errorLog).toHaveBeenCalledTimes(1);
+    expect(errorLog).toHaveBeenCalledWith({
+      event: 'tenant_interrupt_unavailable',
+      stage: 'dispatch_interrupt',
+      errorClass: 'Error',
+      sqlState: null,
+      reason: 'unknown',
+    });
+    expect(JSON.stringify(errorLog.mock.calls)).not.toContain(USER);
+  });
+
+  it('attributes a rejected ticket mint to the mint stage', async () => {
+    mintInterrupt.mockRejectedValue(new Error(`mint failed for ${ORGANIZATION} ${SECRET}`));
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const response = await mintTicket();
+
+    expect(response.status).toBe(503);
+    expect(errorLog).toHaveBeenCalledTimes(1);
+    expect(errorLog).toHaveBeenCalledWith({
+      event: 'tenant_interrupt_unavailable',
+      stage: 'mint_ticket',
+      errorClass: 'Error',
+      sqlState: null,
+      reason: 'unknown',
+    });
+    expect(JSON.stringify(errorLog.mock.calls)).not.toContain(ORGANIZATION);
+  });
+
+  it('attributes an unavailable signing secret to the secret read stage', async () => {
+    const unavailableEnv = {
+      ...env,
+      STS: { getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }) },
+    } as unknown as Env;
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const response = await mintTicket(selection, unavailableEnv);
+
+    expect(response.status).toBe(503);
+    expect(errorLog).toHaveBeenCalledTimes(1);
+    expect(errorLog).toHaveBeenCalledWith({
+      event: 'tenant_interrupt_unavailable',
+      stage: 'read_signing_secret',
+      errorClass: 'Error',
+      sqlState: null,
+      reason: 'unknown',
+    });
+  });
+
+  it('attributes a rejected interrupt ticket consume to the consume stage', async () => {
+    const secret = crypto.randomUUID();
+    consumeInterrupt.mockRejectedValue(new Error(`consume failed for ${secret}`));
+    const prefix = await signConnectionTicket(SECRET, OBJECT_ID, Date.now() + 60_000);
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const response = await interrupt({ ticket: `${prefix}.${secret}` });
+
+    expect(response.status).toBe(503);
+    expect(errorLog).toHaveBeenCalledTimes(1);
+    expect(errorLog).toHaveBeenCalledWith({
+      event: 'tenant_interrupt_unavailable',
+      stage: 'consume_ticket',
+      errorClass: 'Error',
+      sqlState: null,
+      reason: 'unknown',
+    });
+    expect(JSON.stringify(errorLog.mock.calls)).not.toContain(secret);
+  });
+
+  it('emits no failure log on successful requests', async () => {
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    expect((await mintTicket()).status).toBe(201);
+    expect((await interrupt()).status).toBe(204);
+    expect(errorLog).not.toHaveBeenCalled();
   });
 });

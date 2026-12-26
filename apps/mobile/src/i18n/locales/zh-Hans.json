@@ -2489,6 +2489,9 @@
       "sheetTitle": "工具调用",
       "condensedLabel": "{{itemCount}} 项; {{last}}",
       "condensedLabel_other": "{{itemCount}} 项; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "结果已截断。"
     }
   },
   "bootstrap": {

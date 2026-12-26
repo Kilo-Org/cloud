@@ -1,3 +1,4 @@
+import { POSTHOG_API_BASE, POSTHOG_PROJECT_ID } from '@/lib/web-config.server';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { writeFile } from 'fs/promises';
 import { join } from 'path';
@@ -39,9 +40,6 @@ type EventWithProperties = EventDefinition & {
   properties: PropertyDefinition[];
 };
 
-const POSTHOG_API_BASE = 'https://us.posthog.com';
-const PROJECT_ID = '141915';
-
 async function fetchWithAuth(url: string): Promise<Response> {
   const apiKey = getEnvVariable('POSTHOG_PERSONAL_API_KEY');
   if (!apiKey) {
@@ -63,7 +61,8 @@ async function fetchWithAuth(url: string): Promise<Response> {
 
 async function fetchAllEventDefinitions(): Promise<EventDefinition[]> {
   const events: EventDefinition[] = [];
-  let nextUrl: string | null = `${POSTHOG_API_BASE}/api/projects/${PROJECT_ID}/event_definitions/`;
+  let nextUrl: string | null =
+    `${POSTHOG_API_BASE}/api/projects/${POSTHOG_PROJECT_ID}/event_definitions/`;
 
   while (nextUrl) {
     console.log(`Fetching event definitions: ${nextUrl}`);
@@ -83,7 +82,7 @@ async function fetchAllEventDefinitions(): Promise<EventDefinition[]> {
 
 async function fetchPropertiesForEvent(eventName: string): Promise<PropertyDefinition[]> {
   const encodedEventName = encodeURIComponent(JSON.stringify([eventName]));
-  const url = `${POSTHOG_API_BASE}/api/projects/${PROJECT_ID}/property_definitions?event_names=${encodedEventName}&exclude_core_properties=true&filter_by_event_names=true&is_feature_flag=false`;
+  const url = `${POSTHOG_API_BASE}/api/projects/${POSTHOG_PROJECT_ID}/property_definitions?event_names=${encodedEventName}&exclude_core_properties=true&filter_by_event_names=true&is_feature_flag=false`;
 
   const response = await fetchWithAuth(url);
   const data: PropertyDefinitionsResponse = await response.json();

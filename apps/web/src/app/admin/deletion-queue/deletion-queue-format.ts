@@ -6,11 +6,18 @@ import {
 import { humanizeToken } from '@/lib/admin/queue-format';
 import { UserDeletionPhase } from '@/lib/user/deletion-queue/deletion-catalog';
 import {
+  deletionNotifyStepSkipped,
   DELETION_QUEUE_TAB_VALUES,
+  type DeletionNotifyChannel,
   type DeletionQueueTab,
 } from '@/lib/user/deletion-queue/deletion-types';
 
 export { formatTimestamp, formatAge, humanizeToken } from '@/lib/admin/queue-format';
+export {
+  deletionNotifyChannel,
+  deletionNotifyStepSkipped,
+  type DeletionNotifyChannel,
+} from '@/lib/user/deletion-queue/deletion-types';
 export { DELETION_QUEUE_TAB_VALUES };
 export type { DeletionQueueTab };
 
@@ -106,49 +113,6 @@ export function deletionPreflightProgress(request: {
 
 export function deletionStepDescription(stepKey: string): string {
   return lookupStepLabels(stepKey)?.description ?? '';
-}
-
-export type DeletionNotifyChannel = 'pylon' | 'email' | 'none';
-
-const USED_NOTIFY_STATUSES: ReadonlySet<string> = new Set([
-  UserDeletionStepStatus.Succeeded,
-  UserDeletionStepStatus.ManuallyVerified,
-  UserDeletionStepStatus.Running,
-  UserDeletionStepStatus.NeedsAttention,
-  UserDeletionStepStatus.ManualActionRequired,
-  UserDeletionStepStatus.RetryWait,
-]);
-
-export function deletionNotifyChannel(input: {
-  pylonTicket: string | null;
-  tasks: readonly { stepKey: string; status: string }[];
-}): DeletionNotifyChannel {
-  const reply = input.tasks.find(task => task.stepKey === UserDeletionStepKey.PylonReply);
-  const email = input.tasks.find(task => task.stepKey === UserDeletionStepKey.CompletionEmail);
-  if (!reply && !email) return 'none';
-  if (input.pylonTicket) return 'pylon';
-  if (email?.status === UserDeletionStepStatus.NotApplicable && reply) return 'pylon';
-  if (reply?.status === UserDeletionStepStatus.NotApplicable && email) return 'email';
-  if (reply && USED_NOTIFY_STATUSES.has(reply.status)) return 'pylon';
-  if (email && USED_NOTIFY_STATUSES.has(email.status)) return 'email';
-  return 'email';
-}
-
-const NOTIFICATION_STEP_KEYS: ReadonlySet<string> = new Set([
-  UserDeletionStepKey.PylonReply,
-  UserDeletionStepKey.PylonFinalize,
-  UserDeletionStepKey.CompletionEmail,
-]);
-
-export function deletionNotifyStepSkipped(
-  stepKey: string,
-  channel: DeletionNotifyChannel
-): boolean {
-  if (channel === 'none') return NOTIFICATION_STEP_KEYS.has(stepKey);
-  if (channel === 'pylon') return stepKey === UserDeletionStepKey.CompletionEmail;
-  return (
-    stepKey === UserDeletionStepKey.PylonReply || stepKey === UserDeletionStepKey.PylonFinalize
-  );
 }
 
 export type DeletionProgressTask = {

@@ -463,7 +463,11 @@ describe('readStoredGatewayModels', () => {
             {
               provider_name: 'bedrock',
               headquarters_country: 'US',
-              inference_regions: [{ geo_region: 'us' }, {}, { geo_region: 'eu' }],
+              inference_regions: [
+                { scope: 'zone', geo_region: 'us' },
+                { scope: 'global' },
+                { scope: 'specific', geo_region: 'eu', provider_region: 'eu-central-1' },
+              ],
             },
             { provider_name: 'vertex' },
           ],

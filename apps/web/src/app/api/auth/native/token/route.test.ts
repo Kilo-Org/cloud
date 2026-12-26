@@ -3523,6 +3523,7 @@ describe('POST /api/auth/native/token', () => {
           headerVersion: '1.0.16',
           admission: 'passed',
           proofPlatform: 'ios',
+          status: 200,
           outcome: 'token_issued',
         },
       ]);
@@ -3591,6 +3592,7 @@ describe('POST /api/auth/native/token', () => {
             headerVersion: '1.0.16',
             admission: 'not_attempted',
             reason: 'legacy_credential_issuance_retired',
+            status: 410,
             outcome: 'request_rejected',
           },
         ]);
@@ -3612,6 +3614,7 @@ describe('POST /api/auth/native/token', () => {
           headerVersion: '1.0.16',
           admission: 'not_attempted',
           reason: 'invalid_request',
+          status: 400,
           outcome: 'request_rejected',
         },
       ]);
@@ -3635,6 +3638,7 @@ describe('POST /api/auth/native/token', () => {
       expect(response.status).toBe(400);
       expect(admissionRecords()[0]).toMatchObject({
         reason: 'invalid_json',
+        status: 400,
         outcome: 'request_rejected',
       });
     });
@@ -3686,6 +3690,7 @@ describe('POST /api/auth/native/token', () => {
       expect(response.status).toBe(500);
       expect(admissionRecords()[0]).toMatchObject({
         admission: 'provider_fault',
+        status: 500,
         outcome: 'admission_provider_fault',
       });
     });
@@ -3708,6 +3713,7 @@ describe('POST /api/auth/native/token', () => {
       expect(admissionRecords()[0]).toMatchObject({
         admission: 'passed',
         proofPlatform: 'ios',
+        status: 403,
         outcome: 'refused_after_admission',
       });
     });
@@ -3724,6 +3730,7 @@ describe('POST /api/auth/native/token', () => {
       expect(response.status).toBe(429);
       expect(admissionRecords()[0]).toMatchObject({
         admission: 'passed',
+        status: 429,
         outcome: 'refused_after_admission',
       });
     });
@@ -3755,6 +3762,7 @@ describe('POST /api/auth/native/token', () => {
 
       expect(admissionRecords()[0]).toMatchObject({
         admission: 'passed',
+        status: 500,
         outcome: 'failed_after_admission',
       });
     });

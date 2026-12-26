@@ -35,6 +35,16 @@ describe('handlePylonFinalize', () => {
     expect(outcome).toEqual({ kind: 'not_applicable' });
   });
 
+  it('is not applicable when the ticket channel skips the completion email step', async () => {
+    const { request, step, context } = await setupFinalizeRequest();
+    const outcome = await handlePylonFinalize({
+      request,
+      step,
+      context: { ...context, stepKey: UserDeletionStepKey.CompletionEmail },
+    });
+    expect(outcome).toEqual({ kind: 'not_applicable' });
+  });
+
   it('adds delete-complete then closes the issue', async () => {
     const { request, step, context } = await setupFinalizeRequest();
     const fetchSpy = mockPylon({ tags: [] });

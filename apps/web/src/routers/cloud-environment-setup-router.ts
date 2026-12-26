@@ -16,6 +16,7 @@ import {
 } from '@kilocode/worker-utils/sandbox-allocation';
 import {
   ENVIRONMENT_LIMITS,
+  ENVIRONMENT_SETUP_LIMITS,
   environmentKeySchema,
   createSetupRunWithDraft,
   getEnvironment,
@@ -84,7 +85,11 @@ export const cloudEnvironmentSetupRouter = createTRPCRouter({
     .input(
       ownerInput.extend({
         repositories: environmentRepositoryListSchema,
-        requirements: z.string().trim().max(8000).default(''),
+        requirements: z
+          .string()
+          .trim()
+          .max(ENVIRONMENT_SETUP_LIMITS.MAX_REQUIREMENTS_LENGTH)
+          .default(''),
         model: z.string().min(1).max(200),
         variant: agentVariantSchema.optional(),
         name: z.string().trim().min(1).max(ENVIRONMENT_LIMITS.MAX_NAME_LENGTH).optional(),

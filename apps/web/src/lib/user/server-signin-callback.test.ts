@@ -764,9 +764,11 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
       profile: { sub: 'openai-org-mismatch-sub', email: 'org-mismatch@example.com' },
     } as never);
 
-    // The organization's BYOK card reads `openai_error`, so a refused
-    // organization connect returns there, like the shared-services re-check.
-    expect(result).toBe(`/organizations/${sharedServicesOrgId}/byok?openai_error=LINKING-FAILED`);
+    // The shared-services card reads its scoped error parameter, so a refused
+    // organization connect returns there.
+    expect(result).toBe(
+      `/organizations/${sharedServicesOrgId}/byok?openai_shared_services_error=LINKING-FAILED`
+    );
     expect(mockLinkAccountToExistingUser).not.toHaveBeenCalled();
   });
 
@@ -901,7 +903,9 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
 
     const result = await openAiSharedServicesSignIn(org.id, connector);
 
-    expect(result).toBe(`/organizations/${org.id}/byok?openai_error=LINKING-FAILED`);
+    expect(result).toBe(
+      `/organizations/${org.id}/byok?openai_shared_services_error=LINKING-FAILED`
+    );
     expect(mockLinkAccountToExistingUser).not.toHaveBeenCalled();
     const rows = await db
       .select()
@@ -944,7 +948,9 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
       openAiLinkCallback('shared-services@example.com', 'openai-shared-services-blocked') as never
     );
 
-    expect(result).toBe(`/organizations/${org.id}/byok?openai_error=LINKING-FAILED`);
+    expect(result).toBe(
+      `/organizations/${org.id}/byok?openai_shared_services_error=LINKING-FAILED`
+    );
     const connections = await db
       .select()
       .from(openai_chatgpt_connections)
@@ -984,7 +990,9 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
       openAiLinkCallback('shared-services@example.com', 'openai-shared-services-kms-fail') as never
     );
 
-    expect(result).toBe(`/organizations/${org.id}/byok?openai_error=LINKING-FAILED`);
+    expect(result).toBe(
+      `/organizations/${org.id}/byok?openai_shared_services_error=LINKING-FAILED`
+    );
     const connections = await db
       .select()
       .from(openai_chatgpt_connections)
@@ -1076,7 +1084,7 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
     const org = await createTestOrganization('OpenAI BYOK org', creator.id, 0);
 
     await expect(openAiSharedServicesSignIn(org.id, admin)).resolves.toBe(
-      `/organizations/${org.id}/byok?openai_error=LINKING-FAILED`
+      `/organizations/${org.id}/byok?openai_shared_services_error=LINKING-FAILED`
     );
     expect(mockLinkAccountToExistingUser).not.toHaveBeenCalled();
   });

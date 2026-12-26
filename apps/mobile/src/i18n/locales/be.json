@@ -3206,6 +3206,9 @@
       "condensedLabel_other": "{{itemCount}} элементаў; {{last}}",
       "condensedLabel_few": "{{itemCount}} элементы; {{last}}",
       "condensedLabel_many": "{{itemCount}} элементаў; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Вынік абрэзаны."
     }
   },
   "bootstrap": {

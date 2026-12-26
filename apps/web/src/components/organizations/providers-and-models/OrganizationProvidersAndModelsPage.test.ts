@@ -191,8 +191,18 @@ jest.mock('@/components/ui/tabs', () => {
 });
 jest.mock('../OrganizationPageHeader', () => ({ OrganizationPageHeader: () => null }));
 jest.mock('./ModelsTab', () => ({
-  ModelsTab: ({ canEdit }: { canEdit: boolean }) =>
-    createElement('output', { 'data-tab': 'models', 'data-canedit': String(canEdit) }),
+  ModelsTab: ({
+    canEdit,
+    newModelsDisabledByDefault,
+  }: {
+    canEdit: boolean;
+    newModelsDisabledByDefault: boolean;
+  }) =>
+    createElement('output', {
+      'data-tab': 'models',
+      'data-canedit': String(canEdit),
+      'data-new-models-disabled-by-default': String(newModelsDisabledByDefault),
+    }),
 }));
 jest.mock('./ProvidersTab', () => ({
   ProvidersTab: ({ canEdit }: { canEdit: boolean }) =>
@@ -608,6 +618,18 @@ describe('OrganizationProvidersAndModelsPage dialog footer handoff', () => {
     expect(html).toMatch(
       /<output data-dialog="model"[^>]*><output data-footer="dialog" data-unsaved="false"><\/output><\/output>/
     );
+  });
+});
+
+describe('OrganizationProvidersAndModelsPage new-model policy', () => {
+  it('falls back to organization settings when gateway settings are unavailable', () => {
+    mockUseOrganizationWithMembers.mockReturnValue({
+      data: { ...mockOrganization, settings: { disable_new_models: true } },
+    });
+
+    const html = renderPage('owner');
+
+    expect(html).toContain('data-new-models-disabled-by-default="true"');
   });
 });
 

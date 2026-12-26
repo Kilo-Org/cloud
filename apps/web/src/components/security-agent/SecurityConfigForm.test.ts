@@ -8,6 +8,7 @@ import {
   buildSecurityConfigFormState,
   buildSecurityConfigSaveMutationInput,
   buildSecurityConfigSavePayload,
+  normalizeSecurityConfigData,
   type SecurityConfigFormState,
 } from './security-config-types';
 
@@ -68,6 +69,53 @@ describe('SecurityConfigForm config round-trip', () => {
     const formState = buildSecurityConfigFormState(undefined);
 
     expect(formState.autoRemediationRequireApproval).toBe(true);
+  });
+});
+
+describe('normalizeSecurityConfigData', () => {
+  it('preserves extra server fields and keeps model slugs optional', () => {
+    const normalized = normalizeSecurityConfigData({
+      hasConfig: true,
+      isEnabled: true,
+      autoRemediationEnabledAt: null,
+      analysisModelSlug: 'analysis-model',
+    });
+
+    expect(normalized).toMatchObject({
+      hasConfig: true,
+      isEnabled: true,
+      autoRemediationEnabledAt: null,
+      analysisModelSlug: 'analysis-model',
+      autoRemediationRequireApproval: true,
+    });
+    expect(normalized?.triageModelSlug).toBeUndefined();
+    expect(normalized?.remediationModelSlug).toBeUndefined();
+  });
+
+  it('shares defaults with buildSecurityConfigFormState', () => {
+    const normalized = normalizeSecurityConfigData({});
+    const formState = buildSecurityConfigFormState(undefined);
+
+    expect(normalized).toMatchObject({
+      slaEnabled: formState.slaEnabled,
+      repositorySelectionMode: formState.repositorySelectionMode,
+      selectedRepositoryIds: formState.selectedRepositoryIds,
+      analysisMode: formState.analysisMode,
+      autoDismissEnabled: formState.autoDismissEnabled,
+      autoDismissConfidenceThreshold: formState.autoDismissConfidenceThreshold,
+      autoAnalysisEnabled: formState.autoAnalysisEnabled,
+      autoAnalysisMinSeverity: formState.autoAnalysisMinSeverity,
+      autoAnalysisIncludeExisting: formState.autoAnalysisIncludeExisting,
+      autoRemediationEnabled: formState.autoRemediationEnabled,
+      autoRemediationMinSeverity: formState.autoRemediationMinSeverity,
+      autoRemediationIncludeExisting: formState.autoRemediationIncludeExisting,
+      autoRemediationRequireApproval: formState.autoRemediationRequireApproval,
+      slaNotificationsEnabled: formState.slaNotificationsEnabled,
+      slaNotificationMinSeverity: formState.slaNotificationMinSeverity,
+      slaNotificationWarningDays: formState.slaNotificationWarningDays,
+      newFindingNotificationsEnabled: formState.newFindingNotificationsEnabled,
+      newFindingNotificationMinSeverity: formState.newFindingNotificationMinSeverity,
+    });
   });
 });
 

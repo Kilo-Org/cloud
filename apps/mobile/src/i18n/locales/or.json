@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}}ଟି ଆଇଟମ୍; {{last}}",
       "condensedLabel_one": "{{itemCount}}ଟି ଆଇଟମ୍; {{last}}",
       "condensedLabel_other": "{{itemCount}}ଟି ଆଇଟମ୍; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "ଫଳାଫଳ ଛୋଟ କରାଯାଇଛି।"
     }
   },
   "bootstrap": {

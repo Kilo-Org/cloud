@@ -1,11 +1,17 @@
+import { Hono } from 'hono';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { HonoContext } from '../hono-context.js';
+import type { SandboxTransferScope } from '../shared/control-diagnostics.js';
+import type { Env } from '../types.js';
 import { FixedLengthStreamStub } from '../../test/stubs/fixed-length-stream.js';
 import {
+  authorizeTransfer,
   declaredLength,
   mediaType,
   readBoundedBytes,
   streamToBucket,
 } from './sandbox-transfer-http.js';
+import { mintControlLogUploadGrant, mintSandboxTransferGrant } from './sandbox-transfer-grant.js';
 
 beforeAll(() => {
   vi.stubGlobal('FixedLengthStream', FixedLengthStreamStub);
@@ -194,5 +200,220 @@ describe('sandbox transfer HTTP helpers', () => {
         contentType: 'application/octet-stream',
       })
     ).toEqual({ status: 'hash_mismatch' });
+  });
+});
+
+describe('sandbox transfer authorization secret read failures', () => {
+  const identity = {
+    sandboxId: 'sandbox_transfer_test',
+    allocationId: 'allocation_transfer_test',
+    wrapperInstanceId: '11111111-1111-4111-8111-111111111111',
+  };
+  const secret = 'synthetic-transfer-signing-secret';
+  const authorization = 'Bearer header-credential-that-must-not-be-logged';
+  const rawError = 'raw secret backend failure with credential-that-must-not-be-logged';
+  const secretFailureLogTag = 'sandbox_transfer_secret_read_failed';
+
+  async function authorize(
+    scope: SandboxTransferScope,
+    env: Env,
+    options: { authorization?: string; allowLegacy?: boolean } = {}
+  ): Promise<Response> {
+    const app = new Hono<HonoContext>();
+    app.get('/:sandboxId/:allocationId/:wrapperInstanceId/transfer', async c => {
+      const result = await authorizeTransfer(c, scope, {
+        allowLegacyControlLogGrant: options.allowLegacy ?? false,
+      });
+      return result instanceof Response ? result : Response.json(result);
+    });
+    return app.request(
+      `/${identity.sandboxId}/${identity.allocationId}/${identity.wrapperInstanceId}/transfer`,
+      options.authorization === undefined
+        ? {}
+        : { headers: { Authorization: options.authorization } },
+      env
+    );
+  }
+
+  async function captureLogs<T>(run: () => Promise<T>): Promise<{
+    result: T;
+    records: Record<string, unknown>[];
+  }> {
+    const records: Record<string, unknown>[] = [];
+    const capture = (...args: unknown[]) => {
+      const first = args[0];
+      if (first && typeof first === 'object') {
+        records.push(first as Record<string, unknown>);
+        return;
+      }
+      if (typeof first !== 'string') return;
+      try {
+        const parsed = JSON.parse(first);
+        if (parsed && typeof parsed === 'object') records.push(parsed as Record<string, unknown>);
+      } catch {
+        // Ignore unrelated non-JSON console output.
+      }
+    };
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(capture);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(capture);
+    try {
+      return { result: await run(), records };
+    } finally {
+      logSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
+  }
+
+  function secretFailures(records: Record<string, unknown>[]): Record<string, unknown>[] {
+    return records.filter(record => record.logTag === secretFailureLogTag);
+  }
+
+  function stsWithoutNextAuthSecret(): Env {
+    return {
+      ENVIRONMENT: 'production',
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+      STS: {
+        getBundle: vi.fn(async () => ({
+          status: 'ok',
+          workload: 'cloud-agent-next',
+          environment: 'production',
+          etag: '"0123456789abcdef"',
+          stale: false,
+          fetchedAt: '2026-11-27T00:00:00.000Z',
+          secrets: {},
+          missing: ['NEXTAUTH_SECRET'],
+        })),
+      },
+    } as unknown as Env;
+  }
+
+  function legacyEnv(secretBinding: string | { get(): Promise<string> }): Env {
+    return {
+      ENVIRONMENT: 'development',
+      SECRETS_SOURCE: 'secrets-store',
+      NEXTAUTH_SECRET: secretBinding,
+    } as unknown as Env;
+  }
+
+  it.each(['logs', 'workspace_artifacts'] as const)(
+    'logs one bounded event when the secret read is refused (%s)',
+    async scope => {
+      const { result, records } = await captureLogs(() =>
+        authorize(scope, stsWithoutNextAuthSecret())
+      );
+      expect(result.status).toBe(401);
+      expect(await result.text()).toBe('Unauthorized');
+      expect(secretFailures(records)).toEqual([
+        expect.objectContaining({
+          logTag: secretFailureLogTag,
+          scope,
+          stage: 'secret_read',
+          secretReason: 'missing',
+          retryable: false,
+        }),
+      ]);
+    }
+  );
+
+  it.each(['logs', 'workspace_artifacts'] as const)(
+    'logs one bounded event for an unclassified secret read failure without raw errors (%s)',
+    async scope => {
+      const env = legacyEnv({
+        get: async () => {
+          throw new Error(rawError);
+        },
+      });
+      const { result, records } = await captureLogs(() => authorize(scope, env, { authorization }));
+      expect(result.status).toBe(401);
+      expect(await result.text()).toBe('Unauthorized');
+      expect(secretFailures(records)).toEqual([
+        expect.objectContaining({
+          logTag: secretFailureLogTag,
+          scope,
+          stage: 'secret_read',
+          secretReason: 'unclassified',
+          retryable: false,
+        }),
+      ]);
+      const serialized = JSON.stringify(records);
+      expect(serialized).not.toContain(rawError);
+      expect(serialized).not.toContain(authorization);
+      expect(serialized).not.toContain(identity.sandboxId);
+      expect(serialized).not.toContain(identity.allocationId);
+      expect(serialized).not.toContain(identity.wrapperInstanceId);
+    }
+  );
+
+  it.each(['logs', 'workspace_artifacts'] as const)(
+    'logs one bounded event when the secret is empty without logging credentials (%s)',
+    async scope => {
+      const { result, records } = await captureLogs(() =>
+        authorize(scope, legacyEnv(''), { authorization })
+      );
+      expect(result.status).toBe(401);
+      expect(await result.text()).toBe('Unauthorized');
+      expect(secretFailures(records)).toEqual([
+        expect.objectContaining({
+          logTag: secretFailureLogTag,
+          scope,
+          stage: 'secret_read',
+          secretReason: 'empty',
+          retryable: false,
+        }),
+      ]);
+      const serialized = JSON.stringify(records);
+      expect(serialized).not.toContain(authorization);
+      expect(serialized).not.toContain(identity.sandboxId);
+      expect(serialized).not.toContain(identity.allocationId);
+      expect(serialized).not.toContain(identity.wrapperInstanceId);
+    }
+  );
+
+  it('does not report secret read failures for valid or invalid transfer grants', async () => {
+    const env = legacyEnv(secret);
+    const grant = mintSandboxTransferGrant(identity, ['logs'], secret).grant;
+    const otherGrant = mintSandboxTransferGrant(
+      { ...identity, sandboxId: 'another_sandbox' },
+      ['logs'],
+      secret
+    ).grant;
+
+    const { records } = await captureLogs(async () => {
+      expect((await authorize('logs', env, { authorization })).status).toBe(401);
+      expect((await authorize('logs', env, { authorization: `Bearer ${grant}` })).status).toBe(200);
+      expect(
+        (await authorize('workspace_artifacts', env, { authorization: `Bearer ${grant}` })).status
+      ).toBe(403);
+      expect((await authorize('logs', env, { authorization: `Bearer ${otherGrant}` })).status).toBe(
+        403
+      );
+    });
+    expect(secretFailures(records)).toEqual([]);
+    expect(JSON.stringify(records)).not.toContain(secret);
+    expect(JSON.stringify(records)).not.toContain(authorization);
+  });
+
+  it('accepts opted-in legacy log grants without reporting secret read failures', async () => {
+    const env = legacyEnv(secret);
+    const legacyGrant = mintControlLogUploadGrant(identity, secret);
+    const { records } = await captureLogs(async () => {
+      expect(
+        (
+          await authorize('logs', env, {
+            authorization: `Bearer ${legacyGrant}`,
+            allowLegacy: true,
+          })
+        ).status
+      ).toBe(200);
+      expect(
+        (
+          await authorize('workspace_artifacts', env, {
+            authorization: `Bearer ${legacyGrant}`,
+            allowLegacy: true,
+          })
+        ).status
+      ).toBe(401);
+    });
+    expect(secretFailures(records)).toEqual([]);
   });
 });

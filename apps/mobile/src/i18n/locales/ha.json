@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} abubuwa; {{last}}",
       "condensedLabel_one": "{{itemCount}} abubuwa; {{last}}",
       "condensedLabel_other": "{{itemCount}} abubuwa; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "An yanke sakamakon."
     }
   },
   "bootstrap": {

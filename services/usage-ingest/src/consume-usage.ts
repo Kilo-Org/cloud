@@ -29,6 +29,7 @@ import { logFinalAttemptFailure } from './final-attempt';
 import { parseQueuedUsage, type QueuedUsage } from './queued-usage';
 import { usageRetryDelaySeconds } from './retry-policy';
 import { CANONICAL_WEB_ORIGINS, pinnedOrigin } from './pinned-destination';
+import { extractQueueTraceContext, type TraceContext } from './trace';
 import { createWriterCredentials, type WriterCredential } from './writer-auth';
 
 const INVOCATION_BUDGET_MS = 840_000;
@@ -116,6 +117,7 @@ type PendingRecord<T> = {
   firstOrder: number;
   record: T;
   fromBatchMessage?: boolean;
+  trace?: TraceContext;
 };
 
 type ChunkAssignment = { planId: number; recordIndex: number };
@@ -124,6 +126,7 @@ type BaseChunk = {
   assignments: ChunkAssignment[];
   firstOrder: number;
   batchSource: boolean;
+  traces: (TraceContext | undefined)[];
 };
 
 type WriteChunk =
@@ -135,6 +138,7 @@ type MessagePlan = {
   id: number;
   message: Message<unknown>;
   parsed: QueuedUsage;
+  trace: TraceContext | undefined;
   timestampMs: number;
   queueWaitMs: number | undefined;
   handlerEntryQueueAgeMs: number;
@@ -197,6 +201,7 @@ async function processQueue(
       queue: batch.queue,
       batch_id: batchId,
       ...diagnostics,
+      ...(plan.trace === undefined ? {} : { trace_id: plan.trace.traceId }),
       outcome: outcome.kind,
       ...(outcome.kind === 'unavailable' ? { reason: outcome.reason } : {}),
       queue_action: acknowledged ? 'ack' : 'retry',
@@ -241,12 +246,15 @@ async function processQueue(
     try {
       const timestampMs = message.timestamp.getTime();
       const handlerEntryQueueAgeMs = Math.max(0, entryAtMs - timestampMs);
-      const parsed = parseQueuedUsage(message.body);
+      const extracted = extractQueueTraceContext(message.body);
+      const trace = extracted.trace;
+      const parsed = parseQueuedUsage(extracted.body);
       logSafely('info', () => ({
         event: 'usage_ingest_handler_entry',
         queue: batch.queue,
         batch_id: batchId,
         ...diagnostics,
+        ...(trace === undefined ? {} : { trace_id: trace.traceId }),
         message_start_at_ms: Date.now(),
         queue_message_id: message.id,
         message_timestamp_ms: message.timestamp.getTime(),
@@ -261,6 +269,7 @@ async function processQueue(
         id: order,
         message,
         parsed,
+        trace,
         timestampMs,
         queueWaitMs: undefined,
         handlerEntryQueueAgeMs,
@@ -287,6 +296,7 @@ async function processQueue(
           recordIndex: 0,
           firstOrder: order,
           record: parsed.usage,
+          trace,
         });
       } else if (parsed.kind === 'exa_usage') {
         plan.expectedRecords = 1;
@@ -350,6 +360,7 @@ async function processQueue(
         assignments,
         firstOrder: Math.min(...slice.map(entry => entry.firstOrder)),
         batchSource: slice.some(entry => entry.fromBatchMessage === true),
+        traces: slice.map(entry => entry.trace),
       };
       chunks.push({ kind, records: slice.map(entry => entry.record), ...base } as WriteChunk);
     }
@@ -466,13 +477,20 @@ async function processQueue(
   function configFor(
     writer: BatchWriter,
     credential: AvailableCredential,
-    endpoint: EndpointKind
+    endpoint: EndpointKind,
+    trace: TraceContext | undefined
   ): UsageWriterConfig {
     return {
       ...credential,
       url: writer.endpoints[endpoint],
       protectionBypass: env.USAGE_WRITER_PROTECTION_BYPASS,
       source: USAGE_WRITE_SOURCES.QUEUE,
+      ...(trace === undefined
+        ? {}
+        : {
+            traceparent: trace.traceparent,
+            ...(trace.tracestate === undefined ? {} : { tracestate: trace.tracestate }),
+          }),
     };
   }
 
@@ -486,9 +504,10 @@ async function processQueue(
     writer: BatchWriter,
     kind: EndpointKind,
     record: LlmUsageQueueMessage | ExaUsageRecord | EnkryptUsageWrite,
-    credential: AvailableCredential
+    credential: AvailableCredential,
+    trace: TraceContext | undefined
   ) {
-    const config = configFor(writer, credential, kind);
+    const config = configFor(writer, credential, kind, trace);
     if (kind === 'llm') return recordLlmUsage(record as LlmUsageQueueMessage, config);
     if (kind === 'exa') return recordExaUsage(record as ExaUsageRecord, config);
     return recordEnkryptUsage(record as EnkryptUsageWrite, config);
@@ -522,7 +541,13 @@ async function processQueue(
       }
       if (stopReason !== undefined || credential === undefined) break;
       const startedAt = performance.now();
-      const outcome = await callSingle(writer, chunk.kind, chunk.records[index], credential);
+      const outcome = await callSingle(
+        writer,
+        chunk.kind,
+        chunk.records[index],
+        credential,
+        chunk.traces[index]
+      );
       const durationMs = Math.round(performance.now() - startedAt);
       const settlement: RecordSettlement =
         outcome.kind === 'unavailable'
@@ -581,7 +606,7 @@ async function processQueue(
       if (!useBatch) {
         const outcome = await recordLlmUsage(
           chunk.records[0],
-          configFor(writer, credential, chunk.kind)
+          configFor(writer, credential, chunk.kind, chunk.traces[0])
         );
         const durationMs = Math.round(performance.now() - writerStartedAt);
         return [
@@ -592,7 +617,12 @@ async function processQueue(
       }
       const outcome = await recordLlmUsageBatch(
         chunk.records,
-        configFor(writer, credential, chunk.kind)
+        configFor(
+          writer,
+          credential,
+          chunk.kind,
+          chunk.traces.find(trace => trace !== undefined)
+        )
       );
       if (isPreBatchRejection(outcome)) return fallbackToSingles(writer, chunk);
       return mapBatchOutcome(chunk, outcome, Math.round(performance.now() - writerStartedAt));
@@ -601,7 +631,7 @@ async function processQueue(
       if (!useBatch) {
         const outcome = await recordExaUsage(
           chunk.records[0],
-          configFor(writer, credential, chunk.kind)
+          configFor(writer, credential, chunk.kind, chunk.traces[0])
         );
         const durationMs = Math.round(performance.now() - writerStartedAt);
         return [
@@ -612,7 +642,12 @@ async function processQueue(
       }
       const outcome = await recordExaUsageBatch(
         chunk.records,
-        configFor(writer, credential, chunk.kind)
+        configFor(
+          writer,
+          credential,
+          chunk.kind,
+          chunk.traces.find(trace => trace !== undefined)
+        )
       );
       if (isPreBatchRejection(outcome)) return fallbackToSingles(writer, chunk);
       return mapBatchOutcome(chunk, outcome, Math.round(performance.now() - writerStartedAt));
@@ -620,7 +655,7 @@ async function processQueue(
     if (!useBatch) {
       const outcome = await recordEnkryptUsage(
         chunk.records[0],
-        configFor(writer, credential, chunk.kind)
+        configFor(writer, credential, chunk.kind, chunk.traces[0])
       );
       const durationMs = Math.round(performance.now() - writerStartedAt);
       return [
@@ -631,7 +666,12 @@ async function processQueue(
     }
     const outcome = await recordEnkryptUsageBatch(
       chunk.records,
-      configFor(writer, credential, chunk.kind)
+      configFor(
+        writer,
+        credential,
+        chunk.kind,
+        chunk.traces.find(trace => trace !== undefined)
+      )
     );
     if (isPreBatchRejection(outcome)) return fallbackToSingles(writer, chunk);
     return mapBatchOutcome(chunk, outcome, Math.round(performance.now() - writerStartedAt));

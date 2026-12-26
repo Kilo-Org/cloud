@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { BitbucketRepositoryListStatus } from '@kilocode/app-shared/integrations-errors';
 import { formatBitbucketWorkspaceAccessTokenRequiredPermissions } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import { shouldCacheBitbucketRepositoryRefreshResult } from '@/components/cloud-agent-next/repository-refresh';
 import {
   getBitbucketIntegrationQueryKeys,
   invalidateBitbucketIntegrationQueries,
@@ -120,23 +121,14 @@ export function BitbucketRepositoryCacheSection({
   const refreshMutation = useMutation(
     trpc.organizations.bitbucket.refreshRepositories.mutationOptions({
       onSuccess: result => {
-        switch (result.status) {
-          case 'available':
-            setRefreshFeedback(null);
-            queryClient.setQueryData(repositoryQueryKey, result);
-            toast.success('Bitbucket repositories refreshed');
-            break;
-          case 'temporarily_unavailable':
-            setRefreshFeedback(result.status);
-            break;
-          case 'not_connected':
-          case 'workspace_selection_required':
-          case 'reconnect_required':
-          case 'invalid_request':
-          case 'insufficient_permissions':
-            queryClient.setQueryData(repositoryQueryKey, result);
-            setRefreshFeedback(result.status);
-            break;
+        if (shouldCacheBitbucketRepositoryRefreshResult(result.status)) {
+          queryClient.setQueryData(repositoryQueryKey, result);
+        }
+        if (result.status === 'available') {
+          setRefreshFeedback(null);
+          toast.success('Bitbucket repositories refreshed');
+        } else {
+          setRefreshFeedback(result.status);
         }
         void invalidateBitbucketIntegrationQueries(queryClient, queryKeys, ['status', 'readiness']);
       },

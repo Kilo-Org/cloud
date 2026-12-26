@@ -2489,6 +2489,9 @@
       "sheetTitle": "도구 호출",
       "condensedLabel": "{{itemCount}}개 항목; {{last}}",
       "condensedLabel_other": "{{itemCount}}개 항목; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "결과가 잘렸습니다."
     }
   },
   "bootstrap": {

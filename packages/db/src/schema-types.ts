@@ -5419,7 +5419,9 @@ export const EndpointPricingSchema = z.object({
 });
 
 export const EndpointInferenceRegionSchema = z.object({
+  scope: z.string().optional().catch(undefined),
   geo_region: z.string().optional().catch(undefined),
+  provider_region: z.string().optional().catch(undefined),
 });
 
 export const EndpointSchema = z.object({

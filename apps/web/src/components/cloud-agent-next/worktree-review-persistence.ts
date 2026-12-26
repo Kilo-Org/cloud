@@ -6,43 +6,17 @@ import { z } from 'zod';
 import {
   getWorktreeReviewAnchorError,
   getWorktreeReviewCommentsError,
-  MAX_WORKTREE_REVIEW_COMMENT_LENGTH,
-  MAX_WORKTREE_REVIEW_COMMENTS,
-  worktreeReviewAnchorSchema,
-  worktreeReviewCommentSchema,
   sameWorktreeReviewScope,
-  type WorktreeReviewAnchor,
 } from '@kilocode/app-shared/worktree-review';
-import type {
-  PersistedWorktreeReviewDraft,
-  WorktreeReviewPersistence,
-  WorktreeReviewScope,
-} from './worktree-review-state';
+import type { WorktreeReviewPersistence, WorktreeReviewScope } from './worktree-review-state';
+import {
+  persistedWorktreeReviewDraftSchema,
+  type PersistedWorktreeReviewDraft,
+  type StoredWorktreeReviewDraft,
+} from './worktree-review-persistence-contract';
 import { WORKTREE_REVIEW_PERSISTENCE_TIMEOUT_MS } from './worktree-review-persistence-constants';
 
-const persistedEditorSchema = z
-  .object({
-    commentId: z.string().min(1).max(1_024).optional(),
-    anchor: worktreeReviewAnchorSchema,
-    text: z.string().max(MAX_WORKTREE_REVIEW_COMMENT_LENGTH),
-  })
-  .strict();
-
 export const WORKTREE_REVIEW_DRAFT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
-
-const persistedDraftSchema = z
-  .object({
-    version: z.literal(1),
-    comments: z.array(worktreeReviewCommentSchema).max(MAX_WORKTREE_REVIEW_COMMENTS),
-    editor: persistedEditorSchema.nullable(),
-    overall: z.string().max(MAX_WORKTREE_REVIEW_COMMENT_LENGTH),
-    destinationKiloSessionId: z.string().min(1).max(1_024).nullable(),
-    allowOlderCapture: z.boolean(),
-    savedAt: z.number().int().nonnegative().optional(),
-  })
-  .strict();
-
-type StoredWorktreeReviewDraft = PersistedWorktreeReviewDraft & { savedAt?: number };
 
 const persistenceScopeKeySchema = z.tuple([
   z.string().min(1).max(1_024),
@@ -64,24 +38,11 @@ function parsePersistenceScopeKey(key: string): WorktreeReviewScope | null {
   }
 }
 
-function normalizeAnchor(anchor: z.infer<typeof worktreeReviewAnchorSchema>): WorktreeReviewAnchor {
-  return {
-    ...anchor,
-    capture: {
-      ...anchor.capture,
-      organizationId: anchor.capture.organizationId,
-    },
-  };
-}
-
-function normalizeDraft(draft: z.infer<typeof persistedDraftSchema>): PersistedWorktreeReviewDraft {
+function normalizeDraft(draft: StoredWorktreeReviewDraft): PersistedWorktreeReviewDraft {
   return {
     version: draft.version,
-    comments: draft.comments.map(comment => ({
-      ...comment,
-      anchor: normalizeAnchor(comment.anchor),
-    })),
-    editor: draft.editor ? { ...draft.editor, anchor: normalizeAnchor(draft.editor.anchor) } : null,
+    comments: [...draft.comments],
+    editor: draft.editor,
     overall: draft.overall,
     destinationKiloSessionId: draft.destinationKiloSessionId,
     allowOlderCapture: draft.allowOlderCapture,
@@ -90,7 +51,7 @@ function normalizeDraft(draft: z.infer<typeof persistedDraftSchema>): PersistedW
 
 function validateStoredDraft(
   key: string,
-  draft: z.infer<typeof persistedDraftSchema>
+  draft: StoredWorktreeReviewDraft
 ): PersistedWorktreeReviewDraft | null {
   const normalized = normalizeDraft(draft);
   const scope = parsePersistenceScopeKey(key);
@@ -229,7 +190,7 @@ export function createWorktreeReviewPersistence(
     }
     for (const [key, value] of Object.entries(entries)) {
       try {
-        const parsed = persistedDraftSchema.safeParse(value);
+        const parsed = persistedWorktreeReviewDraftSchema.safeParse(value);
         if (!parsed.success || !validateStoredDraft(key, parsed.data)) {
           await withTimeout(() => atomStore.set(database.delete, key), timeoutMs);
           continue;
@@ -270,7 +231,7 @@ export function createWorktreeReviewPersistence(
     async load(key) {
       const value = await run(() => atomStore.get(database.item(key)));
       if (value === undefined) return null;
-      const parsed = persistedDraftSchema.safeParse(value);
+      const parsed = persistedWorktreeReviewDraftSchema.safeParse(value);
       if (!parsed.success) {
         await run(() => atomStore.set(database.delete, key));
         return null;

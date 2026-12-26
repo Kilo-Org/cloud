@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} elementu; {{last}}",
       "condensedLabel_one": "{{itemCount}} elementu; {{last}}",
       "condensedLabel_other": "{{itemCount}} elementu; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Emaitza moztu da."
     }
   },
   "bootstrap": {

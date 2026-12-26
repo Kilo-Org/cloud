@@ -3033,6 +3033,9 @@
       "sheetTitle": "ການເອີ້ນເຄື່ອງມື",
       "condensedLabel": "{{itemCount}} ລາຍການ; {{last}}",
       "condensedLabel_other": "{{itemCount}} ລາຍການ; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "ຜົນໄດ້ຮັບຖືກຕັດຫຍໍ້."
     }
   },
   "bootstrap": {

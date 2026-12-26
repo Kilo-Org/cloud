@@ -2924,6 +2924,9 @@
       "task": "Task",
       "waitingForActivity": "Waiting for activity"
     },
+    "childSessionCallback": {
+      "resultTruncated": "Result truncated."
+    },
     "childSessionSheet": {
       "couldNotLoad": "Could not load subagent session",
       "historyTooLarge": "This sub-agent's history is too large to load.",

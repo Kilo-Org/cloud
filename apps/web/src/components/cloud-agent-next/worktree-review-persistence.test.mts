@@ -459,6 +459,25 @@ describe('worktree review IndexedDB persistence', () => {
     });
   });
 
+  it('deletes stored drafts with an unsupported schema version during the sweep', async () => {
+    await withBrowser(async () => {
+      const { createWorktreeReviewPersistence } = persistenceModule();
+      const now = 1_800_000_000_000;
+      const { valuesAtom, store, deleted, fakeDatabase } = createFakeDatabase({
+        [scopeKey]: { ...draftWithFixtureText('future schema body'), version: 2 },
+      });
+      const persistence = createWorktreeReviewPersistence({
+        store,
+        createDb: () => fakeDatabase,
+        now: () => now,
+      });
+
+      assert.equal(await persistence.load('unrelated-scope'), null);
+      assert.deepEqual(deleted, [scopeKey]);
+      assert.equal(store.get(valuesAtom)[scopeKey], undefined);
+    });
+  });
+
   it('deletes semantically invalid legacy drafts during the sweep instead of stamping them', async () => {
     await withBrowser(async () => {
       const { createWorktreeReviewPersistence } = persistenceModule();

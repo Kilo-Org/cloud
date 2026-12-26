@@ -379,7 +379,7 @@ describe('handleKfactory', () => {
   });
 
   beforeEach(() => {
-    process.env.FACTORY_DATABASE_URL = 'postgresql://localhost:5432/factory';
+    process.env.FACTORY_DATABASE_URL = connectionUrl(databaseName);
     jest.mocked(openKFactoryDatabase).mockImplementation(() => {
       const pool = new pg.Pool({ connectionString: connectionUrl(databaseName) });
       pool.on('error', () => undefined);

@@ -3206,6 +3206,9 @@
       "condensedLabel_other": "{{itemCount}} položek; {{last}}",
       "condensedLabel_few": "{{itemCount}} položky; {{last}}",
       "condensedLabel_many": "{{itemCount}} položek; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Výsledek byl zkrácen."
     }
   },
   "bootstrap": {

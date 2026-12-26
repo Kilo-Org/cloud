@@ -3032,6 +3032,9 @@
       "sheetTitle": "Oku ngwá ọrụ",
       "condensedLabel": "{{itemCount}} ihe; {{last}}",
       "condensedLabel_other": "{{itemCount}} ihe; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Ebelatara nsonaazụ ya."
     }
   },
   "bootstrap": {

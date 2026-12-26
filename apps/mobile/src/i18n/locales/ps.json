@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} توکي; {{last}}",
       "condensedLabel_one": "{{itemCount}} توکی; {{last}}",
       "condensedLabel_other": "{{itemCount}} توکي; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "پایله لنډه شوه."
     }
   },
   "bootstrap": {

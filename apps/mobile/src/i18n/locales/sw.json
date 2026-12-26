@@ -3084,6 +3084,9 @@
       "condensedLabel": "{{itemCount}} vipengee; {{last}}",
       "condensedLabel_one": "{{itemCount}} kipengee; {{last}}",
       "condensedLabel_other": "{{itemCount}} vipengee; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Matokeo yamekatwa."
     }
   },
   "bootstrap": {

@@ -26,7 +26,10 @@ import {
   type WorktreeReviewRange,
   type WorktreeReviewResult,
 } from '@kilocode/app-shared/worktree-review';
-import type { WorktreeFileRecord } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
+import type {
+  WorktreeChangesSnapshot,
+  WorktreeFileRecord,
+} from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import type { FileDiffMetadata, SelectedLineRange } from '@pierre/diffs';
 import { iterateOverDiff } from '../../../node_modules/@pierre/diffs/dist/utils/iterateOverDiff.js';
 
@@ -56,6 +59,27 @@ export {
   type WorktreeReviewRange,
   type WorktreeReviewResult,
 };
+
+export function createWorktreeReviewCapture({
+  scope,
+  sourceCloudAgentSessionId,
+  snapshot,
+  file,
+}: {
+  scope: Pick<WorktreeReviewCapture, 'userId' | 'organizationId' | 'workspaceScope'>;
+  sourceCloudAgentSessionId: string;
+  snapshot: Pick<WorktreeChangesSnapshot, 'revision' | 'capturedAt' | 'comparison'>;
+  file?: { revision: number; scope?: WorktreeReviewCapture['scope'] };
+}): WorktreeReviewCapture {
+  return {
+    ...scope,
+    sourceCloudAgentSessionId,
+    revision: file?.revision ?? snapshot.revision,
+    ...(file ? { scope: file.scope } : {}),
+    capturedAt: snapshot.capturedAt,
+    comparison: snapshot.comparison,
+  };
+}
 
 type UnifiedRow = {
   lineNumber: number;

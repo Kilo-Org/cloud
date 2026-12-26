@@ -21,7 +21,12 @@ import {
   ChatGptEnabledSwitch,
 } from '@/components/chatgpt/ChatGptEnabledSwitch';
 import { formatByokDate } from '@/lib/byok/format-date';
-import { openAiChatGptByokPath, startOpenAiChatGptConnect } from '@/lib/auth/openai/connect';
+import {
+  openAiChatGptByokPath,
+  openAiChatGptErrorParam,
+  startOpenAiChatGptConnect,
+  stripSearchParam,
+} from '@/lib/auth/openai/connect';
 import type { OpenAiChatGptStatus } from '@/lib/openai-chatgpt/status';
 import { signInMethodChangeErrorMessage } from '@/lib/auth/sign-in-method-change-codes';
 import {
@@ -35,7 +40,6 @@ import {
  * input and which account the OAuth flow links.
  */
 
-const AUTH_ERROR_PARAM = 'openai_error';
 const CARD_ACTION_CLASS = 'pointer-coarse:min-h-11';
 
 export type ChatGptConnectionCardVariant = 'personal' | 'shared_services';
@@ -67,7 +71,7 @@ export type ChatGptConnectionCardCopy = {
 export type ChatGptConnectionCardViewProps = {
   /** `undefined` while the status query is loading. */
   status: OpenAiChatGptStatus | undefined;
-  /** A returned `openai_error` replaces the message but keeps the stored connection's actions. */
+  /** A returned OAuth error code replaces the message but keeps the stored connection's actions. */
   authErrorCode?: string | null;
   /** The status query failed: show a message and a retry instead of a skeleton. */
   hasLoadError?: boolean;
@@ -391,7 +395,8 @@ function ChatGptConnectionCardConnected({
   const queryClient = useQueryClient();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const openaiError = searchParams.get(AUTH_ERROR_PARAM);
+  const errorParam = openAiChatGptErrorParam(variant);
+  const openaiError = searchParams.get(errorParam);
   const [authErrorCode, setAuthErrorCode] = useState<string | null>(null);
   const [hasDisconnectError, setHasDisconnectError] = useState(false);
   // Held from the connect click until the browser leaves for OpenAI. The
@@ -417,8 +422,10 @@ function ChatGptConnectionCardConnected({
   useEffect(() => {
     if (!openaiError) return;
     setAuthErrorCode(openaiError);
-    router.replace(openAiChatGptByokPath(organizationId));
-  }, [openaiError, organizationId, router]);
+    router.replace(
+      stripSearchParam(openAiChatGptByokPath(organizationId), searchParams, errorParam)
+    );
+  }, [openaiError, organizationId, router, searchParams, errorParam]);
 
   const statusQuery = useQuery(trpc.openAiChatGpt.status.queryOptions(ownerInput));
   const disconnectMutation = useMutation(

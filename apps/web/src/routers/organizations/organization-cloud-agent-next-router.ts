@@ -36,10 +36,8 @@ import {
   fetchBitbucketRepositoriesForOrganization,
 } from '@/lib/cloud-agent/bitbucket-integration-helpers';
 import {
-  getGitLabInstanceUrlForOrganization,
   buildGitLabCloneUrl,
   fetchGitLabRepositoriesForOrganization,
-  validateGitLabRepoAccessForOrganization,
 } from '@/lib/cloud-agent/gitlab-integration-helpers';
 import {
   GitLabRepositoriesFetchError,
@@ -301,7 +299,7 @@ async function authorizeOrganizationSessionWithControlToken(params: {
   cloudAgentSessionId: string;
   expectedWorktreeId?: string;
 }) {
-  const [ownership, authToken] = await Promise.all([
+  const [ownership, token] = await Promise.allSettled([
     assertOrganizationOwnsSession({
       organizationId: params.organizationId,
       userId: params.userId,
@@ -312,7 +310,9 @@ async function authorizeOrganizationSessionWithControlToken(params: {
     }),
     createCloudAgentControlToken(params.user, params.headersList, params.organizationId),
   ]);
-  return { ...ownership, authToken };
+  if (ownership.status === 'rejected') throw ownership.reason;
+  if (token.status === 'rejected') throw token.reason;
+  return { ...ownership.value, authToken: token.value };
 }
 
 type PrepareSessionGitParams = {
@@ -342,12 +342,12 @@ async function resolveNonStackedOrganizationRepositoryParams(params: {
   const { organizationId, userId, gitlabProject, expectedGitLabInstanceUrl } = params;
 
   if (gitlabProject) {
-    let projectAvailable: boolean;
+    let repositoriesResult: Awaited<ReturnType<typeof fetchGitLabRepositoriesForOrganization>>;
     try {
-      projectAvailable = await validateGitLabRepoAccessForOrganization(
+      repositoriesResult = await fetchGitLabRepositoriesForOrganization(
         organizationId,
         userId,
-        gitlabProject
+        false
       );
     } catch (error) {
       // One failure, one report: the procedure throws the classified cause
@@ -371,6 +371,11 @@ async function resolveNonStackedOrganizationRepositoryParams(params: {
           : new Error(`GitLab project validation failed with ${sanitizeGitLabErrorName(error)}`),
       });
     }
+    const projectAvailable =
+      repositoriesResult.integrationInstalled &&
+      repositoriesResult.repositories.some(
+        repo => repo.fullName.toLowerCase() === gitlabProject.toLowerCase()
+      );
     if (!projectAvailable) {
       throw new TRPCError({
         code: 'BAD_REQUEST',
@@ -379,7 +384,7 @@ async function resolveNonStackedOrganizationRepositoryParams(params: {
       });
     }
 
-    const instanceUrl = await getGitLabInstanceUrlForOrganization(organizationId);
+    const instanceUrl = repositoriesResult.instanceUrl ?? 'https://gitlab.com';
     if (
       expectedGitLabInstanceUrl &&
       expectedGitLabInstanceUrl !== normalizeGitLabInstanceUrl(instanceUrl)
@@ -618,14 +623,13 @@ type OrganizationSessionMessagesPageInput = z.infer<typeof GetSessionMessagesPag
 export async function readOrganizationCloudAgentSessionMessagesPage(
   ctx: TRPCContext,
   input: OrganizationSessionMessagesPageInput,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  authToken?: string
 ) {
-  const authToken = await createCloudAgentControlToken(
-    ctx.user,
-    ctx.headersList,
-    input.organizationId
-  );
-  const client = createCloudAgentNextClient(authToken);
+  const resolvedAuthToken =
+    authToken ??
+    (await createCloudAgentControlToken(ctx.user, ctx.headersList, input.organizationId));
+  const client = createCloudAgentNextClient(resolvedAuthToken);
 
   const readStartedAt = performance.now();
   try {
@@ -939,16 +943,13 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .input(InitiateFromPreparedSessionInput)
     .output(baseInitiateSessionNextOutputSchema)
     .mutation(async ({ ctx, input }) => {
-      await assertOrganizationOwnsSession({
+      const { authToken } = await authorizeOrganizationSessionWithControlToken({
         organizationId: input.organizationId,
         userId: ctx.user.id,
         cloudAgentSessionId: input.cloudAgentSessionId,
+        user: ctx.user,
+        headersList: ctx.headersList,
       });
-      const authToken = await createCloudAgentControlToken(
-        ctx.user,
-        ctx.headersList,
-        input.organizationId
-      );
       const client = createCloudAgentNextClient(authToken);
 
       // No token fetch needed: prepare and initiate happen back-to-back,
@@ -996,18 +997,29 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .input(SendMessageInput)
     .output(baseInitiateSessionNextOutputSchema)
     .mutation(async ({ ctx, input }) => {
-      await assertOrganizationOwnsSession({
-        organizationId: input.organizationId,
-        userId: ctx.user.id,
-        cloudAgentSessionId: input.cloudAgentSessionId,
-        expectedWorktreeId: input.expectedWorktreeId,
-      });
-      const authToken = await createCloudAgentControlToken(
-        ctx.user,
-        ctx.headersList,
-        input.organizationId
-      );
-      let modelId = input.payload.model;
+      const modelIdFromPayload = input.payload.model;
+      const [ownership, token, eligibility] = await Promise.allSettled([
+        assertOrganizationOwnsSession({
+          organizationId: input.organizationId,
+          userId: ctx.user.id,
+          cloudAgentSessionId: input.cloudAgentSessionId,
+          expectedWorktreeId: input.expectedWorktreeId,
+        }),
+        createCloudAgentControlToken(ctx.user, ctx.headersList, input.organizationId),
+        modelIdFromPayload === undefined
+          ? Promise.resolve(undefined)
+          : computeCloudAgentNextBalanceCheckEligibility({
+              fromDb: db,
+              user: ctx.user,
+              modelId: modelIdFromPayload,
+              organizationId: input.organizationId,
+            }),
+      ]);
+      if (ownership.status === 'rejected') throw ownership.reason;
+      if (token.status === 'rejected') throw token.reason;
+      if (eligibility.status === 'rejected') throw eligibility.reason;
+      const authToken = token.value;
+      let modelId = modelIdFromPayload;
       if (modelId === undefined) {
         try {
           modelId = (
@@ -1021,15 +1033,18 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           modelId = undefined;
         }
       }
-      const client = createCloudAgentNextClientForModel(authToken, {
-        ...(modelId
+      const balanceEligibility =
+        eligibility.value ??
+        (modelId
           ? await computeCloudAgentNextBalanceCheckEligibility({
               fromDb: db,
               user: ctx.user,
               modelId,
               organizationId: input.organizationId,
             })
-          : { isFree: false, hasUserByokAvailable: false }),
+          : { isFree: false, hasUserByokAvailable: false });
+      const client = createCloudAgentNextClientForModel(authToken, {
+        ...balanceEligibility,
         ...(ctx.cloudAgentAuthority && { delegatedAuthority: true }),
       });
 
@@ -1093,17 +1108,30 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           message: 'expectedWorktreeId is required',
         });
       }
-      await assertOrganizationOwnsSession({
-        organizationId: input.organizationId,
-        userId: ctx.user.id,
-        cloudAgentSessionId: input.cloudAgentSessionId,
-        expectedWorktreeId: input.expectedWorktreeId,
-      });
-      if (
+      const scopedBrowserRead =
         ctx.scopedUtsBrowserSession === true &&
         ctx.authViaToken !== true &&
-        ctx.cloudAgentAuthority === undefined
-      ) {
+        ctx.cloudAgentAuthority === undefined;
+      let authToken: string;
+      if (scopedBrowserRead) {
+        await assertOrganizationOwnsSession({
+          organizationId: input.organizationId,
+          userId: ctx.user.id,
+          cloudAgentSessionId: input.cloudAgentSessionId,
+          expectedWorktreeId: input.expectedWorktreeId,
+        });
+        authToken = '';
+      } else {
+        ({ authToken } = await authorizeOrganizationSessionWithControlToken({
+          organizationId: input.organizationId,
+          userId: ctx.user.id,
+          cloudAgentSessionId: input.cloudAgentSessionId,
+          expectedWorktreeId: input.expectedWorktreeId,
+          user: ctx.user,
+          headersList: ctx.headersList,
+        }));
+      }
+      if (scopedBrowserRead) {
         const unavailable = () =>
           new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Message result unavailable' });
         const organizationId = input.organizationId.toLowerCase();
@@ -1143,9 +1171,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       }
       const workerOrganizationId =
         ctx.cloudAgentAuthority === undefined ? undefined : input.organizationId;
-      const client = createCloudAgentNextClient(
-        await createCloudAgentControlToken(ctx.user, ctx.headersList, input.organizationId)
-      );
+      const client = createCloudAgentNextClient(authToken);
       return await client.getMessageResult({
         cloudAgentSessionId: input.cloudAgentSessionId,
         messageId: input.messageId,
@@ -1316,16 +1342,13 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .input(WorkspaceArtifactDownloadInput)
     .output(getWorkspaceArtifactDownloadUrlOutputSchema)
     .query(async ({ ctx, input }) => {
-      await assertOrganizationOwnsSession({
+      const { authToken } = await authorizeOrganizationSessionWithControlToken({
         organizationId: input.organizationId,
         userId: ctx.user.id,
         cloudAgentSessionId: input.cloudAgentSessionId,
+        user: ctx.user,
+        headersList: ctx.headersList,
       });
-      const authToken = await createCloudAgentControlToken(
-        ctx.user,
-        ctx.headersList,
-        input.organizationId
-      );
       const client = createCloudAgentNextClient(authToken);
       const readStartedAt = performance.now();
       try {
@@ -1362,16 +1385,13 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .input(WorkspaceArtifactDeleteInput)
     .output(deleteWorkspaceArtifactOutputSchema)
     .mutation(async ({ ctx, input }) => {
-      await assertOrganizationOwnsSession({
+      const { authToken } = await authorizeOrganizationSessionWithControlToken({
         organizationId: input.organizationId,
         userId: ctx.user.id,
         cloudAgentSessionId: input.cloudAgentSessionId,
+        user: ctx.user,
+        headersList: ctx.headersList,
       });
-      const authToken = await createCloudAgentControlToken(
-        ctx.user,
-        ctx.headersList,
-        input.organizationId
-      );
       const client = createCloudAgentNextClient(authToken);
       return await client.deleteWorkspaceArtifact({
         cloudAgentSessionId: input.cloudAgentSessionId,
@@ -1385,18 +1405,15 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .input(CreateTerminalInput)
     .output(baseCreateTerminalNextOutputSchema)
     .mutation(async ({ ctx, input }) => {
-      await assertOrganizationOwnsSession({
+      const { authToken } = await authorizeOrganizationSessionWithControlToken({
         organizationId: input.organizationId,
         userId: ctx.user.id,
         cloudAgentSessionId: input.cloudAgentSessionId,
+        user: ctx.user,
+        headersList: ctx.headersList,
       });
 
       try {
-        const authToken = await createCloudAgentControlToken(
-          ctx.user,
-          ctx.headersList,
-          input.organizationId
-        );
         const client = createCloudAgentNextClient(authToken);
         const result = await client.createTerminal({
           cloudAgentSessionId: input.cloudAgentSessionId,
@@ -1482,6 +1499,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       const target = previewTargetFromInput(input);
       if (target === null)
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'Missing preview target' });
+      let authToken: string | undefined;
       if (target.worktreeId !== undefined) {
         const ownsWorktree = await verifyOrgOwnsPreviewWorktree(
           db,
@@ -1496,18 +1514,18 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           });
         }
       } else if (target.cloudAgentSessionId !== undefined) {
-        await assertOrganizationOwnsSession({
+        ({ authToken } = await authorizeOrganizationSessionWithControlToken({
           organizationId: input.organizationId,
           userId: ctx.user.id,
           cloudAgentSessionId: target.cloudAgentSessionId,
-        });
+          user: ctx.user,
+          headersList: ctx.headersList,
+        }));
       }
-      const authToken = await createCloudAgentControlToken(
-        ctx.user,
-        ctx.headersList,
-        input.organizationId
-      );
-      return await createCloudAgentNextClient(authToken).listPreviewServices(
+      return await createCloudAgentNextClient(
+        authToken ??
+          (await createCloudAgentControlToken(ctx.user, ctx.headersList, input.organizationId))
+      ).listPreviewServices(
         target.worktreeId !== undefined
           ? { ...target, organizationId: input.organizationId }
           : target
@@ -1540,18 +1558,15 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .input(ResizeTerminalInput)
     .output(baseResizeTerminalNextOutputSchema)
     .mutation(async ({ ctx, input }) => {
-      await assertOrganizationOwnsSession({
+      const { authToken } = await authorizeOrganizationSessionWithControlToken({
         organizationId: input.organizationId,
         userId: ctx.user.id,
         cloudAgentSessionId: input.cloudAgentSessionId,
+        user: ctx.user,
+        headersList: ctx.headersList,
       });
 
       try {
-        const authToken = await createCloudAgentControlToken(
-          ctx.user,
-          ctx.headersList,
-          input.organizationId
-        );
         const client = createCloudAgentNextClient(authToken);
         return await client.resizeTerminal({
           cloudAgentSessionId: input.cloudAgentSessionId,
@@ -1569,18 +1584,15 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .input(CloseTerminalInput)
     .output(baseCloseTerminalNextOutputSchema)
     .mutation(async ({ ctx, input }) => {
-      await assertOrganizationOwnsSession({
+      const { authToken } = await authorizeOrganizationSessionWithControlToken({
         organizationId: input.organizationId,
         userId: ctx.user.id,
         cloudAgentSessionId: input.cloudAgentSessionId,
+        user: ctx.user,
+        headersList: ctx.headersList,
       });
 
       try {
-        const authToken = await createCloudAgentControlToken(
-          ctx.user,
-          ctx.headersList,
-          input.organizationId
-        );
         const client = createCloudAgentNextClient(authToken);
         return await client.closeTerminal({
           cloudAgentSessionId: input.cloudAgentSessionId,
@@ -1637,16 +1649,13 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      await assertOrganizationOwnsSession({
+      const { authToken } = await authorizeOrganizationSessionWithControlToken({
         organizationId: input.organizationId,
         userId: ctx.user.id,
         cloudAgentSessionId: input.sessionId,
+        user: ctx.user,
+        headersList: ctx.headersList,
       });
-      const authToken = await createCloudAgentControlToken(
-        ctx.user,
-        ctx.headersList,
-        input.organizationId
-      );
       const client = createCloudAgentNextClient(authToken);
       const workerOrganizationId =
         ctx.cloudAgentAuthority === undefined ? undefined : input.organizationId;
@@ -1711,14 +1720,14 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         .strict()
     )
     .mutation(async ({ ctx, input }) => {
-      await assertOrganizationOwnsSession({
+      const { authToken } = await authorizeOrganizationSessionWithControlToken({
         organizationId: input.organizationId,
         userId: ctx.user.id,
         cloudAgentSessionId: input.sessionId,
+        user: ctx.user,
+        headersList: ctx.headersList,
       });
-      const client = createCloudAgentNextClient(
-        await createCloudAgentControlToken(ctx.user, ctx.headersList, input.organizationId)
-      );
+      const client = createCloudAgentNextClient(authToken);
       return client.cancelWakeup(input.sessionId, input.id);
     }),
 
@@ -1729,14 +1738,14 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       z.union([z.object({ capturedAt: z.number().int().nonnegative().nullable() }), z.null()])
     )
     .query(async ({ ctx, input }) => {
-      await assertOrganizationOwnsSession({
+      const { authToken } = await authorizeOrganizationSessionWithControlToken({
         organizationId: input.organizationId,
         userId: ctx.user.id,
         cloudAgentSessionId: input.sessionId,
+        user: ctx.user,
+        headersList: ctx.headersList,
       });
-      const client = createCloudAgentNextClient(
-        await createCloudAgentControlToken(ctx.user, ctx.headersList, input.organizationId)
-      );
+      const client = createCloudAgentNextClient(authToken);
       return await client.getWorkspaceSnapshotRecovery(input.sessionId);
     }),
 
@@ -1749,14 +1758,14 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .input(z.object({ sessionId: z.string().min(1), organizationId: z.uuid() }).strict())
     .output(z.object({ success: z.literal(true) }))
     .mutation(async ({ ctx, input }) => {
-      await assertOrganizationOwnsSession({
+      const { authToken } = await authorizeOrganizationSessionWithControlToken({
         organizationId: input.organizationId,
         userId: ctx.user.id,
         cloudAgentSessionId: input.sessionId,
+        user: ctx.user,
+        headersList: ctx.headersList,
       });
-      const client = createCloudAgentNextClient(
-        await createCloudAgentControlToken(ctx.user, ctx.headersList, input.organizationId)
-      );
+      const client = createCloudAgentNextClient(authToken);
       return await client.removeWorkspaceSnapshot(input.sessionId);
     }),
 
@@ -1770,16 +1779,13 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .input(CancelQueuedMessageInput)
     .output(z.object({ dropped: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      await assertOrganizationOwnsSession({
+      const { authToken } = await authorizeOrganizationSessionWithControlToken({
         organizationId: input.organizationId,
         userId: ctx.user.id,
         cloudAgentSessionId: input.sessionId,
+        user: ctx.user,
+        headersList: ctx.headersList,
       });
-      const authToken = await createCloudAgentControlToken(
-        ctx.user,
-        ctx.headersList,
-        input.organizationId
-      );
       const client = createCloudAgentNextClient(authToken);
 
       return await client.cancelQueuedMessage(
@@ -1794,16 +1800,13 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .input(AnswerQuestionInput)
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      await assertOrganizationOwnsSession({
+      const { authToken } = await authorizeOrganizationSessionWithControlToken({
         organizationId: input.organizationId,
         userId: ctx.user.id,
         cloudAgentSessionId: input.sessionId,
+        user: ctx.user,
+        headersList: ctx.headersList,
       });
-      const authToken = await createCloudAgentControlToken(
-        ctx.user,
-        ctx.headersList,
-        input.organizationId
-      );
       const client = createCloudAgentNextClient(authToken);
       try {
         return await client.answerQuestion({
@@ -1822,16 +1825,13 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .input(RejectQuestionInput)
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      await assertOrganizationOwnsSession({
+      const { authToken } = await authorizeOrganizationSessionWithControlToken({
         organizationId: input.organizationId,
         userId: ctx.user.id,
         cloudAgentSessionId: input.sessionId,
+        user: ctx.user,
+        headersList: ctx.headersList,
       });
-      const authToken = await createCloudAgentControlToken(
-        ctx.user,
-        ctx.headersList,
-        input.organizationId
-      );
       const client = createCloudAgentNextClient(authToken);
       try {
         return await client.rejectQuestion({
@@ -1849,16 +1849,13 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .input(AnswerPermissionInput)
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      await assertOrganizationOwnsSession({
+      const { authToken } = await authorizeOrganizationSessionWithControlToken({
         organizationId: input.organizationId,
         userId: ctx.user.id,
         cloudAgentSessionId: input.sessionId,
+        user: ctx.user,
+        headersList: ctx.headersList,
       });
-      const authToken = await createCloudAgentControlToken(
-        ctx.user,
-        ctx.headersList,
-        input.organizationId
-      );
       const client = createCloudAgentNextClient(authToken);
       return await client.answerPermission({
         sessionId: input.sessionId,
@@ -1912,12 +1909,14 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .input(GetSessionMessagesPageInput)
     .output(baseGetSessionMessagesPageNextOutputSchema)
     .query(async ({ ctx, input, signal }) => {
-      await assertOrganizationOwnsSession({
+      const { authToken } = await authorizeOrganizationSessionWithControlToken({
         organizationId: input.organizationId,
         userId: ctx.user.id,
         cloudAgentSessionId: input.sessionId,
+        user: ctx.user,
+        headersList: ctx.headersList,
       });
-      return readOrganizationCloudAgentSessionMessagesPage(ctx, input, signal);
+      return readOrganizationCloudAgentSessionMessagesPage(ctx, input, signal, authToken);
     }),
 
   getBackgroundActivity: organizationMemberProcedure
@@ -2085,14 +2084,14 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .input(GetEgressAuditInput)
     .output(baseGetEgressAuditNextOutputSchema)
     .query(async ({ ctx, input }) => {
-      await assertOrganizationOwnsSession({
+      const { authToken } = await authorizeOrganizationSessionWithControlToken({
         organizationId: input.organizationId,
         userId: ctx.user.id,
         cloudAgentSessionId: input.cloudAgentSessionId,
+        user: ctx.user,
+        headersList: ctx.headersList,
       });
-      return await createCloudAgentNextClient(
-        await createCloudAgentControlToken(ctx.user, ctx.headersList, input.organizationId)
-      ).getEgressAudit({
+      return await createCloudAgentNextClient(authToken).getEgressAudit({
         cloudAgentSessionId: input.cloudAgentSessionId,
         cursor: input.cursor,
         limit: input.limit,
@@ -2109,11 +2108,6 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       try {
         await ensureOrganizationAccess(ctx, input.organizationId);
-        await assertOrganizationOwnsSession({
-          organizationId: input.organizationId,
-          userId: ctx.user.id,
-          cloudAgentSessionId: input.cloudAgentSessionId,
-        });
       } catch (error) {
         throw new TRPCError({
           code:
@@ -2123,11 +2117,26 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           message: 'Session not found or access denied',
         });
       }
-      const authToken = await createCloudAgentControlToken(
-        ctx.user,
-        ctx.headersList,
-        input.organizationId
-      );
+      const [ownership, token] = await Promise.allSettled([
+        assertOrganizationOwnsSession({
+          organizationId: input.organizationId,
+          userId: ctx.user.id,
+          cloudAgentSessionId: input.cloudAgentSessionId,
+        }),
+        createCloudAgentControlToken(ctx.user, ctx.headersList, input.organizationId),
+      ]);
+      if (ownership.status === 'rejected') {
+        const error = ownership.reason;
+        throw new TRPCError({
+          code:
+            error instanceof TRPCError && error.code === 'UNAUTHORIZED'
+              ? 'UNAUTHORIZED'
+              : 'FORBIDDEN',
+          message: 'Session not found or access denied',
+        });
+      }
+      if (token.status === 'rejected') throw token.reason;
+      const authToken = token.value;
       const client = createCloudAgentNextClient(authToken);
       return await withControlPlaneReadBudget({
         clock: ctx,
@@ -2195,18 +2204,19 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         }
         throw error;
       }
-      const [result, usageByKey] = await Promise.all([
-        fetchAllGitHubRepositoriesForOrganization(
-          input.organizationId,
-          input.forceRefresh,
-          'agent'
-        ),
-        fetchRepositoryUsageByKey({
-          userId: ctx.user.id,
-          organizationId: input.organizationId,
-          ...(ctx.headersList === undefined ? {} : { headersList: ctx.headersList }),
-        }),
-      ]);
+      const result = await fetchAllGitHubRepositoriesForOrganization(
+        input.organizationId,
+        input.forceRefresh,
+        'agent'
+      );
+      const usageByKey =
+        result.repositories.length <= 1
+          ? null
+          : await fetchRepositoryUsageByKey({
+              userId: ctx.user.id,
+              organizationId: input.organizationId,
+              ...(ctx.headersList === undefined ? {} : { headersList: ctx.headersList }),
+            });
       return {
         repositories: sortRepositoriesByUsage({
           platform: 'github',
@@ -2243,18 +2253,19 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       })
     )
     .query(async ({ ctx, input }) => {
-      const [result, usageByKey] = await Promise.all([
-        fetchGitLabRepositoriesForOrganization(
-          input.organizationId,
-          ctx.user.id,
-          input.forceRefresh
-        ),
-        fetchRepositoryUsageByKey({
-          userId: ctx.user.id,
-          organizationId: input.organizationId,
-          ...(ctx.headersList === undefined ? {} : { headersList: ctx.headersList }),
-        }),
-      ]);
+      const result = await fetchGitLabRepositoriesForOrganization(
+        input.organizationId,
+        ctx.user.id,
+        input.forceRefresh
+      );
+      const usageByKey =
+        result.repositories.length <= 1
+          ? null
+          : await fetchRepositoryUsageByKey({
+              userId: ctx.user.id,
+              organizationId: input.organizationId,
+              ...(ctx.headersList === undefined ? {} : { headersList: ctx.headersList }),
+            });
       return {
         repositories: sortRepositoriesByUsage({
           platform: 'gitlab',

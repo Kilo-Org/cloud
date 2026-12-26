@@ -1,5 +1,4 @@
 import 'server-only';
-import { z } from 'zod';
 import { and, eq, gte, inArray, sql } from 'drizzle-orm';
 import {
   compute_usage_charge,
@@ -9,19 +8,16 @@ import {
 import type { db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { STS_CLOUD_AGENT_NEXT_CODE_REVIEW_BILLING_READ } from '@kilocode/sts-contracts';
+import {
+  codeReviewBillingStatusSchema,
+  type CodeReviewBillingStatus,
+} from '@kilocode/worker-utils/cloud-agent-compute';
 import { readCloudAgentBillingJson } from '@/lib/cloud-agent-next/sender-auth';
 import type { Owner } from '@/lib/owner';
 
 type BillingOwner = Owner;
 
-const codeReviewBillingStatusSchema = z.object({
-  enabled: z.boolean(),
-  policy: z.enum(['charged', 'exempt', 'shadow']).optional(),
-  admitted: z.boolean().optional(),
-  placement: z.enum(['dedicated', 'byoc']).optional(),
-});
-
-export type CodeReviewComputeBilling = z.infer<typeof codeReviewBillingStatusSchema>;
+export type CodeReviewComputeBilling = CodeReviewBillingStatus;
 
 /**
  * Reads the review compute billing status for the actual placement. Without an allocation the

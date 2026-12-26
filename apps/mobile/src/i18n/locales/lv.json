@@ -3145,6 +3145,9 @@
       "condensedLabel_one": "{{itemCount}} vienums; {{last}}",
       "condensedLabel_other": "{{itemCount}} vienumu; {{last}}",
       "condensedLabel_zero": "{{itemCount}} vienumu; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Rezultāts saīsināts."
     }
   },
   "bootstrap": {

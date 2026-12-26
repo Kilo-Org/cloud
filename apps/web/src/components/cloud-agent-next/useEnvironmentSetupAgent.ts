@@ -10,8 +10,7 @@ import { useEnvironmentSetupRunMutations } from '@/hooks/useEnvironmentSetupRuns
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import { useModelPreferences } from '@/lib/hooks/use-model-preferences';
 import { getPreferredInitialModel, getPreferredInitialVariant } from './model-preferences';
-
-export const SETUP_GUIDANCE_MAX_LENGTH = 8000;
+import { ENVIRONMENT_SETUP_LIMITS } from '@kilocode/cloud-agent-profile';
 
 /** The setup agent clones the first repository from GitHub. */
 export function supportsAgentSetup(repositories: EnvironmentRepository[]): boolean {
@@ -86,7 +85,7 @@ export function useEnvironmentSetupAgent({
   const canStart =
     repositories.length > 0 &&
     !repositoryError &&
-    guidance.length <= SETUP_GUIDANCE_MAX_LENGTH &&
+    guidance.length <= ENVIRONMENT_SETUP_LIMITS.MAX_REQUIREMENTS_LENGTH &&
     modelOptions.some(option => option.id === model) &&
     !start.isPending;
 

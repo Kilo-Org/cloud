@@ -1,3 +1,36 @@
+import { z } from 'zod';
+
+/**
+ * Shared wire contracts for the container and code-review compute billing
+ * status endpoints. Both apps/web and services/cloud-agent-next parse these
+ * responses, so the schemas live together to prevent enum drift.
+ */
+export const containerBillingModeSchema = z.enum(['shadow', 'paid']);
+export type ContainerBillingMode = z.infer<typeof containerBillingModeSchema>;
+
+export const computeBillingPolicySchema = z.enum(['charged', 'exempt', 'shadow']);
+export type ComputeBillingPolicy = z.infer<typeof computeBillingPolicySchema>;
+
+export const codeReviewBillingPlacementSchema = z.enum(['dedicated', 'byoc']);
+export type CodeReviewBillingPlacement = z.infer<typeof codeReviewBillingPlacementSchema>;
+
+/** `GET /internal/containers/billing/:type/:id/:instance` response body. */
+export const containersBillingStatusSchema = z.object({
+  billingMode: containerBillingModeSchema,
+  policy: computeBillingPolicySchema.optional(),
+  admitted: z.boolean().optional(),
+});
+export type ContainersBillingStatus = z.infer<typeof containersBillingStatusSchema>;
+
+/** `GET /internal/code-review/billing/:type/:id` response body. */
+export const codeReviewBillingStatusSchema = z.object({
+  enabled: z.boolean(),
+  policy: computeBillingPolicySchema.optional(),
+  admitted: z.boolean().optional(),
+  placement: codeReviewBillingPlacementSchema.optional(),
+});
+export type CodeReviewBillingStatus = z.infer<typeof codeReviewBillingStatusSchema>;
+
 export const SANDBOX_USAGE_SKUS = {
   SandboxContainment: 'cloud-agent-standard-2026-07',
   SandboxSmallContainment: 'cloud-agent-small-2026-07',

@@ -363,12 +363,18 @@ export async function persistOpenAiChatGptConnection(
 }
 
 /**
- * Where a refused shared-services authorization returns: the organization's
- * BYOK page, whose card renders the `openai_error` code.
+ * Where a refused organization authorization returns: the organization's BYOK
+ * page. The shared-services card reads its own error parameter; unscoped
+ * callers keep the legacy personal parameter.
  */
 export function openAiChatGptConnectFailureUrl(
   organizationId: string,
-  error: AuthErrorType
+  error: AuthErrorType,
+  chatGptScope?: OpenAiChatGptConnectScope
 ): string {
-  return openAiChatGptConnectErrorUrl(openAiChatGptByokPath(organizationId), error);
+  return openAiChatGptConnectErrorUrl(
+    openAiChatGptByokPath(organizationId),
+    error,
+    chatGptScope === 'shared_services' ? 'shared_services' : 'personal'
+  );
 }

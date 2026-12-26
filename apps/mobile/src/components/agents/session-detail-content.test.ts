@@ -388,6 +388,9 @@ vi.mock('@/components/agents/tool-run-rows', () => ({
 vi.mock('@/components/agents/message-error-boundary', () => ({
   MessageErrorBoundary: 'MessageErrorBoundary',
 }));
+vi.mock('@/components/agents/child-session-callback-card', () => ({
+  ChildSessionCallbackCard: 'ChildSessionCallbackCard',
+}));
 vi.mock('@/components/agents/message-details-sheet', () => ({
   MessageDetailsSheet: 'MessageDetailsSheet',
 }));

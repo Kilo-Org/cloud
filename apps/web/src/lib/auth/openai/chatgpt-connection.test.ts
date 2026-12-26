@@ -62,8 +62,12 @@ import {
 } from './chatgpt-connection';
 import {
   isOpenAiChatGptByokReturnPath,
+  OPENAI_CHATGPT_ERROR_PARAM,
+  OPENAI_CHATGPT_SHARED_SERVICES_ERROR_PARAM,
   openAiChatGptByokPath,
   openAiChatGptConnectErrorUrl,
+  openAiChatGptErrorParam,
+  stripSearchParam,
 } from './connect';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { OPENAI_ISSUER } from '@kilocode/web-shared/lib/auth/openai/config';
@@ -124,6 +128,43 @@ describe('ChatGPT connect contracts', () => {
     expect(openAiChatGptConnectFailureUrl('org-1', 'LINKING-FAILED')).toBe(
       '/organizations/org-1/byok?openai_error=LINKING-FAILED'
     );
+  });
+
+  it('scopes OAuth error parameters by connection card while keeping the legacy default', () => {
+    expect(OPENAI_CHATGPT_ERROR_PARAM).toBe('openai_error');
+    expect(OPENAI_CHATGPT_SHARED_SERVICES_ERROR_PARAM).toBe('openai_shared_services_error');
+    expect(openAiChatGptErrorParam()).toBe('openai_error');
+    expect(openAiChatGptErrorParam('personal')).toBe('openai_error');
+    expect(openAiChatGptErrorParam('shared_services')).toBe('openai_shared_services_error');
+    expect(openAiChatGptConnectErrorUrl('/byok', 'access_denied')).toBe(
+      '/byok?openai_error=access_denied'
+    );
+    expect(openAiChatGptConnectErrorUrl('/byok', 'access_denied', 'shared_services')).toBe(
+      '/byok?openai_shared_services_error=access_denied'
+    );
+    expect(openAiChatGptConnectFailureUrl('org-1', 'LINKING-FAILED', 'shared_services')).toBe(
+      '/organizations/org-1/byok?openai_shared_services_error=LINKING-FAILED'
+    );
+  });
+
+  it('strips only the named query parameter and preserves unrelated parameters', () => {
+    expect(
+      stripSearchParam(
+        '/organizations/org-1/byok',
+        new URLSearchParams('openai_error=denied&tab=connection'),
+        'openai_error'
+      )
+    ).toBe('/organizations/org-1/byok?tab=connection');
+    expect(
+      stripSearchParam(
+        '/organizations/org-1/byok',
+        new URLSearchParams('openai_error=denied&openai_shared_services_error=other'),
+        'openai_error'
+      )
+    ).toBe('/organizations/org-1/byok?openai_shared_services_error=other');
+    expect(
+      stripSearchParam('/byok', new URLSearchParams('openai_error=denied'), 'openai_error')
+    ).toBe('/byok');
   });
 });
 

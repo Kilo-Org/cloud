@@ -3206,6 +3206,9 @@
       "condensedLabel_other": "{{itemCount}} elementov; {{last}}",
       "condensedLabel_two": "{{itemCount}} elementa; {{last}}",
       "condensedLabel_few": "{{itemCount}} elementi; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Rezultat je skrajšan."
     }
   },
   "bootstrap": {

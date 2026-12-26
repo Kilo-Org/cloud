@@ -7,6 +7,7 @@ import { BlockedNotification } from '@/components/auth/BlockedNotification';
 import { INLINE_LINK_TOUCH_TARGET } from '@/components/auth/touch-targets';
 import {
   SHARED_AUTH_ERRORS,
+  STANDARD_OAUTH_ERRORS,
   type AuthErrorBody,
 } from '@/components/auth/auth-error-classification';
 import { getProviderById } from '@/lib/auth/provider-metadata';
@@ -67,59 +68,6 @@ export const MAGIC_LINK_EMAIL_ERROR_COPY: Readonly<Record<MagicLinkEmailError, E
 
 const EXTRA_ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   ...MAGIC_LINK_EMAIL_ERROR_COPY,
-  OAuthSignin: {
-    title: 'Sign-In Failed',
-    body: 'We could not start sign-in with your provider. Please try again, or choose a different sign-in method.',
-  },
-  OAuthCallback: {
-    title: 'Sign-In Could Not Be Completed',
-    body: 'We could not complete sign-in with your provider. Please try again, or choose a different sign-in method.',
-  },
-  Callback: {
-    title: 'Sign-In Could Not Be Completed',
-    body: 'We could not complete sign-in with your provider. Please try again, or choose a different sign-in method.',
-  },
-  OAuthAccountNotLinked: {
-    title: 'Account Already Exists',
-    body: 'An account with this email already exists with a different sign-in method. Sign in with the method you used to create it, or use a different account.',
-  },
-  AccessDenied: {
-    title: 'Access Denied',
-    body: 'Your sign-in provider denied the request. Please try again, or use a different sign-in method.',
-  },
-  access_denied: {
-    title: 'Access Denied',
-    body: 'Your sign-in provider denied the request. Please try again, or use a different sign-in method.',
-  },
-  OAuthCreateAccount: {
-    title: 'Account Could Not Be Created',
-    body: 'We could not create an account with your provider. Please try a different sign-in method.',
-  },
-  EmailCreateAccount: {
-    title: 'Account Could Not Be Created',
-    body: 'We could not create an account with this email. Please try a different sign-in method.',
-  },
-  EmailSignin: {
-    title: 'Email Sign-In Failed',
-    body: 'We could not send or verify your email sign-in link. Please try again.',
-  },
-  Verification: {
-    title: 'Verification Link Invalid',
-    body: 'This sign-in link is invalid or has expired. Please request a new one and try again.',
-  },
-  Configuration: {
-    title: 'Sign-In Unavailable',
-    body: context => (
-      <>
-        Sign-in is currently unavailable. Please try again later, or {contactSupport(context)} if
-        the problem continues.
-      </>
-    ),
-  },
-  SessionRequired: {
-    title: 'Sign In Required',
-    body: 'Please sign in to continue.',
-  },
   DISCOVERY_RATE_LIMITED: {
     title: 'Too Many Attempts',
     body: 'Too many sign-in attempts. Please try again later.',
@@ -202,11 +150,15 @@ function renderSharedAuthErrorBody(
 }
 
 function authErrorCopy(error: string): ErrorCopy {
-  if (Object.hasOwn(SHARED_AUTH_ERRORS, error)) {
-    const copy = SHARED_AUTH_ERRORS[error as Exclude<AuthErrorType, 'BLOCKED'>];
+  const shared = Object.hasOwn(SHARED_AUTH_ERRORS, error)
+    ? SHARED_AUTH_ERRORS[error as Exclude<AuthErrorType, 'BLOCKED'>]
+    : Object.hasOwn(STANDARD_OAUTH_ERRORS, error)
+      ? STANDARD_OAUTH_ERRORS[error]
+      : undefined;
+  if (shared) {
     return {
-      title: copy.title,
-      body: context => renderSharedAuthErrorBody(copy.body, context),
+      title: shared.title,
+      body: context => renderSharedAuthErrorBody(shared.body, context),
     };
   }
   if (Object.hasOwn(EXTRA_ERROR_COPY, error)) {

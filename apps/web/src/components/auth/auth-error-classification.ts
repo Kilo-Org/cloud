@@ -177,12 +177,113 @@ export const SHARED_AUTH_ERRORS: Readonly<
   },
 };
 
+/**
+ * NextAuth callback errors outside the shared `AUTH_ERROR_CODES` contract. NextAuth lands these
+ * on the sign-in error surface with the exact spelling below, and mobile does not key off them, so
+ * they keep their own web-only table.
+ */
+export const STANDARD_OAUTH_ERRORS: Readonly<Record<string, AuthErrorDescriptor>> = {
+  OAuthSignin: {
+    retryable: true,
+    title: 'Sign-In Failed',
+    body: {
+      kind: 'text',
+      text: 'We could not start sign-in with your provider. Please try again, or choose a different sign-in method.',
+    },
+  },
+  OAuthCallback: {
+    retryable: true,
+    title: 'Sign-In Could Not Be Completed',
+    body: {
+      kind: 'text',
+      text: 'We could not complete sign-in with your provider. Please try again, or choose a different sign-in method.',
+    },
+  },
+  Callback: {
+    retryable: true,
+    title: 'Sign-In Could Not Be Completed',
+    body: {
+      kind: 'text',
+      text: 'We could not complete sign-in with your provider. Please try again, or choose a different sign-in method.',
+    },
+  },
+  OAuthAccountNotLinked: {
+    retryable: false,
+    title: 'Account Already Exists',
+    body: {
+      kind: 'text',
+      text: 'An account with this email already exists with a different sign-in method. Sign in with the method you used to create it, or use a different account.',
+    },
+  },
+  AccessDenied: {
+    retryable: false,
+    title: 'Access Denied',
+    body: {
+      kind: 'text',
+      text: 'Your sign-in provider denied the request. Please try again, or use a different sign-in method.',
+    },
+  },
+  access_denied: {
+    retryable: false,
+    title: 'Access Denied',
+    body: {
+      kind: 'text',
+      text: 'Your sign-in provider denied the request. Please try again, or use a different sign-in method.',
+    },
+  },
+  OAuthCreateAccount: {
+    retryable: false,
+    title: 'Account Could Not Be Created',
+    body: {
+      kind: 'text',
+      text: 'We could not create an account with your provider. Please try a different sign-in method.',
+    },
+  },
+  EmailCreateAccount: {
+    retryable: false,
+    title: 'Account Could Not Be Created',
+    body: {
+      kind: 'text',
+      text: 'We could not create an account with this email. Please try a different sign-in method.',
+    },
+  },
+  EmailSignin: {
+    retryable: true,
+    title: 'Email Sign-In Failed',
+    body: {
+      kind: 'text',
+      text: 'We could not send or verify your email sign-in link. Please try again.',
+    },
+  },
+  Verification: {
+    retryable: false,
+    title: 'Verification Link Invalid',
+    body: {
+      kind: 'text',
+      text: 'This sign-in link is invalid or has expired. Please request a new one and try again.',
+    },
+  },
+  Configuration: {
+    retryable: false,
+    title: 'Sign-In Unavailable',
+    body: {
+      kind: 'with-support-link',
+      before: 'Sign-in is currently unavailable. Please try again later, or ',
+      after: ' if the problem continues.',
+    },
+  },
+  SessionRequired: {
+    retryable: true,
+    title: 'Sign In Required',
+    body: {
+      kind: 'text',
+      text: 'Please sign in to continue.',
+    },
+  },
+};
+
 /** Provider and UTS refusals that carry no specific guidance but cannot clear on a retry. */
 const NON_RETRYABLE_FLOW_ERRORS: Readonly<Record<string, true>> = {
-  AccessDenied: true,
-  access_denied: true,
-  Configuration: true,
-  Verification: true,
   AccountRefused: true,
   account_refused: true,
   'ACCOUNT-DELETED': true,
@@ -214,6 +315,13 @@ export function classifyAuthError(rawErrorCode: string): AuthErrorClass {
       kind: 'failed',
       specificGuidance: true,
       retryable: SHARED_AUTH_ERRORS[errorCode as Exclude<AuthErrorType, 'BLOCKED'>].retryable,
+    };
+  }
+  if (Object.hasOwn(STANDARD_OAUTH_ERRORS, errorCode)) {
+    return {
+      kind: 'failed',
+      specificGuidance: true,
+      retryable: STANDARD_OAUTH_ERRORS[errorCode]?.retryable ?? false,
     };
   }
   return {

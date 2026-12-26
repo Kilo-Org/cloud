@@ -130,6 +130,16 @@ describe('AuthErrorNotification', () => {
     expect(html).not.toContain('href=');
   });
 
+  test('links support for configuration errors outside the app shell', () => {
+    const html = renderToStaticMarkup(
+      createElement(AuthErrorNotification, { error: 'Configuration' })
+    );
+
+    expect(html).toContain('Sign-in is currently unavailable. Please try again later, or');
+    expect(html).toContain('contact support');
+    expect(html).toContain('href="https://kilo.ai/support"');
+  });
+
   test('keys magic-link email error copy by every canonical code', () => {
     expect(Object.keys(MAGIC_LINK_EMAIL_ERROR_COPY).sort()).toEqual(
       Object.values(MAGIC_LINK_EMAIL_ERRORS).sort()

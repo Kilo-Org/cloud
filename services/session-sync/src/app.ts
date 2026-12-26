@@ -43,7 +43,7 @@ import { RATE_LIMIT_RETRY_AFTER, rateLimit } from './rate-limit';
 import { declaredLength, readRequestJson, readRequestText } from './request-body';
 import {
   diagnostic,
-  phase,
+  metricsEnabled,
   jsonResponse,
   requestMetrics,
   requestRoute,
@@ -107,9 +107,13 @@ async function call<T>(
       try {
         stub = getSessionSyncDOStub(c.env, { tenant, sessionID });
       } catch (error) {
-        diagnostic(c.env, { operation: name, stage: 'rpc_lookup', tenant: tenant.type, error });
+        const retryTransient =
+          canRetry && !isOverloaded(error) && isTransientDurableObjectFailure(error);
+        if (!retryTransient) {
+          diagnostic(c.env, { operation: name, stage: 'rpc_lookup', tenant: tenant.type, error });
+        }
+        if (retryTransient) continue;
         if (isRetryableDurableObjectFailure(error)) {
-          if (canRetry && !isOverloaded(error) && isTransientDurableObjectFailure(error)) continue;
           console.warn({
             event: 'session_sync_do_unavailable',
             operation: name,
@@ -121,12 +125,24 @@ async function call<T>(
         }
         throw error;
       }
+      const started = metricsEnabled(c.env) ? performance.now() : 0;
       let result: Result<T>;
       try {
-        result = await phase(c.env, name, 'rpc', () => operation(stub), tenant.type);
+        result = await operation(stub);
       } catch (error) {
+        const retryTransient =
+          canRetry && !isOverloaded(error) && isTransientDurableObjectFailure(error);
+        if (!retryTransient && metricsEnabled(c.env)) {
+          diagnostic(c.env, {
+            operation: name,
+            stage: 'rpc',
+            tenant: tenant.type,
+            durationMs: performance.now() - started,
+            error,
+          });
+        }
+        if (retryTransient) continue;
         if (isRetryableDurableObjectFailure(error)) {
-          if (canRetry && !isOverloaded(error) && isTransientDurableObjectFailure(error)) continue;
           console.warn({
             event: 'session_sync_do_unavailable',
             operation: name,
@@ -137,6 +153,14 @@ async function call<T>(
           return overloaded();
         }
         throw error;
+      }
+      if (metricsEnabled(c.env)) {
+        diagnostic(c.env, {
+          operation: name,
+          stage: 'rpc',
+          tenant: tenant.type,
+          durationMs: performance.now() - started,
+        });
       }
       if (!result.ok) {
         diagnostic(c.env, {

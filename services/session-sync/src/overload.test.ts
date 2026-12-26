@@ -389,4 +389,121 @@ describe('idempotent batch retry at the Worker RPC boundary', () => {
       warn.mockRestore();
     }
   });
+
+  it.each(['rpc', 'rpc_lookup'] as const)(
+    'records no failure diagnostics when a %s retry recovers on attempt 2',
+    async stage => {
+      const principal = personal(crypto.randomUUID());
+      const sessionID = newSessionID();
+      const receipt = {
+        version: 1,
+        sessionID,
+        batchID: crypto.randomUUID(),
+        after: 0,
+        through: 1,
+        revision: 1,
+        changes: 0,
+        digest: 'a'.repeat(64),
+        committedAt: 1,
+      };
+      const writeDataPoint = vi.fn();
+      const namespace = testEnv.SESSION_SYNC_DO;
+      let lookups = 0;
+      let calls = 0;
+      const get = vi.fn(() => {
+        lookups++;
+        if (stage === 'rpc_lookup' && lookups === 1) throw new Error('Network connection lost.');
+        return {
+          applyBatch: vi.fn(async () => {
+            calls++;
+            if (stage === 'rpc' && calls === 1)
+              throw new Error('Durable Object reset because its code was updated.');
+            return { ok: true, value: receipt };
+          }),
+        };
+      });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const random = vi.spyOn(Math, 'random').mockReturnValue(1);
+      try {
+        const response = await postBatch(
+          principal,
+          {
+            ...testEnv,
+            SESSION_SYNC_METRICS: { writeDataPoint },
+            SESSION_SYNC_DO: {
+              idFromName: namespace.idFromName.bind(namespace),
+              get,
+            } as unknown as Env['SESSION_SYNC_DO'],
+          },
+          sessionID
+        );
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual(receipt);
+        expect(lookups).toBe(2);
+        expect(warn).not.toHaveBeenCalled();
+        expect(
+          writeDataPoint.mock.calls
+            .map(([point]) => point)
+            .filter(point => point.blobs[3] === 'error')
+        ).toEqual([]);
+      } finally {
+        warn.mockRestore();
+        random.mockRestore();
+      }
+    }
+  );
+
+  it.each(['rpc', 'rpc_lookup'] as const)(
+    'records one failure diagnostic when a %s retry exhausts both attempts',
+    async stage => {
+      const principal = personal(crypto.randomUUID());
+      const writeDataPoint = vi.fn();
+      const namespace = testEnv.SESSION_SYNC_DO;
+      let current = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => current);
+      let lookups = 0;
+      const get = vi.fn(() => {
+        lookups++;
+        if (stage === 'rpc_lookup') {
+          current += 2_000;
+          throw new Error('Network connection lost.');
+        }
+        return {
+          applyBatch: vi.fn(async () => {
+            current += 2_000;
+            throw new Error('Durable Object reset because its code was updated.');
+          }),
+        };
+      });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        const response = await postBatch(
+          principal,
+          {
+            ...testEnv,
+            SESSION_SYNC_METRICS: { writeDataPoint },
+            SESSION_SYNC_DO: {
+              idFromName: namespace.idFromName.bind(namespace),
+              get,
+            } as unknown as Env['SESSION_SYNC_DO'],
+          },
+          newSessionID()
+        );
+        expect(response.status).toBe(503);
+        expect(lookups).toBe(2);
+        const failures = writeDataPoint.mock.calls
+          .map(([point]) => point)
+          .filter(point => point.blobs[3] === 'error');
+        expect(failures).toHaveLength(1);
+        expect(failures[0]).toMatchObject({
+          indexes: ['diagnostic_v1'],
+          blobs: ['diagnostic_v1', 'applyBatch', stage, 'error', 'unknown', 'user'],
+        });
+        expect(failures[0].doubles.slice(1)).toEqual([1, 0, 0, 0, 0, 1]);
+      } finally {
+        warn.mockRestore();
+        clock.mockRestore();
+      }
+    }
+  );
 });

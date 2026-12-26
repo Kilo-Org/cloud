@@ -660,3 +660,62 @@ describe('gitlabRouter.regenerateWebhookSecret credential-organization binding',
     expect(organization?.metadata).not.toHaveProperty('webhook_secret');
   });
 });
+
+describe('gitlabRouter.disconnect organization roles', () => {
+  let organizationWithIntegration: Organization;
+  let billingManager: User;
+  let member: User;
+
+  beforeAll(async () => {
+    const owner = await insertTestUser();
+    billingManager = await insertTestUser();
+    member = await insertTestUser();
+    organizationWithIntegration = await createOrganization(
+      `GitLab disconnect ${crypto.randomUUID()}`,
+      owner.id
+    );
+    await addUserToOrganization(
+      organizationWithIntegration.id,
+      billingManager.id,
+      'billing_manager'
+    );
+    await addUserToOrganization(organizationWithIntegration.id, member.id, 'member');
+  });
+
+  beforeEach(async () => {
+    mockFetchGitLabCredential.mockReset();
+    mockFetchGitLabCredential.mockResolvedValue({ status: 'not_connected' });
+    await db
+      .delete(platform_integrations)
+      .where(eq(platform_integrations.owned_by_organization_id, organizationWithIntegration.id));
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organizationWithIntegration.id,
+      platform: 'gitlab',
+      integration_type: 'pat',
+      integration_status: 'active',
+      repository_access: 'all',
+      metadata: { gitlab_instance_url: 'https://gitlab.com', auth_type: 'pat' },
+    });
+  });
+
+  it('allows a billing manager to disconnect the organization integration', async () => {
+    const caller = await createCallerForUser(billingManager.id);
+
+    await expect(
+      caller.gitlab.disconnect({ organizationId: organizationWithIntegration.id })
+    ).resolves.toEqual({ success: true });
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.owned_by_organization_id, organizationWithIntegration.id));
+    expect(integration?.integration_status).toBe('suspended');
+  });
+
+  it('rejects disconnect by an ordinary member', async () => {
+    const caller = await createCallerForUser(member.id);
+
+    await expect(
+      caller.gitlab.disconnect({ organizationId: organizationWithIntegration.id })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  });
+});

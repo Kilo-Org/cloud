@@ -13,6 +13,7 @@ import {
 } from '@/lib/integrations/resolve-owner';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 
 const SelectWorkspaceInputSchema = z
   .object({
@@ -83,7 +84,11 @@ export const bitbucketRouter = createTRPCRouter({
   selectWorkspace: baseProcedure
     .input(SelectWorkspaceInputSchema)
     .mutation(async ({ ctx, input }) => {
-      const owner = await resolveAuthorizedOwner(ctx, input.organizationId);
+      const owner = await resolveAuthorizedOwner(
+        ctx,
+        input.organizationId,
+        ORGANIZATION_BILLING_ROLES
+      );
       return selectBitbucketOAuthWorkspace({
         owner,
         kiloUserId: ctx.user.id,
@@ -93,7 +98,11 @@ export const bitbucketRouter = createTRPCRouter({
     }),
 
   disconnect: baseProcedure.input(optionalOrgInput).mutation(async ({ ctx, input }) => {
-    const owner = await resolveAuthorizedOwner(ctx, input?.organizationId);
+    const owner = await resolveAuthorizedOwner(
+      ctx,
+      input?.organizationId,
+      ORGANIZATION_BILLING_ROLES
+    );
     await disconnectBitbucketOAuthIntegration({ owner });
     return { success: true };
   }),

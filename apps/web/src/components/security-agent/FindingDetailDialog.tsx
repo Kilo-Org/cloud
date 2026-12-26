@@ -960,7 +960,7 @@ type FindingAnalysisProps = {
   onSelectTab: (tab: FindingTab) => void;
 };
 
-function getAnalysisPresentation({
+export function getAnalysisPresentation({
   finding,
   analysis,
   analysisStatus,
@@ -977,15 +977,37 @@ function getAnalysisPresentation({
 }): AnalysisPresentation {
   const sandbox = analysis?.sandboxAnalysis;
   const triage = analysis?.triage;
+  const openRemediationPrUrl = getSecurityFindingOpenRemediationPrUrl(finding);
   // Detail actions preserve the forceSandbox flow for triage-only findings, but
   // never offer an analysis start/retry for a closed finding or an open PR.
-  const canStartCodebaseAnalysis =
-    finding.status === 'open' && !getSecurityFindingOpenRemediationPrUrl(finding);
+  const canStartCodebaseAnalysis = finding.status === 'open' && !openRemediationPrUrl;
   const canRetryAnalysis = canStartSecurityFindingAnalysis({
     status: finding.status,
     analysis_status: analysisStatus,
     remediationSummary: finding.remediationSummary,
   });
+  const unavailableAnalysisAction = (action: 'start' | 'retry'): AnalysisPresentation['action'] => {
+    if (openRemediationPrUrl) {
+      return {
+        label: 'Next step',
+        title: 'Review the open remediation pull request',
+        description: `Analysis cannot be ${action === 'retry' ? 'retried' : 'started'} while a remediation pull request is open. Review the remediation progress instead.`,
+        buttonLabel: 'View remediation',
+        buttonIcon: GitPullRequest,
+        kind: 'view-remediation',
+        primary: true,
+      };
+    }
+    return {
+      label: 'Current status',
+      title: action === 'retry' ? 'Analysis cannot be retried' : 'Analysis is unavailable',
+      description: 'This finding is closed, so repository analysis is no longer available.',
+      kind: 'none',
+    };
+  };
+  const unavailableAnalysisGuide = openRemediationPrUrl
+    ? { value: 'Review remediation', detail: 'A remediation pull request is already open' }
+    : { value: 'No analysis action available', detail: 'This finding is closed' };
 
   if (isAwaitingAnalysisAdmission || analysisStatus === 'pending' || analysisStatus === 'running') {
     const queued = isAwaitingAnalysisAdmission || analysisStatus === 'pending';
@@ -1066,24 +1088,28 @@ function getAnalysisPresentation({
         },
         {
           label: 'What should I do?',
-          value: 'Try analysis again',
-          detail: 'Retry when repository access is available',
+          value: canRetryAnalysis ? 'Try analysis again' : unavailableAnalysisGuide.value,
+          detail: canRetryAnalysis
+            ? 'Retry when repository access is available'
+            : unavailableAnalysisGuide.detail,
           icon: RefreshCw,
           tone: 'neutral',
         },
       ],
       context:
         'Published severity is unchanged. Repository risk remains unknown until analysis completes.',
-      action: {
-        label: 'Next step',
-        title: 'Run analysis again',
-        description:
-          'Retry the analysis. If it fails again, verify repository access before requesting manual review.',
-        buttonLabel: 'Retry analysis',
-        buttonIcon: RefreshCw,
-        kind: canRetryAnalysis ? 'retry-analysis' : 'none',
-        primary: true,
-      },
+      action: canRetryAnalysis
+        ? {
+            label: 'Next step',
+            title: 'Run analysis again',
+            description:
+              'Retry the analysis. If it fails again, verify repository access before requesting manual review.',
+            buttonLabel: 'Retry analysis',
+            buttonIcon: RefreshCw,
+            kind: 'retry-analysis',
+            primary: true,
+          }
+        : unavailableAnalysisAction('retry'),
       disclosureTitle: 'Error details',
     };
   }
@@ -1357,24 +1383,28 @@ function getAnalysisPresentation({
         },
         {
           label: 'What should I do?',
-          value: 'Analyze repository',
-          detail: 'Security Agent will check usage and fix options',
+          value: canStartCodebaseAnalysis ? 'Analyze repository' : unavailableAnalysisGuide.value,
+          detail: canStartCodebaseAnalysis
+            ? 'Security Agent will check usage and fix options'
+            : unavailableAnalysisGuide.detail,
           icon: Sparkles,
           tone: 'neutral',
         },
       ],
       context:
         'Initial advisory review is not enough to confirm project-specific risk or start automatic remediation.',
-      action: {
-        label: 'Next step',
-        title: 'Check repository risk and fix options',
-        description:
-          'Run codebase analysis to check affected feature usage and identify a safe response.',
-        buttonLabel: 'Analyze repository',
-        buttonIcon: Brain,
-        kind: canStartCodebaseAnalysis ? 'start-analysis' : 'none',
-        primary: true,
-      },
+      action: canStartCodebaseAnalysis
+        ? {
+            label: 'Next step',
+            title: 'Check repository risk and fix options',
+            description:
+              'Run codebase analysis to check affected feature usage and identify a safe response.',
+            buttonLabel: 'Analyze repository',
+            buttonIcon: Brain,
+            kind: 'start-analysis',
+            primary: true,
+          }
+        : unavailableAnalysisAction('start'),
       disclosureTitle: 'What initial review found',
     };
   }
@@ -1404,24 +1434,28 @@ function getAnalysisPresentation({
       },
       {
         label: 'What should I do?',
-        value: 'Analyze repository',
-        detail: 'Security Agent will check usage and fix options',
+        value: canStartCodebaseAnalysis ? 'Analyze repository' : unavailableAnalysisGuide.value,
+        detail: canStartCodebaseAnalysis
+          ? 'Security Agent will check usage and fix options'
+          : unavailableAnalysisGuide.detail,
         icon: Sparkles,
         tone: 'neutral',
       },
     ],
     context:
       'Published severity does not prove this repository is exploitable. Codebase analysis provides project-specific evidence.',
-    action: {
-      label: 'Next step',
-      title: 'Determine project risk',
-      description:
-        'Analyze the repository to check whether application code can reach the affected feature.',
-      buttonLabel: 'Analyze repository',
-      buttonIcon: Brain,
-      kind: canStartCodebaseAnalysis ? 'start-analysis' : 'none',
-      primary: true,
-    },
+    action: canStartCodebaseAnalysis
+      ? {
+          label: 'Next step',
+          title: 'Determine project risk',
+          description:
+            'Analyze the repository to check whether application code can reach the affected feature.',
+          buttonLabel: 'Analyze repository',
+          buttonIcon: Brain,
+          kind: 'start-analysis',
+          primary: true,
+        }
+      : unavailableAnalysisAction('start'),
     disclosureTitle: 'What analysis will check',
   };
 }

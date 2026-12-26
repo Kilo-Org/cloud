@@ -58,7 +58,8 @@ export type PendingLinkOffer = {
 };
 
 /** What happened to the pending link a successful sign-in carried. */
-export type PendingLinkResult =
+// eslint-disable-next-line no-unused-vars -- kept for the mobile auth contract
+type PendingLinkResult =
   | { status: 'linked'; provider: string }
   | { status: 'failed'; reason: PendingLinkFailureReason };
 

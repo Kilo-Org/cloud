@@ -9,8 +9,10 @@ jest.mock('remark-gfm', () =>
   process.getBuiltinModule('module').createRequire(__filename)('remark-gfm')
 );
 import type { SecurityFinding } from '@kilocode/db/schema';
+import type { SecurityFindingWithRemediation } from '@/lib/security-agent/db/security-remediation';
 import {
   AttemptRecord,
+  getAnalysisPresentation,
   getEffectiveRemediationPrUrl,
   getRemediationPresentation,
   getVerifiedRemediationPrUrl,
@@ -173,6 +175,100 @@ describe('AttemptRecord', () => {
       expect(html).not.toContain('javascript:');
       expect(html).not.toContain('github.com.evil.example');
     }
+  });
+});
+
+describe('getAnalysisPresentation unavailable actions', () => {
+  const closedFinding = {
+    id: 'finding-1',
+    status: 'fixed',
+    severity: 'high',
+    package_name: 'lodash',
+    remediationSummary: null,
+  } as unknown as SecurityFindingWithRemediation;
+  const openFindingWithRemediationPr = {
+    id: 'finding-1',
+    status: 'open',
+    severity: 'high',
+    package_name: 'lodash',
+    remediationSummary: { status: 'pr_opened', prUrl: validPrUrl },
+  } as unknown as SecurityFindingWithRemediation;
+
+  it('replaces retry copy when a closed finding failed analysis', () => {
+    const presentation = getAnalysisPresentation({
+      finding: closedFinding,
+      analysis: null,
+      analysisStatus: 'failed',
+      analysisError: 'Analysis failed',
+      isAwaitingAnalysisAdmission: false,
+      canStartRemediation: false,
+    });
+
+    expect(presentation.action).toMatchObject({
+      kind: 'none',
+      label: 'Current status',
+      title: 'Analysis cannot be retried',
+    });
+    expect(presentation.action.description).not.toContain('Retry');
+  });
+
+  it('routes failed analysis with an open remediation PR to the remediation tab', () => {
+    const presentation = getAnalysisPresentation({
+      finding: openFindingWithRemediationPr,
+      analysis: null,
+      analysisStatus: 'failed',
+      analysisError: 'Analysis failed',
+      isAwaitingAnalysisAdmission: false,
+      canStartRemediation: false,
+    });
+
+    expect(presentation.action).toMatchObject({
+      kind: 'view-remediation',
+      buttonLabel: 'View remediation',
+      title: 'Review the open remediation pull request',
+    });
+  });
+
+  it('replaces analyze copy when a closed finding has no triage or analysis', () => {
+    const presentation = getAnalysisPresentation({
+      finding: closedFinding,
+      analysis: null,
+      analysisStatus: null,
+      analysisError: null,
+      isAwaitingAnalysisAdmission: false,
+      canStartRemediation: false,
+    });
+
+    expect(presentation.action).toMatchObject({
+      kind: 'none',
+      label: 'Current status',
+      title: 'Analysis is unavailable',
+    });
+    expect(JSON.stringify(presentation)).not.toContain('Analyze repository');
+  });
+
+  it('replaces analyze copy when triage exists but the finding is closed', () => {
+    const presentation = getAnalysisPresentation({
+      finding: closedFinding,
+      analysis: {
+        triage: {
+          suggestedAction: 'manual_review',
+          confidence: 'medium',
+          needsSandboxReasoning: 'Needs repository evidence.',
+        },
+      } as unknown as NonNullable<SecurityFindingWithRemediation['analysis']>,
+      analysisStatus: 'completed',
+      analysisError: null,
+      isAwaitingAnalysisAdmission: false,
+      canStartRemediation: false,
+    });
+
+    expect(presentation.action).toMatchObject({
+      kind: 'none',
+      label: 'Current status',
+      title: 'Analysis is unavailable',
+    });
+    expect(JSON.stringify(presentation)).not.toContain('Analyze repository');
   });
 });
 

@@ -65,19 +65,27 @@ function remediationSummaryWithPr(prUrl: string | null) {
 }
 
 describe('Security Finding row action eligibility', () => {
-  it('suppresses analysis eligibility while a remediation PR is open', () => {
+  it('suppresses analysis start while a remediation PR is open', () => {
     const finding = findingWith({
+      status: 'open',
+      analysis_status: null,
       remediationSummary: remediationSummaryWithPr('https://github.com/kilo/demo/pull/1'),
     });
 
     expect(canStartSecurityFindingAnalysis(finding)).toBe(false);
+    expect(canStartSecurityFindingAnalysis({ ...finding, remediationSummary: null })).toBe(true);
+    expect(getSecurityFindingNextActionKind(finding)).toBe('view_pr');
+  });
+
+  it('suppresses analysis restart while a remediation PR is open', () => {
+    const finding = findingWith({
+      status: 'open',
+      analysis_status: 'running',
+      remediationSummary: remediationSummaryWithPr('https://github.com/kilo/demo/pull/1'),
+    });
+
     expect(canRestartSecurityFindingAnalysis(finding)).toBe(false);
-    expect(
-      getSecurityFindingNextActionKind({
-        ...finding,
-        analysis_status: null,
-      })
-    ).toBe('view_pr');
+    expect(canRestartSecurityFindingAnalysis({ ...finding, remediationSummary: null })).toBe(true);
   });
 
   it('keeps analysis eligibility when a pr_opened summary has no PR URL', () => {

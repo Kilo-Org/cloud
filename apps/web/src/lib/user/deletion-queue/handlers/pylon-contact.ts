@@ -4,7 +4,7 @@ import type { UserDeletionTaskProgress } from '@kilocode/db/schema-types';
 import { isSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { USER_DELETION_RESOURCE_BATCH_SIZE } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
-import { writeDeletionActivity } from '@/lib/user/deletion-queue/deletion-audit';
+import { writeDeletionActivities } from '@/lib/user/deletion-queue/deletion-audit';
 import type { DeletionHandlerOutcome } from '@/lib/user/deletion-queue/deletion-types';
 import { hmacDeletionEmail } from '@/lib/user/deletion-queue/deletion-hmac';
 import {
@@ -170,24 +170,27 @@ export const handlePylonContact: DeletionHandler = async ({ request, step, conte
     return { kind: 'needs_attention', errorCode: 'pylon_contact_lookup_incomplete' };
   }
 
-  for (const contact of parsed.contacts) {
-    const extras = contact.emails.filter(email => !deletionEmailsEqual(email, emailOrOutcome));
-    const kiloUsers = await kiloUsersForEmails(extras);
-    if (kiloUsers.some(user => user.id !== request.user_id)) {
-      return { kind: 'needs_attention', errorCode: 'pylon_contact_shared_identity' };
-    }
-    const known = new Set(kiloUsers.map(user => user.email));
-    for (const extra of extras) {
-      if (known.has(normalizeDeletionEmail(extra))) continue;
-      await db.transaction(async tx => {
-        await writeDeletionActivity(tx, {
-          requestId: request.id,
-          stepKey: context.stepKey,
-          eventType: 'pylon_contact_extra_email',
-          details: { resource_hmac: await hmacDeletionEmail(normalizeDeletionEmail(extra)) },
-        });
-      });
-    }
+  const extras = parsed.contacts.flatMap(contact =>
+    contact.emails.filter(email => !deletionEmailsEqual(email, emailOrOutcome))
+  );
+  const kiloUsers = await kiloUsersForEmails(extras);
+  if (kiloUsers.some(user => user.id !== request.user_id)) {
+    return { kind: 'needs_attention', errorCode: 'pylon_contact_shared_identity' };
+  }
+  const known = new Set(kiloUsers.map(user => user.email));
+  const unknownExtras = extras.filter(extra => !known.has(normalizeDeletionEmail(extra)));
+  if (unknownExtras.length > 0) {
+    const activities = await Promise.all(
+      unknownExtras.map(async extra => ({
+        requestId: request.id,
+        stepKey: context.stepKey,
+        eventType: 'pylon_contact_extra_email',
+        details: { resource_hmac: await hmacDeletionEmail(normalizeDeletionEmail(extra)) },
+      }))
+    );
+    await db.transaction(async tx => {
+      await writeDeletionActivities(tx, activities);
+    });
   }
 
   const batch = parsed.contacts.slice(0, USER_DELETION_RESOURCE_BATCH_SIZE);

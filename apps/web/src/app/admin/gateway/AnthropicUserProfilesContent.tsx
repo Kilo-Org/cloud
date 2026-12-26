@@ -279,6 +279,8 @@ export function AnthropicUserProfilesContent() {
   const [draft, setDraft] = useState<ProfileDraft | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [conflictError, setConflictError] = useState<string | null>(null);
+  const [reloadError, setReloadError] = useState<string | null>(null);
+  const [isReloading, setIsReloading] = useState(false);
 
   const savedValues = data ? toFormValues(data) : null;
   const values = draft?.values ?? savedValues;
@@ -294,6 +296,7 @@ export function AnthropicUserProfilesContent() {
         setDraft(null);
         setValidationError(null);
         setConflictError(null);
+        setReloadError(null);
         void queryClient.invalidateQueries({
           queryKey: trpc.admin.gatewayConfig.getAnthropicUserProfiles.queryKey(),
         });
@@ -337,6 +340,26 @@ export function AnthropicUserProfilesContent() {
     );
     setValidationError(null);
     setConflictError(null);
+    setReloadError(null);
+  }
+
+  async function handleDiscard() {
+    setReloadError(null);
+    setIsReloading(true);
+    try {
+      const result = await refetch();
+      if (result.error) {
+        setReloadError(result.error.message);
+        return;
+      }
+      setDraft(null);
+      setValidationError(null);
+      setConflictError(null);
+    } catch (error) {
+      setReloadError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsReloading(false);
+    }
   }
 
   function handleSave() {
@@ -350,6 +373,7 @@ export function AnthropicUserProfilesContent() {
     }
     setValidationError(null);
     setConflictError(null);
+    setReloadError(null);
     mutation.mutate(parsed.data);
   }
 
@@ -370,6 +394,7 @@ export function AnthropicUserProfilesContent() {
             <Switch
               id="anthropic-user-profiles-enabled"
               checked={values.enabled}
+              disabled={mutation.isPending}
               onCheckedChange={enabled => update({ enabled })}
             />
             <Label htmlFor="anthropic-user-profiles-enabled">Enabled</Label>
@@ -390,13 +415,14 @@ export function AnthropicUserProfilesContent() {
                 aria-describedby="anthropic-user-profiles-start-at-description"
                 type="datetime-local"
                 value={values.startAt}
+                disabled={mutation.isPending}
                 onChange={e => update({ startAt: e.target.value })}
                 className="w-auto"
               />
               <Button
                 variant="outline"
                 size="sm"
-                disabled={values.startAt === ''}
+                disabled={values.startAt === '' || mutation.isPending}
                 onClick={() => update({ startAt: '' })}
               >
                 Clear
@@ -418,6 +444,7 @@ export function AnthropicUserProfilesContent() {
                     aria-describedby={`${id}-description`}
                     placeholder={field.placeholder}
                     value={values[field.key]}
+                    disabled={mutation.isPending}
                     onChange={e => update({ [field.key]: e.target.value })}
                     rows={4}
                     className="font-mono text-sm"
@@ -442,17 +469,14 @@ export function AnthropicUserProfilesContent() {
               role="alert"
             >
               <p>{conflictError}</p>
+              {reloadError && <p>Could not reload settings: {reloadError}</p>}
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => {
-                  setDraft(null);
-                  setValidationError(null);
-                  setConflictError(null);
-                  void refetch();
-                }}
+                disabled={isReloading}
+                onClick={() => void handleDiscard()}
               >
-                Discard my edits and reload
+                {isReloading ? 'Reloading...' : 'Discard my edits and reload'}
               </Button>
             </div>
           )}

@@ -215,6 +215,7 @@ export function OrganizationFeaturesContent() {
                   aria-describedby={`${id}-description`}
                   placeholder="00000000-0000-0000-0000-000000000000"
                   value={values[feature]}
+                  disabled={mutation.isPending}
                   onChange={e => {
                     const next = { ...values, [feature]: e.target.value };
                     setDraft(

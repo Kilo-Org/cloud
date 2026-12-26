@@ -12,7 +12,7 @@ type MutationCallbacks = {
 
 const userId = '00000000-0000-4000-8000-000000000001';
 const mockMutate = jest.fn();
-const mockRefetch = jest.fn();
+const mockRefetch = jest.fn<() => Promise<{ error: Error | null }>>();
 const mockInvalidateQueries = jest.fn((_options: unknown) => Promise.resolve());
 const mockQuery: {
   data: AnthropicUserProfilesSettings | undefined;
@@ -29,6 +29,7 @@ const mockSetQueryData = jest.fn((_key: unknown, value: AnthropicUserProfilesSet
   mockQuery.data = value;
 });
 let mockCapturedMutation: MutationCallbacks | undefined;
+let mockIsPending = false;
 
 jest.mock('@tanstack/react-query', () => ({
   useQuery: ({ kind }: { kind: string }) => {
@@ -49,7 +50,7 @@ jest.mock('@tanstack/react-query', () => ({
   }),
   useMutation: (options: MutationCallbacks) => {
     mockCapturedMutation = options;
-    return { isPending: false, mutate: mockMutate };
+    return { isPending: mockIsPending, mutate: mockMutate };
   },
 }));
 jest.mock('@/lib/trpc/utils', () => ({
@@ -103,6 +104,9 @@ describe('AnthropicUserProfilesContent', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     mockCapturedMutation = undefined;
+    mockIsPending = false;
+    mockRefetch.mockReset();
+    mockRefetch.mockResolvedValue({ error: null });
     mockQuery.isLoading = false;
     mockQuery.error = null;
     mockQuery.data = settings();
@@ -215,7 +219,7 @@ describe('AnthropicUserProfilesContent', () => {
     expect(mockMutate).not.toHaveBeenCalled();
   });
 
-  it('clears the draft and conflict error when discarding edits and reloading', () => {
+  it('clears the draft and conflict error when discarding edits and reloading', async () => {
     render();
     editTextarea('anthropic-user-profiles-optedInUserIds', userId);
     act(() =>
@@ -227,11 +231,50 @@ describe('AnthropicUserProfilesContent', () => {
     expect(container.textContent).toContain('Settings changed in another session');
     expect(button('Save').disabled).toBe(false);
 
-    act(() => button('Discard my edits and reload').click());
+    await act(async () => {
+      button('Discard my edits and reload').click();
+    });
     expect(mockRefetch).toHaveBeenCalledTimes(1);
     expect(container.textContent).not.toContain('Settings changed in another session');
     expect(textareaValue('anthropic-user-profiles-optedInUserIds')).toBe('');
     expect(button('Save').disabled).toBe(true);
+  });
+
+  it('keeps the draft and conflict banner when discarding edits fails to reload', async () => {
+    render();
+    editTextarea('anthropic-user-profiles-optedInUserIds', userId);
+    act(() =>
+      mockCapturedMutation?.onError?.({
+        data: { code: 'CONFLICT' },
+        message: 'Settings changed in another session',
+      })
+    );
+    mockRefetch.mockResolvedValueOnce({ error: new Error('Network unavailable') });
+
+    await act(async () => {
+      button('Discard my edits and reload').click();
+    });
+
+    expect(mockRefetch).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('Settings changed in another session');
+    expect(container.textContent).toContain('Could not reload settings: Network unavailable');
+    expect(textareaValue('anthropic-user-profiles-optedInUserIds')).toBe(userId);
+    expect(button('Save').disabled).toBe(false);
+  });
+
+  it('disables the editable fields while a save is in flight', () => {
+    render();
+    editTextarea('anthropic-user-profiles-optedInUserIds', userId);
+    mockIsPending = true;
+    render();
+
+    expect(
+      container.querySelector<HTMLTextAreaElement>('#anthropic-user-profiles-optedInUserIds')
+        ?.disabled
+    ).toBe(true);
+    expect(
+      container.querySelector<HTMLInputElement>('#anthropic-user-profiles-start-at')?.disabled
+    ).toBe(true);
   });
 
   it('updates the query cache with the saved settings and clears the draft on success', () => {

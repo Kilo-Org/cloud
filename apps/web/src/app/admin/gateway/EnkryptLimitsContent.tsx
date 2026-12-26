@@ -194,6 +194,7 @@ export function EnkryptLimitsContent() {
                   }
                   aria-invalid={fieldError ? true : undefined}
                   value={values[field.key]}
+                  disabled={mutation.isPending}
                   onChange={e => update(field.key, e.target.value)}
                   className="w-full max-w-48"
                 />

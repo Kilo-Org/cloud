@@ -16,6 +16,7 @@ const emptyFeatures: OrganizationFeatures = {
   org_permission_policy: [],
 };
 const mockMutate = jest.fn();
+let mockIsPending = false;
 const mockRefetchConfig = jest.fn();
 const mockRefetchPreview = jest.fn();
 const mockConfigQuery: {
@@ -47,7 +48,7 @@ jest.mock('@tanstack/react-query', () => ({
   useQuery: ({ kind }: { kind: string }) =>
     kind === 'preview' ? mockPreviewQuery : mockConfigQuery,
   useQueryClient: () => ({ invalidateQueries: jest.fn(), setQueryData: jest.fn() }),
-  useMutation: () => ({ isPending: false, mutate: mockMutate }),
+  useMutation: () => ({ isPending: mockIsPending, mutate: mockMutate }),
 }));
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
@@ -77,6 +78,7 @@ describe('OrganizationFeaturesContent', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    mockIsPending = false;
     Object.assign(mockConfigQuery, {
       data: {
         byok_private_providers: [activeId],
@@ -221,6 +223,18 @@ describe('OrganizationFeaturesContent', () => {
 
     edit('byok_private_providers', deletedId);
     expect(button('Save').disabled).toBe(true);
+  });
+
+  it('disables the editable textareas while a save is in flight', () => {
+    render();
+    edit('byok_private_providers', deletedId);
+    mockIsPending = true;
+    render();
+
+    expect(
+      container.querySelector<HTMLTextAreaElement>('#organization-feature-byok_private_providers')
+        ?.disabled
+    ).toBe(true);
   });
 
   it('previews unsaved textarea edits with trimmed, lowercase and deduplicated query input', () => {

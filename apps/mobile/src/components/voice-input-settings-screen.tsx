@@ -15,6 +15,7 @@ import { RowGroup } from '@/components/ui/row-group';
 import { Section } from '@/components/ui/section';
 import { Text } from '@/components/ui/text';
 import { VoiceTestField } from '@/components/voice-test-field';
+import { SUPPORTED_LANGUAGES } from '@/i18n/languages';
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useOrganization } from '@/lib/organization-context';
@@ -22,11 +23,16 @@ import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
 import { VOICE_INPUT_SETTINGS } from '@/lib/settings-search/preference-sources';
 import { useGatewayTranscriptionModelSelection } from '@/lib/voice-input/gateway/gateway-transcription-model-selection';
 import { useGatewayTranscriptionPreference } from '@/lib/voice-input/gateway/gateway-transcription-preference';
-import { voiceInputLanguageDisplayName } from '@/lib/voice-input/voice-input-language';
+import {
+  reconcileVoiceInputLanguageTag,
+  voiceInputLanguageDisplayName,
+} from '@/lib/voice-input/voice-input-language';
 import {
   useVoiceInputLanguage,
   useVoiceInputLanguageLoaded,
 } from '@/lib/voice-input/voice-input-language-preference';
+import { resolveVoiceInputEngineName } from '@/lib/voice-input/voice-input-engine-mode';
+import { useVoiceRecognitionLanguages } from '@/lib/voice-input/use-voice-recognition-languages';
 
 /**
  * Neutral row value while the catalogue is missing (failed or empty). The
@@ -34,6 +40,101 @@ import {
  * claim a selection nor repeat the failure copy.
  */
 const NO_MODEL_VALUE = '—';
+
+/**
+ * Device-mode Language row. It is mounted only when device mode has a stored
+ * tag, so gateway and Automatic choices never fetch the recognition service's
+ * locales. While the probe runs the row shows loading and cannot open the
+ * picker; a failed or empty probe keeps the stored tag's display name because
+ * the session-start path keeps that tag too. A successful probe reconciles the
+ * tag onto the supported locales, showing Automatic when no locale matches.
+ */
+function DeviceLanguageRow({ chosen, onPress }: Readonly<{ chosen: string; onPress: () => void }>) {
+  const { t } = useTranslation();
+  const { languages, isLoading, isError } = useVoiceRecognitionLanguages();
+
+  let subtitle = t('common.loading');
+  let disabled = true;
+  if (!isLoading) {
+    disabled = false;
+    if (isError || languages.length === 0) {
+      subtitle = voiceInputLanguageDisplayName(chosen);
+    } else {
+      const reconciled = reconcileVoiceInputLanguageTag(chosen, languages);
+      subtitle = reconciled
+        ? voiceInputLanguageDisplayName(reconciled)
+        : t('voiceLanguage.automatic');
+    }
+  }
+
+  return (
+    <ConfigureRow
+      icon={Globe}
+      title={t(VOICE_INPUT_SETTINGS.language.label)}
+      subtitle={subtitle}
+      disabled={disabled}
+      onPress={onPress}
+    />
+  );
+}
+
+/**
+ * The Language row subtitle mirrors the row the picker checks for the active
+ * engine: gateway mode reconciles against the app's supported languages,
+ * device mode against the recognition service's locales. A stored tag absent
+ * from the active mode renders Automatic, matching the picker and session
+ * start. The stored tag itself is never rewritten.
+ */
+function LanguageRow({
+  chosen,
+  languageLoaded,
+  gatewayEnabled,
+  gatewayLoaded,
+  onPress,
+}: Readonly<{
+  chosen: string | null;
+  languageLoaded: boolean;
+  gatewayEnabled: boolean;
+  gatewayLoaded: boolean;
+  onPress: () => void;
+}>) {
+  const { t } = useTranslation();
+  const ready = languageLoaded && gatewayLoaded;
+
+  if (!ready) {
+    return (
+      <ConfigureRow
+        icon={Globe}
+        title={t(VOICE_INPUT_SETTINGS.language.label)}
+        subtitle={t('common.loading')}
+        disabled
+        onPress={onPress}
+      />
+    );
+  }
+
+  if (chosen !== null && resolveVoiceInputEngineName(gatewayEnabled) === 'os') {
+    return <DeviceLanguageRow chosen={chosen} onPress={onPress} />;
+  }
+
+  let subtitle = t('voiceLanguage.automatic');
+  if (chosen !== null) {
+    const reconciled = reconcileVoiceInputLanguageTag(chosen, SUPPORTED_LANGUAGES);
+    if (reconciled !== null) {
+      subtitle = voiceInputLanguageDisplayName(reconciled);
+    }
+  }
+
+  return (
+    <ConfigureRow
+      icon={Globe}
+      title={t(VOICE_INPUT_SETTINGS.language.label)}
+      subtitle={subtitle}
+      disabled={false}
+      onPress={onPress}
+    />
+  );
+}
 
 /**
  * Voice input settings subpage. The gateway switch is the s1 move; the model
@@ -78,17 +179,6 @@ export function VoiceInputSettingsScreen({
     modelSubtitle = model.name;
   }
 
-  // The stored tag is a BCP-47 value the picker wrote, so naming it by its
-  // endonym reads like the picker rows. Until the SecureStore read resolves,
-  // the row shows the loading caption instead of claiming "Automatic" for a
-  // choice that may exist.
-  let languageSubtitle = t('voiceLanguage.automatic');
-  if (!languageLoaded) {
-    languageSubtitle = t('common.loading');
-  } else if (chosen) {
-    languageSubtitle = voiceInputLanguageDisplayName(chosen);
-  }
-
   return (
     <View className="flex-1 bg-background">
       <ScreenHeader title={t('preferences.voiceInput')} backFallback={PROFILE_TAB_HREF} />
@@ -131,11 +221,11 @@ export function VoiceInputSettingsScreen({
               />
             </SettingsTarget>
             <SettingsTarget item={VOICE_INPUT_SETTINGS.language}>
-              <ConfigureRow
-                icon={Globe}
-                title={t(VOICE_INPUT_SETTINGS.language.label)}
-                subtitle={languageSubtitle}
-                disabled={!languageLoaded}
+              <LanguageRow
+                chosen={chosen}
+                languageLoaded={languageLoaded}
+                gatewayEnabled={gatewayTranscriptionEnabled}
+                gatewayLoaded={gatewayTranscriptionLoaded}
                 onPress={() => {
                   pushOnce('/(app)/voice-language-picker' as Href);
                 }}

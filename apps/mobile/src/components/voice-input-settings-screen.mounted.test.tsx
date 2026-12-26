@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- this harness mocks every native module and covers the switch, model states, language states, and settings search. */
 import { act } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -45,6 +46,15 @@ const selection = vi.hoisted(() => ({ current: emptySelection() }));
 const selectionArgs = vi.hoisted(() => ({ organizationId: undefined as string | undefined }));
 const organization = vi.hoisted(() => ({ organizationId: 'org-1' as string | null }));
 const voiceLanguage = vi.hoisted(() => ({ chosen: null as string | null, loaded: true }));
+const deviceLanguage = vi.hoisted(() => ({
+  current: {
+    languages: [] as string[],
+    isLoading: false,
+    isError: false,
+    refetch: vi.fn<() => void>(),
+  },
+}));
+const useVoiceRecognitionLanguages = vi.hoisted(() => vi.fn());
 
 vi.mock('@/lib/haptics', () => ({ selectionHaptic: vi.fn() }));
 vi.mock('react-native', () => ({
@@ -105,10 +115,171 @@ vi.mock('@/lib/voice-input/gateway/gateway-transcription-model-selection', () =>
     return selection.current;
   },
 }));
+vi.mock('@/lib/voice-input/use-voice-recognition-languages', () => ({
+  useVoiceRecognitionLanguages,
+}));
 
 const MODELS = [
   { id: 'kilo/whisper-large-v3', name: 'Whisper Large v3' },
   { id: 'openai/gpt-4o-mini-transcribe', name: 'GPT-4o Mini Transcribe' },
+];
+
+type LanguageCase = {
+  name: string;
+  chosen: string | null;
+  loaded: boolean;
+  gatewayEnabled: boolean;
+  gatewayLoaded: boolean;
+  deviceState: Partial<{ languages: string[]; isLoading: boolean; isError: boolean }>;
+  subtitle: string;
+  disabled: boolean;
+  fetched: boolean;
+};
+
+const LANGUAGE_CASES: LanguageCase[] = [
+  {
+    name: 'automatic',
+    chosen: null,
+    loaded: true,
+    gatewayEnabled: false,
+    gatewayLoaded: true,
+    deviceState: {},
+    subtitle: 'Automatic',
+    disabled: false,
+    fetched: false,
+  },
+  {
+    name: 'language preference loading',
+    chosen: 'de-DE',
+    loaded: false,
+    gatewayEnabled: false,
+    gatewayLoaded: true,
+    deviceState: {},
+    subtitle: 'Loading…',
+    disabled: true,
+    fetched: false,
+  },
+  {
+    name: 'gateway Deutsch',
+    chosen: 'de-DE',
+    loaded: true,
+    gatewayEnabled: true,
+    gatewayLoaded: true,
+    deviceState: {},
+    subtitle: 'Deutsch',
+    disabled: false,
+    fetched: false,
+  },
+  {
+    name: 'gateway cmn-Hans-CN',
+    chosen: 'cmn-Hans-CN',
+    loaded: true,
+    gatewayEnabled: true,
+    gatewayLoaded: true,
+    deviceState: {},
+    subtitle: '简体中文',
+    disabled: false,
+    fetched: false,
+  },
+  {
+    name: 'gateway unmatched tag',
+    chosen: 'tl-PH',
+    loaded: true,
+    gatewayEnabled: true,
+    gatewayLoaded: true,
+    deviceState: {},
+    subtitle: 'Automatic',
+    disabled: false,
+    fetched: false,
+  },
+  {
+    name: 'gateway preference loading',
+    chosen: 'de-DE',
+    loaded: true,
+    gatewayEnabled: true,
+    gatewayLoaded: false,
+    deviceState: {},
+    subtitle: 'Loading…',
+    disabled: true,
+    fetched: false,
+  },
+  {
+    name: 'device Deutsch',
+    chosen: 'de-DE',
+    loaded: true,
+    gatewayEnabled: false,
+    gatewayLoaded: true,
+    deviceState: {},
+    subtitle: 'Deutsch',
+    disabled: false,
+    fetched: true,
+  },
+  {
+    name: 'device cmn-Hans-CN',
+    chosen: 'cmn-Hans-CN',
+    loaded: true,
+    gatewayEnabled: false,
+    gatewayLoaded: true,
+    deviceState: { languages: ['zh-CN'] },
+    subtitle: '简体中文',
+    disabled: false,
+    fetched: true,
+  },
+  {
+    name: 'device zh-Hant reconciled',
+    chosen: 'zh-Hant',
+    loaded: true,
+    gatewayEnabled: false,
+    gatewayLoaded: true,
+    deviceState: { languages: ['zh-CN'] },
+    subtitle: '简体中文',
+    disabled: false,
+    fetched: true,
+  },
+  {
+    name: 'device unmatched tag',
+    chosen: 'fil-PH',
+    loaded: true,
+    gatewayEnabled: false,
+    gatewayLoaded: true,
+    deviceState: { languages: ['en-US'] },
+    subtitle: 'Automatic',
+    disabled: false,
+    fetched: true,
+  },
+  {
+    name: 'device probe loading',
+    chosen: 'de-DE',
+    loaded: true,
+    gatewayEnabled: false,
+    gatewayLoaded: true,
+    deviceState: { isLoading: true },
+    subtitle: 'Loading…',
+    disabled: true,
+    fetched: true,
+  },
+  {
+    name: 'device probe error',
+    chosen: 'de-DE',
+    loaded: true,
+    gatewayEnabled: false,
+    gatewayLoaded: true,
+    deviceState: { isError: true },
+    subtitle: 'Deutsch',
+    disabled: false,
+    fetched: true,
+  },
+  {
+    name: 'device probe empty',
+    chosen: 'de-DE',
+    loaded: true,
+    gatewayEnabled: false,
+    gatewayLoaded: true,
+    deviceState: { languages: [] },
+    subtitle: 'Deutsch',
+    disabled: false,
+    fetched: true,
+  },
 ];
 
 function setSelection(patch: Partial<SelectionState>): void {
@@ -124,6 +295,13 @@ beforeEach(() => {
   selectionArgs.organizationId = undefined;
   voiceLanguage.chosen = null;
   voiceLanguage.loaded = true;
+  deviceLanguage.current = {
+    languages: [],
+    isLoading: false,
+    isError: false,
+    refetch: vi.fn<() => void>(),
+  };
+  useVoiceRecognitionLanguages.mockImplementation(() => deviceLanguage.current);
   selection.current = emptySelection();
 });
 afterEach(() => {
@@ -298,27 +476,43 @@ describe('VoiceInputSettingsScreen', () => {
     expectGatewaySwitchState(renderer, { disabled: true });
   });
 
-  // Android's speech service stores the choice as `cmn-Hans-CN`; the row must
-  // read like the picker rows (p16, p4) instead of quoting the tag.
-  it.each([
-    [null, true, { icon: 'Globe', subtitle: 'Automatic', disabled: false }],
-    ['de-DE', true, { subtitle: 'Deutsch', disabled: false }],
-    ['cmn-Hans-CN', true, { subtitle: '简体中文', disabled: false }],
-    ['de-DE', false, { subtitle: 'Loading…', disabled: true }],
-  ] as const)('names the language row as %s', async (chosen, loaded, expected) => {
-    voiceLanguage.chosen = chosen;
-    voiceLanguage.loaded = loaded;
-    const renderer = await mountVoiceInputSettingsScreen();
+  // The row mirrors the picker's active-mode selection. Android's speech
+  // service stores `cmn-Hans-CN`; device mode maps it onto the fetched locale
+  // list, and an unmatched or stored-only tag shows Automatic.
+  it.each(LANGUAGE_CASES)(
+    'reconciles the language row for $name',
+    async ({
+      chosen,
+      loaded,
+      gatewayEnabled,
+      gatewayLoaded,
+      deviceState,
+      subtitle,
+      disabled,
+      fetched,
+    }) => {
+      voiceLanguage.chosen = chosen;
+      voiceLanguage.loaded = loaded;
+      gatewayTranscription.enabled = gatewayEnabled;
+      gatewayTranscription.hasLoaded = gatewayLoaded;
+      deviceLanguage.current = { ...deviceLanguage.current, ...deviceState };
+      const renderer = await mountVoiceInputSettingsScreen();
 
-    const row = findConfigureRow(renderer, 'Language');
-    expect(row.props).toMatchObject(expected);
-    if (chosen === null) {
-      act(() => {
-        (row.props.onPress as () => void)();
-      });
-      expect(push).toHaveBeenCalledWith('/(app)/voice-language-picker');
+      const row = findConfigureRow(renderer, 'Language');
+      expect(row.props).toMatchObject({ icon: 'Globe', subtitle, disabled });
+      if (fetched) {
+        expect(useVoiceRecognitionLanguages).toHaveBeenCalled();
+      } else {
+        expect(useVoiceRecognitionLanguages).not.toHaveBeenCalled();
+      }
+      if (chosen === null) {
+        act(() => {
+          (row.props.onPress as () => void)();
+        });
+        expect(push).toHaveBeenCalledWith('/(app)/voice-language-picker');
+      }
     }
-  });
+  );
 
   it('renders the voice testing field below the model states', async () => {
     const renderer = await mountVoiceInputSettingsScreen();

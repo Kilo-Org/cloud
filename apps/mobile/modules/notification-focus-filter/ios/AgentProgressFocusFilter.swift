@@ -15,9 +15,11 @@ import Foundation
 /// `IntentDescription`, and `@Parameter(title:)` resolve a literal against the
 /// app bundle's `Localizable.strings` — the default table — so each English
 /// string here must have an entry with the same key in the per-language catalog
-/// `plugins/withFocusFilterLocalizations.js` installs from
-/// `plugins/focus-filter-copy.json`. The keys carry spaces, so the entries must
-/// stay quoted; that plugin exists because Expo's own writer emits them bare.
+/// `withAppIntentLocalizations` installs. Title and description come from
+/// `plugins/focus-filter-copy.json`; the parameter title comes from each
+/// language's `notifications.channel.agentProgress` catalog entry. The keys
+/// carry spaces, so the entries must stay quoted; that plugin exists because
+/// Expo's own writer emits them bare.
 @available(iOS 16.0, *)
 struct AgentProgressFocusFilter: SetFocusFilterIntent {
   static var title: LocalizedStringResource = "Agent notifications"

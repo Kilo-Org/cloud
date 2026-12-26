@@ -11,11 +11,7 @@ import {
   isTerminalGlanceableStatus,
   shouldDiscardGlanceableRevision,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
-import {
-  buildHomeWidgetDetails,
-  emptyHomeWidgetDetails,
-  type HomeWidgetDetails,
-} from '@kilocode/app-shared/home-widget';
+import { buildHomeWidgetDetails, emptyHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
 import { parseTimestamp } from '@kilocode/app-shared/utils';
 
 import { isSignOutActive, subscribeSignOutActive } from '@/lib/auth/sign-out-state';
@@ -23,7 +19,7 @@ import { isSignOutActive, subscribeSignOutActive } from '@/lib/auth/sign-out-sta
 import { isGlanceableFixtureHeld } from './fixture-hold';
 import { getFollowedSessionIds, rememberSnapshotRows } from './followed-sessions';
 import {
-  getLastHomeWidgetData,
+  getHomeWidgetDetails,
   hasSameHomeWidgetDetails,
   setHomeWidgetDetails,
 } from './home-widget-data';
@@ -178,8 +174,6 @@ export class GlanceablePublisher {
   private lastEmitContext: GlanceableSinkContext | null = null;
   private current: GlanceableAgentsSnapshot | null;
   private activityStarted: boolean;
-  /** Home-only details from this publisher's previous tray read. */
-  private homeDetails: HomeWidgetDetails | null = null;
   /**
    * `updatedAt` of the frame the native surface accepted, i.e. the one its stale
    * deadline keys off. A heartbeat whose visible content did not change leaves
@@ -282,17 +276,14 @@ export class GlanceablePublisher {
     // and cannot be recomputed here. Keep the key already held while the ask it
     // was minted for is still the visible one; a press re-checks the digest, so a
     // stale key can never approve a different request.
-    const heldHomeDetails = getLastHomeWidgetData()?.details ?? this.homeDetails;
+    const heldHomeDetails = getHomeWidgetDetails();
     const nextHomeDetails =
       derivedHomeDetails.approvalKey === null &&
-      heldHomeDetails !== null &&
       heldHomeDetails.approvalKey !== null &&
       hasSameHomeWidgetDetails(heldHomeDetails, derivedHomeDetails)
         ? { ...derivedHomeDetails, approvalKey: heldHomeDetails.approvalKey }
         : derivedHomeDetails;
-    const sameHomeDetails =
-      this.homeDetails !== null && hasSameHomeWidgetDetails(this.homeDetails, nextHomeDetails);
-    this.homeDetails = nextHomeDetails;
+    const sameHomeDetails = hasSameHomeWidgetDetails(heldHomeDetails, nextHomeDetails);
     setHomeWidgetDetails(nextHomeDetails, checkedAt);
     setSurfaceExtras({ ...getSurfaceExtras(), newestSessionTitle: nextTitle });
     getGlanceableDelivery().registerScopeTokens(ctx.organizationId, ctx.userId);

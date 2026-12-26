@@ -12,12 +12,22 @@ import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
 import { meetsCloudAgentMinimumBalance } from '@kilocode/app-shared/cloud-agent';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 
-const admissionInput = z.strictObject({
-  cloudAgentSessionId: z.string().min(1).max(256),
+const admissionPayerFields = {
   organizationId: z.uuid().toLowerCase().nullable(),
   requiresBalance: z.boolean(),
   modelId: z.string().min(1).max(255).optional(),
-});
+};
+
+const admissionInput = z.union([
+  z.strictObject({
+    cloudAgentSessionId: z.string().min(1).max(256),
+    ...admissionPayerFields,
+  }),
+  z.strictObject({
+    operation: z.literal('prepare'),
+    ...admissionPayerFields,
+  }),
+]);
 
 function tagRequired<Result>(result: Result) {
   return { required: true as const, result };
@@ -43,28 +53,40 @@ export async function POST(request: Request): Promise<Response> {
   if (organizationId !== undefined && input.organizationId !== organizationId) {
     return new Response(null, { status: 403 });
   }
-  const access = await queryAccessibleCloudAgentSession(db, {
-    kiloUserId: auth.user.id,
-    cloudAgentSessionId: input.cloudAgentSessionId,
-    expectedOrganizationId: input.organizationId,
-  });
-  if (!access || access.organizationId !== input.organizationId) {
-    return new Response(null, { status: 403 });
+
+  let payerOrganizationId: string | null;
+  if ('cloudAgentSessionId' in input) {
+    const access = await queryAccessibleCloudAgentSession(db, {
+      kiloUserId: auth.user.id,
+      cloudAgentSessionId: input.cloudAgentSessionId,
+      expectedOrganizationId: input.organizationId,
+    });
+    if (!access || access.organizationId !== input.organizationId) {
+      return new Response(null, { status: 403 });
+    }
+    payerOrganizationId = access.organizationId;
+  } else {
+    // Preparation has no session to resolve its tenant from, so the request organization must
+    // match the credential exactly, just as the Worker's prepare route requires.
+    if (input.organizationId !== (organizationId ?? null)) {
+      return new Response(null, { status: 403 });
+    }
+    payerOrganizationId = input.organizationId;
   }
 
-  // Once session ownership and tenant scope are verified, the SSO policy, organization
+  // Once the tenant scope is verified, the SSO policy, organization
   // entitlement, and payer balance checks are independent. Run them concurrently while keeping
   // strict status precedence when evaluating their settled results.
   const ssoCheck =
-    access.organizationId !== null
-      ? assertOrganizationSso(auth, access.organizationId)
+    payerOrganizationId !== null
+      ? assertOrganizationSso(auth, payerOrganizationId)
       : Promise.resolve();
   const entitlementCheck =
-    access.organizationId !== null
-      ? requireActiveSubscriptionOrTrial(access.organizationId)
+    payerOrganizationId !== null
+      ? requireActiveSubscriptionOrTrial(payerOrganizationId)
       : Promise.resolve();
   const balanceCheck = input.requiresBalance
-    ? getBalanceAndOrgSettings(access.organizationId ?? undefined, auth.user).then(tagRequired)
+    ? getBalanceAndOrgSettings(payerOrganizationId ?? undefined, auth.user).then(tagRequired)
     : Promise.resolve({ required: false as const });
 
   const [ssoResult, entitlementResult, balanceResult] = await Promise.allSettled([
@@ -73,10 +95,9 @@ export async function POST(request: Request): Promise<Response> {
     balanceCheck,
   ] as const);
 
-  // A session that belongs to an organization answers to that organization's live SSO policy: an
-  // interactive personal token owns neither the payer nor the sign-in requirement it names, and
-  // resolving the organization from the session is the only place this route sees it. A policy
-  // that cannot be read is retryable, never open.
+  // A request that pays an organization answers to that organization's live SSO policy: an
+  // interactive personal token owns neither the payer nor the sign-in requirement it names. A
+  // policy that cannot be read is retryable, never open.
   if (ssoResult.status === 'rejected') {
     const error = ssoResult.reason;
     if (!(error instanceof TRPCError)) throw error;
@@ -104,7 +125,7 @@ export async function POST(request: Request): Promise<Response> {
           : await computeCloudAgentNextBalanceCheckEligibility({
               fromDb: db,
               user: auth.user,
-              organizationId: access.organizationId ?? undefined,
+              organizationId: payerOrganizationId ?? undefined,
               modelId: input.modelId,
             });
       if (!eligibility?.isFree && !eligibility?.hasUserByokAvailable) {

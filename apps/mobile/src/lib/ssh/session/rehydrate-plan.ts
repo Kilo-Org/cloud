@@ -16,9 +16,8 @@ import { hostTarget } from '../host-target';
  */
 
 /** `user@host:port`: the shape the app stores and the registry records. */
-export function nativeTarget(info: Pick<SessionInfo, 'username' | 'host' | 'port'>): string {
-  return `${info.username}@${info.host}:${info.port}`;
-}
+export const nativeTarget = (info: Pick<SessionInfo, 'username' | 'host' | 'port'>): string =>
+  hostTarget({ username: info.username, hostname: info.host, port: info.port });
 
 type AdoptedSession = {
   readonly native: SessionInfo;

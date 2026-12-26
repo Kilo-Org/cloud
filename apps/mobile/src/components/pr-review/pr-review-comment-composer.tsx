@@ -41,12 +41,9 @@ import { getDiffSelection } from '@/lib/pr-review/diff-selection-bridge';
 import { classifyPrInlineFailure, type PrInlineFailure } from '@/lib/pr-review/inline-failure';
 import { usePendingReview } from '@/lib/pr-review/pending-review-provider';
 import { type ReviewSide } from '@kilocode/app-shared/pr-review';
+import { providerPrScopedKey } from '@kilocode/app-shared/provider-review';
 import { useCreateReviewCommentMutation } from '@/lib/pr-review/use-pr-review-mutations';
-import {
-  type ProviderPrRef,
-  providerPrRefKey,
-  useProviderPrScopeOrNull,
-} from '@/lib/pr-review/provider-pr-ref';
+import { type ProviderPrRef, useProviderPrScopeOrNull } from '@/lib/pr-review/provider-pr-ref';
 
 type CommentComposerMode =
   | { kind: 'create'; headSha: string }
@@ -115,9 +112,7 @@ export function PrReviewCommentComposer(props: PrReviewCommentComposerProps) {
   const positionDraftKey = prCommentDraftKey(owner, repo, number, path, side, line, startLine);
   // Provider arms fold the collision-free ref identity into the key (identity
   // rule 17); the GitHub bytes stay exactly as stored before this slice.
-  const commentDraftKey = prRef
-    ? `${positionDraftKey}@${providerPrRefKey(prRef)}`
-    : positionDraftKey;
+  const commentDraftKey = providerPrScopedKey(prRef, positionDraftKey);
   const draftUserId = isEdit ? undefined : userId;
   const draft = useFencedDraftLoad({
     userId: draftUserId,

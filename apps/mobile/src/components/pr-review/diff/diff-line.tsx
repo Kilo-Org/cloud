@@ -58,13 +58,13 @@ import { MUTED_COLOR } from '@/lib/pr-review/diff/syntax-colors';
 import { LTR_TEXT_DIRECTION } from '@/lib/rtl-text';
 import { cn } from '@/lib/utils';
 import {
+  DIFF_GUTTER_WIDTH,
   DIFF_MAX_FONT_SCALE,
+  DIFF_VERTICAL_PADDING,
   useDiffFontMetrics,
 } from '@/components/pr-review/diff/diff-font-metrics';
 import { highlightRunChildren } from '@/components/pr-review/diff/highlight-runs';
 
-const GUTTER_WIDTH = 56;
-const VERTICAL_PADDING = 2;
 // The row's only horizontal inset is the gutter's trailing `pr-2`. The row
 // mirrors under an RTL interface, so a physical right inset alone leaves the
 // LTR code Text flush against the physical left edge there. A logical end
@@ -141,16 +141,16 @@ function DiffLineImpl({ line, language, onTap, isSelected }: Readonly<DiffLinePr
   // clipped when the user has a larger a11y font scale.
   const rowStyle: ViewStyle = { minHeight: metrics.rowMinHeight };
   const gutterStyle: ViewStyle = {
-    width: GUTTER_WIDTH,
+    width: DIFF_GUTTER_WIDTH,
     minHeight: metrics.rowMinHeight,
     // Top-aligned with the code's first line: the code container pads both
-    // edges by VERTICAL_PADDING, so a wrapped code line makes the row two
+    // edges by DIFF_VERTICAL_PADDING, so a wrapped code line makes the row two
     // lines tall and a centered number would drift onto the later visual
     // line instead of lining up with the row's start.
-    paddingTop: VERTICAL_PADDING,
+    paddingTop: DIFF_VERTICAL_PADDING,
   };
   const codeContainerStyle: ViewStyle = {
-    paddingVertical: VERTICAL_PADDING,
+    paddingVertical: DIFF_VERTICAL_PADDING,
     paddingEnd: CODE_END_PADDING,
   };
   const codeBaseStyle: TextStyle = {

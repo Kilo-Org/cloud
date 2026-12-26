@@ -2,6 +2,7 @@ import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import {
   cloudAgentWorktreeIdSchema,
+  permissionResponseSchema,
   sessionIdSchema as kiloSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
 import { queryOrgPendingInteractionsTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
@@ -214,7 +215,7 @@ export function createSessionQuestionHandlers() {
         z.object({
           sessionId: sessionIdSchema,
           permissionId: z.string().min(1),
-          response: z.enum(['once', 'always', 'reject']),
+          response: permissionResponseSchema,
         })
       )
       .output(z.object({ success: z.boolean() }))

@@ -25,6 +25,7 @@ import {
 import { revokeOpenSupportGrants } from '@/lib/admin/support-access-revocation';
 import { userCanManageCredits } from '@/lib/admin/credit-management';
 import { isEligibleForPlatformAdmin } from '@/lib/admin/platform-admin';
+import { escapeLikePattern } from '@/lib/sql-like';
 import { CORPORATE_EMAIL_DOMAINS } from '@kilocode/web-shared/lib/auth/constants';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { adminSessionViewAuditRedisKey } from '@kilocode/web-shared/lib/redis-keys';
@@ -3100,11 +3101,12 @@ export const adminRouter = createTRPCRouter({
       const conditions = [];
 
       if (search) {
+        const escapedSearch = escapeLikePattern(search);
         conditions.push(
           or(
-            ilike(modelStats.name, `%${search}%`),
-            ilike(modelStats.openrouterId, `%${search}%`),
-            ilike(modelStats.slug, `%${search}%`)
+            ilike(modelStats.name, `%${escapedSearch}%`),
+            ilike(modelStats.openrouterId, `%${escapedSearch}%`),
+            ilike(modelStats.slug, `%${escapedSearch}%`)
           )
         );
       }

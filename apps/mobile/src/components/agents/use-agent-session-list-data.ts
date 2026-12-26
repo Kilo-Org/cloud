@@ -6,6 +6,7 @@ import {
   normalisePlatformSelection,
   type SessionSection,
 } from '@/components/agents/session-list-helpers';
+import { selectSessionListLoadState } from '@/components/agents/session-list-loading';
 import { selectEffectiveSearchQuery } from '@/components/agents/session-list-search-busy';
 import { SESSION_LIST_SORT } from '@/lib/agent-session-sort';
 import {
@@ -76,17 +77,19 @@ export function useAgentSessionListData(options: {
     organizationId,
     enabled: ready,
   });
-  // A paused read with no page of its own shouldered yet (`isPending`) is
-  // neither loading nor errored: it never settles until the network returns, so
-  // the body owes the person the offline state with a retry instead of
-  // skeletons that never land (or the unfiltered list painting under a paused
-  // search). A paused refetch over an answer already delivered keeps that
-  // answer, empty or not: an empty history keeps its New session action and a
-  // zero-match search keeps its Clear actions, and the app-wide offline banner
-  // speaks for the connection.
-  const pausedSearch = search.isPaused && search.isPending;
-  const pausedStored = storedIsPaused && storedIsPending;
-  const contentIsPaused = isSearching ? pausedSearch : pausedStored;
+  // The shared load-state selector is the sole classifier for the active
+  // read's loading and paused flags: a paused read with no page of its own
+  // (`isPending`) owns the offline surface with a retry, while a paused
+  // refetch over an answer already delivered stays neither loading nor paused
+  // so the delivered answer (empty or not) keeps rendering.
+  const { isLoading: contentIsLoading, isPaused: contentIsPaused } = selectSessionListLoadState({
+    ready,
+    isSearching,
+    searchIsPending: search.isPending,
+    searchIsPaused: search.isPaused,
+    storedIsPending,
+    storedIsPaused,
+  });
   const handlePausedRetry = useCallback(() => {
     // Fire-and-forget: a paused refetch settles only after reconnect, so the
     // caller must not hold a busy state across it.
@@ -178,8 +181,6 @@ export function useAgentSessionListData(options: {
   return {
     storedSessions,
     activeSessionIds,
-    storedIsPending,
-    storedIsPaused,
     storedFetchedSinceMount,
     paging,
     isRetentionLimited,
@@ -191,6 +192,7 @@ export function useAgentSessionListData(options: {
     search,
     projectOptions,
     contentIsError,
+    contentIsLoading,
     contentIsPaused,
     sections,
   };

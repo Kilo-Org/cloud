@@ -33,15 +33,15 @@ import { LTR_TEXT_DIRECTION } from '@/lib/rtl-text';
 import { cn } from '@/lib/utils';
 import {
   type BoundedFontMetrics,
+  DIFF_GUTTER_WIDTH,
   DIFF_MAX_FONT_SCALE,
+  DIFF_VERTICAL_PADDING,
   useDiffFontMetrics,
 } from '@/components/pr-review/diff/diff-font-metrics';
 import { highlightRunChildren } from '@/components/pr-review/diff/highlight-runs';
 import { HunkHeaderRow } from '@/components/pr-review/diff/pr-diff-hunk-rows';
 
-const COLUMN_GUTTER_WIDTH = 56;
 const COLUMN_INNER_PADDING = 2;
-const VERTICAL_PADDING = 2;
 // Same edge as the unified `DiffLine`: the column's only horizontal inset is
 // the gutter's trailing `paddingRight`, which mirrors with the row and leaves
 // the LTR code Text flush against the physical left edge in an RTL interface.
@@ -100,14 +100,14 @@ function SideColumnImpl({ line, side, language, isDark, foreground }: SideColumn
 
   const rowStyle: ViewStyle = { minHeight: metrics.rowMinHeight };
   const gutterStyle: ViewStyle = {
-    width: COLUMN_GUTTER_WIDTH,
+    width: DIFF_GUTTER_WIDTH,
     minHeight: metrics.rowMinHeight,
     // Top-aligned with the code's first line (see DiffLine's gutter): a
     // centered number drifts onto a later visual line when the code wraps.
-    paddingTop: VERTICAL_PADDING,
+    paddingTop: DIFF_VERTICAL_PADDING,
   };
   const codeContainerStyle: ViewStyle = {
-    paddingVertical: VERTICAL_PADDING,
+    paddingVertical: DIFF_VERTICAL_PADDING,
     paddingEnd: CODE_END_PADDING,
   };
   const codeBaseStyle: TextStyle = {
@@ -183,11 +183,11 @@ function EmptySideColumn({ metrics }: { metrics: BoundedFontMetrics }) {
   const { t } = useTranslation();
   const rowStyle: ViewStyle = { minHeight: metrics.rowMinHeight };
   const gutterStyle: ViewStyle = {
-    width: COLUMN_GUTTER_WIDTH,
+    width: DIFF_GUTTER_WIDTH,
     minHeight: metrics.rowMinHeight,
   };
   const codeContainerStyle: ViewStyle = {
-    paddingVertical: VERTICAL_PADDING,
+    paddingVertical: DIFF_VERTICAL_PADDING,
     paddingEnd: CODE_END_PADDING,
   };
   return (

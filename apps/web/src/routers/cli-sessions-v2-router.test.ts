@@ -26,7 +26,10 @@ import {
 import { eq, and, inArray } from 'drizzle-orm';
 import type { User, Organization } from '@kilocode/db/schema';
 import type { KiloSdkStoredMessage } from '@kilocode/session-ingest-contracts';
-import { MAX_KILO_SDK_MESSAGES_CURSOR_LENGTH } from '@kilocode/session-ingest-contracts';
+import {
+  MAX_KILO_SDK_MESSAGES_CURSOR_LENGTH,
+  SESSION_TITLE_MAX_LENGTH,
+} from '@kilocode/session-ingest-contracts';
 import * as githubAdapter from '@/lib/integrations/platforms/github/adapter';
 import type * as GitHubAdapterModule from '@/lib/integrations/platforms/github/adapter';
 import {
@@ -3030,6 +3033,26 @@ describe('cli-sessions-v2-router', () => {
         .from(cli_sessions_v2)
         .where(eq(cli_sessions_v2.session_id, organizationSessionId));
       expect(persisted?.title).toBe('user renamed title');
+    });
+
+    it('rename accepts the shared maximum title length and rejects one character more', async () => {
+      expect(SESSION_TITLE_MAX_LENGTH).toBe(200);
+
+      const caller = await createCallerForUser(regularUser.id);
+
+      await expect(
+        caller.cliSessionsV2.rename({
+          session_id: organizationSessionId,
+          title: 'x'.repeat(200),
+        })
+      ).resolves.toEqual({ title: 'x'.repeat(200) });
+
+      await expect(
+        caller.cliSessionsV2.rename({
+          session_id: organizationSessionId,
+          title: 'x'.repeat(201),
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     });
 
     it('rename rejects an organization session after its creator loses membership', async () => {

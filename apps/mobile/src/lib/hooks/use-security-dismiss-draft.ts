@@ -7,6 +7,7 @@ import {
   clearDraft,
   draftScope,
   loadDraft,
+  parseSecurityDismissDraftKey,
   reportDraftFailure,
   saveDraft,
   securityDismissDraftKey,
@@ -161,8 +162,6 @@ export function useSecurityDismissDraft(
   };
 }
 
-const SECURITY_DISMISS_KEY_PREFIX = 'security-dismiss:';
-
 /** One failed dismissal in a scope, narrowed to the card's needs. */
 export type SecurityDismissFailure = {
   findingId: string;
@@ -213,26 +212,30 @@ export async function listSecurityDismissFailures(
   userId: string,
   scope: string
 ): Promise<SecurityDismissFailure[]> {
-  const prefix = `${SECURITY_DISMISS_KEY_PREFIX}${scope}:`;
   const entries = await encryptedKv.listEntries(draftScope(userId));
-  const inScope = entries.filter(entry => entry.k.startsWith(prefix));
   const loaded = await Promise.all(
-    inScope.map(async entry => {
-      const findingId = entry.k.slice(prefix.length);
+    entries.map(async entry => {
+      const findingId = parseSecurityDismissDraftKey(scope, entry.k);
+      if (findingId === null) {
+        return null;
+      }
       const draft = await loadDraft(userId, entry.k, isSecurityDismissDraft);
       return { findingId, draft };
     })
   );
   const failures: SecurityDismissFailure[] = [];
-  for (const { findingId, draft } of loaded) {
-    if (draft !== null && draft.lastError !== null) {
-      failures.push({
-        findingId,
-        lastError: draft.lastError,
-        // A draft recorded before the key existed reads back without it.
-        lastErrorKey: draft.lastErrorKey ?? null,
-        retryable: draft.retryable,
-      });
+  for (const item of loaded) {
+    if (item !== null) {
+      const { findingId, draft } = item;
+      if (draft !== null && draft.lastError !== null) {
+        failures.push({
+          findingId,
+          lastError: draft.lastError,
+          // A draft recorded before the key existed reads back without it.
+          lastErrorKey: draft.lastErrorKey ?? null,
+          retryable: draft.retryable,
+        });
+      }
     }
   }
   return failures;

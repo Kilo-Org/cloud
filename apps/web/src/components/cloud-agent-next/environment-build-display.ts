@@ -1,6 +1,11 @@
 import {
+  classifyEnvironmentBuildAction,
+  classifyEnvironmentBuildFailure,
+  classifyEnvironmentBuildStage,
   isEnvironmentBuildActive,
+  type EnvironmentBuildFailureCode,
   type EnvironmentBuildRequestResult,
+  type EnvironmentBuildStageCode,
   type EnvironmentBuildStatus,
   type EnvironmentBuildSummary,
 } from '@cloud-agent-shared/environment-build-status';
@@ -16,43 +21,30 @@ export function isBuildActive(summary: EnvironmentBuildSummary | null | undefine
   return summary !== null && summary !== undefined && isEnvironmentBuildActive(summary.state);
 }
 
+const STAGE_TEXT: Record<EnvironmentBuildStageCode, string> = {
+  queued: 'Queued',
+  preparing_clone: 'Cloning the default branch',
+  preparing_setup: 'Running setup commands',
+  preparing_cleanup: 'Removing credentials',
+  preparing_other: 'Starting the builder',
+  capturing: 'Capturing the snapshot',
+  publishing: 'Publishing the snapshot',
+  stopping_succeeded: 'Published; stopping the builder',
+  stopping_canceled: 'Canceling',
+  stopping_cleanup_failing: 'Stopping the builder (retrying)',
+  stopping: 'Stopping the builder',
+  succeeded: 'Succeeded',
+  failed: 'Failed',
+  canceled: 'Canceled',
+  obsolete: 'Superseded',
+};
+
 /** The one line that names what a build is doing now, or how it ended. */
 export function buildStageLabel(summary: EnvironmentBuildSummary): string {
-  switch (summary.state) {
-    case 'queued':
-      return 'Queued';
-    case 'preparing':
-      if (summary.step === 'clone') return 'Cloning the default branch';
-      if (summary.step === 'setup') return 'Running setup commands';
-      if (summary.step === 'cleanup') return 'Removing credentials';
-      return 'Starting the builder';
-    case 'capturing':
-      return 'Capturing the snapshot';
-    case 'publishing':
-      return 'Publishing the snapshot';
-    case 'stopping':
-      switch (summary.outcome) {
-        case 'succeeded':
-          return 'Published; stopping the builder';
-        case 'canceled':
-          return 'Canceling';
-        default:
-          return summary.cleanup === 'failing'
-            ? 'Stopping the builder (retrying)'
-            : 'Stopping the builder';
-      }
-    case 'succeeded':
-      return 'Succeeded';
-    case 'failed':
-      return 'Failed';
-    case 'canceled':
-      return 'Canceled';
-    case 'obsolete':
-      return 'Superseded';
-  }
+  return STAGE_TEXT[classifyEnvironmentBuildStage(summary)];
 }
 
-const FAILURE_TEXT: Record<string, string> = {
+const FAILURE_TEXT: Record<EnvironmentBuildFailureCode, string> = {
   clone_failed: 'The repository could not be cloned.',
   setup_failed: 'A setup command failed. See the build log.',
   setup_timeout: 'A setup command timed out. See the build log.',
@@ -70,19 +62,29 @@ const FAILURE_TEXT: Record<string, string> = {
   billing_unavailable: 'Billing could not admit the build. Try again.',
   container_limit_reached: 'The concurrent container limit is reached.',
   configuration_changed: 'The configuration changed during the build.',
+  runtime_changed: 'The runtime changed before the build could run.',
+  snapshots_disabled: 'Snapshot builds are unavailable for this environment.',
   environment_deleted: 'The environment was deleted.',
   canceled: 'The build was canceled.',
   not_found: 'The environment was not found.',
   unsupported_provider: 'Snapshot builds are unavailable for this account.',
+  unsupported: 'The environment build target is no longer supported.',
+  sandbox_v1_not_enabled: 'Environment builds are not enabled for this account.',
+  byoc_not_enrolled: 'Environment builds require an enrolled Bring Your Own Cloud connection.',
+  byoc_or_paid_compute_required:
+    'Environment builds require a ready Bring Your Own Cloud connection or paid managed compute.',
+  provider_retired: 'This compute provider is no longer supported.',
+  organization_access_revoked: 'Organization access was revoked.',
   network_secrets_require_cloudflare: 'Network secrets require a Cloudflare snapshot builder.',
   network_secret_configuration_invalid:
     'Network secret configuration is invalid. Check the allowed domains before rebuilding.',
+  runtime: 'The selected runtime release could not be installed.',
+  unknown: 'The build failed.',
 };
 
 export function failureText(reason: string | null): string | null {
-  if (reason === null) return null;
-  if (reason.startsWith('runtime_')) return 'The selected runtime release could not be installed.';
-  return FAILURE_TEXT[reason] ?? 'The build failed.';
+  const code = classifyEnvironmentBuildFailure(reason);
+  return code === null ? null : FAILURE_TEXT[code];
 }
 
 export function formatDuration(ms: number): string {
@@ -151,20 +153,26 @@ export function buildAction(
   status: EnvironmentBuildStatus | undefined,
   options: { canManage: boolean; hasUnsavedChanges: boolean }
 ): BuildAction {
-  if (!options.canManage) return { kind: 'none', reason: 'Only managers can build snapshots.' };
-  if (status === undefined) return { kind: 'none', reason: 'Loading build status.' };
-  if (!status.supported) {
-    return { kind: 'none', reason: status.unsupportedReason ?? 'Snapshot builds are unavailable.' };
-  }
-  const active = status.activeBuild;
-  if (active !== null) {
-    if (active.state === 'stopping') {
+  const action = classifyEnvironmentBuildAction(status, options);
+  switch (action.kind) {
+    case 'not_manager':
+      return { kind: 'none', reason: 'Only managers can build snapshots.' };
+    case 'loading':
+      return { kind: 'none', reason: 'Loading build status.' };
+    case 'unsupported':
+      return {
+        kind: 'none',
+        reason: action.unsupportedReason ?? 'Snapshot builds are unavailable.',
+      };
+    case 'stopping':
       return { kind: 'none', reason: 'Wait for the builder to stop before building again.' };
-    }
-    return { kind: 'cancel', buildId: active.buildId };
+    case 'cancel':
+      return { kind: 'cancel', buildId: action.buildId };
+    case 'build':
+    case 'refresh':
+      return {
+        kind: action.kind,
+        disabledReason: options.hasUnsavedChanges ? 'Save your changes before building.' : null,
+      };
   }
-  return {
-    kind: status.published === null ? 'build' : 'refresh',
-    disabledReason: options.hasUnsavedChanges ? 'Save your changes before building.' : null,
-  };
 }

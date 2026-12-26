@@ -1,5 +1,6 @@
 import { environmentSetupCommandCountSchema, setupCommandsSchema } from './setup-script.js';
 import {
+  agentPermissionActionSchema,
   RuntimeSkillsSchema,
   RuntimeAgentsSchema,
   RuntimeBuiltinAgentsSchema,
@@ -649,8 +650,8 @@ const routeSpecObjectSchema = z
       .record(
         z.string().min(1).max(256),
         z.union([
-          z.enum(['allow', 'deny', 'ask']),
-          z.record(z.string().min(1).max(1024), z.enum(['allow', 'deny', 'ask'])),
+          agentPermissionActionSchema,
+          z.record(z.string().min(1).max(1024), agentPermissionActionSchema),
         ])
       )
       .optional(),

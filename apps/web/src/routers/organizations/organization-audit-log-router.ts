@@ -31,6 +31,7 @@ import {
   canCallerReadStaffAuditActors,
   maskKiloAdminActors,
 } from '@/lib/security-agent/services/audit-log-service';
+import { escapeLikePattern } from '@/lib/sql-like';
 
 const PAGE_SIZE = 100;
 
@@ -126,7 +127,9 @@ export const organizationAuditLogRouter = createTRPCRouter({
         );
       }
       if (fuzzySearch)
-        whereConditions.push(ilike(organization_audit_logs.message, `%${fuzzySearch}%`));
+        whereConditions.push(
+          ilike(organization_audit_logs.message, `%${escapeLikePattern(fuzzySearch)}%`)
+        );
       if (startTime) whereConditions.push(gte(organization_audit_logs.created_at, startTime));
       if (endTime) whereConditions.push(lte(organization_audit_logs.created_at, endTime));
 

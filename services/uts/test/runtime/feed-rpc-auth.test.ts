@@ -15,6 +15,7 @@ import type { Env } from '../../src/env';
 import { FEED_RPC_ADMISSION_POLICY_REVISION, planFeedRpcAdmission } from '../../src/feed-rpc-auth';
 import {
   FEED_DO_RPC_MINT_TIMEOUT_MS,
+  FEED_HEAD_MIN_OBJECT_CALL_RESERVE_MS,
   FEED_HEAD_TOTAL_CALL_DEADLINE_MS,
   FEED_OBJECT_CALL_DEADLINE_MS,
   FeedReads,
@@ -703,6 +704,43 @@ describe('UTS feed RPC caller admission', () => {
         nowMs: NOW,
         bundleTimeoutMs: FEED_OBJECT_CALL_DEADLINE_MS - 700,
       });
+      await waitOnExecutionContext(ctx);
+    });
+
+    it('reserves head object startup budget when bounding an uncached head mint', async () => {
+      const clock = vi.spyOn(Date, 'now');
+      const ctx = createExecutionContext();
+      const presented = await proof(head, CURRENT, NOW);
+      clock.mockReturnValueOnce(NOW).mockReturnValue(NOW + 500);
+      const call = vi.fn(async () => headAnswer(NOW + 500));
+      await expect(headCall(ctx, { feedAuth: presented, call })).resolves.toMatchObject({
+        status: 'ok',
+      });
+      expect(mintOptions.calls.at(-1)).toEqual({
+        nowMs: NOW,
+        bundleTimeoutMs:
+          FEED_HEAD_TOTAL_CALL_DEADLINE_MS - 500 - FEED_HEAD_MIN_OBJECT_CALL_RESERVE_MS,
+      });
+      expect(call).toHaveBeenCalledTimes(1);
+      await waitOnExecutionContext(ctx);
+    });
+
+    it('returns unavailable without minting a head token when only the object reserve remains', async () => {
+      const clock = vi.spyOn(Date, 'now');
+      const ctx = createExecutionContext();
+      const presented = await proof(head, CURRENT, NOW);
+      clock
+        .mockReturnValueOnce(NOW)
+        .mockReturnValue(
+          NOW + FEED_HEAD_TOTAL_CALL_DEADLINE_MS - FEED_HEAD_MIN_OBJECT_CALL_RESERVE_MS
+        );
+      const call = vi.fn(async () => headAnswer(NOW));
+      await expect(headCall(ctx, { feedAuth: presented, call })).resolves.toEqual({
+        status: 'unavailable',
+      });
+      expect(authCalls.mint).toBe(0);
+      expect(mintOptions.calls).toHaveLength(0);
+      expect(call).not.toHaveBeenCalled();
       await waitOnExecutionContext(ctx);
     });
 

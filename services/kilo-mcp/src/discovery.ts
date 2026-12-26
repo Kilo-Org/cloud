@@ -7,12 +7,26 @@
  * internal topology, user state, or dynamic primitives (tools remain runtime-listed).
  */
 
+import {
+  AI_CATALOG_MEDIA_TYPE,
+  KILO_MCP_AI_CATALOG_ID,
+  KILO_MCP_SERVER_CARD_PATH,
+  SERVER_CARD_MEDIA_TYPE,
+  buildAiCatalog,
+  type AiCatalogDocument,
+} from '@kilocode/uts-contracts';
+
+export {
+  AI_CATALOG_MEDIA_TYPE,
+  KILO_MCP_AI_CATALOG_ID,
+  SERVER_CARD_MEDIA_TYPE,
+  buildAiCatalog,
+  type AiCatalogDocument,
+};
+
 export const SERVER_CARD_SCHEMA_URL =
   'https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json';
-export const SERVER_CARD_MEDIA_TYPE = 'application/mcp-server-card+json';
-export const AI_CATALOG_MEDIA_TYPE = 'application/ai-catalog+json';
 export const KILO_MCP_REGISTRY_NAME = 'ai.kilo/kilo-mcp';
-export const KILO_MCP_AI_CATALOG_ID = 'urn:air:kilo.ai:mcp:kilo-mcp';
 
 export type ServerIdentityMetadata = {
   readonly name: string;
@@ -54,15 +68,6 @@ export type ServerCardDocument = {
       isRequired: boolean;
       isSecret: boolean;
     }>;
-  }>;
-};
-
-export type AiCatalogDocument = {
-  specVersion: '1.0';
-  entries: Array<{
-    identifier: typeof KILO_MCP_AI_CATALOG_ID;
-    type: typeof SERVER_CARD_MEDIA_TYPE;
-    url: string;
   }>;
 };
 
@@ -111,20 +116,6 @@ export function buildServerCard(
             isSecret: false,
           },
         ],
-      },
-    ],
-  };
-}
-
-/** Build the domain-level AI Catalog pointing to the hosted Server Card. */
-export function buildAiCatalog(origin: string): AiCatalogDocument {
-  return {
-    specVersion: '1.0',
-    entries: [
-      {
-        identifier: KILO_MCP_AI_CATALOG_ID,
-        type: SERVER_CARD_MEDIA_TYPE,
-        url: `${origin}/mcp/server-card`,
       },
     ],
   };
@@ -190,7 +181,7 @@ export async function discoveryRoute(
   supportedProtocolVersions: readonly string[]
 ): Promise<Response | null> {
   const url = new URL(request.url);
-  if (url.pathname === '/mcp/server-card') {
+  if (url.pathname === KILO_MCP_SERVER_CARD_PATH) {
     return serveDiscoveryDocument(
       request,
       SERVER_CARD_MEDIA_TYPE,

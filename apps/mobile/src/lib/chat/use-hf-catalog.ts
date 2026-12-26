@@ -15,14 +15,15 @@ import {
   readModelPage,
 } from './hf-catalog';
 
-/** Free storage is read again when a model lands, goes, or a download starts or ends. */
+/**
+ * Free storage is read directly from disk during render. Model and download
+ * subscriptions trigger a re-render when a model lands, goes, or a download
+ * starts or ends.
+ */
 export function useDeviceBudget(): DeviceBudget {
-  const models = useGgufModelRecords();
-  const downloading = useGgufIsDownloading();
-  const [freeBytes, setFreeBytes] = useState(() => Paths.availableDiskSpace);
-  useEffect(() => {
-    setFreeBytes(Paths.availableDiskSpace);
-  }, [models, downloading]);
+  useGgufModelRecords();
+  useGgufIsDownloading();
+  const freeBytes = Paths.availableDiskSpace;
   return useMemo(() => ({ memoryBytes: Device.totalMemory, freeBytes }), [freeBytes]);
 }
 

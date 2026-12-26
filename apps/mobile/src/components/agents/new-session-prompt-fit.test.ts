@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { resolveNewSessionPromptHeight } from './chat-composer-input-height';
+import {
+  NEW_SESSION_PROMPT_VERTICAL_INSET,
+  resolveNewSessionPromptHeight,
+} from './chat-composer-input-height';
 import {
   resolveComposerEdgeFadeHeight,
   resolveNewSessionFormFrameHeight,
@@ -10,7 +13,7 @@ import {
 
 const LINE_HEIGHT = 24;
 const PREFERRED_LINES = 3;
-const PREFERRED_MIN_HEIGHT = LINE_HEIGHT * PREFERRED_LINES + 16;
+const PREFERRED_MIN_HEIGHT = resolveNewSessionPromptHeight(LINE_HEIGHT, PREFERRED_LINES);
 
 const PREFERRED = {
   preferredMinHeight: PREFERRED_MIN_HEIGHT,
@@ -49,8 +52,8 @@ describe('resolveNewSessionPromptMinHeight', () => {
 
     const fitted = resolveNewSessionPromptMinHeight({ ...PREFERRED, ...EXPLORER });
 
-    // 178 - 14 - 103 = 61 available, padding 16 -> one 24pt line: 40.
-    expect(fitted).toBe(40);
+    // 178 - 14 - 103 = 61 available, padding 14 -> one 24pt line: 38.
+    expect(fitted).toBe(38);
     expect(fitted).toBeLessThan(PREFERRED_MIN_HEIGHT);
     // The card, at the fitted floor, sits entirely inside the frame.
     expect(EXPLORER.cardTop + EXPLORER.cardChromeHeight + fitted).toBeLessThanOrEqual(
@@ -147,7 +150,9 @@ describe('resolveNewSessionPromptMinHeight', () => {
     expect(plain).toBe(PREFERRED_MIN_HEIGHT);
     expect(withErrorRow).toBeLessThan(plain);
     expect(withErrorRow).toBe(PREFERRED_MIN_HEIGHT - LINE_HEIGHT);
-    expect(withErrorRow).toBeGreaterThanOrEqual(LINE_HEIGHT + 16);
+    expect(withErrorRow).toBeGreaterThanOrEqual(
+      LINE_HEIGHT + NEW_SESSION_PROMPT_VERTICAL_INSET * 2
+    );
   });
 
   it('never yields the floor to the Run on row under the card', () => {
@@ -182,10 +187,10 @@ describe('the New Session keyboard destination', () => {
     expect(closed).toBe(535);
     expect(opened).toBe(200);
     expect(resolveNewSessionPromptMinHeight({ ...PREFERRED, ...chrome, frameHeight: closed })).toBe(
-      88
+      86
     );
     expect(resolveNewSessionPromptMinHeight({ ...PREFERRED, ...chrome, frameHeight: opened })).toBe(
-      64
+      62
     );
   });
 

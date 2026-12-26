@@ -9,13 +9,12 @@
 // SQLCipher outbox into their React tree (the same lazy-import rule as
 // `session-attention.ts`).
 
-import * as Crypto from 'expo-crypto';
-
 import { formatGitUrlProject } from '@kilocode/app-shared/git-url-project';
 
 import { detectRepositoryPlatform } from '@/components/agents/new-session-repository-state';
-import { type ParsedActionRepository } from '@/lib/app-actions/app-action-contract';
 import { i18n } from '@/i18n';
+import { type ParsedActionRepository } from '@/lib/app-actions/app-action-contract';
+import { getKey, rotateKey } from '@/lib/app-actions/start-agent-operation-key';
 import {
   readStoredAgentModelPreference,
   type StoredModelPreference,
@@ -73,30 +72,9 @@ export type StartAgentOutbox = {
   removeOutboxRow: (fingerprint: string) => Promise<boolean>;
 };
 
-// ── Operation key ─────────────────────────────────────────────────────
-
-/**
- * In-process hoisted key, mirroring `useHoistedOperationKey`: one key per
- * intent fingerprint, kept across a retryable failure so a second action run
- * in the same process replays the same key. The persisted safe-retry row is
- * what carries the key across launches.
- */
-const intentKeys = new Map<string, string>();
-
-export function getKey(fingerprint: string): string {
-  const stored = intentKeys.get(fingerprint);
-  if (stored !== undefined) {
-    return stored;
-  }
-  const key = Crypto.randomUUID();
-  intentKeys.set(fingerprint, key);
-  return key;
-}
-
-/** Ends the current intent, so the next submit mints a fresh key. */
-export function rotateKey(): void {
-  intentKeys.clear();
-}
+// The operation key lives in `start-agent-operation-key.ts`, which the account
+// boundary also imports without loading this runtime's native graph.
+export { getKey, rotateKey };
 
 // ── Identity ──────────────────────────────────────────────────────────
 

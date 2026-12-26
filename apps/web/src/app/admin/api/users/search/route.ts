@@ -7,25 +7,19 @@ import { desc, eq, ilike, or } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import { escapeLikePattern } from '@/lib/sql-like';
 import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
+import {
+  DEFAULT_SEARCH_USERS_LIMIT,
+  MAX_SEARCH_USERS_LIMIT,
+  type SearchUsersResponse,
+} from './contract';
 
-type SearchUser = {
-  id: string;
-  google_user_email: string;
-  google_user_name: string | null;
-};
-
-export type SearchUsersResponse = {
-  users: SearchUser[];
-};
-
-const DEFAULT_LIMIT = 10;
-const MAX_LIMIT = 100;
+export type { SearchUser, SearchUsersResponse } from './contract';
 
 function parseLimit(raw: string | null): number {
-  if (raw === null) return DEFAULT_LIMIT;
+  if (raw === null) return DEFAULT_SEARCH_USERS_LIMIT;
   const parsed = Number.parseInt(raw, 10);
-  if (!Number.isFinite(parsed)) return DEFAULT_LIMIT;
-  return Math.min(MAX_LIMIT, Math.max(1, parsed));
+  if (!Number.isFinite(parsed)) return DEFAULT_SEARCH_USERS_LIMIT;
+  return Math.min(MAX_SEARCH_USERS_LIMIT, Math.max(1, parsed));
 }
 
 export async function GET(

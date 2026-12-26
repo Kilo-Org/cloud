@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { type ProviderPrTriple } from '@/lib/pr-review/provider-pr-ref';
+import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
 
 import {
   clearAllMergePartialSuccess,
@@ -8,7 +8,7 @@ import {
   setMergePartialSuccess,
 } from './merge-result-banner-store';
 
-const ref: ProviderPrTriple = { owner: 'octocat', repo: 'hello', number: 1 };
+const ref: ProviderPrRef = { platform: 'github', owner: 'octocat', repo: 'hello', number: 1 };
 
 afterEach(() => {
   clearAllMergePartialSuccess();
@@ -28,9 +28,9 @@ describe('merge partial-success banner store', () => {
   });
 
   it('keeps entries isolated per PR (owner/repo/number)', () => {
-    const a: ProviderPrTriple = { owner: 'octocat', repo: 'hello', number: 1 };
-    const b: ProviderPrTriple = { owner: 'octocat', repo: 'hello', number: 2 };
-    const c: ProviderPrTriple = { owner: 'octocat', repo: 'world', number: 1 };
+    const a: ProviderPrRef = { platform: 'github', owner: 'octocat', repo: 'hello', number: 1 };
+    const b: ProviderPrRef = { platform: 'github', owner: 'octocat', repo: 'hello', number: 2 };
+    const c: ProviderPrRef = { platform: 'github', owner: 'octocat', repo: 'world', number: 1 };
 
     setMergePartialSuccess(a, { reason: 'for a' });
     setMergePartialSuccess(b, { reason: 'for b' });
@@ -42,11 +42,60 @@ describe('merge partial-success banner store', () => {
     expect(consumeMergePartialSuccess(a)).toBeNull();
   });
 
-  it('treats owner and repo as case-insensitive keys', () => {
-    setMergePartialSuccess({ owner: 'OctoCat', repo: 'Hello', number: 1 }, { reason: 'x' });
+  it('isolates the same repository and number across providers', () => {
+    const github: ProviderPrRef = {
+      platform: 'github',
+      owner: 'octocat',
+      repo: 'hello',
+      number: 1,
+    };
+    const gitlab: ProviderPrRef = {
+      platform: 'gitlab',
+      projectPath: 'octocat/hello',
+      mrIid: 1,
+    };
+    const bitbucket: ProviderPrRef = {
+      platform: 'bitbucket',
+      workspace: 'octocat',
+      repoSlug: 'hello',
+      prId: 1,
+    };
 
-    expect(consumeMergePartialSuccess({ owner: 'octocat', repo: 'hello', number: 1 })).toEqual({
-      reason: 'x',
-    });
+    setMergePartialSuccess(github, { reason: 'for github' });
+    setMergePartialSuccess(gitlab, { reason: 'for gitlab' });
+    setMergePartialSuccess(bitbucket, { reason: 'for bitbucket' });
+
+    expect(consumeMergePartialSuccess(github)).toEqual({ reason: 'for github' });
+    expect(consumeMergePartialSuccess(gitlab)).toEqual({ reason: 'for gitlab' });
+    expect(consumeMergePartialSuccess(bitbucket)).toEqual({ reason: 'for bitbucket' });
+  });
+
+  it('isolates the same GitLab project and MR across instances and nested group paths', () => {
+    const main: ProviderPrRef = {
+      platform: 'gitlab',
+      projectPath: 'group/sub/repo',
+      mrIid: 7,
+      instanceHint: 'gitlab.example.com',
+    };
+    const otherInstance: ProviderPrRef = {
+      platform: 'gitlab',
+      projectPath: 'group/sub/repo',
+      mrIid: 7,
+      instanceHint: 'gitlab.other.example',
+    };
+    const nestedPath: ProviderPrRef = {
+      platform: 'gitlab',
+      projectPath: 'group/other/repo',
+      mrIid: 7,
+      instanceHint: 'gitlab.example.com',
+    };
+
+    setMergePartialSuccess(main, { reason: 'main' });
+    setMergePartialSuccess(otherInstance, { reason: 'other instance' });
+    setMergePartialSuccess(nestedPath, { reason: 'nested path' });
+
+    expect(consumeMergePartialSuccess(main)).toEqual({ reason: 'main' });
+    expect(consumeMergePartialSuccess(otherInstance)).toEqual({ reason: 'other instance' });
+    expect(consumeMergePartialSuccess(nestedPath)).toEqual({ reason: 'nested path' });
   });
 });

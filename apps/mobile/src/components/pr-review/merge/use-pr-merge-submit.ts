@@ -25,7 +25,7 @@ import {
   useMergePullRequestMutation,
 } from '@/lib/pr-review/merge/use-pr-merge-mutations';
 import { reconnectExpiredMessage } from '@/lib/pr-review/mutation-error-display';
-import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
+import { githubPrRef, type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
 
 function mergeForbiddenCopy(platform: ProviderPrPlatform | undefined, t: TFunction): string {
   return platform
@@ -185,7 +185,10 @@ export function usePrMergeSubmit({
       // eslint-disable-next-line typescript-eslint/prefer-ternary -- awaits inside branches can't be a ternary expression
       if (mode === 'merge') {
         const result = await mergeMutation.mutateAsync(buildMergeInput());
-        ({ celebrate } = applyMergeSuccessEffects(result, ref));
+        ({ celebrate } = applyMergeSuccessEffects(
+          result,
+          prRef ?? githubPrRef(owner, repoName, number)
+        ));
       } else {
         await enableAutoMergeMutation.mutateAsync(buildAutoMergeInput());
         celebrate = true;

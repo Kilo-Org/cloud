@@ -6,6 +6,7 @@ const preferences = {
   platformFilter: ['cloud-agent'],
   projectFilter: ['https://github.com/acme/app'],
   collapsedFolderIds: ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'],
+  initializedSmartDoneFolderIds: ['00000000-0000-4000-8000-000000000002'],
 };
 
 // The server reads the cookie value decoded.
@@ -31,6 +32,30 @@ describe('sidebar preferences cookie', () => {
     expect(parseSidebarPreferences(JSON.stringify({ u: 'user-1', p: 'x' }), 'user-1')).toBeNull();
   });
 
+  it('reads cookies from before the smart-Done field with an empty initialized list', () => {
+    const legacy = JSON.stringify({
+      u: 'user-1',
+      p: preferences.platformFilter,
+      r: preferences.projectFilter,
+      c: preferences.collapsedFolderIds,
+    });
+    expect(parseSidebarPreferences(legacy, 'user-1')).toEqual({
+      ...preferences,
+      initializedSmartDoneFolderIds: [],
+    });
+  });
+
+  it('encodes the additive smart-Done field without changing older fields', () => {
+    const raw = JSON.parse(decodeURIComponent(encodeSidebarPreferences(preferences, 'user-1')));
+    expect(raw).toEqual({
+      u: 'user-1',
+      p: preferences.platformFilter,
+      r: preferences.projectFilter,
+      c: preferences.collapsedFolderIds,
+      i: preferences.initializedSmartDoneFolderIds,
+    });
+  });
+
   it('stays under the cookie size and keeps the most recent collapsed folders', () => {
     const collapsedFolderIds = Array.from(
       { length: 60 },
@@ -51,5 +76,24 @@ describe('sidebar preferences cookie', () => {
     expect(collapsedFolderIds.slice(-(parsed?.collapsedFolderIds.length ?? 0))).toEqual(
       parsed?.collapsedFolderIds
     );
+  });
+
+  it('trims collapsed folders and their initialized smart-Done markers together', () => {
+    const ids = Array.from(
+      { length: 60 },
+      (_, index) => `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`
+    );
+    const value = {
+      ...preferences,
+      collapsedFolderIds: ids,
+      initializedSmartDoneFolderIds: ids,
+    };
+
+    const encoded = encodeSidebarPreferences(value, 'user-1');
+    const parsed = parseSidebarPreferences(decodeURIComponent(encoded), 'user-1');
+
+    expect(encoded.length).toBeLessThanOrEqual(3800);
+    expect(parsed?.collapsedFolderIds.length).toBeGreaterThan(0);
+    expect(parsed?.initializedSmartDoneFolderIds).toEqual(parsed?.collapsedFolderIds);
   });
 });

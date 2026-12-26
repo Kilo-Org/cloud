@@ -321,4 +321,6 @@ export async function run(): Promise<void> {
   }
 }
 
-run().then(() => console.log('Script finished.'), console.error);
+if (require.main === module) {
+  run().then(() => console.log('Script finished.'), console.error);
+}

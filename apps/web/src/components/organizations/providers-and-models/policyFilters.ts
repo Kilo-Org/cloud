@@ -1,4 +1,5 @@
 import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
+import { matchesHeadquarters } from './ProviderCountry';
 
 export type ProviderPolicyFilter = 'all' | 'yes' | 'no';
 export type RequirementFilter = 'all' | 'openrouter' | 'byok' | 'either' | 'none';
@@ -78,4 +79,87 @@ function matchesRequirement(
     case 'none':
       return requirements.hasUnrestrictedRoute;
   }
+}
+
+type ModelFilterRow = {
+  modelId: string;
+  modelName: string;
+  providerSlugs: readonly string[];
+};
+
+export function filterModelRows<T extends ModelFilterRow>(
+  rows: readonly T[],
+  options: {
+    search: string;
+    selectedOnly: boolean;
+    isSelected: (row: T) => boolean;
+    matchesPolicy?: (row: T) => boolean;
+  }
+): T[] {
+  const search = options.search.trim().toLowerCase();
+  return rows.filter(row => {
+    if (options.selectedOnly && !options.isSelected(row)) return false;
+    if (options.matchesPolicy && !options.matchesPolicy(row)) return false;
+    return (
+      !search ||
+      row.modelName.toLowerCase().includes(search) ||
+      row.modelId.toLowerCase().includes(search) ||
+      row.providerSlugs.some(slug => slug.toLowerCase().includes(search))
+    );
+  });
+}
+
+type ProviderFilterRow = {
+  providerSlug: string;
+  providerDisplayName: string;
+  noTraining: boolean;
+  zdr: boolean;
+  headquarters?: string;
+  byokOnly?: boolean;
+  allModelsByokOnly?: boolean;
+  openRouterRequired?: boolean;
+  hasUnrestrictedRoute?: boolean;
+};
+
+export function filterProviderRows<T extends ProviderFilterRow>(
+  rows: readonly T[],
+  options: {
+    search: string;
+    filters: PolicyFilters;
+    headquarters: readonly string[];
+    selectedOnly: boolean;
+    isSelected: (row: T) => boolean;
+    hasByokRules: boolean;
+    showOpenRouterRequired: boolean;
+  }
+): T[] {
+  const search = options.search.trim().toLowerCase();
+  return rows.filter(row => {
+    if (options.selectedOnly && !options.isSelected(row)) return false;
+    if (
+      !matchesPolicyFilters(
+        {
+          noTraining: row.noTraining,
+          zdr: row.zdr,
+          inferenceRegions: undefined,
+          requirements: options.hasByokRules
+            ? {
+                openRouterRequired:
+                  options.showOpenRouterRequired && row.openRouterRequired === true,
+                byokRequired: row.byokOnly === true || row.allModelsByokOnly === true,
+                hasUnrestrictedRoute: row.hasUnrestrictedRoute === true,
+              }
+            : undefined,
+        },
+        options.filters
+      )
+    )
+      return false;
+    if (!matchesHeadquarters(row, options.headquarters)) return false;
+    return (
+      !search ||
+      row.providerDisplayName.toLowerCase().includes(search) ||
+      row.providerSlug.toLowerCase().includes(search)
+    );
+  });
 }

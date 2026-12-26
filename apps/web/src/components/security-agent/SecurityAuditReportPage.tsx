@@ -1681,13 +1681,6 @@ function formatPackageEcosystem(ecosystem: string): string {
 }
 
 const EVIDENCE_VALUE_LABELS: Record<string, Record<string, string>> = {
-  analysis_status: {
-    unknown: 'Previous state unavailable',
-    pending: 'Pending',
-    running: 'In progress',
-    completed: 'Completed',
-    failed: 'Failed',
-  },
   blocked_reason_code: {
     COVERED_BY_EXISTING_REMEDIATION_PR:
       'An existing remediation pull request already covers this package',
@@ -1728,27 +1721,11 @@ const EVIDENCE_VALUE_LABELS: Record<string, Record<string, string>> = {
     superseded: 'Superseded by another finding',
     withdrawn: 'Advisory withdrawn on GitHub',
   },
-  remediation_status: {
-    queued: 'Requested',
-    launching: 'Starting',
-    running: 'In progress',
-    pr_opened: 'Pull request opened',
-    failed: 'Failed',
-    blocked: 'Blocked',
-    no_changes_needed: 'No changes needed',
-    cancelled: 'Cancelled',
-  },
   severity: {
     critical: 'Critical',
     high: 'High',
     medium: 'Medium',
     low: 'Low',
-  },
-  source_state: {
-    open: 'Open',
-    fixed: 'Fixed',
-    dismissed: 'Dismissed',
-    auto_dismissed: 'Automatically dismissed',
   },
   status: {
     open: 'Open',
@@ -1785,7 +1762,6 @@ function formatEvidenceScalar(value: unknown, fieldKey: string): string {
       return EVIDENCE_VALUE_LABELS.is_exploitable[String(value)] ?? 'Unknown';
     }
     if (fieldKey === 'pr_draft') return value ? 'Draft' : 'Ready for review';
-    if (fieldKey === 'deleted') return value ? 'Deleted' : 'Active';
     return value ? 'Yes' : 'No';
   }
   if (typeof value === 'number') {

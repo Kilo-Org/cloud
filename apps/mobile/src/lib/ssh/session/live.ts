@@ -2,8 +2,7 @@ import { isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 
 import { type SshHost } from '../hosts';
-import { patchSession } from './session-store';
-import { type SshHostKeyAwaiting, type SshPromptsAwaiting, type SshSessionPhase } from './types';
+import { type SshHostKeyAwaiting, type SshPromptsAwaiting } from './types';
 
 /**
  * What the manager holds for a session beyond what the screen renders: the
@@ -37,6 +36,29 @@ export type LiveSession = {
   connectAttemptTarget?: string | null;
 };
 
+type LiveSessionInit = Pick<LiveSession, 'id' | 'authEpoch' | 'host'> &
+  Partial<Omit<LiveSession, 'id' | 'authEpoch' | 'host'>>;
+
+/** Builds a live entry with idle runtime state for every field not supplied. */
+export function createLiveSession(init: LiveSessionInit): LiveSession {
+  return {
+    nativeSessionId: null,
+    attempt: 0,
+    reconnecting: false,
+    timer: null,
+    hostKey: null,
+    prompts: null,
+    passwords: new Map(),
+    authHostId: null,
+    jumpSessionIds: [],
+    passphrase: null,
+    connecting: false,
+    attemptAbort: null,
+    connectAttemptId: null,
+    ...init,
+  };
+}
+
 /** The sessions with a screen somewhere in the app, by the id that screen holds. */
 export const live = new Map<string, LiveSession>();
 
@@ -60,10 +82,6 @@ export function stillOpen(entry: LiveSession): boolean {
 /** Whether active work (connecting, prompting, opening) may proceed for this session. */
 export function canProceedWithSessionWork(entry: LiveSession): boolean {
   return stillOpen(entry) && !isSignOutActive();
-}
-
-export function setPhase(entry: LiveSession, phase: SshSessionPhase): void {
-  patchSession(entry.id, { phase });
 }
 
 export function clearTimer(entry: LiveSession): void {

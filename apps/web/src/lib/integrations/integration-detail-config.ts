@@ -62,7 +62,7 @@ export const integrationDetailConfig = {
     title: 'DoltHub Integration',
     userSubtitle: 'Connect your DoltHub account to query versioned data',
     organizationSubtitle: organizationName => `Manage DoltHub integration for ${organizationName}`,
-    management: 'billing',
+    management: 'organization',
   },
 } as const satisfies Record<string, IntegrationDetailConfig>;
 

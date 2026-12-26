@@ -62,6 +62,8 @@ export function hasSameGlanceableContent(
     a.snapshot.scheduled === b.snapshot.scheduled &&
     a.snapshot.needsInputSince === b.snapshot.needsInputSince &&
     a.snapshot.scheduledAt === b.snapshot.scheduledAt &&
+    a.snapshot.newestResultKind === b.snapshot.newestResultKind &&
+    a.snapshot.newestResultAt === b.snapshot.newestResultAt &&
     a.newestSessionTitle === b.newestSessionTitle
   );
 }

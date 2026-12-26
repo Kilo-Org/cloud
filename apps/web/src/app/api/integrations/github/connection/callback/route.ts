@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { captureException } from '@sentry/nextjs';
+import { captureException, captureMessage } from '@sentry/nextjs';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import {
@@ -114,7 +114,18 @@ export async function GET(request: NextRequest) {
   );
   if (scopeMismatch) return scopeMismatch;
   const state = await consumeGitHubConnectionOAuthState(rawState, user.id);
-  if (!state) return redirect('/github-app', 'invalid_state');
+  if (state.status === 'storage_error') {
+    const tags = {
+      endpoint: 'github/connection/callback',
+      stage: 'consume_state',
+      reason: state.reason,
+    };
+    const extra = { ...safeCallbackContext(request.nextUrl.searchParams), attemptId: attempt.id };
+    console.error('GitHub connection callback storage failed', { ...tags, ...extra });
+    captureMessage('GitHub connection callback storage failure', { level: 'error', tags, extra });
+    return redirect(path, 'connection_failed');
+  }
+  if (state.status === 'invalid') return redirect('/github-app', 'invalid_state');
   if (request.nextUrl.searchParams.get('error')) return redirect(path, 'access_denied');
   const code = request.nextUrl.searchParams.get('code');
   if (!code || !/^[A-Za-z0-9._~+/-]{1,2048}$/.test(code)) return redirect(path, 'missing_code');

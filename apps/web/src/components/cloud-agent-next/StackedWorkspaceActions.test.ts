@@ -22,7 +22,6 @@ const mockRestackStack = jest.fn<
 jest.mock('./useWorktreeBranchOperations', () => ({
   useWorktreeBranchOperations: () => ({
     isPending: false,
-    lastResult: null,
     currentCloudAgentSessionId: 'workspace_root',
     restack: mockRestack,
     restackStack: mockRestackStack,

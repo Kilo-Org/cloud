@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
-import { localDb } from '@/scripts/lib/local-database';
+import { localDb, localPool } from '@/scripts/lib/local-database';
 import { deleteUsageRows, mirrorInsertedUsage } from '@kilocode/db/microdollar-usage-v2';
 import {
   microdollar_usage,
@@ -74,6 +74,15 @@ function generateRandomUsage(
 }
 
 export async function run(...args: string[]) {
+  try {
+    await runBody(...args);
+  } finally {
+    // Close the dedicated local database pool on both success and error paths.
+    await localPool.end();
+  }
+}
+
+async function runBody(...args: string[]) {
   const [orgId] = args;
   assert(orgId, 'Organization ID is required');
 

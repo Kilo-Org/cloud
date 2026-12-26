@@ -53,6 +53,14 @@ export type OrganizationGuardrailsPolicy = {
 
 type GuardrailSettingsOrganization = Pick<Organization, 'id' | 'settings'>;
 
+/** The organization's MCP enforcement, gated on AI Guardrails (`kilo_encrypt`). */
+export function resolveMcpEnforcement(
+  settings: GuardrailSettingsOrganization['settings']
+): OrganizationGuardrailEnforcement {
+  if (!isKiloEncryptEnabled(settings)) return 'off';
+  return settings.guardrails?.mcp?.enforcement ?? 'off';
+}
+
 /**
  * What the organization's clients must apply. Organizations Kilo admins have not granted AI
  * Guardrails (`kilo_encrypt`) get everything off, whatever their saved settings say, so clients
@@ -80,7 +88,7 @@ export function resolveGuardrailsSettings(organization: GuardrailSettingsOrganiz
       scanToolResults: inputGuardrail !== null,
     },
     outputScan: { enabled: false, buffersResponses: false },
-    mcpEnforcement: guardrailsSettings?.mcp?.enforcement ?? 'off',
+    mcpEnforcement: resolveMcpEnforcement(organization.settings),
     skill: {
       enabled: guardrailsSettings?.skill?.enabled ?? false,
       scanBeforeUse: guardrailsSettings?.skill?.scan_before_use ?? true,

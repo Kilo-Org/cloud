@@ -33,10 +33,13 @@ vi.mock('../store', () => ({ sshDatabase: vi.fn() }));
 vi.mock('../known-hosts', () => ({ findKnownHosts: () => [], trustHostKey: vi.fn() }));
 vi.mock('./fail', () => ({ fail: vi.fn() }));
 vi.mock('./connection', () => ({ forgetSession: vi.fn() }));
-vi.mock('./session-store', () => ({ patchSession: vi.fn(), sessionById: vi.fn() }));
+vi.mock('./session-store', () => ({
+  refreshSession: vi.fn(),
+  sessionById: vi.fn(),
+  setPhase: state.setPhase,
+}));
 vi.mock('./live', () => ({
   live: state.live,
-  setPhase: state.setPhase,
   stillOpen: () => true,
   canProceedWithSessionWork: () => state.canProceed,
 }));

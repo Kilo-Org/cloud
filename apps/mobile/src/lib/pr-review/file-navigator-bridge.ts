@@ -9,9 +9,9 @@
 // emitted for one PR is never delivered to another PR's diff list if both
 // remain mounted.
 
+import { providerPrScopedKey } from '@kilocode/app-shared/provider-review';
 import { type PrIdentity } from './diff-selection-bridge';
 import { prFileNavSlot, prRouteKey, type RouteKey } from '../route-registry';
-import { providerPrRefKey } from '@/lib/pr-review/provider-pr-ref';
 
 export type FileNavigatorRequest = PrIdentity & {
   path: string;
@@ -26,10 +26,7 @@ type Listener = (request: FileNavigatorRequest) => void;
  */
 function navigatorRouteKey(pr: PrIdentity): RouteKey {
   const legacy = prRouteKey(pr);
-  if (!pr.ref || pr.ref.platform === 'github') {
-    return legacy;
-  }
-  return `${legacy}@${providerPrRefKey(pr.ref)}`;
+  return pr.ref ? providerPrScopedKey(pr.ref, legacy) : legacy;
 }
 
 export function requestScrollToFile(request: FileNavigatorRequest) {

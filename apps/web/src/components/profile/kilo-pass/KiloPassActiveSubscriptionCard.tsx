@@ -12,7 +12,6 @@ import { formatDollars, formatIsoDateString_UsaDateOnlyFormat } from '@/lib/util
 import Link from 'next/link';
 import { cn } from '@/lib/utils';
 import { dayjs } from '@kilocode/web-shared/lib/kilo-pass/dayjs';
-import { getMonthlyPriceUsd } from '@kilocode/web-shared/lib/kilo-pass/bonus';
 
 import { KiloPassReferralButton } from '@/components/referrals/KiloPassReferralButton';
 
@@ -319,18 +318,6 @@ function NextBillingDateRow() {
       ? `(change to ${changeTierLabel} ${changeCadenceLabel})`
       : null;
 
-  const fromMonthlyUsd = getMonthlyPriceUsd(scheduledChange?.fromTier ?? subscription.tier);
-  const toMonthlyUsd = scheduledChange?.toTier ? getMonthlyPriceUsd(scheduledChange.toTier) : null;
-  const isYearlyTierUpgrade =
-    scheduledChange?.fromCadence === KiloPassCadence.Yearly &&
-    scheduledChange.toCadence === KiloPassCadence.Yearly &&
-    typeof toMonthlyUsd === 'number' &&
-    toMonthlyUsd > fromMonthlyUsd;
-
-  const effectiveAtLabel =
-    isYearlyTierUpgrade && scheduledChange?.effectiveAt
-      ? formatIsoDateString_UsaDateOnlyFormat(scheduledChange.effectiveAt)
-      : null;
   const dateLabelIso = computeNextBillingDateRowDateLabel({
     subscriptionCadence: subscription.cadence,
     isPendingCancellation: Boolean(view.pendingCancellation),
@@ -341,7 +328,7 @@ function NextBillingDateRow() {
   const dateLabel =
     dateLabelIso && dayjs(dateLabelIso).utc().isValid()
       ? formatIsoDateString_UsaDateOnlyFormat(dateLabelIso)
-      : (effectiveAtLabel ?? nextBillingDateLabel);
+      : nextBillingDateLabel;
 
   return (
     <div className="bg-muted/20 border-border/60 flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-sm">

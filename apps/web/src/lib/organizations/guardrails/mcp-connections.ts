@@ -10,7 +10,7 @@ import {
   evaluateMcpConnect,
   listAllowedMcpServers,
   normalizeMcpConnectTarget,
-  resolveGuardrailsSettings,
+  resolveMcpEnforcement,
   type McpConnectTargetInput,
   type McpConnectVerdict,
 } from './guardrails-policy';
@@ -123,7 +123,7 @@ export async function evaluateAndRecordMcpConnections(params: {
   results: McpConnectionResult[];
 }> {
   const { organization, kiloUserId, client, connections } = params;
-  const { mcpEnforcement } = resolveGuardrailsSettings(organization);
+  const mcpEnforcement = resolveMcpEnforcement(organization.settings);
   if (mcpEnforcement === 'off') {
     return {
       enforcement: mcpEnforcement,

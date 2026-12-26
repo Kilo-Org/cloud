@@ -22,11 +22,11 @@ import { useUserOrganizationRole } from '../OrganizationContext';
 import { OrganizationPageHeader } from '../OrganizationPageHeader';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
-import { headquartersOptions, matchesHeadquarters } from './ProviderCountry';
+import { headquartersOptions } from './ProviderCountry';
 import { buildProviderRows } from './providerRows';
 import { buildModelRoutePolicies } from './modelRoutePolicies';
 import { compareModelRows } from './modelOrder';
-import { matchesPolicyFilters } from './policyFilters';
+import { filterModelRows, filterProviderRows, matchesPolicyFilters } from './policyFilters';
 import {
   ModelSelectionDialogFooter,
   ModelSelectionStatusBar,
@@ -315,16 +315,13 @@ function EnterpriseModelAccess({
   );
 
   const filteredModelRows = useMemo((): ModelRow[] => {
-    const normalizedSearch = state.modelSearch.trim().toLowerCase();
-
-    return modelRows.filter(row => {
-      if (state.modelSelectedOnly && !allowedModelIds.has(row.modelId)) {
-        return false;
-      }
-
-      const policy = routePolicyByModelId.get(row.modelId);
-      if (
-        !matchesPolicyFilters(
+    return filterModelRows(modelRows, {
+      search: state.modelSearch,
+      selectedOnly: state.modelSelectedOnly,
+      isSelected: row => allowedModelIds.has(row.modelId),
+      matchesPolicy: row => {
+        const policy = routePolicyByModelId.get(row.modelId);
+        return matchesPolicyFilters(
           {
             // Without an enabled provider the row shows dashes, and there is no route to classify.
             noTraining: hasByokRules ? (policy?.noTraining ?? false) : undefined,
@@ -336,28 +333,8 @@ function EnterpriseModelAccess({
             },
           },
           state.modelFilters
-        )
-      ) {
-        return false;
-      }
-
-      if (!normalizedSearch) {
-        return true;
-      }
-
-      if (row.modelName.toLowerCase().includes(normalizedSearch)) {
-        return true;
-      }
-
-      if (row.modelId.toLowerCase().includes(normalizedSearch)) {
-        return true;
-      }
-
-      if (row.providerSlugs.some(slug => slug.toLowerCase().includes(normalizedSearch))) {
-        return true;
-      }
-
-      return false;
+        );
+      },
     });
   }, [
     allowedModelIds,
@@ -462,49 +439,14 @@ function EnterpriseModelAccess({
   );
 
   const filteredProviderRows = useMemo((): ProviderRow[] => {
-    const normalizedSearch = state.providerSearch.trim().toLowerCase();
-    return providerRows.filter(row => {
-      if (state.enabledProvidersOnly && !enabledProviderSlugs.has(row.providerSlug)) {
-        return false;
-      }
-
-      if (
-        !matchesPolicyFilters(
-          {
-            noTraining: row.noTraining,
-            zdr: row.zdr,
-            inferenceRegions: undefined,
-            requirements: hasByokRules
-              ? {
-                  openRouterRequired: showGatewayAvailability && row.openRouterRequired === true,
-                  byokRequired: row.byokOnly === true || row.allModelsByokOnly === true,
-                  hasUnrestrictedRoute: row.hasUnrestrictedRoute === true,
-                }
-              : undefined,
-          },
-          state.providerFilters
-        )
-      ) {
-        return false;
-      }
-
-      if (!matchesHeadquarters(row, state.providerHeadquartersFilter)) {
-        return false;
-      }
-
-      if (!normalizedSearch) {
-        return true;
-      }
-
-      if (row.providerDisplayName.toLowerCase().includes(normalizedSearch)) {
-        return true;
-      }
-
-      if (row.providerSlug.toLowerCase().includes(normalizedSearch)) {
-        return true;
-      }
-
-      return false;
+    return filterProviderRows(providerRows, {
+      search: state.providerSearch,
+      filters: state.providerFilters,
+      headquarters: state.providerHeadquartersFilter,
+      selectedOnly: state.enabledProvidersOnly,
+      isSelected: row => enabledProviderSlugs.has(row.providerSlug),
+      hasByokRules,
+      showOpenRouterRequired: showGatewayAvailability,
     });
   }, [
     enabledProviderSlugs,

@@ -232,12 +232,15 @@ test('unrelated edit with verified completed successful prior main migrate job s
     'repos/Kilo-Org/cloud/actions/workflows/ci.yml/runs',
     'branch=main',
     'event=push',
-    'status=success',
     `head_sha=${BEFORE}`,
     '--paginate',
   ]) {
     assert.ok(runsCall.includes(expected), `runs query must include ${expected}`);
   }
+  assert.ok(
+    !runsCall.includes('status=success'),
+    'runs query must rely on local status and conclusion validation, not the lagging status index'
+  );
   const jobsCall = ghCalls.find(args => args.some(arg => arg.includes('/jobs')));
   assert.ok(
     jobsCall.includes(

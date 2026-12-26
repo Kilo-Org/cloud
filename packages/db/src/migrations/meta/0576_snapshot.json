@@ -28328,6 +28328,22 @@
           "method": "btree",
           "with": {}
         },
+        "IDX_kilocode_users_blocked_reason": {
+          "name": "IDX_kilocode_users_blocked_reason",
+          "columns": [
+            {
+              "expression": "blocked_reason",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"kilocode_users\".\"blocked_reason\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
         "IDX_kilocode_users_external_id": {
           "name": "IDX_kilocode_users_external_id",
           "columns": [
@@ -50041,7 +50057,7 @@
       "checkConstraints": {
         "user_deletion_steps_step_key_check": {
           "name": "user_deletion_steps_step_key_check",
-          "value": "\"user_deletion_steps\".\"step_key\" IN ('kiloclaw_destroy', 'customerio', 'cli_v1_blobs', 'cli_v2_sessions', 'usage_prompt_prefixes', 'posthog', 'substack', 'iterable', 'anonymize', 'pylon_reply', 'pylon_finalize', 'completion_email', 'pylon_contact', 'csa_support_db', 'factory_data', 'api_request_logs')"
+          "value": "\"user_deletion_steps\".\"step_key\" IN ('kiloclaw_destroy', 'customerio', 'cli_v1_blobs', 'cli_v2_sessions', 'usage_prompt_prefixes', 'posthog', 'substack', 'iterable', 'anonymize', 'pylon_reply', 'pylon_finalize', 'completion_email', 'pylon_contact', 'csa_support_db')"
         },
         "user_deletion_steps_status_check": {
           "name": "user_deletion_steps_status_check",

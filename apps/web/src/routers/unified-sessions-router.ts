@@ -243,27 +243,48 @@ async function resolveUnifiedScope(
   return ctx.signedOrganizationId;
 }
 
+async function resolveScopeFragments(
+  ctx: AccessibleOrganizationsContext,
+  opts: {
+    userId: string;
+    organizationId: string | null | undefined;
+    createdOnPlatform?: string | string[];
+    includeSubSessions?: boolean;
+    gitUrl?: string | string[];
+  }
+): Promise<{ v1Where: SQL[]; v2Where: SQL[] }> {
+  const { userId, organizationId: requestedOrganizationId, ...scopeFilters } = opts;
+  const organizationId = await resolveUnifiedScope(ctx, requestedOrganizationId);
+  const accessibleOrganizationIds =
+    organizationId === undefined ? await resolveAccessibleOrganizationIds(ctx) : undefined;
+
+  const scopeOpts = {
+    userId,
+    ...scopeFilters,
+    organizationId,
+    ...(accessibleOrganizationIds !== undefined && { accessibleOrganizationIds }),
+  };
+
+  return {
+    v1Where: buildScopeFragments('cli_sessions', scopeOpts),
+    v2Where: buildScopeFragments('cli_sessions_v2', scopeOpts),
+  };
+}
+
 export const unifiedSessionsRouter = createTRPCRouter({
   list: baseProcedure.input(ListSessionsInputSchema).query(async ({ ctx, input }) => {
     const { cursor, limit, createdOnPlatform, orderBy, includeSubSessions, gitUrl, updatedSince } =
       input;
-    const organizationId = await resolveUnifiedScope(ctx, input.organizationId);
-    const accessibleOrganizationIds =
-      organizationId === undefined ? await resolveAccessibleOrganizationIds(ctx) : undefined;
-
-    const scopeOpts = {
-      userId: ctx.user.id,
-      createdOnPlatform,
-      organizationId,
-      ...(accessibleOrganizationIds !== undefined && { accessibleOrganizationIds }),
-      includeSubSessions,
-      gitUrl,
-    };
 
     const orderColumn = sql.raw(orderBy === 'updated_at' ? 'updated_at' : 'created_at');
 
-    const v1Where = buildScopeFragments('cli_sessions', scopeOpts);
-    const v2Where = buildScopeFragments('cli_sessions_v2', scopeOpts);
+    const { v1Where, v2Where } = await resolveScopeFragments(ctx, {
+      userId: ctx.user.id,
+      createdOnPlatform,
+      organizationId: input.organizationId,
+      includeSubSessions,
+      gitUrl,
+    });
 
     if (cursor) {
       const cursorCondition = (table: typeof cliSessions | typeof cli_sessions_v2) =>
@@ -324,19 +345,12 @@ export const unifiedSessionsRouter = createTRPCRouter({
     )
     .query(async ({ ctx, input }) => {
       const { updatedSince } = input;
-      const organizationId = await resolveUnifiedScope(ctx, input.organizationId);
-      const accessibleOrganizationIds =
-        organizationId === undefined ? await resolveAccessibleOrganizationIds(ctx) : undefined;
 
-      const scopeOpts = {
+      const { v1Where, v2Where } = await resolveScopeFragments(ctx, {
         userId: ctx.user.id,
-        organizationId,
-        ...(accessibleOrganizationIds !== undefined && { accessibleOrganizationIds }),
+        organizationId: input.organizationId,
         includeSubSessions: false,
-      };
-
-      const v1Where = buildScopeFragments('cli_sessions', scopeOpts);
-      const v2Where = buildScopeFragments('cli_sessions_v2', scopeOpts);
+      });
 
       v1Where.push(sql`${cliSessions.git_url} IS NOT NULL`);
       v1Where.push(sql`${cliSessions.updated_at} >= ${updatedSince}`);
@@ -374,21 +388,14 @@ export const unifiedSessionsRouter = createTRPCRouter({
 
   search: baseProcedure.input(SearchInputSchema).query(async ({ ctx, input }) => {
     const { search_string, limit, offset, createdOnPlatform, includeSubSessions, gitUrl } = input;
-    const organizationId = await resolveUnifiedScope(ctx, input.organizationId);
-    const accessibleOrganizationIds =
-      organizationId === undefined ? await resolveAccessibleOrganizationIds(ctx) : undefined;
 
-    const scopeOpts = {
+    const { v1Where, v2Where } = await resolveScopeFragments(ctx, {
       userId: ctx.user.id,
       createdOnPlatform,
-      organizationId,
-      ...(accessibleOrganizationIds !== undefined && { accessibleOrganizationIds }),
+      organizationId: input.organizationId,
       includeSubSessions,
       gitUrl,
-    };
-
-    const v1Where = buildScopeFragments('cli_sessions', scopeOpts);
-    const v2Where = buildScopeFragments('cli_sessions_v2', scopeOpts);
+    });
 
     // Use position() for a case-insensitive substring match. This avoids LIKE
     // wildcard semantics entirely, so %, _, and \ in user input are matched
@@ -418,20 +425,25 @@ export const unifiedSessionsRouter = createTRPCRouter({
         FROM ${cli_sessions_v2}
         WHERE ${joinWithAnd(v2Where)}`;
 
-    const [{ rows }, countResult] = await Promise.all([
-      db.execute<UnifiedSession>(sql`
-          SELECT * FROM (${unionQuery}) unified
-          ORDER BY updated_at DESC
-          LIMIT ${limit}
-          OFFSET ${offset}`),
-      db.execute<{ count: string }>(sql`
-          SELECT COUNT(*) AS count FROM (${unionQuery}) unified`),
-    ]);
+    const { rows } = await db.execute<UnifiedSession & { total_count: string }>(sql`
+        SELECT *, COUNT(*) OVER() AS total_count FROM (${unionQuery}) unified
+        ORDER BY updated_at DESC
+        LIMIT ${limit}
+        OFFSET ${offset}`);
 
-    const total = countResult.rows.length > 0 ? Number(countResult.rows[0].count) : 0;
+    let total: number;
+    if (rows.length > 0) {
+      total = Number(rows[0].total_count);
+    } else {
+      const countResult = await db.execute<{ count: string }>(sql`
+          SELECT COUNT(*) AS count FROM (${unionQuery}) unified`);
+      total = countResult.rows.length > 0 ? Number(countResult.rows[0].count) : 0;
+    }
+
+    const results = rows.map(({ total_count: _totalCount, ...session }) => session);
 
     return {
-      results: rows,
+      results,
       total,
       limit,
       offset,

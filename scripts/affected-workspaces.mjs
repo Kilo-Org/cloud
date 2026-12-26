@@ -2,7 +2,11 @@
 // Select the workspaces whose typecheck and lint results a change can alter.
 //
 // Usage: node scripts/affected-workspaces.mjs <base-sha> [--worktree]
+//        node scripts/affected-workspaces.mjs <base-sha> --omit-reader-edge <reader>:<workspace>
 //        node scripts/affected-workspaces.mjs --groups
+// With --omit-reader-edge the named direct manifest edge is removed from the
+// reader maps before the reader closure runs; every other edge, reference and
+// fallback stays. Default selection is unchanged.
 // Prints JSON: { base, base_valid, full, reasons, full_checks, dirs,
 // deploy_dirs, packages, test_only_dirs, test_only_packages, test_only_files,
 // own_test_only_dirs, config_test_dirs },
@@ -1167,7 +1171,9 @@ export function selectAffected({
   targetClosures,
   deletedFiles = [],
   root = process.cwd(),
+  omitReaderEdges = [],
 }) {
+  const omittedReaderEdges = new Set(omitReaderEdges.map(([reader, dir]) => `${reader}\0${dir}`));
   const dirs = items.map(item => item.dir);
   const ownerOf = ownerLookup(dirs);
   const sortedDirs = [...dirs].sort((a, b) => b.length - a.length);
@@ -1211,6 +1217,7 @@ export function selectAffected({
       for (const [name, version] of Object.entries(manifest[field] ?? {})) {
         if (String(version).startsWith('workspace:')) {
           const targetDir = dirOf.get(name);
+          if (targetDir && omittedReaderEdges.has(`${dir}\0${targetDir}`)) continue;
           read(dir, targetDir);
           readRuntime(dir, targetDir);
         }
@@ -1723,7 +1730,7 @@ export function selectGroups({ full_checks: fullChecks = [], dirs = [], packages
   return { typecheck_groups, lint_groups };
 }
 
-function detect(base, worktree) {
+function detect(base, worktree, omitReaderEdges = []) {
   const items = workspaces();
   const valid =
     /^[0-9a-f]{40}$/.test(base) &&
@@ -1807,6 +1814,7 @@ function detect(base, worktree) {
         targetClosures,
         deletedFiles,
         root: repoRoot,
+        omitReaderEdges,
       }),
     })
   );
@@ -1828,7 +1836,21 @@ function printPackageGroup() {
 }
 
 if (import.meta.main) {
-  if (process.argv[2] === '--groups') printGroups();
-  else if (process.argv[2] === '--package-group') printPackageGroup();
-  else detect(process.argv[2] ?? '', process.argv.includes('--worktree'));
+  const args = process.argv.slice(2);
+  if (args[0] === '--groups') printGroups();
+  else if (args[0] === '--package-group') printPackageGroup();
+  else {
+    const omitReaderEdges = [];
+    for (let index = 1; index < args.length; index++) {
+      if (args[index] !== '--omit-reader-edge') continue;
+      const spec = args[++index] ?? '';
+      const separator = spec.indexOf(':');
+      if (separator <= 0 || separator === spec.length - 1) {
+        console.error(`--omit-reader-edge needs <reader>:<workspace>, got: ${spec}`);
+        process.exit(1);
+      }
+      omitReaderEdges.push([spec.slice(0, separator), spec.slice(separator + 1)]);
+    }
+    detect(args[0] ?? '', args.includes('--worktree'), omitReaderEdges);
+  }
 }

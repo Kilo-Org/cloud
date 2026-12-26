@@ -1,5 +1,6 @@
 /* eslint-disable max-lines -- Session orchestration and its render paths are kept together. */
 import {
+  type AssociatedPrData,
   type KiloSessionId,
   type MessageDeliveryState,
   type PreparationAttempt,
@@ -288,6 +289,16 @@ const ANCHOR_PUBLISH_DEBOUNCE_MS = 500;
 type SessionDetailContentProps = {
   sessionId: KiloSessionId;
   displayScope: ContextDisplayScope;
+  /**
+   * Route-owned refresh used so route foreground and focus refreshes share one
+   * `getWithRuntimeState` request and both route metadata and PR badge update
+   * from its result. Standalone mounts fall back to the direct query.
+   */
+  refreshSessionMetadata?: () => Promise<SessionMetadataRefreshResult>;
+  /** Receives every coordinated metadata refresh result for this session. */
+  subscribeSessionMetadata?: (
+    listener: (result: SessionMetadataRefreshResult) => void
+  ) => () => void;
   openedVia?: 'push' | 'app';
   /** Share-gate delivery id; threaded to the composer for one-shot prefill. */
   shareId?: string;
@@ -301,6 +312,10 @@ type SessionDetailContentProps = {
   openStartedAt?: number;
   /** Message id the opening `?at=` deep link named; the list scrolls to it. */
   resumeAt?: string | null;
+};
+
+type SessionMetadataRefreshResult = {
+  associatedPr: AssociatedPrData | null;
 };
 
 type CancelQueuedStatus = {
@@ -329,6 +344,8 @@ const EMPTY_IDS: ReadonlySet<string> = new Set();
 
 export function SessionDetailContent({
   sessionId,
+  refreshSessionMetadata,
+  subscribeSessionMetadata,
   openedVia = 'app',
   shareId,
   autoSend,
@@ -1034,34 +1051,61 @@ export function SessionDetailContent({
   // decision gets one 4s follow-up refetch — no polling loop.
   // The first focus on a session id is owned by `manager.switchSession`, which
   // already fetches the session metadata (including `associatedPr`). Every
-  // later focus refetches; this ref tracks which id has been seeded.
+  // later focus refetches through the route-owned coordinator when mounted so
+  // foreground and focus refreshes share one request; this ref tracks which id
+  // has been seeded.
   const seededSessionIdRef = useRef<string | null>(null);
   useFocusEffect(
     useCallback(() => {
       let cancelled = false;
       let pendingTimeout: ReturnType<typeof setTimeout> | null = null;
-      let unsubscribe: (() => void) | null = null;
+      let unsubscribeData: (() => void) | null = null;
+      let unsubscribeMetadata: (() => void) | null = null;
+      let followUpScheduled = false;
 
-      const refetch = async (scheduleFollowUp: boolean) => {
+      function scheduleFollowUp(associatedPr: AssociatedPrData | null) {
+        if (cancelled || followUpScheduled || !associatedPr?.reviewDecisionPending) {
+          return;
+        }
+        followUpScheduled = true;
+        pendingTimeout = setTimeout(() => {
+          pendingTimeout = null;
+          void refetch(false);
+        }, 4000);
+      }
+
+      function applyResult(result: SessionMetadataRefreshResult) {
+        if (cancelled) {
+          return;
+        }
+        manager.updateFetchedAssociatedPr(result.associatedPr);
+        scheduleFollowUp(result.associatedPr);
+      }
+
+      const fetchMetadata = () =>
+        refreshSessionMetadata
+          ? refreshSessionMetadata()
+          : trpcClient.cliSessionsV2.getWithRuntimeState.query({ session_id: sessionId });
+
+      async function refetch(allowFollowUp: boolean) {
         try {
-          const result = await trpcClient.cliSessionsV2.getWithRuntimeState.query({
-            session_id: sessionId,
-          });
-          if (cancelled) {
+          const result = await fetchMetadata();
+          if (cancelled || subscribeSessionMetadata) {
             return;
           }
           manager.updateFetchedAssociatedPr(result.associatedPr);
-          if (scheduleFollowUp && result.associatedPr?.reviewDecisionPending) {
-            pendingTimeout = setTimeout(() => {
-              pendingTimeout = null;
-              void refetch(false);
-            }, 4000);
+          if (allowFollowUp) {
+            scheduleFollowUp(result.associatedPr);
           }
         } catch {
           // Ignore a failed refetch: the badge keeps its current state and a
           // later focus refetches again.
         }
-      };
+      }
+
+      if (subscribeSessionMetadata) {
+        unsubscribeMetadata = subscribeSessionMetadata(applyResult);
+      }
 
       // Check the current `fetchedSessionData` and, when a review decision is
       // pending, schedule the one-shot 4s follow-up. Runs once against the
@@ -1075,14 +1119,9 @@ export function SessionDetailContent({
         if (fetched?.kiloSessionId !== sessionId) {
           return false;
         }
-        unsubscribe?.();
-        unsubscribe = null;
-        if (fetched.associatedPr?.reviewDecisionPending) {
-          pendingTimeout = setTimeout(() => {
-            pendingTimeout = null;
-            void refetch(false);
-          }, 4000);
-        }
+        unsubscribeData?.();
+        unsubscribeData = null;
+        scheduleFollowUp(fetched.associatedPr);
         return true;
       };
 
@@ -1095,7 +1134,7 @@ export function SessionDetailContent({
         // at most one follow-up and stops listening.
         seededSessionIdRef.current = sessionId;
         if (!checkAndSchedule()) {
-          unsubscribe = store.sub(manager.atoms.fetchedSessionData, () => {
+          unsubscribeData = store.sub(manager.atoms.fetchedSessionData, () => {
             checkAndSchedule();
           });
         }
@@ -1105,12 +1144,13 @@ export function SessionDetailContent({
 
       return () => {
         cancelled = true;
-        unsubscribe?.();
+        unsubscribeData?.();
+        unsubscribeMetadata?.();
         if (pendingTimeout !== null) {
           clearTimeout(pendingTimeout);
         }
       };
-    }, [manager, sessionId, store])
+    }, [manager, sessionId, store, refreshSessionMetadata, subscribeSessionMetadata])
   );
 
   useEffect(() => {

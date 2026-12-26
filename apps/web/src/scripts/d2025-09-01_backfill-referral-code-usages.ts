@@ -15,10 +15,6 @@ import {
 } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
-import {
-  formatReferralRedeemingBonusDescription,
-  formatReferralReferringBonusDescription,
-} from '@/lib/referral';
 
 type ReferredUserNotLoggedEvent = {
   eventTime: Date;
@@ -359,10 +355,7 @@ async function run(): Promise<void> {
       }
 
       // Referrer grant
-      const expectedMessage = formatReferralReferringBonusDescription(
-        referred.referred_kilo_user_id,
-        bestCodeUsage.referralCode
-      );
+      const expectedMessage = `Referral bonus for referring user ${referred.referred_kilo_user_id} with code ${bestCodeUsage.referralCode}`;
       const referrerAlready =
         (
           await db
@@ -395,7 +388,7 @@ async function run(): Promise<void> {
       }
 
       // Referred grant
-      const expectedMessage2 = formatReferralRedeemingBonusDescription(bestCodeUsage.referralCode);
+      const expectedMessage2 = `Referral bonus for redeeming code ${bestCodeUsage.referralCode}`;
       const referredAlready =
         (
           await db

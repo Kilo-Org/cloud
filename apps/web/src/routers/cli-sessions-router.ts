@@ -635,6 +635,47 @@ function sessionTenantCondition(organizationId: string | null): SQL {
     ? isNull(cliSessions.organization_id)
     : eq(cliSessions.organization_id, organizationId);
 }
+
+async function createCliSession(
+  ctx: CliSessionScopeContext & { user: { id: string } },
+  input: z.infer<typeof CreateSessionInputSchema>
+) {
+  assertSignedOrganizationScope(ctx, input.organization_id ?? undefined);
+  if (input.organization_id) {
+    await ensureOrganizationAccess(ctx, input.organization_id);
+  }
+
+  if (input.parent_session_id) {
+    const parentSession = await getSessionWithExistsCheck(input.parent_session_id, ctx.user.id);
+    assertSignedOrganizationScope(ctx, parentSession.organization_id ?? undefined);
+
+    if (parentSession.organization_id) {
+      await ensureOrganizationAccess(ctx, parentSession.organization_id);
+    }
+  }
+
+  if (input.cloud_agent_session_id) {
+    await assertCloudAgentSessionOwnership(
+      ctx,
+      input.organization_id ?? null,
+      input.cloud_agent_session_id
+    );
+  }
+
+  const newSessionId = crypto.randomUUID();
+
+  const [newSession] = await db
+    .insert(cliSessions)
+    .values({
+      session_id: newSessionId,
+      kilo_user_id: ctx.user.id,
+      ...input,
+    })
+    .returning(commonSessionFields);
+
+  return newSession;
+}
+
 export const cliSessionsRouter = createTRPCRouter({
   list: baseProcedure.input(ListSessionsInputSchema).query(async ({ ctx, input }) => {
     const { cursor, limit, createdOnPlatform, orderBy } = input;
@@ -725,79 +766,13 @@ export const cliSessionsRouter = createTRPCRouter({
 
   // DO NOT UPDATE THIS METHOD
   // TO BE REMOVED: 2026-01-01
-  create: baseProcedure.input(CreateSessionInputSchema).mutation(async ({ ctx, input }) => {
-    assertSignedOrganizationScope(ctx, input.organization_id ?? undefined);
-    if (input.organization_id) {
-      await ensureOrganizationAccess(ctx, input.organization_id);
-    }
+  create: baseProcedure
+    .input(CreateSessionInputSchema)
+    .mutation(({ ctx, input }) => createCliSession(ctx, input)),
 
-    if (input.parent_session_id) {
-      const parentSession = await getSessionWithExistsCheck(input.parent_session_id, ctx.user.id);
-      assertSignedOrganizationScope(ctx, parentSession.organization_id ?? undefined);
-
-      if (parentSession.organization_id) {
-        await ensureOrganizationAccess(ctx, parentSession.organization_id);
-      }
-    }
-
-    if (input.cloud_agent_session_id) {
-      await assertCloudAgentSessionOwnership(
-        ctx,
-        input.organization_id ?? null,
-        input.cloud_agent_session_id
-      );
-    }
-
-    const newSessionId = crypto.randomUUID();
-
-    const [newSession] = await db
-      .insert(cliSessions)
-      .values({
-        session_id: newSessionId,
-        kilo_user_id: ctx.user.id,
-        ...input,
-      })
-      .returning(commonSessionFields);
-
-    return newSession;
-  }),
-
-  createV2: baseProcedure.input(CreateSessionInputSchema).mutation(async ({ ctx, input }) => {
-    assertSignedOrganizationScope(ctx, input.organization_id ?? undefined);
-    if (input.organization_id) {
-      await ensureOrganizationAccess(ctx, input.organization_id);
-    }
-
-    if (input.parent_session_id) {
-      const parentSession = await getSessionWithExistsCheck(input.parent_session_id, ctx.user.id);
-      assertSignedOrganizationScope(ctx, parentSession.organization_id ?? undefined);
-
-      if (parentSession.organization_id) {
-        await ensureOrganizationAccess(ctx, parentSession.organization_id);
-      }
-    }
-
-    if (input.cloud_agent_session_id) {
-      await assertCloudAgentSessionOwnership(
-        ctx,
-        input.organization_id ?? null,
-        input.cloud_agent_session_id
-      );
-    }
-
-    const newSessionId = crypto.randomUUID();
-
-    const [newSession] = await db
-      .insert(cliSessions)
-      .values({
-        session_id: newSessionId,
-        kilo_user_id: ctx.user.id,
-        ...input,
-      })
-      .returning(commonSessionFields);
-
-    return newSession;
-  }),
+  createV2: baseProcedure
+    .input(CreateSessionInputSchema)
+    .mutation(({ ctx, input }) => createCliSession(ctx, input)),
 
   get: baseProcedure.input(GetSessionInputSchema).query(async ({ ctx, input }) => {
     const { session_id, include_blob_urls } = input;

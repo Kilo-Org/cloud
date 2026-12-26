@@ -4038,7 +4038,14 @@
       "idx": 576,
       "version": "7",
       "when": 1798232000000,
-      "tag": "0576_user_deletion_factory_and_api_request_logs",
+      "tag": "0576_kilocode_users_blocked_reason_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 577,
+      "version": "7",
+      "when": 1798233000000,
+      "tag": "0577_user_deletion_factory_and_api_request_logs",
       "breakpoints": true
     }
   ]

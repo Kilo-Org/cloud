@@ -1,7 +1,7 @@
 'use client';
 
-import { useState, useEffect } from 'react';
 import { Copy, Check } from 'lucide-react';
+import { useCopyToClipboard } from './useCopyToClipboard';
 
 type CopyTextButtonProps = {
   text: string;
@@ -17,40 +17,12 @@ export function CopyTextButton({
   showText = false,
   description,
 }: CopyTextButtonProps) {
-  const [copied, setCopied] = useState(false);
-
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => {
-      setCopied(false);
-    }, 2000);
-    return () => clearTimeout(timer);
-  }, [copied]);
+  const { copied, copy } = useCopyToClipboard();
 
   const handleCopy = async (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-    } catch (error) {
-      console.error('Failed to copy:', error);
-      // Fallback for older browsers
-      const textArea = document.createElement('textarea');
-      textArea.value = text;
-      textArea.style.position = 'fixed';
-      textArea.style.opacity = '0';
-      document.body.appendChild(textArea);
-      textArea.select();
-      try {
-        document.execCommand('copy');
-        setCopied(true);
-      } catch (fallbackError) {
-        console.error('Fallback copy failed:', fallbackError);
-      }
-      document.body.removeChild(textArea);
-    }
+    await copy(text);
   };
 
   return (

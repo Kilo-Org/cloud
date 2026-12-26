@@ -78,16 +78,17 @@ else
   readonly RATE_LIMIT_RETRY_AFTER_SECONDS=300
 fi
 
+readonly DEFAULT_VERIFY_TIMEOUT_SECONDS=90
 if [[ ${STS_DEPLOY_TOKEN_TEST:-} == 1 ]]; then
   [[ ${GITHUB_ACTIONS:-} != true ]] || fail "STS_DEPLOY_TOKEN_TEST is for local tests only"
   [[ -n ${STS_URL:-} ]] || fail "STS_DEPLOY_TOKEN_TEST needs STS_URL"
   readonly CLOUDFLARE_API_URL=$STS_URL
-  readonly VERIFY_TIMEOUT_SECONDS=${STS_DEPLOY_TOKEN_TEST_VERIFY_TIMEOUT:-30}
+  readonly VERIFY_TIMEOUT_SECONDS=${STS_DEPLOY_TOKEN_TEST_VERIFY_TIMEOUT:-$DEFAULT_VERIFY_TIMEOUT_SECONDS}
   readonly PROTOCOLS='=http,https'
 else
   STS_URL=$AUDIENCE
   readonly CLOUDFLARE_API_URL=https://api.cloudflare.com/client/v4
-  readonly VERIFY_TIMEOUT_SECONDS=30
+  readonly VERIFY_TIMEOUT_SECONDS=$DEFAULT_VERIFY_TIMEOUT_SECONDS
   readonly PROTOCOLS='=https'
 fi
 readonly STS_URL
@@ -203,7 +204,7 @@ refuse() {
 
 wait_for_active_token() {
   local token=$1 token_id=$2 deadline=$((SECONDS + VERIFY_TIMEOUT_SECONDS))
-  local remaining request_timeout response status=unreachable
+  local remaining request_timeout response status=unreachable elapsed delay
   while (( (remaining = deadline - SECONDS) > 0 )); do
     request_timeout=$(( remaining < 5 ? remaining : 5 ))
     if response=$(printf 'Authorization: Bearer %s\n' "$token" |
@@ -218,7 +219,11 @@ wait_for_active_token() {
     else
       status=unreachable
     fi
-    (( SECONDS < deadline )) && sleep 1
+    remaining=$((deadline - SECONDS))
+    (( remaining > 0 )) || break
+    elapsed=$((VERIFY_TIMEOUT_SECONDS - remaining))
+    delay=$(( elapsed < 30 ? 1 : elapsed < 45 ? 2 : 5 ))
+    sleep "$(( remaining < delay ? remaining : delay ))"
   done
   fail "Cloudflare did not verify deploy token $token_id as active within ${VERIFY_TIMEOUT_SECONDS}s (last HTTP status: $status)"
 }

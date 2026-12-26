@@ -150,7 +150,6 @@ export function useWorktreeBranchOperations({
     pendingStore.getSnapshot,
     pendingStore.getSnapshot
   );
-  const [lastResult, setLastResult] = useState<WorktreeBranchOperationResult | null>(null);
 
   const run = useCallback(
     async (target: WorktreeBranchOperationTargetInput): Promise<WorktreeBranchOperationResult> => {
@@ -178,7 +177,6 @@ export function useWorktreeBranchOperations({
           );
         }
       }
-      setLastResult(result);
       if (completed(result)) {
         void queryClient.invalidateQueries({
           predicate: query =>
@@ -224,7 +222,6 @@ export function useWorktreeBranchOperations({
 
   return {
     isPending,
-    lastResult,
     currentCloudAgentSessionId,
     restack,
     restackStack,

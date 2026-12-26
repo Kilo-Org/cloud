@@ -627,6 +627,58 @@ function unexpectedCodingPlanError(error: unknown, operation: string): TRPCError
   });
 }
 
+function getErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+type CodingPlanErrorRule = readonly [TRPCError['code'], string, ...string[]];
+
+const noActiveSubscriptionRules = [['NOT_FOUND', 'No active subscription']] as const;
+const noLiveSubscriptionRules = [['NOT_FOUND', 'No live subscription']] as const;
+
+const codingPlanErrorRules = {
+  subscribe: [
+    ['PRECONDITION_FAILED', 'Insufficient credit balance'],
+    ['PRECONDITION_FAILED', 'No managed credential'],
+    ['PRECONDITION_FAILED', 'Remove your existing', 'BYOK key from /byok'],
+    ['NOT_FOUND', 'not available as a coding plan'],
+    ['FORBIDDEN', 'not currently accepting new signups'],
+    ['CONFLICT', 'already has a live subscription'],
+  ],
+  'request-availability-notification': [
+    ['CONFLICT', 'currently available'],
+    ['FORBIDDEN', 'not currently accepting new signups'],
+  ],
+  cancel: noActiveSubscriptionRules,
+  'admin-terminate': noLiveSubscriptionRules,
+  'admin-cancel': noActiveSubscriptionRules,
+  'admin-extend': noActiveSubscriptionRules,
+  inventory: [
+    ['BAD_REQUEST', '<api key>::<upstream plan id>'],
+    ['BAD_REQUEST', '<api key>::<assigned BytePlus username>'],
+    ['BAD_REQUEST', 'does not match provider'],
+    ['BAD_REQUEST', 'failed validation'],
+    ['BAD_REQUEST', 'already present in inventory'],
+    ['BAD_REQUEST', 'BytePlus seats are already attached'],
+  ],
+} as const;
+
+function codingPlanError(error: unknown, rules: readonly CodingPlanErrorRule[]): TRPCError | null {
+  const message = getErrorMessage(error);
+  const rule = rules.find(([_, ...matches]) => matches.every(m => message.includes(m)));
+  return rule ? new TRPCError({ code: rule[0], message }) : null;
+}
+
+function codingPlanMutationError(
+  error: unknown,
+  operation: Exclude<keyof typeof codingPlanErrorRules, 'inventory'>
+): TRPCError {
+  return (
+    codingPlanError(error, codingPlanErrorRules[operation]) ??
+    unexpectedCodingPlanError(error, operation)
+  );
+}
+
 export const codingPlansRouter = createTRPCRouter({
   catalog: baseProcedure.query(async ({ ctx }) => {
     assertSignedOrganizationScope(ctx, undefined);
@@ -822,24 +874,7 @@ export const codingPlansRouter = createTRPCRouter({
       try {
         return await subscribeToCodingPlan(ctx.user.id, input.planId, input.idempotencyKey);
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (
-          message.includes('Insufficient credit balance') ||
-          message.includes('No managed credential') ||
-          (message.includes('Remove your existing') && message.includes('BYOK key from /byok'))
-        ) {
-          throw new TRPCError({ code: 'PRECONDITION_FAILED', message });
-        }
-        if (message.includes('not available as a coding plan')) {
-          throw new TRPCError({ code: 'NOT_FOUND', message });
-        }
-        if (message.includes('not currently accepting new signups')) {
-          throw new TRPCError({ code: 'FORBIDDEN', message });
-        }
-        if (message.includes('already has a live subscription')) {
-          throw new TRPCError({ code: 'CONFLICT', message });
-        }
-        throw unexpectedCodingPlanError(error, 'subscribe');
+        throw codingPlanMutationError(error, 'subscribe');
       }
     }),
 
@@ -850,14 +885,7 @@ export const codingPlansRouter = createTRPCRouter({
       try {
         return await requestCodingPlanAvailabilityNotification(ctx.user.id, input.planId);
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (message.includes('currently available')) {
-          throw new TRPCError({ code: 'CONFLICT', message });
-        }
-        if (message.includes('not currently accepting new signups')) {
-          throw new TRPCError({ code: 'FORBIDDEN', message });
-        }
-        throw unexpectedCodingPlanError(error, 'request-availability-notification');
+        throw codingPlanMutationError(error, 'request-availability-notification');
       }
     }),
 
@@ -868,11 +896,7 @@ export const codingPlansRouter = createTRPCRouter({
       try {
         await cancelCodingPlanSubscription(ctx.user.id, input.subscriptionId);
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (message.includes('No active subscription')) {
-          throw new TRPCError({ code: 'NOT_FOUND', message });
-        }
-        throw unexpectedCodingPlanError(error, 'cancel');
+        throw codingPlanMutationError(error, 'cancel');
       }
     }),
 
@@ -908,17 +932,8 @@ export const codingPlansRouter = createTRPCRouter({
           ctx.user.id
         );
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (
-          message.includes('<api key>::<upstream plan id>') ||
-          message.includes('<api key>::<assigned BytePlus username>') ||
-          message.includes('does not match provider') ||
-          message.includes('failed validation') ||
-          message.includes('already present in inventory') ||
-          message.includes('BytePlus seats are already attached')
-        ) {
-          throw new TRPCError({ code: 'BAD_REQUEST', message });
-        }
+        const classified = codingPlanError(error, codingPlanErrorRules.inventory);
+        if (classified) throw classified;
         const safeMessage =
           error instanceof CodingPlanInventoryUploadError
             ? error.message
@@ -970,11 +985,7 @@ export const codingPlansRouter = createTRPCRouter({
       try {
         await terminateCodingPlanImmediately(input.subscriptionId);
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (message.includes('No live subscription')) {
-          throw new TRPCError({ code: 'NOT_FOUND', message });
-        }
-        throw unexpectedCodingPlanError(error, 'admin-terminate');
+        throw codingPlanMutationError(error, 'admin-terminate');
       }
     }),
 
@@ -991,11 +1002,7 @@ export const codingPlansRouter = createTRPCRouter({
       try {
         await adminCancelCodingPlanSubscription(input.subscriptionId);
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (message.includes('No active subscription')) {
-          throw new TRPCError({ code: 'NOT_FOUND', message });
-        }
-        throw unexpectedCodingPlanError(error, 'admin-cancel');
+        throw codingPlanMutationError(error, 'admin-cancel');
       }
     }),
 
@@ -1026,11 +1033,7 @@ export const codingPlansRouter = createTRPCRouter({
           ctx.user.id
         );
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (message.includes('No active subscription')) {
-          throw new TRPCError({ code: 'NOT_FOUND', message });
-        }
-        throw unexpectedCodingPlanError(error, 'admin-extend');
+        throw codingPlanMutationError(error, 'admin-extend');
       }
     }),
 
@@ -1075,10 +1078,8 @@ export const codingPlansRouter = createTRPCRouter({
         if (error instanceof CodingPlanCredentialReassignmentError) {
           throw new TRPCError({ code: 'PRECONDITION_FAILED', message: error.message });
         }
-        const message = error instanceof Error ? error.message : String(error);
-        if (message.includes('No live subscription')) {
-          throw new TRPCError({ code: 'NOT_FOUND', message });
-        }
+        const classified = codingPlanError(error, noLiveSubscriptionRules);
+        if (classified) throw classified;
         throw new TRPCError({
           code: 'INTERNAL_SERVER_ERROR',
           message: 'Unable to reassign the subscription credential.',
@@ -1117,8 +1118,7 @@ export const codingPlansRouter = createTRPCRouter({
       try {
         await markCredentialManuallyRevoked(input.inventoryKeyId);
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        throw new TRPCError({ code: 'PRECONDITION_FAILED', message });
+        throw new TRPCError({ code: 'PRECONDITION_FAILED', message: getErrorMessage(error) });
       }
     }),
 
@@ -1160,8 +1160,7 @@ export const codingPlansRouter = createTRPCRouter({
       try {
         await markCredentialManualRevocationFailed(input.inventoryKeyId, input.reason);
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        throw new TRPCError({ code: 'PRECONDITION_FAILED', message });
+        throw new TRPCError({ code: 'PRECONDITION_FAILED', message: getErrorMessage(error) });
       }
     }),
 
@@ -1178,8 +1177,7 @@ export const codingPlansRouter = createTRPCRouter({
       try {
         await requeueManualCredentialRevocation(input.inventoryKeyId);
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        throw new TRPCError({ code: 'PRECONDITION_FAILED', message });
+        throw new TRPCError({ code: 'PRECONDITION_FAILED', message: getErrorMessage(error) });
       }
     }),
 });

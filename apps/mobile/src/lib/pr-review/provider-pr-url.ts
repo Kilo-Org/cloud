@@ -66,13 +66,26 @@ export function splitHttpUrl(href: string): SplitUrl | null {
   return { scheme, host, segments: path.slice(1).split('/') };
 }
 
-/** Positive integer from a path segment, or null. No trailing junk. */
-function parseNumberSegment(segment: string | undefined): number | null {
-  if (segment === undefined || !/^\d+$/.test(segment)) {
+/**
+ * Positive integer from a path/route segment, or null. No trailing junk and
+ * no leading zeros: the ONE validator shared by the pasted-link and deep-link
+ * parsers so both accept and reject the exact same numeric ids.
+ */
+export function parseProviderPrNumber(segment: string | undefined): number | null {
+  if (segment === undefined || !/^[1-9]\d*$/.test(segment)) {
     return null;
   }
   const number = Number.parseInt(segment, 10);
-  return Number.isSafeInteger(number) && number > 0 ? number : null;
+  return Number.isSafeInteger(number) ? number : null;
+}
+
+/**
+ * Whether a single segment names a valid Bitbucket workspace/repository slug.
+ * Shared with the route parser in `provider-pr-ref`, so a pasted URL and a
+ * deep link accept exactly the same Bitbucket identity.
+ */
+export function isBitbucketSlug(segment: string): boolean {
+  return BITBUCKET_SLUG_PATTERN.test(segment);
 }
 
 /**
@@ -118,7 +131,7 @@ function gitLabRefAtMarker(
 ): ProviderPrRef | null {
   const modern = segments[markerAt - 1] === '-';
   const pathEnd = modern ? markerAt - 1 : markerAt;
-  const mrIid = parseNumberSegment(segments[markerAt + 1]);
+  const mrIid = parseProviderPrNumber(segments[markerAt + 1]);
   if (mrIid === null || pathEnd < 2) {
     return null;
   }
@@ -161,12 +174,8 @@ function parseBitbucketPrUrl(url: SplitUrl): ProviderPrRef | null {
   if (marker !== PULL_REQUESTS_SEGMENT || workspace === undefined || repoSlug === undefined) {
     return null;
   }
-  const prId = parseNumberSegment(idSegment);
-  if (
-    prId === null ||
-    !BITBUCKET_SLUG_PATTERN.test(workspace) ||
-    !BITBUCKET_SLUG_PATTERN.test(repoSlug)
-  ) {
+  const prId = parseProviderPrNumber(idSegment);
+  if (prId === null || !isBitbucketSlug(workspace) || !isBitbucketSlug(repoSlug)) {
     return null;
   }
   return { platform: 'bitbucket', workspace, repoSlug, prId };

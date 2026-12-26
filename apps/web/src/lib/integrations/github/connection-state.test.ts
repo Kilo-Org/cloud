@@ -49,12 +49,16 @@ describe('GitHub connection OAuth state', () => {
       if (typeof verifier !== 'string') throw new Error('Expected string verifier');
       expect(created.codeChallenge).toBe(createHash('sha256').update(verifier).digest('base64url'));
       await expect(consumeGitHubConnectionOAuthState(created.state, userId)).resolves.toEqual({
+        status: 'consumed',
         attemptId,
         stage,
         verifierRef: expect.any(String),
         codeVerifier: verifier,
       });
-      await expect(consumeGitHubConnectionOAuthState(created.state, userId)).resolves.toBeNull();
+      await expect(consumeGitHubConnectionOAuthState(created.state, userId)).resolves.toEqual({
+        status: 'invalid',
+        reason: 'verifier_missing',
+      });
     }
   );
 
@@ -75,6 +79,7 @@ describe('GitHub connection OAuth state', () => {
     });
 
     await expect(consumeGitHubConnectionOAuthState(state, userId)).resolves.toEqual({
+      status: 'consumed',
       attemptId,
       stage: 'confirm',
       verifierRef,
@@ -91,9 +96,10 @@ describe('GitHub connection OAuth state', () => {
     });
     await expect(
       consumeGitHubConnectionOAuthState(created.state, 'oauth/other-user')
-    ).resolves.toBeNull();
+    ).resolves.toEqual({ status: 'invalid', reason: 'user_mismatch' });
     expect(mockedGetDel).not.toHaveBeenCalled();
     await expect(consumeGitHubConnectionOAuthState(created.state, userId)).resolves.toMatchObject({
+      status: 'consumed',
       attemptId,
     });
   });
@@ -114,7 +120,10 @@ describe('GitHub connection OAuth state', () => {
         undefined,
         { provider: 'github' }
       );
-      await expect(consumeGitHubConnectionOAuthState(state, userId)).resolves.toBeNull();
+      await expect(consumeGitHubConnectionOAuthState(state, userId)).resolves.toEqual({
+        status: 'invalid',
+        reason: 'payload_invalid',
+      });
       expect(mockedGetDel).not.toHaveBeenCalled();
     }
   );
@@ -126,9 +135,18 @@ describe('GitHub connection OAuth state', () => {
     const otherFlow = await createOAuthState('other-flow', userId, undefined, {
       provider: 'github',
     });
-    await expect(consumeGitHubConnectionOAuthState(otherProvider, userId)).resolves.toBeNull();
-    await expect(consumeGitHubConnectionOAuthState(otherFlow, userId)).resolves.toBeNull();
-    await expect(consumeGitHubConnectionOAuthState('malformed', userId)).resolves.toBeNull();
+    await expect(consumeGitHubConnectionOAuthState(otherProvider, userId)).resolves.toEqual({
+      status: 'invalid',
+      reason: 'flow_mismatch',
+    });
+    await expect(consumeGitHubConnectionOAuthState(otherFlow, userId)).resolves.toEqual({
+      status: 'invalid',
+      reason: 'flow_mismatch',
+    });
+    await expect(consumeGitHubConnectionOAuthState('malformed', userId)).resolves.toEqual({
+      status: 'invalid',
+      reason: 'state_malformed',
+    });
     expect(mockedGetDel).not.toHaveBeenCalled();
   });
 
@@ -145,6 +163,7 @@ describe('GitHub connection OAuth state', () => {
     });
     expect(mockedGetDel).not.toHaveBeenCalled();
     await expect(consumeGitHubConnectionOAuthState(created.state, userId)).resolves.toMatchObject({
+      status: 'consumed',
       attemptId,
       stage: 'discover',
     });
@@ -162,14 +181,17 @@ describe('GitHub connection OAuth state', () => {
     await expect(verifyGitHubConnectionOAuthState(created.state, userId)).resolves.not.toBeNull();
   });
 
-  test('returns null when transient storage fails during consumption', async () => {
+  test('distinguishes transient storage failures during consumption', async () => {
     const created = await createGitHubConnectionOAuthState({
       attemptId,
       userId,
       stage: 'discover',
     });
     mockedGetDel.mockRejectedValue(new Error('redis unavailable'));
-    await expect(consumeGitHubConnectionOAuthState(created.state, userId)).resolves.toBeNull();
+    await expect(consumeGitHubConnectionOAuthState(created.state, userId)).resolves.toEqual({
+      status: 'storage_error',
+      reason: 'storage_unavailable',
+    });
   });
 
   test('consumes a state exactly once under concurrent callbacks', async () => {
@@ -182,6 +204,9 @@ describe('GitHub connection OAuth state', () => {
       consumeGitHubConnectionOAuthState(created.state, userId),
       consumeGitHubConnectionOAuthState(created.state, userId),
     ]);
-    expect(results.filter(result => result !== null)).toHaveLength(1);
+    expect(results.filter(result => result.status === 'consumed')).toHaveLength(1);
+    expect(results.filter(result => result.status === 'invalid')).toEqual([
+      { status: 'invalid', reason: 'verifier_missing' },
+    ]);
   });
 });

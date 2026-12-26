@@ -244,7 +244,7 @@ describe('usageScopeCoverageInput', () => {
 });
 
 describe('scope dimension and label helpers', () => {
-  it('enables user filtering only for single-org wide and all-organizations scopes', () => {
+  it('enables user filtering only for a single organization-wide scope', () => {
     expect(scopeIncludesUserDimension({ kind: 'personal' })).toBe(false);
     expect(
       scopeIncludesUserDimension({ kind: 'personal', includeOrgs: true, organizationId: 'org-1' })
@@ -260,7 +260,7 @@ describe('scope dimension and label helpers', () => {
         kind: 'all-organizations',
         organizationIds: ['org-1', 'org-child-1'],
       })
-    ).toBe(true);
+    ).toBe(false);
   });
 
   it('resolves member labels from one org only and disables all-organizations lookups', () => {

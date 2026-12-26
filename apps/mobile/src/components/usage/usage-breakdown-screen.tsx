@@ -19,6 +19,7 @@ import { EmptyState } from '@/components/empty-state';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
 import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
+import { ActivityIndicator } from '@/components/ui/activity-indicator';
 import { Button } from '@/components/ui/button';
 import { FilterChip } from '@/components/ui/filter-chip';
 import { IconButton } from '@/components/ui/icon-button';
@@ -650,11 +651,36 @@ function PersonalOrganizationUsageBreakdownScreen({
   initial,
 }: Readonly<{ initial: UsageBreakdownParams }>) {
   const { t } = useTranslation();
+  const colors = useThemeColors();
   const organizations = useOrganizationsList();
   const scope = useMemo(
-    () => personalUsageScopeForSelection(initial.scope, organizations.data ?? []),
-    [initial.scope, organizations.data]
+    () =>
+      organizations.isLoading || organizations.data === undefined
+        ? null
+        : personalUsageScopeForSelection(initial.scope, organizations.data),
+    [initial.scope, organizations.isLoading, organizations.data]
   );
+  if (organizations.isError || scope === null) {
+    return (
+      <View className="flex-1 bg-background">
+        <ScreenHeader title={t('usage.breakdown.title')} backFallback={'/(app)/usage' as Href} />
+        {organizations.isError ? (
+          <QueryError
+            title={t('organization.boundary.loadErrorTitle')}
+            message={t('organization.boundary.loadErrorMessage')}
+            onRetry={() => {
+              void organizations.refetch();
+            }}
+            isRetrying={organizations.isFetching}
+          />
+        ) : (
+          <View className="flex-1 items-center justify-center">
+            <ActivityIndicator color={colors.mutedForeground} />
+          </View>
+        )}
+      </View>
+    );
+  }
   return (
     <UsageBreakdownScreenContent
       scope={scope}

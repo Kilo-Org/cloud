@@ -18,7 +18,11 @@ vi.mock('@/components/ui/sheet', () => ({ Sheet: 'Sheet' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/lib/layout', () => ({ SCREEN_BODY_CLASS: '' }));
 vi.mock('@/lib/utils', () => ({ cn: (...values: unknown[]) => values.join(' ') }));
-vi.mock('react-native', () => ({ View: 'View' }));
+vi.mock('react-native', () => ({
+  ScrollView: 'ScrollView',
+  View: 'View',
+  useWindowDimensions: () => ({ width: 390, height: 800 }),
+}));
 
 const OPTIONS = [
   { value: 'personal-only', label: 'Personal' },
@@ -79,6 +83,28 @@ describe('UsageScopePicker', () => {
     expect(ui.renderer.root.findByType('SheetHeader').props.title).toBe(
       i18n.t('usage.scope.title')
     );
+    ui.unmount();
+  });
+
+  it('keeps a long scope list scrollable inside the content-sized sheet', async () => {
+    const manyOptions = Array.from({ length: 40 }, (_, index) => ({
+      value: `org-${index}`,
+      label: `Organization ${index}`,
+    }));
+    const ui = await renderWithProviders(
+      createElement(UsageScopePicker, {
+        value: 'org-0',
+        options: manyOptions,
+        onChange: vi.fn<(value: string) => void>(),
+        defaultOpen: true,
+      })
+    );
+
+    const scroller = ui.renderer.root.findByType('ScrollView');
+    expect(scroller.props.style).toEqual({ maxHeight: 400 });
+    expect(scroller.props.showsVerticalScrollIndicator).toBe(false);
+    expect(scroller.findAllByType('ChoiceRow')).toHaveLength(manyOptions.length);
+    expect(ui.renderer.root.findByType('Sheet').props.dismissGestures).toBe(false);
     ui.unmount();
   });
 });

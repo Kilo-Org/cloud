@@ -136,7 +136,6 @@ describe('dimensionsForScope', () => {
       'feature',
       'model',
       'mode',
-      'user',
       'inferenceProvider',
       'project',
     ]);

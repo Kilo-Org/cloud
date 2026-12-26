@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { View } from 'react-native';
+import { ScrollView, useWindowDimensions, View } from 'react-native';
 
 import { SheetHeader } from '@/components/sheet-header';
 import { Button } from '@/components/ui/button';
@@ -13,6 +13,9 @@ import { Sheet } from '@/components/ui/sheet';
 import { Text } from '@/components/ui/text';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { cn } from '@/lib/utils';
+
+/** The share of the window a scope list may fill before it scrolls inside the sheet. */
+const SCOPE_LIST_MAX_WINDOW_FRACTION = 0.5;
 
 export type UsageScopePickerOption = Readonly<{
   /** Selection token passed to the screen and written to the breakdown URL. */
@@ -43,6 +46,7 @@ export function UsageScopePicker({
   testID = 'usage-scope-picker',
 }: UsageScopePickerProps) {
   const { t } = useTranslation();
+  const { height: windowHeight } = useWindowDimensions();
   const [open, setOpen] = useState(defaultOpen);
   // Keep the sheet body mounted through its native dismiss animation, the same
   // way the usage filter sheet does.
@@ -76,6 +80,7 @@ export function UsageScopePicker({
         onDismiss={() => {
           setSheetPresented(false);
         }}
+        dismissGestures={false}
       >
         {isPresented ? (
           <>
@@ -90,20 +95,25 @@ export function UsageScopePicker({
               surfaceClassName="bg-card"
             />
             <View className={cn(SCREEN_BODY_CLASS, 'pb-6')}>
-              <RowGroup>
-                {options.map(option => (
-                  <ChoiceRow
-                    key={option.value}
-                    label={option.label}
-                    selected={option.value === value}
-                    testID={`${testID}-option-${option.value}`}
-                    onPress={() => {
-                      onChange(option.value);
-                      setOpen(false);
-                    }}
-                  />
-                ))}
-              </RowGroup>
+              <ScrollView
+                style={{ maxHeight: Math.round(windowHeight * SCOPE_LIST_MAX_WINDOW_FRACTION) }}
+                showsVerticalScrollIndicator={false}
+              >
+                <RowGroup>
+                  {options.map(option => (
+                    <ChoiceRow
+                      key={option.value}
+                      label={option.label}
+                      selected={option.value === value}
+                      testID={`${testID}-option-${option.value}`}
+                      onPress={() => {
+                        onChange(option.value);
+                        setOpen(false);
+                      }}
+                    />
+                  ))}
+                </RowGroup>
+              </ScrollView>
             </View>
           </>
         ) : null}

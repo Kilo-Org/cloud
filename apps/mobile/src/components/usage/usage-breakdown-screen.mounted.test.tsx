@@ -69,13 +69,23 @@ const orgState = vi.hoisted(() => {
 });
 
 const personalOrganizations = vi.hoisted(() => ({
-  data: [] as { organizationId: string; organizationName: string }[],
+  data: [] as { organizationId: string; organizationName: string }[] | undefined,
+  isLoading: false,
+  isError: false,
+  isFetching: false,
+  refetch: vi.fn<() => void>(),
 }));
 
 const orgWithMembersCalls = vi.hoisted(() => [] as (string | null)[]);
 
 vi.mock('@/lib/hooks/use-organizations-list', () => ({
-  useOrganizationsList: () => ({ data: personalOrganizations.data }),
+  useOrganizationsList: () => ({
+    data: personalOrganizations.data,
+    isLoading: personalOrganizations.isLoading,
+    isError: personalOrganizations.isError,
+    isFetching: personalOrganizations.isFetching,
+    refetch: personalOrganizations.refetch,
+  }),
 }));
 
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
@@ -103,6 +113,7 @@ vi.mock('@/components/organization/organization-boundary', () => ({
 }));
 vi.mock('@/components/detail-screen', () => ({ DetailScreenScrollView: 'DetailScreenScrollView' }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
+vi.mock('@/components/ui/activity-indicator', () => ({ ActivityIndicator: 'ActivityIndicator' }));
 vi.mock('@/components/empty-state', () => ({ EmptyState: 'EmptyState' }));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
@@ -276,6 +287,10 @@ beforeEach(() => {
   orgState.organizationId = 'org-1';
   orgState.org = { organizationId: 'org-1' };
   personalOrganizations.data = [];
+  personalOrganizations.isLoading = false;
+  personalOrganizations.isError = false;
+  personalOrganizations.isFetching = false;
+  personalOrganizations.refetch.mockReset();
   orgWithMembersCalls.length = 0;
   exportState.exportUsageTableCsv.mockReset();
   exportState.exportUsageTableCsv.mockResolvedValue(undefined);
@@ -561,6 +576,54 @@ describe('UsageBreakdownScreen connected export and scope', () => {
     removed.unmount();
   });
 
+  it('gates deep-linked organization scopes on the membership list settling', async () => {
+    const initial: UsageBreakdownParams = {
+      range: '30d',
+      dimension: 'model',
+      filters: clearUsageFilters(),
+      scope: 'org-1',
+    };
+    personalOrganizations.data = undefined;
+    personalOrganizations.isLoading = true;
+    const pending = await renderWithProviders(
+      createElement(PersonalUsageBreakdownScreen, { initial })
+    );
+    expect(tableState.calls).toHaveLength(0);
+    expect(pending.renderer.root.findAll(type('ActivityIndicator'))).toHaveLength(1);
+    expect(pending.renderer.root.findAll(type('QueryError'))).toHaveLength(0);
+    pending.unmount();
+
+    personalOrganizations.isLoading = false;
+    personalOrganizations.isError = true;
+    personalOrganizations.isFetching = true;
+    const failed = await renderWithProviders(
+      createElement(PersonalUsageBreakdownScreen, { initial })
+    );
+    expect(tableState.calls).toHaveLength(0);
+    const error = failed.renderer.root.find(type('QueryError'));
+    expect(error.props.title).toBe(i18n.t('organization.boundary.loadErrorTitle'));
+    expect(error.props.message).toBe(i18n.t('organization.boundary.loadErrorMessage'));
+    expect(error.props.isRetrying).toBe(true);
+    act(() => {
+      (error.props.onRetry as () => void)();
+    });
+    expect(personalOrganizations.refetch).toHaveBeenCalledTimes(1);
+    failed.unmount();
+
+    personalOrganizations.isError = false;
+    personalOrganizations.isFetching = false;
+    personalOrganizations.data = [{ organizationId: 'org-1', organizationName: 'Acme' }];
+    const loaded = await renderWithProviders(
+      createElement(PersonalUsageBreakdownScreen, { initial })
+    );
+    expect(tableState.calls.at(-1)?.[0]).toEqual({
+      kind: 'personal',
+      includeOrgs: true,
+      organizationId: 'org-1',
+    });
+    loaded.unmount();
+  });
+
   it('resolves admin organization, child and all-organizations breakdown scopes', async () => {
     tableState.rows = ROWS;
     orgState.role = 'owner';
@@ -631,15 +694,15 @@ describe('UsageBreakdownScreen connected export and scope', () => {
       kind: 'all-organizations',
       organizationIds: ['org-1', 'org-child'],
     });
-    expect(tableState.calls.at(-1)?.[2]).toBe('user');
-    expect(tableState.calls.at(-1)?.[3]).toEqual(userFilters);
+    expect(tableState.calls.at(-1)?.[2]).toBe('none');
+    expect(tableState.calls.at(-1)?.[3]).toEqual(clearUsageUserFilters(userFilters));
     expect(orgWithMembersCalls.every(id => id === null)).toBe(true);
     expect(
       allOrganizations.renderer.root.findAll(
         node =>
           Object.is(node.type, 'FilterChip') && node.props.testID === 'usage-breakdown-group-user'
       )
-    ).toHaveLength(1);
+    ).toHaveLength(0);
     allOrganizations.unmount();
   });
 

@@ -18,8 +18,8 @@ export type { UsageFilterDirection, UsageFilters };
 
 /**
  * The dimensions the usage analytics dashboard can filter by. User filtering is
- * only meaningful for an organization-wide reader; `dimensionsForScope` keeps
- * it out of personal and self views.
+ * only meaningful for a single organization-wide reader; `dimensionsForScope`
+ * keeps it out of personal, self and multi-organization views.
  */
 export type UsageDimension = UsageUiDimension;
 

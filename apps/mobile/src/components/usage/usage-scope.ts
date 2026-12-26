@@ -251,9 +251,14 @@ export function usageScopeCoverageInput(scope: UsageScope): UsageScopeCoverageIn
   return { organizationId: scope.organizationId };
 }
 
-/** Whether the scope includes other users, enabling the user filter dimension. */
+/**
+ * Whether the scope includes other users, enabling the user filter dimension.
+ * The all-organizations aggregate spans several membership lists with no label
+ * lookup wired here, so it keeps the user dimension off rather than showing raw
+ * user ids.
+ */
 export function scopeIncludesUserDimension(scope: UsageScope): boolean {
-  return scope.kind === 'all-organizations' || (scope.kind === 'organization' && scope.orgWide);
+  return scope.kind === 'organization' && scope.orgWide;
 }
 
 /** The single organization whose members label user filters, when one applies. */

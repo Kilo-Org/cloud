@@ -123,12 +123,12 @@ export function UsageScopeFixture({ state }: Readonly<{ state?: string }>) {
           />
         ) : (
           <>
-            {(active === 'org-self' || active === 'member-self') && (
+            {selection === ORG_SCOPE_SELF && (
               <UsageScopeIndicator
                 organizationName={PARENT_ORGANIZATION.organizationName}
-                canSwitchToOrganization={active === 'org-self'}
+                canSwitchToOrganization={isOrgAdmin}
                 onSwitchToOrganization={
-                  active === 'org-self'
+                  isOrgAdmin
                     ? () => {
                         setSelection(PARENT_ORGANIZATION.organizationId);
                       }

@@ -284,14 +284,15 @@ describe('UsageContent dimension filters', () => {
     unmount();
   });
 
-  it('keeps user filters for all organizations and drops them when leaving that scope', async () => {
+  it('drops user filters for all organizations because it is not a single-org view', async () => {
     usage.calls = [];
-    const allOrganizations = {
-      kind: 'all-organizations' as const,
-      organizationIds: ['org-1', 'org-child-1'],
-    };
-    const { renderer, queryClient, unmount } = await renderWithProviders(
-      createElement(UsageContent, { scope: allOrganizations })
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(UsageContent, {
+        scope: {
+          kind: 'all-organizations',
+          organizationIds: ['org-1', 'org-child-1'],
+        },
+      })
     );
     const sheet = renderer.root.findByType('UsageFilterSheet');
     act(() => {
@@ -301,26 +302,9 @@ describe('UsageContent dimension filters', () => {
         'user-1'
       );
     });
-    expect((usage.calls.at(-1)?.[3] as { userIds: string[] } | undefined)?.userIds).toEqual([
-      'user-1',
-    ]);
-
-    act(() => {
-      renderer.update(
-        createElement(
-          QueryClientProvider,
-          { client: queryClient },
-          createElement(UsageContent, {
-            scope: {
-              kind: 'personal',
-              includeOrgs: true,
-              organizationId: 'org-1',
-            },
-          })
-        )
-      );
-    });
     expect((usage.calls.at(-1)?.[3] as { userIds: string[] } | undefined)?.userIds).toEqual([]);
+    const bar = renderer.root.findByType('UsageFiltersBar');
+    expect((bar.props.filters as { userIds: string[] }).userIds).toEqual([]);
     unmount();
   });
 

@@ -3,6 +3,7 @@ import { captureException } from '@sentry/nextjs';
 import { z } from 'zod';
 import { queryAnalyticsEngine, sqlDateTime, sqlString } from '@/lib/cloudflare/analytics-engine';
 import { MODELS_HEALTH_OUTCOME_HEADER } from '@kilocode/sts-contracts';
+import { API_METRICS_BLOB_COLUMNS } from '@kilocode/app-shared/observability';
 import { getMonitoredModels } from '@kilocode/web-shared/lib/ai-gateway/preferred-models';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import {
@@ -74,20 +75,20 @@ function buildHealthQuery(anchorMs: number, modelIds: readonly string[]): string
   const previousStart = sqlDateTime(anchorMs - PREVIOUS_WINDOW_MS);
   const baselineStart = sqlDateTime(anchorMs - BASELINE_WINDOW_MS);
 
-  // o11y_api_metrics schema: blob2 = resolvedModel, blob4 = '1' on error,
-  // blob7 = kiloUserId. _sample_interval rescales sampled rows.
+  // o11y_api_metrics schema: resolvedModel = model, isError = '1' on error,
+  // kiloUserId = hashed user id. _sample_interval rescales sampled rows.
   return `
     SELECT
-      blob2 AS model,
+      ${API_METRICS_BLOB_COLUMNS.resolvedModel} AS model,
       if(timestamp >= ${currentStart}, 'current',
         if(timestamp >= ${previousStart}, 'previous', 'baseline')) AS bucket,
       SUM(_sample_interval) AS requests,
-      count(DISTINCT blob7) AS unique_users
+      count(DISTINCT ${API_METRICS_BLOB_COLUMNS.kiloUserId}) AS unique_users
     FROM o11y_api_metrics
     WHERE timestamp >= ${baselineStart}
       AND timestamp <= ${end}
-      AND blob4 = '0'
-      AND blob2 IN (${modelIds.map(sqlString).join(', ')})
+      AND ${API_METRICS_BLOB_COLUMNS.isError} = '0'
+      AND ${API_METRICS_BLOB_COLUMNS.resolvedModel} IN (${modelIds.map(sqlString).join(', ')})
     GROUP BY model, bucket
     FORMAT JSON
   `;

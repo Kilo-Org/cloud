@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Progress } from '@/components/ui/progress';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
+import { KiloPassOrgBonusState } from '@kilocode/app-shared/commerce';
 import { formatOrgPassMoney } from './formatters';
 import type { OrgKiloPassAllocation, OrgKiloPassCondition } from './types';
 
@@ -253,17 +254,21 @@ export function CurrentAllocationTable({
         const unlockTarget = allocation.unlockTargetUsd ?? 0;
         const progress =
           unlockTarget > 0 ? Math.min(100, Math.round((spend / unlockTarget) * 100)) : 0;
-        const state = allocation.bonusState ?? 'locked';
+        const state = allocation.bonusState ?? KiloPassOrgBonusState.Locked;
         const stateCopy = hasCurrentAllocation
-          ? {
-              locked: `${formatOrgPassMoney(spend)} of ${formatOrgPassMoney(unlockTarget)} spent`,
-              unlocked: 'Bonus unlocked',
-              upfront_granted: 'Bonus already added',
-              expired: 'Bonus can no longer be earned',
-              missed: "We're checking your bonus",
-            }[state]
+          ? (
+              {
+                [KiloPassOrgBonusState.Locked]: `${formatOrgPassMoney(spend)} of ${formatOrgPassMoney(unlockTarget)} spent`,
+                [KiloPassOrgBonusState.Unlocked]: 'Bonus unlocked',
+                [KiloPassOrgBonusState.UpfrontGranted]: 'Bonus already added',
+                [KiloPassOrgBonusState.Expired]: 'Bonus can no longer be earned',
+                [KiloPassOrgBonusState.Missed]: "We're checking your bonus",
+              } satisfies Record<KiloPassOrgBonusState, string>
+            )[state]
           : 'No passes assigned for this period';
-        const isPositive = state === 'unlocked' || state === 'upfront_granted';
+        const isPositive =
+          state === KiloPassOrgBonusState.Unlocked ||
+          state === KiloPassOrgBonusState.UpfrontGranted;
 
         return (
           <div

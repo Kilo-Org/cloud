@@ -7,6 +7,8 @@ import {
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { emptyHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
 
+import { type OrganizationSelection } from '@/lib/organization-context';
+
 import {
   clearHomeWidgetData,
   rememberHomeWidgetData,
@@ -55,6 +57,8 @@ export type GlanceableOrgFenceState = {
   orgs: readonly { organizationId: string }[] | undefined;
   isLoading: boolean;
   isError: boolean;
+  /** Canonical selection phase from organization-context; omitted callers keep prior behavior. */
+  selectionStatus?: OrganizationSelection['status'];
 };
 
 export type GlanceableOrgFenceAction = 'privacy' | 'stale' | 'confirmed' | 'none';
@@ -65,11 +69,21 @@ export type GlanceableOrgFenceAction = 'privacy' | 'stale' | 'confirmed' | 'none
  * errored, or absent list is `none` or `stale`, never a confirmation.
  */
 export function planOrgFenceAction(state: GlanceableOrgFenceState): GlanceableOrgFenceAction {
-  if (state.isLoading) {
+  if (state.selectionStatus === 'restored-unverified' || state.isError) {
+    return 'stale';
+  }
+  if (
+    state.selectionStatus === 'signed-out' ||
+    state.selectionStatus === 'reading' ||
+    state.selectionStatus === 'awaiting-default' ||
+    state.selectionStatus === 'restored'
+  ) {
+    // Cached list data can be stale or pending confirmation: never judge
+    // membership, blank, or confirm until the selection itself is settled.
     return 'none';
   }
-  if (state.isError) {
-    return 'stale';
+  if (state.isLoading) {
+    return 'none';
   }
   if (state.orgs === undefined) {
     return 'none';

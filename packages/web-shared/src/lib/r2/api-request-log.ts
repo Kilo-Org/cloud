@@ -6,6 +6,7 @@ import {
 } from '@aws-sdk/client-s3';
 import { z } from 'zod';
 import type { ApiRequestLog2 } from '@kilocode/db/schema';
+import { ENKRYPT_GUARDRAIL_DIRECTIONS } from '@kilocode/usage-contracts';
 import {
   EnkryptScanKindSchema,
   EnkryptScanPartSchema,
@@ -19,7 +20,7 @@ import {
 import { readServerSecrets } from '@kilocode/web-shared/lib/server-secret';
 
 const enkryptRequestLogSchema = z.object({
-  guardrail: z.enum(['input', 'output']),
+  guardrail: z.enum(ENKRYPT_GUARDRAIL_DIRECTIONS),
   scan: EnkryptScanKindSchema,
   part: EnkryptScanPartSchema,
   /** Which of the input part's chunks the call scanned; each chunk is scanned by its own calls. */

@@ -1,6 +1,11 @@
 import { getWorkOsClient } from '@/lib/workos';
 import type { Organization } from '@workos-inc/node';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import 'server-only';
+
+function canonicalVerifiedDomain(domain: string): string {
+  return normalizeSsoDomain(domain) ?? domain.trim().toLowerCase();
+}
 
 /**
  * The domains a WorkOS organization has proven it owns.
@@ -56,7 +61,7 @@ export class VerifiedDomainOwnerMissingError extends Error {}
 export function dnsVerifiedDomains(organization: Organization): string[] {
   return (organization.domains ?? [])
     .filter(domain => domain.state === 'verified' && domain.verificationStrategy === 'dns')
-    .map(domain => domain.domain.trim().toLowerCase())
+    .map(domain => canonicalVerifiedDomain(domain.domain))
     .filter(domain => domain !== '');
 }
 
@@ -70,7 +75,7 @@ export function dnsVerifiedDomains(organization: Organization): string[] {
 export function verifiedDomainsOf(organization: Organization): string[] {
   return (organization.domains ?? [])
     .filter(domain => domain.state === 'verified')
-    .map(domain => domain.domain.trim().toLowerCase())
+    .map(domain => canonicalVerifiedDomain(domain.domain))
     .filter(domain => domain !== '');
 }
 

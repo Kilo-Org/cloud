@@ -3,19 +3,19 @@ import 'server-only';
 import { createHash, randomBytes } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { and, eq, isNull, ne, sql, type SQL } from 'drizzle-orm';
+import { type PasskeyManagementOperation } from '@kilocode/app-shared/auth';
 import {
   device_sessions,
   kilocode_users,
   passkey_management_authorizations,
   type User,
 } from '@kilocode/db/schema';
+import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
-import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
 
-/** The one passkey-management action a grant authorizes. */
-export type PasskeyManagementOperation = 'enroll' | 'rename' | 'remove';
+export type { PasskeyManagementOperation };
 
 /**
  * A management grant is redeemed within minutes of the primary proof that

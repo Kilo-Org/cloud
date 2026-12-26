@@ -153,11 +153,22 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
     );
   };
 
-  /** Writes wait behind each other so a slower earlier write cannot replace a later mutation. */
+  /**
+   * At most one write is in flight; mutations that arrive while it or hydration is pending only mark the record
+   * dirty, so the next write saves the latest whole state instead of rewriting once per mutation.
+   */
+  let writeDirty = false;
+  let writeActive = false;
   let writes: Promise<void> = Promise.resolve();
 
   const write = (): Promise<void> => {
-    const previous = writes;
+    writeDirty = true;
+
+    if (writeActive) {
+      return writes;
+    }
+
+    writeActive = true;
     const done = Promise.withResolvers<void>();
 
     writes = done.promise;
@@ -165,12 +176,20 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
     void (async (): Promise<void> => {
       try {
         // A write before the record is read would replace it with this worker's partial view of it.
-        await previous;
         await hydration;
-        await writeState(storageOf(), state);
-      } catch {
-        // A record that cannot be written leaves the live hold: the next write saves the whole state again.
+
+        while (writeDirty) {
+          writeDirty = false;
+
+          try {
+            // eslint-disable-next-line no-await-in-loop -- each retry saves the latest whole state after the last settled
+            await writeState(storageOf(), state);
+          } catch {
+            // A record that cannot be written leaves the live hold: the next write saves the whole state again.
+          }
+        }
       } finally {
+        writeActive = false;
         done.resolve();
       }
     })();
@@ -345,17 +364,13 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
     flush: async () => {
       await hydration;
 
-      let target = writes;
-
       for (;;) {
         // eslint-disable-next-line no-await-in-loop -- every write queued while one settles is waited for too
-        await target;
+        await writes;
 
-        if (target === writes) {
+        if (!writeActive && !writeDirty) {
           break;
         }
-
-        target = writes;
       }
     },
     handle: decide,

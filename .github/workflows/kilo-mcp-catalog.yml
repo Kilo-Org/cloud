@@ -56,7 +56,10 @@ permissions:
 jobs:
   # Fast change detection on a 2-vCPU runner: the heavy 8-vCPU PR dump and
   # main-push preparation start only when a catalog source path changed. The
-  # checkout is shallow and blobless because the diff compares trees only.
+  # checkout is shallow, blobless and sparse because the diff compares trees
+  # only: a blobless checkout of the whole tree downloads every file it writes
+  # and takes about 30 seconds, while the sparse cone writes the root files and
+  # .github alone. A step added here that reads another path must widen the cone.
   catalog-detect:
     if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
@@ -72,6 +75,7 @@ jobs:
         with:
           fetch-depth: 2
           filter: blob:none
+          sparse-checkout: .github
           persist-credentials: false
 
       # The pattern covers two kinds of input: the artifacts themselves, and
@@ -107,8 +111,21 @@ jobs:
             echo "catalog=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if git diff --name-only "$base" HEAD \
-            | grep -Eq '^apps/web/src/|^packages/web-shared/src/|^services/kilo-mcp/|^services/cloud-agent-next/src/shared/|^packages/(app-shared|auto-routing-contracts|cloud-agent-profile|cloud-agent-sdk|kiloclaw-instance-tiers|kiloclaw-secret-catalog|organization-entitlement|session-ingest-contracts|sts-contracts|usage-contracts|uts-contracts)/src/|^\.kilo/skills/|^\.github/workflows/kilo-mcp-catalog\.yml$|^\.github/workflows/kilo-mcp-catalog-publish\.yml$|^scripts/kilo-mcp-catalog\.test\.mjs$|^scripts/kilo-mcp-catalog-runtime\.test\.mjs$|^scripts/catalog-pr-publish(_test)?\.py$'; then
+          # `--no-renames` lists both sides of a move, so a file moved out of a
+          # catalog path still counts, and it keeps the diff on trees: rename
+          # detection compares file contents, which this blobless checkout
+          # would have to download. The match reads the whole list: `grep -q`
+          # exits at the first match, and under `pipefail` the diff cut off by
+          # that exit would turn a match in a large change into "no changes".
+          # No match is status 1 and is the only non-zero status accepted; a
+          # diff or a match that fails runs the catalog work.
+          if ! matches=$(git diff --no-renames --name-only "$base" HEAD \
+            | { grep -E '^apps/web/src/|^packages/web-shared/src/|^services/kilo-mcp/|^services/cloud-agent-next/src/shared/|^packages/(app-shared|auto-routing-contracts|cloud-agent-profile|cloud-agent-sdk|kiloclaw-instance-tiers|kiloclaw-secret-catalog|organization-entitlement|session-ingest-contracts|sts-contracts|usage-contracts|uts-contracts)/src/|^\.kilo/skills/|^\.github/workflows/kilo-mcp-catalog\.yml$|^\.github/workflows/kilo-mcp-catalog-publish\.yml$|^scripts/kilo-mcp-catalog\.test\.mjs$|^scripts/kilo-mcp-catalog-runtime\.test\.mjs$|^scripts/catalog-pr-publish(_test)?\.py$' || [ $? -eq 1 ]; }); then
+            echo "::warning::Could not list the catalog paths changed since $base"
+            echo "catalog=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -n "$matches" ]; then
             echo "catalog=true" >> "$GITHUB_OUTPUT"
           else
             echo "catalog=false" >> "$GITHUB_OUTPUT"
@@ -124,14 +141,16 @@ jobs:
     permissions:
       contents: read
     steps:
-      # Shallow blobless checkout (fetch-depth: 2) carries HEAD^1 and HEAD^2
-      # for PR merge commits without cloning full history or using a shared mirror.
+      # Shallow checkout (fetch-depth: 2) carries HEAD^1 and HEAD^2 for PR merge
+      # commits without cloning full history or using a shared mirror. No blob
+      # filter: this job writes the whole tree, and a blobless fetch makes the
+      # checkout download every file afterwards, which takes about twice as long
+      # as one pack that carries them.
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
           BLACKSMITH_VM_ID: ''
         with:
           fetch-depth: 2
-          filter: blob:none
           persist-credentials: false
 
       - name: Setup pnpm
@@ -317,14 +336,13 @@ jobs:
       checksum: ${{ steps.package.outputs.checksum }}
     steps:
       # Keep catalog-prepare mirror-free end to end: its artifact feeds the
-      # OIDC-holding catalog-merge job. Two commits carry HEAD and HEAD^1; the
-      # blobless filter skips unrelated file contents.
+      # OIDC-holding catalog-merge job. Two commits carry HEAD and HEAD^1. No
+      # blob filter, for the same reason as the PR job: the whole tree is written.
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
           BLACKSMITH_VM_ID: ''
         with:
           fetch-depth: 2
-          filter: blob:none
 
       - name: Setup pnpm
         if: needs.catalog-detect.outputs.catalog == 'true'

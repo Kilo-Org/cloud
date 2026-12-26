@@ -144,6 +144,21 @@ describe('postWeb W3C trace context', () => {
     expect(captured[0]).toMatchObject({ traceparent: TRACE_A, tracestate: STATE_A });
   });
 
+  it('propagates explicit valid traceparent and tracestate without ambient fallback', async () => {
+    const captured = captureFetch();
+    await runWithTraceContext(
+      { traceparent: TRACE_B, tracestate: STATE_B, traceId: '11111111111111111111111111111111' },
+      () =>
+        postWeb(
+          sts(),
+          config,
+          ctx,
+          call({ headers: { traceparent: TRACE_A, tracestate: STATE_A } })
+        )
+    );
+    expect(captured[0]).toMatchObject({ traceparent: TRACE_A, tracestate: STATE_A });
+  });
+
   it('propagates traceparent alone when tracestate is absent', async () => {
     const captured = captureFetch();
     await runWithTraceContext(

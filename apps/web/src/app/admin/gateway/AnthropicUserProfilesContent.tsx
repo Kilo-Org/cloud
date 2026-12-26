@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useRef, useState } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -263,6 +263,11 @@ function ProfileDeletionsCard() {
   );
 }
 
+type ProfileDraft = {
+  values: FormValues;
+  baseRevision: number;
+};
+
 export function AnthropicUserProfilesContent() {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -271,23 +276,28 @@ export function AnthropicUserProfilesContent() {
     trpc.admin.gatewayConfig.getAnthropicUserProfiles.queryOptions()
   );
 
-  const [values, setValues] = useState<FormValues | null>(null);
-  const [hasChanges, setHasChanges] = useState(false);
+  const [draft, setDraft] = useState<ProfileDraft | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [conflictError, setConflictError] = useState<string | null>(null);
+  const [reloadError, setReloadError] = useState<string | null>(null);
+  const [isReloading, setIsReloading] = useState(false);
+  const draftVersionRef = useRef(0);
 
-  useEffect(() => {
-    if (data) {
-      setValues(toFormValues(data));
-      setHasChanges(false);
-      setConflictError(null);
-    }
-  }, [data]);
+  const savedValues = data ? toFormValues(data) : null;
+  const values = draft?.values ?? savedValues;
+  const hasChanges = draft !== null;
 
   const mutation = useMutation(
     trpc.admin.gatewayConfig.setAnthropicUserProfiles.mutationOptions({
-      onSuccess: () => {
-        setHasChanges(false);
+      onSuccess: savedConfig => {
+        queryClient.setQueryData(
+          trpc.admin.gatewayConfig.getAnthropicUserProfiles.queryKey(),
+          savedConfig
+        );
+        setDraft(null);
+        setValidationError(null);
+        setConflictError(null);
+        setReloadError(null);
         void queryClient.invalidateQueries({
           queryKey: trpc.admin.gatewayConfig.getAnthropicUserProfiles.queryKey(),
         });
@@ -303,11 +313,13 @@ export function AnthropicUserProfilesContent() {
     })
   );
 
-  if (isLoading || (data && !values)) {
+  const isBusy = mutation.isPending || isReloading;
+
+  if (isLoading) {
     return <div className="text-muted-foreground py-8 text-sm">Loading...</div>;
   }
 
-  if (!values) {
+  if (!values || !data) {
     return (
       <div className="flex flex-col items-start gap-2 py-8 text-sm" role="alert">
         <p className="text-destructive">
@@ -321,17 +333,45 @@ export function AnthropicUserProfilesContent() {
   }
 
   function update(change: Partial<FormValues>) {
-    if (!values) return;
-    setValues({ ...values, ...change });
+    if (!values || !savedValues || !data || isBusy) return;
+    draftVersionRef.current += 1;
+    const next = { ...values, ...change };
+    const keys = Object.keys(next) as (keyof FormValues)[];
+    setDraft(
+      keys.every(key => next[key] === savedValues[key])
+        ? null
+        : { values: next, baseRevision: draft?.baseRevision ?? data.revision }
+    );
     setValidationError(null);
     setConflictError(null);
-    setHasChanges(true);
+    setReloadError(null);
+  }
+
+  async function handleDiscard() {
+    setReloadError(null);
+    setIsReloading(true);
+    const draftVersion = draftVersionRef.current;
+    try {
+      const result = await refetch();
+      if (result.error) {
+        setReloadError(result.error.message);
+        return;
+      }
+      if (draftVersionRef.current !== draftVersion) return;
+      setDraft(null);
+      setValidationError(null);
+      setConflictError(null);
+    } catch (error) {
+      setReloadError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsReloading(false);
+    }
   }
 
   function handleSave() {
-    if (!values || !data) return;
+    if (!values || !data || !draft || isBusy) return;
     const parsed = AnthropicUserProfilesSettingsInputSchema.safeParse(
-      toInput(values, data.revision)
+      toInput(values, draft.baseRevision)
     );
     if (!parsed.success) {
       setValidationError(formatZodError(parsed.error));
@@ -339,6 +379,7 @@ export function AnthropicUserProfilesContent() {
     }
     setValidationError(null);
     setConflictError(null);
+    setReloadError(null);
     mutation.mutate(parsed.data);
   }
 
@@ -359,6 +400,7 @@ export function AnthropicUserProfilesContent() {
             <Switch
               id="anthropic-user-profiles-enabled"
               checked={values.enabled}
+              disabled={isBusy}
               onCheckedChange={enabled => update({ enabled })}
             />
             <Label htmlFor="anthropic-user-profiles-enabled">Enabled</Label>
@@ -379,13 +421,14 @@ export function AnthropicUserProfilesContent() {
                 aria-describedby="anthropic-user-profiles-start-at-description"
                 type="datetime-local"
                 value={values.startAt}
+                disabled={isBusy}
                 onChange={e => update({ startAt: e.target.value })}
                 className="w-auto"
               />
               <Button
                 variant="outline"
                 size="sm"
-                disabled={values.startAt === ''}
+                disabled={values.startAt === '' || isBusy}
                 onClick={() => update({ startAt: '' })}
               >
                 Clear
@@ -407,6 +450,7 @@ export function AnthropicUserProfilesContent() {
                     aria-describedby={`${id}-description`}
                     placeholder={field.placeholder}
                     value={values[field.key]}
+                    disabled={isBusy}
                     onChange={e => update({ [field.key]: e.target.value })}
                     rows={4}
                     className="font-mono text-sm"
@@ -431,14 +475,20 @@ export function AnthropicUserProfilesContent() {
               role="alert"
             >
               <p>{conflictError}</p>
-              <Button variant="outline" size="sm" onClick={() => void refetch()}>
-                Discard my edits and reload
+              {reloadError && <p>Could not reload settings: {reloadError}</p>}
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={isBusy}
+                onClick={() => void handleDiscard()}
+              >
+                {isReloading ? 'Reloading...' : 'Discard my edits and reload'}
               </Button>
             </div>
           )}
 
           <div>
-            <Button onClick={handleSave} disabled={mutation.isPending || !hasChanges} size="sm">
+            <Button onClick={handleSave} disabled={isBusy || !hasChanges} size="sm">
               {mutation.isPending ? 'Saving...' : 'Save'}
             </Button>
           </div>

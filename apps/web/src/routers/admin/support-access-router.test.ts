@@ -576,6 +576,33 @@ async function grantFreshStepUp(userId: string, organizationId?: string) {
   }
 }
 
+async function operationProof(
+  userId: string,
+  route: string,
+  targetId: string | null,
+  targetKind: 'organization' | 'user' | 'service' | 'none' = 'organization'
+) {
+  const [proof] = await db
+    .select()
+    .from(session_step_up_proofs)
+    .where(
+      and(
+        eq(session_step_up_proofs.kilo_user_id, userId),
+        eq(session_step_up_proofs.purpose, 'operation'),
+        eq(
+          session_step_up_proofs.action_binding_hash,
+          hashStepUpBinding('support_write', {
+            surface: 'trpc',
+            route,
+            method: 'mutation',
+            target: { kind: targetKind, id: targetId },
+          })
+        )
+      )
+    );
+  return proof;
+}
+
 /** The approval proof `grantFreshStepUp` minted for a grant requested with the default window. */
 async function approvalProof(userId: string, organizationId: string, grantId: string) {
   const [proof] = await db
@@ -702,6 +729,86 @@ describe('support write step-up', () => {
       reason: 'production incident mitigation',
     });
     expect(emergency.status).toBe('active');
+  });
+
+  test('an email-shaped write request reason leaves its operation proof unspent', async () => {
+    setAdminStepUp(true);
+    const requester = await insertRequester();
+    const { organization } = await orgWithOwner();
+    const caller = await stepUpCaller(requester.id, organization.id);
+
+    await expect(
+      caller.admin.supportAccess.request({
+        organizationId: organization.id,
+        actionClass: 'support_write',
+        reason: 'Contact user@example.com about billing',
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: expect.stringContaining('Reason must not contain email addresses'),
+    });
+    const unspentProof = await operationProof(
+      requester.id,
+      'admin.supportAccess.request',
+      organization.id
+    );
+    expect(unspentProof?.consumed_at).toBeNull();
+    const grantsBefore = await db.query.support_access_grants.findMany({
+      where: eq(support_access_grants.actor_kilo_user_id, requester.id),
+    });
+    expect(grantsBefore).toHaveLength(0);
+
+    const pending = await caller.admin.supportAccess.request({
+      organizationId: organization.id,
+      actionClass: 'support_write',
+      reason: 'fixing a broken organization setting',
+    });
+    expect(pending.status).toBe('pending');
+    const spentProof = await operationProof(
+      requester.id,
+      'admin.supportAccess.request',
+      organization.id
+    );
+    expect(spentProof?.consumed_at).not.toBeNull();
+  });
+
+  test('an email-shaped emergency issue reason leaves its operation proof unspent', async () => {
+    setAdminStepUp(true);
+    const superadmin = await insertSuperadmin();
+    const { organization } = await orgWithOwner();
+    const caller = await stepUpCaller(superadmin.id, organization.id);
+
+    await expect(
+      caller.admin.supportAccess.emergencyIssue({
+        organizationId: organization.id,
+        reason: 'Contact user@example.com about billing',
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: expect.stringContaining('Reason must not contain email addresses'),
+    });
+    const unspentProof = await operationProof(
+      superadmin.id,
+      'admin.supportAccess.emergencyIssue',
+      supportEmergencyIssueTargetId(organization.id, SUPPORT_WRITE_MAX_DURATION_SECONDS)
+    );
+    expect(unspentProof?.consumed_at).toBeNull();
+    const grantsBefore = await db.query.support_access_grants.findMany({
+      where: eq(support_access_grants.actor_kilo_user_id, superadmin.id),
+    });
+    expect(grantsBefore).toHaveLength(0);
+
+    const emergency = await caller.admin.supportAccess.emergencyIssue({
+      organizationId: organization.id,
+      reason: 'production incident mitigation',
+    });
+    expect(emergency.status).toBe('active');
+    const spentProof = await operationProof(
+      superadmin.id,
+      'admin.supportAccess.emergencyIssue',
+      supportEmergencyIssueTargetId(organization.id, SUPPORT_WRITE_MAX_DURATION_SECONDS)
+    );
+    expect(spentProof?.consumed_at).not.toBeNull();
   });
 
   test('refuses a proof minted for another support write route', async () => {

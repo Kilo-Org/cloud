@@ -38,6 +38,7 @@ import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-re
 import { lookupWorkosConnection } from '@/lib/organizations/workos-authority';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
+import { readMailboxProofQuarantineState } from '@/lib/user/mailbox-proof-quarantine';
 import type * as AccountSnapshotModule from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import { POST } from './route';
 
@@ -976,6 +977,38 @@ it('refuses a new email method for a hold-enrolled account instead of answering 
     .from(user_auth_provider)
     .where(eq(user_auth_provider.kilo_user_id, fixture.id));
   expect(methods).toEqual([{ provider: 'linkedin' }]);
+});
+
+it('refuses email enrollment while a mailbox proof correction is pending', async () => {
+  const fixture = await seed('linkedin');
+  const correctionId = randomUUID();
+  await db.insert(uts_mailbox_proof_corrections).values({
+    id: correctionId,
+    user_id: fixture.id,
+    provider: 'linkedin',
+    provider_account_id: fixture.subject,
+    expected_verified_email: fixture.email,
+    observed_at: new Date().toISOString(),
+  });
+  const quarantine = await readMailboxProofQuarantineState(db, fixture.id);
+  expect(quarantine.correctionPending).toBe(true);
+  expect(quarantine.handoffHold).toBe(false);
+  expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual({
+    outcome: 'refused',
+  });
+  expect(mockSend).not.toHaveBeenCalled();
+  expect(
+    await db
+      .select({ provider: user_auth_provider.provider })
+      .from(user_auth_provider)
+      .where(eq(user_auth_provider.kilo_user_id, fixture.id))
+  ).toEqual([{ provider: 'linkedin' }]);
+  expect(
+    await db.query.uts_mailbox_proof_corrections.findFirst({
+      where: eq(uts_mailbox_proof_corrections.id, correctionId),
+      columns: { id: true },
+    })
+  ).toEqual({ id: correctionId });
 });
 
 it('retries mailbox enrollment during an active import handoff hold and keeps refusing after the receipt withdraws proof', async () => {

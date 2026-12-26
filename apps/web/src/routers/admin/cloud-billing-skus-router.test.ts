@@ -409,6 +409,12 @@ describe('admin.cloudBillingSkus usage records', () => {
       lastSeenAt: '2026-07-22T13:00:00.000Z',
     });
     await insertUsageInterval({
+      id: 'overlap-at-end-boundary',
+      subjectId: 'bounded-subject',
+      startedAt: '2026-07-22T11:00:00.000Z',
+      lastSeenAt: '2026-07-22T12:00:00.000Z',
+    });
+    await insertUsageInterval({
       id: 'overlap-before-start',
       subjectId: 'bounded-subject',
       startedAt: '2026-07-22T07:00:00.000Z',
@@ -462,6 +468,14 @@ describe('admin.cloudBillingSkus usage records', () => {
         received_at: '2026-07-22T10:00:00.000Z',
       },
       {
+        interval_id: 'overlap-at-end-boundary',
+        seq: 1,
+        idempotency_key: 'overlap-at-end-boundary-segment',
+        reported_seconds: 1,
+        usage_seconds: 1,
+        received_at: '2026-07-22T10:00:00.000Z',
+      },
+      {
         interval_id: 'overlap-before-start',
         seq: 1,
         idempotency_key: 'overlap-before-start-segment',
@@ -496,6 +510,7 @@ describe('admin.cloudBillingSkus usage records', () => {
       'overlap-starts-before',
       'late-reconciled-in-window',
     ]);
+    expect(result.items.map(item => item.id)).not.toContain('overlap-at-end-boundary');
   });
 
   it('summarizes only an exact subject and bounded activity window by SKU', async () => {

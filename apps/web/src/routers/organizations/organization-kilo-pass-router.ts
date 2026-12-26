@@ -6,6 +6,7 @@ import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   KILO_PASS_ORG_AGREEMENT_STATES,
+  KILO_PASS_ORG_BONUS_STATES,
   KILO_PASS_ORG_PROCESSING_CONDITIONS,
   KILO_PASS_TIERS,
 } from '@kilocode/app-shared/commerce';
@@ -65,6 +66,7 @@ const OrganizationKiloPassStateSchema = z.enum([
   'failed',
 ]);
 const CommercialStateSchema = z.enum(KILO_PASS_ORG_AGREEMENT_STATES);
+const BonusStateSchema = z.enum(KILO_PASS_ORG_BONUS_STATES);
 const ProcessingConditionSchema = z.enum(KILO_PASS_ORG_PROCESSING_CONDITIONS);
 const TermsSchema = z.object({
   tier: TierSchema,
@@ -110,7 +112,7 @@ const CurrentAllocationSchema = z.object({
   qualifyingSpendMicrodollars: z.number().int().nonnegative(),
   unlockTargetMicrodollars: z.number().int().nonnegative(),
   bonusCreditsMicrodollars: z.number().int().nonnegative(),
-  bonusState: z.enum(['locked', 'unlocked', 'upfront_granted', 'expired', 'missed']),
+  bonusState: BonusStateSchema,
 });
 const UsageOutputSchema = z
   .object({

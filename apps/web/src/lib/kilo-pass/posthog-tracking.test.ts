@@ -75,6 +75,31 @@ describe('Kilo Pass PostHog tracking', () => {
     });
   });
 
+  it('drops invalid payloads and reports only field paths to Sentry', () => {
+    const invalidCurrency = 'NOT-A-CURRENCY-CANARY';
+    trackKiloPassPurchaseCompleted({
+      channel: 'stripe',
+      distinctId: 'canary-email@example.test',
+      userId: 'user-789',
+      tier: KiloPassTier.Tier199,
+      cadence: KiloPassCadence.Monthly,
+      purchaseKind: 'renewal',
+      stripeInvoiceId: 'in_canary_invoice_789',
+      amountPaidUsd: -5,
+      currency: invalidCurrency,
+      livemode: true,
+    });
+
+    expect(mockCapture).not.toHaveBeenCalled();
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
+    const serialized = JSON.stringify(mockCaptureException.mock.calls);
+    expect(serialized).toContain('currency');
+    expect(serialized).toContain('amount_paid_usd');
+    expect(serialized).not.toContain(invalidCurrency);
+    expect(serialized).not.toContain('canary-email@example.test');
+    expect(serialized).not.toContain('in_canary_invoice_789');
+  });
+
   it('does not leak PII canaries into analytics or error payloads', () => {
     const emailCanary = 'canary-email@example.test';
     const accountCanary = 'canary-account-123';

@@ -58,7 +58,7 @@ export default function SessionDetailScreen() {
     via?: string;
     /**
      * C3b: set to `'1'` by the new-agent screen's `kilo remote` happy
-     * path. A transient `NOT_FOUND` from `cliSessionsV2.get` (the
+     * path. A transient `NOT_FOUND` from `cliSessionsV2.getWithRuntimeState` (the
      * ingest row has not been written yet) is retried up to 8 times at
      * 1s each before falling through to the permanent not-found screen —
      * whether or not this param is present. The param only marks the
@@ -153,7 +153,9 @@ export default function SessionDetailScreen() {
   // `SessionDetailContent` already refetches `getWithRuntimeState` on focus, so
   // this route only refreshes model preferences; before the first fresh render
   // (offline, stalled, or error) it still refreshes the opened session's row.
-  const metadataQueryKey = trpc.cliSessionsV2.get.queryKey({ session_id: sessionId ?? '' });
+  const metadataQueryKey = trpc.cliSessionsV2.getWithRuntimeState.queryKey({
+    session_id: sessionId ?? '',
+  });
   useRouteForegroundRefresh([metadataQueryKey, [['modelPreferences']]], {
     onRefresh: () => {
       void queryClient.invalidateQueries({ queryKey: [['modelPreferences']] });
@@ -165,7 +167,7 @@ export default function SessionDetailScreen() {
 
   const sessionQuery = useQuery(
     {
-      ...trpc.cliSessionsV2.get.queryOptions(
+      ...trpc.cliSessionsV2.getWithRuntimeState.queryOptions(
         { session_id: sessionId ?? '' },
         {
           retry: (failureCount, error) => {
@@ -197,7 +199,7 @@ export default function SessionDetailScreen() {
       ),
       // Isolate account metadata while preserving the typed tRPC key and prefix invalidation.
       queryHash: hashKey([
-        ...trpc.cliSessionsV2.get.queryKey({ session_id: sessionId ?? '' }),
+        ...trpc.cliSessionsV2.getWithRuntimeState.queryKey({ session_id: sessionId ?? '' }),
         owner.authEpoch,
         owner.generation,
         owner.userId,
@@ -398,10 +400,11 @@ export default function SessionDetailScreen() {
   // Same-scope metadata is background work once the transcript has mounted.
   // Confirmation/reconnection must not replace it with the initial skeleton.
   displayedProviderKey.current = providerKey;
-  // Personal routes already fetched this session's metadata before mounting the
-  // provider; share it so the manager's first resolve does not serialize a
-  // duplicate `cliSessionsV2.get`. Explicit organization routes never run the
-  // route-level read, and a cold cached row (`dataUpdatedAt <= 0`) is ignored.
+  // Personal routes already fetched this session's metadata and runtime state
+  // before mounting the provider; share it so the manager's first resolve does
+  // not serialize a duplicate `cliSessionsV2.getWithRuntimeState`. Explicit
+  // organization routes never run the route-level read, and a cold cached row
+  // (`dataUpdatedAt <= 0`) is ignored.
   const initialCatalogSession =
     routeOrganizationId === undefined &&
     sessionQuery.data?.session_id === sessionId &&

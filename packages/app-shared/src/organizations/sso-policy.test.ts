@@ -280,6 +280,27 @@ describe('decideOrganizationSsoPolicy', () => {
     });
   });
 
+  it('treats equivalent spellings held by one organization as a single claim', () => {
+    const policy = decideOrganizationSsoPolicy(
+      input(
+        [organization({ id: ORGANIZATION_ID, domains: ['example.com', 'ｅｘａｍｐｌｅ.com'] })],
+        [
+          authority(ORGANIZATION_ID, 'example.com'),
+          { ...authority(ORGANIZATION_ID, 'example.com'), domain: 'ｅｘａｍｐｌｅ.com' },
+        ]
+      ),
+      ORGANIZATION_ID
+    );
+
+    expect(policy).toEqual({
+      status: 'required',
+      organizationId: ORGANIZATION_ID,
+      source: 'self',
+      sourceOrganizationId: ORGANIZATION_ID,
+      domains: ['example.com'],
+    });
+  });
+
   it('reports a domain owned by a child organization as conflicting_child_policy', () => {
     const policy = decideOrganizationSsoPolicy(
       input(

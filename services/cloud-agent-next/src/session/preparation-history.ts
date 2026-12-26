@@ -127,9 +127,7 @@ function utf8Tail(text: string, maxBytes: number): { text: string; truncated: bo
   return { text: UTF8_DECODER.decode(bytes.subarray(start)), truncated: true };
 }
 
-function isTerminal(
-  status: PreparationAttempt['status'] | PreparationStepSnapshot['status']
-): boolean {
+function isTerminal(status: PreparationStepSnapshot['status']): boolean {
   return status === 'completed' || status === 'failed';
 }
 

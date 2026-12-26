@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 
 import { AlertCircle, Download } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
-import { TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
+import { COMPACT_H11_HIT_SLOP_DP, TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { isolateBidiText } from '@/lib/bidi';
 import { formatList } from '@/lib/format';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -139,6 +139,7 @@ export function UnconfirmedImageChip({
       <Pressable
         onPress={onLoad}
         onLongPress={onShowLinkActions}
+        hitSlop={COMPACT_H11_HIT_SLOP_DP}
         accessibilityRole="button"
         accessibilityLabel={
           description ? formatList([description, loadLabel], i18n.language) : loadLabel

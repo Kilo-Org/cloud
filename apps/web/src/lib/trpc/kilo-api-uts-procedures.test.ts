@@ -252,6 +252,14 @@ describe('kiloApiUtsProcedurePolicy', () => {
     ['a native-only procedure', single('mutation', 'cloudEnvironments.setupRuns.publish', {})],
     ['a staff-guarded non-admin path', single('query', 'organizations.seatPurchases')],
     [
+      'a paid procedure withheld from the MCP catalog',
+      single('mutation', 'autoRouting.customRouterDecide', {}),
+    ],
+    [
+      'a billed grading procedure withheld from the MCP catalog',
+      single('mutation', 'autoRouting.customRouterEvalResult', {}),
+    ],
+    [
       'unlisted procedures',
       {
         type: 'query' as const,
@@ -373,7 +381,7 @@ describe('kiloApiUtsProcedurePolicy', () => {
     });
   });
 
-  test('the personal history page hydrates under its own scope and the organization page reads passively', () => {
+  test('the personal and organization history pages hydrate under their own scopes', () => {
     expect(
       kiloApiUtsProcedurePolicy(calls('query', 'cloudAgentNext.getSessionMessagesPage'))
     ).toEqual({
@@ -386,9 +394,25 @@ describe('kiloApiUtsProcedurePolicy', () => {
         calls('query', 'organizations.cloudAgentNext.getSessionMessagesPage')
       )
     ).toEqual({
-      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-      allowedClients: ['kilo-extension', 'kilo-mobile', 'kilo-cli'],
+      scope: KILO_API_UTS_SCOPES.cloudAgentOrgSessionHistoryHydrate,
+      allowedClients: ['kilo-mobile', 'kilo-extension'],
       requiresSession: true,
+    });
+  });
+
+  test('an organization history page binds a signed organization', () => {
+    const organizationId = crypto.randomUUID();
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('query', 'organizations.cloudAgentNext.getSessionMessagesPage'),
+        null,
+        organizationId
+      )
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.cloudAgentOrgSessionHistoryHydrate,
+      allowedClients: ['kilo-mobile', 'kilo-extension'],
+      requiresSession: true,
+      organizationId,
     });
   });
 
@@ -498,6 +522,10 @@ describe('kiloApiUtsProcedurePolicy', () => {
     ['mutation', 'autoRouting.registerClientEntry', KILO_API_UTS_SCOPES.autoRoutingWrite],
     ['mutation', 'autoRouting.removeClientEntry', KILO_API_UTS_SCOPES.autoRoutingWrite],
     ['mutation', 'autoRouting.setMode', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.customRouterDecide', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.customRouterEvalPlan', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.customRouterEvalCase', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.customRouterEvalResult', KILO_API_UTS_SCOPES.autoRoutingWrite],
   ] as const)('%s %s binds the verified tenant', (kind, path, scope) => {
     const organizationId = crypto.randomUUID();
     expect(kiloApiUtsProcedurePolicy(calls(kind, path), null, organizationId)).toMatchObject({

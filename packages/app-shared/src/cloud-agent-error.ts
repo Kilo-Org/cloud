@@ -262,6 +262,22 @@ export function readCloudAgentErrorFields(error: unknown): CloudAgentErrorFields
   return fields;
 }
 
+/**
+ * Whether an error is a permanent denial that retrying cannot resolve: a
+ * forbidden, unauthenticated, or missing resource answer, by tRPC code or HTTP
+ * status, in any of the envelopes `readCloudAgentErrorFields` reads.
+ */
+export function isTerminalCloudAgentAccessError(error: unknown): boolean {
+  const { code, httpStatus } = readCloudAgentErrorFields(error);
+  return (
+    code === 'FORBIDDEN' ||
+    code === 'UNAUTHORIZED' ||
+    code === 'NOT_FOUND' ||
+    httpStatus === 403 ||
+    httpStatus === 404
+  );
+}
+
 export const WORKSPACE_STOP_RETRY_MESSAGE = 'Could not stop workspace preparation. Try Stop again.';
 
 export function workspaceStopRetryMessage(error: unknown): string | undefined {

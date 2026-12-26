@@ -30,8 +30,8 @@ import {
   startPaidBenchmark,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
 import {
-  getDirectByokModelsForOrganization,
   getDirectByokModelsForUser,
+  getDirectByokOwnerSnapshot,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
@@ -92,7 +92,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/handlers/personal-catalog', () =>
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => ({
   getDirectByokModelsForUser: jest.fn(),
-  getDirectByokModelsForOrganization: jest.fn(),
+  getDirectByokOwnerSnapshot: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-models', () => ({
   getAvailableModelsForOrganization: jest.fn(),
@@ -111,7 +111,7 @@ const mockedBlocked = jest.mocked(lookupCustomRouterBlockedModels);
 const mockedRegister = jest.mocked(registerOwnerBenchmarkProfiles);
 const mockedGetEnhanced = jest.mocked(getEnhancedOpenRouterModels);
 const mockedGetByokUser = jest.mocked(getDirectByokModelsForUser);
-const mockedGetByokOrg = jest.mocked(getDirectByokModelsForOrganization);
+const mockedGetByokOrg = jest.mocked(getDirectByokOwnerSnapshot);
 const mockedGetOrgModels = jest.mocked(getAvailableModelsForOrganization);
 
 const SONNET = 'anthropic/claude-sonnet-4';
@@ -294,7 +294,7 @@ describe('/api/auto-routing/custom-routers', () => {
     });
     mockedGetEnhanced.mockResolvedValue({ data: [model(SONNET), model(FLASH), model(DENIED)] });
     mockedGetByokUser.mockResolvedValue([model(BYOK)] as never);
-    mockedGetByokOrg.mockResolvedValue([]);
+    mockedGetByokOrg.mockResolvedValue({ enabledKeys: [], models: [] });
     mockedGetOrgModels.mockResolvedValue({ data: [model(SONNET), model(FLASH)] } as never);
     mockedGetStatus.mockImplementation(async request => ({
       status: 200,

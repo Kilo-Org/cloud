@@ -1,3 +1,4 @@
+import { ENKRYPT_GUARDRAIL_DIRECTIONS } from '@kilocode/usage-contracts';
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   enkrypt_usage_decision,
@@ -46,7 +47,7 @@ const EnkryptUsageListInputSchema = OrganizationIdInputSchema.extend({
   startTime: RequestLogStartTimeSchema.optional(),
   userId: z.string().min(1).max(256).optional(),
   outcome: z.enum(ENKRYPT_USAGE_OUTCOMES).optional(),
-  guardrail: z.enum(['input', 'output']).optional(),
+  guardrail: z.enum(ENKRYPT_GUARDRAIL_DIRECTIONS).optional(),
 });
 
 /** Sorted by detector so the order is stable. An empty array when none fired. */

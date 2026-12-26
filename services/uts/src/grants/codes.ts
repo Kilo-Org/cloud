@@ -2,7 +2,6 @@ import {
   KILO_API_AUDIENCE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE as MOBILE_SCOPE,
   KILO_EXTENSION_CLIENT_ID,
-  KILO_EXTENSION_ORG_AGENT_SCOPES,
   KILO_MCP_AUDIENCE as MCP_AUDIENCE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE as MCP_SCOPE,
   KILO_MOBILE_CLIENT_ID,
@@ -30,6 +29,7 @@ import {
 } from '../db/schema';
 import { recordDeviceSignIn } from '../notices/sign-in';
 import { feedEntriesOfTransaction } from '../revocation/store';
+import { isExtensionOrgAgentScopeSet } from '../scopes/policy';
 import type { OrgBinding } from '../sso-authority/prefetch';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import { lockSubjectShared } from '../subjects/authority-locks';
@@ -193,8 +193,7 @@ export async function issueCode(
   if (
     extension &&
     (!firstParty ||
-      scopes.length !== KILO_EXTENSION_ORG_AGENT_SCOPES.length ||
-      !KILO_EXTENSION_ORG_AGENT_SCOPES.every((scope, index) => scopes[index] === scope) ||
+      !isExtensionOrgAgentScopeSet(scopes) ||
       audiences.length !== 1 ||
       audiences[0] !== KILO_API_AUDIENCE ||
       !(input.environment === 'production'

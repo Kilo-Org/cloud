@@ -75,7 +75,7 @@ it('renews readiness while only a committed recovery-required hold remains', asy
   expect(renewWebAuthorityReadiness).toHaveBeenCalledTimes(1);
 });
 
-it('does not renew readiness while external reconciliation remains', async () => {
+it('delegates settlement to the canonical readiness query while external reconciliation remains', async () => {
   process.env.UTS_WEB_AUTHORITY_HEARTBEAT = 'on';
   process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
   jest.mocked(drainWebAuthorityHold).mockResolvedValue('external_reconciliation_required');
@@ -86,5 +86,24 @@ it('does not renew readiness while external reconciliation remains', async () =>
     holds: 'external_reconciliation_required',
     ready: false,
   });
-  expect(renewWebAuthorityReadiness).not.toHaveBeenCalled();
+  expect(renewWebAuthorityReadiness).toHaveBeenCalledTimes(1);
+});
+
+it('renews readiness when a batch settles a subject-scoped dead outbox row', async () => {
+  process.env.UTS_WEB_AUTHORITY_HEARTBEAT = 'on';
+  process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
+  jest.mocked(drainWebAuthority).mockResolvedValue({
+    ...counts,
+    dead: 1,
+  });
+  jest.mocked(renewWebAuthorityReadiness).mockResolvedValue(true);
+  const response = await GET(request());
+  expect(response.status).toBe(200);
+  await expect(response.json()).resolves.toEqual({
+    ...counts,
+    dead: 1,
+    holds: 'idle',
+    ready: true,
+  });
+  expect(renewWebAuthorityReadiness).toHaveBeenCalledTimes(1);
 });

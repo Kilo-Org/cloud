@@ -1,6 +1,29 @@
 import { RetryAfterSchema } from './bundle';
 
 /**
+ * A deadline signal the caller can clear: the timer is released in `clear()` once the fetch
+ * and its body settle, instead of living to the deadline as `AbortSignal.timeout` would, and an
+ * outer signal aborts it (its listener is removed by `clear()`).
+ */
+export function clearableTimeout(
+  ms: number,
+  forward?: AbortSignal
+): { signal: AbortSignal; clear: () => void } {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(0, ms));
+  const onAbort = () => controller.abort(forward?.reason);
+  if (forward?.aborted === true) controller.abort(forward.reason);
+  else forward?.addEventListener('abort', onAbort, { once: true });
+  return {
+    signal: controller.signal,
+    clear: () => {
+      clearTimeout(timer);
+      forward?.removeEventListener('abort', onAbort);
+    },
+  };
+}
+
+/**
  * The HTTP machinery the STS clients outside the Cloudflare account share:
  * `@kilocode/secrets-client` reads its bundle and `@kilocode/service-token-client` mints its
  * tokens through it.

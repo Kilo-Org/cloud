@@ -103,7 +103,11 @@ const queryStates: Record<QueryRoute, QueryState> = {
   readiness: { data: defaultReadiness, isLoading: false, error: null },
 };
 
-type MockMutationOptions = { mutationFn?: (variables: unknown) => Promise<unknown> };
+type MockMutationOptions = {
+  mutationFn?: (variables: unknown) => Promise<unknown>;
+  onSuccess?: (data: unknown) => unknown | Promise<unknown>;
+  onError?: (error: unknown) => unknown | Promise<unknown>;
+};
 
 const mockSave = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockPatch = jest.fn<(variables: unknown) => Promise<unknown>>();
@@ -176,7 +180,7 @@ jest.mock('@tanstack/react-query', () => ({
       isLoading: state.isLoading,
       isError: state.error !== null,
       error: state.error,
-      refetch: () => Promise.resolve(undefined),
+      refetch: () => Promise.resolve({ data: routeQuery(options).data }),
     };
   },
   useMutation: (options: MockMutationOptions | undefined) => ({
@@ -184,9 +188,20 @@ jest.mock('@tanstack/react-query', () => ({
     error: null,
     data: undefined,
     mutate: (variables: unknown) => {
-      void options?.mutationFn?.(variables);
+      void (async () => {
+        try {
+          const result = await options?.mutationFn?.(variables);
+          await options?.onSuccess?.(result);
+        } catch (error) {
+          await options?.onError?.(error);
+        }
+      })();
     },
-    mutateAsync: (variables: unknown) => options?.mutationFn?.(variables),
+    mutateAsync: async (variables: unknown) => {
+      const result = await options?.mutationFn?.(variables);
+      await options?.onSuccess?.(result);
+      return result;
+    },
   }),
   useQueryClient: () => ({
     invalidateQueries: (...args: unknown[]) => mockInvalidateQueries(...args),
@@ -537,6 +552,21 @@ describe('BitbucketReviewConfigForm', () => {
   function click(element: Element) {
     return act(async () => {
       element.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+    });
+  }
+
+  function setTextareaValue(field: HTMLTextAreaElement, value: string) {
+    let prototype: object | null = Object.getPrototypeOf(field);
+    let setter: ((next: string) => void) | undefined;
+    while (prototype && !setter) {
+      setter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set;
+      prototype = Object.getPrototypeOf(prototype);
+    }
+    if (!setter) throw new Error('Textarea value setter not found');
+    const set = setter;
+    return act(async () => {
+      set.call(field, value);
+      field.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
     });
   }
 
@@ -1016,6 +1046,137 @@ describe('BitbucketReviewConfigForm', () => {
       { value: 'high', label: 'High', disabled: false },
       { value: 'low', label: 'Low (unavailable)', disabled: true },
     ]);
+  });
+
+  it('keeps unsaved edits when a toggle refresh returns unchanged configuration', async () => {
+    await render({
+      config: {
+        selectedRepositoryIds: [LISTED_REPOSITORY_ID],
+        repositoryModelOverrides: [
+          {
+            repositoryId: LISTED_REPOSITORY_ID,
+            repoFullName: 'fake-workspace/repo-one',
+            modelSlug: DEFAULT_MODEL_SLUG,
+            thinkingEffort: 'high',
+          },
+        ],
+      },
+    });
+
+    await click(reviewStyleButton('strict'));
+    await flush();
+    expect(statusText()).toBe('Unsaved changes');
+
+    // Toggling enabled refetches getReviewConfig, which returns a fresh object
+    // whose configuration fields are unchanged; only isEnabled differs.
+    queryStates.config = {
+      data: {
+        ...defaultConfig,
+        isEnabled: true,
+        selectedRepositoryIds: [LISTED_REPOSITORY_ID],
+        repositoryModelOverrides: [
+          {
+            repositoryId: LISTED_REPOSITORY_ID,
+            repoFullName: 'fake-workspace/repo-one',
+            modelSlug: DEFAULT_MODEL_SLUG,
+            thinkingEffort: 'high',
+          },
+        ],
+      },
+      isLoading: false,
+      error: null,
+    };
+    await act(async () => {
+      root?.render(createElement(Component, { organizationId: ORGANIZATION_ID }));
+    });
+    await flush();
+
+    expect(enableSwitch().getAttribute('aria-checked')).toBe('true');
+    expect(statusText()).toBe('Unsaved changes');
+    expect(saveButton().disabled).toBe(false);
+
+    // A genuine server-side change still replaces the draft and baseline.
+    queryStates.config = {
+      data: {
+        ...defaultConfig,
+        isEnabled: true,
+        reviewStyle: 'strict',
+        selectedRepositoryIds: [LISTED_REPOSITORY_ID],
+      },
+      isLoading: false,
+      error: null,
+    };
+    await act(async () => {
+      root?.render(createElement(Component, { organizationId: ORGANIZATION_ID }));
+    });
+    await flush();
+
+    expect(statusText()).toBe('All changes saved');
+  });
+
+  it('resets unsaved edits across organizations with the same config fingerprint', async () => {
+    const config = {
+      ...defaultConfig,
+      selectedRepositoryIds: [LISTED_REPOSITORY_ID],
+    };
+    await render({ config });
+
+    await click(reviewStyleButton('strict'));
+    await flush();
+    expect(statusText()).toBe('Unsaved changes');
+
+    // The next organization's cached config has the same stored values as the
+    // previous organization's last synced config.
+    queryStates.config = {
+      data: { ...config },
+      isLoading: false,
+      error: null,
+    };
+    await act(async () => {
+      root?.render(createElement(Component, { organizationId: 'org-other' }));
+    });
+    await flush();
+
+    expect(statusText()).toBe('All changes saved');
+    expect(saveButton().disabled).toBe(true);
+  });
+
+  it('syncs the server config after a save that normalizes to the stored value', async () => {
+    const storedConfig = {
+      ...defaultConfig,
+      selectedRepositoryIds: [LISTED_REPOSITORY_ID],
+      customInstructions: 'Use British spelling.',
+    };
+    mockPatch.mockImplementationOnce(async () => {
+      // The server trims custom instructions, so the stored value is unchanged.
+      queryStates.config = {
+        data: { ...storedConfig },
+        isLoading: false,
+        error: null,
+      };
+      return { ok: true };
+    });
+    await render({ config: storedConfig });
+
+    const customInstructions = dom.container.querySelector<HTMLTextAreaElement>(
+      '#bitbucket-custom-instructions'
+    );
+    if (!customInstructions) throw new Error('Custom instructions field missing');
+    await setTextareaValue(customInstructions, 'Use British spelling.  ');
+    await flush();
+    expect(statusText()).toBe('Unsaved changes');
+
+    await act(async () => {
+      mainForm().dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await flush(6);
+
+    expect(mockPatch).toHaveBeenCalledWith(
+      expect.objectContaining({ customInstructions: 'Use British spelling.' })
+    );
+    expect(statusText()).toBe('All changes saved');
+    expect(saveButton().disabled).toBe(true);
+    expect(customInstructions.value).toBe('Use British spelling.');
   });
 
   it('names the removal action when only stale repositories remain selected', async () => {

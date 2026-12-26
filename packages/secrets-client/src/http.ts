@@ -6,6 +6,7 @@ import {
   StsTransportError,
   bundleResultHttpStatus,
   classifyHttpFailure,
+  clearableTimeout,
   identityWithin,
   isDeadlineAbort,
   postStsWithIdentityRetry,
@@ -34,19 +35,6 @@ export const BUNDLE_RESPONSE_MAX_BYTES = 4 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = FIRST_LOAD_DEADLINE_MS;
 const IDENTITY_PURPOSE = 'a bundle read';
 const MAX_REJECTED_TOKENS = 16;
-
-/**
- * A deadline signal the caller can clear: the timer is released once the fetch and its body
- * settle instead of living to the deadline as `AbortSignal.timeout` would.
- */
-function clearableTimeout(ms: number): { signal: AbortSignal; clear: () => void } {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), Math.max(0, ms));
-  return {
-    signal: controller.signal,
-    clear: () => clearTimeout(timer),
-  };
-}
 
 export type HttpSecretsOptions = {
   /** Base URL of the STS Worker, for example `https://sts.kilo-sts.dev`. */

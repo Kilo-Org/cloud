@@ -8,7 +8,9 @@ import type {
 import type {
   DirectByokCatalogServing,
   DirectByokCatalogServingKey,
+  EnabledByokProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
+import type { DirectByokModelListing } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import type {
   OrganizationGroupPolicyContext,
   OrganizationPolicySubject,
@@ -757,6 +759,74 @@ describe('organization model producer publication', () => {
       'morph-byok/private',
       'kilo-internal/private',
     ]);
+  });
+
+  it('reuses a preloaded catalog and direct BYOK snapshot without reloading them', async () => {
+    const { getEnhancedOpenRouterModels } = jest.requireMock<{
+      getEnhancedOpenRouterModels: jest.Mock;
+    }>('@kilocode/web-shared/lib/ai-gateway/providers/openrouter');
+    const preloadedKeys: EnabledByokProvider[] = [
+      { providerId: 'minimax', serveCatalogModels: false },
+    ];
+    const preloadedModels = [catalogModel('morph-byok/preloaded')] as DirectByokModelListing[];
+
+    const result = await producer.getAvailableModelsForOrganization(
+      'fixture-org',
+      subject,
+      'member',
+      {
+        countryCode: null,
+        includeEnkrypt: false,
+        preloadedCatalog: mockCatalog,
+        preloadedDirectByok: { enabledKeys: preloadedKeys, models: preloadedModels },
+      }
+    );
+
+    expect(getEnhancedOpenRouterModels).not.toHaveBeenCalled();
+    expect(mockEnabledKeys).not.toHaveBeenCalled();
+    expect(mockByok).not.toHaveBeenCalled();
+    expect(mockDirectByokCatalogServing).toHaveBeenCalledWith(
+      'fixture-org',
+      mockPolicy,
+      preloadedKeys
+    );
+    expect(mockCatalogAvailability).toHaveBeenCalledWith(expect.any(Array), mockCatalogServing);
+    expect(result?.data.map(model => model.id)).toEqual([
+      'provider/allowed',
+      'provider/training',
+      'morph-byok/preloaded',
+      'kilo-internal/private',
+    ]);
+  });
+
+  it('loads only the catalog or direct BYOK inputs a caller does not preload', async () => {
+    const { getEnhancedOpenRouterModels } = jest.requireMock<{
+      getEnhancedOpenRouterModels: jest.Mock;
+    }>('@kilocode/web-shared/lib/ai-gateway/providers/openrouter');
+    const preloadedKeys: EnabledByokProvider[] = [
+      { providerId: 'minimax', serveCatalogModels: false },
+    ];
+
+    await producer.getAvailableModelsForOrganization('fixture-org', subject, 'member', {
+      countryCode: null,
+      includeEnkrypt: false,
+      preloadedDirectByok: { enabledKeys: preloadedKeys, models: [] },
+    });
+
+    expect(getEnhancedOpenRouterModels).toHaveBeenCalledTimes(1);
+    expect(mockEnabledKeys).not.toHaveBeenCalled();
+    expect(mockByok).not.toHaveBeenCalled();
+
+    getEnhancedOpenRouterModels.mockClear();
+    await producer.getAvailableModelsForOrganization('fixture-org', subject, 'member', {
+      countryCode: null,
+      includeEnkrypt: false,
+      preloadedCatalog: mockCatalog,
+    });
+
+    expect(getEnhancedOpenRouterModels).not.toHaveBeenCalled();
+    expect(mockEnabledKeys).toHaveBeenCalledTimes(1);
+    expect(mockByok).toHaveBeenCalledTimes(1);
   });
 
   it('starts both connection eligibility reads while the catalog fetch is pending', async () => {

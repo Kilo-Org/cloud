@@ -6,9 +6,19 @@ import { keyUtsImportSubjects, type UtsImportSubject } from './account-import-ke
 
 const clock = sql`clock_timestamp()`;
 
+export const UTS_SUBJECT_PREFIX = 'uts_';
+export const SALES_DEMO_MEMBER_ID_PREFIX = 'sales-demo-member-';
+
+/** Whether a Web account is eligible to be copied or mirrored to UTS. */
+export function isWebCopySubject({ id, is_bot }: { id: string; is_bot: boolean }): boolean {
+  return (
+    !is_bot && !id.startsWith(UTS_SUBJECT_PREFIX) && !id.startsWith(SALES_DEMO_MEMBER_ID_PREFIX)
+  );
+}
+
 export function webCopySubject(id: SQLWrapper, isBot: SQLWrapper) {
-  return sql`NOT ${isBot} AND NOT starts_with(${id}, 'uts_')
-    AND NOT starts_with(${id}, 'sales-demo-member-')`;
+  return sql`NOT ${isBot} AND NOT starts_with(${id}, ${UTS_SUBJECT_PREFIX})
+    AND NOT starts_with(${id}, ${SALES_DEMO_MEMBER_ID_PREFIX})`;
 }
 
 /** Replace only an older marker. A claimed row retains its lease until settlement. */

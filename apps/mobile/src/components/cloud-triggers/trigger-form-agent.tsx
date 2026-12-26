@@ -206,6 +206,11 @@ export function TriggerFormAgent({
         onClose={() => {
           onOpenSheetChange(null);
         }}
+        isLoading={environments.isLoading}
+        isError={environments.isError}
+        onRetry={() => {
+          environments.refetch();
+        }}
       />
       <TriggerChoiceSheet
         visible={openSheet === 'profile'}
@@ -223,6 +228,11 @@ export function TriggerFormAgent({
         }}
         onClose={() => {
           onOpenSheetChange(null);
+        }}
+        isLoading={profiles.isLoading}
+        isError={profiles.isError}
+        onRetry={() => {
+          profiles.refetch();
         }}
       />
     </View>

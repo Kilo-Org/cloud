@@ -53,10 +53,19 @@ vi.mock('@/lib/hooks/use-available-models', () => ({
 }));
 
 // Record each real option query's resolved `enabled` flag, tagged by which
-// procedure it reads so the test can tell the two lists apart.
+// procedure it reads so the test can tell the two lists apart, plus the query
+// state the sheet props should surface.
 const reads = vi.hoisted(() => {
   const latest: Partial<Record<'environment' | 'profile', boolean>> = {};
-  return { latest };
+  const state: Record<'environment' | 'profile', { isPending: boolean; isError: boolean }> = {
+    environment: { isPending: false, isError: false },
+    profile: { isPending: false, isError: false },
+  };
+  const refetch = {
+    environment: vi.fn<() => Promise<unknown>>(),
+    profile: vi.fn<() => Promise<unknown>>(),
+  };
+  return { latest, state, refetch };
 });
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
@@ -84,13 +93,22 @@ vi.mock('@tanstack/react-query', async importOriginal => {
     ...actual,
     useQuery: (options: { kind: 'environment' | 'profile'; enabled: boolean }) => {
       reads.latest[options.kind] = options.enabled;
-      return { data: [], isPending: false, isError: false, refetch: vi.fn() };
+      return {
+        data: [],
+        isPending: reads.state[options.kind].isPending,
+        isError: reads.state[options.kind].isError,
+        refetch: reads.refetch[options.kind],
+      };
     },
   };
 });
 
 beforeEach(() => {
   reads.latest = {};
+  reads.state.environment = { isPending: false, isError: false };
+  reads.state.profile = { isPending: false, isError: false };
+  reads.refetch.environment.mockClear();
+  reads.refetch.profile.mockClear();
 });
 
 describe('trigger form lazy option lists', () => {
@@ -187,5 +205,49 @@ describe('trigger form lazy option lists', () => {
       view.renderer.unmount();
     });
     expectReads(false, false);
+  });
+
+  const visibleSheet = async (
+    overrides: Partial<ReturnType<typeof createTriggerDraft>>,
+    openSheet: TriggerAgentSheet
+  ) => {
+    const view = await mountAgent(overrides, openSheet);
+    const [sheet] = view.renderer.root.findAll(
+      node => Object.is(node.type, 'TriggerChoiceSheet') && node.props.visible === true
+    );
+    if (!sheet) {
+      throw new Error('expected the requested sheet to be visible');
+    }
+    return { view, sheet };
+  };
+
+  it('shows the environment sheet loading instead of an empty list', async () => {
+    reads.state.environment.isPending = true;
+    const { view, sheet } = await visibleSheet({ repository: 'acme/repo' }, 'environment');
+    try {
+      expect(sheet.props.isLoading).toBe(true);
+      expect(sheet.props.isError).toBe(false);
+    } finally {
+      act(() => {
+        view.renderer.unmount();
+      });
+    }
+  });
+
+  it('shows the profile sheet failure and lets retry run the query again', async () => {
+    reads.state.profile.isError = true;
+    const { view, sheet } = await visibleSheet({ repository: 'acme/repo' }, 'profile');
+    try {
+      expect(sheet.props.isLoading).toBe(false);
+      expect(sheet.props.isError).toBe(true);
+      act(() => {
+        (sheet.props.onRetry as () => void)();
+      });
+      expect(reads.refetch.profile).toHaveBeenCalledTimes(1);
+    } finally {
+      act(() => {
+        view.renderer.unmount();
+      });
+    }
   });
 });

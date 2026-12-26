@@ -1,6 +1,9 @@
 import { getVercelOidcToken } from '@vercel/oidc';
-import { readBoundedJson, type IdentityTokenSource } from '@kilocode/sts-contracts';
-import { clearableTimeout } from '../http';
+import {
+  clearableTimeout,
+  readBoundedJson,
+  type IdentityTokenSource,
+} from '@kilocode/sts-contracts';
 import {
   SharedExchangedToken,
   type Exchange,

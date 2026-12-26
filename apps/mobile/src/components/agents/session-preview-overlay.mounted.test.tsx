@@ -472,6 +472,93 @@ describe('SessionPreviewOverlay', () => {
     expect(textWith(renderer, i18n.t('agents.sessionRow.needsInput'))).toHaveLength(0);
   });
 
+  it('shows cost only when a live row reports a terminal status', () => {
+    previewState.row.data = {
+      status: 'completed',
+      status_updated_at: '2026-01-01T00:00:00.000Z',
+      total_cost_microdollars: 150_000,
+    };
+    const renderer = mountOverlay();
+    openPreview(
+      targetWith({
+        live: true,
+        statusKind: 'running',
+        needsInput: false,
+        status: 'idle',
+        totalCostMicrodollars: 100_000,
+      })
+    );
+
+    expect(textWith(renderer, i18n.t('common.working'))).toHaveLength(0);
+    expect(textWith(renderer, i18n.t('common.idle'))).toHaveLength(0);
+    expect(textWith(renderer, i18n.t('common.scheduled'))).toHaveLength(0);
+    expect(textWith(renderer, i18n.t('agents.sessionRow.needsInput'))).toHaveLength(0);
+    expect(textWith(renderer, '\u2066$0.15\u2069')).toHaveLength(1);
+  });
+
+  it('shows cost only when a live row reports a null status', () => {
+    previewState.row.data = {
+      status: null,
+      status_updated_at: null,
+      total_cost_microdollars: 150_000,
+    };
+    const renderer = mountOverlay();
+    openPreview(
+      targetWith({
+        live: true,
+        statusKind: 'idle',
+        needsInput: false,
+        status: 'question',
+        statusUpdatedAt: 'R1',
+        totalCostMicrodollars: 100_000,
+      })
+    );
+
+    expect(textWith(renderer, i18n.t('common.working'))).toHaveLength(0);
+    expect(textWith(renderer, i18n.t('common.idle'))).toHaveLength(0);
+    expect(textWith(renderer, i18n.t('common.scheduled'))).toHaveLength(0);
+    expect(textWith(renderer, i18n.t('agents.sessionRow.needsInput'))).toHaveLength(0);
+    expect(textWith(renderer, '\u2066$0.15\u2069')).toHaveLength(1);
+  });
+
+  it('derives Idle from a non-terminal live row status', () => {
+    previewState.row.data = {
+      status: 'idle',
+      status_updated_at: '2026-01-01T00:00:00.000Z',
+      total_cost_microdollars: null,
+    };
+    const renderer = mountOverlay();
+    openPreview(
+      targetWith({
+        live: true,
+        statusKind: 'running',
+        needsInput: false,
+        status: 'running',
+        totalCostMicrodollars: 120_000,
+      })
+    );
+
+    expect(textWith(renderer, `${i18n.t('common.idle')} · \u2066$0.12\u2069`)).toHaveLength(1);
+    expect(textWith(renderer, `${i18n.t('common.working')} · \u2066$0.12\u2069`)).toHaveLength(0);
+  });
+
+  it('keeps a stored non-live preview without Working or Idle even with a raw status', () => {
+    const renderer = mountOverlay();
+    openPreview(
+      targetWith({
+        live: false,
+        statusKind: 'idle',
+        needsInput: false,
+        status: 'idle',
+        totalCostMicrodollars: 120_000,
+      })
+    );
+
+    expect(textWith(renderer, i18n.t('common.idle'))).toHaveLength(0);
+    expect(textWith(renderer, i18n.t('common.working'))).toHaveLength(0);
+    expect(textWith(renderer, '\u2066$0.12\u2069')).toHaveLength(1);
+  });
+
   it('moves accessibility focus to the first menu row once the portal mounts it', () => {
     const renderer = mountOverlay();
     openPreview(targetWith({}));

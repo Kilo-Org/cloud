@@ -28,11 +28,34 @@ jest.mock('@sentry/nextjs', () => {
   };
 });
 
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const store = new Map<string, string>();
+  const redisClient = {
+    store,
+    get: jest.fn(async (key: string): Promise<string | null> => store.get(key) ?? null),
+    set: jest.fn(async (key: string, value: string): Promise<'OK'> => {
+      store.set(key, value);
+      return 'OK';
+    }),
+  };
+  return {
+    redisClient,
+    getReplicaReadRedisClient: jest.fn(async () => redisClient),
+    getDeferredRedisClient: jest.fn(async () => redisClient),
+  };
+});
+
+jest.mock('@vercel/functions', () => ({
+  waitUntil: jest.fn(),
+}));
+
+import { waitUntil } from '@vercel/functions';
 import {
   isFeatureFlagEnabled,
   isFeatureFlagEnabledOrDevelopment,
   isReleaseToggleEnabled,
   readFeatureFlagPayload,
+  readFeatureFlagValue,
   resetFeatureFlagCache,
 } from '@kilocode/web-shared/lib/posthog-feature-flags';
 
@@ -48,11 +71,55 @@ const sentryMock: {
 const { mockGetFeatureFlag, mockGetFeatureFlagPayload } = posthogMock;
 const { mockCaptureException } = sentryMock;
 
+const redisMock: {
+  redisClient: {
+    store: Map<string, string>;
+    get: jest.Mock;
+    set: jest.Mock;
+  };
+  getReplicaReadRedisClient: jest.Mock;
+  getDeferredRedisClient: jest.Mock;
+} = jest.requireMock('@kilocode/web-shared/lib/redis');
+
+const mockRedis = redisMock.redisClient;
+const mockGetReplicaReadRedisClient = redisMock.getReplicaReadRedisClient;
+const mockGetDeferredRedisClient = redisMock.getDeferredRedisClient;
+const mockWaitUntil = jest.mocked(waitUntil);
+
+const ambientRedisUrl = process.env.UPSTASH_REDIS_REST_URL;
+const ambientKvRedisUrl = process.env.KV_REST_API_URL;
+
 beforeEach(() => {
   jest.clearAllMocks();
   jest.useRealTimers();
   resetFeatureFlagCache();
+  delete process.env.UPSTASH_REDIS_REST_URL;
+  delete process.env.KV_REST_API_URL;
+  mockRedis.store.clear();
+  mockRedis.get.mockReset();
+  mockRedis.get.mockImplementation(async (key: string) => mockRedis.store.get(key) ?? null);
+  mockRedis.set.mockReset();
+  mockRedis.set.mockImplementation(async (key: string, value: string) => {
+    mockRedis.store.set(key, value);
+    return 'OK';
+  });
+  mockGetReplicaReadRedisClient.mockClear();
+  mockGetDeferredRedisClient.mockClear();
 });
+
+afterEach(() => {
+  if (ambientRedisUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL;
+  else process.env.UPSTASH_REDIS_REST_URL = ambientRedisUrl;
+  if (ambientKvRedisUrl === undefined) delete process.env.KV_REST_API_URL;
+  else process.env.KV_REST_API_URL = ambientKvRedisUrl;
+});
+
+async function drainWaitUntil(): Promise<void> {
+  for (const [task] of mockWaitUntil.mock.calls) {
+    await Promise.resolve(task);
+  }
+  mockWaitUntil.mockClear();
+}
 
 test('an unavailable payload is distinct from an evaluated flag with no payload', async () => {
   mockGetFeatureFlagPayload.mockResolvedValueOnce(undefined).mockResolvedValueOnce(null);
@@ -440,5 +507,308 @@ describe('failure report throttle', () => {
     } finally {
       consoleError.mockRestore();
     }
+  });
+});
+
+describe('shared Redis L2 flag cache', () => {
+  beforeEach(() => {
+    process.env.UPSTASH_REDIS_REST_URL = 'https://redis.example.test';
+  });
+
+  test('serves a cached Redis value from a cold instance and preserves its readAt', async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+    mockGetFeatureFlag.mockResolvedValueOnce(true);
+
+    await expect(isFeatureFlagEnabled('l2-flag', 'user-l2')).resolves.toBe(true);
+    await drainWaitUntil();
+
+    expect(mockGetFeatureFlag).toHaveBeenCalledTimes(1);
+    expect(mockRedis.set).toHaveBeenCalledWith(
+      expect.stringMatching(/^posthog-feature-flag:v1:[0-9a-f]{64}$/),
+      expect.any(String),
+      { ex: 30 }
+    );
+
+    jest.setSystemTime(Date.now() + 20_000);
+    resetFeatureFlagCache();
+    mockGetFeatureFlag.mockClear();
+    mockRedis.get.mockClear();
+    mockRedis.set.mockClear();
+
+    await expect(isFeatureFlagEnabled('l2-flag', 'user-l2')).resolves.toBe(true);
+    expect(mockGetFeatureFlag).not.toHaveBeenCalled();
+    expect(mockRedis.get).toHaveBeenCalledTimes(1);
+    expect(mockRedis.set).not.toHaveBeenCalled();
+    expect(mockWaitUntil).not.toHaveBeenCalled();
+
+    // L1 reuses the original readAt, so it expires at readAt + 30 s, not now + 30 s.
+    jest.setSystemTime(Date.now() + 9_999);
+    await expect(isFeatureFlagEnabled('l2-flag', 'user-l2')).resolves.toBe(true);
+    expect(mockGetFeatureFlag).not.toHaveBeenCalled();
+    expect(mockRedis.get).toHaveBeenCalledTimes(1);
+
+    jest.setSystemTime(Date.now() + 1);
+    mockGetFeatureFlag.mockResolvedValueOnce(true);
+    await expect(isFeatureFlagEnabled('l2-flag', 'user-l2')).resolves.toBe(true);
+    expect(mockGetFeatureFlag).toHaveBeenCalledTimes(1);
+    expect(mockRedis.get).toHaveBeenCalledTimes(2);
+    await drainWaitUntil();
+  });
+
+  test('round-trips every answer shape without losing undefined or null', async () => {
+    const cases: Array<{
+      name: string;
+      payload: boolean;
+      mockValue: unknown;
+      read: () => Promise<unknown>;
+      expected: unknown;
+    }> = [
+      {
+        name: 'true',
+        payload: false,
+        mockValue: true,
+        read: () => isFeatureFlagEnabled('rt-true', 'user-rt'),
+        expected: true,
+      },
+      {
+        name: 'false',
+        payload: false,
+        mockValue: false,
+        read: () => isFeatureFlagEnabled('rt-false', 'user-rt'),
+        expected: false,
+      },
+      {
+        name: 'string variant',
+        payload: false,
+        mockValue: 'variant',
+        read: () => readFeatureFlagValue('rt-string', 'user-rt'),
+        expected: 'variant',
+      },
+      {
+        name: 'undefined value',
+        payload: false,
+        mockValue: undefined,
+        read: () => readFeatureFlagValue('rt-undef-value', 'user-rt'),
+        expected: undefined,
+      },
+      {
+        name: 'null payload',
+        payload: true,
+        mockValue: null,
+        read: () => readFeatureFlagPayload('rt-null'),
+        expected: { status: 'ok', payload: null },
+      },
+      {
+        name: 'object payload',
+        payload: true,
+        mockValue: { a: 1 },
+        read: () => readFeatureFlagPayload('rt-object'),
+        expected: { status: 'ok', payload: { a: 1 } },
+      },
+      {
+        name: 'undefined payload',
+        payload: true,
+        mockValue: undefined,
+        read: () => readFeatureFlagPayload('rt-undef-payload'),
+        expected: { status: 'unavailable' },
+      },
+    ];
+
+    for (const entry of cases) {
+      mockRedis.store.clear();
+      resetFeatureFlagCache();
+      if (entry.payload) mockGetFeatureFlagPayload.mockResolvedValueOnce(entry.mockValue);
+      else mockGetFeatureFlag.mockResolvedValueOnce(entry.mockValue);
+
+      await expect(entry.read()).resolves.toEqual(entry.expected);
+      await drainWaitUntil();
+      expect(mockRedis.store.size).toBe(1);
+
+      resetFeatureFlagCache();
+      mockGetFeatureFlag.mockClear();
+      mockGetFeatureFlagPayload.mockClear();
+      await expect(entry.read()).resolves.toEqual(entry.expected);
+      expect(mockGetFeatureFlag).not.toHaveBeenCalled();
+      expect(mockGetFeatureFlagPayload).not.toHaveBeenCalled();
+    }
+  });
+
+  test('never writes a failed PostHog read to Redis', async () => {
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      mockGetFeatureFlag.mockRejectedValueOnce(new Error('posthog failure'));
+      await expect(isReleaseToggleEnabled('l2-failure', 'user-failure')).resolves.toBe(false);
+      await drainWaitUntil();
+
+      expect(mockRedis.set).not.toHaveBeenCalled();
+      expect(mockRedis.store.size).toBe(0);
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  test('never writes a timed-out PostHog read to Redis', async () => {
+    jest.useFakeTimers();
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      mockGetFeatureFlag.mockReturnValue(new Promise(() => {}));
+      const read = isReleaseToggleEnabled('l2-timeout', 'user-timeout');
+      await jest.advanceTimersByTimeAsync(1_000);
+      await expect(read).resolves.toBe(false);
+      await drainWaitUntil();
+
+      expect(mockRedis.set).not.toHaveBeenCalled();
+      expect(mockRedis.store.size).toBe(0);
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  test('falls back to PostHog when the Redis client or read fails', async () => {
+    mockGetReplicaReadRedisClient.mockRejectedValueOnce(new Error('not configured'));
+    mockGetFeatureFlag.mockResolvedValueOnce(true);
+    await expect(isFeatureFlagEnabled('l2-client-error', 'user-1')).resolves.toBe(true);
+    await drainWaitUntil();
+
+    mockRedis.get.mockRejectedValueOnce(new Error('timeout'));
+    mockGetFeatureFlag.mockResolvedValueOnce(false);
+    await expect(isFeatureFlagEnabled('l2-get-error', 'user-1')).resolves.toBe(false);
+    await drainWaitUntil();
+
+    expect(mockGetFeatureFlag).toHaveBeenCalledTimes(2);
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  test('returns the flag when the Redis write fails', async () => {
+    mockGetFeatureFlag.mockResolvedValueOnce(true);
+    mockRedis.set.mockRejectedValueOnce(new Error('write failed'));
+    await expect(isFeatureFlagEnabled('l2-write-error', 'user-1')).resolves.toBe(true);
+    await drainWaitUntil();
+
+    mockGetFeatureFlag.mockResolvedValueOnce(false);
+    mockGetDeferredRedisClient.mockRejectedValueOnce(new Error('client failed'));
+    await expect(isFeatureFlagEnabled('l2-write-client-error', 'user-1')).resolves.toBe(false);
+    await drainWaitUntil();
+
+    expect(mockGetFeatureFlag).toHaveBeenCalledTimes(2);
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    'not-json',
+    '{"v":2,"readAt":1,"answer":{"read":"value","value":true}}',
+    '{"v":1,"readAt":1,"answer":{"read":"value","value":null}}',
+  ])('ignores a malformed Redis entry: %s', async corrupted => {
+    mockGetFeatureFlag.mockResolvedValueOnce(true);
+    await isFeatureFlagEnabled('l2-malformed', 'user-malformed');
+    await drainWaitUntil();
+    const key = [...mockRedis.store.keys()][0];
+    if (key === undefined) throw new Error('expected a stored Redis entry');
+    mockRedis.store.set(key, corrupted);
+
+    resetFeatureFlagCache();
+    mockGetFeatureFlag.mockClear();
+    mockGetFeatureFlag.mockResolvedValueOnce(false);
+    await expect(isFeatureFlagEnabled('l2-malformed', 'user-malformed')).resolves.toBe(false);
+    expect(mockGetFeatureFlag).toHaveBeenCalledTimes(1);
+    await drainWaitUntil();
+  });
+
+  test('ignores a Redis entry older than the flag TTL', async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+    mockGetFeatureFlag.mockResolvedValueOnce(true);
+    await isFeatureFlagEnabled('l2-stale', 'user-stale');
+    await drainWaitUntil();
+
+    jest.setSystemTime(Date.now() + 30_000);
+    resetFeatureFlagCache();
+    mockGetFeatureFlag.mockClear();
+    mockGetFeatureFlag.mockResolvedValueOnce(false);
+    await expect(isFeatureFlagEnabled('l2-stale', 'user-stale')).resolves.toBe(false);
+    expect(mockGetFeatureFlag).toHaveBeenCalledTimes(1);
+    expect(mockRedis.get).toHaveBeenCalledTimes(2);
+    await drainWaitUntil();
+  });
+
+  test('ignores a Redis entry with a future readAt', async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+    mockGetFeatureFlag.mockResolvedValueOnce(true);
+    await isFeatureFlagEnabled('l2-future', 'user-future');
+    await drainWaitUntil();
+    const key = [...mockRedis.store.keys()][0];
+    if (key === undefined) throw new Error('expected a stored Redis entry');
+    const stored = JSON.parse(mockRedis.store.get(key) ?? '{}') as {
+      v: number;
+      readAt: number;
+      answer: unknown;
+    };
+    mockRedis.store.set(key, JSON.stringify({ ...stored, readAt: stored.readAt + 10_000 }));
+
+    resetFeatureFlagCache();
+    mockGetFeatureFlag.mockClear();
+    mockGetFeatureFlag.mockResolvedValueOnce(false);
+    await expect(isFeatureFlagEnabled('l2-future', 'user-future')).resolves.toBe(false);
+    expect(mockGetFeatureFlag).toHaveBeenCalledTimes(1);
+    await drainWaitUntil();
+  });
+
+  test('hashes the Redis key without exposing the distinct id or person properties', async () => {
+    mockGetFeatureFlag.mockResolvedValueOnce(true);
+    await expect(
+      isReleaseToggleEnabled('secret-flag-name', 'user-secret-id', {
+        email: 'person@example.com',
+        plan: 'team',
+      })
+    ).resolves.toBe(true);
+    await drainWaitUntil();
+
+    expect(mockRedis.set).toHaveBeenCalledTimes(1);
+    const key = mockRedis.set.mock.calls[0]?.[0] as string;
+    expect(key).toMatch(/^posthog-feature-flag:v1:[0-9a-f]{64}$/);
+    for (const canary of ['secret-flag-name', 'user-secret-id', 'person@example.com', 'plan']) {
+      expect(key).not.toContain(canary);
+    }
+    expect(mockRedis.get.mock.calls[0]?.[0]).toBe(key);
+  });
+
+  test('shares one Redis read between concurrent misses on one instance', async () => {
+    const posthogRead = Promise.withResolvers<unknown>();
+    mockGetFeatureFlag.mockReturnValue(posthogRead.promise);
+
+    const first = isFeatureFlagEnabled('l2-deduped', 'user-l2-deduped');
+    const second = isFeatureFlagEnabled('l2-deduped', 'user-l2-deduped');
+    posthogRead.resolve(true);
+
+    await expect(Promise.all([first, second])).resolves.toEqual([true, true]);
+    expect(mockRedis.get).toHaveBeenCalledTimes(1);
+    expect(mockGetFeatureFlag).toHaveBeenCalledTimes(1);
+    await drainWaitUntil();
+  });
+
+  test('uses Redis when only KV_REST_API_URL is configured', async () => {
+    delete process.env.UPSTASH_REDIS_REST_URL;
+    process.env.KV_REST_API_URL = 'https://kv.example.test';
+    mockGetFeatureFlag.mockResolvedValueOnce(true);
+
+    await expect(isFeatureFlagEnabled('l2-kv', 'user-kv')).resolves.toBe(true);
+    await drainWaitUntil();
+    expect(mockRedis.get).toHaveBeenCalledTimes(1);
+    expect(mockRedis.set).toHaveBeenCalledTimes(1);
+  });
+
+  test('does not touch Redis when no Redis URL is configured', async () => {
+    delete process.env.UPSTASH_REDIS_REST_URL;
+    mockGetFeatureFlag.mockResolvedValue(true);
+
+    await expect(isFeatureFlagEnabled('l2-disabled', 'user-disabled')).resolves.toBe(true);
+    expect(mockRedis.get).not.toHaveBeenCalled();
+    expect(mockRedis.set).not.toHaveBeenCalled();
+    expect(mockGetReplicaReadRedisClient).not.toHaveBeenCalled();
+    expect(mockGetDeferredRedisClient).not.toHaveBeenCalled();
+    expect(mockWaitUntil).not.toHaveBeenCalled();
   });
 });

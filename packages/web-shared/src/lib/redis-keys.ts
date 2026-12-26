@@ -39,6 +39,10 @@ export const byokDataKeyRedisKey = (digest: string) => redisKey(`byok-data-key:v
 export const partnerUpstreamErrorRedisKey = (digest: string) =>
   redisKey(`partner-upstream-error:v1:${digest}`);
 
+/** `digest` is a hex SHA-256 over the canonical flag cache key; see `posthog-feature-flags.ts`. */
+export const posthogFeatureFlagRedisKey = (digest: string) =>
+  redisKey(`posthog-feature-flag:v1:${digest}`);
+
 /** Enkrypt guardrail calls started in one minute; `minute` counts minutes since the Unix epoch. */
 export const enkryptCallsMinuteRedisKey = (minute: number) =>
   redisKey(`enkrypt:calls:v1:${minute}`);

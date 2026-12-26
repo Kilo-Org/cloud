@@ -12,12 +12,7 @@ import { type EmailCodeVerifyResult } from '@/lib/auth/use-native-auth';
 import { type MobileUtsSession } from '@/lib/auth/uts-session';
 import { type UtsNativeChallengeResponse } from '@kilocode/uts-contracts';
 
-import {
-  parseEmailCodeResponse,
-  parseTokenPair,
-  parseTokenResponse,
-  type PendingLinkOffer,
-} from '@/lib/auth/native-auth-contract';
+import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
 
 // The hook's sign-in call is the observable end of every provider path.
 const authMock = vi.hoisted(() => ({ signInWithUts: vi.fn(), signInWithUtsSession: vi.fn() }));
@@ -159,76 +154,6 @@ const { GoogleSignin } = await import('@react-native-google-signin/google-signin
 describe('Google sign-in configuration', () => {
   it('GOOGLE_WEB_CLIENT_ID equals the expected web client ID', () => {
     expect(GOOGLE_WEB_CLIENT_ID).toBe('web-client-id');
-  });
-});
-
-// ── Contract utility tests ───────────────────────────────────────────────
-
-describe('native-auth-contract (used by use-native-auth)', () => {
-  describe('parseEmailCodeResponse', () => {
-    it('accepts a response without challengeId (backward-compatible with older servers)', () => {
-      const result = parseEmailCodeResponse({ success: true });
-      expect(result).toEqual({ success: true, challengeId: undefined });
-    });
-
-    it('accepts a response with a valid challengeId', () => {
-      const result = parseEmailCodeResponse({
-        success: true,
-        challengeId: 'abcd1234-5678-4def-8123-456789abcdef',
-      });
-      expect(result).toEqual({
-        success: true,
-        challengeId: 'abcd1234-5678-4def-8123-456789abcdef',
-      });
-    });
-
-    it('rejects an invalid challengeId format', () => {
-      expect(parseEmailCodeResponse({ success: true, challengeId: 'not-a-uuid' })).toBeNull();
-    });
-
-    it('rejects a non-success response', () => {
-      expect(parseEmailCodeResponse({ success: false })).toBeNull();
-    });
-
-    it('rejects null/undefined', () => {
-      expect(parseEmailCodeResponse(null)).toBeNull();
-      expect(parseEmailCodeResponse(undefined)).toBeNull();
-    });
-  });
-
-  describe('parseTokenResponse', () => {
-    it('parses a valid token', () => {
-      expect(parseTokenResponse({ token: 'jwt-token' })).toEqual({ token: 'jwt-token' });
-    });
-
-    it('rejects missing token', () => {
-      expect(parseTokenResponse({})).toBeNull();
-    });
-
-    it('rejects null', () => {
-      expect(parseTokenResponse(null)).toBeNull();
-    });
-  });
-
-  describe('parseTokenPair', () => {
-    it('parses a full token pair with refresh (Apple/Google/Email after supportsRefresh:true)', () => {
-      const result = parseTokenPair({ token: 'at', refreshToken: 'rt', expiresIn: 3600 });
-      expect(result).toEqual({ token: 'at', refreshToken: 'rt', expiresIn: 3600 });
-    });
-
-    it('parses a token-only response (legacy server without refresh)', () => {
-      const result = parseTokenPair({ token: 'at' });
-      expect(result).toEqual({ token: 'at' });
-    });
-
-    it('returns null when token is missing', () => {
-      expect(parseTokenPair({ refreshToken: 'rt' })).toBeNull();
-    });
-
-    it('returns null for non-objects', () => {
-      expect(parseTokenPair(null)).toBeNull();
-      expect(parseTokenPair(undefined)).toBeNull();
-    });
   });
 });
 

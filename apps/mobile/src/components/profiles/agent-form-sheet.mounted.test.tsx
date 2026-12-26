@@ -214,9 +214,10 @@ function mountSheetWith(
     existingSlugs?: readonly string[];
     draftScope?: string;
     saveFailure?: AgentSaveFailure | null;
+    onFieldEdited?: () => void;
   } = {}
 ) {
-  const { existingSlugs = [], draftScope, saveFailure = null } = options;
+  const { existingSlugs = [], draftScope, saveFailure = null, onFieldEdited } = options;
   return renderWithProviders(
     createElement(AgentFormSheet, {
       draftScope,
@@ -225,6 +226,7 @@ function mountSheetWith(
       organizationId: undefined,
       isSaving: false,
       saveFailure,
+      onFieldEdited: onFieldEdited ?? (() => undefined),
       onClose: () => {
         h.onClose();
       },
@@ -582,6 +584,24 @@ describe('AgentFormSheet save refusal copy', () => {
     unmount();
   });
 
+  it('asks the screen to drop a server-reported slug conflict once the slug changes', async () => {
+    const onFieldEdited = vi.fn<() => void>();
+    const { renderer, unmount } = await mountSheetWith(null, {
+      saveFailure: { kind: 'slug-conflict' },
+      onFieldEdited,
+    });
+
+    expect(findField(renderer.root, 'Agent slug').props.error).toBe(
+      i18n.t('profiles.agents.slugConflict')
+    );
+
+    changeText(renderer.root, 'Agent slug', 'another-agent');
+
+    expect(onFieldEdited).toHaveBeenCalledTimes(1);
+
+    unmount();
+  });
+
   it('shows any other refused create in the destructive tone', async () => {
     const { renderer, unmount } = await mountSheetWith(null, { saveFailure: { kind: 'refused' } });
 
@@ -689,6 +709,7 @@ describe('AgentFormSheet refetched agent', () => {
         existingSlugs: [],
         organizationId: undefined,
         isSaving: false,
+        onFieldEdited: () => undefined,
         onClose: () => {
           h.onClose();
         },

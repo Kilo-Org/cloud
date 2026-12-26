@@ -209,19 +209,20 @@ export const mcpRemoteUrlSchema = z
     `Remote MCP server URL must be at most ${MAX_MCP_REMOTE_URL_LENGTH} characters`
   );
 
-/** Caller-supplied RSA+AES secret envelope accepted by the web input and Worker persistence. */
-export const encryptedEnvelopeSchema = z.object({
-  encryptedData: z.string().max(MAX_ENCRYPTED_DATA_LENGTH).describe('AES-encrypted value (base64)'),
-  encryptedDEK: z.string().max(MAX_ENCRYPTED_DEK_LENGTH).describe('RSA-encrypted DEK (base64)'),
-  algorithm: z.literal('rsa-aes-256-gcm'),
-  version: z.literal(1),
-});
+/**
+ * Bounds and descriptions of the caller-supplied RSA+AES secret envelope shared by the web
+ * input and Worker persistence. Consumed with `createEncryptedEnvelopeSchema` from
+ * `@kilocode/encryption/gcp-kms`, keeping `src/shared/` free of that dependency for the wrapper.
+ */
+export const PREPARE_SESSION_ENCRYPTED_ENVELOPE_OPTIONS = {
+  maxEncryptedDataLength: MAX_ENCRYPTED_DATA_LENGTH,
+  maxEncryptedDekLength: MAX_ENCRYPTED_DEK_LENGTH,
+  encryptedDataDescription: 'AES-encrypted value (base64)',
+  encryptedDekDescription: 'RSA-encrypted DEK (base64)',
+} as const;
 
 /** A plain MCP environment or header value: capped at the attach schema's value limit. */
 export const mcpPlainSecretValueSchema = z.string().max(MAX_MCP_SECRET_VALUE_LENGTH);
-
-/** A caller's MCP env or header value: a plain string or a caller secret envelope. */
-export const mcpSecretValueSchema = z.union([mcpPlainSecretValueSchema, encryptedEnvelopeSchema]);
 
 /**
  * MCP server timeout in milliseconds: a positive integer no greater than the

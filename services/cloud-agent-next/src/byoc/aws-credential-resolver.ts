@@ -10,6 +10,7 @@ import {
   withAwsSetupOwner,
 } from '@kilocode/worker-utils/aws-onboarding';
 import { AWS_BYOC_ENVELOPE_KEY_ID } from '@kilocode/worker-utils/aws-byoc';
+import { ByocSetupStatusSchema } from '@kilocode/db/schema-types';
 import { z } from 'zod';
 import { byocOwnerKey, type ByocOwner, type ByocSource } from './owner.js';
 import type { Env } from '../types.js';
@@ -25,7 +26,7 @@ export { assumeAwsKiloRole } from './aws-account-access.js';
 
 const connectionSchema = withAwsSetupOwner({
   credentialId: z.uuid(),
-  setupStatus: z.enum(['pending', 'building', 'ready', 'failed']),
+  setupStatus: ByocSetupStatusSchema,
   credentialsEncrypted: z.unknown(),
 });
 

@@ -25,6 +25,7 @@ import { createLinearWebhookHandler } from '@/lib/bot/platforms/linear-webhook';
 import { createSignedWebhookHandler } from '@/lib/bot/platforms/signed-webhook';
 import { createSlackWebhookHandler } from '@/lib/bot/platforms/slack-webhook';
 import { MAX_GITHUB_WEBHOOK_BODY_BYTES } from '@/lib/webhook-body';
+import type { PlatformIntegration } from '@kilocode/db';
 
 function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatform: BotPlatform) {
   const chatBot = new Chat({
@@ -59,10 +60,7 @@ function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatfo
       return;
     }
 
-    if (!kiloUserId) {
-      if (identity.platform === 'linear') {
-        await unlinkKiloUser(chatBot.getState(), identity);
-      }
+    async function promptToRelinkAccount(platformIntegration: PlatformIntegration): Promise<void> {
       const authorization = await botPlatform.authorizeBotActions?.({
         thread,
         message,
@@ -79,6 +77,13 @@ function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatfo
         platformIntegration,
         state: chatBot.getState(),
       });
+    }
+
+    if (!kiloUserId) {
+      if (identity.platform === 'linear') {
+        await unlinkKiloUser(chatBot.getState(), identity);
+      }
+      await promptToRelinkAccount(platformIntegration);
       return;
     }
 
@@ -117,22 +122,7 @@ function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatfo
         });
       }
       await unlinkKiloUser(chatBot.getState(), identity);
-      const authorization = await botPlatform.authorizeBotActions?.({
-        thread,
-        message,
-        platformIntegration,
-        requireActorWriteAccess: true,
-      });
-      if (authorization && !authorization.allowed) {
-        return;
-      }
-      await botPlatform.promptLinkAccount({
-        thread,
-        message,
-        identity,
-        platformIntegration,
-        state: chatBot.getState(),
-      });
+      await promptToRelinkAccount(platformIntegration);
       return;
     }
 
@@ -154,22 +144,7 @@ function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatfo
         if (!(error as { linkUnlinked?: boolean }).linkUnlinked) {
           await unlinkKiloUser(chatBot.getState(), identity);
         }
-        const authorization = await botPlatform.authorizeBotActions?.({
-          thread,
-          message,
-          platformIntegration,
-          requireActorWriteAccess: true,
-        });
-        if (authorization && !authorization.allowed) {
-          return;
-        }
-        await botPlatform.promptLinkAccount({
-          thread,
-          message,
-          identity,
-          platformIntegration,
-          state: chatBot.getState(),
-        });
+        await promptToRelinkAccount(platformIntegration);
         return;
       }
     }

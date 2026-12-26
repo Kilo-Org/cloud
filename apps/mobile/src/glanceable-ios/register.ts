@@ -74,7 +74,7 @@ if (Platform.OS === 'ios') {
   refreshSessionLiveActivityCopy();
 
   // Registers the iOS Live Activity and widget sink at import time. The root
-  // layout imports this file on both platforms; Android owns
+  // layout mounts this file after module evaluation on iOS; Android owns
   // glanceable-android/register. Never create a React dependency here: the
   // publisher is plain state, and widgets get translated copy through the sink,
   // not through a mounted component tree.

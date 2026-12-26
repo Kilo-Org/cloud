@@ -254,6 +254,16 @@ describe('native sign-in completion', () => {
     vi.mocked(sha256Base64url).mockResolvedValue('challenge');
   });
 
+  it('discards the widget signing key when sign-in preparation fails', async () => {
+    vi.mocked(randomOAuthValue).mockRejectedValueOnce(new Error('random source unavailable'));
+
+    await expect(
+      completeNativeSignIn({ method: 'apple', idToken: 'id-token' }, undefined, signal)
+    ).rejects.toThrow('random source unavailable');
+
+    expect(deleteUtsWidgetKey).toHaveBeenCalledExactlyOnceWith('widget-key');
+  });
+
   it('discards the widget signing key when the passkey proof is malformed', async () => {
     await expect(
       completeNativeSignIn({ method: 'passkey', response: { id: '' } }, undefined, signal)

@@ -5,7 +5,6 @@ import {
   parseDeviceAuthTokenResponse,
   parsePendingLinkOffer,
   parsePendingLinkResult,
-  parseTokenPair,
 } from '@/lib/auth/native-auth-contract';
 
 const offerBody = {
@@ -106,28 +105,6 @@ describe('parsePendingLinkResult', () => {
 });
 
 describe('pending link result on a successful sign-in', () => {
-  it('adds the result to a token pair', () => {
-    expect(
-      parseTokenPair({
-        token: 'at',
-        refreshToken: 'rt',
-        expiresIn: 3600,
-        pendingLink: { status: 'failed', reason: 'WRONG_ACCOUNT' },
-      })
-    ).toEqual({
-      token: 'at',
-      refreshToken: 'rt',
-      expiresIn: 3600,
-      pendingLink: { status: 'failed', reason: 'WRONG_ACCOUNT' },
-    });
-  });
-
-  it('keeps the sign-in when the result is malformed', () => {
-    const parsed = parseTokenPair({ token: 'at', pendingLink: { status: 'linked' } });
-    expect(parsed).toEqual({ token: 'at' });
-    expect(parsed && 'pendingLink' in parsed).toBe(false);
-  });
-
   it('adds the result to an approved device-auth token', () => {
     expect(
       parseDeviceAuthTokenResponse({

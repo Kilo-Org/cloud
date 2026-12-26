@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fetchWithTimeout, withTimeoutSignal } from './fetch-timeout';
+import { createTimeoutSignal, fetchWithTimeout, withTimeoutSignal } from './fetch-timeout';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -16,6 +16,34 @@ const abortRejectingFetch: typeof fetch = async (_input: unknown, init?: Request
 function respondWith(response: Response): typeof fetch {
   return async () => response;
 }
+
+describe('createTimeoutSignal', () => {
+  it('aborts with a TimeoutError once the budget runs out', async () => {
+    vi.useFakeTimers();
+    try {
+      const timeout = createTimeoutSignal(10);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(timeout.signal.aborted).toBe(true);
+      expect(timeout.signal.reason).toMatchObject({ name: 'TimeoutError' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears its timer and detaches its outer listener', async () => {
+    vi.useFakeTimers();
+    try {
+      const outer = new AbortController();
+      const timeout = createTimeoutSignal(10, outer.signal);
+      timeout.clear();
+      await vi.advanceTimersByTimeAsync(10);
+      outer.abort();
+      expect(timeout.signal.aborted).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe('withTimeoutSignal', () => {
   it('clears its timer when the work resolves', async () => {

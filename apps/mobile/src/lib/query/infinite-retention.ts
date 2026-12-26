@@ -1,6 +1,12 @@
 import { type Query, type QueryClient } from '@tanstack/react-query';
 import * as z from 'zod';
 
+/** The query-client surface the page-one reconcile relies on. */
+export type ReconcileQueryClient = Pick<
+  QueryClient,
+  'getQueryCache' | 'invalidateQueries' | 'removeQueries'
+>;
+
 const infiniteQueryDataSchema = z.looseObject({
   pages: z.array(z.unknown()),
   pageParams: z.array(z.unknown()),
@@ -193,7 +199,7 @@ async function refetchFiniteEntry(query: Query): Promise<void> {
  * Returns the in-flight refetch, or null when the entry has no observer, when
  * the entry is disabled, or when nothing may fetch it.
  */
-function reconcileEntry(queryClient: QueryClient, query: Query): Promise<void> | null {
+function reconcileEntry(queryClient: ReconcileQueryClient, query: Query): Promise<void> | null {
   const reconcilable = readReconcilableInfiniteQuery(query);
   if (reconcilable === null) {
     const initialPageParam = readInitialPageParam(query);
@@ -279,7 +285,7 @@ function reconcileEntry(queryClient: QueryClient, query: Query): Promise<void> |
  * filter object whose extra keys on a cached sibling must not be reconciled.
  */
 export async function reconcileFirstPage(
-  queryClient: QueryClient,
+  queryClient: ReconcileQueryClient,
   queryKeyPrefix: readonly unknown[],
   options: { exact?: boolean } = {}
 ): Promise<void> {

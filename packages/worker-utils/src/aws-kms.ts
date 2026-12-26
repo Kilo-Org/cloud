@@ -158,33 +158,31 @@ export function createAwsKmsClient(options: AwsKmsClientOptions) {
     body: Record<string, unknown>,
     signal?: AbortSignal
   ): Promise<unknown> {
-    return withTimeoutSignal(
-      10_000,
-      async timeoutSignal => {
-        const response = await request(region, {
-          method: 'POST',
-          headers: {
-            'content-type': KMS_CONTENT_TYPE,
-            accept: 'application/json',
-            'x-amz-target': `${KMS_TARGET_PREFIX}${operation}`,
-          },
-          body: JSON.stringify(body),
-          signal: timeoutSignal,
-        });
-        const text = await readAwsResponse(response, MAX_RESPONSE_BYTES);
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(text);
-        } catch {
-          throw new AwsRequestError(0, 'InvalidKmsResponse');
-        }
-        if (typeof parsed !== 'object' || parsed === null) {
-          throw new AwsRequestError(0, 'InvalidKmsResponse');
-        }
-        return parsed;
-      },
-      signal
-    );
+    const perform = async (activeSignal: AbortSignal): Promise<unknown> => {
+      const response = await request(region, {
+        method: 'POST',
+        headers: {
+          'content-type': KMS_CONTENT_TYPE,
+          accept: 'application/json',
+          'x-amz-target': `${KMS_TARGET_PREFIX}${operation}`,
+        },
+        body: JSON.stringify(body),
+        signal: activeSignal,
+      });
+      const text = await readAwsResponse(response, MAX_RESPONSE_BYTES);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        throw new AwsRequestError(0, 'InvalidKmsResponse');
+      }
+      if (typeof parsed !== 'object' || parsed === null) {
+        throw new AwsRequestError(0, 'InvalidKmsResponse');
+      }
+      return parsed;
+    };
+    // A caller deadline is the sole deadline; only calls without one get the 10s bound.
+    return signal === undefined ? withTimeoutSignal(10_000, perform) : perform(signal);
   }
 
   async function signRaw(

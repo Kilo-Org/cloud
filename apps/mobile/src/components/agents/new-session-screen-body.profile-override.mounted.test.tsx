@@ -97,6 +97,9 @@ vi.mock('@/lib/trpc', () => ({
       listCombined: {
         queryOptions: () => ({ queryKey: ['agentProfiles.listCombined'] }),
       },
+      resolvedAgents: {
+        queryOptions: () => ({ queryKey: ['agentProfiles.resolvedAgents'] }),
+      },
     },
     activeSessions: {
       listInstances: {
@@ -113,6 +116,14 @@ vi.mock('@/lib/hooks/use-agent-profiles', () => ({
     isLoading: false,
     isSuccess: true,
   }),
+  useResolvedAgentProfileAgents: (profileId?: string | null) => {
+    const resolvedId = profileId ?? fixture.profiles.find(profile => profile.isDefault)?.id ?? '';
+    return {
+      data: fixture.agentsByProfile[resolvedId] ?? [],
+      isLoading: false,
+      isSuccess: true,
+    };
+  },
 }));
 
 vi.mock('@/components/agents/new-session-configure-form', () => ({

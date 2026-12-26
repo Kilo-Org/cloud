@@ -68,10 +68,14 @@ export function invalidateAgentProfileLists(
     void queryClient.invalidateQueries({
       queryKey: trpc.listCombined.queryKey({ organizationId }),
     });
+    void queryClient.invalidateQueries({
+      queryKey: trpc.resolvedAgents.queryKey({ organizationId }),
+    });
     return;
   }
   void queryClient.invalidateQueries({ queryKey: trpc.list.queryKey({ organizationId }) });
   void queryClient.invalidateQueries(trpc.listCombined.pathFilter());
+  void queryClient.invalidateQueries(trpc.resolvedAgents.pathFilter());
 }
 
 /** Lists plus repo bindings for the owner scope, as a profile deletion needs. */
@@ -220,6 +224,12 @@ export function invalidateAgentProfileSection(
     }
     case 'agents': {
       void queryClient.invalidateQueries(trpc.agents.queryFilter(input));
+      void queryClient.invalidateQueries(trpc.resolvedAgents.queryFilter(input));
+      void queryClient.invalidateQueries({
+        queryKey: trpc.resolvedAgents.queryKey(
+          organizationId === undefined ? {} : { organizationId }
+        ),
+      });
       return;
     }
     default: {

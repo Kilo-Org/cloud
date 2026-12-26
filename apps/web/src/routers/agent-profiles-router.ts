@@ -364,6 +364,39 @@ export const agentProfilesRouter = createTRPCRouter({
     }),
 
   /**
+   * Resolve an explicit profile's agents or the effective default profile's
+   * agents in one read.
+   *
+   * The session role picker and active-profile chip only need the custom
+   * modes, not the profile lists. Resolving ownership and agents together
+   * removes a sequential list-then-agents round trip and the duplicate
+   * organization access check.
+   */
+  resolvedAgents: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
+    .input(
+      z.object({
+        profileId: z.uuid().optional(),
+        organizationId: z.uuid().optional(),
+      })
+    )
+    .output(z.array(ProfileAgentResponseSchema))
+    .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
+      if (input.organizationId) {
+        await ensureOrganizationAccess(ctx, input.organizationId);
+      }
+      const organizationDelegated =
+        ctx.signedOrganizationId !== undefined || ctx.utsSignedOrganizationId !== undefined;
+      return profileAgentsService.getResolvedProfileAgents(db, {
+        userId: ctx.user.id,
+        organizationId: input.organizationId,
+        profileId: input.profileId,
+        includePersonal: !organizationDelegated,
+      });
+    }),
+
+  /**
    * List a single profile's environment variables, secret values masked.
    *
    * Every profile-editor section screen renders one collection. It reads its

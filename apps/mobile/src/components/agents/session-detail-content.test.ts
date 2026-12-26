@@ -821,6 +821,22 @@ vi.mock('@/lib/trpc', () => ({
           };
         },
       },
+      resolvedAgents: {
+        queryOptions: (input: { profileId?: string; organizationId?: string } = {}) => {
+          const defaultProfile = profileRowsState.personal.find(
+            profile => (profile as { isDefault?: boolean }).isDefault
+          ) as { id?: string } | undefined;
+          const defaultId =
+            profileRowsState.combined.effectiveDefaultId ?? defaultProfile?.id ?? '';
+          const profileId = input.profileId ?? defaultId;
+          const agents = profileRowsState.agentsById[profileId] ?? [];
+          return {
+            queryKey: ['agentProfiles', 'resolvedAgents', input],
+            queryFn: () => agents,
+            initialData: agents,
+          };
+        },
+      },
     },
     // The real context sheet resolves the "running on" row from the connected
     // CLI instances; the row is inert here, so an empty instance list keeps the

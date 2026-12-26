@@ -63,6 +63,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'agentProfiles.listRepoBindings': KILO_API_UTS_SCOPES.agentProfilesRead,
   'agentProfiles.mcpServers': KILO_API_UTS_SCOPES.agentProfilesRead,
   'agentProfiles.overview': KILO_API_UTS_SCOPES.agentProfilesRead,
+  'agentProfiles.resolvedAgents': KILO_API_UTS_SCOPES.agentProfilesRead,
   'agentProfiles.skills': KILO_API_UTS_SCOPES.agentProfilesRead,
   'agentProfiles.vars': KILO_API_UTS_SCOPES.agentProfilesRead,
   // kilo-api:agent-profiles.write

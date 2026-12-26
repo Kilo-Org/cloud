@@ -60,6 +60,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'agentProfiles.listRepoBindings',
       'agentProfiles.mcpServers',
       'agentProfiles.overview',
+      'agentProfiles.resolvedAgents',
       'agentProfiles.skills',
       'agentProfiles.vars',
     ],

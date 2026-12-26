@@ -136,6 +136,9 @@ vi.mock('@/lib/trpc', () => ({
       },
       get: { queryOptions: (input: unknown) => ({ queryKey: ['profiles', 'get'], input }) },
       agents: { queryOptions: (input: unknown) => ({ queryKey: ['profiles', 'agents'], input }) },
+      resolvedAgents: {
+        queryOptions: (input: unknown) => ({ queryKey: ['profiles', 'resolvedAgents'], input }),
+      },
     },
   }),
   trpcClient: {

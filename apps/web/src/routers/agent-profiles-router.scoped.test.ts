@@ -20,6 +20,7 @@ const cases: ProcedureCase[] = [
   { name: 'get', input: () => ({ profileId }) },
   { name: 'overview', input: () => ({ profileId }) },
   { name: 'agents', input: () => ({ profileId }) },
+  { name: 'resolvedAgents', input: () => ({ profileId }) },
   { name: 'vars', input: () => ({ profileId }) },
   { name: 'commands', input: () => ({ profileId }) },
   { name: 'mcpServers', input: () => ({ profileId }) },
@@ -201,5 +202,30 @@ describe('agentProfilesRouter signed organization scope', () => {
     await expect(
       signedCaller.get({ profileId: orgProfile.id, organizationId: organization.id })
     ).resolves.toMatchObject({ id: orgProfile.id });
+
+    await expect(personalCaller.resolvedAgents({ profileId: personalProfile.id })).resolves.toEqual(
+      []
+    );
+    await expect(personalCaller.resolvedAgents({ profileId: orgProfile.id })).rejects.toMatchObject(
+      { code: 'NOT_FOUND' }
+    );
+    await expect(
+      personalCaller.resolvedAgents({ organizationId: organization.id, profileId: orgProfile.id })
+    ).resolves.toEqual([]);
+    await expect(
+      personalCaller.resolvedAgents({
+        organizationId: organization.id,
+        profileId: personalProfile.id,
+      })
+    ).resolves.toEqual([]);
+    await expect(signedCaller.resolvedAgents({ organizationId: organization.id })).resolves.toEqual(
+      []
+    );
+    await expect(
+      signedCaller.resolvedAgents({
+        organizationId: organization.id,
+        profileId: personalProfile.id,
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 });

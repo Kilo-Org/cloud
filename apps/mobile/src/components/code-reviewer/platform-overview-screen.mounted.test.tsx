@@ -62,6 +62,7 @@ const launchBrowser = vi.hoisted(() =>
 );
 const lateLaunchFailure = vi.hoisted(() => vi.fn());
 const toastError = vi.hoisted(() => vi.fn());
+const announceForA11y = vi.hoisted(() => vi.fn());
 const routerPush = vi.hoisted(() => vi.fn());
 /** Every focus effect the screen registered, in call order; the test re-runs one. */
 const focusEffects = vi.hoisted(() => [] as (() => undefined | (() => void))[]);
@@ -134,6 +135,7 @@ vi.mock('@/lib/pr-review/connect-gate-platform', () => ({
   reportLateLaunchFailure: lateLaunchFailure,
 }));
 vi.mock('sonner-native', () => ({ toast: { error: toastError } }));
+vi.mock('@/lib/a11y/announce', () => ({ announceForA11y }));
 vi.mock('@/components/code-reviewer/bitbucket-overview', () => ({
   BitbucketOverview: () => null,
 }));
@@ -390,6 +392,7 @@ beforeEach(() => {
   launchBrowser.mockImplementation(() => Promise.resolve());
   lateLaunchFailure.mockReset();
   toastError.mockReset();
+  announceForA11y.mockReset();
   routerPush.mockClear();
   focusEffects.length = 0;
   openExternal.mockClear();
@@ -1000,6 +1003,7 @@ describe('ProviderConnectState lifecycle', () => {
     expect(lateLaunchFailure).not.toHaveBeenCalled();
     expect(onConnected).not.toHaveBeenCalled();
     expect(toastError).not.toHaveBeenCalled();
+    expect(announceForA11y).not.toHaveBeenCalled();
   });
 
   it('aborts the prior attempt when a retry starts a new wait', async () => {
@@ -1059,6 +1063,56 @@ describe('ProviderConnectState lifecycle', () => {
     const signal = launchBrowser.mock.calls[0]?.[1];
     expect(lateLaunchFailure).toHaveBeenCalledWith(wait, expect.objectContaining({ signal }));
     expect(onConnected).toHaveBeenCalledTimes(1);
+    renderer.unmount();
+  });
+
+  it('shows and announces the translated error when the connect wait rejects', async () => {
+    launchBrowser.mockRejectedValueOnce(new Error('launch failed'));
+    const onConnected = vi.fn(() => Promise.resolve());
+    const renderer = await renderProviderConnect(onConnected);
+    const triggerConnect = connectButtonPress(renderer);
+
+    await act(async () => {
+      triggerConnect();
+      await flushPromises();
+    });
+
+    const message = i18n.t('codeReviewer.providerConnect.githubError');
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(toastError.mock.calls[0]?.[0]).toBe(message);
+    expect(announceForA11y).toHaveBeenCalledTimes(1);
+    expect(announceForA11y).toHaveBeenCalledWith(message);
+    expect(onConnected).not.toHaveBeenCalled();
+    renderer.unmount();
+  });
+
+  it('shows and announces the translated error reported after the launch wait ended', async () => {
+    const wait = { reported: Promise.resolve(undefined), settledByLaunch: false };
+    const failure: { onFailure?: () => void } = {};
+    lateLaunchFailure.mockImplementationOnce(
+      (_wait: unknown, options: { onFailure: () => void }) => {
+        failure.onFailure = options.onFailure;
+      }
+    );
+    launchBrowser.mockImplementationOnce(() => Promise.resolve(wait));
+    const onConnected = vi.fn(() => Promise.resolve());
+    const renderer = await renderProviderConnect(onConnected);
+    const triggerConnect = connectButtonPress(renderer);
+
+    await act(async () => {
+      triggerConnect();
+      await flushPromises();
+    });
+
+    expect(lateLaunchFailure).toHaveBeenCalledTimes(1);
+    expect(onConnected).toHaveBeenCalledTimes(1);
+    failure.onFailure?.();
+
+    const message = i18n.t('codeReviewer.providerConnect.githubError');
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(toastError.mock.calls[0]?.[0]).toBe(message);
+    expect(announceForA11y).toHaveBeenCalledTimes(1);
+    expect(announceForA11y).toHaveBeenCalledWith(message);
     renderer.unmount();
   });
 });

@@ -23,12 +23,7 @@ import { cn } from '@/lib/utils';
 import { SCREEN_BODY_CLASS, SCREEN_GUTTER_CLASS } from '@/lib/layout';
 import { useAuth } from '@/lib/auth/auth-context';
 import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
-import { announcePendingLinkOutcome } from '@/lib/auth/pending-link';
-import {
-  readPendingLinkOffer,
-  setPendingLinkOffer,
-  takePendingLinkOutcome,
-} from '@/lib/auth/pending-link-state';
+import { readPendingLinkOffer, setPendingLinkOffer } from '@/lib/auth/pending-link-state';
 import { useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -118,14 +113,6 @@ export function LoginScreen() {
     },
     [signInWithUts]
   );
-
-  useEffect(() => {
-    const offer = readPendingLinkOffer();
-    const outcome = takePendingLinkOutcome();
-    if (!offer || Date.now() < offer.expiresAt) {
-      announcePendingLinkOutcome(outcome, offer);
-    }
-  }, []);
 
   useEffect(() => {
     if (sessionEnded) {

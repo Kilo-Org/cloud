@@ -24,6 +24,9 @@ const isServerAtImport = environmentManager.isServer();
 type Membership = { organizationId: string; role: string };
 type MembershipsRead = { isSuccess: boolean; data: Membership[] | undefined };
 
+const announceForAccessibility = vi.hoisted(() => vi.fn());
+const sonnerToast = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn() }));
+
 const state = vi.hoisted(() => {
   const memberships: MembershipsRead = {
     isSuccess: true,
@@ -98,7 +101,10 @@ vi.mock('expo-secure-store', () => ({
     await Promise.resolve();
   }),
 }));
-vi.mock('sonner-native', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
+vi.mock('sonner-native', () => ({ toast: sonnerToast }));
+vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility },
+}));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 vi.mock('@/lib/auth/auth-context', () => ({
   // The epoch the app starts at, which is the one the publication fence accepts.
@@ -563,6 +569,30 @@ describe('useBriefingDismissals write serialization', () => {
     expect(
       writes.map(value => (JSON.parse(value) as { reportId: string }[]).map(e => e.reportId))
     ).toEqual([['report-A'], ['report-A', 'report-B']]);
+    mounted.unmount();
+  });
+
+  it('announces a failed dismissal save and rolls back the optimistic entry', async () => {
+    const client = dismissalsClient();
+    client.setQueryData(['agent-briefing-dismissals', USER_ID], []);
+    storage.setItem.mockRejectedValueOnce(new Error('journal write failed'));
+    const mounted = await mountDismissals(client);
+    const first = dismissalsHandles[0];
+    if (!first) {
+      throw new Error('The dismissals hook did not mount');
+    }
+
+    first.dismiss(dismissibleReport('report-A'));
+    await vi.waitFor(() => {
+      expect(sonnerToast.error).toHaveBeenCalledTimes(1);
+    });
+
+    expect(sonnerToast.error.mock.calls[0]?.[0]).toBe('common.couldNotSaveSetting');
+    expect(announceForAccessibility).toHaveBeenCalledTimes(1);
+    expect(announceForAccessibility).toHaveBeenCalledWith('common.couldNotSaveSetting');
+    expect(
+      client.getQueryData<{ reportId: string }[]>(['agent-briefing-dismissals', USER_ID])
+    ).toEqual([]);
     mounted.unmount();
   });
 

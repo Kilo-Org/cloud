@@ -213,7 +213,7 @@ function registerFixtureLiveSession(id: string, host: SshHost, phase: SshSession
       id,
       authEpoch: currentAuthEpoch(),
       host,
-      attempt: reconnecting ? phase.attempt : 0,
+      attempt: reconnecting ? phase.attempt - 1 : 0,
       reconnecting,
       hostKey: phase.kind === 'awaiting-host-key' ? phase.hostKey : null,
       prompts: phase.kind === 'awaiting-prompts' ? phase.prompts : null,

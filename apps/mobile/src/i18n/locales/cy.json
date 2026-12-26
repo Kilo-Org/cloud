@@ -267,14 +267,7 @@
     "continueInBrowser": "Parhau yn y porwr",
     "startAgain": "Dechrau eto",
     "expired": "Mae'r cais hwn i ychwanegu {{provider}} wedi dod i ben.",
-    "noMethods": "Does gan y cyfrif hwn ddim dull mewngofnodi arall, felly does dim modd ychwanegu {{provider}}.",
-    "linked": "Cafodd {{provider}} ei ychwanegu at eich cyfrif.",
-    "failedExpired": "Chafodd {{provider}} mo'i ychwanegu oherwydd bod y cais wedi dod i ben.",
-    "failedWrongAccount": "Chafodd {{provider}} mo'i ychwanegu oherwydd i chi fewngofnodi i gyfrif gwahanol.",
-    "failedAccountAlreadyLinked": "Chafodd {{provider}} mo'i ychwanegu oherwydd ei fod eisoes wedi'i gysylltu â chyfrif arall.",
-    "failedProviderAlreadyLinked": "Chafodd {{provider}} mo'i ychwanegu oherwydd bod gan eich cyfrif ddull mewngofnodi {{provider}} gwahanol yn barod.",
-    "failedLinking": "Doedd dim modd ychwanegu {{provider}} at eich cyfrif.",
-    "notAdded": "Rydych chi wedi mewngofnodi. Chafodd {{provider}} mo'i ychwanegu at eich cyfrif."
+    "noMethods": "Does gan y cyfrif hwn ddim dull mewngofnodi arall, felly does dim modd ychwanegu {{provider}}."
   },
   "profile": {
     "creditHistorySubtitle": "Pryniannau, derbynebau a gweithgarwch credydau",

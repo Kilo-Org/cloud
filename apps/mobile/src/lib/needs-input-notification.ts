@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the plan, apply, and reconcile halves of app-owned needs-input notifications share the posted-row and identifier contracts */
 /**
  * App-owned needs-input notifications.
  *
@@ -43,7 +44,6 @@ import {
   type NotificationPreviews,
   type PushData,
 } from '@kilocode/notifications';
-import { genericPushContentForPushData } from '@kilocode/notifications/i18n';
 
 import { type CachedActiveSession } from '@/lib/active-sessions-live';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
@@ -328,10 +328,11 @@ function pushDataForRow(
   };
 }
 
-function notificationContentForRow(row: NeedsInputNotificationRow) {
+async function notificationContentForRow(row: NeedsInputNotificationRow) {
   if (row.previews === NOTIFICATION_PREVIEW_MODES[1]) {
     return { title: row.title, body: i18n.t('agentChat.questionCard.title') };
   }
+  const { genericPushContentForPushData } = await import('@kilocode/notifications/i18n');
   return genericPushContentForPushData(pushDataForRow(row), getLanguageSnapshot());
 }
 
@@ -385,7 +386,13 @@ async function publishRow(
   replacesPosted: boolean
 ): Promise<boolean> {
   const data = pushDataForRow(row);
-  const content = notificationContentForRow(row);
+  const content = await notificationContentForRow(row).catch((error: unknown) => {
+    reportFailure('publish', error);
+    return null;
+  });
+  if (content === null) {
+    return false;
+  }
   // A reply's result left under a push's identifier belongs to the raise this
   // post replaces, so it goes before the new raise is shown beside it.
   await retireNeedsInputReplyResult(row.sessionId, reportDismissFailure);

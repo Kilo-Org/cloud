@@ -8706,6 +8706,12 @@ export const cli_sessions_v2 = pgTable(
       .on(table.kilo_user_id, table.cloud_agent_worktree_id, table.updated_at)
       .concurrently()
       .where(isNotNull(table.cloud_agent_worktree_id)),
+    index('IDX_cli_sessions_v2_org_worktree_updated')
+      .on(table.organization_id, table.cloud_agent_worktree_id, table.updated_at)
+      .concurrently()
+      .where(
+        sql`${table.organization_id} IS NOT NULL AND ${table.cloud_agent_worktree_id} IS NOT NULL`
+      ),
     index('IDX_cli_sessions_v2_workspace_activity')
       .on(
         table.kilo_user_id,
@@ -10239,6 +10245,18 @@ export const security_findings = pgTable(
       .concurrently()
       .where(
         sql`${table.status} = 'open' AND ${table.sla_due_at} IS NOT NULL AND ${table.owned_by_user_id} IS NOT NULL`
+      ),
+    index('idx_security_findings_org_auto_dismiss_candidates')
+      .on(table.owned_by_organization_id, table.id)
+      .concurrently()
+      .where(
+        sql`${table.status} = 'open' AND ${table.analysis_status} = 'completed' AND (${table.analysis}->'triage'->>'suggestedAction') = 'dismiss' AND ${table.owned_by_organization_id} IS NOT NULL`
+      ),
+    index('idx_security_findings_user_auto_dismiss_candidates')
+      .on(table.owned_by_user_id, table.id)
+      .concurrently()
+      .where(
+        sql`${table.status} = 'open' AND ${table.analysis_status} = 'completed' AND (${table.analysis}->'triage'->>'suggestedAction') = 'dismiss' AND ${table.owned_by_user_id} IS NOT NULL`
       ),
     // Agent session indexes
     index('idx_security_findings_session_id').on(table.session_id),

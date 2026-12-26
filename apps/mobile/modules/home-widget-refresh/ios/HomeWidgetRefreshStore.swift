@@ -82,7 +82,25 @@ enum HomeWidgetRefreshStore {
     return try JSONSerialization.jsonObject(with: data) as? [String: Any]
   }
 
-  static func context() -> [String: Any]? { try? protectedJSON(keyQuery) }
+  /// Mutable widget state lives only in the App Group defaults; the Keychain
+  /// config holds credentials and configuration so a background refresh can
+  /// never leave a stale duplicate behind.
+  private static let mutableConfigKeys = ["data", "home", "presentationTimeline", "refreshAt", "refreshDelay", "locale"]
+  private static func sanitizedConfig(_ config: [String: Any]) -> [String: Any] {
+    var sanitized = config
+    for key in mutableConfigKeys { sanitized.removeValue(forKey: key) }
+    return sanitized
+  }
+
+  private static func readContext() throws -> [String: Any]? {
+    try protectedJSON(keyQuery).map(sanitizedConfig)
+  }
+
+  static func context() -> [String: Any]? { try? readContext() }
+
+  private static func writeContext(_ config: [String: Any]) throws {
+    try writeProtected(keyQuery, sanitizedConfig(config))
+  }
 
   private static func writeProtected(_ key: [String: Any], _ value: [String: Any]) throws {
     let attributes: [String: Any] = [
@@ -190,7 +208,7 @@ enum HomeWidgetRefreshStore {
       let refused = readJSON(defaults, "homeWidgetUtsRefusal")
       var stored: String? = nil
       var storedGrantId: String? = nil
-      if let previous = try protectedJSON(keyQuery) {
+      if let previous = try readContext() {
         if HomeWidgetUts.grant(previous) == nil {
           // A stored legacy bearer is never sent again: detach it without unregistering.
           clearLocked(defaults)
@@ -223,7 +241,7 @@ enum HomeWidgetRefreshStore {
 
   static func retireUtsKey(_ id: String) throws {
     let retired = try locked { defaults -> Bool in
-      let prior = try protectedJSON(keyQuery)
+      let prior = try readContext()
       guard HomeWidgetUts.grant(prior)?["key"] as? String == id else { return false }
       try retireLocked(defaults, prior)
       return true
@@ -245,7 +263,7 @@ enum HomeWidgetRefreshStore {
     let stored: Void? = try locked { defaults in
       var config = config
       let previous: [String: Any]?
-      do { previous = try protectedJSON(keyQuery) }
+      do { previous = try readContext() }
       catch {
         reloadTimeline = defaults.object(forKey: timelineKey) != nil
         clearWidgetDataLocked(defaults)
@@ -289,7 +307,7 @@ enum HomeWidgetRefreshStore {
       if oldGrant?["grantId"] as? String != HomeWidgetUts.grant(config)?["grantId"] as? String {
         try queueRevocationLocked(oldGrant)
       }
-      try writeProtected(keyQuery, config)
+      try writeContext(config)
       defaults.removeObject(forKey: "homeWidgetUtsRefusal")
       defaults.removeObject(forKey: "homeWidgetUtsPending")
       reloadTimeline = true
@@ -482,7 +500,7 @@ enum HomeWidgetRefreshStore {
     return try locked { defaults -> String? in
       guard current(defaults, config, generation), var latest = context() else { return nil }
       latest["uts"] = renewed
-      try writeProtected(keyQuery, latest)
+      try writeContext(latest)
       return renewed["token"] as? String
     } ?? nil
   }

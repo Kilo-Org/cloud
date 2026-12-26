@@ -15,7 +15,7 @@
  */
 import { type Atom } from 'jotai';
 import { type JotaiStore } from '@kilocode/cloud-agent-sdk';
-import { isNeedsInputAttentionKind } from '@kilocode/notifications';
+import { isNeedsInputAttentionKind, type NeedsInputAttentionKind } from '@kilocode/notifications';
 
 import { sameRaise } from '@/lib/session-attention';
 import { readTrpcErrorField } from '@/lib/trpc-error';
@@ -26,8 +26,8 @@ export type SessionRaiseRow = {
   status_updated_at?: string | null;
 };
 
-/** The status a raise of each action is presented as. */
-function raiseStatusFor(action: 'approve' | 'reply'): string {
+/** The canonical attention status an Approve or Reply answers. */
+export function attentionKindForAction(action: 'approve' | 'reply'): NeedsInputAttentionKind {
   return action === 'approve' ? 'permission' : 'question';
 }
 
@@ -121,7 +121,7 @@ export async function presentedRaiseGate(args: {
       return 'retryable';
     }
   }
-  args.ack(args.kiloSessionId, raiseStatusFor(args.action), args.raiseId);
+  args.ack(args.kiloSessionId, attentionKindForAction(args.action), args.raiseId);
   return 'unavailable';
 }
 

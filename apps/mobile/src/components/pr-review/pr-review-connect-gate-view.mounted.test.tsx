@@ -6,6 +6,7 @@ import * as WebBrowser from 'expo-web-browser';
 import { toast } from 'sonner-native';
 
 import '@/i18n';
+import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
 import { act, TestRenderer } from '@/test/renderer';
 import {
   type ProviderPrPlatform,
@@ -16,6 +17,7 @@ import { PrReviewConnectGate } from './pr-review-connect-gate';
 import { PrReviewOverviewSkeleton } from './pr-review-overview-skeleton';
 
 const platform = vi.hoisted(() => ({ OS: 'ios' }));
+const announceForAccessibility = vi.hoisted(() => vi.fn());
 const appState = vi.hoisted(() => ({
   subscriptions: [] as {
     remove: ReturnType<typeof vi.fn>;
@@ -68,14 +70,24 @@ vi.mock('react-i18next', async importOriginal => {
 });
 vi.mock('@tanstack/react-query', () => ({
   useQuery: () => queryResult,
-  useMutation: () => ({ mutateAsync: connectMutateAsync, isError: false }),
+  useMutation: (options: { onError?: (error: Error) => void }) => ({
+    mutateAsync: async () => {
+      try {
+        return await connectMutateAsync();
+      } catch (error) {
+        options.onError?.(error as Error);
+        throw error;
+      }
+    },
+    isError: false,
+  }),
   useQueryClient: () => ({ invalidateQueries: vi.fn() }),
 }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     githubApps: {
       getUserAuthorization: { queryOptions: () => ({}), queryKey: () => [] },
-      connectUserAuthorization: { mutationOptions: () => ({}) },
+      connectUserAuthorization: { mutationOptions: (options: object) => options },
     },
     organizations: {
       reviewAgent: {
@@ -90,7 +102,7 @@ vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://web.example' }));
 // The gate mints its GitLab hand-off through this helper; a fixed URL keeps the
 // assertion on what the browser is asked to open.
 vi.mock('@/lib/app-shell-handoff', () => ({
-  appShellHandoffUrl: () => Promise.resolve('https://web.example/app-shell/handoff?token=gate'),
+  appShellHandoffUrl: vi.fn(),
 }));
 const router = vi.hoisted(() => ({ dismissTo: vi.fn(), push: vi.fn() }));
 vi.mock('expo-router', () => ({
@@ -172,6 +184,7 @@ vi.mock('@/components/ui/activity-indicator', () => ({ ActivityIndicator: 'Activ
 vi.mock('@/components/detail-screen', () => ({ DetailScreenScrollView: 'DetailScreenScrollView' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility },
   AppState: { addEventListener: appState.addEventListener },
   BackHandler: { addEventListener: () => ({ remove: vi.fn() }) },
   Platform: platform,
@@ -231,6 +244,7 @@ async function pressConnect(renderer: TestRenderer.ReactTestRenderer) {
   await act(async () => {
     (button.props.onPress as () => void)();
     await Promise.resolve();
+    await Promise.resolve();
   });
   return button;
 }
@@ -282,6 +296,9 @@ beforeEach(() => {
   connectMutateAsync.mockResolvedValue({
     authorizationUrl: 'https://github.com/login/oauth/authorize',
   });
+  vi.mocked(appShellHandoffUrl).mockResolvedValue(
+    'https://web.example/app-shell/handoff?token=gate'
+  );
 });
 afterEach(() => {
   mounted?.unmount();
@@ -312,6 +329,7 @@ describe('Android connect gate unmount', () => {
       });
       expect(queryResult.refetch).not.toHaveBeenCalled();
       expect(toast.error).not.toHaveBeenCalled();
+      expect(announceForAccessibility).not.toHaveBeenCalled();
     }
   );
 });
@@ -345,6 +363,10 @@ describe.each(['ios', 'android'])('PR-review connect gate on %s', os => {
       const renderer = mount(provider);
       const button = await pressConnect(renderer);
       expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+        'Could not open browser. Please try again.',
+        undefined
+      );
+      expect(announceForAccessibility).toHaveBeenCalledExactlyOnceWith(
         'Could not open browser. Please try again.'
       );
       expect(button.props.disabled).toBe(false);
@@ -407,6 +429,7 @@ describe.each(['ios', 'android'])('PR-review connect gate on %s', os => {
       expect(queryResult.refetch).toHaveBeenCalledOnce();
       expect(button.props.disabled).toBe(false);
       expect(toast.error).not.toHaveBeenCalled();
+      expect(announceForAccessibility).not.toHaveBeenCalled();
     }
   );
 
@@ -431,6 +454,35 @@ describe.each(['ios', 'android'])('PR-review connect gate on %s', os => {
       expect(toast.error).not.toHaveBeenCalled();
     }
   );
+
+  it('announces a GitHub connect mutation failure to screen readers', async () => {
+    connectMutateAsync.mockRejectedValueOnce(new Error('GitHub connect request failed'));
+    const renderer = mount('github');
+    const button = await pressConnect(renderer);
+
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith('GitHub connect request failed', undefined);
+    expect(announceForAccessibility).toHaveBeenCalledExactlyOnceWith(
+      'GitHub connect request failed'
+    );
+    expect(button.props.disabled).toBe(false);
+    expect(WebBrowser.openAuthSessionAsync).not.toHaveBeenCalled();
+  });
+
+  it('announces a GitLab hand-off failure to screen readers', async () => {
+    vi.mocked(appShellHandoffUrl).mockRejectedValueOnce(new Error('handoff failed'));
+    const renderer = mount('gitlab');
+    const button = await pressConnect(renderer);
+
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+      'Could not open browser. Please try again.',
+      undefined
+    );
+    expect(announceForAccessibility).toHaveBeenCalledExactlyOnceWith(
+      'Could not open browser. Please try again.'
+    );
+    expect(button.props.disabled).toBe(false);
+    expect(WebBrowser.openAuthSessionAsync).not.toHaveBeenCalled();
+  });
 
   it('opens the app connect sheet for an organization Bitbucket workspace', async () => {
     const renderer = mount('bitbucket');

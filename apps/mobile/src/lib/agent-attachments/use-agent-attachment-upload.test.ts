@@ -191,6 +191,23 @@ describe('classifyUploadFailure — terminal (presign policy rejections)', () =>
       reason: 'gone',
     });
   });
+
+  it('marks CONFLICT as terminal', () => {
+    expect(classifyUploadFailure({ data: { code: 'CONFLICT', message: 'name taken' } })).toEqual({
+      retryable: false,
+      reason: 'name taken',
+    });
+  });
+
+  it('reads shaped envelopes and falls back to the generic reason without a message', () => {
+    expect(
+      classifyUploadFailure({ shape: { data: { code: 'BAD_REQUEST', message: 'too large' } } })
+    ).toEqual({ retryable: false, reason: 'too large' });
+    expect(classifyUploadFailure({ shape: { data: { code: 'CONFLICT' } } })).toEqual({
+      retryable: false,
+      reason: i18n.t('chat.attachment.cantUpload'),
+    });
+  });
 });
 
 describe('classifyUploadFailure — retryable (network/timeout/408/429/5xx/PUT)', () => {
@@ -198,6 +215,24 @@ describe('classifyUploadFailure — retryable (network/timeout/408/429/5xx/PUT)'
     expect(classifyUploadFailure(new TypeError('Network request failed'))).toEqual({
       retryable: true,
       reason: 'Network error',
+    });
+  });
+
+  it('marks a non-terminal tRPC code as retryable', () => {
+    expect(
+      classifyUploadFailure({ data: { code: 'TOO_MANY_REQUESTS', message: 'slow down' } })
+    ).toEqual({ retryable: true, reason: 'Upload failed' });
+  });
+
+  it('treats a bare top-level terminal code outside a tRPC envelope as retryable', () => {
+    expect(classifyUploadFailure({ code: 'NOT_FOUND', message: 'file missing' })).toEqual({
+      retryable: true,
+      reason: 'Upload failed',
+    });
+    const nativeError = Object.assign(new Error('file missing'), { code: 'CONFLICT' });
+    expect(classifyUploadFailure(nativeError)).toEqual({
+      retryable: true,
+      reason: 'Upload failed',
     });
   });
 
@@ -1108,6 +1143,28 @@ describe('restoreFileParts — cancel/restore re-send admission', () => {
     // The re-send must reuse the canceled message's path, not the rotated one.
     expect(result.wire?.path).toBe(messageUuid);
     expect(result.submission?.files.map(file => file.remoteName)).toEqual([remoteName]);
+    renderer.unmount();
+  });
+
+  it('derives restored chip kinds from the filename extension instead of the part MIME', async () => {
+    const renderer = await mountHook();
+    await act(async () => {
+      hookApi().restoreFileParts([
+        {
+          filename: 'photo.png',
+          mime: '',
+          url: 'cloud-agent://00000000-0000-4000-8000-000000000001/photo.png',
+        },
+        {
+          filename: 'doc.pdf',
+          mime: 'image/png',
+          url: 'cloud-agent://00000000-0000-4000-8000-000000000001/doc.pdf',
+        },
+      ]);
+      await settle();
+    });
+
+    expect(hookApi().attachments.map(chip => chip.kind)).toEqual(['image', 'document']);
     renderer.unmount();
   });
 

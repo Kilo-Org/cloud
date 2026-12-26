@@ -16,6 +16,7 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { classifyPrReviewQueryState } from '@/lib/pr-review/classify-pr-review-query-state';
 import { useProviderPrQueries } from '@/lib/pr-review/provider-pr-queries';
 import {
+  isProviderRecoveryPlatform,
   providerPrRefLabel,
   providerPrTriple,
   useProviderPrScopeOrNull,
@@ -139,7 +140,7 @@ function NavigatorError({
       <QueryError
         variant="not-found"
         action={
-          scope !== null && scope.ref.platform !== 'github' ? (
+          isProviderRecoveryPlatform(scope?.ref.platform) ? (
             <PrReviewUnavailableActions onRetry={onRetry} isRetrying={isRetrying} />
           ) : undefined
         }

@@ -62,6 +62,7 @@ function InvoiceRow({ invoice }: { invoice: UnifiedInvoice }) {
           <a
             href={invoice.hosted_invoice_url}
             target="_blank"
+            rel="noopener noreferrer"
             className="inline-flex items-center gap-1 text-sm text-blue-600 transition-colors hover:text-blue-300"
           >
             View
@@ -72,6 +73,7 @@ function InvoiceRow({ invoice }: { invoice: UnifiedInvoice }) {
           <a
             href={invoice.invoice_pdf}
             target="_blank"
+            rel="noopener noreferrer"
             className="inline-flex items-center gap-1 text-sm text-blue-600 transition-colors hover:text-blue-300"
           >
             PDF

@@ -355,6 +355,7 @@ export function SeatsDetail({
             <Button
               variant="outline"
               size="icon"
+              aria-label="Decrease seat count"
               onClick={() =>
                 setSeatCount(String(Math.max(MIN_ORGANIZATION_SEATS, Number(seatCount) - 1)))
               }
@@ -372,6 +373,7 @@ export function SeatsDetail({
             <Button
               variant="outline"
               size="icon"
+              aria-label="Increase seat count"
               onClick={() => setSeatCount(String(Number(seatCount) + 1))}
               disabled={isUpdatingSeats}
             >

@@ -32,7 +32,7 @@ import {
   rememberSnapshotRows,
   setFollowedSessionsSource,
 } from '@/lib/glanceable/followed-sessions';
-import { setSurfaceExtras } from '@/lib/glanceable/surface-extras';
+import { getSurfaceExtras, setSurfaceExtras } from '@/lib/glanceable/surface-extras';
 import { writePrivacySnapshotAndEnd, writeSignedOutSnapshotAndEnd } from '@/lib/glanceable/cleanup';
 import { GlanceablePublisher } from '@/lib/glanceable/publisher';
 import {
@@ -1696,6 +1696,37 @@ describe('iosSink followed sessions', () => {
     expect(mockState.started[0]?.props).toMatchObject({ running: 1 });
     expect(counts).toHaveBeenCalledTimes(1);
     expect(ids).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps Home widget action feedback when the followed aggregate card has no needs-input work', () => {
+    const rows = [{ id: 'followed', status: 'permission' }];
+    setFollowedSessionsSource({
+      ids: () => ['followed'],
+      counts: () => ({ running: 0, needsInput: 1, needsApproval: 1, idle: 0, scheduled: 0 }),
+    });
+    const snapshot = buildGlanceableSnapshot({
+      sessions: rows,
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+    });
+    rememberSnapshotRows(snapshot.scopeKey, rows);
+    recordWaitingAsk({
+      kiloSessionId: 'followed',
+      status: 'permission',
+      isCloudAgent: true,
+      scopeKey: snapshot.scopeKey,
+      organizationId: null,
+      userId: 'u1',
+      recordedAt: NOW,
+      statusUpdatedAt: null,
+      boundPermissionId: 'perm_1',
+    });
+    setSurfaceExtras({ newestSessionTitle: null, actionFeedback: 'couldNotApprove' });
+
+    iosSink.publish(snapshot, CTX);
+
+    expect(getSurfaceExtras().actionFeedback).toBe('couldNotApprove');
   });
 });
 

@@ -3,6 +3,7 @@
 // the shared surface-feedback store.
 
 import { createElement } from 'react';
+import { type AlertButton } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
@@ -31,7 +32,8 @@ vi.hoisted(() => {
   Object.assign(globalThis, { __DEV__: false });
 });
 
-const { draftLoad, gate, connectivity, termsStatus } = vi.hoisted(() => ({
+const { alert, draftLoad, gate, connectivity, termsStatus } = vi.hoisted(() => ({
+  alert: vi.fn<(title: string, message?: string, buttons?: AlertButton[]) => void>(),
   draftLoad: { value: { settled: true, value: null as string | null } },
   gate: { status: vi.fn<() => Promise<{ accepted: boolean; currentVersion: string }>>() },
   connectivity: { value: 'online' },
@@ -39,7 +41,7 @@ const { draftLoad, gate, connectivity, termsStatus } = vi.hoisted(() => ({
 }));
 
 vi.mock('react-native', () => ({
-  Alert: { alert: vi.fn() },
+  Alert: { alert },
   Platform: { OS: 'ios' },
   TextInput: 'TextInput',
   View: 'View',
@@ -156,16 +158,29 @@ describe('ReplyInput submit', () => {
 
   it('does not submit while the Terms gate is dismissed', async () => {
     gate.status.mockResolvedValue({ accepted: false, currentVersion: 'v1' });
+    alert.mockClear();
     const mutateAsync = vi.fn<() => Promise<unknown>>();
     mutateAsync.mockResolvedValue({});
     const renderer = await mount(
       createElement(ReplyInput, { ...baseProps, reply: makeReply(mutateAsync) })
     );
     typeBody(renderer, 'hello');
-    await pressReplyAndSettle(renderer);
+    await act(async () => {
+      pressReply(renderer);
+      await Promise.resolve();
+    });
+
+    const alertButtons = alert.mock.calls.at(-1)?.[2];
+    const cancel = alertButtons?.find(button => button.style === 'cancel');
+    expect(cancel).toBeDefined();
+    await act(async () => {
+      cancel?.onPress?.();
+      await Promise.resolve();
+    });
 
     expect(mutateAsync).not.toHaveBeenCalled();
     expect(clearDraft).not.toHaveBeenCalled();
+    expect(field(renderer).props.editable).toBe(true);
   });
 
   it('issues one reply for two taps during the Terms status round-trip', async () => {

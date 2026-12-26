@@ -1,3 +1,4 @@
+import { deriveApprovalKey } from '@kilocode/app-shared/approval-key';
 import * as z from 'zod';
 import {
   sessionIdSchema as kiloSessionIdSchema,
@@ -37,15 +38,8 @@ export type WidgetApproval = { approvalKey: string | null; command: string | nul
 const pendingPermissionsSchema = z.object({ permissions: z.array(z.unknown()) });
 
 /** SHA-256 hex of `JSON.stringify([kiloSessionId, permissionId])`, the shared binding. */
-export async function widgetApprovalKey(
-  kiloSessionId: string,
-  permissionId: string
-): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    'SHA-256',
-    new TextEncoder().encode(JSON.stringify([kiloSessionId, permissionId]))
-  );
-  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+export function widgetApprovalKey(kiloSessionId: string, permissionId: string): Promise<string> {
+  return deriveApprovalKey(kiloSessionId, permissionId);
 }
 
 /** The oldest pending permission: the DO keeps permissions in arrival order. */

@@ -1,6 +1,7 @@
 import { type ShareIntentProvider } from 'expo-share-intent';
 import { type ComponentProps } from 'react';
 
+import { type BootstrapDecisionInput, isBootstrapShellReady } from '@/lib/bootstrap-decision';
 import { type ShareId } from '@/lib/share-payload';
 
 /** The provider does not re-export its own options type. */
@@ -72,24 +73,12 @@ export function isPendingShareIntentExpired(input: { observedAt: number; now: nu
 }
 
 /**
- * The guards `isShellReadyForShare` conjoins. The root layout builds the
- * shared bootstrap guards once and derives the shell-only overlay guards
- * (App Lock, sign-out, blocked account) from their own state, so the bootstrap
- * decision never re-runs on those transitions.
+ * The shell-ready bootstrap inputs plus the shell-only overlays. The root
+ * layout builds the shared bootstrap gate once and derives App Lock, sign-out,
+ * and blocked-account state separately, so the bootstrap decision never
+ * re-runs on those transitions.
  */
-export type ShellReadyForShareInput = {
-  hasToken: boolean;
-  isLoading: boolean;
-  updateRequired: boolean;
-  inAuthGroup: boolean;
-  inForceUpdate: boolean;
-  userIdLoading: boolean;
-  userIdError: boolean;
-  consentCheckError: boolean;
-  consentChecked: boolean;
-  needsConsent: boolean;
-  onConsentRoute: boolean;
-  onConsentReviewRoute: boolean;
+export type ShellReadyForShareInput = BootstrapDecisionInput & {
   /** App Lock: false while the preference is loading or the lock screen shows. */
   appUnlocked: boolean;
   /** Sign-out teardown: the session is still published while it runs. */
@@ -99,24 +88,14 @@ export type ShellReadyForShareInput = {
 };
 
 /**
- * Conjunction of the guards the auth effect in `_layout.tsx` passes before its
- * success tail. Consumed by BOTH the pending-share gate effect and the pending
- * deep-link consumer. Keep in lockstep with that effect — do not refactor either
- * in isolation.
+ * Whether the shell is ready for share intake and pending deep-link delivery.
+ * Bootstrap readiness comes from the canonical routing decision; the shell-only
+ * overlays are composed on top. Consumed by BOTH the pending-share gate effect
+ * and the pending deep-link consumer.
  */
 export function isShellReadyForShare(input: ShellReadyForShareInput): boolean {
   return (
-    !input.isLoading &&
-    !input.updateRequired &&
-    !input.inForceUpdate &&
-    input.hasToken &&
-    !input.userIdError &&
-    !input.consentCheckError &&
-    !input.userIdLoading &&
-    input.consentChecked &&
-    !input.needsConsent &&
-    !input.inAuthGroup &&
-    !(input.onConsentRoute && !input.onConsentReviewRoute) &&
+    isBootstrapShellReady(input) &&
     input.appUnlocked &&
     !input.isSigningOut &&
     !input.accountBlocked

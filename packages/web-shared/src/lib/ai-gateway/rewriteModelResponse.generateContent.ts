@@ -1,4 +1,5 @@
 import { getOutputHeaders } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
+import { isJsonResponseBody } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import { reportedModelId } from '@kilocode/web-shared/lib/ai-gateway/reported-model';
 import {
   getGenerateContentTokens,
@@ -62,7 +63,7 @@ export async function rewriteModelResponse_GenerateContent(params: RewriteRespon
   } = params;
   const headers = getOutputHeaders(response);
 
-  if (headers.get('content-type')?.includes('application/json')) {
+  if (isJsonResponseBody(headers.get('content-type'), usageContext.isStreaming)) {
     return rewriteJsonResponse<GenerateContentBody>({
       response,
       headers,

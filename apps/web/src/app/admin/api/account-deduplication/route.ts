@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { kilocode_users } from '@kilocode/db';
+import { kilocode_users, unblockedAccountSql } from '@kilocode/db';
 import { sql, isNotNull } from 'drizzle-orm';
 import * as z from 'zod';
 import { MAX_PAGE_NUMBER } from '@kilocode/web-shared/types/pagination';
@@ -91,9 +91,7 @@ export async function GET(
   const havingClauses = [sql`count(*) >= ${minAccounts}`];
   if (hideAllBlocked) {
     // Exclude groups where every user is blocked
-    havingClauses.push(
-      sql`count(*) FILTER (WHERE ${kilocode_users.blocked_at} IS NULL AND ${kilocode_users.blocked_reason} IS NULL) > 0`
-    );
+    havingClauses.push(sql`count(*) FILTER (WHERE ${unblockedAccountSql()}) > 0`);
   }
   const havingClause = sql.join(havingClauses, sql` AND `);
   const offset = (page - 1) * limit;

@@ -14,6 +14,7 @@ const deployScript = join(deployDir, 'deploy.sh');
 const verifyMainAncestorScript = join(deployDir, 'verify-main-ancestor.sh');
 const stackPolicy = readFileSync(join(deployDir, 'stack-policy.json'), 'utf8');
 const egressTemplatePath = join(deployDir, 'template.egress.json');
+const bootstrapTemplatePath = join(deployDir, 'template.ci-bootstrap.json');
 
 function writeTemplateVariant(dir, imagePurpose) {
   const template = JSON.parse(readFileSync(egressTemplatePath, 'utf8'));
@@ -74,6 +75,122 @@ ${awsHandlerJs}
         .filter(Boolean)
         .map(line => JSON.parse(line)),
   };
+}
+
+function ciDeployStatement(template, sid) {
+  return template.Resources.CiDeployRole.Properties.Policies[0].PolicyDocument.Statement.find(
+    statement => statement.Sid === sid
+  );
+}
+
+function setBootstrapValues(template, { baseAmiParam, prefix, purpose }) {
+  ciDeployStatement(template, 'ReadBaseAmiParameter').Resource['Fn::Sub'] =
+    `arn:\${AWS::Partition}:ssm:us-east-1::parameter${baseAmiParam}`;
+  ciDeployStatement(template, 'StageArtifacts').Resource['Fn::Sub'] =
+    `\${StagingBucket.Arn}/${prefix}/*`;
+  ciDeployStatement(template, 'ListStagedArtifacts').Condition.StringLike['s3:prefix'] =
+    `${prefix}/*`;
+  ciDeployStatement(template, 'LaunchBuilderInstanceAndVolume').Condition.StringEquals[
+    'aws:RequestTag/Purpose'
+  ] = purpose;
+  ciDeployStatement(template, 'ManageTaggedBuilders').Condition.StringEquals[
+    'ec2:ResourceTag/Purpose'
+  ] = purpose;
+  template.Resources.BuilderInstanceRole.Properties.Policies.find(
+    policy => policy.PolicyName === 'ReadStagedArtifact'
+  ).PolicyDocument.Statement[0].Resource['Fn::Sub'] = `\${StagingBucket.Arn}/${prefix}/*`;
+}
+
+function writeBootstrapVariant(dir, name, mutate) {
+  const template = JSON.parse(readFileSync(bootstrapTemplatePath, 'utf8'));
+  mutate(template);
+  const templatePath = join(dir, `${name}.json`);
+  writeFileSync(templatePath, JSON.stringify(template));
+  return templatePath;
+}
+
+function bakeHappyAwsHandler(dir) {
+  return `
+if (args[0] === 'cloudformation' && args[1] === 'describe-stacks') {
+  console.error('An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id github-egress does not exist');
+  process.exit(1);
+}
+if (args[0] === 'ssm' && args[1] === 'get-parameter') {
+  console.log('ami-0ba5e1234567890');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'describe-images') {
+  console.log('None');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'describe-instances') {
+  if (args.includes('--instance-ids')) {
+    console.log(JSON.stringify({ State: 'stopped', ReasonCode: 'Client.InstanceInitiatedShutdown' }));
+  } else {
+    console.log('[]');
+  }
+  process.exit(0);
+}
+if (args[0] === 's3' && (args[1] === 'cp' || args[1] === 'rm')) {
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'run-instances') {
+  const tagIdx = args.indexOf('--tag-specifications');
+  const m = /BuildKey,Value=([0-9a-f]+)/.exec(args[tagIdx + 1]);
+  state.buildKey = m ? m[1] : '';
+  const udIdx = args.indexOf('--user-data');
+  if (udIdx >= 0 && args[udIdx + 1]?.startsWith('file://')) {
+    writeFileSync(${JSON.stringify(join(dir, 'captured-userdata.sh'))}, readFileSync(args[udIdx + 1].slice('file://'.length), 'utf8'));
+  }
+  save();
+  console.log('i-0cafe00000000001');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'get-console-output') {
+  console.log('booting...\\nKILO-BAKE-OK:' + state.buildKey);
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'create-image') {
+  console.log('ami-0de0ba5ed123456');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && (args[1] === 'wait' || args[1] === 'terminate-instances')) {
+  process.exit(0);
+}
+process.exit(1);
+`;
+}
+
+function assertBakeUsesBootstrapValues(dir, calls, { baseAmiParam, prefix, purpose }) {
+  const ssmCall = calls.find(c => c[0] === 'ssm' && c[1] === 'get-parameter');
+  assert.equal(ssmCall[ssmCall.indexOf('--name') + 1], baseAmiParam);
+
+  const staleDescribe = calls.find(
+    c => c[0] === 'ec2' && c[1] === 'describe-instances' && !c.includes('--instance-ids')
+  );
+  assert.ok(staleDescribe, 'expected stale builder describe-instances call');
+  assert.ok(staleDescribe.includes(`Name=tag:Purpose,Values=${purpose}`));
+
+  const upload = calls.find(c => c[0] === 's3' && c[1] === 'cp');
+  assert.ok(upload, 'expected s3 cp call');
+  const uploadedKey = upload[3];
+  assert.ok(uploadedKey.startsWith(`s3://test-bucket/${prefix}/`), uploadedKey);
+  assert.ok(uploadedKey.endsWith('/server.mjs'), uploadedKey);
+  const removal = calls.find(c => c[0] === 's3' && c[1] === 'rm');
+  assert.equal(removal?.[2], uploadedKey);
+
+  const runInstances = calls.find(c => c[0] === 'ec2' && c[1] === 'run-instances');
+  const tagSpecs = runInstances.slice(
+    runInstances.indexOf('--tag-specifications') + 1,
+    runInstances.indexOf('--query')
+  );
+  assert.equal(tagSpecs.length, 2);
+  for (const spec of tagSpecs) {
+    assert.ok(spec.includes(`Key=Purpose,Value=${purpose}`), spec);
+  }
+
+  const renderedUserData = readFileSync(join(dir, 'captured-userdata.sh'), 'utf8');
+  assert.ok(renderedUserData.includes(uploadedKey));
 }
 
 test('bake-ami.sh fails closed on bundle SHA-256 mismatch', () => {
@@ -498,6 +615,7 @@ process.exit(1);
         ...process.env,
         PATH: `${binDir}:${process.env.PATH}`,
         TEMPLATE_PATH: egressTemplatePath,
+        BOOTSTRAP_TEMPLATE_PATH: bootstrapTemplatePath,
         BUNDLE_PATH: bundle,
         EXPECTED_BUNDLE_SHA256: bundleSha,
         BAKE_BUCKET: 'test-bucket',
@@ -517,6 +635,222 @@ process.exit(1);
       `${bundleSha}|2.3.4|${checksum}|ami-0ba5e1234567890|${scriptSha}|/kilo/git-egress`
     );
     assert.match(result.stderr, new RegExp(`BuildKey=${expectedBuildKey}`));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bake-ami.sh reads base AMI parameter, staging prefix, and builder Purpose tag from a custom bootstrap template', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-bake-bootstrap-custom-'));
+  try {
+    const baseAmiParam =
+      '/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64-custom';
+    const prefix = 'custom-egress-staging/v1';
+    const purpose = 'custom-egress-builder';
+    const bootstrapPath = writeBootstrapVariant(dir, 'bootstrap-custom', template => {
+      setBootstrapValues(template, { baseAmiParam, prefix, purpose });
+    });
+    const bundle = join(dir, 'server.mjs');
+    const body = 'console.log("custom-bootstrap");\n';
+    writeFileSync(bundle, body);
+    const { binDir, readCalls } = makeFakeBin(dir, bakeHappyAwsHandler(dir));
+    const result = spawnSync('bash', [bakeScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        BOOTSTRAP_TEMPLATE_PATH: bootstrapPath,
+        BUNDLE_PATH: bundle,
+        EXPECTED_BUNDLE_SHA256: sha256(body),
+        BAKE_BUCKET: 'test-bucket',
+        BAKE_SUBNET_ID: 'subnet-111',
+        BAKE_SG_ID: 'sg-111',
+        BUILDER_INSTANCE_PROFILE_ARN: 'arn:aws:iam::111122223333:instance-profile/builder',
+        GIT_SHA: 'abc123def456',
+        POLL_INTERVAL_SECONDS: '1',
+      },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), 'ami-0de0ba5ed123456');
+    assertBakeUsesBootstrapValues(dir, readCalls(), { baseAmiParam, prefix, purpose });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bake-ami.sh reads bootstrap policies from sparse checkout git objects', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-bake-bootstrap-git-'));
+  try {
+    const scriptDir = join(dir, 'services/github-egress/deploy/aws');
+    mkdirSync(scriptDir, { recursive: true });
+    mkdirSync(join(dir, '.github/actions/pnpm-store/node-cache'), { recursive: true });
+    const copiedScript = join(scriptDir, 'bake-ami.sh');
+    writeFileSync(copiedScript, readFileSync(bakeScript));
+    const checksum = 'd'.repeat(64);
+    writeFileSync(join(dir, '.nvmrc'), '4.5.6\n');
+    writeFileSync(
+      join(dir, '.github/actions/pnpm-store/node-cache/checksums.json'),
+      JSON.stringify({ 'node-v4.5.6-linux-arm64.tar.xz': checksum })
+    );
+    const baseAmiParam = '/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64-git';
+    const prefix = 'git-egress-staging';
+    const purpose = 'git-object-builder';
+    const template = JSON.parse(readFileSync(bootstrapTemplatePath, 'utf8'));
+    setBootstrapValues(template, { baseAmiParam, prefix, purpose });
+    const committedBootstrapPath = join(scriptDir, 'template.ci-bootstrap.json');
+    writeFileSync(committedBootstrapPath, JSON.stringify(template));
+    const git = (...args) =>
+      spawnSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args], {
+        cwd: dir,
+        encoding: 'utf8',
+        env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' },
+      });
+    assert.equal(git('init', '-q').status, 0);
+    assert.equal(git('add', '-A').status, 0);
+    assert.equal(git('commit', '-q', '-m', 'bootstrap').status, 0);
+    rmSync(committedBootstrapPath);
+
+    const bundle = join(dir, 'server.mjs');
+    const body = 'console.log("bootstrap-git");\n';
+    writeFileSync(bundle, body);
+    const { binDir, readCalls } = makeFakeBin(dir, bakeHappyAwsHandler(dir));
+    const result = spawnSync('bash', [copiedScript], {
+      cwd: dir,
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        TEMPLATE_PATH: egressTemplatePath,
+        BUNDLE_PATH: bundle,
+        EXPECTED_BUNDLE_SHA256: sha256(body),
+        BAKE_BUCKET: 'test-bucket',
+        BAKE_SUBNET_ID: 'subnet-111',
+        BAKE_SG_ID: 'sg-111',
+        BUILDER_INSTANCE_PROFILE_ARN: 'arn:aws:iam::111122223333:instance-profile/builder',
+        GIT_SHA: 'abc123def456',
+        POLL_INTERVAL_SECONDS: '1',
+      },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), 'ami-0de0ba5ed123456');
+    assertBakeUsesBootstrapValues(dir, readCalls(), { baseAmiParam, prefix, purpose });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bake-ami.sh fails closed on missing, invalid, or mismatched bootstrap policies before calling AWS', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-bake-bootstrap-invalid-'));
+  try {
+    const bundle = join(dir, 'server.mjs');
+    const body = 'console.log("bootstrap-invalid");\n';
+    writeFileSync(bundle, body);
+    const bundleSha = sha256(body);
+    const runBootstrapFailure = (templatePath, expectedMessage) => {
+      const { binDir, readCalls } = makeFakeBin(dir, 'process.exit(1);');
+      const result = spawnSync('bash', [bakeScript], {
+        cwd: workspaceRoot,
+        env: {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH}`,
+          TEMPLATE_PATH: egressTemplatePath,
+          BOOTSTRAP_TEMPLATE_PATH: templatePath,
+          BUNDLE_PATH: bundle,
+          EXPECTED_BUNDLE_SHA256: bundleSha,
+          BAKE_BUCKET: 'test-bucket',
+          BAKE_SUBNET_ID: 'subnet-111',
+          BAKE_SG_ID: 'sg-111',
+          BUILDER_INSTANCE_PROFILE_ARN: 'arn:aws:iam::111122223333:instance-profile/builder',
+          GIT_SHA: 'abc123def456',
+          EGRESS_LOG_GROUP_NAME: '/kilo/bootstrap-failure',
+        },
+        encoding: 'utf8',
+      });
+      assert.notEqual(result.status, 0, `${templatePath} should fail closed`);
+      assert.match(result.stderr, expectedMessage);
+      assert.deepEqual(readCalls(), []);
+    };
+
+    runBootstrapFailure(join(dir, 'missing-bootstrap.json'), /CI bootstrap template not found/);
+
+    const invalidJsonPath = join(dir, 'invalid-bootstrap.json');
+    writeFileSync(invalidJsonPath, '{"Resources":');
+    runBootstrapFailure(invalidJsonPath, /invalid CI bootstrap template JSON/);
+
+    runBootstrapFailure(
+      writeBootstrapVariant(dir, 'bootstrap-missing-base-ami', template => {
+        const policy = template.Resources.CiDeployRole.Properties.Policies[0].PolicyDocument;
+        policy.Statement = policy.Statement.filter(
+          statement => statement.Sid !== 'ReadBaseAmiParameter'
+        );
+      }),
+      /missing CiDeployRole ReadBaseAmiParameter policy/
+    );
+
+    runBootstrapFailure(
+      writeBootstrapVariant(dir, 'bootstrap-bad-base-ami', template => {
+        ciDeployStatement(template, 'ReadBaseAmiParameter').Resource['Fn::Sub'] =
+          'arn:${AWS::Partition}:ssm:us-west-2::parameter/aws/service/ami';
+      }),
+      /invalid ReadBaseAmiParameter resource/
+    );
+
+    runBootstrapFailure(
+      writeBootstrapVariant(dir, 'bootstrap-bad-builder-staged', template => {
+        template.Resources.BuilderInstanceRole.Properties.Policies.find(
+          policy => policy.PolicyName === 'ReadStagedArtifact'
+        ).PolicyDocument.Statement[0].Resource['Fn::Sub'] = '${StagingBucket.Arn}/github-egress';
+      }),
+      /invalid BuilderInstanceRole ReadStagedArtifact resource/
+    );
+
+    runBootstrapFailure(
+      writeBootstrapVariant(dir, 'bootstrap-mismatched-stage', template => {
+        ciDeployStatement(template, 'StageArtifacts').Resource['Fn::Sub'] =
+          '${StagingBucket.Arn}/other-egress/*';
+      }),
+      /S3 staging prefix mismatch/
+    );
+
+    runBootstrapFailure(
+      writeBootstrapVariant(dir, 'bootstrap-mismatched-list', template => {
+        ciDeployStatement(template, 'ListStagedArtifacts').Condition.StringLike['s3:prefix'] =
+          'other-egress/*';
+      }),
+      /S3 staging prefix mismatch/
+    );
+
+    runBootstrapFailure(
+      writeBootstrapVariant(dir, 'bootstrap-invalid-prefix', template => {
+        setBootstrapValues(template, {
+          baseAmiParam: '/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64',
+          prefix: 'bad prefix',
+          purpose: 'github-egress-builder',
+        });
+      }),
+      /invalid S3 staging prefix/
+    );
+
+    runBootstrapFailure(
+      writeBootstrapVariant(dir, 'bootstrap-mismatched-purpose', template => {
+        ciDeployStatement(template, 'ManageTaggedBuilders').Condition.StringEquals[
+          'ec2:ResourceTag/Purpose'
+        ] = 'other-builder';
+      }),
+      /builder Purpose mismatch/
+    );
+
+    runBootstrapFailure(
+      writeBootstrapVariant(dir, 'bootstrap-invalid-purpose', template => {
+        ciDeployStatement(template, 'LaunchBuilderInstanceAndVolume').Condition.StringEquals[
+          'aws:RequestTag/Purpose'
+        ] = 'bad purpose';
+        ciDeployStatement(template, 'ManageTaggedBuilders').Condition.StringEquals[
+          'ec2:ResourceTag/Purpose'
+        ] = 'bad purpose';
+      }),
+      /invalid builder Purpose/
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

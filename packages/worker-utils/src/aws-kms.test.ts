@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { AwsRequestError, type AwsCredentials } from './aws-client';
 import { createAwsKmsClient, parseKmsKeyArn } from './aws-kms';
 
@@ -222,6 +222,64 @@ describe('createAwsKmsClient (simulated KMS responses)', () => {
     });
     await expect(pending).rejects.toBeInstanceOf(AwsRequestError);
     expect(requestSignal?.aborted).toBe(true);
+  });
+
+  it('uses only the caller signal as the KMS deadline when one is supplied', async () => {
+    using timeout = vi.spyOn(globalThis, 'setTimeout');
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const client = createAwsKmsClient({
+      federatedFetch: async request => {
+        started.resolve();
+        return await new Promise<Response>((_, reject) => {
+          request.signal.addEventListener('abort', () => reject(new Error('aborted')), {
+            once: true,
+          });
+        });
+      },
+    });
+    const pending = client.signEd25519(KEY_ARN, new Uint8Array([1]), {
+      signal: controller.signal,
+    });
+    await started.promise;
+    expect(timeout).not.toHaveBeenCalled();
+    controller.abort();
+    await expect(pending).rejects.toBeInstanceOf(AwsRequestError);
+  });
+
+  it('bounds KMS calls without a caller signal with the 10 second timeout', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const started = Promise.withResolvers<void>();
+      const client = createAwsKmsClient({
+        federatedFetch: async request => {
+          started.resolve();
+          return await new Promise<Response>((_, reject) => {
+            request.signal.addEventListener('abort', () => reject(request.signal.reason), {
+              once: true,
+            });
+          });
+        },
+      });
+      const pending = client.signEd25519(KEY_ARN, new Uint8Array([1]));
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(10_000 - 1);
+      let settled = false;
+      void pending.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        }
+      );
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(pending).rejects.toBeInstanceOf(AwsRequestError);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('schedules deletion and reports only bounded AWS error codes', async () => {

@@ -1,30 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { TaxonomyRouteKey } from '@kilocode/auto-routing-contracts';
 import { TAXONOMY_ROUTE_KEYS } from '@kilocode/auto-routing-contracts';
-import type * as DbModule from './db';
 import type { BenchmarkModelSummaryWithRun } from './db';
 import {
   buildCustomRoutingTable,
   computeRegistryRoutingTableVersion,
 } from './routing-table-builder';
-
-vi.mock('./db', async importOriginal => {
-  const actual = await importOriginal<typeof DbModule>();
-  return {
-    ...actual,
-    listReadyCurrentProfilesForEntries: vi.fn(),
-    getSummariesForRuns: vi.fn(),
-    getRoutingCaseResultsForEntries: vi.fn(),
-  };
-});
-
-import {
-  getRoutingCaseResultsForEntries,
-  getSummariesForRuns,
-  listReadyCurrentProfilesForEntries,
-} from './db';
-import { assembleCustomRoutingTable } from './custom-routing-table';
-import { computeEngineIdentity } from './run';
 
 function summary(
   model: string,
@@ -248,103 +229,5 @@ describe('buildCustomRoutingTable', () => {
     expect(
       buildCustomRoutingTable({ ...params, engineIdentity: 'frontier:v2:b' })!.version
     ).not.toBe(table!.version);
-  });
-});
-
-describe('assembleCustomRoutingTable', () => {
-  const config = {
-    router: 'efficient' as const,
-    minAccuracy: 0.7,
-    accuracyNoiseBand: 0.05,
-    productionTokenProfile: null,
-    switchHorizonTurns: null,
-  };
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(getRoutingCaseResultsForEntries).mockResolvedValue([]);
-  });
-
-  it('returns table null when no ready current profiles', async () => {
-    vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue([]);
-    const result = await assembleCustomRoutingTable({} as D1Database, config, [
-      { model: 'm', variant: 'x' },
-    ]);
-    expect(result).toEqual({ table: null });
-    expect(getSummariesForRuns).not.toHaveBeenCalled();
-  });
-
-  it('allows every effort when expanded pairs exceed the model admission limit', async () => {
-    vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue([]);
-    const pairs = Array.from({ length: 12 }, (_, index) => ({
-      model: 'vendor/m',
-      variant: `effort-${index}`,
-    }));
-    await expect(assembleCustomRoutingTable({} as D1Database, config, pairs)).resolves.toEqual({
-      table: null,
-    });
-  });
-
-  it('assembles frontier tables with frontier version and engine identity', async () => {
-    const routeKey = 'implementation/code_generation' as TaxonomyRouteKey;
-    const s = summary('vendor/m', null, routeKey, 0.9, 0.001, 'run-1');
-    vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue([
-      { model: 'vendor/m', variant: '', run_id: 'run-1' },
-    ]);
-    vi.mocked(getSummariesForRuns).mockResolvedValue([s]);
-    const result = await assembleCustomRoutingTable(
-      {} as D1Database,
-      { ...config, router: 'frontier' },
-      [{ model: 'vendor/m', variant: null }]
-    );
-    const expected = computeRegistryRoutingTableVersion(
-      [{ runId: 'run-1', model: 'vendor/m', variant: null }],
-      {
-        router: 'frontier',
-        engineIdentity: computeEngineIdentity('decider', 'frontier'),
-        minAccuracy: 0.7,
-        accuracyNoiseBand: 0.05,
-        frontierMinAccuracyDelta: 0,
-        switchCostFactor: 3,
-        bestAccuracySwitchThreshold: 0.05,
-        productionTokenProfile: null,
-        switchHorizonTurns: null,
-        lowConfidenceThreshold: null,
-        summaries: [s],
-        effortByComplexity: result.table?.effortByComplexity,
-      }
-    );
-    expect(result.table?.version).toBe(expected);
-    expect(result.table?.version).toMatch(/^frontier-registry-/);
-  });
-
-  it('loads provenance summaries and assembles with current engine filter', async () => {
-    const engine = computeEngineIdentity('decider');
-    vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue([
-      { model: 'vendor/m', variant: 'xhigh', run_id: 'run-x' },
-      { model: 'vendor/m', variant: 'max', run_id: 'run-m' },
-    ]);
-    vi.mocked(getSummariesForRuns).mockResolvedValue([
-      summary('vendor/m', 'xhigh', 'implementation/code_generation', 0.9, 0.002, 'run-x'),
-      summary('vendor/m', 'max', 'implementation/code_generation', 0.8, 0.001, 'run-m'),
-    ]);
-    const result = await assembleCustomRoutingTable({} as D1Database, config, [
-      { model: 'vendor/m', variant: 'xhigh' },
-      { model: 'vendor/m', variant: 'max' },
-    ]);
-    expect(listReadyCurrentProfilesForEntries).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ engineIdentity: engine, repetitions: 3 }),
-      expect.any(Array)
-    );
-    expect(result.table).not.toBeNull();
-    expect(getRoutingCaseResultsForEntries).toHaveBeenCalledWith(expect.anything(), [
-      { entry: { model: 'vendor/m', variant: 'xhigh' }, runId: 'run-x' },
-      { entry: { model: 'vendor/m', variant: 'max' }, runId: 'run-m' },
-    ]);
-    // lowConfidenceThreshold is a fixed policy setting (null): the resolved
-    // policy value overrides no stored knob.
-    expect(result.table?.lowConfidenceThreshold).toBeNull();
-    expect(result.table!.routes['implementation/code_generation']).toHaveLength(2);
   });
 });

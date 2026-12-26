@@ -13,17 +13,13 @@ import { TabBarLabel } from '@/components/ui/tab-bar-label';
 import { TabSwitchInputSettle } from '@/components/tab-screen-input-gate';
 import { BlurBar } from '@/components/ui/blur-bar';
 import { usePendingAppAction } from '@/lib/app-actions/use-pending-app-action';
+import {
+  isActiveSessionNeedsInput,
+  useActiveSessionAttention,
+} from '@/lib/hooks/use-active-session-attention';
 import { useLiveAgentSessions } from '@/lib/hooks/use-agent-sessions';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useOrganization } from '@/lib/organization-context';
-import {
-  batchSessionAttention,
-  isAttentionAcked,
-  reconcileSessionAttention,
-  shouldShowNeedsInput,
-  useSessionAttentionHydration,
-  useSessionAttentionRevision,
-} from '@/lib/session-attention';
 import { publishRenderedTabBarHeight, TabBarLabelContext } from '@/lib/tab-bar-clearance';
 import { isFormSheetRoute, segmentsBeneathFormSheet } from '@/lib/form-sheet-routes';
 import { profileTabPressListeners, tabPressListeners } from '@/lib/tab-press-listeners';
@@ -141,38 +137,12 @@ export default function TabsLayout() {
     organizationId,
     enabled: orgLoaded,
   });
-  const attentionRevision = useSessionAttentionRevision();
-  const attentionHydration = useSessionAttentionHydration();
-  useEffect(() => {
-    if (!orgLoaded) {
-      return;
-    }
-    batchSessionAttention(() => {
-      for (const session of activeSessions) {
-        reconcileSessionAttention(session.id, session.status, null);
-      }
-    });
-  }, [activeSessions, orgLoaded, attentionRevision]);
-  const needsInputRows = activeSessions.map(session => ({
-    id: session.id,
-    status: session.status,
-    hydration: attentionHydration,
-    isAcked: isAttentionAcked(session.id, {
-      raiseId: session.statusUpdatedAt ?? session.status,
-      status: session.status,
-    }),
-  }));
+  const { attentionHydration, rows } = useActiveSessionAttention({ activeSessions, orgLoaded });
   // A `hold` row is not counted: while the ack store is still loading it
   // answers "not acked" for every raise, so the badge would appear and then
-  // disappear as a restored ack lands. `shouldShowNeedsInput` is false for a
-  // held row, which leaves the badge undefined until the phase settles.
-  const needsInputCount = needsInputRows.filter(session =>
-    shouldShowNeedsInput({
-      status: session.status,
-      hydration: session.hydration,
-      isAcked: session.isAcked,
-    })
-  ).length;
+  // disappear as a restored ack lands. The shared filter is false for a held
+  // row, which leaves the badge undefined until the phase settles.
+  const needsInputCount = rows.filter(row => isActiveSessionNeedsInput(row)).length;
   const needsInputBadge =
     orgLoaded && !isLoading && !isError && needsInputCount > 0 ? needsInputCount : undefined;
 
@@ -181,7 +151,13 @@ export default function TabsLayout() {
   // session it created. The consumer lives in `usePendingAppAction` and is
   // mounted here because this layout owns both the router and the live session
   // list — the destination is decided here and nowhere else.
-  usePendingAppAction({ attentionHydration, needsInputRows, orgLoaded, isLoading, isError });
+  usePendingAppAction({
+    attentionHydration,
+    needsInputRows: rows,
+    orgLoaded,
+    isLoading,
+    isError,
+  });
 
   // The centered-state band ends at the tab bar's top edge, the region the bar
   // does not cover. The 16pt scroll-content gap (`TAB_SCREEN_BOTTOM_GAP`) is

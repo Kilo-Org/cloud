@@ -134,6 +134,41 @@ describe('useFormSheetScreenOptions', () => {
       contentStyle: { backgroundColor: '#101010' },
     });
   });
+
+  it('presents a searchable picker at the full detent on Android', () => {
+    mocks.insets.top = 47;
+
+    expect(useFormSheetScreenOptions({ searchable: true }).sheetAllowedDetents).toEqual([
+      (800 - 47) / 800,
+    ]);
+  });
+
+  it('keeps both detents for a searchable picker on a tall iOS window', () => {
+    mocks.platform.OS = 'ios';
+    mocks.dimensions.height = 800;
+
+    expect(useFormSheetScreenOptions({ searchable: true }).sheetAllowedDetents).toEqual([0.5, 1]);
+  });
+
+  it('presents a searchable picker at the full detent on a short iOS window', () => {
+    mocks.platform.OS = 'ios';
+    mocks.dimensions.height = 500;
+
+    expect(useFormSheetScreenOptions({ searchable: true }).sheetAllowedDetents).toEqual([1]);
+  });
+
+  it('keeps both detents when the searchable option is false', () => {
+    expect(useFormSheetScreenOptions({ searchable: false }).sheetAllowedDetents).toEqual([
+      0.5,
+      (800 - 0) / 800,
+    ]);
+  });
+
+  it('reads window dimensions once per call', () => {
+    useFormSheetScreenOptions({ searchable: true });
+
+    expect(mocks.useWindowDimensions).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('sheetHeaderTopClearance', () => {

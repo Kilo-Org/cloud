@@ -24,3 +24,6 @@ export const nativeCommandOutcomeSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('unknown') }),
 ]);
 export type NativeCommandOutcome = z.infer<typeof nativeCommandOutcomeSchema>;
+
+export const nativeCreateSessionResultSchema = z.object({ sessionID: z.string().min(1) });
+export type NativeCreateSessionResult = z.infer<typeof nativeCreateSessionResultSchema>;

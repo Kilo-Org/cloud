@@ -36,6 +36,7 @@ const h = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),
   connectivity: 'online' as string,
+  repoBindingsCalls: [] as unknown[][],
   bindingsQuery: {
     bindings: [] as TestBinding[],
     error: undefined as unknown,
@@ -77,7 +78,10 @@ vi.mock('@shopify/flash-list', () => ({
     ),
 }));
 vi.mock('@/lib/hooks/use-repo-bindings', () => ({
-  useRepoBindings: () => h.bindingsQuery,
+  useRepoBindings: (...args: unknown[]) => {
+    h.repoBindingsCalls.push(args);
+    return h.bindingsQuery;
+  },
   useRepoBindingMutations: () => h.mutations,
   useRepoOptions: () => h.repoOptions,
 }));
@@ -168,6 +172,7 @@ describe('ProfileRepoPinsSection', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     h.connectivity = 'online';
+    h.repoBindingsCalls = [];
     Object.assign(h.bindingsQuery, {
       bindings: [],
       error: undefined,
@@ -192,6 +197,17 @@ describe('ProfileRepoPinsSection', () => {
     const { renderer, unmount } = await mountSection();
     expect(findAll(renderer.root, 'Skeleton').length).toBeGreaterThan(0);
     unmount();
+  });
+
+  it('requests bindings filtered by profileId for the owner scope', async () => {
+    const { unmount: unmountPersonal } = await mountSection();
+    expect(h.repoBindingsCalls[0]).toEqual([undefined, 'profile-1']);
+    unmountPersonal();
+
+    const { unmount: unmountOrganization } = await mountSection('org-1');
+    const organizationCall = h.repoBindingsCalls.find(call => call[0] === 'org-1');
+    expect(organizationCall).toEqual(['org-1', 'profile-1']);
+    unmountOrganization();
   });
 
   it('retryable: a bindings failure shows QueryError and Retry refetches', async () => {

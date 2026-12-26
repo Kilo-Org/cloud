@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { aadBoundGcpKmsEnvelopeSchema, gcpKmsEnvelopeSchema } from '@kilocode/encryption/gcp-kms';
+import {
+  aadBoundGcpKmsEnvelopeSchema,
+  createEncryptedEnvelopeSchema,
+  gcpKmsEnvelopeSchema,
+} from '@kilocode/encryption/gcp-kms';
 import { egressDomainSchema } from './egress-allowlist';
 import type { SandboxProviderId } from './sandbox-provider-capabilities';
 import {
@@ -65,12 +69,7 @@ const scmEnvironmentKeys = new Set([
   'BITBUCKET_TOKEN',
 ]);
 
-const rsaNetworkSecretEnvelopeSchema = z.object({
-  encryptedData: z.string().min(1),
-  encryptedDEK: z.string().min(1),
-  algorithm: z.literal('rsa-aes-256-gcm'),
-  version: z.literal(1),
-});
+const rsaNetworkSecretEnvelopeSchema = createEncryptedEnvelopeSchema({ minLength: 1 });
 
 export const networkSecretKeyNameSchema = z
   .string()

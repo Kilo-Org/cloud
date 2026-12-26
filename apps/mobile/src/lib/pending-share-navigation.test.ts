@@ -24,6 +24,9 @@ const ready = {
   needsConsent: false,
   onConsentRoute: false,
   onConsentReviewRoute: false,
+  onLegalRoute: false,
+  languageReloadFailed: false,
+  restoreFailed: false,
   appUnlocked: true,
   isSigningOut: false,
   accountBlocked: false,
@@ -82,6 +85,14 @@ describe('isShellReadyForShare', () => {
         onConsentReviewRoute: false,
       })
     ).toBe(false);
+  });
+
+  it('is false when the language reload failed', () => {
+    expect(isShellReadyForShare({ ...ready, languageReloadFailed: true })).toBe(false);
+  });
+
+  it('is false when the credential restore failed', () => {
+    expect(isShellReadyForShare({ ...ready, restoreFailed: true })).toBe(false);
   });
 
   it('is false while App Lock is not unlocked', () => {

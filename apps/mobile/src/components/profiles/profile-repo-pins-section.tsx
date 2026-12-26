@@ -68,7 +68,7 @@ export function ProfileRepoPinsSection({
 }: Readonly<{ profileId: string; organizationId?: string; canManage: boolean }>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
-  const bindingsQuery = useRepoBindings(organizationId);
+  const bindingsQuery = useRepoBindings(organizationId, profileId);
   const committedConnectivity = useCommittedConnectivityStatus();
   const readError = selectProfileReadErrorView({
     error: bindingsQuery.error,

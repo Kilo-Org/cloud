@@ -100,7 +100,8 @@ export async function getBindingForRepo(
 
 export async function listBindings(
   db: ProfileDatabase,
-  owner: ProfileOwner
+  owner: ProfileOwner,
+  profileId?: string
 ): Promise<RepoBinding[]> {
-  return selectBindingsWithProfiles(db, owner);
+  return selectBindingsWithProfiles(db, owner, profileId);
 }

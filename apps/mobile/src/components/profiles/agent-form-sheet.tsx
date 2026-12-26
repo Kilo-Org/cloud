@@ -76,6 +76,8 @@ type AgentFormSheetProps = Readonly<{
   }) => Promise<void>;
   /** The last save refusal, each arm rendered where it belongs in the sheet. */
   saveFailure?: AgentSaveFailure | null;
+  /** A field changed, so the refusal it corrects no longer applies. */
+  onFieldEdited: () => void;
 }>;
 
 /**
@@ -108,6 +110,7 @@ export function AgentFormSheet({
   onClose,
   onSave,
   saveFailure = null,
+  onFieldEdited,
 }: Readonly<AgentFormSheetProps>) {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
@@ -267,6 +270,7 @@ export function AgentFormSheet({
             // reader never entered, and an invalid one is refused with the rule.
             slugRef.current = value;
             setError(null);
+            onFieldEdited();
           }}
         />
         <FormField

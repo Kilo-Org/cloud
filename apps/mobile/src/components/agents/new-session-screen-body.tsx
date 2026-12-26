@@ -50,6 +50,7 @@ import {
   readForkPrefillText,
   readForkSourceIsCloudAgent,
 } from '@/components/agents/new-session-prefill';
+import { NEW_SESSION_PATH } from '@/components/agents/session-list-routes';
 import { useNewSessionArrivalFocus } from '@/components/agents/use-new-session-arrival-focus';
 import { useNewSessionOrganization } from '@/components/agents/use-new-session-organization';
 import { useContinueCloudCreate } from '@/components/agents/use-continue-cloud-create';
@@ -282,7 +283,7 @@ export function NewSessionScreenBody() {
           params.set('organizationId', nextOrganizationId);
         }
         const query = params.size > 0 ? `?${params.toString()}` : '';
-        stackSafeRouter.replace(`/(app)/agent-chat/new${query}` as Href);
+        stackSafeRouter.replace(`${NEW_SESSION_PATH}${query}` as Href);
       })();
     },
     [stackSafeRouter, searchParams, userId, isCloneEntry]

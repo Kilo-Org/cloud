@@ -1,7 +1,9 @@
 /* eslint-disable max-lines -- one press-routing suite for the aggregate and session cards, sharing one mock harness */
 import { type UserInteractionEvent } from 'expo-widgets';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
+import { _setScopeStoreForTests } from '@/lib/glanceable/scope';
 import { type WaitingAsk } from '@/lib/glanceable/waiting-ask';
 import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
@@ -25,7 +27,7 @@ const mocks = vi.hoisted(() => ({
   beginSessionCardPress: vi.fn<(key: string) => unknown>(() => null),
   pressKey: (sessionId: string, approvalKey: string | null) =>
     `${sessionId}\u0000${approvalKey ?? ''}`,
-  readStoredValue: vi.fn<(key: string) => Promise<string | null>>(),
+  getItemAsync: vi.fn<(key: string) => Promise<string | null>>(),
   readSessionCardScopes: vi.fn(),
   liveActivityEnabled: true,
   whenLiveActivityPreferenceLoaded: vi.fn<() => Promise<boolean>>(),
@@ -82,7 +84,6 @@ vi.mock('./session-card-press', () => ({
   beginSessionCardPress: mocks.beginSessionCardPress,
   sessionCardPressKey: mocks.pressKey,
 }));
-vi.mock('@/lib/auth/secure-store-value', () => ({ readStoredValue: mocks.readStoredValue }));
 vi.mock('./session-card-scope', async importOriginal => {
   const actual = await importOriginal<typeof SessionCardScope>();
   return { ...actual, readSessionCardScopes: mocks.readSessionCardScopes };
@@ -517,7 +518,10 @@ describe('handleGlanceableInteraction on a session card', () => {
     mocks.findSessionCard.mockImplementation(id =>
       id === SESSION_ACTIVITY_ID ? card(WAITING) : null
     );
-    mocks.readStoredValue.mockImplementation(key => {
+    mocks.getItemAsync.mockImplementation(key => {
+      if (key === WIDGET_STORE_CLASS_MARKER.key) {
+        return Promise.resolve(WIDGET_STORE_CLASS_MARKER.value);
+      }
       if (key === ACTIVE_USER_ID_KEY) {
         return Promise.resolve('user-1');
       }
@@ -526,6 +530,7 @@ describe('handleGlanceableInteraction on a session card', () => {
       }
       return Promise.resolve(null);
     });
+    _setScopeStoreForTests({ getItemAsync: mocks.getItemAsync });
     mocks.readSessionCardScopes.mockResolvedValue(
       new Map([['session-3', { userId: 'user-1', organizationId: 'org-1', revision: 1 }]])
     );
@@ -534,6 +539,10 @@ describe('handleGlanceableInteraction on a session card', () => {
     mocks.beginSessionCardPress.mockReturnValue(pressAttempt);
     mocks.changeLanguage.mockResolvedValue(undefined);
     mocks.language.whenLanguagePreferenceLoaded.mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    _setScopeStoreForTests(null);
   });
 
   it('answers the exact request the card shows, never the recorded ask', async () => {
@@ -610,7 +619,23 @@ describe('handleGlanceableInteraction on a session card', () => {
   });
 
   it('turns an unreadable stored scope into a retryable press with the failure line', async () => {
-    mocks.readStoredValue.mockRejectedValue(new Error('keychain locked'));
+    mocks.getItemAsync.mockRejectedValue(new Error('keychain locked'));
+
+    await expect(
+      handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET))
+    ).resolves.toEqual({ kind: 'retryable' });
+
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+    expect(pressAttempt.fail).toHaveBeenCalledWith({
+      kind: 'approve-failed',
+      notice: 'glanceable.approveFailed',
+    });
+  });
+
+  it('turns an unconfirmed stored scope into a retryable press with the failure line', async () => {
+    mocks.getItemAsync.mockImplementation(key =>
+      Promise.resolve(key === ACTIVE_USER_ID_KEY ? 'user-1' : null)
+    );
 
     await expect(
       handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET))
@@ -651,9 +676,12 @@ describe('handleGlanceableInteraction on a session card', () => {
   });
 
   it('answers nothing when signed out during a session-card press', async () => {
-    mocks.readStoredValue.mockImplementation(key =>
-      Promise.resolve(key === ACTIVE_USER_ID_KEY ? null : 'org-1')
-    );
+    mocks.getItemAsync.mockImplementation(key => {
+      if (key === WIDGET_STORE_CLASS_MARKER.key) {
+        return Promise.resolve(WIDGET_STORE_CLASS_MARKER.value);
+      }
+      return Promise.resolve(null);
+    });
 
     await expect(
       handleGlanceableInteraction(event(SESSION_ACTIVITY_ID, GLANCEABLE_APPROVE_TARGET))

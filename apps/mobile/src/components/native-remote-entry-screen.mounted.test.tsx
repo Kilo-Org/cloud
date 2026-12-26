@@ -43,7 +43,8 @@ vi.mock('@/lib/native-remote/use-native-session', () => ({
 vi.mock('@/components/native-remote/native-remote-demo', () => ({ NativeRemoteDemo: mocks.demo }));
 vi.mock('@/lib/auth/auth-context', () => ({
   useAuth: () => ({
-    ...mocks,
+    authEpoch: mocks.authEpoch,
+    isSigningOut: mocks.isSigningOut,
     hasSession: mocks.hasSessionOverride ?? (mocks.token != null || mocks.utsUserId != null),
   }),
 }));

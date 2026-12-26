@@ -5,6 +5,7 @@ import {
   DEPENDABOT_ALERT_STATES,
   SECURITY_AUTOMATION_MIN_SEVERITIES,
   SECURITY_FINDING_DB_STATUSES,
+  SECURITY_FINDING_QUERY_NARROWING_KEYS,
   SECURITY_FINDING_STATUSES,
   SECURITY_SEVERITIES,
   SecurityAutomationMinSeveritySchema,
@@ -308,6 +309,16 @@ describe('canonical security finding contracts', () => {
     expect(isSecuritySeverity('constructor')).toBe(false);
     expect(isSecurityFindingDbStatus('closed')).toBe(false);
     expect(isSecurityFindingDbStatus('unknown')).toBe(false);
+  });
+
+  it('derives the findings query narrowing keys from the query contract', () => {
+    expect(SECURITY_FINDING_QUERY_NARROWING_KEYS).toEqual([
+      'status',
+      'severity',
+      'outcomeFilter',
+      'repoFullName',
+      'overdue',
+    ]);
   });
 
   it.each([

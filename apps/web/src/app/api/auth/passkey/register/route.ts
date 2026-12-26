@@ -48,6 +48,7 @@ import {
 } from '@/lib/auth/auth-audit';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { scheduleSecurityNotice, securityNoticeRequestFromHeaders } from '@/lib/security-notices';
+import { PASSKEY_MANAGEMENT_ERROR_CODES } from '@kilocode/app-shared/auth';
 import { PASSKEY_STEP_UP_ERROR_CODES } from '@kilocode/web-shared/lib/auth/passkey-step-up-error-codes';
 
 const MAX_REGISTER_BODY_BYTES = 64 * 1024;
@@ -272,7 +273,10 @@ async function handleNativeRegistration(
   }
   const binding = passkeyManagementBindingOf(auth);
   if (binding === null) {
-    return NextResponse.json({ error: 'PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED' }, { status: 403 });
+    return NextResponse.json(
+      { error: PASSKEY_MANAGEMENT_ERROR_CODES.deviceUnsupported },
+      { status: 403 }
+    );
   }
   const { user } = auth;
 
@@ -293,7 +297,7 @@ async function handleNativeRegistration(
   attempt.metadata = { step: input.action };
   const authorization = input.managementAuthorization?.trim();
   if (!authorization) {
-    return NextResponse.json({ error: 'PASSKEY_MANAGEMENT_REQUIRED' }, { status: 403 });
+    return NextResponse.json({ error: PASSKEY_MANAGEMENT_ERROR_CODES.required }, { status: 403 });
   }
   const grant = {
     token: authorization,

@@ -93,7 +93,7 @@ vi.mock('@/components/profiles/agent-form-sheet', async () => {
   const { createElement: create } = await import('react');
   const { i18n: translate } = await import('@/i18n');
   const { useFormDraftRef } = await import('@/lib/form-draft');
-  function AgentFormSheet(props: { draftScope?: string }) {
+  function AgentFormSheet(props: { draftScope?: string; onFieldEdited?: () => void }) {
     const slugRef = useFormDraftRef(props.draftScope, 'slug', '');
     const nameRef = useFormDraftRef(props.draftScope, 'name', '');
     return create(
@@ -105,6 +105,7 @@ vi.mock('@/components/profiles/agent-form-sheet', async () => {
         defaultValue: slugRef.current,
         onChangeText: (value: string) => {
           slugRef.current = value;
+          props.onFieldEdited?.();
         },
       }),
       create('FormField', {
@@ -655,6 +656,36 @@ describe('ProfileAgentsScreen agent cap', () => {
     expect(openSheet(renderer).props.saveFailure).toEqual({ kind: 'refused' });
 
     unmount();
+  });
+
+  it('clears a server-reported slug conflict on slug edit and keeps it cleared after a remount', async () => {
+    h.query.data = [agent('alpha', 'primary')];
+    h.mutations.createAgent.mutateAsync.mockRejectedValue(
+      Object.assign(new Error('An agent with this slug already exists in this profile'), {
+        data: { code: 'CONFLICT' },
+      })
+    );
+
+    const first = await mountScreen();
+    pressAdd(first.renderer);
+    const sheet = openSheet(first.renderer);
+    await act(async () => {
+      (sheet.props.onSave as (payload: unknown) => void)({
+        slug: 'beta',
+        name: 'Beta',
+        config: {},
+      });
+      await Promise.resolve();
+    });
+    expect(openSheet(first.renderer).props.saveFailure).toEqual({ kind: 'slug-conflict' });
+
+    changeText(first.renderer, i18n.t('profiles.agents.slug'), 'beta-renamed');
+    expect(openSheet(first.renderer).props.saveFailure).toBeNull();
+    first.unmount();
+
+    const second = await mountScreen();
+    expect(openSheet(second.renderer).props.saveFailure).toBeNull();
+    second.unmount();
   });
 });
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  getSecurityCommandFailureCategory,
   getSecurityCommandFailureMessage,
   getSecurityCommandInvalidationScopes,
   isActiveSecurityCommand,
@@ -111,6 +112,25 @@ describe('security agent command helpers', () => {
       'Not enough credits for this action. Add credits, then retry.'
     );
   });
+
+  it('assigns every curated failure result code a category', () => {
+    for (const resultCode of SECURITY_COMMAND_FAILURE_RESULT_CODES) {
+      expect(getSecurityCommandFailureCategory(command({ resultCode }))).toBeTypeOf('string');
+    }
+    expect(getSecurityCommandFailureCategory(command({ resultCode: 'GITHUB_AUTH_INVALID' }))).toBe(
+      'github_auth_invalid'
+    );
+    expect(getSecurityCommandFailureCategory(command({ resultCode: 'INSUFFICIENT_CREDITS' }))).toBe(
+      'insufficient_credits'
+    );
+  });
+
+  it.each(['SOME_FUTURE_CODE', null, 'constructor', 'toString', '__proto__'])(
+    'has no category for unknown or inherited result code %j',
+    resultCode => {
+      expect(getSecurityCommandFailureCategory(command({ resultCode }))).toBeUndefined();
+    }
+  );
 
   it('publishes every curated failure result code once with authored copy', () => {
     expect(new Set(SECURITY_COMMAND_FAILURE_RESULT_CODES).size).toBe(

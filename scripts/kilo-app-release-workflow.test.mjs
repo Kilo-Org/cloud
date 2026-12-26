@@ -1217,6 +1217,7 @@ test('an app-local tooling or docs range does not release', () => {
     write('apps/mobile/vitest.config.ts', 'export default {};\n');
     write('apps/mobile/vitest.setup.ts', 'export const setup = 1;\n');
     write('apps/mobile/scripts/assert-theme-colors.mjs', '// initial\n');
+    write('apps/mobile/tools/sync-i18n-assets.mjs', '// initial\n');
     write('apps/mobile/e2e/github-api-stub/server.mjs', '// initial\n');
     write('apps/mobile/AGENTS.md', '# Initial\n');
     write('apps/mobile/README.md', '# Initial\n');
@@ -1259,6 +1260,7 @@ test('an app-local tooling or docs range does not release', () => {
     for (const [rel, body] of [
       ['apps/mobile/src/components/composer.tsx', 'export const A = 2;\n'],
       ['apps/mobile/package.json', '{ "dependencies": { "x": "1.0.0" } }\n'],
+      ['apps/mobile/tools/sync-i18n-assets.mjs', '// changed\n'],
       ['packages/trpc/src/router.ts', 'export const R = 2;\n'],
       [
         'apps/mobile/app.config.ts',

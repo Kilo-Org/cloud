@@ -263,14 +263,7 @@
     "continueInBrowser": "Tiếp tục trong trình duyệt",
     "startAgain": "Bắt đầu lại",
     "expired": "Yêu cầu thêm {{provider}} này đã hết hạn.",
-    "noMethods": "Tài khoản này không có phương thức đăng nhập nào khác nên không thể thêm {{provider}}.",
-    "linked": "Đã thêm {{provider}} vào tài khoản của bạn.",
-    "failedExpired": "Chưa thêm {{provider}} vì yêu cầu đã hết hạn.",
-    "failedWrongAccount": "Chưa thêm {{provider}} vì bạn đã đăng nhập vào một tài khoản khác.",
-    "failedAccountAlreadyLinked": "Chưa thêm {{provider}} vì nó đã được liên kết với một tài khoản khác.",
-    "failedProviderAlreadyLinked": "Chưa thêm {{provider}} vì tài khoản của bạn đã có một phương thức đăng nhập {{provider}} khác.",
-    "failedLinking": "Không thể thêm {{provider}} vào tài khoản của bạn.",
-    "notAdded": "Bạn đã đăng nhập. Chưa thêm {{provider}} vào tài khoản của bạn."
+    "noMethods": "Tài khoản này không có phương thức đăng nhập nào khác nên không thể thêm {{provider}}."
   },
   "profile": {
     "creditHistorySubtitle": "Giao dịch mua, biên lai và hoạt động tín dụng",

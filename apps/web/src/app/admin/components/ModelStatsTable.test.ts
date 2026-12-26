@@ -352,6 +352,26 @@ it('toggles boolean fields without overwriting an open AA Slug edit', async () =
   expect(container.querySelector<HTMLInputElement>('input[class*="w-32"]')).toBeNull();
 });
 
+it('exposes accessible names for the inline AA Slug input and controls', async () => {
+  const model = makeModel();
+  mockUpdateModelMutateAsync.mockResolvedValue(undefined);
+  await renderModels([model]);
+
+  await act(async () => {
+    const aaSlugButton = Array.from(container.querySelectorAll('button')).find(
+      button => button.textContent?.trim() === 'old-slug'
+    );
+    if (!aaSlugButton) throw new Error('AA Slug cell button missing');
+    aaSlugButton.click();
+  });
+
+  expect(aaSlugInput().getAttribute('aria-label')).toBe('AA slug');
+  expect(aaSlugButtons().map(button => button.getAttribute('aria-label'))).toEqual([
+    'Save AA slug',
+    'Cancel AA slug edit',
+  ]);
+});
+
 it('shows Updating... only for the in-flight field and clears state when it rejects', async () => {
   const model = makeModel();
   let rejectUpdate: (error: Error) => void = () => {};

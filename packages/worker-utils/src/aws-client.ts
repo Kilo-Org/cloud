@@ -1,6 +1,7 @@
 import { AwsClient } from 'aws4fetch';
 import { z } from 'zod';
 import { awsRoleArnAccountId, awsRoleArnSchema } from './aws-role-arn';
+import { fetchWithTimeout } from './fetch-timeout';
 
 export { awsRoleArnAccountId, awsRoleArnSchema };
 
@@ -53,14 +54,18 @@ export function createAwsClient(input: {
     async request(url: string | URL, init: RequestInit = {}): Promise<Response> {
       let response: Response;
       try {
-        const request = await signer.sign(url.toString(), {
-          ...init,
-          redirect: 'manual',
-          signal: init.signal
-            ? AbortSignal.any([init.signal, AbortSignal.timeout(15_000)])
-            : AbortSignal.timeout(15_000),
-        });
-        response = await fetcher(request);
+        response = await fetchWithTimeout(
+          async (_input, requestInit) => {
+            const request = await signer.sign(url.toString(), {
+              ...requestInit,
+              redirect: 'manual',
+            });
+            return fetcher(request);
+          },
+          url.toString(),
+          init,
+          15_000
+        );
       } catch {
         throw new AwsRequestError(0, 'TransportError');
       }

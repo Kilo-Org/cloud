@@ -12,6 +12,7 @@ import { fail } from './fail';
 import {
   canProceedWithSessionWork,
   clearTimer,
+  createLiveSession,
   live,
   type LiveSession,
   openingNativeSessionIds,
@@ -36,7 +37,14 @@ import {
   handlePrompts,
   respondToHostKey,
 } from './server-requests';
-import { dropSession, patchSession, sessionById, setPhase, writeSession } from './session-store';
+import {
+  dropSession,
+  patchSession,
+  refreshSession,
+  sessionById,
+  setPhase,
+  writeSession,
+} from './session-store';
 import { type SshHostKeyDecision } from './types';
 
 /** Opens a session for `host` and starts connecting. Returns the screen's id. */
@@ -49,24 +57,11 @@ export function openSession(host: SshHost): string {
   if (activeUserId !== null) {
     void recordSshSessionOwner(activeUserId);
   }
-  const entry: LiveSession = {
+  const entry: LiveSession = createLiveSession({
     id,
     authEpoch: currentAuthEpoch(),
     host,
-    nativeSessionId: null,
-    attempt: 0,
-    reconnecting: false,
-    timer: null,
-    hostKey: null,
-    prompts: null,
-    passwords: new Map(),
-    authHostId: null,
-    jumpSessionIds: [],
-    passphrase: null,
-    connecting: false,
-    attemptAbort: null,
-    connectAttemptId: null,
-  };
+  });
   live.set(id, entry);
   writeSession({
     id,
@@ -185,6 +180,7 @@ export function decideHostKey(id: string, decision: SshHostKeyDecision): void {
     return;
   }
   entry.hostKey = null;
+  refreshSession(entry.id);
   respondToHostKey(entry, pending, canProceedWithSessionWork(entry) ? decision : 'cancel');
 }
 
@@ -217,6 +213,7 @@ export function submitPrompts(id: string, answers: string[] | null): void {
     return;
   }
   entry.prompts = null;
+  refreshSession(entry.id);
   if (!canProceedWithSessionWork(entry)) {
     answerPrompts(pending.requestId, null);
     return;

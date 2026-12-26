@@ -263,14 +263,7 @@
     "continueInBrowser": "Ku sii wad biraawsarka",
     "startAgain": "Dib u bilow",
     "expired": "Codsigan lagu darayo {{provider}} wuu dhacay.",
-    "noMethods": "Akoonkan ma laha hab kale oo soo galis, sidaa darteed {{provider}} laguma dari karo.",
-    "linked": "{{provider}} waxaa lagu daray akoonkaaga.",
-    "failedExpired": "{{provider}} lama darin sababtoo ah codsigu wuu dhacay.",
-    "failedWrongAccount": "{{provider}} lama darin sababtoo ah waxaad soo gashay akoon kale.",
-    "failedAccountAlreadyLinked": "{{provider}} lama darin sababtoo ah horey ayuu ugu xiran yahay akoon kale.",
-    "failedProviderAlreadyLinked": "{{provider}} lama darin sababtoo ah akoonkaagu horey ayuu u leeyahay soo galis {{provider}} oo kale.",
-    "failedLinking": "{{provider}} laguma dari karin akoonkaaga.",
-    "notAdded": "Waad soo gashay. {{provider}} laguma darin akoonkaaga."
+    "noMethods": "Akoonkan ma laha hab kale oo soo galis, sidaa darteed {{provider}} laguma dari karo."
   },
   "profile": {
     "creditHistorySubtitle": "Iibsiyada, rasiidhada, iyo dhaqdhaqaaqa kiredit-ka",

@@ -20,7 +20,7 @@ type MutationOptions = {
     generation: number;
     previous: unknown;
   }>;
-  onError?: (error: Error, input: TriggerToggleInput, context: unknown) => void;
+  onError?: (error: Error, input: unknown, context: unknown) => void;
   onSettled?: () => void;
 };
 
@@ -58,7 +58,7 @@ const queryClientMock = vi.hoisted(() => ({
   removeQueries: vi.fn(),
   invalidateQueries: vi.fn(() => Promise.resolve(undefined)),
 }));
-const toastErrorMock = vi.hoisted(() => vi.fn());
+const announceErrorMock = vi.hoisted(() => vi.fn());
 const listKey = vi.hoisted(() => {
   const key = [['webhookTriggers', 'list'], { type: 'query' }] as const;
   return key;
@@ -98,9 +98,8 @@ vi.mock('@/lib/trpc', () => ({
   },
 }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
-vi.mock('sonner-native', () => ({ toast: { error: toastErrorMock, success: vi.fn() } }));
 vi.mock('@/lib/a11y/announcing-toast', () => ({
-  announcingToast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
+  announcingToast: { success: vi.fn(), error: announceErrorMock, warning: vi.fn() },
 }));
 vi.mock('@/lib/query/infinite-retention', async importOriginal => ({
   ...(await importOriginal<object>()),
@@ -140,7 +139,7 @@ beforeEach(() => {
   queryClientMock.setQueryData.mockClear();
   queryClientMock.removeQueries.mockClear();
   queryClientMock.invalidateQueries.mockClear();
-  toastErrorMock.mockReset();
+  announceErrorMock.mockReset();
   cache.clear();
 });
 
@@ -249,7 +248,7 @@ describe('useTriggerMutations list cache updates', () => {
     update.onError(new Error('toggle failed'), input, context);
 
     expect(cache.get(JSON.stringify(queryOptions.queryKey))).toEqual(initial);
-    expect(toastErrorMock).toHaveBeenCalledWith('toggle failed');
+    expect(announceErrorMock).toHaveBeenCalledWith('toggle failed');
   });
 
   it('settles the list by reconciling page one instead of invalidating every page', () => {
@@ -302,5 +301,23 @@ describe('useTriggerMutations list cache updates', () => {
     expect(queryClientMock.setQueryData).not.toHaveBeenCalled();
     const afterOlderFailure = cache.get(JSON.stringify(queryOptions.queryKey)) as typeof initial;
     expect(afterOlderFailure.pages[0]?.[0]).toMatchObject({ isActive: true });
+  });
+});
+
+describe('useTriggerMutations error announcements', () => {
+  it.each([
+    ['update', 'Could not update trigger'],
+    ['delete', 'Could not delete trigger'],
+    ['invoke', 'Could not run trigger'],
+  ])('announces a failed %s mutation', (procedure, message) => {
+    useTriggerMutations(null, undefined);
+    const mutation = mutationOptions.captured.find(options => options.procedure === procedure);
+    if (!mutation?.onError) {
+      throw new Error(`missing ${procedure} mutation options`);
+    }
+
+    mutation.onError(new Error(message), {}, undefined);
+
+    expect(announceErrorMock).toHaveBeenCalledWith(message);
   });
 });

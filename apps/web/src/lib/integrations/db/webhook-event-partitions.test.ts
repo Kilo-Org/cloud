@@ -39,6 +39,12 @@ function catalogScans(spy: { mock: { calls: unknown[][] } }): number {
   return spy.mock.calls.filter(([statement]) => sqlText(statement).includes('pg_inherits')).length;
 }
 
+function indexCatalogLookups(spy: { mock: { calls: unknown[][] } }): number {
+  return spy.mock.calls.filter(([statement]) =>
+    sqlText(statement).includes('pg_stat_progress_create_index')
+  ).length;
+}
+
 function daysFrom(start: Date, count: number): string[] {
   return Array.from({ length: count }, (_, offset) =>
     webhookEventPartitionName(new Date(start.getTime() + offset * DAY_MS))
@@ -837,6 +843,66 @@ describe('Bitbucket observation partition indexes', () => {
           client.release();
         })
       );
+    }
+  });
+
+  test('inspects the index catalog once per pass across the candidate window and none when empty', async () => {
+    const now = new Date('2020-07-01T10:00:00.000Z');
+    await provisionWebhookEventPartitions(db, now);
+    const expected = daysFrom(new Date('2020-07-01T00:00:00.000Z'), PARTITION_DAYS_AHEAD + 1);
+    const snapshot = (await listWebhookEventPartitions(db)).filter(partition =>
+      expected.includes(partition.name)
+    );
+    expect(snapshot).toHaveLength(PARTITION_DAYS_AHEAD + 1);
+    for (let pass = 0; pass < expected.length; pass++) {
+      await reconcileWebhookEventPartitionIndexes(db, now, snapshot);
+    }
+
+    const execute = jest.spyOn(db, 'execute');
+    try {
+      await expect(reconcileWebhookEventPartitionIndexes(db, now, snapshot)).resolves.toEqual({
+        created: [],
+        rebuilt: [],
+        inProgress: [],
+        errors: [],
+      });
+      expect(indexCatalogLookups(execute)).toBe(1);
+    } finally {
+      execute.mockRestore();
+    }
+
+    const emptyExecute = jest.spyOn(db, 'execute');
+    try {
+      await expect(reconcileWebhookEventPartitionIndexes(db, now, [])).resolves.toEqual({
+        created: [],
+        rebuilt: [],
+        inProgress: [],
+        errors: [],
+      });
+      expect(indexCatalogLookups(emptyExecute)).toBe(0);
+    } finally {
+      emptyExecute.mockRestore();
+    }
+  });
+
+  test('inspects the index catalog once before creating one missing leaf index in a full window', async () => {
+    const now = new Date('2020-07-10T10:00:00.000Z');
+    await provisionWebhookEventPartitions(db, now);
+    const expected = daysFrom(new Date('2020-07-10T00:00:00.000Z'), PARTITION_DAYS_AHEAD + 1);
+    for (const partitionName of expected.slice(0, -1)) {
+      await db.execute(sql.raw(buildWebhookEventPartitionIndexDefinition(partitionName).statement));
+    }
+    const snapshot = (await listWebhookEventPartitions(db)).filter(partition =>
+      expected.includes(partition.name)
+    );
+
+    const execute = jest.spyOn(db, 'execute');
+    try {
+      const result = await reconcileWebhookEventPartitionIndexes(db, now, snapshot);
+      expect(result.created).toEqual([webhookEventPartitionIndexName(expected.at(-1)!)]);
+      expect(indexCatalogLookups(execute)).toBe(2);
+    } finally {
+      execute.mockRestore();
     }
   });
 

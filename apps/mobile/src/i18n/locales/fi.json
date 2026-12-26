@@ -263,14 +263,7 @@
     "continueInBrowser": "Jatka selaimessa",
     "startAgain": "Aloita alusta",
     "expired": "Tämä pyyntö lisätä {{provider}} on vanhentunut.",
-    "noMethods": "Tällä tilillä ei ole muuta kirjautumistapaa, joten {{provider}}-palvelua ei voi lisätä.",
-    "linked": "{{provider}} lisättiin tiliisi.",
-    "failedExpired": "{{provider}}-palvelua ei lisätty, koska pyyntö vanheni.",
-    "failedWrongAccount": "{{provider}}-palvelua ei lisätty, koska kirjauduit eri tilille.",
-    "failedAccountAlreadyLinked": "{{provider}}-palvelua ei lisätty, koska se on jo yhdistetty toiseen tiliin.",
-    "failedProviderAlreadyLinked": "{{provider}}-palvelua ei lisätty, koska tililläsi on jo toinen {{provider}}-kirjautuminen.",
-    "failedLinking": "{{provider}}-palvelua ei voitu lisätä tiliisi.",
-    "notAdded": "Olet kirjautunut sisään. {{provider}}-palvelua ei lisätty tiliisi."
+    "noMethods": "Tällä tilillä ei ole muuta kirjautumistapaa, joten {{provider}}-palvelua ei voi lisätä."
   },
   "profile": {
     "creditHistorySubtitle": "Ostot, kuitit ja krediittitapahtumat",

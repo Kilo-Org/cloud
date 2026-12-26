@@ -1,10 +1,5 @@
 import { i18n } from '@/i18n';
-import { announcingToast } from '@/lib/a11y/announcing-toast';
-import {
-  type PendingLinkFailureReason,
-  type PendingLinkOffer,
-  type PendingLinkResult,
-} from '@/lib/auth/native-auth-contract';
+import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
 import { providerLabel } from '@/lib/auth/provider-label';
 
 /** The controls the pending-link screen offers to prove ownership of the existing account. */
@@ -23,14 +18,6 @@ export type PendingLinkView =
   | { kind: 'expired'; message: string }
   | { kind: 'unavailable'; message: string }
   | { kind: 'options'; error: string | undefined };
-
-const FAILURE_KEYS = {
-  EXPIRED: 'pendingLink.failedExpired',
-  WRONG_ACCOUNT: 'pendingLink.failedWrongAccount',
-  'ACCOUNT-ALREADY-LINKED': 'pendingLink.failedAccountAlreadyLinked',
-  'PROVIDER-ALREADY-LINKED': 'pendingLink.failedProviderAlreadyLinked',
-  'LINKING-FAILED': 'pendingLink.failedLinking',
-} as const satisfies Record<PendingLinkFailureReason, string>;
 
 /**
  * Apple, Google and passkey run natively only where this device can run them. Every other
@@ -74,37 +61,4 @@ export function resolvePendingLinkView(params: {
     return { kind: 'unavailable', message: i18n.t('pendingLink.noMethods', { provider }) };
   }
   return { kind: 'options', error: failure?.message };
-}
-
-/**
- * What a completed link-bearing sign-in did with the link it carried. A sign-in that carried the
- * link but reported no result did not add the provider: the approver declined it on the approval
- * page. A failed result names no provider, so the offer the request carried supplies it.
- */
-export type PendingLinkOutcome = PendingLinkResult | { status: 'not-added' };
-
-/**
- * Tells the person, without blocking, what happened to the pending link a completed sign-in
- * carried. The sign-in stands either way.
- */
-export function announcePendingLinkOutcome(
-  outcome: PendingLinkOutcome | undefined,
-  offer: PendingLinkOffer | null
-): void {
-  if (outcome?.status === 'linked') {
-    announcingToast.success(
-      i18n.t('pendingLink.linked', { provider: providerLabel(outcome.provider) })
-    );
-    return;
-  }
-  // Every other outcome names the provider, so only the offer can say which one it is.
-  if (!outcome || !offer) {
-    return;
-  }
-  const provider = providerLabel(offer.provider);
-  announcingToast.warning(
-    outcome.status === 'not-added'
-      ? i18n.t('pendingLink.notAdded', { provider })
-      : i18n.t(FAILURE_KEYS[outcome.reason], { provider })
-  );
 }

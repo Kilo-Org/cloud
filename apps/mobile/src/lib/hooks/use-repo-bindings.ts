@@ -25,11 +25,12 @@ const NO_REPOSITORIES: RepoOption[] = [];
  * `isPending`, not React Query v5's `isLoading`, so an offline first fetch still
  * counts as unloaded rather than empty.
  */
-export function useRepoBindings(organizationId?: string) {
+export function useRepoBindings(organizationId?: string, profileId?: string) {
   const trpc = useTRPC();
-  const options = trpc.agentProfiles.listRepoBindings.queryOptions(
-    organizationId === undefined ? {} : { organizationId }
-  );
+  const options = trpc.agentProfiles.listRepoBindings.queryOptions({
+    ...(organizationId === undefined ? {} : { organizationId }),
+    ...(profileId === undefined ? {} : { profileId }),
+  });
   const query = useQuery({
     ...options,
     placeholderData: keepPreviousDataForQueryKey(options.queryKey),

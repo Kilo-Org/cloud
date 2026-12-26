@@ -2,23 +2,12 @@ import ExpoModulesCore
 import SwiftTerm
 import UIKit
 
-private let defaultForeground = 0xFFD8DEE9
-private let defaultBackground = 0xFF101418
-private let defaultCursor = 0xFFD8DEE9
-private let defaultSelection = 0x553B82C4
-private let defaultAnsi = [
-  0xFF1B2027, 0xFFD06A6A, 0xFF8FBF7F, 0xFFD6B36A,
-  0xFF6C9FD8, 0xFFB48EAD, 0xFF6FB6BF, 0xFFC3C9D4,
-  0xFF5A6472, 0xFFE08A8A, 0xFFA8D49A, 0xFFE7CB88,
-  0xFF8AB8E8, 0xFFC9A6CD, 0xFF8FD0D8, 0xFFF0F3F7,
-]
-
 struct TerminalThemeRecord: Record, @unchecked Sendable {
-  @Field var foreground: Int = defaultForeground
-  @Field var background: Int = defaultBackground
-  @Field var cursor: Int = defaultCursor
-  @Field var selection: Int = defaultSelection
-  @Field var ansi: [Int] = defaultAnsi
+  @Field var foreground: Int = DefaultTerminalTheme.foreground
+  @Field var background: Int = DefaultTerminalTheme.background
+  @Field var cursor: Int = DefaultTerminalTheme.cursor
+  @Field var selection: Int = DefaultTerminalTheme.selection
+  @Field var ansi: [Int] = DefaultTerminalTheme.ansi
 }
 
 struct TerminalTheme {
@@ -29,11 +18,11 @@ struct TerminalTheme {
   let ansi: [SwiftTerm.Color]
 
   static let `default` = TerminalTheme(
-    foreground: defaultForeground,
-    background: defaultBackground,
-    cursor: defaultCursor,
-    selection: defaultSelection,
-    ansi: defaultAnsi
+    foreground: DefaultTerminalTheme.foreground,
+    background: DefaultTerminalTheme.background,
+    cursor: DefaultTerminalTheme.cursor,
+    selection: DefaultTerminalTheme.selection,
+    ansi: DefaultTerminalTheme.ansi
   )
 
   init(foreground: Int, background: Int, cursor: Int, selection: Int, ansi: [Int]) {
@@ -44,7 +33,7 @@ struct TerminalTheme {
 
     // `installColors` ignores any array that does not hold exactly 16 colours.
     let palette = Array(ansi.prefix(16))
-    let padded = palette + defaultAnsi.dropFirst(palette.count)
+    let padded = palette + DefaultTerminalTheme.ansi.dropFirst(palette.count)
     self.ansi = padded.map { SwiftTerm.Color(argb: $0) }
   }
 

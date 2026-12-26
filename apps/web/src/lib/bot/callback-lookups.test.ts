@@ -171,8 +171,20 @@ describe('original platform message lookups', () => {
 
   test('starts the message fetch in the platform auth context and resolves once', async () => {
     const lookupDeferred = deferred<typeof message>();
-    thread.adapter.fetchMessage.mockReturnValue(lookupDeferred.promise);
     const { platform, withAuthContext } = createAuthContextPlatform();
+    const order: string[] = [];
+    withAuthContext.mockImplementationOnce(async ({ fn }) => {
+      order.push('auth-context:enter');
+      try {
+        return await fn();
+      } finally {
+        order.push('auth-context:exit');
+      }
+    });
+    thread.adapter.fetchMessage.mockImplementation(() => {
+      order.push('fetchMessage');
+      return lookupDeferred.promise;
+    });
 
     const lookup = startOriginalPlatformMessageLookup({
       platform,
@@ -184,9 +196,12 @@ describe('original platform message lookups', () => {
     expect(withAuthContext).toHaveBeenCalledWith(
       expect.objectContaining({ platformIntegration: integration })
     );
+    expect(order).toEqual(['auth-context:enter', 'fetchMessage']);
+    expect(thread.adapter.fetchMessage).toHaveBeenCalledTimes(1);
     expect(thread.adapter.fetchMessage).toHaveBeenCalledWith('thread-1', 'message-1');
     lookupDeferred.resolve(message);
     await expect(lookup).resolves.toBe(message);
+    expect(order).toEqual(['auth-context:enter', 'fetchMessage', 'auth-context:exit']);
   });
 
   test('keeps an auth-context rejection observable without an unhandled early rejection', async () => {
@@ -204,6 +219,7 @@ describe('original platform message lookups', () => {
       await new Promise(resolve => setImmediate(resolve));
       expect(unhandled).toEqual([]);
       await expect(lookup).rejects.toBe(rejection);
+      expect(thread.adapter.fetchMessage).not.toHaveBeenCalled();
     } finally {
       process.off('unhandledRejection', onUnhandled);
     }

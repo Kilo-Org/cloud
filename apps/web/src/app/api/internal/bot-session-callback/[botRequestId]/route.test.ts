@@ -782,6 +782,9 @@ describe('completed callback continuation', () => {
     await deliver({ lastAssistantMessageText: 'genuine final summary' });
 
     expect(mockFetchMessage).not.toHaveBeenCalled();
+    expect(mockWithAuthContext).toHaveBeenCalledTimes(3);
+    expect(mockStartProcessingIndicator).toHaveBeenCalledTimes(1);
+    expect(mockStopIndicator).toHaveBeenCalledWith({ handedOff: true });
     expect(runBotAgent).not.toHaveBeenCalled();
     expect(mockUpdateValues).toContainEqual(
       expect.objectContaining({

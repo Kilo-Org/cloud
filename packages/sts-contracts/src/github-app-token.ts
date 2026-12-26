@@ -102,6 +102,7 @@ export type StsGithubAppRelayInstallation = {
   name: StsGithubAppRelayInstallationName;
   owner: string;
   appSlug: string;
+  appId?: number;
   clientId: string;
   installationId: number;
 };

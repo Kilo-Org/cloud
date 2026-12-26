@@ -191,7 +191,11 @@ describe('shipped infra plan policies', () => {
         event: source.replace(/ {2}events: .*/, '  events: [push]'),
         environment: source.replace(/ {2}environment: .*/, '  environment: staging'),
         extraPermission: source.replace('members: read', 'members: read\n      contents: read'),
-        limit: source.replace('maxPerRun: 1', 'maxPerRun: 2'),
+        hourlyLimit: source.replace(
+          /(grant: github-app-token[\s\S]*?)maxPerHour: 6/,
+          '$1maxPerHour: 7'
+        ),
+        runLimit: source.replace('maxPerRun: 1', 'maxPerRun: 2'),
         missing: source.replace(/ {2}- grant: github-app-token[\s\S]+$/, ''),
       })) {
         expect(changed, label).not.toBe(source);

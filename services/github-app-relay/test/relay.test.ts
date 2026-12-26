@@ -465,7 +465,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     const app = STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-infra-github'];
     const path = `${STS_GITHUB_APP_RELAY.prefix}/app/installations/${app.installationId}/access_tokens`;
     const permissions = { administration: 'read', actions: 'read', members: 'read' };
-    let appId = app.appId;
+    let appId: number = app.appId;
     const { relay, upstream } = setup(
       async url => {
         if (url.endsWith('/orgs/Kilo-Org/installation')) {

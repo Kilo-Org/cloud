@@ -78,6 +78,8 @@ vi.mock('@/lib/hooks/use-available-models', () => ({
   }),
 }));
 vi.mock('@/lib/hooks/use-persisted-agent-model', () => ({
+  getStoredModelPreference: (organizationId?: string) =>
+    fixture.stored[organizationId ?? 'personal'],
   usePersistedAgentModel: () => ({
     stored: fixture.stored,
     hasLoaded: fixture.hasLoaded,

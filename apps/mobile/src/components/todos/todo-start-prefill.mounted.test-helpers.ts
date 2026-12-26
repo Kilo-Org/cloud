@@ -196,6 +196,7 @@ vi.mock('@/lib/hooks/use-model-preferences', () => ({
   }),
 }));
 vi.mock('@/lib/hooks/use-persisted-agent-model', () => ({
+  getStoredModelPreference: () => undefined,
   usePersistedAgentModel: () => ({ stored: {}, hasLoaded: true, saveModel: vi.fn() }),
 }));
 

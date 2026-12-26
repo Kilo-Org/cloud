@@ -704,6 +704,7 @@ vi.mock('@/components/agents/use-effective-profile-custom-modes', async importOr
   };
 });
 vi.mock('@/lib/hooks/use-persisted-agent-model', () => ({
+  getStoredModelPreference: () => undefined,
   usePersistedAgentModel: () => ({ stored: {}, hasLoaded: true, saveModel: vi.fn() }),
 }));
 vi.mock('@/lib/hooks/use-reasoning-preference', () => ({

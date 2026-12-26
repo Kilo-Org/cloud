@@ -30,7 +30,10 @@ import {
   unsupportedRepositoryFailure,
 } from '@/lib/app-actions/start-agent-preflight';
 import { type StartAgentRuntime } from '@/lib/app-actions/start-agent-runtime';
-import { reconcileModelPreference } from '@/lib/hooks/agent-model-preference';
+import {
+  type ModelPreferenceEntry,
+  reconcileModelPreference,
+} from '@/lib/hooks/agent-model-preference';
 import { pickAutoSelectedModel } from '@/lib/hooks/auto-select-model';
 
 /** The mode the new-session form starts on when nothing else is stored. */
@@ -119,7 +122,10 @@ export async function startAgent(input: StartAgentInput): Promise<AppActionResul
     // who is signed in.
     const [selectionResult, userIdResult] = await Promise.allSettled([
       input.model
-        ? Promise.resolve({ model: input.model, variant: input.variant ?? '' })
+        ? Promise.resolve({
+            selection: { model: input.model, variant: input.variant ?? '' },
+            mirror: null,
+          })
         : resolveAutoModel(runtime),
       runtime.currentUserId(),
     ]);
@@ -130,7 +136,13 @@ export async function startAgent(input: StartAgentInput): Promise<AppActionResul
       throw selectionResult.reason;
     }
     const selection = selectionResult.value;
-    if (selection === null) {
+    // Apply the server preference mirror only after the stale check above: a
+    // sign-out or account switch while the reads were in flight must not write
+    // the leaving account's model into the shared cache.
+    if (selection.mirror !== null) {
+      runtime.mirrorModelPreference(selection.mirror);
+    }
+    if (selection.selection === null) {
       // No usable model: nothing about this intent can succeed on a retry.
       return {
         ok: false,
@@ -148,7 +160,11 @@ export async function startAgent(input: StartAgentInput): Promise<AppActionResul
       return retryableStartFailure();
     }
     const outcome = await prepareAgentSession(
-      sessionIntent(input, sessionId, { repository: repository.repository, ...selection }),
+      sessionIntent(input, sessionId, {
+        repository: repository.repository,
+        model: selection.selection.model,
+        variant: selection.selection.variant,
+      }),
       {
         getKey: (fingerprint: string) => runtime.getKey(fingerprint),
         rotateKey: () => {
@@ -305,20 +321,21 @@ async function resolveActionRepository(
 }
 
 /**
- * The model/variant the in-app form would preselect: the persisted preference
- * against the personal catalogue. Null when the catalogue is unusable, which
- * no retry can fix.
+ * The model/variant the in-app form would preselect, plus the server mirror the
+ * caller applies once it has confirmed the account is still current. A null
+ * selection means the catalogue is unusable, which no retry can fix.
  */
-async function resolveAutoModel(
-  runtime: StartAgentRuntime
-): Promise<{ model: string; variant: string } | null> {
+async function resolveAutoModel(runtime: StartAgentRuntime): Promise<{
+  selection: { model: string; variant: string } | null;
+  mirror: ModelPreferenceEntry | null;
+}> {
   const [stored, models, server] = await Promise.all([
     runtime.storedModelPreference(),
     runtime.modelCatalog(),
     runtime.serverModelPreference(),
   ]);
   if (models === null) {
-    return null;
+    return { selection: null, mirror: null };
   }
   const preference = reconcileModelPreference({
     lastSelected: server.ok ? server.lastSelected : null,
@@ -327,15 +344,15 @@ async function resolveAutoModel(
     organizationId: undefined,
     options: models,
   });
-  if (preference.mirror) {
-    runtime.mirrorModelPreference(preference.mirror);
-  }
-  return pickAutoSelectedModel({
-    models,
-    preference,
-    orgDefaultModel: undefined,
-    isDev: __DEV__,
-  });
+  return {
+    selection: pickAutoSelectedModel({
+      models,
+      preference,
+      orgDefaultModel: undefined,
+      isDev: __DEV__,
+    }),
+    mirror: preference.mirror,
+  };
 }
 
 /** A non-blank string, trimmed, or null. */

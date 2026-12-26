@@ -10,7 +10,10 @@ import {
 } from '@/lib/hooks/agent-model-preference';
 import { type ModelOption } from '@/lib/hooks/use-available-models';
 import { useModelPreferences } from '@/lib/hooks/use-model-preferences';
-import { usePersistedAgentModel } from '@/lib/hooks/use-persisted-agent-model';
+import {
+  getStoredModelPreference,
+  usePersistedAgentModel,
+} from '@/lib/hooks/use-persisted-agent-model';
 
 /** Promotions already sent this process lifetime, so two mounted pickers do not both write. */
 const attemptedPromotions = new Set<string>();
@@ -66,12 +69,16 @@ export function useModelSelectionPreference(
     if (isSignOutActive() || !hasLoaded || mirror === null) {
       return;
     }
-    const current = stored[context];
+    // Compare against the store's requested target, not the durable snapshot:
+    // after an explicit pick the optimistic query update re-renders this effect
+    // before the SecureStore write lands, and mirroring the durable old value
+    // would queue a second write of the same selection.
+    const current = getStoredModelPreference(organizationId);
     if (current?.model === mirror.model && current.variant === mirror.variant) {
       return;
     }
     savePersisted(organizationId, mirror);
-  }, [hasLoaded, mirror, stored, context, organizationId, savePersisted]);
+  }, [hasLoaded, mirror, organizationId, savePersisted]);
 
   useEffect(() => {
     if (isSignOutActive() || !hasLoaded || promote === null) {
@@ -85,7 +92,15 @@ export function useModelSelectionPreference(
     setLastSelected(
       promote.variant
         ? { model: promote.model, variant: promote.variant }
-        : { model: promote.model }
+        : { model: promote.model },
+      {
+        onError: () => {
+          // A completed failure must be retryable after a reconnect/refetch;
+          // the key stays recorded while the attempt is in flight so
+          // concurrent mounts do not send a duplicate promotion.
+          attemptedPromotions.delete(key);
+        },
+      }
     );
   }, [hasLoaded, promote, context, setLastSelected]);
 

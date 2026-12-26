@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one mounted harness covers server mirroring, explicit picks, and promotion retries */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -12,6 +13,8 @@ type Preference = {
 
 type FixtureState = {
   stored: Record<string, { model: string; variant: string }>;
+  requested: Record<string, { model: string; variant: string }>;
+  deferDurableWrite: boolean;
   hasLoaded: boolean;
   savedLocal: {
     organizationId: string | undefined;
@@ -19,6 +22,7 @@ type FixtureState = {
   }[];
   serverSaves: { model: string; variant?: string }[];
   serverLastSelected: { model: string; variant?: string } | null;
+  serverSaveError: Error | null;
   readError: Error | null;
   read: () => Promise<Preference>;
   saveModel: (
@@ -31,10 +35,13 @@ type FixtureState = {
 const fixture = vi.hoisted(() => {
   const state: FixtureState = {
     stored: {},
+    requested: {},
+    deferDurableWrite: false,
     hasLoaded: true,
     savedLocal: [],
     serverSaves: [],
     serverLastSelected: null,
+    serverSaveError: null,
     readError: null,
     read: () =>
       state.readError
@@ -42,10 +49,17 @@ const fixture = vi.hoisted(() => {
         : Promise.resolve({ favorites: [], lastSelected: state.serverLastSelected }),
     saveModel: (organizationId, entry) => {
       state.savedLocal.push({ organizationId, entry });
-      state.stored[organizationId ?? 'personal'] = entry;
+      const key = organizationId ?? 'personal';
+      state.requested[key] = entry;
+      if (!state.deferDurableWrite) {
+        state.stored[key] = entry;
+      }
     },
     save: input => {
       state.serverSaves.push(input);
+      if (state.serverSaveError) {
+        return Promise.reject(state.serverSaveError);
+      }
       state.serverLastSelected = input;
       return Promise.resolve({ success: true });
     },
@@ -63,6 +77,8 @@ vi.mock('react-native', () => ({
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 vi.mock('@/lib/hooks/use-persisted-agent-model', () => ({
+  getStoredModelPreference: (organizationId = 'personal') =>
+    fixture.requested[organizationId] ?? fixture.stored[organizationId],
   usePersistedAgentModel: () => ({
     stored: fixture.stored,
     hasLoaded: fixture.hasLoaded,
@@ -189,10 +205,13 @@ async function settle(reached: () => boolean) {
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   fixture.stored = {};
+  fixture.requested = {};
+  fixture.deferDurableWrite = false;
   fixture.hasLoaded = true;
   fixture.savedLocal.length = 0;
   fixture.serverSaves.length = 0;
   fixture.serverLastSelected = null;
+  fixture.serverSaveError = null;
   fixture.readError = null;
   snapshot = {
     lastSelected: null,
@@ -297,5 +316,57 @@ describe('useModelSelectionPreference', () => {
       entry: { model: 'server/canonical', variant: 'high' },
     });
     expect(fixture.serverSaves).toEqual([{ model: 'server/canonical', variant: 'high' }]);
+  });
+
+  it('mirrors the server selection without a second local write after an explicit pick', async () => {
+    fixture.stored = { 'org-a': { model: 'local/stale', variant: 'low' } };
+    fixture.deferDurableWrite = true;
+
+    await act(() => {
+      renderProbe('org-a');
+    });
+    await settle(() => snapshot.saveModel !== null && !snapshot.isLoading);
+
+    await act(() => {
+      snapshot.saveModel?.({ model: 'server/canonical', variant: 'high' });
+      return Promise.resolve();
+    });
+    await settle(() => fixture.serverSaves.length === 1);
+
+    expect(fixture.savedLocal).toHaveLength(1);
+    expect(fixture.savedLocal[0]).toEqual({
+      organizationId: 'org-a',
+      entry: { model: 'server/canonical', variant: 'high' },
+    });
+  });
+
+  it('retries a failed legacy promotion after the server preference becomes available again', async () => {
+    fixture.stored = { personal: { model: 'anthropic/claude', variant: 'thinking' } };
+    fixture.serverSaveError = new Error('offline');
+
+    await act(() => {
+      renderProbe(undefined);
+    });
+    await settle(() => fixture.serverSaves.length === 1);
+    const tick = Promise.withResolvers<undefined>();
+    setTimeout(() => {
+      tick.resolve(undefined);
+    }, 0);
+    await act(async () => {
+      await tick.promise;
+    });
+
+    fixture.serverSaveError = null;
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: preferenceKey(undefined) });
+    });
+    await settle(
+      () => fixture.serverSaves.length === 2 && snapshot.lastSelected?.model === 'anthropic/claude'
+    );
+
+    expect(fixture.serverSaves).toEqual([
+      { model: 'anthropic/claude', variant: 'thinking' },
+      { model: 'anthropic/claude', variant: 'thinking' },
+    ]);
   });
 });

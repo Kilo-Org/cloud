@@ -755,6 +755,30 @@ describe('startAgent canonical model preference', () => {
     );
   });
 
+  it('does not mirror a late server preference after the account changes', async () => {
+    diskPreference(JSON.stringify({ personal: { model: 'anthropic/claude', variant: 'low' } }));
+    vi.resetModules();
+    const { bumpAuthEpoch: bumpFreshAuthEpoch } = await import('@/lib/auth/auth-epoch');
+    const { startAgent: freshStartAgent } = await import('./start-agent');
+    const { getStoredModelPreference } = await import('@/lib/hooks/use-persisted-agent-model');
+    getModelPreferencesQuery.mockImplementationOnce(async () => {
+      bumpFreshAuthEpoch();
+      return { favorites: [], lastSelected: { model: 'anthropic/claude', variant: 'high' } };
+    });
+
+    await expect(
+      freshStartAgent({ prompt: 'fix the failing build', repository: 'owner/repo' })
+    ).resolves.toMatchObject({ ok: false, code: 'start-cancelled' });
+    expect(getStoredModelPreference(undefined)).toEqual({
+      model: 'anthropic/claude',
+      variant: 'low',
+    });
+    expect(setItemAsync).not.toHaveBeenCalledWith(
+      AGENT_MODEL_PREFERENCE_KEY,
+      expect.stringContaining('high')
+    );
+  });
+
   it('uses a pending preference while disk still holds the old value', async () => {
     diskPreference(JSON.stringify({ personal: { model: 'anthropic/claude', variant: 'low' } }));
     vi.resetModules();

@@ -21,6 +21,7 @@ import { hasVisibleComposerText } from '@/lib/composer-text';
 import { namesStoredSession } from '@/lib/deep-link-destination';
 import { parseProviderPrUrl } from '@/lib/pr-review/provider-pr-url';
 import { providerPrRoutePath } from '@/lib/pr-review/provider-pr-ref';
+import { AGENTS_SESSIONS_HREF } from '@/lib/agents-sessions-route';
 import { type SessionAttentionHydration, shouldShowNeedsInput } from '@/lib/session-attention';
 
 /** The four actions, in the order the OS surfaces list them. */
@@ -46,12 +47,6 @@ const ACTIONS_SEGMENT = 'actions';
 
 /** The app's registered scheme (`app.config.ts`). */
 const SCHEME_PREFIX = 'kiloapp://';
-
-/**
- * Where `OpenNeedsInput` goes when the answer is not exactly one session: the
- * Agents tab, the same href `src/lib/deep-link-handler.ts` resolves to.
- */
-const AGENTS_TAB_HREF = '/(app)/(tabs)/(2_agents)' as Href;
 
 /** A request to run one of the four actions. */
 export type AppActionRequest =
@@ -224,7 +219,7 @@ export function resolveNeedsInputHref(sessions: readonly NeedsInputSession[]): H
     })
   );
   const only = waiting.length === 1 ? waiting[0] : undefined;
-  return only === undefined ? AGENTS_TAB_HREF : getAgentSessionPath(only.id);
+  return only === undefined ? AGENTS_SESSIONS_HREF : getAgentSessionPath(only.id);
 }
 
 /** A repository the `StartAgent` action can target, or the reason it cannot. */

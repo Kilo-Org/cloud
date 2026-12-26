@@ -18,8 +18,6 @@ const checkPath = 'scripts/stacked-ci.test.mjs';
 // `mobile=false` and skips every required check, so it must be pinned.
 const mobilePathFragments = [
   /apps\/mobile\//,
-  /packages\/trpc\//,
-  /apps\/web\/src\/routers\//,
   /packages\/app-shared\//,
   /packages\/event-service\//,
   /packages\/notifications\//,
@@ -248,6 +246,8 @@ test('mobile change detection pins the root workflow path family', () => {
 // release consumes that run as its proof for the commit.
 const lintOnlyCondition =
   "needs.mobile-changes.outputs.mobile == 'true' && needs.mobile-changes.outputs.lint_only != 'true'";
+const mobileTestCondition = `${lintOnlyCondition} && needs.mobile-changes.outputs.trpc_only != 'true'`;
+const mobileTypecheckCondition = `${lintOnlyCondition} && (needs.mobile-changes.outputs.trpc_only != 'true' || needs.prepare-trpc.outputs.types_changed == 'true')`;
 
 // Reads the `key=value` lines GitHub collects from a step's `$GITHUB_OUTPUT`.
 function readDetectOutput(output) {
@@ -262,7 +262,18 @@ function readDetectOutput(output) {
 // Runs the detector's own shell against fixture change sets. `git` answers the
 // diffs and `node` answers the workspace selection, so the assertions read the
 // outputs GitHub receives instead of a paraphrase of the step.
-function runDetect(files, { base = 'resolved', mainReused = 'false' } = {}) {
+function runDetect(
+  files,
+  {
+    base = 'resolved',
+    mainReused = 'false',
+    selection = '{"full":false,"packages":[],"test_only_packages":[]}',
+    projection = '{"full":false,"packages":[],"test_only_packages":[]}',
+    selectionError = false,
+    projectionError = false,
+    calls,
+  } = {}
+) {
   const work = mkdtempSync(join(tmpdir(), 'kilo-app-detect-'));
   try {
     const bin = join(work, 'bin');
@@ -286,9 +297,25 @@ function runDetect(files, { base = 'resolved', mainReused = 'false' } = {}) {
       ].join('\n'),
       { mode: 0o755 }
     );
+    const callsPath = join(work, 'calls');
+    writeFileSync(callsPath, '');
     writeFileSync(
       join(bin, 'node'),
-      '#!/bin/sh\necho \'{"full":false,"packages":[],"test_only_packages":[]}\'\n',
+      [
+        '#!/bin/sh',
+        'printf \'%s\\n\' "$*" >> "$DETECT_CALLS"',
+        'case " $* " in',
+        '  *" --omit-reader-edge apps/mobile:packages/trpc "*)',
+        '    [ "$DETECT_PROJECTION_ERROR" = "true" ] && exit 1',
+        '    printf \'%s\\n\' "$DETECT_PROJECTION"',
+        '    ;;',
+        '  *)',
+        '    [ "$DETECT_SELECTION_ERROR" = "true" ] && exit 1',
+        '    printf \'%s\\n\' "$DETECT_SELECTION"',
+        '    ;;',
+        'esac',
+        '',
+      ].join('\n'),
       { mode: 0o755 }
     );
     const output = join(work, 'output');
@@ -313,8 +340,16 @@ function runDetect(files, { base = 'resolved', mainReused = 'false' } = {}) {
         DETECT_BASE: base,
         DETECT_FILES: files.join('\n'),
         MAIN_REUSED: mainReused,
+        DETECT_SELECTION: selection,
+        DETECT_PROJECTION: projection,
+        DETECT_SELECTION_ERROR: selectionError ? 'true' : 'false',
+        DETECT_PROJECTION_ERROR: projectionError ? 'true' : 'false',
+        DETECT_CALLS: callsPath,
       },
     });
+    if (calls) {
+      calls.push(...readFileSync(callsPath, 'utf8').split('\n').filter(Boolean));
+    }
     return readDetectOutput(output);
   } finally {
     rmSync(work, { recursive: true, force: true });
@@ -456,7 +491,7 @@ for (const [name, files, expected] of [
   ],
 ]) {
   test(`mobile change detection publishes ${JSON.stringify(expected)} for ${name}`, () => {
-    assert.deepEqual(runDetect(files), expected);
+    assert.deepEqual(runDetect(files), { ...expected, trpc_only: 'false', base: '' });
   });
 }
 
@@ -465,6 +500,8 @@ test('mobile change detection stands down when a merge-queue run already verifie
     mobile: 'false',
     lint_only: 'false',
     catalogs: 'false',
+    trpc_only: 'false',
+    base: '',
   });
 });
 
@@ -473,6 +510,8 @@ test('mobile change detection runs the suite when the base commit is unknown', (
     mobile: 'true',
     lint_only: 'false',
     catalogs: 'false',
+    trpc_only: 'false',
+    base: '',
   });
 });
 
@@ -481,21 +520,32 @@ test('mobile change detection runs the suite when the base commit is unknown', (
 // shards and the typecheck down after an app source file was removed. The step
 // diffs with `--no-renames`, which lists the deleted path as well.
 test('mobile change detection keeps a move out of an app path out of lint-only', () => {
-  assert.deepEqual(
-    runDetectInRepo(['apps/mobile/src/gone.ts', 'tools/oxlint/plugin/index.ts'], ({ git }) => {
+  const { base, ...outputs } = runDetectInRepo(
+    ['apps/mobile/src/gone.ts', 'tools/oxlint/plugin/index.ts'],
+    ({ git }) => {
       git(['mv', 'apps/mobile/src/gone.ts', 'tools/oxlint/plugin/moved.ts']);
-    }),
-    { mobile: 'true', lint_only: 'false', catalogs: 'false' }
+    }
   );
+  assert.match(base, /^[0-9a-f]{40}$/);
+  assert.deepEqual(outputs, {
+    mobile: 'true',
+    lint_only: 'false',
+    catalogs: 'false',
+    trpc_only: 'false',
+  });
 });
 
 test('mobile change detection stays lint-only for a rename inside tools/oxlint', () => {
-  assert.deepEqual(
-    runDetectInRepo(['tools/oxlint/plugin/index.ts'], ({ git }) => {
-      git(['mv', 'tools/oxlint/plugin/index.ts', 'tools/oxlint/plugin/entry.ts']);
-    }),
-    { mobile: 'true', lint_only: 'true', catalogs: 'false' }
-  );
+  const { base, ...outputs } = runDetectInRepo(['tools/oxlint/plugin/index.ts'], ({ git }) => {
+    git(['mv', 'tools/oxlint/plugin/index.ts', 'tools/oxlint/plugin/entry.ts']);
+  });
+  assert.match(base, /^[0-9a-f]{40}$/);
+  assert.deepEqual(outputs, {
+    mobile: 'true',
+    lint_only: 'true',
+    catalogs: 'false',
+    trpc_only: 'false',
+  });
 });
 
 // The catalog job is the only gate for paths no mobile family selects, so its
@@ -551,29 +601,297 @@ test('only the shards and the typecheck skip a lint-only change', () => {
     '${{ steps.detect.outputs.catalogs }}',
     'the detection job must publish catalogs, or the i18n-catalogs job silently stops applying'
   );
-  for (const name of ['mobile-test', 'mobile-typecheck']) {
-    assert.equal(
-      mobile.jobs[name].if,
-      lintOnlyCondition,
-      `${name} must skip exactly a lint-only change`
-    );
-  }
-  for (const name of [
-    'prepare-harness-sdk',
-    'prepare-trpc',
-    'mobile-lint',
-    'i18n-leftover',
-    'check-unused',
-  ]) {
+  assert.equal(
+    mobile.jobs['mobile-changes'].outputs.trpc_only,
+    '${{ steps.detect.outputs.trpc_only }}'
+  );
+  assert.equal(mobile.jobs['mobile-changes'].outputs.base, '${{ steps.detect.outputs.base }}');
+  assert.equal(mobile.jobs['mobile-test'].if, mobileTestCondition);
+  assert.equal(mobile.jobs['mobile-typecheck'].if, mobileTypecheckCondition);
+  for (const name of ['prepare-harness-sdk', 'prepare-trpc']) {
     assert.equal(
       mobile.jobs[name].if,
       "needs.mobile-changes.outputs.mobile == 'true'",
       `${name} must keep running for a lint-only change`
     );
   }
+  for (const name of ['i18n-leftover', 'check-unused']) {
+    assert.equal(
+      mobile.jobs[name].if,
+      "needs.mobile-changes.outputs.mobile == 'true' && needs.mobile-changes.outputs.trpc_only != 'true'",
+      `${name} must keep running for a lint-only change`
+    );
+  }
+  assert.equal(
+    mobile.jobs['mobile-lint'].if,
+    "needs.mobile-changes.outputs.mobile == 'true' && (needs.mobile-changes.outputs.trpc_only != 'true' || needs.prepare-trpc.outputs.types_changed == 'true')",
+    'mobile-lint must keep running for a lint-only change'
+  );
   assert.equal(
     mobile.jobs['mobile-test-result'].if,
     '${{ !cancelled() }}',
     'the required context must report whatever the shards did'
   );
+});
+
+test('mobile change detection routes the tRPC-edge families through the selector', () => {
+  const detect = readWorkflows()[1].jobs['mobile-changes'].steps.find(step => step.id === 'detect');
+  const family = detect.run.split('\n').find(line => line.includes("grep -Eq '^apps/mobile/"));
+  assert.ok(family, 'the explicit family grep must stay');
+  for (const pattern of [
+    '^packages/trpc/',
+    '^apps/web/src/routers/',
+    '^packages/web-shared/src/routers/',
+  ]) {
+    assert.ok(!family.includes(pattern), `${pattern} belongs to the selector probe`);
+  }
+  assert.match(detect.run, /--omit-reader-edge apps\/mobile:packages\/trpc/);
+});
+
+test('mobile change detection marks isolated declaration paths trpc_only', () => {
+  const calls = [];
+  const output = runDetect(['apps/web/src/lib/helper.ts'], {
+    selection: JSON.stringify({
+      full: false,
+      packages: ['web', '@kilocode/trpc', 'kilo-app'],
+      test_only_packages: [],
+    }),
+    projection: JSON.stringify({
+      full: false,
+      packages: ['web', '@kilocode/trpc'],
+      test_only_packages: [],
+    }),
+    calls,
+  });
+  assert.deepEqual(output, {
+    mobile: 'true',
+    lint_only: 'false',
+    catalogs: 'false',
+    trpc_only: 'true',
+    base: '',
+  });
+  assert.equal(calls.length, 2);
+  assert.match(calls[1], /--omit-reader-edge apps\/mobile:packages\/trpc/);
+});
+
+test('mobile change detection never marks an explicit family or an independent reader trpc_only', () => {
+  const calls = [];
+  const explicit = runDetect(['apps/mobile/src/feature.ts'], {
+    selection: JSON.stringify({ full: false, packages: ['kilo-app'], test_only_packages: [] }),
+    calls,
+  });
+  assert.equal(explicit.trpc_only, 'false');
+  assert.equal(calls.length, 0, 'an explicit family never runs the selector');
+
+  for (const projection of [
+    { full: false, packages: ['kilo-app'], test_only_packages: [] },
+    { full: false, packages: [], test_only_packages: ['kilo-app'] },
+    { full: true, packages: [], test_only_packages: [] },
+  ]) {
+    const output = runDetect(['apps/web/src/lib/helper.ts'], {
+      selection: JSON.stringify({
+        full: false,
+        packages: ['web', '@kilocode/trpc', 'kilo-app'],
+        test_only_packages: [],
+      }),
+      projection: JSON.stringify(projection),
+    });
+    assert.equal(output.trpc_only, 'false', JSON.stringify(projection));
+  }
+});
+
+test('mobile change detection fails closed to a full mobile run on selector errors', () => {
+  const calls = [];
+  const firstError = runDetect(['apps/web/src/lib/helper.ts'], { selectionError: true, calls });
+  assert.deepEqual(firstError, {
+    mobile: 'true',
+    lint_only: 'false',
+    catalogs: 'false',
+    trpc_only: 'false',
+    base: '',
+  });
+  assert.equal(calls.length, 1, 'a failed first selection never calls the projection');
+
+  const secondCalls = [];
+  const secondError = runDetect(['apps/web/src/lib/helper.ts'], {
+    selection: JSON.stringify({
+      full: false,
+      packages: ['web', '@kilocode/trpc', 'kilo-app'],
+      test_only_packages: [],
+    }),
+    projectionError: true,
+    calls: secondCalls,
+  });
+  assert.deepEqual(secondError, {
+    mobile: 'true',
+    lint_only: 'false',
+    catalogs: 'false',
+    trpc_only: 'false',
+    base: '',
+  });
+  assert.equal(secondCalls.length, 2, 'the projection runs once for a selected app');
+
+  const callsForUnselected = [];
+  const unselected = runDetect(['apps/web/src/lib/helper.ts'], {
+    selection: JSON.stringify({ full: false, packages: ['web'], test_only_packages: [] }),
+    calls: callsForUnselected,
+  });
+  assert.equal(unselected.mobile, 'false');
+  assert.equal(unselected.trpc_only, 'false');
+  assert.equal(callsForUnselected.length, 1, 'an unselected app skips the projection');
+});
+
+function evaluateCondition(expression, context) {
+  const text = expression
+    .replace(/^\s*\$\{\{\s*/, '')
+    .replace(/\s*\}\}\s*$/, '')
+    .replace(/needs\.([a-z0-9-]+)\.outputs\.([a-z0-9_]+)/g, (_, job, key) =>
+      JSON.stringify(context.needs?.[job]?.outputs?.[key] ?? '')
+    )
+    .replace(/\bcancelled\(\)/g, 'false');
+  return Boolean(new Function(`return (${text});`)());
+}
+
+test('mobile job conditions match the design selection table', () => {
+  const mobile = readWorkflows()[1];
+  const jobs = [
+    'prepare-harness-sdk',
+    'prepare-trpc',
+    'mobile-typecheck',
+    'mobile-lint',
+    'mobile-test',
+    'i18n-leftover',
+    'check-unused',
+    'i18n-catalogs',
+    'mobile-test-result',
+  ];
+  const cases = [
+    {
+      name: 'mobile=false',
+      values: {
+        mobile: 'false',
+        lint_only: 'false',
+        trpc_only: 'false',
+        types: '',
+        catalogs: 'false',
+      },
+      expected: {
+        'prepare-harness-sdk': false,
+        'prepare-trpc': false,
+        'mobile-typecheck': false,
+        'mobile-lint': false,
+        'mobile-test': false,
+        'i18n-leftover': false,
+        'check-unused': false,
+        'i18n-catalogs': false,
+        'mobile-test-result': true,
+      },
+    },
+    {
+      name: 'mobile=true trpc_only=false',
+      values: {
+        mobile: 'true',
+        lint_only: 'false',
+        trpc_only: 'false',
+        types: '',
+        catalogs: 'false',
+      },
+      expected: {
+        'prepare-harness-sdk': true,
+        'prepare-trpc': true,
+        'mobile-typecheck': true,
+        'mobile-lint': true,
+        'mobile-test': true,
+        'i18n-leftover': true,
+        'check-unused': true,
+        'i18n-catalogs': false,
+        'mobile-test-result': true,
+      },
+    },
+    {
+      name: 'mobile=true lint_only=true trpc_only=false',
+      values: {
+        mobile: 'true',
+        lint_only: 'true',
+        trpc_only: 'false',
+        types: '',
+        catalogs: 'false',
+      },
+      expected: {
+        'prepare-harness-sdk': true,
+        'prepare-trpc': true,
+        'mobile-typecheck': false,
+        'mobile-lint': true,
+        'mobile-test': false,
+        'i18n-leftover': true,
+        'check-unused': true,
+        'i18n-catalogs': false,
+        'mobile-test-result': true,
+      },
+    },
+    {
+      name: 'trpc_only=true types_changed=true',
+      values: {
+        mobile: 'true',
+        lint_only: 'false',
+        trpc_only: 'true',
+        types: 'true',
+        catalogs: 'false',
+      },
+      expected: {
+        'prepare-harness-sdk': true,
+        'prepare-trpc': true,
+        'mobile-typecheck': true,
+        'mobile-lint': true,
+        'mobile-test': false,
+        'i18n-leftover': false,
+        'check-unused': false,
+        'i18n-catalogs': false,
+        'mobile-test-result': true,
+      },
+    },
+    {
+      name: 'trpc_only=true types_changed=false',
+      values: {
+        mobile: 'true',
+        lint_only: 'false',
+        trpc_only: 'true',
+        types: 'false',
+        catalogs: 'false',
+      },
+      expected: {
+        'prepare-harness-sdk': true,
+        'prepare-trpc': true,
+        'mobile-typecheck': false,
+        'mobile-lint': false,
+        'mobile-test': false,
+        'i18n-leftover': false,
+        'check-unused': false,
+        'i18n-catalogs': false,
+        'mobile-test-result': true,
+      },
+    },
+  ];
+  for (const item of cases) {
+    const context = {
+      needs: {
+        'mobile-changes': {
+          outputs: {
+            mobile: item.values.mobile,
+            lint_only: item.values.lint_only,
+            trpc_only: item.values.trpc_only,
+            catalogs: item.values.catalogs,
+          },
+        },
+        'prepare-trpc': { outputs: { types_changed: item.values.types } },
+      },
+    };
+    for (const name of jobs) {
+      assert.equal(
+        evaluateCondition(mobile.jobs[name].if, context),
+        item.expected[name],
+        `${item.name}: ${name}`
+      );
+    }
+  }
 });

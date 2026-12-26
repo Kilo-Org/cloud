@@ -2,7 +2,11 @@ import {
   checkUtsSocketRevocation as checkSharedUtsSocketRevocation,
   createUtsUserGate,
 } from '@kilocode/worker-uts-auth';
-import type { UtsSocketRecord, UtsSocketRevocationOutcome } from '@kilocode/uts-contracts';
+import {
+  CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE,
+  type UtsSocketRecord,
+  type UtsSocketRevocationOutcome,
+} from '@kilocode/uts-contracts';
 import { cloudAgentFeedEnv, type CloudAgentFeedEnv } from './uts/feed-auth.js';
 
 export {
@@ -46,7 +50,7 @@ export type { UtsSocketRecord, UtsSocketRevocationOutcome };
 const gate = createUtsUserGate({
   audience: 'cloud-agent-next',
   routes: {
-    read: { scope: 'cloud-agent-next:sessions.read', requiresSession: true, org: 'forbidden' },
+    read: { scope: CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE, requiresSession: true, org: 'forbidden' },
   },
 });
 

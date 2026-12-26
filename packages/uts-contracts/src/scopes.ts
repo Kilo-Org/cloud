@@ -314,6 +314,8 @@ export const KILO_API_CLOUD_AGENT_SESSIONS_READ_SCOPE = 'kilo-api:cloud-agent.se
 /** The browser-session ticket scopes for one Cloud Agent session's stream and terminal. */
 export const CLOUD_AGENT_STREAM_TICKET_SCOPE = 'cloud-agent-next:stream';
 export const CLOUD_AGENT_TERMINAL_TICKET_SCOPE = 'cloud-agent-next:terminal';
+/** The control-token scope to read a Cloud Agent session. */
+export const CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE = 'cloud-agent-next:sessions.read';
 
 /**
  * The exact scopes of an extension grant for one selected organization's Cloud Agents. Kept in
@@ -1211,7 +1213,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
     browserSessionMint: true,
   }),
-  'cloud-agent-next:sessions.read': firstPartyScope('cloud-agent-next', [BFF, CLI], {
+  [CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE]: firstPartyScope('cloud-agent-next', [BFF, CLI], {
     requiresSession: true,
     browserSessionMint: true,
     browserSessionCoalescable: true,

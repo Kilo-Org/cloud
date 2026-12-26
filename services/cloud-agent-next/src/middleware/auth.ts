@@ -9,6 +9,7 @@ import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import {
+  CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE,
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   ORGANIZATION_ID_HEADER,
@@ -81,9 +82,9 @@ function operationRouteName(
  * organization, an organization-bound one names the request's organization.
  */
 const cloudAgentOperationRoutes = {
-  'sessions.read': operationRoute('cloud-agent-next:sessions.read', 'forbidden'),
+  'sessions.read': operationRoute(CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE, 'forbidden'),
   'sessions.delete': operationRoute('cloud-agent-next:sessions.delete', 'forbidden'),
-  'sessions.read.org': operationRoute('cloud-agent-next:sessions.read', 'required'),
+  'sessions.read.org': operationRoute(CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE, 'required'),
 } as const satisfies Record<string, UtsUserRoute>;
 
 /**

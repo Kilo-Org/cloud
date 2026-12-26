@@ -95,6 +95,7 @@ import {
   BFF_RESOURCE_SCOPES,
   BROWSER_SESSION_COALESCABLE_SCOPES,
   BROWSER_SESSION_MINT_SCOPES,
+  CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE,
   EVENT_SERVICE_SUBSCRIBE_SCOPE,
   UTS_SCOPE_REGISTRY,
   bffAttributionResourceScopes,
@@ -402,6 +403,17 @@ describe('event-service subscribe scope', () => {
     expect(EVENT_SERVICE_SUBSCRIBE_SCOPE).toBe('event-service:events.subscribe');
     const entry = UTS_SCOPE_REGISTRY[EVENT_SERVICE_SUBSCRIBE_SCOPE];
     expect(entry?.audience).toBe('event-service');
+    expect(entry?.requiresSession).toBe(true);
+    expect(entry?.browserSessionMint).toBe(true);
+    expect(entry?.browserSessionCoalescable).toBe(true);
+  });
+});
+
+describe('cloud-agent-next sessions.read scope', () => {
+  it('keeps the canonical wire value and registry metadata on the shared constant', () => {
+    expect(CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE).toBe('cloud-agent-next:sessions.read');
+    const entry = UTS_SCOPE_REGISTRY[CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE];
+    expect(entry?.audience).toBe('cloud-agent-next');
     expect(entry?.requiresSession).toBe(true);
     expect(entry?.browserSessionMint).toBe(true);
     expect(entry?.browserSessionCoalescable).toBe(true);

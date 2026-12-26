@@ -137,6 +137,31 @@ describe('parseGitHubPrUrl', () => {
     });
   });
 
+  it('parses wrapped SSH PR URLs', () => {
+    expect(parseGitHubPrUrl('(ssh://git@github.com/octocat/hello-world/pull/42)')).toEqual({
+      owner: 'octocat',
+      repo: 'hello-world',
+      number: 42,
+    });
+    expect(parseGitHubPrUrl('<git@github.com:octocat/hello-world/pull/42>')).toEqual({
+      owner: 'octocat',
+      repo: 'hello-world',
+      number: 42,
+    });
+    expect(
+      parseGitHubPrUrl('see [PR 42](ssh://git@github.com/octocat/hello-world/pull/42)')
+    ).toEqual({
+      owner: 'octocat',
+      repo: 'hello-world',
+      number: 42,
+    });
+    expect(parseGitHubPrUrl('see [PR 42](git@github.com:octocat/hello-world/pull/42)')).toEqual({
+      owner: 'octocat',
+      repo: 'hello-world',
+      number: 42,
+    });
+  });
+
   it('rejects dot segments in SSH PR URLs', () => {
     expect(parseGitHubPrUrl('git@github.com:owner/../pull/5')).toBeNull();
     expect(parseGitHubPrUrl('git@github.com:owner/./pull/5')).toBeNull();

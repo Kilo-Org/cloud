@@ -757,8 +757,10 @@ const sandboxTrpc = vi.hoisted(() => {
   const options = { queryOptions: () => ({}), queryKey: () => [] };
   return { getSandboxStatus: options, getWorkspaceSnapshotRecovery: options };
 });
+const directRuntimeStateQuery = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/trpc', () => ({
   trpcClient: {
+    cliSessionsV2: { getWithRuntimeState: { query: directRuntimeStateQuery } },
     cloudAgentNext: { removeWorkspaceSnapshot: { mutate: () => Promise.resolve({}) } },
     organizations: {
       cloudAgentNext: { removeWorkspaceSnapshot: { mutate: () => Promise.resolve({}) } },
@@ -1070,6 +1072,7 @@ beforeEach(() => {
   _resetNeedsInputReplyDraftForTests();
   vi.mocked(createAndNavigateAgentSession).mockReset();
   vi.mocked(restartAgentSession).mockReset();
+  directRuntimeStateQuery.mockReset();
 });
 
 type MountDetailsOptions = {
@@ -1092,6 +1095,10 @@ type MountDetailsOptions = {
    * route-keyed provider does.
    */
   keepInstanceOnSwitch?: boolean;
+  refreshSessionMetadata?: ComponentProps<typeof SessionDetailContent>['refreshSessionMetadata'];
+  subscribeSessionMetadata?: ComponentProps<
+    typeof SessionDetailContent
+  >['subscribeSessionMetadata'];
 };
 
 async function mountDetails(
@@ -1104,6 +1111,8 @@ async function mountDetails(
     cachedRows = null,
     cachedTitle,
     resumeAt,
+    refreshSessionMetadata,
+    subscribeSessionMetadata,
   } = options;
   const store = createStore();
   // `null` stalls the root page: the request never resolves, so the open never
@@ -1220,6 +1229,8 @@ async function mountDetails(
           ...(options.keepInstanceOnSwitch ? {} : { key: id }),
           sessionId: id,
           displayScope,
+          ...(refreshSessionMetadata === undefined ? {} : { refreshSessionMetadata }),
+          ...(subscribeSessionMetadata === undefined ? {} : { subscribeSessionMetadata }),
           ...(cachedTitle === undefined ? {} : { cachedTitle }),
           ...(at === undefined ? {} : { resumeAt: at }),
         })
@@ -3544,6 +3555,229 @@ describe('session detail cached metadata refresh', () => {
     });
     expect(switchSession).toHaveBeenCalledTimes(1);
     expect(connectionHealth.retryConnection).not.toHaveBeenCalled();
+  });
+});
+
+describe('session detail coordinated metadata refresh', () => {
+  const pendingPr: AssociatedPrData = {
+    ...ASSOCIATED_PR,
+    reviewDecisionPending: true,
+  };
+
+  function focusEffectsFrom(start: number) {
+    return [
+      ...new Set(
+        vi
+          .mocked(useFocusEffect)
+          .mock.calls.slice(start)
+          .map(([effect]) => effect)
+      ),
+    ];
+  }
+
+  function collectCleanups(effects: ReturnType<typeof focusEffectsFrom>) {
+    return effects.map(effect => {
+      const cleanup = effect();
+      return typeof cleanup === 'function' ? cleanup : undefined;
+    });
+  }
+
+  it('shares the route refresh on focus regain and keeps one delayed PR follow-up', async () => {
+    associatedPrMountOption = pendingPr;
+    const listeners = new Set<(result: { associatedPr: AssociatedPrData | null }) => void>();
+    const refreshResult = { associatedPr: pendingPr };
+    const refreshSessionMetadata = vi.fn(() => {
+      for (const listener of listeners) {
+        listener(refreshResult);
+      }
+      return Promise.resolve(refreshResult);
+    });
+    const subscribeSessionMetadata = vi.fn(
+      (listener: (result: { associatedPr: AssociatedPrData | null }) => void) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      }
+    );
+    const focusStart = vi.mocked(useFocusEffect).mock.calls.length;
+    const view = await mountDetails([], {
+      refreshSessionMetadata,
+      subscribeSessionMetadata,
+    });
+    await waitFor(() => view.store.get(view.manager.atoms.fetchedSessionData) !== null);
+    const effects = focusEffectsFrom(focusStart);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      // First focus seeds the session and checks the landed metadata; it does
+      // not issue a second request because switchSession owned the first read.
+      let cleanups: ReturnType<typeof collectCleanups> = [];
+      act(() => {
+        cleanups = collectCleanups(effects);
+      });
+      expect(refreshSessionMetadata).not.toHaveBeenCalled();
+      expect(directRuntimeStateQuery).not.toHaveBeenCalled();
+      expect(subscribeSessionMetadata).toHaveBeenCalledTimes(1);
+
+      // The pending review decision schedules exactly one 4s follow-up.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(refreshSessionMetadata).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(refreshSessionMetadata).toHaveBeenCalledTimes(1);
+
+      // A focus regain after a blur uses the route coordinator again and gets
+      // its own single delayed follow-up.
+      act(() => {
+        for (const cleanup of cleanups) {
+          if (typeof cleanup === 'function') {
+            cleanup();
+          }
+        }
+      });
+      act(() => {
+        cleanups = collectCleanups(effects);
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(refreshSessionMetadata).toHaveBeenCalledTimes(2);
+      expect(directRuntimeStateQuery).not.toHaveBeenCalled();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(refreshSessionMetadata).toHaveBeenCalledTimes(3);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(refreshSessionMetadata).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels the delayed PR follow-up on blur and ignores a late result', async () => {
+    associatedPrMountOption = null;
+    const listeners = new Set<(result: { associatedPr: AssociatedPrData | null }) => void>();
+    const deferred = Promise.withResolvers<{ associatedPr: AssociatedPrData | null }>();
+    const refreshSessionMetadata = vi.fn(async () => {
+      const resolved = await deferred.promise;
+      for (const listener of listeners) {
+        listener(resolved);
+      }
+      return resolved;
+    });
+    const subscribeSessionMetadata = vi.fn(
+      (listener: (result: { associatedPr: AssociatedPrData | null }) => void) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      }
+    );
+    const focusStart = vi.mocked(useFocusEffect).mock.calls.length;
+    const view = await mountDetails([], {
+      refreshSessionMetadata,
+      subscribeSessionMetadata,
+    });
+    await waitFor(() => view.store.get(view.manager.atoms.fetchedSessionData) !== null);
+    const effects = focusEffectsFrom(focusStart);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let cleanups: ReturnType<typeof collectCleanups> = [];
+      act(() => {
+        cleanups = collectCleanups(effects);
+      });
+      // Blur, then regain focus so the refresh request is in flight.
+      act(() => {
+        for (const cleanup of cleanups) {
+          if (typeof cleanup === 'function') {
+            cleanup();
+          }
+        }
+      });
+      act(() => {
+        cleanups = collectCleanups(effects);
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(refreshSessionMetadata).toHaveBeenCalledTimes(1);
+
+      // Blurring removes the listener and cancels follow-up work; a late
+      // resolution must not touch the now-unfocused session.
+      act(() => {
+        for (const cleanup of cleanups) {
+          if (typeof cleanup === 'function') {
+            cleanup();
+          }
+        }
+      });
+      await act(async () => {
+        deferred.resolve({ associatedPr: pendingPr });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(view.store.get(view.manager.atoms.fetchedSessionData)?.associatedPr).toBeNull();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(refreshSessionMetadata).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('applies a foreground listener result to the mounted PR and schedules one follow-up', async () => {
+    associatedPrMountOption = null;
+    let notify: ((result: { associatedPr: AssociatedPrData | null }) => void) | undefined =
+      undefined;
+    const subscribeSessionMetadata = vi.fn(
+      (listener: (result: { associatedPr: AssociatedPrData | null }) => void) => {
+        notify = listener;
+        return () => {
+          notify = undefined;
+        };
+      }
+    );
+    const refreshSessionMetadata = vi.fn(() => Promise.resolve({ associatedPr: null }));
+    const focusStart = vi.mocked(useFocusEffect).mock.calls.length;
+    const view = await mountDetails([], {
+      refreshSessionMetadata,
+      subscribeSessionMetadata,
+    });
+    await waitFor(() => view.store.get(view.manager.atoms.fetchedSessionData) !== null);
+    const effects = focusEffectsFrom(focusStart);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      act(() => {
+        for (const effect of effects) {
+          effect();
+        }
+      });
+      act(() => {
+        notify?.({ associatedPr: pendingPr });
+      });
+      expect(view.store.get(view.manager.atoms.fetchedSessionData)?.associatedPr).toEqual(
+        pendingPr
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3999);
+      });
+      expect(refreshSessionMetadata).not.toHaveBeenCalled();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+        await Promise.resolve();
+      });
+      // The delayed follow-up ran once through the shared route refresh.
+      expect(refreshSessionMetadata).toHaveBeenCalledTimes(1);
+      expect(notify).toBeTypeOf('function');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

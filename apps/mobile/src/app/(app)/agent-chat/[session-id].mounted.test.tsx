@@ -2,7 +2,7 @@
 import { createElement, type ReactElement, useEffect } from 'react';
 import { useAtomValue } from 'jotai';
 import { useTranslation } from 'react-i18next';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query';
 import type * as ReactQuery from '@tanstack/react-query';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -44,7 +44,23 @@ vi.mock('@/components/ui/refresh-control', () => ({ RefreshControl: 'RefreshCont
 const useRouterMock = vi.hoisted(() => vi.fn());
 const useQueryMock = vi.hoisted(() => vi.fn());
 const queryOptionsMock = vi.hoisted(() => vi.fn());
-const queryClientMock = vi.hoisted(() => ({ invalidateQueries: vi.fn() }));
+const queryClientMock = vi.hoisted(() => ({
+  invalidateQueries: vi.fn(),
+  fetchQuery: vi.fn(
+    (options: {
+      queryKey?: unknown;
+      queryHash?: string;
+      staleTime?: number;
+      queryFn?: () => unknown;
+    }) => {
+      try {
+        return Promise.resolve(options.queryFn?.());
+      } catch (error) {
+        return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    }
+  ),
+}));
 // The route builds its narrowed foreground key from this session-scoped input.
 const cliSessionGetWithRuntimeStateQueryKeyMock = vi.hoisted(() =>
   vi.fn((input: { session_id: string }) => [
@@ -52,6 +68,13 @@ const cliSessionGetWithRuntimeStateQueryKeyMock = vi.hoisted(() =>
     { input, type: 'query' },
   ])
 );
+const modelPreferencesGetQueryKeyMock = vi.hoisted(() =>
+  vi.fn((input?: { organizationId?: string }) => [
+    ['modelPreferences', 'get'],
+    { ...(input === undefined ? {} : { input }), type: 'query' },
+  ])
+);
+const sessionRuntimeStateQueryMock = vi.hoisted(() => vi.fn());
 const organizations = vi.hoisted(() => [
   {
     organizationId: '3f6c1d9a-8b2e-4c7f-9a1d-5e8b2c4f6a10',
@@ -266,10 +289,18 @@ vi.mock('@/lib/trpc', () => ({
         queryKey: cliSessionGetWithRuntimeStateQueryKeyMock,
       },
     },
+    modelPreferences: {
+      get: {
+        queryKey: modelPreferencesGetQueryKeyMock,
+      },
+    },
   }),
   trpcClient: {
     user: { getMe: { query: confirmationRequests.getMe } },
     activeSessions: { createWebTicket: { mutate: confirmationRequests.ticket } },
+    cliSessionsV2: {
+      getWithRuntimeState: { query: sessionRuntimeStateQueryMock },
+    },
   },
 }));
 
@@ -576,7 +607,11 @@ beforeEach(() => {
   useRouterMock.mockReset();
   useRouteForegroundRefreshMock.mockClear();
   queryClientMock.invalidateQueries.mockReset();
+  queryClientMock.fetchQuery.mockClear();
   cliSessionGetWithRuntimeStateQueryKeyMock.mockClear();
+  modelPreferencesGetQueryKeyMock.mockClear();
+  sessionRuntimeStateQueryMock.mockReset();
+  sessionRuntimeStateQueryMock.mockResolvedValue({ associatedPr: null });
   navigationRoutes.splice(0, navigationRoutes.length, 'session-detail');
   routerBack.mockClear();
   useRouterMock.mockReturnValue({
@@ -1220,119 +1255,328 @@ describe('SessionDetailScreen valid session-id', () => {
 });
 
 describe('SessionDetailScreen foreground refresh scope', () => {
-  it('invalidates only the opened session metadata and model preferences', async () => {
-    useLocalSearchParamsMock.mockReturnValue({ 'session-id': 'ses_12345678901234567890123456' });
+  const SESSION_ID = 'ses_12345678901234567890123456';
+  const metadataKey = [
+    ['cliSessionsV2', 'getWithRuntimeState'],
+    { input: { session_id: SESSION_ID }, type: 'query' },
+  ];
+
+  it('builds the recovery scope from the session metadata and resolved preference keys', async () => {
+    useLocalSearchParamsMock.mockReturnValue({ 'session-id': SESSION_ID });
     await mountRoute();
 
     // The key is built from the opened session's own input, not a procedure-wide
     // prefix and not the empty-id fallback.
     expect(cliSessionGetWithRuntimeStateQueryKeyMock).toHaveBeenCalledWith({
-      session_id: 'ses_12345678901234567890123456',
+      session_id: SESSION_ID,
     });
     expect(useRouteForegroundRefreshMock).toHaveBeenCalled();
     const keys = useRouteForegroundRefreshMock.mock.calls.at(-1)?.[0];
-    expect(keys).toEqual([
-      [
-        ['cliSessionsV2', 'getWithRuntimeState'],
-        {
-          input: { session_id: 'ses_12345678901234567890123456' },
-          type: 'query',
-        },
-      ],
-      [['modelPreferences']],
-    ]);
+    expect(keys).toEqual([metadataKey, [['modelPreferences', 'get'], { type: 'query' }]]);
     // The whole-procedure prefix would refetch every retained `cliSessionsV2`
     // query — the stored `cliSessionsV2.list` pages behind this pushed route.
     expect(keys).not.toContainEqual([['cliSessionsV2']]);
+    // The broad preference prefix would refresh unrelated mounted scopes.
+    expect(keys).not.toContainEqual([['modelPreferences']]);
   });
 
-  it('refreshes the session metadata before the route has rendered fresh data', async () => {
-    useLocalSearchParamsMock.mockReturnValue({ 'session-id': 'ses_12345678901234567890123456' });
-    queryState.data = {};
-    queryState.dataUpdatedAt = 0;
-    await mountRoute();
-
-    const options = useRouteForegroundRefreshMock.mock.calls.at(-1)?.[1];
-    void options?.onRefresh?.();
-
-    expect(queryClientMock.invalidateQueries).toHaveBeenCalledWith({
-      queryKey: [['modelPreferences']],
-    });
-    expect(queryClientMock.invalidateQueries).toHaveBeenCalledWith({
-      queryKey: [
-        ['cliSessionsV2', 'getWithRuntimeState'],
-        {
-          input: { session_id: 'ses_12345678901234567890123456' },
-          type: 'query',
-        },
-      ],
-    });
-  });
-
-  it('skips session metadata refresh once the route has rendered fresh data', async () => {
-    useLocalSearchParamsMock.mockReturnValue({ 'session-id': 'ses_12345678901234567890123456' });
-    queryState.data = {
-      session_id: 'ses_12345678901234567890123456',
-      organization_id: '00000000-0000-4000-8000-000000000001',
-    };
+  it('coalesces overlapping foreground and content focus refreshes into one request', async () => {
+    useLocalSearchParamsMock.mockReturnValue({ 'session-id': SESSION_ID });
     const renderer = await mountRoute();
-    // A fresh read settles after mount, so its timestamp is at or after the
-    // open's clock and arms the rendered-session guard on the next render.
-    queryState.dataUpdatedAt = Date.now();
-    await updateRoute(renderer);
-
+    const content = findByType(renderer.root, 'SessionDetailContent')[0];
+    const listener = vi.fn<(result: unknown) => void>();
+    const unsubscribe = (
+      propOf(content, 'subscribeSessionMetadata') as (
+        callback: (result: unknown) => void
+      ) => () => void
+    )(listener);
+    const refreshFromContent = propOf(content, 'refreshSessionMetadata') as () => Promise<unknown>;
     const options = useRouteForegroundRefreshMock.mock.calls.at(-1)?.[1];
-    void options?.onRefresh?.();
 
+    const first = Promise.withResolvers<{ associatedPr: unknown; session_id: string }>();
+    sessionRuntimeStateQueryMock.mockReturnValue(first.promise);
+    const firstResult = {
+      associatedPr: { url: 'https://github.com/acme/repo/pull/42', state: 'open' },
+      session_id: SESSION_ID,
+    };
+
+    const routeRefresh = Promise.resolve(options?.onRefresh?.());
+    const contentRefresh = refreshFromContent();
+    expect(sessionRuntimeStateQueryMock).toHaveBeenCalledTimes(1);
+    expect(sessionRuntimeStateQueryMock).toHaveBeenCalledWith({ session_id: SESSION_ID });
+
+    await act(async () => {
+      first.resolve(firstResult);
+      await Promise.all([routeRefresh, contentRefresh]);
+    });
+
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledWith(firstResult);
+    expect(queryClientMock.fetchQuery).toHaveBeenCalledTimes(1);
+    const fetchOptions = queryClientMock.fetchQuery.mock.calls[0]?.[0];
+    expect(fetchOptions?.queryKey).toEqual(metadataKey);
+    expect(fetchOptions?.staleTime).toBe(0);
+    expect(fetchOptions?.queryFn).toBeTypeOf('function');
+    expect(await queryClientMock.fetchQuery.mock.results[0]?.value).toEqual(firstResult);
     expect(queryClientMock.invalidateQueries).toHaveBeenCalledWith({
-      queryKey: [['modelPreferences']],
+      queryKey: [['modelPreferences', 'get'], { type: 'query' }],
+      exact: true,
     });
     expect(queryClientMock.invalidateQueries).not.toHaveBeenCalledWith({
-      queryKey: [
-        ['cliSessionsV2', 'getWithRuntimeState'],
-        {
-          input: { session_id: 'ses_12345678901234567890123456' },
-          type: 'query',
-        },
-      ],
+      queryKey: [['modelPreferences']],
     });
-  });
-
-  it('re-arms the rendered-session guard when the open identity changes on the same route', async () => {
-    const sessionId = 'ses_12345678901234567890123456';
-    const metadataKey = [
-      ['cliSessionsV2', 'getWithRuntimeState'],
-      { input: { session_id: sessionId }, type: 'query' },
-    ];
-    useLocalSearchParamsMock.mockReturnValue({ 'session-id': sessionId });
-    queryState.data = { session_id: sessionId };
-    const renderer = await mountRoute();
-    queryState.dataUpdatedAt = Date.now();
-    await updateRoute(renderer);
-
-    // Account A's fresh row armed the guard.
-    let options = useRouteForegroundRefreshMock.mock.calls.at(-1)?.[1];
-    void options?.onRefresh?.();
     expect(queryClientMock.invalidateQueries).not.toHaveBeenCalledWith({
       queryKey: metadataKey,
     });
-    queryClientMock.invalidateQueries.mockReset();
+    expect(modelPreferencesGetQueryKeyMock).toHaveBeenCalledWith(undefined);
 
-    // The route instance stays mounted while the account is replaced; its
-    // cached row predates account B's open, so the guard must be disarmed.
+    // A later non-overlapping return issues exactly one fresh request.
+    const secondResult = { associatedPr: null, session_id: SESSION_ID };
+    sessionRuntimeStateQueryMock.mockResolvedValue(secondResult);
+    await act(async () => {
+      await options?.onRefresh?.();
+      await Promise.resolve();
+    });
+    expect(sessionRuntimeStateQueryMock).toHaveBeenCalledTimes(2);
+    expect(listener).toHaveBeenLastCalledWith(secondResult);
+    unsubscribe();
+  });
+
+  it('refreshes only the resolved organization preference query', async () => {
+    const organizationId = organizations[0]?.organizationId ?? 'org-a';
+    useLocalSearchParamsMock.mockReturnValue({ 'session-id': SESSION_ID });
+    queryState.data = { session_id: SESSION_ID, organization_id: organizationId };
+    await mountRoute();
+
+    const options = useRouteForegroundRefreshMock.mock.calls.at(-1)?.[1];
+    await act(async () => {
+      await options?.onRefresh?.();
+      await Promise.resolve();
+    });
+
+    expect(modelPreferencesGetQueryKeyMock).toHaveBeenCalledWith({ organizationId });
+    const expectedPreferencesKey = [
+      ['modelPreferences', 'get'],
+      { input: { organizationId }, type: 'query' },
+    ];
+    expect(queryClientMock.invalidateQueries).toHaveBeenCalledWith({
+      queryKey: expectedPreferencesKey,
+      exact: true,
+    });
+    expect(queryClientMock.invalidateQueries).not.toHaveBeenCalledWith({
+      queryKey: [['modelPreferences']],
+    });
+    expect(queryClientMock.invalidateQueries).not.toHaveBeenCalledWith({
+      queryKey: [['modelPreferences', 'get'], { type: 'query' }],
+    });
+    expect(queryClientMock.invalidateQueries).not.toHaveBeenCalledWith({
+      queryKey: metadataKey,
+    });
+    expect(queryClientMock.fetchQuery).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps refresh available on explicit organization routes', async () => {
+    const organizationId = organizations[0]?.organizationId ?? 'org-a';
+    useLocalSearchParamsMock.mockReturnValue({
+      'session-id': SESSION_ID,
+      organizationId,
+    });
+    const renderer = await mountRoute();
+    const content = findByType(renderer.root, 'SessionDetailContent')[0];
+    const listener = vi.fn<(result: unknown) => void>();
+    const unsubscribe = (
+      propOf(content, 'subscribeSessionMetadata') as (
+        callback: (result: unknown) => void
+      ) => () => void
+    )(listener);
+    const result = {
+      associatedPr: { url: 'https://github.com/acme/repo/pull/7' },
+      session_id: SESSION_ID,
+    };
+    sessionRuntimeStateQueryMock.mockResolvedValue(result);
+    const options = useRouteForegroundRefreshMock.mock.calls.at(-1)?.[1];
+
+    await act(async () => {
+      await options?.onRefresh?.();
+      await Promise.resolve();
+    });
+
+    // The route-level metadata read is disabled on explicit organization
+    // routes, so the refresh still reaches the session runtime state and the
+    // mounted content listener without writing a personal metadata cache row.
+    expect(sessionRuntimeStateQueryMock).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledWith(result);
+    expect(queryClientMock.fetchQuery).not.toHaveBeenCalled();
+    expect(queryClientMock.invalidateQueries).toHaveBeenCalledWith({
+      queryKey: [['modelPreferences', 'get'], { input: { organizationId }, type: 'query' }],
+      exact: true,
+    });
+    unsubscribe();
+  });
+
+  it('keeps the session rendered when a foreground refresh rejects', async () => {
+    useLocalSearchParamsMock.mockReturnValue({ 'session-id': SESSION_ID });
+    queryState.data = { session_id: SESSION_ID, organization_id: null };
+    queryState.dataUpdatedAt = Date.now();
+    const renderer = await mountRoute();
+    const content = findByType(renderer.root, 'SessionDetailContent')[0];
+    const listener = vi.fn<(result: unknown) => void>();
+    const unsubscribe = (
+      propOf(content, 'subscribeSessionMetadata') as (
+        callback: (result: unknown) => void
+      ) => () => void
+    )(listener);
+    sessionRuntimeStateQueryMock.mockRejectedValue(new Error('offline'));
+    const options = useRouteForegroundRefreshMock.mock.calls.at(-1)?.[1];
+
+    // A failed refresh must not reject out of the route lifecycle event or
+    // blank the session that is already on screen.
+    await expect(options?.onRefresh?.()).resolves.toBeUndefined();
+
+    expect(findByType(renderer.root, 'SessionDetailContent')).toHaveLength(1);
+    expect(listener).not.toHaveBeenCalled();
+    expect(queryClientMock.fetchQuery).toHaveBeenCalledTimes(1);
+    unsubscribe();
+  });
+
+  it('keeps metadata refresh available before the session content mounts', async () => {
+    useLocalSearchParamsMock.mockReturnValue({ 'session-id': SESSION_ID });
+    queryState.data = null;
+    queryState.isPending = true;
+    queryState.fetchStatus = 'fetching';
+    const renderer = await mountRoute();
+
+    expect(findByType(renderer.root, 'SessionSkeletonMessages')).toHaveLength(1);
+    expect(findByType(renderer.root, 'SessionDetailContent')).toHaveLength(0);
+    const result = { associatedPr: null, session_id: SESSION_ID };
+    sessionRuntimeStateQueryMock.mockResolvedValue(result);
+    const options = useRouteForegroundRefreshMock.mock.calls.at(-1)?.[1];
+
+    await act(async () => {
+      await options?.onRefresh?.();
+      await Promise.resolve();
+    });
+
+    expect(queryClientMock.fetchQuery).toHaveBeenCalledTimes(1);
+    expect(sessionRuntimeStateQueryMock).toHaveBeenCalledTimes(1);
+    // The session scope is unresolved, so there is no preference query to
+    // refresh yet.
+    expect(queryClientMock.invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('leaves unrelated active preference scopes untouched under real query matching', async () => {
+    useLocalSearchParamsMock.mockReturnValue({ 'session-id': SESSION_ID });
+    queryState.data = { session_id: SESSION_ID, organization_id: null };
+    const organizationId =
+      organizations[0]?.organizationId ?? '00000000-0000-4000-8000-000000000001';
+    const personalPreferenceKey = [['modelPreferences', 'get'], { type: 'query' }];
+    const organizationPreferenceKey = [
+      ['modelPreferences', 'get'],
+      { input: { organizationId }, type: 'query' },
+    ];
+    const personalFetch = vi.fn(() => Promise.resolve('personal preferences'));
+    const organizationFetch = vi.fn(() => Promise.resolve('organization preferences'));
+    const realClient = new QueryClient({
+      defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } },
+    });
+    realClient.setQueryData(personalPreferenceKey, 'cached personal preferences');
+    realClient.setQueryData(organizationPreferenceKey, 'cached organization preferences');
+    const personalObserver = new QueryObserver(realClient, {
+      queryKey: personalPreferenceKey,
+      queryFn: personalFetch,
+      staleTime: Infinity,
+    });
+    const organizationObserver = new QueryObserver(realClient, {
+      queryKey: organizationPreferenceKey,
+      queryFn: organizationFetch,
+      staleTime: Infinity,
+    });
+    const unsubscribePersonal = personalObserver.subscribe(() => undefined);
+    const unsubscribeOrganization = organizationObserver.subscribe(() => undefined);
+    onTestFinished(() => {
+      unsubscribePersonal();
+      unsubscribeOrganization();
+      realClient.clear();
+    });
+    queryClientMock.invalidateQueries.mockImplementation(
+      (
+        filters: Parameters<QueryClient['invalidateQueries']>[0],
+        options: Parameters<QueryClient['invalidateQueries']>[1]
+      ) => realClient.invalidateQueries(filters, options)
+    );
+    await mountRoute();
+    const options = useRouteForegroundRefreshMock.mock.calls.at(-1)?.[1];
+
+    await act(async () => {
+      await options?.onRefresh?.();
+      await Promise.all(queryClientMock.invalidateQueries.mock.results.map(result => result.value));
+    });
+
+    expect(queryClientMock.invalidateQueries).toHaveBeenCalledWith({
+      queryKey: personalPreferenceKey,
+      exact: true,
+    });
+    expect(personalFetch).toHaveBeenCalledTimes(1);
+    expect(organizationFetch).not.toHaveBeenCalled();
+  });
+
+  it('fences a late refresh result after the account switches on the same route', async () => {
+    useLocalSearchParamsMock.mockReturnValue({ 'session-id': SESSION_ID });
+    queryState.data = { session_id: SESSION_ID, organization_id: null };
+    const renderer = await mountRoute();
+    const firstContent = findByType(renderer.root, 'SessionDetailContent')[0];
+    const firstListener = vi.fn<(result: unknown) => void>();
+    const unsubscribeFirst = (
+      propOf(firstContent, 'subscribeSessionMetadata') as (
+        callback: (result: unknown) => void
+      ) => () => void
+    )(firstListener);
+    const firstRefresh = Promise.withResolvers<{ associatedPr: null; session_id: string }>();
+    sessionRuntimeStateQueryMock.mockReturnValue(firstRefresh.promise);
+    const firstOptions = useRouteForegroundRefreshMock.mock.calls.at(-1)?.[1];
+    const pendingFirst = Promise.resolve(firstOptions?.onRefresh?.());
+    expect(sessionRuntimeStateQueryMock).toHaveBeenCalledTimes(1);
+    expect(queryClientMock.fetchQuery).toHaveBeenCalledTimes(1);
+    const firstQueryHash = queryClientMock.fetchQuery.mock.calls[0]?.[0].queryHash;
+
     act(beginReplacement);
     await updateRoute(renderer);
-    queryState.dataUpdatedAt = 1;
     act(() => {
       commitAccount('B');
     });
     await updateRoute(renderer);
+    queryState.data = { session_id: SESSION_ID, organization_id: null };
+    await updateRoute(renderer);
+    const secondContent = findByType(renderer.root, 'SessionDetailContent')[0];
+    const secondListener = vi.fn<(result: unknown) => void>();
+    const unsubscribeSecond = (
+      propOf(secondContent, 'subscribeSessionMetadata') as (
+        callback: (result: unknown) => void
+      ) => () => void
+    )(secondListener);
+    const secondResult = { associatedPr: null, session_id: SESSION_ID };
+    sessionRuntimeStateQueryMock.mockResolvedValue(secondResult);
 
-    options = useRouteForegroundRefreshMock.mock.calls.at(-1)?.[1];
-    void options?.onRefresh?.();
-    expect(queryClientMock.invalidateQueries).toHaveBeenCalledWith({
-      queryKey: metadataKey,
+    await act(async () => {
+      firstRefresh.resolve({ associatedPr: null, session_id: SESSION_ID });
+      await pendingFirst;
     });
+    expect(firstListener).not.toHaveBeenCalled();
+    expect(secondListener).not.toHaveBeenCalled();
+    expect(queryClientMock.fetchQuery).toHaveBeenCalledTimes(1);
+
+    const secondOptions = useRouteForegroundRefreshMock.mock.calls.at(-1)?.[1];
+    await act(async () => {
+      await secondOptions?.onRefresh?.();
+      await Promise.resolve();
+    });
+    expect(sessionRuntimeStateQueryMock).toHaveBeenCalledTimes(2);
+    expect(secondListener).toHaveBeenCalledWith(secondResult);
+    expect(queryClientMock.fetchQuery).toHaveBeenCalledTimes(2);
+    const secondQueryHash = queryClientMock.fetchQuery.mock.calls[1]?.[0].queryHash;
+    expect(secondQueryHash).not.toBe(firstQueryHash);
+    unsubscribeFirst();
+    unsubscribeSecond();
   });
 
   it('forwards the route metadata to the session provider on personal routes', async () => {

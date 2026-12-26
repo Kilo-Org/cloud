@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 
 import {
+  createLegalPageSource,
   extractLegalMainHtml,
   invalidateLegalMainHtmlCache,
   LEGAL_MAIN_HTML_CACHE_MAX_ENTRIES,
@@ -430,5 +431,49 @@ describe('loadLegalMainHtml', () => {
     await expect(loadLegalMainHtml({ sourceUrl, extract })).resolves.toBe(html);
     expect(global.fetch).toHaveBeenCalledTimes(2);
     expect(calls).toBe(2);
+  });
+});
+
+describe('createLegalPageSource', () => {
+  const originalFetch = global.fetch;
+  const sourceUrl = 'https://kilo.ai/legal/shared-test';
+  const fallbackHtml = '<h1>Fallback</h1>';
+
+  function okResponse(body = '<main><p>Body</p></main>'): Response {
+    return { ok: true, status: 200, text: async () => body } as Response;
+  }
+
+  afterEach(() => {
+    invalidateLegalMainHtmlCache(sourceUrl);
+    global.fetch = originalFetch;
+    jest.restoreAllMocks();
+  });
+
+  test('exposes a stable extractor that reuses cached content', async () => {
+    const source = createLegalPageSource({
+      sourceUrl,
+      missingMessage: MISSING_MESSAGE,
+      fallbackHtml,
+    });
+    global.fetch = jest.fn(async () => okResponse());
+
+    await loadLegalMainHtml({ sourceUrl, extract: source.extractMainHtml });
+    await source.loadMainHtml();
+
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  test('throws from load while fetch resolves to the fallback HTML', async () => {
+    const source = createLegalPageSource({
+      sourceUrl,
+      missingMessage: MISSING_MESSAGE,
+      fallbackHtml,
+    });
+    global.fetch = jest.fn(async () => {
+      throw new Error('network unavailable');
+    });
+
+    await expect(source.loadMainHtml()).rejects.toThrow('network unavailable');
+    await expect(source.fetchMainHtml()).resolves.toBe(fallbackHtml);
   });
 });

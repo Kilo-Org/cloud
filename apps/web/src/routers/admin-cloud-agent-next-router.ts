@@ -14,9 +14,10 @@ import {
   type SQL,
   type SQLWrapper,
 } from 'drizzle-orm';
-import type {
-  CloudAgentFailureReason,
-  CloudAgentFailureResponsibility,
+import {
+  CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
+  type CloudAgentFailureReason,
+  type CloudAgentFailureResponsibility,
 } from '@kilocode/worker-utils/cloud-agent-failure';
 import {
   HEALTH_ERROR_NULL_DEFAULTS,
@@ -50,6 +51,10 @@ function diagnosticNotExpired(expiresAt: SQLWrapper): SQL {
 
 type NullColumnDefault = 'unknown' | 'unclassified';
 
+const KNOWN_FAILURE_RESPONSIBILITIES = CLOUD_AGENT_FAILURE_RESPONSIBILITIES.filter(
+  responsibility => responsibility !== 'unknown'
+);
+
 function coalesceNullDefault<TReturn extends string>(
   column: SQLWrapper,
   nullDefault: NullColumnDefault
@@ -60,6 +65,24 @@ function coalesceNullDefault<TReturn extends string>(
 function eqOrNullDefault(column: SQLWrapper, value: string, nullDefault: string): SQL {
   return value === nullDefault
     ? sql`(${column} = ${value} OR ${column} IS NULL)`
+    : sql`${column} = ${value}`;
+}
+
+const KNOWN_FAILURE_RESPONSIBILITIES_SQL = sql.join(
+  KNOWN_FAILURE_RESPONSIBILITIES.map(responsibility => sql.raw(`'${responsibility}'`)),
+  sql`, `
+);
+
+function normalizedResponsibilitySql(column: SQLWrapper): SQL<CloudAgentFailureResponsibility> {
+  return sql<CloudAgentFailureResponsibility>`CASE WHEN ${column} IN (${KNOWN_FAILURE_RESPONSIBILITIES_SQL}) THEN ${column} ELSE 'unknown' END`;
+}
+
+function eqNormalizedResponsibility(
+  column: SQLWrapper,
+  value: CloudAgentFailureResponsibility
+): SQL {
+  return value === 'unknown'
+    ? sql`(${column} IS NULL OR ${column} NOT IN (${KNOWN_FAILURE_RESPONSIBILITIES_SQL}))`
     : sql`${column} = ${value}`;
 }
 
@@ -120,17 +143,15 @@ export const adminCloudAgentNextRouter = createTRPCRouter({
       cloud_agent_session_runs.failure_code,
       HEALTH_ERROR_NULL_DEFAULTS.run.code
     );
-    const sessionResponsibility = coalesceNullDefault<CloudAgentFailureResponsibility>(
-      cloud_agent_sessions.failure_responsibility,
-      HEALTH_ERROR_NULL_DEFAULTS.setup.responsibility
+    const sessionResponsibility = normalizedResponsibilitySql(
+      cloud_agent_sessions.failure_responsibility
     );
     const sessionReason = coalesceNullDefault<CloudAgentFailureReason>(
       cloud_agent_sessions.failure_reason,
       HEALTH_ERROR_NULL_DEFAULTS.setup.reason
     );
-    const runResponsibility = coalesceNullDefault<CloudAgentFailureResponsibility>(
-      cloud_agent_session_runs.failure_responsibility,
-      HEALTH_ERROR_NULL_DEFAULTS.run.responsibility
+    const runResponsibility = normalizedResponsibilitySql(
+      cloud_agent_session_runs.failure_responsibility
     );
     const runReason = coalesceNullDefault<CloudAgentFailureReason>(
       cloud_agent_session_runs.failure_reason,
@@ -139,10 +160,9 @@ export const adminCloudAgentNextRouter = createTRPCRouter({
     const selectedRunResponsibility =
       input.responsibility === 'all'
         ? undefined
-        : eqOrNullDefault(
+        : eqNormalizedResponsibility(
             cloud_agent_session_runs.failure_responsibility,
-            input.responsibility,
-            HEALTH_ERROR_NULL_DEFAULTS.run.responsibility
+            input.responsibility
           );
     const [summaryRows, setupRows, runErrorRows, sessionCountRows] = await Promise.all([
       db
@@ -248,14 +268,20 @@ export const adminCloudAgentNextRouter = createTRPCRouter({
       runFailureRate: null as number | null,
       setupFailureRate: null as number | null,
     };
+    const responsibilitySummaryKeys = {
+      platform: 'platformFailures',
+      provider: 'providerFailures',
+      user: 'userFailures',
+      unknown: 'unknownFailures',
+    } as const satisfies Record<
+      CloudAgentFailureResponsibility,
+      'platformFailures' | 'providerFailures' | 'userFailures' | 'unknownFailures'
+    >;
     const setupErrors: HealthError[] = [];
     for (const setupRow of setupRows) {
       const occurrences = count(setupRow.count);
       summary.setupFailures += occurrences;
-      if (setupRow.responsibility === 'platform') summary.platformFailures += occurrences;
-      else if (setupRow.responsibility === 'provider') summary.providerFailures += occurrences;
-      else if (setupRow.responsibility === 'user') summary.userFailures += occurrences;
-      else summary.unknownFailures += occurrences;
+      summary[responsibilitySummaryKeys[setupRow.responsibility]] += occurrences;
       if (input.responsibility !== 'all' && setupRow.responsibility !== input.responsibility) {
         continue;
       }
@@ -317,10 +343,9 @@ export const adminCloudAgentNextRouter = createTRPCRouter({
               error.code,
               HEALTH_ERROR_NULL_DEFAULTS.setup.code
             ),
-            eqOrNullDefault(
+            eqNormalizedResponsibility(
               cloud_agent_sessions.failure_responsibility,
-              error.responsibility,
-              HEALTH_ERROR_NULL_DEFAULTS.setup.responsibility
+              error.responsibility
             ),
             eqOrNullDefault(
               cloud_agent_sessions.failure_reason,
@@ -353,10 +378,9 @@ export const adminCloudAgentNextRouter = createTRPCRouter({
             error.code,
             HEALTH_ERROR_NULL_DEFAULTS.run.code
           ),
-          eqOrNullDefault(
+          eqNormalizedResponsibility(
             cloud_agent_session_runs.failure_responsibility,
-            error.responsibility,
-            HEALTH_ERROR_NULL_DEFAULTS.run.responsibility
+            error.responsibility
           ),
           eqOrNullDefault(
             cloud_agent_session_runs.failure_reason,
@@ -417,10 +441,9 @@ export const adminCloudAgentNextRouter = createTRPCRouter({
             input.code,
             HEALTH_ERROR_NULL_DEFAULTS.setup.code
           ),
-          eqOrNullDefault(
+          eqNormalizedResponsibility(
             cloud_agent_sessions.failure_responsibility,
-            input.responsibility,
-            HEALTH_ERROR_NULL_DEFAULTS.setup.responsibility
+            input.responsibility
           ),
           eqOrNullDefault(
             cloud_agent_sessions.failure_reason,
@@ -487,10 +510,9 @@ export const adminCloudAgentNextRouter = createTRPCRouter({
           input.code,
           HEALTH_ERROR_NULL_DEFAULTS.run.code
         ),
-        eqOrNullDefault(
+        eqNormalizedResponsibility(
           cloud_agent_session_runs.failure_responsibility,
-          input.responsibility,
-          HEALTH_ERROR_NULL_DEFAULTS.run.responsibility
+          input.responsibility
         ),
         eqOrNullDefault(
           cloud_agent_session_runs.failure_reason,

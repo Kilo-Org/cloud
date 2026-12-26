@@ -22,6 +22,7 @@ import {
   KILO_PASS_TIER_CONFIG,
   KiloPassCadence,
   STRIPE_SUBSCRIPTION_STATUSES as COMMERCE_STRIPE_SUBSCRIPTION_STATUSES,
+  getKiloPassTierDisplayName,
 } from './index';
 
 describe('resolvePurchasePresentation', () => {
@@ -254,10 +255,19 @@ describe('canonical commerce literals', () => {
     expect(Object.isFrozen(KILO_PASS_ORDERED_TIERS)).toBe(true);
     expect(Object.isFrozen(KILO_PASS_ORDERED_CADENCES)).toBe(true);
     expect(KILO_PASS_TIER_CONFIG).toMatchObject({
-      tier_19: { monthlyPriceUsd: 19 },
-      tier_49: { monthlyPriceUsd: 49 },
-      tier_199: { monthlyPriceUsd: 199 },
+      tier_19: { displayName: 'Starter', monthlyPriceUsd: 19 },
+      tier_49: { displayName: 'Pro', monthlyPriceUsd: 49 },
+      tier_199: { displayName: 'Expert', monthlyPriceUsd: 199 },
     });
+  });
+
+  it('resolves Kilo Pass tier display names from the shared config', () => {
+    expect(getKiloPassTierDisplayName(KiloPassTier.Tier19)).toBe('Starter');
+    expect(getKiloPassTierDisplayName(KiloPassTier.Tier49)).toBe('Pro');
+    expect(getKiloPassTierDisplayName(KiloPassTier.Tier199)).toBe('Expert');
+    for (const tier of Object.values(KiloPassTier)) {
+      expect(getKiloPassTierDisplayName(tier)).toBe(KILO_PASS_TIER_CONFIG[tier].displayName);
+    }
   });
 
   it('keeps the Kilo Pass tier tuple derived from the canonical enum', () => {

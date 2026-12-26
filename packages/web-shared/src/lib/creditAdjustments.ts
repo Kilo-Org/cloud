@@ -424,7 +424,7 @@ async function moveBalance(tx: DrizzleTransaction, owner: CreditOwner, amount: n
   }
 }
 
-async function refreshExpirationPointer(tx: DrizzleTransaction, owner: CreditOwner) {
+export async function refreshExpirationPointer(tx: DrizzleTransaction, owner: CreditOwner) {
   const [next] = await tx
     .select({ expiry_date: credit_transactions.expiry_date })
     .from(credit_transactions)

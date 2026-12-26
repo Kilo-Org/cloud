@@ -1,9 +1,12 @@
 import { createVerify, generateKeyPairSync } from 'node:crypto';
 import { describe, expect, test } from 'vitest';
 import {
+  GCP_BEARER_TOKEN_PATTERN,
   GCP_CLOUD_PLATFORM_SCOPE,
+  GCP_TOKEN_EXPIRY_MARGIN_MS,
   createServiceAccountJwtTokenSource,
   createVercelWifAccessTokenSource,
+  gcpBearerTokenSchema,
 } from './gcp-kms-auth';
 import { GcpKmsAuthError, GcpKmsConfigurationError, GcpKmsTransientError } from './gcp-kms-errors';
 
@@ -83,6 +86,15 @@ function sourceFor(mock: ReturnType<typeof createOAuthMock>, now?: () => number)
 }
 
 describe('service account JWT token source', () => {
+  test('pins the shared Google OAuth constants and bearer-token validation', () => {
+    expect(GCP_CLOUD_PLATFORM_SCOPE).toBe('https://www.googleapis.com/auth/cloud-platform');
+    expect(GCP_TOKEN_EXPIRY_MARGIN_MS).toBe(5 * 60 * 1000);
+    expect(GCP_BEARER_TOKEN_PATTERN.test(ACCESS_TOKEN)).toBe(true);
+    expect(gcpBearerTokenSchema.safeParse(ACCESS_TOKEN).success).toBe(true);
+    expect(gcpBearerTokenSchema.safeParse('invalid token').success).toBe(false);
+    expect(gcpBearerTokenSchema.safeParse('invalid\ntoken').success).toBe(false);
+  });
+
   test('signs an RS256 assertion with clock skew and caches the access token', async () => {
     const nowMs = 1_700_000_000_000;
     const mock = createOAuthMock();
@@ -108,7 +120,7 @@ describe('service account JWT token source', () => {
 
     const payload = decodeJwtPart(claims);
     expect(payload.iss).toBe(CLIENT_EMAIL);
-    expect(payload.scope).toBe(GCP_CLOUD_PLATFORM_SCOPE);
+    expect(payload.scope).toBe('https://www.googleapis.com/auth/cloud-platform');
     expect(payload.aud).toBe(OAUTH_TOKEN_URL);
     expect(payload.iat).toBe(nowMs / 1000 - 30);
     expect(Number(payload.exp) - Number(payload.iat)).toBe(3600);

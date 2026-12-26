@@ -210,6 +210,15 @@ test('no static Cache-Control header rule can override /api/foreign-rsc no-store
   }
 });
 
+test('redirects /organizations/:id/subscription to /organizations/:id/subscriptions', async () => {
+  const nextConfig = await loadConfig({ NODE_ENV: 'production' });
+  const rules = await nextConfig.redirects();
+  const rule = rules.find(entry => entry.source === '/organizations/:id/subscription');
+  assert.ok(rule, 'missing redirect rule for /organizations/:id/subscription');
+  assert.equal(rule.destination, '/organizations/:id/subscriptions');
+  assert.equal(rule.permanent, true);
+});
+
 test('redirects /organizations/:id/usage to /organizations/:id/usage-details', async () => {
   const nextConfig = await loadConfig({ NODE_ENV: 'production' });
   const rules = await nextConfig.redirects();

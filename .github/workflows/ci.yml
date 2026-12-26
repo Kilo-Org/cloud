@@ -609,6 +609,7 @@ jobs:
           scripts/ci/run-with-flake-telemetry.test.mjs
           scripts/ci/ci-quarantine.test.mjs
           scripts/ci/oxfmt-cache.test.mjs
+          scripts/ci/trpc-program-probe.test.mjs
 
       # The same split for the release workflow: a PR that changes it alone
       # trips no product filter, and its test runs in no other job, so its
@@ -3735,11 +3736,21 @@ jobs:
 
       - name: Test webhook callback settlement
         working-directory: services/webhook-agent-ingest
+        timeout-minutes: 6
         env:
           WRANGLER_SEND_METRICS: 'false'
-        run: >-
-          ./node_modules/.bin/vitest run --config vitest.workers.config.ts
-          test/integration/execution-callback-settlement.test.ts
+        run: |
+          # Vitest's per-test timeouts do not cover Miniflare/workerd startup, module
+          # transform or teardown. Bound the whole command so a stalled worker fails
+          # the step with this message instead of burning the job timeout.
+          status=0
+          timeout --signal=TERM --kill-after=15s 300s \
+            ./node_modules/.bin/vitest run --config vitest.workers.config.ts \
+            test/integration/execution-callback-settlement.test.ts || status=$?
+          if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+            echo "::error::Test webhook callback settlement stalled: vitest did not exit within 300s (worker startup, module transform, a test, or teardown)."
+          fi
+          exit "$status"
 
   workspace-tests:
     needs: changes

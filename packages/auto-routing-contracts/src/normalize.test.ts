@@ -33,8 +33,9 @@ describe('classifier input normalization', () => {
   it('keeps prefixes stable and cheap on very long prompt text', () => {
     // Extraction walks message content with forward-only cursors, so the cost
     // tracks the length of the text. The budget leaves room for a loaded CI
-    // runner while still failing far below the cost of an unbounded scan.
-    const budgetMs = 1000;
+    // runner, where this takes a little over a second, while still failing far
+    // below the cost of an unbounded scan.
+    const budgetMs = 3000;
     const cases: Array<{ content: string; prefix: string }> = [
       { content: `<task>${' '.repeat(500_000)}`, prefix: '<task>' },
       { content: `<task>open${' '.repeat(500_000)}`, prefix: '<task>open' },

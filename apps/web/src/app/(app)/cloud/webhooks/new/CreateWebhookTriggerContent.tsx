@@ -14,9 +14,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { TriggerForm, type TriggerFormData } from '@/components/webhook-triggers/TriggerForm';
 import type { GitHubRepository } from '@/components/webhook-triggers/types';
 import type { RepositoryOption } from '@/components/shared/RepositoryCombobox';
-import type { ModelOption } from '@/components/shared/ModelCombobox';
-import { catalogModelToOption } from '@/components/shared/model-option';
-import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
+import { useWebhookTriggerModelOptions } from '@/components/webhook-triggers/hooks/useWebhookTriggerModelOptions';
 import { ArrowLeft, Webhook, AlertCircle } from 'lucide-react';
 
 type CreateWebhookTriggerContentProps = {
@@ -70,11 +68,8 @@ export function CreateWebhookTriggerContent({ organizationId }: CreateWebhookTri
     !isLoadingRepos && githubRepoData?.integrationInstalled === false;
 
   // Fetch models
-  const { data: modelsData, isLoading: isLoadingModels } = useModelSelectorList(
-    organizationId,
-    true,
-    'shared_services'
-  );
+  const { modelOptions, isLoading: isLoadingModels } =
+    useWebhookTriggerModelOptions(organizationId);
 
   // Transform repositories to RepositoryOption format
   const repositories = useMemo<RepositoryOption[]>(() => {
@@ -86,12 +81,6 @@ export function CreateWebhookTriggerContent({ organizationId }: CreateWebhookTri
       platform: 'github' as const,
     }));
   }, [githubRepoData?.repositories]);
-
-  // Transform models to ModelOption format
-  const modelOptions = useMemo<ModelOption[]>(
-    () => (modelsData?.data || []).map(catalogModelToOption),
-    [modelsData?.data]
-  );
 
   // Create mutation
   const { mutateAsync: createTrigger, isPending: isCreatePending } = useMutation(

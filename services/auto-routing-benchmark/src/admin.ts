@@ -26,9 +26,9 @@ import {
   BenchmarkRunPurposeSchema,
   BenchmarkRunCancelResponseSchema,
   CustomRoutingTableRequestSchema,
+  PaidBenchmarkAdminListQuerySchema,
   PaidBenchmarkAdminPauseRequestSchema,
   PaidBenchmarkAdminPauseResponseSchema,
-  PaidBenchmarkAdminRequestStatusSchema,
   PaidBenchmarkAdminRoutingTableRequestSchema,
   PaidBenchmarkIdSchema,
   RegisterBenchmarkProfilesRequestSchema,
@@ -442,14 +442,6 @@ async function drainPlatformAfterConfigSave(
     clearTimeout(timer);
   }
 }
-
-/** Console list query. Statuses arrive comma-separated; an unknown value is a 400. */
-const PaidBenchmarkAdminListQuerySchema = z.object({
-  router: AutoRouterSchema.default(DEFAULT_AUTO_ROUTER),
-  status: z.string().optional(),
-  cursor: z.string().min(1).optional(),
-  limit: z.coerce.number().int().min(1).max(100).optional(),
-});
 
 export function registerAdminRoutes(app: Hono<HonoEnv>): void {
   const routes = GOVERNED_ROUTE_TABLE;
@@ -1272,18 +1264,18 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
       cursor: c.req.query('cursor') ?? undefined,
       limit: c.req.query('limit') ?? undefined,
     });
-    if (!query.success) return c.json({ error: 'Invalid paid request query' }, 400);
-    const statuses = (query.data.status ?? '')
-      .split(',')
-      .map(value => value.trim())
-      .filter(value => value.length > 0);
-    const parsedStatuses = z.array(PaidBenchmarkAdminRequestStatusSchema).safeParse(statuses);
-    if (!parsedStatuses.success) return c.json({ error: 'Unknown paid request status' }, 400);
+    if (!query.success) {
+      const invalidStatus = query.error.issues.some(issue => issue.path[0] === 'status');
+      return c.json(
+        { error: invalidStatus ? 'Unknown paid request status' : 'Invalid paid request query' },
+        400
+      );
+    }
     try {
       return c.json(
         await listPaidBenchmarkAdminRequests(c.env.BENCH_DB, {
           router: query.data.router,
-          statuses: parsedStatuses.data,
+          statuses: query.data.status,
           cursor: query.data.cursor,
           limit: query.data.limit,
         })

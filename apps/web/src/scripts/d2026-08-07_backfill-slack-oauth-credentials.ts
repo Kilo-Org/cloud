@@ -30,11 +30,11 @@ import { db, closeAllDrizzleConnections } from '@kilocode/web-shared/lib/drizzle
 import { platform_integrations, slack_oauth_credentials } from '@kilocode/db/schema';
 import type { SlackOAuthCredential } from '@kilocode/db/schema';
 import { PLATFORM } from '@/lib/integrations/core/constants';
-import type { SlackCredentialOwner } from '@kilocode/worker-utils/slack-credential';
 import {
   createSlackCredentialIfAbsent,
   decryptSlackBotToken,
   getSlackCredentialByIntegrationId,
+  readSlackCredentialOwner,
 } from '@/lib/integrations/platforms/slack/credential-store';
 import {
   requireSlackCredentialKeyset,
@@ -174,7 +174,7 @@ async function main(): Promise<void> {
         continue;
       }
 
-      const owner = readOwner(integration);
+      const owner = readSlackCredentialOwner(integration);
       if (!owner) {
         skipped.no_owner += 1;
         console.warn(`No owner for integration ${integration.id}`);
@@ -262,24 +262,6 @@ async function main(): Promise<void> {
   console.log(`Mode:                        ${execute ? 'EXECUTED' : 'DRY RUN'}`);
 }
 
-/**
- * The owner is part of the encryption AAD, so it must be the exclusive owner recorded
- * on the integration. `platform_integrations_owner_check` guarantees exactly one is
- * set; anything else is corrupt data and is skipped rather than guessed at.
- */
-function readOwner(integration: {
-  owned_by_organization_id: string | null;
-  owned_by_user_id: string | null;
-}): SlackCredentialOwner | null {
-  if (integration.owned_by_organization_id && !integration.owned_by_user_id) {
-    return { type: 'org', id: integration.owned_by_organization_id };
-  }
-  if (integration.owned_by_user_id && !integration.owned_by_organization_id) {
-    return { type: 'user', id: integration.owned_by_user_id };
-  }
-  return null;
-}
-
 function readBotUserId(metadata: unknown): string | null {
   if (metadata === null || typeof metadata !== 'object') return null;
   if (!('bot_user_id' in metadata)) return null;
@@ -305,7 +287,7 @@ async function storedCredentialMatches(
 ): Promise<boolean | null> {
   const botToken = readMetadataCredential(integration.metadata);
   if (!botToken) return false;
-  const owner = readOwner(integration);
+  const owner = readSlackCredentialOwner(integration);
   if (!owner) return false;
 
   let credential: SlackOAuthCredential | null;

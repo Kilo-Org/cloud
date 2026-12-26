@@ -594,6 +594,109 @@ describe('cli-sessions-router', () => {
     });
   });
 
+  describe('list and search filter parity', () => {
+    let filterUser: User;
+    let normalizedSessionId: string;
+    let legacySessionId: string;
+    let otherSessionId: string;
+    let cliSessionId: string;
+
+    beforeAll(async () => {
+      filterUser = await insertTestUser();
+      const rows = await db
+        .insert(cliSessions)
+        .values([
+          {
+            kilo_user_id: filterUser.id,
+            title: 'Filter Parity Normalized',
+            created_on_platform: 'vscode',
+            git_url: 'https://github.com/kilo/filterparity',
+          },
+          {
+            kilo_user_id: filterUser.id,
+            title: 'Filter Parity Legacy',
+            created_on_platform: 'custom-platform',
+            git_url: 'git@github.com:Kilo/FilterLegacy.git',
+          },
+          {
+            kilo_user_id: filterUser.id,
+            title: 'Filter Parity Other',
+            created_on_platform: 'unknown',
+          },
+          {
+            kilo_user_id: filterUser.id,
+            title: 'Filter Parity CLI',
+            created_on_platform: 'cli',
+          },
+        ])
+        .returning({ session_id: cliSessions.session_id, title: cliSessions.title });
+      normalizedSessionId = rows.find(row => row.title === 'Filter Parity Normalized')!.session_id;
+      legacySessionId = rows.find(row => row.title === 'Filter Parity Legacy')!.session_id;
+      otherSessionId = rows.find(row => row.title === 'Filter Parity Other')!.session_id;
+      cliSessionId = rows.find(row => row.title === 'Filter Parity CLI')!.session_id;
+    });
+
+    afterAll(async () => {
+      await db.delete(cliSessions).where(eq(cliSessions.kilo_user_id, filterUser.id));
+    });
+
+    it('normalizes git URL filters and keeps exact legacy matches on list and search', async () => {
+      const caller = await createCallerForUser(filterUser.id);
+
+      const listed = await caller.cliSessions.list({
+        gitUrl: 'git@github.com:Kilo/FilterParity.git',
+      });
+      expect(listed.cliSessions.map(session => session.session_id)).toEqual([normalizedSessionId]);
+
+      const searched = await caller.cliSessions.search({
+        search_string: 'Filter Parity',
+        gitUrl: 'git@github.com:Kilo/FilterParity.git',
+      });
+      expect(searched.results.map(session => session.session_id)).toEqual([normalizedSessionId]);
+
+      const legacyListed = await caller.cliSessions.list({
+        gitUrl: 'git@github.com:Kilo/FilterLegacy.git',
+      });
+      expect(legacyListed.cliSessions.map(session => session.session_id)).toEqual([
+        legacySessionId,
+      ]);
+    });
+
+    it('treats other combined with concrete platforms as their union', async () => {
+      const caller = await createCallerForUser(filterUser.id);
+
+      const listed = await caller.cliSessions.list({
+        createdOnPlatform: ['other', 'vscode'],
+      });
+      expect(new Set(listed.cliSessions.map(session => session.session_id))).toEqual(
+        new Set([normalizedSessionId, legacySessionId, otherSessionId])
+      );
+
+      const searched = await caller.cliSessions.search({
+        search_string: 'Filter Parity',
+        createdOnPlatform: ['other', 'vscode'],
+      });
+      expect(new Set(searched.results.map(session => session.session_id))).toEqual(
+        new Set([normalizedSessionId, legacySessionId, otherSessionId])
+      );
+      expect(searched.results.map(session => session.session_id)).not.toContain(cliSessionId);
+    });
+
+    it('rejects empty platform filters and non-integer offsets', async () => {
+      const caller = await createCallerForUser(filterUser.id);
+
+      await expect(caller.cliSessions.list({ createdOnPlatform: '' })).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+      });
+      await expect(
+        caller.cliSessions.search({ search_string: 'Filter Parity', createdOnPlatform: '' })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      await expect(
+        caller.cliSessions.search({ search_string: 'Filter Parity', offset: 1.5 })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
+  });
+
   describe('create procedure', () => {
     it('should create a new session with required fields', async () => {
       const caller = await createCallerForUser(regularUser.id);

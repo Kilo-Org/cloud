@@ -19,9 +19,8 @@ import { AvailableProductCard } from '@/components/subscriptions/AvailableProduc
 import { SubscriptionCard } from '@/components/subscriptions/SubscriptionCard';
 import { SubscriptionGroup } from '@/components/subscriptions/SubscriptionGroup';
 import {
+  formatCodingPlanBillingDate,
   formatCodingPlanPrice,
-  formatDateLabel,
-  formatLocalDateTimeLabel,
   getCodingPlanBillingDate,
   getCodingPlanDisplayStatus,
   getCodingPlanPriceParts,
@@ -185,10 +184,10 @@ export function CodingPlansGroup({
             {visibleSubscriptions.map(subscription => {
               const status = getCodingPlanDisplayStatus(subscription);
               const billingDate = getCodingPlanBillingDate(subscription);
-              const formattedBillingDate =
-                status === 'past_due'
-                  ? formatLocalDateTimeLabel(billingDate.date)
-                  : formatDateLabel(billingDate.date);
+              const formattedBillingDate = formatCodingPlanBillingDate({
+                status: subscription.status,
+                date: billingDate.date,
+              });
               const needsAttention = status === 'past_due' || status === 'pending_cancellation';
               const statusNote =
                 status === 'past_due'

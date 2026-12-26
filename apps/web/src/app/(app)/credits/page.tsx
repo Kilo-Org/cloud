@@ -1,22 +1,9 @@
-import * as Sentry from '@sentry/nextjs';
 import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
-import { TRPCError } from '@trpc/server';
 import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
 import { rootRouter } from '@/routers/root-router';
+import { reportServerPrefetchError, runBoundedServerPrefetch } from '@/lib/trpc/server-prefetch';
 import CreditsPageClient from './CreditsPageClient';
-
-/** A slow backend must not hold the page; the client loads what the server did not. */
-const CREDITS_PAGE_PREFETCH_TIMEOUT_MS = 1500;
-
-function reportPrefetchError(error: unknown) {
-  // Auth refusals are expected for signed-out requests and the layout prefetch
-  // already reports them; the client handles its own sign-in redirect.
-  if (error instanceof TRPCError && (error.code === 'UNAUTHORIZED' || error.code === 'FORBIDDEN')) {
-    return;
-  }
-  Sentry.captureException(error);
-}
 
 export default async function CreditsPage() {
   const user = await getUserFromAuthOrRedirect('/users/sign_in?callbackPath=/credits');
@@ -25,9 +12,10 @@ export default async function CreditsPage() {
   // paints on first render instead of flashing the loading skeleton. A failed
   // or slow prefetch is non-fatal: the client queries still fetch and retry.
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const prefetch = (async () => {
+  await runBoundedServerPrefetch({
+    queryClient,
+    cancelOnTimeout: false,
+    prefetch: async () => {
       const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx: { user }, queryClient });
       const results = await Promise.allSettled([
         queryClient.query(trpc.user.getCreditBlocks.queryOptions({})),
@@ -36,20 +24,10 @@ export default async function CreditsPage() {
         queryClient.query(trpc.user.getPaidCreditPolicy.queryOptions()),
       ]);
       for (const result of results) {
-        if (result.status === 'rejected') reportPrefetchError(result.reason);
+        if (result.status === 'rejected') reportServerPrefetchError(result.reason);
       }
-    })();
-    await Promise.race([
-      prefetch,
-      new Promise(resolve => {
-        timeout = setTimeout(resolve, CREDITS_PAGE_PREFETCH_TIMEOUT_MS);
-      }),
-    ]);
-  } catch (error) {
-    reportPrefetchError(error);
-  } finally {
-    clearTimeout(timeout);
-  }
+    },
+  });
 
   return (
     <HydrationBoundary state={dehydrate(queryClient)}>

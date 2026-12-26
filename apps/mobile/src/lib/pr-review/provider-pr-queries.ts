@@ -37,6 +37,7 @@ import {
   type ProviderPrTriple,
   useProviderPrScope,
 } from '@/lib/pr-review/provider-pr-ref';
+import { providerWriteIdentity } from '@/lib/pr-review/provider-write-identity';
 import { useTRPC } from '@/lib/trpc';
 
 type Trpc = ReturnType<typeof useTRPC>;
@@ -65,26 +66,9 @@ export type PrOverviewModel = Omit<GitHubOverviewDto, 'counts'> & {
 export type PrChecksModel = RouterOutputs['githubPrReview']['listChecks'];
 export type PrThreadsPageModel = RouterOutputs['githubPrReview']['listReviewThreads'];
 
-/** The provider-discriminated identity every `providerReview` input carries. */
-function providerIdentity(scope: ProviderPrScope) {
-  const { ref, organizationId } = scope;
-  if (ref.platform === 'gitlab') {
-    return {
-      platform: 'gitlab' as const,
-      projectPath: ref.projectPath,
-      mrIid: ref.mrIid,
-      ...(ref.instanceHint ? { instanceHint: ref.instanceHint } : {}),
-      ...(organizationId ? { organizationId } : {}),
-    };
-  }
-  return {
-    platform: 'bitbucket' as const,
-    workspace: ref.platform === 'bitbucket' ? ref.workspace : '',
-    repoSlug: ref.platform === 'bitbucket' ? ref.repoSlug : '',
-    prId: ref.platform === 'bitbucket' ? ref.prId : 0,
-    organizationId: organizationId ?? '',
-  };
-}
+// The provider identity every read query carries is built by the same write
+// identity builder the mutation/invalidation paths use, so reads and writes
+// always address the same cache entries.
 
 // ── normalizers ────────────────────────────────────────────────────────
 // Pure, so the provider→screen contract is tested without a network or a
@@ -314,7 +298,7 @@ export function buildPrOverviewQueryOptions(trpc: Trpc, scope: ProviderPrScope) 
     return githubOverviewOptions(trpc, providerPrTriple(scope.ref));
   }
   return asGithubOptions<ReturnType<typeof githubOverviewOptions>>(
-    trpc.providerReview.getPullRequest.queryOptions(providerIdentity(scope), {
+    trpc.providerReview.getPullRequest.queryOptions(providerWriteIdentity(scope), {
       enabled: isProviderScopeReady(scope),
       select: normalizeProviderOverview,
     })
@@ -343,7 +327,7 @@ export function buildPrChecksQueryOptions(
     );
   }
   return asGithubOptions<ReturnType<typeof githubChecksOptions>>(
-    trpc.providerReview.listChecks.queryOptions(providerIdentity(scope), {
+    trpc.providerReview.listChecks.queryOptions(providerWriteIdentity(scope), {
       enabled: input.enabled && isProviderScopeReady(scope),
       select: normalizeProviderChecks,
     })
@@ -363,7 +347,7 @@ export function buildPrFilesQueryOptions(trpc: Trpc, scope: ProviderPrScope, ena
     return githubFilesOptions(trpc, providerPrTriple(scope.ref), enabled);
   }
   return asGithubOptions<ReturnType<typeof githubFilesOptions>>(
-    trpc.providerReview.listFiles.infiniteQueryOptions(providerIdentity(scope), {
+    trpc.providerReview.listFiles.infiniteQueryOptions(providerWriteIdentity(scope), {
       staleTime: 30_000,
       enabled: enabled && isProviderScopeReady(scope),
       getNextPageParam: nextProviderCursor,
@@ -383,7 +367,7 @@ export function buildPrThreadsQueryOptions(trpc: Trpc, scope: ProviderPrScope) {
     return githubThreadsOptions(trpc, providerPrTriple(scope.ref));
   }
   return asGithubOptions<ReturnType<typeof githubThreadsOptions>>(
-    trpc.providerReview.listDiscussions.infiniteQueryOptions(providerIdentity(scope), {
+    trpc.providerReview.listDiscussions.infiniteQueryOptions(providerWriteIdentity(scope), {
       staleTime: 15_000,
       enabled: isProviderScopeReady(scope),
       getNextPageParam: nextProviderCursor,
@@ -415,7 +399,7 @@ export function buildPrFileLinesQueryOptions(
   }
   return asGithubOptions<ReturnType<typeof githubFileLinesOptions>>(
     trpc.providerReview.getFileLines.queryOptions(
-      { ...providerIdentity(scope), ...input },
+      { ...providerWriteIdentity(scope), ...input },
       { staleTime: 5 * 60_000, gcTime: 10 * 60_000 }
     )
   );
@@ -428,7 +412,7 @@ export function buildPrFileLinesQueryOptions(
  */
 export function buildPrMergeStateQueryOptions(trpc: Trpc, scope: ProviderPrScope) {
   const isProviderArm = scope.ref.platform !== 'github';
-  const identity = isProviderArm ? providerIdentity(scope) : null;
+  const identity = isProviderArm ? providerWriteIdentity(scope) : null;
   return trpc.providerReview.getMergeState.queryOptions(
     identity ?? { platform: 'gitlab', projectPath: '', mrIid: 0 },
     {

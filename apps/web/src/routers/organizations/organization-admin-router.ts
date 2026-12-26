@@ -76,6 +76,7 @@ import {
 import {
   OrganizationPlanSchema,
   OrganizationRoleSchema,
+  type OrganizationPlan,
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { OrganizationIdInputSchema } from '@kilocode/web-shared/routers/organizations/utils';
 import {
@@ -89,7 +90,7 @@ import { isSeatConsumingRoleSql } from '@kilocode/web-shared/lib/organizations/s
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { invalidateCreditCategoryStatsCache } from '@/lib/admin/credit-category-stats';
 import { hasVisibleText } from '@kilocode/app-shared/text';
-import { KILO_PASS_TIERS, KiloPassTier } from '@kilocode/app-shared/commerce';
+import { KILO_PASS_TIERS, getKiloPassTierDisplayName } from '@kilocode/app-shared/commerce';
 import {
   getOrCreateStripeCustomerIdForOrganization,
   syncOrganizationStripeRootMetadata,
@@ -1289,12 +1290,7 @@ export const organizationAdminRouter = createTRPCRouter({
               state: agreementRow.agreement.state,
               processingCondition: agreementRow.agreement.processing_condition,
               tier: agreementRow.tier,
-              tierName:
-                agreementRow.tier === KiloPassTier.Tier19
-                  ? 'Starter'
-                  : agreementRow.tier === KiloPassTier.Tier49
-                    ? 'Pro'
-                    : 'Expert',
+              tierName: getKiloPassTierDisplayName(agreementRow.tier),
               cadence: agreementRow.agreement.cadence,
               purchasedPassCapacity: agreementRow.agreement.purchased_pass_capacity,
               paidUntil: agreementRow.agreement.paid_until
@@ -1719,15 +1715,18 @@ export const organizationAdminRouter = createTRPCRouter({
       .from(organizations)
       .where(payingCondition);
 
-    const [teamsResult] = await db
-      .select({ orgCount: count() })
+    const planCountRows = await db
+      .select({ plan: organizations.plan, orgCount: count() })
       .from(organizations)
-      .where(and(payingCondition, eq(organizations.plan, 'teams')));
+      .where(and(payingCondition, inArray(organizations.plan, OrganizationPlanSchema.options)))
+      .groupBy(organizations.plan);
 
-    const [enterpriseResult] = await db
-      .select({ orgCount: count() })
-      .from(organizations)
-      .where(and(payingCondition, eq(organizations.plan, 'enterprise')));
+    const planCounts: Record<OrganizationPlan, number> = Object.fromEntries(
+      OrganizationPlanSchema.options.map(plan => [plan, 0])
+    ) as Record<OrganizationPlan, number>;
+    for (const row of planCountRows) {
+      planCounts[row.plan] = row.orgCount;
+    }
 
     const [seatsResult] = await db
       .select({ totalSeats: sql<number>`COALESCE(SUM(${organizations.seat_count}), 0)::int` })
@@ -1736,8 +1735,8 @@ export const organizationAdminRouter = createTRPCRouter({
 
     return {
       activeOrgCount: activeResult?.orgCount ?? 0,
-      teamsCount: teamsResult?.orgCount ?? 0,
-      enterpriseCount: enterpriseResult?.orgCount ?? 0,
+      teamsCount: planCounts.teams ?? 0,
+      enterpriseCount: planCounts.enterprise ?? 0,
       totalSeats: seatsResult?.totalSeats ?? 0,
     };
   }),

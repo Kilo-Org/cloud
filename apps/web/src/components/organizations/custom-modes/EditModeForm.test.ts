@@ -8,25 +8,31 @@ import type * as EditModeFormModule from './EditModeForm';
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
 const mockModeFormRouteModels: Array<string | undefined> = [];
+const mockRefetch = jest.fn();
+const mockErrorCardRetry = jest.fn<() => void>();
+let mockModeQueryError: Error | null = null;
 let EditModeForm: typeof EditModeFormModule.EditModeForm;
 let matchesBuiltInModeState: typeof EditModeFormModule.matchesBuiltInModeState;
 
 jest.mock('@/app/api/organizations/hooks', () => ({
   useOrganizationModeById: () => ({
-    data: {
-      mode: {
-        id: 'mode-1',
-        organization_id: 'org-1',
-        slug: 'toString',
-        name: 'ToString',
-        config: { roleDefinition: 'Role', groups: [] },
-        created_by: '',
-        created_at: '',
-        updated_at: '',
-      },
-    },
+    data: mockModeQueryError
+      ? undefined
+      : {
+          mode: {
+            id: 'mode-1',
+            organization_id: 'org-1',
+            slug: 'toString',
+            name: 'ToString',
+            config: { roleDefinition: 'Role', groups: [] },
+            created_by: '',
+            created_at: '',
+            updated_at: '',
+          },
+        },
     isLoading: false,
-    error: null,
+    error: mockModeQueryError,
+    refetch: mockRefetch,
   }),
   useOrganizationModes: () => ({ data: { modes: [] } }),
   useOrganizationWithMembers: () => ({
@@ -40,6 +46,19 @@ jest.mock('@/app/api/organizations/hooks', () => ({
 jest.mock('./ModeForm', () => ({
   ModeForm: (props: { routeModel?: string }) => {
     mockModeFormRouteModels.push(props.routeModel);
+    return null;
+  },
+}));
+
+jest.mock('@/components/ErrorCard', () => ({
+  ErrorCard: (props: { onRetry?: () => void }) => {
+    if (props.onRetry) {
+      mockErrorCardRetry.mockImplementation(props.onRetry);
+    } else {
+      mockErrorCardRetry.mockImplementation(() => {
+        throw new Error('ErrorCard onRetry was not provided');
+      });
+    }
     return null;
   },
 }));
@@ -117,4 +136,27 @@ test('ignores inherited prototype entries when resolving the current route', () 
   );
 
   expect(mockModeFormRouteModels).toEqual([undefined, undefined]);
+});
+
+test('retries a failed mode load by refetching the mode query', () => {
+  mockRefetch.mockClear();
+  mockModeQueryError = new Error('load failed');
+
+  try {
+    renderToStaticMarkup(
+      createElement(EditModeForm, {
+        organizationId: 'org-1',
+        modeId: 'mode-1',
+      })
+    );
+
+    expect(mockRefetch).not.toHaveBeenCalled();
+
+    mockErrorCardRetry();
+
+    expect(mockRefetch).toHaveBeenCalledTimes(1);
+  } finally {
+    mockModeQueryError = null;
+    mockErrorCardRetry.mockReset();
+  }
 });

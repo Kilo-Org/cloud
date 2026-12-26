@@ -13,7 +13,6 @@ import {
   createAuditReportControlsState,
   filterSecurityAgentAuditReport,
   formatAuditEventTime,
-  formatDateTime24Hour,
   getAuditEventDetails,
   getDefaultAuditReportDateRange,
   getAuditReportRepositoryHref,
@@ -504,10 +503,6 @@ describe('audit report filters', () => {
 describe('audit report event presentation', () => {
   it('formats event time as 24-hour UTC', () => {
     expect(formatAuditEventTime('2026-06-15T16:04:00.000Z')).toBe('16:04 UTC');
-  });
-
-  it('formats SLA deadlines as 24-hour UTC without AM or PM', () => {
-    expect(formatDateTime24Hour('2026-03-19T16:04:00.000Z')).toBe('Mar 19, 2026, 16:04 UTC');
   });
 
   it('describes not-used dismissals without claiming the dependency is absent', () => {

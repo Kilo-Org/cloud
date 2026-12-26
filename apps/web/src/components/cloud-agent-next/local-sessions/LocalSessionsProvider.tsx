@@ -100,8 +100,6 @@ function failedSync(error: unknown, canReleaseUploads: boolean): LocalSessionSyn
   };
 }
 
-const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-
 export function LocalSessionsProvider({
   storageKey,
   send,
@@ -128,6 +126,26 @@ export function LocalSessionsProvider({
     },
     []
   );
+  const mountedRef = useRef(true);
+  const pendingRetriesRef = useRef(new Set<() => void>());
+  // Resolves false when cleanup cancels the wait, so the caller stops retrying.
+  const waitForRetry = useCallback(
+    (ms: number) =>
+      new Promise<boolean>(resolve => {
+        let cancel = () => {};
+        const timer = setTimeout(() => {
+          pendingRetriesRef.current.delete(cancel);
+          resolve(true);
+        }, ms);
+        cancel = () => {
+          clearTimeout(timer);
+          pendingRetriesRef.current.delete(cancel);
+          resolve(false);
+        };
+        pendingRetriesRef.current.add(cancel);
+      }),
+    []
+  );
   const sendRef = useRef(send);
   sendRef.current = send;
   const onAdoptedRef = useRef(onAdopted);
@@ -146,6 +164,7 @@ export function LocalSessionsProvider({
       for (let tries = 0; ; tries++) {
         try {
           const serverId = await sendRef.current(session, attempt);
+          if (!mountedRef.current) return;
           if (serverId === attempt.kiloSessionId) {
             settle({ state: 'synced' });
           } else {
@@ -154,18 +173,19 @@ export function LocalSessionsProvider({
           }
           return;
         } catch (error) {
+          if (!mountedRef.current) return;
           const delay = IN_PROGRESS_RETRY_DELAYS_MS[tries];
           if (delay === undefined || !isCloudSessionCreationInProgressError(error)) {
             settle(failedSync(error, canReleaseUploads));
             return;
           }
           canReleaseUploads = false;
-          await wait(delay);
-          if (!localSessionsRef.current.some(isCurrent)) return;
+          if (!(await waitForRetry(delay))) return;
+          if (!mountedRef.current || !localSessionsRef.current.some(isCurrent)) return;
         }
       }
     },
-    [updateLocalSessions]
+    [updateLocalSessions, waitForRetry]
   );
 
   // Runs before the page's next layout effects, so a reloaded page sees its local
@@ -184,6 +204,15 @@ export function LocalSessionsProvider({
   useEffect(() => {
     if (restored) writeStoredLocalSessions(storageKey, localSessions);
   }, [localSessions, restored, storageKey]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      for (const cancel of [...pendingRetriesRef.current]) cancel();
+      pendingRetriesRef.current.clear();
+    };
+  }, []);
 
   const createLocalSession = useCallback(
     (draft: LocalSessionDraft) => {

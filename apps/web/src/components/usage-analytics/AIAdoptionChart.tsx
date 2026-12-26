@@ -51,6 +51,24 @@ export interface AIAdoptionChartProps {
   periodControl?: ReactNode;
 }
 
+type AdoptionChartDataPoint = {
+  date: string;
+  timestamp: number;
+  Frequency: number | null;
+  Depth: number | null;
+  Coverage: number | null;
+  total: number | null;
+};
+
+type TooltipPayload = {
+  payload?: AdoptionChartDataPoint;
+};
+
+type CustomTooltipProps = {
+  active?: boolean;
+  payload?: TooltipPayload[];
+};
+
 export function AIAdoptionChart({
   adoption: { timeseries, weeklyTrends, userScores, isNewOrganization, isLoading, unavailable },
   organizationId,
@@ -61,7 +79,7 @@ export function AIAdoptionChart({
   const [drawerMetric, setDrawerMetric] = useState<'frequency' | 'depth' | 'coverage' | null>(null);
 
   // Process data for the chart
-  const chartData = useMemo(() => {
+  const chartData = useMemo<AdoptionChartDataPoint[]>(() => {
     if (!timeseries || timeseries.length === 0) return [];
 
     return timeseries.map(point => {
@@ -132,8 +150,7 @@ export function AIAdoptionChart({
   }, [chartData, last7ScoredDays]);
 
   // Custom tooltip
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const CustomTooltip = ({ active, payload }: any) => {
+  const CustomTooltip = ({ active, payload }: CustomTooltipProps) => {
     if (!active || !payload || !payload.length) return null;
 
     const dataPoint = payload[0]?.payload;

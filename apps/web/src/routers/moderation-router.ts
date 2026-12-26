@@ -2,7 +2,7 @@ import 'server-only';
 
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import * as z from 'zod';
-import { and, desc, eq, lt, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, lt, or, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
@@ -319,20 +319,27 @@ export const moderationRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
     .input(AppealInput)
     .mutation(async ({ ctx, input }) => {
-      const row = await getOwnedReport(input.receiptId, ctx.user.id);
-
-      const appealable =
-        row.appeal_status === MODERATION_APPEAL_STATUS.none &&
-        (row.triage_status === MODERATION_TRIAGE_STATUS.actioned ||
-          row.triage_status === MODERATION_TRIAGE_STATUS.rejected);
-      if (!appealable) {
-        throw new TRPCError({ code: 'BAD_REQUEST', message: 'appeal_not_allowed' });
-      }
-
-      await db
+      const [updated] = await db
         .update(content_moderation_reports)
         .set({ appeal_status: MODERATION_APPEAL_STATUS.submitted })
-        .where(eq(content_moderation_reports.receipt_id, input.receiptId));
+        .where(
+          and(
+            eq(content_moderation_reports.receipt_id, input.receiptId),
+            eq(content_moderation_reports.kilo_user_id, ctx.user.id),
+            eq(content_moderation_reports.appeal_status, MODERATION_APPEAL_STATUS.none),
+            inArray(content_moderation_reports.triage_status, [
+              MODERATION_TRIAGE_STATUS.actioned,
+              MODERATION_TRIAGE_STATUS.rejected,
+            ])
+          )
+        )
+        .returning({ receipt_id: content_moderation_reports.receipt_id });
+
+      if (!updated) {
+        // Distinguish a missing or foreign receipt from an ineligible one.
+        await getOwnedReport(input.receiptId, ctx.user.id);
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'appeal_not_allowed' });
+      }
 
       return { appealStatus: MODERATION_APPEAL_STATUS.submitted };
     }),

@@ -3,7 +3,9 @@
   "plugins": ["typescript", "nextjs"],
   "jsPlugins": [
     { "name": "drizzle", "specifier": "./oxlint-plugin-drizzle.js" },
-    { "name": "credentialed-fetch", "specifier": "./tools/oxlint/credentialed-fetch/index.ts" }
+    { "name": "credentialed-fetch", "specifier": "./tools/oxlint/credentialed-fetch/index.ts" },
+    { "name": "strict-utf8-json", "specifier": "./tools/oxlint/strict-utf8-json/index.ts" },
+    { "name": "canonical-org-uuid", "specifier": "./tools/oxlint/canonical-org-uuid/index.ts" }
   ],
   "options": {
     "typeAware": true
@@ -173,6 +175,36 @@
       ],
       "rules": {
         "credentialed-fetch/require-redirect-refusal": "error"
+      }
+    },
+    {
+      // Verification parsers read protocol bytes with TextDecoder before JSON.parse,
+      // so invalid UTF-8 must fail closed instead of being replaced with U+FFFD.
+      "files": ["packages/verify/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/__tests__/**/*.ts",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "strict-utf8-json/require-fatal-utf8-decoder": "error"
+      }
+    },
+    {
+      // Organization UUID inputs must canonicalize to lowercase at the boundaries
+      // that already uphold the canonical lowercase UUID contract.
+      "files": [
+        "apps/web/src/routers/auto-routing-router.ts",
+        "apps/web/src/routers/custom-router-benchmarks-router.ts",
+        "apps/web/src/app/api/cloud-agent-next/write-admission/route.ts",
+        "apps/web/src/lib/cloud-agent/workspace-tab-state.ts",
+        "packages/web-shared/src/routers/organizations/utils.ts"
+      ],
+      "rules": {
+        "canonical-org-uuid/require-lowercase-org-uuid": "error"
       }
     },
     {

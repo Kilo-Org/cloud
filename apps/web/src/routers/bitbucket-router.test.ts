@@ -227,4 +227,13 @@ describe('bitbucketRouter organization ownership', () => {
       ownerCaller.bitbucket.disconnect({ organizationId: organization.id })
     ).resolves.toEqual({ success: true });
   });
+
+  it('allows a billing manager to disconnect', async () => {
+    await insertPendingIntegration(organization.id, owner.id);
+    const billingManagerCaller = await createCallerForUser(billingManager.id);
+
+    await expect(
+      billingManagerCaller.bitbucket.disconnect({ organizationId: organization.id })
+    ).resolves.toEqual({ success: true });
+  });
 });

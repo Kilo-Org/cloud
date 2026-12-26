@@ -75,6 +75,7 @@ const McpCatalogSourceSchema = z.enum(['kilo_marketplace', 'mcp_registry']);
 
 const GuardrailNameSchema = z.string().trim().min(1).max(MAX_ORGANIZATION_GUARDRAIL_NAME_LENGTH);
 const GuardrailDescriptionSchema = z.string().trim().max(500);
+const McpIdentityKeySchema = z.string().min(1).max(MAX_MCP_IDENTITY_KEY_LENGTH);
 const VersionSpecInputSchema = z.string().max(MAX_SEMVER_LENGTH).nullable().optional();
 
 const GuardrailIdInputSchema = OrganizationIdInputSchema.extend({ guardrailId: z.uuid() });
@@ -83,7 +84,7 @@ const AddFromRegistryFields = {
   type: z.literal('mcp'),
   source: McpCatalogSourceSchema,
   sourceId: z.string().min(1).max(300),
-  identityKey: z.string().min(1).max(500),
+  identityKey: McpIdentityKeySchema,
   versionSpec: VersionSpecInputSchema,
   /** Transitional alias for clients deployed before version ranges. */
   minVersion: VersionSpecInputSchema,
@@ -970,25 +971,6 @@ export const organizationMcpGuardrailsRouter = createTRPCRouter({
           : configForTarget(target, versionSpec);
         identityKey = identityKeyForAllowList(target);
         defaultName = defaultCustomName(target);
-        if (identityKey !== guardrail.identity_key) {
-          const [duplicate] = await db
-            .select({ id: organization_guardrails.id })
-            .from(organization_guardrails)
-            .where(
-              and(
-                eq(organization_guardrails.organization_id, input.organizationId),
-                eq(organization_guardrails.type, guardrail.type),
-                eq(organization_guardrails.identity_key, identityKey)
-              )
-            )
-            .limit(1);
-          if (duplicate) {
-            throw new TRPCError({
-              code: 'CONFLICT',
-              message: 'This MCP server is already allowed.',
-            });
-          }
-        }
       } else if (
         versionRequest.provided &&
         !resubmitsCurrentFloor(versionRequest, existingConfig)
@@ -1282,7 +1264,7 @@ export const organizationMcpGuardrailsRouter = createTRPCRouter({
     }),
 
   connectionUsers: organizationAdminProcedure
-    .input(z.object({ ...ConnectionFilterShape, identityKey: z.string().min(1).max(500) }))
+    .input(z.object({ ...ConnectionFilterShape, identityKey: McpIdentityKeySchema }))
     .query(async ({ input }) => {
       await requireGuardrailsOrganization(input.organizationId);
       const events = organization_mcp_connect_events;
@@ -1323,7 +1305,7 @@ export const organizationMcpGuardrailsRouter = createTRPCRouter({
     }),
 
   approveConnection: organizationAdminMutationProcedure
-    .input(z.object({ identityKey: z.string().min(1).max(500) }))
+    .input(z.object({ identityKey: McpIdentityKeySchema }))
     .mutation(async ({ input, ctx }) => {
       await requireGuardrailsOrganization(input.organizationId);
       const [latest] = await db

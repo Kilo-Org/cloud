@@ -407,6 +407,90 @@ describe('adminCodeReviewsRouter', () => {
     expect(auditRows[0]).toMatchObject({ target_type: null, target_id: null });
   });
 
+  it('returns ordered all-attempts export rows in one attempt-filtered query', async () => {
+    const owner = { type: 'user', id: adminUser.id } satisfies ReviewOwner;
+
+    const [reviewA, reviewB] = await db
+      .insert(cloud_agent_code_reviews)
+      .values([
+        reviewValues({ owner, status: 'completed', createdAt: timestamp(600) }),
+        reviewValues({ owner, status: 'completed', createdAt: timestamp(610) }),
+      ])
+      .returning({ id: cloud_agent_code_reviews.id });
+    const [excludedReview] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(reviewValues({ owner, status: 'completed', createdAt: timestamp(620) }))
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    await db.insert(cloud_agent_code_review_attempts).values([
+      {
+        code_review_id: reviewA.id,
+        attempt_number: 1,
+        status: 'failed',
+        created_at: timestamp(601),
+      },
+      {
+        code_review_id: reviewA.id,
+        attempt_number: 2,
+        status: 'completed',
+        created_at: timestamp(602),
+      },
+      {
+        code_review_id: reviewA.id,
+        attempt_number: 3,
+        status: 'completed',
+        created_at: timestamp(630),
+      },
+      {
+        code_review_id: reviewB.id,
+        attempt_number: 1,
+        status: 'failed',
+        created_at: timestamp(611),
+      },
+      {
+        code_review_id: reviewB.id,
+        attempt_number: 2,
+        status: 'completed',
+        created_at: timestamp(612),
+      },
+      {
+        code_review_id: excludedReview.id,
+        attempt_number: 1,
+        status: 'completed',
+        created_at: timestamp(590),
+      },
+    ]);
+
+    const caller = await createSessionCallerForUser(adminUser.id);
+    const querySpy = jest.spyOn(pool, 'query');
+    let rows: Awaited<ReturnType<typeof caller.admin.codeReviews.getExportData>> = [];
+    let queries: CapturedQuery[] = [];
+    try {
+      rows = await caller.admin.codeReviews.getExportData(
+        filterInput({
+          retryAccountingMode: 'all_attempts',
+          startDate: timestamp(600),
+          endDate: timestamp(620),
+        })
+      );
+      queries = (querySpy.mock.calls as unknown as unknown[][])
+        .map(readCapturedQuery)
+        .filter(query => query.text.includes('cloud_agent_code_reviews'));
+    } finally {
+      querySpy.mockRestore();
+    }
+
+    expect(queries).toHaveLength(1);
+    expect(queries[0].text).toMatch(/capped_review_ids/i);
+    const attemptRows = rows as unknown as Array<{ id: string; attempt_number: number }>;
+    expect(attemptRows.map(row => [row.id, row.attempt_number])).toEqual([
+      [reviewB.id, 2],
+      [reviewB.id, 1],
+      [reviewA.id, 2],
+      [reviewA.id, 1],
+    ]);
+  });
+
   it('buckets sandbox capacity and delivery failures instead of Other', async () => {
     const owner = { type: 'user', id: adminUser.id } satisfies ReviewOwner;
 

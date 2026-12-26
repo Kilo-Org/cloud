@@ -19,8 +19,9 @@ import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 import pLimit from 'p-limit';
 import { db, closeAllDrizzleConnections } from '@kilocode/web-shared/lib/drizzle';
-import { credit_transactions, kilocode_users } from '@kilocode/db/schema';
-import { and, eq, isNull, isNotNull } from 'drizzle-orm';
+import { credit_transactions } from '@kilocode/db/schema';
+import { refreshExpirationPointer } from '@kilocode/web-shared/lib/creditAdjustments';
+import { eq } from 'drizzle-orm';
 
 type CreditMutation = {
   type: 'credit_transaction';
@@ -135,24 +136,7 @@ async function main() {
   const results = await Promise.allSettled(
     userIdArray.map(userId =>
       limit(async () => {
-        // Find the earliest remaining expiry_date across the user's credits
-        const [earliest] = await db
-          .select({ expiry_date: credit_transactions.expiry_date })
-          .from(credit_transactions)
-          .where(
-            and(
-              eq(credit_transactions.kilo_user_id, userId),
-              isNotNull(credit_transactions.expiry_date),
-              isNull(credit_transactions.organization_id)
-            )
-          )
-          .orderBy(credit_transactions.expiry_date)
-          .limit(1);
-
-        await db
-          .update(kilocode_users)
-          .set({ next_credit_expiration_at: earliest?.expiry_date ?? null })
-          .where(eq(kilocode_users.id, userId));
+        await db.transaction(tx => refreshExpirationPointer(tx, { type: 'user', id: userId }));
       })
     )
   );

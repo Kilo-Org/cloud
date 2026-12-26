@@ -175,24 +175,30 @@ describe('file context tool cards', () => {
   });
 
   it.each([
-    { status: 'pending', input: { pattern: 'needle' }, raw: '' },
-    { status: 'running', input: { pattern: 'needle' }, time: { start: 1 } },
-    {
-      status: 'error',
-      input: { pattern: 'needle' },
-      error: 'Permission denied',
-      time: { start: 1, end: 2 },
-    },
-  ] satisfies ToolPart['state'][])('does not mistake $status output for an empty search', state => {
-    const html = renderCard(GrepToolCard, { ...toolPart('grep'), state }, true);
-    expect(html).not.toContain('No matches found');
-    expect(html).toContain(
-      state.status === 'error'
-        ? 'Permission denied'
-        : state.status === 'running'
-          ? 'Searching content...'
-          : 'Waiting to search...'
-    );
+    { tool: 'glob', Card: GlobToolCard, running: 'Searching files...' },
+    { tool: 'grep', Card: GrepToolCard, running: 'Searching content...' },
+  ])('does not mistake $tool status output for an empty search', ({ tool, Card, running }) => {
+    const states = [
+      { status: 'pending', input: { pattern: 'needle' }, raw: '' },
+      { status: 'running', input: { pattern: 'needle' }, time: { start: 1 } },
+      {
+        status: 'error',
+        input: { pattern: 'needle' },
+        error: 'Permission denied',
+        time: { start: 1, end: 2 },
+      },
+    ] satisfies ToolPart['state'][];
+    for (const state of states) {
+      const html = renderCard(Card, { ...toolPart(tool), state }, true);
+      expect(html).not.toContain('No matches found');
+      expect(html).toContain(
+        state.status === 'error'
+          ? 'Permission denied'
+          : state.status === 'running'
+            ? running
+            : 'Waiting to search...'
+      );
+    }
   });
 });
 

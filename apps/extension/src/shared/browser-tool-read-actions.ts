@@ -1138,6 +1138,28 @@ const fullPageClip = async (
       };
 };
 
+interface ScreenshotPathCounters {
+  forced: number;
+  plain: number;
+}
+
+/** E2E builds expose which capture path ran so the background-tab spec can assert it directly. */
+const recordScreenshotPath = (forced: boolean): void => {
+  if (import.meta.env.MODE !== 'e2e') {
+    return;
+  }
+  const counters: ScreenshotPathCounters = globalThis.__kiloE2eScreenshotPaths ?? {
+    forced: 0,
+    plain: 0,
+  };
+  if (forced) {
+    counters.forced += 1;
+  } else {
+    counters.plain += 1;
+  }
+  globalThis.__kiloE2eScreenshotPaths = counters;
+};
+
 /**
  * One image of the tab's viewport, base64: fresh when the browser can make a
  * frame on request, which a background tab otherwise refuses for up to a
@@ -1174,6 +1196,7 @@ const readScreenshotData = async (
         )
       : undefined;
 
+  recordScreenshotPath(fresh !== undefined);
   if (fresh !== undefined) {
     return fresh;
   }

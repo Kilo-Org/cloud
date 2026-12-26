@@ -15,6 +15,7 @@ import { persistLoginDrafts, restoreLoginDrafts } from '@/lib/login-draft';
 import LoginRoute from '@/app/(auth)/login';
 import { TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { LoginScreen } from './login-screen';
+import { SCREEN_GUTTER_CLASS } from '@/lib/layout';
 import {
   errorMessage,
   resolveBottomChromePadding,
@@ -333,8 +334,16 @@ describe('login-screen language globe', () => {
     if (!headerRow) {
       throw new Error('language globe parent not found');
     }
+    expect(headerRow.props.className).toBe('w-full max-w-sm flex-row justify-end');
 
-    const screen = headerRow.parent;
+    const headerGutter = headerRow.parent;
+    if (!headerGutter) {
+      throw new Error('language globe header gutter parent not found');
+    }
+    expect(String(headerGutter.props.className)).toContain(SCREEN_GUTTER_CLASS);
+    expect(String(headerGutter.props.className)).toContain('items-center');
+
+    const screen = headerGutter.parent;
     if (!screen) {
       throw new Error('language globe header row parent not found');
     }
@@ -343,9 +352,10 @@ describe('login-screen language globe', () => {
     );
     // The row comes first and the scroller after it, so the scroll content
     // starts below the control instead of running under an absolute overlay.
-    expect(screen.children.indexOf(headerRow)).toBeLessThan(scrollViewIndex);
+    expect(screen.children.indexOf(headerGutter)).toBeLessThan(scrollViewIndex);
     // The row clears the status bar before the pill's own 44dp box.
-    expect(headerRow.props.style).toMatchObject({ paddingTop: 24 + 8, paddingEnd: 16 });
+    expect(headerGutter.props.style).toMatchObject({ paddingTop: 24 + 8 });
+    expect(headerGutter.props.style).not.toHaveProperty('paddingEnd');
     expect(globe.props.className).not.toMatch(/\bz-/);
     expect(String(globe.props.className)).toContain(TOUCH_TARGET_CLASS);
     // The scroller keeps room under the focused field for whatever the form
@@ -486,13 +496,20 @@ describe('login-screen idle form', () => {
     renderer.unmount();
   });
 
-  it('centers the column vertically on tall viewports', async () => {
+  it('anchors the column from the top on tall viewports so the legal footer can ground', async () => {
     const renderer = await mountLoginScreen();
 
     const scroller = findByType(renderer.root, 'KeyboardAwareScrollView')[0];
     const content = String(scroller?.props.contentContainerClassName);
     expect(content).toContain('items-center');
-    expect(content).toContain('justify-center');
+    expect(content).not.toContain('justify-center');
+    expect(content).toContain('flex-grow');
+    expect(content).toContain('gap-5');
+    expect(content).toContain('pt-6');
+    expect(content).toContain('pb-4');
+
+    const idle = findByType(renderer.root, 'IdleAuth')[0];
+    expect(idle?.parent?.props.className).toBe('w-full max-w-sm gap-3 flex-1');
 
     renderer.unmount();
   });
@@ -754,7 +771,7 @@ describe('login-screen sign-in layout hierarchy', () => {
     vi.mocked(restoreLoginDrafts).mockResolvedValue({ email: '', ssoRecovery: null });
   });
 
-  it('renders no duplicate browser sign-in button and centers the sign-in composition on tall viewports', async () => {
+  it('renders no duplicate browser sign-in button and anchors the sign-in composition on tall viewports', async () => {
     const renderer = await mountLoginScreen();
 
     expect(findByType(renderer.root, 'Button')).toHaveLength(0);
@@ -762,13 +779,17 @@ describe('login-screen sign-in layout hierarchy', () => {
     const idle = findByType(renderer.root, 'IdleAuth');
     expect(idle).toHaveLength(1);
     const formWrapper = idle[0]?.parent;
-    expect(formWrapper?.props.className).toBe('w-full max-w-sm gap-3');
+    expect(formWrapper?.props.className).toBe('w-full max-w-sm gap-3 flex-1');
     expect(formWrapper?.parent?.type).toBe('KeyboardAwareScrollView');
 
     const scroller = findByType(renderer.root, 'KeyboardAwareScrollView')[0];
     const content = String(scroller?.props.contentContainerClassName);
     expect(content).toContain('flex-grow');
-    expect(content).toContain('justify-center');
+    expect(content).toContain('gap-5');
+    expect(content).toContain('pt-6');
+    expect(content).toContain('pb-4');
+    expect(content).not.toContain('justify-center');
+    expect(content).not.toContain('pb-8');
 
     renderer.unmount();
   });
@@ -813,17 +834,25 @@ describe('login-screen sign-in layout hierarchy', () => {
     const content = String(scroller?.props.contentContainerClassName);
     expect(content).toContain('gap-2');
     expect(content).not.toMatch(/\bgap-6\b/);
+    expect(content).not.toMatch(/\bgap-5\b/);
     expect(content).toContain('pt-1');
     expect(content).toContain('pb-1');
+    expect(content).not.toContain('pt-6');
+    expect(content).not.toContain('pb-4');
     expect(content).not.toContain('pb-8');
     expect(content).not.toMatch(/\bjustify-/);
 
     const globe = findGlobe(renderer.root);
-    expect(globe.parent?.props.style).toMatchObject({ paddingTop: 24 + 4, paddingEnd: 16 });
+    const headerGutter = globe.parent?.parent;
+    expect(headerGutter?.props.style).toMatchObject({ paddingTop: 24 + 4 });
+    expect(headerGutter?.props.style).not.toHaveProperty('paddingEnd');
+    expect(String(headerGutter?.props.className)).toContain(SCREEN_GUTTER_CLASS);
+    expect(globe.parent?.props.className).toBe('w-full max-w-sm flex-row justify-end');
 
     const idle = findByType(renderer.root, 'IdleAuth')[0];
     expect(idle?.props.compact).toBe(true);
     expect(idle?.parent?.props.className).toBe('w-full max-w-sm gap-3');
+    expect(String(idle?.parent?.props.className)).not.toContain('flex-1');
 
     renderer.unmount();
   });

@@ -1,7 +1,6 @@
 import { microdollar_usage, kilocode_users } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { eq, sql } from 'drizzle-orm';
-import { grantCreditForCategory } from '@kilocode/web-shared/lib/promotionalCredits';
 
 type UserUsageData = {
   id: string;
@@ -10,7 +9,6 @@ type UserUsageData = {
   total_cost_usd: number;
   compensation_amount_usd: number;
 };
-const dryRun = true;
 async function run() {
   console.log('Starting sonic usage compensation script...');
 
@@ -61,25 +59,9 @@ async function run() {
         continue;
       }
 
-      if (!dryRun) {
-        // Grant credit using the usage_issue category
-        const result = await grantCreditForCategory(user, {
-          credit_category: 'usage_issue',
-          counts_as_selfservice: false,
-          amount_usd: compensation_amount_usd,
-          description:
-            'compensation for accidental charges for free stealth sonic aka grok-code model + $10',
-        });
-
-        const status = result.success ? 'SUCCESS' : `ERROR: ${result.message}`;
-        console.log(
-          `${userData.google_user_email},${total_cost_usd},${userData.id},${compensation_amount_usd},${status}`
-        );
-      } else {
-        console.log(
-          `${userData.google_user_email},${total_cost_usd},${userData.id},${compensation_amount_usd},dry-run`
-        );
-      }
+      console.log(
+        `${userData.google_user_email},${total_cost_usd},${userData.id},${compensation_amount_usd},dry-run`
+      );
 
       results.push({
         id: userData.id,

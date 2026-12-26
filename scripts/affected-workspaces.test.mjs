@@ -2012,3 +2012,110 @@ test('unknown-closure fallback propagates cross-workspace test-named edits witho
   assert.deepEqual(sameResult.deploy_dirs, []);
   assert.deepEqual(sameResult.own_test_only_dirs, ['services/provider']);
 });
+
+test('omitting the mobile tRPC declaration edge narrows only that edge', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'affected-workspaces-mobile-trpc-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (path, content) => {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), content);
+  };
+  write('package.json', '{"name":"fixture-root","private":true}\n');
+  write('pnpm-workspace.yaml', 'packages:\n  - "apps/*"\n  - "packages/*"\n');
+  write('apps/web/package.json', '{"name":"web","private":true,"scripts":{"test":"vitest run"}}\n');
+  write('apps/web/tsconfig.json', '{}\n');
+  write('apps/web/src/page.ts', 'export const page = 1;\n');
+  write('apps/web/src/data/values.json', '{"value":1}\n');
+  write(
+    'packages/trpc/package.json',
+    '{"name":"@kilocode/trpc","private":true,"scripts":{"test":"vitest run"}}\n'
+  );
+  write('packages/trpc/src/index.ts', "export type { Page } from '../../../apps/web/src/page';\n");
+  write(
+    'packages/app-shared/package.json',
+    '{"name":"@kilocode/app-shared","private":true,"scripts":{"test":"vitest run"}}\n'
+  );
+  write('packages/app-shared/src/index.ts', 'export const shared = 1;\n');
+  write(
+    'apps/mobile/package.json',
+    '{"name":"kilo-app","private":true,"dependencies":{' +
+      '"@kilocode/trpc":"workspace:*","@kilocode/app-shared":"workspace:*"},' +
+      '"scripts":{"test":"vitest run"}}\n'
+  );
+  write('apps/mobile/tsconfig.json', '{}\n');
+  write('apps/mobile/src/index.ts', 'export const app = 1;\n');
+  write(
+    'apps/mobile/src/web-data.test.ts',
+    "import { readFileSync } from 'node:fs';\n" +
+      "const VALUES = '../../../apps/web/src/data/values.json';\n" +
+      "export const read = () => readFileSync(VALUES, 'utf8');\n"
+  );
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
+  const commit = message => {
+    git('add', '-A');
+    git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', message);
+  };
+  git('init', '-q');
+  commit('initial');
+  const detector = fileURLToPath(new URL('./affected-workspaces.mjs', import.meta.url));
+  const select = (from, omit = false) =>
+    JSON.parse(
+      execFileSync(
+        process.execPath,
+        [detector, from, ...(omit ? ['--omit-reader-edge', 'apps/mobile:packages/trpc'] : [])],
+        { cwd: dir, encoding: 'utf8' }
+      )
+    );
+  const selectsApp = selection =>
+    selection.full ||
+    selection.packages.includes('kilo-app') ||
+    selection.test_only_packages.includes('kilo-app');
+
+  let base = git('rev-parse', 'HEAD').trim();
+  write('apps/web/src/page.ts', 'export const page = 2;\n');
+  commit('web source edit');
+  const webDefault = select(base);
+  assert.ok(selectsApp(webDefault), 'the default selection reaches the app through tRPC');
+  const webNarrow = select(base, true);
+  assert.equal(webNarrow.full, false);
+  assert.ok(!webNarrow.packages.includes('kilo-app'), 'the omitted edge no longer selects the app');
+  assert.ok(!webNarrow.test_only_packages.includes('kilo-app'));
+  assert.ok(
+    webNarrow.packages.includes('@kilocode/trpc'),
+    'the declaration workspace stays selected'
+  );
+
+  base = git('rev-parse', 'HEAD').trim();
+  write('packages/app-shared/src/index.ts', 'export const shared = 2;\n');
+  commit('app-shared edit');
+  const shared = select(base, true);
+  assert.ok(
+    shared.packages.includes('kilo-app'),
+    'another workspace dependency still selects the app'
+  );
+
+  base = git('rev-parse', 'HEAD').trim();
+  write('apps/web/src/data/values.json', '{"value":2}\n');
+  commit('web data edit');
+  const data = select(base, true);
+  assert.ok(
+    data.test_only_packages.includes('kilo-app'),
+    'a mobile test data read of a web file keeps the app selected'
+  );
+
+  base = git('rev-parse', 'HEAD').trim();
+  write('loose/file.ts', 'export const loose = 1;\n');
+  commit('unattributable edit');
+  const unattributable = select(base, true);
+  assert.equal(unattributable.full, true, 'an unattributable change still fails closed');
+
+  base = git('rev-parse', 'HEAD').trim();
+  write('apps/web/src/page.ts', 'export const page = 3;\n');
+  write('apps/mobile/src/index.ts', 'export const app = 2;\n');
+  commit('mixed edit');
+  const mixed = select(base, true);
+  assert.ok(
+    mixed.packages.includes('kilo-app'),
+    'a mixed web and mobile change still selects the app'
+  );
+});

@@ -269,4 +269,19 @@ describe('native sign-in completion', () => {
 
     expect(deleteUtsWidgetKey).toHaveBeenCalledExactlyOnceWith('widget-key');
   });
+
+  it('rejects a malformed token response and discards the widget signing key', async () => {
+    native.fetch.mockResolvedValueOnce(jsonResponse({ code: 'short' }));
+    const request = completeNativeSignIn(
+      { method: 'email_otp', email: EMAIL, code: '123456' },
+      undefined,
+      signal
+    );
+
+    await expect(request).rejects.toBeInstanceOf(MobileUtsError);
+    await expect(request).rejects.toMatchObject({ code: 'invalid_response' });
+
+    expect(native.fetch).toHaveBeenCalledTimes(1);
+    expect(deleteUtsWidgetKey).toHaveBeenCalledExactlyOnceWith('widget-key');
+  });
 });

@@ -630,6 +630,9 @@ it('starts combined profile and settings cache invalidations concurrently and aw
     trpc.agentProfiles.listMetadata.queryKey({ organizationId: undefined }),
     trpc.cloudAgentSettings.get.queryKey({ organizationId: 'org-1' }),
     trpc.agentProfiles.listRepoBindings.queryKey({ organizationId: 'org-1' }),
+    trpc.organizations.cloudAgentNext.getSandboxSelectionOptions.queryKey({
+      organizationId: 'org-1',
+    }),
   ];
   const { keys, resolvers } = captureInvalidations();
   const mutations = renderHookResult(() =>

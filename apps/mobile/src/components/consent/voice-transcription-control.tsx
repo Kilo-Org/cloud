@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { toast } from 'sonner-native';
@@ -30,7 +30,19 @@ export function VoiceTranscriptionControl() {
   const { userId, isLoading, isFetchError, refetch } = useCurrentUserId();
   const { gatewayTranscriptionEnabled, hasLoaded } = useGatewayTranscriptionPreference();
   const supportsOnDevice = voiceInputController.supportsOnDevice();
-  const [consent, setConsent] = useState<VoiceNetworkConsent>('unset');
+  // Consent is stored alongside the account that loaded it so a switch renders
+  // `unset` immediately instead of leaking the previous account's choice.
+  const [consentState, setConsentState] = useState<{
+    userId: string | undefined;
+    value: VoiceNetworkConsent;
+  }>({ userId: undefined, value: 'unset' });
+  const consent = consentState.userId === userId ? consentState.value : 'unset';
+  // Increments on every account boundary so async work from a previous account
+  // cannot publish; the consent attempt increments on reads and toggles so a
+  // stale read or an older write cannot overwrite a newer choice.
+  const accountGenerationRef = useRef(0);
+  const consentAttemptRef = useRef(0);
+  const pendingWriteValueRef = useRef<'granted' | 'declined' | null>(null);
   const storedLanguageTag = useVoiceInputLanguage();
   // The stored tag is the SecureStore default (`null`) until the module-scope
   // read settles, which can take seconds on a slow keychain read; deriving the
@@ -85,25 +97,40 @@ export function VoiceTranscriptionControl() {
   const languageInstalled = languageProbe?.key === probeKey ? languageProbe.installed : null;
 
   useEffect(() => {
+    accountGenerationRef.current += 1;
+    const accountGeneration = accountGenerationRef.current;
+    consentAttemptRef.current += 1;
+    pendingWriteValueRef.current = null;
     if (!userId) {
-      setConsent('unset');
+      setConsentState({ userId: undefined, value: 'unset' });
       return undefined;
     }
-    let active = true;
+    setConsentState({ userId, value: 'unset' });
+    consentAttemptRef.current += 1;
+    const readAttempt = consentAttemptRef.current;
     void (async () => {
       const value = await readVoiceNetworkConsent(userId);
-      // eslint-disable-next-line typescript-eslint/no-unnecessary-condition -- active is cleared on unmount
-      if (active) {
-        setConsent(value);
+      if (
+        accountGeneration === accountGenerationRef.current &&
+        readAttempt === consentAttemptRef.current
+      ) {
+        setConsentState({ userId, value });
       }
     })();
     const unsubscribe = subscribeToVoiceNetworkConsent((changedUserId, value) => {
-      if (changedUserId === userId) {
-        setConsent(value);
+      if (changedUserId !== userId || accountGeneration !== accountGenerationRef.current) {
+        return;
       }
+      // A notification from a superseded write must not publish over the
+      // newer choice that is currently being saved.
+      const pendingValue = pendingWriteValueRef.current;
+      if (pendingValue !== null && pendingValue !== value) {
+        return;
+      }
+      setConsentState({ userId, value });
     });
     return () => {
-      active = false;
+      accountGenerationRef.current += 1;
       unsubscribe();
     };
   }, [userId]);
@@ -201,11 +228,23 @@ export function VoiceTranscriptionControl() {
   const handleToggle = async (next: boolean) => {
     const value: 'granted' | 'declined' = next ? 'granted' : 'declined';
     const previous = consent;
-    setConsent(value);
+    const accountGeneration = accountGenerationRef.current;
+    consentAttemptRef.current += 1;
+    const attempt = consentAttemptRef.current;
+    pendingWriteValueRef.current = value;
+    setConsentState({ userId, value });
     const stored = await writeVoiceNetworkConsent(userId, value);
+    if (
+      accountGeneration !== accountGenerationRef.current ||
+      attempt !== consentAttemptRef.current
+    ) {
+      // A newer toggle or account switch owns the displayed consent now.
+      return;
+    }
+    pendingWriteValueRef.current = null;
     if (!stored) {
       // Roll back the optimistic flip so the switch reflects the stored value.
-      setConsent(previous);
+      setConsentState({ userId, value: previous });
       toast.error(t('consent.couldNotSaveChoice'));
     }
   };

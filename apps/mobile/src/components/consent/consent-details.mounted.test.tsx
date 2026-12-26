@@ -611,6 +611,136 @@ describe('Voice transcription section', () => {
     expect(voiceNetworkConsentMock.writeVoiceNetworkConsent).toHaveBeenCalledWith('u1', 'granted');
   });
 
+  it('does not show the previous account consent while the next account read is pending', async () => {
+    voiceInputControllerMock.supportsOnDevice.mockReturnValue(false);
+    voiceNetworkConsentMock.readVoiceNetworkConsent.mockResolvedValueOnce('granted');
+    const renderer = mountVoiceControl();
+    await TestRenderer.act(flush);
+    expect(findTextStrings(renderer.root)).toContain('Online, allowed');
+
+    let resolveRead: (value: 'granted' | 'declined' | 'unset') => void = () => undefined;
+    voiceNetworkConsentMock.readVoiceNetworkConsent.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveRead = resolve;
+        })
+    );
+    useCurrentUserIdMock.useCurrentUserId.mockReturnValue({
+      userId: 'u2',
+      email: 'user@example.com',
+      isLoading: false,
+      isError: false,
+      isFetchError: false,
+      refetch: vi.fn(),
+    });
+    await TestRenderer.act(async () => {
+      renderer.update(createElement(VoiceTranscriptionControl));
+      await flush();
+    });
+
+    expect(findTextStrings(renderer.root)).toContain('Online, not allowed');
+    expect(findTextStrings(renderer.root)).not.toContain('Online, allowed');
+    const pendingSwitch = findSwitches(renderer.root)[0];
+    if (!pendingSwitch) {
+      throw new Error('expected a Switch');
+    }
+    expect((pendingSwitch.props as { value?: boolean }).value).toBe(false);
+    expect(voiceNetworkConsentMock.readVoiceNetworkConsent).toHaveBeenCalledWith('u2');
+
+    await TestRenderer.act(async () => {
+      resolveRead('granted');
+      await flush();
+    });
+    expect(findTextStrings(renderer.root)).toContain('Online, allowed');
+  });
+
+  it('ignores a consent read that resolves after the user toggles the switch', async () => {
+    voiceInputControllerMock.supportsOnDevice.mockReturnValue(false);
+    let resolveRead: (value: 'granted' | 'declined' | 'unset') => void = () => undefined;
+    voiceNetworkConsentMock.readVoiceNetworkConsent.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveRead = resolve;
+        })
+    );
+    voiceNetworkConsentMock.writeVoiceNetworkConsent.mockResolvedValue(true);
+    const renderer = mountVoiceControl();
+    await TestRenderer.act(flush);
+
+    const sw = findSwitches(renderer.root)[0];
+    if (!sw) {
+      throw new Error('expected a Switch');
+    }
+    await TestRenderer.act(async () => {
+      (sw.props.onValueChange as (v: boolean) => void)(true);
+      await flush();
+    });
+    expect(findTextStrings(renderer.root)).toContain('Online, allowed');
+    expect(voiceNetworkConsentMock.writeVoiceNetworkConsent).toHaveBeenCalledWith('u1', 'granted');
+
+    await TestRenderer.act(async () => {
+      resolveRead('declined');
+      await flush();
+    });
+
+    expect(findTextStrings(renderer.root)).toContain('Online, allowed');
+    const swAfter = findSwitches(renderer.root)[0];
+    if (!swAfter) {
+      throw new Error('expected a Switch after stale read');
+    }
+    expect((swAfter.props as { value?: boolean }).value).toBe(true);
+  });
+
+  it('does not roll back or toast a stale failed write after a newer toggle', async () => {
+    voiceInputControllerMock.supportsOnDevice.mockReturnValue(false);
+    voiceNetworkConsentMock.readVoiceNetworkConsent.mockResolvedValue('unset');
+    let resolveFirstWrite: (stored: boolean) => void = () => undefined;
+    voiceNetworkConsentMock.writeVoiceNetworkConsent
+      .mockImplementationOnce(
+        () =>
+          new Promise<boolean>(resolve => {
+            resolveFirstWrite = resolve;
+          })
+      )
+      .mockResolvedValueOnce(true);
+    const renderer = mountVoiceControl();
+    await TestRenderer.act(flush);
+
+    const firstSwitch = findSwitches(renderer.root)[0];
+    if (!firstSwitch) {
+      throw new Error('expected a Switch');
+    }
+    await TestRenderer.act(async () => {
+      (firstSwitch.props.onValueChange as (v: boolean) => void)(true);
+      await flush();
+    });
+    const secondSwitch = findSwitches(renderer.root)[0];
+    if (!secondSwitch) {
+      throw new Error('expected a Switch after first toggle');
+    }
+    await TestRenderer.act(async () => {
+      (secondSwitch.props.onValueChange as (v: boolean) => void)(false);
+      await flush();
+    });
+
+    await TestRenderer.act(async () => {
+      resolveFirstWrite(false);
+      await flush();
+    });
+
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(findTextStrings(renderer.root)).toContain('Online, not allowed');
+    const finalSwitch = findSwitches(renderer.root)[0];
+    if (!finalSwitch) {
+      throw new Error('expected a Switch after stale write failure');
+    }
+    expect((finalSwitch.props as { value?: boolean }).value).toBe(false);
+    expect(voiceNetworkConsentMock.writeVoiceNetworkConsent).toHaveBeenLastCalledWith(
+      'u1',
+      'declined'
+    );
+  });
+
   it('shows a sign-in message and no switch when there is no user', async () => {
     voiceInputControllerMock.supportsOnDevice.mockReturnValue(false);
     useCurrentUserIdMock.useCurrentUserId.mockReturnValue({

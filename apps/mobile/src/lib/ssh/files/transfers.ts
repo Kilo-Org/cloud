@@ -6,15 +6,13 @@ import { trackSshSftpTransfer } from '../analytics';
 import { nativeErrorCode, sshPackage } from '../native';
 import { SSH_FILES_CACHE_DIRECTORY } from './cache-cleanup';
 import {
-  calls,
-  jobs,
   publishTransfers,
   setClearTransfersHook,
   type SshTransfer,
   subscribeTransfers,
-  type TransferCall,
   transfers,
   transfersSnapshot,
+  type TransferTarget,
 } from './transfers-state';
 
 export { type SshTransfer, subscribeTransfers, transfersSnapshot };
@@ -47,6 +45,24 @@ function transferLocalUri(id: string, name: string): string {
   return new File(directory, getSafeCacheFilename({ id, filename: name })).uri;
 }
 
+function newTransfer(
+  id: string,
+  kind: SshTransfer['kind'],
+  fields: Pick<SshTransfer, 'sessionId' | 'name' | 'remotePath'>
+): SshTransfer {
+  return {
+    id,
+    sessionId: fields.sessionId,
+    kind,
+    name: fields.name,
+    remotePath: fields.remotePath,
+    bytes: 0,
+    total: null,
+    status: 'active',
+    code: null,
+  };
+}
+
 export function startUpload(
   input: Readonly<{
     sessionId: string;
@@ -57,8 +73,7 @@ export function startUpload(
   }>
 ): string {
   const id = nextId();
-  const call: TransferCall = { ...input, kind: 'upload', localUri: input.localUri };
-  run(id, call);
+  run(id, newTransfer(id, 'upload', input), { sftpId: input.sftpId, localUri: input.localUri });
   return id;
 }
 
@@ -67,7 +82,7 @@ export function startDownload(
 ): string {
   const id = nextId();
   const localUri = transferLocalUri(id, input.name);
-  run(id, { ...input, kind: 'download', localUri });
+  run(id, newTransfer(id, 'download', input), { sftpId: input.sftpId, localUri });
   return id;
 }
 
@@ -76,52 +91,42 @@ function nextId(): string {
   return `transfer-${Date.now()}-${counter}`;
 }
 
-function run(id: string, call: TransferCall): void {
+function run(id: string, transfer: SshTransfer, target: TransferTarget): void {
   const controller = new AbortController();
-  jobs.set(id, { controller });
-  calls.set(id, call);
-  transfers.set(id, {
-    id,
-    sessionId: call.sessionId,
-    kind: call.kind,
-    name: call.name,
-    remotePath: call.remotePath,
-    bytes: 0,
-    total: null,
-    status: 'active',
-    code: null,
-  });
+  transfers.set(id, { transfer, target, controller });
   publishTransfers();
-  void perform(id, call, controller);
+  void perform(id, transfer, { target, controller });
 }
 
-async function perform(id: string, call: TransferCall, controller: AbortController): Promise<void> {
+async function perform(
+  id: string,
+  transfer: SshTransfer,
+  { target, controller }: Readonly<{ target: TransferTarget; controller: AbortController }>
+): Promise<void> {
   try {
     const ssh = await sshPackage();
     const onProgress = (progress: { transferred: number; total: number | null }): void => {
       updateProgress(id, { bytes: progress.transferred, total: progress.total });
     };
     const options = { onProgress, signal: controller.signal };
-    const localUri = call.localUri;
-    if (call.kind === 'upload') {
-      await ssh.upload(call.sftpId, localUri, call.remotePath, options);
+    const { localUri, sftpId } = target;
+    if (transfer.kind === 'upload') {
+      await ssh.upload(sftpId, localUri, transfer.remotePath, options);
     } else {
       removeStale(localUri);
-      await ssh.download(call.sftpId, call.remotePath, localUri, options);
+      await ssh.download(sftpId, transfer.remotePath, localUri, options);
     }
-    jobs.delete(id);
     update(id, { status: 'done' });
-    trackSshSftpTransfer(call.kind, 'completed', null);
+    trackSshSftpTransfer(transfer.kind, 'completed', null);
   } catch (error) {
-    jobs.delete(id);
     if (controller.signal.aborted) {
       update(id, { status: 'cancelled' });
-      trackSshSftpTransfer(call.kind, 'cancelled', null);
+      trackSshSftpTransfer(transfer.kind, 'cancelled', null);
       return;
     }
     const code = nativeErrorCode(error);
     update(id, { status: 'failed', code });
-    trackSshSftpTransfer(call.kind, 'failed', code);
+    trackSshSftpTransfer(transfer.kind, 'failed', code);
   }
 }
 
@@ -135,17 +140,17 @@ function removeStale(localUri: string): void {
 
 function updateProgress(id: string, patch: TransferPatch): void {
   const current = transfers.get(id);
-  if (current?.status !== 'active') {
+  if (current?.transfer.status !== 'active') {
     return;
   }
   if (progressTimers.has(id)) {
     pendingProgress.set(id, { ...pendingProgress.get(id), ...patch });
     return;
   }
-  if (!progressChanged(current, patch)) {
+  if (!progressChanged(current.transfer, patch)) {
     return;
   }
-  transfers.set(id, { ...current, ...patch });
+  transfers.set(id, { ...current, transfer: { ...current.transfer, ...patch } });
   publishTransfers();
   progressTimers.set(
     id,
@@ -174,13 +179,13 @@ function flushProgress(id: string): void {
     return;
   }
   const current = transfers.get(id);
-  if (current?.status !== 'active') {
+  if (current?.transfer.status !== 'active') {
     return;
   }
-  if (!progressChanged(current, patch)) {
+  if (!progressChanged(current.transfer, patch)) {
     return;
   }
-  transfers.set(id, { ...current, ...patch });
+  transfers.set(id, { ...current, transfer: { ...current.transfer, ...patch } });
   publishTransfers();
 }
 
@@ -202,54 +207,58 @@ function update(id: string, patch: TransferPatch): void {
   }
   const terminal = patch.status !== undefined && patch.status !== 'active';
   if (!terminal) {
-    transfers.set(id, { ...current, ...patch });
+    transfers.set(id, { ...current, transfer: { ...current.transfer, ...patch } });
     publishTransfers();
     return;
   }
   const pending = takePendingProgress(id);
-  let next =
-    pending === undefined ? { ...current, ...patch } : { ...current, ...pending, ...patch };
+  let next: SshTransfer =
+    pending === undefined
+      ? { ...current.transfer, ...patch }
+      : { ...current.transfer, ...pending, ...patch };
   if (next.status === 'done' && patch.bytes === undefined) {
     next = { ...next, bytes: next.total ?? next.bytes };
   }
-  transfers.set(id, next);
+  transfers.set(id, { ...current, transfer: next, controller: null });
   prune();
   publishTransfers();
 }
 
 /** Finished rows are kept for review, up to a bound; active ones are never dropped. */
 function prune(): void {
-  const finished = [...transfers.values()].filter(transfer => transfer.status !== 'active');
+  const finished = [...transfers.values()].filter(record => record.transfer.status !== 'active');
   if (finished.length <= MAX_FINISHED) {
     return;
   }
   const oldest = finished.slice(0, finished.length - MAX_FINISHED);
-  for (const transfer of oldest) {
-    transfers.delete(transfer.id);
-    calls.delete(transfer.id);
+  for (const record of oldest) {
+    transfers.delete(record.transfer.id);
   }
 }
 
 /** Cancels the transfer and marks it cancelled: the core rejects with `Cancelled`. */
 export function cancelTransfer(id: string): void {
-  jobs.get(id)?.controller.abort();
+  transfers.get(id)?.controller?.abort();
 }
 
 /** Repeats the call that failed, in place, under the same row. */
 export function retryTransfer(id: string, sftpId?: string): void {
-  const previous = calls.get(id);
-  if (previous === undefined || transfers.get(id)?.status === 'active') {
+  const previous = transfers.get(id);
+  if (previous === undefined || previous.transfer.status === 'active') {
     return;
   }
-  run(id, sftpId === undefined ? previous : { ...previous, sftpId });
+  run(
+    id,
+    { ...previous.transfer, bytes: 0, total: null, status: 'active', code: null },
+    sftpId === undefined ? previous.target : { ...previous.target, sftpId }
+  );
 }
 
 export function clearFinishedTransfers(): void {
   let changed = false;
-  for (const [id, transfer] of transfers) {
-    if (transfer.status !== 'active') {
+  for (const [id, record] of transfers) {
+    if (record.transfer.status !== 'active') {
       transfers.delete(id);
-      calls.delete(id);
       changed = true;
     }
   }
@@ -300,15 +309,19 @@ export function insertFixtureTransfers(sessionId: string): void {
   for (const [index, row] of fixture.entries()) {
     const id = `fixture-transfer-${index}`;
     transfers.set(id, {
-      id,
-      sessionId,
-      kind: row.kind,
-      name: row.name,
-      remotePath: `/home/user/${row.name}`,
-      bytes: row.bytes,
-      total: row.total,
-      status: row.status,
-      code: row.code,
+      transfer: {
+        id,
+        sessionId,
+        kind: row.kind,
+        name: row.name,
+        remotePath: `/home/user/${row.name}`,
+        bytes: row.bytes,
+        total: row.total,
+        status: row.status,
+        code: row.code,
+      },
+      target: { sftpId: 'fixture', localUri: `file:///fixture/${row.name}` },
+      controller: null,
     });
   }
   publishTransfers();

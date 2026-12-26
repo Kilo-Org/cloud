@@ -7,7 +7,7 @@ import {
   subscribeTransfers,
   transfersSnapshot,
 } from './transfers';
-import { clearAllTransfers } from './transfers-state';
+import { clearAllTransfers, transfers } from './transfers-state';
 const ssh = vi.hoisted(() => ({
   upload: vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
 }));
@@ -44,6 +44,59 @@ it('replays a failed transfer after its active job has ended', async () => {
   clearFinishedTransfers();
   retryTransfer(id);
   expect(ssh.upload).toHaveBeenCalledTimes(2);
+});
+it('clears the active controller atomically when a transfer reaches a terminal state', async () => {
+  ssh.upload.mockRejectedValueOnce(new Error('offline'));
+  const id = startUpload({
+    sessionId: 'session',
+    sftpId: 'channel',
+    localUri: 'file://upload',
+    remotePath: '/file',
+    name: 'file',
+  });
+  expect(transfers.get(id)?.controller).not.toBeNull();
+  await vi.waitFor(() => {
+    expect(transfersSnapshot().find(row => row.id === id)?.status).toBe('failed');
+  });
+  expect(transfers.get(id)?.controller).toBeNull();
+});
+
+it('removes finished transfer records when clearing finished rows', async () => {
+  const id = startUpload({
+    sessionId: 'session',
+    sftpId: 'channel',
+    localUri: 'file://upload',
+    remotePath: '/file',
+    name: 'file',
+  });
+  await vi.waitFor(() => {
+    expect(transfersSnapshot().find(row => row.id === id)?.status).toBe('done');
+  });
+  expect(transfers.has(id)).toBe(true);
+  clearFinishedTransfers();
+  expect(transfers.has(id)).toBe(false);
+  expect(transfersSnapshot()).toEqual([]);
+});
+it('prunes oldest finished transfer records from the single map beyond the review bound', async () => {
+  const ids = Array.from({ length: 21 }, (_, index) =>
+    startUpload({
+      sessionId: 'session',
+      sftpId: 'channel',
+      localUri: `file://upload-${index}`,
+      remotePath: `/file-${index}`,
+      name: `file-${index}`,
+    })
+  );
+  const newestId = ids.at(-1);
+  await vi.waitFor(() => {
+    expect(transfersSnapshot().some(row => row.id === newestId && row.status === 'done')).toBe(
+      true
+    );
+  });
+  expect(transfers.size).toBe(20);
+  expect(transfersSnapshot().filter(row => row.status === 'done')).toHaveLength(20);
+  expect(transfers.has(ids[0] ?? 'missing')).toBe(false);
+  expect(transfers.has(newestId ?? 'missing')).toBe(true);
 });
 function captureUploadProgress() {
   let onProgress: ((progress: { transferred: number; total: number | null }) => void) | undefined =

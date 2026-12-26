@@ -804,6 +804,14 @@ describe('sessionStatusErrorMessage', () => {
     ['The usage limit for this account is reached. Try again later'],
     ['The organization for this session is not available to this account'],
     ['The Kilo model catalog could not be loaded'],
+    ['The Kilo model catalog could not be loaded (network error)'],
+    ['The Kilo model catalog could not be loaded (unreadable response)'],
+    ['The Kilo model catalog could not be loaded (HTTP error)'],
+    ['The Kilo model catalog could not be loaded (HTTP 404)'],
+    ['[BYOK] The Kilo model catalog could not be loaded (network error)'],
+    ['[BYOK] Assistant request timed out'],
+    ['[BYOK] Assistant request was rate limited'],
+    ['[BYOK] The message was interrupted by the user'],
     ['Reading the repository commit timed out'],
     ['Base branch has not been pushed'],
     ['Runtime download was not authorized'],
@@ -826,6 +834,9 @@ describe('sessionStatusErrorMessage', () => {
     '[BYOK] Synthetic provider response poison-text',
     'Your provider rejected the request. Check your provider account and settings.: poison-text',
     '[BYOK] Your provider rejected the request. Check your provider account and settings.: poison-text',
+    '[BYOK] Assistant request timed out: poison-text',
+    'The Kilo model catalog could not be loaded (network error): poison-text',
+    '[BYOK] The Kilo model catalog could not be loaded (HTTP 404) extra',
   ])('does not admit arbitrary provider text as safe BYOK copy: %s', message => {
     expect(sessionStatusErrorMessage({ message })).toBe('The response failed.');
   });

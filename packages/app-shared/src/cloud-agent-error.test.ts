@@ -8,6 +8,7 @@ import {
   CLOUD_AGENT_SAFE_FAILURE_MESSAGES,
   CLOUD_AGENT_USER_FAILURE_MESSAGES,
   CLOUD_AGENT_WORKSPACE_FAILURE_MESSAGES,
+  isCloudAgentModelCatalogUnavailableMessage,
   isCloudAgentRefusalStatus,
   isTerminalCloudAgentAccessError,
   readCloudAgentErrorFields,
@@ -207,5 +208,26 @@ describe('CLOUD_AGENT_SAFE_FAILURE_MESSAGES', () => {
 
   it('keeps the BYOK invalid-request message out of the prefix-matching list', () => {
     expect(CLOUD_AGENT_SAFE_FAILURE_MESSAGES).not.toContain(BYOK_INVALID_REQUEST_MESSAGE);
+  });
+});
+
+describe('isCloudAgentModelCatalogUnavailableMessage', () => {
+  it.each([
+    'The Kilo model catalog could not be loaded',
+    'The Kilo model catalog could not be loaded (network error)',
+    'The Kilo model catalog could not be loaded (unreadable response)',
+    'The Kilo model catalog could not be loaded (HTTP error)',
+    'The Kilo model catalog could not be loaded (HTTP 404)',
+  ])('accepts %s', message => {
+    expect(isCloudAgentModelCatalogUnavailableMessage(message)).toBe(true);
+  });
+
+  it.each([
+    'The Kilo model catalog could not be loaded (unknown)',
+    'The Kilo model catalog could not be loaded (HTTP 40)',
+    'The Kilo model catalog could not be loaded (network error) extra',
+    'The Kilo model catalog could not be loaded: detail',
+  ])('rejects %s', message => {
+    expect(isCloudAgentModelCatalogUnavailableMessage(message)).toBe(false);
   });
 });

@@ -325,6 +325,25 @@ export const CLOUD_AGENT_USER_FAILURE_MESSAGES = {
   unclassified: 'The message failed',
 } as const;
 
+export const CLOUD_AGENT_MODEL_CATALOG_UNAVAILABLE_MESSAGE =
+  'The Kilo model catalog could not be loaded';
+
+const CLOUD_AGENT_MODEL_CATALOG_DETAIL_SUFFIX_PATTERN =
+  /^\((?:network error|unreadable response|HTTP error|HTTP \d{3})\)$/;
+
+/**
+ * Whether `message` is the canonical model-catalog failure copy: the bare
+ * sentence or the bounded detail suffix `catalogLoadMessage` emits.
+ */
+export function isCloudAgentModelCatalogUnavailableMessage(message: string): boolean {
+  if (message === CLOUD_AGENT_MODEL_CATALOG_UNAVAILABLE_MESSAGE) return true;
+  const prefix = `${CLOUD_AGENT_MODEL_CATALOG_UNAVAILABLE_MESSAGE} `;
+  return (
+    message.startsWith(prefix) &&
+    CLOUD_AGENT_MODEL_CATALOG_DETAIL_SUFFIX_PATTERN.test(message.slice(prefix.length))
+  );
+}
+
 /** Canonical user-visible copy for every workspace failure subtype. */
 export const CLOUD_AGENT_WORKSPACE_FAILURE_MESSAGES = {
   git_clone_timeout: REPOSITORY_CLONE_TIMEOUT_MESSAGE,
@@ -368,7 +387,7 @@ export const CLOUD_AGENT_ASSISTANT_FAILURE_MESSAGES = {
   output_limit: 'The model output limit was reached',
   content_filter: 'The model provider blocked the response under its content policy',
   structured_output: 'The model response did not match the required format',
-  model_catalog_unavailable: 'The Kilo model catalog could not be loaded',
+  model_catalog_unavailable: CLOUD_AGENT_MODEL_CATALOG_UNAVAILABLE_MESSAGE,
   chatgpt_usage_limit: 'The ChatGPT usage limit was reached; check usage in ChatGPT settings',
   account_quota_exceeded: 'The usage limit for this account is reached. Try again later',
   organization_unavailable: 'The organization for this session is not available to this account',

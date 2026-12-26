@@ -1,6 +1,9 @@
 import {
   BYOK_INVALID_REQUEST_MESSAGE,
+  CLOUD_AGENT_ASSISTANT_FAILURE_MESSAGES,
   CLOUD_AGENT_SAFE_FAILURE_MESSAGES,
+  CLOUD_AGENT_USER_FAILURE_MESSAGES,
+  isCloudAgentModelCatalogUnavailableMessage,
   WORKSPACE_STOP_RETRY_MESSAGE,
 } from '@kilocode/app-shared/cloud-agent-error';
 
@@ -31,6 +34,21 @@ const SAFE_FAILURE_MESSAGES = new Set<string>([
   ...LEGACY_SAFE_FAILURE_MESSAGES,
 ]);
 
+const BYOK_PREFIX = '[BYOK] ';
+
+/**
+ * `projectSafeAssistantError` prefixes every safe assistant failure with
+ * `[BYOK] ` when the provider is BYOK-owned. Only the exact canonical copy
+ * (plus the bounded model-catalog detail variants) is accepted so a provider
+ * suffix cannot masquerade as safe copy.
+ */
+const BYOK_SAFE_ASSISTANT_FAILURE_MESSAGES = new Set<string>(
+  [
+    ...Object.values(CLOUD_AGENT_ASSISTANT_FAILURE_MESSAGES),
+    CLOUD_AGENT_USER_FAILURE_MESSAGES.user_interrupt,
+  ].map(message => `${BYOK_PREFIX}${message}`)
+);
+
 export function isSafeFailureMessage(message: string): boolean {
   if (
     message === WORKSPACE_STOP_RETRY_MESSAGE ||
@@ -39,7 +57,17 @@ export function isSafeFailureMessage(message: string): boolean {
   ) {
     return true;
   }
-  if (SAFE_FAILURE_MESSAGES.has(message)) {
+  if (
+    SAFE_FAILURE_MESSAGES.has(message) ||
+    BYOK_SAFE_ASSISTANT_FAILURE_MESSAGES.has(message) ||
+    isCloudAgentModelCatalogUnavailableMessage(message)
+  ) {
+    return true;
+  }
+  if (
+    message.startsWith(BYOK_PREFIX) &&
+    isCloudAgentModelCatalogUnavailableMessage(message.slice(BYOK_PREFIX.length))
+  ) {
     return true;
   }
   for (const safe of SAFE_FAILURE_MESSAGES) {

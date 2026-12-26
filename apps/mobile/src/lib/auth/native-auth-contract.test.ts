@@ -7,8 +7,6 @@ import {
   parseDeviceAuthCodeResponse,
   parseDeviceAuthTokenResponse,
   parseEmailCodeResponse,
-  parseTokenPair,
-  parseTokenResponse,
   selectChallengeId,
   shouldRefreshBeforeRequest,
 } from '@/lib/auth/native-auth-contract';
@@ -59,67 +57,6 @@ describe('shouldRefreshBeforeRequest', () => {
   it('refreshes an expiring credential before an authenticated request', () => {
     expect(shouldRefreshBeforeRequest(10_000, 5000, 5000)).toBe(true);
     expect(shouldRefreshBeforeRequest(10_001, 5000, 5000)).toBe(false);
-  });
-});
-
-// --- Legacy parseTokenResponse (backward-compat) ---
-
-describe('parseTokenResponse', () => {
-  it('parses a valid token', () => {
-    expect(parseTokenResponse({ token: 'abc' })).toEqual({ token: 'abc' });
-  });
-
-  it('rejects missing token', () => {
-    expect(parseTokenResponse({})).toBeNull();
-  });
-
-  it('rejects null', () => {
-    expect(parseTokenResponse(null)).toBeNull();
-  });
-});
-
-// --- parseTokenPair ---
-
-describe('parseTokenPair', () => {
-  it('parses a complete token pair', () => {
-    expect(parseTokenPair({ token: 'abc', refreshToken: 'ref', expiresIn: 3600 })).toEqual({
-      token: 'abc',
-      refreshToken: 'ref',
-      expiresIn: 3600,
-    });
-  });
-
-  it('returns the token-only pair with an own created key set to undefined', () => {
-    expect(parseTokenPair({ token: 'abc' })).toStrictEqual({ token: 'abc', created: undefined });
-  });
-
-  it('returns null for an empty object', () => {
-    expect(parseTokenPair({})).toBeNull();
-  });
-
-  it('returns null for null', () => {
-    expect(parseTokenPair(null)).toBeNull();
-  });
-
-  it('drops refreshToken when expiresIn is missing and returns the token-only pair', () => {
-    expect(parseTokenPair({ token: 'abc', refreshToken: 'ref' })).toEqual({ token: 'abc' });
-  });
-
-  it('returns null when expiresIn is zero', () => {
-    expect(parseTokenPair({ token: 'abc', refreshToken: 'ref', expiresIn: 0 })).toBeNull();
-  });
-
-  it('returns created on a complete token pair', () => {
-    expect(
-      parseTokenPair({ token: 'abc', refreshToken: 'ref', expiresIn: 3600, created: true })
-    ).toEqual({ token: 'abc', refreshToken: 'ref', expiresIn: 3600, created: true });
-  });
-
-  it('returns created on a token-only response', () => {
-    expect(parseTokenPair({ token: 'abc', created: false })).toEqual({
-      token: 'abc',
-      created: false,
-    });
   });
 });
 
@@ -243,6 +180,10 @@ describe('parseEmailCodeResponse', () => {
 
   it('rejects invalid challengeId format', () => {
     expect(parseEmailCodeResponse({ success: true, challengeId: 'not-a-uuid' })).toBeNull();
+  });
+
+  it.each([undefined, null, {}, { success: 'true' }])('rejects malformed response %j', value => {
+    expect(parseEmailCodeResponse(value)).toBeNull();
   });
 });
 

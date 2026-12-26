@@ -36,7 +36,6 @@ import {
   type PushData,
   pushDataSchema,
 } from '@kilocode/notifications';
-import { genericPushContentForPushData } from '@kilocode/notifications/i18n';
 
 import * as Sentry from '@sentry/react-native';
 
@@ -548,12 +547,13 @@ function resultPresentationFor(
  * closed) the acted-on title passes through unchanged — it was produced under
  * the choice at post time.
  */
-function resultTitleFor(args: {
+async function resultTitleFor(args: {
   previews: NotificationPreviews | undefined;
   actedOnTitle: string | null | undefined;
   data: NeedsInputRaiseData;
-}): string {
+}): Promise<string> {
   if (args.previews === NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews) {
+    const { genericPushContentForPushData } = await import('@kilocode/notifications/i18n');
     return genericPushContentForPushData(args.data, getLanguageSnapshot()).title;
   }
   return args.actedOnTitle ?? i18n.t('notifications.category.agentAttentionTitle');
@@ -634,6 +634,15 @@ async function runAnswerAction(args: {
     action,
     response.notification.request.content.categoryIdentifier
   );
+
+  const title = await resultTitleFor({
+    previews: deps.readPreviews?.(),
+    actedOnTitle: response.notification.request.content.title,
+    data,
+  });
+  if (!isCurrent()) {
+    return;
+  }
   if (presentation.raiseCleared) {
     // The raise is answered headless and stays answered: drop the posted marker
     // so the foreground handler no longer suppresses a newer attention push.
@@ -643,11 +652,7 @@ async function runAnswerAction(args: {
   const identities = resultIdentities(response, data);
   const posted = await replaceNotification({
     ...identities,
-    title: resultTitleFor({
-      previews: deps.readPreviews?.(),
-      actedOnTitle: response.notification.request.content.title,
-      data,
-    }),
+    title,
     body: presentation.body,
     data: resumeAnswerDraft(data, { outcome, action, text: response.userText }),
     categoryIdentifier: presentation.categoryIdentifier,

@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- one suite pins every action outcome, category shape, and tap fallback */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Notifications from 'expo-notifications';
 
 import {
@@ -1590,6 +1590,65 @@ describe('handleNeedsInputNotificationResponse — finished report', () => {
 
     expect(finishHandlingResponse).toHaveBeenCalledExactlyOnceWith(
       'needs-input:ses_1:expo.modules.notifications.actions.DEFAULT'
+    );
+  });
+});
+
+describe('notification locale catalog loading', () => {
+  afterEach(() => {
+    vi.doUnmock('@kilocode/notifications/i18n');
+    vi.resetModules();
+  });
+
+  it('defers loading the push catalogs until generic previews need them', async () => {
+    let evaluated = false;
+    vi.resetModules();
+    vi.doMock('@kilocode/notifications/i18n', () => {
+      evaluated = true;
+      return {
+        genericPushContentForPushData: vi.fn(() => ({
+          title: 'Generic result title',
+          body: 'Generic result body',
+        })),
+      };
+    });
+
+    const actions = await import('./notification-actions');
+    expect(evaluated).toBe(false);
+
+    mocks.runNeedsInputInteraction.mockResolvedValue('ok');
+    await actions.handleNeedsInputNotificationResponse(raiseResponse({ title: 'Fix the bug' }), {
+      runInteraction: mocks.runNeedsInputInteraction,
+      readPreviews: () => 'full',
+    });
+    expect(evaluated).toBe(false);
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.objectContaining({ title: 'Fix the bug' }),
+      })
+    );
+
+    mocks.scheduleNotificationAsync.mockClear();
+    await actions.handleNeedsInputNotificationResponse(raiseResponse({ title: 'Fix the bug' }), {
+      runInteraction: mocks.runNeedsInputInteraction,
+    });
+    expect(evaluated).toBe(false);
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.objectContaining({ title: 'Fix the bug' }),
+      })
+    );
+
+    mocks.scheduleNotificationAsync.mockClear();
+    await actions.handleNeedsInputNotificationResponse(raiseResponse({ title: 'Fix the bug' }), {
+      runInteraction: mocks.runNeedsInputInteraction,
+      readPreviews: () => 'generic',
+    });
+    expect(evaluated).toBe(true);
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.objectContaining({ title: 'Generic result title' }),
+      })
     );
   });
 });

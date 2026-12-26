@@ -20,6 +20,8 @@ const mocks = vi.hoisted(() => ({
   query: vi.fn(async (_opts: unknown): Promise<unknown> => ({})),
   setQueryData: vi.fn(() => undefined),
   toastError: vi.fn(),
+  announceForAccessibility: vi.fn(),
+  reportLateLaunchFailure: vi.fn(),
   refreshGitHubForceFresh: vi.fn(async () => undefined),
   openGithub: vi.fn(async (): Promise<void> => undefined),
   listBranches: vi.fn(async (_input: unknown): Promise<unknown> => ({
@@ -44,7 +46,10 @@ function emptyQueryResult(): Record<string, unknown> {
 
 vi.mock('@kilocode/event-service', () => ({ CONTROL_PLANE_DEADLINE_MS: 12_345 }));
 
-vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }));
+vi.mock('react-native', () => ({
+  Platform: { OS: 'ios' },
+  AccessibilityInfo: { announceForAccessibility: mocks.announceForAccessibility },
+}));
 
 // The hook pushes the Bitbucket connect sheet through `useSinglePushRoute`,
 // which reads `useRouter` and resets its guard on focus; the real module's
@@ -100,7 +105,7 @@ vi.mock('@/lib/app-shell-handoff', () => ({
 
 vi.mock('@/lib/pr-review/connect-gate-platform', () => ({
   openAuthorizationAndWaitForReturn: mocks.openAuthorization,
-  reportLateLaunchFailure: vi.fn(),
+  reportLateLaunchFailure: mocks.reportLateLaunchFailure,
 }));
 
 vi.mock('@/lib/use-github-repos-refresh', () => ({
@@ -275,6 +280,10 @@ describe('useNewSessionRepos force-fresh Bitbucket cache write', () => {
     // `available` cache survives a transient outage.
     expect(mocks.setQueryData).not.toHaveBeenCalledWith(['bitbucket', false], expect.anything());
     expect(mocks.toastError).toHaveBeenCalledWith(
+      'Could not refresh repositories. Please try again.',
+      undefined
+    );
+    expect(mocks.announceForAccessibility).toHaveBeenCalledWith(
       'Could not refresh repositories. Please try again.'
     );
   });
@@ -295,6 +304,7 @@ describe('useNewSessionRepos force-fresh Bitbucket cache write', () => {
 
     expect(mocks.setQueryData).toHaveBeenCalledWith(['bitbucket', false], available);
     expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(mocks.announceForAccessibility).not.toHaveBeenCalled();
   });
 });
 
@@ -571,8 +581,52 @@ describe('useNewSessionRepos connect busy state', () => {
       requireResult(resultRef).openIntegration('gitlab');
     });
 
-    expect(mocks.toastError).toHaveBeenCalledWith('Could not open GitLab setup. Please try again.');
+    expect(mocks.toastError).toHaveBeenCalledWith(
+      'Could not open GitLab setup. Please try again.',
+      undefined
+    );
+    expect(mocks.announceForAccessibility).toHaveBeenCalledWith(
+      'Could not open GitLab setup. Please try again.'
+    );
     expect(requireResult(resultRef).connectingProvider).toBeNull();
+  });
+
+  it('announces a GitLab setup failure reported after the browser returns', async () => {
+    mocks.reportLateLaunchFailure.mockImplementationOnce(
+      (_wait: unknown, handlers: { onFailure: () => void }) => {
+        handlers.onFailure();
+      }
+    );
+    const resultRef = mountRepos('org-1');
+
+    await act(async () => {
+      requireResult(resultRef).openIntegration('gitlab');
+    });
+
+    expect(mocks.toastError).toHaveBeenCalledWith(
+      'Could not open GitLab setup. Please try again.',
+      undefined
+    );
+    expect(mocks.announceForAccessibility).toHaveBeenCalledWith(
+      'Could not open GitLab setup. Please try again.'
+    );
+  });
+
+  it('stays silent through the announcement path when the GitLab flow fails because the session ended', async () => {
+    const sessionEnded = Object.assign(new Error('UNAUTHORIZED'), {
+      data: { code: 'UNAUTHORIZED', httpStatus: 401, authRequired: true },
+    });
+    mocks.openAuthorization.mockImplementationOnce(async () => {
+      throw sessionEnded;
+    });
+    const resultRef = mountRepos('org-1');
+
+    await act(async () => {
+      requireResult(resultRef).openIntegration('gitlab');
+    });
+
+    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(mocks.announceForAccessibility).not.toHaveBeenCalled();
   });
 });
 

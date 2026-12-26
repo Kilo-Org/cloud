@@ -36,6 +36,10 @@ import {
   SubOrganizationModelPolicyOutputSchema,
   summarizeSubOrganizationModelPolicies,
 } from '@/lib/organizations/sub-organizations/model-policy';
+import {
+  SubOrganizationPeopleInputSchema,
+  SubOrganizationPeopleStatusSchema,
+} from '@/lib/organizations/sub-organizations/people-filters';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { organizationBillingProcedure } from '@kilocode/web-shared/routers/organizations/utils';
@@ -150,7 +154,7 @@ const SubOrganizationPeopleOutputSchema = z.object({
           status: z.literal('pending'),
         })
       ),
-      statuses: z.array(z.enum(['accepted', 'pending'])),
+      statuses: z.array(SubOrganizationPeopleStatusSchema),
     })
   ),
   pageInfo: z.object({
@@ -161,23 +165,11 @@ const SubOrganizationPeopleOutputSchema = z.object({
   }),
 });
 
-const SubOrganizationPeopleInputSchema = z.object({
-  search: z.string().trim().max(200).default(''),
-  subOrganizationId: z.uuid().optional(),
-  role: OrganizationRoleSchema.optional(),
-  status: z.enum(['accepted', 'pending']).optional(),
-  assignment: z.enum(['assigned', 'unassigned']).optional(),
-  sortBy: z.enum(['identity', 'parentRole', 'membershipCount']).default('identity'),
-  sortDirection: z.enum(['asc', 'desc']).default('asc'),
-  page: z.number().int().positive().default(1),
-  pageSize: z.number().int().min(10).max(50).default(25),
-});
-
 const PeopleEventRowSchema = z.object({
   organizationId: z.uuid(),
   organizationName: z.string(),
   role: OrganizationRoleSchema,
-  status: z.enum(['accepted', 'pending']),
+  status: SubOrganizationPeopleStatusSchema,
   isParent: z.boolean(),
 });
 

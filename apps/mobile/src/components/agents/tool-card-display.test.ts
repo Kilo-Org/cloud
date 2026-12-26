@@ -18,7 +18,10 @@ import {
   Terminal,
 } from '@/components/ui/icons';
 
+import { i18n } from '@/i18n';
+
 import { getToolDisplay, type ToolDisplay, toolPartHasDetails } from './tool-card-display';
+import { TOOL_LABEL_KEYS } from './tool-label-keys';
 import { getToolRowIcon } from './tool-row-icon';
 import { buildResultRowsModel, countResultRows } from './tool-list-model';
 import type * as ToolListModel from './tool-list-model';
@@ -835,6 +838,29 @@ describe('toolPartHasDetails', () => {
   });
 });
 
+describe('canonical tool label keys', () => {
+  it.each([
+    'read',
+    'edit',
+    'write',
+    'bash',
+    'glob',
+    'grep',
+    'list',
+    'patch',
+    'apply_patch',
+    'todoread',
+    'todowrite',
+    'websearch',
+    'codesearch',
+    'webfetch',
+  ] as const)('titles %s from the shared label key table', tool => {
+    expect(getToolDisplay(makeToolPart(tool, completed())).title).toBe(
+      i18n.t(TOOL_LABEL_KEYS[tool])
+    );
+  });
+});
+
 describe('getToolRowIcon mapping', () => {
   // Every canonical tool maps to the exact icon its card renders.
   const iconByTool: Record<CanonicalToolName, unknown> = {
@@ -863,4 +889,11 @@ describe('getToolRowIcon mapping', () => {
   it('defaults unknown tools to the generic Plug icon', () => {
     expect(getToolRowIcon('unknown-tool')).toBe(Plug);
   });
+
+  it.each(['constructor', 'toString', 'hasOwnProperty', '__proto__'])(
+    'defaults prototype-inherited key %s to the generic Plug icon',
+    tool => {
+      expect(getToolRowIcon(tool)).toBe(Plug);
+    }
+  );
 });

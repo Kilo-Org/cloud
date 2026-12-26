@@ -39,11 +39,17 @@ const connectivityState = vi.hoisted(() => ({
 }));
 const confirmFn = vi.hoisted(() => vi.fn());
 const keyboardDismissFn = vi.hoisted(() => vi.fn());
+const deleteAccountState = vi.hoisted(() => ({
+  phase: 'idle' as 'idle' | 'requesting' | 'awaiting-code' | 'executing' | 'deleted',
+  code: '',
+  canSubmitCode: false,
+}));
 
 export {
   authState,
   confirmFn,
   connectivityState,
+  deleteAccountState,
   getProfileAgentScopeMock,
   idleState,
   keyboardDismissFn,
@@ -74,6 +80,11 @@ beforeEach(() => {
   vi.stubGlobal('__DEV__', false);
   vi.stubGlobal('requestIdleCallback', captureIdle);
   vi.stubGlobal('cancelIdleCallback', idleState.cancel);
+  vi.stubGlobal('requestAnimationFrame', () => 1);
+  vi.stubGlobal('cancelAnimationFrame', vi.fn());
+  deleteAccountState.phase = 'idle';
+  deleteAccountState.code = '';
+  deleteAccountState.canSubmitCode = false;
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -125,10 +136,10 @@ vi.mock('@/lib/organization-context', () => ({
 
 vi.mock('@/components/use-delete-account', () => ({
   useDeleteAccount: () => ({
-    phase: 'idle',
+    phase: deleteAccountState.phase,
     isPending: false,
-    devCode: null,
-    canSubmitCode: false,
+    code: deleteAccountState.code,
+    canSubmitCode: deleteAccountState.canSubmitCode,
     beginDelete: vi.fn(),
     submitCode: vi.fn(),
     setCode: vi.fn(),

@@ -92,7 +92,7 @@ vi.mock('@/components/use-delete-account', () => ({
   useDeleteAccount: () => ({
     phase: 'idle',
     isPending: false,
-    devCode: null,
+    code: '',
     canSubmitCode: false,
     beginDelete: vi.fn(),
     submitCode: vi.fn(),

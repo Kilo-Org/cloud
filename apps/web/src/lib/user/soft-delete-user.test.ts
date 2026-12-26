@@ -3567,7 +3567,7 @@ describe('User', () => {
 
       const user1 = await insertTestUser({
         google_user_email: 'Jane.Doe+work@Example.com',
-        normalized_email: 'legacy-identity@example.test',
+        normalized_email: 'Legacy-Identity@Example.Test',
       });
       const gmailUser = await insertTestUser({
         google_user_email: `Jane.Doe+work@${gmailDomain}`,

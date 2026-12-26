@@ -7,6 +7,7 @@ import {
   UTS_LOGOUT_TOKEN_JWT_TYPE,
   UTS_MAX_TOKENS_PER_CALL,
 } from '@kilocode/uts-contracts';
+import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import { type JWTPayload, SignJWT } from 'jose';
 import { z } from 'zod';
@@ -280,6 +281,19 @@ async function signWith(loaded: Loaded, claims: SignableClaims): Promise<string>
  * a retired key once its window ends.
  */
 export class UtsSignerDO extends DurableObject<Env> {
+  /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+  static {
+    // Pure reads and stateless signing: a replay signs the same admitted claims with the same key
+    // and writes no storage. Stateful mutations (`signCommittedBatch`, `removeKid`) stay unmarked.
+    retryable(this.prototype.publicKeys);
+    retryable(this.prototype.sign);
+    retryable(this.prototype.signMany);
+    retryable(this.prototype.signIdToken);
+    retryable(this.prototype.signManyWithIdToken);
+    retryable(this.prototype.signLogoutToken);
+  }
+  /* oxlint-enable typescript/unbound-method */
+
   readonly #config: UtsConfig;
   readonly #keys = new KeyLock();
   #phase: Phase = { status: 'unloaded' };

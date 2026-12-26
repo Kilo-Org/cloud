@@ -38,14 +38,10 @@ import { useCloseEditorOnDeniedPermission } from '@/lib/hooks/use-close-editor-o
 import { useOrganizationProfilePermission } from '@/lib/hooks/use-can-manage-profiles';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
 import { useProfileFormDraft } from '@/lib/hooks/use-profile-form-draft';
+import { hasUsableMessage } from '@/lib/usable-error-message';
 
 /** Stable empty fallback so the derived list is not a new array each render. */
 const NO_COMMANDS: AgentProfileDetail['kiloCommands'] = [];
-
-/** The mutation hook toasts `error.message`; the screen supplies a fallback otherwise. */
-function hasUsableMessage(error: unknown): boolean {
-  return error instanceof Error && error.message.trim().length > 0;
-}
 
 export function ProfileKiloCommandsScreen({
   profileId,

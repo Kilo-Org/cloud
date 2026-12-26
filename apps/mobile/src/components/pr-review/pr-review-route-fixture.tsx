@@ -21,8 +21,8 @@ import { type PrIdentity } from '@/lib/pr-review/diff-selection-bridge';
 import { subscribeFileNavigatorRequest } from '@/lib/pr-review/file-navigator-bridge';
 import { LONG_BODY, type PrReviewRouteSurface } from '@/lib/pr-review/pr-review-copy-fixture-route';
 import {
-  pendingReviewDraftKey,
   PendingReviewProvider,
+  providerPendingReviewDraftKey,
 } from '@/lib/pr-review/pending-review-provider';
 import {
   githubPrRef,
@@ -136,11 +136,9 @@ export function PrReviewRouteFixture({ surface }: Readonly<{ surface: PrReviewRo
     [ref, triple]
   );
   const isProvider = ref !== null && ref.platform !== 'github';
-  // The provider layout publishes the scope; the GitHub layout never does, so
-  // the GitHub arm keeps the exact query path it has in the app.
-  const draftEntityKey = isProvider
-    ? `${pendingReviewDraftKey(triple.owner, triple.repo, triple.number)}@${providerPrRefKey(scope.ref)}`
-    : pendingReviewDraftKey(triple.owner, triple.repo, triple.number);
+  // The same provider-scoped key the provider layout derives, and the legacy
+  // GitHub bytes unchanged through the canonical helper.
+  const draftEntityKey = providerPendingReviewDraftKey(scope.ref);
   const eyebrow = isProvider
     ? providerPrRefLabel(scope.ref)
     : `${triple.owner}/${triple.repo}#${triple.number}`;

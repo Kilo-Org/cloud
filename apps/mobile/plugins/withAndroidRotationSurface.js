@@ -5,6 +5,7 @@ const {
   withAndroidStyles,
 } = require('expo/config-plugins');
 const { assignColorValue } = AndroidConfig.Colors;
+const { setStyleItem: setItem } = require('./android-style-helpers');
 
 /**
  * Pins the Android window background to the app's own theme background while
@@ -32,16 +33,6 @@ const APP_BACKGROUND_DARK = '#0E0E10';
 const COLOR_NAME = 'app_background';
 const THEME_NAME = 'AppTheme';
 const WINDOW_BACKGROUND_ITEM = 'android:windowBackground';
-
-function setItem(theme, name, value) {
-  theme.item ??= [];
-  const existing = theme.item.find(item => item.$?.name === name);
-  if (existing) {
-    existing._ = value;
-    return;
-  }
-  theme.item.push({ $: { name }, _: value });
-}
 
 function withRotationSurfaceColors(config) {
   return withAndroidColors(config, config => {

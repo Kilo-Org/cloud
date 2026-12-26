@@ -226,7 +226,7 @@ describe('requestToolSummaryTranslations', () => {
   });
 
   it('returns one null per text without calling the gateway when there is no token', async () => {
-    gatewayAccessToken.mockRejectedValue(new MobileUtsError('not_authenticated'));
+    gatewayAccessToken.mockRejectedValue(new MobileUtsError('resource_not_available'));
 
     expect(await requestToolSummaryTranslations({ ...INPUT, texts: ['a', 'b'] })).toEqual([
       null,

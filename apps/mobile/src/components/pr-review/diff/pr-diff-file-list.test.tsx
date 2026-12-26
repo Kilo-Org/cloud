@@ -24,12 +24,11 @@ const viewedHookState = vi.hoisted(() => ({
   version: 0,
 }));
 const builderCalls = vi.hoisted(() => ({ fileItems: 0 }));
-// Records the args the list passes to the selection hook, the scroll hook,
-// and the selection-clear bridge, so the bridge identity wiring (rule 17)
-// is proven at the call site too.
+// Records the args the list passes to the selection hook and the scroll
+// hook, so the bridge identity wiring (rule 17) is proven at the call site
+// too.
 const diffSelectionArgs = vi.hoisted(() => [] as unknown[][]);
 const listScrollArgs = vi.hoisted(() => [] as unknown[][]);
-const clearSelectionCalls = vi.hoisted(() => [] as unknown[]);
 
 const listQueryState = vi.hoisted(() => ({
   query: {
@@ -163,11 +162,6 @@ vi.mock('@/lib/pr-review/diff/pr-review-file-list-state', async () => {
 vi.mock('@/lib/pr-review/diff/use-pr-diff-list-scroll', () => ({
   usePrDiffListScroll: (...args: unknown[]) => {
     listScrollArgs.push(args);
-  },
-}));
-vi.mock('@/lib/pr-review/diff-selection-bridge', () => ({
-  clearDiffSelection: (...args: unknown[]) => {
-    clearSelectionCalls.push(args);
   },
 }));
 vi.mock('@/lib/hooks/use-is-tablet', () => ({
@@ -371,7 +365,6 @@ describe('PrReviewFileList write affordances per provider', () => {
     viewedFilesCalls.length = 0;
     diffSelectionArgs.length = 0;
     listScrollArgs.length = 0;
-    clearSelectionCalls.length = 0;
   });
 
   it('keeps the write bar on a GitHub pull request', () => {
@@ -412,8 +405,9 @@ describe('PrReviewFileList write affordances per provider', () => {
 
   // The selection and navigator bridges must key by the live provider ref
   // (identity rule 17), exactly like the viewed set: the call site passes
-  // the ref the bridges resolve their provider-scoped key under.
-  it('threads the live ref into the selection, scroll, and clear bridges', () => {
+  // the ref the bridges resolve their provider-scoped key under. The
+  // selection hook owns the unmount/identity clear lifecycle.
+  it('threads the live ref into the selection and scroll bridges', () => {
     const prRef = { platform: 'gitlab', projectPath: 'group/sub/repo', mrIid: 12 } as const;
     mountListInScope(prRef);
 
@@ -431,24 +425,6 @@ describe('PrReviewFileList write affordances per provider', () => {
       number: 7,
       ref: prRef,
     });
-  });
-
-  it('clears the selection bridge under the live ref on unmount', () => {
-    const prRef = { platform: 'gitlab', projectPath: 'group/sub/repo', mrIid: 12 } as const;
-    const holder: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
-    act(() => {
-      holder.current = TestRenderer.create(
-        <ProviderPrScopeProvider value={{ ref: prRef, organizationId: null }}>
-          <PrReviewFileList {...BASE_PROPS} />
-        </ProviderPrScopeProvider>
-      );
-    });
-    act(() => {
-      holder.current?.unmount();
-    });
-    expect(clearSelectionCalls[0]).toEqual([
-      { owner: 'octocat', repo: 'hello-world', number: 7, ref: prRef },
-    ]);
   });
 
   it('keeps the small footer gap under a provider diff list too', () => {

@@ -7,6 +7,7 @@ import {
   advanceUntil,
   authState,
   connectivityState,
+  deleteAccountState,
   findConfigureRows,
   findNode,
   flushIdle,
@@ -404,6 +405,14 @@ describe('ProfileScreen deferred queries', () => {
 
     expect(nodeCountWithChildren(renderer.root, 'Text', 'Linked accounts')).toBe(0);
 
+    unmount();
+  });
+
+  it('seeds the delete confirmation code field from the hook code', async () => {
+    deleteAccountState.phase = 'awaiting-code';
+    deleteAccountState.code = '246810';
+    const { renderer, unmount } = await mountProfile();
+    expect(findNode(renderer.root, 'FormField')?.props.defaultValue).toBe('246810');
     unmount();
   });
 });

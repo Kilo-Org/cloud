@@ -696,11 +696,12 @@ export const agentProfilesRouter = createTRPCRouter({
     .input(
       z.object({
         organizationId: z.uuid().optional(),
+        profileId: z.uuid().optional(),
       })
     )
     .query(async ({ ctx, input }) => {
       const owner = await resolveProfileOwner(ctx, input.organizationId, 'read');
-      return repoBindingService.listBindings(db, owner);
+      return repoBindingService.listBindings(db, owner, input.profileId);
     }),
 
   // ============ MCP SERVERS ============

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner-native';
 
@@ -12,17 +12,12 @@ import {
   reportLateLaunchFailure,
 } from '@/lib/pr-review/connect-gate-platform';
 import { useTRPC } from '@/lib/trpc';
-import {
-  shouldClearConnectCheckFailed,
-  shouldSetConnectCheckFailed,
-  shouldToastRepositoryRefreshFailure,
-} from './use-github-repos-refresh-helpers';
+import { shouldToastRepositoryRefreshFailure } from './use-github-repos-refresh-helpers';
 
 // ── Hook ────────────────────────────────────────────────────────────
 
 type UseGitHubReposRefreshParams = {
   organizationId: string | undefined;
-  integrationInstalled: boolean | undefined;
 };
 
 type UseGitHubReposRefreshResult = {
@@ -38,29 +33,19 @@ type UseGitHubReposRefreshResult = {
    */
   refreshReposForceFresh: () => Promise<void>;
   isRefreshingRepos: boolean;
-  connectCheckFailed: boolean;
 };
 
 export function useGitHubReposRefresh({
   organizationId,
-  integrationInstalled,
 }: UseGitHubReposRefreshParams): UseGitHubReposRefreshResult {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const [isRefreshingRepos, setIsRefreshingRepos] = useState(false);
-  const [connectCheckFailed, setConnectCheckFailed] = useState(false);
-
-  // ── connectCheckFailed clear-on-input effect ──────────────────────
-  useEffect(() => {
-    if (integrationInstalled === true && connectCheckFailed) {
-      setConnectCheckFailed(false);
-    }
-  }, [integrationInstalled, connectCheckFailed]);
 
   // ── Force-fresh refetch ──────────────────────────────────────────
   // Rejects on failure; each caller decides how to report it.
   const performForceFresh = useCallback(
-    async (isReturnTriggered: boolean, epoch: number = currentAuthEpoch()) => {
+    async (epoch: number = currentAuthEpoch()) => {
       if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
         return;
       }
@@ -91,19 +76,6 @@ export function useGitHubReposRefresh({
               }),
           fresh
         );
-
-        // Connect check failed flag management
-        const installed = fresh.integrationInstalled;
-        if (
-          shouldSetConnectCheckFailed({
-            isReturnTriggered,
-            integrationInstalled: installed,
-          })
-        ) {
-          setConnectCheckFailed(true);
-        } else if (shouldClearConnectCheckFailed({ integrationInstalled: installed })) {
-          setConnectCheckFailed(false);
-        }
       } catch (error: unknown) {
         if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
           return;
@@ -154,7 +126,7 @@ export function useGitHubReposRefresh({
       return;
     }
     try {
-      await performForceFresh(true, epoch);
+      await performForceFresh(epoch);
     } catch (error: unknown) {
       if (
         isCurrentAuthEpoch(epoch) &&
@@ -167,13 +139,12 @@ export function useGitHubReposRefresh({
   }, [organizationId, performForceFresh]);
 
   const refreshReposForceFresh = useCallback(async () => {
-    await performForceFresh(false);
+    await performForceFresh();
   }, [performForceFresh]);
 
   return {
     openGitHubIntegration,
     refreshReposForceFresh,
     isRefreshingRepos,
-    connectCheckFailed,
   };
 }

@@ -1,6 +1,9 @@
 import { type AuthErrorType } from '@kilocode/app-shared/auth';
+import { type UtsNativeSignInError } from '@kilocode/uts-contracts';
 import { i18n } from '@/i18n';
 import type en from '@/i18n/locales/en.json';
+
+import { type MobileUtsErrorCode } from './uts-error';
 
 /** `Object.hasOwn` under a short name so the map lookup stays one line. */
 const hasOwn = Object.hasOwn;
@@ -126,10 +129,10 @@ const NATIVE_REFUSAL_KEYS = {
   email_unverified: 'authErrors.emailUnverified',
   method_in_use: 'authErrors.differentOauth',
   grant_limit: 'authErrors.grantLimit',
-} satisfies Record<string, AuthErrorMessageKey>;
+} satisfies Partial<Record<UtsNativeSignInError, AuthErrorMessageKey>>;
 
 /** The catalog key for a native sign-in refusal code, or undefined when no copy names it. */
-export function nativeRefusalKey(errorCode: string): AuthErrorMessageKey | undefined {
+export function nativeRefusalKey(errorCode: MobileUtsErrorCode): AuthErrorMessageKey | undefined {
   return hasOwn(NATIVE_REFUSAL_KEYS, errorCode)
     ? NATIVE_REFUSAL_KEYS[errorCode as keyof typeof NATIVE_REFUSAL_KEYS]
     : undefined;

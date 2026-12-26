@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import { Skeleton } from '@/components/ui/skeleton';
-import { useDetailScreenBottomPadding, useStyleSideInsets } from '@/lib/screen-insets';
+import { useDetailScreenBottomPadding, useSideInsetStyle } from '@/lib/screen-insets';
 
 const SKELETON_ROWS = [0, 1, 2, 3, 4, 5, 6, 7] as const;
 
@@ -17,14 +17,7 @@ export function PrDiffFileListLoading() {
   // skeleton rows off the sensor, matching the loaded FlashList whose content
   // container carries the same side insets. Zero insets collapse the style so
   // portrait geometry is byte-identical.
-  const insets = useStyleSideInsets();
-  const sideInsetStyle =
-    insets.left > 0 || insets.right > 0
-      ? {
-          ...(insets.left > 0 ? { paddingLeft: insets.left } : undefined),
-          ...(insets.right > 0 ? { paddingRight: insets.right } : undefined),
-        }
-      : undefined;
+  const sideInsetStyle = useSideInsetStyle();
   return (
     <View
       className="flex-1 gap-0 px-0 pt-1"

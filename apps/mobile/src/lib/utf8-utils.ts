@@ -114,3 +114,33 @@ export function truncateUtf8(value: string, maxBytes: number): string {
 
   return result;
 }
+
+/**
+ * Truncate a filename to at most `maxBytes` UTF-8 bytes without splitting a
+ * code point, preserving its extension when the extension fits in the budget.
+ *
+ * A leading dot is not an extension, and neither is a trailing dot; an
+ * extension that leaves no room for a stem codepoint is dropped so the result
+ * is never a bare `.ext` or a lone dot. When no whole stem code point fits
+ * beside a retained extension, falls back to truncating the whole name.
+ */
+export function truncateFilenameUtf8(value: string, maxBytes: number): string {
+  if (utf8ByteLength(value) <= maxBytes) {
+    return value;
+  }
+
+  const extensionStart = value.lastIndexOf('.');
+  if (extensionStart > 0 && extensionStart < value.length - 1) {
+    const extension = value.slice(extensionStart);
+    const extensionBytes = utf8ByteLength(extension);
+    if (extensionBytes < maxBytes) {
+      const stem = value.slice(0, extensionStart);
+      const truncatedStem = truncateUtf8(stem, maxBytes - extensionBytes);
+      if (truncatedStem.length > 0) {
+        return `${truncatedStem}${extension}`;
+      }
+    }
+  }
+
+  return truncateUtf8(value, maxBytes);
+}

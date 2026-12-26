@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
-import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { AuthMarketingAside as AuthMarketingAsideComponent } from './AuthMarketingAside';
+import { installLinkedom } from '@/tests/setup/installLinkedom';
 
 Object.assign(globalThis, { React });
 
@@ -31,16 +31,6 @@ jest.mock('@/components/LogosSection', () => ({
   __esModule: true,
   default: () => createElement('div', { 'data-testid': 'logos' }),
 }));
-
-type LinkedomModule = {
-  parseHTML: (html: string) => {
-    window: Window &
-      typeof globalThis & {
-        matchMedia: (query: string) => MediaQueryList;
-      };
-    document: Document;
-  };
-};
 
 function mediaQueryList(
   query: string,
@@ -73,28 +63,14 @@ let reducedMotionMatches: boolean;
 let documentHidden: boolean;
 
 function installDom() {
-  const requireFromHere = createRequire(__filename);
-  let parseHTML: LinkedomModule['parseHTML'];
-  try {
-    ({ parseHTML } = requireFromHere('linkedom') as LinkedomModule);
-  } catch {
-    ({ parseHTML } = requireFromHere(
-      '../../../../../node_modules/.pnpm/linkedom@0.18.12/node_modules/linkedom'
-    ) as LinkedomModule);
-  }
-  const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
-  const globals = globalThis as typeof globalThis & Record<string, unknown>;
-  const values = {
+  const {
     window,
     document,
-    HTMLElement: window.HTMLElement,
-    Element: window.Element,
-    Node: window.Node,
-    Event: window.Event,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  };
-  const previous = new Map(Object.keys(values).map(name => [name, globals[name]]));
-  Object.assign(globals, values);
+    container: element,
+    cleanup,
+  } = installLinkedom({
+    html: '<html><body><div id="root"></div></body></html>',
+  });
 
   Object.defineProperty(document, 'hidden', {
     configurable: true,
@@ -124,14 +100,8 @@ function installDom() {
     )
   ) as unknown as typeof window.matchMedia;
 
-  const element = document.getElementById('root');
-  if (!element) throw new Error('Missing test root');
-  container = element as HTMLElement;
-  restore = () => {
-    previous.forEach((value, name) => {
-      globals[name] = value;
-    });
-  };
+  container = element;
+  restore = cleanup;
 }
 
 beforeEach(() => {

@@ -8,8 +8,9 @@ import '@/lib/cloud-agent-runtime';
 // modules/ and intentionally absent from dependencies.
 import '../../modules/active-agents-live-update/src';
 // Registers the iOS Live Activity and widget sink with the glanceable
-// publisher. iOS-only by capability (WidgetKit/ActivityKit): the module loads
-// on Android but registers nothing there.
+// publisher. iOS-only by capability (WidgetKit/ActivityKit): metro.config.js
+// resolves this module to an empty module on Android so it stays out of
+// Android bundles.
 import '@/glanceable-ios/register';
 
 import { installE2EWebSocketLatency } from '@/lib/e2e-ws-latency';
@@ -91,6 +92,12 @@ import { prefetchCurrentUser } from '@/lib/startup-prefetch';
 import { useAnalyticsConsentGate } from '@/lib/hooks/use-analytics-consent-gate';
 import { useRootConsentGate } from '@/lib/hooks/use-root-consent-gate';
 import { useForceUpdate } from '@/lib/hooks/use-force-update';
+import {
+  CONSENT_ROUTE_HREF,
+  FORCE_UPDATE_ROUTE_HREF,
+  isConsentRoutePath,
+  isForceUpdateRoute,
+} from '@/lib/gate-routes';
 import { useAppLifecycle } from '@/lib/hooks/use-app-lifecycle';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useRestoredAccountId } from '@/lib/hooks/use-restored-account-id';
@@ -216,7 +223,7 @@ function RootLayoutNav({
   setLanguageReady: (ready: boolean) => void;
 }>) {
   const {
-    token,
+    hasSession,
     utsUserId,
     isLoading: authLoading,
     isSigningOut,
@@ -224,7 +231,6 @@ function RootLayoutNav({
     restoreFailed,
     retryRestore,
   } = useAuth();
-  const hasSession = token != null || utsUserId != null;
   const { updateRequired } = useForceUpdate();
   const [fontsLoaded, fontsError] = useFonts({
     JetBrainsMono_500Medium,
@@ -470,8 +476,8 @@ function RootLayoutNav({
   });
 
   const inAuthGroup = segments[0] === '(auth)';
-  const inForceUpdate = segments[0] === 'force-update';
-  const onConsentRoute = pathname === '/consent' || pathname === '/consent-details';
+  const inForceUpdate = isForceUpdateRoute(segments);
+  const onConsentRoute = isConsentRoutePath(pathname);
   // Groups are not part of `pathname`, so both the (app) and the (auth)
   // legal screen answer to `/legal/<document>`.
   const onLegalRoute = pathname.startsWith('/legal/');
@@ -497,6 +503,9 @@ function RootLayoutNav({
       needsConsent,
       onConsentRoute,
       onConsentReviewRoute,
+      onLegalRoute,
+      languageReloadFailed,
+      restoreFailed,
     }),
     [
       hasSession,
@@ -511,6 +520,9 @@ function RootLayoutNav({
       needsConsent,
       onConsentRoute,
       onConsentReviewRoute,
+      onLegalRoute,
+      languageReloadFailed,
+      restoreFailed,
     ]
   );
   const accountBlocked = blockedAccountExplanation !== null;
@@ -551,16 +563,7 @@ function RootLayoutNav({
 
   // Memoized because the repair effect below keys on it: a plain call would
   // hand the effect a new object identity every render and re-run it each time.
-  const decision = useMemo(
-    () =>
-      resolveBootstrapDecision({
-        ...bootstrapGate,
-        onLegalRoute,
-        languageReloadFailed,
-        restoreFailed,
-      }),
-    [bootstrapGate, onLegalRoute, languageReloadFailed, restoreFailed]
-  );
+  const decision = useMemo(() => resolveBootstrapDecision(bootstrapGate), [bootstrapGate]);
 
   // The one-dispatch latch for the sign-out login redirect. The decision comes
   // from `useSegments()`, which only updates after the router commits, so a
@@ -607,7 +610,7 @@ function RootLayoutNav({
         return;
       }
       case 'redirect-force-update': {
-        redirect('/force-update');
+        redirect(FORCE_UPDATE_ROUTE_HREF);
         return;
       }
       case 'settle-force-update': {
@@ -641,7 +644,7 @@ function RootLayoutNav({
         return;
       }
       case 'redirect-consent': {
-        redirect('/(app)/consent' as Href);
+        redirect(CONSENT_ROUTE_HREF as Href);
         return;
       }
       case 'redirect-app': {

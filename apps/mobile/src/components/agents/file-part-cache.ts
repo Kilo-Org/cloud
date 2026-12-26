@@ -2,6 +2,7 @@
 import { type File } from 'expo-file-system';
 import { useCallback, useSyncExternalStore } from 'react';
 
+import { base64DecodedByteLength, stripDataUrlBase64Prefix } from '@/lib/base64-data-url';
 import { getSafeCacheFilename } from '@/lib/share-remote-file';
 import { isAllowedArtifactUrl } from '@/lib/url-authority';
 
@@ -19,7 +20,6 @@ import {
 } from './file-part-cache-storage';
 import { createPartSubscriptions } from './part-subscriptions';
 import { RenewableDeadlineQueue } from './renewable-deadline-queue';
-import { base64DecodedByteLength, stripDataUrlBase64Prefix } from './tool-card-image-cache';
 
 /** Maximum number of settled (non-pending) file-part entries kept in memory. */
 const MAX_FILE_PART_CACHE_ENTRIES = 300;

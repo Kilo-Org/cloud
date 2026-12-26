@@ -1,5 +1,5 @@
 import { GitBranch, GitMerge } from '@/components/ui/icons';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner-native';
 
@@ -66,6 +66,8 @@ export function ProviderConnectState<T>({
 }>) {
   const { t } = useTranslation();
   const [connecting, setConnecting] = useState(false);
+  const connectAbort = useRef<AbortController | null>(null);
+  useEffect(() => () => connectAbort.current?.abort(), []);
   const {
     icon: Icon,
     actionIcon: ActionIcon,
@@ -77,6 +79,12 @@ export function ProviderConnectState<T>({
   } = PLATFORM_CONFIG[platform];
 
   const connect = async () => {
+    // A retry supersedes the attempt still waiting: abort it first, so its late
+    // report cannot speak for this one or clear the new attempt's busy state.
+    connectAbort.current?.abort();
+    const controller = new AbortController();
+    connectAbort.current = controller;
+    const isAborted = () => controller.signal.aborted;
     setConnecting(true);
     try {
       const orgId = scope === PERSONAL_SCOPE ? undefined : scope;
@@ -85,19 +93,30 @@ export function ProviderConnectState<T>({
           ? { page: 'github-app', ...(orgId ? { organizationId: orgId } : {}) }
           : { page: 'integration', platform: 'gitlab', ...(orgId ? { organizationId: orgId } : {}) }
       );
-      const wait = await openAuthorizationAndWaitForReturn(url);
+      if (isAborted()) {
+        return;
+      }
+      const wait = await openAuthorizationAndWaitForReturn(url, controller.signal);
+      if (isAborted()) {
+        return;
+      }
       // A launch that fails after the app's own return edge ended the wait never
       // reaches the catch below.
       reportLateLaunchFailure(wait, {
+        signal: controller.signal,
         onFailure: () => {
           toast.error(t(errorMessage));
         },
       });
       await onConnected();
     } catch {
-      toast.error(t(errorMessage));
+      if (!isAborted()) {
+        toast.error(t(errorMessage));
+      }
     } finally {
-      setConnecting(false);
+      if (!isAborted()) {
+        setConnecting(false);
+      }
     }
   };
 

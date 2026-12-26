@@ -1,12 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import {
-  clearSelection,
-  isLineInSelection,
-  type SelectionTap,
-  selectLine,
-  sideForDiffLineType,
-} from '@/lib/pr-review/diff-selection';
+import { type SelectionTap, selectLine, sideForDiffLineType } from '@/lib/pr-review/diff-selection';
 
 function tap(overrides: Partial<SelectionTap> = {}): SelectionTap {
   return {
@@ -141,44 +135,5 @@ describe('sideForDiffLineType', () => {
 
   it('classifies del lines as LEFT', () => {
     expect(sideForDiffLineType('del')).toBe('LEFT');
-  });
-});
-
-describe('clearSelection', () => {
-  it('returns null', () => {
-    expect(clearSelection()).toBeNull();
-  });
-});
-
-describe('isLineInSelection', () => {
-  it('returns false when no selection', () => {
-    expect(isLineInSelection(null, { line: 5 })).toBe(false);
-  });
-
-  it('returns true for a line inside the range', () => {
-    const state = {
-      path: 'src/foo.ts',
-      side: 'RIGHT' as const,
-      hunkKey: 'src/foo.ts:0',
-      startLine: 5,
-      line: 8,
-      selectedText: 'a\nb\nc\nd',
-    };
-    expect(isLineInSelection(state, { line: 5 })).toBe(true);
-    expect(isLineInSelection(state, { line: 6 })).toBe(true);
-    expect(isLineInSelection(state, { line: 8 })).toBe(true);
-  });
-
-  it('returns false for a line outside the range', () => {
-    const state = {
-      path: 'src/foo.ts',
-      side: 'RIGHT' as const,
-      hunkKey: 'src/foo.ts:0',
-      startLine: 5,
-      line: 8,
-      selectedText: 'a\nb\nc\nd',
-    };
-    expect(isLineInSelection(state, { line: 4 })).toBe(false);
-    expect(isLineInSelection(state, { line: 9 })).toBe(false);
   });
 });

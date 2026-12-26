@@ -1,6 +1,27 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { relativeTime, timeAgo } from './utils';
+import { lookup, relativeTime, timeAgo } from './utils';
+
+describe('lookup', () => {
+  const dictionary: Readonly<Record<string, string>> = { known: 'value' };
+  const numeric: Readonly<Record<string, number>> = { zero: 0 };
+
+  it('returns the value for an own key without widening its type', () => {
+    const expected: string | undefined = lookup(dictionary, 'known');
+    expect(expected).toBe('value');
+    expect(lookup(numeric, 'zero')).toBe(0);
+  });
+
+  it('returns undefined for a missing key', () => {
+    expect(lookup(dictionary, 'missing')).toBeUndefined();
+  });
+
+  it('returns undefined for inherited Object.prototype keys', () => {
+    expect(lookup(dictionary, 'constructor')).toBeUndefined();
+    expect(lookup(dictionary, 'toString')).toBeUndefined();
+    expect(lookup(dictionary, 'hasOwnProperty')).toBeUndefined();
+  });
+});
 
 describe('timeAgo', () => {
   afterEach(() => {

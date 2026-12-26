@@ -52,7 +52,7 @@ export function readRepoFile(relativeFile: string): string {
 }
 
 export type AstNode = { type: string; start: number; end: number; [key: string]: unknown };
-export type ParsedFile = { source: string; program: AstNode; nodes: AstNode[] };
+export type ParsedFile = { file: string; source: string; program: AstNode; nodes: AstNode[] };
 
 /**
  * The repository's shared oxc syntax tree (`tools/lib/ast.mjs`, the parser
@@ -76,7 +76,7 @@ export function parseSource(file: string, source: string): ParsedFile {
   if (errors.length > 0) throw new Error(`${file}: cannot parse: ${errors[0]?.message}`);
   const nodes: AstNode[] = [];
   walk(program, node => nodes.push(node));
-  return { source, program, nodes };
+  return { file, source, program, nodes };
 }
 
 export const parsedRepoFiles = new Map<string, ParsedFile>();
@@ -663,28 +663,84 @@ export function auditedAdminRouteHandler(init: AstNode | null): AstNode | null {
  */
 export function exportedRouteHandlers(
   file: ParsedFile
-): { method: string; handler: AstNode | null }[] {
+): { method: string; handler: AstNode | null; init: AstNode | null }[] {
   return childNodes(file.program, 'body').flatMap(statement => {
     if (statement.type !== 'ExportNamedDeclaration') return [];
     const declaration = childNode(statement, 'declaration');
-    const exported: { name: string | null; handler: AstNode | null }[] =
+    const exported: { name: string | null; handler: AstNode | null; init: AstNode | null }[] =
       declaration?.type === 'FunctionDeclaration'
         ? childNode(declaration, 'body') === null
           ? []
-          : [{ name: nodeName(childNode(declaration, 'id')), handler: declaration }]
+          : [{ name: nodeName(childNode(declaration, 'id')), handler: declaration, init: null }]
         : declaration?.type === 'VariableDeclaration'
           ? childNodes(declaration, 'declarations').map(item => ({
               name: nodeName(childNode(item, 'id')),
               handler: auditedAdminRouteHandler(childNode(item, 'init')),
+              init: childNode(item, 'init'),
             }))
           : childNodes(statement, 'specifiers').map(item => ({
               name: nodeName(childNode(item, 'exported')),
               handler: null,
+              init: null,
             }));
-    return exported.flatMap(({ name, handler }) =>
-      name !== null && ROUTE_METHODS.includes(name) ? [{ method: name, handler }] : []
+    return exported.flatMap(({ name, handler, init }) =>
+      name !== null && ROUTE_METHODS.includes(name) ? [{ method: name, handler, init }] : []
     );
   });
+}
+
+function adminGuardProblem(file: ParsedFile, body: AstNode): string | null {
+  const guard = file.nodes.find(
+    node =>
+      node.type === 'AwaitExpression' &&
+      within(node, body) &&
+      calleeName(unwrap(childNode(node, 'argument'))) === 'getUserFromAuth'
+  );
+  if (!guard) return 'no admin guard';
+  const returnsRefusal = file.nodes.some(node => {
+    const argument = unwrap(childNode(node, 'argument'));
+    const name =
+      argument?.type === 'MemberExpression'
+        ? nodeName(childNode(argument, 'property'))
+        : nodeName(argument);
+    return (
+      node.type === 'ReturnStatement' &&
+      within(node, body) &&
+      node.start > guard.end &&
+      name === 'authFailedResponse'
+    );
+  });
+  if (!hasTrueOption(unwrap(childNode(guard, 'argument')), 'adminOnly')) {
+    return 'getUserFromAuth without adminOnly: true';
+  }
+  if (!returnsRefusal) return 'authFailedResponse is not returned';
+  return null;
+}
+
+/**
+ * When `localName` is imported from a repository module and names a function
+ * that carries the admin guard, null if that factory guards the request,
+ * otherwise why not; undefined when `localName` is not an imported binding.
+ */
+export function importedRouteFactoryGuardProblem(
+  importer: string,
+  localName: string
+): string | null | undefined {
+  if (!fs.existsSync(path.join(REPO_ROOT, importer))) return undefined;
+  for (const statement of childNodes(parseRepoFile(importer).program, 'body')) {
+    if (statement.type !== 'ImportDeclaration') continue;
+    const specifier = childNodes(statement, 'specifiers').find(
+      item => item.type === 'ImportSpecifier' && nodeName(childNode(item, 'local')) === localName
+    );
+    const from = importedFile(importer, String(childNode(statement, 'source')?.value ?? ''));
+    if (!specifier || from === null) continue;
+    const imported = nodeName(childNode(specifier, 'imported')) ?? '';
+    const helper = parseRepoFile(from);
+    const body = childNode(functionNamed(helper, imported), 'body');
+    if (body === null) return `imported factory ${imported} has no body`;
+    return adminGuardProblem(helper, body);
+  }
+  return undefined;
 }
 
 /**
@@ -699,10 +755,19 @@ export function adminApiHandlerProblems(
   adminTrpcPaths: ReadonlySet<string>
 ): string[] {
   const problems: string[] = [];
-  for (const { method, handler } of exportedRouteHandlers(file)) {
+  for (const { method, handler, init } of exportedRouteHandlers(file)) {
     const body = childNode(handler, 'body');
     if (body === null) {
-      problems.push(`${method}: not a function declaration or an auditedAdminRoute handler`);
+      const callee = unwrap(childNode(unwrap(init), 'callee'));
+      const local = callee?.type === 'Identifier' ? nodeName(callee) : null;
+      const factoryProblem =
+        local === null ? undefined : importedRouteFactoryGuardProblem(file.file, local);
+      if (factoryProblem === null) continue;
+      problems.push(
+        `${method}: ${
+          factoryProblem ?? 'not a function declaration or an auditedAdminRoute handler'
+        }`
+      );
       continue;
     }
     const guard = file.nodes.find(
@@ -712,24 +777,8 @@ export function adminApiHandlerProblems(
         calleeName(unwrap(childNode(node, 'argument'))) === 'getUserFromAuth'
     );
     if (guard) {
-      const returnsRefusal = file.nodes.some(node => {
-        const argument = unwrap(childNode(node, 'argument'));
-        const name =
-          argument?.type === 'MemberExpression'
-            ? nodeName(childNode(argument, 'property'))
-            : nodeName(argument);
-        return (
-          node.type === 'ReturnStatement' &&
-          within(node, body) &&
-          node.start > guard.end &&
-          name === 'authFailedResponse'
-        );
-      });
-      if (!hasTrueOption(unwrap(childNode(guard, 'argument')), 'adminOnly')) {
-        problems.push(`${method}: getUserFromAuth without adminOnly: true`);
-      } else if (!returnsRefusal) {
-        problems.push(`${method}: authFailedResponse is not returned`);
-      }
+      const problem = adminGuardProblem(file, body);
+      if (problem !== null) problems.push(`${method}: ${problem}`);
       continue;
     }
     const calls = file.nodes.filter(node => node.type === 'CallExpression' && within(node, body));

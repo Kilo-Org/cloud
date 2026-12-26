@@ -1,4 +1,13 @@
 /* eslint-disable eslint-plugin-import/no-nodejs-modules, eslint-plugin-unicorn/prefer-module -- the press handler loads native modules, so its target literal is read from disk */
+import {
+  collect,
+  element,
+  mockComponent,
+  mockModifier,
+  type Rendered,
+  texts,
+} from './swift-ui-test-utils';
+
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -15,14 +24,6 @@ describe('Live Activity registration', () => {
     expect(LIVE_ACTIVITY_NAME).toBe('ActiveAgentsLiveActivity');
   });
 });
-
-function mockComponent(kind: string) {
-  return Object.assign((props: Record<string, unknown>) => ({ kind, props }), { kind });
-}
-
-function mockModifier(name: string) {
-  return (args?: unknown) => ({ $type: name, args });
-}
 
 vi.mock('expo-widgets', () => ({ createLiveActivity: () => ({}), widgetsDirectory: '' }));
 vi.mock('@expo/ui/swift-ui', () => ({
@@ -57,38 +58,8 @@ vi.mock('@expo/ui/swift-ui/modifiers', () => ({
 }));
 vi.mock('@/i18n', () => ({ i18n: { on: vi.fn(), t: (key: string) => key } }));
 
-type Rendered = { kind: string; props: Record<string, unknown> };
 type State = Parameters<typeof activeAgentsLiveActivityLayout>[0];
 
-function element(node: unknown): Rendered | null {
-  // eslint-disable-next-line anti-slop/no-runtime-typeof -- walks the untyped JSX element tree
-  if (node === null || typeof node !== 'object' || !('type' in node) || !('props' in node)) {
-    return null;
-  }
-  const { type, props } = node;
-  // eslint-disable-next-line anti-slop/no-runtime-typeof -- walks the untyped JSX element tree
-  if (typeof type !== 'function' || !('kind' in type) || typeof type.kind !== 'string') {
-    return null;
-  }
-  // A JSX element's props object; every reader below narrows the field it uses.
-  const record = props as Record<string, unknown>;
-  return { kind: type.kind, props: record };
-}
-
-function collect(node: unknown): Rendered[] {
-  const root = element(node);
-  if (root === null) {
-    return Array.isArray(node) ? node.flatMap(item => collect(item)) : [];
-  }
-  const raw = root.props.children;
-  const kids = Array.isArray(raw) ? raw.flat(Infinity) : [raw];
-  return [root, ...kids.flatMap(child => collect(child))];
-}
-
-const texts = (node: unknown) =>
-  collect(node)
-    .filter(item => item.kind === 'Text' && typeof item.props.children === 'string')
-    .map(item => item.props.children as string);
 const buttons = (node: unknown) => collect(node).filter(item => item.kind === 'Button');
 
 const UPDATED_AT = new Date().toISOString();

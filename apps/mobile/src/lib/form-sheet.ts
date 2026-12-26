@@ -8,6 +8,7 @@ import {
 } from 'react-native';
 import { initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { searchPickerHeaderInList } from '@/lib/form-sheet-detents';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useScreenInsets } from '@/lib/screen-insets';
 
@@ -64,7 +65,7 @@ function resolveWindowTopInset(top: number, windowHeight: number): number {
 
 // Android formSheets can't hit 1.0 without clipping under the status bar, so
 // the "full" detent is capped just below the top inset there; iOS can use 1.
-export function useFormSheetDetents() {
+function useFullSheetDetentWithHeight() {
   const { height } = useWindowDimensions();
   const { top } = useSafeAreaInsets();
   const androidTopInset = resolveWindowTopInset(top, height);
@@ -72,8 +73,23 @@ export function useFormSheetDetents() {
     height > 0 ? Math.max(0.5, (height - androidTopInset) / height) : 1;
   const fullSheetDetent = Platform.OS === 'android' ? androidFullSheetDetent : 1;
 
+  return { fullSheetDetent, height };
+}
+
+export function useFormSheetDetents() {
+  const { fullSheetDetent } = useFullSheetDetentWithHeight();
+
   return { fullSheetDetent };
 }
+
+type FormSheetScreenOptions<Detents extends [number] | [number, number]> = {
+  presentation: 'formSheet';
+  sheetAllowedDetents: Detents;
+  sheetGrabberVisible: true;
+  headerShown: false;
+  sheetShouldOverflowTopInset: true;
+  contentStyle: { backgroundColor: string };
+};
 
 /**
  * The options every formSheet route in the app registers.
@@ -86,14 +102,33 @@ export function useFormSheetDetents() {
  * sheet (the new-session screen's olive "Start session" button under the repo
  * picker). `fullSheetDetent` keeps the top edge below the status bar in that
  * full-height measure.
+ *
+ * A searchable picker keeps one full-height detent on Android, and on iOS too
+ * in a short window: the half detent leaves its results behind the IME or
+ * sizes the sheet so small its first row clips while the shared
+ * `searchPickerHeaderInList` rule moves the search field into the list.
  */
-export function useFormSheetScreenOptions() {
-  const { fullSheetDetent } = useFormSheetDetents();
+export function useFormSheetScreenOptions(options?: {
+  searchable?: false;
+}): FormSheetScreenOptions<[number, number]>;
+export function useFormSheetScreenOptions(options: {
+  searchable: true;
+}): FormSheetScreenOptions<[number] | [number, number]>;
+export function useFormSheetScreenOptions(options?: {
+  searchable?: boolean;
+}): FormSheetScreenOptions<[number] | [number, number]>;
+export function useFormSheetScreenOptions(options?: {
+  searchable?: boolean;
+}): FormSheetScreenOptions<[number] | [number, number]> {
+  const { fullSheetDetent, height } = useFullSheetDetentWithHeight();
   const colors = useThemeColors();
+  const fullHeightSearchSheet =
+    options?.searchable === true &&
+    (Platform.OS === 'android' || searchPickerHeaderInList({ windowHeight: height }));
 
   return {
     presentation: 'formSheet' as const,
-    sheetAllowedDetents: [0.5, fullSheetDetent] as [number, number],
+    sheetAllowedDetents: fullHeightSearchSheet ? [fullSheetDetent] : [0.5, fullSheetDetent],
     sheetGrabberVisible: true,
     headerShown: false,
     sheetShouldOverflowTopInset: true,

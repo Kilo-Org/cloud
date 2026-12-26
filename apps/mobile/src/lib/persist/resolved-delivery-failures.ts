@@ -1,10 +1,10 @@
 import { z } from 'zod';
 
-import { isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { isSignOutActive } from '@/lib/auth/sign-out-state';
-import { chainSave } from '@/lib/hooks/save-chain';
-import * as encryptedKv from '@/lib/persist/encrypted-kv';
-import { readCacheScope } from '@/lib/persist/read-cache';
+import {
+  type BoundedSessionStoreConfig,
+  readBoundedSessionList,
+  updateBoundedSessionList,
+} from '@/lib/persist/bounded-session-store';
 
 /**
  * Bounded, per-user memory of delivery failures the user already resolved by
@@ -35,61 +35,19 @@ export const RESOLVED_DELIVERY_MAX_IDS = 100;
  */
 export const RESOLVED_DELIVERY_MAX_SESSIONS = 20;
 
-const RESOLVED_DELIVERY_KEY_PREFIX = 'resolved-delivery:';
-
-const resolvedIdsSchema = z.array(z.string().min(1));
-
-function resolvedDeliveryKey(sessionId: string): string {
-  return `${RESOLVED_DELIVERY_KEY_PREFIX}${sessionId}`;
-}
-
-/**
- * Serializes the read-modify-write for one user's session through `chainSave`.
- * Keys are namespaced with the user id so one account's queue never blocks or
- * interleaves with another's in the same process.
- */
-function resolvedDeliveryChainKey(userId: string, sessionId: string): string {
-  return `${RESOLVED_DELIVERY_KEY_PREFIX}${userId}:${sessionId}`;
-}
-
-/**
- * Drops the oldest session entries beyond the cap for this key family only;
- * the read-cache blob and transcript pages in the same scope are untouched.
- * `listEntries` is ascending by `updatedAt`.
- */
-async function evictOldestSessions(scope: string): Promise<void> {
-  const entries = await encryptedKv.listEntries(scope);
-  const resolved = entries.filter(entry => entry.k.startsWith(RESOLVED_DELIVERY_KEY_PREFIX));
-  const excess = resolved.length - RESOLVED_DELIVERY_MAX_SESSIONS;
-  if (excess <= 0) {
-    return;
-  }
-  await Promise.all(
-    resolved.slice(0, excess).map(async entry => {
-      await encryptedKv.removeItem(scope, entry.k);
-    })
-  );
-}
+const resolvedDeliveryStore: BoundedSessionStoreConfig<string> = {
+  keyPrefix: 'resolved-delivery:',
+  maxIds: RESOLVED_DELIVERY_MAX_IDS,
+  maxSessions: RESOLVED_DELIVERY_MAX_SESSIONS,
+  schema: z.array(z.string().min(1)),
+};
 
 /** Reads the resolved delivery-failure ids for a session; `[]` on any miss. */
-export async function readResolvedDeliveryFailures(
+export function readResolvedDeliveryFailures(
   userId: string,
   sessionId: string
 ): Promise<readonly string[]> {
-  if (userId === '' || sessionId === '') {
-    return [];
-  }
-  try {
-    const raw = await encryptedKv.getItem(readCacheScope(userId), resolvedDeliveryKey(sessionId));
-    if (raw === null) {
-      return [];
-    }
-    const parsed: unknown = JSON.parse(raw);
-    const result = resolvedIdsSchema.safeParse(parsed);
-    return result.success ? result.data : [];
-  } catch {
-    return [];
-  }
+  return readBoundedSessionList(resolvedDeliveryStore, userId, sessionId);
 }
 
 /**
@@ -118,35 +76,12 @@ export async function persistResolvedDeliveryFailure(
   sessionId: string,
   messageId: string
 ): Promise<void> {
-  const { userId, authEpoch } = owner;
-  if (userId === '' || sessionId === '' || messageId === '') {
-    return;
-  }
-  try {
-    await chainSave(resolvedDeliveryChainKey(userId, sessionId), async () => {
-      // Early exit, and the fence for the queued case: a write that chained
-      // behind another one must not proceed once teardown has started.
-      if (isSignOutActive() || !isCurrentAuthEpoch(authEpoch)) {
-        return;
-      }
-      const existing = await readResolvedDeliveryFailures(userId, sessionId);
-      if (existing.includes(messageId)) {
-        return;
-      }
-      const next = [...existing, messageId].slice(-RESOLVED_DELIVERY_MAX_IDS);
-      const scope = readCacheScope(userId);
-      // The fence is re-read after the awaited read and before the write, with
-      // no await in between: sign-out flips its flag and bumps the epoch
-      // synchronously, before it clears `cache:<userId>:`, so a read that
-      // resolved past that moment must not repopulate the scope teardown just
-      // cleared. Same fence as `session-transcript-cache.ts`.
-      if (isSignOutActive() || !isCurrentAuthEpoch(authEpoch)) {
-        return;
-      }
-      await encryptedKv.setItem(scope, resolvedDeliveryKey(sessionId), JSON.stringify(next));
-      await evictOldestSessions(scope);
-    });
-  } catch {
-    // A failed write costs one restored footer, never a broken retry.
-  }
+  await updateBoundedSessionList(resolvedDeliveryStore, {
+    owner,
+    sessionId,
+    messageId,
+    // A retry that resolved twice is already recorded; another write would
+    // only churn the entry.
+    update: existing => (existing.includes(messageId) ? null : [...existing, messageId]),
+  });
 }

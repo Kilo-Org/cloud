@@ -23,6 +23,9 @@ vi.mock('expo-localization', () => ({
   getLocales: () => [{ languageTag: 'en-US' }],
   getCalendars: () => [{ uses24hourClock: false }],
 }));
+// The Android sink's side-effect import installs token delivery from the
+// expo-widgets native graph; this widget-task suite replaces it.
+vi.mock('@/lib/glanceable/delivery-registration', () => ({}));
 
 const mocks = vi.hoisted(() => {
   let snapshot: string | null = null;

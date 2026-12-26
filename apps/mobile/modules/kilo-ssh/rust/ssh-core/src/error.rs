@@ -353,29 +353,12 @@ mod tests {
     #[test]
     fn categories_are_stable() {
         let categories: Vec<&str> = every_error().iter().map(SshError::category).collect();
+        let canonical: Vec<String> =
+            serde_json::from_str(include_str!("../../../ssh-error-codes.json")).unwrap();
 
         assert_eq!(
             categories,
-            [
-                "Network",
-                "Timeout",
-                "HostKeyRejected",
-                "AuthFailed",
-                "AuthCancelled",
-                "UnsupportedAlgorithm",
-                "KeyParse",
-                "WrongPassphrase",
-                "InvalidExport",
-                "ChannelClosed",
-                "Protocol",
-                "OutputLimit",
-                "KeyGeneration",
-                "NotFound",
-                "PermissionDenied",
-                "Cancelled",
-                "Forwarding",
-                "LocalIo",
-            ]
+            canonical.iter().map(String::as_str).collect::<Vec<_>>()
         );
     }
 

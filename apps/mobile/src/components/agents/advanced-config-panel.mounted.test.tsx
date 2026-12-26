@@ -490,11 +490,8 @@ describe('AdvancedConfigPanel', () => {
     // The blank draft row is the second slot in the list, so its controls name
     // command 2 instead of falling back to a context-free "Move up"/"Delete".
     expect(field(renderer, 'Command 2')).toBeDefined();
-    expect(
-      renderer.root
-        .findAll(node => typeof node.props.onPress === 'function')
-        .map(node => node.props.accessibilityLabel)
-    ).toEqual(
+    const rowControls = renderer.root.findAll(node => typeof node.props.onPress === 'function');
+    expect(rowControls.map(node => node.props.accessibilityLabel)).toEqual(
       expect.arrayContaining([
         'Move command 1 up',
         'Move command 1 down',
@@ -504,6 +501,12 @@ describe('AdvancedConfigPanel', () => {
         'Delete command 2',
       ])
     );
+    expect(
+      rowControls
+        .filter(node => node.props.accessibilityLabel === 'Delete command 2')
+        .map(node => node.props.accessibilityHint)
+    ).toEqual(['2 / 2']);
+    expect(field(renderer, 'Command 2').props.accessibilityHint).toBe('2 / 2');
   });
 
   it('offers Save as profile once a manual variable exists', () => {

@@ -41,11 +41,7 @@ import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { getNewProfilePath, type ProfileManagementStack } from '@/lib/profile-agent-navigation';
 import { connectedServicesHref } from '@/lib/profile-navigation';
 import { type ProfileExternalOpener } from '@/lib/profile-route-stack';
-
-/** The mutation hook toasts `error.message`; the screen supplies a fallback otherwise. */
-function hasUsableMessage(error: unknown): boolean {
-  return error instanceof Error && error.message.trim().length > 0;
-}
+import { hasUsableMessage } from '@/lib/usable-error-message';
 
 /**
  * The repo bindings screen: every default profile binding for the context, with

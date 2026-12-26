@@ -1,6 +1,8 @@
 import {
+  audienceOfScope,
   KILO_API_HOME_WIDGET_SCOPE,
   KILO_MOBILE_CLIENT_ID,
+  resourceOfAudience,
   UTS_MAX_TOKENS_PER_CALL,
   UTS_NATIVE_EMAIL_START_PATH,
   UTS_NATIVE_SIGNIN_CHALLENGE_PATH,
@@ -184,14 +186,7 @@ function authorizationBody(
     client_id: KILO_MOBILE_CLIENT_ID,
     redirect_uri: MOBILE_UTS_REDIRECT,
     scope: [...scopes],
-    resource: [
-      ...new Set(
-        scopes.map(scope => {
-          const audience = scope.split(':')[0] ?? '';
-          return `urn:kilo:service:${audience}`;
-        })
-      ),
-    ],
+    resource: [...new Set(scopes.map(scope => resourceOfAudience(audienceOfScope(scope))))],
   };
 }
 
@@ -225,24 +220,24 @@ export async function completeNativeSignIn(
   // Match the browser sign-in: a platform that can hold the widget's device-bound key signs in
   // with it and asks for the widget scope, so the home widget can renew without the app open.
   const signer = await createWidgetSigner(environment);
-  const requestedScopes = signer ? [...new Set([...scopes, KILO_API_HOME_WIDGET_SCOPE])] : scopes;
-  const [key, verifier, state] = await Promise.all([
-    signer?.key ?? createDpopKey(),
-    randomOAuthValue(),
-    randomOAuthValue(),
-  ]);
-  const [codeChallenge, jkt] = await Promise.all([
-    sha256Base64url(verifier),
-    signer?.thumbprint ?? dpopThumbprint(key),
-  ]);
-  const common = {
-    ...authorizationBody(proof.method, requestedScopes),
-    code_challenge: codeChallenge,
-    dpop_jkt: jkt,
-    state,
-  };
   let session: MobileUtsSession | null = null;
   try {
+    const requestedScopes = signer ? [...new Set([...scopes, KILO_API_HOME_WIDGET_SCOPE])] : scopes;
+    const [key, verifier, state] = await Promise.all([
+      signer?.key ?? createDpopKey(),
+      randomOAuthValue(),
+      randomOAuthValue(),
+    ]);
+    const [codeChallenge, jkt] = await Promise.all([
+      sha256Base64url(verifier),
+      signer?.thumbprint ?? dpopThumbprint(key),
+    ]);
+    const common = {
+      ...authorizationBody(proof.method, requestedScopes),
+      code_challenge: codeChallenge,
+      dpop_jkt: jkt,
+      state,
+    };
     // Proof validation and the issuer's refusal are answered inside the guarded region too: a
     // request that never becomes a session must not leave the signing key it never bound on the
     // device.

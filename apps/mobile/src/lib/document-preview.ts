@@ -12,8 +12,8 @@ import {
   scopedFilePartCacheId,
   writeFilePartCacheData,
 } from '@/components/agents/file-part-cache-storage';
-import { stripDataUrlBase64Prefix } from '@/components/agents/tool-card-image-cache';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { stripDataUrlBase64Prefix } from '@/lib/base64-data-url';
 import {
   downloadRemoteFile,
   getSafeCacheFilename,

@@ -1,9 +1,6 @@
-import { memo, useCallback, useMemo } from 'react';
-import { useTranslation } from 'react-i18next';
+import { memo } from 'react';
 
-import { commandRowA11yLabel } from '@/components/profiles/profile-commands-model';
-import { ReorderableItem, ReorderableItemActions } from '@/components/profiles/reorderable-item';
-import { SetupCommandField } from '@/components/profiles/setup-command-field';
+import { SetupCommandRow } from '@/components/profiles/setup-command-row';
 
 type ProfileCommandRowProps = Readonly<{
   command: string;
@@ -32,89 +29,17 @@ export const ProfileCommandRow = memo(function ProfileCommandRow({
   onMove,
   onRemove,
 }: ProfileCommandRowProps) {
-  const { t } = useTranslation();
-  const position = index + 1;
-  const isFirst = index === 0;
-  const isLast = index === count - 1;
-  const rowHint = useMemo(() => commandRowA11yLabel(index, count), [index, count]);
-  // Every row is a command slot, so a blank draft row keeps the position it
-  // occupies in the list and its controls name that command, as the saved
-  // rows around it do.
-  const upLabel = useMemo(() => t('profiles.moveCommandUp', { position }), [t, position]);
-  const downLabel = useMemo(() => t('profiles.moveCommandDown', { position }), [t, position]);
-  const deleteLabel = useMemo(() => t('profiles.deleteCommand', { position }), [t, position]);
-  // The field's label is also its accessible name, so it carries the same
-  // position the row's move and delete controls announce.
-  const commandLabel = useMemo(
-    () => t('profiles.commandLabelPosition', { position }),
-    [t, position]
-  );
-  const handleChangeText = useCallback(
-    (value: string) => {
-      onChange(index, value);
-    },
-    [index, onChange]
-  );
-  const handleEndEditing = useCallback(() => {
-    onCommit(index);
-  }, [index, onCommit]);
-  const handleMoveUp = useCallback(() => {
-    onMove(index, -1);
-  }, [index, onMove]);
-  const handleMoveDown = useCallback(() => {
-    onMove(index, 1);
-  }, [index, onMove]);
-  const handleRemove = useCallback(() => {
-    onRemove(index);
-  }, [index, onRemove]);
-  const actions = useMemo(
-    () =>
-      canManage ? (
-        <ReorderableItemActions
-          moveUp={{
-            label: upLabel,
-            hint: rowHint,
-            disabled: isFirst,
-            onPress: handleMoveUp,
-          }}
-          moveDown={{
-            label: downLabel,
-            hint: rowHint,
-            disabled: isLast,
-            onPress: handleMoveDown,
-          }}
-          remove={{
-            label: deleteLabel,
-            hint: rowHint,
-            onPress: handleRemove,
-          }}
-        />
-      ) : undefined,
-    [
-      canManage,
-      upLabel,
-      downLabel,
-      deleteLabel,
-      rowHint,
-      isFirst,
-      isLast,
-      handleMoveUp,
-      handleMoveDown,
-      handleRemove,
-    ]
-  );
-
   return (
-    <ReorderableItem actions={actions}>
-      <SetupCommandField
-        command={command}
-        label={commandLabel}
-        multiline
-        accessibilityHint={rowHint}
-        readOnly={!canManage}
-        onChangeText={handleChangeText}
-        onEndEditing={handleEndEditing}
-      />
-    </ReorderableItem>
+    <SetupCommandRow
+      command={command}
+      index={index}
+      count={count}
+      canManage={canManage}
+      multiline
+      onChange={onChange}
+      onCommit={onCommit}
+      onMove={onMove}
+      onRemove={onRemove}
+    />
   );
 });

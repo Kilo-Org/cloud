@@ -10,7 +10,7 @@
 import { RETRYABLE_WRAPPER_MESSAGES } from '@kilocode/app-shared/cloud-agent-error';
 import { z } from 'zod';
 
-import { MobileUtsError } from '@/lib/auth/uts-error';
+import { MobileUtsError, type MobileUtsErrorCode } from '@/lib/auth/uts-error';
 
 /** Server copy for a sandbox that went to sleep; the pty is gone with it. */
 const SANDBOX_SLEEPING_MESSAGE = 'The sandbox is sleeping. Send a message to resume.';
@@ -38,7 +38,7 @@ const RETRYABLE_TICKET_REFUSALS = {
   temporarily_unavailable: true,
   use_dpop_nonce: true,
   invalid_response: true,
-} as const;
+} as const satisfies Partial<Record<MobileUtsErrorCode, true>>;
 
 /** UTS ticket refusals that represent a definite authorization/scope denial. */
 const FORBIDDEN_TICKET_REFUSALS = {
@@ -48,7 +48,7 @@ const FORBIDDEN_TICKET_REFUSALS = {
   invalid_grant: true,
   resource_not_available: true,
   superseded: true,
-} as const;
+} as const satisfies Partial<Record<MobileUtsErrorCode, true>>;
 
 /** A socket payload: the shell's bytes, or the text of a Worker control frame. */
 export type TerminalFrame = { kind: 'binary'; data: ArrayBuffer } | { kind: 'text'; text: string };

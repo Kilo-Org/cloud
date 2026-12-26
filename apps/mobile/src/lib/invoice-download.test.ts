@@ -9,6 +9,7 @@ import {
   selectInvoiceRowState,
 } from '@/lib/invoice-download';
 import { ShareRemoteFileError } from '@/lib/share-remote-file';
+import { selectShareFailureMessage } from '@/lib/share-failure-message';
 import { i18n } from '@/i18n';
 
 vi.mock('expo-file-system', () => ({
@@ -51,6 +52,21 @@ describe('selectInvoiceRowState', () => {
         sharing: false,
       })
     ).toBe('idle');
+  });
+});
+
+describe('selectShareFailureMessage', () => {
+  it('evaluates the fallback only for retry and general failures', () => {
+    for (const kind of ['sharing-unavailable', 'file-unavailable'] as const) {
+      const fallback = vi.fn(() => 'fallback');
+      expect(selectShareFailureMessage(kind, fallback)).not.toBe('fallback');
+      expect(fallback).not.toHaveBeenCalled();
+    }
+    for (const kind of ['retry', 'general'] as const) {
+      const fallback = vi.fn(() => 'fallback');
+      expect(selectShareFailureMessage(kind, fallback)).toBe('fallback');
+      expect(fallback).toHaveBeenCalledTimes(1);
+    }
   });
 });
 

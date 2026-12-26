@@ -591,6 +591,20 @@ describe('waiting ask store', () => {
     await expect(readWaitingAsk()).resolves.toEqual(ask);
   });
 
+  it('retries hydration after an unreadable null read until the upgrade marker lands', async () => {
+    setLocalScope(CTX);
+    store.delete(WIDGET_STORE_CLASS_MARKER.key);
+
+    // No marker: a null read cannot be trusted as absence, so it stays retryable.
+    await expect(readWaitingAsk()).resolves.toBeNull();
+
+    const ask = askFor({ kiloSessionId: 'after-upgrade' });
+    store.set(ASK_KEY, JSON.stringify(ask));
+    store.set(WIDGET_STORE_CLASS_MARKER.key, WIDGET_STORE_CLASS_MARKER.value);
+
+    await expect(readWaitingAsk()).resolves.toEqual(ask);
+  });
+
   it('writes synchronously and skips a re-record that changes only recordedAt', async () => {
     const ask = askFor();
     recordWaitingAsk(ask);

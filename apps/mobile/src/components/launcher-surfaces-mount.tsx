@@ -4,7 +4,11 @@ import { useTranslation } from 'react-i18next';
 import { resolveIncomingUrl } from '@kilocode/app-shared/universal-links';
 
 import { setPendingDeepLink } from '@/lib/deep-link-launch';
-import { type ActiveSession, useLiveAgentSessions } from '@/lib/hooks/use-agent-sessions';
+import {
+  isActiveSessionNeedsInput,
+  useActiveSessionAttention,
+} from '@/lib/hooks/use-active-session-attention';
+import { useLiveAgentSessions } from '@/lib/hooks/use-agent-sessions';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { deriveLauncherTargets, waitedSinceFor } from '@/lib/launcher-surfaces';
 import {
@@ -18,45 +22,6 @@ import {
   publishLauncherSurfaces,
 } from '@/lib/native-launcher-surfaces';
 import { useOrganization } from '@/lib/organization-context';
-import {
-  batchSessionAttention,
-  isAttentionAcked,
-  reconcileSessionAttention,
-  type SessionAttentionHydration,
-  shouldShowNeedsInput,
-  useSessionAttentionHydration,
-  useSessionAttentionRevision,
-} from '@/lib/session-attention';
-
-/**
- * The waiting sessions, in the tab layout's exact filter, paired with how long
- * each has waited. `waitedSinceFor` maps the server's `statusUpdatedAt` raise
- * timestamp to the sort key and reports `POSITIVE_INFINITY` for a row without
- * one, so a timestamp-less row can never outrank a row that has a real wait.
- * A row the ack store has not hydrated is not waiting: the store answers "not
- * acked" for every raise while it loads, so counting it would put back a
- * shortcut the person already answered.
- */
-function selectWaitingSessions(
-  sessions: readonly ActiveSession[],
-  hydration: SessionAttentionHydration
-) {
-  return sessions
-    .filter(session =>
-      shouldShowNeedsInput({
-        status: session.status,
-        hydration,
-        isAcked: isAttentionAcked(session.id, {
-          raiseId: session.statusUpdatedAt ?? session.status,
-          status: session.status,
-        }),
-      })
-    )
-    .map(session => ({
-      id: session.id,
-      waitedSince: waitedSinceFor(session.statusUpdatedAt),
-    }));
-}
 
 /**
  * The launcher entry points, fed by the same `activeSessions.list` query the
@@ -84,32 +49,24 @@ export function LauncherSurfacesMount(): null {
     organizationId,
     enabled: orgLoaded,
   });
-  const attentionRevision = useSessionAttentionRevision();
-  const attentionHydration = useSessionAttentionHydration();
-
-  // The same reconciliation the Agents tab runs, so an ack or expiry lands in
-  // the shortcut's wait list on the same revision the badge uses.
-  useEffect(() => {
-    if (!orgLoaded) {
-      return;
-    }
-    batchSessionAttention(() => {
-      for (const session of activeSessions) {
-        reconcileSessionAttention(session.id, session.status, null);
-      }
-    });
-  }, [activeSessions, orgLoaded, attentionRevision]);
-
-  const waiting = selectWaitingSessions(activeSessions, attentionHydration);
+  // The same reconciliation and filter the Agents tab runs, so an ack or
+  // expiry lands in the shortcut's wait list on the same revision the badge
+  // uses. `waitedSinceFor` maps the server's `statusUpdatedAt` raise timestamp
+  // to the sort key and reports `POSITIVE_INFINITY` for a row without one, so
+  // a timestamp-less row can never outrank a row that has a real wait.
+  const { attentionHydration, rows } = useActiveSessionAttention({ activeSessions, orgLoaded });
+  const waiting = rows
+    .filter(row => isActiveSessionNeedsInput(row))
+    .map(row => ({ id: row.id, waitedSince: waitedSinceFor(row.statusUpdatedAt) }));
 
   const lastOpenedSessionId = useSyncExternalStore(subscribeLastOpenedSession, () =>
     getLastOpenedSession(userId ?? null)
   );
 
   // Derived in render, like the Agents tab badge: the filter reads the
-  // module-level ack store, and `attentionRevision` above is what re-runs this
-  // render. The publisher is what keeps the OS write count down, so a repeated
-  // derivation costs one string compare.
+  // module-level ack store, and the shared hook's attention subscription is
+  // what re-runs this render. The publisher is what keeps the OS write count
+  // down, so a repeated derivation costs one string compare.
   const targets = deriveLauncherTargets({ waiting, lastOpenedSessionId });
 
   // Publish on the happy path only. `hasAcceptedSuccess` keeps an unconfirmed

@@ -18,7 +18,7 @@ import {
   selectInvoiceRowState,
   shareInvoicePdf,
 } from '@/lib/invoice-download';
-import { cn, firstNonEmpty } from '@/lib/utils';
+import { cn, firstNonEmpty, lookup } from '@/lib/utils';
 
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
 
@@ -56,11 +56,6 @@ const STATUS_META = {
   },
   void: NEUTRAL_BADGE,
 } as const satisfies Record<string, { pillClass: string; textClass: string }>;
-
-/** Looks up a possibly-unknown key in a literal dictionary without widening its type. */
-function lookup<V>(dictionary: Readonly<Record<string, V>>, key: string): V | undefined {
-  return (dictionary as Readonly<Record<string, V | undefined>>)[key];
-}
 
 function statusMeta(status: string, t: TFunction) {
   const meta = lookup(STATUS_META, status);

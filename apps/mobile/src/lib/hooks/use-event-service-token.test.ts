@@ -12,8 +12,7 @@ vi.mock('@/lib/auth/uts-config', () => ({ EVENT_SCOPE: 'event-service:events.sub
 vi.mock('@/lib/auth/auth-epoch', () => ({ currentAuthEpoch: () => 7 }));
 vi.mock('@/lib/auth/uts-session', () => ({ mobileAccessToken: mocks.mobileAccessToken }));
 
-const { clearEventServiceTokenCache, useEventServiceTokenGetter } =
-  await import('./use-event-service-token');
+const { useEventServiceTokenGetter } = await import('./use-event-service-token');
 
 describe('event-service authentication', () => {
   beforeEach(() => {
@@ -51,11 +50,5 @@ describe('event-service authentication', () => {
     const getToken = useEventServiceTokenGetter();
 
     await expect(getToken()).rejects.toThrow('not authenticated');
-  });
-
-  it('keeps the clear seam a no-op because the grant expires on its own', () => {
-    expect(() => {
-      clearEventServiceTokenCache();
-    }).not.toThrow();
   });
 });

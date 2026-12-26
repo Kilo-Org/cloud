@@ -191,23 +191,25 @@ async function settlePendingAcks(pending: readonly PendingAck[], env: Env): Prom
   return settleError;
 }
 
-function settleAxiomFailure(item: PendingAck, error: AxiomDeliveryError): void {
-  if (isAuditDeadLetterQueue(item.queue) && item.message.attempts >= FINAL_DLQ_ATTEMPT) {
+type FailureTarget = Pick<PendingAck, 'message' | 'queue' | 'identity'>;
+
+function settleAxiomFailure(target: FailureTarget, error: AxiomDeliveryError): void {
+  if (isAuditDeadLetterQueue(target.queue) && target.message.attempts >= FINAL_DLQ_ATTEMPT) {
     // R2 already confirmed retention. Axiom does not justify dropping the archive receipt.
     console.error(
       JSON.stringify({
         event: 'audit_relay.dead_letter_axiom_owed',
-        queue: item.queue,
-        stream: item.identity.stream,
-        fromSeq: item.identity.fromSeq,
-        toSeq: item.identity.toSeq,
+        queue: target.queue,
+        stream: target.identity.stream,
+        fromSeq: target.identity.fromSeq,
+        toSeq: target.identity.toSeq,
         error: error.kind,
       })
     );
-    item.message.ack();
+    target.message.ack();
     return;
   }
-  retryDelivery(item.message, item.queue, item.identity, {
+  retryDelivery(target.message, target.queue, target.identity, {
     stage: 'axiom',
     error: `${error.kind}:${error.detail}`,
   });
@@ -307,9 +309,9 @@ async function handleMessage(
     return null;
   }
 
+  const finalDlqAttempt = isAuditDeadLetterQueue(queue) && message.attempts >= FINAL_DLQ_ATTEMPT;
   try {
     const { archive, r2Ms, axiomMs, key, digest } = await deliverBatchSinks(env, auditBatch);
-    const finalDlqAttempt = isAuditDeadLetterQueue(queue) && message.attempts >= FINAL_DLQ_ATTEMPT;
     return {
       message,
       queue,
@@ -326,41 +328,21 @@ async function handleMessage(
       receipt: { digest, key, ackedAt: Date.now() },
     };
   } catch (error) {
-    if (
-      error instanceof AxiomDeliveryError &&
-      isAuditDeadLetterQueue(queue) &&
-      message.attempts >= FINAL_DLQ_ATTEMPT
-    ) {
-      // R2 already confirmed retention. Axiom does not justify dropping the archive receipt.
-      console.error(
-        JSON.stringify({
-          event: 'audit_relay.dead_letter_axiom_owed',
-          queue,
-          stream: auditBatch.stream,
-          fromSeq: auditBatch.fromSeq,
-          toSeq: auditBatch.toSeq,
-          error: error.kind,
-        })
-      );
-      message.ack();
+    if (error instanceof AxiomDeliveryError) {
+      settleAxiomFailure({ message, queue, identity: auditBatch }, error);
       return null;
     }
-    if (
-      !(error instanceof AxiomDeliveryError) &&
-      isAuditDeadLetterQueue(queue) &&
-      message.attempts >= FINAL_DLQ_ATTEMPT
-    ) {
+    if (finalDlqAttempt) {
       // Terminal: the DLQ will never offer this batch again, so preserve the canonical gzip
       // bytes (or refusal metadata for sensitive queues) before acking; only an unpreservable
       // batch is logged as lost. Never a silent drop.
       await preserveFinalDeadLetter(message, queue, auditBatch, env, error);
       return null;
     }
-    const failure =
-      error instanceof AxiomDeliveryError
-        ? { stage: 'axiom' as const, error: `${error.kind}:${error.detail}` }
-        : { stage: 'put' as const, error: errorName(error) };
-    retryDelivery(message, queue, auditBatch, failure);
+    retryDelivery(message, queue, auditBatch, {
+      stage: 'put',
+      error: errorName(error),
+    });
     return null;
   }
 }

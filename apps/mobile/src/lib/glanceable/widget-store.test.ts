@@ -8,7 +8,9 @@ import {
 import { emptyHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
 
 import {
+  deleteGatedValue,
   type GatedSecureStore,
+  type NativeDeletableWidgetStore,
   type NativeWidgetStore,
   readGatedValueForUpdate,
   upgradeGatedValue,
@@ -41,6 +43,7 @@ import {
 import {
   GLANCEABLE_LEGACY_SCOPE_KEY,
   GLANCEABLE_SNAPSHOT_KEY,
+  GLANCEABLE_WAITING_ASK_KEY,
   HOME_WIDGET_DATA_KEY,
   migrateWidgetStoreAccessibility,
   SESSION_CARD_SCOPE_KEY,
@@ -61,7 +64,7 @@ type InspectableStore = {
   getItem: Mock<GetItem>;
   setItem: Mock<SetItem>;
   /** The native module stand-in, written with the platform's default class. */
-  native: NativeWidgetStore;
+  native: NativeDeletableWidgetStore;
   gated: GatedSecureStore;
 };
 
@@ -82,10 +85,14 @@ async function defaultSetItem(key: string, value: string): Promise<void> {
 function inspectableStore(write: SetItem = defaultSetItem): InspectableStore {
   const getItem = vi.fn(defaultGetItem);
   const setItem = vi.fn(write);
-  const native: NativeWidgetStore = {
+  const native: NativeDeletableWidgetStore = {
     AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY,
     getItemAsync: getItem,
     setItemAsync: setItem,
+    deleteItemAsync: async key => {
+      await Promise.resolve();
+      store.delete(key);
+    },
   };
   return { getItem, setItem, native, gated: withWidgetAccessibility(native) };
 }
@@ -195,6 +202,7 @@ describe('migrateWidgetStoreAccessibility', () => {
     [GLANCEABLE_LEGACY_SCOPE_KEY]: 'scope-key',
     [SESSION_CARD_SCOPE_KEY]: '{"version":1,"cards":{}}',
     [SESSION_TOKEN_IDENTITY_KEY]: '{"version":1,"sessions":{}}',
+    [GLANCEABLE_WAITING_ASK_KEY]: '{"kiloSessionId":"s1"}',
     [APP_UNLOCK_ENABLED_KEY]: 'enabled',
     [LIVE_ACTIVITY_KEY]: 'false',
     [ACTIVE_USER_ID_KEY]: 'u1',
@@ -266,6 +274,23 @@ describe('migrateWidgetStoreAccessibility', () => {
     expect(setItem).toHaveBeenCalledWith(LIVE_ACTIVITY_KEY, 'false', {
       keychainAccessible: AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY,
     });
+    expect(store.get(WIDGET_STORE_CLASS_MARKER.key)).toBe(WIDGET_STORE_CLASS_MARKER.value);
+  });
+
+  it('rewrites the waiting-ask mirror for the v3 marker that did not cover it', async () => {
+    store.set(WIDGET_STORE_CLASS_MARKER.key, 'after-first-unlock-v3');
+    store.set(GLANCEABLE_WAITING_ASK_KEY, '{"kiloSessionId":"s1"}');
+    const { setItem, native, gated } = inspectableStore();
+
+    await migrateWidgetStoreAccessibility(
+      () => gated,
+      () => native
+    );
+
+    expect(setItem).toHaveBeenCalledWith(GLANCEABLE_WAITING_ASK_KEY, '{"kiloSessionId":"s1"}', {
+      keychainAccessible: AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY,
+    });
+    expect(store.get(GLANCEABLE_WAITING_ASK_KEY)).toBe('{"kiloSessionId":"s1"}');
     expect(store.get(WIDGET_STORE_CLASS_MARKER.key)).toBe(WIDGET_STORE_CLASS_MARKER.value);
   });
 
@@ -472,5 +497,27 @@ describe('the class upgrade', () => {
     await expect(upgrade).resolves.toBe(true);
     await expect(publish).resolves.toBe(true);
     expect(store.get(GLANCEABLE_SNAPSHOT_KEY)).toBe('{"scopeKey":"new"}');
+  });
+
+  it('cannot restore a waiting ask a delete removes while it holds the item open', async () => {
+    const { getItem, gated, native } = inspectableStore();
+    const deletable = {
+      ...gated,
+      deleteItemAsync: (key: string) => native.deleteItemAsync(key),
+    };
+    const read = deferred<string | null>();
+    getItem.mockReturnValueOnce(read.promise);
+    store.set(GLANCEABLE_WAITING_ASK_KEY, '{"kiloSessionId":"s1"}');
+
+    const upgrade = upgradeGatedValue(() => deletable, GLANCEABLE_WAITING_ASK_KEY);
+    // The delete is issued while the upgrade still holds the read open. It
+    // waits on the item's queue, so the upgrade's write of the value it read
+    // can never land after the delete.
+    const clear = deleteGatedValue(() => deletable, GLANCEABLE_WAITING_ASK_KEY);
+    read.resolve('{"kiloSessionId":"s1"}');
+
+    await expect(upgrade).resolves.toBe(true);
+    await expect(clear).resolves.toBe(true);
+    expect(store.has(GLANCEABLE_WAITING_ASK_KEY)).toBe(false);
   });
 });

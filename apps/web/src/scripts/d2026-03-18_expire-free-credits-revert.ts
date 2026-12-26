@@ -22,6 +22,7 @@ import { db, closeAllDrizzleConnections } from '@kilocode/web-shared/lib/drizzle
 import { credit_transactions } from '@kilocode/db/schema';
 import { refreshExpirationPointer } from '@kilocode/web-shared/lib/creditAdjustments';
 import { eq } from 'drizzle-orm';
+import { confirmProceed, getDatabaseHost } from './lib/expire-credits-script-utils';
 
 type CreditMutation = {
   type: 'credit_transaction';
@@ -66,15 +67,7 @@ async function main() {
   console.log(`Mode: ${execute ? 'EXECUTE' : 'DRY RUN'}`);
   console.log(`Mutations file: ${mutationsFile}`);
 
-  const dbUrl = process.env.POSTGRES_SCRIPT_URL ?? process.env.POSTGRES_URL ?? '(unknown)';
-  const dbHost = (() => {
-    try {
-      return new URL(dbUrl).hostname;
-    } catch {
-      return dbUrl;
-    }
-  })();
-  console.log(`Database: ${dbHost}\n`);
+  console.log(`Database: ${getDatabaseHost()}\n`);
 
   // Parse mutations
   const creditMutations: CreditMutation[] = [];
@@ -99,13 +92,7 @@ async function main() {
   }
 
   if (!yes) {
-    const confirmRl = createInterface({ input: process.stdin, output: process.stdout });
-    const answer = await new Promise<string>(resolve => {
-      confirmRl.question('Proceed? (y/N) ', resolve);
-    });
-    confirmRl.close();
-    if (answer.trim().toLowerCase() !== 'y') {
-      console.log('Aborted.');
+    if (!(await confirmProceed(false, 'Proceed? (y/N) '))) {
       return;
     }
     console.log();

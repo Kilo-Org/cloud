@@ -6,6 +6,7 @@ import ai.kilo.reactnativessh.uniffi.ByteSink
 import ai.kilo.reactnativessh.uniffi.ShellChannel
 import ai.kilo.reactnativessh.uniffi.SshException
 import ai.kilo.reactnativessh.uniffi.SshSession
+import ai.kilo.reactnativessh.uniffi.validateShellSize
 
 /**
  * A shell channel as the terminal view sees it: bytes go straight from Rust to
@@ -35,8 +36,14 @@ internal class SshShellSource private constructor(
   }
 
   override fun resize(cols: Int, rows: Int) {
+    val size = try {
+      validateShellSize(cols.toLong(), rows.toLong())
+    } catch (ignored: SshException.Protocol) {
+      return
+    }
+
     try {
-      channel.resize(cols.toUInt(), rows.toUInt())
+      channel.resize(size.cols, size.rows)
     } catch (error: SshException.ChannelClosed) {
       delivery.onClosed(null, error.message ?: "shell channel is closed")
     }
@@ -49,7 +56,7 @@ internal class SshShellSource private constructor(
   fun close() {
     try {
       channel.shutdown()
-    } catch (_: SshException) {
+    } catch (ignored: SshException) {
       // The channel is already gone when the transport died first.
     }
   }
@@ -64,13 +71,13 @@ internal class SshShellSource private constructor(
       sessionId: String,
       session: SshSession,
       term: String,
-      cols: Int,
-      rows: Int,
+      cols: UInt,
+      rows: UInt,
       onTerminated: () -> Unit,
     ): SshShellSource {
       val activity = ShellActivity()
       val delivery = SinkDelivery(activity, onTerminated)
-      val channel = session.openShell(term, cols.toUInt(), rows.toUInt(), delivery)
+      val channel = session.openShell(term, cols, rows, delivery)
 
       return SshShellSource(sessionId, channel, delivery, activity)
     }

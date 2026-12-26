@@ -1,9 +1,14 @@
-import { type SessionAttentionHydration } from '@/lib/session-attention';
+import {
+  needsInputVisibility,
+  sessionNeedsInput,
+  shouldShowNeedsInput,
+} from '@/lib/session-attention-visibility';
 import { SESSION_ATTENTION_KEY } from '@/lib/storage-keys';
 
 /**
- * The ack store's two decisions, restated over a caller-supplied phase so a
- * suite can present the store as still loading or as settled.
+ * The ack store's two decisions, read from the shared pure module over a
+ * caller-supplied phase so a suite can present the store as still loading or
+ * as settled.
  *
  * A suite that mounts a surface reading the ack store needs to control that
  * store's phase, and the phase is what the surface's behaviour turns on: held
@@ -19,35 +24,9 @@ import { SESSION_ATTENTION_KEY } from '@/lib/storage-keys';
  * in `loading` and prove a derive waits for it (or still derives after the
  * bounded deadline).
  */
-function waitsForInput(status: string | null | undefined): boolean {
-  return status === 'question' || status === 'permission';
-}
-
-export function fakeNeedsInputVisibility(input: {
-  status: string | null | undefined;
-  hydration: SessionAttentionHydration;
-  isAcked: boolean;
-}): 'show' | 'hold' | 'hide' {
-  if (input.hydration === 'loading') {
-    return 'hold';
-  }
-  if (!waitsForInput(input.status)) {
-    return 'hide';
-  }
-  return input.isAcked ? 'hide' : 'show';
-}
-
-export function fakeShouldShowNeedsInput(input: {
-  status: string | null | undefined;
-  hydration: SessionAttentionHydration;
-  isAcked: boolean;
-}): boolean {
-  return fakeNeedsInputVisibility(input) === 'show';
-}
-
-export function fakeSessionNeedsInput(status: string | null | undefined): boolean {
-  return waitsForInput(status);
-}
+export const fakeNeedsInputVisibility = needsInputVisibility;
+export const fakeShouldShowNeedsInput = shouldShowNeedsInput;
+export const fakeSessionNeedsInput = sessionNeedsInput;
 
 // ── Encrypted-KV double ─────────────────────────────────────────────────────
 

@@ -20,6 +20,7 @@ import { Text } from '@/components/ui/text';
 import { ICON_TARGET_BOX_CLASS, STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
+import { stripDataUrlBase64Prefix } from '@/lib/base64-data-url';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useThemedActionSheetOptions } from '@/lib/hooks/use-themed-action-sheet';
@@ -58,7 +59,6 @@ import {
 } from './file-part-preview-cache';
 import { SessionPageSheet } from './session-page-sheet';
 import { refreshFilePartUrl, useResolvedFilePartUrl } from './file-part-url-resolver';
-import { stripDataUrlBase64Prefix } from './tool-card-image-cache';
 import { useIsUntrustedTranscript } from './untrusted-transcript-context';
 
 function isCurrentAuthFence(epoch: number): boolean {

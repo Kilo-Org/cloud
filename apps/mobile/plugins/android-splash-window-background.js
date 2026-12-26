@@ -1,3 +1,5 @@
+const { setStyleItem: setItem } = require('./android-style-helpers');
+
 /**
  * Native backing-surface adapter for the shared branded splash.
  *
@@ -76,8 +78,9 @@ const SPLASH_BACKGROUND_COLOR = '@color/splashscreen_background';
 const SPLASH_WINDOW_DRAWABLE_NAME = 'splashscreen_window_background';
 const SPLASH_WINDOW_DRAWABLE_REF = `@drawable/${SPLASH_WINDOW_DRAWABLE_NAME}`;
 const SPLASH_LOGO_DRAWABLE_REF = '@drawable/splashscreen_logo';
-/** The app background the rotation-surface plugin writes (values-night aware). */
-const APP_BACKGROUND_COLOR_REF = 'R.color.app_background';
+/** The app background resource name the rotation-surface plugin writes (values-night aware). */
+const APP_BACKGROUND_COLOR_NAME = 'app_background';
+const APP_BACKGROUND_COLOR_REF = `R.color.${APP_BACKGROUND_COLOR_NAME}`;
 /** The expo `MainActivity` template's super call, the onCreate anchor. */
 const ON_CREATE_SUPER_CALL = 'super.onCreate(null)';
 /**
@@ -168,16 +171,6 @@ function navigationBarRestoreHelperLines() {
   ];
 }
 
-function setItem(theme, name, value) {
-  theme.item ??= [];
-  const existing = theme.item.find(item => item.$?.name === name);
-  if (existing) {
-    existing._ = value;
-    return;
-  }
-  theme.item.push({ $: { name }, _: value });
-}
-
 /**
  * Pins the launch theme's window surface to the brand splash drawable and hands
  * the post-splash window to `Theme.App.Launch`, which keeps the same drawable
@@ -253,6 +246,7 @@ module.exports = {
   SPLASH_WINDOW_DRAWABLE_NAME,
   SPLASH_WINDOW_DRAWABLE_REF,
   SPLASH_LOGO_DRAWABLE_REF,
+  APP_BACKGROUND_COLOR_NAME,
   APP_BACKGROUND_COLOR_REF,
   ON_CREATE_SUPER_CALL,
   LAUNCH_SURFACE_HAND_BACK_DELAY_MS,

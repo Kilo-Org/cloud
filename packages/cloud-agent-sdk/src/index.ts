@@ -11,8 +11,17 @@ export type {
   NativeSocket,
   NativeSocketConstructor,
 } from './native-sync';
-export { NATIVE_COMMANDS, isNativeCommand, nativeCommandOutcomeSchema } from './native-command';
-export type { NativeCommand, NativeCommandOutcome } from './native-command';
+export {
+  NATIVE_COMMANDS,
+  isNativeCommand,
+  nativeCommandOutcomeSchema,
+  nativeCreateSessionResultSchema,
+} from './native-command';
+export type {
+  NativeCommand,
+  NativeCommandOutcome,
+  NativeCreateSessionResult,
+} from './native-command';
 export { listNativeModels } from './native-sync-discovery';
 export type { NativeDiscoveredModel } from './native-sync-discovery';
 export { projectNativeSnapshot } from './native-sync-snapshot';
@@ -89,6 +98,9 @@ export type { NormalizedEvent, ChatEvent, ChatEventVersion, ServiceEvent } from 
 
 export { createChatProcessor } from './chat-processor';
 export type { ChatProcessor, ChatProcessorOptions } from './chat-processor';
+
+export { TOOL_ACTIVITY_KEYS, classifyToolActivity } from './tool-activity';
+export type { ToolActivityKey } from './tool-activity';
 
 export { configureCloudAgentSdkRuntime } from './runtime';
 export type { CloudAgentSdkRuntimeOverrides } from './runtime';

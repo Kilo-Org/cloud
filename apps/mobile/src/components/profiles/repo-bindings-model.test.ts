@@ -5,7 +5,6 @@ import { foldForSearch } from '@/i18n/fold-for-search';
 import {
   bindingsForProfile,
   filterRepositoryOptions,
-  findRepoBinding,
   mergeRepositoryOptions,
   repoPlatformBadge,
   repositoryOptionKey,
@@ -65,11 +64,6 @@ describe('mergeRepositoryOptions', () => {
 describe('filterRepositoryOptions', () => {
   const options = mergeRepositoryOptions(GITHUB, GITLAB);
 
-  it('returns every option for a blank or whitespace query', () => {
-    expect(filterRepositoryOptions(options, '')).toHaveLength(3);
-    expect(filterRepositoryOptions(options, '   ')).toHaveLength(3);
-  });
-
   it('returns every option in order for a blank, whitespace, or diacritic-only query', () => {
     for (const query of ['', '   ', '\u0301']) {
       expect(
@@ -106,48 +100,6 @@ describe('filterRepositoryOptions', () => {
       'Acme/Manual',
     ]);
     expect(foldForSearchSpy).toHaveBeenCalledTimes(3);
-  });
-
-  it('matches a full name case-insensitively', () => {
-    expect(filterRepositoryOptions(options, 'API').map(repo => repo.fullName)).toEqual([
-      'acme/api',
-    ]);
-    expect(filterRepositoryOptions(options, 'acme/').map(repo => repo.fullName)).toEqual([
-      'acme/api',
-      'acme/web',
-      'acme/infra',
-    ]);
-  });
-
-  it('matches an accented query against an unaccented full name', () => {
-    const repos = mergeRepositoryOptions([{ fullName: 'acme/repo-1', private: false }], []);
-    expect(filterRepositoryOptions(repos, 'rëpo').map(repo => repo.fullName)).toEqual([
-      'acme/repo-1',
-    ]);
-    expect(filterRepositoryOptions(repos, 'repo').map(repo => repo.fullName)).toEqual([
-      'acme/repo-1',
-    ]);
-  });
-
-  it('returns no rows when nothing matches', () => {
-    expect(filterRepositoryOptions(options, 'zzz')).toEqual([]);
-  });
-});
-
-describe('findRepoBinding', () => {
-  const bindings = [
-    { repoFullName: 'Acme/API', platform: 'github', profileId: 'p1', profileName: 'One' },
-    { repoFullName: 'acme/api', platform: 'gitlab', profileId: 'p2', profileName: 'Two' },
-  ];
-
-  it('matches platform and full name case-insensitively', () => {
-    expect(findRepoBinding(bindings, 'acme/api', 'github')?.profileId).toBe('p1');
-    expect(findRepoBinding(bindings, 'ACME/API', 'gitlab')?.profileId).toBe('p2');
-  });
-
-  it('does not match across platforms', () => {
-    expect(findRepoBinding(bindings, 'acme/api', 'gitlab')?.profileId).toBe('p2');
-    expect(findRepoBinding(bindings, 'acme/web', 'github')).toBeUndefined();
   });
 });
 

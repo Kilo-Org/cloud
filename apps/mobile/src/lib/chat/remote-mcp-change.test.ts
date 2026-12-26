@@ -174,6 +174,25 @@ describe('a change to one server', () => {
 });
 
 describe('an account or place reset', () => {
+  it('drops cached call answers when the account or place changes', async () => {
+    const alpha = server({ id: 'alpha' });
+    world.servers = [alpha];
+    await ensureRemoteMcp(place);
+    const answered = {
+      tool: 'read',
+      callId: 'call_1',
+      content: [{ type: 'text' as const, text: 'chart drawn' }],
+      structuredContent: { points: 3 },
+    };
+
+    world.calls[0]?.deps.onCallResult?.(answered);
+    expect(mcpCallResultOf('call_1')).toEqual(answered);
+
+    await ensureRemoteMcp(teamPlace);
+
+    expect(mcpCallResultOf('call_1')).toBeUndefined();
+  });
+
   it('runs the returning scope’s pass rather than joining one the reset dropped', async () => {
     const alpha = server({ id: 'alpha' });
     world.servers = [alpha];

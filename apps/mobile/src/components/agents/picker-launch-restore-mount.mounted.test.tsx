@@ -147,6 +147,28 @@ describe('PickerLaunchRestoreMount', () => {
     expect(routerNavigate).toHaveBeenCalledTimes(1);
   });
 
+  it('does not register a listener when unmounted while the restore read is pending', async () => {
+    appState.currentState = 'background';
+    let resolveRecord: ((record: unknown) => void) | undefined = undefined;
+    consumePickerRestoreRecord.mockReturnValue(
+      new Promise(resolve => {
+        resolveRecord = resolve;
+      })
+    );
+
+    const renderer = await mount();
+    act(() => {
+      renderer.unmount();
+    });
+    await act(async () => {
+      resolveRecord?.(launchContext());
+      await settle();
+    });
+
+    expect(appState.listeners.size).toBe(0);
+    expect(routerNavigate).not.toHaveBeenCalled();
+  });
+
   it('waits for the account before deciding', async () => {
     state.userId = undefined;
     const renderer = await mount();

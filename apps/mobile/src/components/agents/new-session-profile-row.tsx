@@ -4,7 +4,6 @@ import { type TFunction } from 'i18next';
 
 import { type EffectiveAgentProfile } from '@/components/agents/use-effective-agent-profile';
 import { Button } from '@/components/ui/button';
-import { FormFieldLabel } from '@/components/ui/form-field-label';
 import { Text } from '@/components/ui/text';
 import {
   formatProfileCountItems,
@@ -30,29 +29,12 @@ type ProfileRowProfile = Pick<EffectiveAgentProfile, 'name'> & ProfileCountCount
  * before the query settles. Every state renders the same card; a state with no
  * counts is its one title line, and a summary adds its own line.
  *
+ * `NewSessionProfileRow` reuses this body for its loading and failure states so
+ * both rows share one card shape.
+ *
  * This module stays free of the app's icon barrel: the mounted suite that
  * renders it cannot load `lucide-react-native`, so the tappable
  * `NewSessionProfileRow` (which needs the chevron) lives with its screen.
- */
-export function renderProfileRow({
-  t,
-  profile,
-  isProfileLoading,
-  isProfileError,
-  onRetryProfile,
-}: Readonly<RenderProfileRowArgs>): ReactNode {
-  return (
-    <View className="gap-2">
-      <FormFieldLabel label={t('agentChat.newSession.environment')} />
-      {renderProfileRowBody({ t, profile, isProfileLoading, isProfileError, onRetryProfile })}
-    </View>
-  );
-}
-
-/**
- * The state body without the Environment label. `NewSessionProfileRow` reuses
- * it for its loading and failure states so both rows share one card shape: a
- * title line, plus the summary when the state has one.
  */
 export function renderProfileRowBody({
   t,

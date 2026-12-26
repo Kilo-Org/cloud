@@ -339,6 +339,22 @@ function reconcilePayloadFiles(payload: SharePayload): SharePayload {
   return { text: payload.text, files: kept, failedFiles: failed };
 }
 
+/** Selects the matching hint first, then the newest others up to `free` candidates. */
+export function selectBoundedRestoreEntries<T>(
+  candidates: readonly T[],
+  isHint: (candidate: T) => boolean,
+  free: number
+): T[] {
+  const room = Math.max(free, 0);
+  if (room === 0) {
+    return [];
+  }
+  const hinted = candidates.find(c => isHint(c));
+  const spare = room - (hinted === undefined ? 0 : 1);
+  const newest = spare > 0 ? candidates.filter(c => c !== hinted).slice(-spare) : [];
+  return hinted === undefined ? newest : [hinted, ...newest];
+}
+
 /**
  * Restores the payloads map from the durable draft for `userId`. Merges the
  * draft in beside whatever the store already holds: an entry this process
@@ -350,12 +366,7 @@ function reconcilePayloadFiles(payload: SharePayload): SharePayload {
  * is dropped from `files`. A restored id that is already staged is left alone.
  *
  * `pendingShareId` is the durable pending-share hint the cold-start restore
- * reads to re-open the gate, and it is the only thing that restore reads after
- * this fill. The hint is therefore selected first: when it is retained at all,
- * the selection keeps it, and only the room that is left goes to the newest
- * other entries. Without that rule a newer retained entry (a composer handoff
- * staged after the share) takes the last slot the hint needs, and the account's
- * staged share is lost with no gate to show it again.
+ * uses to re-open the gate, so a retained hint always keeps its slot.
  */
 export async function restoreSharePayloads(
   userId: string,
@@ -388,24 +399,17 @@ export async function restoreSharePayloads(
   }
 
   // Merge in recorded order, never clearing an entry staged by another owner.
-  // The store is one bounded FIFO, so the restore fills only the room that is
-  // left instead of evicting: what this process already staged stays readable
-  // to the delivery that is about to consume it. The hint is selected first so
-  // a retained hint always fits when any room exists; the newest other retained
-  // entries then take the rest, which is the drop-oldest order of the store.
+  // The restore fills only the room that is left instead of evicting, and the
+  // selected set iterates in recorded order.
   const free = SHARE_PAYLOAD_MAX_ENTRIES - payloads.size;
   const retained = draft.order.filter(id => draft.entries[id] !== undefined && !payloads.has(id));
-  // `slice(-0)` is `slice(0)`, so no room must select nothing explicitly.
-  const room = Math.max(free, 0);
-  const selected = new Set<ShareId>();
-  if (room > 0 && pendingShareId !== null && retained.includes(pendingShareId)) {
-    selected.add(pendingShareId);
-  }
-  const spare = room - selected.size;
-  const others = retained.filter(id => !selected.has(id));
-  for (const id of spare > 0 ? others.slice(-spare) : []) {
-    selected.add(id);
-  }
+  const selected = new Set(
+    selectBoundedRestoreEntries(
+      retained,
+      id => pendingShareId !== null && id === pendingShareId,
+      free
+    )
+  );
   for (const id of retained) {
     const entry = draft.entries[id];
     if (selected.has(id) && entry !== undefined) {

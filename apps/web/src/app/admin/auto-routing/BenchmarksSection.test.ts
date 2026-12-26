@@ -30,7 +30,13 @@ import {
   toBenchmarkModelOptions,
 } from './BenchmarksSection';
 import { countRetryablePlatformFailedEntries } from './FailedModelsTable';
-import { formatRunProgress, formatTotalUsd, RoutingTableView } from './benchmark-formatting';
+import {
+  formatCostPerAccuracy,
+  formatRunProgress,
+  formatTotalUsd,
+  formatUsd,
+  RoutingTableView,
+} from './benchmark-formatting';
 import { formatAdminTime, relativeAge, runMentionsModel } from './admin-time';
 
 // The expanded row is the only hook-using component rendered here; the query
@@ -431,6 +437,16 @@ describe('run cost totals', () => {
     expect(formatTotalUsd(0.004321)).toBe('$0.004321');
     // Below the sixth decimal a real cost must never read as free.
     expect(formatTotalUsd(0.0000004)).toBe('<$0.000001');
+  });
+});
+
+describe('per-unit benchmark costs', () => {
+  it('keeps fractional-cent precision instead of rounding to two decimals', () => {
+    expect(formatUsd(null)).toBe('—');
+    expect(formatUsd(0.012)).toBe('$0.012');
+    expect(formatUsd(0.0625)).toBe('$0.0625');
+    expect(formatUsd(1.234)).toBe('$1.234');
+    expect(formatCostPerAccuracy({ accuracy: 0.8, avgCostUsd: 0.05 })).toBe('$0.0625');
   });
 });
 

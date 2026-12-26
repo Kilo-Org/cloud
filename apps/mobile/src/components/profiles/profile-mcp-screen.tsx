@@ -38,14 +38,10 @@ import { isolateLtrBidiText } from '@/lib/bidi';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useSheetRowTapGuard } from '@/lib/hooks/use-sheet-row-tap-guard';
 import { readTrpcErrorField } from '@/lib/trpc-error';
+import { hasUsableMessage } from '@/lib/usable-error-message';
 
 /** Stable empty fallback so the derived list is not a new array each render. */
 const NO_MCP_SERVERS: AgentProfileDetail['mcpServers'] = [];
-
-/** The mutation hook toasts `error.message`; the screen supplies a fallback otherwise. */
-function hasUsableMessage(error: unknown): boolean {
-  return error instanceof Error && error.message.trim().length > 0;
-}
 
 /** Content-shaped rows in the same slot and height as a loaded server row. */
 function McpSkeleton() {
@@ -287,6 +283,11 @@ export function ProfileMcpScreen({
             .map(candidate => candidate.name)}
           isSaving={createMcp.isPending || updateMcp.isPending}
           saveFailure={form.notes}
+          onFieldEdited={() => {
+            if (form.notes?.kind === 'name-conflict') {
+              form.setNotes(null);
+            }
+          }}
           onClose={handleClose}
           onSave={payload => saveServer(form.editing, payload)}
         />

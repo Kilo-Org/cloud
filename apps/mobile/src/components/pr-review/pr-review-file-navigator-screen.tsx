@@ -139,7 +139,7 @@ function NavigatorError({
       <QueryError
         variant="not-found"
         action={
-          scope?.ref.platform !== 'github' ? (
+          scope !== null && scope.ref.platform !== 'github' ? (
             <PrReviewUnavailableActions onRetry={onRetry} isRetrying={isRetrying} />
           ) : undefined
         }

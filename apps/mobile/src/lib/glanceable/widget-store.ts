@@ -32,6 +32,8 @@ export const GLANCEABLE_LEGACY_SCOPE_KEY = 'glanceable-scope-key';
 export const SESSION_CARD_SCOPE_KEY = 'glanceable-session-card-scopes';
 /** The tokens each followed session's row was written with, so an unfollow can name its row. */
 export const SESSION_TOKEN_IDENTITY_KEY = 'glanceable-session-token-identities';
+/** The waiting ask the glanceable action buttons name; read by headless initialisers while locked. */
+export const GLANCEABLE_WAITING_ASK_KEY = 'glanceable-waiting-ask';
 
 /** Every item the widget store owns, so the upgrade covers all of them. */
 const WIDGET_STORE_KEYS = [
@@ -40,6 +42,9 @@ const WIDGET_STORE_KEYS = [
   GLANCEABLE_LEGACY_SCOPE_KEY,
   SESSION_CARD_SCOPE_KEY,
   SESSION_TOKEN_IDENTITY_KEY,
+  // The waiting-ask mirror is read by a headless approval and a push wake while
+  // the device is locked, so it carries the same lock-readable class.
+  GLANCEABLE_WAITING_ASK_KEY,
   // The App Lock preference is read by a background approval while the device
   // is locked, so it carries the same lock-readable class as the widget items.
   APP_UNLOCK_ENABLED_KEY,

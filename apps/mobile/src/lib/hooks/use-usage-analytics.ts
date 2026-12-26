@@ -31,6 +31,7 @@ export type UsageMetric = 'cost' | 'requests' | 'tokens';
 const COVERAGE_STALE_MS = 5 * 60 * 1000;
 
 const EMPTY_SUGGESTION_KEYS: readonly string[] = [];
+const EMPTY_FILTER_INPUT: ReturnType<typeof toUsageAnalyticsFilterInput> = {};
 
 /**
  * Which usage the screen reads. A personal scope is the caller's own usage with
@@ -132,6 +133,44 @@ export function useUsageNow(): Date {
   return now;
 }
 
+function useUsageFiltersContext(
+  scope: UsageScope,
+  range: UsageRange,
+  activeFilters?: UsageFilters
+) {
+  const now = useUsageNow();
+  // The window is memoized on the range and the moment it was measured: a
+  // window rebuilt on every render would change the query key and refetch
+  // without end, while a window pinned at mount would keep yesterday as its end.
+  const window = useMemo(() => usageRangeWindow(range, now), [range, now]);
+  const filters = useMemo(() => {
+    const filterInput =
+      activeFilters === undefined ? EMPTY_FILTER_INPUT : toUsageAnalyticsFilterInput(activeFilters);
+    return { ...scopeFilters(scope, window), ...filterInput };
+  }, [scope, window, activeFilters]);
+  return { window, filters };
+}
+
+function useUsageCoverage(scope: UsageScope, window: UsageWindow) {
+  const trpc = useTRPC();
+  // The built history is shorter than the longest range. Without it the
+  // screen cannot tell a day with no usage from a day that was never built.
+  const coverage = useQuery({
+    ...trpc.usageAnalytics.getCoverage.queryOptions(
+      scope.kind === 'personal' ? undefined : { organizationId: scope.organizationId }
+    ),
+    ...SETTLE_WHILE_OFFLINE,
+    staleTime: COVERAGE_STALE_MS,
+  });
+  // A coverage read that has not answered, or failed, is unknown: the series
+  // keeps the whole window and no notice shows, as before coverage existed.
+  const coverageStart = coverage.data?.startDate ?? null;
+  const coveredWindow =
+    coverage.data === undefined ? window : clampWindowToCoverage(window, coverageStart);
+  const historyPartial = coverageHistoryPartial(window, coverage.data);
+  return { coverage, coverageStart, coveredWindow, historyPartial };
+}
+
 /**
  * One request set behind the usage screen: totals, the daily series for the
  * selected metric, and the cost leaders by model and by feature. Every call
@@ -149,19 +188,7 @@ export function useUsageAnalytics(
   activeFilters?: UsageFilters
 ) {
   const trpc = useTRPC();
-  const now = useUsageNow();
-  // The window is memoized on the range and the moment it was measured: a
-  // window rebuilt on every render would change the query key and refetch
-  // without end, while a window pinned at mount would keep yesterday as its end.
-  const window = useMemo(() => usageRangeWindow(range, now), [range, now]);
-  const filterInput = useMemo(
-    () => (activeFilters === undefined ? {} : toUsageAnalyticsFilterInput(activeFilters)),
-    [activeFilters]
-  );
-  const filters = useMemo(
-    () => ({ ...scopeFilters(scope, window), ...filterInput }),
-    [scope, window, filterInput]
-  );
+  const { window, filters } = useUsageFiltersContext(scope, range, activeFilters);
 
   const summary = useQuery({
     ...trpc.usageAnalytics.getSummary.queryOptions(filters),
@@ -190,24 +217,11 @@ export function useUsageAnalytics(
     ...SETTLE_WHILE_OFFLINE,
   });
 
-  // The built history is shorter than the longest range. Without it the
-  // screen cannot tell a day with no usage from a day that was never built.
-  const coverage = useQuery({
-    ...trpc.usageAnalytics.getCoverage.queryOptions(
-      scope.kind === 'personal' ? undefined : { organizationId: scope.organizationId }
-    ),
-    ...SETTLE_WHILE_OFFLINE,
-    staleTime: COVERAGE_STALE_MS,
-  });
-
+  const { coverage, coverageStart, coveredWindow, historyPartial } = useUsageCoverage(
+    scope,
+    window
+  );
   const queries = [summary, timeseries, models, features, coverage];
-
-  // A coverage read that has not answered, or failed, is unknown: the series
-  // keeps the whole window and no notice shows, as before coverage existed.
-  const coverageStart = coverage.data?.startDate ?? null;
-  const coveredWindow =
-    coverage.data === undefined ? window : clampWindowToCoverage(window, coverageStart);
-  const historyPartial = coverageHistoryPartial(window, coverage.data);
 
   return {
     summary: summary.data,
@@ -245,16 +259,7 @@ export function useUsageTable(
   activeFilters?: UsageFilters
 ) {
   const trpc = useTRPC();
-  const now = useUsageNow();
-  const window = useMemo(() => usageRangeWindow(range, now), [range, now]);
-  const filterInput = useMemo(
-    () => (activeFilters === undefined ? {} : toUsageAnalyticsFilterInput(activeFilters)),
-    [activeFilters]
-  );
-  const filters = useMemo(
-    () => ({ ...scopeFilters(scope, window), ...filterInput }),
-    [scope, window, filterInput]
-  );
+  const { window, filters } = useUsageFiltersContext(scope, range, activeFilters);
   const dimension = usageTableGrouping(groupBy);
   const grouping = useMemo(() => (dimension === null ? [] : [dimension]), [dimension]);
   const query = useQuery({
@@ -265,15 +270,7 @@ export function useUsageTable(
     }),
     ...SETTLE_WHILE_OFFLINE,
   });
-  const coverage = useQuery({
-    ...trpc.usageAnalytics.getCoverage.queryOptions(
-      scope.kind === 'personal' ? undefined : { organizationId: scope.organizationId }
-    ),
-    ...SETTLE_WHILE_OFFLINE,
-    staleTime: COVERAGE_STALE_MS,
-  });
-  const coverageStart = coverage.data?.startDate ?? null;
-  const historyPartial = coverageHistoryPartial(window, coverage.data);
+  const { coverage, coverageStart, historyPartial } = useUsageCoverage(scope, window);
   const rows = query.data?.rows;
   return {
     data: query.data,
@@ -303,9 +300,7 @@ export function useUsageFilterSuggestions(
   enabled: boolean
 ) {
   const trpc = useTRPC();
-  const now = useUsageNow();
-  const window = useMemo(() => usageRangeWindow(range, now), [range, now]);
-  const filters = useMemo(() => scopeFilters(scope, window), [scope, window]);
+  const { filters } = useUsageFiltersContext(scope, range);
   const query = useQuery({
     ...trpc.usageAnalytics.getBreakdown.queryOptions({
       ...filters,

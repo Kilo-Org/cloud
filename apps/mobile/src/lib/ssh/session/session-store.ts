@@ -1,15 +1,21 @@
 import { hostTarget } from '../host-target';
 import { live, type LiveSession } from './live';
-import { type SshSession, type SshSessionPhase } from './types';
+import { type SshCloseReason, type SshSession, type SshSessionPhase } from './types';
 
 /**
  * UI-owned state for an open session. Everything a screen reads from the host
- * and connection (`hostId`, `label`, `target`, `nativeSessionId`, and the
- * awaiting prompt/host-key payloads) is projected from the live runtime entry
- * so there is one source of truth for it.
+ * and connection (`hostId`, `label`, `target`, `nativeSessionId`, the attempt
+ * counters, and the awaiting prompt/host-key payloads) is projected from the
+ * live runtime entry so there is one source of truth for it. Only payloads the
+ * live entry does not own are stored here.
  */
 type StoredPhase =
-  | Exclude<SshSessionPhase, { kind: 'awaiting-host-key' | 'awaiting-prompts' }>
+  | Exclude<
+      SshSessionPhase,
+      { kind: 'awaiting-host-key' | 'awaiting-prompts' | 'connecting' | 'reconnecting' }
+    >
+  | { readonly kind: 'connecting' }
+  | { readonly kind: 'reconnecting'; readonly reason: SshCloseReason }
   | { readonly kind: 'awaiting-host-key' }
   | { readonly kind: 'awaiting-prompts' };
 
@@ -131,10 +137,25 @@ export function clearSessions(): void {
 }
 
 function toStoredPhase(phase: SshSessionPhase): StoredPhase {
-  if (phase.kind === 'awaiting-host-key' || phase.kind === 'awaiting-prompts') {
-    return { kind: phase.kind };
+  switch (phase.kind) {
+    case 'awaiting-host-key':
+    case 'awaiting-prompts':
+    case 'connecting': {
+      return { kind: phase.kind };
+    }
+    case 'reconnecting': {
+      return { kind: 'reconnecting', reason: phase.reason };
+    }
+    case 'awaiting-password':
+    case 'awaiting-passphrase':
+    case 'connected':
+    case 'closed': {
+      return phase;
+    }
+    default: {
+      return phase;
+    }
   }
-  return phase;
 }
 
 function sameStoredSession(a: StoredSession, b: StoredSession): boolean {
@@ -153,10 +174,10 @@ function sameStoredPhase(a: StoredPhase, b: StoredPhase): boolean {
       return b.kind === a.kind;
     }
     case 'connecting': {
-      return b.kind === 'connecting' && a.attempt === b.attempt;
+      return b.kind === 'connecting';
     }
     case 'reconnecting': {
-      return b.kind === 'reconnecting' && a.attempt === b.attempt && a.reason === b.reason;
+      return b.kind === 'reconnecting' && a.reason === b.reason;
     }
     case 'awaiting-password': {
       return b.kind === 'awaiting-password' && a.failed === b.failed && a.label === b.label;
@@ -192,17 +213,33 @@ function project(entry: LiveSession, stored: StoredSession): SshSession {
 }
 
 function projectPhase(entry: LiveSession, phase: StoredPhase): SshSessionPhase {
-  if (phase.kind === 'awaiting-host-key') {
-    return entry.hostKey === null
-      ? { kind: 'connecting', attempt: entry.attempt }
-      : { kind: 'awaiting-host-key', hostKey: entry.hostKey };
+  switch (phase.kind) {
+    case 'connecting': {
+      return { kind: 'connecting', attempt: entry.attempt };
+    }
+    case 'reconnecting': {
+      return { kind: 'reconnecting', attempt: entry.attempt + 1, reason: phase.reason };
+    }
+    case 'awaiting-host-key': {
+      return entry.hostKey === null
+        ? { kind: 'connecting', attempt: entry.attempt }
+        : { kind: 'awaiting-host-key', hostKey: entry.hostKey };
+    }
+    case 'awaiting-prompts': {
+      return entry.prompts === null
+        ? { kind: 'connecting', attempt: entry.attempt }
+        : { kind: 'awaiting-prompts', prompts: entry.prompts };
+    }
+    case 'awaiting-password':
+    case 'awaiting-passphrase':
+    case 'connected':
+    case 'closed': {
+      return phase;
+    }
+    default: {
+      return phase;
+    }
   }
-  if (phase.kind === 'awaiting-prompts') {
-    return entry.prompts === null
-      ? { kind: 'connecting', attempt: entry.attempt }
-      : { kind: 'awaiting-prompts', prompts: entry.prompts };
-  }
-  return phase;
 }
 
 function samePhase(a: SshSessionPhase, b: SshSessionPhase): boolean {

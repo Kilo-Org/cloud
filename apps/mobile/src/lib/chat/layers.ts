@@ -22,7 +22,7 @@ import { gatewayAccessToken } from '@/lib/auth/uts-api';
 import { API_BASE_URL } from '@/lib/config';
 import { chatFetch, remoteChatFetch } from './fetch';
 import { backendHeaders } from './backend-request';
-import { rememberKiloImageModels, rememberKiloToolModels } from './backend-capabilities';
+import { gatewayModelCapabilities } from './backend-capabilities';
 import { listChatBackends } from './backend-store';
 import { routedModelClient, targetModelFacts } from './backend-routing';
 import { assertBackendTransport } from './backend-transport';
@@ -54,9 +54,6 @@ import { chatToolsWithMcp } from './tools';
  */
 const RELAYED_SHAPE: ModelFacts = { apiKinds: ['chat_completions'] };
 
-/** What the app has been told about each model, replaced as the catalog loads. */
-let known: ReadonlyMap<string, ModelFacts> = new Map();
-
 /**
  * The facts for one gateway model: the shape above, and the window it names.
  *
@@ -73,19 +70,8 @@ export function modelFactsFor(model: {
     : { ...RELAYED_SHAPE, contextWindow: model.context_length };
 }
 
-/** Takes the gateway's model list as the facts a session needs, and which models read images. */
-export function rememberModelFacts(
-  models: readonly {
-    readonly id: string;
-    readonly context_length?: number | null;
-    readonly supportsImages?: boolean;
-    readonly supportsTools?: boolean;
-  }[]
-): void {
-  known = new Map(models.map(model => [model.id, modelFactsFor(model)]));
-  rememberKiloImageModels(models);
-  rememberKiloToolModels(models);
-}
+/** Takes the gateway's model list as the facts a session needs. */
+export { rememberModelFacts } from './backend-capabilities';
 
 /**
  * Randomness, which React Native has no global `crypto` for.
@@ -103,7 +89,15 @@ const layerEntropy = Layer.succeed(EntropySource, {
 const layerCatalog = Layer.succeed(ModelCatalog, {
   facts: (model: string) =>
     Effect.try({
-      try: () => targetModelFacts(model, listChatBackends(), known.get(model) ?? RELAYED_SHAPE),
+      try: () =>
+        targetModelFacts(
+          model,
+          listChatBackends(),
+          modelFactsFor({
+            id: model,
+            context_length: gatewayModelCapabilities(model)?.contextWindow,
+          })
+        ),
       catch: cause => new CatalogError({ model, cause }),
     }),
 });

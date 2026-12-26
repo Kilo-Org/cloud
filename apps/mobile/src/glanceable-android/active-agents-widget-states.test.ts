@@ -245,14 +245,7 @@ describe('Home widget states', () => {
       now: NOW,
     });
     vi.setSystemTime(Date.parse(data.snapshot.expiresAt) + 1);
-    const props = buildCurrentWidgetProps(
-      data.snapshot,
-      translate,
-      String,
-      String,
-      () => '8:00 PM',
-      data
-    );
+    const props = buildCurrentWidgetProps(data.snapshot, translate, String, () => '8:00 PM', data);
     expect(props.home?.checkedAt).toBe(data.snapshot.updatedAt);
     const root = render(props, DESIGN.narrow).light;
     expect(texts(root)).toEqual(

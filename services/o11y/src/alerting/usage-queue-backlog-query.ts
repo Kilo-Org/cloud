@@ -9,9 +9,10 @@ export const USAGE_QUEUE_RUNBOOK =
 
 export async function queryUsageQueueBacklog(
   env: Parameters<typeof queryQueueBacklog>[0],
-  ctx?: SecretsExecutionContext
+  ctx?: SecretsExecutionContext,
+  resolvedQueueId?: string
 ) {
-  const queueId = await resolveQueueId(env, fetch, USAGE_QUEUE_NAME, ctx);
+  const queueId = resolvedQueueId ?? (await resolveQueueId(env, fetch, USAGE_QUEUE_NAME, ctx));
   return {
     ...(await queryQueueBacklog(env, fetch, queueId, ctx)),
     queueName: USAGE_QUEUE_NAME,

@@ -71,7 +71,7 @@ function dataFor(sessions: HomeWidgetSessionRow[], status?: GlanceableSnapshotSt
   });
 }
 function propsFor(data: HomeWidgetData) {
-  return buildAndroidWidgetProps(data.snapshot, {}, translate, String, String, clock, data);
+  return buildAndroidWidgetProps(data.snapshot, {}, translate, String, clock, data);
 }
 
 beforeEach(() => {
@@ -113,6 +113,9 @@ describe('shared Home presentation localization', () => {
       { kind: 'idle', count: '1', label: 'Idle', text: '1 Idle' },
     ]);
     expect(propsFor(dataFor([{ status: 'busy' }])).homeCopy?.secondaryCounts).toEqual([]);
+    const invalid = dataFor([{ status: 'busy' }]);
+    invalid.snapshot.updatedAt = 'not-a-timestamp';
+    expect(propsFor(invalid).homeCopy?.footer).toBeNull();
   });
 
   it('localizes numbers for the hero, supporting rows and accessibility together', () => {
@@ -121,7 +124,6 @@ describe('shared Home presentation localization', () => {
       {},
       translate,
       value => `digit:${value}`,
-      String,
       clock,
       MIXED
     );
@@ -133,7 +135,7 @@ describe('shared Home presentation localization', () => {
 
   it('retains counts, action visibility and the confirmed timestamp beyond activity expiry', () => {
     vi.setSystemTime(Date.parse(MIXED.snapshot.expiresAt) + 1);
-    const props = buildCurrentWidgetProps(MIXED.snapshot, translate, String, String, clock, MIXED);
+    const props = buildCurrentWidgetProps(MIXED.snapshot, translate, String, clock, MIXED);
     expect(props.home).toMatchObject({
       primaryCount: 2,
       stale: true,
@@ -157,9 +159,9 @@ describe('shared Home presentation localization', () => {
       scheduled: 0,
       idle: 0,
     };
-    const props = buildCurrentWidgetProps(expired, translate, String, String, clock, MIXED);
+    const props = buildCurrentWidgetProps(expired, translate, String, clock, MIXED);
     expect(props.home?.primaryCount).toBe(2);
-    const noRetained = buildCurrentWidgetProps(expired, translate, String, String, clock);
+    const noRetained = buildCurrentWidgetProps(expired, translate, String, clock);
     expect(noRetained.home?.primaryCount).toBe(0);
     expect(noRetained.home?.status).toBe('unavailable');
   });
@@ -171,7 +173,6 @@ describe('shared Home presentation localization', () => {
         { ...MIXED.snapshot, status },
         {},
         translate,
-        String,
         String,
         clock,
         MIXED
@@ -195,15 +196,7 @@ describe('shared Home presentation localization', () => {
   it.each([{ signedOut: true }, { orgInvalid: true }])(
     'honors a direct auth/scope blank flag %j',
     flags => {
-      const props = buildAndroidWidgetProps(
-        MIXED.snapshot,
-        flags,
-        translate,
-        String,
-        String,
-        clock,
-        MIXED
-      );
+      const props = buildAndroidWidgetProps(MIXED.snapshot, flags, translate, String, clock, MIXED);
       expect(props.home?.primaryCount).toBe(0);
       expect(props.home?.primaryTitle).toBeNull();
     }
@@ -294,15 +287,7 @@ describe('shared Home presentation localization', () => {
   it('joins both Android spoken labels with the catalog list joiner', () => {
     const ideographic = (key: string): string =>
       key === 'common.listJoiner' ? '、' : translate(key);
-    const props = buildAndroidWidgetProps(
-      MIXED.snapshot,
-      {},
-      ideographic,
-      String,
-      String,
-      clock,
-      MIXED
-    );
+    const props = buildAndroidWidgetProps(MIXED.snapshot, {}, ideographic, String, clock, MIXED);
     expect(props.accessibilityLabel).toContain('、');
     expect(props.accessibilityLabel).not.toContain(', ');
     expect(props.homeCopy?.accessibilityLabel).toContain('、');

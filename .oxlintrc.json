@@ -6,9 +6,14 @@
     { "name": "credentialed-fetch", "specifier": "./tools/oxlint/credentialed-fetch/index.ts" },
     { "name": "strict-utf8-json", "specifier": "./tools/oxlint/strict-utf8-json/index.ts" },
     { "name": "canonical-org-uuid", "specifier": "./tools/oxlint/canonical-org-uuid/index.ts" },
+    { "name": "clipboard-write", "specifier": "./tools/oxlint/clipboard-write/index.ts" },
     {
       "name": "cloned-upstream-response",
       "specifier": "./tools/oxlint/cloned-upstream-response/index.ts"
+    },
+    {
+      "name": "service-fetch-deadline",
+      "specifier": "./tools/oxlint/service-fetch-deadline/index.ts"
     }
   ],
   "options": {
@@ -212,6 +217,22 @@
       }
     },
     {
+      // Clipboard writes must handle promise rejections so denied clipboard
+      // access surfaces instead of becoming an unhandled rejection.
+      "files": [
+        "apps/web/src/app/(app)/claw/components/InboundEmailStep.tsx",
+        "apps/web/src/components/CopyableCommand.tsx",
+        "apps/web/src/components/admin/useCopyToClipboard.ts",
+        "apps/web/src/components/organizations/ServiceAccountCredentialsPanel.tsx",
+        "apps/web/src/components/organizations/members/InviteMemberDialog.tsx",
+        "apps/web/src/components/shared/CopyButton.tsx",
+        "apps/web/src/components/shared/CopyMessageButton.tsx"
+      ],
+      "rules": {
+        "clipboard-write/require-rejection-handling": "error"
+      }
+    },
+    {
       // Cloned upstream responses are inspected without consuming the streamed
       // response, so whole-body reads on the clone must go through the bounded
       // error-body reader instead of buffering arbitrary bytes.
@@ -228,6 +249,24 @@
       ],
       "rules": {
         "cloned-upstream-response/no-unbounded-body-read": "error"
+      }
+    },
+    {
+      // Outbound fetch calls in the git-token-service must carry an unconditional
+      // abort deadline signal so an unresponsive upstream cannot hang the Worker.
+      "files": ["services/git-token-service/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "service-fetch-deadline/require-abort-deadline": "error"
       }
     },
     {

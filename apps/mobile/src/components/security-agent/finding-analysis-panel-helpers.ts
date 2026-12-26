@@ -1,6 +1,7 @@
 import { isPersonalSecurityScope } from '@kilocode/app-shared/security-agent';
 import { type Href } from 'expo-router';
 
+import { getAgentSessionPath } from '@/components/agents/session-detail-routes';
 import { storedText } from '@/components/security-agent/stored-text';
 import { i18n } from '@/i18n';
 
@@ -53,8 +54,7 @@ export function getAgentChatSessionHref(scope: string, cliSessionId: string | nu
   if (!cliSessionId) {
     return null;
   }
-  const path = `/(app)/agent-chat/${cliSessionId}`;
-  return (isPersonalSecurityScope(scope) ? path : `${path}?organizationId=${scope}`) as Href;
+  return getAgentSessionPath(cliSessionId, isPersonalSecurityScope(scope) ? undefined : scope);
 }
 
 export function formatExploitable(isExploitable: boolean | 'unknown' | null | undefined): string {

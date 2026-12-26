@@ -480,6 +480,31 @@ describe('redirectSystemPath', () => {
       expect(mocks.navigate).not.toHaveBeenCalled();
     });
 
+    it('cold initial stashes a route that differs from the launch capture', () => {
+      _setGetLinkingURLForTests(() => 'kiloapp:///(app)/(tabs)/(3_profile)/organization/invoices');
+      captureLaunchDeepLink();
+      expect(getPendingDeepLink()).toBe('/(app)/(tabs)/(3_profile)/organization/invoices');
+
+      const result = redirectSystemPath({ path: 'kiloapp:///profile', initial: true });
+      expect(result).toBeNull();
+      expect(getPendingDeepLink()).toBe('/(app)/(tabs)/(3_profile)');
+    });
+
+    it('cold initial stashes a resume link that differs from the launch capture', () => {
+      _setGetLinkingURLForTests(
+        () => 'https://app.kilo.ai/cloud/sessions/ses_0123456789abcdefghijklmnop'
+      );
+      captureLaunchDeepLink();
+      expect(getPendingDeepLink()).toBe('/(app)/agent-chat/ses_0123456789abcdefghijklmnop');
+
+      const result = redirectSystemPath({
+        path: 'https://app.kilo.ai/cloud/sessions/ses_fedcba9876543210ponmlkji',
+        initial: true,
+      });
+      expect(result).toBeNull();
+      expect(getPendingDeepLink()).toBe('/(app)/agent-chat/ses_fedcba9876543210ponmlkji');
+    });
+
     it('cold initial still stashes when the launch capture found no link', () => {
       _setGetLinkingURLForTests(() => null);
       captureLaunchDeepLink();

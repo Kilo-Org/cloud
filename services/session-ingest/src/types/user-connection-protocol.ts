@@ -1,4 +1,6 @@
 import {
+  connectedInstanceMetadataSchema,
+  connectionCapabilitiesSchema,
   MAX_GIT_BRANCH_LENGTH,
   MAX_GIT_URL_LENGTH,
   MAX_SESSION_STATUS_LENGTH,
@@ -29,18 +31,7 @@ import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 // Newer CLIs include this on every heartbeat; legacy CLIs that predate the
 // `kilo remote` spawner omit it entirely. The DO persists the latest value
 // in the WebSocket attachment and uses it for `getConnectedInstances()`.
-const instanceSchema = z.object({
-  name: z.string().min(1).max(64),
-  projectName: z.string().min(1).max(64),
-  version: z.string().max(32).optional(),
-  // Old producers and hibernated attachments omit this metadata. Keep it optional
-  // until all supported metadata-free producers and attachments have retired.
-  kind: z.enum(['cli', 'remote']).optional(),
-  startedAt: z.string().datetime({ precision: 3 }).length(24).optional(),
-  // A branch longer than MAX_GIT_BRANCH_LENGTH is shortened to that length, not
-  // rejected.
-  gitBranch: gitBranchValueSchema.optional(),
-});
+const instanceSchema = connectedInstanceMetadataSchema;
 
 export type Instance = z.infer<typeof instanceSchema>;
 
@@ -125,16 +116,7 @@ export const CLIOutboundMessageSchema = z.discriminatedUnion('type', [
     // Per-connection capabilities advertised by the CLI. Absent on CLIs that
     // predate the field — treated as a legacy CLI with no opt-in features
     // (e.g. attachment uploads from the mobile viewer).
-    capabilities: z
-      .object({
-        attachments: z.boolean().optional(),
-        // Old form is absent sessionClone; treat missing as incapable until
-        // every shipped CLI advertises it.
-        sessionClone: z.boolean().optional(),
-        // Absent means the CLI cannot clone up to a message (fork from here).
-        sessionCloneAtMessage: z.boolean().optional(),
-      })
-      .optional(),
+    capabilities: connectionCapabilitiesSchema.optional(),
     // Optional identity of the spawning CLI process. Absent on legacy CLIs
     // (which are not spawned by `kilo remote`). When present, the DO
     // persists it in the WebSocket attachment and exposes it via

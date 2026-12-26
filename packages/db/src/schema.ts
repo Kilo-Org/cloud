@@ -177,6 +177,7 @@ import {
   CodeReviewFindingCategory,
   CodeReviewFindingSecurityClass,
   EnkryptBenchmarkSchema,
+  BYOC_SETUP_STATUSES,
 } from './schema-types';
 import type {
   AnthropicUserProfileDeletionReason,
@@ -522,6 +523,12 @@ export const credit_transactions = pgTable(
       table.coinbase_credit_block_id
     ),
     index('IDX_credit_transactions_organization_id').on(table.organization_id),
+    index('IDX_credit_transactions_org_visible_created_id')
+      .on(table.organization_id, table.created_at, table.id)
+      .where(
+        sql`${table.organization_id} IS NOT NULL AND (${table.credit_category} IS NULL OR ${table.credit_category} NOT LIKE 'kpo:consumption:%')`
+      )
+      .concurrently(),
     index('IDX_credit_transactions_source_transaction_id')
       .on(table.source_transaction_id)
       .concurrently(),
@@ -5037,7 +5044,10 @@ export const byoc_connections = pgTable(
     check('byoc_connections_runtime_check', sql`jsonb_typeof(${table.runtime}) = 'object'`),
     check(
       'byoc_connections_status_check',
-      sql`${table.setup_status} IN ('pending', 'building', 'ready', 'failed')`
+      sql`${table.setup_status} IN (${sql.join(
+        BYOC_SETUP_STATUSES.map(value => sql.raw(`'${value}'`)),
+        sql.raw(', ')
+      )})`
     ),
     check(
       'byoc_connections_ready_fields_check',
@@ -10951,6 +10961,22 @@ export const security_audit_log = pgTable(
     index('IDX_security_audit_log_finding_occurred')
       .on(table.finding_id, sql`COALESCE(${table.occurred_at}, ${table.created_at})`)
       .where(sql`${table.finding_id} IS NOT NULL`)
+      .concurrently(),
+    index('IDX_security_audit_log_org_effective_at')
+      .on(
+        table.owned_by_organization_id,
+        sql`COALESCE(${table.occurred_at}, ${table.created_at})`,
+        table.id
+      )
+      .where(sql`${table.owned_by_organization_id} IS NOT NULL`)
+      .concurrently(),
+    index('IDX_security_audit_log_user_effective_at')
+      .on(
+        table.owned_by_user_id,
+        sql`COALESCE(${table.occurred_at}, ${table.created_at})`,
+        table.id
+      )
+      .where(sql`${table.owned_by_user_id} IS NOT NULL`)
       .concurrently(),
   ]
 );

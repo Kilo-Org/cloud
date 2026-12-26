@@ -1,4 +1,3 @@
-import { type SshErrorCode } from '../../../../modules/kilo-ssh/src';
 import { Directory, File, Paths } from 'expo-file-system';
 
 import { getSafeCacheFilename } from '@/lib/share-remote-file';
@@ -120,7 +119,7 @@ async function perform(id: string, call: TransferCall, controller: AbortControll
       trackSshSftpTransfer(call.kind, 'cancelled', null);
       return;
     }
-    const code = errorCodeOf(error);
+    const code = nativeErrorCode(error);
     update(id, { status: 'failed', code });
     trackSshSftpTransfer(call.kind, 'failed', code);
   }
@@ -132,11 +131,6 @@ function removeStale(localUri: string): void {
   if (file.exists) {
     file.delete();
   }
-}
-
-function errorCodeOf(error: unknown): SshErrorCode | null {
-  const code = nativeErrorCode(error);
-  return code === null ? null : (code as SshErrorCode);
 }
 
 function updateProgress(id: string, patch: TransferPatch): void {

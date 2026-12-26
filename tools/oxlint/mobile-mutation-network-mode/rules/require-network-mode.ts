@@ -60,13 +60,8 @@ function memberPropertyName(member: ESTree.MemberExpression): string | null {
     : null;
 }
 
-function propertyKeyName(property: ESTree.ObjectProperty): string | null {
+function nonComputedPropertyKeyName(property: ESTree.ObjectProperty): string | null {
   const key = property.key as ESTree.Node;
-  if (property.computed) {
-    if (key.type === 'Literal' && typeof key.value === 'string') return key.value;
-    if (key.type === 'Identifier') return key.name;
-    return null;
-  }
   if (key.type === 'Identifier') return key.name;
   if (key.type === 'Literal' && typeof key.value === 'string') return key.value;
   return null;
@@ -171,6 +166,119 @@ function resolveBinding(
   return variable === null ? null : bindingForVariable(variable);
 }
 
+function variableDeclarator(variable: Variable): ESTree.VariableDeclarator | null {
+  if (variable.defs.length !== 1) return null;
+  const [definition] = variable.defs;
+  return definition?.type === 'Variable' && definition.node.type === 'VariableDeclarator'
+    ? definition.node
+    : null;
+}
+
+function isStableConstVariable(variable: Variable, declarator: ESTree.VariableDeclarator): boolean {
+  return (
+    declarator.parent.type === 'VariableDeclaration' &&
+    declarator.parent.kind === 'const' &&
+    variable.references.every(reference => reference.init || !reference.isWrite())
+  );
+}
+
+function stableConstVariable(
+  identifier: ESTree.IdentifierReference,
+  sourceCode: SourceCode
+): { variable: Variable; init: Expression } | null {
+  const variable = resolveVariable(sourceCode, identifier);
+  if (variable === null) return null;
+  const declarator = variableDeclarator(variable);
+  if (
+    declarator === null ||
+    declarator.id.type !== 'Identifier' ||
+    declarator.init === null ||
+    !isStableConstVariable(variable, declarator)
+  ) {
+    return null;
+  }
+  return { variable, init: declarator.init };
+}
+
+function staticStringValue(
+  expression: Expression,
+  sourceCode: SourceCode,
+  visitedVariables: Set<Variable>
+): string | null {
+  const value = unwrap(expression);
+  switch (value.type) {
+    case 'Literal':
+      if (typeof value.value === 'string') return value.value;
+      if (
+        typeof value.value === 'number' ||
+        typeof value.value === 'boolean' ||
+        typeof value.value === 'bigint' ||
+        value.value === null
+      ) {
+        return String(value.value);
+      }
+      return null;
+    case 'TemplateLiteral': {
+      let result = '';
+      for (let index = 0; index < value.quasis.length; index += 1) {
+        const quasi = value.quasis[index];
+        if (quasi === undefined) return null;
+        result += quasi.value.cooked ?? quasi.value.raw;
+        if (index < value.expressions.length) {
+          const expressionNode = value.expressions[index];
+          if (expressionNode === undefined) return null;
+          const part = staticStringValue(
+            expressionNode as Expression,
+            sourceCode,
+            visitedVariables
+          );
+          if (part === null) return null;
+          result += part;
+        }
+      }
+      return result;
+    }
+    case 'Identifier': {
+      if (value.name === 'undefined') return 'undefined';
+      const resolved = stableConstVariable(value, sourceCode);
+      if (resolved === null || visitedVariables.has(resolved.variable)) return null;
+      visitedVariables.add(resolved.variable);
+      try {
+        return staticStringValue(resolved.init, sourceCode, visitedVariables);
+      } finally {
+        visitedVariables.delete(resolved.variable);
+      }
+    }
+    default:
+      return null;
+  }
+}
+
+function isStaticallyTruthy(
+  expression: Expression,
+  sourceCode: SourceCode,
+  visitedVariables: Set<Variable>
+): boolean {
+  const value = unwrap(expression);
+  if (value.type === 'Literal') return Boolean(value.value);
+  if (value.type === 'TemplateLiteral') {
+    const text = staticStringValue(value, sourceCode, visitedVariables);
+    return text !== null && text.length > 0;
+  }
+  if (value.type === 'Identifier') {
+    if (value.name === 'undefined') return false;
+    const resolved = stableConstVariable(value, sourceCode);
+    if (resolved === null || visitedVariables.has(resolved.variable)) return false;
+    visitedVariables.add(resolved.variable);
+    try {
+      return isStaticallyTruthy(resolved.init, sourceCode, visitedVariables);
+    } finally {
+      visitedVariables.delete(resolved.variable);
+    }
+  }
+  return false;
+}
+
 function isTanStackUseMutationCallee(callee: Expression, sourceCode: SourceCode): boolean {
   const target = unwrap(callee);
   if (target.type === 'Identifier') {
@@ -238,55 +346,300 @@ function collectReturnStatements(node: unknown, returns: Node[]): void {
   }
 }
 
-function blockTerminates(statements: readonly unknown[]): boolean {
-  for (const statement of statements) {
-    if (isNode(statement) && statementTerminates(statement)) return true;
+type Flow = {
+  fallsThrough: boolean;
+  abrupt: boolean;
+  breaks: Set<string | null>;
+  continues: Set<string | null>;
+  hangs: boolean;
+};
+
+function emptyFlow(overrides: Partial<Flow> = {}): Flow {
+  return {
+    fallsThrough: false,
+    abrupt: false,
+    breaks: new Set<string | null>(),
+    continues: new Set<string | null>(),
+    hangs: false,
+    ...overrides,
+  };
+}
+
+function flowBelow(): Flow {
+  return emptyFlow({ fallsThrough: true });
+}
+
+function unionFlows(left: Flow, right: Flow): Flow {
+  const breaks = new Set(left.breaks);
+  for (const target of right.breaks) breaks.add(target);
+  const continues = new Set(left.continues);
+  for (const target of right.continues) continues.add(target);
+  return {
+    fallsThrough: left.fallsThrough || right.fallsThrough,
+    abrupt: left.abrupt || right.abrupt,
+    breaks,
+    continues,
+    hangs: left.hangs || right.hangs,
+  };
+}
+
+function composeSequence(previous: Flow, next: Flow): Flow {
+  const breaks = new Set(previous.breaks);
+  for (const target of next.breaks) breaks.add(target);
+  const continues = new Set(previous.continues);
+  for (const target of next.continues) continues.add(target);
+  return {
+    fallsThrough: previous.fallsThrough && next.fallsThrough,
+    abrupt: previous.abrupt || (previous.fallsThrough && next.abrupt),
+    breaks,
+    continues,
+    hangs: previous.hangs || (previous.fallsThrough && next.hangs),
+  };
+}
+
+function composeFinally(previous: Flow, finalizer: Flow): Flow {
+  const breaks = new Set(finalizer.breaks);
+  const continues = new Set(finalizer.continues);
+  if (finalizer.fallsThrough) {
+    for (const target of previous.breaks) breaks.add(target);
+    for (const target of previous.continues) continues.add(target);
   }
+  return {
+    fallsThrough: finalizer.fallsThrough && previous.fallsThrough,
+    abrupt: finalizer.abrupt || (finalizer.fallsThrough && previous.abrupt),
+    breaks,
+    continues,
+    hangs: finalizer.hangs || (finalizer.fallsThrough && previous.hangs),
+  };
+}
+
+function sequenceFlow(statements: readonly unknown[]): Flow {
+  let flow = flowBelow();
+  for (const statement of statements) {
+    if (!flow.fallsThrough) break;
+    if (!isNode(statement)) continue;
+    flow = composeSequence(flow, statementFlow(statement));
+  }
+  return flow;
+}
+
+function consumeLoopTargets(
+  targets: Set<string | null>,
+  label: string | null
+): { consumed: boolean; remaining: Set<string | null> } {
+  const remaining = new Set(targets);
+  const consumedNull = remaining.delete(null);
+  const consumedLabel = label !== null && remaining.delete(label);
+  return { consumed: consumedNull || consumedLabel, remaining };
+}
+
+function loopFlow(testAlwaysTrue: boolean, body: Node, label: string | null): Flow {
+  const bodyFlow = statementFlow(body);
+  const breakResult = consumeLoopTargets(bodyFlow.breaks, label);
+  const continueResult = consumeLoopTargets(bodyFlow.continues, label);
+  if (!testAlwaysTrue) {
+    return {
+      fallsThrough: true,
+      abrupt: bodyFlow.abrupt,
+      breaks: breakResult.remaining,
+      continues: continueResult.remaining,
+      hangs: bodyFlow.hangs,
+    };
+  }
+  if (breakResult.consumed) {
+    return {
+      fallsThrough: true,
+      abrupt: bodyFlow.abrupt,
+      breaks: breakResult.remaining,
+      continues: continueResult.remaining,
+      hangs: bodyFlow.hangs,
+    };
+  }
+  return {
+    fallsThrough: false,
+    abrupt: bodyFlow.abrupt,
+    breaks: breakResult.remaining,
+    continues: continueResult.remaining,
+    hangs: bodyFlow.hangs || bodyFlow.fallsThrough || continueResult.consumed,
+  };
+}
+
+function doWhileFlow(testAlwaysTrue: boolean, body: Node, label: string | null): Flow {
+  const bodyFlow = statementFlow(body);
+  const breakResult = consumeLoopTargets(bodyFlow.breaks, label);
+  const continueResult = consumeLoopTargets(bodyFlow.continues, label);
+  const reachesTest = bodyFlow.fallsThrough || continueResult.consumed;
+  return {
+    fallsThrough: breakResult.consumed || (reachesTest && !testAlwaysTrue),
+    abrupt: bodyFlow.abrupt,
+    breaks: breakResult.remaining,
+    continues: continueResult.remaining,
+    hangs: bodyFlow.hangs || (reachesTest && testAlwaysTrue),
+  };
+}
+
+function switchFlow(node: ESTree.SwitchStatement): Flow {
+  let following = flowBelow();
+  let entries: Flow | null = null;
+  for (let index = node.cases.length - 1; index >= 0; index -= 1) {
+    const clause = node.cases[index];
+    if (clause === undefined) continue;
+    const consequent = sequenceFlow(clause.consequent);
+    let clauseFlow = composeSequence(consequent, following);
+    const breaks = new Set(clauseFlow.breaks);
+    if (breaks.delete(null)) {
+      clauseFlow = { ...clauseFlow, fallsThrough: true, breaks };
+    } else {
+      clauseFlow = { ...clauseFlow, breaks };
+    }
+    entries = entries === null ? clauseFlow : unionFlows(entries, clauseFlow);
+    following = clauseFlow;
+  }
+  const hasDefault = node.cases.some(clause => clause.test === null);
+  if (!hasDefault) {
+    return entries === null ? flowBelow() : unionFlows(entries, flowBelow());
+  }
+  return entries ?? flowBelow();
+}
+
+function tryFlow(node: ESTree.TryStatement): Flow {
+  const blockFlow = statementFlow(node.block);
+  const handlerFlow = node.handler === null ? null : statementFlow(node.handler.body);
+  let flow = handlerFlow === null ? blockFlow : unionFlows(blockFlow, handlerFlow);
+  if (node.finalizer !== null) {
+    flow = composeFinally(flow, statementFlow(node.finalizer));
+  }
+  return flow;
+}
+
+function labeledStatementFlow(node: ESTree.LabeledStatement): Flow {
+  const label = node.label.name;
+  const body = node.body;
+  let bodyFlow: Flow;
+  if (body.type === 'WhileStatement') {
+    bodyFlow = loopFlow(isAlwaysTruthy(body.test), body.body, label);
+  } else if (body.type === 'DoWhileStatement') {
+    bodyFlow = doWhileFlow(isAlwaysTruthy(body.test), body.body, label);
+  } else if (body.type === 'ForStatement') {
+    bodyFlow = loopFlow(body.test === null || isAlwaysTruthy(body.test), body.body, label);
+  } else if (body.type === 'ForOfStatement' || body.type === 'ForInStatement') {
+    bodyFlow = loopFlow(false, body.body, label);
+  } else {
+    bodyFlow = statementFlow(body);
+  }
+  const breaks = new Set(bodyFlow.breaks);
+  const exited = breaks.delete(label);
+  return {
+    fallsThrough: bodyFlow.fallsThrough || exited,
+    abrupt: bodyFlow.abrupt,
+    breaks,
+    continues: bodyFlow.continues,
+    hangs: bodyFlow.hangs,
+  };
+}
+
+function isAlwaysTruthy(expression: Expression): boolean {
+  const value = unwrap(expression);
+  if (value.type === 'Literal') return Boolean(value.value);
   return false;
 }
 
-function statementTerminates(node: Node): boolean {
+function statementFlow(node: Node): Flow {
   switch (node.type) {
     case 'ReturnStatement':
     case 'ThrowStatement':
-      return true;
+      return emptyFlow({ abrupt: true });
+    case 'BreakStatement':
+      return emptyFlow({ breaks: new Set<string | null>([node.label?.name ?? null]) });
+    case 'ContinueStatement':
+      return emptyFlow({ continues: new Set<string | null>([node.label?.name ?? null]) });
     case 'BlockStatement':
-      return blockTerminates(node.body);
-    case 'IfStatement':
-      return (
-        node.alternate !== null &&
-        node.alternate !== undefined &&
-        statementTerminates(node.consequent) &&
-        statementTerminates(node.alternate)
-      );
-    case 'LabeledStatement':
-      return statementTerminates(node.body);
-    case 'TryStatement': {
-      if (node.finalizer !== null && statementTerminates(node.finalizer)) return true;
-      if (!statementTerminates(node.block)) return false;
-      return node.handler === null || statementTerminates(node.handler.body);
+      return sequenceFlow(node.body);
+    case 'IfStatement': {
+      const consequent = statementFlow(node.consequent);
+      const alternate =
+        node.alternate === null || node.alternate === undefined
+          ? flowBelow()
+          : statementFlow(node.alternate);
+      return unionFlows(consequent, alternate);
     }
+    case 'LabeledStatement':
+      return labeledStatementFlow(node);
+    case 'WhileStatement':
+      return loopFlow(isAlwaysTruthy(node.test), node.body, null);
+    case 'DoWhileStatement':
+      return doWhileFlow(isAlwaysTruthy(node.test), node.body, null);
+    case 'ForStatement':
+      return loopFlow(node.test === null || isAlwaysTruthy(node.test), node.body, null);
+    case 'ForOfStatement':
+    case 'ForInStatement':
+      return loopFlow(false, node.body, null);
+    case 'SwitchStatement':
+      return switchFlow(node);
+    case 'TryStatement':
+      return tryFlow(node);
     default:
-      return false;
+      return flowBelow();
   }
 }
 
-function isExplicitNetworkModeValue(expression: Expression): boolean {
+function flowTerminates(flow: Flow): boolean {
+  return (
+    flow.abrupt &&
+    !flow.fallsThrough &&
+    flow.breaks.size === 0 &&
+    flow.continues.size === 0 &&
+    !flow.hangs
+  );
+}
+
+function isExplicitNetworkModeValue(
+  expression: Expression,
+  sourceCode: SourceCode,
+  visitedVariables: Set<Variable>
+): boolean {
   const value = unwrap(expression);
-  if (value.type === 'Identifier' && value.name === 'undefined') return false;
+  if (value.type === 'Identifier') {
+    if (value.name === 'undefined') return false;
+    const resolved = stableConstVariable(value, sourceCode);
+    if (resolved === null || visitedVariables.has(resolved.variable)) return false;
+    visitedVariables.add(resolved.variable);
+    try {
+      return isExplicitNetworkModeValue(resolved.init, sourceCode, visitedVariables);
+    } finally {
+      visitedVariables.delete(resolved.variable);
+    }
+  }
   if (value.type === 'Literal') {
     if (value.value === null || value.value === undefined) return false;
     if (value.value === ONLINE_NETWORK_MODE) return false;
     return true;
   }
+  if (value.type === 'TemplateLiteral') {
+    const text = staticStringValue(value, sourceCode, visitedVariables);
+    if (text === null) return false;
+    return text !== ONLINE_NETWORK_MODE;
+  }
   if (value.type === 'UnaryExpression' && value.operator === 'void') return false;
   if (value.type === 'ConditionalExpression') {
     return (
-      isExplicitNetworkModeValue(value.consequent) && isExplicitNetworkModeValue(value.alternate)
+      isExplicitNetworkModeValue(value.consequent, sourceCode, visitedVariables) &&
+      isExplicitNetworkModeValue(value.alternate, sourceCode, visitedVariables)
     );
   }
-  if (value.type === 'LogicalExpression' && (value.operator === '||' || value.operator === '??')) {
-    return isExplicitNetworkModeValue(value.left) && isExplicitNetworkModeValue(value.right);
+  if (value.type === 'LogicalExpression') {
+    if (value.operator === '||' || value.operator === '??') {
+      return (
+        isExplicitNetworkModeValue(value.left, sourceCode, visitedVariables) &&
+        isExplicitNetworkModeValue(value.right, sourceCode, visitedVariables)
+      );
+    }
+    if (value.operator === '&&') {
+      return (
+        isStaticallyTruthy(value.left, sourceCode, visitedVariables) &&
+        isExplicitNetworkModeValue(value.right, sourceCode, visitedVariables)
+      );
+    }
   }
   return true;
 }
@@ -294,7 +647,8 @@ function isExplicitNetworkModeValue(expression: Expression): boolean {
 function functionReturnsNetworkMode(
   fn: Node,
   sourceCode: SourceCode,
-  visited: Set<object>
+  visited: Set<object>,
+  supplied: boolean
 ): boolean {
   if (visited.has(fn)) return false;
   visited.add(fn);
@@ -303,19 +657,19 @@ function functionReturnsNetworkMode(
     if (body === null || body === undefined || typeof body !== 'object') return false;
     const bodyNode = body as Node;
     if (bodyNode.type !== 'BlockStatement') {
-      return suppliesNetworkMode(bodyNode as Expression, sourceCode, visited);
+      return networkModeAfterSpread(bodyNode as Expression, supplied, sourceCode, visited);
     }
     const returns: Node[] = [];
     collectReturnStatements(bodyNode, returns);
     if (returns.length === 0) return false;
-    if (!blockTerminates(bodyNode.body)) return false;
+    if (!flowTerminates(sequenceFlow(bodyNode.body))) return false;
     return returns.every(returned => {
       const argument = (returned as { argument?: unknown }).argument;
       return (
         argument !== null &&
         argument !== undefined &&
         typeof argument === 'object' &&
-        suppliesNetworkMode(argument as Expression, sourceCode, visited)
+        networkModeAfterSpread(argument as Expression, supplied, sourceCode, visited)
       );
     });
   } finally {
@@ -323,29 +677,9 @@ function functionReturnsNetworkMode(
   }
 }
 
-function identifierSuppliesNetworkMode(
-  identifier: ESTree.IdentifierReference,
-  sourceCode: SourceCode,
-  visited: Set<object>
-): boolean {
-  if (identifier.name === 'undefined') return false;
-  const binding = resolveBinding(identifier, sourceCode);
-  if (binding === null) return false;
-  if (binding.kind === 'import') {
-    return (
-      !binding.typeOnly &&
-      binding.source === SETTLE_WHILE_OFFLINE_MODULE &&
-      binding.imported === MUTATE_WHILE_OFFLINE
-    );
-  }
-  if (binding.kind === 'variable' && binding.init !== null) {
-    return suppliesNetworkMode(binding.init, sourceCode, visited);
-  }
-  return false;
-}
-
-function callSuppliesNetworkMode(
+function callNetworkModeAfterSpread(
   call: ESTree.CallExpression,
+  supplied: boolean,
   sourceCode: SourceCode,
   visited: Set<object>
 ): boolean {
@@ -353,22 +687,22 @@ function callSuppliesNetworkMode(
   if (callee.type === 'MemberExpression') {
     if (memberPropertyName(callee) === 'mutationOptions') {
       const options = firstArgument(call);
-      return options !== null && suppliesNetworkMode(options, sourceCode, visited);
+      return options !== null && networkModeAfterSpread(options, supplied, sourceCode, visited);
     }
   }
   if (callee.type === 'Identifier') {
     if (callee.name === 'withOrganization') {
       const options = firstArgument(call);
-      return options !== null && suppliesNetworkMode(options, sourceCode, visited);
+      return options !== null && networkModeAfterSpread(options, supplied, sourceCode, visited);
     }
     const binding = resolveBinding(callee, sourceCode);
     if (binding !== null && binding.kind === 'function') {
-      return functionReturnsNetworkMode(binding.node, sourceCode, visited);
+      return functionReturnsNetworkMode(binding.node, sourceCode, visited, supplied);
     }
     if (binding !== null && binding.kind === 'variable' && binding.init !== null) {
       const init = unwrap(binding.init);
       if (init.type === 'FunctionExpression' || init.type === 'ArrowFunctionExpression') {
-        return functionReturnsNetworkMode(init, sourceCode, visited);
+        return functionReturnsNetworkMode(init, sourceCode, visited, supplied);
       }
     }
   }
@@ -421,6 +755,8 @@ function networkModeAfterSpread(
           return networkModeAfterSpread(target.right, supplied, sourceCode, visited);
         }
         return false;
+      case 'CallExpression':
+        return callNetworkModeAfterSpread(target, supplied, sourceCode, visited);
       default:
         // Unknown spread expressions may override networkMode.
         return false;
@@ -437,14 +773,30 @@ function objectNetworkModeAfterSpread(
   visited: Set<object>
 ): boolean {
   let current = supplied;
+  const visitedVariables = new Set<Variable>();
   for (const property of object.properties) {
     if (property.type === 'SpreadElement') {
       current = networkModeAfterSpread(property.argument, current, sourceCode, visited);
       continue;
     }
     if (property.type !== 'Property') continue;
-    if (propertyKeyName(property) !== 'networkMode') continue;
-    current = isExplicitNetworkModeValue(property.value as Expression);
+    let keyName: string | null;
+    if (property.computed) {
+      keyName = staticStringValue(property.key as Expression, sourceCode, visitedVariables);
+      if (keyName === null) {
+        // An unknown computed key may name networkMode, so fail closed.
+        current = false;
+        continue;
+      }
+    } else {
+      keyName = nonComputedPropertyKeyName(property);
+    }
+    if (keyName !== 'networkMode') continue;
+    current = isExplicitNetworkModeValue(
+      property.value as Expression,
+      sourceCode,
+      visitedVariables
+    );
   }
   return current;
 }
@@ -454,36 +806,7 @@ function suppliesNetworkMode(
   sourceCode: SourceCode,
   visited: Set<object>
 ): boolean {
-  const target = unwrap(expression);
-  if (visited.has(target)) return false;
-  visited.add(target);
-  try {
-    switch (target.type) {
-      case 'ObjectExpression':
-        return objectNetworkModeAfterSpread(target, false, sourceCode, visited);
-      case 'Identifier':
-        return identifierSuppliesNetworkMode(target, sourceCode, visited);
-      case 'ConditionalExpression':
-        return (
-          suppliesNetworkMode(target.consequent, sourceCode, visited) &&
-          suppliesNetworkMode(target.alternate, sourceCode, visited)
-        );
-      case 'LogicalExpression':
-        if (target.operator === '||' || target.operator === '??') {
-          return (
-            suppliesNetworkMode(target.left, sourceCode, visited) &&
-            suppliesNetworkMode(target.right, sourceCode, visited)
-          );
-        }
-        return false;
-      case 'CallExpression':
-        return callSuppliesNetworkMode(target, sourceCode, visited);
-      default:
-        return false;
-    }
-  } finally {
-    visited.delete(target);
-  }
+  return networkModeAfterSpread(expression, false, sourceCode, visited);
 }
 
 /**

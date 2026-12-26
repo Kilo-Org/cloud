@@ -117,12 +117,8 @@ vi.mock('@tanstack/react-query', () => ({
     return { mutateAsync: vi.fn(), mutate: vi.fn() };
   },
   useQueryClient: () => ({
-    invalidateQueries: (...args: unknown[]) => {
-      invalidateQueriesMock(...args);
-    },
-    removeQueries: (...args: unknown[]) => {
-      removeQueriesMock(...args);
-    },
+    invalidateQueries: (...args: unknown[]) => invalidateQueriesMock(...args),
+    removeQueries: (...args: unknown[]) => removeQueriesMock(...args),
     getQueryCache: () => ({ findAll: () => [] }),
   }),
 }));

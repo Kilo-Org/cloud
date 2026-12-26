@@ -28,3 +28,24 @@ export const fallthroughHelperCall = useMutation(fallthroughHelper(flag)); // re
 export const typedGeneric = useMutation<unknown, Error>({ mutationFn }); // reported
 export const namespaceCall = query.useMutation({ mutationFn }); // reported
 export const noOptions = useMutation(); // reported
+const onlineLiteral = 'online' as const;
+export const onlineIdentifier = useMutation({ networkMode: onlineLiteral, mutationFn }); // reported
+const networkMode = 'online' as const;
+export const onlineShorthand = useMutation({ networkMode, mutationFn }); // reported
+export const onlineTemplate = useMutation({ networkMode: `online`, mutationFn }); // reported
+export const onlineLogical = useMutation({ networkMode: flag && 'online', mutationFn }); // reported
+const dynamicKey = 'networkMode';
+const dyn = { [dynamicKey]: 'online' };
+export const computedMode = useMutation({ networkMode: 'always', ...dyn, mutationFn }); // reported
+declare const unknownKey: string;
+const props = { [unknownKey]: 'online' };
+export const unknownMode = useMutation({ networkMode: 'always', ...props, mutationFn }); // reported
+const labelHelper = (shouldBreak: boolean) => {
+  outer: {
+    if (shouldBreak) break outer;
+    return { networkMode: 'always' };
+  }
+};
+export const labelHelperCall = useMutation(labelHelper(flag)); // reported
+const noModeHelper = (tag: string) => ({ onError: () => tag });
+export const callSpreadWithoutMode = useMutation({ ...noModeHelper('x'), mutationFn }); // reported

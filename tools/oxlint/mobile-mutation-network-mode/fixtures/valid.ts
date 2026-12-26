@@ -70,6 +70,59 @@ const throwingBranchHelper = (shouldReturn: boolean) => {
   throw new Error('nothing to return');
 };
 export const throwingBranchHelperCall = useMutation(throwingBranchHelper(flag));
+
+const stableAlwaysMode = 'always' as const;
+export const stableConstMode = useMutation({ networkMode: stableAlwaysMode, mutationFn });
+export const templateMode = useMutation({ networkMode: `always`, mutationFn });
+export const callSpread = useMutation({ ...helperCallbacks('x'), mutationFn });
+export const mutationOptionsSpread = useMutation({
+  ...trpc.item.update.mutationOptions({ networkMode: 'always' }),
+  mutationFn,
+});
+const plainCallbacks = () => ({ onError: () => {} });
+export const callSpreadPreserves = useMutation({
+  networkMode: 'always',
+  ...plainCallbacks(),
+  mutationFn,
+});
+export const computedOtherKey = useMutation({
+  networkMode: 'always',
+  ['onError']: () => {},
+  mutationFn,
+});
+const otherKey = 'onError' as const;
+export const computedConstOtherKey = useMutation({
+  networkMode: 'always',
+  [otherKey]: () => {},
+  mutationFn,
+});
+const switchHelper = (mode: 'a' | 'b') => {
+  switch (mode) {
+    case 'a':
+      return { networkMode: 'always', mutationFn };
+    default:
+      return { networkMode: 'always', mutationFn };
+  }
+};
+export const switchHelperCall = useMutation(switchHelper(flag ? 'a' : 'b'));
+const whileLoopHelper = () => {
+  while (true) {
+    return { networkMode: 'always', mutationFn };
+  }
+};
+export const whileLoopHelperCall = useMutation(whileLoopHelper());
+const forLoopHelper = () => {
+  for (;;) {
+    return { networkMode: 'always', mutationFn };
+  }
+};
+export const forLoopHelperCall = useMutation(forLoopHelper());
+const doWhileHelper = () => {
+  do {
+    return { networkMode: 'always', mutationFn };
+  } while (flag);
+};
+export const doWhileHelperCall = useMutation(doWhileHelper());
 export const wrapped = useMutation(
   withOrganization(trpc.item.update.mutationOptions(callbacks), 'org')
 );

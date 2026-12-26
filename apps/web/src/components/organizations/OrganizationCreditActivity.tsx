@@ -4,8 +4,8 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { isRetryableQueryError } from '@/lib/trpc/query-error';
-import { formatMicrodollars } from '@/lib/admin-utils';
 import { formatIsoDateString_UsaDateOnlyFormat } from '@/lib/utils';
+import { formatExpiryTimestamp, formatSignedCreditAmount } from '@/lib/credits/format';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import {
@@ -16,27 +16,6 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-
-const EXPIRY_TIMESTAMP_FORMATTER = new Intl.DateTimeFormat('en-US', {
-  year: 'numeric',
-  month: 'short',
-  day: 'numeric',
-  hour: 'numeric',
-  minute: '2-digit',
-  timeZone: 'UTC',
-  timeZoneName: 'short',
-});
-
-function formatSignedCreditAmount(amount_mUsd: number): string {
-  const amount = formatMicrodollars(Math.abs(amount_mUsd));
-  return amount_mUsd < 0 ? `-${amount}` : `+${amount}`;
-}
-
-function formatExpiryTimestamp(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return 'Unknown';
-  return EXPIRY_TIMESTAMP_FORMATTER.format(date);
-}
 
 function formatActivityDescription(entry: {
   description: string | null;

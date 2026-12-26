@@ -304,6 +304,7 @@ beforeEach(() => {
 afterEach(() => {
   mounted?.cleanup();
   mounted = undefined;
+  jest.restoreAllMocks();
   delete (globalThis as typeof globalThis & { __KILO_EAGER_POSTHOG__?: unknown })
     .__KILO_EAGER_POSTHOG__;
   setNodeEnv(originalNodeEnv);
@@ -663,6 +664,128 @@ describe('PostHogProvider', () => {
     expect(mockPostHog.init).not.toHaveBeenCalled();
     expect(mockPostHog.capture).not.toHaveBeenCalled();
     expect((globalThis.window as typeof window & { posthog?: unknown }).posthog).toBeUndefined();
+  });
+
+  it('bounds deferred calls queued before the SDK attaches', () => {
+    (
+      globalThis as typeof globalThis & { __KILO_EAGER_POSTHOG__?: typeof posthog }
+    ).__KILO_EAGER_POSTHOG__ = mockPostHog as unknown as typeof posthog;
+
+    const totalCalls = 1000;
+    function BurstCaller() {
+      const client = usePostHog();
+      useEffect(() => {
+        for (let index = 0; index < totalCalls; index += 1) {
+          client.capture(`burst_${index}`);
+        }
+      }, [client]);
+      return createElement('div', null, 'child');
+    }
+
+    renderProvider('/pricing', undefined, '/pricing', createElement(BurstCaller));
+
+    const replayed = mockPostHog.capture.mock.calls
+      .map(call => call[0])
+      .filter((event): event is string => typeof event === 'string' && event.startsWith('burst_'));
+    expect(replayed.length).toBeGreaterThan(0);
+    expect(replayed.length).toBeLessThan(totalCalls);
+    expect(replayed[0]).toBe('burst_0');
+  });
+
+  it('clears and disables deferred calls when the PostHog key is missing', async () => {
+    delete process.env.NEXT_PUBLIC_POSTHOG_KEY;
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    let callerClient: ReturnType<typeof usePostHog> | undefined;
+    function EarlyCaller() {
+      const client = usePostHog();
+      callerClient = client;
+      useEffect(() => {
+        client.capture('early_before_missing_key');
+      }, [client]);
+      return createElement('div', null, 'child');
+    }
+
+    const entry = await mountProvider(
+      '/pricing',
+      undefined,
+      '/pricing',
+      createElement(EarlyCaller)
+    );
+
+    expect(errorSpy).toHaveBeenCalledWith('PostHog Disabled! - PostHog key is not defined');
+    expect(mockPostHog.init).not.toHaveBeenCalled();
+
+    callerClient?.capture('captured_while_disabled');
+
+    process.env.NEXT_PUBLIC_POSTHOG_KEY = 'phc_test_key';
+    mockPathname = '/admin/users';
+    act(() => {
+      entry.root.render(createElement(PostHogProvider, null, createElement(EarlyCaller)));
+    });
+    mockPathname = '/pricing';
+    act(() => {
+      entry.root.render(createElement(PostHogProvider, null, createElement(EarlyCaller)));
+    });
+    await flushAsyncWork();
+
+    expect(mockPostHog.init).toHaveBeenCalledTimes(1);
+    const replayed = mockPostHog.capture.mock.calls.map(call => call[0]);
+    expect(replayed).not.toContain('early_before_missing_key');
+    expect(replayed).not.toContain('captured_while_disabled');
+    expect(replayed).toContain('$pageview');
+
+    callerClient?.capture('captured_after_retry');
+    expect(mockPostHog.capture).toHaveBeenCalledWith('captured_after_retry');
+  });
+
+  it('clears and disables deferred calls when PostHog initialization throws', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    mockPostHog.init.mockImplementationOnce(() => {
+      throw new Error('init failed');
+    });
+    let callerClient: ReturnType<typeof usePostHog> | undefined;
+    function EarlyCaller() {
+      const client = usePostHog();
+      callerClient = client;
+      useEffect(() => {
+        client.capture('early_before_init_failure');
+      }, [client]);
+      return createElement('div', null, 'child');
+    }
+
+    const entry = await mountProvider(
+      '/pricing',
+      undefined,
+      '/pricing',
+      createElement(EarlyCaller)
+    );
+
+    expect(errorSpy).toHaveBeenCalledWith(
+      'PostHog Disabled! - failed to load PostHog',
+      expect.any(Error)
+    );
+    expect(mockPostHog.init).toHaveBeenCalledTimes(1);
+
+    callerClient?.capture('captured_after_init_failure');
+
+    mockPathname = '/admin/users';
+    act(() => {
+      entry.root.render(createElement(PostHogProvider, null, createElement(EarlyCaller)));
+    });
+    mockPathname = '/pricing';
+    act(() => {
+      entry.root.render(createElement(PostHogProvider, null, createElement(EarlyCaller)));
+    });
+    await flushAsyncWork();
+
+    expect(mockPostHog.init).toHaveBeenCalledTimes(2);
+    const replayed = mockPostHog.capture.mock.calls.map(call => call[0]);
+    expect(replayed).not.toContain('early_before_init_failure');
+    expect(replayed).not.toContain('captured_after_init_failure');
+    expect(replayed).toContain('$pageview');
+
+    callerClient?.capture('captured_after_retry');
+    expect(mockPostHog.capture).toHaveBeenCalledWith('captured_after_retry');
   });
 
   it('keeps children mounted and replays early consumer events after loading', async () => {

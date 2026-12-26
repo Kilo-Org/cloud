@@ -42,9 +42,12 @@ const QUEUED_METHODS = new Set([
 
 type QueuedCall = { method: string; args: unknown[] };
 
+const MAX_QUEUED_CALLS = 100;
+
 type DeferredPostHogClient = {
   facade: PostHogClient;
   attach: (client: PostHogClient) => void;
+  disable: () => void;
   getClient: () => PostHogClient | null;
   setRestricted: (restricted: boolean) => void;
 };
@@ -57,6 +60,7 @@ function getEagerPostHogClient(): PostHogClient | undefined {
 function createDeferredPostHogClient(): DeferredPostHogClient {
   let client: PostHogClient | null = null;
   let restricted = false;
+  let disabled = false;
   let queue: QueuedCall[] = [];
   const flagListeners = new Set<FeatureFlagCallback>();
   const flagUnsubscribers = new Map<FeatureFlagCallback, () => void>();
@@ -82,7 +86,8 @@ function createDeferredPostHogClient(): DeferredPostHogClient {
       }
       if (typeof property === 'string' && QUEUED_METHODS.has(property)) {
         return (...args: unknown[]) => {
-          if (restricted) return;
+          if (restricted || disabled) return;
+          if (queue.length >= MAX_QUEUED_CALLS) return;
           queue.push({ method: property, args });
         };
       }
@@ -105,8 +110,15 @@ function createDeferredPostHogClient(): DeferredPostHogClient {
 
   return {
     facade,
+    disable: () => {
+      disabled = true;
+      queue = [];
+    },
     getClient: () => client,
     setRestricted: nextRestricted => {
+      if (restricted && !nextRestricted) {
+        disabled = false;
+      }
       restricted = nextRestricted;
       if (restricted) queue = [];
     },
@@ -114,6 +126,7 @@ function createDeferredPostHogClient(): DeferredPostHogClient {
       if (client) return;
       const attached = nextClient;
       client = attached;
+      disabled = false;
       const pending = queue;
       queue = [];
       for (const listener of flagListeners) {
@@ -187,6 +200,7 @@ export function PostHogProvider({ children }: { children: React.ReactNode }) {
     const isProduction = process.env.NODE_ENV === 'production';
 
     if (!key) {
+      deferred.disable();
       console.error('PostHog Disabled! - PostHog key is not defined');
       return;
     }
@@ -257,6 +271,7 @@ export function PostHogProvider({ children }: { children: React.ReactNode }) {
       } catch (error) {
         initializedRef.current = false;
         loadingRef.current = false;
+        deferred.disable();
         console.error('PostHog Disabled! - failed to load PostHog', error);
       }
     };

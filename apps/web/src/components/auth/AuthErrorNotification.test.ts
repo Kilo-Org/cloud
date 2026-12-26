@@ -100,6 +100,36 @@ describe('AuthErrorNotification', () => {
     expect(html).toContain('another device');
   });
 
+  test.each([
+    'OAuthSignin',
+    'OAuthCallback',
+    'Callback',
+    'OAuthAccountNotLinked',
+    'AccessDenied',
+    'access_denied',
+    'OAuthCreateAccount',
+    'EmailCreateAccount',
+    'EmailSignin',
+    'Verification',
+    'Configuration',
+    'SessionRequired',
+  ])('renders specific copy for standard OAuth error %s', error => {
+    const html = renderToStaticMarkup(createElement(AuthErrorNotification, { error }));
+
+    expect(html).not.toContain('Oops! Something went wrong trying to log in.');
+  });
+
+  test('mentions support without a link for configuration errors inside the app shell', () => {
+    const html = renderToStaticMarkup(
+      createElement(AuthErrorNotification, { error: 'Configuration', shell: true })
+    );
+
+    expect(html).toContain('Sign-In Unavailable');
+    expect(html).toContain('contact support');
+    expect(html).not.toContain('<a');
+    expect(html).not.toContain('href=');
+  });
+
   test('keys magic-link email error copy by every canonical code', () => {
     expect(Object.keys(MAGIC_LINK_EMAIL_ERROR_COPY).sort()).toEqual(
       Object.values(MAGIC_LINK_EMAIL_ERRORS).sort()

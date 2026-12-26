@@ -25,8 +25,6 @@ POLL_INTERVAL_SECONDS="${POLL_INTERVAL_SECONDS:-5}"
 POWEROFF_FLUSH_SECONDS="${POWEROFF_FLUSH_SECONDS:-25}"
 STALE_BUILDER_MINUTES="${STALE_BUILDER_MINUTES:-30}"
 
-BASE_AMI_SSM_PARAM="/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64"
-
 log() {
   echo "[bake-ami] $*" >&2
 }
@@ -121,6 +119,177 @@ fi
 if [[ ! "$NODE_TARBALL_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
   die "invalid Node arm64 checksum for ${NODE_TARBALL_KEY} in ${NODE_CHECKSUMS_SOURCE}: ${NODE_TARBALL_SHA256}"
 fi
+
+# CI bootstrap IAM policies are the single source of truth for the base AMI SSM parameter, S3
+# staging prefix, and builder Purpose tag enforced on bake-ami.sh's AWS calls. Resolve and validate
+# all three before any AWS request so policy drift fails closed without staging or launching.
+BOOTSTRAP_TEMPLATE_PATH="${BOOTSTRAP_TEMPLATE_PATH:-}"
+BOOTSTRAP_TEMPLATE_SOURCE=""
+if [[ -n "$BOOTSTRAP_TEMPLATE_PATH" ]]; then
+  if [[ ! -f "$BOOTSTRAP_TEMPLATE_PATH" ]]; then
+    die "CI bootstrap template not found at ${BOOTSTRAP_TEMPLATE_PATH}"
+  fi
+  BOOTSTRAP_TEMPLATE_SOURCE="$BOOTSTRAP_TEMPLATE_PATH"
+  BOOTSTRAP_TEMPLATE_JSON="$(cat "$BOOTSTRAP_TEMPLATE_PATH")"
+elif [[ -f "${SCRIPT_DIR}/template.ci-bootstrap.json" ]]; then
+  BOOTSTRAP_TEMPLATE_SOURCE="${SCRIPT_DIR}/template.ci-bootstrap.json"
+  BOOTSTRAP_TEMPLATE_JSON="$(cat "$BOOTSTRAP_TEMPLATE_SOURCE")"
+elif [[ -f "services/github-egress/deploy/aws/template.ci-bootstrap.json" ]]; then
+  BOOTSTRAP_TEMPLATE_SOURCE="services/github-egress/deploy/aws/template.ci-bootstrap.json"
+  BOOTSTRAP_TEMPLATE_JSON="$(cat "$BOOTSTRAP_TEMPLATE_SOURCE")"
+elif [[ -n "$NODE_METADATA_GIT_DIR" ]] && git -C "$NODE_METADATA_GIT_DIR" show "HEAD:services/github-egress/deploy/aws/template.ci-bootstrap.json" >/dev/null 2>&1; then
+  BOOTSTRAP_TEMPLATE_SOURCE="git HEAD:services/github-egress/deploy/aws/template.ci-bootstrap.json"
+  BOOTSTRAP_TEMPLATE_JSON="$(git -C "$NODE_METADATA_GIT_DIR" show "HEAD:services/github-egress/deploy/aws/template.ci-bootstrap.json")"
+else
+  die "CI bootstrap template not found at ${SCRIPT_DIR}/template.ci-bootstrap.json"
+fi
+
+if ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$BOOTSTRAP_TEMPLATE_JSON"; then
+  die "invalid CI bootstrap template JSON from ${BOOTSTRAP_TEMPLATE_SOURCE}"
+fi
+
+if ! BASE_AMI_RESOURCE="$(
+  jq -er '
+    [
+      .Resources.CiDeployRole.Properties.Policies[]?
+      | .PolicyDocument.Statement[]?
+      | select(.Sid == "ReadBaseAmiParameter")
+      | .Resource? | select(type == "object") | .["Fn::Sub"]
+      | select(type == "string")
+    ]
+    | if length == 1 then .[0] else empty end
+  ' <<<"$BOOTSTRAP_TEMPLATE_JSON"
+)"; then
+  die "missing CiDeployRole ReadBaseAmiParameter policy in ${BOOTSTRAP_TEMPLATE_SOURCE}"
+fi
+if [[ ! "$BASE_AMI_RESOURCE" =~ ^arn:\$\{AWS::Partition\}:ssm:us-east-1::parameter(/[A-Za-z0-9._/-]+)$ ]]; then
+  die "invalid ReadBaseAmiParameter resource in ${BOOTSTRAP_TEMPLATE_SOURCE}: ${BASE_AMI_RESOURCE}"
+fi
+BASE_AMI_SSM_PARAM="${BASH_REMATCH[1]}"
+if [[ ! "$BASE_AMI_SSM_PARAM" =~ ^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ ]]; then
+  die "invalid base AMI SSM parameter in ${BOOTSTRAP_TEMPLATE_SOURCE}: ${BASE_AMI_SSM_PARAM}"
+fi
+
+if ! BUILDER_STAGED_RESOURCE="$(
+  jq -er '
+    [
+      .Resources.BuilderInstanceRole.Properties.Policies[]?
+      | select(.PolicyName == "ReadStagedArtifact")
+      | .PolicyDocument.Statement[]?
+      | select(
+          .Effect == "Allow"
+          and ((.Action | if type == "array" then . else [.] end) | index("s3:GetObject") != null)
+        )
+      | .Resource? | select(type == "object") | .["Fn::Sub"]
+      | select(type == "string")
+    ]
+    | if length == 1 then .[0] else empty end
+  ' <<<"$BOOTSTRAP_TEMPLATE_JSON"
+)"; then
+  die "missing BuilderInstanceRole ReadStagedArtifact policy in ${BOOTSTRAP_TEMPLATE_SOURCE}"
+fi
+if [[ ! "$BUILDER_STAGED_RESOURCE" =~ ^\$\{StagingBucket\.Arn\}/(.+)/\*$ ]]; then
+  die "invalid BuilderInstanceRole ReadStagedArtifact resource in ${BOOTSTRAP_TEMPLATE_SOURCE}: ${BUILDER_STAGED_RESOURCE}"
+fi
+BUILDER_STAGED_PREFIX="${BASH_REMATCH[1]}"
+if [[ ! "$BUILDER_STAGED_PREFIX" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ ]]; then
+  die "invalid S3 staging prefix in BuilderInstanceRole ReadStagedArtifact: ${BUILDER_STAGED_PREFIX}"
+fi
+
+if ! STAGE_ARTIFACTS_RESOURCE="$(
+  jq -er '
+    [
+      .Resources.CiDeployRole.Properties.Policies[]?
+      | .PolicyDocument.Statement[]?
+      | select(.Sid == "StageArtifacts")
+      | .Resource? | select(type == "object") | .["Fn::Sub"]
+      | select(type == "string")
+    ]
+    | if length == 1 then .[0] else empty end
+  ' <<<"$BOOTSTRAP_TEMPLATE_JSON"
+)"; then
+  die "missing CiDeployRole StageArtifacts policy in ${BOOTSTRAP_TEMPLATE_SOURCE}"
+fi
+if [[ ! "$STAGE_ARTIFACTS_RESOURCE" =~ ^\$\{StagingBucket\.Arn\}/(.+)/\*$ ]]; then
+  die "invalid CiDeployRole StageArtifacts resource in ${BOOTSTRAP_TEMPLATE_SOURCE}: ${STAGE_ARTIFACTS_RESOURCE}"
+fi
+STAGE_ARTIFACTS_PREFIX="${BASH_REMATCH[1]}"
+if [[ ! "$STAGE_ARTIFACTS_PREFIX" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ ]]; then
+  die "invalid S3 staging prefix in CiDeployRole StageArtifacts: ${STAGE_ARTIFACTS_PREFIX}"
+fi
+
+if ! LIST_STAGED_PREFIX="$(
+  jq -er '
+    [
+      .Resources.CiDeployRole.Properties.Policies[]?
+      | .PolicyDocument.Statement[]?
+      | select(.Sid == "ListStagedArtifacts")
+      | .Condition? | select(type == "object")
+      | .StringLike? | select(type == "object")
+      | .["s3:prefix"]
+      | select(type == "string")
+    ]
+    | if length == 1 then .[0] else empty end
+  ' <<<"$BOOTSTRAP_TEMPLATE_JSON"
+)"; then
+  die "missing CiDeployRole ListStagedArtifacts s3:prefix condition in ${BOOTSTRAP_TEMPLATE_SOURCE}"
+fi
+if [[ ! "$LIST_STAGED_PREFIX" =~ ^(.+)/\*$ ]]; then
+  die "invalid CiDeployRole ListStagedArtifacts s3:prefix condition in ${BOOTSTRAP_TEMPLATE_SOURCE}: ${LIST_STAGED_PREFIX}"
+fi
+LIST_STAGED_PREFIX_VALUE="${BASH_REMATCH[1]}"
+if [[ ! "$LIST_STAGED_PREFIX_VALUE" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ ]]; then
+  die "invalid S3 staging prefix in CiDeployRole ListStagedArtifacts condition: ${LIST_STAGED_PREFIX_VALUE}"
+fi
+
+if [[ "$BUILDER_STAGED_PREFIX" != "$STAGE_ARTIFACTS_PREFIX" || "$BUILDER_STAGED_PREFIX" != "$LIST_STAGED_PREFIX_VALUE" ]]; then
+  die "S3 staging prefix mismatch in ${BOOTSTRAP_TEMPLATE_SOURCE}: ReadStagedArtifact=${BUILDER_STAGED_PREFIX} StageArtifacts=${STAGE_ARTIFACTS_PREFIX} ListStagedArtifacts=${LIST_STAGED_PREFIX_VALUE}"
+fi
+S3_STAGING_PREFIX="$BUILDER_STAGED_PREFIX"
+
+if ! LAUNCH_BUILDER_PURPOSE="$(
+  jq -er '
+    [
+      .Resources.CiDeployRole.Properties.Policies[]?
+      | .PolicyDocument.Statement[]?
+      | select(.Sid == "LaunchBuilderInstanceAndVolume")
+      | .Condition? | select(type == "object")
+      | .StringEquals? | select(type == "object")
+      | .["aws:RequestTag/Purpose"]
+      | select(type == "string")
+    ]
+    | if length == 1 then .[0] else empty end
+  ' <<<"$BOOTSTRAP_TEMPLATE_JSON"
+)"; then
+  die "missing CiDeployRole LaunchBuilderInstanceAndVolume aws:RequestTag/Purpose condition in ${BOOTSTRAP_TEMPLATE_SOURCE}"
+fi
+if [[ ! "$LAUNCH_BUILDER_PURPOSE" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  die "invalid builder Purpose in CiDeployRole LaunchBuilderInstanceAndVolume: ${LAUNCH_BUILDER_PURPOSE}"
+fi
+
+if ! MANAGE_BUILDER_PURPOSE="$(
+  jq -er '
+    [
+      .Resources.CiDeployRole.Properties.Policies[]?
+      | .PolicyDocument.Statement[]?
+      | select(.Sid == "ManageTaggedBuilders")
+      | .Condition? | select(type == "object")
+      | .StringEquals? | select(type == "object")
+      | .["ec2:ResourceTag/Purpose"]
+      | select(type == "string")
+    ]
+    | if length == 1 then .[0] else empty end
+  ' <<<"$BOOTSTRAP_TEMPLATE_JSON"
+)"; then
+  die "missing CiDeployRole ManageTaggedBuilders ec2:ResourceTag/Purpose condition in ${BOOTSTRAP_TEMPLATE_SOURCE}"
+fi
+if [[ ! "$MANAGE_BUILDER_PURPOSE" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  die "invalid builder Purpose in CiDeployRole ManageTaggedBuilders: ${MANAGE_BUILDER_PURPOSE}"
+fi
+if [[ "$LAUNCH_BUILDER_PURPOSE" != "$MANAGE_BUILDER_PURPOSE" ]]; then
+  die "builder Purpose mismatch in ${BOOTSTRAP_TEMPLATE_SOURCE}: LaunchBuilderInstanceAndVolume=${LAUNCH_BUILDER_PURPOSE} ManageTaggedBuilders=${MANAGE_BUILDER_PURPOSE}"
+fi
+BUILDER_PURPOSE="$LAUNCH_BUILDER_PURPOSE"
 
 # CI runs the scripts from a sparse checkout that omits the candidate template, which is checked
 # out at the workspace root. Fall back to the repository-relative candidate path when the sibling
@@ -240,7 +409,7 @@ STALE_JSON="$(
   aws ec2 describe-instances \
     --region "$AWS_REGION" \
     --filters \
-      "Name=tag:Purpose,Values=github-egress-builder" \
+      "Name=tag:Purpose,Values=${BUILDER_PURPOSE}" \
       "Name=instance-state-name,Values=pending,running,stopping,stopped" \
     --query 'Reservations[].Instances[].{Id:InstanceId,LaunchTime:LaunchTime}' \
     --output json
@@ -259,7 +428,7 @@ if [[ -n "$STALE_IDS" ]]; then
 fi
 
 RUN_TOKEN="${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}-$$"
-S3_KEY="github-egress/${BUILD_KEY}-${RUN_TOKEN}/server.mjs"
+S3_KEY="${S3_STAGING_PREFIX}/${BUILD_KEY}-${RUN_TOKEN}/server.mjs"
 BUILDER_INSTANCE_ID=""
 USER_DATA_FILE="$(mktemp)"
 
@@ -420,8 +589,8 @@ BUILDER_INSTANCE_ID="$(
     --block-device-mappings '[{"DeviceName":"/dev/xvda","Ebs":{"Encrypted":true,"DeleteOnTermination":true,"VolumeType":"gp3","VolumeSize":20}}]' \
     --user-data "file://${USER_DATA_FILE}" \
     --tag-specifications \
-      "ResourceType=instance,Tags=[{Key=Name,Value=github-egress-builder-${GIT_SHA}},{Key=Purpose,Value=github-egress-builder},{Key=BuildKey,Value=${BUILD_KEY}}]" \
-      "ResourceType=volume,Tags=[{Key=Purpose,Value=github-egress-builder},{Key=BuildKey,Value=${BUILD_KEY}}]" \
+      "ResourceType=instance,Tags=[{Key=Name,Value=github-egress-builder-${GIT_SHA}},{Key=Purpose,Value=${BUILDER_PURPOSE}},{Key=BuildKey,Value=${BUILD_KEY}}]" \
+      "ResourceType=volume,Tags=[{Key=Purpose,Value=${BUILDER_PURPOSE}},{Key=BuildKey,Value=${BUILD_KEY}}]" \
     --query 'Instances[0].InstanceId' \
     --output text
 )"

@@ -11,6 +11,7 @@ const MAX_CANDIDATES = 100;
 const REQUEST_TIMEOUT_MS = 15_000;
 const TOTAL_DEADLINE_MS = 45_000;
 const MAX_RETRY_AFTER_MS = 5_000;
+const LOCAL_GIT_TIMEOUT_MS = 5_000;
 const SUPPORTED_EVENTS = new Set(['merge_group']);
 const FAILURE_PRIORITY = new Map([
   ['tree_unavailable', 1],
@@ -24,6 +25,7 @@ function readLocalTreeSha(cwd) {
       cwd,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: LOCAL_GIT_TIMEOUT_MS,
     }).trim();
     return SHA_RE.test(sha) ? sha : '';
   } catch {
@@ -31,12 +33,16 @@ function readLocalTreeSha(cwd) {
   }
 }
 
-function readLocalCommitTreeSha(commitSha, cwd) {
+export function readLocalCommitTreeSha(commitSha, cwd) {
   try {
+    // A partial clone must not fetch a missing commit here: the bounded commits
+    // API lookup handles it, and an unbounded fetch would outlive the deadline.
     const sha = execFileSync('git', ['rev-parse', `${commitSha}^{tree}`], {
       cwd,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
+      env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
+      timeout: LOCAL_GIT_TIMEOUT_MS,
     }).trim();
     return SHA_RE.test(sha) ? sha : '';
   } catch {
@@ -113,8 +119,14 @@ async function readJson(url, { token, fetchImpl, now, wait, deadline }) {
     let data;
     try {
       data = await response.json();
-    } catch {
-      return { ok: false, reason: 'invalid_response' };
+    } catch (error) {
+      if (error instanceof SyntaxError) return { ok: false, reason: 'invalid_response' };
+      // The body stream failed or timed out: the same transient class as a
+      // failed request.
+      if (deadline - now() <= 0) return { ok: false, reason: 'deadline' };
+      if (retried) return { ok: false, reason: 'api_error' };
+      retried = true;
+      continue;
     }
     return { ok: true, data };
   }

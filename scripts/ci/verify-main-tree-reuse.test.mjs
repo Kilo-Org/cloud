@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 
-import { verifyMainTreeReuse } from './verify-main-tree-reuse.mjs';
+import { readLocalCommitTreeSha, verifyMainTreeReuse } from './verify-main-tree-reuse.mjs';
 
 const TREE = '1'.repeat(40);
 const OTHER_TREE = '2'.repeat(40);
@@ -394,6 +398,113 @@ test('retries a network failure once and returns api_error when it repeats', asy
   });
   assert.equal(recovered.reused, true);
   assert.equal(recoveredCalls, 2);
+});
+
+test('retries a response body that fails in transit once, but not malformed JSON', async () => {
+  const brokenBody = () => ({
+    status: 200,
+    ok: true,
+    headers: new Headers(),
+    json: async () => {
+      throw new TypeError('terminated');
+    },
+  });
+
+  let recoveredCalls = 0;
+  const recovered = await verifyMainTreeReuse(baseEnv, {
+    localTreeSha: () => TREE,
+    localCommitTreeSha: () => '',
+    fetchImpl: async () => {
+      recoveredCalls += 1;
+      if (recoveredCalls === 1) return brokenBody();
+      return runsResponse([makeRun({ head_commit: { id: HEAD_SHA, tree_id: TREE } })]);
+    },
+  });
+  assert.equal(recovered.reused, true);
+  assert.equal(recoveredCalls, 2);
+
+  let failedCalls = 0;
+  const failed = await verifyMainTreeReuse(baseEnv, {
+    localTreeSha: () => TREE,
+    fetchImpl: async () => {
+      failedCalls += 1;
+      return brokenBody();
+    },
+  });
+  assert.equal(failed.reused, false);
+  assert.equal(failed.reason, 'api_error');
+  assert.equal(failedCalls, 2);
+
+  let malformedCalls = 0;
+  const malformed = await verifyMainTreeReuse(baseEnv, {
+    localTreeSha: () => TREE,
+    fetchImpl: async () => {
+      malformedCalls += 1;
+      return new Response('not-json', { status: 200 });
+    },
+  });
+  assert.equal(malformed.reason, 'invalid_response');
+  assert.equal(malformedCalls, 1);
+});
+
+test('the local tree lookup never fetches a commit that a partial clone lacks', () => {
+  const root = mkdtempSync(join(tmpdir(), 'reuse-proof-'));
+  const git = (cwd, ...args) =>
+    execFileSync('git', args, {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'test',
+        GIT_AUTHOR_EMAIL: 'test@example.com',
+        GIT_COMMITTER_NAME: 'test',
+        GIT_COMMITTER_EMAIL: 'test@example.com',
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_CONFIG_SYSTEM: '/dev/null',
+      },
+    }).trim();
+  try {
+    const remote = join(root, 'remote');
+    const clone = join(root, 'clone');
+    git(root, 'init', '-q', '-b', 'main', remote);
+    git(remote, 'config', 'uploadpack.allowFilter', 'true');
+    git(remote, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+    git(remote, 'commit', '-q', '--allow-empty', '-m', 'first');
+    git(remote, 'commit', '-q', '--allow-empty', '-m', 'second');
+    const missing = git(remote, 'rev-parse', 'HEAD~1');
+    const present = git(remote, 'rev-parse', 'HEAD');
+    const presentTree = git(remote, 'rev-parse', 'HEAD^{tree}');
+    git(
+      root,
+      'clone',
+      '-q',
+      '--depth=1',
+      '--filter=blob:none',
+      '--no-local',
+      `file://${remote}`,
+      clone
+    );
+
+    // Without the guard, Git answers this from the promisor remote.
+    assert.match(git(clone, 'rev-parse', `${missing}^{tree}`), /^[0-9a-f]{40}$/);
+
+    const second = join(root, 'clone-2');
+    git(
+      root,
+      'clone',
+      '-q',
+      '--depth=1',
+      '--filter=blob:none',
+      '--no-local',
+      `file://${remote}`,
+      second
+    );
+    assert.equal(readLocalCommitTreeSha(missing, second), '');
+    assert.equal(readLocalCommitTreeSha(present, second), presentTree);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('never retries 4xx responses', async () => {

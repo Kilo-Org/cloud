@@ -129,6 +129,7 @@ describe('credit transactions hot path indexes', () => {
       'IDX_credit_transactions_original_transaction_id',
       'IDX_credit_transactions_coinbase_credit_block_id',
       'IDX_credit_transactions_organization_id',
+      'IDX_credit_transactions_org_visible_created_id',
       'IDX_credit_transactions_source_transaction_id',
       'IDX_credit_transactions_unique_category',
       'IDX_credit_transactions_user_refund_principal',

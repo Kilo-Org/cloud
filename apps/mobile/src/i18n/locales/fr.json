@@ -264,14 +264,7 @@
     "continueInBrowser": "Continuer dans le navigateur",
     "startAgain": "Recommencer",
     "expired": "Cette demande d'ajout de {{provider}} a expiré.",
-    "noMethods": "Ce compte n'a aucune autre méthode de connexion, {{provider}} ne peut donc pas être ajouté.",
-    "linked": "{{provider}} a été ajouté à votre compte.",
-    "failedExpired": "{{provider}} n'a pas été ajouté, car la demande a expiré.",
-    "failedWrongAccount": "{{provider}} n'a pas été ajouté, car vous vous êtes connecté à un autre compte.",
-    "failedAccountAlreadyLinked": "{{provider}} n'a pas été ajouté, car il est déjà lié à un autre compte.",
-    "failedProviderAlreadyLinked": "{{provider}} n'a pas été ajouté, car votre compte possède déjà une autre connexion {{provider}}.",
-    "failedLinking": "Impossible d'ajouter {{provider}} à votre compte.",
-    "notAdded": "Vous êtes connecté. {{provider}} n'a pas été ajouté à votre compte."
+    "noMethods": "Ce compte n'a aucune autre méthode de connexion, {{provider}} ne peut donc pas être ajouté."
   },
   "profile": {
     "creditHistorySubtitle": "Achats, reçus et activité des crédits",

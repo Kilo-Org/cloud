@@ -10,7 +10,7 @@ import {
 } from '@kilocode/app-shared/auth';
 
 export { ADMISSION_RECOVERY_UNKNOWN_KEY };
-export type { AdmissionRecoveryHint, PendingLinkFailureReason };
+export type { AdmissionRecoveryHint };
 
 const emailCodeResponseSchema = z.object({
   success: z.literal(true),

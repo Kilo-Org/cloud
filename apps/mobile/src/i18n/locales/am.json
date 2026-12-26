@@ -263,14 +263,7 @@
     "continueInBrowser": "በአሳሽ ውስጥ ይቀጥሉ",
     "startAgain": "እንደገና ይጀምሩ",
     "expired": "{{provider}}ን የማከል ይህ ጥያቄ ጊዜው አልፎበታል።",
-    "noMethods": "ይህ መለያ ሌላ የመግቢያ ዘዴ ስለሌለው {{provider}}ን ማከል አይቻልም።",
-    "linked": "{{provider}} ወደ መለያዎ ታክሏል።",
-    "failedExpired": "ጥያቄው ጊዜው ስላለፈበት {{provider}} አልታከለም።",
-    "failedWrongAccount": "ወደ ሌላ መለያ ስለገቡ {{provider}} አልታከለም።",
-    "failedAccountAlreadyLinked": "{{provider}} አስቀድሞ ከሌላ መለያ ጋር ስለተገናኘ አልታከለም።",
-    "failedProviderAlreadyLinked": "መለያዎ አስቀድሞ ሌላ የ{{provider}} መግቢያ ስላለው {{provider}} አልታከለም።",
-    "failedLinking": "{{provider}}ን ወደ መለያዎ ማከል አልተቻለም።",
-    "notAdded": "ገብተዋል። {{provider}} ወደ መለያዎ አልታከለም።"
+    "noMethods": "ይህ መለያ ሌላ የመግቢያ ዘዴ ስለሌለው {{provider}}ን ማከል አይቻልም።"
   },
   "profile": {
     "creditHistorySubtitle": "ግዢዎች፣ ደረሰኞች እና የክሬዲት እንቅስቃሴ",

@@ -263,14 +263,7 @@
     "continueInBrowser": "Jätka brauseris",
     "startAgain": "Alusta uuesti",
     "expired": "See {{provider}} lisamise taotlus on aegunud.",
-    "noMethods": "Sellel kontol pole muud sisselogimismeetodit, seega ei saa {{provider}} lisada.",
-    "linked": "{{provider}} lisati sinu kontole.",
-    "failedExpired": "{{provider}} jäi lisamata, sest taotlus aegus.",
-    "failedWrongAccount": "{{provider}} jäi lisamata, sest logisid sisse teise kontoga.",
-    "failedAccountAlreadyLinked": "{{provider}} jäi lisamata, sest see on juba seotud teise kontoga.",
-    "failedProviderAlreadyLinked": "{{provider}} jäi lisamata, sest sinu kontol on juba teine {{provider}} sisselogimine.",
-    "failedLinking": "{{provider}} ei õnnestunud sinu kontole lisada.",
-    "notAdded": "Oled sisse logitud. {{provider}} jäi sinu kontole lisamata."
+    "noMethods": "Sellel kontol pole muud sisselogimismeetodit, seega ei saa {{provider}} lisada."
   },
   "profile": {
     "creditHistorySubtitle": "Ostud, kviitungid ja krediiditegevus",

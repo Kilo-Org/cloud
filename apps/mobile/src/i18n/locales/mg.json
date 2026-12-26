@@ -263,14 +263,7 @@
     "continueInBrowser": "Tohizo ao amin'ny mpitety tranonkala",
     "startAgain": "Avereno atomboka",
     "expired": "Lany daty ity fangatahana hanampy {{provider}} ity.",
-    "noMethods": "Tsy manana fomba fidirana hafa ity kaonty ity, ka tsy azo ampiana {{provider}}.",
-    "linked": "Nampiana tao amin'ny kaontinao {{provider}}.",
-    "failedExpired": "Tsy nampiana {{provider}} satria lany daty ny fangatahana.",
-    "failedWrongAccount": "Tsy nampiana {{provider}} satria niditra tamin'ny kaonty hafa ianao.",
-    "failedAccountAlreadyLinked": "Tsy nampiana {{provider}} satria efa mifandray amin'ny kaonty hafa izy.",
-    "failedProviderAlreadyLinked": "Tsy nampiana {{provider}} satria efa manana fidirana {{provider}} hafa ny kaontinao.",
-    "failedLinking": "Tsy afaka nampiana tao amin'ny kaontinao {{provider}}.",
-    "notAdded": "Tafiditra ianao. Tsy nampiana tao amin'ny kaontinao {{provider}}."
+    "noMethods": "Tsy manana fomba fidirana hafa ity kaonty ity, ka tsy azo ampiana {{provider}}."
   },
   "profile": {
     "creditHistorySubtitle": "Fividianana, rosia ary hetsika momba ny kredita",

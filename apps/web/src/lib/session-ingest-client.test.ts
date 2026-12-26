@@ -843,21 +843,58 @@ describe('fetchSharedSessionMetadata', () => {
   it('throws on an operational response without capturing the token', async () => {
     mockFetch.mockResolvedValue({
       ok: false,
-      status: 503,
-      statusText: 'Service Unavailable',
+      status: 500,
+      statusText: 'Internal Server Error',
     });
 
     await expect(fetchSharedSessionMetadata('secret.share.jwt.token')).rejects.toThrow(
-      'Session ingest metadata failed: 503 Service Unavailable'
+      'Session ingest metadata failed: 500 Internal Server Error'
     );
     expect(mockCaptureException).toHaveBeenCalledWith(
       expect.any(Error),
       expect.objectContaining({
         tags: { source: 'session-ingest-client', endpoint: 'metadata' },
-        extra: { status: 503 },
+        extra: { status: 500 },
       })
     );
     expect(JSON.stringify(mockCaptureException.mock.calls)).not.toContain('secret.share.jwt.token');
+  });
+
+  it('classifies a worker 503 as retryable unavailability without capturing it', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 503,
+      statusText: 'Service Unavailable',
+      headers: new Headers({ 'Retry-After': '9' }),
+    });
+
+    const error = await fetchSharedSessionMetadata('secret.share.jwt.token').catch(
+      (cause: unknown) => cause
+    );
+
+    expect(error).toBeInstanceOf(SessionIngestUnavailableError);
+    expect((error as SessionIngestUnavailableError).retryAfterSeconds).toBe(9);
+    const trpcError = sessionIngestTrpcError('Failed to fetch shared session', error);
+    expect(trpcError.code).toBe('SERVICE_UNAVAILABLE');
+    expect(sessionIngestResponseHeaders([trpcError])).toEqual({ 'Retry-After': '9' });
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it('bounds reading the metadata body by the upstream budget', async () => {
+    jest.useFakeTimers();
+    try {
+      const stalledStream = new ReadableStream({ start() {} });
+      mockFetch.mockResolvedValueOnce(new Response(stalledStream, { status: 200 }));
+
+      const pending = fetchSharedSessionMetadata('secret.share.jwt.token').catch(
+        (error: unknown) => error
+      );
+      await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+      await expect(pending).resolves.toBeInstanceOf(ServiceFetchTimeoutError);
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('throws on a malformed successful response without capturing the token', async () => {
@@ -1477,6 +1514,38 @@ describe('fetchSharedSession', () => {
     for (const call of mockFetch.mock.calls) {
       expect(call[0]).toContain('include_metadata=1');
     }
+  });
+
+  it('fails closed with retryable unavailability when a warm revalidation is unavailable', async () => {
+    mockFetch
+      .mockResolvedValueOnce(fullSharedSessionResponse(transcriptMessages(1)))
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 503,
+        statusText: 'Service Unavailable',
+        headers: new Headers({ 'Retry-After': '9' }),
+      });
+
+    await expect(fetchSharedSession('share.jwt.token')).resolves.toMatchObject({
+      transcriptUnavailable: false,
+    });
+
+    const error = await fetchSharedSession('share.jwt.token').catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(SessionIngestUnavailableError);
+    expect((error as SessionIngestUnavailableError).retryAfterSeconds).toBe(9);
+    expect(mockFetch.mock.calls[1]?.[0]).toContain('/session/share.jwt.token/metadata');
+    expect(mockCaptureException).not.toHaveBeenCalled();
+
+    // A transient revalidation failure does not evict the cached transcript, so
+    // the warm read serves it again once the worker recovers.
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve(metadata),
+    });
+    const recovered = await fetchSharedSession('share.jwt.token');
+    expect(recovered?.transcriptUnavailable).toBe(false);
+    expect(recovered?.messages.map(message => message.info.id)).toEqual(['msg_0']);
   });
 
   it('revalidates the capability on a cache hit and drops a revoked transcript', async () => {

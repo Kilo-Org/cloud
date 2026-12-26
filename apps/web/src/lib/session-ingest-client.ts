@@ -825,11 +825,26 @@ export async function fetchSharedSessionMetadata(
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
+  // One upstream budget covers the headers and the body: a worker that sends
+  // the metadata headers and then stalls the body must not hold a cache-hit
+  // revalidation past the shared control-plane deadline.
+  const startedAt = Date.now();
+  const totalBudgetMs = budgetMs ?? CONTROL_PLANE_UPSTREAM_BUDGET_MS;
+  const remainingBudgetMs = (): number => Math.max(0, totalBudgetMs - (Date.now() - startedAt));
+
   const url = `${SESSION_INGEST_WORKER_URL}/session/${encodeURIComponent(shareToken)}/metadata`;
-  const response = await fetchSessionIngest(url, { cache: 'no-store' }, budgetMs);
+  const response = await fetchSessionIngest(url, { cache: 'no-store' }, remainingBudgetMs());
 
   if (response.status === 404) {
     return null;
+  }
+
+  if (response.status === 503) {
+    // The metadata route's lookup unavailability is retryable upstream
+    // unavailability, not a defect here. Never read its body: an idle upstream
+    // could trickle it past the budget.
+    void response.body?.cancel().catch(() => undefined);
+    throw new SessionIngestUnavailableError(retryAfterSecondsOf(response));
   }
 
   if (!response.ok) {
@@ -843,9 +858,16 @@ export async function fetchSharedSessionMetadata(
     throw error;
   }
 
-  const parsed = SharedSessionMetadataResponseSchema.safeParse(
-    await response.json().catch(() => undefined)
-  );
+  let body: unknown;
+  try {
+    body = await readJsonWithinBudget(response, remainingBudgetMs(), totalBudgetMs);
+  } catch (error) {
+    // A stalled body is the same retryable upstream failure as a stalled
+    // header read, not a malformed answer.
+    if (error instanceof ServiceFetchTimeoutError) throw error;
+    body = undefined;
+  }
+  const parsed = SharedSessionMetadataResponseSchema.safeParse(body);
   if (!parsed.success) {
     const error = new Error('Session ingest metadata response was malformed');
     captureException(error, {

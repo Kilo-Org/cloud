@@ -4106,12 +4106,26 @@ export const cliSessionsV2Router = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(GetSharedSessionInputSchema)
     .query(async ({ input }) => {
-      const shared = await fetchSharedSession(
-        input.share_token,
-        input.cursor === undefined && input.limit === undefined
-          ? undefined
-          : { cursor: input.cursor, limit: input.limit }
-      );
+      let shared: Awaited<ReturnType<typeof fetchSharedSession>>;
+      try {
+        shared = await fetchSharedSession(
+          input.share_token,
+          input.cursor === undefined && input.limit === undefined
+            ? undefined
+            : { cursor: input.cursor, limit: input.limit }
+        );
+      } catch (error) {
+        // A stalled worker or a worker 503 is retryable upstream unavailability,
+        // matching the other session-ingest procedures instead of reporting an
+        // internal server error for an expected outage.
+        if (
+          error instanceof ServiceFetchTimeoutError ||
+          error instanceof SessionIngestUnavailableError
+        ) {
+          throw sessionIngestTrpcError('Failed to fetch shared session', error);
+        }
+        throw error;
+      }
       if (!shared) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Shared session not found' });
       }

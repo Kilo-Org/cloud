@@ -85,8 +85,6 @@ function InteractiveQuestionContent({
 
         {allowCustom && (
           <div
-            role="button"
-            tabIndex={-1}
             onClick={() => {
               if (!customSelected) onToggleCustom();
             }}
@@ -100,6 +98,8 @@ function InteractiveQuestionContent({
             <div className="flex items-center gap-2">
               <button
                 type="button"
+                aria-label="Select custom answer"
+                aria-pressed={customSelected}
                 onClick={e => {
                   e.stopPropagation();
                   onToggleCustom();
@@ -116,6 +116,7 @@ function InteractiveQuestionContent({
               </button>
               <input
                 type="text"
+                aria-label="Custom answer"
                 value={customInput}
                 onClick={e => e.stopPropagation()}
                 onChange={e => onCustomInputChange(e.target.value)}

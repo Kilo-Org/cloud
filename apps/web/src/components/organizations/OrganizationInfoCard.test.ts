@@ -364,3 +364,41 @@ describe('OrganizationInfoCard edit draft seeding', () => {
     expect(mockUpdateCompanyDomain).not.toHaveBeenCalled();
   });
 });
+
+describe('OrganizationInfoCard inline edit accessibility', () => {
+  it('associates the inline edit inputs with their visible labels', () => {
+    mockRole = 'owner';
+    const { container } = mountInfoCard();
+
+    const findLabel = (text: string) =>
+      Array.from(container.querySelectorAll('label')).find(
+        label => label.textContent?.trim() === text
+      );
+    const nameLabel = findLabel('Name');
+    const domainLabel = findLabel('Company Domain');
+    expect(nameLabel).toBeDefined();
+    expect(domainLabel).toBeDefined();
+
+    clickButton(container.querySelector('button[title="Edit organization name"]')!);
+    const nameInput = container.querySelector('input') as HTMLInputElement;
+    expect(nameInput.id).toBeTruthy();
+    expect(nameLabel?.getAttribute('for')).toBe(nameInput.id);
+    expect(container.querySelector('button[aria-label="Save organization name"]')).not.toBeNull();
+    expect(
+      container.querySelector('button[aria-label="Cancel organization name edit"]')
+    ).not.toBeNull();
+
+    clickButton(container.querySelector('button[title="Edit company domain"]')!);
+    const domainInput = Array.from(container.querySelectorAll('input')).find(
+      input => input.id !== nameInput.id
+    ) as HTMLInputElement | undefined;
+    expect(domainInput).toBeDefined();
+    expect(domainInput?.id).toBeTruthy();
+    expect(domainInput?.id).not.toBe(nameInput.id);
+    expect(domainLabel?.getAttribute('for')).toBe(domainInput?.id);
+    expect(container.querySelector('button[aria-label="Save company domain"]')).not.toBeNull();
+    expect(
+      container.querySelector('button[aria-label="Cancel company domain edit"]')
+    ).not.toBeNull();
+  });
+});

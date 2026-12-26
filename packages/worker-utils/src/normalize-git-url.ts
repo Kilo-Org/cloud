@@ -32,11 +32,9 @@ export function normalizeGitUrl(url: string): string {
     candidate = 'https://' + candidate.slice('ssh://'.length);
   }
 
-  // Drop trailing slashes before trimming `.git` so slash-suffixed clone URLs
-  // normalize the same as their canonical form.
-  if (candidate.endsWith('/')) {
-    candidate = candidate.slice(0, -1);
-  }
+  // Drop all trailing slashes before trimming `.git` so slash-suffixed clone
+  // URLs normalize the same as their canonical form.
+  candidate = candidate.replace(/\/+$/, '');
 
   // Trim trailing .git (after protocol normalization), case-insensitively.
   if (/\.git$/i.test(candidate)) {

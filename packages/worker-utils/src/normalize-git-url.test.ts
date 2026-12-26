@@ -64,6 +64,18 @@ describe('normalizeGitUrl', () => {
     );
   });
 
+  it('strips multiple trailing slashes before trimming .git', () => {
+    expect(normalizeGitUrl('https://github.com/acme/widgets//')).toBe(
+      'https://github.com/acme/widgets'
+    );
+    expect(normalizeGitUrl('https://github.com/acme/Widgets.GIT//')).toBe(
+      'https://github.com/acme/widgets'
+    );
+    expect(normalizeGitUrl('git@github.com:acme/Widgets.GIT//')).toBe(
+      'https://github.com/acme/widgets'
+    );
+  });
+
   it('returns input lowercased when it cannot be parsed as URL', () => {
     expect(normalizeGitUrl('Not-A-Url')).toBe('not-a-url');
   });

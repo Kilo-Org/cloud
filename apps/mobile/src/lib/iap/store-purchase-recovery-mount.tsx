@@ -70,7 +70,7 @@ export function StorePurchaseRecoveryMount(): null {
   const authEpochRef = useRef(currentAuthEpoch());
 
   const creditsCatalog = useQuery({
-    ...trpc.credits.getMobileStoreProducts.queryOptions(),
+    ...trpc.credits.getMobileStoreProducts.queryOptions({ supportsCreditExpiry: true }),
     enabled: signedIn,
   });
 
@@ -84,7 +84,10 @@ export function StorePurchaseRecoveryMount(): null {
     [creditsCatalog.data]
   );
   const creditPackGoogleProductIds = useMemo(
-    () => creditsCatalog.data?.products.map(product => product.googleProductId) ?? [],
+    () =>
+      creditsCatalog.data?.recoveryGoogleProductIds ??
+      creditsCatalog.data?.products.map(product => product.googleProductId) ??
+      [],
     [creditsCatalog.data]
   );
 

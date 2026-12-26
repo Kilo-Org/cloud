@@ -164,6 +164,21 @@ describe('postWeb W3C trace context', () => {
     expect(captured[0]).toMatchObject({ traceparent: null, tracestate: null });
   });
 
+  it('drops orphaned explicit tracestate without traceparent', async () => {
+    const captured = captureFetch();
+    await postWeb(sts(), config, ctx, call({ headers: { tracestate: STATE_A } }));
+    expect(captured[0]).toMatchObject({ traceparent: null, tracestate: null });
+  });
+
+  it('does not fall back to ambient context when explicit tracestate is orphaned', async () => {
+    const captured = captureFetch();
+    await runWithTraceContext(
+      { traceparent: TRACE_B, tracestate: STATE_B, traceId: '11111111111111111111111111111111' },
+      () => postWeb(sts(), config, ctx, call({ headers: { tracestate: STATE_A } }))
+    );
+    expect(captured[0]).toMatchObject({ traceparent: null, tracestate: null });
+  });
+
   it('drops only malformed explicit tracestate while preserving valid traceparent', async () => {
     const captured = captureFetch();
     await postWeb(

@@ -198,6 +198,13 @@ export {
 export type { RoutedModelRef } from './part-utils';
 export { splitByContiguousPrefix } from './array-utils';
 
+export {
+  selectOlderMessagesHeaderState,
+  shouldAnnounceOlderMessagesArrival,
+  shouldTriggerOlderMessagesLoad,
+} from './older-messages';
+export type { OlderMessagesHeaderState, OlderMessagesHeaderStateInputs } from './older-messages';
+
 export { calculateContextUsagePercentage } from './context-usage';
 export type { ContextUsage } from './context-usage';
 

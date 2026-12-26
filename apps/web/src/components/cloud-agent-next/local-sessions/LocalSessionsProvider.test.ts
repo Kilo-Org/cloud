@@ -392,7 +392,8 @@ describe('LocalSessionsProvider discard ownership', () => {
   });
 
   it('cancels pending retry timers when unmounted', async () => {
-    jest.useFakeTimers();
+    // React's act scheduling uses microtasks and immediates; only fake timers for retry delays.
+    jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'nextTick', 'setImmediate'] });
     const send = jest
       .fn<SendLocalSession>()
       .mockRejectedValue({ message: 'creation_in_progress', data: { code: 'CONFLICT' } });
@@ -400,6 +401,7 @@ describe('LocalSessionsProvider discard ownership', () => {
     await create();
 
     act(() => root.unmount());
+    expect(jest.getTimerCount()).toBe(0);
 
     await act(async () => {
       await jest.advanceTimersByTimeAsync(10000);
@@ -424,7 +426,7 @@ describe('LocalSessionsProvider discard ownership', () => {
   });
 
   it('does not schedule a retry after a late rejection following unmount', async () => {
-    jest.useFakeTimers();
+    jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'nextTick', 'setImmediate'] });
     let rejectSend: ((error: unknown) => void) | undefined;
     const send = jest.fn<SendLocalSession>(
       () =>
@@ -439,6 +441,7 @@ describe('LocalSessionsProvider discard ownership', () => {
     await act(async () =>
       rejectSend?.({ message: 'creation_in_progress', data: { code: 'CONFLICT' } })
     );
+    expect(jest.getTimerCount()).toBe(0);
 
     await act(async () => {
       await jest.advanceTimersByTimeAsync(10000);

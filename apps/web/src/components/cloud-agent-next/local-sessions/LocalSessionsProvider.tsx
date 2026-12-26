@@ -128,18 +128,19 @@ export function LocalSessionsProvider({
   );
   const mountedRef = useRef(true);
   const pendingRetriesRef = useRef(new Set<() => void>());
+  // Resolves false when cleanup cancels the wait, so the caller stops retrying.
   const waitForRetry = useCallback(
     (ms: number) =>
-      new Promise<void>(resolve => {
+      new Promise<boolean>(resolve => {
         let cancel = () => {};
         const timer = setTimeout(() => {
           pendingRetriesRef.current.delete(cancel);
-          resolve();
+          resolve(true);
         }, ms);
         cancel = () => {
           clearTimeout(timer);
           pendingRetriesRef.current.delete(cancel);
-          resolve();
+          resolve(false);
         };
         pendingRetriesRef.current.add(cancel);
       }),
@@ -179,7 +180,7 @@ export function LocalSessionsProvider({
             return;
           }
           canReleaseUploads = false;
-          await waitForRetry(delay);
+          if (!(await waitForRetry(delay))) return;
           if (!mountedRef.current || !localSessionsRef.current.some(isCurrent)) return;
         }
       }

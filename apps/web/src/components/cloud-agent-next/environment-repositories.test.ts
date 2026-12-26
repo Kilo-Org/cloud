@@ -69,8 +69,12 @@ describe('environment repository list', () => {
 
   it('identifies a repository without case, and a Bitbucket one by its UUID pair', () => {
     expect(repositoryKey(web)).toBe(repositoryKey({ platform: 'github', fullName: 'acme/web' }));
+    expect(repositoryKey(web)).toBe('github:acme/web');
     expect(repositoryKey(web)).not.toBe(
       repositoryKey({ platform: 'gitlab', projectPath: 'acme/web' })
+    );
+    expect(repositoryKey(bitbucket)).toBe(
+      'bitbucket:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
     );
     expect(repositoryKey(bitbucket)).toBe(
       repositoryKey({ ...bitbucket, fullName: 'team/new-name' })

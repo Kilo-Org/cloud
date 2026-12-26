@@ -195,6 +195,18 @@ describe('dedupeRepositoriesByPlatformAndFullName', () => {
     ]);
     expect(deduped).toHaveLength(1);
   });
+
+  it('collapses rows that differ only by path case or a Bitbucket rename', () => {
+    expect(
+      dedupeRepositoriesByPlatformAndFullName([github('owner/repo'), github(' Owner/Repo ')])
+    ).toHaveLength(1);
+    expect(
+      dedupeRepositoriesByPlatformAndFullName([
+        bitbucket('team/repo', 'ws-1', 'id-1'),
+        bitbucket('team/renamed', 'WS-1', 'ID-1'),
+      ])
+    ).toHaveLength(1);
+  });
 });
 
 const group = (
@@ -275,6 +287,18 @@ describe('repositoryIdentityKey', () => {
   it('separates two same-named Bitbucket rows with different uuids', () => {
     expect(repositoryIdentityKey(bitbucket('team/repo', 'ws-1', 'id-1'))).not.toBe(
       repositoryIdentityKey(bitbucket('team/repo', 'ws-2', 'id-2'))
+    );
+  });
+
+  it('folds GitHub/GitLab paths by case and keys Bitbucket by its UUID pair', () => {
+    expect(repositoryIdentityKey(github(' Owner/Repo '))).toBe(
+      repositoryIdentityKey(github('owner/repo'))
+    );
+    expect(repositoryIdentityKey(gitlab('Group/Repo'))).toBe(
+      repositoryIdentityKey(gitlab(' group/repo '))
+    );
+    expect(repositoryIdentityKey(bitbucket('team/repo', 'WS-1', 'ID-1'))).toBe(
+      repositoryIdentityKey(bitbucket('team/renamed', 'ws-1', 'id-1'))
     );
   });
 });

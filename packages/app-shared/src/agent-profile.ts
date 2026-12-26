@@ -625,3 +625,83 @@ export function buildProfileConfigIndicatorState({
 
   return { kind, layers, needsAttention: false };
 }
+
+/** Repository platform values shared by stored identities and client keys. */
+export type RepositoryIdentityPlatform = 'github' | 'gitlab' | 'bitbucket';
+
+/** A repository identity as stored and compared by the server. */
+export type RepositoryIdentity =
+  | { platform: 'github'; repoFullName: string }
+  | { platform: 'gitlab'; cloneUrl: string }
+  | { platform: 'bitbucket'; workspaceUuid: string; repositoryUuid: string };
+
+/**
+ * A repository identity as clients key it: GitHub and GitLab rows by their
+ * case-folded path, and Bitbucket rows by their UUID pair so a repository
+ * rename does not change its identity.
+ */
+export type ClientRepositoryIdentity =
+  | { platform: 'github'; path: string }
+  | { platform: 'gitlab'; path: string }
+  | { platform: 'bitbucket'; workspaceUuid: string; repositoryUuid: string };
+
+/** GitHub repository identity is trimmed and lowercased before comparison. */
+export function normalizeRepoFullName(repoFullName: string): string {
+  return repoFullName.trim().toLowerCase();
+}
+
+/** GitLab identity is the clone URL, trimmed before comparison. */
+export function normalizeGitlabCloneUrl(cloneUrl: string): string {
+  return cloneUrl.trim();
+}
+
+/** Bitbucket UUID identity is lowercased before storage and comparison. */
+export function normalizeBitbucketUuid(uuid: string): string {
+  return uuid.toLowerCase();
+}
+
+/**
+ * One canonical key for a stored repository identity: GitHub names are trimmed
+ * and lowercased, GitLab clone URLs are trimmed without changing case, and
+ * Bitbucket repositories are keyed by their lowercased UUID pair.
+ */
+export function repositoryIdentityKey(identity: RepositoryIdentity): string {
+  switch (identity.platform) {
+    case 'github':
+      return `github:${normalizeRepoFullName(identity.repoFullName)}`;
+    case 'gitlab':
+      return `gitlab:${normalizeGitlabCloneUrl(identity.cloneUrl)}`;
+    case 'bitbucket':
+      return `bitbucket:${normalizeBitbucketUuid(identity.workspaceUuid)}:${normalizeBitbucketUuid(identity.repositoryUuid)}`;
+  }
+}
+
+/**
+ * Whether two stored repository identities name the same repository, after the
+ * normalization the V1 identity columns use. Different platforms never match.
+ */
+export function sameRepositoryIdentity(
+  left: RepositoryIdentity,
+  right: RepositoryIdentity
+): boolean {
+  return repositoryIdentityKey(left) === repositoryIdentityKey(right);
+}
+
+/**
+ * Platform-qualified client identity key: GitHub and GitLab paths are trimmed
+ * and case-folded, while Bitbucket rows use their lowercased UUID pair so a
+ * rename does not change the key. `separator` keeps each surface's persisted
+ * key format byte-compatible.
+ */
+export function clientRepositoryIdentityKey(
+  identity: ClientRepositoryIdentity,
+  separator = ':'
+): string {
+  switch (identity.platform) {
+    case 'github':
+    case 'gitlab':
+      return `${identity.platform}${separator}${normalizeRepoFullName(identity.path)}`;
+    case 'bitbucket':
+      return `bitbucket${separator}${normalizeBitbucketUuid(identity.workspaceUuid)}:${normalizeBitbucketUuid(identity.repositoryUuid)}`;
+  }
+}

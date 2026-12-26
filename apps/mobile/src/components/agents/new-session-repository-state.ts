@@ -1,5 +1,9 @@
 /* eslint-disable max-lines -- The new-session screen reads these repository helpers together: provider status, grouping, stored-selection validity, the region-settle signal, and branch state all describe one section, and splitting them would scatter the rules that must agree on `platform:fullName`. */
 import {
+  type ClientRepositoryIdentity,
+  clientRepositoryIdentityKey,
+} from '@kilocode/app-shared/agent-profile';
+import {
   isBitbucketRepositoryFailureStatus,
   isBitbucketRepositoryUnlistedStatus,
 } from '@kilocode/app-shared/integrations-errors';
@@ -213,17 +217,26 @@ export function isStoredRepoSelectionGone(input: {
   );
 }
 
-const repositoryKey = (repository: NewSessionRepository): string =>
-  `${repository.platform}/${repository.fullName}`;
+function clientRepositoryIdentity(repository: NewSessionRepository): ClientRepositoryIdentity {
+  if (repository.platform === 'bitbucket') {
+    return {
+      platform: 'bitbucket',
+      workspaceUuid: repository.workspaceUuid ?? '',
+      repositoryUuid: repository.repositoryUuid ?? '',
+    };
+  }
+  return { platform: repository.platform, path: repository.fullName };
+}
 
 /**
- * Deduplicate repository rows by `platform + fullName`, so the same
- * `fullName` on two platforms stays two rows.
+ * Deduplicate repository rows by provider identity: a case-folded path for
+ * GitHub/GitLab and the UUID pair for Bitbucket, so the same `fullName` on two
+ * platforms stays two rows while case or renamed Bitbucket duplicates collapse.
  */
 export function dedupeRepositoriesByPlatformAndFullName(
   repositories: readonly NewSessionRepository[]
 ): NewSessionRepository[] {
-  return dedupeBy(repositories, repositoryKey);
+  return dedupeBy(repositories, repositoryIdentityKey);
 }
 
 /**
@@ -303,18 +316,15 @@ export function detectRepositoryPlatform(
 // ── Branch selection state ───────────────────────────────────────────
 
 /**
- * The full identity of one repository row: provider, path, and (Bitbucket
- * only) the workspace/repository uuids. Two same-named rows on two providers,
- * or two same-named Bitbucket rows in renamed workspaces, never share a key,
- * so a branch chosen for one can never be read back for the other.
+ * The full identity of one repository row: provider plus its normalized client
+ * identity — a trimmed, case-folded path for GitHub/GitLab, or the lowercased
+ * workspace/repository UUID pair for Bitbucket (so a rename keeps the key).
+ * Two same-named rows on two providers, or two Bitbucket rows with different
+ * UUIDs, never share a key, so a branch chosen for one can never be read back
+ * for the other.
  */
 export function repositoryIdentityKey(repository: NewSessionRepository): string {
-  return [
-    repository.platform,
-    repository.fullName,
-    repository.workspaceUuid ?? '',
-    repository.repositoryUuid ?? '',
-  ].join('\n');
+  return clientRepositoryIdentityKey(clientRepositoryIdentity(repository));
 }
 
 /**

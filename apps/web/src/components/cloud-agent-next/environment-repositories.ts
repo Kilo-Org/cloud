@@ -1,3 +1,7 @@
+import {
+  clientRepositoryIdentityKey,
+  normalizeRepoFullName,
+} from '@kilocode/app-shared/agent-profile';
 import type {
   EnvironmentIdentityResponse,
   EnvironmentRepositoryEntry,
@@ -9,11 +13,20 @@ export function repositoryName(repository: EnvironmentRepository): string {
   return repository.platform === 'gitlab' ? repository.projectPath : repository.fullName;
 }
 
-/** Identity of a repository as the server compares it: the UUID pair for Bitbucket, else the path. */
+/** Client identity: the UUID pair for Bitbucket, else the trimmed, case-folded path. */
 export function repositoryKey(repository: EnvironmentRepository): string {
-  return repository.platform === 'bitbucket'
-    ? `bitbucket:${repository.workspaceUuid.toLowerCase()}:${repository.repositoryUuid.toLowerCase()}`
-    : `${repository.platform}:${repositoryName(repository).toLowerCase()}`;
+  switch (repository.platform) {
+    case 'github':
+      return clientRepositoryIdentityKey({ platform: 'github', path: repository.fullName });
+    case 'gitlab':
+      return clientRepositoryIdentityKey({ platform: 'gitlab', path: repository.projectPath });
+    case 'bitbucket':
+      return clientRepositoryIdentityKey({
+        platform: 'bitbucket',
+        workspaceUuid: repository.workspaceUuid,
+        repositoryUuid: repository.repositoryUuid,
+      });
+  }
 }
 
 function gitlabProjectPath(repoFullName: string, cloneUrl: string | null | undefined): string {
@@ -21,7 +34,10 @@ function gitlabProjectPath(repoFullName: string, cloneUrl: string | null | undef
     ?.split('/')
     .slice(-repoFullName.split('/').length)
     .join('/');
-  return projectPath?.toLowerCase() === repoFullName.toLowerCase() ? projectPath : repoFullName;
+  return projectPath !== undefined &&
+    normalizeRepoFullName(projectPath) === normalizeRepoFullName(repoFullName)
+    ? projectPath
+    : repoFullName;
 }
 
 /** A stored V2 repository as the create and update inputs take it. */

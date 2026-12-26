@@ -1,3 +1,4 @@
+import { clientRepositoryIdentityKey } from '@kilocode/app-shared/agent-profile';
 import type { EnvironmentSummary } from '@kilocode/cloud-agent-profile';
 import {
   environmentMembers,
@@ -11,16 +12,43 @@ export function memberMatchesRepository(
   repository: EnvironmentRepository
 ): boolean {
   if (repository.platform === 'bitbucket') {
+    if (
+      member.platform !== 'bitbucket' ||
+      member.bitbucketWorkspaceUuid === null ||
+      member.bitbucketRepositoryUuid === null
+    ) {
+      return false;
+    }
     return (
-      member.platform === 'bitbucket' &&
-      member.bitbucketWorkspaceUuid?.toLowerCase() === repository.workspaceUuid.toLowerCase() &&
-      member.bitbucketRepositoryUuid?.toLowerCase() === repository.repositoryUuid.toLowerCase()
+      clientRepositoryIdentityKey({
+        platform: 'bitbucket',
+        workspaceUuid: member.bitbucketWorkspaceUuid,
+        repositoryUuid: member.bitbucketRepositoryUuid,
+      }) ===
+      clientRepositoryIdentityKey({
+        platform: 'bitbucket',
+        workspaceUuid: repository.workspaceUuid,
+        repositoryUuid: repository.repositoryUuid,
+      })
     );
   }
-  const fullName = (
-    repository.platform === 'gitlab' ? repository.projectPath : repository.fullName
-  ).toLowerCase();
-  return member.platform === repository.platform && member.repoFullName.toLowerCase() === fullName;
+  if (member.platform !== repository.platform) {
+    return false;
+  }
+  if (repository.platform === 'gitlab') {
+    return (
+      clientRepositoryIdentityKey({
+        platform: 'gitlab',
+        path: member.repoFullName,
+      }) === clientRepositoryIdentityKey({ platform: 'gitlab', path: repository.projectPath })
+    );
+  }
+  return (
+    clientRepositoryIdentityKey({
+      platform: 'github',
+      path: member.repoFullName,
+    }) === clientRepositoryIdentityKey({ platform: 'github', path: repository.fullName })
+  );
 }
 
 /**

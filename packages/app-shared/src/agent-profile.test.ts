@@ -7,6 +7,7 @@ import {
   buildProfileConfigIndicatorState,
   buildProfileSelectorModel,
   CLOUD_AGENT_MODES,
+  clientRepositoryIdentityKey,
   COMMAND_NAME_PATTERN,
   dedupeCustomModeOptions,
   DIRECT_CLOUD_AGENT_MODES,
@@ -35,13 +36,18 @@ import {
   MAX_SESSION_ENV_VAR_VALUE_LENGTH,
   MAX_SKILL_NAME_LENGTH,
   mergePermissions,
+  normalizeBitbucketUuid,
+  normalizeGitlabCloneUrl,
+  normalizeRepoFullName,
   parseSkillFrontmatter,
   normalizeLegacyAgentMode,
   PERMISSION_TOOLS,
   readDisabledTools,
   readWholeToolAction,
+  repositoryIdentityKey,
   RESERVED_ENVIRONMENT_KEY_NAMES,
   RESERVED_ENVIRONMENT_KEY_PREFIXES,
+  sameRepositoryIdentity,
   SKILL_NAME_PATTERN,
   skillCompanionFileSegments,
   type PermissionTool,
@@ -507,5 +513,86 @@ describe('buildProfileSelectorModel', () => {
 
     expect(model.selectedProfile?.id).toBe('user-2');
     expect(model.selectedIsEffectiveDefault).toBe(true);
+  });
+});
+
+describe('repository identity contract', () => {
+  it('normalizes platform path, GitLab clone URL, and Bitbucket UUID rules', () => {
+    expect(normalizeRepoFullName('  Acme/Widgets ')).toBe('acme/widgets');
+    expect(normalizeGitlabCloneUrl(' https://gitlab.com/Group/Project.git ')).toBe(
+      'https://gitlab.com/Group/Project.git'
+    );
+    expect(normalizeBitbucketUuid('AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA')).toBe(
+      'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    );
+  });
+
+  it('builds one stored identity key with platform-specific normalization', () => {
+    expect(repositoryIdentityKey({ platform: 'github', repoFullName: ' Acme/Widgets ' })).toBe(
+      'github:acme/widgets'
+    );
+    expect(
+      repositoryIdentityKey({
+        platform: 'gitlab',
+        cloneUrl: ' https://gitlab.com/Group/Project.git ',
+      })
+    ).toBe('gitlab:https://gitlab.com/Group/Project.git');
+    expect(
+      repositoryIdentityKey({
+        platform: 'bitbucket',
+        workspaceUuid: 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA',
+        repositoryUuid: 'BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB',
+      })
+    ).toBe('bitbucket:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+  });
+
+  it('compares stored identities with each platform rule', () => {
+    expect(
+      sameRepositoryIdentity(
+        { platform: 'github', repoFullName: 'Acme/Widgets' },
+        { platform: 'github', repoFullName: ' acme/widgets ' }
+      )
+    ).toBe(true);
+    expect(
+      sameRepositoryIdentity(
+        { platform: 'gitlab', cloneUrl: 'https://gitlab.com/Group/Project.git' },
+        { platform: 'gitlab', cloneUrl: ' https://gitlab.com/Group/Project.git ' }
+      )
+    ).toBe(true);
+    expect(
+      sameRepositoryIdentity(
+        { platform: 'gitlab', cloneUrl: 'https://gitlab.com/group/project.git' },
+        { platform: 'gitlab', cloneUrl: 'https://gitlab.com/Group/Project.git' }
+      )
+    ).toBe(false);
+    expect(
+      sameRepositoryIdentity(
+        { platform: 'github', repoFullName: 'acme/widgets' },
+        { platform: 'gitlab', cloneUrl: 'acme/widgets' }
+      )
+    ).toBe(false);
+  });
+
+  it('keys client identities by trimmed, case-folded path or Bitbucket UUID pair', () => {
+    expect(clientRepositoryIdentityKey({ platform: 'github', path: ' Acme/Widgets ' })).toBe(
+      'github:acme/widgets'
+    );
+    expect(clientRepositoryIdentityKey({ platform: 'gitlab', path: 'Group/Project' })).toBe(
+      'gitlab:group/project'
+    );
+    expect(clientRepositoryIdentityKey({ platform: 'github', path: 'Acme/Widgets' })).not.toBe(
+      clientRepositoryIdentityKey({ platform: 'gitlab', path: 'Acme/Widgets' })
+    );
+    const bitbucket = {
+      platform: 'bitbucket' as const,
+      workspaceUuid: 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA',
+      repositoryUuid: 'BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB',
+    };
+    expect(clientRepositoryIdentityKey(bitbucket)).toBe(
+      'bitbucket:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    );
+    expect(clientRepositoryIdentityKey(bitbucket, '|')).toBe(
+      'bitbucket|aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    );
   });
 });

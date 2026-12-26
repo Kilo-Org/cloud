@@ -2,6 +2,7 @@
 // mirrors `environment-selection.ts` and `useSessionEnvironment` on the web, so
 // the same repository keeps producing the same pick: one match needs no choice,
 // several need one, and the server fails a start that names none.
+import { clientRepositoryIdentityKey } from '@kilocode/app-shared/agent-profile';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
 import { type NewSessionRepository } from '@/components/agents/new-session-repository-state';
@@ -51,12 +52,23 @@ export function environmentChoiceKey(
   repository: NewSessionRepository
 ): string {
   const scope = organizationId ?? 'personal';
-  if (repository.platform === 'bitbucket') {
-    return `${scope}|bitbucket|${(repository.workspaceUuid ?? '').toLowerCase()}:${(
-      repository.repositoryUuid ?? ''
-    ).toLowerCase()}`;
-  }
-  return `${scope}|${repository.platform}|${repository.fullName.toLowerCase()}`;
+  const identity =
+    repository.platform === 'bitbucket'
+      ? clientRepositoryIdentityKey(
+          {
+            platform: 'bitbucket',
+            workspaceUuid: repository.workspaceUuid ?? '',
+            repositoryUuid: repository.repositoryUuid ?? '',
+          },
+          '|'
+        )
+      : clientRepositoryIdentityKey(
+          repository.platform === 'gitlab'
+            ? { platform: 'gitlab', path: repository.fullName }
+            : { platform: 'github', path: repository.fullName },
+          '|'
+        );
+  return `${scope}|${identity}`;
 }
 
 /**

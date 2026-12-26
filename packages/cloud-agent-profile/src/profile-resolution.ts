@@ -16,6 +16,7 @@
  * applying the same profile twice.
  */
 
+import { normalizeRepoFullName } from '@kilocode/app-shared/agent-profile';
 import type { RepositoryPlatform } from './types';
 
 export type ProfileLayerSource = 'repo-binding' | 'default' | 'explicit';
@@ -95,7 +96,7 @@ export function appliesRepoBindings(
 
 /** Canonical form used to compare repository full names across stored and live values. */
 export function canonicalRepoFullName(repoFullName: string): string {
-  return repoFullName.trim().toLowerCase();
+  return normalizeRepoFullName(repoFullName);
 }
 
 /** Only GitHub and GitLab repositories can have profile bindings. */

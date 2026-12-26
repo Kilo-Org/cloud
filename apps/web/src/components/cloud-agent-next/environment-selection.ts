@@ -1,3 +1,4 @@
+import { normalizeRepoFullName } from '@kilocode/app-shared/agent-profile';
 import {
   environmentMembers,
   type EnvironmentMemberResponse,
@@ -79,11 +80,11 @@ export function additionalRepositories(
   return environmentMembers(environment).filter(member => !memberMatchesRepository(member, launch));
 }
 
-/** Branch inputs by lowercased `repoFullName`. An empty input means no branch. */
+/** Branch inputs by normalized `repoFullName`. An empty input means no branch. */
 export type AdditionalBranches = Readonly<Record<string, string>>;
 
 export function branchKey(member: Pick<EnvironmentMemberResponse, 'repoFullName'>): string {
-  return member.repoFullName.toLowerCase();
+  return normalizeRepoFullName(member.repoFullName);
 }
 
 /**

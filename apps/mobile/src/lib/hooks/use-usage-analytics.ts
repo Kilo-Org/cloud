@@ -151,7 +151,7 @@ function useUsageFiltersContext(
   return { window, filters };
 }
 
-function useUsageCoverage(scope: UsageScope, window: UsageWindow) {
+function useUsageCoverage(scope: UsageScope, window: UsageWindow, enabled = true) {
   const trpc = useTRPC();
   // The built history is shorter than the longest range. Without it the
   // screen cannot tell a day with no usage from a day that was never built.
@@ -161,6 +161,7 @@ function useUsageCoverage(scope: UsageScope, window: UsageWindow) {
     ),
     ...SETTLE_WHILE_OFFLINE,
     staleTime: COVERAGE_STALE_MS,
+    enabled,
   });
   // A coverage read that has not answered, or failed, is unknown: the series
   // keeps the whole window and no notice shows, as before coverage existed.
@@ -180,12 +181,13 @@ function useUsageCoverage(scope: UsageScope, window: UsageWindow) {
  * is built yet) is likely missing from the totals; the daily series then leaves
  * the uncovered days out instead of filling them with zero.
  */
-// eslint-disable-next-line max-params -- the optional fourth activeFilters argument preserves the existing call contract
+// eslint-disable-next-line max-params -- the optional activeFilters and enabled arguments preserve the existing call contract
 export function useUsageAnalytics(
   scope: UsageScope,
   range: UsageRange,
   metric: UsageMetric,
-  activeFilters?: UsageFilters
+  activeFilters?: UsageFilters,
+  enabled = true
 ) {
   const trpc = useTRPC();
   const { window, filters } = useUsageFiltersContext(scope, range, activeFilters);
@@ -193,10 +195,12 @@ export function useUsageAnalytics(
   const summary = useQuery({
     ...trpc.usageAnalytics.getSummary.queryOptions(filters),
     ...SETTLE_WHILE_OFFLINE,
+    enabled,
   });
   const timeseries = useQuery({
     ...trpc.usageAnalytics.getTimeseries.queryOptions({ ...filters, metric }),
     ...SETTLE_WHILE_OFFLINE,
+    enabled,
   });
   const models = useQuery({
     ...trpc.usageAnalytics.getBreakdown.queryOptions({
@@ -206,6 +210,7 @@ export function useUsageAnalytics(
       limit: 10,
     }),
     ...SETTLE_WHILE_OFFLINE,
+    enabled,
   });
   const features = useQuery({
     ...trpc.usageAnalytics.getBreakdown.queryOptions({
@@ -215,11 +220,13 @@ export function useUsageAnalytics(
       limit: 20,
     }),
     ...SETTLE_WHILE_OFFLINE,
+    enabled,
   });
 
   const { coverage, coverageStart, coveredWindow, historyPartial } = useUsageCoverage(
     scope,
-    window
+    window,
+    enabled
   );
   const queries = [summary, timeseries, models, features, coverage];
 

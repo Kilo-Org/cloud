@@ -349,13 +349,17 @@ function isExhausted(key: string): boolean {
 /**
  * Deletes a record once it neither counts toward the retry memory nor has
  * queued or in-flight work to serve, so evicted work cannot retain its item
- * and source text for the rest of the session.
+ * and source text for the rest of the session. An exhausted record is kept
+ * until its surface releases the summary, the configuration changes, or
+ * account memory is cleared: eviction from the bounded retry set must not
+ * discard the failure state a mounted row still reports.
  */
 function retireIfUnused(entry: PendingTranslation): void {
   if (
     !entry.remembered &&
     !entry.queued &&
     !inFlight.has(entry.item.key) &&
+    entry.failureCount < TOOL_SUMMARY_TRANSLATION_MAX_FAILURES &&
     pending.get(entry.item.key) === entry
   ) {
     pending.delete(entry.item.key);
@@ -801,10 +805,14 @@ async function runBatch(batch: FlushBatch): Promise<void> {
       byText.set(text, results[index] ?? null);
     }
     const resolved: ResolvedTranslation[] = [];
+    const epoch = currentAuthEpoch();
     for (const item of batch.items) {
-      // Results that resolve after the opt-in or model changed are discarded:
-      // the summary belongs to a prior generation.
-      if (item.generation === generation) {
+      // Results that resolve after the opt-in, model or account changed are
+      // discarded: the summary belongs to a prior scope. The pending record
+      // must still be this batch's item so a stale attempt cannot publish over
+      // a replacement that is already queued or in flight for the same key.
+      const entry = pending.get(item.key);
+      if (item.generation === generation && item.authEpoch === epoch && entry?.item === item) {
         const translation = byText.get(item.text);
         if (translation !== null && translation !== undefined) {
           resolved.push({

@@ -1018,6 +1018,72 @@ describe('BitbucketReviewConfigForm', () => {
     ]);
   });
 
+  it('keeps unsaved edits when a toggle refresh returns unchanged configuration', async () => {
+    await render({
+      config: {
+        selectedRepositoryIds: [LISTED_REPOSITORY_ID],
+        repositoryModelOverrides: [
+          {
+            repositoryId: LISTED_REPOSITORY_ID,
+            repoFullName: 'fake-workspace/repo-one',
+            modelSlug: DEFAULT_MODEL_SLUG,
+            thinkingEffort: 'high',
+          },
+        ],
+      },
+    });
+
+    await click(reviewStyleButton('strict'));
+    await flush();
+    expect(statusText()).toBe('Unsaved changes');
+
+    // Toggling enabled refetches getReviewConfig, which returns a fresh object
+    // whose configuration fields are unchanged; only isEnabled differs.
+    queryStates.config = {
+      data: {
+        ...defaultConfig,
+        isEnabled: true,
+        selectedRepositoryIds: [LISTED_REPOSITORY_ID],
+        repositoryModelOverrides: [
+          {
+            repositoryId: LISTED_REPOSITORY_ID,
+            repoFullName: 'fake-workspace/repo-one',
+            modelSlug: DEFAULT_MODEL_SLUG,
+            thinkingEffort: 'high',
+          },
+        ],
+      },
+      isLoading: false,
+      error: null,
+    };
+    await act(async () => {
+      root?.render(createElement(Component, { organizationId: ORGANIZATION_ID }));
+    });
+    await flush();
+
+    expect(enableSwitch().getAttribute('aria-checked')).toBe('true');
+    expect(statusText()).toBe('Unsaved changes');
+    expect(saveButton().disabled).toBe(false);
+
+    // A genuine server-side change still replaces the draft and baseline.
+    queryStates.config = {
+      data: {
+        ...defaultConfig,
+        isEnabled: true,
+        reviewStyle: 'strict',
+        selectedRepositoryIds: [LISTED_REPOSITORY_ID],
+      },
+      isLoading: false,
+      error: null,
+    };
+    await act(async () => {
+      root?.render(createElement(Component, { organizationId: ORGANIZATION_ID }));
+    });
+    await flush();
+
+    expect(statusText()).toBe('All changes saved');
+  });
+
   it('names the removal action when only stale repositories remain selected', async () => {
     await render({
       config: { selectedRepositoryIds: [UNAVAILABLE_REPOSITORY_ID] },

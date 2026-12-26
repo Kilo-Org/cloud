@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { formatDistanceToNow } from 'date-fns';
 import { AlertCircle, Play, RefreshCw, Save, Settings2, ShieldCheck } from 'lucide-react';
@@ -136,6 +136,10 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
   // surfaced to configs that already have something stored in it, and stays
   // visible for the rest of the session even if the user clears it.
   const [showCustomInstructions, setShowCustomInstructions] = useState(false);
+  // Fingerprint of the last server configuration applied to draft/baseline.
+  // Refetches that leave every configuration field unchanged (such as toggling
+  // isEnabled) return a fresh object identity but must not discard draft edits.
+  const syncedConfigFingerprint = useRef<string | null>(null);
 
   useEffect(() => {
     if (!configQuery.data) return;
@@ -168,6 +172,9 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
       repositoryExcludedBaseBranches: configQuery.data.repositoryExcludedBaseBranches ?? [],
       sandboxAllocation: configQuery.data.sandboxAllocation ?? null,
     };
+    const nextFingerprint = configFingerprint(nextConfig);
+    if (syncedConfigFingerprint.current === nextFingerprint) return;
+    syncedConfigFingerprint.current = nextFingerprint;
     setDraft(nextConfig);
     setBaseline(nextConfig);
     setDraftRepositories(new Map());

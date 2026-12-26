@@ -1045,7 +1045,7 @@ export const WORKER_API_TRPC_PARITY: Readonly<Record<string, WorkerApiParityEntr
       'sessionSync.setStatus',
       'sessionSync.getEntities',
     ],
-    note: 'Thin apps/web tRPC proxy forwards the caller Authorization bearer header to session-sync JSON routes; binary /blobs/:hash stays excluded.',
+    note: 'Thin apps/web tRPC proxy exchanges the verified caller for a short-lived session-sync grant server-side; delete and applyBatch are withheld from MCP; binary /blobs/:hash stays excluded.',
   },
   'webhook-agent-ingest/triggers-read-invoke-delete': {
     service: 'webhook-agent-ingest',

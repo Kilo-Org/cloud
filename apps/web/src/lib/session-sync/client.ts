@@ -7,6 +7,7 @@ import {
 import { TRPCError } from '@trpc/server';
 import { parseInternalServiceEndpoint } from '@kilocode/web-shared/lib/internal-service-url';
 import { RetryAfterError } from '@kilocode/web-shared/lib/trpc/transport';
+import { readBoundedBody } from '@kilocode/worker-utils/bounded-stream-reader';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import * as z from 'zod';
 import { SESSION_SYNC_WORKER_URL } from '@/lib/web-config.server';
@@ -152,7 +153,10 @@ export const sessionIDSchema = z
   .min(3)
   .max(SESSION_SYNC_LIMITS.idChars)
   .startsWith('ses')
-  .refine(value => !hasControlCharacter(value), 'Session IDs cannot contain control characters');
+  .refine(
+    value => value.isWellFormed() && !hasControlCharacter(value),
+    'Session IDs must be well-formed Unicode without control characters'
+  );
 
 const uuidSchema = z.uuid();
 const entityIDSchema = z
@@ -341,8 +345,23 @@ export type SessionSyncStatusRequest = z.infer<typeof statusRequestSchema>;
 export type SessionSyncPageQuery = z.infer<typeof pageQuerySchema>;
 
 const errorBodySchema = z.strictObject({
-  error: z.looseObject({ code: z.string(), message: z.string() }),
+  error: z.looseObject({
+    code: z.string(),
+    message: z.string(),
+    retryAt: z.number().optional(),
+    details: z.looseObject({ retryAt: z.number().optional() }).optional(),
+  }),
 });
+
+export const sessionSyncGrantSchema = z.strictObject({
+  version: z.literal(1),
+  token: z.string().min(1),
+  expiresAt: z.iso.datetime(),
+  tenant: sessionSyncTenantSchema,
+  userID: z.string().min(1),
+});
+
+export type SessionSyncGrant = z.infer<typeof sessionSyncGrantSchema>;
 
 const ERROR_CODE_TRPC_CODES: Readonly<Record<string, TRPCError['code']>> = {
   invalid_request: 'BAD_REQUEST',
@@ -394,6 +413,10 @@ const STATUS_TRPC_CODES: Readonly<Record<number, TRPCError['code']>> = {
 };
 
 const REQUEST_TIMEOUT_MS = 30_000;
+/** Normal pages stay near 2 MiB; allow envelope headroom without unbounded buffering. */
+const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+const MAX_ERROR_RESPONSE_BYTES = 64 * 1024;
+const MAX_ERROR_MESSAGE_CHARS = 2000;
 
 export type SessionSyncCaller = { authorization: string };
 
@@ -403,13 +426,26 @@ export type SessionSyncClientOptions = {
   timeoutMs?: number;
 };
 
-function retryAfterCause(response: Response): RetryAfterError | undefined {
+function retryAtIso(value: number | undefined): string | undefined {
+  if (value === undefined || !Number.isSafeInteger(value)) return undefined;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
+}
+
+function retryAfterCause(response: Response, retryAt: unknown): RetryAfterError | undefined {
   const header = response.headers.get('retry-after');
-  if (header === null) return undefined;
-  const trimmed = header.trim();
-  if (!/^\d+$/.test(trimmed)) return undefined;
-  const seconds = Number(trimmed);
-  return Number.isSafeInteger(seconds) && seconds > 0 ? new RetryAfterError(seconds) : undefined;
+  let seconds: number | undefined;
+  if (header !== null) {
+    const trimmed = header.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (Number.isSafeInteger(parsed) && parsed > 0) seconds = parsed;
+    }
+  }
+  const retryAtValue = typeof retryAt === 'number' ? retryAt : undefined;
+  const retryAtTime = retryAtIso(retryAtValue);
+  if (seconds === undefined && retryAtTime === undefined) return undefined;
+  return new RetryAfterError(seconds, retryAtTime);
 }
 
 function upstreamError(response: Response, text: string): TRPCError {
@@ -421,14 +457,22 @@ function upstreamError(response: Response, text: string): TRPCError {
   }
   const body = errorBodySchema.safeParse(parsed);
   const code = body.success ? body.data.error.code : undefined;
-  const message = body.success
-    ? body.data.error.message
-    : `Session sync request failed (${response.status})`;
+  const message = (
+    body.success && body.data.error.message.length > 0
+      ? body.data.error.message
+      : `Session sync request failed (${response.status})`
+  ).slice(0, MAX_ERROR_MESSAGE_CHARS);
   const trpcCode =
-    (code === undefined ? undefined : ERROR_CODE_TRPC_CODES[code]) ??
+    (code !== undefined && Object.hasOwn(ERROR_CODE_TRPC_CODES, code)
+      ? ERROR_CODE_TRPC_CODES[code]
+      : undefined) ??
     STATUS_TRPC_CODES[response.status] ??
     'INTERNAL_SERVER_ERROR';
-  const cause = response.status === 429 ? retryAfterCause(response) : undefined;
+  const retryableStatus = response.status === 429 || response.status === 503;
+  const retryAt = body.success
+    ? (body.data.error.retryAt ?? body.data.error.details?.retryAt)
+    : undefined;
+  const cause = retryableStatus ? retryAfterCause(response, retryAt) : undefined;
   return new TRPCError({
     code: trpcCode,
     message,
@@ -462,6 +506,32 @@ function authenticateCaller(caller: SessionSyncCaller): string {
     throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Authentication required' });
   }
   return authorization;
+}
+
+type BoundedResponseText =
+  | { ok: true; text: string }
+  | { ok: false; reason: 'too_large' | 'aborted' | 'failed' };
+
+async function readResponseText(
+  response: Response,
+  maxBytes: number,
+  signal: AbortSignal
+): Promise<BoundedResponseText> {
+  const declared = response.headers.get('content-length');
+  if (declared !== null && /^\d+$/.test(declared) && Number(declared) > maxBytes) {
+    if (response.body !== null) await response.body.cancel().catch(() => undefined);
+    return { ok: false, reason: 'too_large' };
+  }
+  if (response.body === null) return { ok: true, text: '' };
+  const result = await readBoundedBody(response.body, maxBytes, { signal });
+  if (!result.ok) {
+    if (result.reason === 'too_large') return { ok: false, reason: 'too_large' };
+    if (result.reason === 'aborted' || result.reason === 'timeout') {
+      return { ok: false, reason: 'aborted' };
+    }
+    return { ok: false, reason: 'failed' };
+  }
+  return { ok: true, text: new TextDecoder().decode(result.bytes) };
 }
 
 async function requestSessionSync<T>(
@@ -504,18 +574,29 @@ async function requestSessionSync<T>(
     throw transportError(error, signal);
   }
 
-  let text: string;
-  try {
-    text = await response.text();
-  } catch (error) {
-    throw transportError(error, signal);
+  if (!response.ok) {
+    const errorText = await readResponseText(response, MAX_ERROR_RESPONSE_BYTES, signal);
+    if (!errorText.ok) {
+      if (errorText.reason === 'too_large') throw upstreamError(response, '');
+      throw transportError(new Error('Session sync error response could not be read'), signal);
+    }
+    throw upstreamError(response, errorText.text);
   }
 
-  if (!response.ok) throw upstreamError(response, text);
+  const successText = await readResponseText(response, MAX_RESPONSE_BYTES, signal);
+  if (!successText.ok) {
+    if (successText.reason === 'too_large') {
+      throw new TRPCError({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Session sync returned an invalid response',
+      });
+    }
+    throw transportError(new Error('Session sync response could not be read'), signal);
+  }
 
   let value: unknown;
   try {
-    value = JSON.parse(text);
+    value = JSON.parse(successText.text);
   } catch {
     throw new TRPCError({
       code: 'INTERNAL_SERVER_ERROR',
@@ -544,7 +625,7 @@ function sessionPath(sessionId: string, suffix = ''): string {
 export function parseBatchRequestBody(body: string): void {
   if (utf8Bytes(body) > SESSION_SYNC_LIMITS.batchBytes) {
     throw new TRPCError({
-      code: 'BAD_REQUEST',
+      code: 'PAYLOAD_TOO_LARGE',
       message: `The batch body exceeds ${SESSION_SYNC_LIMITS.batchBytes} bytes`,
     });
   }
@@ -560,6 +641,26 @@ export function parseBatchRequestBody(body: string): void {
   } catch {
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'The batch body is not valid JSON' });
   }
+  if (value !== null && typeof value === 'object' && 'changes' in value) {
+    const changes = (value as { changes?: unknown }).changes;
+    if (Array.isArray(changes)) {
+      for (const change of changes) {
+        const budget = { nodes: 0, exceeded: false };
+        if (
+          change !== null &&
+          typeof change === 'object' &&
+          'value' in change &&
+          !isBoundedJson((change as { value: unknown }).value, 0, budget) &&
+          budget.exceeded
+        ) {
+          throw new TRPCError({
+            code: 'PAYLOAD_TOO_LARGE',
+            message: 'An inline value exceeds the JSON depth or node budget',
+          });
+        }
+      }
+    }
+  }
   const parsed = batchRequestSchema.safeParse(value);
   if (!parsed.success) {
     throw new TRPCError({
@@ -569,7 +670,27 @@ export function parseBatchRequestBody(body: string): void {
   }
 }
 
-export function getSessionState(
+export async function exchangeSessionSyncGrant(
+  credential: string,
+  organizationId: string | undefined,
+  options?: SessionSyncClientOptions
+): Promise<SessionSyncGrant> {
+  return requestSessionSync(
+    {
+      method: 'POST',
+      path: '/v1/auth/exchange',
+      caller: { authorization: ['Bearer', credential].join(' ') },
+      body: JSON.stringify({
+        version: 1,
+        ...(organizationId === undefined ? {} : { organizationID: organizationId }),
+      }),
+    },
+    sessionSyncGrantSchema,
+    options
+  );
+}
+
+export async function getSessionState(
   sessionId: string,
   caller: SessionSyncCaller,
   options?: SessionSyncClientOptions
@@ -581,7 +702,7 @@ export function getSessionState(
   );
 }
 
-export function registerSession(
+export async function registerSession(
   sessionId: string,
   request: SessionSyncRegisterRequest,
   caller: SessionSyncCaller,
@@ -594,7 +715,7 @@ export function registerSession(
   );
 }
 
-export function deleteSession(
+export async function deleteSession(
   sessionId: string,
   caller: SessionSyncCaller,
   options?: SessionSyncClientOptions
@@ -606,7 +727,7 @@ export function deleteSession(
   );
 }
 
-export function applySessionBatch(
+export async function applySessionBatch(
   sessionId: string,
   body: string,
   caller: SessionSyncCaller,
@@ -620,7 +741,7 @@ export function applySessionBatch(
   );
 }
 
-export function setSessionStatus(
+export async function setSessionStatus(
   sessionId: string,
   request: SessionSyncStatusRequest,
   caller: SessionSyncCaller,
@@ -638,7 +759,7 @@ export function setSessionStatus(
   );
 }
 
-export function getSessionEntities(
+export async function getSessionEntities(
   sessionId: string,
   query: SessionSyncPageQuery,
   caller: SessionSyncCaller,

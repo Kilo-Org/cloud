@@ -8,22 +8,20 @@ import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import { TRPCError } from '@trpc/server';
-import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import * as z from 'zod';
+import { createSessionSyncCaller } from '@/lib/session-sync/caller';
 import {
   SESSION_SYNC_LIMITS,
   applySessionBatch,
   deleteSession,
   getSessionEntities,
   getSessionState,
+  parseBatchRequestBody,
   registerRequestSchema,
   registerSession,
   sessionIDSchema,
   setSessionStatus,
   statusRequestSchema,
-  utf8Bytes,
-  type SessionSyncCaller,
 } from '@/lib/session-sync/client';
 
 const organizationIdSchema = z.uuid().toLowerCase();
@@ -42,16 +40,12 @@ const RegisterInput = z.strictObject({
   ...registerRequestSchema.shape,
 });
 
+// Byte and JSON budget failures map to PAYLOAD_TOO_LARGE in the client preflight, matching the
+// Worker's 413 contract instead of tRPC input validation's BAD_REQUEST.
 const ApplyBatchInput = z.strictObject({
   ...organizationInput,
   sessionId: sessionIDSchema,
-  body: z
-    .string()
-    .min(1)
-    .max(SESSION_SYNC_LIMITS.batchBytes)
-    .refine(value => utf8Bytes(value) <= SESSION_SYNC_LIMITS.batchBytes, {
-      message: `The batch body exceeds ${SESSION_SYNC_LIMITS.batchBytes} bytes`,
-    }),
+  body: z.string().min(1),
 });
 
 const SetStatusInput = z.strictObject({
@@ -68,17 +62,6 @@ const GetEntitiesInput = z.strictObject({
   revision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
 });
 
-function sessionSyncCaller(ctx: TRPCContext): SessionSyncCaller {
-  if (!ctx.user) {
-    throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Authentication required' });
-  }
-  const authorization = ctx.headersList?.get('authorization') ?? null;
-  if (authorization === null || extractBearerToken(authorization) === null) {
-    throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Authentication required' });
-  }
-  return { authorization };
-}
-
 async function authorizeSessionScope(
   ctx: TRPCContext,
   organizationId: string | undefined
@@ -91,14 +74,14 @@ async function authorizeSessionScope(
 
 export const sessionSyncRouter = createTRPCRouter({
   getState: baseProcedure.input(SessionInput).query(async ({ ctx, input }) => {
-    const caller = sessionSyncCaller(ctx);
     await authorizeSessionScope(ctx, input.organizationId);
+    const caller = await createSessionSyncCaller(ctx, input.organizationId);
     return getSessionState(input.sessionId, caller);
   }),
 
   register: baseProcedure.input(RegisterInput).mutation(async ({ ctx, input }) => {
-    const caller = sessionSyncCaller(ctx);
     await authorizeSessionScope(ctx, input.organizationId);
+    const caller = await createSessionSyncCaller(ctx, input.organizationId);
     return registerSession(
       input.sessionId,
       { version: input.version, sourceID: input.sourceID },
@@ -106,21 +89,32 @@ export const sessionSyncRouter = createTRPCRouter({
     );
   }),
 
-  delete: baseProcedure.input(SessionInput).mutation(async ({ ctx, input }) => {
-    const caller = sessionSyncCaller(ctx);
-    await authorizeSessionScope(ctx, input.organizationId);
-    return deleteSession(input.sessionId, caller);
-  }),
+  // Irreversibly tombstones the session and purges its stored entities, so MCP callers are
+  // withheld; first-party tRPC callers keep access.
+  delete: baseProcedure
+    .meta({ mcpExcluded: true })
+    .input(SessionInput)
+    .mutation(async ({ ctx, input }) => {
+      await authorizeSessionScope(ctx, input.organizationId);
+      const caller = await createSessionSyncCaller(ctx, input.organizationId);
+      return deleteSession(input.sessionId, caller);
+    }),
 
-  applyBatch: baseProcedure.input(ApplyBatchInput).mutation(async ({ ctx, input }) => {
-    const caller = sessionSyncCaller(ctx);
-    await authorizeSessionScope(ctx, input.organizationId);
-    return applySessionBatch(input.sessionId, input.body, caller);
-  }),
+  // A batch body can remove stored entities, so MCP callers are withheld; first-party tRPC
+  // callers keep access.
+  applyBatch: baseProcedure
+    .meta({ mcpExcluded: true })
+    .input(ApplyBatchInput)
+    .mutation(async ({ ctx, input }) => {
+      parseBatchRequestBody(input.body);
+      await authorizeSessionScope(ctx, input.organizationId);
+      const caller = await createSessionSyncCaller(ctx, input.organizationId);
+      return applySessionBatch(input.sessionId, input.body, caller);
+    }),
 
   setStatus: baseProcedure.input(SetStatusInput).mutation(async ({ ctx, input }) => {
-    const caller = sessionSyncCaller(ctx);
     await authorizeSessionScope(ctx, input.organizationId);
+    const caller = await createSessionSyncCaller(ctx, input.organizationId);
     return setSessionStatus(
       input.sessionId,
       {
@@ -134,8 +128,8 @@ export const sessionSyncRouter = createTRPCRouter({
   }),
 
   getEntities: baseProcedure.input(GetEntitiesInput).query(async ({ ctx, input }) => {
-    const caller = sessionSyncCaller(ctx);
     await authorizeSessionScope(ctx, input.organizationId);
+    const caller = await createSessionSyncCaller(ctx, input.organizationId);
     return getSessionEntities(
       input.sessionId,
       {

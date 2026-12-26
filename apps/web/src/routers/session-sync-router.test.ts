@@ -10,10 +10,15 @@ import { sessionSyncRouter } from './session-sync-router';
 // `jest.mock` calls only with the global `jest`.
 const mockSessionSyncWorkerUrl = { value: 'https://session-sync.example.test' };
 const mockEnsureOrganizationAccess = jest.fn<Promise<unknown>, unknown[]>();
+const mockCreateSessionSyncCaller = jest.fn<Promise<{ authorization: string }>, unknown[]>();
 jest.mock('@/lib/web-config.server', () => ({
   get SESSION_SYNC_WORKER_URL() {
     return mockSessionSyncWorkerUrl.value;
   },
+}));
+
+jest.mock('@/lib/session-sync/caller', () => ({
+  createSessionSyncCaller: (...args: unknown[]) => mockCreateSessionSyncCaller(...args),
 }));
 
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
@@ -32,7 +37,8 @@ const TARGET_ORG_ID = '00000000-0000-4000-8000-000000000303';
 const SESSION_ID = 'ses_test_1';
 const SOURCE_ID = '00000000-0000-4000-8000-000000000404';
 const BATCH_ID = '00000000-0000-4000-8000-000000000505';
-const AUTHORIZATION = 'Bearer caller-verified-uts-token';
+const AUTHORIZATION = ['Bearer', 'caller-verified-uts-token'].join(' ');
+const EXCHANGED_AUTHORIZATION = ['Bearer', 'exchanged-session-sync-grant'].join(' ');
 
 const user = { id: USER_ID, is_admin: false } as User;
 
@@ -101,6 +107,8 @@ describe('sessionSync router', () => {
 
   beforeEach(() => {
     mockEnsureOrganizationAccess.mockReset();
+    mockCreateSessionSyncCaller.mockReset();
+    mockCreateSessionSyncCaller.mockResolvedValue({ authorization: EXCHANGED_AUTHORIZATION });
     fetchSpy = jest.spyOn(globalThis, 'fetch');
   });
 
@@ -121,7 +129,7 @@ describe('sessionSync router', () => {
     }
   });
 
-  it('forwards getState to GET /v1/sessions/:id and returns the session state', async () => {
+  it('forwards getState to GET /v1/sessions/:id with the exchanged grant, not the caller header', async () => {
     fetchSpy.mockResolvedValue(new Response(JSON.stringify(liveState()), { status: 200 }));
 
     await expect(createCaller().getState({ sessionId: SESSION_ID })).resolves.toEqual(liveState());
@@ -130,17 +138,25 @@ describe('sessionSync router', () => {
     expect(String(url)).toBe(`${mockSessionSyncWorkerUrl.value}/v1/sessions/${SESSION_ID}`);
     const init = fetchInit(fetchSpy);
     expect(init.method).toBe('GET');
-    expect(new Headers(init.headers).get('authorization')).toBe(AUTHORIZATION);
+    expect(new Headers(init.headers).get('authorization')).toBe(EXCHANGED_AUTHORIZATION);
+    expect(new Headers(init.headers).get('authorization')).not.toBe(AUTHORIZATION);
     expect(init.redirect).toBe('error');
     expect(init.cache).toBe('no-store');
   });
 
-  it('requires an Authorization bearer credential and rejects before fetching', async () => {
-    const caller = createCaller({ headersList: new Headers() });
-    await expect(caller.getState({ sessionId: SESSION_ID })).rejects.toMatchObject({
-      code: 'UNAUTHORIZED',
-    });
-    expect(fetchSpy).not.toHaveBeenCalled();
+  it('supports browser-session callers without an incoming Authorization header', async () => {
+    fetchSpy.mockResolvedValue(new Response(JSON.stringify(liveState()), { status: 200 }));
+
+    await expect(
+      createCaller({ headersList: new Headers() }).getState({ sessionId: SESSION_ID })
+    ).resolves.toEqual(liveState());
+    expect(mockCreateSessionSyncCaller).toHaveBeenCalledWith(
+      expect.objectContaining({ user, headersList: expect.any(Headers) }),
+      undefined
+    );
+    expect(new Headers(fetchInit(fetchSpy).headers).get('authorization')).toBe(
+      EXCHANGED_AUTHORIZATION
+    );
   });
 
   it('rejects invalid session IDs before fetching', async () => {
@@ -222,12 +238,12 @@ describe('sessionSync router', () => {
     const tooManyChars = 'x'.repeat(SESSION_SYNC_LIMITS.batchBytes + 1);
     await expect(
       createCaller().applyBatch({ sessionId: SESSION_ID, body: tooManyChars })
-    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    ).rejects.toMatchObject({ code: 'PAYLOAD_TOO_LARGE' });
 
     const multibyte = 'é'.repeat(SESSION_SYNC_LIMITS.batchBytes / 2 + 1);
     await expect(
       createCaller().applyBatch({ sessionId: SESSION_ID, body: multibyte })
-    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    ).rejects.toMatchObject({ code: 'PAYLOAD_TOO_LARGE' });
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
@@ -290,7 +306,7 @@ describe('sessionSync router', () => {
     );
   });
 
-  it('checks organization membership when organizationId is provided', async () => {
+  it('checks organization membership and propagates the validated organization to the exchange', async () => {
     mockEnsureOrganizationAccess.mockResolvedValue('member');
     fetchSpy.mockResolvedValue(new Response(JSON.stringify(liveState()), { status: 200 }));
     const caller = createCaller();
@@ -301,9 +317,13 @@ describe('sessionSync router', () => {
       expect.objectContaining({ user }),
       TARGET_ORG_ID
     );
+    expect(mockCreateSessionSyncCaller).toHaveBeenCalledWith(
+      expect.objectContaining({ user }),
+      TARGET_ORG_ID
+    );
   });
 
-  it('does not fetch when organization membership is denied', async () => {
+  it('does not exchange or fetch when organization membership is denied', async () => {
     mockEnsureOrganizationAccess.mockRejectedValue(
       new TRPCError({ code: 'FORBIDDEN', message: 'Organization access denied' })
     );
@@ -311,6 +331,7 @@ describe('sessionSync router', () => {
     await expect(
       createCaller().getState({ sessionId: SESSION_ID, organizationId: TARGET_ORG_ID })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockCreateSessionSyncCaller).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
@@ -320,6 +341,7 @@ describe('sessionSync router', () => {
       caller.getState({ sessionId: SESSION_ID, organizationId: TARGET_ORG_ID })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(mockEnsureOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockCreateSessionSyncCaller).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 

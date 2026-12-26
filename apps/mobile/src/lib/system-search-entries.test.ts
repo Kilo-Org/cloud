@@ -1,5 +1,7 @@
 /* eslint-disable max-lines -- the builder, fingerprint, plan, and allowlist suites share one owned file */
 /* eslint-disable require-await, @typescript-eslint/require-await -- the SecureStore mock settles without await because it resolves immediately */
+import { CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
+import type * as CodeReviewModule from '@kilocode/app-shared/code-review';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -10,6 +12,7 @@ import {
   providerInboxSourceScope,
   providerPrSearchDocument,
   recentPrSearchDocument,
+  recentPrSourceScopes,
   recentsSourceScope,
   storedSessionSearchDocument,
   systemSearchDeeplinkFromId,
@@ -27,6 +30,20 @@ vi.mock('expo-secure-store', () => ({
   setItemAsync: vi.fn(async () => undefined),
   deleteItemAsync: vi.fn(async () => undefined),
 }));
+
+// Extend the canonical vocabulary with a synthetic provider so a hard-coded
+// provider list cannot pass these drift tests.
+vi.mock('@kilocode/app-shared/code-review', async importOriginal => {
+  const actual = await importOriginal<typeof CodeReviewModule>();
+  return {
+    ...actual,
+    CODE_REVIEW_PLATFORMS: [...actual.CODE_REVIEW_PLATFORMS, 'forgejo'],
+    CODE_REVIEW_PLATFORM_CAPABILITIES: {
+      ...actual.CODE_REVIEW_PLATFORM_CAPABILITIES,
+      forgejo: { ...actual.CODE_REVIEW_PLATFORM_CAPABILITIES.github, label: 'Forgejo' },
+    },
+  };
+});
 
 function sessionDocument(id: string, title: string): SystemSearchDocument {
   const document = storedSessionSearchDocument({ session_id: id, title });
@@ -218,6 +235,12 @@ describe('pull request documents', () => {
     expect(document.id).toBe('/(app)/pr-review/bitbucket/workspace/repo/7');
     expect(document.description).toBe('workspace/repo#7');
     expect(document.route).toBe('kiloapp://pr-review/bitbucket/workspace/repo/7');
+  });
+
+  it('enumerates recents source scopes for every canonical provider', () => {
+    expect(recentPrSourceScopes()).toEqual(
+      CODE_REVIEW_PLATFORMS.map(platform => recentsSourceScope(platform))
+    );
   });
 });
 
@@ -772,6 +795,11 @@ describe('systemSearchSourceKeysOfId', () => {
     expect(systemSearchSourceKeysOfId('/(app)/pr-review/gitlab/group/repo/12')).toEqual([
       systemSearchSourceKey('pullRequests', 'gitlab'),
     ]);
+    for (const platform of CODE_REVIEW_PLATFORMS) {
+      expect(systemSearchSourceKeysOfId(`/(app)/pr-review/${platform}/group/repo/12`)).toEqual([
+        systemSearchSourceKey('pullRequests', platform),
+      ]);
+    }
     expect(systemSearchSourceKeysOfId('/(app)/security-agent/org-1/findings/f-2')).toEqual([
       systemSearchSourceKey('findings', 'org-1'),
     ]);

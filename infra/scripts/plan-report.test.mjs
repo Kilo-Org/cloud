@@ -38,7 +38,7 @@ shift || true
 has_arg() { local want="$1"; shift; for arg in "$@"; do [ "$arg" = "$want" ] && return 0; done; return 1; }
 has_arg -no-color "$@" || exit 97
 if [ -n "\${FAKE_ENV_LOG:-}" ]; then
-  echo "$cmd $(env | grep -E '_(API_TOKEN|ACCESS_TOKEN|API_KEY)=.*-test$' | sort | paste -sd ' ' -)" >> "$FAKE_ENV_LOG"
+  echo "$cmd $(env | grep -E '^(AXIOM_API_TOKEN|CLOUDFLARE_API_TOKEN|INFISICAL_TOKEN|STRIPE_API_KEY|SUPABASE_ACCESS_TOKEN|VERCEL_API_TOKEN)=.*-test$' | sort | paste -sd ' ' -)" >> "$FAKE_ENV_LOG"
 fi
 is_saved_plan() { [ "\${1##*/}" = tfplan ] && cmp -s "$1" "$FAKE_PLAN_JSON"; }
 case "$cmd" in
@@ -1046,6 +1046,7 @@ test('only tofu plan and tofu apply receive the provider tokens', () => {
   const tokens = {
     AXIOM_API_TOKEN: 'ax-test',
     CLOUDFLARE_API_TOKEN: 'cf-test',
+    INFISICAL_TOKEN: 'infisical-test',
     STRIPE_API_KEY: 'st-test',
     SUPABASE_ACCESS_TOKEN: 'sb-test',
     VERCEL_API_TOKEN: 'vc-test',
@@ -1053,7 +1054,7 @@ test('only tofu plan and tofu apply receive the provider tokens', () => {
   const all = Object.entries(tokens)
     .map(([name, value]) => `${name}=${value}`)
     .join(' ');
-  const env = { FAKE_ENV_LOG: log, ...tokens };
+  const env = { FAKE_ENV_LOG: log, UNRELATED_TOKEN: 'unrelated-test', ...tokens };
   const args = ['--root', fixture.root, '--plan-dir', fixture.planDir];
   try {
     assert.equal(run(fixture, ['plan', ...args], env).status, 0);

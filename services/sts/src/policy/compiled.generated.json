@@ -1785,6 +1785,7 @@
     },
     "localOnlySecrets": [
       "BOUNCER_INFRA_AXIOM_TOKEN",
+      "BOUNCER_INFRA_INFISICAL_TOKEN",
       "BOUNCER_INFRA_STRIPE_KEY",
       "BOUNCER_INFRA_SUPABASE_TOKEN"
     ],
@@ -1874,6 +1875,7 @@
     ],
     "localOnlySecrets": [
       "BOUNCER_INFRA_AXIOM_TOKEN",
+      "BOUNCER_INFRA_INFISICAL_TOKEN",
       "BOUNCER_INFRA_STRIPE_KEY",
       "BOUNCER_INFRA_SUPABASE_TOKEN"
     ],

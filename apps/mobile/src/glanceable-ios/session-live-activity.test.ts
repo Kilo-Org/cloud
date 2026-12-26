@@ -1,4 +1,13 @@
 /* eslint-disable max-lines -- one cohesive layout suite for one stringified widget function */
+import {
+  collect,
+  element,
+  mockComponent,
+  mockModifier,
+  type Rendered,
+  texts,
+} from './swift-ui-test-utils';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type LiveActivityEnvironment } from 'expo-widgets';
@@ -10,14 +19,6 @@ import {
 
 import { glanceableLayoutCopy } from './layout-copy';
 import { refreshSessionLiveActivityCopy, sessionLiveActivityLayout } from './session-live-activity';
-
-function mockComponent(kind: string) {
-  return Object.assign((props: Record<string, unknown>) => ({ kind, props }), { kind });
-}
-
-function mockModifier(name: string) {
-  return (args?: unknown) => ({ $type: name, args });
-}
 
 const createLiveActivityMock = vi.hoisted(() => vi.fn(() => ({})));
 vi.mock('expo-widgets', () => ({
@@ -59,39 +60,11 @@ vi.mock('@expo/ui/swift-ui/modifiers', () => ({
 }));
 vi.mock('@/i18n', () => ({ i18n: { language: 'en', on: vi.fn(), t: (key: string) => key } }));
 
-type Rendered = { kind: string; props: Record<string, unknown> };
 type State = Parameters<typeof sessionLiveActivityLayout>[0];
-
-function element(node: unknown): Rendered | null {
-  if (node === null || typeof node !== 'object' || !('type' in node) || !('props' in node)) {
-    return null;
-  }
-  const { type, props } = node;
-  // eslint-disable-next-line anti-slop/no-runtime-typeof -- walks the untyped JSX element tree
-  if (typeof type !== 'function' || !('kind' in type) || typeof type.kind !== 'string') {
-    return null;
-  }
-  return { kind: type.kind, props: props as Record<string, unknown> };
-}
-
-function collect(node: unknown): Rendered[] {
-  const root = element(node);
-  if (root === null) {
-    return Array.isArray(node) ? node.flatMap(item => collect(item)) : [];
-  }
-  const raw = root.props.children;
-  const kids = Array.isArray(raw) ? raw.flat(Infinity) : [raw];
-  return [root, ...kids.flatMap(child => collect(child))];
-}
 
 /** Every element under a collected element. */
 const descendants = (item: Rendered | undefined) =>
   item === undefined ? [] : collect(item.props.children);
-
-const texts = (node: unknown) =>
-  collect(node)
-    .filter(item => item.kind === 'Text' && typeof item.props.children === 'string')
-    .map(item => item.props.children as string);
 
 const ENVIRONMENT: LiveActivityEnvironment = { colorScheme: 'light' };
 const NOW = Date.parse('2026-10-12T10:00:00.000Z');

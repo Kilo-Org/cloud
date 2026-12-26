@@ -4,6 +4,17 @@ import {
   removeOutboxRow,
   writeOutboxRow,
 } from '@/lib/persist/mutation-outbox';
+import {
+  activeAttempt,
+  type OutboxLoadOutcome,
+  ownedPhase,
+  phaseLoadFailed,
+  serializeByFingerprint,
+  type StorePhase,
+  withRows,
+} from '@/lib/persist/mutation-outbox-store-state';
+
+export type { OutboxLoadOutcome } from '@/lib/persist/mutation-outbox-store-state';
 
 /** A row the caller supplies; the taxonomy is forced by the write helper. */
 export type OutboxRowInput = {
@@ -11,12 +22,6 @@ export type OutboxRowInput = {
   fingerprint: string;
   input: unknown;
 };
-
-/**
- * What one load did: applied its rows, failed to read them, or was superseded
- * by an identity change or retirement and applied nothing.
- */
-export type OutboxLoadOutcome = 'loaded' | 'failed' | 'superseded';
 
 export type MutationOutboxSnapshot = {
   readonly rows: readonly OutboxRow[];
@@ -35,23 +40,20 @@ function storeKey(userId: string | undefined): string {
 }
 
 /**
- * Owns the in-memory rows, load state, and pending waiters for one user's
- * persisted outbox. Every hook instance for the same user subscribes to the
- * same store, so a write, remove, refresh, or key-preserving lookup in one
- * instance is visible to all of them.
+ * Owns the in-memory rows, lifecycle phase, mutation serialization, and pending
+ * waiters for one user's persisted outbox. Every hook instance for the same
+ * user subscribes to the same store, so a write, remove, refresh, or
+ * key-preserving lookup in one instance is visible to all of them.
  */
 export class MutationOutboxStore {
   readonly userId: string | undefined;
   private readonly key: string;
+  private phase: StorePhase = { kind: 'waiting', reason: 'unstarted', rows: EMPTY_ROWS };
   private snapshot: MutationOutboxSnapshot = { rows: EMPTY_ROWS, loaded: false };
-  private loadFailed = false;
-  private loadGeneration = 0;
-  private inFlight: Promise<OutboxLoadOutcome> | null = null;
+  private nextAttemptId = 0;
+  private mutationEpoch = 0;
   private waiters: (() => void)[] = [];
   private readonly listeners = new Set<StoreListener>();
-  private loading = false;
-  private started = false;
-  private retired = false;
 
   constructor(userId: string | undefined) {
     this.userId = userId;
@@ -61,7 +63,7 @@ export class MutationOutboxStore {
   getSnapshot = (): MutationOutboxSnapshot => this.snapshot;
 
   subscribe = (listener: StoreListener): (() => void) => {
-    if (this.retired) {
+    if (this.phase.kind === 'retired') {
       this.revive();
     }
     this.listeners.add(listener);
@@ -81,37 +83,29 @@ export class MutationOutboxStore {
    * no-user identity loads immediately with no rows.
    */
   syncIdentity(isLoading: boolean): void {
-    if (this.retired) {
+    if (this.phase.kind === 'retired') {
       this.revive();
     }
     if (isLoading) {
-      if (this.loading) {
+      if (this.phase.kind === 'waiting' && this.phase.reason === 'identity') {
         return;
       }
-      this.loading = true;
-      this.started = false;
-      this.invalidateLoad();
-      this.loadFailed = false;
-      this.publish(EMPTY_ROWS, false);
+      this.setPhase({ kind: 'waiting', reason: 'identity', rows: EMPTY_ROWS });
       return;
     }
-    if (!this.loading && this.started) {
+    if (this.phase.kind === 'loading' || this.phase.kind === 'loaded') {
       return;
     }
-    this.loading = false;
-    this.started = true;
     if (!this.userId) {
-      this.invalidateLoad();
-      this.loadFailed = false;
-      this.publish(EMPTY_ROWS, true);
+      this.setPhase({ kind: 'loaded', rows: EMPTY_ROWS, failed: false, attempt: null });
       return;
     }
-    void this.runLoad();
+    void this.startLoad(this.userId);
   }
 
   /** True once the launch load or a refresh settled for this store. */
   waitUntilLoaded(): Promise<void> {
-    if (this.snapshot.loaded || this.retired) {
+    if (this.phase.kind === 'retired' || this.snapshot.loaded) {
       return Promise.resolve();
     }
     return new Promise<void>(resolve => {
@@ -120,18 +114,15 @@ export class MutationOutboxStore {
   }
 
   hasLoadFailed(): boolean {
-    return this.loadFailed;
+    return phaseLoadFailed(this.phase);
   }
 
   isRetired(): boolean {
-    return this.retired;
+    return this.phase.kind === 'retired';
   }
 
   /** Re-reads the rows, joining an in-flight load instead of starting another. */
   reload(): Promise<OutboxLoadOutcome> {
-    if (this.retired) {
-      return Promise.resolve('superseded');
-    }
     return this.runLoad();
   }
 
@@ -140,116 +131,162 @@ export class MutationOutboxStore {
   }
 
   getStoredOperationKey(fingerprint: string): string | null {
-    const row = this.snapshot.rows.find(
-      r => r.fingerprint === fingerprint && r.taxonomy === 'safe-retry'
-    );
-    return row?.operationKey ?? null;
+    return this.findStoredRow(fingerprint, 'safe-retry')?.operationKey ?? null;
   }
 
   async writeSafeRetry(row: OutboxRowInput): Promise<void> {
-    if (!this.userId) {
-      return;
+    const userId = this.userId;
+    if (userId) {
+      await this.writeRow(userId, row, 'safe-retry');
     }
-    // A stored safe-retry row owns its operationKey: a relaunch must reuse it,
-    // so a fresh in-memory key must never overwrite the stored one.
-    const stored = this.snapshot.rows.find(
-      r => r.fingerprint === row.fingerprint && r.taxonomy === 'safe-retry'
-    );
-    const operationKey = stored?.operationKey ?? row.operationKey;
-    const persisted: OutboxRow = { ...row, operationKey, taxonomy: 'safe-retry' };
-    await writeOutboxRow(this.userId, persisted);
-    this.publishRow(persisted);
   }
 
-  async writeReconcileFirst(row: OutboxRowInput & { scope: string }): Promise<string> {
-    if (!this.userId) {
-      return row.operationKey;
+  writeReconcileFirst(row: OutboxRowInput & { scope: string }): Promise<string> {
+    const userId = this.userId;
+    if (!userId) {
+      return Promise.resolve(row.operationKey);
     }
-    // A stored reconcile-first row owns its operationKey: a "Sync now" that
-    // races a crash row must not replace the stored key with a fresh in-memory
-    // key, or the reconcile retry would POST the wrong key. The resolved key is
-    // returned so the caller POSTs the row's own key.
-    const stored = this.snapshot.rows.find(
-      r => r.fingerprint === row.fingerprint && r.taxonomy === 'reconcile-first'
-    );
-    const operationKey = stored?.operationKey ?? row.operationKey;
-    const persisted: OutboxRow = { ...row, operationKey, taxonomy: 'reconcile-first' };
-    await writeOutboxRow(this.userId, persisted);
-    this.publishRow(persisted);
-    return operationKey;
+    return this.writeRow(userId, row, 'reconcile-first');
   }
 
-  async remove(fingerprint: string): Promise<boolean> {
-    if (!this.userId) {
-      return true;
+  remove(fingerprint: string): Promise<boolean> {
+    const userId = this.userId;
+    if (!userId) {
+      return Promise.resolve(true);
     }
-    const removed = await removeOutboxRow(this.userId, fingerprint);
-    // Only a committed delete may drop the row: a row that is still stored
-    // must stay visible, or its reconcile card vanishes while a relaunch reads
-    // the row back.
-    if (!removed || this.retired) {
-      return removed;
-    }
-    if (this.snapshot.rows.some(row => row.fingerprint === fingerprint)) {
-      this.publish(
-        this.snapshot.rows.filter(row => row.fingerprint !== fingerprint),
-        this.snapshot.loaded
-      );
-    }
-    return true;
-  }
-
-  private async runLoad(): Promise<OutboxLoadOutcome> {
-    if (this.inFlight) {
-      return this.inFlight;
-    }
-    const promise = this.performLoad();
-    this.inFlight = promise;
-    try {
-      return await promise;
-    } finally {
-      if (this.inFlight === promise) {
-        this.inFlight = null;
+    return serializeByFingerprint(this.key, fingerprint, async () => {
+      const removed = await removeOutboxRow(userId, fingerprint);
+      // Only a committed delete may drop the row: a row that is still stored
+      // must stay visible, or its reconcile card vanishes while a relaunch reads
+      // the row back.
+      const phase = this.phase;
+      if (!removed || phase.kind === 'retired') {
+        return removed;
       }
+      // Fence any in-flight load even when the row was absent in memory: the
+      // durable delete still changed what a pre-delete read can return.
+      this.mutationEpoch += 1;
+      if (phase.rows.some(row => row.fingerprint === fingerprint)) {
+        this.updateRows(phase.rows.filter(row => row.fingerprint !== fingerprint));
+      }
+      return true;
+    });
+  }
+
+  /** Run once by the creation turn when nothing ever subscribed to the store. */
+  retireIfUnused(): void {
+    if (
+      this.phase.kind === 'waiting' &&
+      this.phase.reason === 'unstarted' &&
+      this.listeners.size === 0 &&
+      this.waiters.length === 0
+    ) {
+      this.retire();
     }
   }
 
-  private async performLoad(): Promise<OutboxLoadOutcome> {
-    this.loadGeneration += 1;
-    const generation = this.loadGeneration;
-    if (!this.userId) {
-      this.loadFailed = false;
-      this.publish(EMPTY_ROWS, true);
-      return 'loaded';
+  private runLoad(): Promise<OutboxLoadOutcome> {
+    const active = activeAttempt(this.phase);
+    if (active !== null) {
+      return active.promise;
     }
-    const loadedRows = await listOutboxRows(this.userId);
-    if (this.retired || this.loadGeneration !== generation) {
+    if (this.phase.kind === 'retired') {
+      return Promise.resolve('superseded');
+    }
+    if (!this.userId) {
+      this.setPhase({ kind: 'loaded', rows: EMPTY_ROWS, failed: false, attempt: null });
+      return Promise.resolve('loaded');
+    }
+    return this.startLoad(this.userId);
+  }
+
+  private startLoad(userId: string): Promise<OutboxLoadOutcome> {
+    const id = (this.nextAttemptId += 1);
+    // `performLoad` suspends at `listOutboxRows` before touching the phase; the
+    // attempt is attached synchronously below so the read owns this phase.
+    const promise = this.performLoad(id, userId);
+    const attempt = { id, promise };
+    const phase = this.phase;
+    if (phase.kind === 'waiting') {
+      this.setPhase({ kind: 'loading', rows: phase.rows, attempt });
+    } else if (phase.kind === 'loading' || phase.kind === 'loaded') {
+      this.setPhase({ ...phase, attempt });
+    }
+    return promise;
+  }
+
+  private async performLoad(attemptId: number, userId: string): Promise<OutboxLoadOutcome> {
+    const mutationEpoch = this.mutationEpoch;
+    const loadedRows = await listOutboxRows(userId);
+    const phase = ownedPhase(this.phase, attemptId);
+    if (phase === null) {
       return 'superseded';
     }
     if (loadedRows === null) {
       // Marked loaded even though the read failed: `whenLoaded` reports the
       // failure and retries, so a waiter is never left hanging.
-      this.loadFailed = true;
-      this.publish(this.snapshot.rows, true);
+      this.setPhase({ kind: 'loaded', rows: phase.rows, failed: true, attempt: null });
       return 'failed';
     }
-    this.loadFailed = false;
-    this.publish(loadedRows, true);
+    if (this.mutationEpoch !== mutationEpoch) {
+      // A write or remove committed while this read was in flight. Re-read
+      // instead of publishing pre-mutation rows over the newer snapshot.
+      return this.performLoad(attemptId, userId);
+    }
+    this.setPhase({ kind: 'loaded', rows: loadedRows, failed: false, attempt: null });
     return 'loaded';
   }
 
+  private writeRow(
+    userId: string,
+    row: OutboxRowInput,
+    taxonomy: OutboxRow['taxonomy']
+  ): Promise<string> {
+    // A stored row owns its operationKey: a relaunch reuses a safe-retry key
+    // and a reconcile retry POSTs the stored key. Serialize per fingerprint so
+    // a concurrent writer observes the first writer's committed key.
+    return serializeByFingerprint(this.key, row.fingerprint, async () => {
+      const stored = this.findStoredRow(row.fingerprint, taxonomy);
+      const operationKey = stored?.operationKey ?? row.operationKey;
+      const persisted: OutboxRow = { ...row, operationKey, taxonomy };
+      await writeOutboxRow(userId, persisted);
+      this.publishRow(persisted);
+      return operationKey;
+    });
+  }
+
+  private findStoredRow(
+    fingerprint: string,
+    taxonomy: OutboxRow['taxonomy']
+  ): OutboxRow | undefined {
+    return this.snapshot.rows.find(
+      row => row.fingerprint === fingerprint && row.taxonomy === taxonomy
+    );
+  }
+
   private publishRow(row: OutboxRow): void {
-    if (this.retired || !this.userId) {
+    const phase = this.phase;
+    if (phase.kind === 'retired' || !this.userId) {
       return;
     }
-    const index = this.snapshot.rows.findIndex(
-      existing => existing.fingerprint === row.fingerprint
-    );
-    const rows =
-      index === -1
-        ? [...this.snapshot.rows, row]
-        : this.snapshot.rows.map((existing, i) => (i === index ? row : existing));
-    this.publish(rows, this.snapshot.loaded);
+    const rows = phase.rows;
+    const index = rows.findIndex(existing => existing.fingerprint === row.fingerprint);
+    const nextRows =
+      index === -1 ? [...rows, row] : rows.map((existing, i) => (i === index ? row : existing));
+    this.mutationEpoch += 1;
+    this.updateRows(nextRows);
+  }
+
+  private updateRows(rows: readonly OutboxRow[]): void {
+    this.setPhase(withRows(this.phase, rows));
+  }
+
+  private setPhase(next: StorePhase): void {
+    this.phase = next;
+    if (next.kind === 'retired') {
+      return;
+    }
+    this.publish(next.rows, next.kind === 'loaded');
   }
 
   private publish(rows: readonly OutboxRow[], loaded: boolean): void {
@@ -273,17 +310,12 @@ export class MutationOutboxStore {
     }
   }
 
-  private invalidateLoad(): void {
-    this.loadGeneration += 1;
-    this.inFlight = null;
-  }
-
   private retire(): void {
-    if (this.retired) {
+    if (this.phase.kind === 'retired') {
       return;
     }
-    this.retired = true;
-    this.invalidateLoad();
+    const failed = this.hasLoadFailed();
+    this.phase = { kind: 'retired', failed };
     if (stores.get(this.key) === this) {
       stores.delete(this.key);
     }
@@ -291,16 +323,12 @@ export class MutationOutboxStore {
   }
 
   private revive(): void {
-    if (!this.retired) {
+    if (this.phase.kind !== 'retired') {
       return;
     }
-    this.retired = false;
+    this.phase = { kind: 'waiting', reason: 'unstarted', rows: EMPTY_ROWS };
     this.snapshot = { rows: EMPTY_ROWS, loaded: false };
-    this.loadFailed = false;
-    this.invalidateLoad();
     this.waiters = [];
-    this.loading = false;
-    this.started = false;
     if (!stores.has(this.key)) {
       stores.set(this.key, this);
     }
@@ -315,5 +343,12 @@ export function getMutationOutboxStore(userId: string | undefined): MutationOutb
   }
   const store = new MutationOutboxStore(userId);
   stores.set(key, store);
+  // A caller that creates a store but never subscribes (for example an
+  // abandoned render) must not leave it in the module map forever.
+  queueMicrotask(() => {
+    if (stores.get(key) === store) {
+      store.retireIfUnused();
+    }
+  });
   return store;
 }

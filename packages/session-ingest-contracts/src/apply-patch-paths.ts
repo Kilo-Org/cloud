@@ -1,6 +1,6 @@
 const APPLY_PATCH_HEADER_SOURCE = String.raw`^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)\r?$`;
 const APPLY_PATCH_FILE_HEADER_RE = /^\*\*\* (Add|Update|Delete) File: (.+?)\r?$/;
-export const APPLY_PATCH_HEADER_RE = new RegExp(APPLY_PATCH_HEADER_SOURCE, 'gm');
+const APPLY_PATCH_HEADER_RE = new RegExp(APPLY_PATCH_HEADER_SOURCE, 'gm');
 export type ApplyPatchFileHeader = { operation: 'add' | 'update' | 'delete'; path: string };
 export type ReadApplyPatchPathsOptions = {
   limit?: number;

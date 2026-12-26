@@ -1,4 +1,5 @@
 import { Cron } from 'croner';
+import { briefingTimesRefusal, isBriefingTimezoneValid } from '@kilocode/app-shared/agent-briefing';
 
 export type BriefingSchedule = {
   timezone: string;
@@ -13,18 +14,14 @@ export type BriefingWindow = {
   localDate: string;
 };
 export function validateBriefingSchedule(schedule: BriefingSchedule): void {
-  new Intl.DateTimeFormat('en', { timeZone: schedule.timezone }).format();
-  const minutes = (value: string) => {
-    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) throw new Error('Invalid schedule time');
-    const [hour, minute] = value.split(':').map(Number);
-    return hour * 60 + minute;
-  };
-  const night = minutes(schedule.night_start);
-  const morning = minutes(schedule.morning_start);
-  const end = minutes(schedule.morning_end);
-  const nightDuration = (morning - night + 1440) % 1440;
-  const morningDuration = (end - morning + 1440) % 1440;
-  if (nightDuration <= 0 || morningDuration <= 0 || nightDuration + morningDuration >= 1440)
+  if (!isBriefingTimezoneValid(schedule.timezone)) throw new Error('Invalid timezone');
+  const refusal = briefingTimesRefusal({
+    nightStart: schedule.night_start,
+    morningStart: schedule.morning_start,
+    morningEnd: schedule.morning_end,
+  });
+  if (refusal === 'format') throw new Error('Invalid schedule time');
+  if (refusal !== null)
     throw new Error('Night and morning windows must be nonempty and not overlap');
 }
 export function nextBriefingTime(time: string, timezone: string, after: Date): Date {

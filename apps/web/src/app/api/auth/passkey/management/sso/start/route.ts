@@ -4,8 +4,6 @@ import * as z from 'zod';
 import { passkeyManagementOperationSchema } from '@kilocode/app-shared/auth';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
-import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
-import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import {
@@ -17,6 +15,7 @@ import { passkeyManagementRateLimitRefusal } from '@/lib/auth/passkey-management
 import {
   admitPasskeyManagementCaller,
   createPasskeyManagementSsoRequest,
+  resolvePasskeyManagementSsoAuthority,
 } from '@/lib/auth/passkey-management';
 import { buildPasskeyApprovalUrl } from '@/lib/auth/passkey-management-approval';
 
@@ -72,10 +71,7 @@ export const POST = withRestTiming(START_PATH, async (request: Request) => {
 
   // SSO is a proof only for accounts that must sign in through it. Everyone
   // else proves this change with the email code or a passkey assertion.
-  const domain = getLowerDomainFromEmail(user.google_user_email);
-  const authority = domain
-    ? await resolveSsoAuthorityForDomain(domain)
-    : ({ status: 'not_required' } as const);
+  const authority = await resolvePasskeyManagementSsoAuthority(user.google_user_email);
   if (authority.status === 'misconfigured') {
     return NextResponse.json({ error: 'SSO_ERROR' }, { status: 503 });
   }

@@ -219,7 +219,8 @@ describe('injectMainActivityLaunchSurface', () => {
     // The hand-back is delayed past React's marker: the window background shows
     // through the app tree for a beat after `CONTENT_APPEARED`, and restoring it
     // there is exactly the bare frame this plugin exists to remove.
-    expect(contents).toContain('window.decorView.postDelayed({');
+    expect(contents).toContain('val splashHandBack = Runnable {');
+    expect(contents).toContain('window.decorView.postDelayed(splashHandBack,');
     expect(contents).toContain(`${LAUNCH_SURFACE_HAND_BACK_DELAY_MS}L`);
     // The navigation-bar appearance is restored at the same hand-back: the
     // launch theme pins dark icons but nothing in JS restores them, and the
@@ -261,6 +262,34 @@ describe('injectMainActivityLaunchSurface', () => {
     expect(contents).toContain('override fun onDestroy(');
     expect(contents).toContain('ReactMarker.removeListener(splashMarkerListener)');
     expect(contents.match(/ReactMarker\.addListener\(/g)).toHaveLength(1);
+  });
+
+  it('cancels the delayed hand-back on destroy and guards finishing or destroyed activities', () => {
+    const contents = injectMainActivityLaunchSurface(MAIN_ACTIVITY, 'kt');
+    const handBack = contents.indexOf('val splashHandBack = Runnable {');
+    const markerListener = contents.indexOf(
+      'val splashMarkerListener = object : com.facebook.react.bridge.ReactMarker.MarkerListener {'
+    );
+    const destroy = contents.indexOf('override fun onDestroy(');
+
+    // A queued decorView runnable would outlive the activity and hold its whole
+    // window hierarchy until the delay elapses, then run against a destroyed
+    // window. Keep a reference so onDestroy can remove it alongside the
+    // process-global marker listener.
+    expect(handBack).toBeGreaterThan(-1);
+    expect(markerListener).toBeGreaterThan(handBack);
+    expect(destroy).toBeGreaterThan(markerListener);
+    expect(contents.slice(destroy)).toContain('window.decorView.removeCallbacks(splashHandBack)');
+    // Both window updates live behind the same guard: a finishing or destroyed
+    // activity must not touch its window or navigation-bar appearance.
+    const handBackBody = contents.slice(handBack, markerListener);
+    expect(handBackBody).toContain('if (isFinishing || isDestroyed) return@Runnable');
+    expect(handBackBody.indexOf('if (isFinishing || isDestroyed)')).toBeLessThan(
+      handBackBody.indexOf('window.setBackgroundDrawableResource(')
+    );
+    expect(handBackBody.indexOf('if (isFinishing || isDestroyed)')).toBeLessThan(
+      handBackBody.indexOf('restoreNavigationBarIconAppearance()')
+    );
   });
 
   it('stays inert on a Java activity, where the Kotlin write would not compile', () => {

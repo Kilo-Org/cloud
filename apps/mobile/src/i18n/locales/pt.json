@@ -265,14 +265,7 @@
     "continueInBrowser": "Continuar no navegador",
     "startAgain": "Recomeçar",
     "expired": "Este pedido para adicionar {{provider}} expirou.",
-    "noMethods": "Esta conta não tem outro método de início de sessão, por isso não é possível adicionar {{provider}}.",
-    "linked": "{{provider}} foi adicionado à tua conta.",
-    "failedExpired": "{{provider}} não foi adicionado porque o pedido expirou.",
-    "failedWrongAccount": "{{provider}} não foi adicionado porque iniciaste sessão numa conta diferente.",
-    "failedAccountAlreadyLinked": "{{provider}} não foi adicionado porque já está associado a outra conta.",
-    "failedProviderAlreadyLinked": "{{provider}} não foi adicionado porque a tua conta já tem um início de sessão {{provider}} diferente.",
-    "failedLinking": "Não foi possível adicionar {{provider}} à tua conta.",
-    "notAdded": "Tens sessão iniciada. {{provider}} não foi adicionado à tua conta."
+    "noMethods": "Esta conta não tem outro método de início de sessão, por isso não é possível adicionar {{provider}}."
   },
   "profile": {
     "creditHistorySubtitle": "Compras, recibos e atividade de créditos",

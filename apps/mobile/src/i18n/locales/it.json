@@ -264,14 +264,7 @@
     "continueInBrowser": "Continua nel browser",
     "startAgain": "Ricomincia",
     "expired": "Questa richiesta di aggiungere {{provider}} è scaduta.",
-    "noMethods": "Questo account non ha altri metodi di accesso, quindi non è possibile aggiungere {{provider}}.",
-    "linked": "{{provider}} è stato aggiunto al tuo account.",
-    "failedExpired": "{{provider}} non è stato aggiunto perché la richiesta è scaduta.",
-    "failedWrongAccount": "{{provider}} non è stato aggiunto perché hai effettuato l'accesso a un altro account.",
-    "failedAccountAlreadyLinked": "{{provider}} non è stato aggiunto perché è già collegato a un altro account.",
-    "failedProviderAlreadyLinked": "{{provider}} non è stato aggiunto perché il tuo account ha già un accesso {{provider}} diverso.",
-    "failedLinking": "Non è stato possibile aggiungere {{provider}} al tuo account.",
-    "notAdded": "Hai effettuato l'accesso. {{provider}} non è stato aggiunto al tuo account."
+    "noMethods": "Questo account non ha altri metodi di accesso, quindi non è possibile aggiungere {{provider}}."
   },
   "profile": {
     "creditHistorySubtitle": "Acquisti, ricevute e movimenti dei crediti",

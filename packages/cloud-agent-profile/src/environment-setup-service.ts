@@ -61,6 +61,7 @@ import {
 import { environmentRepositoriesSchema } from './environment-repository-entry';
 import { readRepositories } from './environment-repositories';
 import { buildAgentEnvVarAad } from '@kilocode/encryption';
+import { storedAwsNetworkSecret, type NetworkSecretWrites } from './network-secret-storage';
 import { presealSecrets, sealsWithKms, type SecretEncryption } from './secret-sealing';
 
 export type EnvironmentSetupStatusReason = (typeof ENVIRONMENT_SETUP_STATUS_REASONS)[number];
@@ -242,7 +243,14 @@ async function lockTargetEnvironment(
   return target;
 }
 
-type StoredVariable = { key: string; value: string; isSecret: boolean };
+type StoredVariable = {
+  key: string;
+  value: string;
+  isSecret: boolean;
+  delivery: 'env' | 'network';
+  allowedHosts: string[] | null;
+  injectionLocations: string[] | null;
+};
 
 async function readStoredVariables(
   tx: EnvironmentTransaction,
@@ -253,6 +261,9 @@ async function readStoredVariables(
       key: variables.key,
       value: variables.value,
       isSecret: variables.is_secret,
+      delivery: variables.delivery,
+      allowedHosts: variables.allowed_hosts,
+      injectionLocations: variables.injection_locations,
     })
     .from(variables)
     .where(eq(variables.environment_id, environmentId))
@@ -367,6 +378,9 @@ async function replaceVariables(
       key: variable.key,
       value: variable.value,
       is_secret: variable.isSecret,
+      delivery: variable.delivery,
+      allowed_hosts: variable.allowedHosts,
+      injection_locations: variable.injectionLocations,
     }))
   );
 }
@@ -426,8 +440,27 @@ function previousConfigurationOf(
       key: variable.key,
       value: variable.value,
       isSecret: variable.isSecret,
+      delivery: variable.delivery,
+      allowedHosts: variable.allowedHosts,
+      injectionLocations: variable.injectionLocations,
     })),
   };
+}
+
+/**
+ * A network secret row stores a wrapped `{ network: ... }` or `{ aws: ... }` value. Legacy
+ * previous-configuration snapshots did not record `delivery`, so their wrapped network values
+ * would otherwise be mistaken for env secret envelopes.
+ */
+function isWrappedNetworkSecretValue(value: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return false;
+    const keys = Object.keys(parsed);
+    return keys.length === 1 && (keys[0] === 'network' || keys[0] === 'aws');
+  } catch {
+    return false;
+  }
 }
 
 export type CreateSetupRunWithDraftInput = {
@@ -494,14 +527,20 @@ export async function createSetupRunWithDraft(
   const targetVars = target === null ? [] : await readStoredVariables(tx, target.id);
   const plainVars: Record<string, string> = {};
   for (const variable of targetVars) {
-    if (!variable.isSecret) plainVars[variable.key] = variable.value;
+    if (variable.delivery === 'env' && !variable.isSecret) {
+      plainVars[variable.key] = variable.value;
+    }
   }
 
   const initialSecrets = input.initialSecrets ?? {};
   const egressMode = input.egressMode ?? target?.egress_mode ?? 'unrestricted';
   const initialSecretKeys = new Set(Object.keys(initialSecrets));
   const copiedSecrets = targetVars.filter(
-    variable => variable.isSecret && !initialSecretKeys.has(variable.key)
+    variable =>
+      variable.delivery === 'env' && variable.isSecret && !initialSecretKeys.has(variable.key)
+  );
+  const copiedNetworkSecrets = targetVars.filter(
+    variable => variable.delivery === 'network' && !initialSecretKeys.has(variable.key)
   );
   const { id: draftEnvironmentId } = await createEnvironmentWithLockedOwner(tx, sealing, {
     owner: input.owner,
@@ -529,6 +568,12 @@ export async function createSetupRunWithDraft(
       copiedSecrets: copiedSecrets.map(variable => ({
         key: variable.key,
         value: variable.value,
+      })),
+      copiedNetworkSecrets: copiedNetworkSecrets.map(variable => ({
+        key: variable.key,
+        value: variable.value,
+        allowedHosts: variable.allowedHosts,
+        injectionLocations: variable.injectionLocations,
       })),
     },
   });
@@ -1705,15 +1750,7 @@ async function publishLockedSetupRun(
     assertEffectiveAllowlistWithinLimit(egress.egressAllowlist ?? [], requiredHosts ?? []);
   }
 
-  await replaceVariables(
-    tx,
-    target.id,
-    (await readStoredVariables(tx, draft.id)).map(variable => ({
-      key: variable.key,
-      value: variable.value,
-      isSecret: variable.isSecret,
-    }))
-  );
+  await replaceVariables(tx, target.id, await readStoredVariables(tx, draft.id));
   const configurationRevision = await writeEnvironmentConfiguration(tx, target.id, {
     commands: draft.commands,
     repositories: repositoriesOf(draft),
@@ -1811,15 +1848,29 @@ export async function revertSetupRun(
     return;
   }
 
-  await replaceVariables(
-    tx,
-    environment.id,
-    previous.vars.map(variable => ({
+  const previousVars: StoredVariable[] = [];
+  for (const variable of previous.vars) {
+    if (
+      variable.delivery !== 'network' &&
+      variable.isSecret &&
+      isWrappedNetworkSecretValue(variable.value)
+    ) {
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message:
+          'The previous environment configuration contains a network secret from an older snapshot without its policy. This setup run cannot be reverted safely.',
+      });
+    }
+    previousVars.push({
       key: variable.key,
       value: variable.value,
       isSecret: variable.isSecret,
-    }))
-  );
+      delivery: variable.delivery,
+      allowedHosts: variable.allowedHosts,
+      injectionLocations: variable.injectionLocations,
+    });
+  }
+  await replaceVariables(tx, environment.id, previousVars);
   await writeEnvironmentConfiguration(tx, environment.id, {
     commands: previous.commands,
     repositories: parsePreviousRepositories(previous.repositories),
@@ -1933,6 +1984,14 @@ export type CleanupSetupRunsResult = {
 export type CleanupSetupRunsOptions = {
   staleDraftLimit?: number;
   staleDraftBatchSize?: number;
+  /**
+   * Creates the SSM writer that retires deleted draft network-secret references. Drafts can
+   * carry copied `{ aws: ... }` references, so deleting a draft must settle them through
+   * `unreferencedParameters` before the last row naming a parameter disappears. The writer must
+   * supply `pinnedParameters` covering the live-workspace pins, or keep every candidate when
+   * that verification is unavailable.
+   */
+  networkSecretWritesFor?: (owner: EnvironmentOwner) => NetworkSecretWrites;
 };
 
 type StaleDraftCandidate = {
@@ -1966,8 +2025,11 @@ async function deleteStaleDraftBatch(
   db: WorkerDb,
   batch: readonly StaleDraftCandidate[],
   staleDraftBefore: string,
-  now: Date
+  now: Date,
+  networkSecretWritesFor?: (owner: EnvironmentOwner) => NetworkSecretWrites
 ): Promise<number> {
+  const writersByOwner = new Map<string, NetworkSecretWrites>();
+  const ownerKey = (owner: EnvironmentOwner) => `${owner.type}:${owner.id}`;
   const organizationIds = Array.from(
     new Set(
       batch.flatMap(candidate =>
@@ -1976,7 +2038,7 @@ async function deleteStaleDraftBatch(
     )
   ).sort();
 
-  return db.transaction(async tx => {
+  const deleted = await db.transaction(async tx => {
     const activeOrganizationIds = new Set<string>();
     if (organizationIds.length > 0) {
       const lockedOrganizations = await tx
@@ -2031,14 +2093,44 @@ async function deleteStaleDraftBatch(
       .for('update');
     const draftsById = new Map(lockedDrafts.map(draft => [draft.id, draft] as const));
     const deletableDraftIds: string[] = [];
+    const deletableDraftOwners = new Map<string, EnvironmentOwner>();
     const failedRunIds: string[] = [];
     for (const { run, owner } of eligibleRuns) {
       const draft = draftsById.get(run.draft_environment_id as string);
       if (!draft || !draft.is_draft || !environmentOwnedBy(draft, owner)) continue;
       deletableDraftIds.push(draft.id);
+      deletableDraftOwners.set(draft.id, owner);
       if (run.status === 'failed') failedRunIds.push(run.id);
     }
     if (deletableDraftIds.length === 0) return 0;
+
+    if (networkSecretWritesFor) {
+      const networkValues = await tx
+        .select({
+          environmentId: variables.environment_id,
+          value: variables.value,
+        })
+        .from(variables)
+        .where(
+          and(
+            inArray(variables.environment_id, deletableDraftIds),
+            eq(variables.delivery, 'network')
+          )
+        );
+      for (const { environmentId, value } of networkValues) {
+        const ref = storedAwsNetworkSecret(value);
+        if (!ref) continue;
+        const owner = deletableDraftOwners.get(environmentId);
+        if (!owner) continue;
+        const key = ownerKey(owner);
+        let writes = writersByOwner.get(key);
+        if (!writes) {
+          writes = networkSecretWritesFor(owner);
+          writersByOwner.set(key, writes);
+        }
+        writes.retire(ref);
+      }
+    }
 
     if (failedRunIds.length > 0) {
       await tx
@@ -2059,6 +2151,10 @@ async function deleteStaleDraftBatch(
       .returning({ id: environments.id });
     return deleted.length;
   });
+  for (const writes of writersByOwner.values()) {
+    await writes.settle(db, async () => undefined);
+  }
+  return deleted;
 }
 
 export async function cleanupSetupRuns(
@@ -2143,7 +2239,13 @@ export async function cleanupSetupRuns(
   let draftsDeleted = 0;
   for (let start = 0; start < staleDraftCandidates.length; start += staleDraftBatchSize) {
     const batch = staleDraftCandidates.slice(start, start + staleDraftBatchSize);
-    draftsDeleted += await deleteStaleDraftBatch(db, batch, staleDraftBefore, now);
+    draftsDeleted += await deleteStaleDraftBatch(
+      db,
+      batch,
+      staleDraftBefore,
+      now,
+      options.networkSecretWritesFor
+    );
   }
 
   const previousConfigurationsCleared = await db

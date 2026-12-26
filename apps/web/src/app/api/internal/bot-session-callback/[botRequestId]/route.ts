@@ -28,13 +28,18 @@ import { PROMPT_CONTEXT_TAGS, escapeClosingTag, truncate } from '@/lib/bot/platf
 import { runBotAgent, type BotAgentMessageLike } from '@/lib/bot/agent-runner';
 import { getBotPlatform } from '@/lib/bot/platforms';
 import {
-  canKiloUserAccessPlatformIntegration,
   getPlatformIntegrationById,
-  isBotUserAccountAvailable,
   PlatformIntegrationNotFoundError,
   PlatformIntegrationUnavailableError,
 } from '@/lib/bot/platform-helpers';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import {
+  fetchOriginalPlatformMessage,
+  resolveAuthorizedCallbackUser,
+  startOriginalPlatformMessageLookup,
+  type AuthorizedCallbackUser,
+  type OriginalPlatformMessageLookup,
+} from '@/lib/bot/callback-lookups';
 import type { Thread } from 'chat';
 import { GitHubRuntimeAuthorizationError } from '@/lib/integrations/github/runtime-authorization';
 import { ExecutionCallbackPayloadSchema as SharedExecutionCallbackPayloadSchema } from '@kilocode/worker-utils/cloud-agent-failure';
@@ -158,25 +163,6 @@ async function postBotThreadMessage(params: {
 const REVOKED_ACCESS_MESSAGE =
   'Your Kilo account can no longer continue this request. Mention Kilo again to reconnect your account.';
 
-type AuthorizedCallbackUser = NonNullable<Awaited<ReturnType<typeof findUserById>>>;
-
-async function resolveAuthorizedCallbackUser(
-  requestRow: NonNullable<Awaited<ReturnType<typeof getBotRequest>>>,
-  platformIntegration: PlatformIntegration
-): Promise<AuthorizedCallbackUser | null> {
-  const user = await findUserById(requestRow.created_by);
-  if (!user) {
-    return null;
-  }
-  if (
-    !isBotUserAccountAvailable(user) ||
-    !(await canKiloUserAccessPlatformIntegration(platformIntegration, user.id, user))
-  ) {
-    return null;
-  }
-  return user;
-}
-
 async function continueBotAgentAfterCallback(params: {
   botRequestId: string;
   requestRow: Awaited<ReturnType<typeof getBotRequest>>;
@@ -185,24 +171,19 @@ async function continueBotAgentAfterCallback(params: {
   continuationPrompt: string;
   completedStepCount: number;
   user: AuthorizedCallbackUser;
+  originalMessageLookup?: OriginalPlatformMessageLookup;
 }) {
   const platform = await getBotPlatform(params.thread.adapter);
   return await platform.withAuthContext({
     platformIntegration: params.platformIntegration,
     fn: async () => {
-      const originalMessage = await Promise.resolve(
-        params.thread.adapter.fetchMessage?.(
-          params.thread.id,
-          params.requestRow.platform_message_id
-        ) ?? null
-      ).catch(() => {
-        console.warn('[BotSessionCallback] Failed to fetch original platform message:', {
-          platform: params.platformIntegration.platform,
-          threadId: params.thread.id,
-          messageId: params.requestRow.platform_message_id,
-        });
-        return null;
-      });
+      const originalMessage = params.originalMessageLookup
+        ? await params.originalMessageLookup
+        : await fetchOriginalPlatformMessage({
+            thread: params.thread,
+            platformIntegration: params.platformIntegration,
+            messageId: params.requestRow.platform_message_id,
+          });
 
       const callbackMessage: BotAgentMessageLike = {
         author: originalMessage?.author ?? {
@@ -352,7 +333,8 @@ async function handleCompletedCallback(
   thread: Thread,
   completedStepCount: number,
   trackedGroupSessions: BotRequestCloudAgentSession[],
-  user: AuthorizedCallbackUser
+  user: AuthorizedCallbackUser,
+  originalMessageLookup?: OriginalPlatformMessageLookup
 ): Promise<boolean> {
   logCallback('Handling completed callback', {
     botRequestId,
@@ -487,6 +469,7 @@ ${cloudAgentResultsForPrompt}`;
     continuationPrompt,
     completedStepCount,
     user,
+    originalMessageLookup,
   });
 
   logCallback('Completed callback continued ToolLoopAgent', {
@@ -763,11 +746,12 @@ export async function POST(
                 }
               }
               if (platformIntegration && thread) {
-                const user = await resolveAuthorizedCallbackUser(
+                const authorization = await resolveAuthorizedCallbackUser({
                   requestRow,
-                  platformIntegration
-                ).catch(() => null);
-                if (!user) {
+                  platformIntegration,
+                  findUser: () => findUserById(requestRow.created_by),
+                }).catch(() => null);
+                if (!authorization) {
                   const updated = await failBotRequest({
                     botRequestId,
                     errorMessage: REVOKED_ACCESS_MESSAGE,
@@ -895,9 +879,24 @@ export async function POST(
         const bot = await getBot(platformIntegration.platform);
         await bot.initialize();
         const thread = bot.thread(requestRow.platform_thread_id);
-
-        const authorizedUser = await resolveAuthorizedCallbackUser(requestRow, platformIntegration);
-        if (!authorizedUser) {
+        const botPlatform = await getBotPlatform(thread.adapter);
+        const shouldPrefetchOriginalMessage =
+          payload.status === 'completed' && completedStepCount < MAX_ITERATIONS;
+        const authorization = await resolveAuthorizedCallbackUser({
+          requestRow,
+          platformIntegration,
+          findUser: () => findUserById(requestRow.created_by),
+          startBackgroundLookup: shouldPrefetchOriginalMessage
+            ? () =>
+                startOriginalPlatformMessageLookup({
+                  platform: botPlatform,
+                  platformIntegration,
+                  thread,
+                  messageId: requestRow.platform_message_id,
+                })
+            : undefined,
+        });
+        if (!authorization) {
           const updated = await failBotRequest({
             botRequestId,
             errorMessage: REVOKED_ACCESS_MESSAGE,
@@ -917,7 +916,6 @@ export async function POST(
           return;
         }
 
-        const botPlatform = await getBotPlatform(thread.adapter);
         const stopIndicator = await botPlatform.withAuthContext({
           platformIntegration,
           fn: async () =>
@@ -941,7 +939,8 @@ export async function POST(
               thread,
               completedStepCount,
               trackedGroupSessions,
-              authorizedUser
+              authorization.user,
+              authorization.originalMessageLookup
             );
             return;
           }

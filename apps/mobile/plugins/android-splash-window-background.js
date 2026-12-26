@@ -78,8 +78,9 @@ const SPLASH_BACKGROUND_COLOR = '@color/splashscreen_background';
 const SPLASH_WINDOW_DRAWABLE_NAME = 'splashscreen_window_background';
 const SPLASH_WINDOW_DRAWABLE_REF = `@drawable/${SPLASH_WINDOW_DRAWABLE_NAME}`;
 const SPLASH_LOGO_DRAWABLE_REF = '@drawable/splashscreen_logo';
-/** The app background the rotation-surface plugin writes (values-night aware). */
-const APP_BACKGROUND_COLOR_REF = 'R.color.app_background';
+/** The app background resource name the rotation-surface plugin writes (values-night aware). */
+const APP_BACKGROUND_COLOR_NAME = 'app_background';
+const APP_BACKGROUND_COLOR_REF = `R.color.${APP_BACKGROUND_COLOR_NAME}`;
 /** The expo `MainActivity` template's super call, the onCreate anchor. */
 const ON_CREATE_SUPER_CALL = 'super.onCreate(null)';
 /**
@@ -108,20 +109,23 @@ const LAUNCH_SURFACE_HAND_BACK_DELAY_MS = 3000;
  */
 const ON_CREATE_INJECTION = [
   navigationBarRestoreHelperLines(),
+  'val splashHandBack = Runnable {',
+  '  if (isFinishing || isDestroyed) return@Runnable',
+  `  window.setBackgroundDrawableResource(${APP_BACKGROUND_COLOR_REF})`,
+  '  restoreNavigationBarIconAppearance()',
+  '}',
   'val splashMarkerListener = object : com.facebook.react.bridge.ReactMarker.MarkerListener {',
   '  override fun logMarker(name: com.facebook.react.bridge.ReactMarkerConstants, tag: String?, instanceKey: Int) {',
   '    if (name != com.facebook.react.bridge.ReactMarkerConstants.CONTENT_APPEARED) return',
   '    com.facebook.react.bridge.ReactMarker.removeListener(this)',
-  '    window.decorView.postDelayed({',
-  `      if (!isFinishing) window.setBackgroundDrawableResource(${APP_BACKGROUND_COLOR_REF})`,
-  '      restoreNavigationBarIconAppearance()',
-  `    }, ${LAUNCH_SURFACE_HAND_BACK_DELAY_MS}L)`,
+  `    window.decorView.postDelayed(splashHandBack, ${LAUNCH_SURFACE_HAND_BACK_DELAY_MS}L)`,
   '  }',
   '}',
   'com.facebook.react.bridge.ReactMarker.addListener(splashMarkerListener)',
   'lifecycle.addObserver(object : androidx.lifecycle.DefaultLifecycleObserver {',
   '  override fun onDestroy(owner: androidx.lifecycle.LifecycleOwner) {',
   '    com.facebook.react.bridge.ReactMarker.removeListener(splashMarkerListener)',
+  '    window.decorView.removeCallbacks(splashHandBack)',
   '  }',
   '})',
 ]
@@ -245,6 +249,7 @@ module.exports = {
   SPLASH_WINDOW_DRAWABLE_NAME,
   SPLASH_WINDOW_DRAWABLE_REF,
   SPLASH_LOGO_DRAWABLE_REF,
+  APP_BACKGROUND_COLOR_NAME,
   APP_BACKGROUND_COLOR_REF,
   ON_CREATE_SUPER_CALL,
   LAUNCH_SURFACE_HAND_BACK_DELAY_MS,

@@ -108,6 +108,18 @@ import type {
   OrganizationEntitlementSettings,
 } from '@kilocode/organization-entitlement';
 
+/**
+ * Base settings persisted for every newly created organization. Each call
+ * returns a fresh object so callers can spread and override without sharing
+ * mutable state across creation paths.
+ */
+export function defaultOrganizationSettings(): OrganizationSettings {
+  return {
+    enable_usage_limits: false,
+    code_indexing_enabled: true,
+  };
+}
+
 /** An invitation is live while it is unaccepted and unexpired. */
 function liveInvitationCondition(organizationId: string) {
   return and(
@@ -651,8 +663,7 @@ export async function createOrganization(
         created_by_kilo_user_id: userId,
         free_trial_end_at: trialEndDate.toISOString(),
         settings: {
-          enable_usage_limits: false,
-          code_indexing_enabled: true,
+          ...defaultOrganizationSettings(),
           ...(plan === 'enterprise' ? { recommendations_digest_enabled: true } : {}),
         },
         ...(company_domain ? { company_domain } : {}),

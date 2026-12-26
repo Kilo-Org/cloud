@@ -7,7 +7,7 @@ import { createElement, isValidElement } from 'react';
 import { FindingStatusBadge } from '@/components/security-agent/finding-status-badge';
 import { Text } from '@/components/ui/text';
 import { act, TestRenderer } from '@/test/renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { FindingDetailsPanel } from './finding-details-panel';
 import { type SecurityFinding } from '@/lib/security-agent';
@@ -105,6 +105,21 @@ vi.mock('@kilocode/app-shared/security-agent', () => ({
 
 type R = TestRenderer.ReactTestRenderer;
 
+const mountedRenderers: R[] = [];
+
+beforeEach(() => {
+  mocks.kvRows.length = 0;
+});
+
+afterEach(() => {
+  const renderers = mountedRenderers.splice(0);
+  for (const renderer of renderers) {
+    act(() => {
+      renderer.unmount();
+    });
+  }
+});
+
 function findingFixture(overrides: Record<string, unknown> = {}): SecurityFinding {
   return {
     id: 'finding-1',
@@ -143,6 +158,7 @@ function renderPanel(finding: SecurityFinding): R {
   if (!r) {
     throw new Error('renderer was not created');
   }
+  mountedRenderers.push(r);
   return r;
 }
 

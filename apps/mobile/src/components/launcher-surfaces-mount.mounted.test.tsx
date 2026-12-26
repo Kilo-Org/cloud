@@ -23,6 +23,11 @@ const sessionsMock = vi.hoisted(() => ({
 
 const translate = vi.hoisted(() => (key: string) => key);
 
+const attentionMock = vi.hoisted(() => ({
+  batchCalls: 0,
+  reconcileSessionAttention: vi.fn(),
+}));
+
 // The ack store's phase, as the mocked module hands it to the mount. A case
 // drives it to `loading` and then settles it, which re-renders the mount.
 const attentionHydration = vi.hoisted(() => ({
@@ -49,10 +54,11 @@ vi.mock('@/lib/organization-context', () => ({
 }));
 vi.mock('@/lib/session-attention', () => ({
   batchSessionAttention: (run: () => void) => {
+    attentionMock.batchCalls += 1;
     run();
   },
   isAttentionAcked: () => false,
-  reconcileSessionAttention: vi.fn(),
+  reconcileSessionAttention: attentionMock.reconcileSessionAttention,
   // The phase is a variable so a case can drive the hold: the mount reads it
   // through the hook, and settling re-renders it.
   shouldShowNeedsInput: (input: { hydration: 'loading' | 'ready' | 'failed' }) =>
@@ -84,6 +90,8 @@ function mount(): ReactTestRenderer {
 beforeEach(() => {
   nativeMock.publishLauncherSurfaces.mockClear();
   nativeMock.clearLauncherSurfaces.mockClear();
+  attentionMock.batchCalls = 0;
+  attentionMock.reconcileSessionAttention.mockClear();
   attentionHydration.current = 'ready';
 });
 
@@ -94,6 +102,12 @@ describe('LauncherSurfacesMount', () => {
     expect(renderer.toJSON()).toBeNull();
     expect(nativeMock.publishLauncherSurfaces).toHaveBeenCalledOnce();
     expect(nativeMock.publishLauncherSurfaces).toHaveBeenCalledWith(expectedPayload);
+    expect(attentionMock.batchCalls).toBe(1);
+    expect(attentionMock.reconcileSessionAttention).toHaveBeenCalledWith(
+      'ses_wait',
+      'question',
+      null
+    );
 
     act(() => {
       renderer.unmount();

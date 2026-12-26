@@ -28,6 +28,87 @@ export type MobileSlashCommandInfo = SlashCommandInfo & { catalogueDescription?:
  */
 export type BuiltInSlashCommandInfo = MobileSlashCommandInfo & { readonly builtIn: true };
 
+type LocalSlashCommandParseAction = 'create-session' | 'exit-session' | 'restart-session';
+
+type LocalSlashCommandDescriptionKey =
+  | 'agentChat.slashCommands.startNewSession'
+  | 'agentChat.slashCommands.exitSession'
+  | 'agentChat.slashCommands.clearSession';
+
+type LocalSlashCommandCapabilityUnavailableKey =
+  | 'agentChat.slashCommands.exitCapabilityUnavailable'
+  | 'agentChat.slashCommands.clearCapabilityUnavailable';
+
+type LocalSlashCommandDescriptor = {
+  readonly name: string;
+  readonly descriptionKey: LocalSlashCommandDescriptionKey;
+  readonly parseAction: LocalSlashCommandParseAction;
+} & (
+  | { readonly requiresExitCapability: false }
+  | {
+      readonly requiresExitCapability: true;
+      readonly capabilityUnavailableKey: LocalSlashCommandCapabilityUnavailableKey;
+    }
+);
+
+/**
+ * Single source of truth for the mobile-local reserved commands. Order here is
+ * the order the remote suggestion list appends them after the CLI catalog.
+ * Each entry drives its builder, description key, reserved/strip sets,
+ * capability gating, parser action, and capability-unavailable fallback.
+ */
+export const LOCAL_SLASH_COMMANDS = [
+  {
+    name: 'new',
+    descriptionKey: 'agentChat.slashCommands.startNewSession',
+    requiresExitCapability: false,
+    parseAction: 'create-session',
+  },
+  {
+    name: 'exit',
+    descriptionKey: 'agentChat.slashCommands.exitSession',
+    requiresExitCapability: true,
+    parseAction: 'exit-session',
+    capabilityUnavailableKey: 'agentChat.slashCommands.exitCapabilityUnavailable',
+  },
+  {
+    name: 'quit',
+    descriptionKey: 'agentChat.slashCommands.exitSession',
+    requiresExitCapability: true,
+    parseAction: 'exit-session',
+    capabilityUnavailableKey: 'agentChat.slashCommands.exitCapabilityUnavailable',
+  },
+  {
+    name: 'clear',
+    descriptionKey: 'agentChat.slashCommands.clearSession',
+    requiresExitCapability: true,
+    parseAction: 'restart-session',
+    capabilityUnavailableKey: 'agentChat.slashCommands.clearCapabilityUnavailable',
+  },
+] as const satisfies readonly LocalSlashCommandDescriptor[];
+
+function findLocalSlashCommand(name: string): LocalSlashCommandDescriptor | undefined {
+  return LOCAL_SLASH_COMMANDS.find(command => command.name === name);
+}
+
+function requireLocalSlashCommand(name: string): LocalSlashCommandDescriptor {
+  const descriptor = findLocalSlashCommand(name);
+  if (!descriptor) {
+    throw new Error(`Unknown local slash command: ${name}`);
+  }
+  return descriptor;
+}
+
+function buildLocalSlashCommand(descriptor: LocalSlashCommandDescriptor): BuiltInSlashCommandInfo {
+  return {
+    name: descriptor.name,
+    description: i18n.t(descriptor.descriptionKey),
+    hints: [],
+    catalogueDescription: true,
+    builtIn: true,
+  };
+}
+
 /**
  * Local reserved /new command — surfaced only for remote sessions, never
  * pushed to the CLI. Remote CLIs have no /new (they create sessions through a
@@ -35,28 +116,11 @@ export type BuiltInSlashCommandInfo = MobileSlashCommandInfo & { readonly builtI
  * client.
  */
 export function getLocalNewSlashCommand(): BuiltInSlashCommandInfo {
-  return {
-    name: 'new',
-    description: i18n.t('agentChat.slashCommands.startNewSession'),
-    hints: [],
-    catalogueDescription: true,
-    builtIn: true,
-  };
+  return buildLocalSlashCommand(requireLocalSlashCommand('new'));
 }
 
 export function getLocalExitSlashCommand(): BuiltInSlashCommandInfo {
-  return {
-    name: 'exit',
-    description: i18n.t('agentChat.slashCommands.exitSession'),
-    hints: [],
-    catalogueDescription: true,
-    builtIn: true,
-  };
-}
-
-function getLocalQuitSlashCommand(): BuiltInSlashCommandInfo {
-  // Inherits `catalogueDescription: true` and `builtIn: true` by spread.
-  return { ...getLocalExitSlashCommand(), name: QUIT_COMMAND_NAME };
+  return buildLocalSlashCommand(requireLocalSlashCommand('exit'));
 }
 
 /**
@@ -66,27 +130,36 @@ function getLocalQuitSlashCommand(): BuiltInSlashCommandInfo {
  * exit_cli.
  */
 export function getLocalClearSlashCommand(): BuiltInSlashCommandInfo {
-  return {
-    name: 'clear',
-    description: i18n.t('agentChat.slashCommands.clearSession'),
-    hints: [],
-    catalogueDescription: true,
-    builtIn: true,
-  };
+  return buildLocalSlashCommand(requireLocalSlashCommand('clear'));
 }
 
-const NEW_COMMAND_NAME = 'new';
-const EXIT_COMMAND_NAME = 'exit';
-const QUIT_COMMAND_NAME = 'quit';
-const CLEAR_COMMAND_NAME = 'clear';
 const GOAL_COMMAND_NAME = 'goal';
-const LOCAL_COMMAND_NAMES = new Set([
-  NEW_COMMAND_NAME,
-  EXIT_COMMAND_NAME,
-  CLEAR_COMMAND_NAME,
-  QUIT_COMMAND_NAME,
+const LOCAL_COMMAND_NAMES = new Set<string>([
+  ...LOCAL_SLASH_COMMANDS.map(command => command.name),
+  // CLI-only alias: stripped from the remote catalog but never surfaced or
+  // intercepted by the mobile composer.
   'q',
 ]);
+
+/**
+ * Catalog keys for slash-command names the composer's menu can show outside
+ * the mobile-local descriptors: the worker catalog (`goal`, `init`,
+ * `resume-claude`, `resume-codex`, `review`) and the session command
+ * (`compact`). Local command keys come from `LOCAL_SLASH_COMMANDS`.
+ */
+const BUILT_IN_SLASH_COMMAND_DESCRIPTION_KEYS = {
+  compact: 'agentChat.slashCommands.compactDescription',
+  goal: 'agentChat.slashCommands.goalDescription',
+  init: 'agentChat.slashCommands.initDescription',
+  'resume-claude': 'agentChat.slashCommands.resumeClaudeDescription',
+  'resume-codex': 'agentChat.slashCommands.resumeCodexDescription',
+  review: 'agentChat.slashCommands.reviewDescription',
+} as const;
+
+type BuiltInSlashCommandDescriptionKey = typeof BUILT_IN_SLASH_COMMAND_DESCRIPTION_KEYS;
+type SlashCommandDescriptionKey =
+  | LocalSlashCommandDescriptionKey
+  | BuiltInSlashCommandDescriptionKey[keyof BuiltInSlashCommandDescriptionKey];
 
 /**
  * Catalog key for every slash-command name the composer's menu can show: the
@@ -98,17 +171,11 @@ const LOCAL_COMMAND_NAMES = new Set([
  * `getSlashCommandDescription`.
  */
 const SLASH_COMMAND_DESCRIPTION_KEYS = {
-  compact: 'agentChat.slashCommands.compactDescription',
-  goal: 'agentChat.slashCommands.goalDescription',
-  init: 'agentChat.slashCommands.initDescription',
-  'resume-claude': 'agentChat.slashCommands.resumeClaudeDescription',
-  'resume-codex': 'agentChat.slashCommands.resumeCodexDescription',
-  review: 'agentChat.slashCommands.reviewDescription',
-  new: 'agentChat.slashCommands.startNewSession',
-  exit: 'agentChat.slashCommands.exitSession',
-  quit: 'agentChat.slashCommands.exitSession',
-  clear: 'agentChat.slashCommands.clearSession',
-} as const satisfies Record<string, string>;
+  ...BUILT_IN_SLASH_COMMAND_DESCRIPTION_KEYS,
+  ...Object.fromEntries(
+    LOCAL_SLASH_COMMANDS.map(command => [command.name, command.descriptionKey] as const)
+  ),
+} satisfies Readonly<Record<string, SlashCommandDescriptionKey>>;
 
 /** True for a command this client created, which is always the built-in one. */
 function isBuiltInSlashCommand(command: SlashCommandInfo): boolean {
@@ -182,13 +249,10 @@ const SLASH_FULL_PATTERN = /^\/([\w.-]+)(?:\s+([\s\S]*))?$/;
  * `refresh: 'upgrade-required'` the mobile composer returns the upgrade
  * message instead of forwarding goal text as an ordinary prompt.
  */
-const RESERVED_UPGRADE_REQUIRED_COMMANDS = new Set([
+const RESERVED_UPGRADE_REQUIRED_COMMANDS = new Set<string>([
   'compact',
-  NEW_COMMAND_NAME,
-  EXIT_COMMAND_NAME,
-  QUIT_COMMAND_NAME,
-  CLEAR_COMMAND_NAME,
   GOAL_COMMAND_NAME,
+  ...LOCAL_SLASH_COMMANDS.map(command => command.name),
 ]);
 
 type ChatComposerParseContext = {
@@ -242,10 +306,9 @@ export function createMobileSlashCommandList(
   );
   return [
     ...remoteCommands,
-    getLocalNewSlashCommand(),
-    ...(supportsExit
-      ? [getLocalExitSlashCommand(), getLocalQuitSlashCommand(), getLocalClearSlashCommand()]
-      : []),
+    ...LOCAL_SLASH_COMMANDS.filter(command => !command.requiresExitCapability || supportsExit).map(
+      command => buildLocalSlashCommand(command)
+    ),
   ];
 }
 
@@ -363,78 +426,39 @@ export function parseChatComposerSubmission(
     return { type: 'prompt', prompt: trimmed };
   }
 
-  if (commandName === NEW_COMMAND_NAME && context.sessionType === 'remote') {
-    // /new is reserved for remote sessions only.
-    if (context.hasAttachments) {
-      return { type: 'attachment-error' };
+  if (commandName && context.sessionType === 'remote') {
+    // Local commands are reserved for remote sessions only; non-remote
+    // submissions fall through to the goal and command-or-prompt logic below.
+    const localCommand = findLocalSlashCommand(commandName);
+    if (localCommand) {
+      if (
+        localCommand.requiresExitCapability &&
+        context.remoteCommandState?.canExitSession !== true
+      ) {
+        // Fail-closed: never let a gated local command leak through as a plain
+        // prompt, regardless of whether the suggestion list exposes it. Use
+        // the CLI-supplied upgrade message when present so the user sees the
+        // same copy the rest of the upgrade-required surface shows; fall back
+        // to a copy that names the capability gap.
+        return {
+          type: 'upgrade-required',
+          message:
+            context.remoteCommandState?.message ?? i18n.t(localCommand.capabilityUnavailableKey),
+        };
+      }
+      if (context.hasAttachments) {
+        return { type: 'attachment-error' };
+      }
+      if (argumentsText.length > 0) {
+        return {
+          type: 'argument-error',
+          message: i18n.t('agentChat.slashCommands.argumentError', {
+            command: `/${commandName}`,
+          }),
+        };
+      }
+      return { type: localCommand.parseAction };
     }
-    if (argumentsText.length > 0) {
-      return {
-        type: 'argument-error',
-        message: i18n.t('agentChat.slashCommands.argumentError', {
-          command: `/${NEW_COMMAND_NAME}`,
-        }),
-      };
-    }
-    return { type: 'create-session' };
-  }
-  // Non-remote /new falls through to the command-or-prompt logic below.
-
-  if (
-    (commandName === EXIT_COMMAND_NAME || commandName === QUIT_COMMAND_NAME) &&
-    context.sessionType === 'remote'
-  ) {
-    if (context.remoteCommandState?.canExitSession !== true) {
-      // Fail-closed: never let an unsupported /exit or /quit leak through as a plain
-      // prompt, regardless of whether the suggestion list exposes the
-      // command. Use the CLI-supplied upgrade message when present so the
-      // user sees the same copy the rest of the upgrade-required surface
-      // shows; fall back to a copy that names the capability gap.
-      return {
-        type: 'upgrade-required',
-        message:
-          context.remoteCommandState?.message ??
-          i18n.t('agentChat.slashCommands.exitCapabilityUnavailable'),
-      };
-    }
-    if (context.hasAttachments) {
-      return { type: 'attachment-error' };
-    }
-    if (argumentsText.length > 0) {
-      return {
-        type: 'argument-error',
-        message: i18n.t('agentChat.slashCommands.argumentError', {
-          command: `/${commandName}`,
-        }),
-      };
-    }
-    return { type: 'exit-session' };
-  }
-
-  if (commandName === CLEAR_COMMAND_NAME && context.sessionType === 'remote') {
-    // /clear ends this session and opens a new one, so it needs both
-    // create_session and exit_cli. Fail closed on the same capability the
-    // /exit gate uses; an old CLI cannot honour the new meaning.
-    if (context.remoteCommandState?.canExitSession !== true) {
-      return {
-        type: 'upgrade-required',
-        message:
-          context.remoteCommandState?.message ??
-          i18n.t('agentChat.slashCommands.clearCapabilityUnavailable'),
-      };
-    }
-    if (context.hasAttachments) {
-      return { type: 'attachment-error' };
-    }
-    if (argumentsText.length > 0) {
-      return {
-        type: 'argument-error',
-        message: i18n.t('agentChat.slashCommands.argumentError', {
-          command: `/${CLEAR_COMMAND_NAME}`,
-        }),
-      };
-    }
-    return { type: 'restart-session' };
   }
 
   if (

@@ -32,14 +32,21 @@ async function changeLanguageInPlace(language: string): Promise<boolean> {
     // The plural-rules polyfill must be in place before the first render in the new language.
     prewarmIntl(language);
     await i18n.changeLanguage(language);
+    if (i18n.hasResourceBundle(language, 'translation')) {
+      return true;
+    }
+    // `changeLanguage` never rejects on a lazy-backend read failure: i18next
+    // records the failed entry as `-1` and resolves, leaving the previous
+    // language active. Reloading clears that cached failure and asks the
+    // backend again, so a transient asset read does not block the language for
+    // the rest of the process. The direct-load recovery of `activateLanguage`
+    // must not run here — a catalog that still fails is one the follow reports
+    // instead of repairing in place.
+    await i18n.reloadResources(language, 'translation');
+    await i18n.changeLanguage(language);
   } catch {
     return false;
   }
-  // `changeLanguage` never rejects on a lazy-backend read failure: i18next
-  // records the failed entry and resolves, leaving the previous language
-  // active. The bundle set is the check that matters, and the direct-load
-  // recovery of `activateLanguage` must not run here — a router-level catalog
-  // failure is one the follow reports instead of repairing in place.
   return i18n.hasResourceBundle(language, 'translation');
 }
 

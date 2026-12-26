@@ -889,14 +889,7 @@ export function SessionDetailContent({
     []
   );
 
-  const {
-    currentMode,
-    currentModel,
-    currentVariant,
-    setCurrentMode,
-    setCurrentModel,
-    setCurrentVariant,
-  } = useSessionConfigSync({
+  const { currentMode, currentModel, currentVariant, setCurrentMode } = useSessionConfigSync({
     activeSessionType,
     fetchedData,
     sessionConfig,
@@ -2064,8 +2057,6 @@ export function SessionDetailContent({
         model: value,
         ...(variant ? { variant } : {}),
       });
-      setCurrentModel(value);
-      setCurrentVariant(variant);
       savePersistedModel(organizationId, { model: value, variant });
       persistServerLastSelected({ model: value, ...(variant ? { variant } : {}) });
     },
@@ -2076,8 +2067,6 @@ export function SessionDetailContent({
       organizationId,
       persistServerLastSelected,
       savePersistedModel,
-      setCurrentModel,
-      setCurrentVariant,
     ]
   );
 

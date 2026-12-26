@@ -19,7 +19,11 @@ const mockedSetOptionalConsent = vi.hoisted(() => vi.fn());
 const mockedRevokeConsent = vi.hoisted(() => vi.fn());
 const mockedSignOut = vi.hoisted(() => vi.fn());
 const mockedConfirmRequest = vi.hoisted(() => vi.fn());
+const mockedUseCurrentUserId = vi.hoisted(() => vi.fn());
 const currentUserId = vi.hoisted(() => ({ value: 'test-user-1' as string | undefined }));
+const authState = vi.hoisted(() => ({
+  hasSession: true,
+}));
 const safeAreaInsets = vi.hoisted(() => ({ top: 0, bottom: 0, left: 0, right: 0 }));
 
 vi.mock('@/lib/consent', () => ({
@@ -29,16 +33,22 @@ vi.mock('@/lib/consent', () => ({
   revokeConsent: mockedRevokeConsent,
 }));
 vi.mock('@/lib/auth/auth-context', () => ({
-  useAuth: () => ({ signOut: mockedSignOut, token: 'fake-token' }),
+  useAuth: () => ({
+    signOut: mockedSignOut,
+    hasSession: authState.hasSession,
+  }),
 }));
 vi.mock('@/lib/hooks/use-current-user-id', () => ({
-  useCurrentUserId: () => ({
-    userId: currentUserId.value,
-    email: 'a@b.com',
-    isLoading: false,
-    isError: false,
-    refetch: vi.fn(),
-  }),
+  useCurrentUserId: (options?: { enabled?: boolean }) => {
+    mockedUseCurrentUserId(options);
+    return {
+      userId: currentUserId.value,
+      email: 'user@example.com',
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    };
+  },
 }));
 vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => safeAreaInsets,
@@ -255,6 +265,7 @@ describe('ConsentCard', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     currentUserId.value = 'test-user-1';
+    authState.hasSession = true;
     safeAreaInsets.top = 0;
     safeAreaInsets.bottom = 0;
     safeAreaInsets.left = 0;
@@ -264,6 +275,15 @@ describe('ConsentCard', () => {
     mockedSetOptionalConsent.mockResolvedValue(undefined);
     mockedRevokeConsent.mockResolvedValue(undefined);
     mockedSignOut.mockResolvedValue(undefined);
+  });
+
+  it('scopes the account read with the canonical session flag', () => {
+    authState.hasSession = false;
+    const renderer = mountCard('onboarding');
+    expect(mockedUseCurrentUserId).toHaveBeenCalledWith({ enabled: false });
+    act(() => {
+      renderer.unmount();
+    });
   });
 
   it('renders required rows grouped under "Required to use Kilo"', () => {

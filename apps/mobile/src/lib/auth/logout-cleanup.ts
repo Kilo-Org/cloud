@@ -55,8 +55,6 @@ const logoutCleanupRecordSchema = z.object({
   userId: z.string().nullable(),
   pushTokens: z.array(z.string()),
   pushLookupPending: z.boolean(),
-  /** Activity-token unregister (Live Activity / push-to-start) outstanding. */
-  needsActivityUnregister: z.boolean(),
   /** The exact activity tokens captured at logout; retried verbatim. */
   activityTokens: z.array(z.string()),
   /**
@@ -91,7 +89,6 @@ const legacyLogoutCleanupRecordSchema = z.object({
   userId: z.string().nullable(),
   pushToken: z.string().nullable(),
   needsPushUnregister: z.boolean(),
-  needsActivityUnregister: z.boolean().default(false),
   activityTokens: z.array(z.string()).default([]),
   activityRegistrations: z
     .array(
@@ -106,7 +103,17 @@ const legacyLogoutCleanupRecordSchema = z.object({
   failedAt: z.number(),
 });
 
-const LOGOUT_CLEANUP_STORE_VERSION = 2;
+/**
+ * Version 3 removed the retired `needsActivityUnregister` flag from the record
+ * schema. Version 2 is still read so an obligation written by an older build
+ * survives, while an older build treats version 3 as unsupported and leaves it
+ * untouched instead of dropping entries that omit its required flag.
+ */
+const LOGOUT_CLEANUP_STORE_VERSION = 3;
+const LOGOUT_CLEANUP_READABLE_STORE_VERSIONS: ReadonlySet<number> = new Set([
+  2,
+  LOGOUT_CLEANUP_STORE_VERSION,
+]);
 
 /** The versioned store envelope; its entries are validated one by one. */
 const logoutCleanupStoreEnvelopeSchema = z.object({
@@ -161,7 +168,7 @@ function parseStoredRecords(raw: string | null): ParsedStoreRead {
   if (envelope.success) {
     // An unknown store version may carry entries this build cannot interpret;
     // rewriting it would drop them.
-    if (envelope.data.version !== LOGOUT_CLEANUP_STORE_VERSION) {
+    if (!LOGOUT_CLEANUP_READABLE_STORE_VERSIONS.has(envelope.data.version)) {
       return { status: 'unsupported' };
     }
     // Validate per entry: one malformed record must not discard the rest.
@@ -187,7 +194,6 @@ function fromLegacyRecord(
     userId: legacy.userId,
     pushTokens: legacy.needsPushUnregister && legacy.pushToken !== null ? [legacy.pushToken] : [],
     pushLookupPending: legacy.needsPushUnregister && legacy.pushToken === null,
-    needsActivityUnregister: legacy.needsActivityUnregister,
     activityTokens: legacy.activityTokens,
     activityRegistrations: legacy.activityRegistrations,
     failedAt: legacy.failedAt,
@@ -238,7 +244,9 @@ export async function readLogoutCleanupRecords(): Promise<LogoutCleanupRecord[]>
 
 /** Whether the record still describes remote work to retry. */
 export function hasLogoutCleanupObligation(record: LogoutCleanupRecord): boolean {
-  return record.pushLookupPending || record.pushTokens.length > 0 || record.needsActivityUnregister;
+  return (
+    record.pushLookupPending || record.pushTokens.length > 0 || record.activityTokens.length > 0
+  );
 }
 
 /**
@@ -382,15 +390,13 @@ async function runActivityCleanup(
           userId,
           pushTokens: pending?.pushTokens ?? [],
           pushLookupPending: pending?.pushLookupPending ?? false,
-          needsActivityUnregister: true,
           activityRegistrations: uniqueRegistrations([
-            ...(pending?.needsActivityUnregister ? pending.activityRegistrations : []),
+            ...(pending !== null && pending.activityTokens.length > 0
+              ? pending.activityRegistrations
+              : []),
             ...observedRegistrationVersions(result.tokens),
           ]),
-          activityTokens: uniqueTokens([
-            ...(pending?.needsActivityUnregister ? pending.activityTokens : []),
-            ...result.tokens,
-          ]),
+          activityTokens: uniqueTokens([...(pending?.activityTokens ?? []), ...result.tokens]),
           failedAt: Date.now(),
         })
       );

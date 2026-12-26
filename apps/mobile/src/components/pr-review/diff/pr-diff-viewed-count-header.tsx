@@ -4,6 +4,7 @@
 
 import { PrDiffFileListHeader } from '@/components/pr-review/diff/pr-diff-file-list-header';
 import { usePrReviewViewedFiles } from '@/lib/pr-review/diff/pr-review-file-list-state';
+import { countViewedFiles } from '@/lib/pr-review/diff/viewed-files-store';
 import { type DiffViewMode } from '@/lib/pr-review/diff/pr-diff-list-items';
 import { type ViewedFilesRef } from '@/lib/pr-review/viewed-files';
 
@@ -29,12 +30,7 @@ export function PrDiffViewedCountHeader({
   readonly onViewModeChange: (mode: DiffViewMode) => void;
 }) {
   const viewed = usePrReviewViewedFiles(viewRef, headSha);
-  let viewedCount = 0;
-  for (const file of files) {
-    if (viewed.isViewed(file.path)) {
-      viewedCount += 1;
-    }
-  }
+  const viewedCount = countViewedFiles(files, viewed.isViewed);
 
   return (
     <PrDiffFileListHeader

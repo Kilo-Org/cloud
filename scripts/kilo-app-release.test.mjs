@@ -59,6 +59,27 @@ test('body lists app PRs oldest first and drops bumps, non-app, app-local, chang
   }
 });
 
+test('body keeps a catalog asset generator change whose output ships', () => {
+  const dir = initRepo('kilo-notes-i18n-generator-');
+  try {
+    commit(dir, { 'apps/mobile/src/first.ts': 'first\n' }, 'feat(mobile): first (#100)');
+    git(dir, ['tag', 'base']);
+    // The generator now produces the gitignored `.txt` assets Metro bundles, so
+    // it lives outside the excluded `scripts/` directory and its changes ship.
+    commit(
+      dir,
+      { 'apps/mobile/tools/sync-i18n-assets.mjs': '// serializer\n' },
+      'fix(mobile): regenerate catalog assets (#108)'
+    );
+
+    const result = runScript(NOTES, ['body', '--from', 'base'], { cwd: dir });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, ['### Fixes', '', '- areas: app', ''].join('\n'));
+  } finally {
+    cleanup(dir);
+  }
+});
+
 test('body keeps the subjects a reader sees and drops the rest', () => {
   const dir = initRepo('kilo-notes-reader-');
   try {

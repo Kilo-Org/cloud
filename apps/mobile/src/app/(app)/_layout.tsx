@@ -1,8 +1,9 @@
 import { Stack } from 'expo-router';
 import { appScreenLayout } from '@/components/app-screen-layout';
 import { useEffect, useRef } from 'react';
-import { Platform, useWindowDimensions } from 'react-native';
+import { Platform } from 'react-native';
 
+import { NEW_SESSION_ROUTE_NAME } from '@/components/agents/session-list-routes';
 import { UserWebConnectionProvider } from '@/components/agents/user-web-connection-provider';
 import { EventServiceProvider } from '@/components/event-service-provider';
 import { PickerLaunchRestoreMount } from '@/components/agents/picker-launch-restore-mount';
@@ -22,7 +23,6 @@ import {
   attemptPushRegistrationReconciliation,
   subscribeToPushTokenRotation,
 } from '@/lib/auth/push-registration-reconciliation';
-import { searchPickerHeaderInList } from '@/lib/form-sheet-detents';
 import { useFormSheetScreenOptions } from '@/lib/form-sheet';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { getProfileRouteNames } from '@/lib/profile-agent-navigation';
@@ -133,18 +133,7 @@ export default function AppLayout() {
     headerShown: false,
     contentStyle: { backgroundColor: colors.background },
   };
-  // Android's half-height search sheets leave their results behind the IME, so
-  // they keep the existing safe-area-capped full detent. iOS keeps its native
-  // detent expansion on focus, except in a short window: there the half detent
-  // sizes the sheet to its header (measured: a 213pt sheet in a 501pt window,
-  // first row clipped at the sheet edge), so a searchable picker presents full
-  // height and the shared `searchPickerHeaderInList` rule moves its search
-  // field into the list.
-  const shortWindow = searchPickerHeaderInList({ windowHeight: useWindowDimensions().height });
-  const searchSheetOptions =
-    Platform.OS === 'android' || shortWindow
-      ? { ...sheetOptions, sheetAllowedDetents: [sheetOptions.sheetAllowedDetents[1]] }
-      : sheetOptions;
+  const searchSheetOptions = useFormSheetScreenOptions({ searchable: true });
   // Android lays a formSheet route's content out at the sheet's largest
   // detent, not at the detent it presents: the run-target list measured 789dp
   // inside a sheet whose presented body is 384dp, so whatever overflowed the
@@ -215,7 +204,7 @@ export default function AppLayout() {
               name="pr-review/[owner]/[repo]/[number]"
               options={{ headerShown: false }}
             />
-            <Stack.Screen name="agent-chat/new" options={{ headerShown: false }} />
+            <Stack.Screen name={NEW_SESSION_ROUTE_NAME} options={{ headerShown: false }} />
             <Stack.Screen name="agent-chat/[session-id]" />
             <Stack.Screen name="native-remote" />
             <Stack.Screen name="ssh/index" />

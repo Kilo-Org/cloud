@@ -263,14 +263,7 @@
     "continueInBrowser": "Magpatuloy sa browser",
     "startAgain": "Magsimulang muli",
     "expired": "Nag-expire na ang kahilingang ito na idagdag ang {{provider}}.",
-    "noMethods": "Walang ibang paraan ng pag-sign in ang account na ito, kaya hindi maidaragdag ang {{provider}}.",
-    "linked": "Naidagdag ang {{provider}} sa iyong account.",
-    "failedExpired": "Hindi naidagdag ang {{provider}} dahil nag-expire ang kahilingan.",
-    "failedWrongAccount": "Hindi naidagdag ang {{provider}} dahil nag-sign in ka sa ibang account.",
-    "failedAccountAlreadyLinked": "Hindi naidagdag ang {{provider}} dahil naka-link na ito sa ibang account.",
-    "failedProviderAlreadyLinked": "Hindi naidagdag ang {{provider}} dahil may ibang {{provider}} sign-in na ang iyong account.",
-    "failedLinking": "Hindi maidagdag ang {{provider}} sa iyong account.",
-    "notAdded": "Naka-sign in ka na. Hindi naidagdag ang {{provider}} sa iyong account."
+    "noMethods": "Walang ibang paraan ng pag-sign in ang account na ito, kaya hindi maidaragdag ang {{provider}}."
   },
   "profile": {
     "creditHistorySubtitle": "Mga pagbili, resibo, at aktibidad ng credit",

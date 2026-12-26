@@ -585,10 +585,8 @@ export const SENTRY_ERROR_OPTIONS = {
     queues: false,
   },
   sendClientReports: false,
-  tracesSampleRate: 0,
-  // An incoming `sentry-trace` header with a positive decision outranks the
-  // rate; a sampler outranks the header.
-  tracesSampler: () => 0,
+  // Leave tracing unconfigured rather than sampling at zero: either tracing
+  // option makes the SDK build unsampled spans and fork scopes per invocation.
   maxBreadcrumbs: 0,
   // Never throws: a throw makes core send an internal event that skips this hook.
   beforeSend: (event: ErrorEvent, hint?: EventHint) => {

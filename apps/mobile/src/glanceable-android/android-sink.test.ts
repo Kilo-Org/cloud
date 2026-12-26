@@ -1278,6 +1278,27 @@ describe('the Home widget Approve on the ongoing card', () => {
     });
     expect(mocks.getNotification()?.text).not.toBe(i18n.t('glanceable.approving'));
   });
+
+  it.each(['approving', 'couldNotApprove'] as const)(
+    'drops stale widget %s feedback when the waiting ask changes',
+    async feedback => {
+      recordWaitingAsk(waitingAsk({ kiloSessionId: 'ses_old' }));
+      setSurfaceExtras({ newestSessionTitle: null, actionFeedback: feedback });
+      recordWaitingAsk(waitingAsk({ kiloSessionId: 'ses_new' }));
+
+      androidSink.publish(MIXED);
+      androidSink.startOrUpdate(MIXED, CTX);
+      await flushAsync();
+
+      expect(getCurrentWidgetProps()?.actionFeedback).toBeNull();
+      expect(mocks.getNotification()).toMatchObject({
+        title: '2 Needs input',
+        text: '4 Working · 3 Idle',
+        textIsError: false,
+        approveLabel: i18n.t('common.approve'),
+      });
+    }
+  );
 });
 
 describe('androidSink widget publish and end', () => {

@@ -226,8 +226,7 @@ async function clearToolSummaryTranslations(): Promise<void> {
 }
 
 type AuthContextValue = {
-  token: string | undefined;
-  /** Whether any session exists. Gates use this, not `token` (a UTS grant holds no one bearer). */
+  /** Whether any session exists. Gates use this; a UTS grant holds no single bearer. */
   hasSession: boolean;
   utsUserId: string | undefined;
   isLoading: boolean;
@@ -253,14 +252,7 @@ type AuthContextValue = {
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
-/**
- * Kept for the startup prefetch, which awaits the credential it used to preload. A UTS grant
- * mints its access tokens lazily per scope, so there is nothing to preload.
- */
-export const preloadedAuthToken: Promise<string | null> = Promise.resolve(null);
-
 export function AuthProvider({ children }: { readonly children: ReactNode }) {
-  const [token, setToken] = useState<string | undefined>();
   const [utsUserId, setUtsUserId] = useState<string | undefined>();
   const [isLoading, setIsLoading] = useState(true);
   const [sessionEnded, setSessionEnded] = useState(false);
@@ -505,7 +497,6 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         bumpAuthEpoch();
         beginAuthenticatedOwner();
         setAuthEpoch(currentAuthEpoch());
-        setToken(undefined);
         const epoch = currentAuthEpoch();
         // A sign-in superseded by a newer sign-in or sign-out while its
         // credential write was fenced must not clear the signed-out guard.
@@ -647,7 +638,6 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           setActiveSshAccountUserId(null);
           queryClient.clear();
           setSessionEnded(ended);
-          setToken(undefined);
           setUtsUserId(undefined);
           clearAccountPreferences();
           forgetMcpState();
@@ -736,8 +726,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
 
   const value = useMemo<AuthContextValue>(
     () => ({
-      token,
-      hasSession: token != null || utsUserId != null,
+      hasSession: utsUserId != null,
       utsUserId,
       isLoading,
       sessionEnded,
@@ -750,7 +739,6 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       signOut,
     }),
     [
-      token,
       utsUserId,
       isLoading,
       sessionEnded,

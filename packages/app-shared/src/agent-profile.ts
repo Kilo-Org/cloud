@@ -304,6 +304,12 @@ export function isReservedEnvironmentKey(key: string): boolean {
   );
 }
 
+/** Root config file name packaged by clients and recognized by import parsing. */
+export const CONFIG_ARCHIVE_FILE_NAME = 'kilo.json';
+
+/** Maximum base64 encoded import body accepted by the server and packaged by clients. */
+export const MAX_IMPORT_ENCODED_LENGTH = 8 * 1024 * 1024;
+
 /** Profile config import categories, in display order. */
 export const IMPORT_CATEGORIES = ['agents', 'commands', 'skills', 'instructions'] as const;
 

@@ -19,12 +19,14 @@ import {
  * during rollout.
  */
 function getDatabaseRefs(): string[] {
+  const fallback = KNOWN_DATABASE_TARGETS.map(target => target.ref);
   const raw = getEnvVariable('SUPABASE_DATABASE_REFS');
-  if (!raw) return KNOWN_DATABASE_TARGETS.map(target => target.ref);
-  return raw
+  if (!raw) return fallback;
+  const refs = raw
     .split(',')
     .map(ref => ref.trim())
     .filter(Boolean);
+  return refs.length > 0 ? refs : fallback;
 }
 
 type PoolMetrics = DatabaseMetrics & {

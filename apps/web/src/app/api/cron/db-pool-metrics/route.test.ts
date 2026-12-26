@@ -89,6 +89,24 @@ test('scrapes canonical database targets with canonical labels when SUPABASE_DAT
   }
 });
 
+test('falls back to canonical database targets when SUPABASE_DATABASE_REFS parses empty', async () => {
+  process.env.SUPABASE_DATABASE_REFS = ' , ,  ';
+  jest.mocked(readServerSecret).mockResolvedValue('fixture-service-role-key');
+  const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+  try {
+    const response = await GET(request());
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(
+      expect.objectContaining({ success: true, scraped: KNOWN_DATABASE_TARGETS.length })
+    );
+    expect(fetchSpy).toHaveBeenCalledTimes(KNOWN_DATABASE_TARGETS.length);
+    expect(captureException).not.toHaveBeenCalled();
+  } finally {
+    consoleLogSpy.mockRestore();
+  }
+});
+
 test('labels an explicit SUPABASE_DATABASE_REFS override through the canonical mapping', async () => {
   process.env.SUPABASE_DATABASE_REFS = [
     'nfgbhsncmleckmvzblyn',

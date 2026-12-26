@@ -146,10 +146,10 @@ describe('user router - credit deduction history', () => {
       }),
     ]);
 
-    // 27 deductions paginating at 25: the first page ends on item25 inside a
+    // 28 deductions paginating at 25: the first page ends on item25 inside a
     // millisecond tie with item26 on the next page, so the id tie-breaker must
-    // carry the page boundary; item24 sits below the tie.
-    for (let index = 0; index < 23; index += 1) {
+    // carry the page boundary; the expiry rows sit below the tie.
+    for (let index = 0; index < 24; index += 1) {
       pageIds.push(crypto.randomUUID());
     }
     item23Id = crypto.randomUUID();
@@ -200,7 +200,8 @@ describe('user router - credit deduction history', () => {
         is_free: true,
         description: 'First grant',
         credit_category: 'welcome-grant',
-        created_at: '2026-07-29T10:00:00.000Z',
+        // Older grant whose expiry row was written later than sourceB's.
+        created_at: '2026-07-29T09:00:00.000Z',
       },
       {
         id: sourceBId,
@@ -209,7 +210,8 @@ describe('user router - credit deduction history', () => {
         is_free: true,
         description: 'Second grant',
         credit_category: 'welcome-grant',
-        created_at: '2026-07-29T10:00:00.000Z',
+        // Newer grant whose expiry row was written earlier than sourceA's.
+        created_at: '2026-07-30T10:00:00.000Z',
       },
       {
         id: item23Id,
@@ -348,9 +350,11 @@ describe('user router - credit deduction history', () => {
     expect(history.hasMore).toBe(false);
   });
 
-  it('pages newest first by (created_at, id) without skipping or duplicating rows', async () => {
+  it('pages newest first by rendered date and id without skipping or duplicating rows', async () => {
     const pageCaller = await createCallerForUser(pageUser.id);
-    const expectedIds = [...pageIds, item23Id, item25Id, item26Id, item24Id];
+    // item24's grant is newer than item23's, so its expiry row renders above
+    // item23 even though item23's deduction row was created later.
+    const expectedIds = [...pageIds, item25Id, item26Id, item24Id, item23Id];
 
     const first = await captureQueryValues(() => pageCaller.user.getCreditDeductionHistory({}));
 
@@ -362,10 +366,10 @@ describe('user router - credit deduction history', () => {
       id: item25Id,
     });
 
-    // The source grant and instance name for a later page are not read while
+    // The source grants and instance name for a later page are not read while
     // loading this page; only rows the page references are enriched.
-    expect(first.values).toContain(sourceAId);
     expect(first.values).toContain(instanceAId);
+    expect(first.values).not.toContain(sourceAId);
     expect(first.values).not.toContain(sourceBId);
     expect(first.values).not.toContain(instanceBId);
 
@@ -375,19 +379,19 @@ describe('user router - credit deduction history', () => {
       })
     );
 
-    expect(second.result.deductions.map(row => row.id)).toEqual([item26Id, item24Id]);
+    expect(second.result.deductions.map(row => row.id)).toEqual([item26Id, item24Id, item23Id]);
     expect(second.result.hasMore).toBe(false);
     expect(second.result.nextCursor).toBeNull();
+    expect(second.values).toContain(sourceAId);
     expect(second.values).toContain(sourceBId);
     expect(second.values).toContain(instanceBId);
-    expect(second.values).not.toContain(sourceAId);
     expect(second.values).not.toContain(instanceAId);
 
     const combined = [...first.result.deductions, ...second.result.deductions];
     expect(combined.map(row => row.id)).toEqual(expectedIds);
     expect(new Set(combined.map(row => row.id)).size).toBe(expectedIds.length);
 
-    const expiryA = first.result.deductions.find(row => row.id === item23Id);
+    const expiryA = second.result.deductions.find(row => row.id === item23Id);
     expect(expiryA?.purchase).toMatchObject({ id: sourceAId, amount_mUsd: 1_000_000 });
     const instanceARow = first.result.deductions.find(row => row.id === pageIds[22]);
     expect(instanceARow?.description).toBe(

@@ -159,6 +159,7 @@ import {
   coding_plan_subscriptions,
 } from '@kilocode/db/schema';
 import { eq, and, isNull, inArray, or, sql, gt, desc, isNotNull, ne } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import crypto from 'crypto';
 import { checkDiscordGuildMembership } from '@/lib/integrations/discord-guild-membership';
 import { AuthProviderIdSchema, isAccountLinkingProvider } from '@/lib/auth/provider-metadata';
@@ -1951,8 +1952,14 @@ export const userRouter = createTRPCRouter({
     .input(CreditDeductionHistoryInputSchema)
     .output(CreditDeductionHistoryOutputSchema)
     .query(async ({ ctx, input }) => {
+      const sourceGrant = alias(credit_transactions, 'source_grant');
+      // An expiry row renders its source grant's date as the group's main date,
+      // so paginate by that rendered date instead of the deduction's own
+      // created_at. Otherwise a newer short-lived grant that expires early can
+      // land on a later page than an older long-lived grant that expires later.
+      const renderedDate = sql`coalesce(${sourceGrant.created_at}, ${credit_transactions.created_at})`;
       const cursorCondition = input.cursor
-        ? sql`(${credit_transactions.created_at}, ${credit_transactions.id}) < (${input.cursor.createdAt}::timestamptz, ${input.cursor.id}::uuid)`
+        ? sql`(${renderedDate}, ${credit_transactions.id}) < (${input.cursor.createdAt}::timestamptz, ${input.cursor.id}::uuid)`
         : undefined;
       const rows = await db
         .select({
@@ -1965,9 +1972,18 @@ export const userRouter = createTRPCRouter({
           // Timestamps are read through the text conversion so the keyset
           // cursor keeps PostgreSQL's microsecond precision; the mapped
           // column above stays the display value the credit blocks return.
-          cursor_created_at: sql<string>`to_char(${credit_transactions.created_at} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+          cursor_created_at: sql<string>`to_char(${renderedDate} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
         })
         .from(credit_transactions)
+        .leftJoin(
+          sourceGrant,
+          and(
+            eq(sourceGrant.id, credit_transactions.original_transaction_id),
+            eq(sourceGrant.kilo_user_id, credit_transactions.kilo_user_id),
+            isNull(sourceGrant.organization_id),
+            gt(sourceGrant.amount_microdollars, 0)
+          )
+        )
         .where(
           and(
             eq(credit_transactions.kilo_user_id, ctx.user.id),
@@ -1976,7 +1992,7 @@ export const userRouter = createTRPCRouter({
             ...(cursorCondition ? [cursorCondition] : [])
           )
         )
-        .orderBy(desc(credit_transactions.created_at), desc(credit_transactions.id))
+        .orderBy(sql`${renderedDate} desc`, desc(credit_transactions.id))
         .limit(CREDIT_DEDUCTION_HISTORY_PAGE_SIZE + 1);
 
       const hasMore = rows.length > CREDIT_DEDUCTION_HISTORY_PAGE_SIZE;

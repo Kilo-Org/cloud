@@ -98,7 +98,13 @@ async function runBody(...args: string[]) {
   }
 
   console.log(`Found organization: ${org.name}`);
-  await cliConfirm(`This will seed fake usage data for organization ${org.name}. Are you sure?`);
+  if (
+    !(await cliConfirm(
+      `This will seed fake usage data for organization ${org.name}. Are you sure?`
+    ))
+  ) {
+    return;
+  }
 
   // 2. Get all users in the organization
   const orgMembers = await localDb

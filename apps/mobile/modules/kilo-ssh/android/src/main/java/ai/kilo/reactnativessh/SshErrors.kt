@@ -14,22 +14,22 @@ internal fun SshException.toCodedException(): CodedException =
   CodedException(code(), message.orEmpty(), this)
 
 private fun SshException.code(): String = when (this) {
-  is SshException.Network -> "Network"
-  is SshException.Timeout -> "Timeout"
-  is SshException.HostKeyRejected -> "HostKeyRejected"
-  is SshException.AuthFailed -> "AuthFailed"
-  is SshException.AuthCancelled -> "AuthCancelled"
-  is SshException.UnsupportedAlgorithm -> "UnsupportedAlgorithm"
-  is SshException.KeyParse -> "KeyParse"
-  is SshException.WrongPassphrase -> "WrongPassphrase"
-  is SshException.InvalidExport -> "InvalidExport"
-  is SshException.ChannelClosed -> "ChannelClosed"
-  is SshException.Protocol -> "Protocol"
-  is SshException.OutputLimit -> "OutputLimit"
-  is SshException.KeyGeneration -> "KeyGeneration"
-  is SshException.NotFound -> "NotFound"
-  is SshException.PermissionDenied -> "PermissionDenied"
-  is SshException.Cancelled -> "Cancelled"
-  is SshException.Forwarding -> "Forwarding"
-  is SshException.LocalIo -> "LocalIo"
+  is SshException.Network -> SshErrorCodes.NETWORK
+  is SshException.Timeout -> SshErrorCodes.TIMEOUT
+  is SshException.HostKeyRejected -> SshErrorCodes.HOST_KEY_REJECTED
+  is SshException.AuthFailed -> SshErrorCodes.AUTH_FAILED
+  is SshException.AuthCancelled -> SshErrorCodes.AUTH_CANCELLED
+  is SshException.UnsupportedAlgorithm -> SshErrorCodes.UNSUPPORTED_ALGORITHM
+  is SshException.KeyParse -> SshErrorCodes.KEY_PARSE
+  is SshException.WrongPassphrase -> SshErrorCodes.WRONG_PASSPHRASE
+  is SshException.InvalidExport -> SshErrorCodes.INVALID_EXPORT
+  is SshException.ChannelClosed -> SshErrorCodes.CHANNEL_CLOSED
+  is SshException.Protocol -> SshErrorCodes.PROTOCOL
+  is SshException.OutputLimit -> SshErrorCodes.OUTPUT_LIMIT
+  is SshException.KeyGeneration -> SshErrorCodes.KEY_GENERATION
+  is SshException.NotFound -> SshErrorCodes.NOT_FOUND
+  is SshException.PermissionDenied -> SshErrorCodes.PERMISSION_DENIED
+  is SshException.Cancelled -> SshErrorCodes.CANCELLED
+  is SshException.Forwarding -> SshErrorCodes.FORWARDING
+  is SshException.LocalIo -> SshErrorCodes.LOCAL_IO
 }

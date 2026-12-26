@@ -59,6 +59,7 @@ let mockDeferDevRead = false;
 let mockPendingDevReadOnSuccess: ((data: unknown, variables: unknown) => void) | null = null;
 let mockPendingDevReadVariables: unknown = null;
 let mockApprovalChallengePending = false;
+let mockApprovalChallengeResult: { approvalNonce: string; confirmUrl: string } | null = null;
 let mockRequestsActiveHasMore = false;
 let mockRequestsActiveCursor: string | null = null;
 const mockFetchNextPage = jest.fn((_options?: unknown) => Promise.resolve());
@@ -262,6 +263,11 @@ jest.mock('@tanstack/react-query', () => ({
         invokeSuccess({ value: mockDevReadResult, version: 1 });
       } else if (options.__mockKind === 'devWrite') {
         invokeSuccess({ version: 2 });
+      } else if (
+        options.__mockKind === 'approvalChallenge' &&
+        mockApprovalChallengeResult !== null
+      ) {
+        invokeSuccess(mockApprovalChallengeResult);
       } else if (options.__mockKind === 'devDelete') {
         invokeSuccess({ ok: true });
       } else if (options.__mockKind === 'devExport' && mockDeferDevExport) {
@@ -426,6 +432,7 @@ describe('AdminSecretsPage production creation guidance', () => {
     mockPendingDevReadOnSuccess = null;
     mockPendingDevReadVariables = null;
     mockApprovalChallengePending = false;
+    mockApprovalChallengeResult = null;
     mockRequestsActiveHasMore = false;
     mockRequestsActiveCursor = null;
     mockDevListLoading = false;
@@ -1805,6 +1812,44 @@ describe('AdminSecretsPage production creation guidance', () => {
         button => button.textContent?.trim() === 'Create / update'
       )
     ).toBe(false);
+  });
+
+  it('does not redirect when the approval nonce cannot be stored in this browser tab', () => {
+    mockPermissions.isSuperadmin = true;
+    mockApprovalChallengeResult = {
+      approvalNonce: 'nonce-value',
+      confirmUrl: 'https://example.test/confirm?session=one',
+    };
+    const assign = jest.fn();
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { hash: '', search: '', pathname: '/admin/secrets', assign },
+    });
+    Object.defineProperty(window, 'sessionStorage', {
+      configurable: true,
+      value: {
+        getItem: () => null,
+        setItem: () => {
+          throw new Error('QuotaExceededError');
+        },
+        removeItem: () => undefined,
+      },
+    });
+    mockRequests = [
+      pendingRequest({
+        id: '00000000-0000-4000-8000-000000000001',
+        key: 'CHALLENGE_KEY',
+        requesterSub: 'sub-other',
+      }),
+    ];
+    renderPage();
+    goProduction();
+    act(() => buttonByText('Approve (super-admin)').click());
+
+    expect(assign).not.toHaveBeenCalled();
+    expect(mockToastError).toHaveBeenCalledWith(
+      expect.stringContaining('Could not store the approval nonce')
+    );
   });
 
   it('routes an approval challenge refusal through plain-English guidance', () => {

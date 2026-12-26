@@ -966,7 +966,10 @@ function ProdTab({
             JSON.stringify({ nonce: data.approvalNonce, decision: variables.decision })
           );
         } catch {
-          // Storage is unavailable; the confirmation still redirects.
+          toast.error(
+            'Could not store the approval nonce in this browser tab; allow site storage and start the approval again'
+          );
+          return;
         }
         window.location.assign(data.confirmUrl);
       },

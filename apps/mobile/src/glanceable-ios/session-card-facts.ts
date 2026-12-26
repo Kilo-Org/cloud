@@ -6,8 +6,8 @@
 
 import { parseTimestamp } from '@kilocode/app-shared/utils';
 import {
-  SESSION_CARD_QUIET_AFTER_MS,
   SESSION_LIVE_ACTIVITY_CONTENT_STATE_FIELDS,
+  sessionCardStaleAtMs,
   type SessionLiveActivityContentState,
   type SessionLiveActivityRow,
 } from '@kilocode/notifications/schemas';
@@ -52,16 +52,9 @@ export function sessionCardStaleAfterSeconds(
   content: SessionLiveActivityContentState | SessionLiveActivityProps,
   nowMs: number = Date.now()
 ): number {
-  if (content.statusKind !== 'running') {
-    return SESSION_CARD_STALE_AFTER_SECONDS;
-  }
-  const at =
-    content.lastActivityAt == null ? Number.NaN : parseTimestamp(content.lastActivityAt).getTime();
-  if (!Number.isFinite(at)) {
-    return SESSION_CARD_STALE_AFTER_SECONDS;
-  }
-  const quietRemaining = Math.max(0, Math.floor((at + SESSION_CARD_QUIET_AFTER_MS - nowMs) / 1000));
-  return Math.min(SESSION_CARD_STALE_AFTER_SECONDS, quietRemaining);
+  const defaultStaleAtMs = nowMs + SESSION_CARD_STALE_AFTER_SECONDS * 1000;
+  const staleAtMs = sessionCardStaleAtMs(content, defaultStaleAtMs);
+  return Math.max(0, Math.floor((staleAtMs - nowMs) / 1000));
 }
 
 /**

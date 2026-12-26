@@ -158,7 +158,9 @@ async function main() {
   if (!args.yes) {
     const preview = await readBindingState(db, args);
     printState(preview);
-    await cliConfirm('Bind the directory to the target root organization?');
+    if (!(await cliConfirm('Bind the directory to the target root organization?'))) {
+      return;
+    }
   }
 
   const outcome = await db.transaction(async tx => {

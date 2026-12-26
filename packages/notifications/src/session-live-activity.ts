@@ -198,6 +198,25 @@ export function buildSessionLiveActivityContentState(
 }
 
 /**
+ * The moment a card can no longer claim to be current, in epoch milliseconds.
+ *
+ * This is the single quiet-window rule shared by server push planning and the
+ * mobile foreground rebuild. A running card with a parseable `lastActivityAt`
+ * goes stale at the end of the quiet window after that activity; every other
+ * card keeps the caller's default stale window. A running card whose quiet
+ * deadline falls after the default window is capped by the default window.
+ */
+export function sessionCardStaleAtMs(
+  content: Pick<Partial<SessionLiveActivityContentState>, 'statusKind' | 'lastActivityAt'>,
+  defaultStaleAtMs: number
+): number {
+  if (content.statusKind !== 'running') return defaultStaleAtMs;
+  const at = timestampMs(content.lastActivityAt);
+  if (at === null) return defaultStaleAtMs;
+  return Math.min(defaultStaleAtMs, at + SESSION_CARD_QUIET_AFTER_MS);
+}
+
+/**
  * The moment a card can no longer claim to be current, in Unix seconds.
  *
  * A working card goes stale at the end of the quiet window after the last
@@ -207,16 +226,10 @@ export function buildSessionLiveActivityContentState(
  * the same stale window the aggregate card uses.
  */
 export function sessionCardStaleAtSeconds(
-  content: Pick<SessionLiveActivityContentState, 'statusKind' | 'lastActivityAt'>,
+  content: Pick<Partial<SessionLiveActivityContentState>, 'statusKind' | 'lastActivityAt'>,
   defaultStaleAtSeconds: number
 ): number {
-  if (content.statusKind !== 'running') return defaultStaleAtSeconds;
-  const at = timestampMs(content.lastActivityAt);
-  if (at === null) return defaultStaleAtSeconds;
-  return Math.min(
-    defaultStaleAtSeconds,
-    Math.floor(at / 1000) + SESSION_CARD_QUIET_AFTER_MS / 1000
-  );
+  return Math.floor(sessionCardStaleAtMs(content, defaultStaleAtSeconds * 1000) / 1000);
 }
 
 /**

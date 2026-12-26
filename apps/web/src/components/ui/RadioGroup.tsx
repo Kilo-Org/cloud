@@ -1,4 +1,4 @@
-import { useRef, type KeyboardEvent } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
@@ -7,13 +7,47 @@ export function RadioButtonGroup({
   value,
   onChange,
   'aria-label': ariaLabel,
+  'aria-labelledby': ariaLabelledBy,
 }: {
   options: { value: string; label: string }[];
   value: string;
   onChange: (value: string) => void;
   'aria-label'?: string;
+  'aria-labelledby'?: string;
 }) {
+  const groupRef = useRef<HTMLDivElement>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const generatedGroupId = useId();
+  const [associatedLabelId, setAssociatedLabelId] = useState<string>();
+
+  // Callers often render a visible <label> directly above the group without a
+  // `for` attribute. Associate it with the radiogroup so it is announced with a
+  // meaningful name instead of being exposed as an unnamed group.
+  useEffect(() => {
+    if (ariaLabel || ariaLabelledBy) {
+      setAssociatedLabelId(undefined);
+      return;
+    }
+
+    const label = groupRef.current?.previousElementSibling;
+    if (
+      !label ||
+      label.tagName !== 'LABEL' ||
+      label.hasAttribute('for') ||
+      label.querySelector('input, select, textarea, button') ||
+      !label.textContent?.trim()
+    ) {
+      setAssociatedLabelId(undefined);
+      return;
+    }
+
+    if (!label.id) {
+      label.id = `${generatedGroupId}-label`;
+    }
+    setAssociatedLabelId(label.id);
+  }, [ariaLabel, ariaLabelledBy, generatedGroupId]);
+
+  const labelledBy = ariaLabelledBy ?? associatedLabelId;
   const selectedIndex = options.findIndex(option => option.value === value);
   const focusableIndex = selectedIndex >= 0 ? selectedIndex : 0;
 
@@ -38,7 +72,13 @@ export function RadioButtonGroup({
   };
 
   return (
-    <div role="radiogroup" aria-label={ariaLabel} className="flex gap-1">
+    <div
+      ref={groupRef}
+      role="radiogroup"
+      aria-label={ariaLabel}
+      aria-labelledby={labelledBy}
+      className="flex gap-1"
+    >
       {options.map((option, index) => {
         const isSelected = value === option.value;
         return (

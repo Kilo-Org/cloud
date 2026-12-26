@@ -56,6 +56,9 @@ type RenderGroupProps = {
   value?: string;
   onChange?: (value: string) => void;
   ariaLabel?: string;
+  ariaLabelledBy?: string;
+  precedingLabel?: string;
+  precedingLabelHtmlFor?: string;
 };
 
 let RadioButtonGroup: typeof RadioButtonGroupComponent;
@@ -93,18 +96,33 @@ describe('RadioButtonGroup', () => {
     value = 'period_end',
     onChange = jest.fn<(value: string) => void>(),
     ariaLabel,
+    ariaLabelledBy,
+    precedingLabel,
+    precedingLabelHtmlFor,
   }: RenderGroupProps = {}) {
     const dom = installDom();
     cleanup = dom.cleanup;
     root = createRoot(dom.container);
     act(() => {
       root?.render(
-        createElement(RadioButtonGroup, {
-          options,
-          value,
-          onChange,
-          ...(ariaLabel ? { 'aria-label': ariaLabel } : {}),
-        })
+        createElement(
+          React.Fragment,
+          null,
+          precedingLabel
+            ? createElement(
+                'label',
+                precedingLabelHtmlFor ? { htmlFor: precedingLabelHtmlFor } : null,
+                precedingLabel
+              )
+            : null,
+          createElement(RadioButtonGroup, {
+            options,
+            value,
+            onChange,
+            ...(ariaLabel ? { 'aria-label': ariaLabel } : {}),
+            ...(ariaLabelledBy ? { 'aria-labelledby': ariaLabelledBy } : {}),
+          })
+        )
       );
     });
     return { container: dom.container, onChange };
@@ -124,6 +142,7 @@ describe('RadioButtonGroup', () => {
     const group = container.querySelector('[role="radiogroup"]');
     expect(group).not.toBeNull();
     expect(group?.getAttribute('aria-label')).toBe('Cancellation timing');
+    expect(group?.hasAttribute('aria-labelledby')).toBe(false);
 
     const radios = Array.from(
       container.querySelectorAll<HTMLButtonElement>('button[role="radio"]')
@@ -134,12 +153,51 @@ describe('RadioButtonGroup', () => {
     expect(radios.map(radio => radio.getAttribute('tabindex'))).toEqual(['0', '-1']);
   });
 
-  it('omits aria-label when the caller does not provide one', () => {
+  it('omits naming attributes when there is no caller or adjacent label', () => {
     const { container } = renderGroup();
 
     const group = container.querySelector('[role="radiogroup"]');
     expect(group).not.toBeNull();
     expect(group?.hasAttribute('aria-label')).toBe(false);
+    expect(group?.hasAttribute('aria-labelledby')).toBe(false);
+  });
+
+  it('associates with an immediately preceding visible label when unnamed', () => {
+    const { container } = renderGroup({ precedingLabel: 'Cancellation timing' });
+
+    const group = container.querySelector('[role="radiogroup"]');
+    const label = container.querySelector('label');
+    expect(group).not.toBeNull();
+    expect(label).not.toBeNull();
+    expect(label?.textContent).toBe('Cancellation timing');
+    expect(label?.id).toBeTruthy();
+    expect(group?.hasAttribute('aria-label')).toBe(false);
+    expect(group?.getAttribute('aria-labelledby')).toBe(label?.id);
+  });
+
+  it('prefers an explicit name over an adjacent label', () => {
+    const { container } = renderGroup({
+      precedingLabel: 'Cancellation timing',
+      ariaLabel: 'Cancel subscription timing',
+    });
+
+    const group = container.querySelector('[role="radiogroup"]');
+    const label = container.querySelector('label');
+    expect(group?.getAttribute('aria-label')).toBe('Cancel subscription timing');
+    expect(group?.hasAttribute('aria-labelledby')).toBe(false);
+    expect(label?.hasAttribute('id')).toBe(false);
+  });
+
+  it('ignores an adjacent label that is bound to another control', () => {
+    const { container } = renderGroup({
+      precedingLabel: 'Cancellation timing',
+      precedingLabelHtmlFor: 'another-control',
+    });
+
+    const group = container.querySelector('[role="radiogroup"]');
+    const label = container.querySelector('label');
+    expect(group?.hasAttribute('aria-labelledby')).toBe(false);
+    expect(label?.hasAttribute('id')).toBe(false);
   });
 
   it('calls onChange when an option is clicked', () => {

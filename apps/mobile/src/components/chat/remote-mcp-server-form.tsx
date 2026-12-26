@@ -11,7 +11,11 @@ import {
   type RemoteMcpServerDraft,
   type StoredRemoteMcpServer,
 } from '@/lib/chat/remote-mcp-store';
-import { normalizeRemoteMcpUrl, REMOTE_MCP_URL_ERROR_KEYS } from '@/lib/chat/remote-mcp-url';
+import {
+  normalizeRemoteMcpUrl,
+  REMOTE_MCP_URL_ERROR_KEYS,
+  sameRemoteMcpEndpoint,
+} from '@/lib/chat/remote-mcp-url';
 
 import { mcpServerFormError, type McpServerFormErrors } from './mcp-settings-state';
 
@@ -211,10 +215,11 @@ export function RemoteMcpServerForm({
       const next = fieldsWith(changed);
       setErrors(mcpServerFormError(draftOf(server, next)));
       // Compare what the saved draft keeps: it trims the name, URL and bearer
-      // token, so whitespace alone is not an edit worth confirming.
+      // token, so whitespace alone is not an edit worth confirming. Endpoint
+      // identity ignores URL respellings the store also treats as the same server.
       onDirtyChange?.(
         next.name.trim() !== initialName.trim() ||
-          next.url.trim() !== initialUrl.trim() ||
+          !sameRemoteMcpEndpoint(initialUrl.trim(), next.url.trim()) ||
           next.method !== initialMethod ||
           (next.method === 'bearer' && next.token.trim() !== initialToken.trim())
       );

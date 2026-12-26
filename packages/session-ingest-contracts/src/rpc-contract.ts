@@ -21,7 +21,13 @@ import { agentPermissionActionSchema } from './agent-permissions';
 
 export { cloudAgentSessionIdSchema, cloudAgentWorktreeIdSchema, type CloudAgentWorktreeId };
 
-export const sessionTitleSchema = z.string().trim().min(1).max(200);
+/**
+ * Longest session title the rename endpoint accepts, in UTF-16 code units.
+ * Shared by the RPC contract, web rename validation, and mobile rename inputs.
+ */
+export const SESSION_TITLE_MAX_LENGTH = 200;
+
+export const sessionTitleSchema = z.string().trim().min(1).max(SESSION_TITLE_MAX_LENGTH);
 
 const statusTransitionIdSchema = z.string().regex(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
 

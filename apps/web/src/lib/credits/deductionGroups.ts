@@ -1,3 +1,5 @@
+import { type CreditGrantKind, creditGrantKind } from '@kilocode/app-shared/commerce';
+
 export type CreditDeductionKind = 'deduction' | 'adjustment' | 'balance_neutral';
 
 export type CreditDeductionRow = {
@@ -34,6 +36,12 @@ export function deductionKindLabel(kind: CreditDeductionKind): string {
   }
 }
 
+const GRANT_TYPE_LABELS = {
+  purchase: 'Purchase',
+  pass: 'Kilo Pass',
+  grant: 'Credit grant',
+} satisfies Record<CreditGrantKind, string>;
+
 /**
  * The type shown on the grant line. `is_free` alone is not enough: admin and
  * Pass grants carry `is_free: false`, so the recorded source decides first, and
@@ -43,18 +51,9 @@ export function grantTypeLabel(purchase: {
   is_free: boolean;
   credit_source: string | null;
 }): string {
-  switch (purchase.credit_source) {
-    case 'stripe':
-    case 'google_play':
-    case 'apple':
-      return 'Purchase';
-    case 'pass':
-      return 'Kilo Pass';
-    case 'admin':
-      return 'Credit grant';
-    default:
-      return purchase.is_free ? 'Credit grant' : 'Purchase';
-  }
+  return GRANT_TYPE_LABELS[
+    creditGrantKind({ creditSource: purchase.credit_source, isFree: purchase.is_free })
+  ];
 }
 
 /**

@@ -11,7 +11,14 @@ import { getGlanceableSinks } from '@/lib/glanceable/sink-registry';
 import { type WaitingAsk } from '@/lib/glanceable/waiting-ask';
 import { APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
 
-import { type ApproveRunner, handleApproveTask, runApproveTask } from './approve-task';
+import {
+  APPROVE_AGENT_TASK_KEY,
+  APPROVE_WORKER_TASK_KEY,
+  type ApproveRunner,
+  handleApproveTask,
+  registerApproveTask,
+  runApproveTask,
+} from './approve-task';
 
 const AGGREGATE_INPUT = {
   action: 'com.kilocode.activeagentsliveupdate.action.APPROVE',
@@ -149,6 +156,11 @@ const NATIVE_SOURCE_DIR = join(
   'activeagentsliveupdate'
 );
 const WORKER_SOURCE = readFileSync(join(NATIVE_SOURCE_DIR, 'ActiveAgentsApproveWorker.kt'), 'utf8');
+const SERVICE_SOURCE = readFileSync(
+  join(NATIVE_SOURCE_DIR, 'ActiveAgentsApproveTaskService.kt'),
+  'utf8'
+);
+const APP_ENTRY_SOURCE = readFileSync(join(__dirname, '..', '..', 'index.js'), 'utf8');
 
 beforeEach(async () => {
   vi.clearAllMocks();
@@ -604,6 +616,35 @@ function workerMember(header: string): string {
   const escaped = header.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
   return new RegExp(`${escaped}[\\s\\S]*?\\n  \\}`).exec(WORKER_SOURCE)?.[0] ?? '';
 }
+
+describe('the headless task key contract', () => {
+  it('matches the Kotlin task-service key', () => {
+    const kotlinKey = /const val TASK_KEY = "([^"]+)"/.exec(SERVICE_SOURCE)?.[1];
+
+    expect(kotlinKey).toBe(APPROVE_AGENT_TASK_KEY);
+  });
+
+  it('matches the Kotlin worker task name', () => {
+    const kotlinKey = /const val TASK_NAME = "([^"]+)"/.exec(WORKER_SOURCE)?.[1];
+
+    expect(kotlinKey).toBe(APPROVE_WORKER_TASK_KEY);
+  });
+
+  it('registers the service task under the exported service key', () => {
+    registerApproveTask();
+
+    expect(mocks.registerHeadlessTask).toHaveBeenCalledWith(
+      APPROVE_AGENT_TASK_KEY,
+      expect.any(Function)
+    );
+  });
+
+  it('consumes the exported worker key in the app entry without repeating the literal', () => {
+    expect(APP_ENTRY_SOURCE).toContain('APPROVE_WORKER_TASK_KEY');
+    expect(APP_ENTRY_SOURCE).toContain('APPROVE_WORKER_TASK_KEY,');
+    expect(APP_ENTRY_SOURCE).not.toContain(APPROVE_WORKER_TASK_KEY);
+  });
+});
 
 describe('the headless worker lifecycle', () => {
   it('resolves the worker and detaches its listener when it is stopped', () => {

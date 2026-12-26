@@ -109,4 +109,16 @@ describe('FocusAreasRoute stored unknown areas', () => {
     expect(state.mutate).toHaveBeenCalledWith({ focusAreas: [] });
     unmount();
   });
+
+  it('treats an area named after an inherited object member as unknown and toggleable', async () => {
+    state.config = { focusAreas: ['constructor'] };
+    state.cache = { focusAreas: ['constructor'] };
+    const { renderer, unmount } = await renderWithProviders(focusAreasRoute());
+    await waitFor(() => choiceRows(renderer).length === 7);
+    const row = choiceRows(renderer).at(-1);
+    expect(row).toMatchObject({ label: 'Other (constructor)', selected: true });
+    row?.onPress?.();
+    expect(state.mutate).toHaveBeenCalledWith({ focusAreas: [] });
+    unmount();
+  });
 });

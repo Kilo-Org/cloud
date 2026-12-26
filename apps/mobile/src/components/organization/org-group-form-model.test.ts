@@ -4,6 +4,7 @@ import {
   isOrgGroupFormDirty,
   isOrgGroupFormDraft,
   normalizeOrgGroupMemberSearchQuery,
+  ORG_GROUP_DESCRIPTION_MAX_LENGTH,
   ORG_GROUP_MEMBER_SEARCH_DEBOUNCE_MS,
   ORG_GROUP_MEMBER_SEARCH_MAX_LENGTH,
   ORG_GROUP_NAME_MAX_LENGTH,
@@ -29,8 +30,11 @@ describe('orgGroupNameError', () => {
   });
 
   it('keeps the name inside the server bound', () => {
+    expect(ORG_GROUP_NAME_MAX_LENGTH).toBe(80);
+    expect(ORG_GROUP_DESCRIPTION_MAX_LENGTH).toBe(500);
     expect(orgGroupNameError('Engineering')).toBeNull();
-    expect(orgGroupNameError('a'.repeat(ORG_GROUP_NAME_MAX_LENGTH))).toBeNull();
+    expect(orgGroupNameError('a'.repeat(80))).toBeNull();
+    expect(orgGroupNameError('a'.repeat(81))).toBe('tooLong');
     expect(orgGroupNameError('a'.repeat(ORG_GROUP_NAME_MAX_LENGTH + 1))).toBe('tooLong');
   });
 

@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "web-trpc-error-envelope", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "web-trpc-error-envelope/require-envelope-helper": "error"
+  }
+}

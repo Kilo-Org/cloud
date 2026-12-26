@@ -15,19 +15,14 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useDetailScreenBottomPadding } from '@/lib/screen-insets';
 import { type SessionChangesFile, sessionChangesFileKey } from '@/lib/session-changes-review';
 
-/** A worktree file's status uses the diff vocabulary; `deleted` reads as `removed`. */
-function fileStatusForLabel(status: SessionChangesFile['status']): string {
-  return status === 'deleted' ? 'removed' : status;
-}
-
 function SessionChangesFileRow({
   file,
   onOpen,
 }: Readonly<{ file: SessionChangesFile; onOpen: (file: SessionChangesFile) => void }>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
-  const StatusIcon = fileStatusIcon(fileStatusForLabel(file.status));
-  const statusLabel = fileStatusLabel(fileStatusForLabel(file.status));
+  const StatusIcon = fileStatusIcon(file.status);
+  const statusLabel = fileStatusLabel(file.status);
   return (
     <Pressable
       onPress={() => {

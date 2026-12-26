@@ -5,6 +5,7 @@ import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type OutboxRow } from '@/lib/persist/mutation-outbox';
+import { getMutationOutboxStore } from './mutation-outbox-store';
 import { useMutationOutbox } from './use-mutation-outbox';
 
 const identityMock = vi.hoisted<{
@@ -29,6 +30,10 @@ vi.mock('@/lib/persist/mutation-outbox', () => ({
 
 type OutboxResult = ReturnType<typeof useMutationOutbox>;
 
+type MountedRenderer = { unmount: () => void };
+
+const mountedRenderers = new Set<MountedRenderer>();
+
 function safeRetryRow(overrides: Partial<OutboxRow> = {}): OutboxRow {
   return {
     taxonomy: 'safe-retry',
@@ -48,19 +53,33 @@ function Harness({ resultRef }: { resultRef: { current: OutboxResult | null } })
 function mountOutbox(): {
   resultRef: { current: OutboxResult | null };
   rerender: () => void;
+  unmount: () => void;
 } {
   const resultRef: { current: OutboxResult | null } = { current: null };
-  let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
+  const created: TestRenderer.ReactTestRenderer[] = [];
   act(() => {
-    renderer = TestRenderer.create(createElement(Harness, { resultRef }));
+    created.push(TestRenderer.create(createElement(Harness, { resultRef })));
   });
+  const [active] = created;
+  if (active === undefined) {
+    throw new Error('useMutationOutbox did not mount');
+  }
+  const mounted: MountedRenderer = {
+    unmount: () => {
+      if (mountedRenderers.delete(mounted)) {
+        active.unmount();
+      }
+    },
+  };
+  mountedRenderers.add(mounted);
   return {
     resultRef,
     rerender: () => {
       act(() => {
-        renderer?.update(createElement(Harness, { resultRef }));
+        active.update(createElement(Harness, { resultRef }));
       });
     },
+    unmount: mounted.unmount,
   };
 }
 
@@ -102,6 +121,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  for (const mounted of mountedRenderers) {
+    mounted.unmount();
+  }
+  mountedRenderers.clear();
   vi.restoreAllMocks();
 });
 
@@ -150,16 +173,17 @@ describe('useMutationOutbox key reuse', () => {
 });
 
 describe('useMutationOutbox write helpers', () => {
-  it('writeSafeRetry forces the safe-retry taxonomy', async () => {
+  it('writeSafeRetry forces the safe-retry taxonomy and returns the key', async () => {
     const { resultRef } = mountOutbox();
     await flushMicrotasks();
 
-    await requireResult(resultRef).writeSafeRetry({
+    const key = await requireResult(resultRef).writeSafeRetry({
       operationKey: 'op-key-1',
       fingerprint: 'fp-1',
       input: { prompt: 'hello' },
     });
 
+    expect(key).toBe('op-key-1');
     expect(writeOutboxRowMock).toHaveBeenCalledWith('u1', {
       taxonomy: 'safe-retry',
       operationKey: 'op-key-1',
@@ -364,12 +388,13 @@ describe('useMutationOutbox key preservation and reconcile list', () => {
     const { resultRef } = mountOutbox();
     await flushMicrotasks();
 
-    await requireResult(resultRef).writeSafeRetry({
+    const key = await requireResult(resultRef).writeSafeRetry({
       operationKey: 'fresh-key',
       fingerprint: 'fp-1',
       input: { prompt: 'hello' },
     });
 
+    expect(key).toBe('stored-key');
     expect(writeOutboxRowMock).toHaveBeenCalledWith('u1', {
       taxonomy: 'safe-retry',
       operationKey: 'stored-key',
@@ -383,12 +408,13 @@ describe('useMutationOutbox key preservation and reconcile list', () => {
     const { resultRef } = mountOutbox();
     await flushMicrotasks();
 
-    await requireResult(resultRef).writeSafeRetry({
+    const key = await requireResult(resultRef).writeSafeRetry({
       operationKey: 'fresh-key',
       fingerprint: 'fp-1',
       input: { prompt: 'hello' },
     });
 
+    expect(key).toBe('fresh-key');
     expect(writeOutboxRowMock).toHaveBeenCalledWith('u1', {
       taxonomy: 'safe-retry',
       operationKey: 'fresh-key',
@@ -480,5 +506,601 @@ describe('useMutationOutbox key preservation and reconcile list', () => {
     expect(requireResult(resultRef).needsReconcile.map(r => r.fingerprint)).toEqual([
       'fp-reconcile',
     ]);
+  });
+});
+
+describe('useMutationOutbox shared store across mounted instances', () => {
+  it('performs one launch load and exposes the same rows to every instance', async () => {
+    listOutboxRowsMock.mockResolvedValue([
+      safeRetryRow({ fingerprint: 'fp-1', operationKey: 'stored-key' }),
+      safeRetryRow({ fingerprint: 'fp-2', taxonomy: 'reconcile-first', scope: 'personal' }),
+    ]);
+    const first = mountOutbox();
+    const second = mountOutbox();
+    await flushMicrotasks();
+
+    expect(listOutboxRowsMock).toHaveBeenCalledTimes(1);
+    expect(requireResult(first.resultRef).getStoredOperationKey('fp-1')).toBe('stored-key');
+    expect(requireResult(second.resultRef).getStoredOperationKey('fp-1')).toBe('stored-key');
+    expect(requireResult(second.resultRef).needsReconcile.map(r => r.fingerprint)).toEqual([
+      'fp-2',
+    ]);
+  });
+
+  it('publishes a reconcile-first write from one instance to another', async () => {
+    const first = mountOutbox();
+    const second = mountOutbox();
+    await flushMicrotasks();
+
+    await act(async () => {
+      await requireResult(first.resultRef).writeReconcileFirst({
+        operationKey: 'op-key-new',
+        fingerprint: 'fp-new',
+        scope: 'personal',
+        input: { repoFullName: 'kilo/repo' },
+      });
+    });
+
+    expect(requireResult(second.resultRef).needsReconcile).toEqual([
+      {
+        taxonomy: 'reconcile-first',
+        operationKey: 'op-key-new',
+        fingerprint: 'fp-new',
+        scope: 'personal',
+        input: { repoFullName: 'kilo/repo' },
+      },
+    ]);
+  });
+
+  it('preserves a key written by one instance when another writes the same fingerprint', async () => {
+    const first = mountOutbox();
+    const second = mountOutbox();
+    await flushMicrotasks();
+
+    await act(async () => {
+      await requireResult(first.resultRef).writeSafeRetry({
+        operationKey: 'first-key',
+        fingerprint: 'fp-1',
+        input: { prompt: 'hello' },
+      });
+    });
+    expect(requireResult(second.resultRef).getStoredOperationKey('fp-1')).toBe('first-key');
+
+    await act(async () => {
+      await requireResult(second.resultRef).writeSafeRetry({
+        operationKey: 'second-key',
+        fingerprint: 'fp-1',
+        input: { prompt: 'hello' },
+      });
+    });
+
+    expect(writeOutboxRowMock).toHaveBeenLastCalledWith('u1', {
+      taxonomy: 'safe-retry',
+      operationKey: 'first-key',
+      fingerprint: 'fp-1',
+      input: { prompt: 'hello' },
+    });
+  });
+
+  it('removes a row from every instance only when the durable delete commits', async () => {
+    listOutboxRowsMock.mockResolvedValue([
+      safeRetryRow({ fingerprint: 'fp-1', taxonomy: 'reconcile-first', scope: 'personal' }),
+    ]);
+    const first = mountOutbox();
+    const second = mountOutbox();
+    await flushMicrotasks();
+
+    removeOutboxRowMock.mockResolvedValue(false);
+    let removed = true;
+    await act(async () => {
+      removed = await requireResult(first.resultRef).remove('fp-1');
+    });
+    expect(removed).toBe(false);
+    expect(requireResult(second.resultRef).needsReconcile.map(r => r.fingerprint)).toEqual([
+      'fp-1',
+    ]);
+
+    removeOutboxRowMock.mockResolvedValue(true);
+    await act(async () => {
+      removed = await requireResult(first.resultRef).remove('fp-1');
+    });
+    expect(removed).toBe(true);
+    expect(requireResult(second.resultRef).needsReconcile).toEqual([]);
+  });
+
+  it('coalesces concurrent refresh loads and publishes them to every instance', async () => {
+    const first = mountOutbox();
+    const second = mountOutbox();
+    await flushMicrotasks();
+
+    const reload = deferred<OutboxRow[]>();
+    listOutboxRowsMock.mockImplementationOnce(async () => reload.promise);
+    await act(async () => {
+      requireResult(first.resultRef).refresh();
+      requireResult(second.resultRef).refresh();
+    });
+    expect(listOutboxRowsMock).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      reload.resolve([
+        safeRetryRow({ fingerprint: 'fp-1', taxonomy: 'reconcile-first', scope: 'personal' }),
+      ]);
+    });
+    await flushMicrotasks();
+
+    expect(requireResult(first.resultRef).needsReconcile.map(r => r.fingerprint)).toEqual(['fp-1']);
+    expect(requireResult(second.resultRef).needsReconcile.map(r => r.fingerprint)).toEqual([
+      'fp-1',
+    ]);
+  });
+
+  it('retires the shared store once the last instance unmounts', async () => {
+    listOutboxRowsMock.mockResolvedValueOnce([safeRetryRow({ fingerprint: 'fp-old' })]);
+    const first = mountOutbox();
+    const second = mountOutbox();
+    await flushMicrotasks();
+
+    first.unmount();
+    expect(requireResult(second.resultRef).getStoredOperationKey('fp-old')).toBe('op-key-1');
+
+    second.unmount();
+    listOutboxRowsMock.mockResolvedValueOnce([]);
+    const third = mountOutbox();
+    await flushMicrotasks();
+
+    expect(listOutboxRowsMock).toHaveBeenCalledTimes(2);
+    expect(requireResult(third.resultRef).getStoredOperationKey('fp-old')).toBeNull();
+  });
+});
+
+describe('useMutationOutbox concurrent store operations', () => {
+  it('serializes concurrent safe-retry writes so the first key is preserved', async () => {
+    const first = mountOutbox();
+    const second = mountOutbox();
+    await flushMicrotasks();
+
+    const firstPersist = deferred<undefined>();
+    writeOutboxRowMock.mockImplementationOnce(async () => {
+      await firstPersist.promise;
+    });
+
+    let firstWrite: Promise<string> = Promise.resolve('');
+    let secondWrite: Promise<string> = Promise.resolve('');
+    await act(async () => {
+      firstWrite = requireResult(first.resultRef).writeSafeRetry({
+        operationKey: 'first-key',
+        fingerprint: 'fp-1',
+        input: { prompt: 'hello' },
+      });
+      secondWrite = requireResult(second.resultRef).writeSafeRetry({
+        operationKey: 'second-key',
+        fingerprint: 'fp-1',
+        input: { prompt: 'hello' },
+      });
+      await Promise.resolve();
+    });
+
+    expect(writeOutboxRowMock).toHaveBeenCalledTimes(1);
+    expect(writeOutboxRowMock).toHaveBeenLastCalledWith('u1', {
+      taxonomy: 'safe-retry',
+      operationKey: 'first-key',
+      fingerprint: 'fp-1',
+      input: { prompt: 'hello' },
+    });
+
+    let keys: string[] = [];
+    await act(async () => {
+      firstPersist.resolve(undefined);
+      keys = await Promise.all([firstWrite, secondWrite]);
+    });
+
+    expect(keys).toEqual(['first-key', 'first-key']);
+
+    expect(writeOutboxRowMock).toHaveBeenCalledTimes(2);
+    expect(writeOutboxRowMock).toHaveBeenLastCalledWith('u1', {
+      taxonomy: 'safe-retry',
+      operationKey: 'first-key',
+      fingerprint: 'fp-1',
+      input: { prompt: 'hello' },
+    });
+    expect(requireResult(second.resultRef).getStoredOperationKey('fp-1')).toBe('first-key');
+  });
+
+  it('returns the first key to concurrent reconcile-first writers', async () => {
+    const first = mountOutbox();
+    const second = mountOutbox();
+    await flushMicrotasks();
+
+    const firstPersist = deferred<undefined>();
+    writeOutboxRowMock.mockImplementationOnce(async () => {
+      await firstPersist.promise;
+    });
+
+    let firstWrite: Promise<string> = Promise.resolve('first-key');
+    let secondWrite: Promise<string> = Promise.resolve('second-key');
+    await act(async () => {
+      firstWrite = requireResult(first.resultRef).writeReconcileFirst({
+        operationKey: 'first-key',
+        fingerprint: 'fp-1',
+        scope: 'personal',
+        input: { repoFullName: 'kilo/repo' },
+      });
+      secondWrite = requireResult(second.resultRef).writeReconcileFirst({
+        operationKey: 'second-key',
+        fingerprint: 'fp-1',
+        scope: 'personal',
+        input: { repoFullName: 'kilo/repo' },
+      });
+      await Promise.resolve();
+    });
+
+    expect(writeOutboxRowMock).toHaveBeenCalledTimes(1);
+
+    let keys: string[] = [];
+    await act(async () => {
+      firstPersist.resolve(undefined);
+      keys = await Promise.all([firstWrite, secondWrite]);
+    });
+
+    expect(keys).toEqual(['first-key', 'first-key']);
+    expect(writeOutboxRowMock).toHaveBeenLastCalledWith('u1', {
+      taxonomy: 'reconcile-first',
+      operationKey: 'first-key',
+      fingerprint: 'fp-1',
+      scope: 'personal',
+      input: { repoFullName: 'kilo/repo' },
+    });
+  });
+
+  it('does not let a stale refresh overwrite a newer write', async () => {
+    const { resultRef } = mountOutbox();
+    await flushMicrotasks();
+
+    const staleLoad = deferred<OutboxRow[]>();
+    listOutboxRowsMock.mockImplementationOnce(async () => staleLoad.promise);
+    await act(async () => {
+      requireResult(resultRef).refresh();
+      await Promise.resolve();
+    });
+
+    const written: OutboxRow = {
+      taxonomy: 'reconcile-first',
+      operationKey: 'op-key-new',
+      fingerprint: 'fp-new',
+      scope: 'personal',
+      input: { repoFullName: 'kilo/repo' },
+    };
+    await act(async () => {
+      await requireResult(resultRef).writeReconcileFirst({
+        operationKey: written.operationKey,
+        fingerprint: written.fingerprint,
+        scope: 'personal',
+        input: written.input,
+      });
+    });
+    expect(requireResult(resultRef).needsReconcile).toEqual([written]);
+
+    listOutboxRowsMock.mockResolvedValueOnce([written]);
+    await act(async () => {
+      staleLoad.resolve([]);
+      await Promise.resolve();
+    });
+    await flushMicrotasks();
+
+    expect(listOutboxRowsMock).toHaveBeenCalledTimes(3);
+    expect(requireResult(resultRef).needsReconcile).toEqual([written]);
+  });
+
+  it('does not let a stale refresh resurrect a removed row', async () => {
+    const row = safeRetryRow({
+      fingerprint: 'fp-1',
+      taxonomy: 'reconcile-first',
+      scope: 'personal',
+    });
+    listOutboxRowsMock.mockResolvedValueOnce([row]);
+    const { resultRef } = mountOutbox();
+    await flushMicrotasks();
+    expect(requireResult(resultRef).needsReconcile).toEqual([row]);
+
+    const staleLoad = deferred<OutboxRow[]>();
+    listOutboxRowsMock.mockImplementationOnce(async () => staleLoad.promise);
+    await act(async () => {
+      requireResult(resultRef).refresh();
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      await requireResult(resultRef).remove('fp-1');
+    });
+    expect(requireResult(resultRef).needsReconcile).toEqual([]);
+
+    listOutboxRowsMock.mockResolvedValueOnce([]);
+    await act(async () => {
+      staleLoad.resolve([row]);
+      await Promise.resolve();
+    });
+    await flushMicrotasks();
+
+    expect(listOutboxRowsMock).toHaveBeenCalledTimes(3);
+    expect(requireResult(resultRef).needsReconcile).toEqual([]);
+  });
+
+  it('waits for a fresh load when the loaded snapshot resets as whenLoaded resumes', async () => {
+    listOutboxRowsMock.mockResolvedValue([safeRetryRow({ fingerprint: 'fp-1' })]);
+    const { resultRef, rerender } = mountOutbox();
+    await flushMicrotasks();
+    expect(requireResult(resultRef).loaded).toBe(true);
+
+    const waiter = requireResult(resultRef).whenLoaded();
+    let settled: boolean | undefined = undefined;
+    const observe = async (): Promise<void> => {
+      settled = await waiter;
+    };
+    void observe();
+
+    identityMock.value = { userId: 'u1', isLoading: true };
+    rerender();
+    await Promise.resolve();
+    expect(settled).toBeUndefined();
+    expect(requireResult(resultRef).loaded).toBe(false);
+
+    listOutboxRowsMock.mockResolvedValueOnce([safeRetryRow({ fingerprint: 'fp-1' })]);
+    identityMock.value = { userId: 'u1', isLoading: false };
+    rerender();
+    await flushMicrotasks();
+    await expect(waiter).resolves.toBe(true);
+  });
+
+  it('retires a store created without a subscriber', async () => {
+    const unused = getMutationOutboxStore('unused-user');
+    await Promise.resolve();
+    expect(unused.isRetired()).toBe(true);
+
+    const next = getMutationOutboxStore('unused-user');
+    expect(next).not.toBe(unused);
+    const stop = next.subscribe(() => undefined);
+    stop();
+    expect(next.isRetired()).toBe(true);
+  });
+});
+
+type RenderRecord = {
+  userId: string | undefined;
+  loaded: boolean;
+  reconcile: string[];
+};
+
+function RecordingHarness({
+  resultRef,
+  renders,
+}: {
+  resultRef: { current: OutboxResult | null };
+  renders: RenderRecord[];
+}): null {
+  const result = useMutationOutbox();
+  resultRef.current = result;
+  renders.push({
+    userId: identityMock.value.userId,
+    loaded: result.loaded,
+    reconcile: result.needsReconcile.map(row => row.fingerprint),
+  });
+  return null;
+}
+
+function mountRecordingOutbox(): {
+  resultRef: { current: OutboxResult | null };
+  renders: RenderRecord[];
+  rerender: () => void;
+  unmount: () => void;
+} {
+  const resultRef: { current: OutboxResult | null } = { current: null };
+  const renders: RenderRecord[] = [];
+  const created: TestRenderer.ReactTestRenderer[] = [];
+  act(() => {
+    created.push(TestRenderer.create(createElement(RecordingHarness, { resultRef, renders })));
+  });
+  const [active] = created;
+  if (active === undefined) {
+    throw new Error('RecordingHarness did not mount');
+  }
+  const mounted: MountedRenderer = {
+    unmount: () => {
+      if (mountedRenderers.delete(mounted)) {
+        active.unmount();
+      }
+    },
+  };
+  mountedRenderers.add(mounted);
+  return {
+    resultRef,
+    renders,
+    rerender: () => {
+      act(() => {
+        active.update(createElement(RecordingHarness, { resultRef, renders }));
+      });
+    },
+    unmount: mounted.unmount,
+  };
+}
+
+describe('useMutationOutbox identity switching', () => {
+  it('starts the new identity unloaded instead of serving the previous snapshot in render', async () => {
+    listOutboxRowsMock.mockResolvedValueOnce([
+      safeRetryRow({ fingerprint: 'fp-a', taxonomy: 'reconcile-first', scope: 'personal' }),
+    ]);
+    const { renders, rerender } = mountRecordingOutbox();
+    await flushMicrotasks();
+    expect(renders.at(-1)).toEqual({
+      userId: 'u1',
+      loaded: true,
+      reconcile: ['fp-a'],
+    });
+    const afterU1 = renders.length;
+
+    identityMock.value = { userId: 'u2', isLoading: false };
+    rerender();
+    await flushMicrotasks();
+
+    const firstU2 = renders.slice(afterU1).find(render => render.userId === 'u2');
+    expect(firstU2).toEqual({ userId: 'u2', loaded: false, reconcile: [] });
+  });
+
+  it('fails stale operations instead of retargeting them to the new account', async () => {
+    listOutboxRowsMock.mockResolvedValueOnce([
+      safeRetryRow({ fingerprint: 'fp-a', operationKey: 'a-key' }),
+    ]);
+    const { resultRef, rerender } = mountOutbox();
+    await flushMicrotasks();
+    const oldResult = requireResult(resultRef);
+    expect(oldResult.getStoredOperationKey('fp-a')).toBe('a-key');
+
+    listOutboxRowsMock.mockResolvedValueOnce([
+      safeRetryRow({ fingerprint: 'fp-b', operationKey: 'b-key' }),
+    ]);
+    identityMock.value = { userId: 'u2', isLoading: false };
+    rerender();
+    await flushMicrotasks();
+    const newResult = requireResult(resultRef);
+    expect(newResult.getStoredOperationKey('fp-b')).toBe('b-key');
+    writeOutboxRowMock.mockClear();
+    removeOutboxRowMock.mockClear();
+
+    expect(oldResult.getStoredOperationKey('fp-b')).toBeNull();
+    await expect(oldResult.whenLoaded()).resolves.toBe(false);
+    await expect(
+      oldResult.writeSafeRetry({ operationKey: 'old', fingerprint: 'fp-old', input: null })
+    ).rejects.toThrow();
+    await expect(
+      oldResult.writeReconcileFirst({
+        operationKey: 'old',
+        fingerprint: 'fp-old',
+        scope: 'personal',
+        input: null,
+      })
+    ).rejects.toThrow();
+    await expect(oldResult.remove('fp-b')).resolves.toBe(false);
+    expect(writeOutboxRowMock).not.toHaveBeenCalled();
+    expect(removeOutboxRowMock).not.toHaveBeenCalled();
+  });
+
+  it('fails callbacks captured before an identity round trip back to the same user', async () => {
+    listOutboxRowsMock.mockResolvedValueOnce([
+      safeRetryRow({ fingerprint: 'fp-first', operationKey: 'first-key' }),
+    ]);
+    const { resultRef, rerender } = mountOutbox();
+    await flushMicrotasks();
+    const firstResult = requireResult(resultRef);
+    expect(firstResult.getStoredOperationKey('fp-first')).toBe('first-key');
+
+    listOutboxRowsMock.mockResolvedValueOnce([]);
+    identityMock.value = { userId: 'u2', isLoading: false };
+    rerender();
+    await flushMicrotasks();
+
+    listOutboxRowsMock.mockResolvedValueOnce([
+      safeRetryRow({ fingerprint: 'fp-second', operationKey: 'second-key' }),
+    ]);
+    identityMock.value = { userId: 'u1', isLoading: false };
+    rerender();
+    await flushMicrotasks();
+    const secondResult = requireResult(resultRef);
+    expect(secondResult.getStoredOperationKey('fp-second')).toBe('second-key');
+    expect(secondResult.getStoredOperationKey('fp-first')).toBeNull();
+    writeOutboxRowMock.mockClear();
+    removeOutboxRowMock.mockClear();
+    listOutboxRowsMock.mockClear();
+
+    expect(firstResult.getStoredOperationKey('fp-second')).toBeNull();
+    await expect(firstResult.whenLoaded()).resolves.toBe(false);
+    await expect(
+      firstResult.writeSafeRetry({ operationKey: 'stale', fingerprint: 'fp-stale', input: null })
+    ).rejects.toThrow();
+    await expect(
+      firstResult.writeReconcileFirst({
+        operationKey: 'stale',
+        fingerprint: 'fp-stale',
+        scope: 'personal',
+        input: null,
+      })
+    ).rejects.toThrow();
+    await expect(firstResult.remove('fp-second')).resolves.toBe(false);
+    firstResult.refresh();
+    expect(writeOutboxRowMock).not.toHaveBeenCalled();
+    expect(removeOutboxRowMock).not.toHaveBeenCalled();
+    expect(listOutboxRowsMock).not.toHaveBeenCalled();
+  });
+
+  it('does not resume an in-flight whenLoaded against the new account', async () => {
+    const firstLoad = deferred<OutboxRow[]>();
+    listOutboxRowsMock.mockImplementationOnce(async () => firstLoad.promise);
+    const { resultRef, rerender } = mountOutbox();
+    let settled: boolean | undefined = undefined;
+    const waiter = requireResult(resultRef).whenLoaded();
+    const observe = async (): Promise<void> => {
+      settled = await waiter;
+    };
+    void observe();
+
+    listOutboxRowsMock.mockResolvedValueOnce([safeRetryRow({ fingerprint: 'fp-b' })]);
+    identityMock.value = { userId: 'u2', isLoading: false };
+    rerender();
+    await flushMicrotasks();
+    await act(async () => {
+      firstLoad.resolve([]);
+    });
+    await flushMicrotasks();
+
+    expect(settled).toBe(false);
+  });
+});
+
+describe('useMutationOutbox detached callbacks', () => {
+  it('still performs durable writes and deletes for the original account after unmount', async () => {
+    listOutboxRowsMock.mockResolvedValueOnce([
+      safeRetryRow({ fingerprint: 'fp-1', operationKey: 'stored-key' }),
+    ]);
+    const { resultRef, unmount } = mountOutbox();
+    await flushMicrotasks();
+    const result = requireResult(resultRef);
+    unmount();
+    writeOutboxRowMock.mockClear();
+    removeOutboxRowMock.mockClear();
+
+    await expect(
+      result.writeSafeRetry({
+        operationKey: 'fresh-key',
+        fingerprint: 'fp-1',
+        input: { prompt: 'hello' },
+      })
+    ).resolves.toBe('stored-key');
+    expect(writeOutboxRowMock).toHaveBeenCalledWith('u1', {
+      taxonomy: 'safe-retry',
+      operationKey: 'stored-key',
+      fingerprint: 'fp-1',
+      input: { prompt: 'hello' },
+    });
+
+    await expect(
+      result.writeReconcileFirst({
+        operationKey: 'r-key',
+        fingerprint: 'fp-2',
+        scope: 'personal',
+        input: { repoFullName: 'kilo/repo' },
+      })
+    ).resolves.toBe('r-key');
+    expect(writeOutboxRowMock).toHaveBeenLastCalledWith('u1', {
+      taxonomy: 'reconcile-first',
+      operationKey: 'r-key',
+      fingerprint: 'fp-2',
+      scope: 'personal',
+      input: { repoFullName: 'kilo/repo' },
+    });
+
+    removeOutboxRowMock.mockResolvedValueOnce(false);
+    await expect(result.remove('fp-1')).resolves.toBe(false);
+    expect(removeOutboxRowMock).toHaveBeenCalledWith('u1', 'fp-1');
+
+    removeOutboxRowMock.mockResolvedValueOnce(true);
+    await expect(result.remove('fp-2')).resolves.toBe(true);
   });
 });

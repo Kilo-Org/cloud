@@ -109,7 +109,7 @@ describe('Cloud Agent Next Web sender', () => {
     client.initiateFromPreparedSession({ cloudAgentSessionId: sessionId });
 
   it.each([
-    ['prepareSession', prepare, 'session.prepare', false, false],
+    ['prepareSession', prepare, 'session.prepare', true, false],
     ['prepareSession', prepare, 'session.prepare', true, true],
     ['cleanupSession', client => client.cleanupSession(sessionId), 'session.cleanup', false, false],
     ['initiateFromKilocodeSessionV2', initiate, null, true, false],
@@ -717,6 +717,18 @@ describe('Cloud Agent Next internal HTTP sender', () => {
           cloudAgentSessionId: sessionId,
         }),
       { approvalKey: 'a'.repeat(64) },
+    ],
+    [
+      'POST',
+      '/internal/widgets/approval-keys',
+      'widget-approval-key.read',
+      internal =>
+        internal.readCloudAgentWidgetApprovalKeys({
+          userId,
+          organizationId,
+          sessions: [{ kiloSessionId: 'kilo-fixture', cloudAgentSessionId: sessionId }],
+        }),
+      { approvals: [{ approvalKey: 'a'.repeat(64) }] },
     ],
   ] satisfies [string, string, string, RestCall, object][])(
     'sends the one service credential on %s %s',

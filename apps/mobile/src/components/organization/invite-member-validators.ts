@@ -1,17 +1,8 @@
-import { z } from 'zod';
+import { InviteEmailSchema } from '@kilocode/app-shared/organizations';
 
 import { i18n } from '@/i18n';
 import { knownServerErrorMessage } from '@/lib/server-error-copy';
 import { readTrpcErrorField } from '@/lib/trpc-error';
-
-/**
- * The procedure's own address rule (`z.email('Invalid email address').max(254)`
- * on `InviteMemberSchema` in `organization-members-router.ts`). Mirroring it
- * here means the field can never enable Send for an entry the server rejects,
- * so a malformed or over-length address is reported where it was typed instead
- * of after a round trip.
- */
-const EMAIL_SCHEMA = z.email().max(254);
 
 /** The reserve set for `FormField`'s `reserveErrorMessages`: every message the email rule can show. */
 export function inviteEmailErrorMessages(): readonly [invalid: string] {
@@ -20,7 +11,7 @@ export function inviteEmailErrorMessages(): readonly [invalid: string] {
 
 export function inviteEmailError(value: string): string | null {
   const [invalid] = inviteEmailErrorMessages();
-  return EMAIL_SCHEMA.safeParse(value.trim()).success ? null : invalid;
+  return InviteEmailSchema.safeParse(value.trim()).success ? null : invalid;
 }
 
 /** Where a failed invite belongs and what it says, both localized. */

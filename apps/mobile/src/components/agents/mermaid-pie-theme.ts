@@ -1,6 +1,6 @@
 import { darkColors, lightColors } from '@/lib/hooks/theme-colors.generated';
-import { compositeOver } from '@/lib/pr-review/diff/syntax-colors';
 
+import { diagramSurfaceFor } from './markdown-palette';
 import { DARK_PIE_FILLS, LIGHT_PIE_FILLS, pieThemeVariables } from './mermaid-pie-fills';
 
 /**
@@ -22,15 +22,15 @@ import { DARK_PIE_FILLS, LIGHT_PIE_FILLS, pieThemeVariables } from './mermaid-pi
  * both modes.
  */
 
-/** The dark diagram page: the same composition `markdown-palette` makes for a
- * dark diagram, taken from the tokens rather than restated, so the fills are
- * always measured against the page the app really paints. */
-const DARK_PIE_SURFACE = compositeOver(darkColors.background, darkColors.card);
+/** The dark diagram page: the markdown palette's diagram surface for the dark
+ * tokens, so the fills are always measured against the page the app really
+ * paints. */
+const DARK_PIE_SURFACE = diagramSurfaceFor(darkColors);
 
-/** The light diagram page: the same composition `markdown-palette` makes for a
- * light diagram, taken from the tokens rather than restated, so the fills are
- * always measured against the page the app really paints. */
-const LIGHT_PIE_SURFACE = compositeOver(lightColors.background, lightColors.card);
+/** The light diagram page: the markdown palette's diagram surface for the
+ * light tokens, so the fills are always measured against the page the app
+ * really paints. */
+const LIGHT_PIE_SURFACE = diagramSurfaceFor(lightColors);
 
 export { DARK_PIE_FILLS, LIGHT_PIE_FILLS } from './mermaid-pie-fills';
 

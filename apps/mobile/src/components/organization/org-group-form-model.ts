@@ -5,14 +5,19 @@
  * rules.
  */
 
-import { hasVisibleText } from '@kilocode/app-shared/text';
+import {
+  getOrganizationGroupNameError,
+  ORGANIZATION_GROUP_DESCRIPTION_MAX_LENGTH,
+  ORGANIZATION_GROUP_NAME_MAX_LENGTH,
+  type OrganizationGroupNameError,
+} from '@kilocode/app-shared/organizations';
 import * as z from 'zod';
 
 /** `OrganizationGroupMetadataSchema.name` bound, and the field's `maxLength`. */
-export const ORG_GROUP_NAME_MAX_LENGTH = 80;
+export const ORG_GROUP_NAME_MAX_LENGTH = ORGANIZATION_GROUP_NAME_MAX_LENGTH;
 
 /** `OrganizationGroupMetadataSchema.description` bound, and the field's `maxLength`. */
-export const ORG_GROUP_DESCRIPTION_MAX_LENGTH = 500;
+export const ORG_GROUP_DESCRIPTION_MAX_LENGTH = ORGANIZATION_GROUP_DESCRIPTION_MAX_LENGTH;
 
 /** The longest member search query the server accepts. */
 export const ORG_GROUP_MEMBER_SEARCH_MAX_LENGTH = 100;
@@ -57,7 +62,7 @@ export function isOrgGroupFormDraft(value: unknown): value is OrgGroupFormDraft 
   return orgGroupFormDraftSchema.safeParse(value).success;
 }
 
-export type OrgGroupNameError = 'required' | 'tooLong' | null;
+export type OrgGroupNameError = OrganizationGroupNameError;
 
 /**
  * The name verdict the form shows, matching `OrganizationGroupNameSchema` on the
@@ -65,11 +70,7 @@ export type OrgGroupNameError = 'required' | 'tooLong' | null;
  * spaces, so it is `required` and the form keeps the existing copy for it.
  */
 export function orgGroupNameError(name: string): OrgGroupNameError {
-  const trimmed = name.trim();
-  if (!hasVisibleText(trimmed)) {
-    return 'required';
-  }
-  return trimmed.length > ORG_GROUP_NAME_MAX_LENGTH ? 'tooLong' : null;
+  return getOrganizationGroupNameError(name);
 }
 
 /**

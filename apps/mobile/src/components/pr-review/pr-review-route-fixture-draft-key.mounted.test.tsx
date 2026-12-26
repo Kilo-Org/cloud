@@ -1,8 +1,11 @@
 import { createElement, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { providerPrScopedKey } from '@kilocode/app-shared/provider-review';
+
 import { act, TestRenderer } from '@/test/renderer';
 
+import { saveDraft } from '@/lib/persist/drafts';
 import type * as PendingReviewProviderModule from '@/lib/pr-review/pending-review-provider';
 import {
   pendingReviewDraftKey,
@@ -103,9 +106,21 @@ function mount(
   });
 }
 
+async function mountAsync(
+  params: Record<string, unknown>,
+  surface: PrReviewRouteSurface
+): Promise<void> {
+  route.params = params;
+  captured.draftEntityKey = null;
+  await act(() => {
+    renderer = TestRenderer.create(createElement(PrReviewRouteFixture, { surface }));
+  });
+}
+
 beforeEach(() => {
   route.params = {};
   captured.draftEntityKey = null;
+  vi.mocked(saveDraft).mockClear();
 });
 
 afterEach(() => {
@@ -167,5 +182,40 @@ describe('PR-review route fixture pending-review draft key', () => {
       })
     );
     expect(captured.draftEntityKey).not.toBe(pendingReviewDraftKey('acme', 'app', 11));
+  });
+
+  it('seeds conversation and inline comment drafts with the canonical provider-scoped key', async () => {
+    const ref = {
+      platform: 'gitlab' as const,
+      projectPath: 'group/app',
+      mrIid: 7,
+      instanceHint: 'https://gitlab.example.com',
+    };
+    const baseParams = {
+      platform: 'gitlab',
+      identity: ['group', 'app', '7'],
+      instance: 'https://gitlab.example.com',
+      state: 'long',
+    };
+
+    await mountAsync(baseParams, 'screen-conversation-comment');
+    expect(saveDraft).toHaveBeenCalledWith(
+      'review-copy-fixture',
+      providerPrScopedKey(ref, 'pr-conversation-key'),
+      expect.any(String)
+    );
+    renderer?.unmount();
+    renderer = null;
+
+    vi.mocked(saveDraft).mockClear();
+    await mountAsync(
+      { ...baseParams, path: 'src/index.ts', side: 'RIGHT', line: '12' },
+      'screen-comment-composer'
+    );
+    expect(saveDraft).toHaveBeenCalledWith(
+      'review-copy-fixture',
+      providerPrScopedKey(ref, 'pr-comment-key'),
+      expect.any(String)
+    );
   });
 });

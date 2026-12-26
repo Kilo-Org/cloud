@@ -74,7 +74,6 @@ import {
   MergeMethodSchema,
   ReactionContentSchema,
   ReviewEventSchema,
-  ReviewSideSchema,
   buildAddReactionVariables,
   buildCreateReviewCommentParams,
   buildDeleteCommentParams,
@@ -153,27 +152,13 @@ const ListInboxInput = z
   })
   .strict();
 
-const CreateReviewCommentInput = ownerRepoSchema
-  .extend({
-    number: prNumberSchema,
-    body: z.string().min(1).max(65_535),
-    path: z.string().min(1).max(1024),
-    line: z.number().int().positive(),
-    side: ReviewSideSchema,
-    startLine: z.number().int().positive().optional(),
-    startSide: ReviewSideSchema.optional(),
-    commitSha: z.string().min(40).max(64),
-    operationKey: operationKeySchema,
-  })
-  .strict()
-  .refine(v => v.startLine === undefined || v.startLine <= v.line, {
-    message: 'startLine must be <= line',
-    path: ['startLine'],
-  })
-  .refine(v => (v.startLine === undefined) === (v.startSide === undefined), {
-    message: 'startLine and startSide must be provided together',
-    path: ['startSide'],
-  });
+const CreateReviewCommentInput = CommentPositionSchema.extend({
+  ...ownerRepoSchema.shape,
+  number: prNumberSchema,
+  body: z.string().min(1).max(65_535),
+  commitSha: z.string().min(40).max(64),
+  operationKey: operationKeySchema,
+}).strict();
 
 const ReplyToCommentInput = ownerRepoSchema
   .extend({

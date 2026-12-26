@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { resolveDefaultOrganizationId } from '@/lib/organization-default';
+
 import { resolveShareNewSessionOrganization } from './share-new-session-org';
 
 const DENIED = { selectedOrganizationAccessDenied: true } as const;
@@ -98,5 +100,20 @@ describe('resolveShareNewSessionOrganization', () => {
         ...DENIED,
       })
     ).toBe('org-lost');
+  });
+});
+
+describe('resolveDefaultOrganizationId', () => {
+  it('returns the first membership when no selection is excluded', () => {
+    expect(resolveDefaultOrganizationId(['org-first', 'org-second'])).toBe('org-first');
+  });
+
+  it('skips the excluded selection in favor of the next membership', () => {
+    expect(resolveDefaultOrganizationId(['org-lost', 'org-first'], 'org-lost')).toBe('org-first');
+  });
+
+  it('returns Personal when the list is empty or only holds the excluded selection', () => {
+    expect(resolveDefaultOrganizationId([])).toBeNull();
+    expect(resolveDefaultOrganizationId(['org-lost'], 'org-lost')).toBeNull();
   });
 });

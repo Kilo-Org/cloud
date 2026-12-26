@@ -7,6 +7,7 @@ import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { randomBytes, randomInt, randomUUID, createHash, createHmac } from 'crypto';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
+import { EMAIL_VERIFICATION_CODE_LENGTH } from '@kilocode/app-shared/auth';
 import { captureMessage } from '@sentry/nextjs';
 import {
   EMAIL_CODE_EXPIRY_MINUTES,
@@ -305,7 +306,10 @@ export async function createSignInCode(
 ): Promise<{ code: string; challengeId: string }> {
   const purpose = options?.purpose ?? MAGIC_LINK_TOKEN_PURPOSE.signInCode;
   const codeEmail = getDeliveredEmailAddress(email);
-  const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+  const code = String(randomInt(0, 10 ** EMAIL_VERIFICATION_CODE_LENGTH)).padStart(
+    EMAIL_VERIFICATION_CODE_LENGTH,
+    '0'
+  );
   // A decoy row carries the normal attempt budget for its challenge but
   // stores a random digest no presented six-digit code can ever hash to:
   // the `decoy:` prefix keeps it structurally distinct from every keyed

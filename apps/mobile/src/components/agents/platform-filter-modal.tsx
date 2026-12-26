@@ -1,3 +1,7 @@
+import {
+  PLATFORM_FILTER_METADATA_BY_FILTER,
+  type PlatformFilter,
+} from '@kilocode/app-shared/platforms';
 import { Check } from '@/components/ui/icons';
 import { memo, useCallback, useMemo, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
@@ -55,36 +59,31 @@ type ProjectFilterGroup = {
   displayName: string;
 };
 
+/**
+ * Exhaustive mapping from the shared platform filter buckets to mobile's i18n
+ * keys; `null` falls back to the canonical label in
+ * `PLATFORM_FILTER_METADATA_BY_FILTER`. Adding a bucket to the shared
+ * `PlatformFilter` contract fails typecheck here until mobile decides its label.
+ */
+const PLATFORM_FILTER_I18N_KEYS = {
+  'cloud-agent': 'agentChat.sessionFilter.platformCloud',
+  extension: 'agentChat.sessionFilter.platformExtension',
+  desktop: 'agentChat.sessionFilter.platformDesktop',
+  cli: 'agentChat.sessionFilter.platformCli',
+  slack: 'agentChat.sessionFilter.platformSlack',
+  github: 'common.github',
+  linear: 'agentChat.sessionFilter.platformLinear',
+  gastown: null,
+  other: 'agentChat.sessionFilter.platformOther',
+} as const satisfies Record<PlatformFilter, string | null>;
+
 function platformFilterLabel(p: string): string {
-  switch (p) {
-    case 'cloud-agent': {
-      return i18n.t('agentChat.sessionFilter.platformCloud');
-    }
-    case 'extension': {
-      return i18n.t('agentChat.sessionFilter.platformExtension');
-    }
-    case 'desktop': {
-      return i18n.t('agentChat.sessionFilter.platformDesktop');
-    }
-    case 'cli': {
-      return i18n.t('agentChat.sessionFilter.platformCli');
-    }
-    case 'slack': {
-      return i18n.t('agentChat.sessionFilter.platformSlack');
-    }
-    case 'github': {
-      return i18n.t('common.github');
-    }
-    case 'linear': {
-      return i18n.t('agentChat.sessionFilter.platformLinear');
-    }
-    case 'other': {
-      return i18n.t('agentChat.sessionFilter.platformOther');
-    }
-    default: {
-      return platformLabel(p);
-    }
+  if (!Object.hasOwn(PLATFORM_FILTER_I18N_KEYS, p)) {
+    return platformLabel(p);
   }
+  const filter = p as PlatformFilter;
+  const key = PLATFORM_FILTER_I18N_KEYS[filter];
+  return key ? i18n.t(key) : PLATFORM_FILTER_METADATA_BY_FILTER[filter].label;
 }
 
 /** Collapse a persisted platform variant into the single bucket row it maps to.

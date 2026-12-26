@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as net from 'node:net';
 import * as path from 'node:path';
+import { parseEnvValue, quoteEnvValue } from '../../packages/env-config/src/index';
 import { getService, getInfraProfile, getAllInfraProfiles, serviceCommand } from './services';
 import { shellQuote } from './shell';
 import {
@@ -517,7 +518,7 @@ export function composeInterpolatedKeys(composeFilePath: string): string[] {
 /** Compose-safe assignment: quote and escape only when the value needs it. */
 export function formatComposeEnvAssignment(key: string, value: string): string {
   if (/^[A-Za-z0-9_./:@%+=,-]*$/.test(value)) return `${key}=${value}`;
-  return `${key}="${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n')}"`;
+  return `${key}=${quoteEnvValue(value)}`;
 }
 
 /**
@@ -617,11 +618,9 @@ export function readEnvValue(filePath: string, key: string): string | undefined 
   const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const match = new RegExp(`^${escapedKey}=(.*)$`, 'm').exec(content);
   if (!match) return undefined;
-  // Strip matching surrounding quotes so KEY="" and KEY='' read as empty
-  // strings rather than two-character strings containing the quotes.
   // Returns "" (not undefined) for explicitly-empty values so callers can
   // distinguish "key absent from file" from "key present but empty".
-  return match[1].replace(/^"(.*)"$/, '$1').replace(/^'(.*)'$/, '$1');
+  return parseEnvValue(match[1]);
 }
 
 export function readEnvMtime(filePath: string): number | undefined {

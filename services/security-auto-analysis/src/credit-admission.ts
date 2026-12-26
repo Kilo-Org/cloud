@@ -80,6 +80,7 @@ export async function readAnalysisCreditAdmission(params: {
         {
           method: 'GET',
           headers: { Authorization: `Bearer ${params.authToken}` },
+          redirect: 'manual',
           signal: AbortSignal.timeout(params.timeoutMs ?? ADMISSION_READ_TIMEOUT_MS),
         }
       )

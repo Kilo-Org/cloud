@@ -55,6 +55,8 @@ export {
   MAX_IMPORT_ZIP_BYTES,
 } from './limits';
 
+export { CONFIG_ARCHIVE_FILE_NAME } from '@kilocode/app-shared/agent-profile';
+
 export { parseLocalConfigArchive } from './parse';
 
 export { LIMIT_UNIT, overLimitMessage, overTotalMessage } from '../contracts/limit-copy';

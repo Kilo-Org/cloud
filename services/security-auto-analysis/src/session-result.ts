@@ -50,7 +50,7 @@ export async function fetchLatestAssistantText(params: {
   const token = await generateInternalServiceToken(params.userId, params.nextAuthSecret);
   const response = await fetch(
     `${params.sessionIngestWorkerUrl}/api/session/${encodeURIComponent(params.sessionId)}/export`,
-    { headers: { Authorization: `Bearer ${token}` } }
+    { headers: { Authorization: `Bearer ${token}` }, redirect: 'manual' }
   );
   if (response.status === 404) return null;
   if (!response.ok) {

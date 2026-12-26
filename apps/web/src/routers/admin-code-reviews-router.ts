@@ -19,6 +19,7 @@ import {
   excludeModelNotFoundSqlCondition,
   modelNotFoundSqlCondition,
 } from '@/lib/code-reviews/model-not-found';
+import { escapeLikePattern } from '@/lib/sql-like';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import {
   CODE_REVIEW_FALLBACK_ERROR_CATEGORIES,
@@ -1606,6 +1607,7 @@ export const adminCodeReviewsRouter = createTRPCRouter({
   searchUsers: adminProcedure
     .input(z.object({ query: z.string().min(1) }))
     .query(async ({ input }) => {
+      const escapedQuery = escapeLikePattern(input.query);
       const result = await db
         .select({
           id: kilocode_users.id,
@@ -1615,8 +1617,8 @@ export const adminCodeReviewsRouter = createTRPCRouter({
         .from(kilocode_users)
         .where(
           or(
-            ilike(kilocode_users.google_user_email, `%${input.query}%`),
-            ilike(kilocode_users.google_user_name, `%${input.query}%`),
+            ilike(kilocode_users.google_user_email, `%${escapedQuery}%`),
+            ilike(kilocode_users.google_user_name, `%${escapedQuery}%`),
             eq(kilocode_users.id, input.query)
           )
         )

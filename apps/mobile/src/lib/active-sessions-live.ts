@@ -42,6 +42,7 @@ import {
 
 import { buildActiveSessionsInput } from '@/lib/agent-session-input';
 import { type ActiveSession } from '@/lib/hooks/use-agent-sessions';
+import { type ActiveSessionsStormReason } from '@/lib/telemetry/active-sessions-storm';
 
 export { CLOUD_AGENT_CONNECTION_ID };
 
@@ -503,7 +504,10 @@ export function hasUnenrichedLiveId(rows: readonly CachedActiveSession[]): boole
 /** Actions produced by routing a live-sync system event. */
 type LiveSystemEventAction =
   | { type: 'write'; updater: (current: readonly CachedActiveSession[]) => CachedActiveSession[] }
-  | { type: 'refresh'; reason: 'cli-connected' | 'cli-disconnected' };
+  | {
+      type: 'refresh';
+      reason: Extract<ActiveSessionsStormReason, 'cli-connected' | 'cli-disconnected'>;
+    };
 
 /**
  * Pure routing for ActiveSessionsLiveSync system events. session.status.updated

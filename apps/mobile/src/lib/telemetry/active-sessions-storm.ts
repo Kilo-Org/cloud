@@ -27,24 +27,19 @@ const ACTIVE_SESSIONS_STORM_MESSAGE = 'Active sessions refresh storm';
 const STORM_FINGERPRINT = ['active-sessions-refresh-storm'] as const;
 
 /** The fixed reason schema of the line; a reason absent from a storm is 0. */
-export type ActiveSessionsStormReason =
-  | 'enrichment'
-  | 'cli-connected'
-  | 'cli-disconnected'
-  | 'reconnect'
-  | 'manual'
-  | 'foreground'
-  | 'reconcile';
+export const ACTIVE_SESSIONS_STORM_REASONS = [
+  'enrichment',
+  'cli-connected',
+  'cli-disconnected',
+  'reconnect',
+  'manual',
+  'foreground',
+  'reconcile',
+] as const;
 
-export type ActiveSessionsStormReasonCounts = {
-  enrichment: number;
-  'cli-connected': number;
-  'cli-disconnected': number;
-  reconnect: number;
-  manual: number;
-  foreground: number;
-  reconcile: number;
-};
+export type ActiveSessionsStormReason = (typeof ACTIVE_SESSIONS_STORM_REASONS)[number];
+
+export type ActiveSessionsStormReasonCounts = Record<ActiveSessionsStormReason, number>;
 
 export type ActiveSessionsStormReport = {
   /** Refresh triggers the batch held. */
@@ -65,32 +60,22 @@ const countSchema = z.number().int().nonnegative();
 export function buildActiveSessionsStormReasons(
   countFor: (reason: ActiveSessionsStormReason) => number
 ): ActiveSessionsStormReasonCounts {
-  return {
-    enrichment: countFor('enrichment'),
-    'cli-connected': countFor('cli-connected'),
-    'cli-disconnected': countFor('cli-disconnected'),
-    reconnect: countFor('reconnect'),
-    manual: countFor('manual'),
-    foreground: countFor('foreground'),
-    reconcile: countFor('reconcile'),
-  };
+  return Object.fromEntries(
+    ACTIVE_SESSIONS_STORM_REASONS.map(reason => [reason, countFor(reason)] as const)
+  ) as ActiveSessionsStormReasonCounts;
 }
 
 // A plain `z.object`, never `strictObject`: scope-added extra keys are
 // stripped from the diagnostic rather than turning it into an ordinary event.
+const reasonCountsSchema = z.object(
+  Object.fromEntries(ACTIVE_SESSIONS_STORM_REASONS.map(reason => [reason, countSchema] as const))
+);
+
 const stormExtraSchema = z.object({
   triggers: countSchema,
   coalesced: countSchema,
   replacements: countSchema,
-  reasons: z.object({
-    enrichment: countSchema,
-    'cli-connected': countSchema,
-    'cli-disconnected': countSchema,
-    reconnect: countSchema,
-    manual: countSchema,
-    foreground: countSchema,
-    reconcile: countSchema,
-  }),
+  reasons: reasonCountsSchema,
 });
 
 /** File one storm summary through the app's telemetry sink. */

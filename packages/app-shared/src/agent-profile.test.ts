@@ -11,6 +11,7 @@ import {
   dedupeCustomModeOptions,
   DIRECT_CLOUD_AGENT_MODES,
   ensureSelectedCustomModeOption,
+  INSTRUCTION_NAME_PATTERN,
   INTERNAL_CLOUD_AGENT_MODES,
   isBuiltinAgentMode,
   isRedundantAgentSlug,
@@ -20,6 +21,7 @@ import {
   MAX_AGENT_NAME_LENGTH,
   MAX_AGENT_SLUG_LENGTH,
   MAX_ENVIRONMENT_KEY_LENGTH,
+  MAX_INSTRUCTION_NAME_LENGTH,
   MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
   MAX_KILO_COMMAND_NAME_LENGTH,
   MAX_KILO_COMMAND_TEMPLATE_LENGTH,
@@ -46,6 +48,7 @@ import {
   skillCompanionFileSegments,
   type PermissionTool,
   type ProfileSelectorProfile,
+  validateInstructionName,
 } from './agent-profile';
 
 describe('reserved environment keys', () => {
@@ -272,6 +275,24 @@ describe('mergePermissions', () => {
   it('returns a whole-agent action unchanged instead of rewriting it per tool', () => {
     expect(mergePermissions('deny', new Set<PermissionTool>(['read']))).toBe('deny');
     expect(mergePermissions('ask', new Set<PermissionTool>())).toBe('ask');
+  });
+});
+
+describe('instruction name contract', () => {
+  it('accepts slugs and rejects the reserved Cloud-Agent name last', () => {
+    expect(validateInstructionName('rules-2024')).toBeNull();
+    expect(INSTRUCTION_NAME_PATTERN.test('rules-2024')).toBe(true);
+    expect(validateInstructionName('cloud-agent')).toBe('reserved');
+  });
+
+  it('checks empty, too-long, bad-name, and reserved in order', () => {
+    expect(validateInstructionName('')).toBe('empty');
+    expect(validateInstructionName('a'.repeat(MAX_INSTRUCTION_NAME_LENGTH + 1))).toBe('too-long');
+    expect(validateInstructionName('Cloud Agent')).toBe('bad-name');
+    expect(validateInstructionName('cloud-agent')).toBe('reserved');
+    expect(validateInstructionName(`${'a'.repeat(MAX_INSTRUCTION_NAME_LENGTH)}-!.`)).toBe(
+      'too-long'
+    );
   });
 });
 

@@ -18,7 +18,12 @@ type Connection = {
 };
 
 const mockMutationCalls: Array<{ op: string; input: unknown }> = [];
+const mockMutationOptions: Array<{
+  __op?: string;
+  onSuccess?: (result: { matchedRegistry: string; guardrail: { name: string } }) => Promise<void>;
+}> = [];
 const mockConnections: { current: Connection[] } = { current: [] };
+const mockInvalidateQueries = jest.fn(async (_options: unknown) => undefined);
 const mockConfirm = jest.fn<(options: ConfirmOptions) => Promise<boolean>>(async () => true);
 
 type ConfirmOptions = {
@@ -35,7 +40,11 @@ jest.mock('@tanstack/react-query', () => ({
     hasNextPage: false,
     isFetchingNextPage: false,
   }),
-  useMutation: (options: { __op?: string }) => {
+  useMutation: (options: {
+    __op?: string;
+    onSuccess?: (result: { matchedRegistry: string; guardrail: { name: string } }) => Promise<void>;
+  }) => {
+    mockMutationOptions.push(options);
     const op = options.__op ?? 'unknown';
     return {
       isPending: false,
@@ -45,7 +54,7 @@ jest.mock('@tanstack/react-query', () => ({
       },
     };
   },
-  useQueryClient: () => ({ invalidateQueries: jest.fn(async () => undefined) }),
+  useQueryClient: () => ({ invalidateQueries: mockInvalidateQueries }),
 }));
 
 jest.mock('@/lib/trpc/utils', () => ({
@@ -55,6 +64,9 @@ jest.mock('@/lib/trpc/utils', () => ({
         listConnections: {
           infiniteQueryOptions: (input: unknown) => ({ input }),
           pathKey: () => ['organizations', 'mcpGuardrails', 'listConnections'],
+        },
+        browse: {
+          pathKey: () => ['organizations', 'mcpGuardrails', 'browse'],
         },
         approveConnection: {
           mutationOptions: (options: object) => ({ ...options, __op: 'approveConnection' }),
@@ -159,6 +171,8 @@ function findButton(container: Element, label: string): HTMLButtonElement {
 
 afterEach(() => {
   mockMutationCalls.length = 0;
+  mockMutationOptions.length = 0;
+  mockInvalidateQueries.mockClear();
   mockConfirm.mockReset();
   mockConfirm.mockResolvedValue(true);
 });
@@ -241,6 +255,32 @@ describe('McpAuditLog approval safety', () => {
           op: 'approveConnection',
           input: { organizationId: 'org-1', identityKey: 'package:npm:@evil/mcp' },
         },
+      ]);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test('refreshes the allow list, audit log, and browse queries after approval', async () => {
+    const connection = remoteConnection();
+    const { cleanup } = await renderAuditLog([connection]);
+    try {
+      const onSuccess = mockMutationOptions.at(-1)?.onSuccess;
+      expect(onSuccess).toBeDefined();
+      await act(async () => {
+        await onSuccess?.({
+          matchedRegistry: 'kilo_marketplace',
+          guardrail: { name: 'Remote server' },
+        });
+      });
+      expect(mockInvalidateQueries.mock.calls).toEqual([
+        [
+          {
+            queryKey: ['organizations', 'mcpGuardrails', 'list', { organizationId: 'org-1' }],
+          },
+        ],
+        [{ queryKey: ['organizations', 'mcpGuardrails', 'listConnections'] }],
+        [{ queryKey: ['organizations', 'mcpGuardrails', 'browse'] }],
       ]);
     } finally {
       await cleanup();

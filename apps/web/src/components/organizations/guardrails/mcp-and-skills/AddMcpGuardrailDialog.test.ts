@@ -42,6 +42,9 @@ jest.mock('@/lib/trpc/utils', () => ({
         list: {
           queryKey: (input: unknown) => ['organizations', 'mcpGuardrails', 'list', input],
         },
+        listConnections: {
+          pathKey: () => ['organizations', 'mcpGuardrails', 'listConnections'],
+        },
         browse: {
           pathKey: () => ['organizations', 'mcpGuardrails', 'browse'],
           infiniteQueryOptions: () => ({}),
@@ -289,13 +292,14 @@ describe('AddMcpGuardrailDialog', () => {
       'versionSpec',
       '^1.2.3'
     );
-    expect(mockInvalidateQueries).toHaveBeenCalledTimes(2);
+    expect(mockInvalidateQueries).toHaveBeenCalledTimes(3);
     expect(mockInvalidateQueries.mock.calls).toEqual([
       [
         {
           queryKey: ['organizations', 'mcpGuardrails', 'list', { organizationId: 'org-1' }],
         },
       ],
+      [{ queryKey: ['organizations', 'mcpGuardrails', 'listConnections'] }],
       [{ queryKey: ['organizations', 'mcpGuardrails', 'browse'] }],
     ]);
     expect(mockToastSuccess).toHaveBeenCalledWith('Added 8 allowed MCP servers.');
@@ -319,7 +323,7 @@ describe('AddMcpGuardrailDialog', () => {
     expect(mockToastSuccess).toHaveBeenCalledWith('Added 1 allowed MCP server.');
     expect(mockToastError).toHaveBeenCalledWith('Beta: b broke\nGamma: c broke');
     expect(mockOnClose).not.toHaveBeenCalled();
-    expect(mockInvalidateQueries).toHaveBeenCalledTimes(2);
+    expect(mockInvalidateQueries).toHaveBeenCalledTimes(3);
 
     const retryButton = findButton(container, 'Add 2 MCP servers');
     expect(retryButton.disabled).toBe(false);
@@ -353,7 +357,7 @@ describe('AddMcpGuardrailDialog', () => {
     expect(mockToastSuccess).not.toHaveBeenCalled();
     expect(mockToastError).toHaveBeenCalledWith('Alpha: network down\nBeta: network down');
     expect(mockOnClose).not.toHaveBeenCalled();
-    expect(mockInvalidateQueries).toHaveBeenCalledTimes(2);
+    expect(mockInvalidateQueries).toHaveBeenCalledTimes(3);
 
     const retryButton = findButton(container, 'Add 2 MCP servers');
     expect(retryButton.disabled).toBe(false);

@@ -94,7 +94,7 @@ export type MergeVars = MergePullRequestInput | ProviderMergeVars;
 /** The auto-merge vars for a provider MR (GitLab; Bitbucket answers unsupported). */
 type ProviderAutoMergeVars = { expectedHeadSha: string };
 export type EnableAutoMergeVars = GithubAutoMergeInput | ProviderAutoMergeVars;
-export type DisableAutoMergeVars = GithubDisableAutoMergeInput | ProviderAutoMergeVars;
+type DisableAutoMergeVars = GithubDisableAutoMergeInput | ProviderAutoMergeVars;
 
 /**
  * The resolved auto-merge answer across arms: GitHub reports
@@ -103,7 +103,7 @@ export type DisableAutoMergeVars = GithubDisableAutoMergeInput | ProviderAutoMer
  * same `TData`; only `supported: false` (Bitbucket has no auto-merge API)
  * is read back, to keep the success announcement off an unsupported answer.
  */
-export type AutoMergeOutcome = {
+type AutoMergeOutcome = {
   enabled?: boolean;
   prNodeId?: string;
   supported?: boolean;

@@ -264,8 +264,12 @@ describe('useMutationOutbox write helpers', () => {
       scope: 'personal',
       input: null,
     });
-    await result.remove('fp');
+    let removed = true;
+    await act(async () => {
+      removed = await result.remove('fp');
+    });
 
+    expect(removed).toBe(false);
     expect(writeOutboxRowMock).not.toHaveBeenCalled();
     expect(removeOutboxRowMock).not.toHaveBeenCalled();
   });
@@ -756,6 +760,74 @@ describe('useMutationOutbox shared snapshot', () => {
     expect(removeOutboxRowMock).toHaveBeenCalledWith('u1', 'fp-a');
   });
 
+  it('pins callbacks captured while identity was loading to the user that settled', async () => {
+    identityMock.value = { userId: undefined, isLoading: true };
+    const { resultRef, rerender } = mountOutbox();
+    const captured = requireResult(resultRef);
+
+    listOutboxRowsMock.mockResolvedValueOnce([
+      safeRetryRow({ fingerprint: 'fp-a', operationKey: 'key-a' }),
+    ]);
+    identityMock.value = { userId: 'u1', isLoading: false };
+    rerender();
+    await flushMicrotasks();
+    expect(captured.getStoredOperationKey('fp-a')).toBe('key-a');
+
+    listOutboxRowsMock.mockResolvedValueOnce([
+      safeRetryRow({ fingerprint: 'fp-b', operationKey: 'key-b' }),
+    ]);
+    identityMock.value = { userId: 'u2', isLoading: false };
+    rerender();
+    await flushMicrotasks();
+
+    await act(async () => {
+      await captured.writeSafeRetry({
+        operationKey: 'fresh-key',
+        fingerprint: 'fp-b',
+        input: { prompt: 'hello' },
+      });
+      await captured.remove('fp-b');
+    });
+
+    expect(writeOutboxRowMock).toHaveBeenCalledWith(
+      'u1',
+      expect.objectContaining({ fingerprint: 'fp-b' })
+    );
+    expect(writeOutboxRowMock).not.toHaveBeenCalledWith('u2', expect.anything());
+    expect(removeOutboxRowMock).toHaveBeenCalledWith('u1', 'fp-b');
+  });
+
+  it('keeps settled signed-out callbacks pinned to no user after another account signs in', async () => {
+    identityMock.value = { userId: undefined, isLoading: false };
+    const { resultRef, rerender } = mountOutbox();
+    await flushMicrotasks();
+    const captured = requireResult(resultRef);
+
+    listOutboxRowsMock.mockResolvedValueOnce([
+      safeRetryRow({ fingerprint: 'fp-b', operationKey: 'key-b' }),
+    ]);
+    identityMock.value = { userId: 'u2', isLoading: false };
+    rerender();
+    await flushMicrotasks();
+
+    expect(captured.getStoredOperationKey('fp-b')).toBeNull();
+    expect(requireResult(resultRef).getStoredOperationKey('fp-b')).toBe('key-b');
+
+    let removed = true;
+    await act(async () => {
+      await captured.writeSafeRetry({
+        operationKey: 'fresh-key',
+        fingerprint: 'fp-b',
+        input: { prompt: 'hello' },
+      });
+      removed = await captured.remove('fp-b');
+    });
+
+    expect(removed).toBe(false);
+    expect(writeOutboxRowMock).not.toHaveBeenCalled();
+    expect(removeOutboxRowMock).not.toHaveBeenCalled();
+  });
+
   it('no-ops mutation callbacks while identity is reloading', async () => {
     const { resultRef, rerender } = mountOutbox();
     await flushMicrotasks();
@@ -764,6 +836,7 @@ describe('useMutationOutbox shared snapshot', () => {
 
     let safeRetryResult: OutboxWriteResult | null = null;
     let reconcileResult: OutboxWriteResult | null = null;
+    let removed = true;
     await act(async () => {
       safeRetryResult = await requireResult(resultRef).writeSafeRetry({
         operationKey: 'fresh-key',
@@ -776,11 +849,12 @@ describe('useMutationOutbox shared snapshot', () => {
         scope: 'personal',
         input: { repoFullName: 'kilo/repo' },
       });
-      await requireResult(resultRef).remove('fp-1');
+      removed = await requireResult(resultRef).remove('fp-1');
     });
 
     expect(safeRetryResult).toEqual({ ok: false, reason: 'stale' });
     expect(reconcileResult).toEqual({ ok: false, reason: 'stale' });
+    expect(removed).toBe(false);
     expect(writeOutboxRowMock).not.toHaveBeenCalled();
     expect(removeOutboxRowMock).not.toHaveBeenCalled();
   });

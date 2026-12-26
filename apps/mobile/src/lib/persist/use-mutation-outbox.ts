@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import {
@@ -153,14 +153,27 @@ export function useMutationOutbox() {
 
   // Keep a known render-time user as the target: an async callback captured
   // under account A must never retarget account B after a switch. Only a
-  // callback captured before identity settled falls back to the settled ref.
-  const resolveTargetUserId = useCallback((): string | undefined => {
-    const identity = identityRef.current;
-    if (identity.isLoading) {
-      return undefined;
-    }
-    return userId ?? identity.userId;
-  }, [userId]);
+  // callback captured before identity settled adopts the settled user, and it
+  // pins to that user after later switches; a callback captured in a settled
+  // signed-out render stays pinned to no user.
+  const resolveTargetUserId = useMemo(() => {
+    let settledUserId: string | undefined = undefined;
+    let hasSettledUserId = false;
+    return (): string | undefined => {
+      const identity = identityRef.current;
+      if (identity.isLoading) {
+        return undefined;
+      }
+      if (!isLoading) {
+        return userId;
+      }
+      if (!hasSettledUserId) {
+        settledUserId = identity.userId;
+        hasSettledUserId = true;
+      }
+      return settledUserId;
+    };
+  }, [isLoading, userId]);
 
   const getStoredOperationKey = useCallback(
     (fingerprint: string): string | null => {
@@ -194,8 +207,16 @@ export function useMutationOutbox() {
   );
 
   const remove = useCallback(
-    (fingerprint: string): Promise<boolean> =>
-      removeMutationOutboxRow(resolveTargetUserId(), fingerprint),
+    (fingerprint: string): Promise<boolean> => {
+      if (identityRef.current.isLoading) {
+        return Promise.resolve(false);
+      }
+      const targetUserId = resolveTargetUserId();
+      if (!targetUserId) {
+        return Promise.resolve(false);
+      }
+      return removeMutationOutboxRow(targetUserId, fingerprint);
+    },
     [resolveTargetUserId]
   );
 

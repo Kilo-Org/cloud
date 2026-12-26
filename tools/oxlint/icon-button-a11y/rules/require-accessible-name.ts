@@ -16,12 +16,29 @@ function attributeName(attribute: ESTree.JSXAttribute): string | null {
   return attribute.name.type === 'JSXIdentifier' ? attribute.name.name : null;
 }
 
-function isTrueExpression(expression: ESTree.Expression): boolean {
-  return expression.type === 'Literal' && expression.value === true;
+function unwrapExpression(expression: ESTree.Expression): ESTree.Expression {
+  let current = expression;
+  for (;;) {
+    switch (current.type) {
+      case 'ParenthesizedExpression':
+      case 'ChainExpression':
+        current = current.expression;
+        continue;
+      case 'TSAsExpression':
+      case 'TSTypeAssertion':
+      case 'TSNonNullExpression':
+      case 'TSSatisfiesExpression':
+        current = (current as { readonly expression: ESTree.Expression }).expression;
+        continue;
+      default:
+        return current;
+    }
+  }
 }
 
-function isTrueStringLiteral(expression: ESTree.Expression): boolean {
-  return expression.type === 'Literal' && expression.value === 'true';
+function isTrueExpression(expression: ESTree.Expression): boolean {
+  const target = unwrapExpression(expression);
+  return target.type === 'Literal' && (target.value === true || target.value === 'true');
 }
 
 function attributeIsTrue(attribute: ESTree.JSXAttribute): boolean {
@@ -31,7 +48,78 @@ function attributeIsTrue(attribute: ESTree.JSXAttribute): boolean {
   if (value.type !== 'JSXExpressionContainer') return false;
   const expression = value.expression;
   if (expression.type === 'JSXEmptyExpression') return false;
-  return isTrueExpression(expression) || isTrueStringLiteral(expression);
+  return isTrueExpression(expression);
+}
+
+function isStaticallyNullish(expression: ESTree.Expression): boolean {
+  const target = unwrapExpression(expression);
+  return (
+    (target.type === 'Literal' && target.value === null) ||
+    (target.type === 'Identifier' && target.name === 'undefined')
+  );
+}
+
+function isStaticallyFalsy(expression: ESTree.Expression): boolean {
+  const target = unwrapExpression(expression);
+  if (target.type === 'Identifier') return target.name === 'undefined';
+  if (target.type !== 'Literal') return false;
+  return !target.value;
+}
+
+function isStaticallyTruthy(expression: ESTree.Expression): boolean {
+  const target = unwrapExpression(expression);
+  if (target.type !== 'Literal') return false;
+  return Boolean(target.value);
+}
+
+function isStaticallyNonNullish(expression: ESTree.Expression): boolean {
+  const target = unwrapExpression(expression);
+  if (target.type === 'Literal') return target.value !== null;
+  return target.type === 'TemplateLiteral' || target.type === 'JSXElement';
+}
+
+function expressionHasName(expression: ESTree.Expression): boolean {
+  const target = unwrapExpression(expression);
+  switch (target.type) {
+    case 'Literal':
+      if (typeof target.value === 'string') return target.value.trim().length > 0;
+      return target.value !== null && target.value !== false;
+    case 'Identifier':
+      return target.name !== 'undefined';
+    case 'TemplateLiteral': {
+      if (target.expressions.length === 0) {
+        const quasi = target.quasis[0];
+        return quasi !== undefined && (quasi.value.cooked ?? quasi.value.raw).trim().length > 0;
+      }
+      if (target.quasis.some(quasi => (quasi.value.cooked ?? quasi.value.raw).trim().length > 0)) {
+        return true;
+      }
+      return target.expressions.every(expression => expressionHasName(expression));
+    }
+    case 'ConditionalExpression':
+      return expressionHasName(target.consequent) && expressionHasName(target.alternate);
+    case 'LogicalExpression': {
+      const { left, right, operator } = target;
+      if (operator === '&&') {
+        if (!isStaticallyTruthy(left)) return false;
+        return expressionHasName(right);
+      }
+      if (operator === '||') {
+        if (isStaticallyTruthy(left)) return expressionHasName(left);
+        if (isStaticallyFalsy(left)) return expressionHasName(right);
+        return expressionHasName(left) && expressionHasName(right);
+      }
+      if (isStaticallyNullish(left)) return expressionHasName(right);
+      return expressionHasName(left) && expressionHasName(right);
+    }
+    case 'SequenceExpression': {
+      const last = target.expressions[target.expressions.length - 1];
+      return last === undefined ? false : expressionHasName(last);
+    }
+    default:
+      // A dynamic value may resolve to a name; do not flag it.
+      return true;
+  }
 }
 
 function attributeHasName(attribute: ESTree.JSXAttribute): boolean {
@@ -43,17 +131,7 @@ function attributeHasName(attribute: ESTree.JSXAttribute): boolean {
   if (value.type !== 'JSXExpressionContainer') return true;
   const expression = value.expression;
   if (expression.type === 'JSXEmptyExpression') return false;
-  if (expression.type === 'Identifier' && expression.name === 'undefined') return false;
-  if (expression.type === 'Literal') {
-    if (typeof expression.value === 'string') return expression.value.trim().length > 0;
-    return expression.value !== null && expression.value !== false;
-  }
-  if (expression.type === 'TemplateLiteral' && expression.expressions.length === 0) {
-    const quasi = expression.quasis[0];
-    return quasi !== undefined && (quasi.value.cooked ?? quasi.value.raw).trim().length > 0;
-  }
-  // A dynamic value may resolve to a name; do not flag it.
-  return true;
+  return expressionHasName(expression);
 }
 
 function isIconBindingName(name: ESTree.JSXIdentifier, iconBindings: ReadonlySet<string>): boolean {
@@ -79,6 +157,89 @@ function isIconElementName(
   return root !== null && namespaceBindings.has(root);
 }
 
+/**
+ * Resolve an expression child that may render text. Returns the number of
+ * icons rendered when every possible branch is statically text-free, or null
+ * when the expression may render visible text or cannot be resolved.
+ */
+function classifyChildExpression(
+  expression: ESTree.Expression | ESTree.JSXElement,
+  iconBindings: ReadonlySet<string>,
+  namespaceBindings: ReadonlySet<string>
+): number | null {
+  if (expression.type === 'JSXElement') {
+    return isIconElementName(expression.openingElement.name, iconBindings, namespaceBindings)
+      ? 1
+      : null;
+  }
+  const target = unwrapExpression(expression);
+  switch (target.type) {
+    case 'Literal':
+      if (typeof target.value === 'string') {
+        return target.value.trim().length > 0 ? null : 0;
+      }
+      if (typeof target.value === 'number') return null;
+      return 0;
+    case 'Identifier':
+      return target.name === 'undefined' ? 0 : null;
+    case 'TemplateLiteral': {
+      if (target.expressions.length > 0) return null;
+      const quasi = target.quasis[0];
+      return quasi !== undefined && (quasi.value.cooked ?? quasi.value.raw).trim().length > 0
+        ? null
+        : 0;
+    }
+    case 'ConditionalExpression': {
+      const consequent = classifyChildExpression(
+        target.consequent,
+        iconBindings,
+        namespaceBindings
+      );
+      const alternate = classifyChildExpression(target.alternate, iconBindings, namespaceBindings);
+      if (consequent === null || alternate === null) return null;
+      return Math.max(consequent, alternate);
+    }
+    case 'LogicalExpression': {
+      const left = classifyChildExpression(target.left, iconBindings, namespaceBindings);
+      if (left === null) return null;
+      if (target.operator === '&&') {
+        if (isStaticallyFalsy(target.left)) return 0;
+        if (!isStaticallyTruthy(target.left)) return null;
+        return classifyChildExpression(target.right, iconBindings, namespaceBindings);
+      }
+      if (target.operator === '||') {
+        if (isStaticallyFalsy(target.left)) {
+          return classifyChildExpression(target.right, iconBindings, namespaceBindings);
+        }
+        if (
+          isStaticallyTruthy(target.left) ||
+          unwrapExpression(target.left).type === 'JSXElement'
+        ) {
+          return left;
+        }
+        const right = classifyChildExpression(target.right, iconBindings, namespaceBindings);
+        if (right === null) return null;
+        return Math.max(left, right);
+      }
+      if (isStaticallyNullish(target.left)) {
+        return classifyChildExpression(target.right, iconBindings, namespaceBindings);
+      }
+      if (isStaticallyNonNullish(target.left)) return left;
+      const right = classifyChildExpression(target.right, iconBindings, namespaceBindings);
+      if (right === null) return null;
+      return Math.max(left, right);
+    }
+    case 'SequenceExpression': {
+      const last = target.expressions[target.expressions.length - 1];
+      return last === undefined
+        ? 0
+        : classifyChildExpression(last, iconBindings, namespaceBindings);
+    }
+    default:
+      return null;
+  }
+}
+
 function isIconOnly(
   node: ESTree.JSXElement,
   iconBindings: ReadonlySet<string>,
@@ -91,9 +252,11 @@ function isIconOnly(
       continue;
     }
     if (child.type === 'JSXExpressionContainer') {
-      // Dynamic expression children may render visible text; do not flag them.
       if (child.expression.type === 'JSXEmptyExpression') continue;
-      return false;
+      const classified = classifyChildExpression(child.expression, iconBindings, namespaceBindings);
+      if (classified === null) return false;
+      iconCount += classified;
+      continue;
     }
     if (child.type === 'JSXElement') {
       if (!isIconElementName(child.openingElement.name, iconBindings, namespaceBindings)) {
@@ -115,7 +278,7 @@ function hasEscapingAttribute(
   for (const attribute of attributes) {
     if (attribute.type === 'JSXSpreadAttribute') return true;
     const name = attributeName(attribute);
-    if (name === 'asChild') return true;
+    if (name === 'asChild' && attributeIsTrue(attribute)) return true;
     if (name === 'aria-hidden' && attributeIsTrue(attribute)) return true;
     if (name !== null && ACCESSIBLE_NAME_ATTRIBUTES.has(name) && attributeHasName(attribute)) {
       return true;

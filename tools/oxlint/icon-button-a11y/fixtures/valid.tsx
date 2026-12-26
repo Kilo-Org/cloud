@@ -7,6 +7,8 @@ import { TooltipTrigger } from '@/components/ui/tooltip';
 
 declare const props: Record<string, unknown>;
 declare const label: string;
+declare const maybeName: string | undefined;
+declare const isExpanded: boolean;
 declare const Child: () => unknown;
 
 export const accepted = [
@@ -31,10 +33,28 @@ export const accepted = [
   <Button asChild>
     <Check />
   </Button>,
+  <Button asChild={true}>
+    <Check />
+  </Button>,
   <button aria-hidden="true">
     <Check />
   </button>,
   <button aria-hidden={true}>
+    <Check />
+  </button>,
+  <button aria-hidden={true as const}>
+    <Check />
+  </button>,
+  <button aria-label={'Save' as const}>
+    <Check />
+  </button>,
+  <button aria-label={isExpanded ? 'Collapse' : 'Expand'}>
+    <Check />
+  </button>,
+  <button aria-label={maybeName || 'Fallback'}>
+    <Check />
+  </button>,
+  <button title={maybeName ?? 'Fallback'}>
     <Check />
   </button>,
   <button>
@@ -46,6 +66,14 @@ export const accepted = [
   </button>,
   <button>{label}</button>,
   <button>{label && <Check />}</button>,
+  <button>{isExpanded && <Check />}</button>,
+  <button>{isExpanded ? <Check /> : label}</button>,
+  <button>{(isExpanded ? <Check /> : null) || 'Fallback'}</button>,
+  <button>{(isExpanded ? <Check /> : null) ?? 'Fallback'}</button>,
+  <button>
+    <Check />
+    {(isExpanded ? null : undefined) || 'Fallback'}
+  </button>,
   <button>
     <Child />
   </button>,

@@ -100,7 +100,11 @@ function ModesList({
                         variant="outline"
                         size="sm"
                         onClick={() => onEditClick(mode)}
-                        aria-label="Edit custom mode"
+                        aria-label={
+                          mode.isDefault && !mode.isOverridden
+                            ? `Customize ${mode.name}`
+                            : `Edit ${mode.name}`
+                        }
                       >
                         <Edit className="h-4 w-4" />
                       </Button>
@@ -110,6 +114,7 @@ function ModesList({
                           size="sm"
                           onClick={() => onDeleteClick(mode)}
                           disabled={lifecycleRouteLocked}
+                          aria-label={`Revert ${mode.name}`}
                           title={
                             lifecycleRouteLocked
                               ? 'Organization owners must revert a routed mode.'
@@ -126,6 +131,7 @@ function ModesList({
                             size="sm"
                             onClick={() => onDeleteClick(mode)}
                             disabled={lifecycleRouteLocked}
+                            aria-label={`Delete ${mode.name}`}
                             title={
                               lifecycleRouteLocked
                                 ? 'Organization owners must delete a routed mode.'

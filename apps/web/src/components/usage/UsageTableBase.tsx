@@ -254,7 +254,12 @@ export function UsageTableBase({
                       {hasExpandableRows && (
                         <td className="px-2 py-3 sm:px-6 sm:py-4">
                           {row.expandable && (
-                            <Button variant="ghost" size="sm" className="h-6 w-6 p-0">
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-6 w-6 p-0"
+                              aria-label={isExpanded ? 'Collapse row' : 'Expand row'}
+                            >
                               {isExpanded ? (
                                 <ChevronDown className="h-4 w-4" />
                               ) : (

@@ -570,6 +570,7 @@ export function CustomLlmsContent() {
                       </Button>
                     )}
                     <InlineDeleteConfirmation
+                      ariaLabel={`Delete custom LLM ${item.public_id}`}
                       onDelete={() => handleDelete(item.public_id)}
                       isLoading={deleteMutation.isPending}
                     />

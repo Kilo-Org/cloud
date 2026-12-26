@@ -154,6 +154,7 @@ function KiloCommandRow({
                 <Pencil className="h-3.5 w-3.5" />
               </Button>
               <InlineDeleteConfirmation
+                ariaLabel={`Delete command ${command.name}`}
                 onDelete={async () => {
                   setDeleting(true);
                   try {

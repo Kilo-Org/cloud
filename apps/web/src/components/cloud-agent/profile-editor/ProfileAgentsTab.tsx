@@ -158,6 +158,7 @@ function AgentRow({
                 <Pencil className="h-3.5 w-3.5" />
               </Button>
               <InlineDeleteConfirmation
+                ariaLabel={`Delete agent ${agent.name}`}
                 onDelete={async () => {
                   setDeleting(true);
                   try {

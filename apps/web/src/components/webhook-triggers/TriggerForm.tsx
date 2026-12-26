@@ -1550,7 +1550,13 @@ const WebhookUrlDisplay = memo(function WebhookUrlDisplay({ url, onCopy }: Webho
         <div className="bg-muted flex-1 truncate rounded-md border px-3 py-2 font-mono text-sm">
           {url}
         </div>
-        <Button type="button" variant="outline" size="sm" onClick={handleCopy}>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={handleCopy}
+          aria-label={copied ? 'Webhook URL copied' : 'Copy webhook URL'}
+        >
           {copied ? <Check className="h-4 w-4 text-green-500" /> : <Copy className="h-4 w-4" />}
         </Button>
       </div>

@@ -172,6 +172,7 @@ function McpServerRow({
                 <Pencil className="h-3.5 w-3.5" />
               </Button>
               <InlineDeleteConfirmation
+                ariaLabel={`Delete MCP server ${server.name}`}
                 onDelete={async () => {
                   setDeleting(true);
                   try {

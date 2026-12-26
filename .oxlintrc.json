@@ -189,8 +189,20 @@
         "**/tests/**/*.tsx",
         "**/fixtures/**/*.tsx",
         "apps/web/src/app/(app)/claw/**/*.tsx",
+        "apps/web/src/app/(app)/organizations/*/claw/**/*.tsx",
+        "apps/web/src/app/(app)/subscriptions/kiloclaw/**/*.tsx",
         "apps/web/src/app/admin/components/Kiloclaw*/**/*.tsx",
-        "apps/web/src/app/admin/components/Kiloclaw*.tsx"
+        "apps/web/src/app/admin/components/Kiloclaw*.tsx",
+        "apps/web/src/app/admin/components/UserAdmin/UserAdminKiloClaw.tsx",
+        "apps/web/src/app/admin/kiloclaw/**/*.tsx",
+        "apps/web/src/app/admin/kiloclaw-instances/**/*.tsx",
+        "apps/web/src/app/admin/kiloclaw-versions/**/*.tsx",
+        "apps/web/src/app/openclaw-advisor/**/*.tsx",
+        "apps/web/src/app/payments/kiloclaw/**/*.tsx",
+        "apps/web/src/components/icons/KiloClawbsterIcon.tsx",
+        "apps/web/src/components/organizations/OrgActiveKiloclawsCard.tsx",
+        "apps/web/src/components/subscriptions/kiloclaw/**/*.tsx",
+        "apps/web/src/components/usage-analytics/ActiveKiloclawsTable.tsx"
       ],
       "rules": {
         "icon-button-a11y/require-accessible-name": "error"

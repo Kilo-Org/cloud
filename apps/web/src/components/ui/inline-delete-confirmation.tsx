@@ -14,6 +14,7 @@ type InlineDeleteConfirmationProps = {
   className?: string;
   showAsButton?: boolean;
   buttonText?: string;
+  ariaLabel?: string;
 };
 
 export function InlineDeleteConfirmation({
@@ -26,6 +27,7 @@ export function InlineDeleteConfirmation({
   className = '',
   showAsButton = false,
   buttonText = 'Delete',
+  ariaLabel,
 }: InlineDeleteConfirmationProps) {
   const [showConfirm, setShowConfirm] = useState(false);
 
@@ -93,7 +95,7 @@ export function InlineDeleteConfirmation({
       onClick={() => setShowConfirm(true)}
       disabled={isLoading || disabled}
       className={`h-8 w-8 p-0 ${className}`}
-      aria-label="Delete"
+      aria-label={ariaLabel ?? buttonText}
     >
       <Trash2 className="h-4 w-4" />
     </Button>

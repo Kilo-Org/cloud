@@ -240,6 +240,7 @@ function CustomRouterItem({
               Edit
             </Button>
             <InlineDeleteConfirmation
+              ariaLabel={`Delete router ${router.name}`}
               onDelete={onDelete}
               isLoading={deleting}
               confirmText="Delete router"

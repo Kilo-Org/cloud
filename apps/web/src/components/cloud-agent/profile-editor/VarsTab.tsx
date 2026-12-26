@@ -219,6 +219,7 @@ export function VarsTab({
                   type="button"
                   className="text-muted-foreground hover:text-foreground absolute top-1/2 right-3 -translate-y-1/2"
                   onClick={() => setShowEditValue(!showEditValue)}
+                  aria-label={showEditValue ? 'Hide value' : 'Show value'}
                 >
                   {showEditValue ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
@@ -277,6 +278,7 @@ export function VarsTab({
                       Edit
                     </Button>
                     <InlineDeleteConfirmation
+                      ariaLabel={`Delete variable ${varItem.key}`}
                       onDelete={() => handleDelete(varItem.key)}
                       isLoading={deletingKey === varItem.key}
                     />
@@ -341,6 +343,7 @@ export function VarsTab({
                       type="button"
                       className="text-muted-foreground hover:text-foreground absolute top-1/2 right-2 -translate-y-1/2"
                       onClick={() => updateDraft(draft.id, { showValue: !draft.showValue })}
+                      aria-label={draft.showValue ? 'Hide value' : 'Show value'}
                       tabIndex={-1}
                     >
                       {draft.showValue ? (

@@ -314,6 +314,7 @@ function SkillRow({
                 </Button>
               )}
               <InlineDeleteConfirmation
+                ariaLabel={`Delete skill ${skill.name}`}
                 onDelete={async () => {
                   setDeleting(true);
                   try {

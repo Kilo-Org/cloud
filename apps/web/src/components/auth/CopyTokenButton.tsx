@@ -26,7 +26,12 @@ export function CopyTokenButton({ kiloToken }: { kiloToken: string }) {
         className="flex-1 font-mono text-sm"
       />
       <div className="flex gap-2">
-        <Button variant="secondary" onClick={() => setShowApiKey(!showApiKey)} className="shrink-0">
+        <Button
+          variant="secondary"
+          onClick={() => setShowApiKey(!showApiKey)}
+          className="shrink-0"
+          aria-label={showApiKey ? 'Hide API key' : 'Show API key'}
+        >
           {showApiKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
         </Button>
         <Button

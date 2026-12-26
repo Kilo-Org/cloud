@@ -640,6 +640,7 @@ export default function AdminReadProxyPage() {
                     variant="outline"
                     size="sm"
                     onClick={() => void copyToClipboard(cliSnippet, 'cmd')}
+                    aria-label={copiedCmd ? 'Quickstart command copied' : 'Copy quickstart command'}
                   >
                     {copiedCmd ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
                   </Button>
@@ -656,6 +657,7 @@ export default function AdminReadProxyPage() {
                     variant="outline"
                     size="sm"
                     onClick={() => void copyToClipboard(visibleRevealed.token, 'token')}
+                    aria-label={copiedToken ? 'Revealed value copied' : 'Copy revealed value'}
                   >
                     {copiedToken ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
                   </Button>

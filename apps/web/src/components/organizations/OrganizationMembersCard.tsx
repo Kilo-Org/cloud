@@ -165,7 +165,13 @@ function DeleteMemberButton({ organizationId, member }: DeleteMemberButtonProps)
     }
   };
 
-  return <InlineDeleteConfirmation onDelete={handleDelete} isLoading={removeMember.isPending} />;
+  return (
+    <InlineDeleteConfirmation
+      ariaLabel={`Remove ${member.name || member.email}`}
+      onDelete={handleDelete}
+      isLoading={removeMember.isPending}
+    />
+  );
 }
 
 type DeleteInvitationButtonProps = {
@@ -207,7 +213,11 @@ function DeleteInvitationButton({ organizationId, member }: DeleteInvitationButt
   };
 
   return (
-    <InlineDeleteConfirmation onDelete={handleDelete} isLoading={deleteInvitation.isPending} />
+    <InlineDeleteConfirmation
+      ariaLabel={`Delete invitation for ${member.email}`}
+      onDelete={handleDelete}
+      isLoading={deleteInvitation.isPending}
+    />
   );
 }
 

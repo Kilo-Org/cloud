@@ -5,6 +5,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { sendUserDataExportReadyEmail } from '@kilocode/web-shared/lib/email';
+import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 import { markDelivery, markRetryableDelivery } from './delivery-state';
 
 const BodySchema = z.object({ exportId: z.string().uuid() }).strict();
@@ -63,10 +64,12 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     );
   }
 
+  let stage: 'send' | 'state_update' = 'send';
   try {
     const result = await sendUserDataExportReadyEmail(claimed.email, {
       expiresAt: new Date(claimed.expires_at),
     });
+    stage = 'state_update';
     if (result.sent) {
       const retainedLease = await markDelivery(
         executeDeliveryState,
@@ -85,14 +88,28 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     if (!retainedLease) return NextResponse.json({ outcome: 'cancelled' });
     return NextResponse.json({ outcome: 'retryable_failure' }, { status: 503 });
   } catch (error) {
-    console.error('[user-data-exports/ready] email delivery failed', {
-      exportId: claimed.id,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    captureException(error, {
+    const sanitizedError = sanitizeErrorForTelemetry(error, [
+      claimed.email,
+      claimed.email_lease_token,
+    ]);
+    console.error(
+      stage === 'send'
+        ? '[user-data-exports/ready] email delivery failed'
+        : '[user-data-exports/ready] delivery state update failed',
+      {
+        exportId: claimed.id,
+        stage,
+        error: sanitizedError.message,
+      }
+    );
+    captureException(sanitizedError, {
       tags: {
         source: 'user-data-exports-ready-api',
-        operation: 'user_data_export_ready_email_delivery',
+        operation:
+          stage === 'send'
+            ? 'user_data_export_ready_email_delivery'
+            : 'user_data_export_ready_delivery_state_update',
+        stage,
       },
       extra: { exportId: claimed.id },
     });

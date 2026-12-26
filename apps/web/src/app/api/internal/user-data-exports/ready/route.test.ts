@@ -67,15 +67,20 @@ describe('POST /api/internal/user-data-exports/ready', () => {
     await expect(response.json()).resolves.toEqual({ outcome: 'retryable_failure' });
     expect(consoleError).toHaveBeenCalledWith('[user-data-exports/ready] email delivery failed', {
       exportId: EXPORT_ID,
+      stage: 'send',
       error: 'provider exploded',
     });
-    expect(mockCaptureException).toHaveBeenCalledWith(failure, {
-      tags: {
-        source: 'user-data-exports-ready-api',
-        operation: 'user_data_export_ready_email_delivery',
-      },
-      extra: { exportId: EXPORT_ID },
-    });
+    expect(mockCaptureException).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'provider exploded' }),
+      {
+        tags: {
+          source: 'user-data-exports-ready-api',
+          operation: 'user_data_export_ready_email_delivery',
+          stage: 'send',
+        },
+        extra: { exportId: EXPORT_ID },
+      }
+    );
 
     const consolePayload = JSON.stringify(consoleError.mock.calls);
     const sentryPayload = JSON.stringify(mockCaptureException.mock.calls);
@@ -96,13 +101,92 @@ describe('POST /api/internal/user-data-exports/ready', () => {
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ outcome: 'cancelled' });
     expect(consoleError).toHaveBeenCalledTimes(1);
-    expect(mockCaptureException).toHaveBeenCalledWith(failure, {
-      tags: {
-        source: 'user-data-exports-ready-api',
-        operation: 'user_data_export_ready_email_delivery',
-      },
-      extra: { exportId: EXPORT_ID },
+    expect(mockCaptureException).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'lease expired during send' }),
+      {
+        tags: {
+          source: 'user-data-exports-ready-api',
+          operation: 'user_data_export_ready_email_delivery',
+          stage: 'send',
+        },
+        extra: { exportId: EXPORT_ID },
+      }
+    );
+  });
+
+  it('redacts recipient email and lease token from provider errors sent to telemetry', async () => {
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    mockClaimAndLease(true);
+    const failure = new Error(
+      `provider rejected recipient ${RECIPIENT_EMAIL} lease ${LEASE_TOKEN}`
+    );
+    mockSendEmail.mockRejectedValueOnce(failure);
+
+    const response = await POST(createRequest());
+
+    expect(response.status).toBe(503);
+    expect(consoleError).toHaveBeenCalledWith('[user-data-exports/ready] email delivery failed', {
+      exportId: EXPORT_ID,
+      stage: 'send',
+      error: 'provider rejected recipient [redacted] lease [redacted]',
     });
+    const consolePayload = JSON.stringify(consoleError.mock.calls);
+    const sentryPayload = JSON.stringify(mockCaptureException.mock.calls);
+    expect(consolePayload).not.toContain(RECIPIENT_EMAIL);
+    expect(consolePayload).not.toContain(LEASE_TOKEN);
+    expect(sentryPayload).not.toContain(RECIPIENT_EMAIL);
+    expect(sentryPayload).not.toContain(LEASE_TOKEN);
+  });
+
+  it('attributes a delivery state update failure and redacts bound query parameters', async () => {
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    mockSendEmail.mockResolvedValueOnce({ sent: true });
+    const execute = jest.spyOn(db, 'execute');
+    execute.mockResolvedValueOnce({ rows: [claimedRow()] } as never);
+    execute.mockRejectedValueOnce(
+      Object.assign(
+        new Error(
+          `Failed query: update user_data_exports set email_status = $1\nparams: sent,${EXPORT_ID},${LEASE_TOKEN},${RECIPIENT_EMAIL}`
+        ),
+        {
+          query: 'update user_data_exports set email_status = $1',
+          params: ['sent', EXPORT_ID, LEASE_TOKEN, RECIPIENT_EMAIL],
+        }
+      )
+    );
+    execute.mockResolvedValueOnce({ rows: [{ id: EXPORT_ID }] } as never);
+
+    const response = await POST(createRequest());
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ outcome: 'retryable_failure' });
+    expect(consoleError).toHaveBeenCalledWith(
+      '[user-data-exports/ready] delivery state update failed',
+      {
+        exportId: EXPORT_ID,
+        stage: 'state_update',
+        error: 'Failed query: update user_data_exports set email_status = $1\nparams: [redacted]',
+      }
+    );
+    expect(mockCaptureException).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: 'Failed query: update user_data_exports set email_status = $1\nparams: [redacted]',
+      }),
+      {
+        tags: {
+          source: 'user-data-exports-ready-api',
+          operation: 'user_data_export_ready_delivery_state_update',
+          stage: 'state_update',
+        },
+        extra: { exportId: EXPORT_ID },
+      }
+    );
+    const consolePayload = JSON.stringify(consoleError.mock.calls);
+    const sentryPayload = JSON.stringify(mockCaptureException.mock.calls);
+    expect(consolePayload).not.toContain(RECIPIENT_EMAIL);
+    expect(consolePayload).not.toContain(LEASE_TOKEN);
+    expect(sentryPayload).not.toContain(RECIPIENT_EMAIL);
+    expect(sentryPayload).not.toContain(LEASE_TOKEN);
   });
 
   it('stringifies and captures a thrown non-Error value', async () => {
@@ -116,15 +200,20 @@ describe('POST /api/internal/user-data-exports/ready', () => {
     await expect(response.json()).resolves.toEqual({ outcome: 'retryable_failure' });
     expect(consoleError).toHaveBeenCalledWith('[user-data-exports/ready] email delivery failed', {
       exportId: EXPORT_ID,
+      stage: 'send',
       error: 'plain failure',
     });
-    expect(mockCaptureException).toHaveBeenCalledWith('plain failure', {
-      tags: {
-        source: 'user-data-exports-ready-api',
-        operation: 'user_data_export_ready_email_delivery',
-      },
-      extra: { exportId: EXPORT_ID },
-    });
+    expect(mockCaptureException).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'plain failure' }),
+      {
+        tags: {
+          source: 'user-data-exports-ready-api',
+          operation: 'user_data_export_ready_email_delivery',
+          stage: 'send',
+        },
+        extra: { exportId: EXPORT_ID },
+      }
+    );
   });
 
   it('does not log or capture errors when the email sends successfully', async () => {

@@ -141,6 +141,32 @@ describe('fetchByokPrivateProvider', () => {
       fetchSpy.mockRestore();
     }
   });
+
+  test('rethrows a caller abort named TimeoutError instead of reporting a provider timeout', async () => {
+    const controller = new AbortController();
+    const abort = Object.assign(new Error('caller timed out'), { name: 'TimeoutError' });
+    const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => {
+      const response = Promise.withResolvers<Response>();
+      const signal = init?.signal;
+      if (!signal) return Promise.reject(new Error('missing abort signal'));
+      signal.addEventListener('abort', () => response.reject(signal.reason), { once: true });
+      controller.abort(abort);
+      if (!signal.aborted) return Promise.resolve(new Response('{}', { status: 200 }));
+      return response.promise;
+    });
+
+    try {
+      const error = await fetchByokPrivateProvider({
+        url: 'https://llm.example.com/v1/models',
+        method: 'GET',
+        auth: { apiKey: 'secret', apiKeyHeader: null },
+        signal: controller.signal,
+      }).catch((caught: unknown) => caught);
+      expect(error).toBe(abort);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 });
 
 describe('fetchByokPrivateProviderModels', () => {

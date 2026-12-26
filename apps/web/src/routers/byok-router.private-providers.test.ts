@@ -1,7 +1,9 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
+import { setImmediate } from 'node:timers/promises';
 import { and, eq } from 'drizzle-orm';
 import type * as privateProviderUpstream from '@/lib/byok/private-provider-upstream';
 import type * as modelsDev from '@/lib/providers/direct-byok/models-dev';
+import { getGoogleServiceAccountAccessToken } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/google-service-account';
 import { createCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -107,6 +109,23 @@ function connectionAt(
   return { ...connection, credentials_type, base_url };
 }
 
+const VERTEX_DEFINITION: DefinitionOf<'vertex'> = {
+  type: 'vertex',
+  credentials_type: 'service_account',
+  name: 'Vertex',
+  project: 'my-project',
+  location: 'global',
+  models: [
+    {
+      id: 'vertex-model',
+      internal_id: 'claude-sonnet-4-5@20250929',
+      context_length: 200000,
+      max_completion_tokens: 64000,
+      endpoint: 'raw-predict-messages',
+    },
+  ],
+};
+
 const BEDROCK: DefinitionOf<'bedrock'> = {
   type: 'bedrock',
   credentials_type: 'aws_bedrock',
@@ -188,6 +207,25 @@ function mockUpstream(respond: (url: string) => Response) {
     return respond(url);
   });
   return { calls, restore: () => spy.mockRestore() };
+}
+
+/** Fails fast when work ignores the request signal instead of waiting for the test timeout. */
+async function settlesPromptly<T>(promise: Promise<T>): Promise<T> {
+  let settled: { ok: true; value: T } | { ok: false; error: unknown } | undefined;
+  promise.then(
+    value => {
+      settled = { ok: true, value };
+    },
+    error => {
+      settled = { ok: false, error };
+    }
+  );
+  await setImmediate();
+  if (!settled) {
+    throw new Error('the key test did not stop when its request signal aborted');
+  }
+  if (!settled.ok) throw settled.error;
+  return settled.value;
 }
 
 function headersOf(call: UpstreamCall | undefined) {
@@ -1649,6 +1687,80 @@ describe('BYOK private providers', () => {
       expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
       expect(upstreamSignal).toBeInstanceOf(AbortSignal);
       expect(upstreamSignal?.aborted).toBe(true);
+    });
+
+    test('fails a private provider key test whose OAuth token resolution stalls until the timeout', async () => {
+      const created = await createPrivateProvider(VERTEX_DEFINITION, SERVICE_ACCOUNT);
+      const upstream = mockUpstream(() =>
+        Response.json({ error: { message: 'aborted' } }, { status: 400 })
+      );
+      restoreFetch = upstream.restore;
+      const timeoutController = new AbortController();
+      const timeoutSpy = jest
+        .spyOn(AbortSignal, 'timeout')
+        .mockReturnValue(timeoutController.signal);
+      const started = Promise.withResolvers<void>();
+      const token = Promise.withResolvers<string>();
+      jest.mocked(getGoogleServiceAccountAccessToken).mockImplementationOnce(() => {
+        started.resolve();
+        return token.promise;
+      });
+      const caller = await createCallerForUser(owner.id);
+
+      try {
+        const pending = caller.byok.testApiKey({
+          organizationId: organization.id,
+          id: created.id,
+        });
+        await started.promise;
+        timeoutController.abort(
+          Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError' })
+        );
+
+        await expect(settlesPromptly(pending)).resolves.toEqual({
+          outcome: 'failed',
+          detail: 'The private provider did not respond within 30 seconds.',
+          success: false,
+          message: 'API key test failed: The private provider did not respond within 30 seconds.',
+        });
+        expect(timeoutSpy).toHaveBeenCalledWith(30_000);
+      } finally {
+        token.resolve('vertex-access-token');
+        timeoutSpy.mockRestore();
+      }
+    });
+
+    test('propagates a caller abort while the private provider resolves its OAuth token', async () => {
+      const created = await createPrivateProvider(VERTEX_DEFINITION, SERVICE_ACCOUNT);
+      const upstream = mockUpstream(() =>
+        Response.json({ error: { message: 'aborted' } }, { status: 400 })
+      );
+      restoreFetch = upstream.restore;
+      const controller = new AbortController();
+      const started = Promise.withResolvers<void>();
+      const token = Promise.withResolvers<string>();
+      jest.mocked(getGoogleServiceAccountAccessToken).mockImplementationOnce(() => {
+        started.resolve();
+        return token.promise;
+      });
+      const caller = await createCallerForUser(owner.id, { signal: controller.signal });
+
+      try {
+        const pending = caller.byok
+          .testApiKey({ organizationId: organization.id, id: created.id })
+          .catch(error => error);
+        await started.promise;
+        const abort = Object.assign(new Error('Request cancelled by the caller'), {
+          name: 'AbortError',
+        });
+        controller.abort(abort);
+
+        await expect(settlesPromptly(pending)).resolves.toMatchObject({
+          code: 'CLIENT_CLOSED_REQUEST',
+        });
+      } finally {
+        token.resolve('vertex-access-token');
+      }
     });
   });
 

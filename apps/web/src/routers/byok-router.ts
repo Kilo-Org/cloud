@@ -25,6 +25,7 @@ import {
   previewByokRouting,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
+import { untilAborted } from '@kilocode/web-shared/lib/until-aborted';
 import { throwIfCallerAborted } from '@/lib/session-trpc-errors';
 import { byok_api_keys, kilocode_users, MODELS_BY_PROVIDER_ADMIN_URL } from '@kilocode/db/schema';
 import {
@@ -832,10 +833,28 @@ async function testProviderCredential(
   modelId: string | undefined,
   callerSignal?: AbortSignal
 ): Promise<BYOKKeyTestResult> {
+  const timeoutSignal = AbortSignal.timeout(BYOK_KEY_TEST_TIMEOUT_MS);
+  const requestSignal = callerSignal
+    ? AbortSignal.any([timeoutSignal, callerSignal])
+    : timeoutSignal;
   let target: KeyTestTarget | null;
   try {
-    target = await resolveKeyTestTarget(credential.providerId, modelId);
+    target = await untilAborted(
+      resolveKeyTestTarget(credential.providerId, modelId),
+      requestSignal
+    );
   } catch (e) {
+    if (!timeoutSignal.aborted) throwIfCallerAborted(callerSignal, e);
+    if (timeoutSignal.aborted) {
+      logByokWarning('BYOK key test request timed out', {
+        providerId: credential.providerId,
+        timeoutMs: BYOK_KEY_TEST_TIMEOUT_MS,
+      });
+      return testResultWithLegacyCopy({
+        outcome: 'failed',
+        detail: 'the provider did not respond in time. Try again.',
+      });
+    }
     logByokWarning('BYOK key test could not load the models of the provider', {
       providerId: credential.providerId,
       message: e instanceof Error ? e.message : undefined,
@@ -857,28 +876,39 @@ async function testProviderCredential(
       detail: 'no model is available to test keys of this provider.',
     });
   }
-  return testProviderCredentialWithTarget(credential, target, callerSignal);
+  return testProviderCredentialWithTarget(credential, target, {
+    timeoutSignal,
+    requestSignal,
+    callerSignal,
+  });
 }
 
 async function testProviderCredentialWithTarget(
   credential: { providerId: UserByokProviderId; decryptedAPIKey: string },
   target: KeyTestTarget,
-  callerSignal?: AbortSignal
+  {
+    timeoutSignal,
+    requestSignal,
+    callerSignal,
+  }: {
+    timeoutSignal: AbortSignal;
+    requestSignal: AbortSignal;
+    callerSignal?: AbortSignal;
+  }
 ): Promise<BYOKKeyTestResult> {
   const platformCredentialUnavailable = new Error('Gateway platform credential is unavailable');
-  const timeoutSignal = AbortSignal.timeout(BYOK_KEY_TEST_TIMEOUT_MS);
-  const requestSignal = callerSignal
-    ? AbortSignal.any([timeoutSignal, callerSignal])
-    : timeoutSignal;
   const boundedFetch = fetchWithSignal(requestSignal);
 
   async function setup() {
     const provider = credential.providerId;
     if (target.kind === 'direct') {
-      const aiSdkProvider = await createAiSdkProvider(
-        target.provider,
-        providerApiKeyHeaderValue(credential.decryptedAPIKey, 'raw'),
-        target.model.id
+      const aiSdkProvider = await untilAborted(
+        createAiSdkProvider(
+          target.provider,
+          providerApiKeyHeaderValue(credential.decryptedAPIKey, 'raw'),
+          target.model.id
+        ),
+        requestSignal
       );
       return {
         finalProvider: provider,
@@ -916,7 +946,11 @@ async function testProviderCredentialWithTarget(
     }
 
     const [finalProvider, byokList] = getVercelInferenceProviderConfigForUserByok(credential);
-    const apiKey = await resolveProviderApiKey(VERCEL_AI_GATEWAY.apiKey).catch((error: unknown) => {
+    const apiKey = await untilAborted(
+      resolveProviderApiKey(VERCEL_AI_GATEWAY.apiKey),
+      requestSignal
+    ).catch((error: unknown) => {
+      if (requestSignal.aborted) throw error;
       if (!serverSecretFromSts('AI_GATEWAY_PROVIDER_API_KEY')) throw error;
       throw platformCredentialUnavailable;
     });
@@ -1704,6 +1738,7 @@ export const byokRouter = createTRPCRouter({
               userId: ctx.user.id,
               organizationId: existingKey.organization_id,
               signal,
+              timeoutMs: BYOK_KEY_TEST_TIMEOUT_MS,
             })
           );
         } catch (e) {

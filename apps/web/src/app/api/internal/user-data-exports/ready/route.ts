@@ -1,3 +1,4 @@
+import { captureException } from '@sentry/nextjs';
 import { authorizeInternalStsOnlyRequest } from '@/lib/internal-api-auth';
 import { sql } from 'drizzle-orm';
 import { NextResponse, type NextRequest } from 'next/server';
@@ -83,7 +84,18 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     );
     if (!retainedLease) return NextResponse.json({ outcome: 'cancelled' });
     return NextResponse.json({ outcome: 'retryable_failure' }, { status: 503 });
-  } catch {
+  } catch (error) {
+    console.error('[user-data-exports/ready] email delivery failed', {
+      exportId: claimed.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    captureException(error, {
+      tags: {
+        source: 'user-data-exports-ready-api',
+        operation: 'user_data_export_ready_email_delivery',
+      },
+      extra: { exportId: claimed.id },
+    });
     const retainedLease = await markRetryableDelivery(
       executeDeliveryState,
       claimed.id,

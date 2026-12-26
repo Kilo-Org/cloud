@@ -3,7 +3,7 @@ import type { S3Client } from '@aws-sdk/client-s3';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import type * as CreateClientModule from '@kilocode/web-shared/lib/r2/create-client';
 import type * as SignedRequestsHelper from '@kilocode/web-shared/tests/helpers/r2-signed-requests.helper';
-import { uploadApiRequestLogBlob } from './api-request-log';
+import { deleteApiRequestLogBlobs, uploadApiRequestLogBlob } from './api-request-log';
 
 // The real client from the real `createR2Client`, with each signed request captured before it is
 // sent, so the test sees what the SDK itself does with the credential reader.
@@ -27,6 +27,7 @@ jest.mock('@kilocode/web-shared/lib/r2/create-client', () => {
 const blob = { request: { model: 'test-model' }, response: null, error: null };
 
 beforeEach(() => {
+  mockSignedWith.length = 0;
   jest.replaceProperty(process, 'env', {
     ...process.env,
     R2_ACCOUNT_ID: 'test-account',
@@ -60,5 +61,17 @@ describe('uploadApiRequestLogBlob', () => {
       errorType: 'CapturedR2Request',
     });
     expect(mockSignedWith).toEqual([['FIRSTLOGKEYID'], ['ROTATEDLOGKEYID', 'ROTATEDLOGKEYID']]);
+  });
+});
+
+describe('deleteApiRequestLogBlobs', () => {
+  it('stops before resolving credentials when the handler signal is already aborted', async () => {
+    const controller = new AbortController();
+    controller.abort(new Error('handler deadline exceeded'));
+
+    await expect(
+      deleteApiRequestLogBlobs(['2026/01/02/log.json'], { signal: controller.signal })
+    ).rejects.toThrow('handler deadline exceeded');
+    expect(mockSignedWith).toEqual([]);
   });
 });

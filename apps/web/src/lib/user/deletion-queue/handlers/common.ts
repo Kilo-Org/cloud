@@ -53,8 +53,10 @@ export function providerAbortSignal(
   return AbortSignal.any(signals);
 }
 
-export function configurationMissing(): DeletionHandlerOutcome {
-  return { kind: 'needs_attention', errorCode: 'configuration_missing' };
+export function configurationMissing(progress?: UserDeletionTaskProgress): DeletionHandlerOutcome {
+  return progress
+    ? { kind: 'needs_attention', errorCode: 'configuration_missing', progress }
+    : { kind: 'needs_attention', errorCode: 'configuration_missing' };
 }
 
 export function resourceHmac(id: string): Promise<string> {

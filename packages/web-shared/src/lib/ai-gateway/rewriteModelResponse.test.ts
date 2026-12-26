@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach } from '@jest/globals';
+import { afterAll, beforeAll, describe, test, expect, beforeEach } from '@jest/globals';
 import { after } from 'next/server';
 import type { ModelPricing } from '@kilocode/db/schema-types';
 import {
@@ -22,11 +22,13 @@ import openCodeGo from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byo
 import { ReasoningDetailsTransform } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { UpstreamTimeoutError } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
-import { api_request_log_2 } from '@kilocode/db/schema';
+import { api_request_log_2, kilocode_users } from '@kilocode/db/schema';
+import { createDeletionInProgressBlockedReason } from '@kilocode/db/user-soft-delete';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { FakeR2ClientModule } from '@kilocode/web-shared/tests/helpers/fake-r2.helper';
+import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq } from 'drizzle-orm';
-import { PutObjectCommand } from '@aws-sdk/client-s3';
+import { DeleteObjectsCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import {
   apiRequestLogBlobKey,
   apiRequestLogBlobSchema,
@@ -3498,6 +3500,20 @@ describe('api_request_log_2 storage', () => {
   const bucket = 'test-api-request-log';
   const storageUser = { id: storageUserId } as RequestLoggingParams['user'];
 
+  beforeAll(async () => {
+    await db
+      .insert(kilocode_users)
+      .values(defineTestUserInsert({ id: storageUserId, blocked_reason: null, blocked_at: null }))
+      .onConflictDoUpdate({
+        target: kilocode_users.id,
+        set: { blocked_reason: null, blocked_at: null },
+      });
+  });
+
+  afterAll(async () => {
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, storageUserId));
+  });
+
   async function runScheduledLogInsert() {
     expect(mockedAfter).toHaveBeenCalledTimes(1);
     const task = mockedAfter.mock.calls[0][0];
@@ -3562,6 +3578,92 @@ describe('api_request_log_2 storage', () => {
   afterEach(async () => {
     jest.restoreAllMocks();
     await db.delete(api_request_log_2).where(eq(api_request_log_2.kilo_user_id, storageUserId));
+  });
+
+  test.each([
+    ['a blocked account', { blocked_reason: 'abuse', blocked_at: new Date().toISOString() }],
+    [
+      'an account with deletion in progress',
+      {
+        blocked_reason: createDeletionInProgressBlockedReason(),
+        blocked_at: new Date().toISOString(),
+      },
+    ],
+    ['a deleted/missing account row', null],
+  ] as const)('skips late request log persistence for %s', async (_label, accountFields) => {
+    const userId = `late-request-log-${crypto.randomUUID()}`;
+    if (accountFields) {
+      await db
+        .insert(kilocode_users)
+        .values(defineTestUserInsert({ id: userId, ...accountFields }));
+    }
+    const enkrypt = jest.fn(async (_captureResponse?: boolean): Promise<EnkryptRequestLog[]> => []);
+    mockedOptIn.mockResolvedValueOnce('all');
+    try {
+      await logUnrewrittenResponse({
+        response: jsonResponse({ error: 'upstream error' }, 400),
+        model: 'kilo-internal/my-model',
+        error: null,
+        logging: makeLogging({
+          user: { id: userId } as RequestLoggingParams['user'],
+          enkrypt,
+        }),
+      });
+      await runScheduledLogInsert();
+
+      expect(enkrypt).toHaveBeenCalledWith(false);
+      expect(fakeR2.objects.size).toBe(0);
+      const rows = await db
+        .select({ id: api_request_log_2.id })
+        .from(api_request_log_2)
+        .where(eq(api_request_log_2.kilo_user_id, userId));
+      expect(rows).toEqual([]);
+    } finally {
+      if (accountFields) {
+        await db.delete(kilocode_users).where(eq(kilocode_users.id, userId));
+      }
+    }
+  });
+
+  test('drops the uploaded blob when the account is blocked during the upload', async () => {
+    const userId = `upload-blocked-${crypto.randomUUID()}`;
+    await db.insert(kilocode_users).values(defineTestUserInsert({ id: userId }));
+    const sendImpl = fakeR2.send.bind(fakeR2);
+    const sendSpy = jest.spyOn(fakeR2, 'send').mockImplementation(async command => {
+      const result = await sendImpl(command);
+      if (command instanceof PutObjectCommand) {
+        await db
+          .update(kilocode_users)
+          .set({
+            blocked_reason: createDeletionInProgressBlockedReason(),
+            blocked_at: new Date().toISOString(),
+          })
+          .where(eq(kilocode_users.id, userId));
+      }
+      return result;
+    });
+    try {
+      mockedOptIn.mockResolvedValueOnce('all');
+      await logUnrewrittenResponse({
+        response: jsonResponse({ error: 'upstream error' }, 400),
+        model: 'kilo-internal/my-model',
+        error: null,
+        logging: storageLogging({ user: { id: userId } as RequestLoggingParams['user'] }),
+      });
+      await runScheduledLogInsert();
+
+      expect(sendSpy).toHaveBeenCalledTimes(2);
+      expect(sendSpy.mock.calls[1]?.[0]).toBeInstanceOf(DeleteObjectsCommand);
+      expect(fakeR2.objects.size).toBe(0);
+      const rows = await db
+        .select({ id: api_request_log_2.id })
+        .from(api_request_log_2)
+        .where(eq(api_request_log_2.kilo_user_id, userId));
+      expect(rows).toEqual([]);
+    } finally {
+      sendSpy.mockRestore();
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, userId));
+    }
   });
 
   test('stores the row under the usage ID and the redacted request and raw response at the derived key', async () => {

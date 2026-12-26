@@ -1,4 +1,9 @@
-import { GetObjectCommand, NoSuchKey, PutObjectCommand } from '@aws-sdk/client-s3';
+import {
+  DeleteObjectsCommand,
+  GetObjectCommand,
+  NoSuchKey,
+  PutObjectCommand,
+} from '@aws-sdk/client-s3';
 
 type R2Credentials = { accessKeyId: string; secretAccessKey: string };
 
@@ -23,6 +28,13 @@ export function createFakeR2Client() {
           throw new NoSuchKey({ message: 'The specified key does not exist.', $metadata: {} });
         }
         return { Body: { transformToString: async () => body } };
+      }
+      if (command instanceof DeleteObjectsCommand) {
+        const { Bucket, Delete } = command.input;
+        for (const object of Delete?.Objects ?? []) {
+          if (object.Key !== undefined) objects.delete(`${Bucket}/${object.Key}`);
+        }
+        return { Errors: [] };
       }
       throw new Error('Unsupported fake R2 command');
     },

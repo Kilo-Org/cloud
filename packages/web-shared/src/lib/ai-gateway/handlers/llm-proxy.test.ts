@@ -7,6 +7,7 @@ import { eq } from 'drizzle-orm';
 import {
   agent_briefing_snapshots,
   api_request_log_2,
+  kilocode_users,
   organization_memberships,
   organizations,
   type User,
@@ -16,7 +17,10 @@ import type {
   MicrodollarUsageStats,
   UsageAccountingResult,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
-import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import {
+  defineTestUserInsert,
+  insertTestUser,
+} from '@kilocode/web-shared/tests/helpers/user.helper';
 import jwt from 'jsonwebtoken';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
@@ -12668,7 +12672,14 @@ describe('Enkrypt input guardrail', () => {
     const vercelRequestId = 'enkrypt-guardrail-request-log-test';
     let send: jest.SpiedFunction<typeof fakeR2.send>;
 
-    beforeEach(() => {
+    beforeEach(async () => {
+      await db
+        .insert(kilocode_users)
+        .values(defineTestUserInsert({ id: 'user-123', blocked_reason: null, blocked_at: null }))
+        .onConflictDoUpdate({
+          target: kilocode_users.id,
+          set: { blocked_reason: null, blocked_at: null },
+        });
       mockedGetDynamicRequestLoggingMode.mockResolvedValue('all');
       fakeR2.objects.clear();
       send = jest.spyOn(fakeR2, 'send');
@@ -12678,6 +12689,7 @@ describe('Enkrypt input guardrail', () => {
       send.mockRestore();
       mockedGetDynamicRequestLoggingMode.mockResolvedValue(null);
       await db.delete(api_request_log_2).where(eq(api_request_log_2.kilo_user_id, 'user-123'));
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, 'user-123'));
     });
 
     async function handleLoggedRequest() {

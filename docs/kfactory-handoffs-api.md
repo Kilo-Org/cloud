@@ -277,4 +277,5 @@ actions `publish_artifact`, `accept_artifact`, `withdraw_artifact`, `record_cons
 Publication revisions, acceptance receipts, consumption and acknowledgment receipts, handoff
 revisions/outputs and context links are immutable and retained across later publications, repins
 and document retirement. Cleanup of unreferenced pending Blob content follows the existing staged
-content boundary; account erasure and disposable cleanup remain separate work.
+content boundary; automated account erasure runs through the documented user-deletion step and
+disposable cleanup remains separate work.

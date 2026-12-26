@@ -1,6 +1,7 @@
 import { del, get, put } from '@vercel/blob';
 import { getVercelOidcToken } from '@vercel/oidc';
 import { kfactoryBlobStore } from './blob';
+import { KFactoryBlobConfigurationError } from './blob-store';
 
 jest.mock('@vercel/blob', () => ({ del: jest.fn(), get: jest.fn(), put: jest.fn() }));
 jest.mock('@vercel/oidc', () => ({ getVercelOidcToken: jest.fn() }));
@@ -43,6 +44,18 @@ it('uses only explicit managed OIDC in the configured private store', async () =
   expect(jest.mocked(put).mock.calls[0]?.[2]).not.toHaveProperty('token');
 });
 
+it('combines a caller abort signal with the delete timeout', async () => {
+  const controller = new AbortController();
+  const store = await kfactoryBlobStore();
+  await store.delete('instructions/version', { signal: controller.signal });
+
+  const deleteOptions = jest.mocked(del).mock.calls[0]?.[1];
+  expect(deleteOptions?.abortSignal).toBeInstanceOf(AbortSignal);
+  expect(deleteOptions?.abortSignal?.aborted).toBe(false);
+  controller.abort();
+  expect(deleteOptions?.abortSignal?.aborted).toBe(true);
+});
+
 it('never calls Blob when the managed identity is missing, even with a static token', async () => {
   process.env.BLOB_READ_WRITE_TOKEN = 'unused-static-fixture';
   jest.mocked(getVercelOidcToken).mockRejectedValue(new Error('OIDC unavailable'));
@@ -55,6 +68,6 @@ it('never calls Blob when the managed identity is missing, even with a static to
 it('never tries the SDK default store when the dedicated store ID is missing', async () => {
   delete process.env.FACTORY_BLOB_STORE_ID;
   process.env.BLOB_STORE_ID = 'unrelated-store';
-  await expect(kfactoryBlobStore()).rejects.toThrow('dedicated store ID');
+  await expect(kfactoryBlobStore()).rejects.toBeInstanceOf(KFactoryBlobConfigurationError);
   expect(getVercelOidcToken).not.toHaveBeenCalled();
 });

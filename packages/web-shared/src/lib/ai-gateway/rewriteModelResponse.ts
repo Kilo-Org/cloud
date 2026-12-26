@@ -1,4 +1,6 @@
-import { api_request_log_2, type User } from '@kilocode/db/schema';
+import { isBlockedAccount } from '@kilocode/app-shared/auth';
+import { api_request_log_2, kilocode_users, type User } from '@kilocode/db/schema';
+import { eq } from 'drizzle-orm';
 import {
   createToolCallArgumentErrorAccumulator,
   detectToolCallArgumentErrors,
@@ -18,6 +20,7 @@ import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { sanitizedErrorDiagnostics } from '@kilocode/web-shared/lib/r2/error-diagnostics';
 import {
   apiRequestLogBlobKey,
+  deleteApiRequestLogBlobs,
   uploadApiRequestLogBlob,
   type EnkryptRequestLog,
 } from '@kilocode/web-shared/lib/r2/api-request-log';
@@ -78,6 +81,18 @@ export type RewriteModelResponseParams = {
 type CapturedResponseBody =
   | { text: string; readError?: never }
   | { readError: string; text?: string };
+
+async function isRequestLogAccountActive(userId: string): Promise<boolean> {
+  const [account] = await db
+    .select({
+      blocked_at: kilocode_users.blocked_at,
+      blocked_reason: kilocode_users.blocked_reason,
+    })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, userId))
+    .limit(1);
+  return account !== undefined && !isBlockedAccount(account);
+}
 
 async function createRequestLogCapture(
   response: Response,
@@ -149,6 +164,13 @@ async function createRequestLogCapture(
         await logging.enkrypt?.(false);
         return;
       }
+      // A request started before the account was blocked for deletion can finish
+      // after the deletion handler's last sweep. Recheck the primary user row
+      // before uploading so blocked/deleted accounts never regain a late log.
+      if (!(await isRequestLogAccountActive(user.id))) {
+        await logging.enkrypt?.(false);
+        return;
+      }
       const row = {
         id: usage_id,
         created_at: new Date().toISOString(),
@@ -174,6 +196,19 @@ async function createRequestLogCapture(
           `[rewriteModelResponse] failed to upload api_request_log_2 blob to R2 (user=${user.id}, status=${status}, model=${model})`,
           uploadError
         );
+        return;
+      }
+      // Recheck after the network upload so a block committed during the upload
+      // cannot leave either a late row or its blob behind.
+      if (!(await isRequestLogAccountActive(user.id))) {
+        try {
+          await deleteApiRequestLogBlobs([apiRequestLogBlobKey(row)]);
+        } catch (deleteError) {
+          logExceptInTest(
+            '[rewriteModelResponse] failed to delete API request log blob after account status changed',
+            sanitizedErrorDiagnostics(deleteError)
+          );
+        }
         return;
       }
       await db.insert(api_request_log_2).values(row);

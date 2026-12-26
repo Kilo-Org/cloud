@@ -42,6 +42,40 @@ describe('migration journal', () => {
     }
   });
 
+  it('adds the user deletion step keys without an exclusive validation scan', () => {
+    const migrationTag = '0577_user_deletion_factory_and_api_request_logs';
+    const journalPath = path.join(__dirname, 'migrations', 'meta', '_journal.json');
+    const journal = JSON.parse(fs.readFileSync(journalPath, 'utf-8')) as {
+      entries: { tag: string }[];
+    };
+    expect(journal.entries.some(entry => entry.tag === migrationTag)).toBe(true);
+
+    const migrationPath = path.join(__dirname, 'migrations', `${migrationTag}.sql`);
+    const sql = fs.readFileSync(migrationPath, 'utf-8');
+    const statements = sql.split('--> statement-breakpoint').map(statement => statement.trim());
+    expect(statements[0]).toMatch(/COMMIT;$/);
+    expect(statements.at(-1)).toBe('BEGIN;');
+
+    const dropIndex = statements.findIndex(statement =>
+      statement.includes('DROP CONSTRAINT "user_deletion_steps_step_key_check"')
+    );
+    const addIndex = statements.findIndex(statement =>
+      statement.includes('ADD CONSTRAINT "user_deletion_steps_step_key_check"')
+    );
+    const validateIndex = statements.findIndex(statement =>
+      statement.includes('VALIDATE CONSTRAINT "user_deletion_steps_step_key_check"')
+    );
+    expect(dropIndex).toBeGreaterThan(0);
+    expect(addIndex).toBeGreaterThan(dropIndex);
+    expect(validateIndex).toBeGreaterThan(addIndex);
+    expect(statements[addIndex]).toContain('NOT VALID;');
+    expect(statements[addIndex]).toContain("'factory_data'");
+    expect(statements[addIndex]).toContain("'api_request_logs'");
+    expect(statements.slice(addIndex + 1, validateIndex)).toContain(
+      'SET LOCAL statement_timeout = 0;'
+    );
+  });
+
   it('keeps the owner-scoped security findings index migration retry-safe', () => {
     const migrationTag = '0574_security_findings_owner_status_repo_indexes';
     const journalPath = path.join(__dirname, 'migrations', 'meta', '_journal.json');

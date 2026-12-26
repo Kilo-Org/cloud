@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
@@ -6,7 +8,7 @@ import type { UserDeletionRequest, UserDeletionStep } from '@kilocode/db/schema'
 import { UserDeletionStepKey } from '@kilocode/db/schema-types';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { kfactoryBlobStore } from '@/lib/kfactory/blob';
-import type { KFactoryBlobStore } from '@/lib/kfactory/blob-store';
+import { KFactoryBlobConfigurationError, type KFactoryBlobStore } from '@/lib/kfactory/blob-store';
 import { openKFactoryDatabase, type KFactoryDatabase } from '@/lib/kfactory/database';
 import {
   artifactAcknowledgments,
@@ -398,11 +400,16 @@ async function seedFactoryData(
 
 describe('handleFactoryData', () => {
   const databaseName = `factory_deletion_test_${randomUUID().replaceAll('-', '')}`;
+  const deletionRole = `factory_deletion_test_${randomUUID().replaceAll('-', '')}`;
+  const deletionPassword = randomUUID().replaceAll('-', '');
   let admin: pg.Client;
   let migrateClient: pg.Client;
   let testPool: pg.Pool;
+  let deletionPool: pg.Pool;
   let testDb: KFactoryDatabase;
+  let deletionDb: KFactoryDatabase;
   let created = false;
+  let roleCreated = false;
 
   beforeAll(async () => {
     const url = new URL(process.env.POSTGRES_URL ?? '');
@@ -422,15 +429,61 @@ describe('handleFactoryData', () => {
     migrateClient = new pg.Client({ ...config, database: databaseName });
     await migrateClient.connect();
     await applyKFactoryMigrations(migrateClient);
+
+    await admin.query(`CREATE ROLE "${deletionRole}" LOGIN PASSWORD '${deletionPassword}'`);
+    roleCreated = true;
+    const docs = readFileSync(
+      path.resolve(__dirname, '../../../../../../../docs/kfactory-operations.md'),
+      'utf8'
+    );
+    const grantsBlock = [...docs.matchAll(/```sql\n([\s\S]*?)```/g)]
+      .map(match => match[1] ?? '')
+      .find(block => block.includes('factory_deletion'));
+    if (!grantsBlock) throw new Error('Factory deletion grants SQL block is missing');
+    for (const statement of grantsBlock
+      .split(';')
+      .map(value => value.trim())
+      .filter(Boolean)) {
+      const grantsSql = statement
+        .replaceAll('factory_deletion', `"${deletionRole}"`)
+        .replace(
+          /GRANT CONNECT ON DATABASE factory\b/i,
+          `GRANT CONNECT ON DATABASE "${databaseName}"`
+        );
+      await migrateClient.query(grantsSql);
+    }
+
     testPool = new pg.Pool({ ...config, database: databaseName, max: 5 });
     testDb = drizzle(testPool) as KFactoryDatabase;
+    deletionPool = new pg.Pool({
+      ...config,
+      database: databaseName,
+      user: deletionRole,
+      password: deletionPassword,
+      max: 5,
+    });
+    deletionDb = drizzle(deletionPool) as KFactoryDatabase;
   });
 
   afterAll(async () => {
+    await deletionPool?.end();
     await testPool?.end();
-    await migrateClient?.end();
     try {
+      if (roleCreated && migrateClient) {
+        await migrateClient.query(
+          `REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA factory FROM "${deletionRole}"`
+        );
+        await migrateClient.query(
+          `REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA factory FROM "${deletionRole}"`
+        );
+        await migrateClient.query(`REVOKE ALL PRIVILEGES ON SCHEMA factory FROM "${deletionRole}"`);
+        await migrateClient.query(
+          `REVOKE ALL PRIVILEGES ON DATABASE "${databaseName}" FROM "${deletionRole}"`
+        );
+      }
+      await migrateClient?.end();
       if (created) await admin?.query(`DROP DATABASE "${databaseName}"`);
+      if (roleCreated) await admin?.query(`DROP ROLE "${deletionRole}"`);
     } finally {
       await admin?.end();
     }
@@ -440,7 +493,7 @@ describe('handleFactoryData', () => {
     jest.clearAllMocks();
     jest.mocked(readServerSecret).mockResolvedValue('factory-test-connection');
     jest.mocked(openKFactoryDatabase).mockReturnValue({
-      db: testDb,
+      db: deletionDb,
       pool: { end: jest.fn(async () => undefined) } as unknown as pg.Pool,
     } as unknown as ReturnType<typeof openKFactoryDatabase>);
     await testDb.execute(
@@ -462,6 +515,7 @@ describe('handleFactoryData', () => {
     });
 
     expect(outcome).toEqual({ kind: 'not_applicable' });
+    expect(readServerSecret).toHaveBeenCalledWith('FACTORY_DELETION_DATABASE_URL');
     expect(kfactoryBlobStore).not.toHaveBeenCalled();
   });
 
@@ -474,7 +528,8 @@ describe('handleFactoryData', () => {
     const otherRows = await seedFactoryData(testDb, otherId, objects);
     const bothCountsBefore = await tableCounts(testDb);
 
-    const deleteMock = jest.fn(async (key: string) => {
+    const deleteMock = jest.fn(async (key: string, options?: { signal?: AbortSignal }) => {
+      expect(options?.signal).toBeInstanceOf(AbortSignal);
       if (key.startsWith('instructions/')) {
         const [row] = await testDb
           .select({ id: instructionVersions.id })
@@ -519,8 +574,14 @@ describe('handleFactoryData', () => {
     expect(await tableCounts(testDb)).toEqual(ownerOnlyCounts);
 
     expect(deleteMock).toHaveBeenCalledTimes(2);
-    expect(deleteMock).toHaveBeenCalledWith(ownerRows.contentKey);
-    expect(deleteMock).toHaveBeenCalledWith(ownerRows.instructionKey);
+    expect(deleteMock).toHaveBeenCalledWith(
+      ownerRows.contentKey,
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    );
+    expect(deleteMock).toHaveBeenCalledWith(
+      ownerRows.instructionKey,
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    );
     expect(objects.has(ownerRows.contentKey)).toBe(false);
     expect(objects.has(ownerRows.instructionKey)).toBe(false);
     expect(objects.has(otherRows.contentKey)).toBe(true);
@@ -643,7 +704,7 @@ describe('handleFactoryData', () => {
       const ownerId = `oauth/db-timeout-${randomUUID()}`;
       await seedFactoryData(testDb, ownerId, new Map());
       const transactionSpy = jest
-        .spyOn(testDb, 'transaction')
+        .spyOn(deletionDb, 'transaction')
         .mockRejectedValueOnce(Object.assign(new Error('transaction failed'), { code }));
 
       const outcome = await handleFactoryData({
@@ -656,4 +717,63 @@ describe('handleFactoryData', () => {
       expect(transactionSpy).toHaveBeenCalledTimes(1);
     }
   );
+
+  it('maps a client-side query timeout without a SQLSTATE to a retry outcome', async () => {
+    const ownerId = `oauth/query-timeout-${randomUUID()}`;
+    await seedFactoryData(testDb, ownerId, new Map());
+    const transactionSpy = jest
+      .spyOn(deletionDb, 'transaction')
+      .mockRejectedValueOnce(new Error('Query read timeout'));
+
+    const outcome = await handleFactoryData({
+      request: { user_id: ownerId } as UserDeletionRequest,
+      step: stepWith(),
+      context: handlerContext(),
+    });
+
+    expect(outcome).toMatchObject({ kind: 'retry', errorCode: 'factory_data_db_retry' });
+    expect(transactionSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains progress and returns retry when the Blob store identity is transiently unavailable', async () => {
+    const ownerId = `oauth/blob-store-retry-${randomUUID()}`;
+    await seedFactoryData(testDb, ownerId, new Map());
+    jest.mocked(kfactoryBlobStore).mockRejectedValueOnce(new Error('OIDC unavailable'));
+
+    const outcome = await handleFactoryData({
+      request: { user_id: ownerId } as UserDeletionRequest,
+      step: stepWith({ processed_count: 3 }),
+      context: handlerContext(),
+    });
+
+    expect(outcome.kind).toBe('retry');
+    if (outcome.kind !== 'retry') throw new Error('expected retry');
+    expect(outcome.errorCode).toBe('factory_blob_store_unavailable');
+    expect(outcome.progress?.processed_count).toBeGreaterThan(3);
+    expect(
+      await testDb
+        .select({ id: contentVersions.id })
+        .from(contentVersions)
+        .where(eq(contentVersions.ownerId, ownerId))
+    ).toHaveLength(1);
+  });
+
+  it('retains progress and parks on configuration_missing for a missing Blob store configuration', async () => {
+    const ownerId = `oauth/blob-store-config-${randomUUID()}`;
+    await seedFactoryData(testDb, ownerId, new Map());
+    jest
+      .mocked(kfactoryBlobStore)
+      .mockRejectedValueOnce(new KFactoryBlobConfigurationError('dedicated store ID missing'));
+
+    const outcome = await handleFactoryData({
+      request: { user_id: ownerId } as UserDeletionRequest,
+      step: stepWith({ processed_count: 3 }),
+      context: handlerContext(),
+    });
+
+    expect(outcome.kind).toBe('needs_attention');
+    if (outcome.kind !== 'needs_attention') throw new Error('expected needs_attention');
+    expect(outcome.errorCode).toBe('configuration_missing');
+    expect(outcome.progress?.processed_count).toBeGreaterThan(3);
+  });
 });

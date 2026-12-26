@@ -1,10 +1,11 @@
 import { and, eq, inArray, or, sql } from 'drizzle-orm';
+import type { UserDeletionTaskProgress } from '@kilocode/db/schema-types';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { stsSecretReadFailureReason } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import { USER_DELETION_RESOURCE_BATCH_SIZE } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 import { kfactoryBlobStore } from '@/lib/kfactory/blob';
-import type { KFactoryBlobStore } from '@/lib/kfactory/blob-store';
+import { KFactoryBlobConfigurationError, type KFactoryBlobStore } from '@/lib/kfactory/blob-store';
 import { openKFactoryDatabase, type KFactoryDatabase } from '@/lib/kfactory/database';
 import {
   artifactAcknowledgments,
@@ -41,15 +42,50 @@ import {
 } from '@/lib/kfactory/schema';
 import { manualAssertions } from '@/lib/kfactory/transition-schema';
 import { userIdKeyedAbsenceOutcome } from '@/lib/user/deletion-queue/deletion-subject';
+import type {
+  DeletionHandlerContext,
+  DeletionHandlerOutcome,
+} from '@/lib/user/deletion-queue/deletion-types';
 import type { DeletionHandler } from '@/lib/user/deletion-queue/handlers/common';
 import {
   configurationMissing,
   continueIfLowTime,
   incrementProcessed,
+  providerAbortSignal,
 } from '@/lib/user/deletion-queue/handlers/common';
 
 const RETRYABLE_SQLSTATES = new Set(['57014', '55P03', '40001', '40P01']);
 const TRANSIENT_SECRET_READ_REASONS = new Set(['unavailable', 'transport', 'load']);
+// Keep both limits below openKFactoryDatabase's 4s client query_timeout so
+// PostgreSQL returns SQLSTATE 57014/55P03 before pg aborts without a SQLSTATE.
+const KFACTORY_STATEMENT_TIMEOUT_MS = 3_000;
+const KFACTORY_LOCK_TIMEOUT_MS = 2_000;
+
+function batchTimeoutSql() {
+  return sql.raw(
+    `SET LOCAL statement_timeout = '${KFACTORY_STATEMENT_TIMEOUT_MS}'; SET LOCAL lock_timeout = '${KFACTORY_LOCK_TIMEOUT_MS}'`
+  );
+}
+
+function isBlobConfigurationError(error: unknown): boolean {
+  return (
+    error instanceof KFactoryBlobConfigurationError ||
+    (error instanceof Error && error.name === 'KFactoryBlobConfigurationError')
+  );
+}
+
+function isRetryableDatabaseError(error: unknown): boolean {
+  const code = getPostgresErrorCode(error);
+  if (code && RETRYABLE_SQLSTATES.has(code)) return true;
+  // pg's client-side query_timeout cancels the query without a SQLSTATE.
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current && typeof current === 'object'; depth += 1) {
+    const candidate = current as { message?: unknown; cause?: unknown };
+    if (candidate.message === 'Query read timeout') return true;
+    current = candidate.cause;
+  }
+  return false;
+}
 
 const MISSING_OBJECT_ERROR_NAMES = new Set([
   'blobnotfounderror',
@@ -90,9 +126,7 @@ async function deleteTaskBatch(
   taskIds: string[]
 ): Promise<number> {
   return factoryDb.transaction(async tx => {
-    await tx.execute(
-      sql.raw("SET LOCAL statement_timeout = '8000'; SET LOCAL lock_timeout = '5000'")
-    );
+    await tx.execute(batchTimeoutSql());
     let deleted = 0;
     deleted +=
       (
@@ -180,9 +214,7 @@ async function deleteConfigurationBatch(
   configurationIds: string[]
 ): Promise<number> {
   return factoryDb.transaction(async tx => {
-    await tx.execute(
-      sql.raw("SET LOCAL statement_timeout = '8000'; SET LOCAL lock_timeout = '5000'")
-    );
+    await tx.execute(batchTimeoutSql());
     let deleted = 0;
     deleted +=
       (
@@ -234,15 +266,51 @@ async function deleteConfigurationBatch(
   });
 }
 
-async function deleteBlobKeys(store: KFactoryBlobStore, keys: string[]): Promise<'ok' | 'failed'> {
+async function deleteBlobKeys(
+  store: KFactoryBlobStore,
+  keys: string[],
+  context: DeletionHandlerContext,
+  progress: UserDeletionTaskProgress
+): Promise<DeletionHandlerOutcome | null> {
   for (const key of keys) {
+    const stop = continueIfLowTime(context, progress);
+    if (stop) return stop;
     try {
-      await store.delete(key);
+      await store.delete(key, { signal: providerAbortSignal(context) });
     } catch (error) {
-      if (!isMissingBlobError(error)) return 'failed';
+      if (!isMissingBlobError(error)) {
+        const afterError = continueIfLowTime(context, progress);
+        if (afterError) return afterError;
+        return {
+          kind: 'retry',
+          errorCode: 'factory_blob_delete_failed',
+          httpStatusClass: 'error',
+          progress,
+        };
+      }
     }
   }
-  return 'ok';
+  return null;
+}
+
+async function resolveBlobStore(
+  progress: UserDeletionTaskProgress
+): Promise<{ store: KFactoryBlobStore } | { outcome: DeletionHandlerOutcome }> {
+  try {
+    return { store: await kfactoryBlobStore() };
+  } catch (error) {
+    if (isBlobConfigurationError(error)) {
+      return { outcome: configurationMissing(progress) };
+    }
+    return {
+      outcome: {
+        kind: 'retry',
+        errorCode: 'factory_blob_store_unavailable',
+        httpStatusClass: 'error',
+        progress,
+      },
+    };
+  }
 }
 
 export const handleFactoryData: DeletionHandler = async ({ request, step, context }) => {
@@ -258,7 +326,7 @@ export const handleFactoryData: DeletionHandler = async ({ request, step, contex
 
   let connectionString: string;
   try {
-    connectionString = (await readServerSecret('FACTORY_DATABASE_URL')).trim();
+    connectionString = (await readServerSecret('FACTORY_DELETION_DATABASE_URL')).trim();
   } catch (error) {
     if (TRANSIENT_SECRET_READ_REASONS.has(stsSecretReadFailureReason(error))) {
       return {
@@ -268,15 +336,15 @@ export const handleFactoryData: DeletionHandler = async ({ request, step, contex
         progress,
       };
     }
-    return configurationMissing();
+    return configurationMissing(progress);
   }
-  if (!connectionString) return configurationMissing();
+  if (!connectionString) return configurationMissing(progress);
 
   let opened: ReturnType<typeof openKFactoryDatabase>;
   try {
     opened = openKFactoryDatabase(connectionString);
   } catch {
-    return configurationMissing();
+    return configurationMissing(progress);
   }
 
   const factoryDb = opened.db;
@@ -368,25 +436,19 @@ export const handleFactoryData: DeletionHandler = async ({ request, step, contex
         .limit(batchSize);
       if (contentRows.length > 0) {
         if (!blobStore) {
-          try {
-            blobStore = await kfactoryBlobStore();
-          } catch {
-            return configurationMissing();
-          }
+          const resolved = await resolveBlobStore(progress);
+          if ('outcome' in resolved) return resolved.outcome;
+          blobStore = resolved.store;
         }
-        if (
-          (await deleteBlobKeys(
-            blobStore,
-            contentRows.map(row => row.objectKey)
-          )) === 'failed'
-        ) {
-          return {
-            kind: 'retry',
-            errorCode: 'factory_blob_delete_failed',
-            httpStatusClass: 'error',
-            progress,
-          };
-        }
+        const blobOutcome = await deleteBlobKeys(
+          blobStore,
+          contentRows.map(row => row.objectKey),
+          context,
+          progress
+        );
+        if (blobOutcome) return blobOutcome;
+        const afterBlobs = continueIfLowTime(context, progress);
+        if (afterBlobs) return afterBlobs;
         const ids = contentRows.map(row => row.id);
         const result = await factoryDb
           .delete(contentVersions)
@@ -402,30 +464,22 @@ export const handleFactoryData: DeletionHandler = async ({ request, step, contex
         .limit(batchSize);
       if (instructionRows.length > 0) {
         if (!blobStore) {
-          try {
-            blobStore = await kfactoryBlobStore();
-          } catch {
-            return configurationMissing();
-          }
+          const resolved = await resolveBlobStore(progress);
+          if ('outcome' in resolved) return resolved.outcome;
+          blobStore = resolved.store;
         }
-        if (
-          (await deleteBlobKeys(
-            blobStore,
-            instructionRows.map(row => row.objectKey)
-          )) === 'failed'
-        ) {
-          return {
-            kind: 'retry',
-            errorCode: 'factory_blob_delete_failed',
-            httpStatusClass: 'error',
-            progress,
-          };
-        }
+        const blobOutcome = await deleteBlobKeys(
+          blobStore,
+          instructionRows.map(row => row.objectKey),
+          context,
+          progress
+        );
+        if (blobOutcome) return blobOutcome;
+        const afterBlobs = continueIfLowTime(context, progress);
+        if (afterBlobs) return afterBlobs;
         const ids = instructionRows.map(row => row.id);
         const deleted = await factoryDb.transaction(async tx => {
-          await tx.execute(
-            sql.raw("SET LOCAL statement_timeout = '8000'; SET LOCAL lock_timeout = '5000'")
-          );
+          await tx.execute(batchTimeoutSql());
           await tx.delete(attemptInstructions).where(inArray(attemptInstructions.versionId, ids));
           const result = await tx
             .delete(instructionVersions)
@@ -443,8 +497,7 @@ export const handleFactoryData: DeletionHandler = async ({ request, step, contex
         : { kind: 'succeeded', progress };
     }
   } catch (error) {
-    const code = getPostgresErrorCode(error);
-    if (code && RETRYABLE_SQLSTATES.has(code)) {
+    if (isRetryableDatabaseError(error)) {
       return {
         kind: 'retry',
         errorCode: 'factory_data_db_retry',

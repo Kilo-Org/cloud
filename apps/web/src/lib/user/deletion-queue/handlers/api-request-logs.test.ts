@@ -110,6 +110,7 @@ describe('handleApiRequestLogs', () => {
     expect(outcome).toEqual({ kind: 'succeeded', progress: { processed_count: 2 } });
     expect(rowsRemainingDuringBlobDelete).toBe(2);
     expect(deleteBlobsMock).toHaveBeenCalledTimes(1);
+    expect(deleteBlobsMock.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
 
     const remainingUserRows = await db
       .select({ id: api_request_log_2.id })

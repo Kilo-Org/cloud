@@ -145,16 +145,34 @@ function isMissingDeleteError(code: string | undefined): boolean {
   return code === 'NoSuchKey' || code === 'NotFound';
 }
 
+export type DeleteApiRequestLogBlobsOptions = {
+  signal?: AbortSignal;
+};
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return;
+  throw signal.reason instanceof Error
+    ? signal.reason
+    : new Error('API request log blob deletion aborted');
+}
+
 /**
  * Deletes request/response log blobs in chunked batches. Already-missing keys
  * count as success so retries after partial progress are idempotent.
  */
-export async function deleteApiRequestLogBlobs(keys: string[]): Promise<void> {
+export async function deleteApiRequestLogBlobs(
+  keys: string[],
+  options?: DeleteApiRequestLogBlobsOptions
+): Promise<void> {
   if (keys.length === 0) return;
+  const { signal } = options ?? {};
+  throwIfAborted(signal);
   const bucket = getStorageBucket();
   const client = await getRequestLogClient();
+  throwIfAborted(signal);
 
   for (let start = 0; start < keys.length; start += DELETE_OBJECTS_MAX_KEYS) {
+    throwIfAborted(signal);
     const chunk = keys.slice(start, start + DELETE_OBJECTS_MAX_KEYS);
     const response = await client.send(
       new DeleteObjectsCommand({
@@ -163,7 +181,8 @@ export async function deleteApiRequestLogBlobs(keys: string[]): Promise<void> {
           Objects: chunk.map(Key => ({ Key })),
           Quiet: true,
         },
-      })
+      }),
+      signal ? { abortSignal: signal } : undefined
     );
 
     const failure = response.Errors?.find(error => !isMissingDeleteError(error.Code));

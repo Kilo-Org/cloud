@@ -16,6 +16,7 @@ import {
   pendingUploadAccountQuotaRefusal,
   pendingUploadMessageQuotaRefusal,
 } from '@/lib/r2/pending-upload-quota-refusal';
+import { escapeLikePattern } from '@/lib/sql-like';
 import { cloud_agent_pending_uploads } from '@kilocode/db/schema';
 
 const CLOUD_AGENT_PENDING_UPLOAD_TTL_MS = 24 * 60 * 60 * 1000;
@@ -79,7 +80,7 @@ export async function admitPendingUpload({
     const suffix = objectKey.slice(objectKey.lastIndexOf('.'));
     const sameAttachment = and(
       eq(cloud_agent_pending_uploads.attachment_id, attachmentId),
-      like(cloud_agent_pending_uploads.object_key, `%${suffix}`)
+      like(cloud_agent_pending_uploads.object_key, `%${escapeLikePattern(suffix)}`)
     );
 
     const sameAttachmentInMessage = and(

@@ -8,6 +8,7 @@ import {
   buildProfileSelectorModel,
   CLOUD_AGENT_MODES,
   COMMAND_NAME_PATTERN,
+  CONFIG_ARCHIVE_FILE_NAME,
   dedupeCustomModeOptions,
   DIRECT_CLOUD_AGENT_MODES,
   ensureSelectedCustomModeOption,
@@ -20,6 +21,7 @@ import {
   MAX_AGENT_NAME_LENGTH,
   MAX_AGENT_SLUG_LENGTH,
   MAX_ENVIRONMENT_KEY_LENGTH,
+  MAX_IMPORT_ENCODED_LENGTH,
   MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
   MAX_KILO_COMMAND_NAME_LENGTH,
   MAX_KILO_COMMAND_TEMPLATE_LENGTH,
@@ -47,6 +49,13 @@ import {
   type PermissionTool,
   type ProfileSelectorProfile,
 } from './agent-profile';
+
+describe('config import contract', () => {
+  it('exposes the shared root config filename and encoded import budget', () => {
+    expect(CONFIG_ARCHIVE_FILE_NAME).toBe('kilo.json');
+    expect(MAX_IMPORT_ENCODED_LENGTH).toBe(8 * 1024 * 1024);
+  });
+});
 
 describe('reserved environment keys', () => {
   it('rejects every canonical runtime-owned name and prefix case-sensitively', () => {

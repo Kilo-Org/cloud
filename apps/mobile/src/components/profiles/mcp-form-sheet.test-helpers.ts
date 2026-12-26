@@ -1,15 +1,7 @@
 import { createElement, useState } from 'react';
 
-import {
-  findAll,
-  findField,
-  findOne,
-  pressSheetCancel,
-  pressSheetDone,
-} from '@/test/mounted-tree.test-helpers';
+import { findAll, findField, findOne, textHandler } from '@/test/mounted-tree.test-helpers';
 import { act, type ReactTestInstance } from '@/test/renderer';
-
-export { pressSheetCancel as pressCancel, pressSheetDone as pressDone };
 
 /**
  * Shared harness for the MCP server sheet mounted tests. The `vi.mock` calls
@@ -41,22 +33,6 @@ export function McpFormFieldStub(props: {
   });
 }
 
-/** The sheet's dismissal request answers whether it may close. */
-export function booleanHandler(value: unknown): () => boolean {
-  if (typeof value !== 'function') {
-    throw new TypeError('expected a handler prop');
-  }
-  return value as () => boolean;
-}
-
-/** A field stub's onChangeText arrives untyped from the host element. */
-function textHandler(value: unknown): (text: string) => void {
-  if (typeof value !== 'function') {
-    throw new TypeError('expected a text handler');
-  }
-  return value as (text: string) => void;
-}
-
 /** The text the field's input shows: what the person reads on screen. */
 export function fieldText(root: ReactTestInstance, label: string): unknown {
   return findField(root, label).props.text;
@@ -65,31 +41,6 @@ export function fieldText(root: ReactTestInstance, label: string): unknown {
 /** A field stub's inline error, read from the renderer's untyped props. */
 export function fieldError(root: ReactTestInstance, label: string): unknown {
   return findAll(root, 'FormField').find(node => node.props.label === label)?.props.error;
-}
-
-/** Register a field block's offset the way the scroll view reports it after layout. */
-export function layoutField(root: ReactTestInstance, label: string, y: number): void {
-  const field = findField(root, label);
-  // The block's layout is on the field itself, or on the view that wraps the
-  // field when it has no `containerOnLayout` of its own.
-  const handler: unknown = field.props.containerOnLayout ?? ancestorLayout(field);
-  if (typeof handler !== 'function') {
-    throw new TypeError(`field ${label} has no layout handler`);
-  }
-  act(() => {
-    (handler as (event: { nativeEvent: { layout: { y: number } } }) => void)({
-      nativeEvent: { layout: { y } },
-    });
-  });
-}
-
-function ancestorLayout(field: ReactTestInstance): unknown {
-  for (let node = field.parent; node !== null; node = node.parent) {
-    if (typeof node.props.onLayout === 'function') {
-      return node.props.onLayout;
-    }
-  }
-  return undefined;
 }
 
 /** Press one side of the server-type control. */

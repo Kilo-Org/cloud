@@ -95,6 +95,17 @@ export class EgressAuditStore {
     return { ...meta };
   }
 
+  private syncMetaFromRecords(legacyChecked: 0 | 1): void {
+    this.storage.sql.exec(
+      `UPDATE ${META_TABLE}
+         SET last_id = COALESCE((SELECT MAX(id) FROM ${RECORDS_TABLE}), 0),
+             record_count = (SELECT COUNT(*) FROM ${RECORDS_TABLE}),
+             legacy_checked = ?
+       WHERE id = 1`,
+      legacyChecked
+    );
+  }
+
   private async migrateLegacyChunks(): Promise<AuditMetaRow> {
     const rows = await this.storage.list<unknown>({ prefix: CHUNK_PREFIX, limit: MAX_CHUNKS + 1 });
     if (rows.size > MAX_CHUNKS) throw new Error('Egress audit chunk limit exceeded');
@@ -105,30 +116,25 @@ export class EgressAuditStore {
         entries.push({ record, committedAtMs: chunk.lastCommittedAtMs });
       }
     }
-    const lastId = entries.at(-1)?.record.id ?? 0;
-    const recordCount = entries.length;
-    try {
-      this.storage.transactionSync(() => {
-        for (const { record, committedAtMs } of entries) {
-          this.storage.sql.exec(
-            `INSERT INTO ${RECORDS_TABLE} (id, request_id, record_json, committed_at_ms) VALUES (?, ?, ?, ?)`,
-            record.id,
-            record.requestId,
-            JSON.stringify(record),
-            committedAtMs
-          );
-        }
-        this.storage.sql.exec(
-          `UPDATE ${META_TABLE} SET last_id = ?, record_count = ?, legacy_checked = 1 WHERE id = 1`,
-          lastId,
-          recordCount
-        );
-      });
-    } catch (error) {
-      this.state = undefined;
-      throw error;
-    }
     if (rows.size > 0) {
+      try {
+        this.storage.transactionSync(() => {
+          for (const { record, committedAtMs } of entries) {
+            this.storage.sql.exec(
+              `INSERT INTO ${RECORDS_TABLE} (id, request_id, record_json, committed_at_ms) VALUES (?, ?, ?, ?)
+               ON CONFLICT DO NOTHING`,
+              record.id,
+              record.requestId,
+              JSON.stringify(record),
+              committedAtMs
+            );
+          }
+          this.syncMetaFromRecords(0);
+        });
+      } catch (error) {
+        this.state = undefined;
+        throw error;
+      }
       const keys = [...rows.keys()];
       try {
         for (let index = 0; index < keys.length; index += MAX_DELETE_KEYS) {
@@ -139,7 +145,15 @@ export class EgressAuditStore {
         throw error;
       }
     }
-    return { last_id: lastId, record_count: recordCount, legacy_checked: 1 };
+    try {
+      this.storage.transactionSync(() => {
+        this.syncMetaFromRecords(1);
+      });
+    } catch (error) {
+      this.state = undefined;
+      throw error;
+    }
+    return this.readMeta();
   }
 
   private async initialize(): Promise<AuditState> {

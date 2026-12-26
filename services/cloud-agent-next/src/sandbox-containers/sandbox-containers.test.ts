@@ -2803,6 +2803,10 @@ describe('SandboxContainers outbound credential target', () => {
     expect(retryableMethodNames(SandboxContainers.prototype)).toContain('outboundCredentialTarget');
   });
 
+  it('does not mark egress audit reads retryable because cold initialization writes', () => {
+    expect(retryableMethodNames(SandboxContainers.prototype)).not.toContain('getEgressAudit');
+  });
+
   it('records the sandbox role for a legacy record on same-allocation launch and lease renewal', async () => {
     const ref = allocationRef(SANDBOX_ID, false);
     const launched = setup({

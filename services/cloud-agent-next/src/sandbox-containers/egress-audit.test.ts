@@ -387,6 +387,39 @@ describe('durable egress audit storage', () => {
     expect(storedRecordAt(sqlite, 199 * 64 + 1)).toMatchObject({ id: 199 * 64 + 1 });
   });
 
+  it('keeps the cleanup marker pending and resumes idempotently after a legacy delete failure', async () => {
+    const { storage, sqlite, legacy, deleteKeys } = storageFixture();
+    seedChunks(legacy, { count: 200, lastSize: 1 });
+    const deleteImplementation = deleteKeys.getMockImplementation();
+    if (!deleteImplementation) throw new Error('delete mock missing');
+    deleteKeys.mockImplementationOnce(async key => {
+      await deleteImplementation(key);
+      throw new Error('delete reply lost');
+    });
+    await expect(new EgressAuditStore(storage).getEgressAudit({ limit: 1 })).rejects.toThrow(
+      'delete reply lost'
+    );
+    expect(legacy.size).toBe(72);
+    expect(metaRow(sqlite)).toEqual({
+      last_id: 199 * 64 + 1,
+      record_count: 199 * 64 + 1,
+      legacy_checked: 0,
+    });
+    expect(storedRows(sqlite)).toHaveLength(199 * 64 + 1);
+
+    const restored = new EgressAuditStore(storage);
+    const page = await restored.getEgressAudit({ cursor: 199 * 64 });
+    expect(page.records.map(record => record.id)).toEqual([199 * 64 + 1]);
+    expect(legacy.size).toBe(0);
+    expect(metaRow(sqlite)).toEqual({
+      last_id: 199 * 64 + 1,
+      record_count: 199 * 64 + 1,
+      legacy_checked: 1,
+    });
+    expect(storedRows(sqlite)).toHaveLength(199 * 64 + 1);
+    expect((await restored.recordEgressRequest(request())).id).toBe(199 * 64 + 2);
+  });
+
   it('prunes only the oldest 64 rows atomically, preserves cursors and high-water ids after reconstruction', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(NOW);
     const fixture = storageFixture();

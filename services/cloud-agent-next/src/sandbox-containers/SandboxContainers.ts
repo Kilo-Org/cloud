@@ -335,7 +335,6 @@ export class SandboxContainers extends DurableObject<Env> {
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
     markRetryable(
-      this.prototype.getEgressAudit,
       this.prototype.currentImage,
       this.prototype.supportsIsolatedReadOnlyRepository,
       this.prototype.outboundCredentialTarget

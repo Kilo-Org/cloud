@@ -2486,43 +2486,6 @@
           "concurrently": true,
           "method": "btree",
           "with": {}
-        },
-        "IDX_analytics_event_outbox_pending_claim": {
-          "name": "IDX_analytics_event_outbox_pending_claim",
-          "columns": [
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"analytics_event_outbox\".\"status\" = 'pending'",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_analytics_event_outbox_distinct_id": {
-          "name": "IDX_analytics_event_outbox_distinct_id",
-          "columns": [
-            {
-              "expression": "distinct_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {},
@@ -5123,50 +5086,6 @@
           "concurrently": true,
           "method": "btree",
           "with": {}
-        },
-        "IDX_bouncer_credit_event_outbox_pending_claim": {
-          "name": "IDX_bouncer_credit_event_outbox_pending_claim",
-          "columns": [
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"bouncer_credit_event_outbox\".\"status\" = 'pending'",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_bouncer_credit_event_outbox_sending_reclaim": {
-          "name": "IDX_bouncer_credit_event_outbox_sending_reclaim",
-          "columns": [
-            {
-              "expression": "claimed_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"bouncer_credit_event_outbox\".\"status\" = 'sending'",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {},
@@ -5359,28 +5278,6 @@
           ],
           "isUnique": false,
           "where": "\"bouncer_usage_event_outbox\".\"status\" = 'pending'",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_bouncer_usage_event_outbox_sending_reclaim": {
-          "name": "IDX_bouncer_usage_event_outbox_sending_reclaim",
-          "columns": [
-            {
-              "expression": "claimed_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"bouncer_usage_event_outbox\".\"status\" = 'sending'",
           "concurrently": true,
           "method": "btree",
           "with": {}
@@ -40654,6 +40551,62 @@
           ],
           "isUnique": false,
           "where": "\"security_findings\".\"status\" = 'fixed' AND \"security_findings\".\"fixed_at\" IS NOT NULL AND \"security_findings\".\"owned_by_user_id\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_security_findings_org_status_repo": {
+          "name": "idx_security_findings_org_status_repo",
+          "columns": [
+            {
+              "expression": "owned_by_organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "repo_full_name",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"security_findings\".\"status\" = 'open' AND \"security_findings\".\"owned_by_organization_id\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_security_findings_user_status_repo": {
+          "name": "idx_security_findings_user_status_repo",
+          "columns": [
+            {
+              "expression": "owned_by_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "repo_full_name",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"security_findings\".\"status\" = 'open' AND \"security_findings\".\"owned_by_user_id\" IS NOT NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}

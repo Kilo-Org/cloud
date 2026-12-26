@@ -11,6 +11,9 @@ import type { TokenLedgerDO } from './token-ledger';
 
 export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; ENVIRONMENT?: string };
 
+/** Cloudflare account that hosts this Worker and all account-scoped upstream APIs. */
+export const CF_ACCOUNT_ID = 'e115e769bcdd4c3d66af59d3332cb394';
+
 export const stsBrokerProof = createWorkerBrokerProof<StsBrokerEnv>(
   'internal-read-proxy',
   env => env.ENVIRONMENT

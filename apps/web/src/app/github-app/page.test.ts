@@ -147,6 +147,40 @@ describe('GitHubAppPage install-state preflight', () => {
     });
   });
 
+  test('forwards canonical and legacy outcome aliases to the installation component', async () => {
+    await renderPage({ github_install: 'success' });
+    expect(mockedDetails.mock.calls.at(-1)?.[0]).toMatchObject({
+      success: true,
+      pendingApproval: false,
+      error: undefined,
+    });
+
+    await renderPage({ success: 'installed' });
+    expect(mockedDetails.mock.calls.at(-1)?.[0]).toMatchObject({ success: true });
+
+    await renderPage({ github_pending_approval: 'true' });
+    expect(mockedDetails.mock.calls.at(-1)?.[0]).toMatchObject({ pendingApproval: true });
+
+    await renderPage({ pending_approval: 'true' });
+    expect(mockedDetails.mock.calls.at(-1)?.[0]).toMatchObject({ pendingApproval: true });
+
+    await renderPage({ error: 'installation_failed' });
+    expect(mockedDetails.mock.calls.at(-1)?.[0]).toMatchObject({ error: 'installation_failed' });
+  });
+
+  test('resolves repeated outcome query params to the first value', async () => {
+    await renderPage({
+      github_install: ['other', 'success'],
+      pending_approval: ['true', 'false'],
+      error: ['first_error', 'second_error'],
+    } as unknown as Record<string, string>);
+    expect(mockedDetails.mock.calls.at(-1)?.[0]).toMatchObject({
+      success: false,
+      pendingApproval: true,
+      error: 'first_error',
+    });
+  });
+
   test('authenticates before preflight and preserves the original handoff through sign-in', async () => {
     mockedGetUser.mockRejectedValue(new Error('test sign-in redirect'));
     await expect(renderPage({ installState: token, fromApp: '1' })).rejects.toThrow(

@@ -6,6 +6,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { withTimeoutSignal } from '@kilocode/worker-utils';
 import { z } from 'zod';
+import { CF_ACCOUNT_ID } from '../env';
 import {
   compactRouteOutput,
   encodeRouteOutput,
@@ -27,7 +28,6 @@ import {
 } from '../upstream';
 import { applyAeLimit, guardAeSql, isAllowedAeDataset } from './sql-guard';
 
-const CF_ACCOUNT_ID = 'e115e769bcdd4c3d66af59d3332cb394';
 const AE_SQL_URL = `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/analytics_engine/sql`;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 15_000;

@@ -569,6 +569,30 @@ describe('admin.sessionTraces authorization', () => {
     ).resolves.toEqual({ session_id: sessionId });
   });
 
+  test('resolveCloudAgentSession accepts retired cloud agent session prefixes and rejects others', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const sessionId = `ses_${crypto.randomUUID()}`;
+    const cloudAgentSessionId = `sess_${crypto.randomUUID()}`;
+    await db.insert(cli_sessions_v2).values({
+      session_id: sessionId,
+      kilo_user_id: owner.id,
+      cloud_agent_session_id: cloudAgentSessionId,
+    });
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    await expect(
+      caller.admin.sessionTraces.resolveCloudAgentSession({
+        cloud_agent_session_id: cloudAgentSessionId,
+      })
+    ).resolves.toEqual({ session_id: sessionId });
+    await expect(
+      caller.admin.sessionTraces.resolveCloudAgentSession({
+        cloud_agent_session_id: 'unrecognized_session',
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
   test('getMessages sorts v2 messages and parts by time-ordered ID like the cloud-agent-next UI', async () => {
     const owner = await insertTestUser();
     const viewer = await insertAdmin({ can_view_sessions: true });

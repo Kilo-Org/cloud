@@ -1,31 +1,53 @@
 'use client';
 
-import { useState } from 'react';
-import type { AlertingBaseline, BaselineEntry } from '@/app/admin/alerting/types';
+import { useCallback, useReducer } from 'react';
+import type { BaselineEntry } from '@/app/admin/alerting/types';
 
-export function useBaselineState() {
-  const [baselines, setBaselines] = useState<Record<string, BaselineEntry<AlertingBaseline>>>({});
+export type BaselinesByModel<T> = Record<string, BaselineEntry<T>>;
 
-  const setLoading = (modelId: string) => {
-    setBaselines(prev => ({
-      ...prev,
-      [modelId]: { status: 'loading' },
-    }));
-  };
+export type BaselineAction<T> =
+  | { type: 'setLoading'; modelId: string }
+  | { type: 'setBaseline'; modelId: string; baseline: T | null }
+  | { type: 'setError'; modelId: string; message: string };
 
-  const setBaseline = (modelId: string, baseline: AlertingBaseline | null) => {
-    setBaselines(prev => ({
-      ...prev,
-      [modelId]: { status: 'loaded', baseline },
-    }));
-  };
+export function baselineStateReducer<T>(
+  state: BaselinesByModel<T>,
+  action: BaselineAction<T>
+): BaselinesByModel<T> {
+  switch (action.type) {
+    case 'setLoading':
+      return {
+        ...state,
+        [action.modelId]: { status: 'loading' },
+      };
+    case 'setBaseline':
+      return {
+        ...state,
+        [action.modelId]: { status: 'ready', baseline: action.baseline },
+      };
+    case 'setError':
+      return {
+        ...state,
+        [action.modelId]: { status: 'error', message: action.message },
+      };
+  }
+}
 
-  const setError = (modelId: string, message: string) => {
-    setBaselines(prev => ({
-      ...prev,
-      [modelId]: { status: 'error', message },
-    }));
-  };
+export function useBaselineState<T>() {
+  const [baselines, dispatch] = useReducer(baselineStateReducer<T>, {});
+
+  const setLoading = useCallback(
+    (modelId: string) => dispatch({ type: 'setLoading', modelId }),
+    []
+  );
+  const setBaseline = useCallback(
+    (modelId: string, baseline: T | null) => dispatch({ type: 'setBaseline', modelId, baseline }),
+    []
+  );
+  const setError = useCallback(
+    (modelId: string, message: string) => dispatch({ type: 'setError', modelId, message }),
+    []
+  );
 
   return {
     baselines,

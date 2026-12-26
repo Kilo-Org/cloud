@@ -12,7 +12,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as schema from './schema';
 
-const MIGRATION_TAG = '0574_outbox_claim_reclaim_distinct_id_indexes';
+const MIGRATION_TAG = '0575_outbox_claim_reclaim_distinct_id_indexes';
 const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
 
 const ANALYTICS_PENDING_CLAIM = 'IDX_analytics_event_outbox_pending_claim';
@@ -221,7 +221,7 @@ describe('outbox claim, reclaim, and distinct_id indexes', () => {
     if (!entry) throw new Error('missing journal entry');
     const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
     if (!previous) throw new Error('missing previous journal entry');
-    expect(entry.idx).toBe(574);
+    expect(entry.idx).toBe(575);
     expect(entry.when).toBeGreaterThan(previous.when);
 
     const previousSnapshot = JSON.parse(

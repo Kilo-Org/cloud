@@ -2,11 +2,13 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { and, eq, getTableColumns, getTableName, inArray } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pg-proxy';
+import type * as DbModule from '@kilocode/db';
 import type { WorkerDb } from '@kilocode/db/client';
 import {
   cli_sessions_v2,
   cloud_agent_session_runs,
   cloud_agent_sessions,
+  cloud_agent_worktrees,
   github_branch_pull_requests,
 } from '@kilocode/db/schema';
 import type { RefreshGlanceableSessionsParams } from '@kilocode/notifications/schemas';
@@ -63,6 +65,32 @@ vi.mock('@/lib/session-associated-pr', async () => {
     formatAssociatedPr: () => null,
   };
 });
+vi.mock('@kilocode/db', async importOriginal => {
+  const actual = await importOriginal<typeof DbModule>();
+  const { sql } = await import('drizzle-orm');
+  const { QueryBuilder } = await import('drizzle-orm/pg-core');
+  const { github_branch_pull_requests: pr } = await import('@kilocode/db/schema');
+  return {
+    ...actual,
+    createSessionAssociatedPr: () =>
+      new QueryBuilder()
+        .select({
+          pr_url: pr.pr_url,
+          pr_number: pr.pr_number,
+          pr_state: pr.pr_state,
+          pr_title: pr.pr_title,
+          pr_head_sha: pr.pr_head_sha,
+          pr_observations: pr.pr_observations,
+          pr_last_synced_at: pr.pr_last_synced_at,
+          pr_review_decision: pr.pr_review_decision,
+          review_decision_pending: pr.review_decision_pending,
+          pr_from_workspace: sql<boolean>`false`.as('pr_from_workspace'),
+        })
+        .from(pr)
+        .where(sql`false`)
+        .as('session_pr'),
+  };
+});
 
 import { consumeCloudAgentReportBatch } from './report-consumer.js';
 
@@ -113,6 +141,7 @@ function setup(options: { beforeCommit?: () => Promise<void>; refreshError?: Err
     cli_sessions_v2,
     cloud_agent_sessions,
     cloud_agent_session_runs,
+    cloud_agent_worktrees,
     github_branch_pull_requests,
   ]) {
     const columns = Object.values(getTableColumns(table)).map(column => `"${column.name}"`);

@@ -51,7 +51,7 @@ interface OidcPreset {
   starterClaims: ExtraClaimRow[];
 }
 
-const DEFAULT_OIDC_PRESET: OidcPreset = {
+const CUSTOM_OIDC_PRESET: OidcPreset = {
   id: 'custom',
   label: 'Custom HTTPS OIDC Issuer',
   issuer: '',
@@ -61,7 +61,11 @@ const DEFAULT_OIDC_PRESET: OidcPreset = {
   starterClaims: [],
 };
 
-const OIDC_PRESETS: readonly OidcPreset[] = [
+function cloneStarterClaims(preset: OidcPreset): ExtraClaimRow[] {
+  return preset.starterClaims.map(row => ({ ...row }));
+}
+
+const OIDC_PRESETS: readonly [OidcPreset, ...OidcPreset[]] = [
   {
     id: 'github',
     label: 'GitHub Actions',
@@ -150,16 +154,10 @@ const OIDC_PRESETS: readonly OidcPreset[] = [
     subjectPlaceholder: 'organization:<org>:project:<proj>:workspace:<ws>:run_phase:*',
     starterClaims: [{ key: 'terraform_organization_id', value: '' }],
   },
-  {
-    id: 'custom',
-    label: 'Custom HTTPS OIDC Issuer',
-    issuer: '',
-    issuerPlaceholder: 'https://idp.example.com',
-    audiencePlaceholder: 'https://uts.kiloapps.io (default)',
-    subjectPlaceholder: 'my-service:*',
-    starterClaims: [],
-  },
+  CUSTOM_OIDC_PRESET,
 ];
+
+const INITIAL_OIDC_PRESET = OIDC_PRESETS[0];
 
 interface ServiceAccountCredentialsPanelProps {
   organizationId: string;
@@ -204,18 +202,17 @@ export function ServiceAccountCredentialsPanel({
   const [policies, setPolicies] = useState<OidcPolicyRow[]>([]);
   const [policiesLoading, setPoliciesLoading] = useState(false);
   const [policiesError, setPoliciesError] = useState<string | null>(null);
-  const [presetId, setPresetId] = useState('github');
+  const [presetId, setPresetId] = useState(INITIAL_OIDC_PRESET.id);
   const [policyName, setPolicyName] = useState('');
-  const [issuer, setIssuer] = useState('https://token.actions.githubusercontent.com');
+  const [issuer, setIssuer] = useState(INITIAL_OIDC_PRESET.issuer);
   const [audience, setAudience] = useState('');
   const [subjectPattern, setSubjectPattern] = useState('');
-  const [extraClaimRows, setExtraClaimRows] = useState<ExtraClaimRow[]>([
-    { key: 'repository_id', value: '' },
-    { key: 'repository_owner_id', value: '' },
-  ]);
+  const [extraClaimRows, setExtraClaimRows] = useState<ExtraClaimRow[]>(() =>
+    cloneStarterClaims(INITIAL_OIDC_PRESET)
+  );
   const [maxTtl, setMaxTtl] = useState(String(UTS_OIDC_DEFAULT_TTL_SECONDS));
   const [submittingPolicy, setSubmittingPolicy] = useState(false);
-  const activePreset = OIDC_PRESETS.find(preset => preset.id === presetId) ?? DEFAULT_OIDC_PRESET;
+  const activePreset = OIDC_PRESETS.find(preset => preset.id === presetId) ?? CUSTOM_OIDC_PRESET;
 
   function handleSelectPreset(nextId: string) {
     setPresetId(nextId);
@@ -224,7 +221,7 @@ export function ServiceAccountCredentialsPanel({
     setIssuer(preset.issuer);
     setAudience('');
     setSubjectPattern('');
-    setExtraClaimRows(preset.starterClaims.map(row => ({ ...row })));
+    setExtraClaimRows(cloneStarterClaims(preset));
   }
 
   const loadKeys = useCallback(async () => {
@@ -427,7 +424,7 @@ export function ServiceAccountCredentialsPanel({
       setPolicyName('');
       setAudience('');
       setSubjectPattern('');
-      setExtraClaimRows(activePreset.starterClaims.map(row => ({ ...row })));
+      setExtraClaimRows(cloneStarterClaims(activePreset));
       await loadPolicies();
     } catch {
       setPoliciesError('Network error creating OIDC policy.');

@@ -1,4 +1,4 @@
-import { useQueryClient } from '@tanstack/react-query';
+import { partialMatchKey, useQueryClient } from '@tanstack/react-query';
 import { useFocusEffect, useNavigation } from 'expo-router';
 import { useCallback, useEffect, useRef } from 'react';
 import { AppState } from 'react-native';
@@ -26,10 +26,18 @@ import { setRouteRecoveryScope } from '@/lib/navigation/route-recovery-scope';
  * A caller can pass `onRefresh` to run targeted freshness work instead of
  * prefix-invalidating every key (for example, reconciling only page one of an
  * infinite query). The keys still define the route's render-recovery scope.
+ *
+ * A caller can pass `excludeQueryKeys` to skip more specific prefixes during
+ * plain prefix invalidation while keeping them in the route's recovery scope
+ * (for example, an infinite page a nested route reconciles itself).
  */
 export function useRouteForegroundRefresh(
   queryKeys: readonly (readonly unknown[])[],
-  options: { recoveryScope?: boolean; onRefresh?: () => void | Promise<void> } = {}
+  options: {
+    recoveryScope?: boolean;
+    onRefresh?: () => void | Promise<void>;
+    excludeQueryKeys?: readonly (readonly unknown[])[];
+  } = {}
 ): void {
   const queryClient = useQueryClient();
   const navigation = useNavigation();
@@ -40,6 +48,9 @@ export function useRouteForegroundRefresh(
   // effect/focus callback would re-subscribe on every render.
   const onRefreshRef = useRef(options.onRefresh);
   onRefreshRef.current = options.onRefresh;
+
+  const excludeQueryKeysRef = useRef(options.excludeQueryKeys);
+  excludeQueryKeysRef.current = options.excludeQueryKeys;
 
   // Keep the latest keys in a ref so the focus effect callback stays stable:
   // the owner passes an inline array literal, which is a fresh reference every
@@ -74,8 +85,17 @@ export function useRouteForegroundRefresh(
       })();
       return;
     }
+    const excludeQueryKeys = excludeQueryKeysRef.current ?? [];
     for (const queryKey of queryKeysRef.current) {
-      void queryClient.invalidateQueries({ queryKey });
+      void queryClient.invalidateQueries({
+        queryKey,
+        ...(excludeQueryKeys.length > 0
+          ? {
+              predicate: (query: { queryKey: readonly unknown[] }) =>
+                !excludeQueryKeys.some(excluded => partialMatchKey(query.queryKey, excluded)),
+            }
+          : {}),
+      });
     }
   }, [queryClient]);
 

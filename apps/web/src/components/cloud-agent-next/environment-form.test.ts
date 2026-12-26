@@ -2,7 +2,6 @@ import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from '@jest/globals';
 import {
   hasEnvironmentFormChanges,
-  buildEgressPolicy,
   toEnvironmentCommands,
   toEnvironmentScript,
   toNetworkAccessDraft,
@@ -128,89 +127,6 @@ describe('environment network access', () => {
     expect(toNetworkAccessDraft('allowlist', ['registry.npmjs.org', 'api.example.com'])).toEqual({
       mode: 'limited',
       domains: 'registry.npmjs.org\napi.example.com',
-    });
-  });
-
-  it('maps None, Limited, and Full to the shared policy', () => {
-    expect(buildEgressPolicy(none, full)).toEqual({
-      policy: { egressMode: 'allowlist', egressAllowlist: [] },
-      error: null,
-    });
-    expect(buildEgressPolicy({ mode: 'limited', domains: 'registry.npmjs.org' }, full)).toEqual({
-      policy: { egressMode: 'allowlist', egressAllowlist: ['registry.npmjs.org'] },
-      error: null,
-    });
-    expect(buildEgressPolicy(full, none)).toEqual({
-      policy: { egressMode: 'unrestricted' },
-      error: null,
-    });
-  });
-
-  it('normalizes domains with the shared schema and ignores blank lines', () => {
-    const result = buildEgressPolicy(
-      {
-        mode: 'limited',
-        domains: '  API.Example.com. \n\n registry.npmjs.org \napi.example.com',
-      },
-      full
-    );
-    expect(result.error).toBeNull();
-    expect(result.policy).toEqual({
-      egressMode: 'allowlist',
-      egressAllowlist: ['api.example.com', 'registry.npmjs.org'],
-    });
-  });
-
-  it('requires a domain for Limited access', () => {
-    expect(buildEgressPolicy({ mode: 'limited', domains: ' \n ' }, full).error).toMatch(
-      /at least one domain/
-    );
-  });
-
-  it('rejects invalid hostnames and lists above the submitted limit', () => {
-    expect(
-      buildEgressPolicy({ mode: 'limited', domains: 'https://example.com/path' }, full).error
-    ).toMatch(/exact ASCII hostname/);
-
-    const atLimit = Array.from({ length: 100 }, () => 'example.com').join('\n');
-    expect(buildEgressPolicy({ mode: 'limited', domains: atLimit }, full).policy).toEqual({
-      egressMode: 'allowlist',
-      egressAllowlist: ['example.com'],
-    });
-
-    const overLimit = Array.from({ length: 101 }, () => 'example.com').join('\n');
-    expect(buildEgressPolicy({ mode: 'limited', domains: overLimit }, full).error).toMatch(
-      /Add no more than 100 domains/
-    );
-  });
-
-  it('reports an overlong hostname as a hostname error', () => {
-    const domains = `${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(63)}`;
-    expect(buildEgressPolicy({ mode: 'limited', domains }, full).error).toMatch(
-      /exact ASCII hostname/
-    );
-  });
-
-  it('omits untouched policies and hidden domain text', () => {
-    expect(buildEgressPolicy(full, full)).toEqual({ error: null });
-    expect(buildEgressPolicy(none, none)).toEqual({ error: null });
-    expect(buildEgressPolicy({ mode: 'none', domains: 'hidden.example.com' }, none)).toEqual({
-      error: null,
-    });
-    expect(buildEgressPolicy({ mode: 'full', domains: 'hidden.example.com' }, full)).toEqual({
-      error: null,
-    });
-
-    const saved = toNetworkAccessDraft('allowlist', ['api.example.com', 'registry.npmjs.org']);
-    expect(
-      buildEgressPolicy(
-        { mode: 'limited', domains: ' registry.npmjs.org \napi.example.com' },
-        saved
-      )
-    ).toEqual({ error: null });
-    expect(buildEgressPolicy({ mode: 'none', domains: saved.domains }, saved)).toEqual({
-      policy: { egressMode: 'allowlist', egressAllowlist: [] },
-      error: null,
     });
   });
 });

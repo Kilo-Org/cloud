@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { EncryptedEnvelope } from './encryption';
-import type { GcpAccessTokenSource, GcpFetch } from './gcp-kms-auth';
+import { GCP_BEARER_TOKEN_PATTERN, type GcpAccessTokenSource, type GcpFetch } from './gcp-kms-auth';
 import {
   GcpKmsAuthError,
   GcpKmsConfigurationError,
@@ -418,7 +418,10 @@ type KmsTransport = {
 async function acquireAccessToken(getAccessToken: GcpAccessTokenSource): Promise<string> {
   try {
     const token = await getAccessToken();
-    if (typeof token.accessToken !== 'string' || !/^[\x21-\x7e]+$/u.test(token.accessToken)) {
+    if (
+      typeof token.accessToken !== 'string' ||
+      !GCP_BEARER_TOKEN_PATTERN.test(token.accessToken)
+    ) {
       throw new GcpKmsAuthError('Cloud KMS access token is not usable');
     }
     if (!Number.isFinite(token.expiresAt) || token.expiresAt <= Date.now()) {

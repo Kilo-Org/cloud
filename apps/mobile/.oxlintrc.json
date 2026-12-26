@@ -48,6 +48,10 @@
       "specifier": "../../tools/oxlint/mobile-auth-boundary/index.ts"
     },
     {
+      "name": "sheet-safe-area",
+      "specifier": "../../tools/oxlint/sheet-safe-area/index.ts"
+    },
+    {
       "name": "mobile-selectable-text",
       "specifier": "../../tools/oxlint/mobile-selectable-text/index.ts"
     },
@@ -394,6 +398,7 @@
     "validated-route-params/require-parsed-param": "error",
     "hermes-compat/no-es2023-array-methods": "error",
     "no-date-parse/no-date-parse": "error",
+    "sheet-safe-area/require-bottom-inset": "error",
     "mobile-tap-target/no-subminimum-pressable-height": "error",
     "mobile-selectable-text/no-raw-selectable-text": "error",
     "mobile-reduced-motion/require-reduced-motion-gate": "error",
@@ -560,6 +565,7 @@
         "no-literal-copy/no-literal-copy": "off",
         "no-restricted-globals": "off",
         "no-restricted-imports": "off",
+        "sheet-safe-area/require-bottom-inset": "off",
         "zod-utils/no-inline-zod-schema": "off"
       }
     },

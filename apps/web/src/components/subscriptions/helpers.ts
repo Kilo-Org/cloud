@@ -182,6 +182,15 @@ export function formatLocalDateTimeLabel(date: string | null, fallback: string =
     : fallback;
 }
 
+export function formatCodingPlanBillingDate(params: {
+  status: string;
+  date: string | null;
+}): string {
+  return params.status === 'past_due'
+    ? formatLocalDateTimeLabel(params.date)
+    : formatDateLabel(params.date);
+}
+
 export function formatPaymentSummary(params: {
   paymentSource: string | null;
   hasStripeFunding?: boolean;

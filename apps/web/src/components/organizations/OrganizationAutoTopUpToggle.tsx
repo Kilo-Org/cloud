@@ -25,6 +25,7 @@ import {
 } from '@kilocode/web-shared/lib/autoTopUpConstants';
 import { formatCents, formatPaymentMethodDescription } from '@/lib/utils';
 import { OrganizationAutoTopUpConfigureDialog } from './OrganizationAutoTopUpConfigureDialog';
+import { useOrganizationAutoTopUpToggleMutation } from './useOrganizationAutoTopUpToggleMutation';
 import { CreditExpiryNotice } from '@/components/payment/CreditExpiryNotice';
 import { AutoTopUpLoadFailure } from '@/components/payment/AutoTopUpLoadFailure';
 
@@ -52,25 +53,7 @@ export function OrganizationAutoTopUpToggle({ organizationId }: Props) {
 
   const [selectedAmount, setSelectedAmount] = useState<OrgAutoTopUpAmountCents>(currentAmount);
 
-  const toggleMutation = useMutation(
-    trpc.organizations.autoTopUp.toggle.mutationOptions({
-      onSuccess: result => {
-        if ('redirectUrl' in result) {
-          toast.info('Redirecting to set up payment method...');
-          window.location.href = result.redirectUrl;
-          return;
-        }
-
-        toast.success(`Automatic top up ${result.enabled ? 'enabled' : 'disabled'}`);
-        void queryClient.invalidateQueries({
-          queryKey: trpc.organizations.autoTopUp.getConfig.queryKey({ organizationId }),
-        });
-      },
-      onError: () => {
-        toast.error('Failed to update settings');
-      },
-    })
-  );
+  const toggleMutation = useOrganizationAutoTopUpToggleMutation(organizationId);
 
   const changePaymentMethodMutation = useMutation(
     trpc.organizations.autoTopUp.changePaymentMethod.mutationOptions({

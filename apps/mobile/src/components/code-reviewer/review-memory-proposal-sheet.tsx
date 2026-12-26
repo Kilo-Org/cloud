@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ScrollView, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
 import { RefusalStatus } from '@/components/refusal-status';
@@ -21,6 +22,7 @@ import { SCREEN_BODY_CLASS } from '@/lib/layout';
 export function ReviewMemoryProposalSheet(props: ProposalEditorInput) {
   const { permission } = props;
   const { t } = useTranslation();
+  const insets = useSafeAreaInsets();
   const dismissal = useConfirmDialog();
   // The screen presents this sheet in place and unmounts it once the close
   // completes, so the dismissal animation needs a `visible` of its own here: the
@@ -235,6 +237,7 @@ export function ReviewMemoryProposalSheet(props: ProposalEditorInput) {
           </View>
         ) : null}
       </ScrollView>
+      <View style={{ height: insets.bottom }} className="bg-background" />
       {dialog}
       {dismissal.dialog}
     </SessionPageSheet>

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- keeps the mounted MCP sheet behavior and refetch snapshot checks together */
 import { createElement, type ReactNode, type Ref } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -14,7 +15,9 @@ import {
   pressCancel,
   pressDone,
 } from '@/components/profiles/mcp-form-sheet.test-helpers';
+import { type McpServerSource } from '@/components/profiles/profile-mcp-model';
 import { i18n } from '@/i18n';
+import { act, TestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 import { MAX_PROFILE_MCP_SERVERS } from '@/lib/agent-profile-forms';
 import { resetFormDraftsForTests } from '@/lib/form-draft';
@@ -242,6 +245,86 @@ describe('McpFormSheet enabled row', () => {
     expect(toggles.map(node => node.props.accessibilityLabel)).toEqual([label]);
 
     unmount();
+  });
+});
+
+describe('McpFormSheet refetched server', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetFormDraftsForTests();
+  });
+
+  it('keeps the mount snapshot when the profile refetches while open', () => {
+    const server: McpServerSource = {
+      id: 'server-1',
+      name: 'docs',
+      type: 'local',
+      enabled: true,
+      timeout: 30000,
+      config: { command: ['node', 'server.js'], environment: { KEY: 'value' } },
+    };
+    /* One host whose `server` prop the case replaces, so the sheet stays mounted
+       the way a refetch leaves it. */
+    function SheetHost({ refetched }: Readonly<{ refetched: McpServerSource }>) {
+      return createElement(McpFormSheet, {
+        server: refetched,
+        existingNames: [],
+        isSaving: false,
+        onClose: () => {
+          h.onClose();
+        },
+        onSave: (payload: unknown) => {
+          h.onSave(payload);
+          return Promise.resolve();
+        },
+      });
+    }
+    const mounted: { renderer?: TestRenderer.ReactTestRenderer } = {};
+    act(() => {
+      mounted.renderer = TestRenderer.create(createElement(SheetHost, { refetched: server }));
+    });
+    const renderer = mounted.renderer;
+    if (!renderer) {
+      throw new Error('the sheet did not mount');
+    }
+
+    act(() => {
+      renderer.update(
+        createElement(SheetHost, {
+          refetched: {
+            ...server,
+            name: 'renamed',
+            enabled: false,
+            config: { command: ['other'], environment: { OTHER: 'changed' } },
+          },
+        })
+      );
+    });
+
+    expect(findOne(renderer.root, 'SheetHeader').props.title).toBe('docs');
+    expect(fieldText(renderer.root, 'Server name')).toBe('docs');
+    expect(fieldText(renderer.root, 'Command line')).toBe('node server.js');
+    expect(fieldText(renderer.root, 'Environment (JSON)')).toBe(
+      JSON.stringify({ KEY: 'value' }, null, 2)
+    );
+
+    // An untouched sheet is not dirty against the mount snapshot.
+    pressCancel(renderer.root);
+    expect(h.confirm).not.toHaveBeenCalled();
+    expect(h.onClose).toHaveBeenCalledTimes(1);
+
+    pressDone(renderer.root);
+    expect(h.onSave).toHaveBeenCalledWith({
+      type: 'local',
+      name: 'docs',
+      enabled: true,
+      timeout: 30000,
+      config: { command: ['node', 'server.js'], environment: { KEY: 'value' } },
+    });
+
+    act(() => {
+      renderer.unmount();
+    });
   });
 });
 

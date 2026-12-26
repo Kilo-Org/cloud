@@ -43,7 +43,6 @@ function buildCancelFlowParams(overrides: Partial<OpenKiloPassChurnkeyCancelFlow
     directFallbackCancellations: string[];
     churnkeyCancellations: string[];
     stateInvalidations: string[];
-    scheduledChangeInvalidations: string[];
     toasts: string[];
     errors: string[];
     confirmations: string[];
@@ -55,7 +54,6 @@ function buildCancelFlowParams(overrides: Partial<OpenKiloPassChurnkeyCancelFlow
   const directFallbackCancellations: string[] = [];
   const churnkeyCancellations: string[] = [];
   const stateInvalidations: string[] = [];
-  const scheduledChangeInvalidations: string[] = [];
   const toasts: string[] = [];
   const errors: string[] = [];
   const confirmations: string[] = [];
@@ -73,9 +71,6 @@ function buildCancelFlowParams(overrides: Partial<OpenKiloPassChurnkeyCancelFlow
     },
     invalidateKiloPassState: () => {
       stateInvalidations.push('state');
-    },
-    invalidateKiloPassScheduledChange: () => {
-      scheduledChangeInvalidations.push('scheduled-change');
     },
     fallbackCancelSubscription: () => {
       directFallbackCancellations.push('fallback');
@@ -106,7 +101,6 @@ function buildCancelFlowParams(overrides: Partial<OpenKiloPassChurnkeyCancelFlow
       directFallbackCancellations,
       churnkeyCancellations,
       stateInvalidations,
-      scheduledChangeInvalidations,
       toasts,
       errors,
       confirmations,
@@ -135,11 +129,9 @@ describe('createKiloPassChurnkeyCancelFlow', () => {
     expect(calls.churnkeyCancellations).toEqual(['cancel']);
     expect(calls.toasts).toEqual(['Cancellation scheduled']);
     expect(calls.stateInvalidations).toEqual(['state']);
-    expect(calls.scheduledChangeInvalidations).toEqual(['scheduled-change']);
 
     openedFlow.onClose?.();
     expect(calls.stateInvalidations).toEqual(['state']);
-    expect(calls.scheduledChangeInvalidations).toEqual(['scheduled-change']);
   });
 
   test('invalidates Kilo Pass queries when Churnkey closes without cancellation', async () => {
@@ -151,7 +143,6 @@ describe('createKiloPassChurnkeyCancelFlow', () => {
 
     expect(calls.churnkeyCancellations).toHaveLength(0);
     expect(calls.stateInvalidations).toEqual(['state']);
-    expect(calls.scheduledChangeInvalidations).toEqual(['scheduled-change']);
   });
 
   test('invalidates after a failed Churnkey cancellation without racing an in-flight cancel', async () => {
@@ -167,13 +158,11 @@ describe('createKiloPassChurnkeyCancelFlow', () => {
 
     openedFlow.onClose?.();
     expect(calls.stateInvalidations).toHaveLength(0);
-    expect(calls.scheduledChangeInvalidations).toHaveLength(0);
 
     deferredCancel.reject(new Error('Stripe update failed'));
     await expect(cancelPromise).rejects.toThrow('Stripe update failed');
 
     expect(calls.stateInvalidations).toEqual(['state']);
-    expect(calls.scheduledChangeInvalidations).toEqual(['scheduled-change']);
   });
 
   test('falls back to direct cancellation when auth hash fetch fails', async () => {

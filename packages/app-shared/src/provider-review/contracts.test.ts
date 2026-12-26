@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 
 import {
   gitlabInstanceOrigin,
+  providerFingerprintInput,
   providerPrCheckRollupStatus,
   providerPrRefKey,
+  providerPrScopedKey,
   type ProviderPrRef,
 } from './contracts';
 
@@ -90,6 +92,59 @@ describe('providerPrRefKey', () => {
     expect(providerPrRefKey({ ...GITHUB, number: 8 })).not.toBe(providerPrRefKey(GITHUB));
     expect(providerPrRefKey({ ...GITLAB, mrIid: 8 })).not.toBe(providerPrRefKey(GITLAB));
     expect(providerPrRefKey({ ...BITBUCKET, prId: 8 })).not.toBe(providerPrRefKey(BITBUCKET));
+  });
+});
+
+describe('providerPrScopedKey', () => {
+  it('keeps GitHub legacy key bytes unchanged', () => {
+    expect(providerPrScopedKey(GITHUB, 'acme/api#7')).toBe('acme/api#7');
+  });
+
+  it('appends the canonical ref key exactly once for GitLab and Bitbucket', () => {
+    expect(providerPrScopedKey(GITLAB, 'acme/api#7')).toBe(
+      `acme/api#7@${providerPrRefKey(GITLAB)}`
+    );
+    expect(providerPrScopedKey(BITBUCKET, 'acme/api#7')).toBe(
+      `acme/api#7@${providerPrRefKey(BITBUCKET)}`
+    );
+  });
+});
+
+describe('providerFingerprintInput', () => {
+  it('preserves the exact GitLab field names, values, and insertion order', () => {
+    const input = providerFingerprintInput(
+      { platform: 'gitlab', projectPath: 'acme/api', mrIid: 7, instanceHint: 'gitlab.com' },
+      { body: 'hello' }
+    );
+    expect(Object.keys(input)).toEqual([
+      'platform',
+      'projectPath',
+      'instanceHint',
+      'number',
+      'body',
+    ]);
+    expect(input).toEqual({
+      platform: 'gitlab',
+      projectPath: 'acme/api',
+      instanceHint: 'gitlab.com',
+      number: 7,
+      body: 'hello',
+    });
+  });
+
+  it('preserves the exact Bitbucket field names, values, and insertion order', () => {
+    const input = providerFingerprintInput(
+      { platform: 'bitbucket', workspace: 'acme', repoSlug: 'api', prId: 7 },
+      { body: 'hello' }
+    );
+    expect(Object.keys(input)).toEqual(['platform', 'workspace', 'repoSlug', 'number', 'body']);
+    expect(input).toEqual({
+      platform: 'bitbucket',
+      workspace: 'acme',
+      repoSlug: 'api',
+      number: 7,
+      body: 'hello',
+    });
   });
 });
 

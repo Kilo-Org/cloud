@@ -1,6 +1,8 @@
 import {
   formatCodingPlanBillingAmount,
+  formatCodingPlanBillingDate,
   formatCodingPlanPrice,
+  formatDateLabel,
   formatLocalDateTimeLabel,
   formatKiloclawPrice,
   formatPaymentSummary,
@@ -95,6 +97,12 @@ describe('Coding Plan subscription helpers', () => {
     const deadline = '2026-05-27T08:00:00.000Z';
     expect(formatLocalDateTimeLabel(deadline)).toBe(
       new Date(deadline).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+    );
+    expect(formatCodingPlanBillingDate({ status: 'past_due', date: deadline })).toBe(
+      new Date(deadline).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+    );
+    expect(formatCodingPlanBillingDate({ status: 'active', date: deadline })).toBe(
+      formatDateLabel(deadline)
     );
   });
 });

@@ -1,12 +1,8 @@
 import { describe, expect, it } from '@jest/globals';
 import type { WorkspaceFolder } from '@/lib/cloud-agent/workspace-folders';
-import type { SidebarSessionDateGroup, SidebarWorktreeGroup } from './hooks/useSidebarSessions';
-import type { StoredSession } from './types';
 import {
   getCollapsedWorkspaceFoldersStorageKey,
   getWorkspaceFolderDropAction,
-  groupWorkspacesByFolder,
-  isFolderWorkspace,
   parseCollapsedWorkspaceFolders,
 } from './workspace-folders';
 
@@ -17,26 +13,6 @@ const worktreeA = `worktree_${folderA}`;
 const worktreeB = `worktree_${folderB}`;
 const hiddenWorktree = `worktree_${folderC}`;
 const standaloneSession = `workspace_${folderC}`;
-
-function makeSession(id: string, overrides: Partial<StoredSession> = {}): StoredSession {
-  return {
-    sessionId: id,
-    repository: 'kilo/repo',
-    prompt: id,
-    mode: 'code',
-    model: 'kilo/fake-deterministic',
-    status: 'active',
-    createdAt: '2026-09-01T00:00:00.000Z',
-    updatedAt: '2026-09-01T00:00:00.000Z',
-    messages: [],
-    ...overrides,
-  };
-}
-
-function makeGroup(worktreeId: string, cloudId = `workspace_${folderA}`): SidebarWorktreeGroup {
-  const session = makeSession(`ses_${worktreeId}`, { worktreeId, cloudAgentSessionId: cloudId });
-  return { type: 'worktree', worktreeId, sessions: [session], latestSession: session };
-}
 
 function makeFolders(): WorkspaceFolder[] {
   return [
@@ -78,57 +54,6 @@ const visibleWorktrees = new Set([worktreeA, worktreeB]);
 function folderTarget(id: string, placement: 'before' | 'after' = 'before') {
   return { type: 'folder', id, placement } as const;
 }
-
-describe('workspace folder grouping', () => {
-  it('moves the whole workspace group and keeps unfiled date ordering and standalone sessions', () => {
-    const filed = makeGroup(worktreeA);
-    const sibling = makeSession('ses_sibling', { worktreeId: worktreeA });
-    filed.sessions.push(sibling);
-    const unfiled = makeGroup(worktreeB);
-    const standalone = makeSession('ses_standalone');
-    const dates: SidebarSessionDateGroup[] = [
-      { label: 'Today', items: [filed, { type: 'session', session: standalone }] },
-      { label: 'Yesterday', items: [unfiled] },
-    ];
-
-    const result = groupWorkspacesByFolder(dates, makeFolders());
-
-    expect(result.folderGroups[0].worktrees).toEqual([filed]);
-    expect(result.folderGroups[0].worktrees[0].sessions).toContain(sibling);
-    expect(result.ungrouped).toEqual([
-      { label: 'Today', items: [{ type: 'session', session: standalone }] },
-      { label: 'Yesterday', items: [unfiled] },
-    ]);
-    expect(dates[0].items).toHaveLength(2);
-  });
-
-  it('preserves empty folders, invisible membership and the full saved folder order', () => {
-    const folders = makeFolders();
-    const result = groupWorkspacesByFolder([], folders);
-
-    expect(result.folderGroups.map(group => group.folder)).toEqual(folders);
-    expect(result.folderGroups.every(group => group.worktrees.length === 0)).toBe(true);
-    expect(result.folderGroups[0].folder.worktreeIds).toEqual([worktreeA, hiddenWorktree]);
-  });
-
-  it('returns members to date groups when their folder no longer exists', () => {
-    const dates: SidebarSessionDateGroup[] = [{ label: 'Today', items: [makeGroup(worktreeA)] }];
-    const result = groupWorkspacesByFolder(dates, []);
-    expect(result.folderGroups).toEqual([]);
-    expect(result.ungrouped).toEqual(dates);
-  });
-
-  it('does not file legacy or malformed workspace rows', () => {
-    const legacy = makeGroup(worktreeA, `agent_${folderA}`);
-    const malformed = makeGroup('worktree_not-a-uuid');
-    const dates: SidebarSessionDateGroup[] = [{ label: 'Today', items: [legacy, malformed] }];
-
-    expect(isFolderWorkspace(legacy)).toBe(false);
-    expect(isFolderWorkspace(malformed)).toBe(false);
-    expect(isFolderWorkspace(makeGroup(worktreeA, 'workspace_invalid'))).toBe(false);
-    expect(groupWorkspacesByFolder(dates, makeFolders()).ungrouped).toEqual(dates);
-  });
-});
 
 describe('workspace folder drops', () => {
   it('moves an unfiled workspace into an empty folder', () => {

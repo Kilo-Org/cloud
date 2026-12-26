@@ -1215,4 +1215,28 @@ describe('useAgentProfileSectionMutations', () => {
     );
     unmount();
   });
+
+  it('invalidates every agents query once for createAgent', async () => {
+    const holder: { current: SectionMutationsResult | null } = { current: null };
+    const { queryClient, unmount } = await renderWithProviders(
+      createElement(SectionMutationsProbe, { holder, organizationId: 'org-1' })
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await act(async () => {
+      await current(holder).createAgent.mutateAsync({
+        profileId: 'profile-1',
+        slug: 'reviewer',
+        name: 'reviewer',
+        config: {},
+      });
+    });
+
+    await waitFor(() => invalidateSpy.mock.calls.length === 5);
+    const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
+    expect(keys.filter(key => key?.[1] === 'agents')).toEqual([
+      ['agentProfiles', 'agents', { profileId: 'profile-1' }],
+    ]);
+    unmount();
+  });
 });

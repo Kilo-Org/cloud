@@ -49,6 +49,10 @@
       "specifier": "./tools/oxlint/trpc-error-http-status/index.ts"
     },
     {
+      "name": "credential-cache-control",
+      "specifier": "./tools/oxlint/credential-cache-control/index.ts"
+    },
+    {
       "name": "trpc-error-envelope",
       "specifier": "./tools/oxlint/trpc-error-envelope/index.ts"
     },
@@ -280,6 +284,19 @@
       ],
       "rules": {
         "trpc-error-http-status/require-standard-status-mapping": "error"
+      }
+    },
+    {
+      // Credential-returning JSON API routes must opt out of shared and browser
+      // caching so issued tokens are not stored by intermediaries.
+      "files": [
+        "apps/web/src/app/api/impact-advocate/token/route.ts",
+        "apps/web/src/app/api/auth/resource-token/route.ts",
+        "apps/web/src/app/api/cloud-agent-next/token/route.ts",
+        "apps/web/src/app/api/auth/native/exchange/route.ts"
+      ],
+      "rules": {
+        "credential-cache-control/require-no-store": "error"
       }
     },
     {

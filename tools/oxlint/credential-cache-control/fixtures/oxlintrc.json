@@ -1,0 +1,5 @@
+{
+  "jsPlugins": [{ "name": "credential-cache-control", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": { "credential-cache-control/require-no-store": "error" }
+}

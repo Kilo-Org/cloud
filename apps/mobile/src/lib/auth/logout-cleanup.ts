@@ -55,8 +55,6 @@ const logoutCleanupRecordSchema = z.object({
   userId: z.string().nullable(),
   pushTokens: z.array(z.string()),
   pushLookupPending: z.boolean(),
-  /** Activity-token unregister (Live Activity / push-to-start) outstanding. */
-  needsActivityUnregister: z.boolean(),
   /** The exact activity tokens captured at logout; retried verbatim. */
   activityTokens: z.array(z.string()),
   /**
@@ -91,7 +89,6 @@ const legacyLogoutCleanupRecordSchema = z.object({
   userId: z.string().nullable(),
   pushToken: z.string().nullable(),
   needsPushUnregister: z.boolean(),
-  needsActivityUnregister: z.boolean().default(false),
   activityTokens: z.array(z.string()).default([]),
   activityRegistrations: z
     .array(
@@ -187,7 +184,6 @@ function fromLegacyRecord(
     userId: legacy.userId,
     pushTokens: legacy.needsPushUnregister && legacy.pushToken !== null ? [legacy.pushToken] : [],
     pushLookupPending: legacy.needsPushUnregister && legacy.pushToken === null,
-    needsActivityUnregister: legacy.needsActivityUnregister,
     activityTokens: legacy.activityTokens,
     activityRegistrations: legacy.activityRegistrations,
     failedAt: legacy.failedAt,
@@ -238,7 +234,9 @@ export async function readLogoutCleanupRecords(): Promise<LogoutCleanupRecord[]>
 
 /** Whether the record still describes remote work to retry. */
 export function hasLogoutCleanupObligation(record: LogoutCleanupRecord): boolean {
-  return record.pushLookupPending || record.pushTokens.length > 0 || record.needsActivityUnregister;
+  return (
+    record.pushLookupPending || record.pushTokens.length > 0 || record.activityTokens.length > 0
+  );
 }
 
 /**
@@ -382,15 +380,13 @@ async function runActivityCleanup(
           userId,
           pushTokens: pending?.pushTokens ?? [],
           pushLookupPending: pending?.pushLookupPending ?? false,
-          needsActivityUnregister: true,
           activityRegistrations: uniqueRegistrations([
-            ...(pending?.needsActivityUnregister ? pending.activityRegistrations : []),
+            ...(pending !== null && pending.activityTokens.length > 0
+              ? pending.activityRegistrations
+              : []),
             ...observedRegistrationVersions(result.tokens),
           ]),
-          activityTokens: uniqueTokens([
-            ...(pending?.needsActivityUnregister ? pending.activityTokens : []),
-            ...result.tokens,
-          ]),
+          activityTokens: uniqueTokens([...(pending?.activityTokens ?? []), ...result.tokens]),
           failedAt: Date.now(),
         })
       );

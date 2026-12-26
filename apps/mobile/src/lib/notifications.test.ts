@@ -3973,7 +3973,6 @@ describe('cold iOS background delivery', () => {
         userId: null,
         pushTokens: [],
         pushLookupPending: false,
-        needsActivityUnregister: true,
         activityTokens: ['failed-activity-token'],
       },
     ]);
@@ -3992,7 +3991,6 @@ describe('cold iOS background delivery', () => {
     expect(await background.cleanup.readLogoutCleanupRecords()).toMatchObject([
       {
         userId: null,
-        needsActivityUnregister: true,
         activityTokens: ['failed-activity-token'],
       },
     ]);

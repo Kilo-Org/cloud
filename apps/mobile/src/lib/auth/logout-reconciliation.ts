@@ -194,7 +194,7 @@ export async function hasPendingActivityUnregister(userId: string | null): Promi
     return false;
   }
   const records = read.status === 'records' ? read.records : [];
-  return records.some(record => record.needsActivityUnregister && record.userId === userId);
+  return records.some(record => record.activityTokens.length > 0 && record.userId === userId);
 }
 
 /**
@@ -420,14 +420,10 @@ function mergeReconciliationDelta(
       registrations.set(`${version.token}\u0000${version.sessionId ?? ''}`, version);
     }
   }
-  const needsActivityUnregister =
-    activityTokens.length > 0 ||
-    (base.needsActivityUnregister && !snapshot.needsActivityUnregister);
   const merged: LogoutCleanupRecord = {
     userId: base.userId,
     pushTokens,
     pushLookupPending,
-    needsActivityUnregister,
     activityTokens,
     activityRegistrations: [...registrations.values()],
     failedAt: base.failedAt,
@@ -686,8 +682,8 @@ async function reconcileActivityUnregister(
   record: LogoutCleanupRecord,
   epoch: number
 ): Promise<ActivityReconciliation> {
-  if (!record.needsActivityUnregister || record.activityTokens.length === 0) {
-    return { retiredTokens: record.activityTokens, reportedPendingRegistrations: [] };
+  if (record.activityTokens.length === 0) {
+    return { retiredTokens: [], reportedPendingRegistrations: [] };
   }
   // The activity lookup is owner-scoped to the signed-in account, so it can
   // return that account's freshly registered rows for the same tokens. An

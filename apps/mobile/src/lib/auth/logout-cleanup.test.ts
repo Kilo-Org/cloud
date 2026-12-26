@@ -57,6 +57,7 @@ import * as Sentry from '@sentry/react-native';
 import * as SecureStore from 'expo-secure-store';
 
 import {
+  hasLogoutCleanupObligation,
   type LogoutCleanupRecord,
   readLogoutCleanupRecords,
   readLogoutCleanupStore,
@@ -91,7 +92,6 @@ function makeRecord(overrides: Partial<LogoutCleanupRecord> = {}): LogoutCleanup
     userId: 'u1',
     pushTokens: [],
     pushLookupPending: false,
-    needsActivityUnregister: false,
     activityTokens: [],
     activityRegistrations: [],
     failedAt: RECENT_FAILED_AT,
@@ -126,7 +126,7 @@ describe('readLogoutCleanupStore', () => {
 
   it('reads a failed keychain read as unreadable', async () => {
     const { getItemAsync } = await import('expo-secure-store');
-    seedRecords([makeRecord({ needsActivityUnregister: true, activityTokens: ['activity-1'] })]);
+    seedRecords([makeRecord({ activityTokens: ['activity-1'] })]);
     vi.mocked(getItemAsync).mockRejectedValueOnce(new Error('keychain unavailable'));
 
     // The read failed, so this build knows nothing about what the store holds.
@@ -200,7 +200,6 @@ describe('logout cleanup records', () => {
           userId: 'u1',
           pushTokens: ['push-1'],
           pushLookupPending: false,
-          needsActivityUnregister: false,
           activityTokens: [],
           activityRegistrations: [],
           failedAt: 1_700_000_000_000,
@@ -215,8 +214,29 @@ describe('logout cleanup records', () => {
           userId: null,
           pushTokens: [],
           pushLookupPending: true,
-          needsActivityUnregister: false,
           activityTokens: [],
+          activityRegistrations: [],
+          failedAt: 1_700_000_000_000,
+        },
+      ],
+    ],
+    [
+      'is a previous-shape record with push and activity tokens',
+      {
+        userId: 'u1',
+        pushToken: 'push-1',
+        needsPushUnregister: true,
+        needsActivityUnregister: true,
+        activityTokens: ['activity-1'],
+        activityRegistrations: [],
+        failedAt: 1_700_000_000_000,
+      },
+      [
+        {
+          userId: 'u1',
+          pushTokens: ['push-1'],
+          pushLookupPending: false,
+          activityTokens: ['activity-1'],
           activityRegistrations: [],
           failedAt: 1_700_000_000_000,
         },
@@ -226,6 +246,60 @@ describe('logout cleanup records', () => {
     store.set(LOGOUT_CLEANUP_TOMBSTONE_KEY, JSON.stringify(persisted));
 
     await expect(readLogoutCleanupRecords()).resolves.toEqual(expected);
+  });
+
+  it('derives the activity obligation from activityTokens when a stored v2 record has the retired flag false', async () => {
+    store.set(
+      LOGOUT_CLEANUP_TOMBSTONE_KEY,
+      JSON.stringify({
+        version: 2,
+        records: [
+          {
+            userId: 'u1',
+            pushTokens: [],
+            pushLookupPending: false,
+            needsActivityUnregister: false,
+            activityTokens: ['activity-1'],
+            activityRegistrations: [],
+            failedAt: RECENT_FAILED_AT,
+          },
+        ],
+      })
+    );
+
+    const records = await readLogoutCleanupRecords();
+
+    expect(records).toEqual([makeRecord({ activityTokens: ['activity-1'] })]);
+    expect(records.map(record => hasLogoutCleanupObligation(record))).toEqual([true]);
+    await expect(hasPendingActivityUnregister('u1')).resolves.toBe(true);
+  });
+
+  it('drops an activity obligation when a stored v2 record has the retired flag true but no tokens', async () => {
+    store.set(
+      LOGOUT_CLEANUP_TOMBSTONE_KEY,
+      JSON.stringify({
+        version: 2,
+        records: [
+          {
+            userId: 'u1',
+            pushTokens: [],
+            pushLookupPending: false,
+            needsActivityUnregister: true,
+            activityTokens: [],
+            activityRegistrations: [],
+            failedAt: RECENT_FAILED_AT,
+          },
+        ],
+      })
+    );
+
+    const records = await readLogoutCleanupRecords();
+
+    expect(records).toEqual([makeRecord()]);
+    expect(records.map(record => hasLogoutCleanupObligation(record))).toEqual([false]);
+    await expect(hasPendingActivityUnregister('u1')).resolves.toBe(false);
+    await writeLogoutCleanupRecords(records);
+    expect(store.has(LOGOUT_CLEANUP_TOMBSTONE_KEY)).toBe(false);
   });
 
   it('reads an unparseable stored payload as no pending records', async () => {
@@ -324,7 +398,6 @@ describe('unregisterActivityTokensAndTombstone', () => {
     expect(await storedRecordFor('u1')).toMatchObject({
       userId: 'u1',
       pushTokens: [],
-      needsActivityUnregister: true,
       activityTokens: ['activity-token-1', 'activity-token-2'],
       activityRegistrations: [],
     });
@@ -358,7 +431,6 @@ describe('unregisterActivityTokensAndTombstone', () => {
     expect(rows).toEqual(new Set(['scope-token', 'ended-token']));
     expect(await storedRecordFor('u1')).toMatchObject({
       userId: 'u1',
-      needsActivityUnregister: true,
       activityTokens: ['ended-token'],
       activityRegistrations: [],
     });
@@ -373,7 +445,6 @@ describe('unregisterActivityTokensAndTombstone', () => {
     expect(await storedRecordFor('u1')).toMatchObject({
       userId: 'u1',
       pushTokens: ['push-1'],
-      needsActivityUnregister: false,
     });
   });
 
@@ -382,7 +453,6 @@ describe('unregisterActivityTokensAndTombstone', () => {
       makeRecord({
         userId: 'u1',
         pushTokens: ['push-1', 'push-earlier'],
-        needsActivityUnregister: true,
         activityTokens: ['earlier-activity', 'shared-activity'],
         activityRegistrations: [],
       }),
@@ -397,7 +467,6 @@ describe('unregisterActivityTokensAndTombstone', () => {
     expect(await storedRecordFor('u1')).toMatchObject({
       userId: 'u1',
       pushTokens: ['push-1', 'push-earlier'],
-      needsActivityUnregister: true,
       activityTokens: ['earlier-activity', 'shared-activity', 'new-activity'],
       activityRegistrations: [],
     });
@@ -408,7 +477,6 @@ describe('unregisterActivityTokensAndTombstone', () => {
       makeRecord({
         userId: 'u2',
         pushTokens: ['other-push'],
-        needsActivityUnregister: true,
         activityTokens: ['other-activity'],
         activityRegistrations: [],
       }),
@@ -420,14 +488,12 @@ describe('unregisterActivityTokensAndTombstone', () => {
     expect(await storedRecordFor('u2')).toMatchObject({
       userId: 'u2',
       pushTokens: ['other-push'],
-      needsActivityUnregister: true,
       activityTokens: ['other-activity'],
       activityRegistrations: [],
     });
     expect(await storedRecordFor('u1')).toMatchObject({
       userId: 'u1',
       pushTokens: [],
-      needsActivityUnregister: true,
       activityTokens: ['current-activity'],
       activityRegistrations: [],
     });
@@ -465,7 +531,6 @@ describe('unregisterActivityTokensAndTombstone', () => {
     expect(pendingBeforeWrite).toBeUndefined();
     expect(pending).toBe(true);
     expect(await storedRecordFor('u1')).toMatchObject({
-      needsActivityUnregister: true,
       activityTokens: ['first-activity', 'second-activity'],
       activityRegistrations: [],
     });
@@ -481,7 +546,6 @@ describe('unregisterActivityTokensAndTombstone', () => {
         makeRecord({
           userId: 'u1',
           pushTokens: ['push-1'],
-          needsActivityUnregister: activityTokens.length > 0,
           activityTokens,
         }),
       ]);
@@ -528,7 +592,6 @@ describe('unregisterActivityTokensAndTombstone', () => {
 
       expect(await storedRecordFor('u1')).toMatchObject({
         userId: 'u1',
-        needsActivityUnregister: true,
         activityTokens: ['later-activity'],
         activityRegistrations: [],
       });
@@ -572,7 +635,6 @@ describe('unregisterActivityTokensAndTombstone', () => {
     expect(recordedWhileRemotePending).toEqual(['later-activity']);
     expect(await storedRecordFor('u1')).toMatchObject({
       userId: 'u1',
-      needsActivityUnregister: true,
       activityTokens: ['later-activity'],
     });
   });

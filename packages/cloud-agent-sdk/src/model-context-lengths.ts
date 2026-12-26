@@ -1,6 +1,6 @@
 import type { ContextUsage } from './context-usage';
 
-export type ModelContextLength = {
+type ModelContextLength = {
   id: string;
   context_length?: number | null;
 };

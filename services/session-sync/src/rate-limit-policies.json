@@ -1,0 +1,11 @@
+{
+  "periodSeconds": 60,
+  "blockRequests": 10,
+  "policies": [
+    { "name": "EXCHANGE_IP_LIMITER", "limit": 120 },
+    { "name": "EXCHANGE_ACCOUNT_LIMITER", "limit": 60 },
+    { "name": "USER_REQUEST_LIMITER", "limit": 1200 },
+    { "name": "USER_BLOB_LIMITER", "limit": 300 },
+    { "name": "USER_DATA_BLOCK_LIMITER", "limit": 120 }
+  ]
+}

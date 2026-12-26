@@ -917,6 +917,173 @@ describe('ConsentCard', () => {
     expect(singleSwitch(renderer.root).props.value).toBe(true);
   });
 
+  it('drops the previous account state, blocks the primary and reads the new account', async () => {
+    mockedReadConsent.mockResolvedValueOnce({
+      mandatory: false,
+      optional: false,
+      previousOptional: false,
+    });
+    const renderer = mountCard('onboarding');
+    await act(flush);
+    expect(singleSwitch(renderer.root).props.value).toBe(false);
+
+    const sw = singleSwitch(renderer.root);
+    await act(async () => {
+      await Promise.resolve();
+      (sw.props.onValueChange as (v: boolean) => void)(true);
+    });
+    expect(singleSwitch(renderer.root).props.value).toBe(true);
+
+    const nextAccount = Promise.withResolvers<{
+      mandatory: boolean;
+      optional: boolean;
+      previousOptional?: boolean;
+    }>();
+    mockedReadConsent.mockReturnValueOnce(nextAccount.promise);
+    currentUserId.value = 'test-user-2';
+    await act(async () => {
+      renderer.update(createElement(ConsentCard, { mode: 'onboarding' }));
+      await Promise.resolve();
+    });
+
+    expect(mockedReadConsent).toHaveBeenCalledTimes(2);
+    expect(mockedReadConsent).toHaveBeenLastCalledWith('test-user-2');
+    expect(findButton(renderer.root, 'Accept and continue').props.disabled).toBe(true);
+    expect(countByType(renderer.root, 'Switch')).toBe(0);
+
+    await act(async () => {
+      nextAccount.resolve({ mandatory: false, optional: false, previousOptional: false });
+      await Promise.resolve();
+    });
+    await act(flush);
+
+    expect(singleSwitch(renderer.root).props.value).toBe(false);
+    expect(findButton(renderer.root, 'Accept and continue').props.disabled).toBeFalsy();
+  });
+
+  it('drops the previous mode state and reads the new mode when mode changes', async () => {
+    mockedReadConsent.mockResolvedValueOnce({ mandatory: true, optional: false });
+    const renderer = mountCard('review');
+    await act(flush);
+    expect(singleSwitch(renderer.root).props.value).toBe(false);
+
+    const nextMode = Promise.withResolvers<{
+      mandatory: boolean;
+      optional: boolean;
+      previousOptional?: boolean;
+    }>();
+    mockedReadConsent.mockReturnValueOnce(nextMode.promise);
+    await act(async () => {
+      renderer.update(createElement(ConsentCard, { mode: 'onboarding' }));
+      await Promise.resolve();
+    });
+
+    expect(mockedReadConsent).toHaveBeenCalledTimes(2);
+    expect(findButton(renderer.root, 'Accept and continue').props.disabled).toBe(true);
+    expect(countByType(renderer.root, 'Switch')).toBe(0);
+
+    await act(async () => {
+      nextMode.resolve({ mandatory: false, optional: false, previousOptional: true });
+      await Promise.resolve();
+    });
+    await act(flush);
+
+    expect(singleSwitch(renderer.root).props.value).toBe(true);
+    expect(findButton(renderer.root, 'Accept and continue').props.disabled).toBeFalsy();
+  });
+
+  it('starts a changed mode from its own default when the new read fails', async () => {
+    mockedReadConsent.mockResolvedValueOnce({ mandatory: true, optional: false });
+    const renderer = mountCard('review');
+    await act(flush);
+    expect(singleSwitch(renderer.root).props.value).toBe(false);
+
+    mockedReadConsent.mockRejectedValueOnce(new Error('keychain read failed'));
+    await act(async () => {
+      renderer.update(createElement(ConsentCard, { mode: 'onboarding' }));
+      await Promise.resolve();
+    });
+    await act(flush);
+
+    expect(mockedReadConsent).toHaveBeenCalledTimes(2);
+    expect(texts(renderer.root)).toContain(
+      'Could not load your consent settings. Please try again.'
+    );
+    expect(singleSwitch(renderer.root).props.value).toBe(true);
+  });
+
+  it('ignores a late stored read from the replaced account', async () => {
+    const first = Promise.withResolvers<{
+      mandatory: boolean;
+      optional: boolean;
+      previousOptional?: boolean;
+    }>();
+    mockedReadConsent.mockReturnValueOnce(first.promise);
+    const renderer = mountCard('onboarding');
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    mockedReadConsent.mockResolvedValueOnce({
+      mandatory: false,
+      optional: false,
+      previousOptional: false,
+    });
+    currentUserId.value = 'test-user-2';
+    await act(async () => {
+      renderer.update(createElement(ConsentCard, { mode: 'onboarding' }));
+      await Promise.resolve();
+    });
+    await act(flush);
+    expect(mockedReadConsent).toHaveBeenLastCalledWith('test-user-2');
+    expect(singleSwitch(renderer.root).props.value).toBe(false);
+
+    await act(async () => {
+      first.resolve({ mandatory: false, optional: false, previousOptional: true });
+      await Promise.resolve();
+    });
+    await act(flush);
+
+    expect(singleSwitch(renderer.root).props.value).toBe(false);
+    expect(findButton(renderer.root, 'Accept and continue').props.disabled).toBeFalsy();
+  });
+
+  it('ignores an optional-save failure from the replaced account', async () => {
+    mockedReadConsent.mockResolvedValueOnce({ mandatory: true, optional: false });
+    const renderer = mountCard('review');
+    await act(flush);
+    expect(singleSwitch(renderer.root).props.value).toBe(false);
+
+    const save = Promise.withResolvers<undefined>();
+    mockedSetOptionalConsent.mockReturnValueOnce(save.promise);
+    const sw = singleSwitch(renderer.root);
+    await act(async () => {
+      await Promise.resolve();
+      (sw.props.onValueChange as (v: boolean) => void)(true);
+    });
+    expect(mockedSetOptionalConsent).toHaveBeenCalledWith('test-user-1', true);
+    expect(singleSwitch(renderer.root).props.value).toBe(true);
+
+    mockedReadConsent.mockResolvedValueOnce({ mandatory: true, optional: true });
+    currentUserId.value = 'test-user-2';
+    await act(async () => {
+      renderer.update(createElement(ConsentCard, { mode: 'review' }));
+      await Promise.resolve();
+    });
+    await act(flush);
+    expect(mockedReadConsent).toHaveBeenLastCalledWith('test-user-2');
+    expect(singleSwitch(renderer.root).props.value).toBe(true);
+
+    await act(async () => {
+      save.reject(new Error('write failed'));
+      await Promise.resolve();
+    });
+    await act(flush);
+
+    expect(singleSwitch(renderer.root).props.value).toBe(true);
+    expect(texts(renderer.root)).not.toContain('Could not save your choice. Please try again.');
+  });
+
   it('renders Account row with literal ampersand, not HTML entity', () => {
     const renderer = mountCard('onboarding');
     const rows = renderer.root.findAll(

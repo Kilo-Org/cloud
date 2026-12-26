@@ -1,5 +1,5 @@
 import { type Href, useRouter } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { type ConsentMode, getConsentActions } from '@/components/consent/consent-mode';
@@ -12,6 +12,55 @@ import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 
 /** The bound on the stored-consent read before the card gives up on it. */
 const STORED_LOAD_TIMEOUT_MS = 15_000;
+
+type ConsentScope = {
+  readonly userId: string | undefined;
+  readonly mode: ConsentMode;
+};
+
+type OptionalChoice =
+  | { readonly owner: 'default'; readonly value: boolean }
+  | { readonly owner: 'stored'; readonly value: boolean }
+  | { readonly owner: 'user'; readonly value: boolean; readonly pendingSave: symbol | null };
+
+type ConsentCardState = {
+  readonly scope: ConsentScope;
+  readonly loadAttempt: number;
+  readonly load: ConsentLoadStatus;
+  readonly optional: OptionalChoice;
+  readonly error: string | null;
+  readonly pendingAction: 'primary' | 'secondary' | null;
+};
+
+function sameScope(a: ConsentScope, b: ConsentScope): boolean {
+  return a.userId === b.userId && a.mode === b.mode;
+}
+
+/**
+ * Every scope (account + mode) starts with its own defaults, discarding the
+ * previous scope's load phase, toggle ownership and pending save. The one
+ * carry-over is an onboarding choice made before the account id resolved:
+ * there was no stored record to read yet, so that choice belongs to the
+ * account that arrives next.
+ */
+function createState(scope: ConsentScope, previous?: ConsentCardState): ConsentCardState {
+  const carried: OptionalChoice | undefined =
+    previous?.scope.mode === 'onboarding' &&
+    previous.scope.userId === undefined &&
+    scope.mode === 'onboarding' &&
+    scope.userId !== undefined &&
+    previous.optional.owner === 'user'
+      ? { owner: 'user', value: previous.optional.value, pendingSave: null }
+      : undefined;
+  return {
+    scope,
+    loadAttempt: 0,
+    load: { status: 'idle' },
+    optional: carried ?? { owner: 'default', value: scope.mode === 'onboarding' },
+    error: null,
+    pendingAction: null,
+  };
+}
 
 /**
  * The consent card's behaviour: the stored-choice load, the primary and
@@ -32,6 +81,11 @@ const STORED_LOAD_TIMEOUT_MS = 15_000;
  * accepting would write the default over a stored decision the read could
  * not see. The action-error slot (`error`) is a separate channel the load
  * never writes, so a load transition cannot hide a live action failure.
+ *
+ * The load phase, optional-toggle ownership and pending save live in one state
+ * keyed by the account and mode that started them. A scope change starts from
+ * the new mode's default, and a read, timeout or save settlement publishes
+ * only while its originating scope and attempt still own the state.
  */
 export function useConsentCardState(mode: ConsentMode) {
   const router = useRouter();
@@ -43,54 +97,55 @@ export function useConsentCardState(mode: ConsentMode) {
   const { confirm, dialog } = useConfirmDialog();
   const { signOut, token, utsUserId } = useAuth();
   const { userId } = useCurrentUserId({ enabled: token != null || utsUserId != null });
-  const [pendingAction, setPendingAction] = useState<'primary' | 'secondary' | null>(null);
-  // The catalogue key of the latest ACTION failure, not the copy: the card
-  // translates it at render, so the line follows an applied language instead
-  // of keeping the words of the language the action failed under. The load
-  // phase keeps its own failure inside `storedLoad` (`failed.message`), so
-  // the two can sit beside each other and neither overwrites the other.
-  const [error, setError] = useState<string | null>(null);
-  // Onboarding pre-selects optional telemetry; review mode starts off. The
-  // stored value loads over either default, so a stored decline never flashes
-  // as on.
-  const [optionalToggle, setOptionalToggle] = useState(mode === 'onboarding');
-  // The switch must not present a state before the stored value has loaded: in
-  // review mode the pre-load OFF looked like a completed revoke in the b911 vr5
-  // e3 evidence, and onboarding needs the read because an older consent record
-  // carries the choice it must start from. With no userId there is nothing to
-  // load: the switch renders as before and its toggle path shows the account
-  // error.
-  const [storedLoad, setStoredLoad] = useState<ConsentLoadStatus>({ status: 'idle' });
-  const [savingOptional, setSavingOptional] = useState(false);
-  const loadedRef = useRef(false);
-  const userToggledRef = useRef(false);
-  // The Retry affordance's own state: the failed card re-runs the same read
-  // when the person asks for it.
-  const [storedLoadRetryKey, setStoredLoadRetryKey] = useState(0);
+  const scope: ConsentScope = { mode, userId };
+  const [state, setState] = useState<ConsentCardState>(() => createState(scope));
+  // A new account or mode drops the previous scope's readiness, choice and
+  // pending save synchronously, before the render that would display them.
+  let current = state;
+  if (!sameScope(state.scope, scope)) {
+    current = createState(scope, state);
+    setState(current);
+  }
+  const { loadAttempt } = current;
+  const updateForScope = useCallback(
+    (updater: (prev: ConsentCardState) => ConsentCardState) => {
+      setState(prev => (sameScope(prev.scope, { mode, userId }) ? updater(prev) : prev));
+    },
+    [mode, userId]
+  );
 
   useEffect(() => {
     if (!userId) {
-      setStoredLoad({ status: 'idle' });
       return undefined;
     }
-    if (loadedRef.current) {
-      // The stored value already settled (the effect re-runs on a mode
-      // change). Stay `ready`: an `idle` with a resolved account would
-      // disable the primary with no status line and no Retry.
-      setStoredLoad({ status: 'ready' });
-      return undefined;
-    }
+    const activeScope: ConsentScope = { mode, userId };
     // The first settle of one attempt — bound or read — clears `active` and
-    // publishes; a read that settles after its own bound, after unmount, or
-    // after a Retry re-run publishes nothing. Every transition touches only
-    // the load phase; the action-error slot is not the load's to write.
+    // publishes only while this scope and attempt still own the load phase; a
+    // read that settles after its own bound, after a scope change, after
+    // unmount, or after a Retry re-run publishes nothing. Every transition
+    // touches only the load phase; the action-error slot is not the load's to
+    // write.
     let active = true;
-    setStoredLoad({ status: 'loading' });
-    const timeout = setTimeout(() => {
-      if (active) {
-        active = false;
-        setStoredLoad({ status: 'failed', message: 'consent.couldNotLoadConsentSettings' });
+    setState(prev => {
+      if (!sameScope(prev.scope, activeScope) || prev.loadAttempt !== loadAttempt) {
+        return prev;
       }
+      return { ...prev, load: { status: 'loading' } };
+    });
+    const timeout = setTimeout(() => {
+      if (!active) {
+        return;
+      }
+      active = false;
+      setState(prev => {
+        if (!sameScope(prev.scope, activeScope) || prev.loadAttempt !== loadAttempt) {
+          return prev;
+        }
+        return {
+          ...prev,
+          load: { status: 'failed', message: 'consent.couldNotLoadConsentSettings' },
+        };
+      });
     }, STORED_LOAD_TIMEOUT_MS);
     // eslint-disable-next-line promise/prefer-await-to-then, promise/always-return -- async/await would allow the promise to settle after unmount.
     void readConsent(userId).then(
@@ -101,13 +156,19 @@ export function useConsentCardState(mode: ConsentMode) {
         }
         active = false;
         clearTimeout(timeout);
-        if (!userToggledRef.current) {
-          setOptionalToggle(
-            mode === 'review' ? stored.optional : (stored.previousOptional ?? true)
-          );
-          loadedRef.current = true;
-        }
-        setStoredLoad({ status: 'ready' });
+        setState(prev => {
+          if (!sameScope(prev.scope, activeScope) || prev.loadAttempt !== loadAttempt) {
+            return prev;
+          }
+          const optional: OptionalChoice =
+            prev.optional.owner === 'user'
+              ? prev.optional
+              : {
+                  owner: 'stored',
+                  value: mode === 'review' ? stored.optional : (stored.previousOptional ?? true),
+                };
+          return { ...prev, load: { status: 'ready' }, optional };
+        });
       },
       () => {
         if (!active) {
@@ -118,18 +179,26 @@ export function useConsentCardState(mode: ConsentMode) {
         // The failure copy names the unreliability, so the switch may show
         // its default; the primary stays disabled: an accept here would
         // write the default over a stored decision the read could not see.
-        setStoredLoad({ status: 'failed', message: 'consent.couldNotLoadConsentSettings' });
+        setState(prev => {
+          if (!sameScope(prev.scope, activeScope) || prev.loadAttempt !== loadAttempt) {
+            return prev;
+          }
+          return {
+            ...prev,
+            load: { status: 'failed', message: 'consent.couldNotLoadConsentSettings' },
+          };
+        });
       }
     );
     return () => {
       active = false;
       clearTimeout(timeout);
     };
-  }, [mode, userId, storedLoadRetryKey]);
+  }, [loadAttempt, mode, userId]);
 
   const handlePrimaryAction = async () => {
     if (!userId) {
-      setError('consent.couldNotLoadAccount');
+      updateForScope(prev => ({ ...prev, error: 'consent.couldNotLoadAccount' }));
       return;
     }
 
@@ -137,37 +206,40 @@ export function useConsentCardState(mode: ConsentMode) {
     // stored read has answered must never write the default over a stored
     // decline. The failed state re-runs the read through its Retry instead.
     // (No account never reaches here: the branch above returns first.)
-    if (storedLoad.status !== 'ready') {
+    if (current.load.status !== 'ready') {
       return;
     }
 
-    setError(null);
-    setPendingAction('primary');
+    const acceptedOptional = current.optional.value;
+    updateForScope(prev => ({ ...prev, error: null, pendingAction: 'primary' }));
     try {
-      await acceptConsent(userId, optionalToggle);
+      await acceptConsent(userId, acceptedOptional);
       stackSafeRouter.replace('/(app)/(tabs)' as Href);
     } catch {
-      setError('consent.couldNotSaveConsent');
-      setPendingAction(null);
+      updateForScope(prev => ({
+        ...prev,
+        error: 'consent.couldNotSaveConsent',
+        pendingAction: null,
+      }));
     }
   };
 
   const runSecondaryAction = async () => {
-    setError(null);
-    setPendingAction('secondary');
+    updateForScope(prev => ({ ...prev, error: null, pendingAction: 'secondary' }));
+    const fail = (message: string) => {
+      updateForScope(prev => ({ ...prev, error: message, pendingAction: null }));
+    };
 
     if (mode === 'review') {
       if (!userId) {
-        setError('consent.couldNotLoadAccount');
-        setPendingAction(null);
+        fail('consent.couldNotLoadAccount');
         return;
       }
 
       try {
         await revokeConsent(userId);
       } catch {
-        setError('consent.couldNotRevokeConsent');
-        setPendingAction(null);
+        fail('consent.couldNotRevokeConsent');
         return;
       }
     }
@@ -175,8 +247,7 @@ export function useConsentCardState(mode: ConsentMode) {
     try {
       await signOut();
     } catch {
-      setError(mode === 'review' ? 'consent.revokedSignOutFailed' : 'consent.couldNotSignOut');
-      setPendingAction(null);
+      fail(mode === 'review' ? 'consent.revokedSignOutFailed' : 'consent.couldNotSignOut');
     }
   };
 
@@ -209,35 +280,51 @@ export function useConsentCardState(mode: ConsentMode) {
 
   const handleToggleOptional = useCallback(
     (next: boolean) => {
-      setOptionalToggle(next);
-      setError(null);
-
       if (mode === 'review' && userId) {
-        userToggledRef.current = true;
-        setSavingOptional(true);
+        const attempt = Symbol('optional-save');
+        updateForScope(prev => ({
+          ...prev,
+          optional: { owner: 'user', value: next, pendingSave: attempt },
+          error: null,
+        }));
         // eslint-disable-next-line promise/prefer-await-to-then, promise/always-return -- fire-and-forget toggle revert pattern.
         void setOptionalConsent(userId, next).then(
           // eslint-disable-next-line promise/always-return
           () => {
-            setSavingOptional(false);
+            updateForScope(prev => {
+              if (prev.optional.owner !== 'user' || prev.optional.pendingSave !== attempt) {
+                return prev;
+              }
+              return { ...prev, optional: { ...prev.optional, pendingSave: null } };
+            });
           },
           () => {
-            setOptionalToggle(!next);
-            setError('consent.couldNotSaveChoice');
-            setSavingOptional(false);
+            updateForScope(prev => {
+              if (prev.optional.owner !== 'user' || prev.optional.pendingSave !== attempt) {
+                return prev;
+              }
+              return {
+                ...prev,
+                optional: { owner: 'user', value: !next, pendingSave: null },
+                error: 'consent.couldNotSaveChoice',
+              };
+            });
           }
         );
       } else if (mode === 'review') {
-        setOptionalToggle(!next);
-        setError('consent.couldNotLoadAccount');
+        updateForScope(prev => ({ ...prev, error: 'consent.couldNotLoadAccount' }));
       } else {
         // Onboarding: the switch is the user's own answer. The stored read can
         // still land later — the account id may resolve after this render — and
         // it must not overwrite a choice the user already made.
-        userToggledRef.current = true;
+        updateForScope(prev => ({
+          ...prev,
+          optional: { owner: 'user', value: next, pendingSave: null },
+          error: null,
+        }));
       }
     },
-    [mode, userId]
+    [mode, updateForScope, userId]
   );
 
   // The card renders the primary only when `actions.primaryLabel` exists, which
@@ -247,16 +334,19 @@ export function useConsentCardState(mode: ConsentMode) {
   // a failed or timed-out read stays disabled beside its Retry. With no
   // resolved account the primary stays operable and the guard reports the
   // account error.
+  const optionalToggle = current.optional.value;
+  const savingOptional = current.optional.owner === 'user' && current.optional.pendingSave !== null;
   const primaryBlocked =
-    (userId !== undefined && storedLoad.status !== 'ready') || pendingAction === 'secondary';
+    (userId !== undefined && current.load.status !== 'ready') ||
+    current.pendingAction === 'secondary';
 
   return {
     t,
     userId,
-    pendingAction,
-    error,
+    pendingAction: current.pendingAction,
+    error: current.error,
     optionalToggle,
-    storedLoad,
+    storedLoad: current.load,
     savingOptional,
     dialog,
     handlePrimaryAction,
@@ -265,7 +355,7 @@ export function useConsentCardState(mode: ConsentMode) {
     handleOpenDetails,
     handleToggleOptional,
     retryStoredLoad: () => {
-      setStoredLoadRetryKey(key => key + 1);
+      updateForScope(prev => ({ ...prev, loadAttempt: prev.loadAttempt + 1 }));
     },
     primaryBlocked,
   };

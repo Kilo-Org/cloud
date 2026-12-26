@@ -27,6 +27,34 @@ async function organizationWithOwner(): Promise<{ organization: Organization; ow
 
 const names = (members: { name: string }[] | null) => members?.map(member => member.name);
 
+interface MockSelectQuery {
+  from: () => MockSelectQuery;
+  innerJoin: () => MockSelectQuery;
+  where: () => MockSelectQuery;
+  orderBy: () => MockSelectQuery;
+  limit: () => Promise<unknown>;
+}
+
+function mockSelectQueries({
+  membership,
+  rows,
+}: {
+  membership: () => Promise<unknown>;
+  rows: () => Promise<unknown>;
+}) {
+  return jest.spyOn(db, 'select').mockImplementation(((fields: Record<string, unknown>) => {
+    const outcome = Object.keys(fields).length === 1 ? membership : rows;
+    const query: MockSelectQuery = {
+      from: jest.fn(() => query),
+      innerJoin: jest.fn(() => query),
+      where: jest.fn(() => query),
+      orderBy: jest.fn(() => query),
+      limit: jest.fn(() => outcome()),
+    };
+    return query;
+  }) as unknown as typeof db.select);
+}
+
 describe('findOrganizationMembers', () => {
   describe('who may search', () => {
     it('lets a direct member search', async () => {
@@ -204,6 +232,49 @@ describe('findOrganizationMembers', () => {
       expect(
         names(await findOrganizationMembers(owner.id, organization.id, { query: 'lee' }))
       ).toEqual(all.slice(0, ORGANIZATION_MEMBER_SEARCH_LIMIT));
+    });
+  });
+
+  describe('concurrent query failures', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('throws the membership error when both queries reject', async () => {
+      const membershipError = new Error('membership failed');
+      const rowsError = new Error('rows failed');
+      mockSelectQueries({
+        membership: () => Promise.reject(membershipError),
+        rows: () => Promise.reject(rowsError),
+      });
+
+      await expect(
+        findOrganizationMembers('searcher-id', 'organization-id', { query: 'ol' })
+      ).rejects.toBe(membershipError);
+    });
+
+    it('returns null without surfacing the rows error when the searcher is not a member', async () => {
+      const rowsError = new Error('rows failed');
+      mockSelectQueries({
+        membership: () => Promise.resolve([]),
+        rows: () => Promise.reject(rowsError),
+      });
+
+      expect(await findOrganizationMembers('searcher-id', 'organization-id', { query: 'ol' })).toBe(
+        null
+      );
+    });
+
+    it('throws the rows error when the searcher is a member', async () => {
+      const rowsError = new Error('rows failed');
+      mockSelectQueries({
+        membership: () => Promise.resolve([{ id: 'membership-id' }]),
+        rows: () => Promise.reject(rowsError),
+      });
+
+      await expect(
+        findOrganizationMembers('searcher-id', 'organization-id', { query: 'ol' })
+      ).rejects.toBe(rowsError);
     });
   });
 

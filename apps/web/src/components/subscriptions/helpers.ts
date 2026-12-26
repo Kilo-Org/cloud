@@ -133,7 +133,7 @@ export function formatKiloPassTierLabel(tier: KiloPassTier): string {
   return getKiloPassTierDisplayName(tier);
 }
 
-export function formatKiloPassCadenceLabel(cadence: KiloPassCadence): string {
+export function formatKiloPassCadenceLabel(cadence: KiloPassCadence): 'Monthly' | 'Yearly' {
   return cadence === KiloPassCadence.Yearly ? 'Yearly' : 'Monthly';
 }
 

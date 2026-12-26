@@ -34,17 +34,22 @@ const { useRefreshRepositories } =
   require('./useRefreshRepositories') as typeof RefreshRepositories;
 
 describe('useRefreshRepositories', () => {
-  let root: Root;
+  let root: Root | undefined;
   let queryClient: QueryClient;
 
   beforeEach(() => {
+    root = undefined;
     mockToastSuccess.mockReset();
     mockToastError.mockReset();
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   });
 
   afterEach(() => {
-    act(() => root.unmount());
+    const mountedRoot = root;
+    root = undefined;
+    if (mountedRoot) {
+      act(() => mountedRoot.unmount());
+    }
     queryClient.clear();
   });
 
@@ -53,14 +58,15 @@ describe('useRefreshRepositories', () => {
   ): ReturnType<typeof useRefreshRepositories> {
     const container = dom.document.getElementById('root');
     if (!container) throw new Error('Missing refresh repositories test root');
-    root = createRoot(container);
+    const createdRoot = createRoot(container);
+    root = createdRoot;
     let result: ReturnType<typeof useRefreshRepositories> | undefined;
     function Probe() {
       result = useRefreshRepositories(options);
       return null;
     }
     act(() => {
-      root.render(
+      createdRoot.render(
         createElement(QueryClientProvider, { client: queryClient }, createElement(Probe))
       );
     });

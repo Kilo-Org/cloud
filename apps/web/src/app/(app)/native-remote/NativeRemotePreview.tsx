@@ -5,6 +5,7 @@ import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import {
   NativeSyncClient,
   listNativeModels,
+  nativeCreateSessionResultSchema,
   readNativeConversation,
   type NativePendingQuestion,
   type NativePresenceState,
@@ -28,7 +29,6 @@ const directoriesSchema = z.object({
   directories: z.array(z.object({ name: z.string(), directory: z.string() })),
 });
 const agentsSchema = z.object({ agents: z.array(z.object({ id: z.string(), name: z.string() })) });
-const createdSchema = z.object({ sessionID: z.string() });
 type NativeSelection = { id: string; organizationID?: string };
 
 async function getCredential(organizationID: string | undefined, signal?: AbortSignal) {
@@ -158,7 +158,7 @@ function NativeRemoteScope({ organizationID }: { organizationID: string | undefi
       });
       if (reply.status === 'unknown')
         throw new Error('Creation outcome unknown. Refresh sessions before retrying.');
-      return createdSchema.parse(commandResult(reply.body));
+      return nativeCreateSessionResultSchema.parse(commandResult(reply.body));
     },
     onSuccess: result => {
       setSession({

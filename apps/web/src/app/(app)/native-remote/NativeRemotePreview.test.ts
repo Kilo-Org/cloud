@@ -9,6 +9,7 @@ import type {
   NativeSessionState,
   StoredMessage,
 } from '@kilocode/cloud-agent-sdk';
+import type * as NativeCommand from '@kilocode/cloud-agent-sdk/native-command';
 import type * as NativeDiscovery from '@kilocode/cloud-agent-sdk/native-sync-discovery';
 import type * as NativeSource from '@kilocode/cloud-agent-sdk/native-conversation-source';
 
@@ -71,6 +72,9 @@ jest.mock('@kilocode/cloud-agent-sdk', () => ({
   listNativeModels: jest.requireActual<typeof NativeDiscovery>(
     '@kilocode/cloud-agent-sdk/native-sync-discovery'
   ).listNativeModels,
+  nativeCreateSessionResultSchema: jest.requireActual<typeof NativeCommand>(
+    '@kilocode/cloud-agent-sdk/native-command'
+  ).nativeCreateSessionResultSchema,
   NativeSyncClient: jest.fn(() => ({
     connectPresence: mockConnectPresence,
     listSessions: mockListSessions,
@@ -190,6 +194,36 @@ it('renders loading then the complete paginated model catalog', async () => {
   await until(() => dom.document.body.textContent?.includes('Last model') === true);
   expect(dom.document.body.textContent).toContain('First model');
 });
+
+it.each([{ sessionID: '' }, {}])(
+  'rejects a create-session reply without a session ID (%o)',
+  async result => {
+    mockCommand.mockImplementation(async (_instance: string, type: string) => {
+      if (type === 'list_directories') return reply({ directory: '/fixture', directories: [] });
+      if (type === 'list_agents') return reply({ agents: [] });
+      if (type === 'list_models') {
+        return reply({ models: [], nextCursor: null, catalogRevision: 'a'.repeat(64) });
+      }
+      if (type === 'create_session') return reply(result);
+      throw new Error(`Unexpected command ${type}`);
+    });
+    render();
+    await chooseHost();
+    await until(() => dom.document.body.textContent?.includes('No models advertised') === true);
+    const button = Array.from(dom.document.querySelectorAll('button')).find(
+      node => node.textContent === 'Create session'
+    );
+    if (!button) throw new Error('Missing create session button');
+    await act(async () => {
+      button.click();
+      await Promise.resolve();
+    });
+    await until(() => Boolean(dom.document.querySelector('[role="alert"]')?.textContent));
+    expect(mockCommand.mock.calls.filter(call => call[1] === 'create_session')).toHaveLength(1);
+    expect(mockConnectSession).not.toHaveBeenCalled();
+    expect(dom.document.body.textContent).not.toContain('Session transcript');
+  }
+);
 
 it.each([false, true])('keeps empty and failed discovery distinct (failed=%s)', async failed => {
   mockCommand.mockImplementation(async (_instance: string, type: string) => {

@@ -165,6 +165,7 @@ import {
   CodingPlanSubscriptionStatus,
   CodingPlanTermKind,
   AUTO_ANALYSIS_FAILURE_CODES,
+  SECURITY_ANALYSIS_QUEUE_STATUSES,
   CODE_REVIEW_ANALYTICS_SCHEMA_VERSION,
   CODE_REVIEW_ANALYTICS_TAXONOMY_VERSION,
   CodeReviewAnalyticsCaptureStatus,
@@ -10470,7 +10471,10 @@ export const security_analysis_queue = pgTable(
     ),
     check(
       'security_analysis_queue_status_check',
-      sql`${table.queue_status} IN ('queued', 'pending', 'running', 'failed', 'completed')`
+      sql`${table.queue_status} IN (${sql.join(
+        SECURITY_ANALYSIS_QUEUE_STATUSES.map(status => sql.raw(`'${status}'`)),
+        sql.raw(', ')
+      )})`
     ),
     check(
       'security_analysis_queue_claim_token_required_check',

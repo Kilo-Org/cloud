@@ -4,14 +4,6 @@ import { foldForSearch } from '@/i18n/fold-for-search';
 import { autoModelLabel } from '@/lib/auto-model-name';
 import { favoriteKeysForOption } from '@kilocode/app-shared/model-variants';
 
-export {
-  canonicalFavoriteId,
-  favoriteKeysForOption,
-  favoriteToggleAction,
-  isFavoriteOption,
-  type FavoriteToggleAction,
-} from '@kilocode/app-shared/model-variants';
-
 export type ModelPickerRow =
   | { key: string; title: string; type: 'header' }
   | {

@@ -1,5 +1,8 @@
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import React from 'react';
+import { createRequire } from 'node:module';
+import React, { act } from 'react';
+import type * as ReactDOMClient from 'react-dom/client';
+import type { Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { SecurityFindingWithRemediation } from '@/lib/security-agent/db/security-remediation';
 
@@ -15,6 +18,9 @@ const mockQueryDataByLabel: Record<string, unknown> = {};
 const mockFindingsCardProps: { value: Record<string, unknown> } = { value: {} };
 const mockInvalidateQueries = jest.fn(async () => undefined);
 const mockRefetch = jest.fn(async () => ({}));
+const mockRouterReplace = jest.fn();
+const mockRouterPush = jest.fn();
+let mockSearchParams = new URLSearchParams();
 
 const makeProcedure = (name: string) => ({
   queryOptions: (input?: unknown) => ({
@@ -66,8 +72,11 @@ const mockSecurityAgentState = {
 };
 
 jest.mock('next/navigation', () => ({
-  useRouter: () => ({ push: jest.fn(), replace: jest.fn() }),
-  useSearchParams: () => new URLSearchParams(),
+  useRouter: () => ({
+    push: (...args: unknown[]) => mockRouterPush(...args),
+    replace: (...args: unknown[]) => mockRouterReplace(...args),
+  }),
+  useSearchParams: () => mockSearchParams,
 }));
 jest.mock('next/link', () => ({
   __esModule: true,
@@ -189,6 +198,99 @@ function enabledStatusQueries(): CapturedQuery[] {
   return capturedQueries('getFindingStatuses').filter(query => query.options.enabled === true);
 }
 
+function mainListFindingsInput(): Record<string, unknown> {
+  const query = capturedQueries('listFindings')
+    .filter(captured => {
+      const input = (captured.options.queryKey as unknown[] | undefined)?.[2] as
+        | { limit?: number }
+        | undefined;
+      return input?.limit !== 1;
+    })
+    .at(-1);
+  return ((query?.options.queryKey as unknown[] | undefined)?.[2] ?? {}) as Record<string, unknown>;
+}
+
+function parsedReplaceUrl(): URLSearchParams {
+  const url = String(mockRouterReplace.mock.calls.at(-1)?.[0] ?? '');
+  return new URLSearchParams(url.split('?')[1] ?? '');
+}
+
+function installDom(): { container: HTMLElement; cleanup: () => void } {
+  const requireFromHere = createRequire(__filename);
+  const linkedom = requireFromHere('linkedom') as {
+    parseHTML: (html: string) => { window: Record<string, any>; document: Document };
+  };
+  const { window, document } = linkedom.parseHTML(
+    '<!doctype html><html><body><div id="root"></div></body></html>'
+  );
+  if (!window.location) {
+    Object.defineProperty(window, 'location', {
+      value: { protocol: 'http:' },
+      configurable: true,
+    });
+  }
+  const installed = {
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    Text: window.Text,
+    Comment: window.Comment,
+    DocumentFragment: window.DocumentFragment,
+    Document: window.Document,
+    SVGElement: window.SVGElement,
+    Event: window.Event,
+    CustomEvent: window.CustomEvent,
+    navigator: window.navigator,
+    requestAnimationFrame: (callback: FrameRequestCallback) =>
+      setTimeout(() => callback(Date.now()), 0),
+    cancelAnimationFrame: (id: number) => clearTimeout(id),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const saved = Object.entries(installed).map(([name, value]) => {
+    return [name, Object.getOwnPropertyDescriptor(globalThis, name), value] as const;
+  });
+  for (const entry of saved) {
+    Object.defineProperty(globalThis, entry[0], {
+      value: entry[2],
+      configurable: true,
+      writable: true,
+    });
+  }
+  const container = document.getElementById('root');
+  if (!container) throw new Error('linkedom root missing');
+  return {
+    container: container as HTMLElement,
+    cleanup: () => {
+      for (const [name, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else Reflect.deleteProperty(globalThis, name);
+      }
+    },
+  };
+}
+
+function mountPage(): { root: Root; rerender: () => void; cleanup: () => void } {
+  const dom = installDom();
+  const { createRoot } = jest.requireActual<typeof ReactDOMClient>('react-dom/client');
+  let root: Root | undefined;
+  act(() => {
+    root = createRoot(dom.container);
+    root.render(React.createElement(SecurityFindingsPage));
+  });
+  const mountedRoot = root;
+  if (!mountedRoot) throw new Error('root missing');
+  return {
+    root: mountedRoot,
+    rerender: () => mountedRoot.render(React.createElement(SecurityFindingsPage)),
+    cleanup: () => {
+      act(() => mountedRoot.unmount());
+      dom.cleanup();
+    },
+  };
+}
+
 beforeEach(() => {
   mockCapturedQueries.length = 0;
   mockFindingsCardProps.value = {};
@@ -197,6 +299,9 @@ beforeEach(() => {
   }
   mockInvalidateQueries.mockClear();
   mockRefetch.mockClear();
+  mockRouterReplace.mockClear();
+  mockRouterPush.mockClear();
+  mockSearchParams = new URLSearchParams();
   mockSecurityAgentState.startingAnalysisIds = new Set<string>();
   mockSecurityAgentState.handleStartAnalysis = jest.fn();
   mockQueryDataByLabel.getFinding = undefined;
@@ -208,6 +313,145 @@ beforeEach(() => {
     runningCount: 0,
     concurrencyLimit: 3,
   };
+});
+
+describe('SecurityFindingsPage URL filter state', () => {
+  it('derives filters and sort order from URL params and updates them on navigation', () => {
+    mockSearchParams = new URLSearchParams('status=closed&severity=high');
+    const { rerender, cleanup } = mountPage();
+    try {
+      expect(mockFindingsCardProps.value.filters).toEqual({
+        status: 'closed',
+        severity: 'high',
+        outcomeFilter: undefined,
+        repoFullName: undefined,
+        overdue: undefined,
+      });
+      expect(mockFindingsCardProps.value.sortBy).toBe('severity_desc');
+      expect(mainListFindingsInput()).toMatchObject({
+        status: 'closed',
+        severity: 'high',
+        sortBy: 'severity_desc',
+        limit: 10,
+        offset: 0,
+      });
+
+      act(() => {
+        (mockFindingsCardProps.value.onPageChange as (page: number) => void)(2);
+      });
+      expect(mockFindingsCardProps.value.page).toBe(2);
+      expect(mainListFindingsInput()).toMatchObject({ offset: 10 });
+
+      act(() => {
+        mockSearchParams = new URLSearchParams('status=fixed&severity=medium');
+        rerender();
+      });
+      expect(mockFindingsCardProps.value.filters).toMatchObject({
+        status: 'fixed',
+        severity: 'medium',
+      });
+      expect(mockFindingsCardProps.value.page).toBe(1);
+      expect(mainListFindingsInput()).toMatchObject({
+        status: 'fixed',
+        severity: 'medium',
+        offset: 0,
+      });
+
+      act(() => {
+        (mockFindingsCardProps.value.onPageChange as (page: number) => void)(2);
+      });
+      expect(mockFindingsCardProps.value.page).toBe(2);
+      act(() => {
+        mockSearchParams = new URLSearchParams(
+          `status=fixed&severity=medium&findingId=${FINDING_ID}`
+        );
+        rerender();
+      });
+      expect(mockFindingsCardProps.value.page).toBe(2);
+      expect(mainListFindingsInput()).toMatchObject({ offset: 10 });
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('clears stale filter params, preserves unrelated params, and round-trips status choices', () => {
+    mockSearchParams = new URLSearchParams(
+      `status=closed&severity=high&outcomeFilter=dismissed&repoFullName=acme/repo&overdue=true&sortBy=sla_due_at_asc&findingId=${FINDING_ID}`
+    );
+    renderPage();
+
+    const onFiltersChange = mockFindingsCardProps.value.onFiltersChange as (filters: {
+      status?: string;
+      severity?: string;
+      outcomeFilter?: string;
+      repoFullName?: string;
+      overdue?: boolean;
+    }) => void;
+    onFiltersChange({ status: 'open' });
+
+    expect(mockRouterReplace).toHaveBeenLastCalledWith(
+      `/security-agent/findings?sortBy=sla_due_at_asc&findingId=${FINDING_ID}`,
+      { scroll: false }
+    );
+
+    onFiltersChange({
+      status: undefined,
+      severity: 'high',
+      outcomeFilter: 'exploitable',
+      repoFullName: 'acme/repo',
+      overdue: true,
+    });
+    const params = parsedReplaceUrl();
+    expect(params.get('status')).toBeNull();
+    expect(params.get('severity')).toBe('high');
+    expect(params.get('outcomeFilter')).toBe('exploitable');
+    expect(params.get('repoFullName')).toBe('acme/repo');
+    expect(params.get('overdue')).toBe('true');
+    expect(params.get('findingId')).toBe(FINDING_ID);
+
+    mockSearchParams = new URLSearchParams('overdue=true');
+    renderPage();
+    expect(mockFindingsCardProps.value.sortBy).toBe('sla_due_at_asc');
+    (mockFindingsCardProps.value.onSortByChange as (sortBy: string) => void)('severity_desc');
+    expect(parsedReplaceUrl().get('sortBy')).toBe('severity_desc');
+
+    mockSearchParams = new URLSearchParams('status=open');
+    renderPage();
+    (mockFindingsCardProps.value.onSortByChange as (sortBy: string) => void)('severity_desc');
+    expect(parsedReplaceUrl().get('sortBy')).toBeNull();
+  });
+
+  it('falls back to safe defaults for invalid params and passes unset filters as undefined', () => {
+    mockSearchParams = new URLSearchParams(
+      'status=bogus&severity=bogus&outcomeFilter=bogus&sortBy=bogus&overdue=maybe'
+    );
+    renderPage();
+
+    expect(mockFindingsCardProps.value.filters).toEqual({
+      status: 'open',
+      severity: undefined,
+      outcomeFilter: undefined,
+      repoFullName: undefined,
+      overdue: undefined,
+    });
+    expect(mockFindingsCardProps.value.sortBy).toBe('severity_desc');
+    expect(mainListFindingsInput()).toMatchObject({
+      status: 'open',
+      sortBy: 'severity_desc',
+      limit: 10,
+      offset: 0,
+    });
+
+    mockSearchParams = new URLSearchParams('status=all&severity=all&outcomeFilter=all');
+    renderPage();
+    expect(mockFindingsCardProps.value.filters).toEqual({
+      status: undefined,
+      severity: undefined,
+      outcomeFilter: undefined,
+      repoFullName: undefined,
+      overdue: undefined,
+    });
+  });
 });
 
 describe('SecurityFindingsPage summary fallback', () => {

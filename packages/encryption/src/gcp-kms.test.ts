@@ -11,6 +11,7 @@ import {
   buildAgentProfileVarAad,
   buildAwsEc2PutSecretAad,
   classifyEnvelope,
+  createEncryptedEnvelopeSchema,
   createGcpKmsDecrypter,
   createGcpKmsEncrypter,
   crc32c,
@@ -1299,6 +1300,45 @@ describe('dual-read and envelope classification', () => {
         legacy: () => 'never',
       })
     ).rejects.toBeInstanceOf(GcpKmsFormatError);
+  });
+});
+
+describe('createEncryptedEnvelopeSchema', () => {
+  test('applies optional min, max, and description options per field', () => {
+    const schema = createEncryptedEnvelopeSchema({
+      minLength: 1,
+      maxEncryptedDataLength: 10,
+      maxEncryptedDekLength: 4,
+      encryptedDataDescription: 'data description',
+      encryptedDekDescription: 'dek description',
+    });
+    const envelope = {
+      encryptedData: 'x'.repeat(10),
+      encryptedDEK: 'x'.repeat(4),
+      algorithm: 'rsa-aes-256-gcm',
+      version: 1,
+    };
+    expect(schema.safeParse(envelope).success).toBe(true);
+    expect(schema.safeParse({ ...envelope, encryptedData: 'x'.repeat(11) }).success).toBe(false);
+    expect(schema.safeParse({ ...envelope, encryptedDEK: 'x'.repeat(5) }).success).toBe(false);
+    expect(schema.safeParse({ ...envelope, encryptedData: '' }).success).toBe(false);
+    expect(schema.safeParse({ ...envelope, encryptedDEK: '' }).success).toBe(false);
+    expect(schema.parse(envelope).algorithm).toBe('rsa-aes-256-gcm');
+    expect(schema.parse(envelope).version).toBe(1);
+    expect(schema.shape.encryptedData.description).toBe('data description');
+    expect(schema.shape.encryptedDEK.description).toBe('dek description');
+  });
+
+  test('leaves fields unbounded by default', () => {
+    const schema = createEncryptedEnvelopeSchema();
+    expect(
+      schema.safeParse({
+        encryptedData: '',
+        encryptedDEK: 'x'.repeat(10_000),
+        algorithm: 'rsa-aes-256-gcm',
+        version: 1,
+      }).success
+    ).toBe(true);
   });
 });
 

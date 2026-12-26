@@ -1301,6 +1301,7 @@ describe('BYOK private providers', () => {
         messages: [{ role: 'user', content: 'Say hi' }],
         max_tokens: 256,
       });
+      expect(upstream.calls[0].init?.signal).toBeInstanceOf(AbortSignal);
       // Transformed like a gateway request to the private provider.
       expect(body).not.toHaveProperty('user');
       expect(body).not.toHaveProperty('safety_identifier');
@@ -1603,6 +1604,51 @@ describe('BYOK private providers', () => {
         success: false,
         message: 'API key test failed: HTTP 404: model not found',
       });
+    });
+
+    test('propagates a caller abort to the private provider request', async () => {
+      const created = await createPrivateProvider();
+      const controller = new AbortController();
+      const fakeKms = globalThis.fetch;
+      let upstreamSignal: AbortSignal | undefined;
+      const upstream = jest.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+        const url = String(input);
+        if (isFakeByokKmsRequest(input) || !url.startsWith('https://')) {
+          return fakeKms(input, init);
+        }
+        upstreamSignal = init?.signal ?? undefined;
+        if (!upstreamSignal) {
+          return Promise.resolve(
+            Response.json({ error: { message: 'missing abort signal' } }, { status: 400 })
+          );
+        }
+        const response = Promise.withResolvers<Response>();
+        const abort = Object.assign(new Error('Request cancelled by the caller'), {
+          name: 'AbortError',
+        });
+        upstreamSignal.addEventListener('abort', () => response.reject(abort), { once: true });
+        controller.abort(abort);
+        // Pre-fix requests do not follow the caller's signal; answer without waiting.
+        if (!upstreamSignal.aborted) {
+          return Promise.resolve(
+            Response.json(
+              { error: { message: 'signal did not follow caller abort' } },
+              { status: 400 }
+            )
+          );
+        }
+        return response.promise;
+      });
+      restoreFetch = () => upstream.mockRestore();
+      const caller = await createCallerForUser(owner.id, { signal: controller.signal });
+
+      const rejection = await caller.byok
+        .testApiKey({ organizationId: organization.id, id: created.id })
+        .catch(error => error);
+
+      expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+      expect(upstreamSignal).toBeInstanceOf(AbortSignal);
+      expect(upstreamSignal?.aborted).toBe(true);
     });
   });
 

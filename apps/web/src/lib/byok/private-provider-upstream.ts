@@ -126,6 +126,7 @@ export async function fetchByokPrivateProvider({
   auth,
   headers: extraHeaders = {},
   timeoutMs = REQUEST_TIMEOUT_MS,
+  signal,
 }: {
   url: string;
   method: 'GET' | 'POST';
@@ -133,34 +134,37 @@ export async function fetchByokPrivateProvider({
   auth: ByokPrivateProviderUpstreamAuth;
   headers?: Record<string, string>;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<ByokPrivateProviderResponse> {
   const headers = await authorizedHeaders({ url, method, body, auth, extraHeaders });
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const requestSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
 
-  let response: Response;
   try {
-    response = await fetchWithUpstreamUrlPolicy(url, {
+    const response = await fetchWithUpstreamUrlPolicy(url, {
       method,
       headers,
       body: body || undefined,
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: requestSignal,
     });
+    return {
+      status: response.status,
+      ok: response.ok,
+      text: await readTextWithLimit(response),
+    };
   } catch (error) {
     if (error instanceof UpstreamUrlPolicyError) {
       throw new ByokPrivateProviderRequestError(URL_POLICY_MESSAGES[error.rejection]);
     }
-    if (error instanceof Error && error.name === 'TimeoutError') {
+    if (error instanceof ByokPrivateProviderRequestError) throw error;
+    if (timeoutSignal.aborted || (error instanceof Error && error.name === 'TimeoutError')) {
       throw new ByokPrivateProviderRequestError(
         `The private provider did not respond within ${Math.ceil(timeoutMs / 1000)} seconds.`
       );
     }
+    if (signal?.aborted) throw error;
     throw new ByokPrivateProviderRequestError('The private provider could not be reached.');
   }
-
-  return {
-    status: response.status,
-    ok: response.ok,
-    text: await readTextWithLimit(response),
-  };
 }
 
 function parseJson(text: string): unknown {

@@ -90,6 +90,7 @@ export async function testByokPrivateProvider({
   modelId,
   userId,
   organizationId,
+  signal,
 }: {
   /** The private provider, as `directByokProviderForKey` builds it. */
   provider: DirectByokProvider;
@@ -98,6 +99,7 @@ export async function testByokPrivateProvider({
   modelId?: string;
   userId: string;
   organizationId: string;
+  signal?: AbortSignal;
 }): Promise<ByokPrivateProviderTestResult> {
   const models = await provider.models();
   const model = modelId ? models.find(candidate => candidate.id === modelId) : models[0];
@@ -146,6 +148,7 @@ export async function testByokPrivateProvider({
       body: JSON.stringify(getChatApiBody(request)),
       auth: upstream,
       headers: extraHeaders,
+      signal,
     });
     if (!response.ok) {
       return { outcome: 'failed', detail: describeByokPrivateProviderError(response) };

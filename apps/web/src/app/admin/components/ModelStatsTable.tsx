@@ -375,6 +375,7 @@ export function ModelStatsTable() {
                                 })
                               }
                               disabled={isUpdating}
+                              aria-label="Save AA slug"
                             >
                               <Check className="h-4 w-4" />
                             </Button>
@@ -383,6 +384,7 @@ export function ModelStatsTable() {
                               variant="ghost"
                               onClick={cancelAaSlugEdit}
                               disabled={isUpdating}
+                              aria-label="Cancel editing AA slug"
                             >
                               <X className="h-4 w-4" />
                             </Button>

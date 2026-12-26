@@ -576,6 +576,7 @@ export function ServiceAccountCredentialsPanel({
                     size="sm"
                     variant="ghost"
                     onClick={() => void handleRevokeKey(k.id)}
+                    aria-label="Revoke API key"
                   >
                     <Trash2 className="h-3.5 w-3.5 text-destructive" />
                   </Button>
@@ -731,6 +732,7 @@ export function ServiceAccountCredentialsPanel({
                     variant="ghost"
                     className="px-2"
                     onClick={() => setExtraClaimRows(rows => rows.filter((_, i) => i !== idx))}
+                    aria-label="Remove extra claim"
                   >
                     <Trash2 className="h-3.5 w-3.5 text-muted-foreground" />
                   </Button>
@@ -773,6 +775,7 @@ export function ServiceAccountCredentialsPanel({
                     size="sm"
                     variant="ghost"
                     onClick={() => void handleRevokePolicy(p.id)}
+                    aria-label="Revoke OIDC trust policy"
                   >
                     <Trash2 className="h-3.5 w-3.5 text-destructive" />
                   </Button>

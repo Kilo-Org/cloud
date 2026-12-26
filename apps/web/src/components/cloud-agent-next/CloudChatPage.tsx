@@ -2088,6 +2088,7 @@ export default function CloudChatPage({
                                   type="button"
                                   onClick={scrollToBottom}
                                   className="border-border bg-background absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full border p-2 shadow-md"
+                                  aria-label="Scroll to latest message"
                                 >
                                   <ArrowDown className="h-4 w-4" />
                                 </button>

@@ -96,7 +96,12 @@ function ModesList({
                   </div>
                   {!readonly && (
                     <div className="-mt-3 -mr-3 flex shrink-0 gap-2">
-                      <Button variant="outline" size="sm" onClick={() => onEditClick(mode)}>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => onEditClick(mode)}
+                        aria-label="Edit custom mode"
+                      >
                         <Edit className="h-4 w-4" />
                       </Button>
                       {mode.isOverridden ? (

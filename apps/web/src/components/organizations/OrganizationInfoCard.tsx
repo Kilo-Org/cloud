@@ -367,6 +367,7 @@ function Inner(props: InnerProps) {
                 onClick={handleSave}
                 disabled={updateOrganizationName.isPending || !hasVisibleText(editedName)}
                 className="h-8 w-8 p-0"
+                aria-label="Save organization name"
               >
                 <Check className="h-4 w-4 text-green-400" />
               </Button>
@@ -376,6 +377,7 @@ function Inner(props: InnerProps) {
                 onClick={handleCancel}
                 disabled={updateOrganizationName.isPending}
                 className="h-8 w-8 p-0"
+                aria-label="Cancel editing organization name"
               >
                 <X className="h-4 w-4 text-red-400" />
               </Button>
@@ -418,6 +420,7 @@ function Inner(props: InnerProps) {
                   onClick={handleDomainSave}
                   disabled={updateCompanyDomain.isPending}
                   className="h-8 w-8 p-0"
+                  aria-label="Save company domain"
                 >
                   <Check className="h-4 w-4 text-green-400" />
                 </Button>
@@ -427,6 +430,7 @@ function Inner(props: InnerProps) {
                   onClick={handleDomainCancel}
                   disabled={updateCompanyDomain.isPending}
                   className="h-8 w-8 p-0"
+                  aria-label="Cancel editing company domain"
                 >
                   <X className="h-4 w-4 text-red-400" />
                 </Button>
@@ -469,6 +473,7 @@ function Inner(props: InnerProps) {
                     <button
                       onClick={() => setIsSpendingAlertsModalOpen(true)}
                       className="hover:bg-muted inline-flex cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none"
+                      aria-label="Configure low balance alerts"
                     >
                       <Bell className="text-muted-foreground hover:text-foreground h-4 w-4" />
                     </button>

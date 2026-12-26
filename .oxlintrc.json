@@ -4,7 +4,8 @@
   "jsPlugins": [
     { "name": "drizzle", "specifier": "./oxlint-plugin-drizzle.js" },
     { "name": "credentialed-fetch", "specifier": "./tools/oxlint/credentialed-fetch/index.ts" },
-    { "name": "strict-utf8-json", "specifier": "./tools/oxlint/strict-utf8-json/index.ts" }
+    { "name": "strict-utf8-json", "specifier": "./tools/oxlint/strict-utf8-json/index.ts" },
+    { "name": "icon-button-a11y", "specifier": "./tools/oxlint/icon-button-a11y/index.ts" }
   ],
   "options": {
     "typeAware": true
@@ -174,6 +175,25 @@
       ],
       "rules": {
         "credentialed-fetch/require-redirect-refusal": "error"
+      }
+    },
+    {
+      // Icon-only buttons must expose an accessible name to assistive
+      // technology. Tests and fixtures build throwaway controls, and the
+      // end-of-life Claw/Kiloclaw product paths are not maintained here.
+      "files": ["apps/web/src/**/*.tsx"],
+      "excludeFiles": [
+        "**/*.test.tsx",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.tsx",
+        "apps/web/src/app/(app)/claw/**/*.tsx",
+        "apps/web/src/app/admin/components/Kiloclaw*/**/*.tsx",
+        "apps/web/src/app/admin/components/Kiloclaw*.tsx"
+      ],
+      "rules": {
+        "icon-button-a11y/require-accessible-name": "error"
       }
     },
     {

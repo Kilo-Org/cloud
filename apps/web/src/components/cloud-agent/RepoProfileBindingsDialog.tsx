@@ -389,6 +389,7 @@ export function RepoProfileBindingsDialog({
                           className="text-destructive hover:text-destructive h-7 w-7 shrink-0"
                           disabled={unbindRepo.isPending || !canManage}
                           onClick={() => handleUnbind(binding.repoFullName, binding.platform)}
+                          aria-label="Unbind repository"
                         >
                           <Trash2 className="h-4 w-4" />
                         </Button>

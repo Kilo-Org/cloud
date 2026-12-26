@@ -209,6 +209,7 @@ export function OrganizationFilters({
                   <button
                     onClick={() => onStripeStatusChange('')}
                     className="hover:bg-secondary-foreground/20 ml-1 rounded-full p-0.5"
+                    aria-label="Clear status filter"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -220,6 +221,7 @@ export function OrganizationFilters({
                   <button
                     onClick={() => onPlanChange('')}
                     className="hover:bg-secondary-foreground/20 ml-1 rounded-full p-0.5"
+                    aria-label="Clear plan filter"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -231,6 +233,7 @@ export function OrganizationFilters({
                   <button
                     onClick={() => onIncludeDeletedChange(false)}
                     className="hover:bg-secondary-foreground/20 ml-1 rounded-full p-0.5"
+                    aria-label="Remove includes deleted filter"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -242,6 +245,7 @@ export function OrganizationFilters({
                   <button
                     onClick={() => onTrialEndingInFutureChange(false)}
                     className="hover:bg-secondary-foreground/20 ml-1 rounded-full p-0.5"
+                    aria-label="Remove trial active filter"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -253,6 +257,7 @@ export function OrganizationFilters({
                   <button
                     onClick={() => onHasUsageChange(false)}
                     className="hover:bg-secondary-foreground/20 ml-1 rounded-full p-0.5"
+                    aria-label="Remove usage filter"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -264,6 +269,7 @@ export function OrganizationFilters({
                   <button
                     onClick={() => onHasMultipleUsersChange(false)}
                     className="hover:bg-secondary-foreground/20 ml-1 rounded-full p-0.5"
+                    aria-label="Remove multiple users filter"
                   >
                     <X className="h-3 w-3" />
                   </button>

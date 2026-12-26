@@ -117,6 +117,7 @@ export function OrganizationPaymentDetails({ organizationId, role }: Props) {
                             type="button"
                             onClick={() => setIsSpendingAlertsModalOpen(true)}
                             className="hover:bg-muted inline-flex cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none"
+                            aria-label="Configure low balance alerts"
                           >
                             <Bell className="text-muted-foreground hover:text-foreground h-4 w-4" />
                           </button>

@@ -289,6 +289,7 @@ export function SeatChangeModal({
                       parseInt(inputValue, 10) <= Math.max(MIN_ORGANIZATION_SEATS, activeSeatCount)
                     }
                     className="h-10 w-10 p-0"
+                    aria-label="Decrease seat count"
                   >
                     <Minus className="h-4 w-4" />
                   </Button>
@@ -309,6 +310,7 @@ export function SeatChangeModal({
                     onClick={handleIncrement}
                     disabled={isLoading}
                     className="h-10 w-10 p-0"
+                    aria-label="Increase seat count"
                   >
                     <Plus className="h-4 w-4" />
                   </Button>

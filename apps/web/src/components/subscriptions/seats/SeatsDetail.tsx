@@ -372,6 +372,7 @@ export function SeatsDetail({
                 setSeatCount(String(Math.max(MIN_ORGANIZATION_SEATS, Number(seatCount) - 1)))
               }
               disabled={isUpdatingSeats || Number(seatCount) <= MIN_ORGANIZATION_SEATS}
+              aria-label="Decrease seat count"
             >
               <Minus className="h-4 w-4" />
             </Button>
@@ -387,6 +388,7 @@ export function SeatsDetail({
               size="icon"
               onClick={() => setSeatCount(String(Number(seatCount) + 1))}
               disabled={isUpdatingSeats}
+              aria-label="Increase seat count"
             >
               <Plus className="h-4 w-4" />
             </Button>

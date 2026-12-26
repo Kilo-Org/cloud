@@ -134,6 +134,13 @@ describe('claimAgentPush', () => {
     state.lastPushAt = 0;
     expect(claimAgentPush(state, T0 + 50)).toBe(true);
   });
+
+  it('claims again after a backwards wall-clock step', () => {
+    const state: AgentSessionNavGuardState = { lastPushAt: 0 };
+    claimAgentPush(state, T0);
+    expect(claimAgentPush(state, T0 - 50)).toBe(true);
+    expect(state.lastPushAt).toBe(T0 - 50);
+  });
 });
 
 describe('pushAgentHrefOnce', () => {

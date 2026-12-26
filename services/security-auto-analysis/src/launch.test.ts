@@ -1529,6 +1529,22 @@ describe('startSecurityAnalysis scheduled triage reuse', () => {
       },
       overrides: {},
     },
+    {
+      name: 'persisted triage is null',
+      finding: {
+        ...scheduledFinding,
+        analysis: { ...previousAnalysis, triage: null },
+      },
+      overrides: {},
+    },
+    {
+      name: 'persisted triage is malformed',
+      finding: {
+        ...scheduledFinding,
+        analysis: { ...previousAnalysis, triage: { needsSandboxAnalysis: true } },
+      },
+      overrides: {},
+    },
   ])('re-runs triage on a scheduled retry when $name', async ({ finding, overrides }) => {
     const cloudAgentFetch = vi.fn<typeof fetch>();
     const params = scheduledParams(cloudAgentFetch as never, {
@@ -1552,7 +1568,7 @@ describe('startSecurityAnalysis scheduled triage reuse', () => {
     const params = {
       ...createParams(false, cloudAgentFetch as never),
       analysisMode: 'shallow' as const,
-      finding: { ...finding, analysis: previousAnalysis } as never,
+      finding: scheduledFinding as never,
     };
 
     await expect(startSecurityAnalysis(params)).resolves.toMatchObject({ started: true });

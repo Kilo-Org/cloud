@@ -2,6 +2,7 @@ import { type Env } from './secrets';
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import type { WorkerDb } from '@kilocode/db/client';
+import { SecurityFindingTriageSchema } from '@kilocode/db/schema-types';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
 import { readUnconfirmedSessionRegistration } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
@@ -255,6 +256,7 @@ export async function startSecurityAnalysis(
     params.manualCommandId !== undefined &&
     finding.analysis?.manualTriageCommandId === params.manualCommandId;
   const analysis = finding.analysis;
+  const persistedTriage = SecurityFindingTriageSchema.safeParse(analysis?.triage);
   const replayingScheduledTriage =
     params.lifecycleClaim.source === 'scheduled' &&
     finding.analysis_status === null &&
@@ -263,14 +265,16 @@ export async function startSecurityAnalysis(
     analysis.sandboxAnalysis === undefined &&
     analysis.manualTriageCommandId === undefined &&
     analysis.triageModel === params.triageModel &&
-    analysis.triage !== undefined &&
-    !isFallbackTriage(analysis.triage) &&
+    persistedTriage.success &&
+    !isFallbackTriage(persistedTriage.data) &&
     analysis.findingDataSnapshot !== undefined &&
     securityFindingAnalysisInputMatches(analysis.findingDataSnapshot, finding);
   const existingTriage =
-    params.retrySandboxOnly || replayingManualTriage || replayingScheduledTriage
+    params.retrySandboxOnly || replayingManualTriage
       ? finding.analysis?.triage
-      : undefined;
+      : replayingScheduledTriage && persistedTriage.success
+        ? persistedTriage.data
+        : undefined;
 
   let controlToken: string | undefined;
   let preparedAttempt: { cloudAgentSessionId: string; kiloSessionId: string } | null = null;

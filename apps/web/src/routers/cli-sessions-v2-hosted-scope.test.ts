@@ -34,8 +34,10 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import {
+  agent_environment_profiles,
   cli_sessions_v2,
   cloud_agent_worktrees,
+  github_branch_pull_requests,
   organization_sso_domains,
   organizations,
   type Organization,
@@ -327,6 +329,149 @@ describe('hosted list and search tenant scope', () => {
       runtimeState: null,
       associatedPr: null,
     });
+  });
+
+  it('keeps the dual-written profile and verified PR association for a hosted session', async () => {
+    const profileId = crypto.randomUUID();
+    const hostedCloudAgentSessionId = 'agent_hosted_dual';
+    const gitUrl = 'https://github.com/example/dual-hosted';
+    const gitBranch = 'feature/dual-hosted';
+    const prUrl = 'https://github.com/example/dual-hosted/pull/77';
+    await db.insert(agent_environment_profiles).values({
+      id: profileId,
+      name: 'Hosted profile',
+      owned_by_user_id: user.id,
+    });
+    await db
+      .update(cli_sessions_v2)
+      .set({
+        profile_id: profileId,
+        git_url: gitUrl,
+        git_branch: gitBranch,
+        platform: 'github',
+        pr_url: prUrl,
+        pr_number: 77,
+        pr_head_ref: gitBranch,
+        pr_head_sha: 'deadbeefcafe',
+        pr_link_verified_at: '2026-01-01T00:00:00.000Z',
+      })
+      .where(eq(cli_sessions_v2.session_id, PERSONAL_SESSION));
+    await db.insert(github_branch_pull_requests).values({
+      git_url: gitUrl,
+      git_branch: gitBranch,
+      owned_by_user_id: user.id,
+      pr_url: prUrl,
+      pr_number: 77,
+      pr_state: 'open',
+      pr_title: 'Dual-written hosted PR',
+      pr_head_sha: 'deadbeefcafe',
+    });
+    mockLookupSummary.mockResolvedValue({
+      ok: true,
+      value: summary(
+        PERSONAL_SESSION,
+        hostedCloudAgentSessionId,
+        { type: 'user', id: user.id },
+        'Hosted dual title'
+      ),
+    });
+
+    try {
+      const caller = await createCallerForUser(user.id);
+      const result = await caller.cliSessionsV2.getWithRuntimeState({
+        session_id: PERSONAL_SESSION,
+      });
+
+      expect(result).toMatchObject({
+        session_id: PERSONAL_SESSION,
+        title: 'Hosted dual title',
+        cloud_agent_session_id: hostedCloudAgentSessionId,
+        profile_id: profileId,
+        associatedPr: {
+          url: prUrl,
+          number: 77,
+          state: 'open',
+          title: 'Dual-written hosted PR',
+        },
+      });
+    } finally {
+      await db
+        .delete(github_branch_pull_requests)
+        .where(eq(github_branch_pull_requests.git_url, gitUrl));
+      await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, PERSONAL_SESSION));
+      await db
+        .delete(agent_environment_profiles)
+        .where(eq(agent_environment_profiles.id, profileId));
+    }
+  });
+
+  it('hydrates the workspace PR cache for a hosted-only session', async () => {
+    const hostedOnlySession = 'ses_44444444444444444444444444';
+    const workspaceId = 'workspace_hosted_only_pr';
+    const worktreeId = `worktree_${crypto.randomUUID()}`;
+    const gitUrl = 'https://github.com/example/workspace-pr';
+    const gitBranch = 'feature/workspace-pr';
+    const prUrl = 'https://github.com/example/workspace-pr/pull/91';
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: worktreeId,
+      kilo_user_id: user.id,
+      organization_id: null,
+      git_url: gitUrl,
+      git_branch: gitBranch,
+      session_manifest: [
+        {
+          sessionId: hostedOnlySession,
+          cloudAgentSessionId: workspaceId,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    });
+    await db.insert(github_branch_pull_requests).values({
+      git_url: gitUrl,
+      git_branch: gitBranch,
+      owned_by_user_id: user.id,
+      pr_url: prUrl,
+      pr_number: 91,
+      pr_state: 'open',
+      pr_title: 'Hosted workspace PR',
+      pr_head_sha: 'cafed00d',
+    });
+    mockLookupSummary.mockResolvedValue({
+      ok: true,
+      value: summary(
+        hostedOnlySession,
+        workspaceId,
+        { type: 'user', id: user.id },
+        'Hosted workspace PR title'
+      ),
+    });
+
+    try {
+      const caller = await createCallerForUser(user.id);
+      const result = await caller.cliSessionsV2.getWithRuntimeState({
+        session_id: hostedOnlySession,
+      });
+
+      expect(result).toMatchObject({
+        session_id: hostedOnlySession,
+        title: 'Hosted workspace PR title',
+        cloud_agent_session_id: workspaceId,
+        cloud_agent_worktree_id: worktreeId,
+        associatedPr: {
+          url: prUrl,
+          number: 91,
+          state: 'open',
+          title: 'Hosted workspace PR',
+        },
+      });
+    } finally {
+      await db
+        .delete(github_branch_pull_requests)
+        .where(eq(github_branch_pull_requests.git_url, gitUrl));
+      await db
+        .delete(cloud_agent_worktrees)
+        .where(eq(cloud_agent_worktrees.worktree_id, worktreeId));
+    }
   });
 
   it('pages a merged list across both sources without a legacy row for the hosted chats', async () => {

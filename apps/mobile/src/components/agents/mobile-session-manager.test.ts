@@ -1356,6 +1356,83 @@ describe('createMobileAgentSessionManager cold open', () => {
     });
   });
 
+  it('prefers runtime-state PR, profile, cost, and platform metadata on a seeded hosted row', async () => {
+    const cloudAgentSessionId = 'workspace_0002' as CloudAgentSessionId;
+    const runtimePr = { number: 9, url: 'https://example.test/org/repo/pull/9' };
+    const row = runtimeRow({
+      cloud_agent_session_id: cloudAgentSessionId,
+      profile_id: null,
+      total_cost_microdollars: null,
+      created_on_platform: 'unknown',
+      associatedPr: null,
+      runtimeState: {
+        associatedPr: runtimePr,
+        profileId: 'profile_runtime',
+        totalCostMicrodollars: 321,
+        createdOnPlatform: 'runtime-platform',
+      },
+    });
+    getSessionQuery.mockRejectedValue(new Error('catalog should not be queried'));
+    getWithRuntimeStateQuery.mockRejectedValue(new Error('runtime state should not be queried'));
+    getCloudSessionQuery.mockRejectedValue(new Error('cloud session should not be queried'));
+    const { config } = setup({
+      initialCatalogSession: { sessionId: SESSION_ID, row, updatedAt: Date.now() },
+    });
+
+    await expect(config.resolveSession(SESSION_ID)).resolves.toMatchObject({
+      type: 'cloud-agent',
+      kiloSessionId: SESSION_ID,
+      cloudAgentSessionId,
+    });
+    const fetchCloudSession = config.fetchCloudSession;
+    if (!fetchCloudSession) {
+      throw new Error('expected fetchCloudSession');
+    }
+    const metadata = await fetchCloudSession(cloudAgentSessionId);
+
+    expect(getCloudSessionQuery).not.toHaveBeenCalled();
+    expect(metadata).toMatchObject({
+      sessionId: cloudAgentSessionId,
+      associatedPr: runtimePr,
+      profileId: 'profile_runtime',
+      totalCostMicrodollars: 321,
+      createdOnPlatform: 'runtime-platform',
+    });
+  });
+
+  it('prefers runtime-state profile, cost, platform, and PR when seeding fetchSession', async () => {
+    const runtimePr = { number: 11, url: 'https://example.test/org/repo/pull/11' };
+    const row = runtimeRow({
+      profile_id: null,
+      total_cost_microdollars: null,
+      created_on_platform: 'unknown',
+      associatedPr: null,
+      runtimeState: {
+        associatedPr: runtimePr,
+        profileId: 'profile_runtime',
+        totalCostMicrodollars: 456,
+        createdOnPlatform: 'runtime-platform',
+      },
+    });
+    getSessionQuery.mockRejectedValue(new Error('catalog should not be queried'));
+    getWithRuntimeStateQuery.mockRejectedValue(new Error('runtime state should not be queried'));
+    const { config } = setup({
+      initialCatalogSession: { sessionId: SESSION_ID, row, updatedAt: Date.now() },
+    });
+
+    await config.resolveSession(SESSION_ID);
+    const fetched = await config.fetchSession(SESSION_ID);
+
+    expect(getSessionQuery).not.toHaveBeenCalled();
+    expect(getWithRuntimeStateQuery).not.toHaveBeenCalled();
+    expect(fetched).toMatchObject({
+      profileId: 'profile_runtime',
+      totalCostMicrodollars: 456,
+      createdOnPlatform: 'runtime-platform',
+      associatedPr: runtimePr,
+    });
+  });
+
   it.each([
     [
       'expired',

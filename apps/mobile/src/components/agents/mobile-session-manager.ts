@@ -95,10 +95,10 @@ function toCloudSessionMetadata(
     ...(rs?.hostedStorageLimit === true ? { hostedStorageLimit: true } : {}),
     ...(rs?.prompt === undefined ? {} : { prompt: rs.prompt }),
     ...(rs?.initialMessageId === undefined ? {} : { initialMessageId: rs.initialMessageId }),
-    associatedPr: sessionResult.associatedPr ?? null,
-    totalCostMicrodollars: sessionResult.total_cost_microdollars,
-    createdOnPlatform: sessionResult.created_on_platform,
-    profileId: sessionResult.profile_id,
+    associatedPr: sessionResult.associatedPr ?? rs?.associatedPr ?? null,
+    totalCostMicrodollars: rs?.totalCostMicrodollars ?? sessionResult.total_cost_microdollars,
+    createdOnPlatform: rs?.createdOnPlatform ?? sessionResult.created_on_platform,
+    profileId: sessionResult.profile_id ?? rs?.profileId ?? null,
     ...(rs?.runtimeAgents === undefined ? {} : { runtimeAgents: rs.runtimeAgents }),
   };
 }
@@ -114,7 +114,7 @@ function toFetchedSessionData(
     cloudAgentSessionId,
     title: sessionResult.title,
     organizationId: parseOrganizationScope(sessionResult.organization_id) ?? null,
-    profileId: sessionResult.profile_id,
+    profileId: sessionResult.profile_id ?? rs?.profileId ?? null,
     gitUrl: sessionResult.git_url,
     gitBranch: rs?.upstreamBranch ?? sessionResult.git_branch,
     mode: rs?.mode ?? null,
@@ -125,10 +125,10 @@ function toFetchedSessionData(
     isPreparingAsync: Boolean(rs && !rs.preparedAt),
     prompt: rs?.prompt ?? null,
     initialMessageId: rs?.initialMessageId ?? null,
-    associatedPr: sessionResult.associatedPr,
+    associatedPr: sessionResult.associatedPr ?? rs?.associatedPr ?? null,
     runtimeAgents: rs?.runtimeAgents,
-    totalCostMicrodollars: sessionResult.total_cost_microdollars,
-    createdOnPlatform: sessionResult.created_on_platform,
+    totalCostMicrodollars: rs?.totalCostMicrodollars ?? sessionResult.total_cost_microdollars,
+    createdOnPlatform: rs?.createdOnPlatform ?? sessionResult.created_on_platform,
   };
 }
 

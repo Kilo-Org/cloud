@@ -200,7 +200,10 @@ import {
 } from '@/lib/cloud-agent/session-sync-summaries';
 import {
   readLatestSessionRuns,
+  readWorkspacePullRequests,
   readWorkspaceRegistryRows,
+  workspacePullRequestKey,
+  type WorkspacePullRequest,
 } from '@/lib/cloud-agent/worktree-session-manifest';
 import {
   readHostedSessionCandidates,
@@ -847,20 +850,40 @@ export async function loadAuthorizedCliSession(
   return row;
 }
 
-/** Present a Session Sync hosted row in the JOINed row shape the runtime-state builder reads. */
-function asRuntimeStateRow(row: HostedSessionRow): AuthorizedCliSessionRow {
+type RuntimeStateSessionRow = AssociatedPrRow & {
+  session: CliSessionV2;
+  latest_run_status: CloudAgentSessionRunStatus | null;
+  latest_run_failure_kind: LatestRunFailureKind | null;
+  latest_run_terminal_at: string | null;
+};
+
+type HostedSessionPrColumns = Pick<
+  RuntimeStateSessionRow,
+  | 'pr_url'
+  | 'pr_number'
+  | 'pr_state'
+  | 'pr_title'
+  | 'pr_head_sha'
+  | 'pr_observations'
+  | 'pr_last_synced_at'
+  | 'pr_review_decision'
+  | 'review_decision_pending'
+  | 'pr_base_ref'
+  | 'stack_number'
+  | 'stack_position'
+  | 'stack_size'
+  | 'pr_from_workspace'
+>;
+
+function emptyHostedPrColumns(updatedAt: string): HostedSessionPrColumns {
   return {
-    session: row,
-    latest_run_status: row.latest_run_status,
-    latest_run_failure_kind: row.latest_run_failure_kind,
-    latest_run_terminal_at: row.latest_run_terminal_at,
     pr_url: null,
     pr_number: null,
     pr_state: null,
     pr_title: null,
     pr_head_sha: null,
     pr_observations: null,
-    pr_last_synced_at: row.updated_at,
+    pr_last_synced_at: updatedAt,
     pr_review_decision: null,
     review_decision_pending: false,
     pr_base_ref: null,
@@ -871,8 +894,70 @@ function asRuntimeStateRow(row: HostedSessionRow): AuthorizedCliSessionRow {
   };
 }
 
+function hostedWorkspacePrColumns(pr: WorkspacePullRequest): HostedSessionPrColumns {
+  return {
+    pr_url: pr.prUrl,
+    pr_number: pr.prNumber,
+    pr_state: pr.prState,
+    pr_title: pr.prTitle,
+    pr_head_sha: pr.prHeadSha,
+    pr_observations: pr.prObservations,
+    pr_last_synced_at: pr.prLastSyncedAt,
+    pr_review_decision: pr.prReviewDecision,
+    review_decision_pending: pr.reviewDecisionPending,
+    pr_base_ref: pr.prBaseRef,
+    stack_number: pr.stackNumber,
+    stack_position: pr.stackPosition,
+    stack_size: pr.stackSize,
+    pr_from_workspace: true,
+  };
+}
+
+/**
+ * Present a Session Sync hosted row in the JOINed row shape the runtime-state builder reads. The
+ * Session Sync row owns the identity fields, while the dual-written legacy row keeps its recorded
+ * profile and PR link evidence, and the workspace PR cache fills the workspace PR when the joined
+ * row did not carry one.
+ */
+function asRuntimeStateRow(
+  row: HostedSessionRow,
+  legacy: AuthorizedCliSessionRow | undefined,
+  workspacePr: WorkspacePullRequest | null
+): RuntimeStateSessionRow {
+  const session: CliSessionV2 = {
+    ...row,
+    profile_id: row.profile_id ?? legacy?.session.profile_id ?? null,
+    git_url: row.git_url ?? legacy?.session.git_url ?? null,
+    git_branch: row.git_branch ?? legacy?.session.git_branch ?? null,
+    cloud_agent_worktree_id:
+      row.cloud_agent_worktree_id ?? legacy?.session.cloud_agent_worktree_id ?? null,
+    platform: row.platform ?? legacy?.session.platform ?? null,
+    pr_url: row.pr_url ?? legacy?.session.pr_url ?? null,
+    pr_number: row.pr_number ?? legacy?.session.pr_number ?? null,
+    pr_head_ref: row.pr_head_ref ?? legacy?.session.pr_head_ref ?? null,
+    pr_head_sha: row.pr_head_sha ?? legacy?.session.pr_head_sha ?? null,
+    pr_link_verified_at: row.pr_link_verified_at ?? legacy?.session.pr_link_verified_at ?? null,
+  };
+  const latestRun = {
+    latest_run_status: row.latest_run_status,
+    latest_run_failure_kind: row.latest_run_failure_kind,
+    latest_run_terminal_at: row.latest_run_terminal_at,
+  };
+  if (workspacePr !== null) {
+    return { session, ...latestRun, ...hostedWorkspacePrColumns(workspacePr) };
+  }
+  if (legacy !== undefined) {
+    return { ...legacy, session, ...latestRun };
+  }
+  return {
+    session,
+    ...latestRun,
+    ...emptyHostedPrColumns(row.updated_at),
+  };
+}
+
 export function buildCliSessionWithRuntimeState(
-  row: AuthorizedCliSessionRow,
+  row: RuntimeStateSessionRow,
   runtimeState: RuntimeSessionState
 ) {
   const { session } = row;
@@ -3425,8 +3510,30 @@ export const cliSessionsV2Router = createTRPCRouter({
         if (hosted !== null) {
           await assertCliSessionTenant(ctx, hosted.organizationId);
           throwIfCallerAborted(signal);
+          // The joined legacy row already carries the workspace PR or the verified session link
+          // PR when it exists. Hydrate the workspace PR for a hosted-only row (or one whose legacy
+          // query had no PR) so a Session Sync row does not drop a cached workspace PR.
+          let workspacePr: WorkspacePullRequest | null = null;
+          const gitUrl = hosted.row.git_url ?? row?.session.git_url ?? null;
+          const gitBranch = hosted.row.git_branch ?? row?.session.git_branch ?? null;
+          if (
+            (row === undefined || (row.pr_url === null && row.pr_number === null)) &&
+            gitUrl !== null &&
+            gitBranch !== null
+          ) {
+            const prs = await readWorkspacePullRequests(
+              db,
+              { userId: ctx.user.id, organizationId: hosted.organizationId },
+              [{ gitUrl, gitBranch }]
+            );
+            workspacePr = prs.get(workspacePullRequestKey(gitUrl, gitBranch)) ?? null;
+          }
+          throwIfCallerAborted(signal);
           const runtimeState = await readCliSessionRuntimeState(ctx, hosted.row, signal);
-          return buildCliSessionWithRuntimeState(asRuntimeStateRow(hosted.row), runtimeState);
+          return buildCliSessionWithRuntimeState(
+            asRuntimeStateRow(hosted.row, row, workspacePr),
+            runtimeState
+          );
         }
         if (ownedSession !== undefined && ownedSession.cloud_agent_session_id !== null) {
           logHostedSummaryFallback('session_get', {

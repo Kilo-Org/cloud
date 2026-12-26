@@ -271,6 +271,9 @@ describe('environment build status contracts', () => {
       'runtime',
       'unknown',
     ]);
+    for (const reason of canonical.ENVIRONMENT_BUILD_FAILURE_REASONS) {
+      expect(canonical.classifyEnvironmentBuildFailure(reason)).toBe(reason);
+    }
     expect(canonical.classifyEnvironmentBuildFailure(null)).toBeNull();
     expect(canonical.classifyEnvironmentBuildFailure('runtime_cli_probe_failed')).toBe('runtime');
     expect(canonical.classifyEnvironmentBuildFailure('future_reason')).toBe('unknown');

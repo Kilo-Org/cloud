@@ -121,10 +121,18 @@ export const ENVIRONMENT_BUILD_FAILURE_REASONS = [
   'billing_unavailable',
   'container_limit_reached',
   'configuration_changed',
+  'runtime_changed',
+  'snapshots_disabled',
   'environment_deleted',
   'canceled',
   'not_found',
   'unsupported_provider',
+  'unsupported',
+  'sandbox_v1_not_enabled',
+  'byoc_not_enrolled',
+  'byoc_or_paid_compute_required',
+  'provider_retired',
+  'organization_access_revoked',
   'network_secrets_require_cloudflare',
   'network_secret_configuration_invalid',
 ] as const;
@@ -142,8 +150,8 @@ export function classifyEnvironmentBuildFailure(
   reason: string | null
 ): EnvironmentBuildFailureCode | null {
   if (reason === null) return null;
-  if (reason.startsWith('runtime_')) return 'runtime';
   if (KNOWN_FAILURE_REASONS.has(reason)) return reason as EnvironmentBuildFailureReason;
+  if (reason.startsWith('runtime_')) return 'runtime';
   return 'unknown';
 }
 

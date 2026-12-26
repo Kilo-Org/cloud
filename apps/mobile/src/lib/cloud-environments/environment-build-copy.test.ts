@@ -131,77 +131,50 @@ describe('buildStageLabel', () => {
 
 describe('buildFailureText', () => {
   it('maps every canonical failure code to localized copy', () => {
-    const cases: Record<EnvironmentBuildFailureCode, { reason: string; key: string }> = {
-      clone_failed: { reason: 'clone_failed', key: 'agentChat.environment.failureClone' },
-      setup_failed: { reason: 'setup_failed', key: 'agentChat.environment.failureSetup' },
-      setup_timeout: { reason: 'setup_timeout', key: 'agentChat.environment.failureTimeout' },
-      cleanup_failed: { reason: 'cleanup_failed', key: 'agentChat.environment.failureCleanup' },
-      capture_failed: { reason: 'capture_failed', key: 'agentChat.environment.failureCapture' },
-      capture_uncertain: {
-        reason: 'capture_uncertain',
-        key: 'agentChat.environment.failureCaptureUncertain',
-      },
-      deadline: { reason: 'deadline', key: 'agentChat.environment.failureDeadline' },
-      builder_lost: { reason: 'builder_lost', key: 'agentChat.environment.failureBuilderLost' },
-      builder_start_failed: {
-        reason: 'builder_start_failed',
-        key: 'agentChat.environment.failureBuilderStart',
-      },
-      input_unavailable: {
-        reason: 'input_unavailable',
-        key: 'agentChat.environment.failureGeneric',
-      },
-      repository_unauthorized: {
-        reason: 'repository_unauthorized',
-        key: 'agentChat.environment.failureUnauthorized',
-      },
-      actor_unauthorized: {
-        reason: 'actor_unauthorized',
-        key: 'agentChat.environment.failureActorUnauthorized',
-      },
-      account_blocked: { reason: 'account_blocked', key: 'agentChat.environment.failureGeneric' },
-      billing_blocked: { reason: 'billing_blocked', key: 'agentChat.environment.failureBilling' },
-      billing_unavailable: {
-        reason: 'billing_unavailable',
-        key: 'agentChat.environment.failureBillingUnavailable',
-      },
-      container_limit_reached: {
-        reason: 'container_limit_reached',
-        key: 'agentChat.preparation.errorContainerLimitReached',
-      },
-      configuration_changed: {
-        reason: 'configuration_changed',
-        key: 'agentChat.environment.failureConfiguration',
-      },
-      environment_deleted: {
-        reason: 'environment_deleted',
-        key: 'agentChat.environment.failureGeneric',
-      },
-      canceled: { reason: 'canceled', key: 'common.cancelled' },
-      not_found: { reason: 'not_found', key: 'agentChat.environment.failureGeneric' },
-      unsupported_provider: {
-        reason: 'unsupported_provider',
-        key: 'agentChat.environment.buildsUnavailable',
-      },
-      network_secrets_require_cloudflare: {
-        reason: 'network_secrets_require_cloudflare',
-        key: 'agentChat.environment.failureGeneric',
-      },
-      network_secret_configuration_invalid: {
-        reason: 'network_secret_configuration_invalid',
-        key: 'agentChat.environment.failureGeneric',
-      },
-      runtime: { reason: 'runtime_base_incompatible', key: 'agentChat.environment.failureRuntime' },
-      unknown: {
-        reason: 'a_reason_from_a_newer_worker',
-        key: 'agentChat.environment.failureGeneric',
-      },
+    const keys: Record<EnvironmentBuildFailureCode, string> = {
+      clone_failed: 'agentChat.environment.failureClone',
+      setup_failed: 'agentChat.environment.failureSetup',
+      setup_timeout: 'agentChat.environment.failureTimeout',
+      cleanup_failed: 'agentChat.environment.failureCleanup',
+      capture_failed: 'agentChat.environment.failureCapture',
+      capture_uncertain: 'agentChat.environment.failureCaptureUncertain',
+      deadline: 'agentChat.environment.failureDeadline',
+      builder_lost: 'agentChat.environment.failureBuilderLost',
+      builder_start_failed: 'agentChat.environment.failureBuilderStart',
+      input_unavailable: 'agentChat.environment.failureGeneric',
+      repository_unauthorized: 'agentChat.environment.failureUnauthorized',
+      actor_unauthorized: 'agentChat.environment.failureActorUnauthorized',
+      account_blocked: 'agentChat.environment.failureGeneric',
+      billing_blocked: 'agentChat.environment.failureBilling',
+      billing_unavailable: 'agentChat.environment.failureBillingUnavailable',
+      container_limit_reached: 'agentChat.preparation.errorContainerLimitReached',
+      configuration_changed: 'agentChat.environment.failureConfiguration',
+      runtime_changed: 'agentChat.environment.failureRuntime',
+      snapshots_disabled: 'agentChat.environment.buildsUnavailable',
+      environment_deleted: 'agentChat.environment.failureGeneric',
+      canceled: 'common.cancelled',
+      not_found: 'agentChat.environment.failureGeneric',
+      unsupported_provider: 'agentChat.environment.buildsUnavailable',
+      unsupported: 'agentChat.environment.buildsUnavailable',
+      sandbox_v1_not_enabled: 'agentChat.environment.buildsUnavailable',
+      byoc_not_enrolled: 'agentChat.environment.buildsUnavailable',
+      byoc_or_paid_compute_required: 'agentChat.environment.buildsUnavailable',
+      provider_retired: 'agentChat.environment.buildsUnavailable',
+      organization_access_revoked: 'agentChat.environment.failureActorUnauthorized',
+      network_secrets_require_cloudflare: 'agentChat.environment.failureGeneric',
+      network_secret_configuration_invalid: 'agentChat.environment.failureGeneric',
+      runtime: 'agentChat.environment.failureRuntime',
+      unknown: 'agentChat.environment.failureGeneric',
     };
-    expect(Object.keys(cases).sort()).toEqual([...ENVIRONMENT_BUILD_FAILURE_CODES].sort());
+    const otherReasons: Partial<Record<EnvironmentBuildFailureCode, string>> = {
+      runtime: 'runtime_base_incompatible',
+      unknown: 'a_reason_from_a_newer_worker',
+    };
+    expect(Object.keys(keys).sort()).toEqual([...ENVIRONMENT_BUILD_FAILURE_CODES].sort());
     for (const code of ENVIRONMENT_BUILD_FAILURE_CODES) {
-      const testCase = cases[code];
-      expect(classifyEnvironmentBuildFailure(testCase.reason)).toBe(code);
-      expect(buildFailureText(testCase.reason, t)).toBe(testCase.key);
+      const reason = otherReasons[code] ?? code;
+      expect(classifyEnvironmentBuildFailure(reason)).toBe(code);
+      expect(buildFailureText(reason, t)).toBe(keys[code]);
     }
     expect(buildFailureText(null, t)).toBeNull();
   });

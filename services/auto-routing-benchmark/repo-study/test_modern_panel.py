@@ -570,33 +570,58 @@ class CensusReadinessLifecycle(unittest.TestCase):
         self.assertEqual(study.load(path), success)
 
 
+class FakeReadinessResult:
+    def __init__(self, value=None, error=None, ready=True, on_wait=None):
+        self.value, self.error, self.ready_flag, self.on_wait = value, error, ready, on_wait
+
+    def ready(self):
+        return self.ready_flag
+
+    def get(self):
+        if self.error:
+            raise self.error
+        return self.value
+
+    def wait(self, timeout=None):
+        if self.on_wait is not None:
+            callback, self.on_wait = self.on_wait, None
+            callback()
+        self.ready_flag = True
+
+
 class RouterPanelReadiness(unittest.TestCase):
-    def test_failed_family_records_rejections_and_does_not_block_early_stop(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        out = Path(temporary.name) / "out"
-        families = [
-            {"repo": f"owner/repo-{index}", "instance_ids": [f"fixture__task-{index}"]}
-            for index in range(3)
-        ]
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.hashes = {"census_panel.py": "driver-hash"}
+
+    def load_module(self):
+        spec = importlib.util.spec_from_file_location("router_panel_readiness", HERE.parent / "scripts" / "router-panel-readiness.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def write_record(self, out, manifest, task_id, ready):
+        study.save(out / "readiness-tasks" / f"{task_id}.json", {"ready": ready, "instance_id": task_id, "candidates_sha256": study.digest(manifest), "implementation_hashes": self.hashes})
+
+    def run_main(self, out, manifest, cfg, pool_class, *, workers=1):
+        module = self.load_module()
+        driver = SimpleNamespace(census=SimpleNamespace(select_ready=census_panel.select_ready, implementation_hashes=lambda: self.hashes, study=study))
+        panel = SimpleNamespace(load_driver=lambda driver_dir: driver, frozen_spec=lambda out: Path(out) / "spec.json",
+                                load_config=lambda driver, out, spec_path: cfg, check_candidates=lambda driver, out, spec_path: manifest)
+        context = SimpleNamespace(Pool=lambda workers, maxtasksperchild: pool_class())
+        with mock.patch.object(module, "load_router_panel", lambda: panel), mock.patch.object(module.multiprocessing, "get_context", lambda method: context), mock.patch.object(sys, "argv", ["router-panel-readiness.py", "--driver-dir", str(HERE), "--out", str(out), "--github-cache", "cache", "--workers", str(workers)]), mock.patch("sys.stdout", new=io.StringIO()) as stdout:
+            module.main()
+        return stdout.getvalue()
+
+    def test_failed_family_does_not_fabricate_records_and_early_stop_uses_canonical_records(self):
+        out = self.root / "out"
+        families = [{"repo": f"owner/repo-{index}", "instance_ids": [f"fixture__task-{index}"]} for index in range(3)]
         manifest = {"families": families}
         cfg = {"target_tasks": 1, "min_tasks_per_repository": 1, "max_tasks_per_repository": 1, "families": 1}
         launched = []
-
-        class FakeResult:
-            def __init__(self, value=None, error=None):
-                self.value, self.error = value, error
-
-            def ready(self):
-                return True
-
-            def get(self):
-                if self.error:
-                    raise self.error
-                return self.value
-
-            def wait(self, timeout=None):
-                pass
+        test = self
 
         class FakePool:
             def __enter__(self):
@@ -609,21 +634,107 @@ class RouterPanelReadiness(unittest.TestCase):
                 family = arguments[0][3]
                 launched.append(family)
                 if family == ["fixture__task-0"]:
-                    return FakeResult(error=RuntimeError("readiness failed"))
-                return FakeResult(value=[(family[0], True)])
+                    return FakeReadinessResult(error=RuntimeError("readiness failed"))
+                task_id = family[0]
+                test.write_record(out, manifest, task_id, True)
+                return FakeReadinessResult(value=[(task_id, False)])
 
-        spec = importlib.util.spec_from_file_location("router_panel_readiness", HERE.parent / "scripts" / "router-panel-readiness.py")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        driver = SimpleNamespace(census=SimpleNamespace(select_ready=census_panel.select_ready))
-        panel = SimpleNamespace(load_driver=lambda driver_dir: driver, frozen_spec=lambda out: Path(out) / "spec.json",
-                                load_config=lambda driver, out, spec_path: cfg, check_candidates=lambda driver, out, spec_path: manifest)
-        with mock.patch.object(module, "load_router_panel", lambda: panel), mock.patch.object(module.multiprocessing, "get_context", lambda method: SimpleNamespace(Pool=lambda workers, maxtasksperchild: FakePool())), mock.patch.object(sys, "argv", ["router-panel-readiness.py", "--driver-dir", str(HERE), "--out", str(out), "--github-cache", "cache", "--workers", "1"]), mock.patch("sys.stdout", new=io.StringIO()) as stdout:
-            module.main()
-        self.assertEqual(sum(1 for family in launched if family == ["fixture__task-0"]), 1)
-        self.assertIn(["fixture__task-1"], launched)
-        self.assertNotIn(["fixture__task-2"], launched)
-        self.assertIn('"launched": 2', stdout.getvalue())
+        stdout = self.run_main(out, manifest, cfg, FakePool)
+        self.assertEqual(launched, [["fixture__task-0"], ["fixture__task-1"]])
+        self.assertFalse((out / "readiness-tasks" / "fixture__task-0.json").exists())
+        self.assertEqual(json.loads(stdout.splitlines()[-1]), {"launched": 2, "ready_families": 1})
+
+    def test_resume_reuses_canonical_records_and_skips_decided_families(self):
+        out = self.root / "out"
+        families = [
+            {"repo": "owner/repo-0", "instance_ids": ["fixture__task-0"]},
+            {"repo": "owner/repo-1", "instance_ids": ["fixture__task-1a", "fixture__task-1b"]},
+            {"repo": "owner/repo-2", "instance_ids": ["fixture__task-2"]},
+        ]
+        manifest = {"families": families}
+        cfg = {"target_tasks": 2, "min_tasks_per_repository": 1, "max_tasks_per_repository": 1, "families": 2}
+        self.write_record(out, manifest, "fixture__task-0", True)
+        self.write_record(out, manifest, "fixture__task-1a", False)
+        self.write_record(out, manifest, "fixture__task-1b", False)
+        launched = []
+        test = self
+
+        class FakePool:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                pass
+
+            def apply_async(self, function, arguments):
+                family = arguments[0][3]
+                launched.append(family)
+                test.write_record(out, manifest, family[0], True)
+                return FakeReadinessResult(value=[(family[0], True)])
+
+        stdout = self.run_main(out, manifest, cfg, FakePool)
+        self.assertEqual(launched, [["fixture__task-2"]])
+        self.assertEqual(json.loads(stdout.splitlines()[-1]), {"launched": 1, "ready_families": 2})
+
+    def test_rejects_mismatched_or_nonterminal_canonical_records(self):
+        families = [{"repo": "owner/repo-0", "instance_ids": ["fixture__task-0"]}]
+        manifest = {"families": families}
+        cfg = {"target_tasks": 1, "min_tasks_per_repository": 1, "max_tasks_per_repository": 1, "families": 1}
+        records = [
+            {"ready": True, "candidates_sha256": "tampered", "implementation_hashes": self.hashes},
+            {"ready": True, "candidates_sha256": study.digest(manifest), "implementation_hashes": "tampered"},
+            {"ready": None, "candidates_sha256": study.digest(manifest), "implementation_hashes": self.hashes},
+        ]
+        for index, record in enumerate(records):
+            with self.subTest(index=index):
+                out = self.root / f"tampered-{index}" / "out"
+                study.save(out / "readiness-tasks" / "fixture__task-0.json", record)
+                launched = []
+
+                class FakePool:
+                    def __enter__(self):
+                        return self
+
+                    def __exit__(self, *exc):
+                        pass
+
+                    def apply_async(self, function, arguments):
+                        launched.append(arguments[0][3])
+                        raise AssertionError("invalid canonical records must fail before dispatch")
+
+                with self.assertRaisesRegex(RuntimeError, "^(Interrupted readiness record has mismatched provenance|Readiness record has no terminal decision): fixture__task-0$"):
+                    self.run_main(out, manifest, cfg, FakePool)
+                self.assertEqual(launched, [])
+
+    def test_summary_reloads_canonical_records_after_waiting_for_pending_workers(self):
+        out = self.root / "out"
+        families = [
+            {"repo": "owner/repo-0", "instance_ids": ["fixture__task-0"]},
+            {"repo": "owner/repo-1", "instance_ids": ["fixture__task-1"]},
+        ]
+        manifest = {"families": families}
+        cfg = {"target_tasks": 1, "min_tasks_per_repository": 1, "max_tasks_per_repository": 1, "families": 1}
+        launched = []
+        test = self
+
+        class FakePool:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                pass
+
+            def apply_async(self, function, arguments):
+                family = arguments[0][3]
+                launched.append(family)
+                if family == ["fixture__task-0"]:
+                    test.write_record(out, manifest, "fixture__task-0", True)
+                    return FakeReadinessResult(value=[("fixture__task-0", True)])
+                return FakeReadinessResult(value=[("fixture__task-1", True)], ready=False, on_wait=lambda: test.write_record(out, manifest, "fixture__task-1", True))
+
+        stdout = self.run_main(out, manifest, cfg, FakePool, workers=2)
+        self.assertEqual(launched, [["fixture__task-0"], ["fixture__task-1"]])
+        self.assertEqual(json.loads(stdout.splitlines()[-1]), {"launched": 2, "ready_families": 2})
 
 
 class EndpointPriceEvidence(unittest.TestCase):

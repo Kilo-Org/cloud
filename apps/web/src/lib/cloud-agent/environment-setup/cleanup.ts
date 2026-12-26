@@ -11,7 +11,11 @@ export async function cleanupEnvironmentSetupRuns() {
         awsNetworkSecretStore(
           owner.type === 'organization' ? { organizationId: owner.id } : { userId: owner.id }
         ),
-        owner
+        owner,
+        // This scheduled job has no interactive caller identity, so it cannot query the
+        // Worker for the live-workspace pin report. Keep every retired parameter rather than
+        // risk deleting one a running workspace still pins; an orphaned parameter is recoverable.
+        async candidates => [...candidates]
       ),
   });
 }

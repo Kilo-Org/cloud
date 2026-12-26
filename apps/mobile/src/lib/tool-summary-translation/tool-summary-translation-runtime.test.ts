@@ -1366,6 +1366,26 @@ describe('translation failure exhaustion', () => {
     expect(requestMock).toHaveBeenCalledTimes(3);
   });
 
+  it('reaches exhaustion when a mounted row duplicates its ensure before each batch', async () => {
+    const mod = await loadRuntime();
+    requestMock.mockRejectedValue(new Error('gateway down'));
+
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      // A mounted row can ask again while its work is already queued; the
+      // duplicate call must reuse the canonical pending item so the failed
+      // batch can still charge the row's failure budget.
+      mod.ensureTranslation({ itemId: 'part-1', text: 'hello', language: 'de', model: MODEL });
+      mod.ensureTranslation({ itemId: 'part-1', text: 'hello', language: 'de', model: MODEL });
+      // eslint-disable-next-line no-await-in-loop -- each batch depends on the previous round's outcome.
+      await flushBatch();
+      if (attempt < 3) {
+        expect(mod.isTranslationFailed('part-1', 'hello', 'de', MODEL.id)).toBe(false);
+      }
+    }
+    expect(mod.isTranslationFailed('part-1', 'hello', 'de', MODEL.id)).toBe(true);
+    expect(requestMock).toHaveBeenCalledTimes(3);
+  });
+
   it('counts a null-entry batch outcome as a failure too', async () => {
     const mod = await loadRuntime();
     requestMock.mockResolvedValue([null]);

@@ -71,6 +71,26 @@ type QueueItem = {
   authEpoch: number;
 };
 
+/**
+ * One unresolved summary's canonical work record. The record owns the work
+ * item identity, queue membership, and failure budget together, so a duplicate
+ * ensure can reuse the item a running batch compares against instead of
+ * storing a second copy that breaks failure counting.
+ */
+type PendingTranslation = {
+  item: QueueItem;
+  /** Consecutive failed batch outcomes charged to this unresolved work. */
+  failureCount: number;
+  /** Whether the item is waiting in the queue for a concurrency slot. */
+  queued: boolean;
+  /**
+   * Whether this record counts toward the bounded retry memory. Overflow work
+   * may still be queued or in flight once, but eviction drops it from the
+   * retry set without removing the canonical record its batch still serves.
+   */
+  remembered: boolean;
+};
+
 /** One request's worth of queued work: one language and model, unique texts. */
 type FlushBatch = {
   /**
@@ -147,31 +167,16 @@ const cache = new Map<string, CacheEntry>();
 // `finally` can tell whether an entry is still its own. A config change clears
 // the map, so a stale batch must not delete the entry its replacement stored.
 const inFlight = new Map<string, symbol>();
-const queue: QueueItem[] = [];
-// Every summary that was asked for but has not resolved, keyed like the cache.
-// A failed batch leaves its items here so `retryUnresolvedTranslations` can
-// re-queue them when the session transport comes back; a resolving batch
-// removes them. `ensureTranslation` drops another source text of the same part
-// once no mounted surface still asks for it, so the memory holds one entry per
-// text a surface renders. Insertion order is oldest-first, so eviction is
+// Every summary that was asked for and has not resolved, keyed like the cache.
+// One canonical record owns the work item, queue membership, and failure count
+// so a duplicate ensure reuses the item identity a batch compares against.
+// A failed batch leaves its record here so `retryUnresolvedTranslations` can
+// re-queue it when the session transport comes back; a resolving batch removes
+// it. `ensureTranslation` drops another source text of the same part once no
+// mounted surface still asks for it, so the memory holds one entry per text a
+// surface renders. Insertion order is oldest-first, so eviction is
 // `keys().next()`.
-const retryable = new Map<string, QueueItem>();
-// Consecutive failed batch outcomes per key. `runBatch` bumps each served
-// key's count when the batch produced no translation for it and clears it on
-// success. A count reaching {@link TOOL_SUMMARY_TRANSLATION_MAX_FAILURES}
-// marks the key exhausted: mounted rows render the localized failure state
-// instead of an unbounded silent wait. Cleared on success, on the surface
-// releasing the summary (remount or supersede), on a config change, and on
-// sign-out — a reconnect re-queue does not reset the budget.
-const failureCounts = new Map<string, number>();
-// The keys the queue currently holds. A mounted row re-asks on its own cadence
-// while its summary is unresolved, and a summary parked behind the batch window
-// or the in-flight cap is neither cached nor in flight, so without this each
-// ask of every waiting row would stack another copy of it: the queue would grow
-// without bound during an outage, and the copies would replay as extra store
-// writes once a slot freed. `ensureTranslation` treats a queued key like an
-// in-flight one, and `takeBatch` resyncs the set to the queue it leaves behind.
-const queued = new Set<string>();
+const pending = new Map<string, PendingTranslation>();
 // The client module loads through one memoized dynamic import, like the
 // store's: concurrent batches share the single in-flight load instead of each
 // re-importing, and a failed load is retried by the next batch.
@@ -240,11 +245,11 @@ function trackPersist(write: Promise<void>): void {
 }
 
 async function loadClient(): Promise<typeof toolSummaryTranslationClient> {
-  const pending = (clientPromise ??= import('./tool-summary-translation-client'));
+  const pendingClient = (clientPromise ??= import('./tool-summary-translation-client'));
   try {
-    return await pending;
+    return await pendingClient;
   } catch (error) {
-    if (clientPromise === pending) {
+    if (clientPromise === pendingClient) {
       clientPromise = null;
     }
     throw error;
@@ -338,20 +343,43 @@ function removeSurfaceInterest(key: string): void {
 
 /** True when a key has spent its retry budget and must not be dispatched again. */
 function isExhausted(key: string): boolean {
-  return (failureCounts.get(key) ?? 0) >= TOOL_SUMMARY_TRANSLATION_MAX_FAILURES;
+  return (pending.get(key)?.failureCount ?? 0) >= TOOL_SUMMARY_TRANSLATION_MAX_FAILURES;
 }
 
 /**
- * Re-derives {@link queued} from the queue a pass just rewrote. `takeBatch`
- * rebuilds the queue (dropping resolved and stale items and keeping the copies
- * a retry left queued), so the set must follow it exactly; otherwise a later
- * `ensureTranslation` would miss a key that is still queued and stack a second
- * copy of it.
+ * Deletes a record once it neither counts toward the retry memory nor has
+ * queued or in-flight work to serve, so evicted work cannot retain its item
+ * and source text for the rest of the session.
  */
-function syncQueuedKeys(): void {
-  queued.clear();
-  for (const item of queue) {
-    queued.add(item.key);
+function retireIfUnused(entry: PendingTranslation): void {
+  if (
+    !entry.remembered &&
+    !entry.queued &&
+    !inFlight.has(entry.item.key) &&
+    pending.get(entry.item.key) === entry
+  ) {
+    pending.delete(entry.item.key);
+  }
+}
+
+/**
+ * Drops the oldest remembered record from the retry set when the cap is full.
+ * The canonical record stays in place if it is still queued or in flight, so
+ * its one dispatch can finish without leaving an orphaned queue entry, and is
+ * deleted as soon as that work settles.
+ */
+function evictOldestRemembered(): void {
+  let rememberedCount = 0;
+  let oldest: PendingTranslation | undefined = undefined;
+  for (const entry of pending.values()) {
+    if (entry.remembered) {
+      oldest ??= entry;
+      rememberedCount += 1;
+    }
+  }
+  if (rememberedCount >= MAX_RETRYABLE_ENTRIES && oldest !== undefined) {
+    oldest.remembered = false;
+    retireIfUnused(oldest);
   }
 }
 
@@ -373,26 +401,13 @@ function forgetSupersededEntries(
   key: string
 ): void {
   const partPrefix = `${language}\u0000${modelId}\u0000${itemId}\u0000`;
-  for (const remembered of retryable.keys()) {
+  for (const remembered of pending.keys()) {
     if (
       remembered !== key &&
       remembered.startsWith(partPrefix) &&
       !surfaceInterest.has(remembered)
     ) {
-      retryable.delete(remembered);
-      failureCounts.delete(remembered);
-    }
-  }
-  for (let index = queue.length - 1; index >= 0; index -= 1) {
-    const candidate = queue[index];
-    if (
-      candidate !== undefined &&
-      candidate.key !== key &&
-      candidate.key.startsWith(partPrefix) &&
-      !surfaceInterest.has(candidate.key)
-    ) {
-      queue.splice(index, 1);
-      queued.delete(candidate.key);
+      pending.delete(remembered);
     }
   }
 }
@@ -516,7 +531,13 @@ export function getVersion(): number {
  * would grow the queue with every tick of every mounted row.
  */
 export function getQueueSize(): number {
-  return queue.length;
+  let size = 0;
+  for (const entry of pending.values()) {
+    if (entry.queued) {
+      size += 1;
+    }
+  }
+  return size;
 }
 
 export function getConfig(): ToolSummaryTranslationConfig {
@@ -548,11 +569,8 @@ export function setConfig(next: ToolSummaryTranslationConfig): void {
   // never sends, and one already on the wire is cancelled instead of landing
   // after the user turned translation off.
   abortActiveBatches();
-  queue.length = 0;
-  queued.clear();
+  pending.clear();
   inFlight.clear();
-  retryable.clear();
-  failureCounts.clear();
   // The hook effect re-runs for every active row (its deps carry the config),
   // so interest re-registers under the new generation.
   surfaceInterest.clear();
@@ -580,7 +598,7 @@ export function isTranslationFailed(
   modelId: string
 ): boolean {
   return (
-    (failureCounts.get(translationKey(language, modelId, itemId, text)) ?? 0) >=
+    (pending.get(translationKey(language, modelId, itemId, text))?.failureCount ?? 0) >=
     TOOL_SUMMARY_TRANSLATION_MAX_FAILURES
   );
 }
@@ -611,8 +629,7 @@ function remember(resolved: ResolvedTranslation[]): void {
   for (const { key, text, translation } of resolved) {
     makeCacheRoom();
     cache.set(key, { translation, text, expiresAt });
-    retryable.delete(key);
-    failureCounts.delete(key);
+    pending.delete(key);
   }
   version += 1;
   emit();
@@ -646,56 +663,59 @@ function takeBatch(): FlushBatch | null {
   // A batch carries only work queued under the current configuration
   // generation and account epoch; work from an earlier epoch is dropped here.
   const epoch = currentAuthEpoch();
-  const current = queue.filter(item => item.generation === generation && item.authEpoch === epoch);
-  const eligible: QueueItem[] = [];
-  const owned: QueueItem[] = [];
-  for (const item of current) {
-    if (isExhausted(item.key)) {
-      // A key whose failure budget is spent stays parked until its surface
-      // releases it; a stale queued copy must not dispatch or linger in memory.
-    } else if (isFreshCacheEntry(item.key, item.text, now)) {
-      retryable.delete(item.key);
-    } else if (inFlight.has(item.key)) {
-      // A retry re-queued this row while the attempt it races is still
-      // pending, so the row's re-request would be lost here. Kept, it is
-      // dispatched when that attempt settles unresolved. The part must still
-      // ask for this text: `ensureTranslation` prunes a superseded source
-      // text from the queue and the retry memory together once no surface
-      // asks for it, so an owned key the part no longer asks for is gone
-      // from the queue, and one that resolved while it waited (no longer in
-      // `retryable`) is dropped here instead of being dispatched by a later
-      // flush.
-      if (retryable.has(item.key)) {
-        owned.push(item);
+  const eligible: PendingTranslation[] = [];
+  for (const entry of pending.values()) {
+    if (entry.queued) {
+      const { item } = entry;
+      if (item.generation !== generation || item.authEpoch !== epoch) {
+        entry.queued = false;
+        retireIfUnused(entry);
+      } else if (entry.failureCount >= TOOL_SUMMARY_TRANSLATION_MAX_FAILURES) {
+        // A key whose failure budget is spent stays parked until its surface
+        // releases it; a stale queued copy must not dispatch or linger in memory.
+        entry.queued = false;
+        retireIfUnused(entry);
+      } else if (isFreshCacheEntry(item.key, item.text, now)) {
+        pending.delete(item.key);
+      } else if (inFlight.has(item.key)) {
+        // A retry re-queued this row while the attempt it races is still
+        // pending, so the row's re-request would be lost here. Kept queued, it
+        // is dispatched when that attempt settles unresolved. The part must
+        // still ask for this text: `ensureTranslation` prunes a superseded
+        // source text from the pending record once no surface asks for it, so
+        // an owned key the part no longer asks for is gone from the map, and one
+        // that resolved while it waited is dropped here instead of being
+        // dispatched by a later flush. An evicted record has left the retry
+        // memory, so it must not stay queued that way either: the serving
+        // attempt still holds its lease, and the record retires once it settles.
+        if (!entry.remembered) {
+          entry.queued = false;
+        }
+      } else {
+        eligible.push(entry);
       }
-    } else {
-      eligible.push(item);
     }
   }
   const head = eligible[0];
   if (head === undefined) {
-    queue.length = 0;
-    queue.push(...owned);
-    syncQueuedKeys();
     return null;
   }
-  const { language } = head;
-  const modelId = head.model.id;
+  const { language } = head.item;
+  const modelId = head.item.model.id;
   const texts: string[] = [];
   const items: QueueItem[] = [];
-  const remaining: QueueItem[] = [...owned];
   const seenTexts = new Set<string>();
   let batchChars = 0;
 
-  for (const item of eligible) {
+  for (const entry of eligible) {
+    const { item } = entry;
     const isForeign = item.language !== language || item.model.id !== modelId;
     const isNewText = !seenTexts.has(item.text);
     const isOverflow =
       isNewText &&
       (texts.length >= MAX_BATCH_TEXTS || batchChars + item.text.length > MAX_BATCH_CHARS);
-    if (isForeign || isOverflow) {
-      remaining.push(item);
-    } else {
+    if (!isForeign && !isOverflow) {
+      entry.queued = false;
       if (isNewText) {
         seenTexts.add(item.text);
         texts.push(item.text);
@@ -705,9 +725,6 @@ function takeBatch(): FlushBatch | null {
     }
   }
 
-  queue.length = 0;
-  queue.push(...remaining);
-  syncQueuedKeys();
   if (texts.length === 0) {
     return null;
   }
@@ -749,14 +766,18 @@ async function runBatch(batch: FlushBatch): Promise<void> {
   // outcome still counts.
   const countFailures = (resolvedKeys: ReadonlySet<string>): void => {
     let exhausted = false;
+    const epoch = currentAuthEpoch();
     for (const item of batch.items) {
+      const entry = pending.get(item.key);
       if (
         item.generation === generation &&
-        retryable.get(item.key) === item &&
+        item.authEpoch === epoch &&
+        entry?.item === item &&
+        entry.remembered &&
         !resolvedKeys.has(item.key)
       ) {
-        const next = (failureCounts.get(item.key) ?? 0) + 1;
-        failureCounts.set(item.key, next);
+        const next = entry.failureCount + 1;
+        entry.failureCount = next;
         if (next >= TOOL_SUMMARY_TRANSLATION_MAX_FAILURES) {
           exhausted = true;
         }
@@ -810,6 +831,10 @@ async function runBatch(batch: FlushBatch): Promise<void> {
     for (const item of batch.items) {
       if (inFlight.get(item.key) === token) {
         inFlight.delete(item.key);
+      }
+      const entry = pending.get(item.key);
+      if (entry !== undefined) {
+        retireIfUnused(entry);
       }
     }
     flush();
@@ -877,21 +902,6 @@ export function ensureTranslation(input: {
   if (isFreshCacheEntry(key, text, Date.now())) {
     return;
   }
-  // Exhausted keys stay parked until the surface releases the summary,
-  // the configuration changes, or account memory is cleared: a mounted row
-  // re-asking on its own retry tick must not spend more gateway requests.
-  if (isExhausted(key)) {
-    return;
-  }
-  const item: QueueItem = {
-    key,
-    itemId,
-    text,
-    language,
-    model,
-    generation,
-    authEpoch: currentAuthEpoch(),
-  };
   // Remember the unresolved summary before the in-flight and queued guards
   // return, so `retryUnresolvedTranslations` can re-queue it after a connection
   // recovery. A mounted row's retry tick releases its interest and re-asks on
@@ -900,29 +910,65 @@ export function ensureTranslation(input: {
   // below, so only re-remembering it here keeps the row re-queueable for the
   // whole attempt. Resolution removes it (`remember`) and the map is capped, so
   // failures cannot grow without bound.
-  if (retryable.size >= MAX_RETRYABLE_ENTRIES && !retryable.has(key)) {
-    const oldest = retryable.keys().next().value;
-    if (oldest !== undefined) {
-      retryable.delete(oldest);
-    }
+  const authEpoch = currentAuthEpoch();
+  let entry = pending.get(key);
+  // A stale record from an earlier generation or account epoch is replaced
+  // atomically, even while an attempt under the old scope is still in flight:
+  // the symbol lease in `inFlight` keeps that attempt isolated and the item
+  // identity check in `runBatch` stops it from charging the replacement. The
+  // replacement is queued below and waits for the old lease to settle.
+  let replacesInFlight = false;
+  if (
+    entry !== undefined &&
+    (entry.item.generation !== generation || entry.item.authEpoch !== authEpoch)
+  ) {
+    replacesInFlight = inFlight.has(key);
+    pending.delete(key);
+    entry = undefined;
   }
-  // A re-ask under a fresh surface (row remount, config change) gets a fresh
-  // failure budget — but only when the failure memory was released in between.
-  // A continuously mounted row re-asks on its own retry tick while the runtime
-  // still remembers the unresolved summary; resetting there would spend the
-  // budget anew on every tick and exhaustion would never be reached. The
-  // release path (`releaseTranslationInterest`) drops the count, so a genuine
-  // remount starts from zero.
-  const wasRemembered = retryable.has(key);
-  retryable.set(key, item);
-  if (!wasRemembered) {
-    failureCounts.delete(key);
-  }
-  if (inFlight.has(key) || queued.has(key)) {
+  // Exhausted keys stay parked until the surface releases the summary,
+  // the configuration changes, or account memory is cleared: a mounted row
+  // re-asking on its own retry tick must not spend more gateway requests.
+  if (isExhausted(key)) {
     return;
   }
-  queue.push(item);
-  queued.add(key);
+  if (entry === undefined) {
+    evictOldestRemembered();
+    // A re-ask under a fresh surface (row remount, config change) gets a fresh
+    // failure budget because release dropped the pending record in between. A
+    // duplicate ensure for work that is still remembered reuses the canonical
+    // record (and its item identity) so a batch's failure outcome can still be
+    // charged to it.
+    entry = {
+      item: {
+        key,
+        itemId,
+        text,
+        language,
+        model,
+        generation,
+        authEpoch,
+      },
+      failureCount: 0,
+      queued: false,
+      remembered: true,
+    };
+    pending.set(key, entry);
+  } else if (!entry.remembered) {
+    // An evicted key that asks again rejoins the retry memory at the tail
+    // (preserving FIFO eviction order) with a fresh failure budget, as it did
+    // when the retry map and failure counts were separate structures. Its
+    // canonical item stays the same so any active lease still matches it.
+    evictOldestRemembered();
+    pending.delete(key);
+    entry.remembered = true;
+    entry.failureCount = 0;
+    pending.set(key, entry);
+  }
+  if (entry.queued || (inFlight.has(key) && !replacesInFlight)) {
+    return;
+  }
+  entry.queued = true;
   scheduleFlush();
 }
 
@@ -951,21 +997,13 @@ export function releaseTranslationInterest(input: {
     // Another mounted surface still renders this text: it is not superseded.
     return;
   }
-  retryable.delete(key);
-  failureCounts.delete(key);
-  if (queued.delete(key)) {
-    for (let index = queue.length - 1; index >= 0; index -= 1) {
-      if (queue[index]?.key === key) {
-        queue.splice(index, 1);
-      }
-    }
-  }
+  pending.delete(key);
 }
 
 /**
  * Re-queue every summary that was asked for but never resolved. The session
  * transport calls this when it reconnects: a batch that failed while the
- * gateway was unreachable left its items in `retryable`, and re-entering an
+ * gateway was unreachable left its records in `pending`, and re-entering an
  * already-mounted transcript is a navigation no-op, so no remount would
  * re-request them and the rows would keep showing the source language.
  * Idempotent while a request is still in flight or already waiting: `takeBatch`
@@ -979,13 +1017,16 @@ export function releaseTranslationInterest(input: {
  * the surface releases the summary, or the configuration changes.
  */
 export function retryUnresolvedTranslations(): void {
-  if (retryable.size === 0) {
+  if (pending.size === 0) {
     return;
   }
-  for (const item of retryable.values()) {
-    if (!isExhausted(item.key) && !queued.has(item.key)) {
-      queue.push(item);
-      queued.add(item.key);
+  for (const entry of pending.values()) {
+    if (
+      entry.remembered &&
+      entry.failureCount < TOOL_SUMMARY_TRANSLATION_MAX_FAILURES &&
+      !entry.queued
+    ) {
+      entry.queued = true;
     }
   }
   scheduleFlush();
@@ -1015,11 +1056,8 @@ export function clearToolSummaryTranslationMemory(): void {
   hydrationStarted = true;
   hydrated = true;
   deferredPersists.length = 0;
-  queue.length = 0;
-  queued.clear();
+  pending.clear();
   inFlight.clear();
-  retryable.clear();
-  failureCounts.clear();
   cache.clear();
   surfaceInterest.clear();
   version += 1;
@@ -1153,10 +1191,7 @@ export function resetToolSummaryTranslationRuntimeForTests(): void {
   config = { enabled: false, model: DEFAULT_TOOL_SUMMARY_TRANSLATION_MODEL };
   cache.clear();
   inFlight.clear();
-  queue.length = 0;
-  queued.clear();
-  retryable.clear();
-  failureCounts.clear();
+  pending.clear();
   pendingPersists.clear();
   deferredPersists.length = 0;
   surfaceInterest.clear();

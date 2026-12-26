@@ -16,7 +16,10 @@ import { formatGitUrlProject } from '@kilocode/app-shared/git-url-project';
 import { detectRepositoryPlatform } from '@/components/agents/new-session-repository-state';
 import { type ParsedActionRepository } from '@/lib/app-actions/app-action-contract';
 import { i18n } from '@/i18n';
-import { readStoredValue } from '@/lib/auth/secure-store-value';
+import {
+  readStoredAgentModelPreference,
+  type StoredModelPreference,
+} from '@/lib/hooks/use-persisted-agent-model';
 import {
   type ModelOption,
   OpenRouterModelsResponseSchema,
@@ -28,7 +31,6 @@ import {
   removeOutboxRow as removeStoredOutboxRow,
   writeOutboxRow,
 } from '@/lib/persist/mutation-outbox';
-import { AGENT_MODEL_PREFERENCE_KEY } from '@/lib/storage-keys';
 import { trpcClient } from '@/lib/trpc';
 
 /** How far back the "most recent repository" lookup searches, in days. */
@@ -42,7 +44,7 @@ const RECENT_REPOSITORY_DAYS = 30;
  */
 export type StartAgentRuntime = {
   mostRecentRepository: () => Promise<ParsedActionRepository | null>;
-  storedModelPreferenceRaw: () => Promise<string | null>;
+  storedModelPreference: () => Promise<StoredModelPreference>;
   modelCatalog: () => Promise<ModelOption[] | null>;
   currentUserId: () => Promise<string | null>;
   getKey: (fingerprint: string) => string;
@@ -107,21 +109,18 @@ export async function currentUserId(): Promise<string | null> {
 // ── Model ─────────────────────────────────────────────────────────────
 
 /**
- * The raw persisted model preference, or null when nothing is stored (or the
- * read failed — a missing preference only costs the model fallback, never the
- * start).
- *
- * The read goes through the app's cross-platform entry point for a plain
- * SecureStore read (`secure-store-value.ts`), which the other headless callers
- * use too: `expo-secure-store` exists on iOS and Android alike, so one
- * implementation serves both and this path keeps no per-platform storage
- * branch.
+ * The persisted model preference map from the canonical preference store,
+ * after its initial disk read settles. The store owns merge-on-load, pending
+ * writes and clears, and clear/marker reconciliation, so this headless path
+ * sees the same reconciled state as the in-app picker. Unreadable or absent
+ * reads yield the empty default: a missing preference only costs the model
+ * fallback, never the start.
  */
-export async function storedModelPreferenceRaw(): Promise<string | null> {
+export async function storedModelPreference(): Promise<StoredModelPreference> {
   try {
-    return await readStoredValue(AGENT_MODEL_PREFERENCE_KEY);
+    return await readStoredAgentModelPreference();
   } catch {
-    return null;
+    return {};
   }
 }
 

@@ -58,6 +58,7 @@ describe('invalidateSecurityQueryScopes (shared scope invalidation)', () => {
       getDashboardStats: { queryKey: makeKeyer('personal:getDashboardStats') },
       getLastSyncTime: { queryKey: makeKeyer('personal:getLastSyncTime') },
       getRepositories: { queryKey: makeKeyer('personal:getRepositories') },
+      getRepositoryCount: { queryKey: makeKeyer('personal:getRepositoryCount') },
       getPermissionStatus: { queryKey: makeKeyer('personal:getPermissionStatus') },
       getConfig: { queryKey: makeKeyer('personal:getConfig') },
     };
@@ -69,6 +70,7 @@ describe('invalidateSecurityQueryScopes (shared scope invalidation)', () => {
       getDashboardStats: { queryKey: makeKeyer('org:getDashboardStats') },
       getLastSyncTime: { queryKey: makeKeyer('org:getLastSyncTime') },
       getRepositories: { queryKey: makeKeyer('org:getRepositories') },
+      getRepositoryCount: { queryKey: makeKeyer('org:getRepositoryCount') },
       getPermissionStatus: { queryKey: makeKeyer('org:getPermissionStatus') },
       getConfig: { queryKey: makeKeyer('org:getConfig') },
     };
@@ -152,6 +154,35 @@ describe('invalidateSecurityQueryScopes (shared scope invalidation)', () => {
       queryKey: ['org:getFinding', { organizationId: 'org_1' }],
     });
   });
+
+  it.each([
+    {
+      scope: 'personal',
+      listKey: ['personal:getRepositories'],
+      countKey: ['personal:getRepositoryCount'],
+    },
+    {
+      scope: 'org_1',
+      listKey: ['org:getRepositories', { organizationId: 'org_1' }],
+      countKey: ['org:getRepositoryCount', { organizationId: 'org_1' }],
+    },
+  ])(
+    'invalidates the repository count alongside the repository list for $scope',
+    async ({ scope, listKey, countKey }) => {
+      const invalidateQueries = vi.fn(() => Promise.resolve(undefined));
+      await invalidateSecurityQueryScopes(
+        {
+          trpc: asTrpcStub(makeScopeTrpcStub()),
+          queryClient: asQueryClient({ invalidateQueries }),
+        },
+        scope,
+        ['repositories']
+      );
+
+      expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: listKey });
+      expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: countKey });
+    }
+  );
 
   it('resolves only after every invalidation settles', async () => {
     let settle = (): void => undefined;

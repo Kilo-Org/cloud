@@ -225,6 +225,54 @@ type RepositorySnapshot = {
   unreadableCount: number;
 };
 
+async function loadRepositoriesForIntegration(
+  owner: Owner,
+  integration: NonNullable<Integration>
+): Promise<PlatformRepository[]> {
+  const snapshot = readRepositorySnapshot(owner, integration);
+  let repos = snapshot.repositories;
+  // A snapshot this router cannot fully read is rebuilt from the provider, so
+  // the dropped repositories do not stay invisible in every repository
+  // picker. Otherwise the shared snapshot policy decides: a synchronized
+  // snapshot answers the list as-is, including an empty one, and only a
+  // snapshot that was never synchronized is read from the provider.
+  const cachedRepositories = integration.repositories ? snapshot.repositories : null;
+  if (
+    integration.platform_installation_id &&
+    (snapshot.unreadableCount > 0 ||
+      shouldSyncProviderRepositories({
+        forceRefresh: false,
+        cachedRepositories,
+        repositoriesSyncedAt: integration.repositories_synced_at ?? null,
+      }))
+  ) {
+    const readableCount = repos.length;
+    try {
+      const appType = integration.github_app_type || 'standard';
+      const fetchedRepos = await fetchGitHubRepositories(
+        integration.platform_installation_id,
+        appType,
+        integration.id
+      );
+      await updateRepositoriesForIntegration(integration.id, fetchedRepos);
+      repos = fetchedRepos;
+    } catch (error) {
+      // A snapshot nothing could be read from has no answer of its own, so
+      // it keeps the provider error. A partially read one still lists the
+      // entries it could read, and the next read retries the refresh.
+      if (readableCount === 0) {
+        throw error;
+      }
+      console.error('Could not refresh the cached GitHub repositories', {
+        ownerType: owner.type,
+        ownerId: owner.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return repos;
+}
+
 function readRepositorySnapshot(owner: Owner, integration: Integration): RepositorySnapshot {
   const snapshot = integration?.repositories ?? null;
   if (!snapshot) {
@@ -1593,47 +1641,7 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
         return [];
       }
 
-      const snapshot = readRepositorySnapshot(owner, integration);
-      let repos = snapshot.repositories;
-      // A snapshot this router cannot fully read is rebuilt from the provider, so
-      // the dropped repositories do not stay invisible in every repository
-      // picker. Otherwise the shared snapshot policy decides: a synchronized
-      // snapshot answers the list as-is, including an empty one, and only a
-      // snapshot that was never synchronized is read from the provider.
-      const cachedRepositories = integration.repositories ? snapshot.repositories : null;
-      if (
-        integration.platform_installation_id &&
-        (snapshot.unreadableCount > 0 ||
-          shouldSyncProviderRepositories({
-            forceRefresh: false,
-            cachedRepositories,
-            repositoriesSyncedAt: integration.repositories_synced_at ?? null,
-          }))
-      ) {
-        const readableCount = repos.length;
-        try {
-          const appType = integration.github_app_type || 'standard';
-          const fetchedRepos = await fetchGitHubRepositories(
-            integration.platform_installation_id,
-            appType,
-            integration.id
-          );
-          await updateRepositoriesForIntegration(integration.id, fetchedRepos);
-          repos = fetchedRepos;
-        } catch (error) {
-          // A snapshot nothing could be read from has no answer of its own, so
-          // it keeps the provider error. A partially read one still lists the
-          // entries it could read, and the next read retries the refresh.
-          if (readableCount === 0) {
-            throw error;
-          }
-          console.error('Could not refresh the cached GitHub repositories', {
-            ownerType: owner.type,
-            ownerId: owner.id,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-      }
+      const repos = await loadRepositoriesForIntegration(owner, integration);
 
       const repositoryDetails = repos.map(repo => ({
         id: repo.id,
@@ -1684,7 +1692,7 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
         return { count: 0, hasRepositories: false };
       }
 
-      const { repositories } = readRepositorySnapshot(owner, integration);
+      const repositories = await loadRepositoriesForIntegration(owner, integration);
       return { count: repositories.length, hasRepositories: repositories.length > 0 };
     },
 

@@ -540,7 +540,11 @@ describe('getRepositoryCount', () => {
     expect(mockCheckDependabotAlertsAvailability).not.toHaveBeenCalled();
   });
 
-  it('reports an unsynchronized empty snapshot without triggering a provider sync', async () => {
+  it('refreshes an unsynchronized snapshot before counting', async () => {
+    const fetched = [{ id: 9, full_name: 'kilo/late', name: 'late', private: false }];
+    mockFetchGitHubRepositories.mockResolvedValue(fetched);
+    mockUpdateRepositoriesForIntegration.mockResolvedValue();
+
     await expect(
       createHandlersWithRepositorySnapshot([], {
         repositories_synced_at: null,
@@ -548,11 +552,32 @@ describe('getRepositoryCount', () => {
         ctx: context,
         input: {},
       })
-    ).resolves.toEqual({ count: 0, hasRepositories: false });
+    ).resolves.toEqual({ count: 1, hasRepositories: true });
 
-    expect(mockFetchGitHubRepositories).not.toHaveBeenCalled();
-    expect(mockUpdateRepositoriesForIntegration).not.toHaveBeenCalled();
+    expect(mockFetchGitHubRepositories).toHaveBeenCalledWith(
+      'installation-123',
+      'standard',
+      'integration-123'
+    );
+    expect(mockUpdateRepositoriesForIntegration).toHaveBeenCalledWith('integration-123', fetched);
     expect(mockCheckDependabotAlertsAvailability).not.toHaveBeenCalled();
+  });
+
+  it('does not settle an unreadable snapshot as empty when the refresh fails', async () => {
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    mockFetchGitHubRepositories.mockRejectedValue(new Error('GitHub unavailable'));
+
+    await expect(
+      createHandlersWithRepositorySnapshot([
+        { id: 'not-a-number', full_name: 'kilo/repo' },
+      ]).getRepositoryCount({
+        ctx: context,
+        input: {},
+      })
+    ).rejects.toThrow('GitHub unavailable');
+
+    expect(mockUpdateRepositoriesForIntegration).not.toHaveBeenCalled();
+    consoleError.mockRestore();
   });
 });
 

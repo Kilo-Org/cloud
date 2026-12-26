@@ -15,6 +15,13 @@
       "when": 1795700000000,
       "tag": "0001_atomic_slot_metadata",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1795800000000,
+      "tag": "0002_deploy_token_lifecycle_indexes",
+      "breakpoints": true
     }
   ]
 }

@@ -16,13 +16,7 @@ export type SidebarWorkspaceRow = {
   createdAt: string;
   lastActivityAt: string;
   sidebarPosition: string | null;
-  folderId: string | null;
-  parentWorktreeId: string | null;
-  prState: string | null;
-  status: string | null;
   statusUpdatedAt: string | null;
-  hasPendingQuestion: boolean;
-  lastTurnFailed: boolean;
   destination: WorkspaceDestination;
 };
 

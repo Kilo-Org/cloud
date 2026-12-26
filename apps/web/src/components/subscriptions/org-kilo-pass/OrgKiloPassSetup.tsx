@@ -8,6 +8,7 @@ import { useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { STRIPE_PUBLISHABLE_KEY } from '@kilocode/web-shared/lib/constants';
+import { getQueryErrorCode } from '@/lib/trpc/query-error';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 import { formatDateLabel } from '../helpers';
 import { formatOrgPassMoney } from './formatters';
@@ -99,7 +100,7 @@ export function OrgKiloPassSetup({
   const setup = setupQuery.data;
 
   if (setupQuery.isError)
-    return setupQuery.error.data?.code === 'PRECONDITION_FAILED' ? (
+    return getQueryErrorCode(setupQuery.error) === 'PRECONDITION_FAILED' ? (
       <OrgKiloPassSetupError message={setupQuery.error.message}>
         <Button asChild variant="outline">
           <Link href={`/organizations/${organizationId}/subscriptions`}>Subscribe to seats</Link>

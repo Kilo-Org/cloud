@@ -70,3 +70,77 @@ const ResponseSchema = z.object({
 });
 
 export const output = procedure.output(ResponseSchema);
+
+export const canonicalArrays = procedure.input(
+  z.object({
+    organizationIds: z.array(canonicalOrganizationIdSchema).min(1),
+    enabledOrganizationIds: z.array(z.uuid().toLowerCase()),
+  })
+);
+
+const CanonicalIdentityShape = {
+  organizationId: canonicalOrganizationIdSchema.optional(),
+};
+
+export const canonicalSpread = procedure.input(
+  z.object({
+    ...CanonicalIdentityShape,
+  })
+);
+
+function canonicalRefInput<T extends object>(extra: T) {
+  return z.object({ ...extra, organizationId: canonicalOrganizationIdSchema });
+}
+
+export const canonicalHelper = procedure.input(canonicalRefInput({}));
+
+const CanonicalShape = {
+  organizationId: OrganizationIdInputSchema.shape.organizationId,
+};
+
+export const canonicalShapeArgument = procedure.input(z.object(CanonicalShape));
+
+export const pipedLowercaseSchema = procedure.input(
+  z.object({
+    organizationId: z.string().uuid().pipe(z.string().toLowerCase()),
+  })
+);
+
+export const pipedAfterLowercase = procedure.input(
+  z.object({
+    organizationId: z.uuid().toLowerCase().pipe(z.uuid()),
+  })
+);
+
+export const transformedAfterLowercase = procedure.input(
+  z.object({
+    organizationId: z
+      .uuid()
+      .toLowerCase()
+      .transform(value => value),
+  })
+);
+
+const CanonicalScopedInputSchema = z.object({
+  organizationId: z.uuid().toLowerCase(),
+});
+
+function nestedRawSchema() {
+  const CanonicalScopedInputSchema = z.object({ organizationId: z.uuid() });
+  return CanonicalScopedInputSchema;
+}
+
+export const canonicalLexicalScope = procedure.input(CanonicalScopedInputSchema);
+export const nestedRawReference = nestedRawSchema;
+
+function canonicalCyclicOuter(value: unknown) {
+  return canonicalCyclicInner(value);
+}
+
+function canonicalCyclicInner(value: unknown) {
+  return z.object({ organizationId: value });
+}
+
+export const canonicalCyclicSameNamedHelper = procedure.input(
+  canonicalCyclicOuter(canonicalOrganizationIdSchema)
+);

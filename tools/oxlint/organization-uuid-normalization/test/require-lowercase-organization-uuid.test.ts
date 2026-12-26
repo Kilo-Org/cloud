@@ -68,7 +68,7 @@ test('reports unnormalized organization UUID schemas at input boundaries', async
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 11);
+  assert.equal(expected.length, 26);
   assert.equal(exitCode, 1);
 });
 
@@ -78,4 +78,37 @@ test('accepts canonicalized schemas, shared helpers, output schemas, and unrelat
 
   assert.deepEqual(report.diagnostics, []);
   assert.equal(exitCode, 0);
+});
+
+test('reports only occurrences beyond the router baseline count', async () => {
+  const fixture = 'apps/web/src/routers/active-sessions-router.ts';
+  const source = readFileSync(path.join(fixtureDirectory, fixture), 'utf8');
+  const lines = source.split('\n');
+  const violationLines = lines.flatMap((line, index) =>
+    line.includes('z.uuid()') ? [index + 1] : []
+  );
+  const baseline = JSON.parse(
+    readFileSync(path.join(fixtureDirectory, '..', 'baseline.json'), 'utf8')
+  ) as Readonly<Record<string, number>>;
+  const limit = baseline['apps/web/src/routers/active-sessions-router.ts'] ?? 0;
+
+  assert.ok(limit > 0 && limit < violationLines.length);
+  const { exitCode, stdout } = await runOxlint(fixture);
+  const report = JSON.parse(stdout) as OxlintOutput;
+
+  assert.ok(
+    report.diagnostics.every(
+      diagnostic =>
+        diagnostic.code ===
+          'organization-uuid-normalization(require-lowercase-organization-uuid)' &&
+        diagnostic.message.includes('lowercase')
+    )
+  );
+  assert.deepEqual(
+    report.diagnostics
+      .map(diagnostic => source.slice(0, diagnostic.labels[0]?.span.offset).split('\n').length)
+      .sort((left, right) => left - right),
+    violationLines.slice(limit)
+  );
+  assert.equal(exitCode, 1);
 });

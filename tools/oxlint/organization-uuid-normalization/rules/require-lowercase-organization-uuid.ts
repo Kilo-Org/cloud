@@ -1,9 +1,15 @@
 import { readFileSync } from 'node:fs';
 
 import { defineRule } from '@oxlint/plugins';
-import type { ESTree } from '@oxlint/plugins';
+import type { ESTree, Scope, SourceCode, Variable } from '@oxlint/plugins';
 
 type Expression = ESTree.Expression;
+type FunctionNode =
+  | ESTree.ArrowFunctionExpression
+  | ESTree.FunctionDeclaration
+  | ESTree.FunctionExpression;
+type IdentifierNode = ESTree.Identifier | ESTree.IdentifierReference;
+type Locals = ReadonlyMap<Variable, Expression>;
 
 const CANONICAL_SCHEMA_IDENTIFIERS = new Set([
   'OrganizationIdInputSchema',
@@ -12,16 +18,7 @@ const CANONICAL_SCHEMA_IDENTIFIERS = new Set([
   'lowercaseUuidSchema',
 ]);
 
-const CANONICALIZING_METHODS = new Set(['toLowerCase', 'transform', 'overwrite', 'pipe']);
-
-const UUID_WRAPPER_METHODS = new Set([
-  'nullable',
-  'optional',
-  'nullish',
-  'default',
-  'describe',
-  'catch',
-]);
+const TRANSFORM_METHODS = new Set(['transform', 'overwrite']);
 
 const OBJECT_CONSTRUCTOR_METHODS = new Set([
   'object',
@@ -31,33 +28,13 @@ const OBJECT_CONSTRUCTOR_METHODS = new Set([
   'objectLoose',
 ]);
 
-const SCHEMA_MODIFIER_METHODS = new Set([
-  'and',
-  'merge',
-  'extend',
-  'safeExtend',
-  'pick',
-  'omit',
-  'partial',
-  'required',
-  'passthrough',
-  'strict',
-  'strip',
-  'loose',
-  'readonly',
-  'catchall',
-  'refine',
-  'superRefine',
-  'transform',
-  'default',
-  'optional',
-  'nullable',
-  'describe',
-  'pipe',
-  'prefault',
-]);
-
 type BaselineCounts = Readonly<Record<string, number>>;
+
+type InspectionState = {
+  readonly sourceCode: SourceCode;
+  readonly violations: ESTree.Node[];
+  readonly seenViolations: Set<ESTree.Node>;
+};
 
 const baseline = JSON.parse(
   readFileSync(new URL('../baseline.json', import.meta.url), 'utf8')
@@ -72,23 +49,12 @@ function isNode(value: unknown): value is ESTree.Node {
   );
 }
 
-function walk(node: ESTree.Node, visit: (node: ESTree.Node) => void): void {
-  visit(node);
-  const record = node as unknown as Record<string, unknown>;
-  for (const [key, value] of Object.entries(record)) {
-    if (key === 'parent') {
-      continue;
-    }
-    if (Array.isArray(value)) {
-      for (const child of value) {
-        if (isNode(child)) {
-          walk(child, visit);
-        }
-      }
-    } else if (isNode(value)) {
-      walk(value, visit);
-    }
-  }
+function isFunctionNode(node: ESTree.Node): node is FunctionNode {
+  return (
+    node.type === 'ArrowFunctionExpression' ||
+    node.type === 'FunctionDeclaration' ||
+    node.type === 'FunctionExpression'
+  );
 }
 
 function unwrap(expression: Expression): Expression {
@@ -133,9 +99,13 @@ function propertyKeyName(property: ESTree.Property): string | null {
 function isOrganizationKey(name: string): boolean {
   return (
     name === 'organizationId' ||
+    name === 'organizationIds' ||
     name === 'kilocodeOrganizationId' ||
+    name === 'kilocodeOrganizationIds' ||
     name.endsWith('OrganizationId') ||
-    name.endsWith('organization_id')
+    name.endsWith('OrganizationIds') ||
+    name.endsWith('organization_id') ||
+    name.endsWith('organization_ids')
   );
 }
 
@@ -179,23 +149,262 @@ function isUuidCalleeObject(expression: Expression): boolean {
   return isZodStringCall(target);
 }
 
-function isUnnormalizedUuidSchema(
+function resolveVariable(sourceCode: SourceCode, identifier: IdentifierNode): Variable | null {
+  let scope: Scope | null = sourceCode.getScope(identifier as ESTree.IdentifierReference);
+  while (scope !== null) {
+    const variable = scope.set.get(identifier.name);
+    if (variable !== undefined) {
+      return variable;
+    }
+    scope = scope.upper;
+  }
+  return null;
+}
+
+function lookupLocalBinding(
+  sourceCode: SourceCode,
+  identifier: IdentifierNode,
+  locals: Locals | undefined
+): Expression | null {
+  if (locals === undefined) {
+    return null;
+  }
+  const variable = resolveVariable(sourceCode, identifier);
+  if (variable === null) {
+    return null;
+  }
+  return locals.get(variable) ?? null;
+}
+
+function variableInitializer(variable: Variable): Expression | null {
+  for (const definition of variable.defs) {
+    if (
+      definition.type === 'Variable' &&
+      definition.node.type === 'VariableDeclarator' &&
+      definition.node.init !== null &&
+      definition.node.init !== undefined
+    ) {
+      return unwrap(definition.node.init as Expression);
+    }
+  }
+  return null;
+}
+
+function resolveFunction(
+  sourceCode: SourceCode,
   expression: Expression,
-  bindings: ReadonlyMap<string, Expression>,
-  seen: Set<string>
+  locals: Locals | undefined,
+  seen: Set<object>
+): FunctionNode | null {
+  const target = unwrap(expression);
+  if (isFunctionNode(target)) {
+    return target;
+  }
+  if (target.type !== 'Identifier') {
+    return null;
+  }
+  const local = lookupLocalBinding(sourceCode, target, locals);
+  if (local !== null) {
+    if (seen.has(target)) {
+      return null;
+    }
+    seen.add(target);
+    const resolved = resolveFunction(sourceCode, local, locals, seen);
+    seen.delete(target);
+    return resolved;
+  }
+  const variable = resolveVariable(sourceCode, target);
+  if (variable === null || seen.has(variable)) {
+    return null;
+  }
+  seen.add(variable);
+  for (const definition of variable.defs) {
+    if (definition.type === 'FunctionName' && isFunctionNode(definition.node)) {
+      return definition.node;
+    }
+    if (
+      definition.type === 'Variable' &&
+      definition.node.type === 'VariableDeclarator' &&
+      definition.node.init !== null &&
+      definition.node.init !== undefined
+    ) {
+      const resolved = resolveFunction(
+        sourceCode,
+        definition.node.init as Expression,
+        locals,
+        seen
+      );
+      if (resolved !== null) {
+        return resolved;
+      }
+    }
+  }
+  return null;
+}
+
+function collectReturns(node: ESTree.Node, returns: Expression[]): void {
+  if (node.type === 'ReturnStatement') {
+    if (node.argument !== null && node.argument !== undefined) {
+      returns.push(unwrap(node.argument as Expression));
+    }
+    return;
+  }
+  if (isFunctionNode(node)) {
+    return;
+  }
+  const record = node as unknown as Record<string, unknown>;
+  for (const [key, value] of Object.entries(record)) {
+    if (key === 'parent') {
+      continue;
+    }
+    if (Array.isArray(value)) {
+      for (const child of value) {
+        if (isNode(child) && !isFunctionNode(child)) {
+          collectReturns(child, returns);
+        }
+      }
+    } else if (isNode(value) && !isFunctionNode(value)) {
+      collectReturns(value, returns);
+    }
+  }
+}
+
+function functionReturns(fn: FunctionNode): Expression[] {
+  if (!fn.body) {
+    return [];
+  }
+  if (fn.body.type !== 'BlockStatement') {
+    return [unwrap(fn.body as Expression)];
+  }
+  const returns: Expression[] = [];
+  collectReturns(fn.body, returns);
+  return returns;
+}
+
+function bindCallParameters(
+  sourceCode: SourceCode,
+  fn: FunctionNode,
+  call: ESTree.CallExpression,
+  outerLocals: Locals | undefined
+): Map<Variable, Expression> {
+  const bindings = new Map<Variable, Expression>(outerLocals ?? []);
+  const parameterVariables = sourceCode.getDeclaredVariables(fn);
+  for (let index = 0; index < fn.params.length; index += 1) {
+    const param = fn.params[index];
+    const argument = call.arguments[index];
+    if (param === undefined || argument === undefined || argument.type === 'SpreadElement') {
+      continue;
+    }
+    let identifier: ESTree.Identifier | null = null;
+    if (param.type === 'Identifier') {
+      identifier = param;
+    } else if (param.type === 'AssignmentPattern' && param.left.type === 'Identifier') {
+      identifier = param.left;
+    }
+    if (identifier === null) {
+      continue;
+    }
+    const variable = parameterVariables.find(candidate =>
+      candidate.defs.some(
+        definition => definition.type === 'Parameter' && definition.name === identifier
+      )
+    );
+    if (variable !== undefined) {
+      bindings.set(variable, unwrap(argument));
+    }
+  }
+  return bindings;
+}
+
+function callbackOperations(
+  expression: Expression,
+  state: InspectionState,
+  locals: Locals | undefined,
+  seen: Set<object>
+): { lowercase: boolean; uppercase: boolean } | null {
+  const fn = resolveFunction(state.sourceCode, expression, locals, new Set(seen));
+  if (fn === null || !fn.body) {
+    return null;
+  }
+  const calls = { lowercase: false, uppercase: false };
+  collectCanonicalizationCalls(fn.body, calls);
+  return calls;
+}
+
+function callbackCanonicalizes(
+  expression: Expression,
+  state: InspectionState,
+  locals: Locals | undefined,
+  seen: Set<object>
+): boolean {
+  const operations = callbackOperations(expression, state, locals, seen);
+  return operations !== null && operations.lowercase && !operations.uppercase;
+}
+
+function collectCanonicalizationCalls(
+  node: ESTree.Node,
+  calls: { lowercase: boolean; uppercase: boolean }
+): void {
+  if (node.type === 'CallExpression') {
+    const callee = unwrap(node.callee);
+    if (callee.type === 'MemberExpression') {
+      const method = memberPropertyName(callee);
+      if (method === 'toLowerCase') {
+        calls.lowercase = true;
+      } else if (method === 'toUpperCase' || method === 'toLocaleUpperCase') {
+        calls.uppercase = true;
+      }
+    }
+  }
+  if (isFunctionNode(node)) {
+    return;
+  }
+  const record = node as unknown as Record<string, unknown>;
+  for (const [key, value] of Object.entries(record)) {
+    if (key === 'parent') {
+      continue;
+    }
+    if (Array.isArray(value)) {
+      for (const child of value) {
+        if (isNode(child) && !isFunctionNode(child)) {
+          collectCanonicalizationCalls(child, calls);
+        }
+      }
+    } else if (isNode(value) && !isFunctionNode(value)) {
+      collectCanonicalizationCalls(value, calls);
+    }
+  }
+}
+
+function isCanonicalizingSchema(
+  expression: Expression,
+  state: InspectionState,
+  locals: Locals | undefined,
+  seen: Set<object>
 ): boolean {
   const target = unwrap(expression);
+  if (referencesCanonicalSchema(target)) {
+    return true;
+  }
   if (target.type === 'Identifier') {
-    if (CANONICAL_SCHEMA_IDENTIFIERS.has(target.name)) {
+    const local = lookupLocalBinding(state.sourceCode, target, locals);
+    if (local !== null) {
+      if (seen.has(target)) {
+        return false;
+      }
+      seen.add(target);
+      const result = isCanonicalizingSchema(local, state, locals, seen);
+      seen.delete(target);
+      return result;
+    }
+    const variable = resolveVariable(state.sourceCode, target);
+    if (variable === null || seen.has(variable)) {
       return false;
     }
-    const binding = bindings.get(target.name);
-    if (binding === undefined || seen.has(target.name)) {
-      return false;
-    }
-    seen.add(target.name);
-    const result = isUnnormalizedUuidSchema(binding, bindings, seen);
-    seen.delete(target.name);
+    seen.add(variable);
+    const initializer = variableInitializer(variable);
+    const result = initializer !== null && isCanonicalizingSchema(initializer, state, locals, seen);
+    seen.delete(variable);
     return result;
   }
   if (target.type === 'MemberExpression') {
@@ -205,6 +414,20 @@ function isUnnormalizedUuidSchema(
     return false;
   }
   const callee = unwrap(target.callee);
+  if (callee.type === 'Identifier') {
+    const fn = resolveFunction(state.sourceCode, callee, locals, new Set());
+    if (fn === null || seen.has(fn)) {
+      return false;
+    }
+    seen.add(fn);
+    const callLocals = bindCallParameters(state.sourceCode, fn, target, locals);
+    const returns = functionReturns(fn);
+    const result =
+      returns.length > 0 &&
+      returns.every(returned => isCanonicalizingSchema(returned, state, callLocals, seen));
+    seen.delete(fn);
+    return result;
+  }
   if (callee.type !== 'MemberExpression') {
     return false;
   }
@@ -212,25 +435,160 @@ function isUnnormalizedUuidSchema(
   if (method === null) {
     return false;
   }
-  if (CANONICALIZING_METHODS.has(method)) {
+  if (method === 'toLowerCase') {
+    return true;
+  }
+  if (TRANSFORM_METHODS.has(method)) {
+    const callback = target.arguments[0];
+    if (callback === undefined || callback.type === 'SpreadElement') {
+      return false;
+    }
+    return callbackCanonicalizes(callback, state, locals, seen);
+  }
+  if (method === 'pipe') {
+    const destination = target.arguments[0];
+    if (destination === undefined || destination.type === 'SpreadElement') {
+      return false;
+    }
+    return isCanonicalizingSchema(destination, state, locals, seen);
+  }
+  const object = unwrap(callee.object as Expression);
+  if (isZodRoot(object)) {
     return false;
   }
-  if (UUID_WRAPPER_METHODS.has(method)) {
-    return isUnnormalizedUuidSchema(callee.object as Expression, bindings, seen);
+  return isCanonicalizingSchema(callee.object as Expression, state, locals, seen);
+}
+
+function isUnnormalizedUuidSchema(
+  expression: Expression,
+  state: InspectionState,
+  locals: Locals | undefined,
+  seen: Set<object>
+): boolean {
+  const target = unwrap(expression);
+  if (target.type === 'Identifier') {
+    if (referencesCanonicalSchema(target)) {
+      return false;
+    }
+    const local = lookupLocalBinding(state.sourceCode, target, locals);
+    if (local !== null) {
+      if (seen.has(target)) {
+        return false;
+      }
+      seen.add(target);
+      const result = isUnnormalizedUuidSchema(local, state, locals, seen);
+      seen.delete(target);
+      return result;
+    }
+    const variable = resolveVariable(state.sourceCode, target);
+    if (variable === null || seen.has(variable)) {
+      return false;
+    }
+    seen.add(variable);
+    const initializer = variableInitializer(variable);
+    const result =
+      initializer !== null && isUnnormalizedUuidSchema(initializer, state, locals, seen);
+    seen.delete(variable);
+    return result;
+  }
+  if (target.type === 'MemberExpression') {
+    return false;
+  }
+  if (target.type !== 'CallExpression') {
+    return false;
+  }
+  const callee = unwrap(target.callee);
+  if (callee.type === 'Identifier') {
+    const fn = resolveFunction(state.sourceCode, callee, locals, new Set());
+    if (fn === null || seen.has(fn)) {
+      return false;
+    }
+    seen.add(fn);
+    const callLocals = bindCallParameters(state.sourceCode, fn, target, locals);
+    const result = functionReturns(fn).some(returned =>
+      isUnnormalizedUuidSchema(returned, state, callLocals, seen)
+    );
+    seen.delete(fn);
+    return result;
+  }
+  if (callee.type !== 'MemberExpression') {
+    return false;
+  }
+  const method = memberPropertyName(callee);
+  if (method === null) {
+    return false;
   }
   if (method === 'uuid') {
     return isUuidCalleeObject(callee.object as Expression);
   }
-  return isUnnormalizedUuidSchema(callee.object as Expression, bindings, seen);
+  if (method === 'toLowerCase') {
+    return false;
+  }
+  if (TRANSFORM_METHODS.has(method)) {
+    const callback = target.arguments[0];
+    const operations =
+      callback !== undefined && callback.type !== 'SpreadElement'
+        ? callbackOperations(callback, state, locals, seen)
+        : null;
+    if (operations !== null && operations.lowercase && !operations.uppercase) {
+      return false;
+    }
+    const source = callee.object as Expression;
+    if (isCanonicalizingSchema(source, state, locals, new Set(seen))) {
+      return operations !== null && operations.uppercase;
+    }
+    return isUnnormalizedUuidSchema(source, state, locals, new Set(seen));
+  }
+  if (method === 'pipe') {
+    const destination = target.arguments[0];
+    if (
+      destination !== undefined &&
+      destination.type !== 'SpreadElement' &&
+      isCanonicalizingSchema(destination, state, locals, new Set(seen))
+    ) {
+      return false;
+    }
+    const source = callee.object as Expression;
+    if (isCanonicalizingSchema(source, state, locals, new Set(seen))) {
+      return false;
+    }
+    if (isUnnormalizedUuidSchema(source, state, locals, new Set(seen))) {
+      return true;
+    }
+    return (
+      destination !== undefined &&
+      destination.type !== 'SpreadElement' &&
+      isUnnormalizedUuidSchema(destination, state, locals, new Set(seen))
+    );
+  }
+  if (method === 'array' && isZodRoot(unwrap(callee.object as Expression))) {
+    const element = target.arguments[0];
+    if (element === undefined || element.type === 'SpreadElement') {
+      return false;
+    }
+    return isUnnormalizedUuidSchema(element, state, locals, seen);
+  }
+  return isUnnormalizedUuidSchema(callee.object as Expression, state, locals, seen);
+}
+
+function recordViolation(node: ESTree.Node, state: InspectionState): void {
+  if (!state.seenViolations.has(node)) {
+    state.seenViolations.add(node);
+    state.violations.push(node);
+  }
 }
 
 function inspectShape(
   shape: ESTree.ObjectExpression,
-  bindings: ReadonlyMap<string, Expression>,
-  violations: ESTree.Node[],
-  seenViolations: Set<ESTree.Node>
+  state: InspectionState,
+  locals: Locals | undefined,
+  seen: Set<object>
 ): void {
   for (const element of shape.properties) {
+    if (element.type === 'SpreadElement') {
+      inspectShapeArgument(element.argument as Expression, state, locals, seen);
+      continue;
+    }
     if (element.type !== 'Property') {
       continue;
     }
@@ -246,37 +604,95 @@ function inspectShape(
     }
     const valueExpression = value as Expression;
     if (name !== null && isOrganizationKey(name)) {
-      if (isUnnormalizedUuidSchema(valueExpression, bindings, new Set())) {
-        if (!seenViolations.has(valueExpression)) {
-          seenViolations.add(valueExpression);
-          violations.push(valueExpression);
-        }
+      if (isUnnormalizedUuidSchema(valueExpression, state, locals, new Set())) {
+        recordViolation(valueExpression, state);
       }
       continue;
     }
-    inspectSchemaExpression(valueExpression, bindings, violations, seenViolations, new Set());
+    inspectSchemaExpression(valueExpression, state, locals, seen);
   }
+}
+
+function inspectShapeArgument(
+  expression: Expression,
+  state: InspectionState,
+  locals: Locals | undefined,
+  seen: Set<object>
+): void {
+  const target = unwrap(expression);
+  if (target.type === 'ObjectExpression') {
+    inspectShape(target, state, locals, seen);
+    return;
+  }
+  if (target.type === 'Identifier') {
+    const local = lookupLocalBinding(state.sourceCode, target, locals);
+    if (local !== null) {
+      if (seen.has(target)) {
+        return;
+      }
+      seen.add(target);
+      inspectShapeArgument(local, state, locals, seen);
+      seen.delete(target);
+      return;
+    }
+    const variable = resolveVariable(state.sourceCode, target);
+    if (variable === null || seen.has(variable)) {
+      return;
+    }
+    seen.add(variable);
+    for (const definition of variable.defs) {
+      if (
+        definition.type === 'Variable' &&
+        definition.node.type === 'VariableDeclarator' &&
+        definition.node.init !== null &&
+        definition.node.init !== undefined
+      ) {
+        inspectShapeArgument(definition.node.init as Expression, state, locals, seen);
+      }
+    }
+    seen.delete(variable);
+    return;
+  }
+  if (target.type === 'MemberExpression') {
+    if (memberPropertyName(target) === 'shape') {
+      inspectSchemaExpression(target.object as Expression, state, locals, seen);
+    }
+    return;
+  }
+  inspectSchemaExpression(expression, state, locals, seen);
 }
 
 function inspectSchemaExpression(
   expression: Expression,
-  bindings: ReadonlyMap<string, Expression>,
-  violations: ESTree.Node[],
-  seenViolations: Set<ESTree.Node>,
-  seenBindings: Set<string>
+  state: InspectionState,
+  locals: Locals | undefined,
+  seen: Set<object>
 ): void {
   const target = unwrap(expression);
   if (target.type === 'Identifier') {
     if (referencesCanonicalSchema(target)) {
       return;
     }
-    const binding = bindings.get(target.name);
-    if (binding === undefined || seenBindings.has(target.name)) {
+    const local = lookupLocalBinding(state.sourceCode, target, locals);
+    if (local !== null) {
+      if (seen.has(target)) {
+        return;
+      }
+      seen.add(target);
+      inspectSchemaExpression(local, state, locals, seen);
+      seen.delete(target);
       return;
     }
-    seenBindings.add(target.name);
-    inspectSchemaExpression(binding, bindings, violations, seenViolations, seenBindings);
-    seenBindings.delete(target.name);
+    const variable = resolveVariable(state.sourceCode, target);
+    if (variable === null || seen.has(variable)) {
+      return;
+    }
+    seen.add(variable);
+    const initializer = variableInitializer(variable);
+    if (initializer !== null) {
+      inspectSchemaExpression(initializer, state, locals, seen);
+    }
+    seen.delete(variable);
     return;
   }
   if (target.type === 'MemberExpression') {
@@ -286,6 +702,19 @@ function inspectSchemaExpression(
     return;
   }
   const callee = unwrap(target.callee);
+  if (callee.type === 'Identifier') {
+    const fn = resolveFunction(state.sourceCode, callee, locals, new Set());
+    if (fn === null || seen.has(fn)) {
+      return;
+    }
+    seen.add(fn);
+    const callLocals = bindCallParameters(state.sourceCode, fn, target, locals);
+    for (const returned of functionReturns(fn)) {
+      inspectSchemaExpression(returned, state, callLocals, seen);
+    }
+    seen.delete(fn);
+    return;
+  }
   if (callee.type !== 'MemberExpression') {
     return;
   }
@@ -297,8 +726,8 @@ function inspectSchemaExpression(
 
   if (OBJECT_CONSTRUCTOR_METHODS.has(method) && isZodRoot(object)) {
     const shape = target.arguments[0];
-    if (shape !== undefined && shape.type === 'ObjectExpression') {
-      inspectShape(shape, bindings, violations, seenViolations);
+    if (shape !== undefined && shape.type !== 'SpreadElement') {
+      inspectShapeArgument(shape, state, locals, seen);
     }
     return;
   }
@@ -306,7 +735,7 @@ function inspectSchemaExpression(
   if (method === 'intersection' && isZodRoot(object)) {
     for (const argument of target.arguments) {
       if (argument.type !== 'SpreadElement') {
-        inspectSchemaExpression(argument, bindings, violations, seenViolations, new Set());
+        inspectSchemaExpression(argument, state, locals, seen);
       }
     }
     return;
@@ -320,11 +749,11 @@ function inspectSchemaExpression(
       if (argument.type === 'ArrayExpression') {
         for (const element of argument.elements) {
           if (element !== null && element.type !== 'SpreadElement') {
-            inspectSchemaExpression(element, bindings, violations, seenViolations, new Set());
+            inspectSchemaExpression(element, state, locals, seen);
           }
         }
       } else {
-        inspectSchemaExpression(argument, bindings, violations, seenViolations, new Set());
+        inspectSchemaExpression(argument, state, locals, seen);
       }
     }
     return;
@@ -333,53 +762,31 @@ function inspectSchemaExpression(
   if (method === 'array' && isZodRoot(object)) {
     const argument = target.arguments[0];
     if (argument !== undefined && argument.type !== 'SpreadElement') {
-      inspectSchemaExpression(argument, bindings, violations, seenViolations, new Set());
+      inspectSchemaExpression(argument, state, locals, seen);
     }
     return;
   }
 
   if (method === 'extend' || method === 'safeExtend') {
-    inspectSchemaExpression(
-      callee.object as Expression,
-      bindings,
-      violations,
-      seenViolations,
-      new Set()
-    );
+    inspectSchemaExpression(callee.object as Expression, state, locals, seen);
     const shape = target.arguments[0];
-    if (shape !== undefined && shape.type === 'ObjectExpression') {
-      inspectShape(shape, bindings, violations, seenViolations);
+    if (shape !== undefined && shape.type !== 'SpreadElement') {
+      inspectShapeArgument(shape, state, locals, seen);
     }
     return;
   }
 
   if (method === 'and' || method === 'merge') {
-    inspectSchemaExpression(
-      callee.object as Expression,
-      bindings,
-      violations,
-      seenViolations,
-      new Set()
-    );
+    inspectSchemaExpression(callee.object as Expression, state, locals, seen);
     const argument = target.arguments[0];
     if (argument !== undefined && argument.type !== 'SpreadElement') {
-      if (argument.type === 'ObjectExpression') {
-        inspectShape(argument, bindings, violations, seenViolations);
-      } else {
-        inspectSchemaExpression(argument, bindings, violations, seenViolations, new Set());
-      }
+      inspectShapeArgument(argument, state, locals, seen);
     }
     return;
   }
 
-  if (SCHEMA_MODIFIER_METHODS.has(method) && !isZodRoot(object)) {
-    inspectSchemaExpression(
-      callee.object as Expression,
-      bindings,
-      violations,
-      seenViolations,
-      new Set()
-    );
+  if (!isZodRoot(object)) {
+    inspectSchemaExpression(callee.object as Expression, state, locals, seen);
   }
 }
 
@@ -423,44 +830,41 @@ export const requireLowercaseOrganizationUuidRule = defineRule({
     },
   },
   createOnce(context) {
+    let state: InspectionState | null = null;
     return {
-      Program(program) {
-        const bindings = new Map<string, Expression>();
-        walk(program, node => {
-          if (
-            node.type === 'VariableDeclarator' &&
-            node.id.type === 'Identifier' &&
-            node.init !== null &&
-            node.init !== undefined
-          ) {
-            bindings.set(node.id.name, unwrap(node.init));
-          }
-        });
-
-        const violations: ESTree.Node[] = [];
-        const seenViolations = new Set<ESTree.Node>();
-        walk(program, node => {
-          if (node.type !== 'CallExpression') {
-            return;
-          }
-          const callee = unwrap(node.callee);
-          if (callee.type !== 'MemberExpression' || memberPropertyName(callee) !== 'input') {
-            return;
-          }
-          const argument = node.arguments[0];
-          if (argument === undefined || argument.type === 'SpreadElement') {
-            return;
-          }
-          inspectSchemaExpression(argument, bindings, violations, seenViolations, new Set());
-        });
-
+      Program() {
+        state = {
+          sourceCode: context.sourceCode,
+          violations: [],
+          seenViolations: new Set(),
+        };
+      },
+      CallExpression(node) {
+        if (state === null) {
+          return;
+        }
+        const callee = unwrap(node.callee);
+        if (callee.type !== 'MemberExpression' || memberPropertyName(callee) !== 'input') {
+          return;
+        }
+        const argument = node.arguments[0];
+        if (argument === undefined || argument.type === 'SpreadElement') {
+          return;
+        }
+        inspectSchemaExpression(argument, state, undefined, new Set());
+      },
+      'Program:exit'() {
+        if (state === null) {
+          return;
+        }
         const limit = baselineLimit(context.filename);
-        for (let index = limit; index < violations.length; index += 1) {
-          const node = violations[index];
-          if (node !== undefined) {
-            context.report({ node, messageId: 'unnormalizedOrganizationId' });
+        for (let index = limit; index < state.violations.length; index += 1) {
+          const violation = state.violations[index];
+          if (violation !== undefined) {
+            context.report({ node: violation, messageId: 'unnormalizedOrganizationId' });
           }
         }
+        state = null;
       },
     };
   },

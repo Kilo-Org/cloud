@@ -5,6 +5,7 @@ import { type ProviderPrRef, providerPrRefKey } from '@/lib/pr-review/provider-p
 import {
   baseProps,
   button,
+  chipChecked,
   draftKey,
   edit,
   hosts,
@@ -91,6 +92,7 @@ describe('PrMergeSheet provider behavior', () => {
         .map(node => node.props.accessibilityLabel)
         .filter(label => label !== undefined)
     ).toEqual(['Create a merge commit', 'Squash and merge']);
+    expect(chipChecked(renderer, 'Create a merge commit')).toBe(true);
     await edit(renderer, 'Commit title', 'GitLab title');
     await edit(renderer, 'Commit message', 'GitLab message');
     await submit(renderer);

@@ -228,10 +228,12 @@ public final class TerminalBuffer {
             cursor[1] -= shiftDownOfTopRow;
             mScreenRows = newRows;
         } else {
-            // Copy away old state and update new:
+            // Copy away old state and update new. Only the visible screen rows need to be
+            // materialized before reflow; scrolling materializes any rows that become active.
             TerminalRow[] oldLines = mLines;
             mLines = new TerminalRow[newTotalRows];
-            for (int i = 0; i < newTotalRows; i++)
+            int initialRows = Math.min(newRows, newTotalRows);
+            for (int i = 0; i < initialRows; i++)
                 mLines[i] = new TerminalRow(newColumns, currentStyle);
 
             final int oldActiveTranscriptRows = mActiveTranscriptRows;

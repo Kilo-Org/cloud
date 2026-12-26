@@ -155,17 +155,41 @@ describe('decodeGitHubGraphqlRequest', () => {
     expect(() => readFirstFieldArguments(decoded, ['query'])).toThrow('unsupported argument');
     expect(() => readFirstFieldArguments(decoded, [])).toThrow('unsupported argument');
 
-    for (const first of [0, 101, 1.5, '5']) {
-      const firstLiteral = JSON.stringify(first);
-      const body = {
-        query: `query { search(query: "repo:acme/repo", first: ${firstLiteral}) { issueCount } }`,
-      };
-      expect(() => readFirstFieldArguments(decodeOk(body, true), ['query', 'first'])).toThrow(
-        'pagination limit'
-      );
-      expect(readFirstFieldArguments(decodeOk(body, false), ['query', 'first']).first).toEqual(
-        first
-      );
+    for (const argument of ['first', 'last']) {
+      for (const bound of [0, 101, 1.5, '5']) {
+        const boundLiteral = JSON.stringify(bound);
+        const body = {
+          query: `query { search(query: "repo:acme/repo", ${argument}: ${boundLiteral}) { issueCount } }`,
+        };
+        expect(() => readFirstFieldArguments(decodeOk(body, true), ['query', argument])).toThrow(
+          'pagination limit'
+        );
+        expect(
+          readFirstFieldArguments(decodeOk(body, false), ['query', argument])[argument]
+        ).toEqual(bound);
+      }
+    }
+
+    for (const argument of ['first', 'last']) {
+      const query = `query($bound: Int!) { search(query: "repo:acme/repo", ${argument}: $bound) { issueCount } }`;
+      expect(
+        readFirstFieldArguments(decodeOk({ query, variables: { bound: 100 } }, true), [
+          'query',
+          argument,
+        ])[argument]
+      ).toBe(100);
+      for (const bound of [0, 101, 1.5, '5']) {
+        expect(() =>
+          readFirstFieldArguments(decodeOk({ query, variables: { bound } }, true), [
+            'query',
+            argument,
+          ])
+        ).toThrow('pagination limit');
+      }
+      const defaultQuery = `query($bound: Int = 101) { search(query: "repo:acme/repo", ${argument}: $bound) { issueCount } }`;
+      expect(() =>
+        readFirstFieldArguments(decodeOk({ query: defaultQuery }, true), ['query', argument])
+      ).toThrow('pagination limit');
     }
   });
 

@@ -21,6 +21,15 @@ import {
   type MailboxHandoffReceipt,
 } from '@/lib/user/verified-address';
 import {
+  activeImportHandoffHoldSql,
+  authorityVersionDeletedSql,
+  authorityVersionHoldRequiredSql,
+  authorityVersionMailboxUnconfirmedSql,
+  authorityQuarantineSql,
+  mailboxHandoffReceiptsSql,
+  mailboxProofCorrectionPendingSql,
+} from '@/lib/user/mailbox-proof-quarantine';
+import {
   deletionFenceVerdict,
   precomputeDeletionEmailHmac,
 } from '@/lib/user/deletion-queue/deletion-identity-fence';
@@ -35,8 +44,6 @@ import {
   user_auth_provider as methods,
   user_deletion_requests,
   uts_auth_import_handoffs,
-  uts_mailbox_proof_corrections,
-  uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import {
   UTS_PROVIDER_CLIENT_HEADER,
@@ -182,9 +189,9 @@ async function readMailboxEnrollState(
   email: string
 ) {
   const { rows } = await executor.execute<{
-    auth_deleted: boolean | null;
-    auth_mailbox_unconfirmed: boolean | null;
-    auth_hold_required: boolean | null;
+    auth_deleted: boolean;
+    auth_mailbox_unconfirmed: boolean;
+    auth_hold_required: boolean;
     pending_authority: boolean;
     correction_pending: boolean;
     handoff_hold: boolean;
@@ -192,31 +199,13 @@ async function readMailboxEnrollState(
     existing_method: { kilo_user_id: string; email: string } | null;
   }>(sql`
     SELECT
-      v.deleted AS auth_deleted,
-      v.mailbox_unconfirmed AS auth_mailbox_unconfirmed,
-      v.hold_required AS auth_hold_required,
+      ${authorityVersionDeletedSql(accountId)} AS auth_deleted,
+      ${authorityVersionMailboxUnconfirmedSql(accountId)} AS auth_mailbox_unconfirmed,
+      ${authorityVersionHoldRequiredSql(accountId)} AS auth_hold_required,
       ${hasPendingWebAuthorityEffectsSql(accountId)} AS pending_authority,
-      EXISTS (
-        SELECT 1 FROM ${uts_mailbox_proof_corrections}
-        WHERE ${uts_mailbox_proof_corrections.user_id} = ${accountId}
-      ) AS correction_pending,
-      EXISTS (
-        SELECT 1 FROM ${uts_auth_import_handoffs}
-        WHERE ${uts_auth_import_handoffs.user_id} = ${accountId}
-          AND ${uts_auth_import_handoffs.cancelled} = false
-          AND ${uts_auth_import_handoffs.hold_until} > now()
-      ) AS handoff_hold,
-      coalesce((
-        SELECT jsonb_agg(jsonb_build_object(
-          'provider', ${uts_auth_import_handoffs.receipt_provider},
-          'providerAccountId', ${uts_auth_import_handoffs.receipt_method},
-          'receiptAt', cast(${uts_auth_import_handoffs.receipt_at} as text)
-        ))
-        FROM ${uts_auth_import_handoffs}
-        WHERE ${uts_auth_import_handoffs.user_id} = ${accountId}
-          AND ${uts_auth_import_handoffs.cancelled} = false
-          AND ${uts_auth_import_handoffs.receipt_at} IS NOT NULL
-      ), '[]'::jsonb) AS handoff_receipts,
+      ${mailboxProofCorrectionPendingSql(accountId)} AS correction_pending,
+      ${activeImportHandoffHoldSql(accountId)} AS handoff_hold,
+      ${mailboxHandoffReceiptsSql(accountId)} AS handoff_receipts,
       (
         SELECT jsonb_build_object(
           'kilo_user_id', ${methods.kilo_user_id},
@@ -228,9 +217,6 @@ async function readMailboxEnrollState(
         LIMIT 1
       ) AS existing_method
     FROM (SELECT 1) AS anchor
-    LEFT JOIN ${uts_web_authority_versions} v
-      ON v.stream = 'user'
-      AND v.subject = ${accountId}
   `);
   return rows[0];
 }
@@ -343,20 +329,8 @@ async function mailboxWriteFence(
   }>(sql`
     SELECT
       (
-        EXISTS (
-          SELECT 1 FROM ${uts_web_authority_versions}
-          WHERE ${uts_web_authority_versions.stream} = 'user'
-            AND ${uts_web_authority_versions.subject} = ${accountId}
-            AND (
-              ${uts_web_authority_versions.deleted}
-              OR ${uts_web_authority_versions.mailbox_unconfirmed}
-              OR ${uts_web_authority_versions.hold_required}
-            )
-        )
-        OR EXISTS (
-          SELECT 1 FROM ${uts_mailbox_proof_corrections}
-          WHERE ${uts_mailbox_proof_corrections.user_id} = ${accountId}
-        )
+        ${authorityQuarantineSql(accountId)}
+        OR ${mailboxProofCorrectionPendingSql(accountId)}
       ) AS refused,
       ${hasPendingWebAuthorityEffectsSql(accountId)} AS pending
   `);
@@ -797,38 +771,14 @@ async function reconcileWorkosSignIn(
         }>(sql`
         SELECT
           ${
-            authorityOn
-              ? sql`(
-                  SELECT ${uts_web_authority_versions.deleted}
-                  FROM ${uts_web_authority_versions}
-                  WHERE ${uts_web_authority_versions.stream} = 'user'
-                    AND ${uts_web_authority_versions.subject} = ${locked.id}
-                  LIMIT 1
-                )`
-              : sql`NULL::boolean`
+            authorityOn ? authorityVersionDeletedSql(locked.id) : sql`NULL::boolean`
           } AS auth_deleted,
           ${
-            authorityOn
-              ? sql`(
-                  SELECT ${uts_web_authority_versions.mailbox_unconfirmed}
-                  FROM ${uts_web_authority_versions}
-                  WHERE ${uts_web_authority_versions.stream} = 'user'
-                    AND ${uts_web_authority_versions.subject} = ${locked.id}
-                  LIMIT 1
-                )`
-              : sql`NULL::boolean`
+            authorityOn ? authorityVersionMailboxUnconfirmedSql(locked.id) : sql`NULL::boolean`
           } AS auth_mailbox_unconfirmed,
           ${hasPendingWebAuthorityEffectsSql(locked.id)} AS pending_authority,
-          EXISTS (
-            SELECT 1 FROM ${uts_mailbox_proof_corrections}
-            WHERE ${uts_mailbox_proof_corrections.user_id} = ${locked.id}
-          ) AS has_correction,
-          EXISTS (
-            SELECT 1 FROM ${uts_auth_import_handoffs}
-            WHERE ${uts_auth_import_handoffs.user_id} = ${locked.id}
-              AND ${uts_auth_import_handoffs.cancelled} = false
-              AND ${uts_auth_import_handoffs.hold_until} > now()
-          ) AS has_handoff,
+          ${mailboxProofCorrectionPendingSql(locked.id)} AS has_correction,
+          ${activeImportHandoffHoldSql(locked.id)} AS has_handoff,
           EXISTS (
             SELECT 1 FROM ${organization_membership_removals}
             WHERE ${organization_membership_removals.organization_id} = ${input.appOrganizationId}

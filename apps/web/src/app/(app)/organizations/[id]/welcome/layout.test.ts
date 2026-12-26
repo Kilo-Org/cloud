@@ -67,6 +67,9 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 jest.mock('@/components/organizations/OrganizationContext', () => ({
   OrganizationContextProvider: mockOrganizationContextProvider,
 }));
+jest.mock('@/components/organizations/SupportAccessRequestDialog', () => ({
+  SupportAccessRequestDialog: () => null,
+}));
 jest.mock('@/routers/root-router', () => {
   const { initTRPC } = jest.requireActual<typeof TrpcServer>('@trpc/server');
   const t = initTRPC.create();

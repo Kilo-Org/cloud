@@ -3,7 +3,7 @@ import { join, relative, resolve, sep } from 'node:path';
 import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import type { StsSecretSnapshot } from '@kilocode/web-shared/lib/sts-secret-transport';
 import { installWebRuntimeSecrets } from './runtime-secrets';
-import { WEB_PRODUCTION_SECRET_NAMES } from './production-secret-names';
+import { WEB_OPTIONAL_SECRET_NAMES, WEB_PRODUCTION_SECRET_NAMES } from './production-secret-names';
 
 const mockReadSts = Object.assign(jest.fn<Promise<string>, [string]>(), {
   readMany: jest.fn<Promise<StsSecretSnapshot>, [readonly string[]]>(),
@@ -45,6 +45,33 @@ it('installs once per isolate', () => {
   installWebRuntimeSecrets();
 
   expect(globalThis.__kilocodeServerSecretRead).toBe(installed);
+});
+
+it('marks the optional production secret names as optional on production', () => {
+  const expectedOptionalNames = [
+    'ADMIN_ACTIONS_FEED_SLACK_WEBHOOK_URL',
+    'ANTHROPIC_USER_PROFILE_HASH_KEY',
+    'CLOUD_AGENT_STREAM_TICKET_SECRET',
+    'CONTRIBUTOR_CHAMPION_TEAM_EMAILS',
+    'USER_DATA_EXPORT_DISPATCH_SECRET',
+  ];
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    VERCEL_ENV: 'production',
+    VERCEL_TARGET_ENV: 'production',
+  });
+  installWebRuntimeSecrets();
+
+  expect([...WEB_PRODUCTION_SECRET_NAMES]).toEqual([...WEB_PRODUCTION_SECRET_NAMES].sort());
+  expect([...WEB_OPTIONAL_SECRET_NAMES].sort()).toEqual([...expectedOptionalNames].sort());
+  const expectedOptional = new Set<string>(expectedOptionalNames);
+  for (const name of WEB_PRODUCTION_SECRET_NAMES) {
+    const optional = expectedOptional.has(name);
+    expect(serverSecretFromSts(name)).toBe(true);
+    expect(globalThis.__kilocodeServerSecretRead?.optional?.(name)).toBe(optional);
+  }
+  expect(serverSecretFromSts('NEXTAUTH_SECRET')).toBe(true);
+  expect(globalThis.__kilocodeServerSecretRead?.optional?.('NEXTAUTH_SECRET')).toBe(false);
 });
 
 it.each([

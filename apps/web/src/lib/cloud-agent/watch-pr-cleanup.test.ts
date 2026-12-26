@@ -7,12 +7,20 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 }));
 
 import { cloud_agent_pr_watch_activity, cloud_agent_pr_watches } from '@kilocode/db/schema';
+import {
+  MAX_LOCK_TIMEOUT_MS,
+  MAX_STATEMENT_TIMEOUT_MS,
+  RETENTION_TIME_BUDGET_MS,
+} from '@/lib/retention-batch';
 import { cleanupWatchPrData } from './watch-pr-cleanup';
 
 const ACTIVITY_BATCH_SIZE = 2_500;
 const WATCH_BATCH_SIZE = 500;
 const MAX_BATCHES_PER_RUN = 40;
-const TIME_BUDGET_MS = 120_000;
+const TIME_BUDGET_MS = RETENTION_TIME_BUDGET_MS;
+const EXPECTED_CLAMPED_TIMEOUTS =
+  `SET LOCAL statement_timeout = '${MAX_STATEMENT_TIMEOUT_MS}'; ` +
+  `SET LOCAL lock_timeout = '${MAX_LOCK_TIMEOUT_MS}'`;
 const dialect = new PgDialect();
 
 type FakeBatch = {
@@ -126,12 +134,8 @@ describe('cleanupWatchPrData', () => {
     const [activityBatch, watchBatch] = batches;
     expect(activityBatch.table).toBe(cloud_agent_pr_watch_activity);
     expect(watchBatch.table).toBe(cloud_agent_pr_watches);
-    expect(activityBatch.statements).toEqual([
-      "SET LOCAL statement_timeout = '15000'; SET LOCAL lock_timeout = '5000'",
-    ]);
-    expect(watchBatch.statements).toEqual([
-      "SET LOCAL statement_timeout = '15000'; SET LOCAL lock_timeout = '5000'",
-    ]);
+    expect(activityBatch.statements).toEqual([EXPECTED_CLAMPED_TIMEOUTS]);
+    expect(watchBatch.statements).toEqual([EXPECTED_CLAMPED_TIMEOUTS]);
     expect(activityBatch.selectedLimit).toBe(ACTIVITY_BATCH_SIZE + 1);
     expect(watchBatch.selectedLimit).toBe(WATCH_BATCH_SIZE + 1);
     expect(activityBatch.deleteWhere).toHaveBeenCalledTimes(1);

@@ -4,15 +4,7 @@ export type AlertingDraft = {
   minRequestsPerWindow: string;
 };
 
-export type AlertingBaseline = {
-  model: string;
-  errorRate1d: number;
-  errorRate3d: number;
-  errorRate7d: number;
-  requests1d: number;
-  requests3d: number;
-  requests7d: number;
-};
+export type { AlertingBaseline } from '@kilocode/app-shared/observability';
 
 export type BaselineEntry<T> =
   | { status: 'loading' }

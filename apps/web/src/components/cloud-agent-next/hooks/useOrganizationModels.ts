@@ -30,8 +30,7 @@ type UseOrganizationModelsReturn = {
 export function useOrganizationModels(
   organizationId?: string,
   enabled = true,
-  cloudAgentSelectedModel?: string,
-  chatKey: string | null = null
+  cloudAgentSelectedModel?: string
 ): UseOrganizationModelsReturn {
   const {
     data: openRouterModels,
@@ -44,7 +43,6 @@ export function useOrganizationModels(
   } = useCloudAgentModelSelectorList({
     organizationId,
     enabled,
-    chatKey,
     model: cloudAgentSelectedModel,
     cacheTime: CLOUD_AGENT_METADATA_STALE_TIME,
   });

@@ -1,6 +1,5 @@
 import { eq } from 'drizzle-orm';
 import { kilocode_users as users } from '@kilocode/db/schema';
-import { ORGANIZATION_ROLE_PRIORITY } from '@kilocode/app-shared/organizations';
 import {
   UTS_IDEMPOTENCY_KEY_HEADER,
   UTS_ORGS_LIST_SCOPE,
@@ -10,6 +9,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { loadEffectiveMembershipNames } from '@kilocode/web-shared/lib/organizations/effective-membership';
+import { effectiveMembershipRole } from '@kilocode/web-shared/routers/organizations/utils';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
@@ -98,17 +98,9 @@ export async function POST(request: Request): Promise<Response> {
       organizationId.toLowerCase(),
       db
     );
-    let highestRole: (typeof memberships)[number]['role'] | null = null;
-    for (const row of memberships) {
-      if (row.organizationId.toLowerCase() !== organizationId.toLowerCase()) continue;
-      if (
-        highestRole === null ||
-        ORGANIZATION_ROLE_PRIORITY.indexOf(row.role) <
-          ORGANIZATION_ROLE_PRIORITY.indexOf(highestRole)
-      ) {
-        highestRole = row.role;
-      }
-    }
+    const highestRole = effectiveMembershipRole(
+      memberships.filter(row => row.organizationId.toLowerCase() === organizationId.toLowerCase())
+    );
     if (highestRole !== 'owner' && highestRole !== 'admin') {
       return reply({ outcome: 'forbidden' }, 200);
     }

@@ -285,11 +285,21 @@ export const InternalReadProxyRevokeRequestSchema = z.strictObject({
 });
 export type InternalReadProxyRevokeRequest = z.infer<typeof InternalReadProxyRevokeRequestSchema>;
 
+export const InternalReadProxyRevocationReasonSchema = z.enum([
+  'admin_demoted',
+  'permission_revoked',
+  'account_deleted',
+  'account_blocked',
+]);
+export type InternalReadProxyRevocationReason = z.infer<
+  typeof InternalReadProxyRevocationReasonSchema
+>;
+
 export const InternalReadProxyRevokeSubjectRequestSchema = z.strictObject({
   operationId: z.uuid(),
   subject: z.string().min(1).max(256),
   maxGeneration: InternalReadProxyGenerationSchema,
-  reason: z.enum(['admin_demoted', 'permission_revoked', 'account_deleted', 'account_blocked']),
+  reason: InternalReadProxyRevocationReasonSchema,
 });
 export type InternalReadProxyRevokeSubjectRequest = z.infer<
   typeof InternalReadProxyRevokeSubjectRequestSchema

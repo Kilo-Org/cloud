@@ -12,6 +12,7 @@ import {
   canManageOrganization,
 } from '@kilocode/app-shared/organizations';
 import { TRPCError } from '@trpc/server';
+import { UTS_SSO_MAX_VERIFIED_DOMAINS } from '@kilocode/uts-contracts';
 import { GenerateLinkIntent } from '@workos-inc/node';
 import * as z from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
@@ -73,9 +74,6 @@ const DomainSchema = OrgIdSchema.extend({
 const RemovableDomainSchema = OrgIdSchema.extend({
   domain: z.string().trim().toLowerCase().min(1),
 });
-
-/** The verified-domain set one organization's SSO policy holds. */
-const MAX_SSO_DOMAINS_PER_ORGANIZATION = 100;
 
 /**
  * Whether WorkOS still maps this recorded organization back to the app organization. `undefined`
@@ -493,12 +491,12 @@ export const organizationSsoRouter = createTRPCRouter({
           claimedDomains.map(claimed => normalizeSsoDomain(claimed) ?? claimed)
         );
         if (
-          claimedDomains.length >= MAX_SSO_DOMAINS_PER_ORGANIZATION &&
+          claimedDomains.length >= UTS_SSO_MAX_VERIFIED_DOMAINS &&
           !claimedDomainKeys.has(domain)
         ) {
           throw new TRPCError({
             code: 'BAD_REQUEST',
-            message: `An organization can claim at most ${MAX_SSO_DOMAINS_PER_ORGANIZATION} SSO domains`,
+            message: `An organization can claim at most ${UTS_SSO_MAX_VERIFIED_DOMAINS} SSO domains`,
           });
         }
 

@@ -33,26 +33,21 @@
 
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-import { timingSafeEqual } from '@kilocode/encryption';
-import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
-import {
-  INTERNAL_CALLER_HEADER,
-  callerLabel,
-  observeInternalAuth,
-} from '@kilocode/worker-utils/internal-auth-observation';
 import { and, eq } from 'drizzle-orm';
 import { resolveBenchmarkIdentity } from '@kilocode/auto-routing-contracts';
 import { kilocode_users, organization_memberships } from '@kilocode/db/schema';
 import { getBenchmarkConfig } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { generateApiToken } from '@/lib/auth/kilo-token-signing';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   internalBotAccountIssue,
   isInternalBotOrganizationRole,
   type InternalBotAccountIssue,
 } from '@/lib/bot-users/eligibility';
-import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
+import {
+  authorizeInternalServiceRequest,
+  authorizeLegacyBearerSecret,
+} from '@/lib/internal-api-auth';
 
 const ONE_HOUR_IN_SECONDS = 60 * 60;
 
@@ -101,29 +96,17 @@ async function resolveCatalogServiceAccount(): Promise<
   }
 }
 
-async function authorizeLegacy(req: NextRequest): Promise<NextResponse | null> {
-  const secret = extractBearerToken(req.headers.get('authorization'));
-  const catalogSecret = secret
-    ? await readServerSecret('MCP_CATALOG_TOKEN_SECRET').catch(() => '')
-    : '';
-  if (!catalogSecret || !secret || !timingSafeEqual(secret, catalogSecret)) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
-  observeInternalAuth(
-    'web',
-    'mcp_catalog_token',
-    'legacy_shared_secret',
-    callerLabel(req.headers.get(INTERNAL_CALLER_HEADER))
-  );
-  return null;
-}
-
 export async function POST(req: NextRequest) {
   const auth = await authorizeInternalServiceRequest(
     req,
     'mcp_catalog_token',
     'mcp_catalog_token',
-    () => authorizeLegacy(req)
+    () =>
+      authorizeLegacyBearerSecret(req, {
+        secretName: 'MCP_CATALOG_TOKEN_SECRET',
+        route: 'mcp_catalog_token',
+        unauthorizedBody: { error: 'Unauthorized' },
+      })
   );
   if (auth instanceof Response) return auth;
 

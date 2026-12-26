@@ -24,19 +24,30 @@ type AIAdoptionDistributionProps = {
   isLoading?: boolean;
 };
 
+type HistogramBucket = {
+  range: string;
+  min: number;
+  max: number;
+  count: number;
+  color: string;
+};
+
+type TooltipPayload = {
+  payload?: HistogramBucket;
+};
+
+type CustomTooltipProps = {
+  active?: boolean;
+  payload?: TooltipPayload[];
+};
+
 export function AIAdoptionDistribution({ userScores, isLoading }: AIAdoptionDistributionProps) {
   // Create histogram buckets in 5% increments
   const histogramData = useMemo(() => {
     if (!userScores || userScores.length === 0) return [];
 
     // Create 20 buckets (0-5, 5-10, ..., 95-100)
-    const buckets: Array<{
-      range: string;
-      min: number;
-      max: number;
-      count: number;
-      color: string;
-    }> = [];
+    const buckets: HistogramBucket[] = [];
     for (let i = 0; i < 100; i += 5) {
       // Color gradient from red to green
       let color;
@@ -66,8 +77,7 @@ export function AIAdoptionDistribution({ userScores, isLoading }: AIAdoptionDist
   }, [userScores]);
 
   // Custom tooltip
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const CustomTooltip = ({ active, payload }: any) => {
+  const CustomTooltip = ({ active, payload }: CustomTooltipProps) => {
     if (!active || !payload || !payload.length) return null;
 
     const data = payload[0]?.payload;

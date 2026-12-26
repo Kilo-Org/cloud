@@ -1,16 +1,24 @@
 'use client';
 
 import { useState, useCallback } from 'react';
-import { useQueryClient, type QueryKey } from '@tanstack/react-query';
+import { useQueryClient, type QueryKey, type QueryOptions } from '@tanstack/react-query';
 import { toast } from 'sonner';
 
-type UseRefreshRepositoriesOptions = {
+type UseRefreshRepositoriesOptions<
+  TQueryFnData = unknown,
+  TError = Error,
+  TQueryKey extends QueryKey = QueryKey,
+> = {
   /**
    * Returns query options for fetching fresh data (forceRefresh: true)
    * Compatible with TRPC's queryOptions()
    */
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getRefreshQueryOptions: () => any;
+  getRefreshQueryOptions: () => Omit<
+    QueryOptions<TQueryFnData, TError, TQueryFnData, TQueryKey>,
+    'queryKey'
+  > & {
+    queryKey: NoInfer<TQueryKey>;
+  };
   /**
    * Returns the cache key for the non-refresh query (forceRefresh: false)
    * This is used to update the cache after refresh
@@ -28,11 +36,15 @@ type UseRefreshRepositoriesOptions = {
  * 3. Showing success/error toasts
  * 4. Managing loading state
  */
-export function useRefreshRepositories({
+export function useRefreshRepositories<
+  TQueryFnData = unknown,
+  TError = Error,
+  TQueryKey extends QueryKey = QueryKey,
+>({
   getRefreshQueryOptions,
   getCacheQueryKey,
   silent = false,
-}: UseRefreshRepositoriesOptions) {
+}: UseRefreshRepositoriesOptions<TQueryFnData, TError, TQueryKey>) {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const queryClient = useQueryClient();
 

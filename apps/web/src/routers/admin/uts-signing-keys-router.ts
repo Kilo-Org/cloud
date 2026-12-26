@@ -1,15 +1,15 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { UTS_KEYS_REVOKE_KID_SCOPE, UtsSignerKidSchema } from '@kilocode/uts-contracts';
-import { assertPrivilegedPermission } from '@/lib/admin/require-privileged-actor';
 import { mintOperatorBrowserToken, utsRefusalCode } from '@/lib/admin/operator-browser-token';
+import { superadminProcedure } from '@/lib/trpc/admin-procedures';
 import {
   addAdminAuditMetadata,
   inputFieldTarget,
   redactEmailAddressesInAuditText,
   setAdminAuditTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
-import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { utsSigningKeyOperator } from '@kilocode/web-shared/lib/uts-bff/signing-key-operator';
 
 function signingKeyUnavailable(): TRPCError {
@@ -19,14 +19,8 @@ function signingKeyUnavailable(): TRPCError {
   });
 }
 
-// The base guard binds the operation step-up proof to the requested `kid` before this role check.
-const signingKeyProcedure = adminProcedure.use(async ({ ctx, next }) => {
-  assertPrivilegedPermission('superadmin', ctx.user);
-  return next();
-});
-
 export const adminUtsSigningKeysRouter = createTRPCRouter({
-  revoke: signingKeyProcedure
+  revoke: superadminProcedure
     .meta({
       adminAudit: {
         kind: 'declarative',

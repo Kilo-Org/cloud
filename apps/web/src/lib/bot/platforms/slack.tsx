@@ -17,6 +17,7 @@ import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { createSlackApiLogger } from '@/lib/integrations/platforms/slack/api-logger';
 import { getSlackMessagePermalink } from '@/lib/slack-bot/slack-utils';
+import { getSlackBotToken } from '@/lib/integrations/slack-service';
 import { captureException } from '@sentry/nextjs';
 import { SlackAdapter, type SlackEvent } from '@chat-adapter/slack';
 import type { PlatformIntegration } from '@kilocode/db';
@@ -216,7 +217,6 @@ async function getSlackConversationContext(
 }
 
 async function getSlackRequesterInfo(
-  slackAdapter: SlackAdapter,
   message: Message,
   platformIntegration: PlatformIntegration,
   displayName: string
@@ -233,12 +233,12 @@ async function getSlackRequesterInfo(
     return { displayName, platform: PLATFORM.SLACK };
   }
 
-  const installation = await slackAdapter.getInstallation(platformAccountId);
-  if (!installation?.botToken) {
+  const botToken = await getSlackBotToken(platformIntegration);
+  if (!botToken) {
     return { displayName, platform: PLATFORM.SLACK };
   }
 
-  const slackClient = new WebClient(installation.botToken, { logger: createSlackApiLogger() });
+  const slackClient = new WebClient(botToken, { logger: createSlackApiLogger() });
   const permalink = await getSlackMessagePermalink(slackClient, channelId, messageTs);
 
   return { displayName, messageLink: permalink, platform: PLATFORM.SLACK };
@@ -292,8 +292,8 @@ export function createSlackBotPlatform(slackAdapter: SlackAdapter): BotPlatform 
         throw new Error(`No Slack account id for platform integration ${platformIntegration.id}`);
       }
 
-      const installation = await slackAdapter.getInstallation(platformAccountId);
-      if (!installation) {
+      const botToken = await getSlackBotToken(platformIntegration);
+      if (!botToken) {
         throw new Error(`No Slack installation for platform integration ${platformIntegration.id}`);
       }
 
@@ -303,7 +303,7 @@ export function createSlackBotPlatform(slackAdapter: SlackAdapter): BotPlatform 
       // the user-profile cache and display-name mention index fall back to a
       // global key and can leak one workspace's cached profiles and mention
       // resolution into another — we post for many workspaces from one process.
-      return await slackAdapter.withBotToken(installation.botToken, fn, {
+      return await slackAdapter.withBotToken(botToken, fn, {
         installationId: platformAccountId,
       });
     },
@@ -311,16 +311,16 @@ export function createSlackBotPlatform(slackAdapter: SlackAdapter): BotPlatform 
       const platformAccountId = platformIntegration.platform_account_id;
       if (!platformAccountId) return undefined;
 
-      const installation = await slackAdapter.getInstallation(platformAccountId);
-      if (!installation) return undefined;
+      const botToken = await getSlackBotToken(platformIntegration);
+      if (!botToken) return undefined;
 
-      return createSlackAttachmentUrlFetcher(installation.botToken);
+      return createSlackAttachmentUrlFetcher(botToken);
     },
     async getConversationContext({ thread, triggerMessage }) {
       return await getSlackConversationContext(thread, triggerMessage);
     },
     async getRequesterInfo({ message, platformIntegration, displayName }) {
-      return await getSlackRequesterInfo(slackAdapter, message, platformIntegration, displayName);
+      return await getSlackRequesterInfo(message, platformIntegration, displayName);
     },
     async startProcessingIndicator({ thread, status }) {
       await thread.startTyping(status);

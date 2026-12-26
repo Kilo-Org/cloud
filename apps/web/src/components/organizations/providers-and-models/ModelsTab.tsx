@@ -205,7 +205,6 @@ const ModelTableRow = memo(function ModelTableRow({
   checked,
   canEdit,
   isSaving,
-  unavailable,
   showEnabledProviders,
   showOpenRouterRequired,
   showRegions,
@@ -225,7 +224,6 @@ const ModelTableRow = memo(function ModelTableRow({
   checked: boolean;
   canEdit: boolean;
   isSaving: boolean;
-  unavailable: boolean;
   showEnabledProviders: boolean;
   showOpenRouterRequired: boolean;
   showRegions: boolean;
@@ -248,7 +246,7 @@ const ModelTableRow = memo(function ModelTableRow({
           id={checkboxId}
           className="block"
           checked={checked}
-          disabled={!canEdit || isSaving || (unavailable && !checked)}
+          disabled={!canEdit || isSaving}
           onCheckedChange={nextChecked => {
             onToggleModelAllowed(row.modelId, Boolean(nextChecked));
           }}
@@ -309,9 +307,6 @@ const ModelTableRow = memo(function ModelTableRow({
             isSaving={isSaving}
             onKeepDisabled={canEdit ? () => onToggleModelAllowed(row.modelId, false) : undefined}
           />
-        )}
-        {row.unavailableReason && (
-          <div className="type-label text-status-warning mt-1">{row.unavailableReason}</div>
         )}
       </TableCell>
       {hasRoutePolicyColumn && (
@@ -443,7 +438,7 @@ export function ModelsTab({
     const toDisable: string[] = [];
     for (const row of filteredModelRows) {
       const allowed = allowedModelIds.has(row.modelId);
-      if (!enabledOnly && !row.unavailableReason && !allowed) toEnable.push(row.modelId);
+      if (!enabledOnly && !allowed) toEnable.push(row.modelId);
       if (allowed || pendingAutoEnable?.has(row.modelId)) toDisable.push(row.modelId);
     }
     return { modelsToEnable: toEnable, modelsToDisable: toDisable };
@@ -744,7 +739,6 @@ export function ModelsTab({
                         checked={checked}
                         canEdit={canEdit}
                         isSaving={isSaving}
-                        unavailable={Boolean(row.unavailableReason)}
                         showEnabledProviders={showEnabledProviders}
                         showOpenRouterRequired={showOpenRouterRequired}
                         showRegions={showRegions}

@@ -108,8 +108,7 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { enforceProcedureRateLimit } from '../procedure-rate-limit';
-
-const MAX_DAILY_LIMIT_USD = 2000;
+import { MAX_DAILY_LIMIT_USD } from '@kilocode/web-shared/lib/organizations/constants';
 
 const UpdateMemberSchema = OrganizationIdInputSchema.extend({
   memberId: z.string(),

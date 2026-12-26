@@ -59,6 +59,7 @@ export {
   createFallbackTriage,
   enforceTriageGuardrails,
   finalizeTriageResult,
+  isFallbackTriage,
   parseAndFinalizeTriageResult,
   parseTriageResult,
 } from './security-finding-triage';

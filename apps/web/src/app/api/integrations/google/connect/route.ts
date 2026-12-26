@@ -1,13 +1,13 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import {
+  assertOAuthOrganizationSso,
   buildInteractiveOrganizationSsoContext,
+  OrganizationSsoRequiredError,
   signedOrganizationScopeMismatchResponse,
 } from '@/lib/integrations/oauth/common';
 import { requireKiloClawAccess } from '@/lib/kiloclaw/access-gate';
@@ -66,12 +66,12 @@ export async function GET(request: NextRequest) {
       organizationId = parsedOrgId.data;
       await ensureMemberOrganizationAccess(user, organizationId);
       try {
-        await assertOrganizationSso(
+        await assertOAuthOrganizationSso(
           buildInteractiveOrganizationSsoContext(auth),
-          organizationId.toLowerCase()
+          organizationId
         );
       } catch (error) {
-        if (error instanceof TRPCError && error.code === 'FORBIDDEN') {
+        if (error instanceof OrganizationSsoRequiredError) {
           const redirectPath = buildConnectErrorPath(organizationId, 'unauthorized');
           return NextResponse.redirect(new URL(redirectPath, APP_URL));
         }

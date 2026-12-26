@@ -7,6 +7,7 @@ import {
   buildSessionChangesReviewPrompt,
   EMPTY_SESSION_CHANGES_DRAFT,
   getSessionChangesReviewBlock,
+  isSessionChangesDraftForScope,
   removeSessionChangesComment,
   sessionChangesAnchorForLine,
   sessionChangesCaptureForFile,
@@ -17,7 +18,9 @@ import {
   sessionChangesQuoteLineFromParsedLine,
   sessionChangesQuoteLineIndexFromPatch,
   sessionChangesQuoteLinesForParsedPatch,
+  sessionChangesReviewDraftScope,
   sessionChangesReviewSend,
+  sessionChangesReviewWorkspaceScope,
   type SessionChangesSnapshot,
   sessionChangesStaleCommentIds,
   updateSessionChangesComment,
@@ -103,6 +106,101 @@ describe('sessionChangesCaptureForFile', () => {
         file: { path: 'src/gone.ts', scope: undefined },
       })
     ).toBeNull();
+  });
+});
+
+describe('session changes review draft scope', () => {
+  it('derives the workspace scope from a worktree or falls back to the session', () => {
+    const cloudAgentSessionId = 'workspace_00000000-0000-4000-8000-000000000000';
+    expect(
+      sessionChangesReviewWorkspaceScope({
+        cloudAgentSessionId,
+        worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+      })
+    ).toBe('worktree:worktree_11111111-1111-4111-8111-111111111111');
+    expect(sessionChangesReviewWorkspaceScope({ cloudAgentSessionId, worktreeId: null })).toBe(
+      `session:${cloudAgentSessionId}`
+    );
+    expect(sessionChangesReviewWorkspaceScope({ cloudAgentSessionId, worktreeId: undefined })).toBe(
+      `session:${cloudAgentSessionId}`
+    );
+    expect(
+      sessionChangesReviewDraftScope({
+        cloudAgentSessionId,
+        worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+      })
+    ).toBe(`worktree:worktree_11111111-1111-4111-8111-111111111111:session:${cloudAgentSessionId}`);
+    expect(sessionChangesReviewDraftScope({ cloudAgentSessionId, worktreeId: null })).toBe(
+      `session:${cloudAgentSessionId}`
+    );
+  });
+
+  it('accepts a draft whose comments match the requested scope', () => {
+    const comment = { id: 'comment-one', anchor: anchor(), text: 'rename this' };
+    expect(
+      isSessionChangesDraftForScope(
+        { comments: [comment] },
+        {
+          userId: 'user-one',
+          organizationId: undefined,
+          workspaceScope: 'worktree:worktree_11111111-1111-4111-8111-111111111111',
+          cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000000',
+        }
+      )
+    ).toBe(true);
+  });
+
+  it('rejects malformed drafts and comments from another account, organization, worktree, or session', () => {
+    const comment = { id: 'comment-one', anchor: anchor(), text: 'rename this' };
+    const scope = {
+      userId: 'user-one',
+      organizationId: undefined,
+      workspaceScope: 'worktree:worktree_11111111-1111-4111-8111-111111111111',
+      cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000000',
+    };
+    expect(isSessionChangesDraftForScope({ comments: [comment] }, scope)).toBe(true);
+    expect(
+      isSessionChangesDraftForScope({ comments: [comment] }, { ...scope, userId: 'user-two' })
+    ).toBe(false);
+    expect(
+      isSessionChangesDraftForScope(
+        { comments: [comment] },
+        { ...scope, organizationId: 'org-one' }
+      )
+    ).toBe(false);
+    expect(
+      isSessionChangesDraftForScope(
+        { comments: [comment] },
+        { ...scope, workspaceScope: 'worktree:other' }
+      )
+    ).toBe(false);
+    expect(
+      isSessionChangesDraftForScope(
+        { comments: [comment] },
+        {
+          ...scope,
+          cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000001',
+        }
+      )
+    ).toBe(false);
+    expect(isSessionChangesDraftForScope({ comments: [{ ...comment, text: '' }] }, scope)).toBe(
+      false
+    );
+    expect(isSessionChangesDraftForScope({ comments: [comment, comment] }, scope)).toBe(false);
+    expect(isSessionChangesDraftForScope({ comments: 'not-an-array' }, scope)).toBe(false);
+    expect(isSessionChangesDraftForScope({ comments: [], extra: true }, scope)).toBe(false);
+    expect(isSessionChangesDraftForScope(null, scope)).toBe(false);
+  });
+
+  it('accepts an empty draft for the current scope', () => {
+    expect(
+      isSessionChangesDraftForScope(EMPTY_SESSION_CHANGES_DRAFT, {
+        userId: 'user-one',
+        organizationId: undefined,
+        workspaceScope: 'session:workspace_00000000-0000-4000-8000-000000000000',
+        cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000000',
+      })
+    ).toBe(true);
   });
 });
 

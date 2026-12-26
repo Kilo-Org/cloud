@@ -29,6 +29,13 @@ export function isRequestLogStartTimeInBounds(startTime: number, now: number): b
   );
 }
 
+export function getRequestLogStartTimeError(startTime: string | null, now: number): string | null {
+  if (startTime && !isRequestLogStartTimeInBounds(Date.parse(startTime), now)) {
+    return `Choose a start time within the past ${REQUEST_LOGS_START_TIME_MAX_AGE_DAYS} days.`;
+  }
+  return null;
+}
+
 export const RequestLogStartTimeSchema = z.iso
   .datetime({ offset: true })
   .refine(value => isRequestLogStartTimeInBounds(Date.parse(value), Date.now()), {

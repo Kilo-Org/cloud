@@ -8,6 +8,7 @@ import {
 } from 'react-native-android-widget';
 
 import { darkColors, lightColors } from '@/lib/hooks/theme-colors.generated';
+import { LAUNCHER_SESSION_URL_PREFIX } from '@/lib/launcher-surfaces';
 
 import { small } from './active-agents-widget-card';
 import { large } from './active-agents-widget-large';
@@ -116,7 +117,7 @@ function draw(props: AndroidWidgetProps, info: WidgetInfo, paint: Paint) {
   return (
     <OverlapWidget
       clickAction="OPEN_URI"
-      clickActionData={{ uri: 'kiloapp:///cloud/sessions' }}
+      clickActionData={{ uri: LAUNCHER_SESSION_URL_PREFIX }}
       accessibilityLabel={frame.copy.accessibilityLabel}
       style={{
         width: 'match_parent',

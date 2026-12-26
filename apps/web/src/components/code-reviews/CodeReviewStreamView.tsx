@@ -679,34 +679,39 @@ export function CodeReviewStreamView({
               </div>
             )}
             {isHistoricalReview && !isComplete ? (
-              <Badge variant="secondary" className="gap-1.5">
+              <Badge variant="secondary" className="gap-1.5" role="status" aria-live="polite">
                 <AlertCircle className="h-3 w-3" />
                 Historical
               </Badge>
             ) : isComplete ? (
               reviewStatus === 'failed' ? (
-                <Badge variant="destructive" className="gap-1.5">
+                <Badge variant="destructive" className="gap-1.5" role="status" aria-live="polite">
                   <XCircle className="h-3 w-3" />
                   Failed
                 </Badge>
               ) : reviewStatus === 'cancelled' ? (
-                <Badge variant="secondary" className="gap-1.5">
+                <Badge variant="secondary" className="gap-1.5" role="status" aria-live="polite">
                   <XCircle className="h-3 w-3" />
                   Cancelled
                 </Badge>
               ) : reviewStatus === 'interrupted' ? (
-                <Badge variant="secondary" className="gap-1.5">
+                <Badge variant="secondary" className="gap-1.5" role="status" aria-live="polite">
                   <AlertCircle className="h-3 w-3" />
                   Interrupted
                 </Badge>
               ) : (
-                <Badge variant="default" className="gap-1.5 bg-emerald-500 hover:bg-emerald-600">
+                <Badge
+                  variant="default"
+                  className="gap-1.5 bg-emerald-500 hover:bg-emerald-600"
+                  role="status"
+                  aria-live="polite"
+                >
                   <CheckCircle2 className="h-3 w-3" />
                   Complete
                 </Badge>
               )
             ) : (
-              <Badge variant="secondary" className="gap-1.5">
+              <Badge variant="secondary" className="gap-1.5" role="status" aria-live="polite">
                 <Loader2 className="h-3 w-3 animate-spin" />
                 {useWebSocket
                   ? connectionState.status === 'connecting' ||
@@ -722,6 +727,8 @@ export function CodeReviewStreamView({
       <CardContent className="pt-0">
         <div
           ref={scrollRef}
+          role="log"
+          aria-live="polite"
           className="max-h-[500px] overflow-y-auto rounded-md bg-slate-950 p-4 font-mono text-xs dark:bg-slate-950"
           onScroll={e => {
             const element = e.currentTarget;

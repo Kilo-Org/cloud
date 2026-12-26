@@ -1,4 +1,5 @@
 import { authorizeUsageRecordRequest } from '@/lib/usage-record-auth';
+import { acquireQueueWriterAdmission } from '@/lib/usage-record-admission';
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 
@@ -9,8 +10,6 @@ import {
 import {
   LLM_USAGE_WRITE_PATH,
   USAGE_WRITE_SOURCE_HEADER,
-  USAGE_WRITE_SOURCES,
-  USAGE_WRITER_OVERLOADED_ERROR,
   UsageRecordBatchRequestSchema,
   UsageRecordRequestSchema,
   isUsageWriteSource,
@@ -50,7 +49,6 @@ import {
 export const maxDuration = 150;
 
 const POOL_WAITING_SAMPLE_INTERVAL_MS = 100;
-const QUEUE_ADMISSION_MAX_WAIT_MS = 250;
 const DEPENDENCY_UNAVAILABLE_RETRY_AFTER_SECONDS = 30;
 
 export async function POST(request: NextRequest): Promise<Response> {
@@ -145,19 +143,8 @@ export async function POST(request: NextRequest): Promise<Response> {
   const { core, metadata, prior_microdollar_usage, posthog_distinct_id, bouncer_usage_event } =
     first;
   const source = request.headers.get(USAGE_WRITE_SOURCE_HEADER);
-  const admission =
-    source === USAGE_WRITE_SOURCES.QUEUE
-      ? await queueWriterAdmission.acquire(source, core.id, {
-          maxWaitMs: QUEUE_ADMISSION_MAX_WAIT_MS,
-          signal: request.signal,
-        })
-      : null;
-  if (admission && !admission.admitted) {
-    return NextResponse.json(
-      { error: USAGE_WRITER_OVERLOADED_ERROR, reason: admission.reason },
-      { status: 429 }
-    );
-  }
+  const admission = await acquireQueueWriterAdmission(request, queueWriterAdmission, core.id);
+  if (admission instanceof Response) return admission;
   if (admission) timer.mark('admission');
 
   // Redelivery is handled inside the write, not by a lookup here.

@@ -349,31 +349,6 @@ export function staleTimelineFrame(
     : [{ date: new Date(staleAt), props: buildStaleWidgetProps(snapshot, translate) }];
 }
 
-/** Accessory expiry retracts its counts; Home retains the same confirmed work. */
-export function buildExpiredWidgetProps(
-  snapshot: GlanceableAgentsSnapshot,
-  translate: (key: string) => string
-): Partial<GlanceableViewProps> {
-  return toWidgetProps(
-    buildGlanceableViewProps(
-      {
-        ...snapshot,
-        status: 'expired',
-        running: 0,
-        needsInput: 0,
-        idle: 0,
-        scheduled: 0,
-        needsInputSince: null,
-        scheduledAt: null,
-      },
-      {},
-      translate,
-      { snapshot, details: emptyHomeWidgetDetails() },
-      parseTimestamp(snapshot.expiresAt).getTime()
-    )
-  );
-}
-
 /**
  * The Live Activity content-state plus the two facts the widget extension
  * cannot derive: whether the recorded ask is one Approve can answer, and the

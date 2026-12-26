@@ -1,5 +1,5 @@
+import { deriveApprovalKey } from '@kilocode/app-shared/approval-key';
 import { type ConnectionConfig, createConnection } from '@kilocode/cloud-agent-sdk';
-import type * as ExpoCrypto from 'expo-crypto';
 import { z } from 'zod';
 
 import {
@@ -208,13 +208,11 @@ export function readPendingPermissionIds(
 
 /** The approval key of one pending request, as the web backend mints it. */
 function approvalKeyOf(kiloSessionId: string, permissionId: string): Promise<string> {
-  // Lazy require keeps the native digest out of the pure test graph.
-  // eslint-disable-next-line typescript-eslint/no-require-imports, typescript-eslint/no-var-requires, unicorn/prefer-module -- lazy native load
-  const { CryptoDigestAlgorithm, digestStringAsync } = require('expo-crypto') as typeof ExpoCrypto;
-  return digestStringAsync(
-    CryptoDigestAlgorithm.SHA256,
-    JSON.stringify([kiloSessionId, permissionId])
-  );
+  return deriveApprovalKey(kiloSessionId, permissionId, async payload => {
+    // Lazy import keeps the native digest out of the pure test graph.
+    const { CryptoDigestAlgorithm, digestStringAsync } = await import('expo-crypto');
+    return digestStringAsync(CryptoDigestAlgorithm.SHA256, payload);
+  });
 }
 
 /** Whether one projected request is the one the target names. */

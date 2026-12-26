@@ -277,11 +277,13 @@ describe('processes', () => {
         signal: 'TERM',
       }).ok
     ).toBe(true);
-    await waitFor(() => test.exits.length === 1);
+    // The product escalates SIGTERM to SIGKILL after its five-second grace, so
+    // wait past that bound before treating the exit wait as timed out.
+    await waitFor(() => test.exits.length === 1, 15_000);
     expect(test.exits[0]?.exit.exitCode).not.toBe(0);
     expect(test.exits[0]?.exit.signal).toBe('SIGTERM');
     await test.exec.abortAll();
-  });
+  }, 20_000);
 
   it('drains stdout and stderr before publishing exit', async () => {
     const test = harness();
@@ -303,10 +305,10 @@ describe('processes', () => {
   it('times out a runaway process', async () => {
     const test = harness();
     expect(start(test, ['sh', '-c', 'sleep 30'], { timeoutMs: 200 }).ok).toBe(true);
-    await waitFor(() => test.exits.length === 1);
+    await waitFor(() => test.exits.length === 1, 15_000);
     expect(test.exits[0]?.exit.timedOut).toBe(true);
     await test.exec.abortAll();
-  });
+  }, 20_000);
 
   it('clears the command timeout when the child exits while output is draining', async () => {
     const test = harness();

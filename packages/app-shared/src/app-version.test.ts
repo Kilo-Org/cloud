@@ -3,9 +3,11 @@ import { describe, expect, it } from 'vitest';
 import {
   APP_CLIENT_HEADER,
   APP_PLATFORM_HEADER,
+  APP_UPDATE_REQUIRED_UPSTREAM_CODE,
   APP_VERSION_HEADER,
   APP_VERSION_MAX_LENGTH,
   APP_VERSION_PATTERN,
+  AppMinimumVersionsSchema,
   KNOWN_PLATFORMS,
   MOBILE_CLIENT,
   REQUEST_ID_HEADER,
@@ -111,6 +113,18 @@ describe('mobile app metadata contract', () => {
     expect(isAppVersion('1.0.13-beta')).toBe(false);
     expect(isAppVersion('')).toBe(false);
     expect(isAppVersion(null)).toBe(false);
+  });
+
+  it('owns the minimum-version payload contract and update-required code', () => {
+    expect(APP_UPDATE_REQUIRED_UPSTREAM_CODE).toBe('app_update_required');
+    expect(AppMinimumVersionsSchema.parse({ ios: '2.0.0', android: '2.0.0' })).toEqual({
+      ios: '2.0.0',
+      android: '2.0.0',
+    });
+    expect(AppMinimumVersionsSchema.safeParse({ ios: '2.0.0' }).success).toBe(false);
+    expect(AppMinimumVersionsSchema.safeParse({ android: '2.0.0' }).success).toBe(false);
+    expect(AppMinimumVersionsSchema.safeParse({ ios: '2.0.0', android: 2 }).success).toBe(false);
+    expect(AppMinimumVersionsSchema.safeParse(null).success).toBe(false);
   });
 
   it('owns the request id header name and validation shape', () => {

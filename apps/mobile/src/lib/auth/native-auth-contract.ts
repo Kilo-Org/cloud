@@ -10,7 +10,7 @@ import {
 } from '@kilocode/app-shared/auth';
 
 export { ADMISSION_RECOVERY_UNKNOWN_KEY };
-export type { AdmissionRecoveryHint, PendingLinkFailureReason };
+export type { AdmissionRecoveryHint };
 
 const tokenResponseSchema = z.object({ token: z.string().min(1) });
 const tokenPairSchema = z.object({

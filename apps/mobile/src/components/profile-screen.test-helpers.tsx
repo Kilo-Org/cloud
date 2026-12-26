@@ -7,6 +7,7 @@ import '@/i18n';
 import type * as ProfileAgentNavigation from '@/lib/profile-agent-navigation';
 import type * as SecurityAgent from '@/lib/security-agent';
 import { ProfileScreen } from '@/components/profile-screen';
+import { type DeleteAccountState } from '@/components/use-delete-account';
 import { act, type ReactTestInstance } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
@@ -40,7 +41,7 @@ const connectivityState = vi.hoisted(() => ({
 const confirmFn = vi.hoisted(() => vi.fn());
 const keyboardDismissFn = vi.hoisted(() => vi.fn());
 const deleteAccountState = vi.hoisted(() => ({
-  phase: 'idle' as 'idle' | 'requesting' | 'awaiting-code' | 'executing' | 'deleted',
+  phase: 'idle' as DeleteAccountState['phase'],
   code: '',
   canSubmitCode: false,
 }));

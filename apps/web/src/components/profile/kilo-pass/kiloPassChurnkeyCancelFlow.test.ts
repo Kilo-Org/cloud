@@ -291,4 +291,58 @@ describe('createKiloPassChurnkeyCancelFlow', () => {
     expect(calls.openedFlows).toHaveLength(2);
     expect(coordinator.getIsInFlight()).toBe(true);
   });
+
+  test('handles rejection when invalidation fails on close without cancellation', async () => {
+    const coordinator = createKiloPassChurnkeyCancelFlow();
+    const unhandledRejections: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledRejections.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandledRejection);
+    try {
+      const { params, calls } = buildCancelFlowParams({
+        invalidateKiloPassState: async () => {
+          throw new Error('invalidation failed');
+        },
+      });
+
+      await coordinator.openCancelFlow(params);
+      getOnlyOpenedFlow(calls.openedFlows).onClose?.();
+      await new Promise(resolve => setImmediate(resolve));
+
+      expect(calls.inFlightChanges).toEqual([true, false]);
+      expect(unhandledRejections).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandledRejection);
+    }
+  });
+
+  test('handles rejection when background invalidation fails after a failed cancellation', async () => {
+    const coordinator = createKiloPassChurnkeyCancelFlow();
+    const unhandledRejections: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledRejections.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandledRejection);
+    try {
+      const { params, calls } = buildCancelFlowParams({
+        cancelSubscription: async () => {
+          throw new Error('Stripe update failed');
+        },
+        invalidateKiloPassState: async () => {
+          throw new Error('invalidation failed');
+        },
+      });
+
+      await coordinator.openCancelFlow(params);
+      const openedFlow = getOnlyOpenedFlow(calls.openedFlows);
+      await expect(openedFlow.onCancel()).rejects.toThrow('Stripe update failed');
+      await new Promise(resolve => setImmediate(resolve));
+
+      expect(calls.inFlightChanges).toEqual([true]);
+      expect(unhandledRejections).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandledRejection);
+    }
+  });
 });

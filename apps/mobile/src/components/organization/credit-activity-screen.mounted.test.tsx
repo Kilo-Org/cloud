@@ -1,10 +1,11 @@
 /* eslint-disable max-lines -- cohesive mounted suite for the credit-activity screen state contract, including the retention-limit footer */
 
 // Credit-activity screen state contract: loading skeleton, first-page error
-// (retryable vs. permanent NOT_FOUND/FORBIDDEN/UNAUTHORIZED no-retry), the empty
-// state, the `hasMore` footer (truncated string + Load more, busy while a page is
-// loading), and the later-page failure footer (rows kept + Retry). The query layer
-// is mocked so each state is driven directly through the screen JSX.
+// (retryable vs. terminal no-retry via the shared tRPC terminal-code policy),
+// the empty state, the `hasMore` footer (truncated string + Load more, busy
+// while a page is loading), and the later-page failure footer (rows kept +
+// Retry). The query layer is mocked so each state is driven directly through
+// the screen JSX.
 
 import { InfiniteQueryObserver, QueryClientProvider } from '@tanstack/react-query';
 import { createElement, Fragment, type ReactElement } from 'react';
@@ -432,6 +433,48 @@ describe('OrganizationCreditActivityScreen first-page errors', () => {
       expect(queryErrors.errors[0]?.onRetry).toBeUndefined();
     }
   );
+
+  it.each(['BAD_REQUEST', 'CONFLICT', 'UNPROCESSABLE_CONTENT'] as const)(
+    'renders a neutral terminal error with no Retry on %s',
+    async code => {
+      pageQuery.data = { pages: [] };
+      pageQuery.isError = true;
+      pageQuery.error = { data: { code } };
+
+      await renderScreen();
+
+      expect(queryErrors.errors).toHaveLength(1);
+      expect(queryErrors.errors[0]?.variant).toBe('neutral');
+      expect(queryErrors.errors[0]?.onRetry).toBeUndefined();
+    }
+  );
+
+  it.each(['PRECONDITION_FAILED', 'TOO_MANY_REQUESTS'] as const)(
+    'keeps Retry enabled for non-terminal %s',
+    async code => {
+      pageQuery.data = { pages: [] };
+      pageQuery.isError = true;
+      pageQuery.error = { data: { code } };
+
+      await renderScreen();
+
+      expect(queryErrors.errors).toHaveLength(1);
+      expect(queryErrors.errors[0]?.variant).toBe('neutral');
+      expect(typeof queryErrors.errors[0]?.onRetry).toBe('function');
+    }
+  );
+
+  it('renders a permanent neutral error when the terminal code is at the top level', async () => {
+    pageQuery.data = { pages: [] };
+    pageQuery.isError = true;
+    pageQuery.error = { code: 'BAD_REQUEST' };
+
+    await renderScreen();
+
+    expect(queryErrors.errors).toHaveLength(1);
+    expect(queryErrors.errors[0]?.variant).toBe('neutral');
+    expect(queryErrors.errors[0]?.onRetry).toBeUndefined();
+  });
 });
 
 describe('OrganizationCreditActivityScreen billing role and revocation', () => {
@@ -477,6 +520,42 @@ describe('OrganizationCreditActivityScreen billing role and revocation', () => {
       expect(queryErrors.errors[0]?.variant).toBe(
         code === 'NOT_FOUND' ? 'not-found' : 'permission'
       );
+      expect(queryErrors.errors[0]?.onRetry).toBeUndefined();
+    }
+  );
+
+  it.each(['BAD_REQUEST', 'CONFLICT', 'UNPROCESSABLE_CONTENT'] as const)(
+    'replaces loaded rows with a permanent neutral error when a background refetch fails with %s',
+    async code => {
+      pageHook.entries = [TRANSACTION];
+      pageQuery.data = { pages: [{ entries: [TRANSACTION], nextCursor: null, hasMore: false }] };
+      pageQuery.isError = true;
+      pageQuery.error = { shape: { data: { code } } };
+
+      const texts = await renderScreen();
+
+      expect(texts).not.toContain('Top-up');
+      expect(queryErrors.errors).toHaveLength(1);
+      expect(queryErrors.errors[0]?.variant).toBe('neutral');
+      expect(queryErrors.errors[0]?.onRetry).toBeUndefined();
+    }
+  );
+
+  it.each(['BAD_REQUEST', 'CONFLICT', 'UNPROCESSABLE_CONTENT'] as const)(
+    'suppresses the inline load-more retry footer when loading more fails with %s',
+    async code => {
+      pageHook.entries = [TRANSACTION];
+      pageQuery.data = { pages: [{ entries: [TRANSACTION], nextCursor: 1, hasMore: true }] };
+      pageQuery.isFetchNextPageError = true;
+      pageQuery.isError = true;
+      pageQuery.error = { data: { code } };
+      pageHook.hasMore = true;
+
+      const texts = await renderScreen();
+
+      expect(texts).not.toContain("Couldn't load more");
+      expect(queryErrors.errors).toHaveLength(1);
+      expect(queryErrors.errors[0]?.variant).toBe('neutral');
       expect(queryErrors.errors[0]?.onRetry).toBeUndefined();
     }
   );

@@ -1,3 +1,5 @@
+import sshErrorCategories from '../ssh-error-codes.json';
+
 /**
  * An OpenSSH-encoded Ed25519 key pair produced by the Rust core.
  *
@@ -14,31 +16,18 @@ export type GeneratedKey = {
  * Stable failure categories of the Rust core. A rejected call carries one of
  * these as its `code`, so callers branch on the category instead of text.
  *
- * The canonical list lives in `../ssh-error-codes.json`; keep this tuple and
- * the native bindings in sync with it (`error-codes.test.ts` enforces parity).
+ * The canonical list lives in `../ssh-error-codes.json`; the native bindings
+ * derive their names from the Rust declaration, and `error-codes.test.ts`
+ * enforces parity.
  */
-export const SSH_ERROR_CODES = [
-  'Network',
-  'Timeout',
-  'HostKeyRejected',
-  'AuthFailed',
-  'AuthCancelled',
-  'UnsupportedAlgorithm',
-  'KeyParse',
-  'WrongPassphrase',
-  'InvalidExport',
-  'ChannelClosed',
-  'Protocol',
-  'OutputLimit',
-  'KeyGeneration',
-  'NotFound',
-  'PermissionDenied',
-  'Cancelled',
-  'Forwarding',
-  'LocalIo',
-] as const;
+export type SshErrorCode = keyof typeof sshErrorCategories;
 
-export type SshErrorCode = (typeof SSH_ERROR_CODES)[number];
+const [firstSshErrorCode, ...restSshErrorCodes] = Object.keys(sshErrorCategories);
+
+export const SSH_ERROR_CODES: readonly [SshErrorCode, ...SshErrorCode[]] = [
+  firstSshErrorCode as SshErrorCode,
+  ...(restSshErrorCodes as SshErrorCode[]),
+];
 
 /** How a session proves who it is. */
 export type SshAuth =

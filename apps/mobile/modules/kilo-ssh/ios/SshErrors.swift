@@ -3,49 +3,12 @@ import ExpoModulesCore
 /**
  * Hands a Rust failure to JavaScript with the core's error category as `code`.
  *
- * The cases are the generated variants of `SshError`, so this switch stays
- * exhaustive.
+ * The cases are the generated variants of `SshError`, so the category is
+ * derived from the case name instead of a second table.
  */
 extension SshError {
   var category: String {
-    switch self {
-    case .Network:
-      return "Network"
-    case .Timeout:
-      return "Timeout"
-    case .HostKeyRejected:
-      return "HostKeyRejected"
-    case .AuthFailed:
-      return "AuthFailed"
-    case .AuthCancelled:
-      return "AuthCancelled"
-    case .UnsupportedAlgorithm:
-      return "UnsupportedAlgorithm"
-    case .KeyParse:
-      return "KeyParse"
-    case .WrongPassphrase:
-      return "WrongPassphrase"
-    case .InvalidExport:
-      return "InvalidExport"
-    case .ChannelClosed:
-      return "ChannelClosed"
-    case .Protocol:
-      return "Protocol"
-    case .OutputLimit:
-      return "OutputLimit"
-    case .KeyGeneration:
-      return "KeyGeneration"
-    case .NotFound:
-      return "NotFound"
-    case .PermissionDenied:
-      return "PermissionDenied"
-    case .Cancelled:
-      return "Cancelled"
-    case .Forwarding:
-      return "Forwarding"
-    case .LocalIo:
-      return "LocalIo"
-    }
+    Mirror(reflecting: self).children.first?.label ?? String(describing: self)
   }
 
   var detail: String {

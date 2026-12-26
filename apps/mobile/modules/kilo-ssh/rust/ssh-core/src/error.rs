@@ -4,112 +4,87 @@ use std::fmt;
 
 use russh::keys::ssh_key;
 
-/// Why an SSH operation failed.
-///
-/// The variants are the stable contract with the JavaScript layer: each one
-/// maps to a `code` on the rejected promise, so apps can branch on the category
-/// instead of matching message text.
-///
-/// [`SshError::retryable`] records whether repeating the same call, without
-/// changing its inputs, can succeed. Transient transport failures are
-/// retryable; everything that needs different input, a new session, or a user
-/// decision is not.
-#[derive(Debug, uniffi::Error)]
-#[uniffi(flat_error)]
-pub enum SshError {
+macro_rules! define_ssh_error {
+    (
+        $(
+            $(#[$meta:meta])*
+            $variant:ident $({ $($field:ident: $ty:ty),* $(,)? })?
+        ),* $(,)?
+    ) => {
+        /// Why an SSH operation failed.
+        ///
+        /// The variants are the stable contract with the JavaScript layer: each one
+        /// maps to a `code` on the rejected promise, so apps can branch on the category
+        /// instead of matching message text.
+        ///
+        /// [`SshError::retryable`] records whether repeating the same call, without
+        /// changing its inputs, can succeed. Transient transport failures are
+        /// retryable; everything that needs different input, a new session, or a user
+        /// decision is not.
+        #[derive(Debug, uniffi::Error)]
+        #[uniffi(flat_error)]
+        pub enum SshError {
+            $(
+                $(#[$meta])*
+                $variant $({ $($field: $ty),* })?
+            ),*
+        }
+
+        impl SshError {
+            /// The category name, matching the JavaScript `code` union.
+            pub fn category(&self) -> &'static str {
+                match self {
+                    $(
+                        Self::$variant $({ .. })? => stringify!($variant)
+                    ),*
+                }
+            }
+        }
+    };
+}
+
+define_ssh_error! {
     /// The transport could not reach the server or lost it.
-    Network {
-        message: String,
-    },
+    Network { message: String },
     /// The server did not answer within the configured timeout.
-    Timeout {
-        message: String,
-    },
+    Timeout { message: String },
     /// The host key was rejected by the session handler.
     HostKeyRejected,
     /// The server refused the supplied credentials.
-    AuthFailed {
-        message: String,
-    },
+    AuthFailed { message: String },
     /// The keyboard-interactive handler declined to answer.
     AuthCancelled,
     /// The key or negotiated algorithm is not supported.
-    UnsupportedAlgorithm {
-        message: String,
-    },
+    UnsupportedAlgorithm { message: String },
     /// The private key could not be parsed.
-    KeyParse {
-        message: String,
-    },
+    KeyParse { message: String },
     /// A passphrase is required, or does not decrypt the key.
     WrongPassphrase,
     /// An export is not a valid age file, or cannot be produced from its inputs.
-    InvalidExport {
-        message: String,
-    },
+    InvalidExport { message: String },
     /// The channel is closed: end of stream, server close, or session loss.
-    ChannelClosed {
-        message: String,
-    },
+    ChannelClosed { message: String },
     /// The peer broke the protocol or the session ended unexpectedly.
-    Protocol {
-        message: String,
-    },
-    OutputLimit {
-        message: String,
-    },
+    Protocol { message: String },
+    OutputLimit { message: String },
     /// A local key pair could not be created.
-    KeyGeneration {
-        message: String,
-    },
+    KeyGeneration { message: String },
     /// The remote path does not exist.
-    NotFound {
-        path: String,
-    },
+    NotFound { path: String },
     /// The server refused access to the path.
-    PermissionDenied {
-        path: String,
-    },
+    PermissionDenied { path: String },
     /// The app cancelled the transfer.
     Cancelled,
     /// A port forward could not be set up.
-    Forwarding {
-        message: String,
-    },
+    Forwarding { message: String },
     /// A file in the app sandbox could not be read or written.
-    LocalIo {
-        message: String,
-    },
+    LocalIo { message: String },
 }
 
 impl SshError {
     /// Whether repeating the same call can succeed without changing its inputs.
     pub fn retryable(&self) -> bool {
         matches!(self, Self::Network { .. } | Self::Timeout { .. })
-    }
-
-    /// The category name, matching the JavaScript `code` union.
-    pub fn category(&self) -> &'static str {
-        match self {
-            Self::Network { .. } => "Network",
-            Self::Timeout { .. } => "Timeout",
-            Self::HostKeyRejected => "HostKeyRejected",
-            Self::AuthFailed { .. } => "AuthFailed",
-            Self::AuthCancelled => "AuthCancelled",
-            Self::UnsupportedAlgorithm { .. } => "UnsupportedAlgorithm",
-            Self::KeyParse { .. } => "KeyParse",
-            Self::WrongPassphrase => "WrongPassphrase",
-            Self::InvalidExport { .. } => "InvalidExport",
-            Self::ChannelClosed { .. } => "ChannelClosed",
-            Self::Protocol { .. } => "Protocol",
-            Self::OutputLimit { .. } => "OutputLimit",
-            Self::KeyGeneration { .. } => "KeyGeneration",
-            Self::NotFound { .. } => "NotFound",
-            Self::PermissionDenied { .. } => "PermissionDenied",
-            Self::Cancelled => "Cancelled",
-            Self::Forwarding { .. } => "Forwarding",
-            Self::LocalIo { .. } => "LocalIo",
-        }
     }
 
     pub(crate) fn network(error: impl fmt::Display) -> Self {
@@ -284,6 +259,8 @@ impl From<russh_sftp::client::error::Error> for SshError {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
     use super::*;
 
     fn every_error() -> Vec<SshError> {
@@ -352,14 +329,24 @@ mod tests {
 
     #[test]
     fn categories_are_stable() {
-        let categories: Vec<&str> = every_error().iter().map(SshError::category).collect();
-        let canonical: Vec<String> =
+        let catalog: BTreeMap<String, bool> =
             serde_json::from_str(include_str!("../../../ssh-error-codes.json")).unwrap();
-
-        assert_eq!(
-            categories,
-            canonical.iter().map(String::as_str).collect::<Vec<_>>()
+        assert!(
+            catalog.values().all(|is_category| *is_category),
+            "every catalog entry must be true"
         );
+
+        let canonical: BTreeSet<&str> = catalog.keys().map(String::as_str).collect();
+        let categories: Vec<&str> = every_error().iter().map(SshError::category).collect();
+        let unique: BTreeSet<&str> = categories.iter().copied().collect();
+
+        assert_eq!(unique.len(), categories.len(), "categories must be unique");
+        assert_eq!(
+            categories.len(),
+            canonical.len(),
+            "every category must appear once"
+        );
+        assert_eq!(unique, canonical);
     }
 
     #[test]

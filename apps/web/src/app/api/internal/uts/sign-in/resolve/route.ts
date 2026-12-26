@@ -14,7 +14,7 @@ import {
   syncSsoDisplayName,
   validHttpsImageUrl,
 } from '@/lib/user/profile-image-url';
-import { exactProviderKey } from '@/lib/auth/uts-signin-identity';
+import { boundedObservedAt, exactProviderKey } from '@/lib/auth/uts-signin-identity';
 import {
   hasUntrustedMailboxProof,
   mailboxEnrollment,
@@ -137,18 +137,6 @@ const MAILBOX_UNVERIFIED_CAPABILITY = UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNV
 const PROVIDER_CLIENT_HEADER = UTS_PROVIDER_CLIENT_HEADER;
 /** When UTS's provider exchange completed: the proof records that instant, not Web's lock time. */
 const PROVIDER_OBSERVED_AT_HEADER = UTS_PROVIDER_OBSERVED_AT_HEADER;
-
-/**
- * The instant UTS's provider exchange completed, from its header. A value more than a minute ahead
- * or ten minutes old cannot order a receipt window, so the resolve records nothing instead.
- */
-function observedAtOf(value: string | null): string | undefined {
-  if (value === null) return undefined;
-  const parsed = Date.parse(value);
-  const now = Date.now();
-  if (!Number.isFinite(parsed) || parsed > now + 60_000 || parsed < now - 600_000) return undefined;
-  return new Date(parsed).toISOString();
-}
 
 function primaryMailboxIndex(email: string) {
   return or(
@@ -1383,7 +1371,8 @@ export async function POST(request: Request): Promise<Response> {
   );
   const providerClientId = request.headers.get(PROVIDER_CLIENT_HEADER) ?? undefined;
   const rawObservedAt = request.headers.get(PROVIDER_OBSERVED_AT_HEADER);
-  const providerObservedAt = observedAtOf(rawObservedAt);
+  const providerObservedAt =
+    rawObservedAt === null ? undefined : (boundedObservedAt(rawObservedAt) ?? undefined);
   const rawRecovery = request.headers.get(UTS_MAILBOX_RECOVERY_HEADER);
   let input = parsed.data;
   let recovery: RecoveryOwner | undefined;

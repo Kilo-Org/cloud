@@ -4,7 +4,7 @@ import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-js
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import { linkAccountToExistingUser } from '@/lib/user';
 import { authorizeSignInMethodChange } from '@/lib/auth/sign-in-method-change';
-import { webAuthProviderId } from '@/lib/auth/uts-signin-identity';
+import { boundedObservedAt, webAuthProviderId } from '@/lib/auth/uts-signin-identity';
 import { settleMirror } from '@/lib/auth/uts-signin-settle';
 import { planLinkImport } from '@/lib/auth/uts-signup-import';
 import {
@@ -24,8 +24,6 @@ import { WebAuthorityHoldUnavailable } from '@kilocode/web-shared/lib/uts-bff/we
 const headers = { 'Cache-Control': 'no-store' };
 const grants = [{ scope: UTS_SIGN_IN_LINK_SCOPE, workload: 'uts', caller: 'uts' }];
 const MAX_SIGN_IN_LINK_BODY_BYTES = 32 * 1024;
-const MAX_OBSERVED_AT_FUTURE_SKEW_MS = 60_000;
-const MAX_OBSERVED_AT_PAST_SKEW_MS = 600_000;
 const SAFE_ERROR_CODE = /^[A-Za-z0-9_.-]{1,64}$/;
 
 function errorDetails(error: unknown): {
@@ -65,24 +63,6 @@ function errorDetails(error: unknown): {
 
 function json(body: UtsSignInLinkResponse, status = 200): Response {
   return Response.json(body, { status, headers });
-}
-
-/**
- * Validates a caller-supplied provider observation instant against the same `[now - 10m, now + 60s]`
- * window as `sign-in/resolve` and fails closed (`null`) outside that window so neither a stale
- * observation nor a future-skewed timestamp can outrank mailbox holds or newer observations.
- */
-function boundedObservedAt(value: string): string | null {
-  const parsed = Date.parse(value);
-  const now = Date.now();
-  if (
-    !Number.isFinite(parsed) ||
-    parsed > now + MAX_OBSERVED_AT_FUTURE_SKEW_MS ||
-    parsed < now - MAX_OBSERVED_AT_PAST_SKEW_MS
-  ) {
-    return null;
-  }
-  return new Date(parsed).toISOString();
 }
 
 /**

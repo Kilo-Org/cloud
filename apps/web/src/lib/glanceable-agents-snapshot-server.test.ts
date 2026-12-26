@@ -380,6 +380,7 @@ describe('buildGlanceableDeliveryForUser', () => {
   let tokenSelectCalls: number;
   let identitySelectCalls: number;
   let storedSelectCalls: number;
+  let followedGate: Promise<void> | undefined;
   let onStoredResolved: (() => void) | undefined;
 
   const joinedFollowedRows = (): Fields[] => {
@@ -420,6 +421,7 @@ describe('buildGlanceableDeliveryForUser', () => {
     tokenSelectCalls = 0;
     identitySelectCalls = 0;
     storedSelectCalls = 0;
+    followedGate = undefined;
     onStoredResolved = undefined;
     // Route each query by its selected fields: the approval identity read and
     // the single followed-sessions read (a distinct token subquery left joined
@@ -438,11 +440,11 @@ describe('buildGlanceableDeliveryForUser', () => {
                 leftJoin: (_next: unknown, nextPredicate: SQL) => {
                   joinPredicates.push(nextPredicate);
                   return {
-                    leftJoinLateral: () =>
-                      Promise.resolve(rows).then(resolved => {
-                        onStoredResolved?.();
-                        return resolved;
-                      }),
+                    leftJoinLateral: async () => {
+                      if (followedGate !== undefined) await followedGate;
+                      onStoredResolved?.();
+                      return rows;
+                    },
                   };
                 },
               };
@@ -808,8 +810,8 @@ describe('buildGlanceableDeliveryForUser', () => {
     });
 
     expect(tokenSelectCalls).toBe(1);
-    // The front card reuses the followed stored row's cloud session id.
-    expect(identitySelectCalls).toBe(0);
+    // The front card resolves its cloud session id through the scoped lookup.
+    expect(identitySelectCalls).toBe(1);
     expect(storedSelectCalls).toBe(1);
     expect(mockedReadApprovalKey).toHaveBeenCalledTimes(1);
     expect(mockedReadApprovalKey).toHaveBeenCalledWith(
@@ -983,6 +985,7 @@ describe('buildGlanceableDeliveryForUser', () => {
       title: 'Front approval',
       connectionId: 'cloud-agent',
       statusUpdatedAt: '2026-10-12T09:00:00.000Z',
+      cloudAgentSessionId: CLOUD_SESSION,
     };
     const followedApproval: ActiveSession = {
       id: 'ses_00000000000000000000000002',
@@ -1037,6 +1040,52 @@ describe('buildGlanceableDeliveryForUser', () => {
       [KEY, 'front command'],
       [secondKey, 'followed command'],
     ]);
+  });
+
+  it('starts the front approval while the followed-session query is pending', async () => {
+    const gate = Promise.withResolvers<void>();
+    followedGate = gate.promise;
+    const front: ActiveSession = {
+      id: 'ses_front',
+      status: 'permission',
+      title: 'Front approval',
+      connectionId: 'cloud-agent',
+      statusUpdatedAt: '2026-10-12T09:00:00.000Z',
+      cloudAgentSessionId: CLOUD_SESSION,
+    };
+    const frontReply = Promise.withResolvers<{
+      approvalKey: string | null;
+      command: string | null;
+    }>();
+    let frontStarted = false;
+    mockedReadApprovalKey.mockImplementation(() => {
+      frontStarted = true;
+      return frontReply.promise;
+    });
+    mockedListActiveSessions.mockResolvedValue({ sessions: [front] });
+    followedRows = [{ sessionId: front.id }];
+    storedRows = [{ sessionId: front.id, cloudAgentSessionId: CLOUD_SESSION }];
+
+    const deliveryPromise = buildGlanceableDeliveryForUser({
+      userId: 'oauth/user-1',
+      organizationId: null,
+    });
+    try {
+      for (let i = 0; i < 50 && !frontStarted; i += 1) {
+        await Promise.resolve();
+      }
+      // The front approval starts even though the followed query has not settled.
+      expect(frontStarted).toBe(true);
+    } finally {
+      gate.resolve();
+      frontReply.resolve({ approvalKey: KEY, command: 'front command' });
+    }
+
+    const delivery = await deliveryPromise;
+    expect(delivery.sessionCards[0]?.row).toMatchObject({
+      approvalKey: KEY,
+      permissionCommand: 'front command',
+    });
   });
 
   it('loads followed facts while the front approval is pending', async () => {

@@ -57,10 +57,9 @@ function logApprovalIdentityUnavailable(error: unknown): void {
 }
 
 /**
- * The cloud-agent session id bound to one scoped control-plane session. The
- * front approval reads it only when neither the live row nor the followed
- * stored row already carries the id; every other followed card reuses the id
- * from its stored-row projection instead of asking again per card.
+ * The cloud-agent session id bound to one scoped control-plane session. This is
+ * the only front DB lookup in the snapshot; every other followed card reuses
+ * the id from its stored-row projection instead of asking again per card.
  */
 async function readCloudAgentSessionId(
   scope: HomeWidgetScope,
@@ -421,19 +420,6 @@ async function readFollowedApprovals(
   return approvalsByTarget;
 }
 
-async function readFrontApproval(
-  scope: HomeWidgetScope,
-  front: ActiveSession,
-  storedById: ReadonlyMap<string, StoredFollowedSession>,
-  signal: AbortSignal | undefined
-): Promise<ApprovalResult> {
-  const storedCloudAgentSessionId = storedById.get(front.id)?.cloudAgentSessionId;
-  if (!front.cloudAgentSessionId && storedCloudAgentSessionId) {
-    return await readApprovalForKey(scope, front.id, storedCloudAgentSessionId, signal);
-  }
-  return await readApproval(scope, front, signal);
-}
-
 function buildSessionCards(
   followed: ReadonlySet<string>,
   read: ScopeRead,
@@ -547,17 +533,29 @@ export async function buildGlanceableDeliveryForUser(
   scope: HomeWidgetScope,
   signal?: AbortSignal
 ): Promise<GlanceableDelivery> {
-  const [{ sessions }, { followed, stored }] = await Promise.all([
-    listActiveSessions({
-      userId: scope.userId,
-      organizationId: scope.organizationId,
-      includeCloudAgentSessions: true,
-      requireCompleteSnapshot: true,
-      signal,
-    }),
-    readFollowedSessions(scope),
+  const activePromise = listActiveSessions({
+    userId: scope.userId,
+    organizationId: scope.organizationId,
+    includeCloudAgentSessions: true,
+    requireCompleteSnapshot: true,
+    signal,
+  });
+  const followedPromise = readFollowedSessions(scope);
+  // Start the front approval as soon as the active list resolves, without
+  // waiting for the followed-session query. The no-op rejection observer keeps
+  // an in-flight approval from becoming unhandled if the followed read rejects
+  // first; the awaited approval below still reports its own error.
+  const frontStatePromise = activePromise.then(({ sessions }) => {
+    const front = pickFrontApprovableSession(sessions);
+    const frontApprovalPromise =
+      front === null ? Promise.resolve(NO_APPROVAL) : readApproval(scope, front, signal);
+    void frontApprovalPromise.catch(() => undefined);
+    return { sessions, front, frontApprovalPromise };
+  });
+  const [{ sessions, front, frontApprovalPromise }, { followed, stored }] = await Promise.all([
+    frontStatePromise,
+    followedPromise,
   ]);
-  const front = pickFrontApprovableSession(sessions);
   const storedById = new Map(stored.map(row => [row.sessionId, row]));
   const targets = collectFollowedApprovalTargets(
     followed,
@@ -565,12 +563,10 @@ export async function buildGlanceableDeliveryForUser(
     storedById,
     front
   );
-  // The front approval and the followed-card batch are independent HTTP
-  // reads; start them together so neither waits on the other.
+  // The followed-card batch starts immediately alongside the front approval
+  // that may already be in flight.
   const [frontApproval, approvalsByTarget] = await Promise.all([
-    front === null
-      ? Promise.resolve(NO_APPROVAL)
-      : readFrontApproval(scope, front, storedById, signal),
+    frontApprovalPromise,
     readFollowedApprovals(scope, targets, signal),
   ]);
   const now = Date.now();

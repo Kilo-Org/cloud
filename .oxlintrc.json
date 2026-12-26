@@ -3,7 +3,11 @@
   "plugins": ["typescript", "nextjs"],
   "jsPlugins": [
     { "name": "drizzle", "specifier": "./oxlint-plugin-drizzle.js" },
-    { "name": "credentialed-fetch", "specifier": "./tools/oxlint/credentialed-fetch/index.ts" }
+    { "name": "credentialed-fetch", "specifier": "./tools/oxlint/credentialed-fetch/index.ts" },
+    {
+      "name": "no-render-time-browser-globals",
+      "specifier": "./tools/oxlint/no-render-time-browser-globals/index.ts"
+    }
   ],
   "options": {
     "typeAware": true
@@ -173,6 +177,21 @@
       ],
       "rules": {
         "credentialed-fetch/require-redirect-refusal": "error"
+      }
+    },
+    {
+      // Client components must defer browser global reads to effects, event
+      // handlers, or callbacks so SSR and hydration render the same markup.
+      "files": ["apps/web/src/**/*.tsx"],
+      "excludeFiles": [
+        "**/*.test.tsx",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.tsx"
+      ],
+      "rules": {
+        "no-render-time-browser-globals/no-render-time-browser-globals": "warn"
       }
     },
     {

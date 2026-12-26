@@ -23,6 +23,7 @@ import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
 import { formatNumber } from '@/lib/format';
 import { ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
+import { useTransitionAnnouncement } from '@/lib/a11y/status-announcement';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { cn } from '@/lib/utils';
 
@@ -62,6 +63,12 @@ export function PreparationGroup({ attempt }: { attempt: PreparationAttempt }) {
     );
   }, [attempt.id, attempt.status, incompleteReport, reportedFailure]);
   const copy = groupCopy(attempt, incompleteReport, t);
+  // Retained completed/failed rows and recycled cells stay silent; only a
+  // title change on an attempt that mounted running is a transition to state.
+  useTransitionAnnouncement(copy.title, {
+    active: attempt.status === 'running',
+    resetKey: attempt.id,
+  });
   // The header names one step — the restore report, or the stage that failed —
   // so the body does not list that step under the same words again. It keeps
   // that step's own evidence instead, which the row would otherwise be the only

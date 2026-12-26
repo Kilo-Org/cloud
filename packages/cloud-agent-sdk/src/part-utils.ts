@@ -82,6 +82,15 @@ function stripFilePartContent(part: FilePart): FilePart {
 }
 
 /**
+ * Whether a completed tool part's attachment is retained by the chat pipeline
+ * and the surfaces that mirror it: every image, plus non-images from
+ * `send_file`.
+ */
+export function shouldEmitToolAttachment(tool: string, mime: string): boolean {
+  return mime.startsWith('image/') || tool === 'send_file';
+}
+
+/**
  * The attachments of a completed tool part that downstream consumers can use,
  * or an empty list.
  */

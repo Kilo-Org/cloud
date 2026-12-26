@@ -19,6 +19,7 @@ import { assertNoError } from '@kilocode/web-shared/lib/maybe-result';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { PromoCreditKeyUnavailableError } from '@kilocode/web-shared/lib/promoCreditEncryption';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { PROMO_REDEMPTION_ERROR_CODES } from '@kilocode/web-shared/lib/promo-redemption-error-codes';
 
 describe('grantCreditForCategory', () => {
   const mockUser: User = defineTestUser({});
@@ -29,8 +30,11 @@ describe('grantCreditForCategory', () => {
 
   it('should refuse user redemption while the kill switch is off', async () => {
     const result = await redeemSelfServicePromoCode(mockUser, 'pull_request');
-    expect(result.success).toBe(false);
+    if (result.success) {
+      throw new Error('expected redemption to be disabled');
+    }
     expect(result.message).toBe(SELF_SERVICE_PROMO_REDEMPTION_DISABLED_MESSAGE);
+    expect(result.errorCode).toBe(PROMO_REDEMPTION_ERROR_CODES.disabled);
   });
 
   it.each(['denied', 'blank'])(

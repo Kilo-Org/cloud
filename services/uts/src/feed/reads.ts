@@ -174,7 +174,7 @@ export async function feedCall<
   schema: Schema,
   name: string,
   method: 'head' | 'list' | 'lists',
-  call: (stub: DurableObjectStub<UtsFeedDO>, auth: string) => Promise<unknown>,
+  call: (stub: DurableObjectStub<UtsFeedDO>, auth: string, deadlineAt: number) => Promise<unknown>,
   feedAuth?: unknown
 ): Promise<z.output<Schema> | Refused | { status: 'misconfigured' } | { status: 'unavailable' }> {
   const startedAt = Date.now();
@@ -266,7 +266,7 @@ export async function feedCall<
       const stub = getFeedStub(env, config, prepared.feedIndex, {
         retry: stubRetryForDeadline(deadlineAt),
       });
-      const result = await call(stub, prepared.auth);
+      const result = await call(stub, prepared.auth, deadlineAt);
       return withRpcResult(result, raw => schema.parse(raw));
     });
   } catch (error) {
@@ -299,8 +299,10 @@ export class FeedReads extends WorkerEntrypoint<Env> implements FeedReadsBinding
       FeedReadsHeadSchema,
       'uts.feed_reads.head',
       'head',
-      (stub, doAuth) =>
-        withList ? stub.head({ list: true }, doAuth) : stub.head(undefined, doAuth),
+      (stub, doAuth, deadlineAt) =>
+        withList
+          ? stub.head({ list: true, deadlineAt }, doAuth)
+          : stub.head({ deadlineAt }, doAuth),
       auth
     );
   }

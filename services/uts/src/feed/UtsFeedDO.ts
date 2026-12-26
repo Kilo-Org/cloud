@@ -83,6 +83,15 @@ const FEED_BACKFILL_CONNECT_TIMEOUT_MS = 5 * 1000;
 export const HEAD_BACKFILL_WAIT_MS = 600;
 
 /**
+ * Options `FeedReads` forwards to the object's `head`: the public contract plus the absolute
+ * caller deadline, whose remaining budget caps the object's startup wait.
+ */
+export type FeedObjectHeadOptions = FeedHeadOptions & { deadlineAt?: number };
+
+/** The time to stop waiting for the startup backfill, ahead of the caller's deadline. */
+const HEAD_DEADLINE_MARGIN_MS = 50;
+
+/**
  * Total time a publish to a restarted object may spend authorizing and waiting for the backfill
  * started on load, so a revoke that lands right after a deploy restarts both objects is answered
  * by an object that vouches instead of failing as unpublished (a 503 on `/revoke`). The publisher
@@ -284,7 +293,7 @@ export class UtsFeedDO extends DurableObject<Env> {
    * Above the cap, or when the caller does not ask, it gets the head alone in the exact shape
    * every release sends, so an oversized list never breaks the wire schema or the head.
    */
-  async head(options?: FeedHeadOptions, auth?: string): Promise<FeedReadsHead> {
+  async head(options?: FeedObjectHeadOptions, auth?: string): Promise<FeedReadsHead> {
     const startedAt = Date.now();
     const gate = await this.#checkAuth('head', auth);
     if (gate.mode === 'misconfigured') return { status: 'misconfigured' };
@@ -292,7 +301,11 @@ export class UtsFeedDO extends DurableObject<Env> {
     if (gate.mode === 'unavailable') return { status: 'unavailable' };
     const phase = this.#settled();
     if (phase.status === 'refused') return { status: 'misconfigured' };
-    if ((await this.#awaitStartupBackfill(startedAt, HEAD_BACKFILL_WAIT_MS)) === 'timed_out') {
+    const waitDeadlineAt =
+      options?.deadlineAt !== undefined && Number.isFinite(options.deadlineAt)
+        ? Math.min(startedAt + HEAD_BACKFILL_WAIT_MS, options.deadlineAt - HEAD_DEADLINE_MARGIN_MS)
+        : startedAt + HEAD_BACKFILL_WAIT_MS;
+    if (!(await this.#waitForStartupBackfill(waitDeadlineAt))) {
       console.error(
         JSON.stringify({
           event: 'uts_feed.head.startup_wait_timed_out',

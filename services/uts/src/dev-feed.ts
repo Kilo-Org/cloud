@@ -1,13 +1,9 @@
-import type {
-  FeedHeadOptions,
-  FeedReadsHead,
-  FeedReadsList,
-  FeedReadsLists,
-} from '@kilocode/uts-contracts';
+import type { FeedReadsHead, FeedReadsList, FeedReadsLists } from '@kilocode/uts-contracts';
 import { readConfig } from './env';
 import {
   FEED_ALARM_INTERVAL_MS,
   UtsFeedDO,
+  type FeedObjectHeadOptions,
   type FeedPublicKeysResult,
   type FeedPublishResult,
 } from './feed/UtsFeedDO';
@@ -37,7 +33,7 @@ export class DevUtsFeedDO extends UtsFeedDO {
     return await super.publicKeys(auth);
   }
 
-  override async head(options?: FeedHeadOptions, auth?: string): Promise<FeedReadsHead> {
+  override async head(options?: FeedObjectHeadOptions, auth?: string): Promise<FeedReadsHead> {
     this.#failIfStopped();
     return await super.head(options, auth);
   }

@@ -57,9 +57,12 @@ vi.mock('@/lib/hooks/use-available-models', () => ({
 // state the sheet props should surface.
 const reads = vi.hoisted(() => {
   const latest: Partial<Record<'environment' | 'profile', boolean>> = {};
-  const state: Record<'environment' | 'profile', { isPending: boolean; isError: boolean }> = {
-    environment: { isPending: false, isError: false },
-    profile: { isPending: false, isError: false },
+  const state: Record<
+    'environment' | 'profile',
+    { isPending: boolean; isError: boolean; data: unknown }
+  > = {
+    environment: { isPending: false, isError: false, data: [] },
+    profile: { isPending: false, isError: false, data: [] },
   };
   const refetch = {
     environment: vi.fn<() => Promise<unknown>>(),
@@ -94,7 +97,7 @@ vi.mock('@tanstack/react-query', async importOriginal => {
     useQuery: (options: { kind: 'environment' | 'profile'; enabled: boolean }) => {
       reads.latest[options.kind] = options.enabled;
       return {
-        data: [],
+        data: reads.state[options.kind].data,
         isPending: reads.state[options.kind].isPending,
         isError: reads.state[options.kind].isError,
         refetch: reads.refetch[options.kind],
@@ -105,8 +108,8 @@ vi.mock('@tanstack/react-query', async importOriginal => {
 
 beforeEach(() => {
   reads.latest = {};
-  reads.state.environment = { isPending: false, isError: false };
-  reads.state.profile = { isPending: false, isError: false };
+  reads.state.environment = { isPending: false, isError: false, data: [] };
+  reads.state.profile = { isPending: false, isError: false, data: [] };
   reads.refetch.environment.mockClear();
   reads.refetch.profile.mockClear();
 });
@@ -222,7 +225,7 @@ describe('trigger form lazy option lists', () => {
   };
 
   it('shows the environment sheet loading instead of an empty list', async () => {
-    reads.state.environment.isPending = true;
+    reads.state.environment = { isPending: true, isError: false, data: undefined };
     const { view, sheet } = await visibleSheet({ repository: 'acme/repo' }, 'environment');
     try {
       expect(sheet.props.isLoading).toBe(true);
@@ -234,8 +237,38 @@ describe('trigger form lazy option lists', () => {
     }
   });
 
+  it.each([
+    {
+      kind: 'environment' as const,
+      data: [{ id: 'env-1', name: 'Production' }],
+      expectedValue: 'env-1',
+    },
+    {
+      kind: 'profile' as const,
+      data: [{ id: 'profile-1', name: 'Reviewer' }],
+      expectedValue: 'profile-1',
+    },
+  ])(
+    'keeps cached $kind options visible when a background refetch fails',
+    async ({ kind, data, expectedValue }) => {
+      reads.state[kind] = { isPending: false, isError: true, data };
+      const { view, sheet } = await visibleSheet({ repository: 'acme/repo' }, kind);
+      try {
+        expect(sheet.props.isError).toBe(false);
+        const values = (sheet.props.options as { value: string | null }[]).map(
+          option => option.value
+        );
+        expect(values).toContain(expectedValue);
+      } finally {
+        act(() => {
+          view.renderer.unmount();
+        });
+      }
+    }
+  );
+
   it('shows the profile sheet failure and lets retry run the query again', async () => {
-    reads.state.profile.isError = true;
+    reads.state.profile = { isPending: false, isError: true, data: undefined };
     const { view, sheet } = await visibleSheet({ repository: 'acme/repo' }, 'profile');
     try {
       expect(sheet.props.isLoading).toBe(false);

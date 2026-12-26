@@ -102,6 +102,8 @@ import {
   getSessionMessagesPageInputSchema,
   CLI_SESSION_VERSION_BY_RUNTIME_HARNESS,
   isControlPlaneSessionId,
+  hostedWorkspacePullRequestRefreshFailureCause as failureCause,
+  hostedWorkspacePullRequestRefreshFailureReason as failureReason,
 } from '@kilocode/session-ingest-contracts';
 import { baseGetSessionNextOutputSchema } from './cloud-agent-next-schemas';
 import { validatedRootManifestEntries } from './worktree-session-manifest';
@@ -1882,7 +1884,7 @@ async function refreshAssociatedPullRequestForSession(
     throw new TRPCError({
       code: 'BAD_REQUEST',
       message: 'No GitHub integration configured for this session',
-      cause: { reason: 'no_integration' },
+      cause: failureCause(failureReason.no_integration),
     });
   }
 
@@ -1891,7 +1893,7 @@ async function refreshAssociatedPullRequestForSession(
     throw new TRPCError({
       code: 'INTERNAL_SERVER_ERROR',
       message: 'GitHub installation ID is malformed',
-      cause: { reason: 'malformed_installation' },
+      cause: failureCause(failureReason.malformed_installation),
     });
   }
   const appType = integration.github_app_type ?? 'standard';
@@ -1913,10 +1915,7 @@ async function refreshAssociatedPullRequestForSession(
           : refreshBudget.reason === 'rate_limited'
             ? `GitHub rate limit reached; try again after ${refreshBudget.retryAt.toISOString()}`
             : `PR refresh was already attempted; try again after ${refreshBudget.retryAt.toISOString()}`,
-      cause: {
-        reason: refreshBudget.reason,
-        retryAt: refreshBudget.retryAt.toISOString(),
-      },
+      cause: failureCause(refreshBudget.reason, refreshBudget.retryAt.toISOString()),
     });
   }
   const signal = AbortSignal.timeout(45_000);
@@ -1947,7 +1946,7 @@ async function refreshAssociatedPullRequestForSession(
       throw new TRPCError({
         code: 'TOO_MANY_REQUESTS',
         message: `GitHub rate limit reached; try again after ${rateLimit.resetAt.toISOString()}`,
-        cause: { reason: 'rate_limited', retryAt: rateLimit.resetAt.toISOString() },
+        cause: failureCause(failureReason.rate_limited, rateLimit.resetAt.toISOString()),
       });
     }
     if (isGitHubIpAllowListDenial(error)) {
@@ -1973,7 +1972,7 @@ async function refreshAssociatedPullRequestForSession(
     throw new TRPCError({
       code: 'INTERNAL_SERVER_ERROR',
       message: 'Failed to fetch pull request from GitHub',
-      cause: { reason: 'fetch_failed' },
+      cause: failureCause(failureReason.fetch_failed),
     });
   }
 
@@ -2044,7 +2043,7 @@ async function refreshAssociatedPullRequestForSession(
       throw new TRPCError({
         code: 'TOO_MANY_REQUESTS',
         message: `GitHub rate limit reached; try again after ${rateLimit.resetAt.toISOString()}`,
-        cause: { reason: 'rate_limited', retryAt: rateLimit.resetAt.toISOString() },
+        cause: failureCause(failureReason.rate_limited, rateLimit.resetAt.toISOString()),
       });
     }
     observations = {

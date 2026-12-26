@@ -609,6 +609,7 @@ jobs:
           scripts/ci/run-with-flake-telemetry.test.mjs
           scripts/ci/ci-quarantine.test.mjs
           scripts/ci/oxfmt-cache.test.mjs
+          scripts/ci/trpc-program-probe.test.mjs
 
       # The same split for the release workflow: a PR that changes it alone
       # trips no product filter, and its test runs in no other job, so its

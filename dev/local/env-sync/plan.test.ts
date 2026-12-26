@@ -40,6 +40,7 @@ function createCloudAgentNextRepo(options: {
   devScript?: string;
   wranglerJsonc: string;
   devVars?: string;
+  devVarsExample?: string;
 }): TestRepo {
   const files: Record<string, string> = {
     '.env.local': options.envLocal ?? '',
@@ -49,7 +50,7 @@ function createCloudAgentNextRepo(options: {
       2
     ),
     [`${workerDir}/wrangler.jsonc`]: options.wranglerJsonc,
-    [`${workerDir}/.dev.vars.example`]: 'R2_ATTACHMENTS_BUCKET=""\n',
+    [`${workerDir}/.dev.vars.example`]: options.devVarsExample ?? 'R2_ATTACHMENTS_BUCKET=""\n',
   };
   if (options.devVars !== undefined) {
     files[`${workerDir}/.dev.vars`] = options.devVars;
@@ -665,6 +666,104 @@ test('writes example defaults to .dev.vars when they override wrangler vars', ()
     assert.ok(change.newFileContent?.includes('FLY_ORG_SLUG=kilo-dev'));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('parses wrangler vars with a UTF-8 BOM', () => {
+  const repo = createCloudAgentNextRepo({
+    devScript: 'wrangler dev',
+    devVarsExample: 'R2_ATTACHMENTS_BUCKET=cloud-agent-attachments\n',
+    wranglerJsonc: `\uFEFF{
+      "vars": {
+        "R2_ATTACHMENTS_BUCKET": "cloud-agent-attachments"
+      }
+    }`,
+  });
+  try {
+    const plan = computeCloudAgentNextPlan(repo.root);
+    assert.deepEqual(plan.devVarsChanges, []);
+  } finally {
+    repo.cleanup();
+  }
+});
+
+test('preserves commas inside wrangler var strings', () => {
+  const repo = createCloudAgentNextRepo({
+    devScript: 'wrangler dev',
+    devVarsExample: 'R2_ATTACHMENTS_BUCKET=attachments,}\n',
+    wranglerJsonc: `{
+      "vars": {
+        "R2_ATTACHMENTS_BUCKET": "attachments,}"
+      }
+    }`,
+  });
+  try {
+    const plan = computeCloudAgentNextPlan(repo.root);
+    assert.deepEqual(plan.devVarsChanges, []);
+  } finally {
+    repo.cleanup();
+  }
+});
+
+test('stringifies structured wrangler var values', () => {
+  const repo = createCloudAgentNextRepo({
+    devScript: 'wrangler dev',
+    devVarsExample: [
+      'OBJECT_VAR={"enabled":true}',
+      'ARRAY_VAR=["a","b"]',
+      'NULL_VAR=null',
+      '',
+    ].join('\n'),
+    wranglerJsonc: `{
+      "vars": {
+        "OBJECT_VAR": { "enabled": true },
+        "ARRAY_VAR": ["a", "b"],
+        "NULL_VAR": null
+      }
+    }`,
+  });
+  try {
+    const plan = computeCloudAgentNextPlan(repo.root);
+    assert.deepEqual(plan.devVarsChanges, []);
+  } finally {
+    repo.cleanup();
+  }
+});
+
+test('falls back to top-level wrangler vars when the selected environment omits vars', () => {
+  const repo = createCloudAgentNextRepo({
+    wranglerJsonc: `{
+      "vars": {
+        "R2_ATTACHMENTS_BUCKET": "cloud-agent-attachments"
+      },
+      "env": {
+        "dev": {
+          "name": "cloud-agent-next-dev"
+        }
+      }
+    }`,
+  });
+  try {
+    const plan = computeCloudAgentNextPlan(repo.root);
+    assert.deepEqual(plan.devVarsChanges, []);
+  } finally {
+    repo.cleanup();
+  }
+});
+
+test('falls back to top-level wrangler vars when the selected environment is missing', () => {
+  const repo = createCloudAgentNextRepo({
+    wranglerJsonc: `{
+      "vars": {
+        "R2_ATTACHMENTS_BUCKET": "cloud-agent-attachments"
+      }
+    }`,
+  });
+  try {
+    const plan = computeCloudAgentNextPlan(repo.root);
+    assert.deepEqual(plan.devVarsChanges, []);
+  } finally {
+    repo.cleanup();
   }
 });
 
@@ -1324,7 +1423,10 @@ test('emits only localhost origins for ORIGINS keys when lanIp is unset', () => 
 
 test('generates the meter alert URL from the local web service', () => {
   const meterDir = 'services/container-usage-meter';
-  const example = fs.readFileSync(path.resolve(meterDir, '.dev.vars.example'), 'utf8');
+  const example = fs.readFileSync(
+    new URL(`../../../${meterDir}/.dev.vars.example`, import.meta.url),
+    'utf8'
+  );
   const repo = createRepo({
     '.env.local': '',
     [`${meterDir}/package.json`]: JSON.stringify({ scripts: { dev: 'wrangler dev' } }),

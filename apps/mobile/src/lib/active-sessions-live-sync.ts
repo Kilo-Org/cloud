@@ -20,6 +20,7 @@ import {
 import { currentAuthEpoch, isCurrentAuthEpoch } from './auth/auth-epoch';
 import { isSignOutActive } from './auth/sign-out-state';
 import {
+  type ActiveSessionsStormReason,
   buildActiveSessionsStormReasons,
   reportActiveSessionsRefreshStorm,
 } from './telemetry/active-sessions-storm';
@@ -43,13 +44,12 @@ const MAX_UNACCEPTED_CANCELS = 2;
  * reconnect, stay quiet.
  */
 const REFRESH_STORM_MIN_TRIGGERS = 3;
-type LiveSyncReason = 'enrichment' | 'cli-connected' | 'cli-disconnected' | 'reconnect' | 'manual';
 /**
  * `reconcile` is not a refresh trigger of its own: it records that this scope
  * still has no server outcome, so the attempt a socket write's cancel would
  * otherwise kill must be replaced.
  */
-type RefreshReason = LiveSyncReason | 'reconcile' | 'foreground';
+type RefreshReason = ActiveSessionsStormReason;
 type WriteUpdater = (current: CachedActiveSession[]) => CachedActiveSession[];
 type QueuedWrite = {
   attachmentEpoch: number;

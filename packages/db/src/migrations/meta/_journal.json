@@ -4073,7 +4073,14 @@
       "idx": 581,
       "version": "7",
       "when": 1798237000000,
-      "tag": "0581_user_deletion_step_keys",
+      "tag": "0581_cli_sessions_v2_org_worktree_updated_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 582,
+      "version": "7",
+      "when": 1798238000000,
+      "tag": "0582_user_deletion_step_keys",
       "breakpoints": true
     }
   ]

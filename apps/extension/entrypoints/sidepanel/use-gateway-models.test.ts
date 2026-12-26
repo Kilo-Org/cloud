@@ -135,7 +135,10 @@ describe('useGatewayModels hook', () => {
     await waitFor(() => {
       expect(result.current.modelLoadError).toBe('Could not load models.');
     });
-    expect(result.current.modelOptions).toStrictEqual([]);
+    expect({
+      isLoaded: result.current.isLoaded,
+      modelOptions: result.current.modelOptions,
+    }).toStrictEqual({ isLoaded: false, modelOptions: [] });
   });
 
   it('does not refetch on reconnect after the catalog becomes stale', async () => {
@@ -213,6 +216,35 @@ describe('useGatewayModels hook', () => {
       Reflect.deleteProperty(document, 'visibilityState');
       unmount();
     }
+  });
+
+  it('does not fetch the catalog while disabled and fetches when enabled', async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(catalogResponse('kilo/auto')));
+    vi.stubGlobal('fetch', fetchMock);
+    const client = new QueryClient({
+      defaultOptions: { queries: { refetchOnWindowFocus: false, retry: false } },
+    });
+    const wrapper = createWrapper(client, createCredential());
+
+    const { result, rerender, unmount } = renderHook(
+      ({ enabled }: { readonly enabled: boolean }) =>
+        useGatewayModels({ auth: signedIn('grant-a'), enabled, organizationId: undefined }),
+      { initialProps: { enabled: false }, wrapper }
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(result.current.isLoaded).toBe(false);
+    expect(result.current.modelOptions).toStrictEqual([]);
+
+    rerender({ enabled: true });
+    await waitFor(() => {
+      expect(result.current.isLoaded).toBe(true);
+      expect(result.current.modelOptions).toHaveLength(1);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    unmount();
   });
 
   it('bounds the cached catalog staleTime and gcTime', async () => {

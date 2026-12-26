@@ -75,6 +75,24 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
   // eslint-disable-next-line typescript-eslint/no-inferrable-types -- see above
   const copySource: string = '__KILO_GLANCEABLE_COPY__';
   const COPY = JSON.parse(copySource.startsWith('{') ? copySource : '{}') as Record<string, string>;
+  // Same normalization as parseTimestamp() in @/lib/utils, inlined because the
+  // widget process cannot import app helpers. Hermes cannot reliably parse
+  // PostgreSQL timestamps or date-only strings through the Date constructor.
+  const parseWidgetTimestamp = (value: string): Date => {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      const year = Number(value.slice(0, 4));
+      const month = Number(value.slice(5, 7));
+      const day = Number(value.slice(8, 10));
+      const date = new Date(0);
+      date.setFullYear(year, month - 1, day);
+      date.setHours(0, 0, 0, 0);
+      if (date.getMonth() !== month - 1 || date.getDate() !== day) {
+        return new Date(Number.NaN);
+      }
+      return date;
+    }
+    return new Date(value.replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00'));
+  };
   const locale = COPY.locale ?? 'en';
   const approveTarget = COPY.approveTarget ?? 'approve';
 
@@ -232,9 +250,9 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
   const notice = approving ? null : (props.notice ?? null);
   const scheduledAt =
     primary?.kind === 'scheduled' && others.length === 0 && props.scheduledAt != null
-      ? new Date(props.scheduledAt)
+      ? parseWidgetTimestamp(props.scheduledAt)
       : null;
-  const updatedAt = props.updatedAt == null ? null : new Date(props.updatedAt);
+  const updatedAt = props.updatedAt == null ? null : parseWidgetTimestamp(props.updatedAt);
   const checkedAt = updatedAt !== null && Number.isFinite(updatedAt.getTime()) ? updatedAt : null;
   const lastKnown =
     status === 'stale' || status === 'expired' || activityEnvironment.isStale === true;

@@ -1,0 +1,5 @@
+{
+  "jsPlugins": [{ "name": "no-date-parse", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": { "no-date-parse/no-new-date-timestamp": "error" }
+}

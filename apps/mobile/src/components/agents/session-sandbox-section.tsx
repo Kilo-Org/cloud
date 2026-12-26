@@ -13,6 +13,7 @@ import {
 } from '@/lib/cloud-environments/sandbox-status-copy';
 import { workspaceSnapshotRecoveryOffered } from '@kilocode/app-shared/cloud-agent';
 import { formatDate } from '@/lib/format';
+import { parseTimestamp } from '@/lib/utils';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 
 /**
@@ -129,7 +130,7 @@ export function SessionSandboxSection({
   const capturedLabel =
     capturedAt === null
       ? null
-      : formatDate(new Date(capturedAt), i18n.language, {
+      : formatDate(parseTimestamp(capturedAt), i18n.language, {
           dateStyle: 'medium',
           timeStyle: 'short',
         });
@@ -170,7 +171,7 @@ export function SessionSandboxSection({
           {detail === null ? null : <Text className="text-sm text-muted-foreground">{detail}</Text>}
           <Text className="text-xs text-muted-foreground">
             {t('agentChat.environment.sandboxChecked', {
-              when: formatDate(new Date(data.observedAt), i18n.language, {
+              when: formatDate(parseTimestamp(data.observedAt), i18n.language, {
                 dateStyle: 'medium',
                 timeStyle: 'short',
               }),

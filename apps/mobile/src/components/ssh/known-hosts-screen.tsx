@@ -14,6 +14,7 @@ import { KeyRound, Trash2 } from '@/components/ui/icons';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { formatDate } from '@/lib/format';
+import { parseTimestamp } from '@/lib/utils';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { hostPatternDisplay } from '@/lib/ssh/known-host-pattern';
 import { type SshKnownHost } from '@/lib/ssh/known-hosts';
@@ -31,7 +32,7 @@ type KnownHostRowProps = Readonly<{
 function KnownHostRow({ entry, disabled, onDelete }: KnownHostRowProps) {
   const { t, i18n } = useTranslation();
   const colors = useThemeColors();
-  const added = formatDate(new Date(entry.addedAt), i18n.language);
+  const added = formatDate(parseTimestamp(entry.addedAt), i18n.language);
 
   return (
     <Card padding="none">

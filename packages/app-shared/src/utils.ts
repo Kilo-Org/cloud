@@ -1,5 +1,6 @@
 /**
- * Parse a backend date or timestamp string into a Date.
+ * Parse a backend date or timestamp string, or an epoch-millisecond number,
+ * into a Date.
  *
  * Hermes (React Native) cannot reliably parse PostgreSQL timestamps
  * ("2026-03-16 15:21:40.957+00") or date-only strings ("2026-09-26") with
@@ -11,7 +12,10 @@
  * day in every timezone. A surface that must render a date-only value in UTC
  * formats the calendar components directly (mobile: `formatCalendarDate`).
  */
-export function parseTimestamp(value: string | null | undefined): Date {
+export function parseTimestamp(value: string | number | null | undefined): Date {
+  if (typeof value === 'number') {
+    return new Date(value);
+  }
   if (typeof value !== 'string' || value.length === 0) {
     return new Date(Number.NaN);
   }

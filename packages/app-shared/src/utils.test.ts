@@ -81,6 +81,11 @@ describe('parseTimestamp', () => {
     expect(Number.isNaN(parseTimestamp(null).getTime())).toBe(true);
     expect(Number.isNaN(parseTimestamp(undefined).getTime())).toBe(true);
   });
+
+  it('accepts an epoch-millisecond number', () => {
+    const at = Date.UTC(2026, 2, 16, 15, 21, 40, 957);
+    expect(parseTimestamp(at).getTime()).toBe(at);
+  });
 });
 
 describe('timestampMs', () => {

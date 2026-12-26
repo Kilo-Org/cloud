@@ -1,7 +1,7 @@
 import { defineRule } from '@oxlint/plugins';
 import type { ESTree } from '@oxlint/plugins';
 
-function unwrap(expression: ESTree.Expression): ESTree.Expression {
+export function unwrap(expression: ESTree.Expression): ESTree.Expression {
   let current = expression;
   for (;;) {
     switch (current.type) {
@@ -21,7 +21,7 @@ function unwrap(expression: ESTree.Expression): ESTree.Expression {
   }
 }
 
-function memberPropertyName(member: ESTree.MemberExpression): string | null {
+export function memberPropertyName(member: ESTree.MemberExpression): string | null {
   if (!member.computed) {
     return member.property.type === 'Identifier' ? member.property.name : null;
   }
@@ -30,7 +30,7 @@ function memberPropertyName(member: ESTree.MemberExpression): string | null {
     : null;
 }
 
-function isDateObject(node: ESTree.Expression): boolean {
+export function isDateObject(node: ESTree.Expression): boolean {
   const target = unwrap(node);
   if (target.type === 'Identifier') {
     return target.name === 'Date';

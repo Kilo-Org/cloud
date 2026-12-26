@@ -17,6 +17,7 @@ import {
 } from '@/lib/cloud-environments/environment-build-copy';
 import { type EnvironmentSummaryRow } from '@/lib/cloud-environments/environment-selection';
 import { formatDate } from '@/lib/format';
+import { parseTimestamp } from '@/lib/utils';
 import { useTRPC } from '@/lib/trpc';
 
 import {
@@ -213,7 +214,7 @@ export function EnvironmentBuildDetail({
             {status.published === null ? null : (
               <Text className="text-sm text-muted-foreground">
                 {t('agentChat.environment.snapshotCaptured', {
-                  when: formatDate(new Date(status.published.capturedAt), i18n.language, {
+                  when: formatDate(parseTimestamp(status.published.capturedAt), i18n.language, {
                     dateStyle: 'medium',
                     timeStyle: 'short',
                   }),

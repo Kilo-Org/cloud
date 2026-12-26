@@ -44,6 +44,7 @@ jobs:
       uts: ${{ steps.filters.outputs.uts }}
       sts_db_lease: ${{ steps.filters.outputs.sts_db_lease }}
       wiring: ${{ steps.filters.outputs.wiring }}
+      web_import_guard: ${{ steps.filters.outputs.web_import_guard }}
       test_scripts: ${{ steps.filters.outputs.test_scripts }}
       test_scripts_db: ${{ steps.filters.outputs.test_scripts_db }}
       test_scripts_db_suites: ${{ steps.affected.outputs.test_scripts_db_suites }}
@@ -610,6 +611,7 @@ jobs:
           scripts/ci/ci-quarantine.test.mjs
           scripts/ci/oxfmt-cache.test.mjs
           scripts/ci/trpc-program-probe.test.mjs
+          scripts/ci/check-web-runtime-imports.test.mjs
 
       # The same split for the release workflow: a PR that changes it alone
       # trips no product filter, and its test runs in no other job, so its
@@ -2206,6 +2208,7 @@ jobs:
       github.event_name != 'pull_request' &&
       (
         needs.changes.outputs.kilocode_backend == 'true' ||
+        needs.changes.outputs.web_import_guard == 'true' ||
         contains(fromJSON(needs.changes.outputs.affected).packages, 'web')
       )
     env:
@@ -2291,7 +2294,9 @@ jobs:
           CHECK_OS: ${{ runner.os }}
           CHECK_ARCH: ${{ runner.arch }}
         run: |
-          node scripts/ci/check-cache-key.mjs --kind "$CHECK_KIND" --target "$CHECK_TARGET" --os "$CHECK_OS" --arch "$CHECK_ARCH" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          tree=$(git rev-parse --verify 'HEAD^{tree}')
+          node scripts/ci/check-cache-key.mjs --kind "$CHECK_KIND" --target "$CHECK_TARGET" --os "$CHECK_OS" --arch "$CHECK_ARCH" --shard "$tree" >> "$GITHUB_OUTPUT"
 
       - name: Restore check cache
         id: check_cache
@@ -2334,6 +2339,7 @@ jobs:
               if (!m || Number(m[1]) < 1024) throw new Error(p + ' is not a valid Git LFS pointer');
             }
           "
+          node scripts/ci/check-web-runtime-imports.mjs
 
       - name: Write check cache marker
         if: >-

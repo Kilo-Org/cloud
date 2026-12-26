@@ -2259,6 +2259,21 @@ test('the build job installs the web closure and validates fast build invariants
   assert.match(build.run, /check-admin-allowed-networks\.ts/, 'checks admin network policy');
   assert.match(build.run, /kilo-anim\.mp4/, 'verifies kilo-anim.mp4 LFS pointer');
   assert.match(build.run, /git-lfs/, 'verifies Git LFS pointer format');
+  assert.match(
+    build.run,
+    /node scripts\/ci\/check-web-runtime-imports\.mjs/,
+    'checks reachable relative .js runtime imports'
+  );
+  assert.ok(
+    build.run.indexOf('kilo-anim.mp4') <
+      build.run.indexOf('node scripts/ci/check-web-runtime-imports.mjs'),
+    'the import guard runs after the existing build invariants'
+  );
+  assert.match(
+    job.if,
+    /needs\.changes\.outputs\.web_import_guard == 'true'/,
+    'a guard-only change runs the guard in the build job'
+  );
   assert.equal(job.env.CI_SKIP_NEXT_TYPECHECK, '1');
   assert.equal(job.env.CI_SKIP_SENTRY, '1');
   assert.equal(job.env.CI_VERIFY_LFS_POINTER, '1');
@@ -3202,8 +3217,15 @@ test('the local checks restore and save a content-addressed check cache', () => 
       assert.match(key.run, /--shard partial --dirs/);
     } else if (name === 'build') {
       assert.equal(key.env.CHECK_TARGET, 'apps/web');
+      assert.match(
+        key.run,
+        /git rev-parse --verify 'HEAD\^\{tree\}'/,
+        'build salts the key with the tree'
+      );
+      assert.match(key.run, /--shard "\$tree"/, 'build passes the tree as the shard');
     } else if (name === 'build-ai-gateway') {
       assert.equal(key.env.CHECK_TARGET, 'apps/ai-gateway');
+      assert.doesNotMatch(key.run, /--shard/, 'build-ai-gateway keeps its key behavior');
     }
     if (name === 'build' || name === 'build-ai-gateway') {
       const setupNode = steps.find(step => String(step.uses).startsWith('actions/setup-node@'));

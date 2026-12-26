@@ -37,7 +37,7 @@ function createRepo(t) {
     git('commit', '-q', '-m', message);
     return git('rev-parse', 'HEAD');
   };
-  return { root, write, commit };
+  return { root, write, commit, git };
 }
 
 function seedFixture(repo) {
@@ -531,6 +531,40 @@ test('partial group targets intersect explicit dirs with the group shard', t => 
   assert.equal(p2After.cacheable, 'true');
   assert.equal(p1After.key, p1Before.key, 'packages-1 partial key ignores packages-2 edits');
   assert.notEqual(p2After.key, p2Before.key, 'packages-2 partial key changes on packages-2 edits');
+});
+
+test('the build job tree shard invalidates a guard-only change and reuses identical trees', t => {
+  const repo = createRepo(t);
+  seedFixture(repo);
+  repo.write('apps/ai-gateway/package.json', `${JSON.stringify({ name: 'ai-gateway' })}\n`);
+  repo.write('apps/ai-gateway/src/index.ts', 'export const gateway = 1;\n');
+  repo.write('scripts/ci/check-web-runtime-imports.mjs', '// guard v1\n');
+  repo.commit('initial');
+
+  const buildArgs = () => ['--shard', repo.git('rev-parse', 'HEAD^{tree}')];
+  const webBase = run(repo.root, argsFor('apps/web', 'build', buildArgs())).key;
+  const gatewayBase = run(repo.root, argsFor('apps/ai-gateway', 'build')).key;
+
+  repo.write('scripts/ci/check-web-runtime-imports.mjs', '// guard v2\n');
+  repo.commit('guard change');
+  const webAfter = run(repo.root, argsFor('apps/web', 'build', buildArgs())).key;
+  assert.notEqual(
+    webAfter,
+    webBase,
+    'a guard-only change changes the web build key through the tree shard'
+  );
+  assert.equal(
+    run(repo.root, argsFor('apps/ai-gateway', 'build')).key,
+    gatewayBase,
+    'the gateway build key stays independent of the web tree shard'
+  );
+
+  repo.git('commit', '--allow-empty', '-q', '-m', 'identical tree');
+  assert.equal(
+    run(repo.root, argsFor('apps/web', 'build', buildArgs())).key,
+    webAfter,
+    'an identical tree reuses the web build key'
+  );
 });
 
 test('build targets produce deterministic keys invalidated by workspace source changes', t => {

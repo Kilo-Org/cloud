@@ -212,6 +212,7 @@
     "dependency-cruiser": "18.9.1",
     "dotenv": "catalog:",
     "drizzle-kit": "catalog:",
+    "esbuild": "0.28.2",
     "graphql": "17.1.0",
     "jest": "30.3.0",
     "knip": "6.39.0",

@@ -90,6 +90,12 @@
     ".github/workflows/ci.yml",
     "pnpm-lock.yaml"
   ],
+  "web_import_guard": [
+    "scripts/ci/check-web-runtime-imports.mjs",
+    "scripts/affected-workspaces.mjs",
+    "scripts/jsonc.mjs",
+    "scripts/validate.mjs"
+  ],
   "wiring": [
     ".github/workflows/**",
     ".github/actions/**",

@@ -337,6 +337,14 @@ function createTestRequest(path: string, headers?: HeadersInit) {
   });
 }
 
+/**
+ * A browser session for a signed-in `mockAuth`: a request without any credential is never checked
+ * for an account, so an anonymous caller sends none.
+ */
+function sessionHeaders(): HeadersInit | undefined {
+  return mockAuth.user ? { cookie: 'session=fixture' } : undefined;
+}
+
 const originalFetch = global.fetch;
 /** The live `/models` fixture padded to the catalogue floor the reader now enforces. */
 const liveCatalogue = cataloguePayload(mockOpenRouterModels.data);
@@ -429,7 +437,7 @@ describe('GET /api/v1/models', () => {
 
     async function listModels() {
       mockProviders();
-      const response = await GET(createTestRequest('/api/v1/models'));
+      const response = await GET(createTestRequest('/api/v1/models', sessionHeaders()));
       expect(response.status).toBe(200);
       return OpenRouterModelsResponseSchema.parse(await response.json()).data;
     }
@@ -439,6 +447,7 @@ describe('GET /api/v1/models', () => {
       const response = await validateModel(
         new NextRequest('http://localhost:3000/api/v1/models/validate', {
           method: 'POST',
+          headers: sessionHeaders(),
           body: JSON.stringify({ modelId }),
         })
       );
@@ -1145,7 +1154,7 @@ describe('final Enkrypt serialization boundaries', () => {
 
   async function responseFor(branch: Branch) {
     if (branch === 'direct') return getEnhancedOpenRouterModels({ countryCode: null });
-    const response = await GET(createTestRequest('/api/v1/models'));
+    const response = await GET(createTestRequest('/api/v1/models', sessionHeaders()));
     expect(response.status).toBe(200);
     return OpenRouterModelsResponseSchema.parse(await response.json());
   }

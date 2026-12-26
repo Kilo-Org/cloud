@@ -5,6 +5,10 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { sql, type SQL } from 'drizzle-orm';
 import { cliSessions, cli_sessions_v2 } from '@kilocode/db/schema';
 import {
+  DEFAULT_SESSION_SORT,
+  timestampSessionSortBySchema,
+} from '@kilocode/session-ingest-contracts';
+import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
@@ -48,7 +52,7 @@ const ListSessionsInputSchema = z.object({
   cursor: z.iso.datetime().optional(),
   limit: sessionListLimitSchema,
   createdOnPlatform: createdOnPlatformFilter.optional(),
-  orderBy: z.enum(['created_at', 'updated_at']).optional().default('updated_at'),
+  orderBy: timestampSessionSortBySchema.optional().default(DEFAULT_SESSION_SORT),
   organizationId: z.uuid().nullable().optional(),
   includeSubSessions: z.boolean().optional().default(false),
   gitUrl: gitUrlFilter.optional(),

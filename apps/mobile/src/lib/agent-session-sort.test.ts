@@ -10,6 +10,7 @@ describe('parseAgentSessionSortBy', () => {
   it('accepts every option', () => {
     expect(parseAgentSessionSortBy('updated_at')).toBe<AgentSessionSortBy>('updated_at');
     expect(parseAgentSessionSortBy('created_at')).toBe<AgentSessionSortBy>('created_at');
+    expect(parseAgentSessionSortBy('activity')).toBe<AgentSessionSortBy>('activity');
   });
 
   it('defaults to updated_at for missing, empty, or non-string values', () => {

@@ -11,7 +11,10 @@
   // follow, so every one of their exports reads as unused. One generator run
   // rewrites the whole directory; see scripts/generate-language-search-names.mjs.
   "ignoreIssues": {
-    "src/i18n/language-search-name-tables/*.ts": ["exports", "files"]
+    "src/i18n/language-search-name-tables/*.ts": ["exports", "files"],
+    // The legacy pending-link response type remains exported for native auth
+    // contract consumers even when only this module references it.
+    "src/lib/auth/native-auth-contract.ts": ["types"]
   },
   "ignoreDependencies": [
     "@expo/plist",

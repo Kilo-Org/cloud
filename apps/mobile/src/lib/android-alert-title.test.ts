@@ -60,7 +60,7 @@ describe('Android native alert title', () => {
     expect(/android:textAlignment="([^"]+)"/.exec(effectiveTitleLayout())?.[1]).toBe('textStart');
   });
 
-  it('preserves the native title class, ID, theme attributes, padding, and sizing', async () => {
+  it('preserves the native title class, ID, and theme attributes', async () => {
     await generateResources();
     const layout = effectiveTitleLayout();
 

@@ -16,6 +16,7 @@ import {
 import { act } from '@/test/renderer';
 import { waitFor } from '@/test/render-with-providers';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { clearFormDrafts, readFormDraft, resetFormDraftsForTests } from '@/lib/form-draft';
 
 const h = vi.hoisted(() => ({
@@ -119,6 +120,7 @@ describe('ProfileCommandsScreen Back', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetFormDraftsForTests();
+    setSignOutActive(false);
     h.guard.enabled = false;
     h.guard.callback = undefined;
     Object.assign(h.query, {
@@ -728,6 +730,81 @@ describe('ProfileCommandsScreen Back', () => {
     await waitFor(() => h.back.mock.calls.length > 0);
     expect(h.mutations.setCommands.mutateAsync).toHaveBeenCalledTimes(1);
     second.unmount();
+  });
+
+  it('settles a successful save that lands during an aborted auth transition', async () => {
+    const scope = 'profiles:commands:personal:profile-1';
+    h.query.data = testCommands(['a']);
+    h.query.isPending = false;
+    const pending = Promise.withResolvers<{ success: boolean }>();
+    h.mutations.setCommands.mutateAsync.mockReturnValueOnce(pending.promise);
+    const { renderer, unmount } = await mountScreen();
+
+    changeRowText(renderer.root, 0, 'edited');
+    commitRow(renderer.root, 0);
+    await waitFor(() => h.mutations.setCommands.mutateAsync.mock.calls.length === 1);
+
+    // The fence is raised and then rolled back without bumping the epoch, so
+    // the draft still belongs to the active account.
+    setSignOutActive(true);
+    await act(async () => {
+      pending.resolve({ success: true });
+      await pending.promise;
+    });
+    setSignOutActive(false);
+
+    const record = readFormDraft<{ pendingSaves: number; baseline: readonly string[] }>(
+      scope,
+      'record',
+      { pendingSaves: -1, baseline: [] }
+    );
+    expect(record.pendingSaves).toBe(0);
+    expect(record.baseline).toEqual(['edited']);
+    await waitFor(() => !h.guard.enabled);
+    pressBack(renderer.root);
+    await waitFor(() => h.back.mock.calls.length > 0);
+    expect(h.mutations.setCommands.mutateAsync).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
+  it('settles a failed save that lands during an aborted auth transition', async () => {
+    const scope = 'profiles:commands:personal:profile-1';
+    h.query.data = testCommands(['a']);
+    h.query.isPending = false;
+    const first = Promise.withResolvers<{ success: boolean }>();
+    const second = Promise.withResolvers<{ success: boolean }>();
+    h.mutations.setCommands.mutateAsync
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const { renderer, unmount } = await mountScreen();
+
+    changeRowText(renderer.root, 0, 'unsaved');
+    commitRow(renderer.root, 0);
+    await waitFor(() => h.mutations.setCommands.mutateAsync.mock.calls.length === 1);
+
+    setSignOutActive(true);
+    const error = new Error('placeholder');
+    error.message = '';
+    await act(async () => {
+      first.reject(error);
+      await first.promise.catch(() => undefined);
+    });
+    setSignOutActive(false);
+
+    expect(
+      readFormDraft<{ pendingSaves: number }>(scope, 'record', { pendingSaves: -1 }).pendingSaves
+    ).toBe(0);
+
+    // The released pending slot lets a later retry settle so the screen leaves.
+    pressBack(renderer.root);
+    await waitFor(() => h.mutations.setCommands.mutateAsync.mock.calls.length === 2);
+    await act(async () => {
+      second.resolve({ success: true });
+      await second.promise;
+    });
+    await waitFor(() => h.back.mock.calls.length > 0);
+    expect(h.guard.enabled).toBe(false);
+    unmount();
   });
 
   it('does not recreate or toast a draft when a failed save settles after the account changes', async () => {

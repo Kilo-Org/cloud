@@ -59,16 +59,18 @@ export function useProfileCommandsSave({
     const epoch = currentAuthEpoch();
     try {
       await saveCommands.mutateAsync({ profileId, commands: nextCommands });
-      if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+      if (!isCurrentAuthEpoch(epoch)) {
         return 'skipped';
       }
       // Advance the baseline only once the server confirms this payload, so a
       // remounted consumer keeps seeing unsaved work until the write settles.
-      updateStoredCommandsDraft(draftScope, draft => ({
+      // The record may already be cleared by a completed account boundary, in
+      // which case there is no draft left to update.
+      const updated = updateStoredCommandsDraft(draftScope, draft => ({
         ...draft,
         baseline: nextCommands,
       }));
-      return 'saved';
+      return updated === undefined ? 'skipped' : 'saved';
     } catch (error) {
       // The account boundary may have cleared the session while the write was
       // in flight: do not recreate its draft or toast into the next account.
@@ -120,9 +122,12 @@ export function useProfileCommandsSave({
       outcome = await write(nextCommands);
       return outcome !== 'failed';
     } finally {
-      // A save that settles after the account changed must not touch a record
-      // the next account created for the same scope.
-      if (isCurrentAuthEpoch(epoch) && !isSignOutActive()) {
+      // The auth epoch is the durable account fence: a transient sign-out or
+      // sign-in fence that aborts keeps the epoch, so the record still belongs
+      // to the active session and the pending count must settle. A completed
+      // boundary advances the epoch and clears the record, so a late save
+      // cannot touch the next account's draft.
+      if (isCurrentAuthEpoch(epoch)) {
         updateStoredCommandsDraft(draftScope, draft => {
           const pendingSaves = Math.max(0, draft.pendingSaves - 1);
           // A snapshot observed while the write was pending may predate the

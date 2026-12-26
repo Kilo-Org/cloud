@@ -1,5 +1,5 @@
 // eslint-disable-next-line import/no-nodejs-modules -- vitest-only guard, runs in node, never bundled into the app
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync } from 'node:fs';
 // eslint-disable-next-line import/no-nodejs-modules -- vitest-only guard, runs in node, never bundled into the app
 import { fileURLToPath } from 'node:url';
 
@@ -11,6 +11,7 @@ import {
   type AppActionId,
   parseAppActionUrl,
 } from '../../src/lib/app-actions/app-action-contract';
+import { actionName, actionString, readSource, sorted } from './action-contract.test-helpers';
 
 /**
  * The Android entry points are native sources, so this suite reads them: the
@@ -23,36 +24,14 @@ import {
 const ANDROID = './android/src/main';
 const KOTLIN = `${ANDROID}/java/expo/modules/kiloappactions`;
 
-function readSource(path: string): string {
-  return readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8');
-}
-
 const MANIFEST = readSource(`${ANDROID}/AndroidManifest.xml`);
 const MODULE_SOURCE = readSource(`${KOTLIN}/KiloAppActionsModule.kt`);
 const ACTIVITY_SOURCE = readSource(`${KOTLIN}/KiloActionActivity.kt`);
 const SHORTCUTS_XML = readSource(`${ANDROID}/res/xml/shortcuts.xml`);
 
-/** The custom intent action prefix the exported entry point answers. */
-const ACTION_PREFIX = 'com.kilocode.kiloapp.action.';
-
-/** `StartAgent` → `START_AGENT`. */
-function actionName(action: AppActionId): string {
-  return action.replaceAll(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase();
-}
-
-/** The manifest/declaration action string for one contract action. */
-function actionString(action: AppActionId): string {
-  return `${ACTION_PREFIX}${actionName(action)}`;
-}
-
 /** The action strings of the contract, for an order-insensitive comparison. */
 function contractActionStrings(): string[] {
   return APP_ACTION_IDS.map(action => actionString(action));
-}
-
-/** The values, sorted for an order-insensitive comparison. */
-function sorted(values: readonly string[]): string[] {
-  return values.toSorted((left, right) => left.localeCompare(right));
 }
 
 describe('the four actions the entry point answers', () => {

@@ -42,6 +42,14 @@ import {
   widgetPropsFor,
 } from './widget-render';
 
+// Import side effect: installs the real token delivery. The root layout's
+// `@/glanceable-ios/register` used to pull it in through `adopt-activity.ts`,
+// but that module is empty-stubbed on Android and headless Android processes
+// (push, periodic refresh, widget and approve tasks) load this sink without a
+// route tree. Without this import the Android ongoing token never registers
+// and scope cleanup stays on the no-op delivery.
+import '@/lib/glanceable/delivery-registration';
+
 // Re-exported because the approve task and the widget suite import them from the
 // sink; the notice state itself lives in `@/lib/glanceable/action-notice`.
 export { setGlanceableActionApproving, setGlanceableActionNotice };

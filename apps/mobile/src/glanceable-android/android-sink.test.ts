@@ -32,6 +32,7 @@ vi.mock('expo-localization', () => ({
   getLocales: () => [{ languageTag: 'en-US' }],
   getCalendars: () => [{ uses24hourClock: false }],
 }));
+vi.mock('@/lib/glanceable/delivery-registration', () => ({}));
 
 const mocks = vi.hoisted(() => {
   type Card = {

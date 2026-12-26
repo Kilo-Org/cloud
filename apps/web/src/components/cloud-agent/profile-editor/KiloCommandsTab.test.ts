@@ -9,6 +9,12 @@ import type { KiloCommandsTab as KiloCommandsTabComponent } from './KiloCommands
 const mockToast = { success: jest.fn(), error: jest.fn() };
 const createKiloCommand = jest.fn<(input: unknown) => Promise<void>>();
 const updateKiloCommand = jest.fn<(input: unknown) => Promise<void>>();
+let mockModelsSelectorResult: { data: { data: { id: string; name: string }[] } | [] } = {
+  data: [],
+};
+let mockModelComboboxProps:
+  | { models: { id: string; name: string }[]; isLoading?: boolean }
+  | undefined;
 
 jest.mock('sonner', () => ({ toast: mockToast }));
 jest.mock('@/hooks/useCloudAgentProfiles', () => ({
@@ -19,10 +25,13 @@ jest.mock('@/hooks/useCloudAgentProfiles', () => ({
   }),
 }));
 jest.mock('@/lib/hooks/use-openrouter-models', () => ({
-  useModelSelectorList: () => ({ data: [], isLoading: false, error: null }),
+  useModelSelectorList: () => mockModelsSelectorResult,
 }));
 jest.mock('@/components/shared/ModelCombobox', () => ({
-  ModelCombobox: () => null,
+  ModelCombobox: (props: { models: { id: string; name: string }[]; isLoading?: boolean }) => {
+    mockModelComboboxProps = props;
+    return null;
+  },
 }));
 
 type LinkedomModule = {
@@ -38,6 +47,8 @@ describe('KiloCommandsTab name validation', () => {
   beforeEach(async () => {
     mockToast.success.mockReset();
     mockToast.error.mockReset();
+    mockModelsSelectorResult = { data: [] };
+    mockModelComboboxProps = undefined;
     createKiloCommand.mockReset();
     updateKiloCommand.mockReset();
     createKiloCommand.mockResolvedValue(undefined);
@@ -142,6 +153,26 @@ describe('KiloCommandsTab name validation', () => {
     if (!button) throw new Error(`Button ${text} missing`);
     return button;
   }
+
+  it('passes catalog models to the model picker as mapped options', async () => {
+    mockModelsSelectorResult = {
+      data: { data: [{ id: 'anthropic/claude-sonnet', name: 'Claude Sonnet' }] },
+    };
+
+    await openAddForm();
+
+    expect(mockModelComboboxProps?.models).toEqual([
+      expect.objectContaining({ id: 'anthropic/claude-sonnet', name: 'Claude Sonnet' }),
+    ]);
+    expect(mockModelComboboxProps?.isLoading).toBe(false);
+  });
+
+  it('passes an empty picker option list when the selector result has no catalog entries', async () => {
+    await openAddForm();
+
+    expect(mockModelComboboxProps?.models).toEqual([]);
+    expect(mockModelComboboxProps?.isLoading).toBe(false);
+  });
 
   it('rejects a built-in command name with an inline invalid state and conflict toast', async () => {
     const element = await openAddForm();

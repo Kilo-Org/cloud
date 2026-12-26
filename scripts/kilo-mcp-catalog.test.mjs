@@ -308,10 +308,10 @@ function assertPnpmCacheSteps(job, gate, jobName) {
   );
 }
 
-/** The `grep -Eq '…'` pattern a change-detection step runs. */
+/** The `grep -E '…'` pattern a change-detection step runs. */
 function detectionPattern(step, jobName) {
-  const match = /\bgrep -Eq '([^']+)'/.exec(step.run ?? '');
-  assert.ok(match, `${jobName}: the change-detection step must grep the changed paths with -Eq`);
+  const match = /\bgrep -Eq? '([^']+)'/.exec(step.run ?? '');
+  assert.ok(match, `${jobName}: the change-detection step must grep the changed paths with -E`);
   return match[1];
 }
 
@@ -1508,8 +1508,11 @@ function detectCatalog(change, damage = () => {}) {
   const repo = mkdtempSync(join(tmpdir(), 'catalog-detect-'));
   // The developer's Git configuration (hooks, signing) and a caller's GIT_*
   // variables must not reach the throwaway repository.
-  const { GIT_DIR: _dir, GIT_WORK_TREE: _tree, GIT_INDEX_FILE: _index, ...inherited } = process.env;
-  const env = { ...inherited, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+  const env = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))),
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+  };
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', env }).trim();
   try {
     git('init', '-q');

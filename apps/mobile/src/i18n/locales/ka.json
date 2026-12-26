@@ -5013,6 +5013,32 @@
       "csvCost": "ღირებულება (USD)",
       "rowSummary": "{{requests}} მოთხოვნა · {{tokens}}",
       "emptyTitle": "გამოყენების მონაცემები არ არის"
+    },
+    "range7d": "ბოლო კვირა",
+    "range30d": "ბოლო თვე",
+    "range1y": "ბოლო წელი",
+    "costSourcePicker": "ღირებულების საფუძველი",
+    "granularityPicker": "დეტალიზაცია",
+    "costSource": {
+      "cost": "დარიცხული ღირებულება",
+      "market": "საბაზრო შეფასება"
+    },
+    "trend": {
+      "granularity": {
+        "day": "დღე"
+      },
+      "metrics": {
+        "errorRate": "შეცდომის მაჩვენებელი",
+        "avgLatencyMs": "საშ. შეყოვნება",
+        "avgGenerationTimeMs": "საშ. გენერაციის დრო",
+        "costPerRequest": "ღირებულება / მოთხოვნა",
+        "tokensPerRequest": "ტოკენები / მოთხოვნა",
+        "cacheHitRatio": "ქეშის მოხვედრის მაჩვენებელი",
+        "outputInputRatio": "გამოტანის / შეყვანის მაჩვენებელი",
+        "marketCost": "შეფასებული საბაზრო ღირებულება",
+        "marketCostPerRequest": "შეფასებული საბაზრო ღირებულება / მოთხოვნა"
+      },
+      "otherSeries": "სხვა ({{total}})"
     }
   },
   "integrations": {

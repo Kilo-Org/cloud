@@ -1,7 +1,57 @@
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
+import { type inferRouterInputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
-import { formatPrefixedMoney, formatPrefixedUsd } from '@/lib/format';
+import { formatNumber, formatPrefixedMoney, formatPrefixedUsd } from '@/lib/format';
+import { type UsageCostSource } from '@/lib/hooks/usage-window';
 import { computeHourlyUsdFromCentsPerSecond } from '@/lib/session-compute-total';
+
+/** Every trend metric the usage analytics API accepts. */
+export type UsageMetric =
+  inferRouterInputs<MobileRouter>['usageAnalytics']['getTimeseries']['metric'];
+
+/** The trend metrics in picker order, matching web's report controls. */
+export const USAGE_METRIC_OPTIONS = [
+  { value: 'cost' },
+  { value: 'requests' },
+  { value: 'tokens' },
+  { value: 'inputTokens' },
+  { value: 'outputTokens' },
+  { value: 'errorRate' },
+  { value: 'avgLatencyMs' },
+  { value: 'avgGenerationTimeMs' },
+  { value: 'costPerRequest' },
+  { value: 'tokensPerRequest' },
+  { value: 'cacheHitRatio' },
+  { value: 'outputInputRatio' },
+] as const satisfies readonly { value: UsageMetric }[];
+
+const METRIC_LABEL_KEYS = {
+  cost: 'common.cost',
+  requests: 'organization.usageStats.requests',
+  tokens: 'codeReviewer.reviewDetail.tokens',
+  inputTokens: 'organization.usageStats.inputTokens',
+  outputTokens: 'organization.usageStats.outputTokens',
+  errorRate: 'usage.trend.metrics.errorRate',
+  avgLatencyMs: 'usage.trend.metrics.avgLatencyMs',
+  avgGenerationTimeMs: 'usage.trend.metrics.avgGenerationTimeMs',
+  costPerRequest: 'usage.trend.metrics.costPerRequest',
+  tokensPerRequest: 'usage.trend.metrics.tokensPerRequest',
+  cacheHitRatio: 'usage.trend.metrics.cacheHitRatio',
+  outputInputRatio: 'usage.trend.metrics.outputInputRatio',
+} as const satisfies Record<UsageMetric, string>;
+
+/** The label key for a trend metric, naming the market basis for its cost measures. */
+export function usageMetricLabelKey(metric: UsageMetric, costSource: UsageCostSource): string {
+  if (costSource === 'market') {
+    if (metric === 'cost') {
+      return 'usage.trend.metrics.marketCost';
+    }
+    if (metric === 'costPerRequest') {
+      return 'usage.trend.metrics.marketCostPerRequest';
+    }
+  }
+  return METRIC_LABEL_KEYS[metric];
+}
 
 /**
  * A compute charge in web's six-digit precision. Sub-cent segments are real
@@ -40,6 +90,56 @@ export function formatUsageCostPrecise(value: number, locale: string): string {
     minimumFractionDigits: 4,
     maximumFractionDigits: 4,
   });
+}
+
+/**
+ * A trend value in its own unit: money uses the usage screen's cost shapes,
+ * volumes use compact counts, ratios use percentages and rates use milliseconds
+ * or seconds, matching web's `formatMetric`.
+ */
+export function formatUsageMetric(metric: UsageMetric, value: number, locale: string): string {
+  switch (metric) {
+    case 'cost': {
+      return formatUsageCost(value, locale);
+    }
+    case 'costPerRequest': {
+      return formatUsageCostPrecise(value, locale);
+    }
+    case 'requests': {
+      return formatNumber(Math.round(value), locale);
+    }
+    case 'tokens':
+    case 'inputTokens':
+    case 'outputTokens': {
+      return formatNumber(value, locale, { notation: 'compact', maximumFractionDigits: 1 });
+    }
+    case 'errorRate':
+    case 'cacheHitRatio': {
+      return formatNumber(value, locale, { style: 'percent', maximumFractionDigits: 1 });
+    }
+    case 'avgLatencyMs':
+    case 'avgGenerationTimeMs': {
+      if (value >= 1000) {
+        return `${formatNumber(value / 1000, locale, {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })}s`;
+      }
+      return `${formatNumber(Math.round(value), locale)}ms`;
+    }
+    case 'tokensPerRequest': {
+      return formatNumber(Math.round(value), locale);
+    }
+    case 'outputInputRatio': {
+      return `${formatNumber(value, locale, {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })}x`;
+    }
+    default: {
+      return formatNumber(value, locale);
+    }
+  }
 }
 
 /**

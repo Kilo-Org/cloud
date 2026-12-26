@@ -4926,6 +4926,32 @@
       "csvCost": "ចំណាយ (USD)",
       "rowSummary": "{{requests}} សំណើ · {{tokens}}",
       "emptyTitle": "គ្មានទិន្នន័យការប្រើប្រាស់ទេ"
+    },
+    "range7d": "7 ថ្ងៃចុងក្រោយ",
+    "range30d": "30 ថ្ងៃចុងក្រោយ",
+    "range1y": "1 ឆ្នាំចុងក្រោយ",
+    "costSourcePicker": "មូលដ្ឋានចំណាយ",
+    "granularityPicker": "កម្រិតលម្អិត",
+    "costSource": {
+      "cost": "ចំណាយតាមវិក្កយបត្រ",
+      "market": "ការប៉ាន់ស្មានទីផ្សារ"
+    },
+    "trend": {
+      "granularity": {
+        "day": "ថ្ងៃ"
+      },
+      "metrics": {
+        "errorRate": "អត្រាកំហុស",
+        "avgLatencyMs": "ភាពយឺតយ៉ាវមធ្យម",
+        "avgGenerationTimeMs": "ពេលវេលាបង្កើតមធ្យម",
+        "costPerRequest": "ចំណាយ / សំណើ",
+        "tokensPerRequest": "តូខេន / សំណើ",
+        "cacheHitRatio": "សមាមាត្របុកឃ្លាំងសម្ងាត់",
+        "outputInputRatio": "សមាមាត្រទិន្នផល / ទិន្នន័យបញ្ចូល",
+        "marketCost": "ចំណាយទីផ្សារប៉ាន់ស្មាន",
+        "marketCostPerRequest": "ចំណាយទីផ្សារប៉ាន់ស្មាន / សំណើ"
+      },
+      "otherSeries": "ផ្សេងទៀត ({{total}})"
     }
   },
   "integrations": {

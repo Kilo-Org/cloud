@@ -5015,6 +5015,32 @@
       "csvCost": "ఖర్చు (USD)",
       "rowSummary": "{{requests}} అభ్యర్థనలు · {{tokens}}",
       "emptyTitle": "వినియోగ డేటా లేదు"
+    },
+    "range7d": "గత వారం",
+    "range30d": "గత నెల",
+    "range1y": "గత సంవత్సరం",
+    "costSourcePicker": "ఖర్చు ప్రాతిపదిక",
+    "granularityPicker": "సూక్ష్మత",
+    "costSource": {
+      "cost": "బిల్ చేసిన ఖర్చు",
+      "market": "మార్కెట్ అంచనా"
+    },
+    "trend": {
+      "granularity": {
+        "day": "రోజు"
+      },
+      "metrics": {
+        "errorRate": "లోపాల రేటు",
+        "avgLatencyMs": "సగటు లేటెన్సీ",
+        "avgGenerationTimeMs": "సగటు జనరేషన్ సమయం",
+        "costPerRequest": "ఖర్చు / అభ్యర్థన",
+        "tokensPerRequest": "టోకెన్లు / అభ్యర్థన",
+        "cacheHitRatio": "కాష్ హిట్ నిష్పత్తి",
+        "outputInputRatio": "అవుట్‌పుట్ / ఇన్‌పుట్ నిష్పత్తి",
+        "marketCost": "అంచనా మార్కెట్ ఖర్చు",
+        "marketCostPerRequest": "అంచనా మార్కెట్ ఖర్చు / అభ్యర్థన"
+      },
+      "otherSeries": "ఇతర ({{total}})"
     }
   },
   "integrations": {

@@ -5013,6 +5013,32 @@
       "csvCost": "Kostua (USD)",
       "rowSummary": "{{requests}} eskaera · {{tokens}}",
       "emptyTitle": "Ez dago erabilera-daturik"
+    },
+    "range7d": "Azken astea",
+    "range30d": "Azken hilabetea",
+    "range1y": "Azken urtea",
+    "costSourcePicker": "Kostu-oinarria",
+    "granularityPicker": "Granulartasuna",
+    "costSource": {
+      "cost": "Fakturatutako kostua",
+      "market": "Merkatu-estimazioa"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Eguna"
+      },
+      "metrics": {
+        "errorRate": "Errore-tasa",
+        "avgLatencyMs": "Latentzia ertaina",
+        "avgGenerationTimeMs": "Sorkuntza-denbora ertaina",
+        "costPerRequest": "Kostua / eskaera",
+        "tokensPerRequest": "Tokenak / eskaera",
+        "cacheHitRatio": "Cachearen arrakasta-tasa",
+        "outputInputRatio": "Irteera / sarrera ratioa",
+        "marketCost": "Merkatu-kostu estimatua",
+        "marketCostPerRequest": "Merkatu-kostu estimatua / eskaera"
+      },
+      "otherSeries": "Besteak ({{total}})"
     }
   },
   "integrations": {

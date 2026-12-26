@@ -5013,6 +5013,32 @@
       "csvCost": "Kulu (USD)",
       "rowSummary": "{{requests}} päringut · {{tokens}}",
       "emptyTitle": "Kasutusandmeid pole"
+    },
+    "range7d": "Viimane nädal",
+    "range30d": "Viimane kuu",
+    "range1y": "Viimane aasta",
+    "costSourcePicker": "Kulu alus",
+    "granularityPicker": "Detailsus",
+    "costSource": {
+      "cost": "Arveldatud kulu",
+      "market": "Turuhinnang"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Päev"
+      },
+      "metrics": {
+        "errorRate": "Vigade määr",
+        "avgLatencyMs": "Keskm. latentsus",
+        "avgGenerationTimeMs": "Keskm. genereerimisaeg",
+        "costPerRequest": "Kulu / päring",
+        "tokensPerRequest": "Tokenid / päring",
+        "cacheHitRatio": "Vahemälu tabamuste suhe",
+        "outputInputRatio": "Väljundi / sisendi suhe",
+        "marketCost": "Hinnanguline turukulu",
+        "marketCostPerRequest": "Hinnanguline turukulu / päring"
+      },
+      "otherSeries": "Muu ({{total}})"
     }
   },
   "integrations": {

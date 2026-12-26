@@ -5013,6 +5013,32 @@
       "csvCost": "لاگت (USD)",
       "rowSummary": "{{requests}} درخواستیں · {{tokens}}",
       "emptyTitle": "کوئی استعمال کا ڈیٹا نہیں"
+    },
+    "range7d": "گزشتہ ہفتہ",
+    "range30d": "گزشتہ مہینہ",
+    "range1y": "گزشتہ سال",
+    "costSourcePicker": "لاگت کی بنیاد",
+    "granularityPicker": "تفصیل کی سطح",
+    "costSource": {
+      "cost": "بل کی گئی لاگت",
+      "market": "مارکیٹ کا تخمینہ"
+    },
+    "trend": {
+      "granularity": {
+        "day": "دن"
+      },
+      "metrics": {
+        "errorRate": "خرابی کی شرح",
+        "avgLatencyMs": "اوسط تاخیر",
+        "avgGenerationTimeMs": "اوسط جنریشن وقت",
+        "costPerRequest": "لاگت / درخواست",
+        "tokensPerRequest": "ٹوکن / درخواست",
+        "cacheHitRatio": "کیش ہٹ کا تناسب",
+        "outputInputRatio": "آؤٹ پٹ / ان پٹ کا تناسب",
+        "marketCost": "مارکیٹ لاگت کا تخمینہ",
+        "marketCostPerRequest": "مارکیٹ لاگت کا تخمینہ / درخواست"
+      },
+      "otherSeries": "دیگر ({{total}})"
     }
   },
   "integrations": {

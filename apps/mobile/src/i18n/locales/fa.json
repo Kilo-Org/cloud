@@ -5013,6 +5013,32 @@
       "csvCost": "هزینه (دلار آمریکا)",
       "rowSummary": "{{requests}} درخواست · {{tokens}}",
       "emptyTitle": "داده مصرفی موجود نیست"
+    },
+    "range7d": "۷ روز",
+    "range30d": "۳۰ روز",
+    "range1y": "۱ سال",
+    "costSourcePicker": "مبنای هزینه",
+    "granularityPicker": "دانه‌بندی",
+    "costSource": {
+      "cost": "هزینه صورت‌حساب",
+      "market": "برآورد بازار"
+    },
+    "trend": {
+      "granularity": {
+        "day": "روز"
+      },
+      "metrics": {
+        "errorRate": "نرخ خطا",
+        "avgLatencyMs": "میانگین تأخیر",
+        "avgGenerationTimeMs": "میانگین زمان تولید",
+        "costPerRequest": "هزینه / درخواست",
+        "tokensPerRequest": "توکن / درخواست",
+        "cacheHitRatio": "نرخ برخورد کش",
+        "outputInputRatio": "نسبت خروجی / ورودی",
+        "marketCost": "برآورد هزینه بازار",
+        "marketCostPerRequest": "برآورد هزینه بازار / درخواست"
+      },
+      "otherSeries": "سایر ({{total}})"
     }
   },
   "integrations": {

@@ -5201,6 +5201,32 @@
       "csvCost": "Kaina (USD)",
       "rowSummary": "{{requests}} užklausos · {{tokens}}",
       "emptyTitle": "Naudojimo duomenų nėra"
+    },
+    "range7d": "Praėjusi savaitė",
+    "range30d": "Praėjęs mėnuo",
+    "range1y": "Praėję metai",
+    "costSourcePicker": "Kainos pagrindas",
+    "granularityPicker": "Detalizavimo lygis",
+    "costSource": {
+      "cost": "Faktinė kaina",
+      "market": "Rinkos įvertis"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Diena"
+      },
+      "metrics": {
+        "errorRate": "Klaidų dažnis",
+        "avgLatencyMs": "Vid. vėlavimas",
+        "avgGenerationTimeMs": "Vid. generavimo laikas",
+        "costPerRequest": "Kaina / užklausą",
+        "tokensPerRequest": "Žetonai / užklausą",
+        "cacheHitRatio": "Talpyklos pataikymo santykis",
+        "outputInputRatio": "Išvesties / įvesties santykis",
+        "marketCost": "Įvertinta rinkos kaina",
+        "marketCostPerRequest": "Įvertinta rinkos kaina / užklausą"
+      },
+      "otherSeries": "Kiti ({{total}})"
     }
   },
   "integrations": {

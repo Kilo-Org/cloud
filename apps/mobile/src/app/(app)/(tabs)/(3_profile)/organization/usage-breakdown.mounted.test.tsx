@@ -292,7 +292,7 @@ describe('OrganizationUsageBreakdownRoute stack repair', () => {
 
   it('omits filters and org when absent from the rebuilt self href', async () => {
     await mountRoute(
-      { range: '90d', dimension: 'feature' },
+      { range: '1y', dimension: 'feature' },
       {
         routes: [
           { key: 'tabs', name: '(tabs)' },
@@ -309,7 +309,7 @@ describe('OrganizationUsageBreakdownRoute stack repair', () => {
     );
     expect(router.push).toHaveBeenNthCalledWith(
       2,
-      `${ORGANIZATION_BREAKDOWN_PATH}?range=90d&dimension=feature&stackRebuilt=1`
+      `${ORGANIZATION_BREAKDOWN_PATH}?range=1y&dimension=feature&stackRebuilt=1`
     );
   });
 

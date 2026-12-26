@@ -5013,6 +5013,32 @@
       "csvCost": "Зардал (USD)",
       "rowSummary": "{{requests}} хүсэлт · {{tokens}}",
       "emptyTitle": "Ашиглалтын өгөгдөл байхгүй"
+    },
+    "range7d": "7 хоног",
+    "range30d": "30 хоног",
+    "range1y": "1 жил",
+    "costSourcePicker": "Зардлын суурь",
+    "granularityPicker": "Нарийвчлал",
+    "costSource": {
+      "cost": "Нэхэмжилсэн зардал",
+      "market": "Зах зээлийн тооцоо"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Өдөр"
+      },
+      "metrics": {
+        "errorRate": "Алдааны хувь",
+        "avgLatencyMs": "Дундаж хоцролт",
+        "avgGenerationTimeMs": "Дундаж үүсгэлтийн хугацаа",
+        "costPerRequest": "Зардал / хүсэлт",
+        "tokensPerRequest": "Токен / хүсэлт",
+        "cacheHitRatio": "Кэшийн цохилтын харьцаа",
+        "outputInputRatio": "Гаралт / оролтын харьцаа",
+        "marketCost": "Зах зээлийн тооцоолсон зардал",
+        "marketCostPerRequest": "Зах зээлийн тооцоолсон зардал / хүсэлт"
+      },
+      "otherSeries": "Бусад ({{total}})"
     }
   },
   "integrations": {

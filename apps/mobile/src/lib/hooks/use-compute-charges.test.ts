@@ -21,8 +21,8 @@ describe('buildComputeChargesInput', () => {
       })
     ).toEqual({
       view: 'self',
-      startDate: '2026-11-06T00:00:00.000Z',
-      endDate: '2026-11-12T15:30:00.000Z',
+      startDate: '2026-11-05T15:00:00.000Z',
+      endDate: '2026-11-12T16:00:00.000Z',
       groupBy: 'day',
       page: 0,
     });
@@ -39,8 +39,8 @@ describe('buildComputeChargesInput', () => {
     ).toEqual({
       organizationId: 'org-1',
       view: 'all',
-      startDate: '2026-11-06T00:00:00.000Z',
-      endDate: '2026-11-12T15:30:00.000Z',
+      startDate: '2026-11-05T15:00:00.000Z',
+      endDate: '2026-11-12T16:00:00.000Z',
       groupBy: 'session',
       page: 2,
     });
@@ -57,8 +57,8 @@ describe('buildComputeChargesInput', () => {
     ).toEqual({
       organizationId: 'org-1',
       view: 'self',
-      startDate: '2026-11-06T00:00:00.000Z',
-      endDate: '2026-11-12T15:30:00.000Z',
+      startDate: '2026-11-05T15:00:00.000Z',
+      endDate: '2026-11-12T16:00:00.000Z',
       groupBy: 'day',
       page: 1,
     });

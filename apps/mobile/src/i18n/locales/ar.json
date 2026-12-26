@@ -5389,6 +5389,32 @@
       "csvCost": "التكلفة (USD)",
       "rowSummary": "{{requests}} طلب · {{tokens}}",
       "emptyTitle": "لا توجد بيانات استخدام"
+    },
+    "range7d": "آخر 7 أيام",
+    "range30d": "آخر 30 يومًا",
+    "range1y": "آخر سنة",
+    "costSourcePicker": "أساس التكلفة",
+    "granularityPicker": "الدقة الزمنية",
+    "costSource": {
+      "cost": "التكلفة المفوترة",
+      "market": "تقدير السوق"
+    },
+    "trend": {
+      "granularity": {
+        "day": "يوم"
+      },
+      "metrics": {
+        "errorRate": "معدل الأخطاء",
+        "avgLatencyMs": "متوسط زمن الاستجابة",
+        "avgGenerationTimeMs": "متوسط زمن التوليد",
+        "costPerRequest": "التكلفة / الطلب",
+        "tokensPerRequest": "الرموز / الطلب",
+        "cacheHitRatio": "نسبة إصابة الذاكرة المؤقتة",
+        "outputInputRatio": "نسبة المخرجات / المدخلات",
+        "marketCost": "تكلفة السوق المقدّرة",
+        "marketCostPerRequest": "تكلفة السوق المقدّرة / الطلب"
+      },
+      "otherSeries": "أخرى ({{total}})"
     }
   },
   "integrations": {

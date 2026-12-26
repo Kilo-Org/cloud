@@ -5201,6 +5201,32 @@
       "csvCost": "Strošek (USD)",
       "rowSummary": "{{requests}} zahtev · {{tokens}}",
       "emptyTitle": "Ni podatkov o porabi"
+    },
+    "range7d": "7 dni",
+    "range30d": "30 dni",
+    "range1y": "1 leto",
+    "costSourcePicker": "Stroškovna osnova",
+    "granularityPicker": "Zrnatost",
+    "costSource": {
+      "cost": "Obračunani stroški",
+      "market": "Tržna ocena"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Dan"
+      },
+      "metrics": {
+        "errorRate": "Stopnja napak",
+        "avgLatencyMs": "Povp. zakasnitev",
+        "avgGenerationTimeMs": "Povp. čas generiranja",
+        "costPerRequest": "Strošek / zahtevo",
+        "tokensPerRequest": "Žetoni / zahtevo",
+        "cacheHitRatio": "Delež zadetkov predpomnilnika",
+        "outputInputRatio": "Razmerje izhod / vhod",
+        "marketCost": "Ocenjeni tržni stroški",
+        "marketCostPerRequest": "Ocenjeni tržni strošek / zahtevo"
+      },
+      "otherSeries": "Drugo ({{total}})"
     }
   },
   "integrations": {

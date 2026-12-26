@@ -5201,6 +5201,32 @@
       "csvCost": "Кошт (USD)",
       "rowSummary": "{{requests}} запытаў · {{tokens}}",
       "emptyTitle": "Няма даных пра выкарыстанне"
+    },
+    "range7d": "7 дзён",
+    "range30d": "30 дзён",
+    "range1y": "1 год",
+    "costSourcePicker": "База кошту",
+    "granularityPicker": "Дэталёвасць",
+    "costSource": {
+      "cost": "Кошт па рахунку",
+      "market": "Рынкавая ацэнка"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Дзень"
+      },
+      "metrics": {
+        "errorRate": "Доля памылак",
+        "avgLatencyMs": "Сяр. затрымка",
+        "avgGenerationTimeMs": "Сяр. час генерацыі",
+        "costPerRequest": "Кошт / запыт",
+        "tokensPerRequest": "Токены / запыт",
+        "cacheHitRatio": "Доля трапленняў у кэш",
+        "outputInputRatio": "Выхад / уваход",
+        "marketCost": "Ацэначны рынкавы кошт",
+        "marketCostPerRequest": "Ацэначны рынкавы кошт / запыт"
+      },
+      "otherSeries": "Іншыя ({{total}})"
     }
   },
   "integrations": {

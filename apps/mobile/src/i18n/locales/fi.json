@@ -5013,6 +5013,32 @@
       "csvCost": "Kustannus (USD)",
       "rowSummary": "{{requests}} pyyntöä · {{tokens}}",
       "emptyTitle": "Ei käyttötietoja"
+    },
+    "range7d": "7 päivää",
+    "range30d": "30 päivää",
+    "range1y": "1 vuosi",
+    "costSourcePicker": "Kustannusperuste",
+    "granularityPicker": "Tarkkuus",
+    "costSource": {
+      "cost": "Laskutettu kustannus",
+      "market": "Markkina-arvio"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Päivä"
+      },
+      "metrics": {
+        "errorRate": "Virheprosentti",
+        "avgLatencyMs": "Keskimääräinen viive",
+        "avgGenerationTimeMs": "Keskimääräinen generointiaika",
+        "costPerRequest": "Kustannus / pyyntö",
+        "tokensPerRequest": "Tokenit / pyyntö",
+        "cacheHitRatio": "Välimuistin osumatarkkuus",
+        "outputInputRatio": "Tuotos / syöte -suhde",
+        "marketCost": "Arvioitu markkinakustannus",
+        "marketCostPerRequest": "Arvioitu markkinakustannus / pyyntö"
+      },
+      "otherSeries": "Muut ({{total}})"
     }
   },
   "integrations": {

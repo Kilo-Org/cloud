@@ -518,9 +518,9 @@ describe('UsageBreakdownScreen connected export and scope', () => {
         node.props.accessibilityLabel === i18n.t('usage.rangePicker')
     );
     act(() => {
-      (rangePicker.props.onChange as (value: string) => void)('90d');
+      (rangePicker.props.onChange as (value: string) => void)('1y');
     });
-    expect(tableState.calls.at(-1)).toEqual([{ kind: 'personal' }, '90d', 'none', filters]);
+    expect(tableState.calls.at(-1)).toEqual([{ kind: 'personal' }, '1y', 'none', filters]);
     ui.unmount();
   });
 

@@ -5013,6 +5013,32 @@
       "csvCost": "खर्च (USD)",
       "rowSummary": "{{requests}} विनंत्या · {{tokens}}",
       "emptyTitle": "वापर डेटा नाही"
+    },
+    "range7d": "मागील आठवडा",
+    "range30d": "मागील महिना",
+    "range1y": "मागील वर्ष",
+    "costSourcePicker": "खर्च आधार",
+    "granularityPicker": "ग्रॅन्युलॅरिटी",
+    "costSource": {
+      "cost": "बिल केलेला खर्च",
+      "market": "बाजार अंदाज"
+    },
+    "trend": {
+      "granularity": {
+        "day": "दिवस"
+      },
+      "metrics": {
+        "errorRate": "त्रुटी दर",
+        "avgLatencyMs": "सरासरी विलंब",
+        "avgGenerationTimeMs": "सरासरी निर्मिती वेळ",
+        "costPerRequest": "खर्च / विनंती",
+        "tokensPerRequest": "टोकन / विनंती",
+        "cacheHitRatio": "कॅश हिट दर",
+        "outputInputRatio": "आउटपुट / इनपुट गुणोत्तर",
+        "marketCost": "अंदाजित बाजार खर्च",
+        "marketCostPerRequest": "अंदाजित बाजार खर्च / विनंती"
+      },
+      "otherSeries": "इतर ({{total}})"
     }
   },
   "integrations": {

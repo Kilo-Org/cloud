@@ -5013,6 +5013,32 @@
       "csvCost": "খরচ (USD)",
       "rowSummary": "{{requests}}টি অনুরোধ · {{tokens}}",
       "emptyTitle": "কোনো ব্যবহারের ডেটা নেই"
+    },
+    "range7d": "গত সপ্তাহ",
+    "range30d": "গত মাস",
+    "range1y": "গত বছর",
+    "costSourcePicker": "খরচের ভিত্তি",
+    "granularityPicker": "গ্র্যানুলারিটি",
+    "costSource": {
+      "cost": "বিল করা খরচ",
+      "market": "বাজার অনুমান"
+    },
+    "trend": {
+      "granularity": {
+        "day": "দিন"
+      },
+      "metrics": {
+        "errorRate": "ত্রুটির হার",
+        "avgLatencyMs": "গড় লেটেন্সি",
+        "avgGenerationTimeMs": "গড় জেনারেশন সময়",
+        "costPerRequest": "খরচ / অনুরোধ",
+        "tokensPerRequest": "টোকেন / অনুরোধ",
+        "cacheHitRatio": "ক্যাশ হিট অনুপাত",
+        "outputInputRatio": "আউটপুট / ইনপুট অনুপাত",
+        "marketCost": "আনুমানিক বাজার খরচ",
+        "marketCostPerRequest": "আনুমানিক বাজার খরচ / অনুরোধ"
+      },
+      "otherSeries": "অন্যান্য ({{total}})"
     }
   },
   "integrations": {

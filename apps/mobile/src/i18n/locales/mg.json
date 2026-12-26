@@ -5013,6 +5013,32 @@
       "csvCost": "Sara (USD)",
       "rowSummary": "{{requests}} fangatahana · {{tokens}}",
       "emptyTitle": "Tsy misy angona fampiasana"
+    },
+    "range7d": "Herinandro lasa",
+    "range30d": "Volana lasa",
+    "range1y": "Taona lasa",
+    "costSourcePicker": "Fototry ny sara",
+    "granularityPicker": "Fizarana fotoana",
+    "costSource": {
+      "cost": "Sara voaloa",
+      "market": "Tombanana amin'ny tsena"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Andro"
+      },
+      "metrics": {
+        "errorRate": "Tahan'ny hadisoana",
+        "avgLatencyMs": "Fahatarana antonony",
+        "avgGenerationTimeMs": "Fotoana famoronana antonony",
+        "costPerRequest": "Sara / fangatahana",
+        "tokensPerRequest": "Tokina / fangatahana",
+        "cacheHitRatio": "Tahan'ny fahitana cache",
+        "outputInputRatio": "Tahan'ny fivoahana / fidirana",
+        "marketCost": "Sara tombanana amin'ny tsena",
+        "marketCostPerRequest": "Sara tombanana amin'ny tsena / fangatahana"
+      },
+      "otherSeries": "Hafa ({{total}})"
     }
   },
   "integrations": {

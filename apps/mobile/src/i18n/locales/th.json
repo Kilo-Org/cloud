@@ -4927,6 +4927,32 @@
       "csvCost": "ค่าใช้จ่าย (USD)",
       "rowSummary": "{{requests}} คำขอ · {{tokens}}",
       "emptyTitle": "ไม่มีข้อมูลการใช้งาน"
+    },
+    "range7d": "7 วัน",
+    "range30d": "30 วัน",
+    "range1y": "1 ปี",
+    "costSourcePicker": "ฐานค่าใช้จ่าย",
+    "granularityPicker": "ความละเอียด",
+    "costSource": {
+      "cost": "ค่าใช้จ่ายที่เรียกเก็บ",
+      "market": "ประมาณการราคาตลาด"
+    },
+    "trend": {
+      "granularity": {
+        "day": "วัน"
+      },
+      "metrics": {
+        "errorRate": "อัตราข้อผิดพลาด",
+        "avgLatencyMs": "เวลาแฝงเฉลี่ย",
+        "avgGenerationTimeMs": "เวลาในการสร้างเฉลี่ย",
+        "costPerRequest": "ค่าใช้จ่าย/คำขอ",
+        "tokensPerRequest": "โทเคน/คำขอ",
+        "cacheHitRatio": "อัตราแคชฮิต",
+        "outputInputRatio": "อัตราส่วนเอาต์พุต/อินพุต",
+        "marketCost": "ค่าใช้จ่ายตลาดโดยประมาณ",
+        "marketCostPerRequest": "ค่าใช้จ่ายตลาดโดยประมาณ/คำขอ"
+      },
+      "otherSeries": "อื่นๆ ({{total}})"
     }
   },
   "integrations": {

@@ -5013,6 +5013,32 @@
       "csvCost": "Kostnaður (USD)",
       "rowSummary": "{{requests}} beiðnir · {{tokens}}",
       "emptyTitle": "Engin notkunargögn"
+    },
+    "range7d": "Síðustu 7 dagar",
+    "range30d": "Síðustu 30 dagar",
+    "range1y": "Síðasta ár",
+    "costSourcePicker": "Kostnaðargrundvöllur",
+    "granularityPicker": "Tímaupplausn",
+    "costSource": {
+      "cost": "Reikningsfærður kostnaður",
+      "market": "Markaðsáætlun"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Dagur"
+      },
+      "metrics": {
+        "errorRate": "Villuhlutfall",
+        "avgLatencyMs": "Meðalbiðtími",
+        "avgGenerationTimeMs": "Meðalmyndunartími",
+        "costPerRequest": "Kostnaður / beiðni",
+        "tokensPerRequest": "Tókar / beiðni",
+        "cacheHitRatio": "Hlutfall skyndiminnishita",
+        "outputInputRatio": "Hlutfall úttaks / inntaks",
+        "marketCost": "Áætlaður markaðskostnaður",
+        "marketCostPerRequest": "Áætlaður markaðskostnaður / beiðni"
+      },
+      "otherSeries": "Annað ({{total}})"
     }
   },
   "integrations": {

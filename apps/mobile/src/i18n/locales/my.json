@@ -4931,6 +4931,32 @@
       "csvCost": "ကုန်ကျစရိတ် (USD)",
       "rowSummary": "တောင်းဆိုမှု {{requests}} ခု · {{tokens}}",
       "emptyTitle": "အသုံးပြုမှု ဒေတာ မရှိပါ"
+    },
+    "range7d": "ပြီးခဲ့သည့် တစ်ပတ်",
+    "range30d": "ပြီးခဲ့သည့် တစ်လ",
+    "range1y": "ပြီးခဲ့သည့် တစ်နှစ်",
+    "costSourcePicker": "ကုန်ကျစရိတ် အခြေခံ",
+    "granularityPicker": "အသေးစိတ်အဆင့်",
+    "costSource": {
+      "cost": "ငွေတောင်းခံထားသော ကုန်ကျစရိတ်",
+      "market": "ဈေးကွက် ခန့်မှန်းချက်"
+    },
+    "trend": {
+      "granularity": {
+        "day": "နေ့"
+      },
+      "metrics": {
+        "errorRate": "အမှားနှုန်း",
+        "avgLatencyMs": "ပျမ်းမျှ တုံ့ပြန်ကြာချိန်",
+        "avgGenerationTimeMs": "ပျမ်းမျှ ထုတ်လုပ်ချိန်",
+        "costPerRequest": "ကုန်ကျစရိတ်/တောင်းဆိုမှု",
+        "tokensPerRequest": "တိုကင်များ/တောင်းဆိုမှု",
+        "cacheHitRatio": "ကက်ရှ် ထိမှု အချိုး",
+        "outputInputRatio": "အထွက်/အသွင်း အချိုး",
+        "marketCost": "ခန့်မှန်းထားသော ဈေးကွက် ကုန်ကျစရိတ်",
+        "marketCostPerRequest": "ခန့်မှန်းထားသော ဈေးကွက် ကုန်ကျစရိတ်/တောင်းဆိုမှု"
+      },
+      "otherSeries": "အခြား ({{total}})"
     }
   },
   "integrations": {

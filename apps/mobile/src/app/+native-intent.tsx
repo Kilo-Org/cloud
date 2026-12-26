@@ -65,16 +65,13 @@ export function redirectSystemPath({
   if (nativeRemoteFixture) {
     return nativeRemoteFixture;
   }
-  // Dev-only Home fixture links (`kiloapp:///dev/home-fixture/<name>`).
-  if (__DEV__ && handleHomeFixturePath(path)) {
-    return null;
-  }
-  // Dev-only SSH fixture links (`kiloapp:///dev/ssh-fixture/<name>`).
-  if (__DEV__ && handleSshFixturePath(path)) {
-    return null;
-  }
-  // Dev-only locked-keychain links (`kiloapp:///dev/locked-keychain/<name>`).
-  if (__DEV__ && handleLockedKeychainFixturePath(path)) {
+  // Dev-only Home, SSH and locked-keychain fixture links.
+  if (
+    __DEV__ &&
+    (handleHomeFixturePath(path) ||
+      handleSshFixturePath(path) ||
+      handleLockedKeychainFixturePath(path))
+  ) {
     return null;
   }
   if (__DEV__) {
@@ -361,12 +358,14 @@ export function redirectSystemPath({
     if (usageFiltersFixture) {
       return `/(auth)/usage-filters-fixture?state=${usageFiltersFixture[1]}`;
     }
-    // Dev-only usage breakdown states (`kiloapp:///dev/usage-breakdown-fixture/<state>`):
-    // each link opens one fixed table state without a backend.
+    // Dev-only usage breakdown states (`kiloapp:///dev/usage-breakdown-fixture/<state>`).
     const usageBreakdownFixture =
       /(?:^|\/)dev\/usage-breakdown-fixture\/(happy|org|empty|loading|error)\/?$/.exec(path);
     if (usageBreakdownFixture) {
       return `/(auth)/usage-breakdown-fixture?state=${usageBreakdownFixture[1]}`;
+    }
+    if (/(?:^|\/)dev\/usage-trends-fixture\/([a-z-]+)\/?$/.test(path)) {
+      return `/(auth)/usage-trends-fixture?state=${path.replace(/\/$/, '').replace(/.*\//, '')}`;
     }
     // Dev-only Session Changes review verification states
     // (`kiloapp:///dev/session-changes-review-fixture/<state>`).

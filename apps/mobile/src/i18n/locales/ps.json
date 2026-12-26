@@ -5013,6 +5013,32 @@
       "csvCost": "لګښت (USD)",
       "rowSummary": "{{requests}} غوښتنې · {{tokens}}",
       "emptyTitle": "د کارونې ډاټا نشته"
+    },
+    "range7d": "تېره اونۍ",
+    "range30d": "تېره میاشت",
+    "range1y": "تېر کال",
+    "costSourcePicker": "د لګښت بنسټ",
+    "granularityPicker": "د تفصیل کچه",
+    "costSource": {
+      "cost": "بیل شوی لګښت",
+      "market": "د بازار اټکل"
+    },
+    "trend": {
+      "granularity": {
+        "day": "ورځ"
+      },
+      "metrics": {
+        "errorRate": "د تېروتنې کچه",
+        "avgLatencyMs": "اوسط ځنډ",
+        "avgGenerationTimeMs": "اوسط تولید وخت",
+        "costPerRequest": "لګښت / غوښتنه",
+        "tokensPerRequest": "ټوکنونه / غوښتنه",
+        "cacheHitRatio": "د کیچ د لګېدو کچه",
+        "outputInputRatio": "د وتلو / ننوتلو تناسب",
+        "marketCost": "د بازار اټکل شوی لګښت",
+        "marketCostPerRequest": "د بازار اټکل شوی لګښت / غوښتنه"
+      },
+      "otherSeries": "نور ({{total}})"
     }
   },
   "integrations": {

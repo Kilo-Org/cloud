@@ -4931,6 +4931,32 @@
       "csvCost": "Ọnụ ahịa (USD)",
       "rowSummary": "{{requests}} arịrịọ · {{tokens}}",
       "emptyTitle": "Enweghị data ojiji"
+    },
+    "range7d": "Izu gara aga",
+    "range30d": "Ọnwa gara aga",
+    "range1y": "Afọ gara aga",
+    "costSourcePicker": "Ndabere ọnụ ahịa",
+    "granularityPicker": "Nkewa oge",
+    "costSource": {
+      "cost": "Ọnụ ahịa a na-akwụ",
+      "market": "Atụmatụ ahịa"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Ụbọchị"
+      },
+      "metrics": {
+        "errorRate": "Ọnụego njehie",
+        "avgLatencyMs": "Nkezi latensi",
+        "avgGenerationTimeMs": "Nkezi oge mmepụta",
+        "costPerRequest": "Ọnụ ahịa / arịrịọ",
+        "tokensPerRequest": "Tokin / arịrịọ",
+        "cacheHitRatio": "Ọnụego nkụkụ cache",
+        "outputInputRatio": "Ọnụego mmepụta / ntinye",
+        "marketCost": "Atụmatụ ọnụ ahịa ahịa",
+        "marketCostPerRequest": "Atụmatụ ọnụ ahịa ahịa / arịrịọ"
+      },
+      "otherSeries": "Ndị ọzọ ({{total}})"
     }
   },
   "integrations": {

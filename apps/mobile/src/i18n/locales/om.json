@@ -5013,6 +5013,32 @@
       "csvCost": "Baasii (USD)",
       "rowSummary": "gaaffiiwwan {{requests}} · {{tokens}}",
       "emptyTitle": "Daataa itti fayyadamaa hin jiru"
+    },
+    "range7d": "Torban darbe",
+    "range30d": "Ji'a darbe",
+    "range1y": "Waggaa darbe",
+    "costSourcePicker": "Bu'uura baasii",
+    "granularityPicker": "Xixiqqummaa",
+    "costSource": {
+      "cost": "Baasii kaffalame",
+      "market": "Madaallii gabaa"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Guyyaa"
+      },
+      "metrics": {
+        "errorRate": "Reetii dogoggoraa",
+        "avgLatencyMs": "Latansii giddugaleessaa",
+        "avgGenerationTimeMs": "Yeroo uumuu giddugaleessaa",
+        "costPerRequest": "Baasii / gaaffii",
+        "tokensPerRequest": "Tookanoota / gaaffii",
+        "cacheHitRatio": "Reetii tuqaa kaashii",
+        "outputInputRatio": "Reetii bu'aa / galtee",
+        "marketCost": "Baasii gabaa madaalame",
+        "marketCostPerRequest": "Baasii gabaa madaalame / gaaffii"
+      },
+      "otherSeries": "Kan biraa ({{total}})"
     }
   },
   "integrations": {

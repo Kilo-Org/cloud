@@ -2,58 +2,136 @@ import { describe, expect, test } from 'vitest';
 
 import {
   clampWindowToCoverage,
+  defaultGranularityForPeriod,
   endOfUtcDay,
   fillDailySeries,
+  granularityOptionsForPeriod,
   isSameUtcDay,
   USAGE_RANGE_OPTIONS,
   usageRangeWindow,
 } from './usage-window';
 
-// 2026-11-12T15:30:00Z: a mid-day moment, so a window that forgot to snap to
-// UTC midnight would show up as a different start.
-const NOW = new Date('2026-11-12T15:30:00.000Z');
+const HOUR_MS = 60 * 60 * 1000;
+const NOW = new Date('2026-12-07T10:25:42.123Z');
+
+describe('USAGE_RANGE_OPTIONS', () => {
+  test('registers the five web-parity periods in order', () => {
+    expect(USAGE_RANGE_OPTIONS.map(option => option.value)).toEqual([
+      'today',
+      'yesterday',
+      '7d',
+      '30d',
+      '1y',
+    ]);
+  });
+});
 
 describe('usageRangeWindow', () => {
-  test('7 days is today plus the six before it, from UTC midnight', () => {
-    const window = usageRangeWindow('7d', NOW);
-    expect(window.startDate).toBe('2026-11-06T00:00:00.000Z');
-    expect(window.endDate).toBe(NOW.toISOString());
+  test('ends rolling windows at the next whole UTC hour and starts an hour earlier', () => {
+    expect(usageRangeWindow('7d', NOW)).toEqual({
+      startDate: '2026-11-30T10:00:00.000Z',
+      endDate: '2026-12-07T11:00:00.000Z',
+    });
+    expect(usageRangeWindow('30d', NOW)).toEqual({
+      startDate: '2026-11-07T10:00:00.000Z',
+      endDate: '2026-12-07T11:00:00.000Z',
+    });
+    expect(usageRangeWindow('1y', NOW)).toEqual({
+      startDate: '2025-12-07T10:00:00.000Z',
+      endDate: '2026-12-07T11:00:00.000Z',
+    });
   });
 
-  test('30 days starts on the same weekday 29 days back', () => {
-    const window = usageRangeWindow('30d', NOW);
-    expect(window.startDate).toBe('2026-10-14T00:00:00.000Z');
-  });
-
-  test('every registered range maps to its declared day count', () => {
-    for (const option of USAGE_RANGE_OPTIONS) {
-      const window = usageRangeWindow(option.value, NOW);
-      const days =
-        Math.floor(
-          (new Date(window.endDate).getTime() - new Date(window.startDate).getTime()) /
-            (24 * 60 * 60 * 1000)
-        ) + 1;
-      expect(days).toBe(option.days);
+  test('always covers the period back from now', () => {
+    for (const iso of [
+      '2026-12-07T23:30:00.000Z',
+      '2026-12-31T23:30:00.000Z',
+      '2028-02-29T23:59:00.000Z',
+      '2029-02-28T23:30:00.000Z',
+    ]) {
+      const now = new Date(iso);
+      for (const [period, days] of [
+        ['7d', 7],
+        ['30d', 30],
+      ] as const) {
+        const range = usageRangeWindow(period, now);
+        expect(Date.parse(range.startDate)).toBeLessThanOrEqual(
+          now.getTime() - days * 24 * HOUR_MS
+        );
+        expect(Date.parse(range.endDate)).toBeGreaterThanOrEqual(now.getTime());
+      }
+      const yearAgo = new Date(now);
+      yearAgo.setUTCFullYear(yearAgo.getUTCFullYear() - 1);
+      const year = usageRangeWindow('1y', now);
+      const yearStart = Date.parse(year.startDate);
+      // Across a leap day the compute charges limit wins over the extra hour.
+      if (Date.parse(year.endDate) - yearStart < 366 * 24 * HOUR_MS) {
+        expect(yearStart).toBeLessThanOrEqual(yearAgo.getTime());
+      }
     }
   });
 
-  test('90 days spans a quarter of whole days', () => {
-    const window = usageRangeWindow('90d', NOW);
-    expect(window.startDate).toBe('2026-08-15T00:00:00.000Z');
-    // The window covers 90 calendar days: 89 whole days back from today plus
-    // today's partial one.
-    const days =
-      Math.floor(
-        (new Date(window.endDate).getTime() - new Date(window.startDate).getTime()) /
-          (24 * 60 * 60 * 1000)
-      ) + 1;
-    expect(days).toBe(90);
+  test('keeps an end that is exactly on an hour boundary', () => {
+    const now = new Date('2026-12-07T10:00:00.000Z');
+    expect(usageRangeWindow('7d', now).endDate).toBe('2026-12-07T10:00:00.000Z');
+  });
+
+  test('returns the same range for every moment within an hour', () => {
+    const first = usageRangeWindow('30d', new Date('2026-12-07T10:00:00.001Z'));
+    const last = usageRangeWindow('30d', new Date('2026-12-07T11:00:00.000Z'));
+    expect(last).toEqual(first);
+  });
+
+  test('starts today at UTC midnight and ends at the next whole hour', () => {
+    expect(usageRangeWindow('today', new Date('2026-12-07T10:25:00.000Z'))).toEqual({
+      startDate: '2026-12-07T00:00:00.000Z',
+      endDate: '2026-12-07T11:00:00.000Z',
+    });
+  });
+
+  test('keeps today anchored to the current day in its last hour', () => {
+    expect(usageRangeWindow('today', new Date('2026-12-07T23:30:00.000Z'))).toEqual({
+      startDate: '2026-12-07T00:00:00.000Z',
+      endDate: '2026-12-08T00:00:00.000Z',
+    });
+  });
+
+  test('never returns an empty window for today at UTC midnight', () => {
+    const range = usageRangeWindow('today', new Date('2026-12-07T00:00:00.000Z'));
+    expect(Date.parse(range.endDate) - Date.parse(range.startDate)).toBe(HOUR_MS);
+  });
+
+  test('leaves yesterday on whole UTC days', () => {
+    expect(usageRangeWindow('yesterday', NOW)).toEqual({
+      startDate: '2026-12-06T00:00:00.000Z',
+      endDate: '2026-12-07T00:00:00.000Z',
+    });
+  });
+
+  test('keeps a year within the compute charges one-year limit across a leap day', () => {
+    const range = usageRangeWindow('1y', new Date('2028-12-07T10:25:00.000Z'));
+    expect(Date.parse(range.endDate) - Date.parse(range.startDate)).toBeLessThanOrEqual(
+      366 * 24 * HOUR_MS
+    );
+  });
+});
+
+describe('granularity options', () => {
+  test('allows hourly or daily for short periods and daily, weekly or monthly for long ones', () => {
+    for (const period of ['today', 'yesterday', '7d'] as const) {
+      expect(granularityOptionsForPeriod(period)).toEqual(['hour', 'day']);
+      expect(defaultGranularityForPeriod(period)).toBe('hour');
+    }
+    expect(granularityOptionsForPeriod('30d')).toEqual(['day', 'week', 'month']);
+    expect(defaultGranularityForPeriod('30d')).toBe('day');
+    expect(granularityOptionsForPeriod('1y')).toEqual(['day', 'week', 'month']);
+    expect(defaultGranularityForPeriod('1y')).toBe('month');
   });
 });
 
 describe('endOfUtcDay', () => {
   test('snaps a moment to the last millisecond of its UTC day', () => {
-    expect(endOfUtcDay(NOW).toISOString()).toBe('2026-11-12T23:59:59.999Z');
+    expect(endOfUtcDay(NOW).toISOString()).toBe('2026-12-07T23:59:59.999Z');
   });
 
   test('does not mutate the input moment', () => {
@@ -77,12 +155,12 @@ describe('endOfUtcDay', () => {
 
 describe('isSameUtcDay', () => {
   test('is true for two moments on the same UTC day', () => {
-    expect(isSameUtcDay(NOW, new Date('2026-11-12T23:59:59.999Z'))).toBe(true);
+    expect(isSameUtcDay(NOW, new Date('2026-12-07T23:59:59.999Z'))).toBe(true);
   });
 
   test('is false across UTC midnight, however close the moments are', () => {
     expect(
-      isSameUtcDay(new Date('2026-11-12T23:59:59.999Z'), new Date('2026-11-13T00:00:00.000Z'))
+      isSameUtcDay(new Date('2026-12-07T23:59:59.999Z'), new Date('2026-12-08T00:00:00.000Z'))
     ).toBe(false);
   });
 });

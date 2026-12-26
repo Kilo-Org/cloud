@@ -5013,6 +5013,32 @@
       "csvCost": "Kharash (USD)",
       "rowSummary": "{{requests}} codsi · {{tokens}}",
       "emptyTitle": "Xog isticmaalka ma jirto"
+    },
+    "range7d": "Toddobaadkii la soo dhaafay",
+    "range30d": "Bishii la soo dhaafay",
+    "range1y": "Sannadkii la soo dhaafay",
+    "costSourcePicker": "Salka kharashka",
+    "granularityPicker": "Heerka faahfaahinta",
+    "costSource": {
+      "cost": "Kharashka la biilay",
+      "market": "Qiyaasta suuqa"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Maalin"
+      },
+      "metrics": {
+        "errorRate": "Heerka khaladaadka",
+        "avgLatencyMs": "Celceliska daahitaanka",
+        "avgGenerationTimeMs": "Celceliska wakhtiga soo saarista",
+        "costPerRequest": "Kharashka / codsi",
+        "tokensPerRequest": "Token / codsi",
+        "cacheHitRatio": "Saamiga cache-ka ee la helay",
+        "outputInputRatio": "Saamiga soo-saarka / gelinta",
+        "marketCost": "Kharashka suuqa ee la qiyaasay",
+        "marketCostPerRequest": "Kharashka suuqa ee la qiyaasay / codsi"
+      },
+      "otherSeries": "Kale ({{total}})"
     }
   },
   "integrations": {

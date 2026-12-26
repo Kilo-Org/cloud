@@ -5013,6 +5013,32 @@
       "csvCost": "Kosto (USD)",
       "rowSummary": "{{requests}} kërkesa · {{tokens}}",
       "emptyTitle": "Nuk ka të dhëna përdorimi"
+    },
+    "range7d": "7 ditë",
+    "range30d": "30 ditë",
+    "range1y": "1 vit",
+    "costSourcePicker": "Baza e kostos",
+    "granularityPicker": "Granulariteti",
+    "costSource": {
+      "cost": "Kosto e faturuar",
+      "market": "Vlerësimi i tregut"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Ditë"
+      },
+      "metrics": {
+        "errorRate": "Norma e gabimeve",
+        "avgLatencyMs": "Vonesa mesatare",
+        "avgGenerationTimeMs": "Koha mesatare e gjenerimit",
+        "costPerRequest": "Kosto / kërkesë",
+        "tokensPerRequest": "Tokenë / kërkesë",
+        "cacheHitRatio": "Raporti i goditjeve të cache",
+        "outputInputRatio": "Raporti dalje / hyrje",
+        "marketCost": "Kostoja e vlerësuar e tregut",
+        "marketCostPerRequest": "Kostoja e vlerësuar e tregut / kërkesë"
+      },
+      "otherSeries": "Të tjera ({{total}})"
     }
   },
   "integrations": {

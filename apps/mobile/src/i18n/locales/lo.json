@@ -4930,6 +4930,32 @@
       "csvCost": "ຄ່າໃຊ້ຈ່າຍ (USD)",
       "rowSummary": "{{requests}} ຄຳຂໍ · {{tokens}}",
       "emptyTitle": "ບໍ່ມີຂໍ້ມູນການນຳໃຊ້"
+    },
+    "range7d": "ອາທິດຜ່ານມາ",
+    "range30d": "ເດືອນຜ່ານມາ",
+    "range1y": "ປີຜ່ານມາ",
+    "costSourcePicker": "ພື້ນຖານຄ່າໃຊ້ຈ່າຍ",
+    "granularityPicker": "ຄວາມລະອຽດ",
+    "costSource": {
+      "cost": "ຄ່າໃຊ້ຈ່າຍຕາມໃບບິນ",
+      "market": "ຄາດຄະເນຕາມຕະຫຼາດ"
+    },
+    "trend": {
+      "granularity": {
+        "day": "ວັນ"
+      },
+      "metrics": {
+        "errorRate": "ອັດຕາຄວາມຜິດພາດ",
+        "avgLatencyMs": "ເວລາໜ່ວງຊ້າເລີ່ມຕົ້ນສະເລ່ຍ",
+        "avgGenerationTimeMs": "ເວລາສ້າງສະເລ່ຍ",
+        "costPerRequest": "ຄ່າໃຊ້ຈ່າຍ / ຄຳຂໍ",
+        "tokensPerRequest": "ໂທເຄັນ / ຄຳຂໍ",
+        "cacheHitRatio": "ອັດຕາການພົບແຄຊ",
+        "outputInputRatio": "ອັດຕາສ່ວນຜົນອອກ / ຂາເຂົ້າ",
+        "marketCost": "ຄ່າໃຊ້ຈ່າຍຕະຫຼາດທີ່ຄາດຄະເນ",
+        "marketCostPerRequest": "ຄ່າໃຊ້ຈ່າຍຕະຫຼາດທີ່ຄາດຄະເນ / ຄຳຂໍ"
+      },
+      "otherSeries": "ອື່ນໆ ({{total}})"
     }
   },
   "integrations": {

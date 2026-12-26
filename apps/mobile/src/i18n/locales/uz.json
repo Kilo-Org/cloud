@@ -5013,6 +5013,32 @@
       "csvCost": "Xarajat (USD)",
       "rowSummary": "{{requests}} ta so'rov · {{tokens}}",
       "emptyTitle": "Foydalanish ma'lumotlari yo'q"
+    },
+    "range7d": "Oxirgi hafta",
+    "range30d": "Oxirgi oy",
+    "range1y": "Oxirgi yil",
+    "costSourcePicker": "Xarajat asosi",
+    "granularityPicker": "Batafsillik",
+    "costSource": {
+      "cost": "Hisoblangan xarajat",
+      "market": "Bozor bahosi taxmini"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Kun"
+      },
+      "metrics": {
+        "errorRate": "Xato darajasi",
+        "avgLatencyMs": "O'rt. kechikish",
+        "avgGenerationTimeMs": "O'rt. generatsiya vaqti",
+        "costPerRequest": "Xarajat / so'rov",
+        "tokensPerRequest": "Tokenlar / so'rov",
+        "cacheHitRatio": "Kesh hit nisbati",
+        "outputInputRatio": "Chiqish / kirish nisbati",
+        "marketCost": "Taxminiy bozor xarajati",
+        "marketCostPerRequest": "Taxminiy bozor xarajati / so'rov"
+      },
+      "otherSeries": "Boshqa ({{total}})"
     }
   },
   "integrations": {

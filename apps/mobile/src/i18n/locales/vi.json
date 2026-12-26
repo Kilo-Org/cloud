@@ -5013,6 +5013,32 @@
       "csvCost": "Chi phí (USD)",
       "rowSummary": "{{requests}} yêu cầu · {{tokens}}",
       "emptyTitle": "Không có dữ liệu mức sử dụng"
+    },
+    "range7d": "7 ngày qua",
+    "range30d": "30 ngày qua",
+    "range1y": "1 năm qua",
+    "costSourcePicker": "Cơ sở chi phí",
+    "granularityPicker": "Độ chi tiết",
+    "costSource": {
+      "cost": "Chi phí hóa đơn",
+      "market": "Ước tính thị trường"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Ngày"
+      },
+      "metrics": {
+        "errorRate": "Tỷ lệ lỗi",
+        "avgLatencyMs": "Độ trễ TB",
+        "avgGenerationTimeMs": "Thời gian tạo TB",
+        "costPerRequest": "Chi phí / yêu cầu",
+        "tokensPerRequest": "Token / yêu cầu",
+        "cacheHitRatio": "Tỷ lệ trúng bộ nhớ đệm",
+        "outputInputRatio": "Tỷ lệ đầu ra / đầu vào",
+        "marketCost": "Chi phí thị trường ước tính",
+        "marketCostPerRequest": "Chi phí thị trường ước tính / yêu cầu"
+      },
+      "otherSeries": "Khác ({{total}})"
     }
   },
   "integrations": {

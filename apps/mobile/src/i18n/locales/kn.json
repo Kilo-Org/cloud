@@ -5013,6 +5013,32 @@
       "csvCost": "ವೆಚ್ಚ (USD)",
       "rowSummary": "{{requests}} ವಿನಂತಿಗಳು · {{tokens}}",
       "emptyTitle": "ಯಾವುದೇ ಬಳಕೆಯ ಡೇಟಾ ಇಲ್ಲ"
+    },
+    "range7d": "ಕಳೆದ ವಾರ",
+    "range30d": "ಕಳೆದ ತಿಂಗಳು",
+    "range1y": "ಕಳೆದ ವರ್ಷ",
+    "costSourcePicker": "ವೆಚ್ಚದ ಆಧಾರ",
+    "granularityPicker": "ವಿವರ ಮಟ್ಟ",
+    "costSource": {
+      "cost": "ಬಿಲ್ ಮಾಡಿದ ವೆಚ್ಚ",
+      "market": "ಮಾರುಕಟ್ಟೆ ಅಂದಾಜು"
+    },
+    "trend": {
+      "granularity": {
+        "day": "ದಿನ"
+      },
+      "metrics": {
+        "errorRate": "ದೋಷ ದರ",
+        "avgLatencyMs": "ಸರಾಸರಿ ವಿಳಂಬ",
+        "avgGenerationTimeMs": "ಸರಾಸರಿ ಜನರೇಶನ್ ಸಮಯ",
+        "costPerRequest": "ವೆಚ್ಚ / ವಿನಂತಿ",
+        "tokensPerRequest": "ಟೋಕನ್‌ಗಳು / ವಿನಂತಿ",
+        "cacheHitRatio": "ಕ್ಯಾಶ್ ಹಿಟ್ ಅನುಪಾತ",
+        "outputInputRatio": "ಔಟ್‌ಪುಟ್ / ಇನ್‌ಪುಟ್ ಅನುಪಾತ",
+        "marketCost": "ಮಾರುಕಟ್ಟೆಯ ಅಂದಾಜು ವೆಚ್ಚ",
+        "marketCostPerRequest": "ಮಾರುಕಟ್ಟೆಯ ಅಂದಾಜು ವೆಚ್ಚ / ವಿನಂತಿ"
+      },
+      "otherSeries": "ಇತರೆ ({{total}})"
     }
   },
   "integrations": {

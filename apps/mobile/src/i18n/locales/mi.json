@@ -5013,6 +5013,32 @@
       "csvCost": "Utu (USD)",
       "rowSummary": "{{requests}} tono · {{tokens}}",
       "emptyTitle": "Kāore he raraunga whakamahinga"
+    },
+    "range7d": "7 rā",
+    "range30d": "30 rā",
+    "range1y": "1 tau",
+    "costSourcePicker": "Turanga utu",
+    "granularityPicker": "Mātotorutanga",
+    "costSource": {
+      "cost": "Utu kua pire",
+      "market": "Whakatau tata mākete"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Rā"
+      },
+      "metrics": {
+        "errorRate": "Reiti hapa",
+        "avgLatencyMs": "Whakaroa toharite",
+        "avgGenerationTimeMs": "Wā whakaputa toharite",
+        "costPerRequest": "Utu / tono",
+        "tokensPerRequest": "Tōkena / tono",
+        "cacheHitRatio": "Ōwehenga whiwhi kete",
+        "outputInputRatio": "Ōwehenga whakaputa / whakauru",
+        "marketCost": "Utu mākete whakatau tata",
+        "marketCostPerRequest": "Utu mākete whakatau tata / tono"
+      },
+      "otherSeries": "Ētahi atu ({{total}})"
     }
   },
   "integrations": {

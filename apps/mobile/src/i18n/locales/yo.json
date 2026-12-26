@@ -4933,6 +4933,32 @@
       "csvCost": "Iye owó (USD)",
       "rowSummary": "{{requests}} àwọn ìbéèrè · {{tokens}}",
       "emptyTitle": "Kò sí dátà ìlò"
+    },
+    "range7d": "Ọsẹ̀ tó kọjá",
+    "range30d": "Oṣù tó kọjá",
+    "range1y": "Ọdún tó kọjá",
+    "costSourcePicker": "Ìpìlẹ̀ owó",
+    "granularityPicker": "Ìwọ̀n ìpín",
+    "costSource": {
+      "cost": "Owó tí a gbà",
+      "market": "Ìṣirò ọjà"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Ọjọ́"
+      },
+      "metrics": {
+        "errorRate": "Ìwọ̀n àṣìṣe",
+        "avgLatencyMs": "Ìdádúró àpapọ̀",
+        "avgGenerationTimeMs": "Àkókò ìṣẹ̀dá àpapọ̀",
+        "costPerRequest": "Owó / ìbéèrè",
+        "tokensPerRequest": "Tọ́kẹ̀n / ìbéèrè",
+        "cacheHitRatio": "Ìpín ìgbà kàṣì",
+        "outputInputRatio": "Ìpín jáde / wọlé",
+        "marketCost": "Owó ọjà tí a ṣe ìṣirò",
+        "marketCostPerRequest": "Owó ọjà ìṣirò / ìbéèrè"
+      },
+      "otherSeries": "Òmíràn ({{total}})"
     }
   },
   "integrations": {

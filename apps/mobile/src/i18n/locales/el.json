@@ -5013,6 +5013,32 @@
       "csvCost": "Κόστος (USD)",
       "rowSummary": "{{requests}} αιτήματα · {{tokens}}",
       "emptyTitle": "Δεν υπάρχουν δεδομένα χρήσης"
+    },
+    "range7d": "Τελευταία εβδομάδα",
+    "range30d": "Τελευταίος μήνας",
+    "range1y": "Τελευταίο έτος",
+    "costSourcePicker": "Βάση κόστους",
+    "granularityPicker": "Κοκκώδης ανάλυση",
+    "costSource": {
+      "cost": "Χρεωμένο κόστος",
+      "market": "Εκτίμηση αγοράς"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Ημέρα"
+      },
+      "metrics": {
+        "errorRate": "Ποσοστό σφαλμάτων",
+        "avgLatencyMs": "Μέση καθυστέρηση",
+        "avgGenerationTimeMs": "Μέσος χρόνος δημιουργίας",
+        "costPerRequest": "Κόστος / αίτημα",
+        "tokensPerRequest": "Διακριτικά / αίτημα",
+        "cacheHitRatio": "Αναλογία επιτυχιών cache",
+        "outputInputRatio": "Αναλογία εξόδου / εισόδου",
+        "marketCost": "Εκτιμώμενο κόστος αγοράς",
+        "marketCostPerRequest": "Εκτιμώμενο κόστος αγοράς / αίτημα"
+      },
+      "otherSeries": "Άλλα ({{total}})"
     }
   },
   "integrations": {

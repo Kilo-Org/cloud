@@ -5389,6 +5389,32 @@
       "csvCost": "Cost (USD)",
       "rowSummary": "{{requests}} o geisiadau · {{tokens}}",
       "emptyTitle": "Dim data defnydd"
+    },
+    "range7d": "Wythnos ddiwethaf",
+    "range30d": "Mis diwethaf",
+    "range1y": "Blwyddyn ddiwethaf",
+    "costSourcePicker": "Sail cost",
+    "granularityPicker": "Manylder",
+    "costSource": {
+      "cost": "Cost a filiwyd",
+      "market": "Amcangyfrif y farchnad"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Diwrnod"
+      },
+      "metrics": {
+        "errorRate": "Cyfradd gwallau",
+        "avgLatencyMs": "Oedi cyfartalog",
+        "avgGenerationTimeMs": "Amser cynhyrchu cyfartalog",
+        "costPerRequest": "Cost / cais",
+        "tokensPerRequest": "Tocynnau / cais",
+        "cacheHitRatio": "Cymhareb taro'r storfa",
+        "outputInputRatio": "Cymhareb allbwn / mewnbwn",
+        "marketCost": "Cost marchnad amcangyfrifedig",
+        "marketCostPerRequest": "Cost marchnad amcangyfrifedig / cais"
+      },
+      "otherSeries": "Eraill ({{total}})"
     }
   },
   "integrations": {

@@ -5201,6 +5201,32 @@
       "csvCost": "Náklady (USD)",
       "rowSummary": "{{requests}} požiadaviek · {{tokens}}",
       "emptyTitle": "Žiadne údaje o využití"
+    },
+    "range7d": "7 dní",
+    "range30d": "30 dní",
+    "range1y": "1 rok",
+    "costSourcePicker": "Základ nákladov",
+    "granularityPicker": "Granularita",
+    "costSource": {
+      "cost": "Účtované náklady",
+      "market": "Trhový odhad"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Deň"
+      },
+      "metrics": {
+        "errorRate": "Miera chýb",
+        "avgLatencyMs": "Priem. latencia",
+        "avgGenerationTimeMs": "Priem. čas generovania",
+        "costPerRequest": "Cena / požiadavka",
+        "tokensPerRequest": "Tokeny / požiadavka",
+        "cacheHitRatio": "Miera zásahov vyrovnávacej pamäte",
+        "outputInputRatio": "Pomer výstupu / vstupu",
+        "marketCost": "Odhadované trhové náklady",
+        "marketCostPerRequest": "Odhadované trhové náklady / požiadavka"
+      },
+      "otherSeries": "Ostatné ({{total}})"
     }
   },
   "integrations": {

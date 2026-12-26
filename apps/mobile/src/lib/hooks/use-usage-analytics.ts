@@ -1,7 +1,14 @@
+/* eslint-disable max-lines -- the hook owns the dashboard, trend, table and filter query contracts */
 import { useQuery } from '@tanstack/react-query';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
+import { type UsageMetric } from '@/components/usage/usage-format';
+import {
+  buildUsageTrendSeries,
+  type UsageTimeseries,
+  type UsageTrendSeries,
+} from '@/components/usage/usage-trend';
 import {
   toUsageAnalyticsFilterInput,
   type UsageDimension,
@@ -14,20 +21,30 @@ import { useTRPC } from '@/lib/trpc';
 
 import {
   clampWindowToCoverage,
+  defaultGranularityForPeriod,
   endOfUtcDay,
-  fillDailySeries,
   isSameUtcDay,
+  type UsageCostSource,
+  type UsageGranularity,
   type UsageRange,
   usageRangeWindow,
   type UsageWindow,
 } from './usage-window';
 
-/** The table rows the detailed breakdown reads for one scope and window. */
+/** The summary/breakdown table output and row types. */
 export type UsageTable = inferRouterOutputs<MobileRouter>['usageAnalytics']['getTable'];
 export type UsageTableRow = UsageTable['rows'][number];
 
-/** The three metrics the screen charts; the summary covers the rest. */
-export type UsageMetric = 'cost' | 'requests' | 'tokens';
+/** The grouping dimension for the trend chart, or `none` for an ungrouped series. */
+export type UsageSplitBy = UsageDimension | 'none';
+
+type UsageTrendOptions = {
+  granularity?: UsageGranularity;
+  costSource?: UsageCostSource;
+  splitBy?: UsageSplitBy;
+};
+
+export type { UsageCostSource, UsageGranularity, UsageMetric };
 
 const COVERAGE_STALE_MS = 5 * 60 * 1000;
 
@@ -59,7 +76,7 @@ function usageTableGrouping(
 
 function scopeFilters(scope: UsageScope, window: UsageWindow) {
   // The screen flags missing history itself (`historyPartial`).
-  const base = { ...window, granularity: 'day' as const, allowPartialHistory: true };
+  const base = { ...window, allowPartialHistory: true };
   if (scope.kind === 'personal') {
     return base;
   }
@@ -96,22 +113,19 @@ function coverageHistoryPartial(
 
 /**
  * The current time, refreshed when the UTC day rolls over and when the app
- * comes back to the foreground. The analytics window ends "now", so a screen
- * left mounted overnight would otherwise keep asking for yesterday's last
- * bucket.
+ * comes back to the foreground. The analytics window ends at the next whole UTC
+ * hour, so a remount within the same hour shares one cached query key.
  *
  * Both edges only move it on a new UTC day: the window is memoized on this
  * value, so a resume that kept the same day would rebuild it, change its
- * `endDate`, and hand all four queries keys with no cache — the dashboard would
- * drop to its skeleton and start four reads the route's foreground refresh is
- * already doing in place.
+ * `endDate`, and hand all queries keys with no cache.
  */
 export function useUsageNow(): Date {
   const { isActive } = useAppLifecycle();
-  const [now, setNow] = useState(() => endOfUtcDay(new Date()));
+  const [now, setNow] = useState(() => new Date());
 
   const moveToCurrentDay = useCallback(() => {
-    setNow(previous => (isSameUtcDay(previous, new Date()) ? previous : endOfUtcDay(new Date())));
+    setNow(previous => (isSameUtcDay(previous, new Date()) ? previous : new Date()));
   }, []);
 
   // A resume can cross the day boundary while the midnight timer was suspended.
@@ -126,8 +140,7 @@ export function useUsageNow(): Date {
 
     const scheduleNextMidnight = () => {
       const current = new Date();
-      const nextMidnight = new Date(current);
-      nextMidnight.setUTCHours(24, 0, 0, 0);
+      const nextMidnight = new Date(endOfUtcDay(current).getTime() + 1);
       timer = setTimeout(
         () => {
           moveToCurrentDay();
@@ -178,80 +191,123 @@ function useUsageCoverage(scope: UsageScope, window: UsageWindow, enabled = true
     enabled,
   });
   // A coverage read that has not answered, or failed, is unknown: the series
-  // keeps the whole window and no notice shows, as before coverage existed.
+  // keeps only its observed range and no notice shows, as before coverage existed.
   const coverageStart = coverage.data?.startDate ?? null;
+  const coverageWindow = useMemo<UsageWindow | null | undefined>(() => {
+    if (coverage.data === undefined) {
+      return undefined;
+    }
+    if (coverage.data.startDate === null || coverage.data.endDate === null) {
+      return null;
+    }
+    return { startDate: coverage.data.startDate, endDate: coverage.data.endDate };
+  }, [coverage.data]);
   const coveredWindow =
     coverage.data === undefined ? window : clampWindowToCoverage(window, coverageStart);
   const historyPartial = coverageHistoryPartial(window, coverage.data);
-  return { coverage, coverageStart, coveredWindow, historyPartial };
+  return { coverage, coverageStart, coverageWindow, coveredWindow, historyPartial };
 }
 
 /**
- * One request set behind the usage screen: totals, the daily series for the
- * selected metric, and the cost leaders by model and by feature. Every call
- * shares the window and scope, so the screen presents them as one read.
+ * One request set behind the usage screen: totals and breakdowns, the trend
+ * series for the selected metric/granularity/grouping, and available history.
  *
- * `historyPartial` is true when usage before `coverageStart` (null when nothing
- * is built yet) is likely missing from the totals; the daily series then leaves
- * the uncovered days out instead of filling them with zero.
+ * The consolidated dashboard carries no metric or grouping, and the trend is
+ * its own `getTimeseries` read, so changing the chart metric or grouping does
+ * not invalidate the totals and breakdown panels.
  */
-// eslint-disable-next-line max-params -- the optional activeFilters and enabled arguments preserve the existing call contract
+// eslint-disable-next-line max-params -- the selector arguments preserve the existing call contract and append chart controls
 export function useUsageAnalytics(
   scope: UsageScope,
   range: UsageRange,
   metric: UsageMetric,
   activeFilters?: UsageFilters,
-  enabled = true
+  enabled = true,
+  granularity: UsageGranularity | UsageTrendOptions = defaultGranularityForPeriod(range),
+  costSource: UsageCostSource = 'cost',
+  splitBy: UsageSplitBy = 'none'
 ) {
   const trpc = useTRPC();
   const { window, filters } = useUsageFiltersContext(scope, range, activeFilters);
-
-  const dashboard = useQuery({
-    ...trpc.usageAnalytics.getDashboard.queryOptions({
+  const options: UsageTrendOptions =
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- accepts both the positional selector contract and an options object
+    typeof granularity === 'object' ? granularity : { granularity, costSource, splitBy };
+  const effectiveGranularity = options.granularity ?? defaultGranularityForPeriod(range);
+  const effectiveCostSource = options.costSource ?? 'cost';
+  const effectiveSplitBy = options.splitBy ?? 'none';
+  const dashboardInput = useMemo(
+    () => ({
       ...filters,
-      metric,
+      granularity: effectiveGranularity,
+      costSource: effectiveCostSource,
       modelLimit: 10,
       featureLimit: 20,
       includeProjectBreakdown: false,
       includeBenchmarkCharges: false,
     }),
+    [filters, effectiveGranularity, effectiveCostSource]
+  );
+
+  const dashboard = useQuery({
+    ...trpc.usageAnalytics.getDashboard.queryOptions(dashboardInput),
     ...SETTLE_WHILE_OFFLINE,
     enabled,
   });
 
-  const { coverage, coverageStart, coveredWindow, historyPartial } = useUsageCoverage(
+  const timeseriesInput = useMemo(() => {
+    const base = {
+      ...filters,
+      granularity: effectiveGranularity,
+      costSource: effectiveCostSource,
+      metric,
+    };
+    return effectiveSplitBy === 'none' ? base : { ...base, splitBy: effectiveSplitBy };
+  }, [filters, effectiveGranularity, effectiveCostSource, metric, effectiveSplitBy]);
+  const timeseriesQuery = useQuery({
+    ...trpc.usageAnalytics.getTimeseries.queryOptions(timeseriesInput),
+    ...SETTLE_WHILE_OFFLINE,
+    enabled,
+  });
+
+  const { coverage, coverageStart, coverageWindow, historyPartial } = useUsageCoverage(
     scope,
     window,
     enabled
   );
-  const queries = [dashboard, coverage];
+  const queries = [dashboard, timeseriesQuery, coverage];
   const data = dashboard.data;
   const errors = data?.errors;
   // A widget that failed carries empty placeholder data in the consolidated
   // response; surface it as absent so each section shows its own error state.
   const summary = errors?.summary === undefined ? data?.summary : undefined;
-  const timeseries = errors?.timeseries === undefined ? data?.timeseries : undefined;
+  const timeseriesData: UsageTimeseries | undefined = timeseriesQuery.data;
+  const trend: UsageTrendSeries = useMemo(
+    () => buildUsageTrendSeries(timeseriesData, metric, window, coverageWindow),
+    [timeseriesData, metric, window, coverageWindow]
+  );
   const models = errors?.modelBreakdown === undefined ? data?.modelBreakdown.breakdown : undefined;
   const features =
     errors?.featureBreakdown === undefined ? data?.featureBreakdown.breakdown : undefined;
 
   return {
     summary,
-    // The chart, and the sum of the two lists' failures, each report on their
-    // own: a screen whose totals loaded can still say which section failed.
-    points:
-      timeseries &&
-      (coveredWindow === null ? [] : fillDailySeries(coveredWindow, timeseries.timeseries)),
+    timeseries: timeseriesData,
+    trend,
+    points: timeseriesData === undefined ? undefined : trend.chartData,
+    window,
+    coverage: coverageWindow,
+    effectiveGranularity: timeseriesData?.effectiveGranularity,
     coverageStart,
     historyPartial,
     models,
     features,
     summaryError: dashboard.error ?? dashboardWidgetError(errors?.summary) ?? null,
-    seriesError: dashboard.error ?? dashboardWidgetError(errors?.timeseries) ?? null,
+    seriesError: timeseriesQuery.error ?? null,
     breakdownError:
       dashboard.error ??
       dashboardWidgetError(errors?.modelBreakdown ?? errors?.featureBreakdown) ??
       null,
+    isTrendLoading: enabled && timeseriesQuery.isPending,
     isFetching: queries.some(query => query.isFetching),
     refetch: () => {
       for (const query of queries) {
@@ -280,6 +336,7 @@ export function useUsageTable(
   const query = useQuery({
     ...trpc.usageAnalytics.getTable.queryOptions({
       ...filters,
+      granularity: 'day',
       groupBy: grouping,
       limit: USAGE_TABLE_ROW_LIMIT,
     }),
@@ -319,6 +376,7 @@ export function useUsageFilterSuggestions(
   const query = useQuery({
     ...trpc.usageAnalytics.getBreakdown.queryOptions({
       ...filters,
+      granularity: 'day',
       dimension,
       metric: 'cost',
       limit: 100,

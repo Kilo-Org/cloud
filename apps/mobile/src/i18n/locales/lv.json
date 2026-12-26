@@ -5107,6 +5107,32 @@
       "csvCost": "Izmaksas (USD)",
       "rowSummary": "{{requests}} pieprasījumi · {{tokens}}",
       "emptyTitle": "Nav lietojuma datu"
+    },
+    "range7d": "Pēdējā nedēļa",
+    "range30d": "Pēdējais mēnesis",
+    "range1y": "Pēdējais gads",
+    "costSourcePicker": "Izmaksu pamats",
+    "granularityPicker": "Granularitāte",
+    "costSource": {
+      "cost": "Fakturētās izmaksas",
+      "market": "Tirgus aplēse"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Diena"
+      },
+      "metrics": {
+        "errorRate": "Kļūdu līmenis",
+        "avgLatencyMs": "Vid. latentums",
+        "avgGenerationTimeMs": "Vid. ģenerēšanas laiks",
+        "costPerRequest": "Izmaksas / pieprasījumu",
+        "tokensPerRequest": "Tokeni / pieprasījumu",
+        "cacheHitRatio": "Kešatmiņas trāpījumu attiecība",
+        "outputInputRatio": "Izvades / ievades attiecība",
+        "marketCost": "Aplēstās tirgus izmaksas",
+        "marketCostPerRequest": "Aplēstās tirgus izmaksas / pieprasījumu"
+      },
+      "otherSeries": "Citi ({{total}})"
     }
   },
   "integrations": {

@@ -5013,6 +5013,32 @@
       "csvCost": "Трошок (USD)",
       "rowSummary": "{{requests}} барања · {{tokens}}",
       "emptyTitle": "Нема податоци за користење"
+    },
+    "range7d": "7 дена",
+    "range30d": "30 дена",
+    "range1y": "1 година",
+    "costSourcePicker": "Основа на трошок",
+    "granularityPicker": "Грануларност",
+    "costSource": {
+      "cost": "Наплатен трошок",
+      "market": "Пазарна проценка"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Ден"
+      },
+      "metrics": {
+        "errorRate": "Стапка на грешки",
+        "avgLatencyMs": "Прос. латентност",
+        "avgGenerationTimeMs": "Прос. време на генерирање",
+        "costPerRequest": "Трошок / барање",
+        "tokensPerRequest": "Токени / барање",
+        "cacheHitRatio": "Сооднос на погодоци во кешот",
+        "outputInputRatio": "Сооднос излез / влез",
+        "marketCost": "Проценет пазарен трошок",
+        "marketCostPerRequest": "Проценет пазарен трошок / барање"
+      },
+      "otherSeries": "Друго ({{total}})"
     }
   },
   "integrations": {

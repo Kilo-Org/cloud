@@ -5013,6 +5013,32 @@
       "csvCost": "செலவு (USD)",
       "rowSummary": "{{requests}} கோரிக்கைகள் · {{tokens}}",
       "emptyTitle": "பயன்பாட்டுத் தரவு இல்லை"
+    },
+    "range7d": "கடந்த வாரம்",
+    "range30d": "கடந்த மாதம்",
+    "range1y": "கடந்த ஆண்டு",
+    "costSourcePicker": "செலவு அடிப்படை",
+    "granularityPicker": "நுணுக்கம்",
+    "costSource": {
+      "cost": "பில் செய்யப்பட்ட செலவு",
+      "market": "சந்தை மதிப்பீடு"
+    },
+    "trend": {
+      "granularity": {
+        "day": "நாள்"
+      },
+      "metrics": {
+        "errorRate": "பிழை விகிதம்",
+        "avgLatencyMs": "சராசரி தாமதம்",
+        "avgGenerationTimeMs": "சராசரி உருவாக்க நேரம்",
+        "costPerRequest": "செலவு / கோரிக்கை",
+        "tokensPerRequest": "டோக்கன்கள் / கோரிக்கை",
+        "cacheHitRatio": "கேச் ஹிட் விகிதம்",
+        "outputInputRatio": "வெளியீடு / உள்ளீடு விகிதம்",
+        "marketCost": "மதிப்பிடப்பட்ட சந்தைச் செலவு",
+        "marketCostPerRequest": "மதிப்பிடப்பட்ட சந்தைச் செலவு / கோரிக்கை"
+      },
+      "otherSeries": "மற்றவை ({{total}})"
     }
   },
   "integrations": {

@@ -4924,6 +4924,32 @@
       "csvCost": "비용(USD)",
       "rowSummary": "요청 {{requests}}건 · {{tokens}}",
       "emptyTitle": "사용량 데이터가 없습니다"
+    },
+    "range7d": "지난 7일",
+    "range30d": "지난 30일",
+    "range1y": "지난 1년",
+    "costSourcePicker": "비용 기준",
+    "granularityPicker": "세분화",
+    "costSource": {
+      "cost": "청구 비용",
+      "market": "시장 추정"
+    },
+    "trend": {
+      "granularity": {
+        "day": "일"
+      },
+      "metrics": {
+        "errorRate": "오류율",
+        "avgLatencyMs": "평균 지연 시간",
+        "avgGenerationTimeMs": "평균 생성 시간",
+        "costPerRequest": "요청당 비용",
+        "tokensPerRequest": "요청당 토큰",
+        "cacheHitRatio": "캐시 적중률",
+        "outputInputRatio": "출력 / 입력 비율",
+        "marketCost": "예상 시장 비용",
+        "marketCostPerRequest": "요청당 예상 시장 비용"
+      },
+      "otherSeries": "기타 ({{total}})"
     }
   },
   "integrations": {

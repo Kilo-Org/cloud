@@ -4929,6 +4929,32 @@
       "csvCost": "Biaya (USD)",
       "rowSummary": "{{requests}} permintaan · {{tokens}}",
       "emptyTitle": "Tidak ada data penggunaan"
+    },
+    "range7d": "7 hari",
+    "range30d": "30 hari",
+    "range1y": "1 tahun",
+    "costSourcePicker": "Dasar biaya",
+    "granularityPicker": "Granularitas",
+    "costSource": {
+      "cost": "Biaya tertagih",
+      "market": "Estimasi pasar"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Hari"
+      },
+      "metrics": {
+        "errorRate": "Tingkat kesalahan",
+        "avgLatencyMs": "Rata-rata latensi",
+        "avgGenerationTimeMs": "Rata-rata waktu generasi",
+        "costPerRequest": "Biaya / permintaan",
+        "tokensPerRequest": "Token / permintaan",
+        "cacheHitRatio": "Rasio cache hit",
+        "outputInputRatio": "Rasio output / input",
+        "marketCost": "Estimasi biaya pasar",
+        "marketCostPerRequest": "Estimasi biaya pasar / permintaan"
+      },
+      "otherSeries": "Lainnya ({{total}})"
     }
   },
   "integrations": {

@@ -5013,6 +5013,32 @@
       "csvCost": "تێچوو (USD)",
       "rowSummary": "{{requests}} داواکاری · {{tokens}}",
       "emptyTitle": "هیچ داتای بەکارهێنان نییە"
+    },
+    "range7d": "هەفتەی ڕابردوو",
+    "range30d": "مانگی ڕابردوو",
+    "range1y": "ساڵی ڕابردوو",
+    "costSourcePicker": "بنەمای تێچوو",
+    "granularityPicker": "وردی",
+    "costSource": {
+      "cost": "تێچووی خەرجکراو",
+      "market": "خەمڵاندنی بازاڕ"
+    },
+    "trend": {
+      "granularity": {
+        "day": "ڕۆژ"
+      },
+      "metrics": {
+        "errorRate": "ڕێژەی هەڵە",
+        "avgLatencyMs": "تێکڕای دواکەوتن",
+        "avgGenerationTimeMs": "تێکڕای کاتی بەرهەمهێنان",
+        "costPerRequest": "تێچوو / داواکاری",
+        "tokensPerRequest": "تۆکن / داواکاری",
+        "cacheHitRatio": "ڕێژەی پێکەوتنی کاش",
+        "outputInputRatio": "ڕێژەی دەرچوو / چوونەژوورەوە",
+        "marketCost": "تێچووی خەمڵێنراوی بازاڕ",
+        "marketCostPerRequest": "تێچووی خەمڵێنراوی بازاڕ / داواکاری"
+      },
+      "otherSeries": "هیتر ({{total}})"
     }
   },
   "integrations": {

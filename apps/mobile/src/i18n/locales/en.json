@@ -4967,10 +4967,36 @@
     "orgTitle": "Organization usage",
     "entrySubtitle": "Spend, requests, and tokens",
     "rangePicker": "Time range",
+    "range7d": "Past week",
+    "range30d": "Past month",
+    "range1y": "Past year",
     "range90d": "90 days",
     "viewPicker": "Usage view",
     "metricPicker": "Chart metric",
+    "costSourcePicker": "Cost basis",
+    "granularityPicker": "Granularity",
+    "costSource": {
+      "cost": "Billed cost",
+      "market": "Market estimate"
+    },
     "chartA11y": "{{metric}} per day",
+    "trend": {
+      "granularity": {
+        "day": "Day"
+      },
+      "metrics": {
+        "errorRate": "Error rate",
+        "avgLatencyMs": "Avg latency",
+        "avgGenerationTimeMs": "Avg generation time",
+        "costPerRequest": "Cost / request",
+        "tokensPerRequest": "Tokens / request",
+        "cacheHitRatio": "Cache hit ratio",
+        "outputInputRatio": "Output / input ratio",
+        "marketCost": "Estimated market cost",
+        "marketCostPerRequest": "Estimated market cost / request"
+      },
+      "otherSeries": "Other ({{total}})"
+    },
     "avgCostPerRequest": "Avg cost / req",
     "topModels": "Top models",
     "topFeatures": "Top features",

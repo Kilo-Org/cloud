@@ -5013,6 +5013,32 @@
       "csvCost": "Izindleko (USD)",
       "rowSummary": "{{requests}} izicelo · {{tokens}}",
       "emptyTitle": "Ayikho idatha yokusetshenziswa"
+    },
+    "range7d": "Iviki eledlule",
+    "range30d": "Inyanga edlule",
+    "range1y": "Unyaka odlule",
+    "costSourcePicker": "Isisekelo sezindleko",
+    "granularityPicker": "Izinga lemininingwane",
+    "costSource": {
+      "cost": "Izindleko ezikhokhisiwe",
+      "market": "Isilinganiso semakethe"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Usuku"
+      },
+      "metrics": {
+        "errorRate": "Izinga lamaphutha",
+        "avgLatencyMs": "Isilinganiso sokubambezeleka",
+        "avgGenerationTimeMs": "Isilinganiso sesikhathi sokukhiqiza",
+        "costPerRequest": "Izindleko / isicelo",
+        "tokensPerRequest": "Amathokheni / isicelo",
+        "cacheHitRatio": "Isilinganiso sokushaya kwe-cache",
+        "outputInputRatio": "Isilinganiso sokukhipha / kokufaka",
+        "marketCost": "Izindleko zemakethe ezilinganiselwe",
+        "marketCostPerRequest": "Izindleko zemakethe ezilinganiselwe / isicelo"
+      },
+      "otherSeries": "Okunye ({{total}})"
     }
   },
   "integrations": {

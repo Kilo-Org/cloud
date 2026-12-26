@@ -5013,6 +5013,32 @@
       "csvCost": "Xərc (USD)",
       "rowSummary": "{{requests}} sorğu · {{tokens}}",
       "emptyTitle": "İstifadə məlumatı yoxdur"
+    },
+    "range7d": "7 gün",
+    "range30d": "30 gün",
+    "range1y": "1 il",
+    "costSourcePicker": "Xərc əsası",
+    "granularityPicker": "Dəqiqlik səviyyəsi",
+    "costSource": {
+      "cost": "Fakturalanmış xərc",
+      "market": "Bazar təxmini"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Gün"
+      },
+      "metrics": {
+        "errorRate": "Xəta nisbəti",
+        "avgLatencyMs": "Orta gecikmə",
+        "avgGenerationTimeMs": "Orta generasiya vaxtı",
+        "costPerRequest": "Xərc / sorğu",
+        "tokensPerRequest": "Tokenlər / sorğu",
+        "cacheHitRatio": "Keş hit nisbəti",
+        "outputInputRatio": "Çıxış / giriş nisbəti",
+        "marketCost": "Təxmini bazar xərci",
+        "marketCostPerRequest": "Təxmini bazar xərci / sorğu"
+      },
+      "otherSeries": "Digər ({{total}})"
     }
   },
   "integrations": {

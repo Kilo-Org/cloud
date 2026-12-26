@@ -5107,6 +5107,32 @@
       "csvCost": "עלות (USD)",
       "rowSummary": "{{requests}} בקשות · {{tokens}}",
       "emptyTitle": "אין נתוני שימוש"
+    },
+    "range7d": "שבוע אחרון",
+    "range30d": "חודש אחרון",
+    "range1y": "שנה אחרונה",
+    "costSourcePicker": "בסיס עלות",
+    "granularityPicker": "רמת פירוט",
+    "costSource": {
+      "cost": "עלות מחויבת",
+      "market": "הערכת שוק"
+    },
+    "trend": {
+      "granularity": {
+        "day": "יום"
+      },
+      "metrics": {
+        "errorRate": "שיעור שגיאות",
+        "avgLatencyMs": "השהיה ממוצעת",
+        "avgGenerationTimeMs": "זמן יצירה ממוצע",
+        "costPerRequest": "עלות / בקשה",
+        "tokensPerRequest": "טוקנים / בקשה",
+        "cacheHitRatio": "שיעור פגיעות במטמון",
+        "outputInputRatio": "יחס פלט / קלט",
+        "marketCost": "עלות שוק משוערת",
+        "marketCostPerRequest": "עלות שוק משוערת / בקשה"
+      },
+      "otherSeries": "אחר ({{total}})"
     }
   },
   "integrations": {

@@ -5013,6 +5013,32 @@
       "csvCost": "Kosten (USD)",
       "rowSummary": "{{requests}} verzoeken · {{tokens}}",
       "emptyTitle": "Geen gebruiksgegevens"
+    },
+    "range7d": "7 dagen",
+    "range30d": "30 dagen",
+    "range1y": "1 jaar",
+    "costSourcePicker": "Kostenbasis",
+    "granularityPicker": "Granulariteit",
+    "costSource": {
+      "cost": "Gefactureerde kosten",
+      "market": "Marktinschatting"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Dag"
+      },
+      "metrics": {
+        "errorRate": "Foutpercentage",
+        "avgLatencyMs": "Gem. latentie",
+        "avgGenerationTimeMs": "Gem. generatietijd",
+        "costPerRequest": "Kosten / verzoek",
+        "tokensPerRequest": "Tokens / verzoek",
+        "cacheHitRatio": "Cache-hitratio",
+        "outputInputRatio": "Output-/inputratio",
+        "marketCost": "Geschatte marktkosten",
+        "marketCostPerRequest": "Geschatte marktkosten / verzoek"
+      },
+      "otherSeries": "Overig ({{total}})"
     }
   },
   "integrations": {

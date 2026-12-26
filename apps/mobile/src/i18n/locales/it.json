@@ -5107,6 +5107,32 @@
       "csvCost": "Costo (USD)",
       "rowSummary": "{{requests}} richieste · {{tokens}}",
       "emptyTitle": "Nessun dato di utilizzo"
+    },
+    "range7d": "Ultima settimana",
+    "range30d": "Ultimo mese",
+    "range1y": "Ultimo anno",
+    "costSourcePicker": "Base di costo",
+    "granularityPicker": "Granularità",
+    "costSource": {
+      "cost": "Costo fatturato",
+      "market": "Stima di mercato"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Giorno"
+      },
+      "metrics": {
+        "errorRate": "Tasso di errore",
+        "avgLatencyMs": "Latenza media",
+        "avgGenerationTimeMs": "Tempo medio di generazione",
+        "costPerRequest": "Costo / richiesta",
+        "tokensPerRequest": "Token / richiesta",
+        "cacheHitRatio": "Rapporto di hit della cache",
+        "outputInputRatio": "Rapporto output / input",
+        "marketCost": "Costo di mercato stimato",
+        "marketCostPerRequest": "Costo di mercato stimato / richiesta"
+      },
+      "otherSeries": "Altro ({{total}})"
     }
   },
   "integrations": {

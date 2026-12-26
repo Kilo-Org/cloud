@@ -5013,6 +5013,32 @@
       "csvCost": "ወጪ (USD)",
       "rowSummary": "{{requests}} ጥያቄዎች · {{tokens}}",
       "emptyTitle": "ምንም የአጠቃቀም ውሂብ የለም"
+    },
+    "range7d": "ያለፈው ሳምንት",
+    "range30d": "ያለፈው ወር",
+    "range1y": "ያለፈው ዓመት",
+    "costSourcePicker": "የወጪ መሠረት",
+    "granularityPicker": "የዝርዝር ደረጃ",
+    "costSource": {
+      "cost": "የተከፈለ ወጪ",
+      "market": "የገበያ ግምት"
+    },
+    "trend": {
+      "granularity": {
+        "day": "ቀን"
+      },
+      "metrics": {
+        "errorRate": "የስህተት መጠን",
+        "avgLatencyMs": "አማካይ መዘግየት",
+        "avgGenerationTimeMs": "አማካይ የማመንጨት ጊዜ",
+        "costPerRequest": "ወጪ / ጥያቄ",
+        "tokensPerRequest": "ቶከኖች / ጥያቄ",
+        "cacheHitRatio": "የመሸጎጫ ተመታት ሬሾ",
+        "outputInputRatio": "የውጤት / ግብዓት ሬሾ",
+        "marketCost": "የገበያ ወጪ ግምት",
+        "marketCostPerRequest": "የገበያ ወጪ ግምት / ጥያቄ"
+      },
+      "otherSeries": "ሌሎች ({{total}})"
     }
   },
   "integrations": {

@@ -5295,6 +5295,32 @@
       "csvCost": "Costas (USD)",
       "rowSummary": "{{requests}} iarratas · {{tokens}}",
       "emptyTitle": "Níl aon sonraí úsáide"
+    },
+    "range7d": "An tseachtain seo caite",
+    "range30d": "An mhí seo caite",
+    "range1y": "An bhliain seo caite",
+    "costSourcePicker": "Bunús costais",
+    "granularityPicker": "Míneadas",
+    "costSource": {
+      "cost": "Costas billithe",
+      "market": "Meastachán margaidh"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Lá"
+      },
+      "metrics": {
+        "errorRate": "Ráta earráide",
+        "avgLatencyMs": "Meánluaineas",
+        "avgGenerationTimeMs": "Meán-am giniúna",
+        "costPerRequest": "Costas / iarratas",
+        "tokensPerRequest": "Comharthaí / iarratas",
+        "cacheHitRatio": "Cóimheas buailte taisce",
+        "outputInputRatio": "Cóimheas aschuir / ionchuir",
+        "marketCost": "Costas margaidh measta",
+        "marketCostPerRequest": "Costas margaidh measta / iarratas"
+      },
+      "otherSeries": "Eile ({{total}})"
     }
   },
   "integrations": {

@@ -5013,6 +5013,32 @@
       "csvCost": "Gastos (USD)",
       "rowSummary": "{{requests}} kahilingan · {{tokens}}",
       "emptyTitle": "Walang data ng paggamit"
+    },
+    "range7d": "Nakaraang linggo",
+    "range30d": "Nakaraang buwan",
+    "range1y": "Nakaraang taon",
+    "costSourcePicker": "Batayan ng gastos",
+    "granularityPicker": "Antas ng detalye",
+    "costSource": {
+      "cost": "Sinisingil na gastos",
+      "market": "Tantya sa market"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Araw"
+      },
+      "metrics": {
+        "errorRate": "Rate ng error",
+        "avgLatencyMs": "Avg na latency",
+        "avgGenerationTimeMs": "Avg na oras ng pagbuo",
+        "costPerRequest": "Gastos / kahilingan",
+        "tokensPerRequest": "Mga token / kahilingan",
+        "cacheHitRatio": "Ratio ng cache hit",
+        "outputInputRatio": "Ratio ng output / input",
+        "marketCost": "Tinatayang gastos sa market",
+        "marketCostPerRequest": "Tinatayang gastos sa market / kahilingan"
+      },
+      "otherSeries": "Iba pa ({{total}})"
     }
   },
   "integrations": {

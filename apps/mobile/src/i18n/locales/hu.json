@@ -5013,6 +5013,32 @@
       "csvCost": "Költség (USD)",
       "rowSummary": "{{requests}} kérés · {{tokens}}",
       "emptyTitle": "Nincs használati adat"
+    },
+    "range7d": "Elmúlt hét",
+    "range30d": "Elmúlt hónap",
+    "range1y": "Elmúlt év",
+    "costSourcePicker": "Költségalap",
+    "granularityPicker": "Részletesség",
+    "costSource": {
+      "cost": "Számlázott költség",
+      "market": "Piaci becslés"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Nap"
+      },
+      "metrics": {
+        "errorRate": "Hibaarány",
+        "avgLatencyMs": "Átl. késleltetés",
+        "avgGenerationTimeMs": "Átl. generálási idő",
+        "costPerRequest": "Költség / kérés",
+        "tokensPerRequest": "Tokenek / kérés",
+        "cacheHitRatio": "Gyorsítótár-találati arány",
+        "outputInputRatio": "Kimenet / bemenet aránya",
+        "marketCost": "Becsült piaci költség",
+        "marketCostPerRequest": "Becsült piaci költség / kérés"
+      },
+      "otherSeries": "Egyéb ({{total}})"
     }
   },
   "integrations": {

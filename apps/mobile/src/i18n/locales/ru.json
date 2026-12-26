@@ -5201,6 +5201,32 @@
       "csvCost": "Стоимость (USD)",
       "rowSummary": "{{requests}} запросов · {{tokens}}",
       "emptyTitle": "Нет данных об использовании"
+    },
+    "range7d": "7 дней",
+    "range30d": "30 дней",
+    "range1y": "1 год",
+    "costSourcePicker": "Основа расчёта стоимости",
+    "granularityPicker": "Детализация",
+    "costSource": {
+      "cost": "Начисленная стоимость",
+      "market": "Рыночная оценка"
+    },
+    "trend": {
+      "granularity": {
+        "day": "День"
+      },
+      "metrics": {
+        "errorRate": "Доля ошибок",
+        "avgLatencyMs": "Ср. задержка",
+        "avgGenerationTimeMs": "Ср. время генерации",
+        "costPerRequest": "Стоимость / запрос",
+        "tokensPerRequest": "Токены / запрос",
+        "cacheHitRatio": "Доля попаданий в кэш",
+        "outputInputRatio": "Соотношение выход / вход",
+        "marketCost": "Оценочная рыночная стоимость",
+        "marketCostPerRequest": "Оценочная рыночная стоимость / запрос"
+      },
+      "otherSeries": "Другое ({{total}})"
     }
   },
   "integrations": {

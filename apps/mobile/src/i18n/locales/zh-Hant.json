@@ -4926,6 +4926,32 @@
       "csvCost": "費用 (USD)",
       "rowSummary": "{{requests}} 次請求 · {{tokens}}",
       "emptyTitle": "沒有用量資料"
+    },
+    "range7d": "7 天",
+    "range30d": "30 天",
+    "range1y": "1 年",
+    "costSourcePicker": "費用基準",
+    "granularityPicker": "時間粒度",
+    "costSource": {
+      "cost": "計費費用",
+      "market": "市場估計"
+    },
+    "trend": {
+      "granularity": {
+        "day": "日"
+      },
+      "metrics": {
+        "errorRate": "錯誤率",
+        "avgLatencyMs": "平均延遲",
+        "avgGenerationTimeMs": "平均生成時間",
+        "costPerRequest": "每次請求費用",
+        "tokensPerRequest": "每次請求詞元",
+        "cacheHitRatio": "快取命中率",
+        "outputInputRatio": "輸出/輸入比率",
+        "marketCost": "市場估計費用",
+        "marketCostPerRequest": "每次請求市場估計費用"
+      },
+      "otherSeries": "其他（{{total}}）"
     }
   },
   "integrations": {

@@ -5013,6 +5013,32 @@
       "csvCost": "ചെലവ് (USD)",
       "rowSummary": "{{requests}} അഭ്യർത്ഥനകൾ · {{tokens}}",
       "emptyTitle": "ഉപയോഗ ഡാറ്റയില്ല"
+    },
+    "range7d": "കഴിഞ്ഞ ആഴ്ച",
+    "range30d": "കഴിഞ്ഞ മാസം",
+    "range1y": "കഴിഞ്ഞ വർഷം",
+    "costSourcePicker": "ചെലവ് അടിസ്ഥാനം",
+    "granularityPicker": "ഗ്രാനുലാരിറ്റി",
+    "costSource": {
+      "cost": "ബിൽ ചെയ്ത ചെലവ്",
+      "market": "വിപണി കണക്കാക്കൽ"
+    },
+    "trend": {
+      "granularity": {
+        "day": "ദിവസം"
+      },
+      "metrics": {
+        "errorRate": "പിശക് നിരക്ക്",
+        "avgLatencyMs": "ശരാശരി ലേറ്റൻസി",
+        "avgGenerationTimeMs": "ശരാശരി ജനറേഷൻ സമയം",
+        "costPerRequest": "ചെലവ് / അഭ്യർത്ഥന",
+        "tokensPerRequest": "ടോക്കണുകൾ / അഭ്യർത്ഥന",
+        "cacheHitRatio": "കാഷെ ഹിറ്റ് അനുപാതം",
+        "outputInputRatio": "ഔട്ട്പുട്ട് / ഇൻപുട്ട് അനുപാതം",
+        "marketCost": "കണക്കാക്കിയ വിപണി ചെലവ്",
+        "marketCostPerRequest": "കണക്കാക്കിയ വിപണി ചെലവ് / അഭ്യർത്ഥന"
+      },
+      "otherSeries": "മറ്റുള്ളവ ({{total}})"
     }
   },
   "integrations": {

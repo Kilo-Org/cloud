@@ -5013,6 +5013,32 @@
       "csvCost": "Depans (USD)",
       "rowSummary": "{{requests}} demann · {{tokens}}",
       "emptyTitle": "Pa gen done itilizasyon"
+    },
+    "range7d": "7 jou",
+    "range30d": "30 jou",
+    "range1y": "1 an",
+    "costSourcePicker": "Baz pri",
+    "granularityPicker": "Granularite",
+    "costSource": {
+      "cost": "Depans factire",
+      "market": "Estimasyon mache"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Jou"
+      },
+      "metrics": {
+        "errorRate": "To erè",
+        "avgLatencyMs": "Latans mwayen",
+        "avgGenerationTimeMs": "Tan jenerasyon mwayen",
+        "costPerRequest": "Depans / demann",
+        "tokensPerRequest": "Jeton / demann",
+        "cacheHitRatio": "To frape kach",
+        "outputInputRatio": "To pwodiksyon / antre",
+        "marketCost": "Depans mache estime",
+        "marketCostPerRequest": "Depans mache estime / demann"
+      },
+      "otherSeries": "Lòt ({{total}})"
     }
   },
   "integrations": {

@@ -4925,6 +4925,32 @@
       "csvCost": "费用（USD）",
       "rowSummary": "{{requests}} 次请求 · {{tokens}}",
       "emptyTitle": "无用量数据"
+    },
+    "range7d": "过去 7 天",
+    "range30d": "过去 30 天",
+    "range1y": "过去一年",
+    "costSourcePicker": "费用基准",
+    "granularityPicker": "粒度",
+    "costSource": {
+      "cost": "账单费用",
+      "market": "市场估算"
+    },
+    "trend": {
+      "granularity": {
+        "day": "天"
+      },
+      "metrics": {
+        "errorRate": "错误率",
+        "avgLatencyMs": "平均延迟",
+        "avgGenerationTimeMs": "平均生成时间",
+        "costPerRequest": "每次请求费用",
+        "tokensPerRequest": "每次请求词元数",
+        "cacheHitRatio": "缓存命中率",
+        "outputInputRatio": "输出/输入比",
+        "marketCost": "估算市场费用",
+        "marketCostPerRequest": "每次请求的估算市场费用"
+      },
+      "otherSeries": "其他（{{total}}）"
     }
   },
   "integrations": {

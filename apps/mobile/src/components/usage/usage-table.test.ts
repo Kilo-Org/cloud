@@ -55,9 +55,7 @@ const MIDDLE = row({
 const ROWS = [NEWEST, OLDEST, MIDDLE] as const;
 const ROW_KEYS = ROWS.map(item => item.datetime);
 
-function dates(items: readonly UsageTableRow[]): string[] {
-  return items.map(item => item.datetime);
-}
+const dates = (items: readonly UsageTableRow[]): string[] => items.map(item => item.datetime);
 
 function parseSerialized(query: string) {
   return parseUsageBreakdownQuery(Object.fromEntries(new URLSearchParams(query)));
@@ -205,7 +203,7 @@ describe('usage breakdown query params', () => {
   const overrides = { inferenceProviders: ['bedrock'], excludedInferenceProviders: ['openai'] };
   const providerFilters = { ...clearUsageFilters(), ...overrides };
   const dimension = 'inferenceProvider' as const;
-  const providerParams = { range: '90d' as const, dimension, filters: providerFilters };
+  const providerParams = { range: '1y' as const, dimension, filters: providerFilters };
 
   it('round-trips range, dimension and active filters', () => {
     for (const current of [params, providerParams]) {
@@ -237,8 +235,12 @@ describe('usage breakdown query params', () => {
 
   it('opens a saved provider grouping by inference provider with provider filters', () => {
     const filters = encodeURIComponent(JSON.stringify(providerParams.filters));
-    const parsed = parseUsageBreakdownQuery({ range: '90d', dimension: 'provider', filters });
-    expect(parsed).toEqual({ ...providerParams, dimension: 'inferenceProvider' });
+    const parsed = parseUsageBreakdownQuery({ range: '1y', dimension: 'provider', filters });
+    expect(parsed).toEqual(providerParams);
+  });
+
+  it('falls back a saved 90d range to the default 30d range', () => {
+    expect(parseUsageBreakdownQuery({ range: '90d' }).range).toBe('30d');
   });
 
   it('handles literal and malformed percent sequences in filters', () => {
@@ -291,7 +293,6 @@ describe('usage breakdown query params', () => {
     expect(orgHref).toContain('&org=org%201');
   });
 });
-
 describe('formatUsageTableDimensionValue', () => {
   it('humanizes feature and mode keys, resolves user labels and leaves ids intact', () => {
     expect(formatUsageTableDimensionValue('feature', 'code-review', { locale: 'en' })).toBe(

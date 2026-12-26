@@ -5013,6 +5013,32 @@
       "csvCost": "ਖਰਚਾ (USD)",
       "rowSummary": "{{requests}} ਬੇਨਤੀਆਂ · {{tokens}}",
       "emptyTitle": "ਕੋਈ ਵਰਤੋਂ ਡਾਟਾ ਨਹੀਂ"
+    },
+    "range7d": "ਪਿਛਲਾ ਹਫ਼ਤਾ",
+    "range30d": "ਪਿਛਲਾ ਮਹੀਨਾ",
+    "range1y": "ਪਿਛਲਾ ਸਾਲ",
+    "costSourcePicker": "ਲਾਗਤ ਆਧਾਰ",
+    "granularityPicker": "ਬਾਰੀਕੀ",
+    "costSource": {
+      "cost": "ਬਿਲ ਕੀਤੀ ਲਾਗਤ",
+      "market": "ਬਾਜ਼ਾਰ ਅਨੁਮਾਨ"
+    },
+    "trend": {
+      "granularity": {
+        "day": "ਦਿਨ"
+      },
+      "metrics": {
+        "errorRate": "ਗਲਤੀ ਦਰ",
+        "avgLatencyMs": "ਔਸਤ ਲੇਟੈਂਸੀ",
+        "avgGenerationTimeMs": "ਔਸਤ ਜਨਰੇਸ਼ਨ ਸਮਾਂ",
+        "costPerRequest": "ਲਾਗਤ / ਬੇਨਤੀ",
+        "tokensPerRequest": "ਟੋਕਨ / ਬੇਨਤੀ",
+        "cacheHitRatio": "ਕੈਸ਼ ਹਿੱਟ ਅਨੁਪਾਤ",
+        "outputInputRatio": "ਆਊਟਪੁੱਟ / ਇਨਪੁੱਟ ਅਨੁਪਾਤ",
+        "marketCost": "ਅਨੁਮਾਨਿਤ ਬਾਜ਼ਾਰ ਲਾਗਤ",
+        "marketCostPerRequest": "ਅਨੁਮਾਨਿਤ ਬਾਜ਼ਾਰ ਲਾਗਤ / ਬੇਨਤੀ"
+      },
+      "otherSeries": "ਹੋਰ ({{total}})"
     }
   },
   "integrations": {

@@ -5107,6 +5107,32 @@
       "csvCost": "Cost (USD)",
       "rowSummary": "{{requests}} sol·licituds · {{tokens}}",
       "emptyTitle": "Cap dada d'ús"
+    },
+    "range7d": "Darrera setmana",
+    "range30d": "Darrer mes",
+    "range1y": "Darrer any",
+    "costSourcePicker": "Base de cost",
+    "granularityPicker": "Granularitat",
+    "costSource": {
+      "cost": "Cost facturat",
+      "market": "Estimació de mercat"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Dia"
+      },
+      "metrics": {
+        "errorRate": "Taxa d'error",
+        "avgLatencyMs": "Latència mitjana",
+        "avgGenerationTimeMs": "Temps mitjà de generació",
+        "costPerRequest": "Cost / sol·licitud",
+        "tokensPerRequest": "Tòkens / sol·licitud",
+        "cacheHitRatio": "Taxa d'encerts de memòria cau",
+        "outputInputRatio": "Proporció sortida / entrada",
+        "marketCost": "Cost estimat de mercat",
+        "marketCostPerRequest": "Cost estimat de mercat / sol·licitud"
+      },
+      "otherSeries": "Altres ({{total}})"
     }
   },
   "integrations": {

@@ -5013,6 +5013,32 @@
       "csvCost": "Kuɗi (USD)",
       "rowSummary": "{{requests}} buƙatu · {{tokens}}",
       "emptyTitle": "Babu bayanan amfani"
+    },
+    "range7d": "Kwanaki 7",
+    "range30d": "Kwanaki 30",
+    "range1y": "Shekara 1",
+    "costSourcePicker": "Tushen farashi",
+    "granularityPicker": "Matakin rarraba",
+    "costSource": {
+      "cost": "Farashin da aka lissafta",
+      "market": "Ƙiyasin kasuwa"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Rana"
+      },
+      "metrics": {
+        "errorRate": "Yawan kurakurai",
+        "avgLatencyMs": "Matsakaicin jinkiri",
+        "avgGenerationTimeMs": "Matsakaicin lokacin samarwa",
+        "costPerRequest": "Farashi / buƙata",
+        "tokensPerRequest": "Tokanni / buƙata",
+        "cacheHitRatio": "Rabon samun cache",
+        "outputInputRatio": "Rabon fitarwa / shigarwa",
+        "marketCost": "Ƙiyasin farashin kasuwa",
+        "marketCostPerRequest": "Ƙiyasin farashin kasuwa / buƙata"
+      },
+      "otherSeries": "Sauran ({{total}})"
     }
   },
   "integrations": {

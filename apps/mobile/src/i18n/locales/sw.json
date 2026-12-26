@@ -5013,6 +5013,32 @@
       "csvCost": "Gharama (USD)",
       "rowSummary": "{{requests}} maombi · {{tokens}}",
       "emptyTitle": "Hakuna data ya matumizi"
+    },
+    "range7d": "Wiki iliyopita",
+    "range30d": "Mwezi uliopita",
+    "range1y": "Mwaka uliopita",
+    "costSourcePicker": "Msingi wa gharama",
+    "granularityPicker": "Kiwango cha undani",
+    "costSource": {
+      "cost": "Gharama iliyotozwa",
+      "market": "Makadirio ya soko"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Siku"
+      },
+      "metrics": {
+        "errorRate": "Kiwango cha makosa",
+        "avgLatencyMs": "Wastani wa ucheleweshaji",
+        "avgGenerationTimeMs": "Wastani wa muda wa kuzalisha",
+        "costPerRequest": "Gharama / ombi",
+        "tokensPerRequest": "Tokeni / ombi",
+        "cacheHitRatio": "Uwiano wa kugonga kache",
+        "outputInputRatio": "Uwiano wa matokeo / pembejeo",
+        "marketCost": "Gharama inayokadiriwa ya soko",
+        "marketCostPerRequest": "Gharama inayokadiriwa ya soko / ombi"
+      },
+      "otherSeries": "Nyingine ({{total}})"
     }
   },
   "integrations": {

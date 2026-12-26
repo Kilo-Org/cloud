@@ -5013,6 +5013,32 @@
       "csvCost": "Maliyet (USD)",
       "rowSummary": "{{requests}} istek · {{tokens}}",
       "emptyTitle": "Kullanım verisi yok"
+    },
+    "range7d": "7 gün",
+    "range30d": "30 gün",
+    "range1y": "1 yıl",
+    "costSourcePicker": "Maliyet esası",
+    "granularityPicker": "Ayrıntı düzeyi",
+    "costSource": {
+      "cost": "Faturalanan maliyet",
+      "market": "Piyasa tahmini"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Gün"
+      },
+      "metrics": {
+        "errorRate": "Hata oranı",
+        "avgLatencyMs": "Ort. gecikme",
+        "avgGenerationTimeMs": "Ort. üretim süresi",
+        "costPerRequest": "Maliyet / istek",
+        "tokensPerRequest": "Token / istek",
+        "cacheHitRatio": "Önbellek isabet oranı",
+        "outputInputRatio": "Çıktı / girdi oranı",
+        "marketCost": "Tahmini piyasa maliyeti",
+        "marketCostPerRequest": "Tahmini piyasa maliyeti / istek"
+      },
+      "otherSeries": "Diğer ({{total}})"
     }
   },
   "integrations": {

@@ -5013,6 +5013,32 @@
       "csvCost": "Kostnad (USD)",
       "rowSummary": "{{requests}} forespørsler · {{tokens}}",
       "emptyTitle": "Ingen forbruksdata"
+    },
+    "range7d": "Siste uke",
+    "range30d": "Siste måned",
+    "range1y": "Siste år",
+    "costSourcePicker": "Kostnadsgrunnlag",
+    "granularityPicker": "Granularitet",
+    "costSource": {
+      "cost": "Fakturert kostnad",
+      "market": "Markedsestimat"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Dag"
+      },
+      "metrics": {
+        "errorRate": "Feilrate",
+        "avgLatencyMs": "Snittlatens",
+        "avgGenerationTimeMs": "Snittgenereringstid",
+        "costPerRequest": "Kostnad / forespørsel",
+        "tokensPerRequest": "Tokener / forespørsel",
+        "cacheHitRatio": "Cache-treffrate",
+        "outputInputRatio": "Output/input-forhold",
+        "marketCost": "Estimert markedskostnad",
+        "marketCostPerRequest": "Estimert markedskostnad / forespørsel"
+      },
+      "otherSeries": "Annet ({{total}})"
     }
   },
   "integrations": {

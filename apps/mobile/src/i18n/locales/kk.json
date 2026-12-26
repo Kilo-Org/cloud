@@ -5013,6 +5013,32 @@
       "csvCost": "Құны (USD)",
       "rowSummary": "{{requests}} сұрау · {{tokens}}",
       "emptyTitle": "Пайдалану деректері жоқ"
+    },
+    "range7d": "Соңғы апта",
+    "range30d": "Соңғы ай",
+    "range1y": "Соңғы жыл",
+    "costSourcePicker": "Шығын негізі",
+    "granularityPicker": "Бөлшектеу",
+    "costSource": {
+      "cost": "Шотталған шығын",
+      "market": "Нарықтық бағалау"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Күн"
+      },
+      "metrics": {
+        "errorRate": "Қате үлесі",
+        "avgLatencyMs": "Орт. кешігу",
+        "avgGenerationTimeMs": "Орт. генерация уақыты",
+        "costPerRequest": "Құн / сұрау",
+        "tokensPerRequest": "Токендер / сұрау",
+        "cacheHitRatio": "Кэш сәттілігі үлесі",
+        "outputInputRatio": "Шығыс / кіріс қатынасы",
+        "marketCost": "Болжамды нарықтық құн",
+        "marketCostPerRequest": "Болжамды нарықтық құн / сұрау"
+      },
+      "otherSeries": "Басқа ({{total}})"
     }
   },
   "integrations": {

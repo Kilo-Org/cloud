@@ -5014,6 +5014,32 @@
       "csvCost": "लागत (USD)",
       "rowSummary": "{{requests}} अनुरोध · {{tokens}}",
       "emptyTitle": "कोई उपयोग डेटा नहीं"
+    },
+    "range7d": "पिछला सप्ताह",
+    "range30d": "पिछला महीना",
+    "range1y": "पिछला वर्ष",
+    "costSourcePicker": "लागत का आधार",
+    "granularityPicker": "विवरण स्तर",
+    "costSource": {
+      "cost": "बिल की गई लागत",
+      "market": "बाज़ार अनुमान"
+    },
+    "trend": {
+      "granularity": {
+        "day": "दिन"
+      },
+      "metrics": {
+        "errorRate": "त्रुटि दर",
+        "avgLatencyMs": "औसत लेटेंसी",
+        "avgGenerationTimeMs": "औसत जनरेशन समय",
+        "costPerRequest": "लागत / अनुरोध",
+        "tokensPerRequest": "टोकन / अनुरोध",
+        "cacheHitRatio": "कैश हिट अनुपात",
+        "outputInputRatio": "आउटपुट / इनपुट अनुपात",
+        "marketCost": "अनुमानित बाज़ार लागत",
+        "marketCostPerRequest": "अनुमानित बाज़ार लागत / अनुरोध"
+      },
+      "otherSeries": "अन्य ({{total}})"
     }
   },
   "integrations": {

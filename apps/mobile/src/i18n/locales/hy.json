@@ -5013,6 +5013,32 @@
       "csvCost": "Արժեք (USD)",
       "rowSummary": "{{requests}} հարցում · {{tokens}}",
       "emptyTitle": "Օգտագործման տվյալներ չկան"
+    },
+    "range7d": "Վերջին շաբաթ",
+    "range30d": "Վերջին ամիս",
+    "range1y": "Վերջին տարի",
+    "costSourcePicker": "Արժեքի հիմք",
+    "granularityPicker": "Մանրամասնություն",
+    "costSource": {
+      "cost": "Հաշվարկված արժեք",
+      "market": "Շուկայական գնահատում"
+    },
+    "trend": {
+      "granularity": {
+        "day": "Օր"
+      },
+      "metrics": {
+        "errorRate": "Սխալների մակարդակ",
+        "avgLatencyMs": "Միջին ուշացում",
+        "avgGenerationTimeMs": "Միջին գեներացման ժամանակ",
+        "costPerRequest": "Արժեք / հարցում",
+        "tokensPerRequest": "Տոկեններ / հարցում",
+        "cacheHitRatio": "Քեշի հիթերի հարաբերակցություն",
+        "outputInputRatio": "Ելք / մուտք հարաբերակցություն",
+        "marketCost": "Մոտավոր շուկայական արժեք",
+        "marketCostPerRequest": "Մոտավոր շուկայական արժեք / հարցում"
+      },
+      "otherSeries": "Այլ ({{total}})"
     }
   },
   "integrations": {

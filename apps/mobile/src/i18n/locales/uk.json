@@ -5201,6 +5201,32 @@
       "csvCost": "Вартість (USD)",
       "rowSummary": "{{requests}} запитів · {{tokens}}",
       "emptyTitle": "Немає даних про використання"
+    },
+    "range7d": "Останній тиждень",
+    "range30d": "Останній місяць",
+    "range1y": "Останній рік",
+    "costSourcePicker": "База вартості",
+    "granularityPicker": "Деталізація",
+    "costSource": {
+      "cost": "Нарахована вартість",
+      "market": "Ринкова оцінка"
+    },
+    "trend": {
+      "granularity": {
+        "day": "День"
+      },
+      "metrics": {
+        "errorRate": "Рівень помилок",
+        "avgLatencyMs": "Сер. затримка",
+        "avgGenerationTimeMs": "Сер. час генерації",
+        "costPerRequest": "Вартість / запит",
+        "tokensPerRequest": "Токени / запит",
+        "cacheHitRatio": "Частка влучень у кеш",
+        "outputInputRatio": "Співвідношення вихід / вхід",
+        "marketCost": "Розрахункова ринкова вартість",
+        "marketCostPerRequest": "Розрахункова ринкова вартість / запит"
+      },
+      "otherSeries": "Інші ({{total}})"
     }
   },
   "integrations": {

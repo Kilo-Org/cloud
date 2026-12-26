@@ -5013,6 +5013,32 @@
       "csvCost": "ଖର୍ଚ୍ଚ (USD)",
       "rowSummary": "{{requests}} ଅନୁରୋଧ · {{tokens}}",
       "emptyTitle": "କୌଣସି ବ୍ୟବହାର ତଥ୍ୟ ନାହିଁ"
+    },
+    "range7d": "ଗତ ସପ୍ତାହ",
+    "range30d": "ଗତ ମାସ",
+    "range1y": "ଗତ ବର୍ଷ",
+    "costSourcePicker": "ଖର୍ଚ୍ଚ ଆଧାର",
+    "granularityPicker": "ସୂକ୍ଷ୍ମତା",
+    "costSource": {
+      "cost": "ବିଲ୍ ଖର୍ଚ୍ଚ",
+      "market": "ବଜାର ଅନୁମାନ"
+    },
+    "trend": {
+      "granularity": {
+        "day": "ଦିନ"
+      },
+      "metrics": {
+        "errorRate": "ତ୍ରୁଟି ହାର",
+        "avgLatencyMs": "ହାରାହାରି ଲେଟେନ୍ସି",
+        "avgGenerationTimeMs": "ହାରାହାରି ଜେନେରେସନ୍ ସମୟ",
+        "costPerRequest": "ଖର୍ଚ୍ଚ / ଅନୁରୋଧ",
+        "tokensPerRequest": "ଟୋକନ୍ / ଅନୁରୋଧ",
+        "cacheHitRatio": "କ୍ୟାସ୍ ହିଟ୍ ଅନୁପାତ",
+        "outputInputRatio": "ଆଉଟପୁଟ୍ / ଇନପୁଟ୍ ଅନୁପାତ",
+        "marketCost": "ଅନୁମାନିତ ବଜାର ଖର୍ଚ୍ଚ",
+        "marketCostPerRequest": "ଅନୁମାନିତ ବଜାର ଖର୍ଚ୍ଚ / ଅନୁରୋଧ"
+      },
+      "otherSeries": "ଅନ୍ୟ ({{total}})"
     }
   },
   "integrations": {

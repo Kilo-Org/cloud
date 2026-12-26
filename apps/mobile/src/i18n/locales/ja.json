@@ -4926,6 +4926,32 @@
       "csvCost": "コスト (USD)",
       "rowSummary": "{{requests}}件のリクエスト · {{tokens}}",
       "emptyTitle": "使用状況データがありません"
+    },
+    "range7d": "過去7日間",
+    "range30d": "過去30日間",
+    "range1y": "過去1年間",
+    "costSourcePicker": "コストの基準",
+    "granularityPicker": "粒度",
+    "costSource": {
+      "cost": "請求コスト",
+      "market": "市場見積もり"
+    },
+    "trend": {
+      "granularity": {
+        "day": "日"
+      },
+      "metrics": {
+        "errorRate": "エラー率",
+        "avgLatencyMs": "平均レイテンシ",
+        "avgGenerationTimeMs": "平均生成時間",
+        "costPerRequest": "コスト/リクエスト",
+        "tokensPerRequest": "トークン/リクエスト",
+        "cacheHitRatio": "キャッシュヒット率",
+        "outputInputRatio": "出力/入力比",
+        "marketCost": "推定市場コスト",
+        "marketCostPerRequest": "推定市場コスト/リクエスト"
+      },
+      "otherSeries": "その他 ({{total}})"
     }
   },
   "integrations": {

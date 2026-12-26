@@ -278,9 +278,9 @@ describe('ComputeChargesSection pagination', () => {
     expect(lastCall().page).toBe(1);
 
     act(() => {
-      ui.renderer.update(createElement(ComputeChargesSection, { scope: PERSONAL, range: '90d' }));
+      ui.renderer.update(createElement(ComputeChargesSection, { scope: PERSONAL, range: '1y' }));
     });
-    expect(lastCall()).toMatchObject({ range: '90d', groupBy: 'day', page: 0 });
+    expect(lastCall()).toMatchObject({ range: '1y', groupBy: 'day', page: 0 });
 
     press(ui.renderer, 'compute-charges-next');
     expect(lastCall().page).toBe(1);
@@ -288,12 +288,12 @@ describe('ComputeChargesSection pagination', () => {
     act(() => {
       (group.props.onChange as (value: ComputeChargesGroupBy) => void)('session');
     });
-    expect(lastCall()).toMatchObject({ range: '90d', groupBy: 'session', page: 0 });
+    expect(lastCall()).toMatchObject({ range: '1y', groupBy: 'session', page: 0 });
 
     press(ui.renderer, 'compute-charges-next');
     expect(lastCall().page).toBe(1);
     act(() => {
-      ui.renderer.update(createElement(ComputeChargesSection, { scope: ORG, range: '90d' }));
+      ui.renderer.update(createElement(ComputeChargesSection, { scope: ORG, range: '1y' }));
     });
     expect(lastCall()).toMatchObject({ scope: ORG, page: 0 });
     ui.unmount();

@@ -5013,6 +5013,32 @@
       "csvCost": "පිරිවැය (USD)",
       "rowSummary": "{{requests}} ඉල්ලීම් · {{tokens}}",
       "emptyTitle": "භාවිත දත්ත නැත"
+    },
+    "range7d": "පසුගිය සතිය",
+    "range30d": "පසුගිය මාසය",
+    "range1y": "පසුගිය වසර",
+    "costSourcePicker": "පිරිවැය පදනම",
+    "granularityPicker": "කාල අන්තරය",
+    "costSource": {
+      "cost": "බිල් කළ පිරිවැය",
+      "market": "වෙළඳපොළ ඇස්තමේන්තුව"
+    },
+    "trend": {
+      "granularity": {
+        "day": "දිනය"
+      },
+      "metrics": {
+        "errorRate": "දෝෂ අනුපාතය",
+        "avgLatencyMs": "සාමාන්‍ය ප්‍රමාදය",
+        "avgGenerationTimeMs": "සාමාන්‍ය ජනන කාලය",
+        "costPerRequest": "පිරිවැය / ඉල්ලීම",
+        "tokensPerRequest": "ටෝකන / ඉල්ලීම",
+        "cacheHitRatio": "කෑෂ් හිට් අනුපාතය",
+        "outputInputRatio": "ප්‍රතිදාන / ආදාන අනුපාතය",
+        "marketCost": "ඇස්තමේන්තුගත වෙළඳපොළ පිරිවැය",
+        "marketCostPerRequest": "ඇස්තමේන්තුගත වෙළඳපොළ පිරිවැය / ඉල්ලීම"
+      },
+      "otherSeries": "වෙනත් ({{total}})"
     }
   },
   "integrations": {

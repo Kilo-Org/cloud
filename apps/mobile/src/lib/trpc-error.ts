@@ -221,9 +221,6 @@ export function trpcErrorVariantForCode(code: string | undefined): TrpcErrorCode
   return 'server';
 }
 
-/** The deepest `cause` chain walked when looking for the client deadline. */
-const MAX_CAUSE_DEPTH = 5;
-
 /**
  * Whether the failure is a control-plane request that ran out of time, in
  * either place it can happen:
@@ -244,17 +241,7 @@ export function isControlPlaneTimeout(error: unknown): boolean {
   if (readTrpcErrorField(error, 'message') === CONTROL_PLANE_TIMEOUT_MESSAGE) {
     return true;
   }
-  let current = error;
-  for (let depth = 0; depth < MAX_CAUSE_DEPTH; depth += 1) {
-    if (isRequestDeadlineError(current)) {
-      return true;
-    }
-    if (current === null || current === undefined) {
-      return false;
-    }
-    current = current instanceof Error ? current.cause : undefined;
-  }
-  return false;
+  return isRequestDeadlineError(error);
 }
 
 /**

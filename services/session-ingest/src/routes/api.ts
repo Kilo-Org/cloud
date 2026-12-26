@@ -13,6 +13,7 @@ import {
   user_deletion_requests,
   user_deletion_steps,
 } from '@kilocode/db/schema';
+import type { HostedDeleteBinding } from '@kilocode/db/operation-ledger';
 import {
   UserDeletionCloudSubjectResolution,
   UserDeletionRequestStatus,
@@ -128,7 +129,6 @@ import {
   logHostedDeletePending,
   recordHostedDeleteBindings,
   tombstoneHostedDeleteRecord,
-  type HostedDeleteBinding,
 } from '../services/hosted-delete-ledger';
 import {
   commitPersonalSessionErase,
@@ -1532,7 +1532,7 @@ api.delete('/session/:sessionId', async c => {
       });
       // Only a tree root can carry its own hosted binding; a child's scope id names the root and
       // is never a binding of its own.
-      const hostedBindings = deletedRows.flatMap(row =>
+      const hostedBindings: HostedDeleteBinding[] = deletedRows.flatMap(row =>
         row.parent_session_id === null && row.cloud_agent_session_id != null
           ? [
               {

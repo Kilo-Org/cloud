@@ -58,7 +58,7 @@ export type PendingLinkOffer = {
 };
 
 /** What happened to the pending link a successful sign-in carried. */
-export type PendingLinkResult =
+type PendingLinkResult =
   | { status: 'linked'; provider: string }
   | { status: 'failed'; reason: PendingLinkFailureReason };
 

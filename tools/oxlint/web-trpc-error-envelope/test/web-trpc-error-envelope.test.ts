@@ -25,14 +25,14 @@ type OxlintOutput = {
   }[];
 };
 
-const runOxlint = (fixture: string) => {
+const runOxlint = (fixture: string, config = 'oxlintrc.json') => {
   const { promise, resolve } = Promise.withResolvers<{
     exitCode: number | undefined;
     stdout: string;
   }>();
   execFile(
     oxlintBinary,
-    ['--config', 'oxlintrc.json', '--format', 'json', fixture],
+    ['--config', config, '--format', 'json', fixture],
     { cwd: fixtureDirectory },
     (error, stdout) => {
       resolve({
@@ -44,7 +44,7 @@ const runOxlint = (fixture: string) => {
   return promise;
 };
 
-test('reports flat tRPC error data field reads', async () => {
+test('reports web error predicates that read only flat tRPC error data code', async () => {
   const fixture = 'invalid.ts';
   const source = readFileSync(path.join(fixtureDirectory, fixture), 'utf8');
   const lines = source.split('\n');
@@ -58,6 +58,41 @@ test('reports flat tRPC error data field reads', async () => {
     report.diagnostics.every(
       diagnostic =>
         diagnostic.code === 'web-trpc-error-envelope(require-envelope-helper)' &&
+        diagnostic.message.includes('getQueryErrorCode')
+    )
+  );
+  assert.deepEqual(
+    report.diagnostics
+      .map(diagnostic => source.slice(0, diagnostic.labels[0]?.span.offset).split('\n').length)
+      .sort((left, right) => left - right),
+    expected
+  );
+  assert.equal(expected.length, 10);
+  assert.equal(exitCode, 1);
+});
+
+test('accepts envelope-aware predicates and query callbacks', async () => {
+  const { exitCode, stdout } = await runOxlint('valid.ts');
+  const report = JSON.parse(stdout) as OxlintOutput;
+
+  assert.deepEqual(report.diagnostics, []);
+  assert.equal(exitCode, 0);
+});
+
+test('reports flat tRPC error data field reads in cloud-agent-next', async () => {
+  const fixture = 'field-invalid.ts';
+  const source = readFileSync(path.join(fixtureDirectory, fixture), 'utf8');
+  const lines = source.split('\n');
+  const expected = lines.flatMap((line, index) =>
+    line.endsWith('// reported') ? [index + 1] : []
+  );
+  const { exitCode, stdout } = await runOxlint(fixture, 'field-oxlintrc.json');
+  const report = JSON.parse(stdout) as OxlintOutput;
+
+  assert.ok(
+    report.diagnostics.every(
+      diagnostic =>
+        diagnostic.code === 'web-trpc-error-envelope(require-envelope-field-helper)' &&
         diagnostic.message.includes('readTrpcErrorEnvelopeField')
     )
   );
@@ -71,8 +106,8 @@ test('reports flat tRPC error data field reads', async () => {
   assert.equal(exitCode, 1);
 });
 
-test('accepts the envelope helpers, write targets, safeParse results, and non-error receivers', async () => {
-  const { exitCode, stdout } = await runOxlint('valid.ts');
+test('accepts envelope field helpers, safeParse results, and non-error receivers', async () => {
+  const { exitCode, stdout } = await runOxlint('field-valid.ts', 'field-oxlintrc.json');
   const report = JSON.parse(stdout) as OxlintOutput;
 
   assert.deepEqual(report.diagnostics, []);
@@ -80,7 +115,7 @@ test('accepts the envelope helpers, write targets, safeParse results, and non-er
 });
 
 test('accepts update, rest, and assignment-pattern writes to envelope fields', async () => {
-  const { exitCode, stdout } = await runOxlint('write-targets.ts');
+  const { exitCode, stdout } = await runOxlint('write-targets.ts', 'field-oxlintrc.json');
   const report = JSON.parse(stdout) as OxlintOutput;
 
   assert.deepEqual(report.diagnostics, []);

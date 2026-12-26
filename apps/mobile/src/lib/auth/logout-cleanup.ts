@@ -103,7 +103,17 @@ const legacyLogoutCleanupRecordSchema = z.object({
   failedAt: z.number(),
 });
 
-const LOGOUT_CLEANUP_STORE_VERSION = 2;
+/**
+ * Version 3 removed the retired `needsActivityUnregister` flag from the record
+ * schema. Version 2 is still read so an obligation written by an older build
+ * survives, while an older build treats version 3 as unsupported and leaves it
+ * untouched instead of dropping entries that omit its required flag.
+ */
+const LOGOUT_CLEANUP_STORE_VERSION = 3;
+const LOGOUT_CLEANUP_READABLE_STORE_VERSIONS: ReadonlySet<number> = new Set([
+  2,
+  LOGOUT_CLEANUP_STORE_VERSION,
+]);
 
 /** The versioned store envelope; its entries are validated one by one. */
 const logoutCleanupStoreEnvelopeSchema = z.object({
@@ -158,7 +168,7 @@ function parseStoredRecords(raw: string | null): ParsedStoreRead {
   if (envelope.success) {
     // An unknown store version may carry entries this build cannot interpret;
     // rewriting it would drop them.
-    if (envelope.data.version !== LOGOUT_CLEANUP_STORE_VERSION) {
+    if (!LOGOUT_CLEANUP_READABLE_STORE_VERSIONS.has(envelope.data.version)) {
       return { status: 'unsupported' };
     }
     // Validate per entry: one malformed record must not discard the rest.

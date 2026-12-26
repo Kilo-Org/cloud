@@ -100,7 +100,7 @@ function makeRecord(overrides: Partial<LogoutCleanupRecord> = {}): LogoutCleanup
 }
 
 function seedRecords(records: LogoutCleanupRecord[]): void {
-  store.set(LOGOUT_CLEANUP_TOMBSTONE_KEY, JSON.stringify({ version: 2, records }));
+  store.set(LOGOUT_CLEANUP_TOMBSTONE_KEY, JSON.stringify({ version: 3, records }));
 }
 
 async function storedRecordFor(owner: string | null): Promise<LogoutCleanupRecord | undefined> {
@@ -151,7 +151,7 @@ describe('readLogoutCleanupStore', () => {
   });
 
   it('reads a payload of an unknown version as unsupported', async () => {
-    store.set(LOGOUT_CLEANUP_TOMBSTONE_KEY, JSON.stringify({ version: 3, records: [] }));
+    store.set(LOGOUT_CLEANUP_TOMBSTONE_KEY, JSON.stringify({ version: 4, records: [] }));
 
     await expect(readLogoutCleanupStore()).resolves.toEqual({ status: 'unsupported' });
   });
@@ -302,6 +302,51 @@ describe('logout cleanup records', () => {
     expect(store.has(LOGOUT_CLEANUP_TOMBSTONE_KEY)).toBe(false);
   });
 
+  it('writes the bumped store version so an older build does not drop the record', async () => {
+    await writeLogoutCleanupRecords([makeRecord({ activityTokens: ['activity-1'] })]);
+
+    const stored = store.get(LOGOUT_CLEANUP_TOMBSTONE_KEY);
+    expect(stored === undefined ? null : JSON.parse(stored)).toMatchObject({
+      version: 3,
+      records: [{ userId: 'u1', activityTokens: ['activity-1'] }],
+    });
+  });
+
+  it.each([
+    {
+      label: 'keeps the activity obligation of a legacy record whose retired flag is false',
+      activityTokens: ['activity-1'],
+      needsActivityUnregister: false,
+      expectedObligation: true,
+    },
+    {
+      label:
+        'drops the activity obligation of a legacy record whose retired flag is true without tokens',
+      activityTokens: [],
+      needsActivityUnregister: true,
+      expectedObligation: false,
+    },
+  ])('$label', async ({ activityTokens, needsActivityUnregister, expectedObligation }) => {
+    store.set(
+      LOGOUT_CLEANUP_TOMBSTONE_KEY,
+      JSON.stringify({
+        userId: 'u1',
+        pushToken: null,
+        needsPushUnregister: false,
+        needsActivityUnregister,
+        activityTokens,
+        activityRegistrations: [],
+        failedAt: RECENT_FAILED_AT,
+      })
+    );
+
+    const records = await readLogoutCleanupRecords();
+
+    expect(records).toEqual([makeRecord({ activityTokens })]);
+    expect(records.map(record => hasLogoutCleanupObligation(record))).toEqual([expectedObligation]);
+    await expect(hasPendingActivityUnregister('u1')).resolves.toBe(expectedObligation);
+  });
+
   it('reads an unparseable stored payload as no pending records', async () => {
     store.set(LOGOUT_CLEANUP_TOMBSTONE_KEY, 'not-json');
 
@@ -347,7 +392,7 @@ describe('logout cleanup records', () => {
     const { captureException } = await import('@sentry/react-native');
     store.set(LOGOUT_CLEANUP_TOMBSTONE_KEY, 'not-json');
     await readLogoutCleanupRecords();
-    store.set(LOGOUT_CLEANUP_TOMBSTONE_KEY, JSON.stringify({ version: 3, records: [] }));
+    store.set(LOGOUT_CLEANUP_TOMBSTONE_KEY, JSON.stringify({ version: 4, records: [] }));
 
     await readLogoutCleanupRecords();
     await readLogoutCleanupRecords();

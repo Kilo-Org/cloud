@@ -14,7 +14,7 @@ export type SshConfigForwardWarnings = Readonly<{
   failed: string[];
 }>;
 
-function portOf(text: string): number | null {
+export function portOf(text: string): number | null {
   const value = Number(text.trim());
   return Number.isInteger(value) && value >= 1 && value <= 65535 ? value : null;
 }

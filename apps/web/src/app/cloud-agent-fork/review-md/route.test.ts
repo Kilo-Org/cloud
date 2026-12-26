@@ -567,4 +567,36 @@ describe('POST /cloud-agent-fork/review-md', () => {
     expectErrorRedirect(response, 'invalid_conversion_request');
     expectNoMutation();
   });
+
+  it('rejects nested GitHub paths while accepting nested GitLab paths', async () => {
+    mockPersonalListGitLabRepositories.mockResolvedValue({
+      ...repositories,
+      repositories: [
+        { id: 2, name: 'project', fullName: 'group/subgroup/project', private: false },
+      ],
+    });
+
+    const nestedGithub = await postRoute(
+      makeRequest({ platform: 'github', repo: 'owner/sub/repo' })
+    );
+    expectErrorRedirect(nestedGithub, 'invalid_conversion_request');
+    expect(mockPersonalPrepareSession).not.toHaveBeenCalled();
+
+    const nestedGitlab = await postRoute(
+      makeRequest({ platform: 'gitlab', repo: 'group/subgroup/project' })
+    );
+    expect(nestedGitlab.status).toBe(303);
+    expect(mockPersonalPrepareSession).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['github', 'owner/..'],
+    ['github', './repo'],
+    ['gitlab', 'group/../project'],
+  ])('rejects %s repository paths with %s dot segments', async (platform, repo) => {
+    const response = await postRoute(makeRequest({ platform, repo }));
+
+    expectErrorRedirect(response, 'invalid_conversion_request');
+    expectNoMutation();
+  });
 });

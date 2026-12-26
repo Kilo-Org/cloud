@@ -5,7 +5,10 @@ import type { EnvironmentBuild } from './environment-build/environment-build-do.
 import type { AwsStackProxy } from './aws-stack-proxy/aws-stack-proxy-do.js';
 import type { PreviewTunnel } from './preview-tunnel/preview-tunnel-do.js';
 import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
-import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
+import {
+  repositoryFullNameSchema,
+  type CloudAgentAuthority,
+} from '@kilocode/worker-utils/cloud-agent-authority';
 import type { BotWorkGrant } from './bot-work-grant.js';
 import type { WebhookRuntimeAdmissionBinding } from '@kilocode/uts-contracts';
 import type { GitTokenService } from '@kilocode/worker-utils/github-authorization';
@@ -51,9 +54,7 @@ import type { SessionMetadata } from './persistence/session-metadata.js';
 
 export const sessionIdSchema = z.string().regex(SESSION_ID_RE, 'Invalid session ID format');
 
-export const githubRepoSchema = z
-  .string()
-  .regex(/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/, 'Invalid repository format');
+export const githubRepoSchema = repositoryFullNameSchema;
 
 export const gitUrlSchema = z
   .string()

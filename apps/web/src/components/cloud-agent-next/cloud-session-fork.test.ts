@@ -383,6 +383,7 @@ describe('parseGitLabProjectPath', () => {
     ['not a url', 'not a URL'],
     ['https://gitlab.com/', 'empty path'],
     ['', 'empty input'],
+    ['https://gitlab.com/group/../project', 'dot segment'],
   ])('returns null for %s (%s)', url => {
     expect(parseGitLabProjectPath(url)).toBeNull();
   });

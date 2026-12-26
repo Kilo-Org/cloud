@@ -42,6 +42,8 @@ import {
   cloudAgentScopedProcedureNames,
   isCloudAgentFolderProcedure,
   isWorkspaceAnchorSessionId,
+  gitlabProjectPathSchema,
+  repositoryFullNameSchema,
   validateCloudAgentAuthorityRequest,
   workspaceAnchorSessionId,
   type CloudAgentAuthority,
@@ -283,6 +285,15 @@ describe('Cloud Agent authority contract', () => {
     expect(cloudAgentAuthorityInputSchema(scope)).not.toHaveProperty(
       'properties.allowSubagentSessions'
     );
+  });
+  it('shares repository path rules with dot-segment rejection across platforms', () => {
+    expect(repositoryFullNameSchema.safeParse('owner/repo').success).toBe(true);
+    expect(repositoryFullNameSchema.safeParse('owner/sub/repo').success).toBe(false);
+    expect(repositoryFullNameSchema.safeParse('owner/..').success).toBe(false);
+    expect(repositoryFullNameSchema.safeParse('./repo').success).toBe(false);
+    expect(gitlabProjectPathSchema.safeParse('group/subgroup/project').success).toBe(true);
+    expect(gitlabProjectPathSchema.safeParse('group/../project').success).toBe(false);
+    expect(gitlabProjectPathSchema.safeParse('project').success).toBe(false);
   });
   it('permits launches beyond fifteen minutes until session authorization expires', () => {
     expect(

@@ -77,6 +77,11 @@ import {
   CloudAgentExecutionStatusSchema,
   CloudAgentMessageResultStatusSchema,
 } from '@kilocode/session-ingest-contracts';
+import {
+  createRepositoryFullNameSchema,
+  gitlabProjectPathSchema,
+  repositoryFullNameSchema,
+} from '@kilocode/worker-utils/cloud-agent-authority';
 
 export {
   SandboxStatusSnapshotSchema as baseGetSandboxStatusNextOutputSchema,
@@ -281,25 +286,15 @@ export const sendMessageNextSendPayloadSchema = z.discriminatedUnion('type', [
 const PrepareSessionSharedFields = {
   callbackTarget: ParentCallbackTargetSchema.optional(),
   // Repository source (mutually exclusive - must provide exactly one)
-  githubRepo: z
-    .string()
-    .regex(/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/, 'Invalid repository format')
-    .optional(),
+  githubRepo: repositoryFullNameSchema.optional(),
   githubIntegrationId: z.uuid().optional(),
-  gitlabProject: z
-    .string()
-    .regex(
-      /^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)+$/,
-      'Invalid project path format. Expected: group/project or group/subgroup/project'
-    )
+  gitlabProject: gitlabProjectPathSchema
     .optional()
     .describe('GitLab project path (e.g., group/project or group/subgroup/project)'),
   expectedGitLabInstanceUrl: z.url().max(2048).optional(),
   bitbucketRepo: z
     .object({
-      fullName: z
-        .string()
-        .regex(/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/, 'Invalid Bitbucket repository'),
+      fullName: createRepositoryFullNameSchema('Invalid Bitbucket repository'),
       workspaceUuid: z.uuid(),
       repositoryUuid: z.uuid(),
     })

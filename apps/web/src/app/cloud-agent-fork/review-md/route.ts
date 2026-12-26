@@ -37,28 +37,30 @@ import { buildReviewMdConversionPrompt } from '@/lib/code-reviews/prompts/review
 import { isFeatureFlagEnabledOrDevelopment } from '@kilocode/web-shared/lib/posthog-feature-flags';
 import { isSessionStartRateLimited } from '@/lib/code-reviews/core/session-start-rate-limit';
 import { buildAllowedRepositoryFullNames } from '@/lib/code-reviews/core/selectable-repositories';
+import {
+  gitlabProjectPathSchema,
+  repositoryFullNameSchema,
+} from '@kilocode/worker-utils/cloud-agent-authority';
 
 const createCaller = createCallerFactory(rootRouter);
 
 /** The form carries a platform, a repository path and an organization id. */
 const MAX_CONVERSION_BODY_BYTES = 16 * 1024;
 
-const QuerySchema = z.object({
-  platform: z.enum(['github', 'gitlab']),
-  // Same shapes prepareSession accepts: "owner/repo" for GitHub, and a
-  // (possibly nested) group path for GitLab.
-  repo: z
-    .string()
-    .min(1)
-    .max(511)
-    .regex(/^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)+$/, 'Invalid repository path')
-    // Reject `.`/`..` path segments so a shape-valid value can't smuggle traversal.
-    .refine(
-      value => value.split('/').every(segment => segment !== '.' && segment !== '..'),
-      'Invalid repository path'
-    ),
-  organizationId: z.uuid().optional(),
-});
+// Same shapes prepareSession accepts: "owner/repo" for GitHub, and a
+// (possibly nested) group path for GitLab.
+const QuerySchema = z.discriminatedUnion('platform', [
+  z.object({
+    platform: z.literal('github'),
+    repo: z.string().min(1).max(511).pipe(repositoryFullNameSchema),
+    organizationId: z.uuid().optional(),
+  }),
+  z.object({
+    platform: z.literal('gitlab'),
+    repo: z.string().min(1).max(511).pipe(gitlabProjectPathSchema),
+    organizationId: z.uuid().optional(),
+  }),
+]);
 
 /**
  * Per-actor cap for this flow. The shared fixed-window implementation lives in

@@ -8,6 +8,10 @@
  */
 
 import type { ModelSelection, SessionConfig, StoredMessage } from '@kilocode/cloud-agent-sdk';
+import {
+  gitlabProjectPathSchema,
+  repositoryFullNameSchema,
+} from '@kilocode/worker-utils/cloud-agent-authority';
 import { parseGitLabBaseUrl, parseGitLabCloneUrl } from '@kilocode/worker-utils/gitlab-url';
 
 import {
@@ -93,8 +97,6 @@ export function getReadOnlyForkSettings(
 
 const MODE_SLUG_PATTERN = /^[a-z][a-z0-9-]*$/;
 const MAX_MODE_SLUG_LENGTH = 50;
-const GITHUB_REPO_PATTERN = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/;
-const GITLAB_PROJECT_PATTERN = /^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)+$/;
 
 export function deriveCloudSessionForkFields(input: {
   session: { cloud_agent_session_id: string | null; git_url?: string | null };
@@ -243,7 +245,7 @@ function deriveRepository(runtime: CloudRuntimeConfig): RepositoryResult {
       if (!fullName) {
         return { ok: false, reason: 'missing-repository' };
       }
-      if (!GITHUB_REPO_PATTERN.test(fullName)) {
+      if (!repositoryFullNameSchema.safeParse(fullName).success) {
         return { ok: false, reason: 'unparseable-repository' };
       }
       return { ok: true, fields: { kind: 'github', fullName } };
@@ -330,7 +332,7 @@ export function parseGitHubRepoFromGitUrl(url: string): string | null {
   }
 
   const repo = path.replace(/\.git$/i, '').replace(/\/+$/, '');
-  return GITHUB_REPO_PATTERN.test(repo) ? repo : null;
+  return repositoryFullNameSchema.safeParse(repo).success ? repo : null;
 }
 
 /**
@@ -362,7 +364,7 @@ export function parseGitLabProjectPath(url: string): string | null {
   }
 
   const projectPath = path.replace(/\.git$/i, '').replace(/\/+$/, '');
-  return GITLAB_PROJECT_PATTERN.test(projectPath) ? projectPath : null;
+  return gitlabProjectPathSchema.safeParse(projectPath).success ? projectPath : null;
 }
 
 export function cloudForkRejectionMessage(reason: CloudForkRejectionReason): string {

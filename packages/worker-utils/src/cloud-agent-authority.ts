@@ -149,7 +149,32 @@ export const requestedEnvironmentSchema = z
   })
   .strict();
 
-const repositoryName = z.string().regex(/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/);
+export const REPOSITORY_FULL_NAME_PATTERN = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/;
+export const GITLAB_PROJECT_PATH_PATTERN = /^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)+$/;
+
+function hasNoDotPathSegment(value: string): boolean {
+  return value.split('/').every(segment => segment !== '.' && segment !== '..');
+}
+
+export function createRepositoryFullNameSchema(message: string) {
+  return z
+    .string()
+    .regex(REPOSITORY_FULL_NAME_PATTERN, message)
+    .refine(hasNoDotPathSegment, message);
+}
+
+export function createGitlabProjectPathSchema(message: string) {
+  return z
+    .string()
+    .regex(GITLAB_PROJECT_PATH_PATTERN, message)
+    .refine(hasNoDotPathSegment, message);
+}
+
+export const repositoryFullNameSchema = createRepositoryFullNameSchema('Invalid repository format');
+export const gitlabProjectPathSchema = createGitlabProjectPathSchema(
+  'Invalid project path format. Expected: group/project or group/subgroup/project'
+);
+
 const repositoryPlatform = z.enum(['github', 'gitlab', 'bitbucket']);
 const childTarget = z.object({ cloudAgentSessionId: cloudAgentSessionIdSchema }).strict();
 const childSessionTarget = z.object({ sessionId: cloudAgentSessionIdSchema }).strict();
@@ -180,13 +205,14 @@ export const cloudAgentPromptSchema = z
 
 const scopedPrepareSessionSchema = z
   .object({
-    githubRepo: repositoryName.optional(),
-    gitlabProject: z
-      .string()
-      .regex(/^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)+$/)
-      .optional(),
+    githubRepo: repositoryFullNameSchema.optional(),
+    gitlabProject: gitlabProjectPathSchema.optional(),
     bitbucketRepo: z
-      .object({ fullName: repositoryName, workspaceUuid: z.uuid(), repositoryUuid: z.uuid() })
+      .object({
+        fullName: repositoryFullNameSchema,
+        workspaceUuid: z.uuid(),
+        repositoryUuid: z.uuid(),
+      })
       .strict()
       .optional(),
     publicRepoUrl: z.url({ protocol: /^https$/ }).optional(),

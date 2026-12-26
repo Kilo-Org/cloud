@@ -3,7 +3,12 @@ import { type TFunction } from 'i18next';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 
 import { type StoredChatBackend } from './backend-store';
-import { backendTargetId, decodeBackendTarget, decodeLocalTarget } from './backend-target';
+import {
+  backendTargetId,
+  chatTargetKind,
+  decodeBackendTarget,
+  decodeLocalTarget,
+} from './backend-target';
 import { BACKEND_EFFORT_VARIANTS } from './effort';
 import { type LocalModelStatus } from './local-models';
 
@@ -70,15 +75,9 @@ export function defaultChatModel(input: {
   if (catalogLoading) {
     return undefined;
   }
-  const kilo = options.filter(
-    option => decodeLocalTarget(option.id) === null && decodeBackendTarget(option.id) === null
-  );
-  return (
-    kilo.find(option => option.isPreferred)?.id ??
-    kilo[0]?.id ??
-    options.find(option => decodeLocalTarget(option.id) !== null)?.id ??
-    options[0]?.id
-  );
+  const kilo = options.filter(option => chatTargetKind(option.id) === 'kilo');
+  const local = options.find(option => chatTargetKind(option.id) === 'local');
+  return kilo.find(option => option.isPreferred)?.id ?? kilo[0]?.id ?? local?.id ?? options[0]?.id;
 }
 
 /** Kilo, one backend revision, or one on-device provider model. */

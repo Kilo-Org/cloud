@@ -495,7 +495,19 @@ function validate(workflow) {
     2,
     'preparation needs only HEAD and its parent'
   );
-  assert.equal(prepareCheckout.with?.filter, 'blob:none', 'preparation skips unrelated blobs');
+  // A blobless fetch pays off only when the checkout writes few files (a sparse
+  // cone) or walks history without the old file versions (full depth). A
+  // shallow blobless checkout of the whole tree downloads every file it writes
+  // after the fetch, which takes about twice as long as one pack.
+  for (const [jobName, job] of Object.entries(workflow.jobs)) {
+    for (const step of job.steps.filter(candidate => /\/checkout@/.test(candidate.uses ?? ''))) {
+      if (step.with?.filter !== 'blob:none') continue;
+      assert.ok(
+        step.with['sparse-checkout'] !== undefined || step.with['fetch-depth'] === 0,
+        `${jobName}: a blobless checkout must be sparse or carry the full history`
+      );
+    }
+  }
   assert.equal(prepare.needs, detectJobName);
   assert.equal(
     prepare.if,
@@ -1421,6 +1433,22 @@ for (const [name, defect] of [
         1
       );
       steps.push(node);
+    },
+  ],
+  [
+    'the detection checkout writes the whole tree',
+    workflow => {
+      const step = workflow.jobs[detectJobName].steps.find(item =>
+        /\/checkout@/.test(item.uses ?? '')
+      );
+      delete step.with['sparse-checkout'];
+    },
+  ],
+  [
+    'the PR checkout fetches without file contents',
+    workflow => {
+      const step = workflow.jobs[prJobName].steps.find(item => /\/checkout@/.test(item.uses ?? ''));
+      step.with.filter = 'blob:none';
     },
   ],
   [

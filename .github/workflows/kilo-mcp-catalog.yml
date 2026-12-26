@@ -56,7 +56,10 @@ permissions:
 jobs:
   # Fast change detection on a 2-vCPU runner: the heavy 8-vCPU PR dump and
   # main-push preparation start only when a catalog source path changed. The
-  # checkout is shallow and blobless because the diff compares trees only.
+  # checkout is shallow, blobless and sparse because the diff compares trees
+  # only: a blobless checkout of the whole tree downloads every file it writes
+  # and takes about 30 seconds, while the sparse cone writes the root files and
+  # .github alone. A step added here that reads another path must widen the cone.
   catalog-detect:
     if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
@@ -72,6 +75,7 @@ jobs:
         with:
           fetch-depth: 2
           filter: blob:none
+          sparse-checkout: .github
           persist-credentials: false
 
       # The pattern covers two kinds of input: the artifacts themselves, and
@@ -124,14 +128,16 @@ jobs:
     permissions:
       contents: read
     steps:
-      # Shallow blobless checkout (fetch-depth: 2) carries HEAD^1 and HEAD^2
-      # for PR merge commits without cloning full history or using a shared mirror.
+      # Shallow checkout (fetch-depth: 2) carries HEAD^1 and HEAD^2 for PR merge
+      # commits without cloning full history or using a shared mirror. No blob
+      # filter: this job writes the whole tree, and a blobless fetch makes the
+      # checkout download every file afterwards, which takes about twice as long
+      # as one pack that carries them.
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
           BLACKSMITH_VM_ID: ''
         with:
           fetch-depth: 2
-          filter: blob:none
           persist-credentials: false
 
       - name: Setup pnpm
@@ -317,14 +323,13 @@ jobs:
       checksum: ${{ steps.package.outputs.checksum }}
     steps:
       # Keep catalog-prepare mirror-free end to end: its artifact feeds the
-      # OIDC-holding catalog-merge job. Two commits carry HEAD and HEAD^1; the
-      # blobless filter skips unrelated file contents.
+      # OIDC-holding catalog-merge job. Two commits carry HEAD and HEAD^1. No
+      # blob filter, for the same reason as the PR job: the whole tree is written.
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
           BLACKSMITH_VM_ID: ''
         with:
           fetch-depth: 2
-          filter: blob:none
 
       - name: Setup pnpm
         if: needs.catalog-detect.outputs.catalog == 'true'

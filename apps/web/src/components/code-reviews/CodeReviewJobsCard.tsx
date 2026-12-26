@@ -207,11 +207,9 @@ export function CodeReviewJobsCard({
       : 'https://github.com/owner/repo/pull/123';
   const manualJobAvailableThinkingEfforts =
     modelOptions.find(model => model.id === manualJobModelSlug)?.variants ?? [];
-  const manualJobUrlError = getManualJobUrlError(
-    manualJobUrl,
-    platform,
-    localCodeReviewDevelopmentEnabled
-  );
+  const manualJobUrlError = isManualReviewPlatform(platform)
+    ? getManualJobUrlError(manualJobUrl, platform, localCodeReviewDevelopmentEnabled)
+    : null;
   const showManualJobUrlError = (manualJobUrlTouched || manualJobSubmitted) && manualJobUrlError;
   const manualJobModelAllowed = modelOptions.some(model => model.id === manualJobModelSlug);
   const manualJobModelError =

@@ -56,7 +56,11 @@ describe('organization consumption credit category filter', () => {
       '$1',
       `'${String(renderedQuery.params[0])}'`
     );
-    const normalize = (query: string) => query.replace(/\s+/g, ' ').toLowerCase();
+    const normalize = (query: string) =>
+      query
+        .split(/('(?:[^']|'')*')/)
+        .map((part, index) => (index % 2 === 1 ? part : part.replace(/\s+/g, ' ').toLowerCase()))
+        .join('');
     expect(normalize(indexPredicate.sql)).toBe(
       normalize(`"credit_transactions"."organization_id" IS NOT NULL AND ${queryPredicateSql}`)
     );

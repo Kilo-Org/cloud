@@ -96,12 +96,14 @@ export function usePersistedAgentSessionFilters(storageKey: string) {
   useEffect(() => {
     const generation = keyGenerationRef.current;
     const epoch = keyEpoch;
+    let active = true;
     startedRequestRef.current = 0;
+    const ownsRun = () => active && keyGenerationRef.current === generation;
 
     const loadFilters = async () => {
       try {
         const loadedFilters = await loadStoredFilters(storageKey);
-        if (keyGenerationRef.current !== generation) {
+        if (!ownsRun()) {
           return;
         }
         setState(prev => {
@@ -129,7 +131,7 @@ export function usePersistedAgentSessionFilters(storageKey: string) {
           };
         });
       } catch {
-        if (keyGenerationRef.current !== generation) {
+        if (!ownsRun()) {
           return;
         }
         setState(prev => {
@@ -159,6 +161,9 @@ export function usePersistedAgentSessionFilters(storageKey: string) {
     };
 
     void loadFilters();
+    return () => {
+      active = false;
+    };
   }, [storageKey, keyEpoch]);
 
   useEffect(() => {

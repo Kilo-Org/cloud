@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- the persistence, key-switch, and in-flight edit contracts share one mounted hook harness */
 import { act, TestRenderer } from '@/test/renderer';
-import { type ComponentType, createElement } from 'react';
+import { type ComponentType, createElement, useLayoutEffect, useRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { usePersistedAgentSessionFilters } from './use-persisted-agent-session-filters';
@@ -32,18 +32,33 @@ const STORAGE_KEY = 'agent-session-filters';
 
 type HookApi = ReturnType<typeof usePersistedAgentSessionFilters>;
 
+type MountOptions = {
+  readonly isStrictMode?: boolean;
+  readonly onKeyCommit?: (storageKey: string) => void;
+};
+
 type MountedHook = {
   readonly api: () => HookApi;
   readonly switchStorageKey: (storageKey: string) => void;
+  readonly switchStorageKeyOutsideAct: (storageKey: string) => void;
 };
 
 const renderers: TestRenderer.ReactTestRenderer[] = [];
 
 /** Mounts the hook and hands back a live read of what it returns. */
-function mount(initialStorageKey = STORAGE_KEY): MountedHook {
+function mount(initialStorageKey = STORAGE_KEY, options: MountOptions = {}): MountedHook {
+  const { isStrictMode = false, onKeyCommit } = options;
   const probe: { current: HookApi | null } = { current: null };
   function Probe({ storageKey }: { storageKey: string }) {
     probe.current = usePersistedAgentSessionFilters(storageKey);
+    const committedKey = useRef(storageKey);
+    useLayoutEffect(() => {
+      if (committedKey.current === storageKey) {
+        return;
+      }
+      committedKey.current = storageKey;
+      onKeyCommit?.(storageKey);
+    }, [storageKey]);
     return createElement('View', null);
   }
   const created: { current?: TestRenderer.ReactTestRenderer } = {};
@@ -51,7 +66,8 @@ function mount(initialStorageKey = STORAGE_KEY): MountedHook {
     created.current = TestRenderer.create(
       createElement(Probe as ComponentType<{ storageKey: string }>, {
         storageKey: initialStorageKey,
-      })
+      }),
+      { isStrictMode }
     );
   });
   const renderer = created.current;
@@ -76,6 +92,16 @@ function mount(initialStorageKey = STORAGE_KEY): MountedHook {
         );
       });
     },
+    // Updating without act leaves passive effects scheduled, so a settlement
+    // from onKeyCommit lands between the key-switch commit and its passive
+    // cleanup.
+    switchStorageKeyOutsideAct: nextStorageKey => {
+      renderer.update(
+        createElement(Probe as ComponentType<{ storageKey: string }>, {
+          storageKey: nextStorageKey,
+        })
+      );
+    },
   };
 }
 
@@ -97,6 +123,15 @@ async function flush(rounds = 8): Promise<void> {
   }
   await flushOnce();
   await flush(rounds - 1);
+}
+
+/** Drains promise continuations without yielding a macrotask. */
+async function flushMicrotasks(rounds = 50): Promise<void> {
+  if (rounds === 0) {
+    return;
+  }
+  await Promise.resolve();
+  await flushMicrotasks(rounds - 1);
 }
 
 /** One write the hook started and has not finished: resolving it settles that save. */
@@ -145,6 +180,17 @@ describe('usePersistedAgentSessionFilters persistence', () => {
     // The page still works: the defaults are on screen.
     expect(api().hasLoaded).toBe(true);
     expect(api().platformFilter).toEqual([]);
+  });
+
+  it('reports a read failure once under StrictMode effect replay', async () => {
+    store.read.mockRejectedValue(new Error('the keychain is locked'));
+    const { api } = mount(STORAGE_KEY, { isStrictMode: true });
+
+    await flush();
+
+    expect(store.read).toHaveBeenCalledTimes(2);
+    expect(announced.error).toHaveBeenCalledExactlyOnceWith('common.couldNotLoad');
+    expect(api().hasLoaded).toBe(true);
   });
 
   it('does not write anything when Apply repeats the defaults a failed read left on screen', async () => {
@@ -633,5 +679,84 @@ describe('usePersistedAgentSessionFilters persistence', () => {
 
     expect(announced.error).not.toHaveBeenCalled();
     expect(api().platformFilter).toEqual(['web']);
+  });
+
+  it('ignores a previous-key read failure that settles between the key-switch commit and passive effects', async () => {
+    const keyA = 'agent-session-filters-live';
+    const keyB = 'agent-session-filters-history';
+    const readA = Promise.withResolvers<string | null>();
+    const readB = Promise.withResolvers<string | null>();
+    store.read.mockImplementation(key => {
+      if (key === keyA) {
+        return readA.promise;
+      }
+      if (key === keyB) {
+        return readB.promise;
+      }
+      throw new Error(`unexpected storage key ${key}`);
+    });
+
+    const commit = Promise.withResolvers<undefined>();
+    const { api, switchStorageKeyOutsideAct } = mount(keyA, {
+      onKeyCommit: () => {
+        readA.reject(new Error('the keychain is locked'));
+        commit.resolve(undefined);
+      },
+    });
+    await flush();
+
+    switchStorageKeyOutsideAct(keyB);
+    await commit.promise;
+    await flushMicrotasks();
+
+    expect(announced.error).not.toHaveBeenCalled();
+
+    readB.resolve(null);
+    await flush();
+    expect(announced.error).not.toHaveBeenCalled();
+    expect(api().hasLoaded).toBe(true);
+  });
+
+  it('ignores a previous-key write failure that settles between the key-switch commit and passive effects', async () => {
+    const keyA = 'agent-session-filters-live';
+    const keyB = 'agent-session-filters-history';
+    const writeA = Promise.withResolvers<undefined>();
+    const readB = Promise.withResolvers<string | null>();
+    store.read.mockImplementation(key => {
+      if (key === keyA) {
+        return Promise.resolve(JSON.stringify({ platformFilter: ['cli'], projectFilter: [] }));
+      }
+      if (key === keyB) {
+        return readB.promise;
+      }
+      throw new Error(`unexpected storage key ${key}`);
+    });
+    store.write.mockImplementation(async () => {
+      await writeA.promise;
+    });
+
+    const commit = Promise.withResolvers<undefined>();
+    const { api, switchStorageKeyOutsideAct } = mount(keyA, {
+      onKeyCommit: () => {
+        writeA.reject(new Error('the keychain is locked'));
+        commit.resolve(undefined);
+      },
+    });
+    await flush();
+    act(() => {
+      api().setFilters({ platformFilter: ['app'], projectFilter: [] });
+    });
+    await flush();
+    expect(store.write).toHaveBeenCalledTimes(1);
+
+    switchStorageKeyOutsideAct(keyB);
+    await commit.promise;
+    await flushMicrotasks();
+
+    expect(announced.error).not.toHaveBeenCalled();
+
+    readB.resolve(null);
+    await flush();
+    expect(api().platformFilter).toEqual([]);
   });
 });

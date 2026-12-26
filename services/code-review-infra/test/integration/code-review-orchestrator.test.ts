@@ -4305,6 +4305,58 @@ describe('CodeReviewOrchestrator recovery', () => {
     }
   });
 
+  it('re-arms the cleanup alarm when scheduling it fails after the terminal write', async () => {
+    const stub = getReviewStub();
+    const fetchMock = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(request);
+      if (url.includes('/api/internal/code-review-status/')) {
+        const body = JSON.parse(String(init?.body)) as { status?: string };
+        if (body.status === 'failed') {
+          return new Response('status unavailable', { status: 500 });
+        }
+        return Response.json({ success: true });
+      }
+      if (url.includes('/trpc/prepareSession')) {
+        return trpcError(400, 'Branch not found: main', 'BAD_REQUEST');
+      }
+      return new Response('unexpected fetch', { status: 500 });
+    });
+    globalThis.fetch = fetchMock;
+
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const logWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await runInDurableObject(stub, async (instance, state) => {
+        await state.storage.put('state', codeReview());
+        const originalSetAlarm = state.storage.setAlarm.bind(state.storage);
+        let failedCleanupAlarm = false;
+        vi.spyOn(state.storage, 'setAlarm').mockImplementation(async scheduledTime => {
+          if (!failedCleanupAlarm && scheduledTime > Date.now() + 60_000) {
+            failedCleanupAlarm = true;
+            throw new Error('alarm scheduling failed');
+          }
+          await originalSetAlarm(scheduledTime);
+        });
+
+        await expect(instance.alarm()).resolves.toBeUndefined();
+      });
+
+      await expect(storedReview(stub)).resolves.toMatchObject({
+        status: 'failed',
+        errorMessage: expect.stringContaining('Branch not found: main'),
+      });
+      const alarm = await storedAlarm(stub);
+      expect(alarm).toEqual(expect.any(Number));
+      if (alarm === null) {
+        throw new Error('Expected the cleanup alarm to be re-armed');
+      }
+      expect(alarm).toBeGreaterThanOrEqual(Date.now() + 6 * 24 * 60 * 60 * 1000);
+    } finally {
+      log.mockRestore();
+      logWarn.mockRestore();
+    }
+  });
+
   it('terminal cleanup alarm deletes storage and the warm cache', async () => {
     const stub = getReviewStub();
 

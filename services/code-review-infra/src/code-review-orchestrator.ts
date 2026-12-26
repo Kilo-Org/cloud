@@ -724,6 +724,25 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
           // the review well before CLEANUP_DELAY_MS instead of retrying that write.
           const failedState = this.reviewState;
           if (failedState && failedState.status !== 'queued') {
+            // updateStatus() and setLocalTerminalStateFromDB() persist the terminal state before
+            // scheduling cleanup, so a setAlarm() failure leaves a terminal review with no alarm.
+            // Re-arm cleanup before suppressing the error; a failed re-arm still propagates so
+            // the runtime retries instead of retaining the stored review indefinitely.
+            if (isTerminalStatus(failedState.status)) {
+              const scheduledAlarm = await this.ctx.storage.getAlarm();
+              if (scheduledAlarm === null || scheduledAlarm <= Date.now()) {
+                await this.ctx.storage.setAlarm(
+                  Date.now() + CodeReviewOrchestrator.CLEANUP_DELAY_MS
+                );
+                console.warn(
+                  '[CodeReviewOrchestrator] Re-armed cleanup alarm after terminal review failure',
+                  {
+                    reviewId: failedState.reviewId,
+                    status: failedState.status,
+                  }
+                );
+              }
+            }
             console.error(
               '[CodeReviewOrchestrator] Queued review alarm failed after leaving queued state',
               {

@@ -1,7 +1,6 @@
 /* eslint-disable max-lines -- One hook wires the GitHub, GitLab, and Bitbucket provider queries, recents resolution, and connect/refresh flows end-to-end. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { toast } from 'sonner-native';
 
 import { formatGitUrlProject } from '@kilocode/app-shared/git-url-project';
 import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
@@ -21,6 +20,7 @@ import {
   resolveRepositoryGroups,
 } from '@/components/agents/new-session-repository-state';
 import { i18n } from '@/i18n';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
 import { isExpectedAuthFailure } from '@/lib/auth/trpc-unauthorized';
 import { useRecentAgentRepositories } from '@/lib/hooks/use-agent-sessions';
@@ -367,7 +367,7 @@ export function useNewSessionRepos({
         result.status === 'rejected' ? [result.reason] : []
       );
       if (shouldToastRepositoryRefreshFailure(failures)) {
-        toast.error(i18n.t('agentChat.newSession.couldNotRefreshRepositories'));
+        announcingToast.error(i18n.t('agentChat.newSession.couldNotRefreshRepositories'));
       }
     } finally {
       setIsRefreshingProviders(false);
@@ -398,14 +398,14 @@ export function useNewSessionRepos({
       const wait = await openAuthorizationAndWaitForReturn(url);
       reportLateLaunchFailure(wait, {
         onFailure: () => {
-          toast.error(i18n.t('codeReviewer.providerConnect.gitlabError'));
+          announcingToast.error(i18n.t('codeReviewer.providerConnect.gitlabError'));
         },
       });
       await forceFreshGitLab();
     } catch (error: unknown) {
       // An ended session shows its own toast over the login screen.
       if (!isExpectedAuthFailure(error)) {
-        toast.error(i18n.t('codeReviewer.providerConnect.gitlabError'));
+        announcingToast.error(i18n.t('codeReviewer.providerConnect.gitlabError'));
       }
     }
   }, [organizationId, forceFreshGitLab]);

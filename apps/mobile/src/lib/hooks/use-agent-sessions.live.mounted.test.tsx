@@ -134,6 +134,11 @@ function live() {
   }
   return latest;
 }
+/** The first generic preview lazily evaluates the shared push locale catalogs. */
+async function waitForNotification(assertion: () => void): Promise<void> {
+  await vi.waitFor(assertion, { timeout: 10_000 });
+}
+
 async function startRefresh(): Promise<{ pending: Promise<boolean> | undefined }> {
   let pending: Promise<boolean> | undefined = undefined;
   await act(async () => {
@@ -365,12 +370,14 @@ describe('live query presentation and refresh contracts', () => {
       sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
     });
     await render();
-    expect(state.scheduleNotificationAsync).toHaveBeenCalledWith(
-      expect.objectContaining({
-        identifier: 'needs-input:ses_1',
-        content: expect.objectContaining({ categoryIdentifier: 'kilo-needs-input:question' }),
-      })
-    );
+    await waitForNotification(() => {
+      expect(state.scheduleNotificationAsync).toHaveBeenCalledWith(
+        expect.objectContaining({
+          identifier: 'needs-input:ses_1',
+          content: expect.objectContaining({ categoryIdentifier: 'kilo-needs-input:question' }),
+        })
+      );
+    });
     expect(state.dismissNotificationAsync).not.toHaveBeenCalled();
     expect(state.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
 
@@ -397,7 +404,9 @@ describe('live query presentation and refresh contracts', () => {
       });
       await flush();
     });
-    expect(state.dismissNotificationAsync).toHaveBeenCalledWith('needs-input:ses_1');
+    await waitForNotification(() => {
+      expect(state.dismissNotificationAsync).toHaveBeenCalledWith('needs-input:ses_1');
+    });
   });
 
   it('withholds the app-owned raise while the agentAttention preference is off', async () => {
@@ -427,9 +436,11 @@ describe('live query presentation and refresh contracts', () => {
       preferences.resolve({ agentAttention: true });
       await flush();
     });
-    expect(state.scheduleNotificationAsync).toHaveBeenCalledWith(
-      expect.objectContaining({ identifier: 'needs-input:ses_1' })
-    );
+    await waitForNotification(() => {
+      expect(state.scheduleNotificationAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ identifier: 'needs-input:ses_1' })
+      );
+    });
   });
 
   it('dismisses a posted raise when agentAttention is turned off', async () => {
@@ -438,13 +449,17 @@ describe('live query presentation and refresh contracts', () => {
       sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
     });
     await render();
-    expect(state.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
+    await waitForNotification(() => {
+      expect(state.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
+    });
 
     await act(async () => {
       client.setQueryData(preferencesKey(), { agentAttention: false });
       await flush();
     });
-    expect(state.dismissNotificationAsync).toHaveBeenCalledWith('needs-input:ses_1');
+    await waitForNotification(() => {
+      expect(state.dismissNotificationAsync).toHaveBeenCalledWith('needs-input:ses_1');
+    });
   });
 
   it('replaces a re-published raise in place so a later recompute does not re-post it', async () => {
@@ -453,9 +468,11 @@ describe('live query presentation and refresh contracts', () => {
       sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'permission' })],
     });
     await render();
-    expect(state.scheduleNotificationAsync.mock.calls.map(c => c[0].identifier)).toEqual([
-      'needs-input:ses_1',
-    ]);
+    await waitForNotification(() => {
+      expect(state.scheduleNotificationAsync.mock.calls.map(c => c[0].identifier)).toEqual([
+        'needs-input:ses_1',
+      ]);
+    });
 
     // The raise flips kind, so its standing notification is re-published with
     // the new action set under the same per-session identifier.
@@ -465,10 +482,12 @@ describe('live query presentation and refresh contracts', () => {
       });
       await flush();
     });
-    expect(state.scheduleNotificationAsync.mock.calls.map(c => c[0].identifier)).toEqual([
-      'needs-input:ses_1',
-      'needs-input:ses_1',
-    ]);
+    await waitForNotification(() => {
+      expect(state.scheduleNotificationAsync.mock.calls.map(c => c[0].identifier)).toEqual([
+        'needs-input:ses_1',
+        'needs-input:ses_1',
+      ]);
+    });
 
     // A later recompute that leaves the raise untouched must not post a third
     // time: the notified set carries the fresh row, so the next plan compares
@@ -491,9 +510,11 @@ describe('live query presentation and refresh contracts', () => {
       sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
     });
     await render();
-    expect(state.scheduleNotificationAsync).toHaveBeenCalledWith(
-      expect.objectContaining({ identifier: 'needs-input:ses_1' })
-    );
+    await waitForNotification(() => {
+      expect(state.scheduleNotificationAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ identifier: 'needs-input:ses_1' })
+      );
+    });
     const planned = planCalls.count;
 
     // Cache events that leave the data untouched must not scan or re-plan.
@@ -517,7 +538,9 @@ describe('live query presentation and refresh contracts', () => {
       await flush();
     });
     expect(planCalls.count).toBeGreaterThan(planned);
-    expect(state.dismissNotificationAsync).toHaveBeenCalledWith('needs-input:ses_1');
+    await waitForNotification(() => {
+      expect(state.dismissNotificationAsync).toHaveBeenCalledWith('needs-input:ses_1');
+    });
   });
 
   it('dismisses a posted raise when the active-sessions query is removed', async () => {
@@ -526,7 +549,9 @@ describe('live query presentation and refresh contracts', () => {
       sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
     });
     await render();
-    expect(state.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
+    await waitForNotification(() => {
+      expect(state.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
+    });
     const planned = planCalls.count;
 
     await act(async () => {
@@ -534,7 +559,9 @@ describe('live query presentation and refresh contracts', () => {
       await flush();
     });
     expect(planCalls.count).toBeGreaterThan(planned);
-    expect(state.dismissNotificationAsync).toHaveBeenCalledWith('needs-input:ses_1');
+    await waitForNotification(() => {
+      expect(state.dismissNotificationAsync).toHaveBeenCalledWith('needs-input:ses_1');
+    });
   });
 
   it('settles a freshly selected scope whose first load a socket write canceled', async () => {

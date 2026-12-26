@@ -48,7 +48,12 @@ import {
   SignalEpisodeWebhookPayloadSchema,
   type SignalEpisodeWebhookPayload,
 } from '@kilocode/app-shared/observability';
-import { InternalReadProxyAxiomAplResultSchema } from '@kilocode/sts-contracts';
+import {
+  INTERNAL_READ_PROXY_AXIOM_MAX_SPAN_MS,
+  INTERNAL_READ_PROXY_MAX_RESULT_ROWS,
+  INTERNAL_READ_PROXY_REDACTION_PLACEHOLDERS,
+  InternalReadProxyAxiomAplResultSchema,
+} from '@kilocode/sts-contracts';
 
 import type { AxiomClient, AxiomQueryResult } from './axiom';
 import { FLAP_WINDOW_MS } from './episode-machine';
@@ -81,12 +86,10 @@ import {
   SIGNAL_RUN_INTERVAL_MINUTES,
 } from './tick';
 
-/** The internal read proxy's per-request row cap (`INTERNAL_READ_PROXY_MAX_RESULT_ROWS`). */
-export const REPLAY_PROXY_MAX_ROWS = 1_000;
+/** The internal read proxy's per-request row cap. */
+export const REPLAY_PROXY_MAX_ROWS = INTERNAL_READ_PROXY_MAX_RESULT_ROWS;
 /** Bucket counts tried, in order, when a result comes back truncated. */
 export const REPLAY_BUCKET_COUNTS = [1, 4, 16, 64, 256] as const;
-/** The proxy rejects an Axiom window longer than this. */
-const PROXY_MAX_SPAN_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
  * `path` absolute, with its nearest existing ancestor resolved through
@@ -282,12 +285,9 @@ export const ACTOR_SURROGATE =
   "actorId = iff(isempty(tostring(['request.ip'])), '', hash_sha256(tostring(['request.ip'])))";
 
 /** Redaction placeholders the internal read proxy substitutes into string cells. */
-export const REDACTION_PLACEHOLDERS: Readonly<Record<string, true>> = {
-  '[ip]': true,
-  '[secret]': true,
-  '[email]': true,
-  '[truncated]': true,
-};
+export const REDACTION_PLACEHOLDERS: Readonly<Record<string, true>> = Object.fromEntries(
+  Object.values(INTERNAL_READ_PROXY_REDACTION_PLACEHOLDERS).map(placeholder => [placeholder, true])
+);
 
 /** Rewrite the actor binding to its surrogate in APL about to be sent. No-op without the prelude. */
 export function surrogateActors(apl: string): string {
@@ -1025,8 +1025,12 @@ export async function countDatasetRows(
     throw new Error(`invalid dataset name: ${dataset}`);
   }
   let total = 0;
-  for (let chunkStart = startMs; chunkStart < endMs; chunkStart += PROXY_MAX_SPAN_MS) {
-    const chunkEnd = Math.min(endMs, chunkStart + PROXY_MAX_SPAN_MS);
+  for (
+    let chunkStart = startMs;
+    chunkStart < endMs;
+    chunkStart += INTERNAL_READ_PROXY_AXIOM_MAX_SPAN_MS
+  ) {
+    const chunkEnd = Math.min(endMs, chunkStart + INTERNAL_READ_PROXY_AXIOM_MAX_SPAN_MS);
     const result = await client({
       apl: [
         `['${dataset}']`,

@@ -10,6 +10,17 @@
 export const INTERNAL_READ_PROXY_TOKEN_PREFIX = 'kilo_irp_';
 
 /**
+ * Redaction placeholders substituted into string cells by the internal-read-proxy redactor,
+ * shared by the Worker redaction paths and the offline replay client.
+ */
+export const INTERNAL_READ_PROXY_REDACTION_PLACEHOLDERS = {
+  ip: '[ip]',
+  secret: '[secret]',
+  email: '[email]',
+  truncated: '[truncated]',
+} as const;
+
+/**
  * Regex sources for upstream vendor credential prefixes (Sentry auth tokens, xAI/Anthropic-style
  * keys, PostHog project keys, etc.). Defined once so admission guards, token validation, and
  * response/preview redaction cannot drift.

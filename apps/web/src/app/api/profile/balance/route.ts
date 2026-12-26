@@ -1,6 +1,11 @@
 import { browserSsoProof, NO_SSO_PROOF } from '@kilocode/app-shared/organizations/sso-policy';
-import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { getProfileBalance } from '@kilocode/web-shared/lib/organizations/organization-usage';
+import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
+import {
+  findOrganizationMemberDisplayBalanceWithAccessRow,
+  getProfileBalance,
+  type OrganizationMemberDisplayBalanceRow,
+} from '@kilocode/web-shared/lib/organizations/organization-usage';
+import { resolveCachedOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 import { enforceOrganizationSsoPolicy } from '@/lib/organizations/organization-sso-admission';
 import { getUserFromAuth, uuidSchema } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
@@ -9,6 +14,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 
 const ROUTE = '/api/profile/balance';
 const OPERATION = 'resolve_organization_sso_policy';
+const NOT_A_MEMBER_ERROR = 'Access denied (not a member of the organization)';
 const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 const ERROR_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 
@@ -70,6 +76,7 @@ export async function GET(
     browserSessionSsoOrganization,
   } = await getUserFromAuth({
     adminOnly: false,
+    organizationMembership: 'route',
     uts: {
       scope: KILO_API_UTS_SCOPES.profileRead,
       ...(routeOrganizationId !== undefined && { organizationId: routeOrganizationId }),
@@ -83,6 +90,23 @@ export async function GET(
     (organizationId === undefined || organizationId.toLowerCase() !== routeOrganizationId)
   ) {
     return NextResponse.json({ error: 'org_mismatch' }, { status: 403 });
+  }
+
+  let displayBalanceRow: OrganizationMemberDisplayBalanceRow | null | undefined;
+  if (organizationId !== undefined) {
+    // A delegated runtime authority keeps its primary membership read; every other caller reads
+    // membership and the display-balance row together from the replica.
+    const membershipDb = cloudAgentAuthority === undefined ? readDb : db;
+    const access = await findOrganizationMemberDisplayBalanceWithAccessRow(
+      membershipDb,
+      organizationId,
+      user.id,
+      user.is_bot
+    );
+    if (!access.hasAccess) {
+      return NextResponse.json({ success: false, error: NOT_A_MEMBER_ERROR }, { status: 403 });
+    }
+    displayBalanceRow = access.displayBalanceRow;
   }
 
   if (
@@ -104,11 +128,15 @@ export async function GET(
       proof,
       deniedError: 'sso_required',
       onPolicyError: reportSsoPolicyResolutionError,
+      resolvePolicy: resolveCachedOrganizationSsoPolicy,
     });
     if (refusal) return refusal;
   }
 
-  const balance = await getProfileBalance(organizationId, user, { fromDb: readDb });
+  const balance = await getProfileBalance(organizationId, user, {
+    fromDb: readDb,
+    ...(displayBalanceRow !== undefined && { displayBalanceRow }),
+  });
 
   return NextResponse.json({ balance, isDepleted: balance <= 0 });
 }

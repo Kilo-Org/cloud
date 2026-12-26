@@ -76,6 +76,7 @@ import {
   OrganizationSsoDomainMismatchError,
   resolveEffectiveOrganizationSsoPolicy,
 } from './organization-sso-policy';
+import { invalidateOrganizationSsoPolicyCache } from './organization-sso-policy-cache';
 import { isSeatConsumingRoleSql } from './seat-roles';
 import { defaultOrganizationOrderBy, isSalesDemoSettings } from './sales-demo-settings';
 import { loadEffectiveMembershipRows } from './effective-membership';
@@ -2372,5 +2373,6 @@ export async function markOrganizationAsDeleted(
   if (txn) return execute(txn);
   const affectedUserIds = await withWebAuthorityWriter(execute);
   invalidateOrganizationEntitlementCache(organizationId);
+  invalidateOrganizationSsoPolicyCache(organizationId);
   return affectedUserIds;
 }

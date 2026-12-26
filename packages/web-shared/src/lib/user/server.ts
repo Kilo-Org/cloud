@@ -983,6 +983,12 @@ export type RequiredPermissions = {
   /** Server-selected Kilo API bearer policy. Absent on non-opted-in routes. */
   uts?: KiloApiUtsPolicy;
   /**
+   * Defer the route's effective-membership read to the route (`'route'`). Validation keeps the
+   * organization-id format and managed service-account checks; the route reads membership in the
+   * same query as the data it serves.
+   */
+  organizationMembership?: 'route';
+  /**
    * Verify a legacy HS256 credential once with `verifyKiloTokenForPolicy`, read its account row
    * once from the primary, and check a bound device session on the primary. The verified context
    * is returned for a credential exchange that would otherwise repeat the verification.
@@ -2215,13 +2221,25 @@ async function resolveKiloApiBearer(
     if ((uts.benchmarkBotOnly || benchmarkGrant) && user && !user.is_bot) {
       return bearerGateRefusal(403, 'benchmark_account', { error: 'access_denied' }, {});
     }
+    const explicitRouteMembership = organizationMembership === 'route';
+    const routeDeferredMembership =
+      !explicitRouteMembership && opts.organizationMembership === 'route';
+    // An interactive UTS bearer answers to the organization's live SSO policy right below, so
+    // its membership must still be checked first: a non-member must be refused before any SSO
+    // policy read can distinguish a required organization from an open one.
+    const interactiveUtsSso = actor === null && isInteractiveUserUtsGrant(claims);
     result = await validateUserAuthorization({
       kiloUserId: subject,
       user,
-      opts: KILO_API_UTS_ACCOUNT_PERMISSIONS,
+      opts:
+        routeDeferredMembership && !interactiveUtsSso
+          ? { ...KILO_API_UTS_ACCOUNT_PERMISSIONS, organizationMembership: 'route' }
+          : KILO_API_UTS_ACCOUNT_PERMISSIONS,
       isNewUser: false,
       organizationId:
-        mcpDelegation || organizationMembership === 'replica'
+        mcpDelegation ||
+        organizationMembership === 'replica' ||
+        opts.organizationMembership === 'route'
           ? (organizationId ?? undefined)
           : undefined,
       serviceAccountOrganizationId: organizationId ?? undefined,
@@ -3317,12 +3335,12 @@ async function validateUserAuthorization({
     // the caller holds a direct membership in the live organization, or a
     // permitted role (owner, admin, billing_manager) on its live parent
     // organization. The balance and member-allowance rules are separate and do
-    // not follow inheritance.
-    const hasAccess = await hasEffectiveOrganizationAccess(fromDb, {
-      kiloUserId,
-      organizationId,
-    });
-    if (!hasAccess) {
+    // not follow inheritance. A route that opts into `organizationMembership:
+    // 'route'` reads membership itself in the query that serves its data.
+    if (
+      opts.organizationMembership !== 'route' &&
+      !(await hasEffectiveOrganizationAccess(fromDb, { kiloUserId, organizationId }))
+    ) {
       return authError(403, 'Access denied (not a member of the organization)', loggedUserId, {
         authorizationRefused: true,
         refusedAccount,

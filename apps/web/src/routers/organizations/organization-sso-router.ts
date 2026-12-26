@@ -41,6 +41,7 @@ import {
   advanceOrganizationAuthorityVersion,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { invalidateOrganizationSsoPolicyCache } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import { lockOrganizationWorkosLink, WORKOS_LINK_BUDGET } from '@/lib/organizations/link-workos';
 import { isWorkosNotFound, lookupSso } from '@/lib/organizations/workos-authority';
@@ -221,6 +222,7 @@ export const organizationSsoRouter = createTRPCRouter({
           // Invalidate even when the provider call rejects locally or the cleanup
           // delete fails: the provider or local binding may already have changed.
           invalidateOrganizationSsoStatus(organizationId);
+          invalidateOrganizationSsoPolicyCache(organizationId);
           invalidateAllSsoDiscoveryWorkosFallback();
         }
       };
@@ -369,6 +371,7 @@ export const organizationSsoRouter = createTRPCRouter({
       } finally {
         // Invalidate even when cleanup fails after the remote delete succeeded.
         invalidateOrganizationSsoStatus(organizationId);
+        invalidateOrganizationSsoPolicyCache(organizationId);
         invalidateAllSsoDiscoveryWorkosFallback();
       }
 
@@ -583,6 +586,7 @@ export const organizationSsoRouter = createTRPCRouter({
       };
 
       await withWebAuthorityWriter(apply);
+      invalidateOrganizationSsoPolicyCache(organizationId);
       invalidateSsoDiscoveryWorkosFallbackDomain(domain);
 
       return successResult({ message: 'SSO domain added successfully' });
@@ -659,6 +663,7 @@ export const organizationSsoRouter = createTRPCRouter({
       };
 
       await withWebAuthorityWriter(apply);
+      invalidateOrganizationSsoPolicyCache(organizationId);
       invalidateSsoDiscoveryWorkosFallbackDomain(domain);
 
       return successResult({ message: 'SSO domain removed successfully' });

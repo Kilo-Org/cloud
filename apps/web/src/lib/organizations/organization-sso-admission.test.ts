@@ -70,4 +70,22 @@ describe('enforceOrganizationSsoPolicy', () => {
     expect(result?.headers.get('cache-control')).toBe('no-store');
     expect(await result?.json()).toEqual({ error: 'Organization SSO policy is unavailable' });
   });
+
+  it('uses the caller-supplied resolver when provided', async () => {
+    const resolvePolicy = jest.fn().mockResolvedValue({
+      status: 'not_required',
+      organizationId: 'org_123',
+    } satisfies EffectiveOrganizationSsoPolicy);
+
+    const result = await enforceOrganizationSsoPolicy({
+      organizationId: 'ORG_123',
+      proof: NO_SSO_PROOF,
+      deniedError: 'sso_required',
+      resolvePolicy,
+    });
+
+    expect(result).toBeNull();
+    expect(resolvePolicy).toHaveBeenCalledWith('org_123');
+    expect(mockedResolve).not.toHaveBeenCalled();
+  });
 });

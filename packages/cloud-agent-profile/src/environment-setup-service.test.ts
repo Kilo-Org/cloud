@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest';
+import type { WorkerDb } from '@kilocode/db';
 import {
   cloud_agent_environment_setup_runs,
   cloud_agent_environment_vars,
@@ -10,7 +11,9 @@ import {
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 import { buildAgentEnvVarAad, parseGcpKmsEnvelope } from '@kilocode/encryption';
+import type { AwsNetworkSecretRef } from '@kilocode/worker-utils/network-secrets';
 import { inMemoryKmsSealer } from './kms-test-double';
+import type { NetworkSecretWrites } from './network-secret-storage';
 import { ENVIRONMENT_LIMITS, type EnvironmentOwner } from './environment-contracts';
 import type { EnvironmentTransaction } from './environment-service';
 import {
@@ -1184,6 +1187,7 @@ type CleanupFakeConfig = {
   lockedRuns?: CloudAgentEnvironmentSetupRun[];
   lockedEnvironments?: CloudAgentEnvironment[];
   lockedOrganizations?: Array<{ id: string; deletedAt: string | null }>;
+  draftNetworkRows?: Array<{ environmentId: string; value: string }>;
   abandonedCount?: number;
   previousConfigurationsCleared?: number;
   deleteResult?: unknown[];
@@ -1252,6 +1256,9 @@ function createCleanupFakeDatabase(config: CleanupFakeConfig = {}) {
         }
         if (this.table === organizations && this.forStrength === 'share') {
           return config.lockedOrganizations ?? [];
+        }
+        if (this.table === cloud_agent_environment_vars) {
+          return config.draftNetworkRows ?? [];
         }
         return [];
       }
@@ -1589,6 +1596,63 @@ describe('cleanupSetupRuns stale draft bounds and batching', () => {
     expect(bulkDelete?.where?.params).toEqual(expect.arrayContaining(['draft-0']));
     expect(bulkDelete?.where?.params).not.toContain('draft-2');
   });
+
+  test('retires copied AWS network-secret references when deleting stale drafts', async () => {
+    const installation = '00000000-0000-4000-8000-000000000001';
+    const ref: AwsNetworkSecretRef = {
+      installation,
+      parameter: `/kilo/${installation}/secrets/00000000-0000-4000-8000-000000000002`,
+      version: 1,
+    };
+    const retired: AwsNetworkSecretRef[] = [];
+    let settled = 0;
+    const writes: NetworkSecretWrites = {
+      put: async () => {
+        throw new Error('unused');
+      },
+      retire: value => {
+        retired.push(value);
+      },
+      settle: async <T>(_db: Pick<WorkerDb, 'select'>, write: () => Promise<T>) => {
+        settled += 1;
+        return write();
+      },
+    };
+    const fake = createCleanupFakeDatabase({
+      discoveryRows: [{ runId: 'run-0', userId: null, organizationId: ORG_ID }],
+      lockedOrganizations: [activeOrganization()],
+      lockedRuns: [cleanupRun(0)],
+      lockedEnvironments: [cleanupDraft(0)],
+      draftNetworkRows: [
+        { environmentId: 'draft-0', value: JSON.stringify({ aws: ref }) },
+        {
+          environmentId: 'draft-0',
+          value: JSON.stringify({
+            network: {
+              encryptedData: 'a',
+              encryptedDEK: 'b',
+              algorithm: 'rsa-aes-256-gcm',
+              version: 1,
+            },
+          }),
+        },
+      ],
+      deleteResult: [{ id: 'draft-0' }],
+    });
+    const owners: EnvironmentOwner[] = [];
+
+    const result = await cleanupSetupRuns(fake.db, CLEANUP_NOW, {
+      networkSecretWritesFor: owner => {
+        owners.push(owner);
+        return writes;
+      },
+    });
+
+    expect(result.draftsDeleted).toBe(1);
+    expect(owners).toEqual([ORG_OWNER]);
+    expect(retired).toEqual([ref]);
+    expect(settled).toBe(1);
+  });
 });
 
 type VariablePolicyRow = {
@@ -1838,7 +1902,16 @@ function createVariablePolicyFakeDatabase(config: VariablePolicyFakeConfig = {})
 }
 
 describe('setup run variable policy preservation', () => {
-  const NETWORK_SECRET_VALUE = '{"network":{"algorithm":"rsa-aes-256-gcm","version":1}}';
+  const INSTALLATION = '00000000-0000-4000-8000-000000000001';
+  const NETWORK_SECRET_VALUE =
+    '{"network":{"encryptedData":"a","encryptedDEK":"b","algorithm":"rsa-aes-256-gcm","version":1}}';
+  const AWS_NETWORK_SECRET_VALUE = JSON.stringify({
+    aws: {
+      installation: INSTALLATION,
+      parameter: `/kilo/${INSTALLATION}/secrets/00000000-0000-4000-8000-000000000002`,
+      version: 1,
+    },
+  });
   const ENV_SECRET_VALUE = 'sealed-env-secret';
 
   test('fork copies a network secret with its delivery and policy metadata', async () => {
@@ -1899,6 +1972,83 @@ describe('setup run variable policy preservation', () => {
       expect(row.allowed_hosts).toBeUndefined();
       expect(row.injection_locations).toBeUndefined();
     }
+  });
+
+  test('fork rejects copying an AWS network secret into a Cloudflare draft', async () => {
+    const fake = createVariablePolicyFakeDatabase({
+      environments: [targetRow({ sandbox_allocation: 'aws-ec2-8g' })],
+      variables: {
+        [TARGET_ENV_ID]: [
+          policyVariable({
+            key: 'AWS_TOKEN',
+            value: AWS_NETWORK_SECRET_VALUE,
+            is_secret: true,
+            delivery: 'network',
+            allowed_hosts: ['registry.npmjs.org'],
+            injection_locations: ['header'],
+          }),
+        ],
+      },
+    });
+
+    await expect(
+      createSetupRunWithDraft(fake.db, '', {
+        owner: OWNER,
+        createdByUserId: OWNER.id,
+        repositories: [{ platform: 'github', repoFullName: 'acme/widgets' }],
+        targetEnvironmentId: TARGET_ENV_ID,
+        egressMode: 'unrestricted',
+        requirements: 'Run tests',
+        model: 'test/model',
+        launchRepoFullName: 'acme/widgets',
+        sandboxOptions: ['cloudflare-containers-standard-3'],
+        initialSandboxAllocation: 'cloudflare-containers-standard-3',
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(fake.variableInserts()).toEqual([]);
+  });
+
+  test('fork copies an AWS network secret into an AWS draft', async () => {
+    const fake = createVariablePolicyFakeDatabase({
+      environments: [targetRow({ sandbox_allocation: 'aws-ec2-8g' })],
+      variables: {
+        [TARGET_ENV_ID]: [
+          policyVariable({
+            key: 'AWS_TOKEN',
+            value: AWS_NETWORK_SECRET_VALUE,
+            is_secret: true,
+            delivery: 'network',
+            allowed_hosts: ['registry.npmjs.org'],
+            injection_locations: ['header'],
+          }),
+        ],
+      },
+    });
+
+    await createSetupRunWithDraft(fake.db, '', {
+      owner: OWNER,
+      createdByUserId: OWNER.id,
+      repositories: [{ platform: 'github', repoFullName: 'acme/widgets' }],
+      targetEnvironmentId: TARGET_ENV_ID,
+      egressMode: 'unrestricted',
+      requirements: 'Run tests',
+      model: 'test/model',
+      launchRepoFullName: 'acme/widgets',
+      sandboxOptions: ['aws-ec2-8g'],
+    });
+
+    const inserts = fake.variableInserts();
+    expect(inserts).toHaveLength(1);
+    expect(inserts[0] ?? []).toEqual([
+      expect.objectContaining({
+        key: 'AWS_TOKEN',
+        value: AWS_NETWORK_SECRET_VALUE,
+        is_secret: true,
+        delivery: 'network',
+        allowed_hosts: ['registry.npmjs.org'],
+        injection_locations: ['header'],
+      }),
+    ]);
   });
 
   test('publish preserves draft network policy and snapshots the previous policy', async () => {
@@ -2085,6 +2235,56 @@ describe('setup run variable policy preservation', () => {
         injection_locations: null,
       },
     ]);
+  });
+
+  test.each([
+    ['a wrapped Cloudflare envelope', NETWORK_SECRET_VALUE],
+    ['an AWS SSM reference', AWS_NETWORK_SECRET_VALUE],
+  ])('revert refuses a legacy snapshot containing %s', async (_label, legacyValue) => {
+    const run = setupRunRow({
+      status: 'published',
+      target_environment_id: TARGET_ENV_ID,
+      published_environment_id: TARGET_ENV_ID,
+      draft_environment_id: null,
+      data: {
+        ...setupRunRow().data,
+        published_revision: 5,
+        published_settings: null,
+        previous_configuration: {
+          environmentId: TARGET_ENV_ID,
+          revision: 1,
+          commands: [],
+          repositories: [{ platform: 'github', repoFullName: 'acme/widgets' }],
+          sandboxAllocation: null,
+          egressMode: null,
+          egressAllowlist: null,
+          egressRequiredHosts: null,
+          vars: [
+            {
+              key: 'LEGACY_NETWORK_SECRET',
+              value: legacyValue,
+              isSecret: true,
+            },
+          ],
+        },
+      } as unknown as CloudAgentEnvironmentSetupRun['data'],
+    });
+    const fake = createVariablePolicyFakeDatabase({
+      environments: [targetRow({ configuration_revision: 5 })],
+      runs: [run],
+    });
+
+    await expect(revertSetupRun(fake.db, { runId: RUN_ID, owner: OWNER })).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+    });
+    expect(fake.variableInserts()).toEqual([]);
+    expect(
+      fake.statements.filter(
+        statement =>
+          (statement.kind === 'update' || statement.kind === 'delete') &&
+          statement.table !== cloud_agent_environment_setup_runs
+      )
+    ).toEqual([]);
   });
 
   test('revert accepts a legacy snapshot and restores env and null policy defaults', async () => {

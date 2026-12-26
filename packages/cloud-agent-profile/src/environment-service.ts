@@ -459,7 +459,12 @@ async function createEnvironmentInternal(
   const copiedSecrets = draft?.copiedSecrets ?? [];
   const copiedNetworkSecrets = draft?.copiedNetworkSecrets ?? [];
   const networkSecrets = networkSecretsInput ?? [];
-  const networkStore = networkSecretAllocationStore(networkSecrets.length, input.sandboxAllocation);
+  // Copied rows keep their stored form, so the destination allocation must be able to read them.
+  const networkStore = networkSecretAllocationStore(
+    networkSecrets.length + copiedNetworkSecrets.length,
+    input.sandboxAllocation,
+    copiedNetworkSecrets.map(secret => parseStoredNetworkValue(secret.value))
+  );
   validateNetworkSecretChanges(networkSecrets);
   assertNetworkSecretKeySpace(
     [

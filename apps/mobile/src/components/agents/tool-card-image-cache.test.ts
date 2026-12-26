@@ -315,6 +315,7 @@ describe('cacheToolAttachment image naming and safety', () => {
 
     await drainCacheWrites();
     expect(getToolCardImageUri('part-fail')).toBeUndefined();
+    expect(isToolCardImagePending('part-fail')).toBe(false);
 
     // The failure latches the part: the next pass performs no file-system work
     // at all — no File construction, no retry — until a clear resets the latch.

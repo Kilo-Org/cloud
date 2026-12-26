@@ -220,7 +220,8 @@
       "files": [
         "packages/**/*.ts",
         "services/uts/src/**/*.ts",
-        "services/security-auto-analysis/src/**/*.ts"
+        "services/security-auto-analysis/src/**/*.ts",
+        "services/auto-routing-benchmark/src/**/*.ts"
       ],
       "excludeFiles": [
         "**/*.test.ts",

@@ -67,8 +67,33 @@ test('reports every service fetch without an unconditional deadline signal', asy
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 26);
+  assert.equal(expected.length, 27);
   assert.equal(exitCode, 1);
+});
+
+test('reports non-array AbortSignal.any operands and deadline spreads over forwarded options', async () => {
+  const fixture = 'invalid.ts';
+  const source = readFileSync(path.join(fixtureDirectory, fixture), 'utf8');
+  const lines = source.split('\n');
+  const { stdout } = await runOxlint(fixture);
+  const report = JSON.parse(stdout) as OxlintOutput;
+  const reportedLines = report.diagnostics.map(
+    diagnostic => source.slice(0, diagnostic.labels[0]?.span.offset).split('\n').length
+  );
+
+  for (const snippet of [
+    'await fetch(url, init ?? {});',
+    'await fetch(url, flag ? init : {});',
+    'await fetch(url, { signal: AbortSignal.timeout(1000), ...init });',
+    'await fetch(url, { signal: input.signal, ...init });',
+    'await fetch(url, { signal: AbortSignal.any(AbortSignal.timeout(1000)) });',
+    'await fetch(url, { signal: AbortSignal.any(timeoutSignal) });',
+    'await fetch(url, { signal: AbortSignal.any(...[AbortSignal.timeout(1000)]) });',
+  ]) {
+    const lineIndex = lines.findIndex(line => line.includes(snippet));
+    assert.notEqual(lineIndex, -1, `missing fixture case: ${snippet}`);
+    assert.ok(reportedLines.includes(lineIndex + 1), `expected report for: ${snippet}`);
+  }
 });
 
 test('accepts deadline signals, aliases, fallbacks, and forwarding wrappers', async () => {

@@ -4,6 +4,7 @@
  * validates, routes or renders a payload imports this; the root entry re-exports
  * it, and locale-backed push copy lives on `@kilocode/notifications/i18n`.
  */
+export * from './apns-device-token';
 export * from './badge-buckets';
 export * from './needs-input-actions';
 export * from './non-empty-string';

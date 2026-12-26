@@ -5,10 +5,13 @@ import { type SQL, and, eq, isNotNull, isNull, lt, lte, ne, or, sql } from 'driz
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { user_activity_tokens } from '@kilocode/db/schema';
 import { buildOpaqueScopeKey } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import {
+  APNS_DEVICE_TOKEN_ANY_CASE_PATTERN,
+  canonicalizeApnsDeviceToken,
+} from '@kilocode/notifications/schemas';
 import { lockActivityToken } from '@/lib/activity-token-lock';
 import { authenticateHomeWidget } from '@/lib/auth/home-widget-credential';
 import { homeWidgetJson, homeWidgetRequest } from '@/lib/home-widget-http';
-import { canonicalizeApnsDeviceToken } from '@/lib/apns-device-token';
 import {
   canonicalizeStoredActivityTokens,
   storedActivityTokenMatches,
@@ -17,7 +20,7 @@ import {
 
 const bodySchema = z
   .object({
-    token: z.string().regex(/^[a-fA-F0-9]{32,512}$/),
+    token: z.string().regex(APNS_DEVICE_TOKEN_ANY_CASE_PATTERN),
     enabled: z.boolean(),
     // The widget's per-installation operation counter. It orders a re-add after
     // a retirement; deployed legacy clients send none.

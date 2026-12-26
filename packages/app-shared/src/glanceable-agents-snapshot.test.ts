@@ -974,8 +974,9 @@ describe('shared waiting and front-approval ranking', () => {
     // missing times sort after every dated row.
     expect(selectGlanceableWaitingSession(rows)?.id).toBe('pg');
     expect(selectGlanceableWaitingSession(rows.filter(row => row.id !== 'pg'))?.id).toBe('tie');
-    const undated = rows.filter(row => row.statusUpdatedAt === undefined);
-    expect(selectGlanceableWaitingSession(undated)?.id).toBe('undated');
+    const untimed = rows.filter(row => row.id === 'invalid' || row.id === 'undated');
+    expect(selectGlanceableWaitingSession(untimed)?.id).toBe('invalid');
+    expect(selectGlanceableWaitingSession([...untimed].reverse())?.id).toBe('undated');
   });
 
   it('ranks approval candidates with cloud priority, shared parsing, and stable ties', () => {

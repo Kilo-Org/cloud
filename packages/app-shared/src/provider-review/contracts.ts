@@ -2,9 +2,10 @@
  * Provider-discriminated identity and DTO contracts for the PR/MR review
  * layer (GitHub, GitLab, Bitbucket).
  *
- * This module is pure vocabulary: the provider types plus two pure key
- * helpers, `providerPrRefKey` and `gitlabInstanceOrigin`. The helpers only
- * build and fold strings; they perform no I/O and hold no state, so identity
+ * This module is pure vocabulary: the provider types plus the pure key
+ * helpers (`providerPrRefKey`, `gitlabInstanceOrigin`, `providerPrLegacyKey`,
+ * `providerPrScopedKey`, `providerPrIdentityKey`). The helpers only build and
+ * fold strings; they perform no I/O and hold no state, so identity
  * normalization belongs here rather than in a mapper. The server mappers
  * (s2–s4), the router, and the mobile presentation all derive their shapes
  * from here, so a provider difference never leaks past its mapper.
@@ -96,14 +97,37 @@ export function gitlabInstanceOrigin(instanceHint?: string): string {
 }
 
 /**
- * Fold a provider ref into a legacy persistence key. GitHub refs keep the
- * legacy bytes unchanged, while GitLab and Bitbucket refs append
- * `@<providerPrRefKey>` exactly once so the same repository/number on another
- * provider or GitLab instance can never share a key. The ONE implementation
- * every persistence surface (viewed files, drafts, route bridges) uses.
+ * The normalized legacy `owner/repo#number` base every pre-provider
+ * persistence surface (route slots, viewed files, recents, banner state) was
+ * written against. Case folding lives here so the bytes cannot drift between
+ * surfaces.
  */
-export function providerPrScopedKey(ref: ProviderPrRef, legacyKey: string): string {
-  return ref.platform === 'github' ? legacyKey : `${legacyKey}@${providerPrRefKey(ref)}`;
+export function providerPrLegacyKey(pr: { owner: string; repo: string; number: number }): string {
+  return `${pr.owner.toLowerCase()}/${pr.repo.toLowerCase()}#${pr.number}`;
+}
+
+/**
+ * Fold an optional provider ref into a legacy persistence key. An absent ref
+ * and a GitHub ref keep the legacy bytes unchanged, while GitLab and Bitbucket
+ * refs append `@<providerPrRefKey>` exactly once so the same
+ * repository/number on another provider or GitLab instance can never share a
+ * key. The ONE implementation every persistence surface (viewed files, drafts,
+ * route bridges) uses.
+ */
+export function providerPrScopedKey(ref: ProviderPrRef | undefined, legacyKey: string): string {
+  return !ref || ref.platform === 'github' ? legacyKey : `${legacyKey}@${providerPrRefKey(ref)}`;
+}
+
+/**
+ * The canonical provider-scoped persistence key for a GitHub-shaped triple
+ * plus its optional provider ref: the normalized legacy base, with the
+ * provider suffix when the ref names a non-GitHub provider.
+ */
+export function providerPrIdentityKey(
+  pr: { owner: string; repo: string; number: number },
+  ref?: ProviderPrRef
+): string {
+  return providerPrScopedKey(ref, providerPrLegacyKey(pr));
 }
 
 /**

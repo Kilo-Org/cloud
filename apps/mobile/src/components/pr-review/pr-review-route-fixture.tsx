@@ -1,6 +1,8 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
 
+import { providerPrScopedKey } from '@kilocode/app-shared/provider-review';
+
 import { InvalidRouteState } from '@/components/invalid-route-state';
 import { PrCommentEditSheet } from '@/components/pr-review/discussion/pr-comment-edit-sheet';
 import { PrConversationCommentComposer } from '@/components/pr-review/discussion/pr-conversation-comment-composer';
@@ -27,7 +29,6 @@ import {
 import {
   githubPrRef,
   parseProviderPrRoute,
-  providerPrRefKey,
   providerPrRefLabel,
   type ProviderPrScope,
   ProviderPrScopeProvider,
@@ -171,11 +172,7 @@ export function PrReviewRouteFixture({ surface }: Readonly<{ surface: PrReviewRo
   if (surface === 'screen-conversation-comment') {
     const draftKey = prConversationCommentDraftKey(triple.owner, triple.repo, triple.number);
     content = (
-      <SeedShell
-        seeds={long}
-        entityKey={isProvider ? `${draftKey}@${providerPrRefKey(scope.ref)}` : draftKey}
-        body={LONG_BODY}
-      >
+      <SeedShell seeds={long} entityKey={providerPrScopedKey(scope.ref, draftKey)} body={LONG_BODY}>
         <PrConversationCommentComposer
           owner={triple.owner}
           repo={triple.repo}
@@ -214,11 +211,7 @@ export function PrReviewRouteFixture({ surface }: Readonly<{ surface: PrReviewRo
       parsePositiveIntParam(params.startLine) ?? undefined
     );
     content = (
-      <SeedShell
-        seeds={long}
-        entityKey={isProvider ? `${draftKey}@${providerPrRefKey(scope.ref)}` : draftKey}
-        body={LONG_BODY}
-      >
+      <SeedShell seeds={long} entityKey={providerPrScopedKey(scope.ref, draftKey)} body={LONG_BODY}>
         <PrReviewCommentComposerScreen />
       </SeedShell>
     );

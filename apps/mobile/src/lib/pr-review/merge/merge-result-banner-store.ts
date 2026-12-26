@@ -8,6 +8,7 @@
 // "you just did this thing and one part of it did not complete"
 // feedback, not durable state. A cold reload can safely drop it.
 
+import { providerPrLegacyKey } from '@kilocode/app-shared/provider-review';
 import { type ProviderPrTriple } from '@/lib/pr-review/provider-pr-ref';
 
 type PartialMergeSuccess = {
@@ -18,7 +19,7 @@ type PartialMergeSuccess = {
 const store = new Map<string, PartialMergeSuccess>();
 
 function key(ref: ProviderPrTriple): string {
-  return `${ref.owner.toLowerCase()}/${ref.repo.toLowerCase()}#${ref.number}`;
+  return providerPrLegacyKey(ref);
 }
 
 export function setMergePartialSuccess(ref: ProviderPrTriple, value: PartialMergeSuccess): void {

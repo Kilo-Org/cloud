@@ -90,6 +90,17 @@ type OnFrame = (time: number) => void;
 
 let breadcrumbs: TelemetryBreadcrumb[] = [];
 
+async function settle(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
 beforeEach(() => {
   breadcrumbs = [];
   setBreadcrumbSink(breadcrumb => {
@@ -316,9 +327,9 @@ describe('agent attachment picker', () => {
     });
   });
 
-  it('attempts both launch record writes even when the first one rejects', async () => {
+  it('writes one canonical launch record and never the legacy restore key', async () => {
     vi.mocked(SecureStore.setItemAsync).mockClear();
-    vi.mocked(SecureStore.setItemAsync).mockRejectedValueOnce(new Error('store write failed'));
+    vi.mocked(SecureStore.deleteItemAsync).mockClear();
     const result: Awaited<ReturnType<typeof ImagePicker.launchImageLibraryAsync>> = {
       canceled: false,
       assets: [{ uri: 'file:///cache/photo.jpg', width: 100, height: 100 }],
@@ -326,11 +337,18 @@ describe('agent attachment picker', () => {
     vi.mocked(ImagePicker.launchImageLibraryAsync).mockResolvedValueOnce(result);
 
     await pickWithSheetSelection(1);
+    await settle();
 
-    expect(vi.mocked(SecureStore.setItemAsync).mock.calls.map(([key]) => key)).toEqual([
-      PICKER_LAUNCH_CONTEXT_KEY,
-      PICKER_RESTORE_RECORD_KEY,
-    ]);
+    const writes = vi.mocked(SecureStore.setItemAsync).mock.calls;
+    expect(writes.map(([key]) => key)).toEqual([PICKER_LAUNCH_CONTEXT_KEY]);
+    expect(JSON.parse(writes[0]?.[1] ?? '')).toMatchObject({
+      userId: 'user-1',
+      surface: 'agent-chat',
+      sessionId: 'sess-1',
+      launchPending: true,
+      restorePending: true,
+    });
+    expect(vi.mocked(SecureStore.deleteItemAsync)).toHaveBeenCalledWith(PICKER_RESTORE_RECORD_KEY);
   });
 });
 
@@ -558,6 +576,7 @@ describe('agent picture picker', () => {
     vi.mocked(ImagePicker.launchCameraAsync).mockResolvedValueOnce(result);
 
     expect(await pickPictureWithSheetSelection(0)).toEqual([]);
+    await settle();
 
     const writes = vi.mocked(SecureStore.setItemAsync).mock.calls;
     const contextWrite = writes.findLast(([key]) => key === PICKER_LAUNCH_CONTEXT_KEY);
@@ -565,11 +584,12 @@ describe('agent picture picker', () => {
       userId: 'user-1',
       surface: 'agent-picture',
       sessionId: null,
+      launchPending: true,
+      restorePending: true,
     });
-    // The composer record is written beside it and retired when the picker
-    // comes back, so the next app start has nothing to reopen.
-    const recordWrite = writes.findLast(([key]) => key === PICKER_RESTORE_RECORD_KEY);
-    expect(recordWrite?.[1]).toEqual(contextWrite?.[1]);
+    // The legacy composer record is never written; clearing the restore side
+    // removes the legacy key so the next app start has nothing to reopen.
+    expect(writes.some(([key]) => key === PICKER_RESTORE_RECORD_KEY)).toBe(false);
     expect(vi.mocked(SecureStore.deleteItemAsync)).toHaveBeenCalledWith(PICKER_RESTORE_RECORD_KEY);
   });
 

@@ -321,13 +321,21 @@ describe('processes', () => {
 
   it('stops background descendants that close their output pipes', async () => {
     const test = harness();
+    const pidfile = path.join(workspace, 'background.pid');
     expect(
-      start(test, ['sh', '-c', '(sleep 0.6; touch background) </dev/null >/dev/null 2>&1 &']).ok
+      start(test, [
+        'sh',
+        '-c',
+        'sh -c \'echo $$ > "$1"; exec sleep 30\' sh "$1" </dev/null >/dev/null 2>&1 & while [ ! -s "$1" ]; do sleep 0.01; done; exit 0',
+        'sh',
+        pidfile,
+      ]).ok
     ).toBe(true);
     await waitFor(() => test.exits.length === 1);
     try {
-      await new Promise(resolve => setTimeout(resolve, 800));
-      expect(fsSync.existsSync(path.join(workspace, 'background'))).toBe(false);
+      const descendant = Number(fsSync.readFileSync(pidfile, 'utf8').trim());
+      expect(descendant).toBeGreaterThan(1);
+      expect(processLive(descendant)).toBe(false);
     } finally {
       await test.exec.abortAll();
     }
@@ -337,7 +345,7 @@ describe('processes', () => {
     'terminates a new-session descendant on root exit without signaling the root group',
     async () => {
       const test = harness();
-      const marker = path.join(workspace, 'escaped');
+      const pidfile = path.join(workspace, 'escaped.pid');
       const negativeKills: number[] = [];
       const realKill = process.kill.bind(process);
       const killSpy = spyOn(process, 'kill').mockImplementation((pid, signal) => {
@@ -349,14 +357,15 @@ describe('processes', () => {
           start(test, [
             'sh',
             '-c',
-            'setsid sh -c \'sleep 0.6; touch "$1"\' sh "$1" </dev/null >/dev/null 2>&1 & exit 0',
+            'setsid sh -c \'echo $$ > "$1"; exec sleep 30\' sh "$1" </dev/null >/dev/null 2>&1 & while [ ! -s "$1" ]; do sleep 0.01; done; exit 0',
             'sh',
-            marker,
+            pidfile,
           ]).ok
         ).toBe(true);
         await waitFor(() => test.exits.length === 1);
-        await Bun.sleep(800);
-        expect(fsSync.existsSync(marker)).toBe(false);
+        const descendant = Number(fsSync.readFileSync(pidfile, 'utf8').trim());
+        expect(descendant).toBeGreaterThan(1);
+        expect(processLive(descendant)).toBe(false);
         expect(negativeKills).toEqual([]);
       } finally {
         killSpy.mockRestore();
@@ -434,20 +443,21 @@ describe('processes', () => {
     'terminates a descendant that cleared its token in the root group on root exit',
     async () => {
       const test = harness();
-      const marker = path.join(workspace, 'cleared');
+      const pidfile = path.join(workspace, 'cleared.pid');
       try {
         expect(
           start(test, [
             'sh',
             '-c',
-            'env -i PATH=/usr/bin:/bin sh -c \'sleep 0.6; touch "$1"\' sh "$1" </dev/null >/dev/null 2>&1 & exit 0',
+            'env -i PATH=/usr/bin:/bin sh -c \'echo $$ > "$1"; exec sleep 30\' sh "$1" </dev/null >/dev/null 2>&1 & while [ ! -s "$1" ]; do sleep 0.01; done; exit 0',
             'sh',
-            marker,
+            pidfile,
           ]).ok
         ).toBe(true);
         await waitFor(() => test.exits.length === 1);
-        await Bun.sleep(800);
-        expect(fsSync.existsSync(marker)).toBe(false);
+        const descendant = Number(fsSync.readFileSync(pidfile, 'utf8').trim());
+        expect(descendant).toBeGreaterThan(1);
+        expect(processLive(descendant)).toBe(false);
       } finally {
         await test.exec.abortAll();
       }
@@ -580,7 +590,7 @@ describe('processes', () => {
     'uses a fresh fallback scan before concluding descendants are gone',
     async () => {
       const test = harness();
-      const marker = path.join(workspace, 'stale-marker');
+      const pidfile = path.join(workspace, 'stale.pid');
       const go = path.join(workspace, 'go');
       let descendant: number | undefined;
       const access = test.exec as unknown as {
@@ -592,14 +602,18 @@ describe('processes', () => {
           start(test, [
             'sh',
             '-c',
-            'env -i PATH=/usr/bin:/bin sh -c \'sleep 0.6; touch "$1"\' sh "$1" </dev/null >/dev/null 2>&1 & echo "$!"; while [ ! -f "$2" ]; do sleep 0.02; done; exit 0',
+            'env -i PATH=/usr/bin:/bin sh -c \'echo $$ > "$1"; exec sleep 30\' sh "$1" </dev/null >/dev/null 2>&1 & while [ ! -s "$1" ]; do sleep 0.01; done; while [ ! -f "$2" ]; do sleep 0.02; done; exit 0',
             'sh',
-            marker,
+            pidfile,
             go,
           ]).ok
         ).toBe(true);
-        await waitFor(() => /^\d+\n/.test(test.text()));
-        descendant = Number(test.text().trim().split('\n')[0]);
+        await waitFor(() => {
+          if (!fsSync.existsSync(pidfile)) return false;
+          return /^\d+$/.test(fsSync.readFileSync(pidfile, 'utf8').trim());
+        });
+        descendant = Number(fsSync.readFileSync(pidfile, 'utf8').trim());
+        expect(descendant).toBeGreaterThan(1);
         expect(processLive(descendant)).toBe(true);
         const token = access.processes.get('p1')?.execToken;
         expect(typeof token).toBe('string');
@@ -613,8 +627,7 @@ describe('processes', () => {
         };
         fsSync.writeFileSync(go, '');
         await waitFor(() => test.exits.length === 1);
-        await Bun.sleep(800);
-        expect(fsSync.existsSync(marker)).toBe(false);
+        expect(processLive(descendant)).toBe(false);
         expect(access.fallbackSnapshot).toBeNull();
       } finally {
         if (descendant !== undefined && processLive(descendant)) {

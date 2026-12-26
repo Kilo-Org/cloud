@@ -3,7 +3,7 @@ import {
   WorkspaceFolderKind as folderKinds,
   SmartFolderPreset as smartFolderPresets,
   WorkspaceSortMode as sortModes,
-} from '@kilocode/db/schema-types';
+} from '@kilocode/db/workspace-folder-constants';
 import * as z from 'zod';
 
 export const workspaceFolderColorSchema = z.enum(folderColors);

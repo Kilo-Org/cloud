@@ -1,3 +1,4 @@
+import type * as OrganizationsModule from '@kilocode/app-shared/organizations';
 import { createElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -56,9 +57,13 @@ vi.mock('expo-router', () => ({
   useLocalSearchParams: () => params.current,
 }));
 
-vi.mock('@kilocode/app-shared/organizations', () => ({
-  canManageOrganization: () => canManage.current,
-}));
+vi.mock('@kilocode/app-shared/organizations', async importOriginal => {
+  const actual = await importOriginal<typeof OrganizationsModule>();
+  return {
+    ...actual,
+    canManageOrganization: () => canManage.current,
+  };
+});
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),

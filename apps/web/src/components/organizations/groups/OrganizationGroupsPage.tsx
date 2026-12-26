@@ -37,7 +37,10 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useTRPC } from '@/lib/trpc/utils';
-import { canManageOrganization } from '@kilocode/app-shared/organizations';
+import {
+  canManageOrganization,
+  isOrganizationGroupsEnabled,
+} from '@kilocode/app-shared/organizations';
 import { useEffectiveOrganizationRole } from '../OrganizationContextWrapper';
 import { findOrganizationGroupPolicy } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies';
 
@@ -155,7 +158,7 @@ function GroupsPageContent({
   const organizationQuery = useOrganizationWithMembers(organizationId, {
     enabled: plan === undefined,
   });
-  const isEnterprise = (plan ?? organizationQuery.data?.plan) === 'enterprise';
+  const isEnterprise = isOrganizationGroupsEnabled(plan ?? organizationQuery.data?.plan);
   const namedPolicies = useQuery({
     ...trpc.organizations.groups.adminPermissionPolicy.list.queryOptions({ organizationId }),
     enabled: canViewSettings && isEnterprise,

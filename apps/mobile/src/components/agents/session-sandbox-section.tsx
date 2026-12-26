@@ -34,6 +34,8 @@ type SessionSandboxSectionProps = {
    * and the discarded changes are the ones that start could not use.
    */
   startFailed: boolean;
+  /** Read-only sessions cannot remove the workspace snapshot. */
+  isReadOnly: boolean;
 };
 
 /**
@@ -48,6 +50,7 @@ export function SessionSandboxSection({
   cloudAgentSessionId,
   organizationId,
   startFailed,
+  isReadOnly,
 }: Readonly<SessionSandboxSectionProps>) {
   const { t, i18n } = useTranslation();
   const trpc = useTRPC();
@@ -121,6 +124,7 @@ export function SessionSandboxSection({
     startFailed,
     recovery: recoveryQuery.data,
     recoveryIsFresh: recoveryQuery.isSuccess && !recoveryQuery.isFetching,
+    isReadOnly,
   });
   const capturedAt = recovery?.capturedAt ?? null;
   const capturedLabel =

@@ -489,10 +489,19 @@ describe('normalizeProviderOverview', () => {
       ...summary,
       ref: { platform: 'bitbucket', workspace: 'group', repoSlug: 'repo', prId: 12 },
     });
-    expect(gitlab.repo.allowAutoMerge).toBe(true);
-    // Bitbucket Cloud does not expose auto-merge in its API (s1 capability).
-    expect(bitbucket.repo.allowAutoMerge).toBe(false);
-    expect(bitbucket.repo.allowMergeCommit).toBe(true);
+    expect(gitlab.repo).toMatchObject({
+      allowMergeCommit: true,
+      allowSquashMerge: true,
+      allowRebaseMerge: false,
+      allowAutoMerge: true,
+    });
+    // Bitbucket Cloud does not expose auto-merge or squash in its API.
+    expect(bitbucket.repo).toMatchObject({
+      allowMergeCommit: true,
+      allowSquashMerge: false,
+      allowRebaseMerge: false,
+      allowAutoMerge: false,
+    });
     // Two same-named repositories on different providers stay apart.
     expect(gitlab.prNodeId).not.toBe(bitbucket.prNodeId);
   });

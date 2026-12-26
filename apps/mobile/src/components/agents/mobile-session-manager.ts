@@ -6,12 +6,12 @@ import {
   type FetchedSessionData,
   type JotaiStore,
   type KiloSessionId,
+  normalizeCloudAgentPayload,
   type ResolvedSession,
   type SessionManager,
   type SessionSnapshotPageOutcome,
   type UserWebConnection,
 } from '@kilocode/cloud-agent-sdk';
-import { normalizeTransportPayload } from '@/components/agents/mobile-session-transport-payload';
 import { RequestDeadlineError } from '@kilocode/event-service';
 import {
   fetchMobileSessionSnapshotPage,
@@ -899,7 +899,7 @@ export function createMobileAgentSessionManager({
       const castInput = {
         ...input,
         initialPayload: input.initialPayload
-          ? normalizeTransportPayload(input.initialPayload)
+          ? normalizeCloudAgentPayload(input.initialPayload)
           : undefined,
         mode: input.mode as AgentMode,
       };

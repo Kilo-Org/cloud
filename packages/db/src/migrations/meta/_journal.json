@@ -4075,6 +4075,27 @@
       "when": 1798237000000,
       "tag": "0581_cli_sessions_v2_org_worktree_updated_index",
       "breakpoints": true
+    },
+    {
+      "idx": 582,
+      "version": "7",
+      "when": 1798238000000,
+      "tag": "0582_kilocode_users_hosted_domain_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 583,
+      "version": "7",
+      "when": 1798239000000,
+      "tag": "0583_platform_access_token_credentials_integration_id_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 584,
+      "version": "7",
+      "when": 1798240000000,
+      "tag": "0584_cli_sessions_fork_and_org_cloud_agent_indexes",
+      "breakpoints": true
     }
   ]
 }

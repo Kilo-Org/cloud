@@ -3,6 +3,7 @@ import type { Context, Next } from 'hono';
 import { TRPCError } from '@trpc/server';
 import {
   INTERNAL_CALLER_HEADER,
+  INTERNAL_SERVICE_AUTHORIZATION_HEADER,
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
@@ -25,7 +26,7 @@ import {
   requireCurrentSessionAccess,
   withValidatedSessionAccessCache,
 } from '../session-access.js';
-import { canonicalOrganizationId } from '../shared/organization-id.js';
+import { canonicalOrganizationId, sameOrganizationId } from '../shared/organization-id.js';
 import { requestContext } from '../request-context.js';
 import { getWorkspaceStub } from '../control-plane/workspace/workspace-stub.js';
 import {
@@ -33,9 +34,14 @@ import {
   workspaceSpawnContextSchema,
 } from '../cloud-agent-authority.js';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
-import { SKIP_BALANCE_CHECK_HEADER, decideBalanceBypass } from '../internal-service-auth.js';
+import {
+  INTERNAL_PROCEDURES,
+  SKIP_BALANCE_CHECK_HEADER,
+  decideBalanceBypass,
+  verifyServiceToken,
+} from '../internal-service-auth.js';
 import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
-import { validateUtsWriteAdmission } from '../uts-write-admission.js';
+import { validateUtsPrepareAdmission, validateUtsWriteAdmission } from '../uts-write-admission.js';
 import { SendMessageV2Input } from '../router/schemas.js';
 import { effectiveHostedTenant } from '../hosted-tenant.js';
 
@@ -59,6 +65,23 @@ const MAX_CONCURRENT_CALL_VALIDATIONS = 4;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Preparation only queues an initial turn when it initiates immediately. A
+ * split preparation (no autoInitiate) and a workspace continuation create no
+ * billable turn here, so they stay outside balance validation.
+ */
+function requiresPrepareSessionInitiationBalance(call: {
+  procedure: string;
+  input: unknown;
+}): boolean {
+  return (
+    call.procedure === 'prepareSession' &&
+    isRecord(call.input) &&
+    call.input.autoInitiate === true &&
+    call.input.workspaceContinuation !== true
+  );
 }
 
 /**
@@ -90,9 +113,12 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
     }
 
     const utsWriteBearer = c.get('utsWriteBearer');
+    const utsPrepareBearer = c.get('utsPrepareBearer');
     if (
       utsWriteBearer === undefined &&
-      !procedures.some(procedure => BALANCE_REQUIRED_MUTATIONS.has(procedure))
+      utsPrepareBearer === undefined &&
+      !procedures.some(procedure => BALANCE_REQUIRED_MUTATIONS.has(procedure)) &&
+      !procedures.includes('prepareSession')
     ) {
       await next();
       return;
@@ -197,9 +223,67 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
       return;
     }
 
-    const balanceCalls = parsed.calls.filter(call =>
-      BALANCE_REQUIRED_MUTATIONS.has(call.procedure)
+    const cloudAgentAuthority = c.get('cloudAgentAuthority');
+    if (utsPrepareBearer !== undefined) {
+      const [call] = parsed.calls;
+      if (
+        cloudAgentAuthority === undefined &&
+        call !== undefined &&
+        parsed.calls.length === 1 &&
+        requiresPrepareSessionInitiationBalance(call)
+      ) {
+        const organizationId = extractBalanceRequestScope(call.procedure, call.input).orgId;
+        const expectedOrganizationId = c.get('utsSessionReaderOrganizationId');
+        if (!sameOrganizationId(expectedOrganizationId, organizationId)) {
+          return buildTrpcErrorResponse(
+            403,
+            'Organization does not match the credential',
+            call.procedure
+          );
+        }
+        // A slash command can select a different model from the request's model.
+        const commandInitialPayload =
+          isRecord(call.input) &&
+          isRecord(call.input.initialPayload) &&
+          call.input.initialPayload.type === 'command';
+        const modelId =
+          !commandInitialPayload && isRecord(call.input) && typeof call.input.model === 'string'
+            ? call.input.model
+            : undefined;
+        const result = await validateUtsPrepareAdmission({
+          env: c.env,
+          bearer: utsPrepareBearer,
+          organizationId: organizationId ?? null,
+          requiresBalance: true,
+          modelId,
+        }).then(
+          admission => admission,
+          () => ({
+            success: false as const,
+            status: 503 as const,
+            message: 'Cloud Agent write admission is unavailable',
+          })
+        );
+        if (!result.success) {
+          logger
+            .withFields({ status: result.status, procedure: call.procedure })
+            .warn('Pre-flight balance validation failed');
+          return buildTrpcErrorResponse(result.status, result.message, call.procedure);
+        }
+      }
+      await next();
+      return;
+    }
+
+    const balanceCalls = parsed.calls.filter(
+      call =>
+        BALANCE_REQUIRED_MUTATIONS.has(call.procedure) ||
+        (cloudAgentAuthority === undefined && requiresPrepareSessionInitiationBalance(call))
     );
+    if (balanceCalls.length === 0) {
+      await next();
+      return;
+    }
     // Procedures that own their own balance check are excluded from the
     // middleware charge but still count for authorization/classification.
     const billedCalls = balanceCalls.filter(
@@ -209,6 +293,25 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
     const skipBalanceCheck = c.req.header(SKIP_BALANCE_CHECK_HEADER) === 'true';
 
     if (skipBalanceCheck) {
+      // Preparation carries the prepare action beside the user credential, so its
+      // free/BYOK balance skip needs that verified action before admission.
+      let actionWorkload: string | undefined;
+      if (
+        !parsed.isBatch &&
+        parsed.calls.length === 1 &&
+        parsed.calls[0]?.procedure === 'prepareSession'
+      ) {
+        const actionCredential = c.req.header(INTERNAL_SERVICE_AUTHORIZATION_HEADER);
+        if (actionCredential !== undefined) {
+          const action = await verifyServiceToken(
+            c.env,
+            actionCredential,
+            INTERNAL_PROCEDURES.prepareSession,
+            requestContext(c)
+          );
+          if (action.ok) actionWorkload = action.workload;
+        }
+      }
       const bypass = await decideBalanceBypass({
         site: 'balance',
         procedure: parsed.isBatch ? undefined : parsed.calls[0]?.procedure,
@@ -218,6 +321,7 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
         userId: c.get('userId'),
         authToken: c.get('authToken'),
         delegatedAuthority: c.get('cloudAgentAuthority') !== undefined,
+        actionWorkload,
       });
       if (bypass.kind === 'legacy' && !bypass.admitted) {
         logger
@@ -249,7 +353,6 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
     if (!authToken || !userId) {
       return buildTrpcErrorResponse(401, 'Missing auth token', procedureLabel);
     }
-    const cloudAgentAuthority = c.get('cloudAgentAuthority');
     const hostedTenant = c.get('hostedTenant');
     const tenant = effectiveHostedTenant({
       hostedTenant,

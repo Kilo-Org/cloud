@@ -8,15 +8,14 @@ import {
   createSessionManager,
   createBrowserLifecycleHooks,
   createUserWebConnection,
+  normalizeCloudAgentPayload,
   type SessionManager,
   type SessionSnapshot,
   type FetchedSessionData,
   type KiloSessionId,
   type CloudAgentSessionId,
-  type TransportSendPayload,
   type UserWebConnection,
 } from '@kilocode/cloud-agent-sdk';
-import type { SendMessagePayload } from '@/lib/cloud-agent-next/cloud-agent-client';
 import { CLOUD_AGENT_NEXT_WS_URL, SESSION_INGEST_WS_URL } from '@kilocode/web-shared/lib/constants';
 import { toFetchedSessionData } from './fetched-session-data';
 import { usePostHog } from 'posthog-js/react';
@@ -86,32 +85,6 @@ type CloudAgentProviderProps = {
   userId: string;
   organizationId?: string;
 };
-
-function normalizeTransportPayload(payload: TransportSendPayload): SendMessagePayload {
-  // The transport-level SendPromptPayload makes mode/model optional (CLI
-  // live transport accepts them as optional). The cloud-agent worker schema
-  // requires them for prompts, so coerce here and fail loudly if missing.
-  if (payload.type === 'prompt') {
-    if (!payload.mode) throw new Error('Cloud Agent mode is required');
-    if (!payload.model) throw new Error('Cloud Agent model is required');
-    if (payload.model.providerID !== 'kilo') {
-      throw new Error('Cloud Agent only supports Kilo models');
-    }
-    return {
-      type: 'prompt',
-      prompt: payload.prompt,
-      mode: payload.mode,
-      model: payload.model.modelID,
-      variant: payload.variant,
-    };
-  }
-
-  return {
-    type: 'command',
-    command: payload.command,
-    arguments: payload.arguments,
-  };
-}
 
 export function CloudAgentProvider({ children, userId, organizationId }: CloudAgentProviderProps) {
   const storeRef = useRef(createStore());
@@ -442,7 +415,7 @@ export function CloudAgentProvider({ children, userId, organizationId }: CloudAg
         const castInput = {
           ...input,
           initialPayload: input.initialPayload
-            ? normalizeTransportPayload(input.initialPayload)
+            ? normalizeCloudAgentPayload(input.initialPayload)
             : undefined,
           mode: input.mode as CloudAgentMode,
         };

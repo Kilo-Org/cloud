@@ -50,6 +50,13 @@ export const FEED_OBJECT_CALL_DEADLINE_MS = 950;
 /** Upper bound on the DO RPC bundle read a feed call may trigger before its own deadline. */
 export const FEED_DO_RPC_MINT_TIMEOUT_MS = 500;
 
+/**
+ * Minimum time reserved for the head object call and its cold startup backfill wait (`UtsFeedDO`'s
+ * 600 ms `HEAD_BACKFILL_WAIT_MS` plus its 50 ms deadline margin) before an uncached DO RPC token
+ * mint may consume the head budget.
+ */
+export const FEED_HEAD_MIN_OBJECT_CALL_RESERVE_MS = 650;
+
 type Refused = { status: 'refused' };
 
 type Prepared =
@@ -150,9 +157,12 @@ async function mintDoRpcToken(
   if (cached !== undefined) return cached;
   const remainingMs = totalDeadlineAt - Date.now();
   if (remainingMs <= 0) return 'unavailable';
+  const mintBudgetMs =
+    target.method === 'head' ? remainingMs - FEED_HEAD_MIN_OBJECT_CALL_RESERVE_MS : remainingMs;
+  if (mintBudgetMs <= 0) return 'unavailable';
   const minted = await mintDoRpcAuth(env, config, ctx, target, {
     nowMs: startedAt,
-    bundleTimeoutMs: Math.min(FEED_DO_RPC_MINT_TIMEOUT_MS, remainingMs),
+    bundleTimeoutMs: Math.min(FEED_DO_RPC_MINT_TIMEOUT_MS, mintBudgetMs),
   });
   const auth = doRpcAuthParam(minted);
   if (auth !== 'unavailable') {

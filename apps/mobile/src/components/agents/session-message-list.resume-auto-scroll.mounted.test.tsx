@@ -202,6 +202,34 @@ describe('SessionMessageList resume anchor vs tail auto-follow', () => {
     expect(scrollCalls).toEqual(['index:1']);
   });
 
+  it('starts a fresh resume when the same anchor is cleared and re-added', () => {
+    vi.useFakeTimers();
+    const items = [resumeItem('msg-1'), resumeItem('msg-2'), resumeItem('msg-3')];
+    const mounted = mountListKeep({ items, resumeAt: 'msg-2' });
+    act(() => {
+      vi.advanceTimersByTime(250);
+    });
+    expect(scrollCalls).toEqual(['index:1']);
+
+    // Clearing the anchor discards the finished resume run and cancels the
+    // rest of its retries without moving the viewport.
+    updateList(mounted, { items, resumeAt: null });
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(scrollCalls).toEqual(['index:1']);
+
+    // Re-opening the same anchor on the mounted list starts a fresh plan and
+    // lands the anchor immediately instead of observing the old done state.
+    scrollCalls.length = 0;
+    updateList(mounted, { items, resumeAt: 'msg-2' });
+    expect(scrollCalls).toEqual(['index:1']);
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(scrollCalls).toEqual(['index:1', 'index:1', 'index:1', 'index:1', 'index:1']);
+  });
+
   it('still follows the tail when the session opens without an anchor', () => {
     vi.useFakeTimers();
 

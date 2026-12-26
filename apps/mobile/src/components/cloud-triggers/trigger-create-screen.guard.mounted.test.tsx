@@ -453,6 +453,29 @@ describe('TriggerCreateScreen leave guard', () => {
     expect(h.confirm).toHaveBeenCalledTimes(1);
   });
 
+  it('re-arms a surviving screen on its first edit without an intervening Back', async () => {
+    h.createMutation.mutateAsync.mockResolvedValue({ triggerId: 'trigger-new' });
+    const { renderer } = await renderWithProviders(<TriggerCreateScreen />);
+
+    editDraft(renderer, {
+      name: 'trigger-new',
+      repository: 'owner/repo',
+      model: 'kilo-auto/efficient',
+    });
+    await submitForm(renderer);
+    await waitFor(() => h.replace.mock.calls.length === 1);
+
+    // The hand-off left the create screen focused, and the draft baseline moved
+    // to the saved draft, so the first edit after the leave must re-arm the
+    // guard and the next Back must ask before discarding it.
+    editDraft(renderer, { name: 'trigger-new-edited' });
+    await waitFor(() => h.guard.enabled);
+    expect(h.guard.enabled).toBe(true);
+
+    pressBack();
+    expect(h.confirm).toHaveBeenCalledTimes(1);
+  });
+
   it('a surviving screen does not post a second trigger before an edit', async () => {
     // The hand-off dropped the retire: the screen still shows the created
     // trigger's values and its New button reads as valid. Submitting again

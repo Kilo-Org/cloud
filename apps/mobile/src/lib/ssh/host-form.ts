@@ -1,6 +1,7 @@
+import { type SshAuthMethod } from '@kilocode/app-shared/analytics';
 import { hostInputSchema, type SshHost, type SshHostInput } from './hosts';
 
-export type SshAuthMethod = 'password' | 'key' | 'keyboard_interactive';
+export type { SshAuthMethod };
 
 export type HostFormField =
   | 'label'

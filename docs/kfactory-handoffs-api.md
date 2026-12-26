@@ -49,7 +49,8 @@ unknown or out-of-filter cursor returns `400 invalid_cursor`.
 
 An artifact publication identifies a producer unit and an exact immutable document revision. It
 is not another mutable copy of the document. The producer unit must exist in the current task
-revision. For a unit-scoped document the producer must be that document's unit; once a task-scoped
+revision. Milestone-scoped documents cannot be published as artifacts (`400 invalid_request`).
+For a unit-scoped document the producer must be that document's unit; once a task-scoped
 document has a publication, every later publication of that document must use the same producer.
 A different producer returns `409 wrong_producer`. Publishing a revision of a retired document
 returns `409 document_retired`; existing publications, consumer pins and handoff output

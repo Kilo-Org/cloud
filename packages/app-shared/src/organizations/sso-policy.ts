@@ -212,6 +212,27 @@ export function resolveSourcePolicy(
   };
 }
 
+const policySourceOrganizationIds = new WeakMap<EffectiveOrganizationSsoPolicy, string>();
+
+function recordPolicySource(
+  policy: EffectiveOrganizationSsoPolicy,
+  sourceOrganizationId: string
+): EffectiveOrganizationSsoPolicy {
+  policySourceOrganizationIds.set(policy, sourceOrganizationId);
+  return policy;
+}
+
+/**
+ * The organization whose SSO configuration decides `policy`: the organization itself, or the
+ * live parent a child with no SSO domains of its own inherits from. Undefined for a policy built
+ * elsewhere (such as a stored snapshot).
+ */
+export function getPolicySourceOrganizationId(
+  policy: EffectiveOrganizationSsoPolicy
+): string | undefined {
+  return policySourceOrganizationIds.get(policy);
+}
+
 /**
  * The policy of one organization, decided from the rows it was loaded with.
  * Every requested id gets a policy: an id whose row was not loaded is reported
@@ -243,18 +264,21 @@ export function decideOrganizationSsoPolicy(
   }
 
   if (organization.domains.length > 0) {
-    return resolveSourcePolicy(
-      authoritiesByDomain,
-      organizationId,
-      'self',
-      organization.id,
-      organization.domains,
-      organization.workosOrganizationId
+    return recordPolicySource(
+      resolveSourcePolicy(
+        authoritiesByDomain,
+        organizationId,
+        'self',
+        organization.id,
+        organization.domains,
+        organization.workosOrganizationId
+      ),
+      organization.id
     );
   }
 
   if (!organization.parentOrganizationId) {
-    return { status: 'not_required', organizationId };
+    return recordPolicySource({ status: 'not_required', organizationId }, organization.id);
   }
 
   if (!organization.parentId || organization.parentDeletedAt) {
@@ -274,16 +298,19 @@ export function decideOrganizationSsoPolicy(
   }
 
   if (organization.parentDomains.length === 0) {
-    return { status: 'not_required', organizationId };
+    return recordPolicySource({ status: 'not_required', organizationId }, organization.parentId);
   }
 
-  return resolveSourcePolicy(
-    authoritiesByDomain,
-    organizationId,
-    'direct_parent',
-    organization.parentId,
-    organization.parentDomains,
-    organization.parentWorkosOrganizationId
+  return recordPolicySource(
+    resolveSourcePolicy(
+      authoritiesByDomain,
+      organizationId,
+      'direct_parent',
+      organization.parentId,
+      organization.parentDomains,
+      organization.parentWorkosOrganizationId
+    ),
+    organization.parentId
   );
 }
 

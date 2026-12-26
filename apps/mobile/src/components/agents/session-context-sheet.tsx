@@ -91,6 +91,8 @@ type SessionContextSheetProps = {
   onRetryConnection: () => void;
   /** See `SessionSandboxSection`: only a failed start offers a fresh start. */
   cloudStatusType: string | null;
+  /** Settled read-only fact for the session; hides sandbox snapshot removal. */
+  isReadOnly: boolean;
 };
 
 const SHEET_RING_SIZE = 96;
@@ -207,6 +209,7 @@ export function SessionContextSheet({
   connectionDisplay,
   onRetryConnection,
   cloudStatusType,
+  isReadOnly,
 }: Readonly<SessionContextSheetProps>) {
   const insets = useSafeAreaInsets();
   const { t } = useTranslation();
@@ -469,6 +472,7 @@ export function SessionContextSheet({
           cloudAgentSessionId={cloudAgentSessionId}
           organizationId={organizationId}
           startFailed={cloudStatusType === 'error'}
+          isReadOnly={isReadOnly}
         />
 
         {/* The row paints the combined total, so its gate is that total, not

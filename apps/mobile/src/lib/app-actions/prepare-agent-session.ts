@@ -94,7 +94,11 @@ export type PrepareAgentSessionDeps = {
   /** Ends the current intent so the next submit mints a fresh key. */
   rotateKey: () => void;
   getStoredOperationKey: (fingerprint: string) => string | null;
-  writeSafeRetry: (row: SafeRetryRowInput) => Promise<void>;
+  /**
+   * Persists the safe-retry row and resolves the row's own `operationKey`
+   * (preserving a stored key when a concurrent writer already won).
+   */
+  writeSafeRetry: (row: SafeRetryRowInput) => Promise<string>;
   removeOutboxRow: (fingerprint: string) => Promise<boolean>;
   /**
    * Resolves after the launch load settled. `false` means the stored rows
@@ -250,9 +254,20 @@ export async function prepareAgentSession(
     if (isStale()) {
       return aborted();
     }
-    await deps.writeSafeRetry({ operationKey, fingerprint, input: body });
+    const persistedKey = await deps.writeSafeRetry({ operationKey, fingerprint, input: body });
     if (isStale()) {
       return aborted();
+    }
+    if (persistedKey !== operationKey) {
+      // A concurrent writer committed this fingerprint first, so storage owns
+      // its key. Dispatch with that key and re-persist the body carrying it so
+      // a replay matches the request that was actually sent.
+      operationKey = persistedKey;
+      body.operationKey = operationKey;
+      await deps.writeSafeRetry({ operationKey, fingerprint, input: body });
+      if (isStale()) {
+        return aborted();
+      }
     }
     if (legacyRowToDrop !== null) {
       await deps.removeOutboxRow(legacyRowToDrop);

@@ -5,8 +5,13 @@ import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { environmentSetupAgentOperations } from '@kilocode/worker-utils/environment-setup-authority';
 import { WORKSPACE_SESSION_CALLBACK_PREFIX } from '@kilocode/worker-utils/cloud-agent-authority';
-import { SETUP_SCRIPT_LIMITS } from '@kilocode/worker-utils/setup-script';
 import {
+  SETUP_COMMAND_HARD_TIMEOUT_MS,
+  SETUP_COMMAND_INACTIVITY_TIMEOUT_MS,
+  SETUP_SCRIPT_LIMITS,
+} from '@kilocode/worker-utils/setup-script';
+import {
+  ENVIRONMENT_LIMITS,
   getEnvironment,
   getSetupRun,
   updateDraftByAgent,
@@ -103,12 +108,12 @@ export const cloudEnvironmentSetupAgentRouter = createTRPCRouter({
         offeredSandboxAllocations: run.data.sandbox_options,
         limits: {
           maxScriptLength: SETUP_SCRIPT_LIMITS.MAX_LENGTH,
-          maxVars: 50,
-          maxPlainValueLength: 256,
-          maxSecretValueLength: 8192,
+          maxVars: ENVIRONMENT_LIMITS.MAX_VARS,
+          maxPlainValueLength: ENVIRONMENT_LIMITS.MAX_PLAINTEXT_VALUE_LENGTH,
+          maxSecretValueLength: ENVIRONMENT_LIMITS.MAX_SECRET_VALUE_LENGTH,
           reservedKeys: 'HOME, SESSION_*, XDG_*, KILO*, OPENCODE*, sandbox control names',
-          setupInactivityTimeoutSeconds: 300,
-          setupTotalTimeoutSeconds: 480,
+          setupInactivityTimeoutSeconds: SETUP_COMMAND_INACTIVITY_TIMEOUT_MS / 1000,
+          setupTotalTimeoutSeconds: SETUP_COMMAND_HARD_TIMEOUT_MS / 1000,
           verificationsRemaining: run.verification_limit - run.verification_count,
         },
         secretRequests: run.data.secret_requests,

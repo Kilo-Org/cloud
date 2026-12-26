@@ -545,6 +545,7 @@ export async function startSecurityAnalysis(
           'Content-Type': 'application/json',
           Authorization: `Bearer ${controlToken}`,
         },
+        redirect: 'manual',
         body: JSON.stringify({ cloudAgentSessionId }),
       })
     );

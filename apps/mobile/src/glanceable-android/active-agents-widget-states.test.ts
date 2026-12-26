@@ -202,7 +202,7 @@ describe('Home widget states', () => {
       }
       const props = stateProps(STATES['needs input with Approve'], translated);
       const root = render(props, [width, height], language === 'ar').light;
-      const label = nodes(root).find(node => node.props.text === props.homeCopy?.primaryLabel);
+      const label = nodes(root).find(node => node.props.text === props.homeCopy.primaryLabel);
       expect(label?.props.style?.textAlign).toBe(language === 'ar' ? 'right' : 'left');
     }
   });

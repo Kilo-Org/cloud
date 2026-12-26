@@ -781,6 +781,10 @@ export const kilocode_users = pgTable(
       .on(table.blocked_reason)
       .where(sql`${table.blocked_reason} IS NOT NULL`)
       .concurrently(),
+    index('IDX_kilocode_users_hosted_domain')
+      .on(table.hosted_domain)
+      .where(sql`${table.hosted_domain} IS NOT NULL`)
+      .concurrently(),
     index('IDX_kilocode_users_external_id')
       .on(table.external_id)
       .where(sql`${table.external_id} IS NOT NULL`)
@@ -6449,6 +6453,9 @@ export const platform_access_token_credentials = pgTable(
       foreignColumns: [platform_integrations.id],
       name: 'FK_platform_access_token_credentials_parent',
     }).onDelete('cascade'),
+    index('IDX_platform_access_token_credentials_platform_integration_id')
+      .on(table.platform_integration_id)
+      .concurrently(),
     index('IDX_platform_access_token_credentials_authorized_by_user_id').on(
       table.authorized_by_user_id
     ),
@@ -8299,9 +8306,21 @@ export const cliSessions = pgTable(
   },
   table => [
     index('IDX_cli_sessions_kilo_user_id').on(table.kilo_user_id),
+    // Supports per-owner fork accounting (`reserveForkedSession`) while holding
+    // the owner copy lock, keeping non-fork sessions out of the probe scan.
+    index('IDX_cli_sessions_kilo_user_forks')
+      .on(table.kilo_user_id)
+      .where(sql`${table.is_fork} = true`)
+      .concurrently(),
     index('IDX_cli_sessions_created_at').on(table.created_at),
     index('IDX_cli_sessions_updated_at').on(table.updated_at),
     index('IDX_cli_sessions_organization_id').on(table.organization_id),
+    // Supports organization adoption probes that test for any Cloud Agent
+    // session in the organization without scanning CLI-only session history.
+    index('IDX_cli_sessions_org_cloud_agent')
+      .on(table.organization_id)
+      .where(sql`${table.cloud_agent_session_id} IS NOT NULL`)
+      .concurrently(),
     index('IDX_cli_sessions_user_updated').on(table.kilo_user_id, table.updated_at),
     index('idx_cli_sessions_forked_from').on(table.forked_from),
     index('idx_cli_sessions_parent_session_id').on(table.parent_session_id),
@@ -8673,6 +8692,14 @@ export const cli_sessions_v2 = pgTable(
       .on(table.cloud_agent_session_id)
       .where(isNotNull(table.cloud_agent_session_id)),
     index('IDX_cli_sessions_v2_organization_id').on(table.organization_id),
+    // Supports organization adoption probes that test for any Cloud Agent
+    // session in the organization without scanning organization session
+    // history, including rows the standalone index excludes. Built
+    // concurrently — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_org_cloud_agent')
+      .on(table.organization_id)
+      .where(sql`${table.cloud_agent_session_id} IS NOT NULL`)
+      .concurrently(),
     index('IDX_cli_sessions_v2_user_updated').on(table.kilo_user_id, table.updated_at),
     // Supports the user deletion leaf-session batch query
     // (`loadLeafSessions`), which filters by `kilo_user_id`, excludes child

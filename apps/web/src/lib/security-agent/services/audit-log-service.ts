@@ -17,6 +17,7 @@ import { captureException } from '@sentry/nextjs';
 import { REPORTABLE_SECURITY_FINDING_AUDIT_ACTIONS } from '@kilocode/worker-utils/security-finding-audit';
 import type { OrganizationAccess } from '@kilocode/web-shared/lib/admin/support-access';
 import { CORPORATE_EMAIL_DOMAINS } from '@kilocode/web-shared/lib/auth/constants';
+import { escapeLikePattern } from '@/lib/sql-like';
 
 export { SecurityAuditLogAction };
 
@@ -166,7 +167,11 @@ export function auditActorEmailFilter(
     return eq(column, actorEmail);
   }
   if (actorEmail !== MASKED_STAFF_ACTOR_EMAIL) return sql`false`;
-  return or(...platformAdminEmailSuffixes.map(suffix => like(column, `%${suffix}`))) ?? sql`false`;
+  return (
+    or(
+      ...platformAdminEmailSuffixes.map(suffix => like(column, `%${escapeLikePattern(suffix)}`))
+    ) ?? sql`false`
+  );
 }
 
 /** Audit actor fields are generic unless the caller has the platform admin permission. */

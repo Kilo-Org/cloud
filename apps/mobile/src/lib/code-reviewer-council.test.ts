@@ -1,8 +1,11 @@
+import { COUNCIL_SPECIALIST_PRESETS } from '@kilocode/app-shared/code-review';
 import { describe, expect, it } from 'vitest';
 
 import {
   councilSurface,
   parseRequiredLabels,
+  SPECIALIST_COPY,
+  specialistCopy,
   wouldStarveCouncil,
 } from '@/lib/code-reviewer-council';
 
@@ -128,5 +131,30 @@ describe('wouldStarveCouncil', () => {
       specialist('testing', false),
     ]);
     expect(wouldStarveCouncil(council, 'testing', false)).toBe(false);
+  });
+});
+
+describe('specialistCopy', () => {
+  it('keys preset copy by exactly the shared council preset ids', () => {
+    expect(Object.keys(SPECIALIST_COPY).sort()).toEqual(
+      COUNCIL_SPECIALIST_PRESETS.map(preset => preset.id).sort()
+    );
+  });
+
+  it('returns preset copy for every shared council preset', () => {
+    for (const preset of COUNCIL_SPECIALIST_PRESETS) {
+      const copy = specialistCopy(preset.id);
+      expect(copy.kind).toBe('preset');
+      expect(copy.nameKey.length).toBeGreaterThan(0);
+      expect(copy.descriptionKey.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('falls back to custom copy for an id that is not a shared preset', () => {
+    expect(specialistCopy('team-specific-specialist')).toEqual({
+      kind: 'custom',
+      nameKey: 'codeReviewer.council.specialistName.custom',
+      descriptionKey: 'codeReviewer.council.specialist.custom',
+    });
   });
 });

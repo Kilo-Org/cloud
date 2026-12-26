@@ -16,6 +16,7 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { getQueryErrorCode } from '@/lib/trpc/query-error';
 import {
   useEnvironmentSetupEnabled,
   useEnvironmentSetupRunMutations,
@@ -250,7 +251,7 @@ export function EnvironmentSetupRunCard({
                           } catch (caught) {
                             if (
                               !(caught instanceof TRPCClientError) ||
-                              caught.data?.code !== 'CONFLICT'
+                              getQueryErrorCode(caught) !== 'CONFLICT'
                             ) {
                               throw caught;
                             }

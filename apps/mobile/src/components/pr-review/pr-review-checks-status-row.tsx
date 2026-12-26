@@ -23,14 +23,14 @@ import { cn } from '@/lib/utils';
 /** The four rollup statuses the checks card summarises, in summary order. */
 export type PrReviewChecksStatus = ProviderPrCheckRollupStatus;
 
-const STATUS_ICON = {
+export const STATUS_ICON = {
   success: CheckCircle2,
   failure: XCircle,
   pending: Loader2,
   skipped: MinusCircle,
 } satisfies Record<PrReviewChecksStatus, typeof CheckCircle2>;
 
-const STATUS_COLOR = {
+export const STATUS_COLOR = {
   success: 'good',
   failure: 'destructive',
   pending: 'mutedForeground',

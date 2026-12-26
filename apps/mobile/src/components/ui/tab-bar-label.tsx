@@ -1,4 +1,5 @@
 import { Text } from '@/components/ui/text';
+import { TAB_LABEL_TYPOGRAPHY_CLASS } from '@/lib/layout';
 import { TAB_LABEL_MINIMUM_FONT_SCALE, tabLabelNumberOfLines } from '@/lib/tab-bar-layout';
 
 /**
@@ -9,10 +10,9 @@ import { TAB_LABEL_MINIMUM_FONT_SCALE, tabLabelNumberOfLines } from '@/lib/tab-b
  * mid-word. The tab button, not this text, carries the accessibility name, so
  * `accessible={false}` keeps the announced name intact.
  *
- * Tab chrome, not a section label: the bar's own 11pt mono capitals and its
- * measured fit are what `tab-bar-layout` mirrors, so the label keeps its own
- * class string instead of the section eyebrow (which the layout estimator does
- * not model).
+ * Tab chrome, not a section label: the bar's own mono capitals and measured
+ * fit come from `TAB_LABEL_TYPOGRAPHY_CLASS` and its dp metrics in
+ * `@/lib/layout`, so the renderer and the layout estimator cannot drift.
  */
 export function TabBarLabel({
   label,
@@ -26,11 +26,9 @@ export function TabBarLabel({
   return (
     <Text
       accessible={false}
-      className={
-        focused
-          ? 'w-full text-center font-mono-medium text-[11px] leading-[1rem] uppercase tracking-[0.2px] text-foreground'
-          : 'w-full text-center font-mono-medium text-[11px] leading-[1rem] uppercase tracking-[0.2px] text-muted-foreground'
-      }
+      className={`w-full text-center ${TAB_LABEL_TYPOGRAPHY_CLASS} ${
+        focused ? 'text-foreground' : 'text-muted-foreground'
+      }`}
       numberOfLines={resolvedLines}
       adjustsFontSizeToFit={singleLine}
       minimumFontScale={singleLine ? TAB_LABEL_MINIMUM_FONT_SCALE : undefined}

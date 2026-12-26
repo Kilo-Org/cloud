@@ -35,3 +35,7 @@ export {
 } from './resume-link';
 
 export type { SessionResumeTarget, IncomingResume } from './resume-link';
+
+export { redactSharePaths } from './share-path-redaction';
+
+export type { SharePathPlaceholders } from './share-path-redaction';

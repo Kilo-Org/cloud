@@ -10,6 +10,7 @@ import {
   readCloudAgentErrorFields,
   WRAPPER_SOCKET_LOSS_ERROR_CODE,
 } from '@kilocode/app-shared/cloud-agent-error';
+import { readTrpcErrorEnvelopeData } from '@kilocode/app-shared/control-plane';
 import { isControlPlaneReadBudgetExceededError } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import { isExpectedSessionIngestCredentialFailure } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
 import { isSessionReadUnavailableError } from '@kilocode/web-shared/lib/trpc/session-read-unavailable';
@@ -154,12 +155,10 @@ const CLOUD_AGENT_READ_PROCEDURES = new Set([
 
 function cloudAgentWorkerErrorData(error: unknown): Record<string, unknown> | undefined {
   const cause = error instanceof Error ? error.cause : undefined;
-  if (!(cause instanceof Error) || cause.name !== 'TRPCClientError' || !('data' in cause)) {
+  if (!(cause instanceof Error) || cause.name !== 'TRPCClientError') {
     return undefined;
   }
-  return typeof cause.data === 'object' && cause.data !== null
-    ? (cause.data as Record<string, unknown>)
-    : undefined;
+  return readTrpcErrorEnvelopeData(cause);
 }
 
 function groupCloudAgentWorkerError(event: Event, error: unknown): void {

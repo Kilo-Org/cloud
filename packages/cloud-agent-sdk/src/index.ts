@@ -16,11 +16,16 @@ export {
   isNativeCommand,
   nativeCommandOutcomeSchema,
   nativeCreateSessionResultSchema,
+  commandResult,
+  createdSession,
+  transcriptText,
+  sendNativePrompt,
 } from './native-command';
 export type {
   NativeCommand,
   NativeCommandOutcome,
   NativeCreateSessionResult,
+  NativeCommandErrorMessages,
 } from './native-command';
 export { listNativeModels } from './native-sync-discovery';
 export type { NativeDiscoveredModel } from './native-sync-discovery';
@@ -108,7 +113,7 @@ export type { CloudAgentSdkRuntimeOverrides } from './runtime';
 export { createServiceState } from './service-state';
 export type { ServiceState, ServiceStateConfig } from './service-state';
 
-export { createCloudAgentTransport } from './cloud-agent-transport';
+export { createCloudAgentTransport, normalizeCloudAgentPayload } from './cloud-agent-transport';
 export type { CloudAgentTransportConfig } from './cloud-agent-transport';
 
 export { createBaseConnection, createBrowserLifecycleHooks } from './base-connection';
@@ -168,6 +173,24 @@ export type {
   RemoteModelState,
 } from './remote-model-catalog';
 
+export {
+  buildSessionModelCatalogRows,
+  classifySessionModelSource,
+  createRemoteModelOverride,
+  mapLegacyGatewayModelOptions,
+  projectSessionModelSelection,
+  resolveRemoteModelSelection,
+  revalidateLegacyGatewayOverride,
+  validateRemoteModelOverride,
+} from './session-model-options';
+export type {
+  SessionModelCatalogRow,
+  SessionModelOverrideOption,
+  SessionModelSelectionOption,
+  SessionModelSelectionProjection,
+  SessionModelSource,
+} from './session-model-options';
+
 export type {
   CloudAgentApi,
   CloudAgentStreamTicket,
@@ -197,6 +220,13 @@ export {
 } from './part-utils';
 export type { RoutedModelRef } from './part-utils';
 export { splitByContiguousPrefix } from './array-utils';
+
+export {
+  selectOlderMessagesHeaderState,
+  shouldAnnounceOlderMessagesArrival,
+  shouldTriggerOlderMessagesLoad,
+} from './older-messages';
+export type { OlderMessagesHeaderState, OlderMessagesHeaderStateInputs } from './older-messages';
 
 export { calculateContextUsagePercentage } from './context-usage';
 export type { ContextUsage } from './context-usage';

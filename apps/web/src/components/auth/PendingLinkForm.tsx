@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import {
+  EMAIL_VERIFICATION_CODE_LENGTH,
   PENDING_LINK_ERROR_CODES,
   PendingLinkClientSummarySchema,
   PendingLinkCompleteResponseSchema,
@@ -658,17 +659,24 @@ export function PendingLinkForm({
           ) : (
             <>
               <label className="text-foreground block text-sm font-medium" htmlFor="pending-code">
-                Enter the 6-digit code
+                Enter the {EMAIL_VERIFICATION_CODE_LENGTH}-digit code
               </label>
               <input
                 id="pending-code"
                 value={code}
-                onChange={event => setCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
+                onChange={event =>
+                  setCode(
+                    event.target.value.replace(/\D/g, '').slice(0, EMAIL_VERIFICATION_CODE_LENGTH)
+                  )
+                }
                 inputMode="numeric"
                 autoComplete="one-time-code"
                 className="bg-card text-foreground border-border focus-visible:ring-ring h-10 w-full rounded-md border px-3 text-center tracking-widest focus-visible:ring-2 focus-visible:outline-none pointer-coarse:min-h-11"
               />
-              <SignInButton onClick={() => void verifyCode()} disabled={busy || code.length !== 6}>
+              <SignInButton
+                onClick={() => void verifyCode()}
+                disabled={busy || code.length !== EMAIL_VERIFICATION_CODE_LENGTH}
+              >
                 Verify and add {providerName}
               </SignInButton>
               {!codeCapReached && (

@@ -20,6 +20,7 @@ import {
   OPERATION_SETTLE_FAILED_MESSAGE as PR_LEDGER_SETTLE_FAILED_MESSAGE,
   PR_AMBIGUOUS_MESSAGE,
   PR_CONFLICT_MESSAGE,
+  TERMS_REQUIRED_MESSAGE,
   prIntentFingerprint,
   type PrLedgerIntent,
   type ReviewSide,
@@ -74,7 +75,6 @@ import {
   MergeMethodSchema,
   ReactionContentSchema,
   ReviewEventSchema,
-  ReviewSideSchema,
   buildAddReactionVariables,
   buildCreateReviewCommentParams,
   buildDeleteCommentParams,
@@ -153,27 +153,13 @@ const ListInboxInput = z
   })
   .strict();
 
-const CreateReviewCommentInput = ownerRepoSchema
-  .extend({
-    number: prNumberSchema,
-    body: z.string().min(1).max(65_535),
-    path: z.string().min(1).max(1024),
-    line: z.number().int().positive(),
-    side: ReviewSideSchema,
-    startLine: z.number().int().positive().optional(),
-    startSide: ReviewSideSchema.optional(),
-    commitSha: z.string().min(40).max(64),
-    operationKey: operationKeySchema,
-  })
-  .strict()
-  .refine(v => v.startLine === undefined || v.startLine <= v.line, {
-    message: 'startLine must be <= line',
-    path: ['startLine'],
-  })
-  .refine(v => (v.startLine === undefined) === (v.startSide === undefined), {
-    message: 'startLine and startSide must be provided together',
-    path: ['startSide'],
-  });
+const CreateReviewCommentInput = CommentPositionSchema.extend({
+  ...ownerRepoSchema.shape,
+  number: prNumberSchema,
+  body: z.string().min(1).max(65_535),
+  commitSha: z.string().min(40).max(64),
+  operationKey: operationKeySchema,
+}).strict();
 
 const ReplyToCommentInput = ownerRepoSchema
   .extend({
@@ -1662,7 +1648,7 @@ export async function assertTermsAccepted(userId: string): Promise<void> {
     )
     .limit(1);
   if (!row) {
-    throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'terms_required' });
+    throw new TRPCError({ code: 'PRECONDITION_FAILED', message: TERMS_REQUIRED_MESSAGE });
   }
 }
 

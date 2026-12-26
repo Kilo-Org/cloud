@@ -969,5 +969,5 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
   };
 }
 
-export { createCloudAgentTransport, readCloudSnapshotPage };
+export { createCloudAgentTransport, normalizeCloudAgentPayload, readCloudSnapshotPage };
 export type { CloudAgentTransportConfig, SnapshotRead };

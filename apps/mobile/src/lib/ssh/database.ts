@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { isValidPort } from './ports';
+
 /** What SQLite takes as a bound value here: the ssh tables hold text, numbers, and nulls. */
 export type SqlValue = string | number | null;
 
@@ -152,7 +154,7 @@ export const booleanColumn = z
   .number()
   .int()
   .transform(value => value !== 0);
-export const portSchema = z.number().int().min(1).max(65535);
+export const portSchema = z.number().refine(isValidPort);
 
 export function booleanValue(value: boolean | undefined): SqlValue | undefined {
   return value === undefined ? undefined : Number(value);

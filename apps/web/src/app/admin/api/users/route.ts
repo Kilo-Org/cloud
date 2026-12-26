@@ -12,6 +12,7 @@ import {
   sortableFields,
 } from '@/types/admin';
 import { toClientUser } from '@/lib/user/client-user';
+import { escapeLikePattern } from '@/lib/sql-like';
 import {
   describePaymentMethods,
   getPaymentStatusByUserIds,
@@ -81,6 +82,7 @@ export async function GET(
     const conditions = [];
 
     if (searchTerm) {
+      const escapedSearchTerm = escapeLikePattern(searchTerm);
       const referralCodeOwnerId = (
         await db
           .select({ kilo_user_id: referral_codes.kilo_user_id })
@@ -91,8 +93,8 @@ export async function GET(
 
       conditions.push(
         or(
-          ilike(kilocode_users.google_user_email, `%${searchTerm}%`),
-          ilike(kilocode_users.google_user_name, `%${searchTerm}%`),
+          ilike(kilocode_users.google_user_email, `%${escapedSearchTerm}%`),
+          ilike(kilocode_users.google_user_name, `%${escapedSearchTerm}%`),
           eq(kilocode_users.id, searchTerm),
           eq(kilocode_users.stripe_customer_id, searchTerm),
           eq(kilocode_users.openrouter_upstream_safety_identifier, searchTerm),
@@ -104,9 +106,10 @@ export async function GET(
     }
 
     if (notesSearchTerm) {
+      const escapedNotesSearchTerm = escapeLikePattern(notesSearchTerm);
       conditions.push(
         or(
-          ilike(kilocode_users.blocked_reason, `%${notesSearchTerm}%`),
+          ilike(kilocode_users.blocked_reason, `%${escapedNotesSearchTerm}%`),
           exists(
             db
               .select({ one: sql`1` })
@@ -114,7 +117,7 @@ export async function GET(
               .where(
                 and(
                   eq(user_admin_notes.kilo_user_id, kilocode_users.id),
-                  ilike(user_admin_notes.note_content, `%${notesSearchTerm}%`)
+                  ilike(user_admin_notes.note_content, `%${escapedNotesSearchTerm}%`)
                 )
               )
           )

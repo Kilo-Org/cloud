@@ -111,42 +111,60 @@ export function formatDate(
 const CLOCK_TIME: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-digit' };
 
 /**
- * Time of day in `locale` (`"2:40 AM"`), for a clock beside another.
+ * Format `date` with the device's 12/24-hour preference applied to `options`.
  *
- * The device's 12/24-hour setting wins over the language's own clock: an
- * English phone set to a twenty-four-hour clock reads `13:45` where its
- * language's pattern is twelve-hour. A device that reports no setting leaves the
- * language default in place.
+ * The device setting wins over the language's own clock; a device that reports
+ * no setting leaves the language default in place. Asking for a numeric hour is
+ * not enough: a locale whose short time pattern carries a padded hour pads it to
+ * two digits even then, so Gujarati reads `02:40 AM` beside the `11:40 AM` that
+ * English and Arabic print. The padded hour loses its leading zero on a
+ * twelve-hour clock; every other character keeps the locale's own text, order
+ * and digits. A twenty-four-hour clock keeps the padded hour, which is its
+ * uniform-width convention.
  *
  * `timeZone` names the zone to read the clock in, for a caller whose surface was
  * grouped in that zone and must agree with it. Omitted, the clock reads the
  * runtime's zone, which is right for a clock beside a device timestamp.
- *
- * Asking for a numeric hour is not enough: a locale whose short time pattern
- * carries a padded hour pads it to two digits even then, so Gujarati reads
- * `02:40 AM` beside the `11:40 AM` that English and Arabic print. The padded
- * hour loses its leading zero on a twelve-hour clock; every other character
- * keeps the locale's own text, order and digits. A twenty-four-hour clock keeps
- * the padded hour, which is its uniform-width convention.
  */
-export function formatClockTime(date: Date, locale: string, timeZone?: string): string {
+export function formatDeviceClock(
+  date: Date,
+  locale: string,
+  options: Intl.DateTimeFormatOptions
+): string {
   const uses24hourClock = deviceUses24hourClock();
-  const options: Intl.DateTimeFormatOptions =
-    uses24hourClock === null
-      ? CLOCK_TIME
-      : { ...CLOCK_TIME, hourCycle: uses24hourClock ? 'h23' : 'h12' };
-  const formatter = dateTimeFormat(locale, timeZone ? { ...options, timeZone } : options);
-  const formatted = formatter.format(date);
+  const clockOptions: Intl.DateTimeFormatOptions =
+    uses24hourClock === null ? options : { ...options, hourCycle: uses24hourClock ? 'h23' : 'h12' };
+  const formatter = dateTimeFormat(locale, clockOptions);
   const parts = formatter.formatToParts(date);
   if (!parts.some(part => part.type === 'dayPeriod')) {
-    return formatted;
+    return formatter.format(date);
   }
-  const hour = parts.find(part => part.type === 'hour')?.value;
+  const hourPart = parts.find(part => part.type === 'hour');
   const zero = numberFormat(locale, { useGrouping: false }).format(0);
-  if (hour === undefined || hour.length !== zero.length + 1 || !hour.startsWith(zero)) {
-    return formatted;
+  if (
+    hourPart === undefined ||
+    hourPart.value.length !== zero.length + 1 ||
+    !hourPart.value.startsWith(zero)
+  ) {
+    return formatter.format(date);
   }
-  return formatted.replace(hour, hour.slice(zero.length));
+  return parts
+    .map(part => (part === hourPart ? part.value.slice(zero.length) : part.value))
+    .join('');
+}
+
+/**
+ * Time of day in `locale` (`"2:40 AM"`), for a clock beside another.
+ *
+ * See `formatDeviceClock` for the device clock preference, padding rule and
+ * `timeZone` handling.
+ */
+export function formatClockTime(date: Date, locale: string, timeZone?: string): string {
+  return formatDeviceClock(
+    date,
+    locale,
+    timeZone === undefined ? CLOCK_TIME : { ...CLOCK_TIME, timeZone }
+  );
 }
 
 export function formatCalendarDate(value: string, locale: string): string {

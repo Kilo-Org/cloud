@@ -126,6 +126,7 @@ import { KILO_PASS_TIER_CONFIG } from '@kilocode/web-shared/lib/kilo-pass/consta
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { readProfileUsage } from '@/lib/profile-usage';
 import { getUsageCoverage } from '@/lib/usage-analytics/coverage';
+import { currentUsageReadScope } from '@/lib/usage-analytics/read-scope';
 import { timedUsageQuery } from '@/lib/usage-query';
 import {
   billingHistoryResponseSchema,
@@ -1711,6 +1712,7 @@ export async function resolveKiloPassStateForQuery(
 async function getAverageMonthlyUsageLast3MonthsUsd(params: {
   userId: string;
   route: string;
+  omitErrorMessage?: boolean;
 }): Promise<number> {
   const now = dayjs().utc();
   const since = now.subtract(3, 'months').startOf('day');
@@ -1734,6 +1736,7 @@ async function getAverageMonthlyUsageLast3MonthsUsd(params: {
       queryLabel: 'kilo_pass_avg_3mo_usage',
       scope: 'user',
       period: '3months',
+      omitErrorMessage: params.omitErrorMessage,
       snapshot: true,
     },
     tx =>
@@ -1750,14 +1753,47 @@ async function getAverageMonthlyUsageLast3MonthsUsd(params: {
   return roundToCents(fromMicrodollars(totalCost_mUsd) / 3);
 }
 
+async function withUsageReadDeadline<T>(run: () => Promise<T>): Promise<T> {
+  const remainingTimeoutMs = currentUsageReadScope()?.remainingTimeoutMs();
+  if (remainingTimeoutMs === undefined) return run();
+  if (remainingTimeoutMs <= 0) {
+    throw new TRPCError({
+      code: 'TIMEOUT',
+      message: 'Usage data temporarily unavailable',
+    });
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      run(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(
+            new TRPCError({
+              code: 'TIMEOUT',
+              message: 'Usage data temporarily unavailable',
+            })
+          );
+        }, remainingTimeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function resolveAverageMonthlyUsageLast3MonthsOrNull(params: {
   userId: string;
   route: string;
+  omitErrorMessage?: boolean;
 }): Promise<number | null> {
   try {
-    return await getAverageMonthlyUsageLast3MonthsUsd(params);
+    return await withUsageReadDeadline(() => getAverageMonthlyUsageLast3MonthsUsd(params));
   } catch (error) {
-    if (error instanceof TRPCError && error.code === 'SERVICE_UNAVAILABLE') {
+    if (
+      error instanceof TRPCError &&
+      (error.code === 'SERVICE_UNAVAILABLE' || error.code === 'TIMEOUT')
+    ) {
       return null;
     }
     captureException(error);
@@ -1793,6 +1829,7 @@ export const kiloPassRouter = createTRPCRouter({
       const averageMonthlyUsageUsd = await getAverageMonthlyUsageLast3MonthsUsd({
         userId: ctx.user.id,
         route: 'kiloPass.getAverageMonthlyUsageLast3Months',
+        omitErrorMessage: ctx.userBearerFamily === 'uts',
       });
       return { averageMonthlyUsageUsd };
     }),
@@ -1915,6 +1952,7 @@ export const kiloPassRouter = createTRPCRouter({
       const usageParams = {
         userId: ctx.user.id,
         route: 'kiloPass.getState',
+        omitErrorMessage: ctx.userBearerFamily === 'uts',
       };
       const subscriptionBase = await resolveKiloPassStateForQuery(ctx);
       if (!subscriptionBase) {

@@ -49,10 +49,14 @@ import { TRPCError } from '@trpc/server';
 import { rootRouter } from '@/routers/root-router';
 import { prefetchSignedInDevices } from '@/lib/auth/signed-in-devices-prefetch';
 import { prefetchAccountPats } from '@/lib/auth/account-pats-prefetch';
+import { withUsageReadScope } from '@/lib/usage-analytics/read-scope';
 
 export const metadata = { itunes: smartAppBannerItunes('/profile') };
 
 const KILO_PASS_PREFETCH_TIMEOUT_MS = 1500;
+// Cap the optional usage recommendation below the prefetch timeout so a slow
+// usage rollup cannot delay state hydration past the deadline.
+const KILO_PASS_USAGE_PREFETCH_DEADLINE_MS = 1000;
 
 function reportKiloPassPrefetchError(error: unknown) {
   if (
@@ -101,8 +105,11 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const devicesQueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   let prefetchTimer: ReturnType<typeof setTimeout> | undefined;
+  const kiloPassUsageDeadlineAt = Date.now() + KILO_PASS_USAGE_PREFETCH_DEADLINE_MS;
   const kiloPassPrefetch = Promise.race([
-    prefetchKiloPass(queryClient, user),
+    withUsageReadScope(() => prefetchKiloPass(queryClient, user), {
+      deadlineAt: kiloPassUsageDeadlineAt,
+    }),
     new Promise<void>(resolve => {
       prefetchTimer = setTimeout(resolve, KILO_PASS_PREFETCH_TIMEOUT_MS);
     }),

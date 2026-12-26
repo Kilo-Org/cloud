@@ -62,6 +62,7 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { recommendKiloPassTierFromAverageMonthlyUsageUsd } from '@/lib/kilo-pass/recommend-tier';
 import { clearUsageCoverageCacheForTest, getUsageCoverage } from '@/lib/usage-analytics/coverage';
+import { withUsageReadScope } from '@/lib/usage-analytics/read-scope';
 import { insertUsageDaily, recordUsageDays } from '@/tests/helpers/usage-daily.helper';
 import { insertUsageHourly, recordUsageHours } from '@/tests/helpers/usage-hourly.helper';
 import type { BillingHistoryEntry } from '@/lib/subscriptions/subscription-center';
@@ -3282,6 +3283,139 @@ describe('kiloPassRouter', () => {
       } finally {
         querySpy.mockRestore();
       }
+    });
+
+    it('omits the user id and error message from usage logs for a UTS bearer', async () => {
+      const user = await insertTestUser();
+      await recordUsageHours(cutoff, builtEnd);
+      await getUsageCoverage();
+      const caller = await createUtsBearerCallerForUser(user.id);
+      const failure = new Error(`profile usage failed for ${user.id}`);
+      const clientQuery = Client.prototype.query;
+      const querySpy = jest.spyOn(Client.prototype, 'query').mockImplementation(function (
+        this: unknown,
+        ...args: unknown[]
+      ) {
+        const first = args[0];
+        const text =
+          typeof first === 'string'
+            ? first
+            : typeof first === 'object' && first !== null && 'text' in first
+              ? String(first.text ?? '')
+              : '';
+        if (text.includes('usage_daily_days') || text.includes('usage_hourly')) {
+          return Promise.reject(failure);
+        }
+        return Reflect.apply(clientQuery, this, args);
+      });
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+      const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+      let result: Awaited<ReturnType<typeof caller.kiloPass.getState>> | undefined;
+      let errorCalls: string[] = [];
+      try {
+        result = await caller.kiloPass.getState({
+          includeAverageMonthlyUsageLast3Months: true,
+        });
+      } finally {
+        querySpy.mockRestore();
+        errorCalls = errorSpy.mock.calls.map(call => String(call[0]));
+        errorSpy.mockRestore();
+        logSpy.mockRestore();
+      }
+
+      expect(result?.averageMonthlyUsageUsd).toBeNull();
+      const entries = errorCalls
+        .map(entry => {
+          try {
+            return JSON.parse(entry) as Record<string, unknown>;
+          } catch {
+            return null;
+          }
+        })
+        .filter(entry => entry?.type === 'usage_query_error');
+      expect(errorCalls.join('\n')).not.toContain(user.id);
+      expect(entries).toContainEqual({
+        type: 'usage_query_error',
+        route: 'kiloPass.getState',
+        queryLabel: 'kilo_pass_avg_3mo_usage',
+        scope: 'user',
+        period: '3months',
+        reason: 'query_failed',
+      });
+    });
+
+    it('returns state with a null recommendation when the usage read deadline elapses', async () => {
+      const user = await insertTestUser();
+      await recordUsageHours(cutoff, builtEnd);
+      await getUsageCoverage();
+      const caller = await createCallerForUser(user.id);
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+      const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+      let result: Awaited<ReturnType<typeof caller.kiloPass.getState>> | undefined;
+      try {
+        result = await withUsageReadScope(
+          () =>
+            caller.kiloPass.getState({
+              includeAverageMonthlyUsageLast3Months: true,
+            }),
+          { deadlineAt: Date.now() - 1 }
+        );
+      } finally {
+        errorSpy.mockRestore();
+        logSpy.mockRestore();
+      }
+
+      expect(result).toEqual({
+        subscription: null,
+        isEligibleForFirstMonthPromo: true,
+        averageMonthlyUsageUsd: null,
+      });
+      expect(getSentryMock().captureException).not.toHaveBeenCalled();
+    });
+
+    it('returns state when the usage coverage lookup outlasts the read deadline', async () => {
+      const user = await insertTestUser();
+      const caller = await createCallerForUser(user.id);
+      const clientQuery = Client.prototype.query;
+      let releaseCoverage: (() => void) | undefined;
+      const querySpy = jest.spyOn(Client.prototype, 'query').mockImplementation(function (
+        this: unknown,
+        ...args: unknown[]
+      ) {
+        const first = args[0];
+        const text =
+          typeof first === 'string'
+            ? first
+            : typeof first === 'object' && first !== null && 'text' in first
+              ? String(first.text ?? '')
+              : '';
+        if (text.includes('usage_hourly_hours')) {
+          return new Promise(resolve => {
+            releaseCoverage = () => resolve({ rows: [] });
+          });
+        }
+        return Reflect.apply(clientQuery, this, args);
+      });
+      let result: Awaited<ReturnType<typeof caller.kiloPass.getState>> | undefined;
+      try {
+        result = await withUsageReadScope(
+          () =>
+            caller.kiloPass.getState({
+              includeAverageMonthlyUsageLast3Months: true,
+            }),
+          { deadlineAt: Date.now() + 100 }
+        );
+      } finally {
+        querySpy.mockRestore();
+        releaseCoverage?.();
+      }
+
+      expect(result).toEqual({
+        subscription: null,
+        isEligibleForFirstMonthPromo: true,
+        averageMonthlyUsageUsd: null,
+      });
+      expect(getSentryMock().captureException).not.toHaveBeenCalled();
     });
   });
 

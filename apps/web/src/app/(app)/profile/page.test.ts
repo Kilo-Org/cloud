@@ -1,6 +1,7 @@
 import React from 'react';
 import { hydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { TRPCError } from '@trpc/server';
+import { currentUsageReadScope } from '@/lib/usage-analytics/read-scope';
 
 const mockCredentialIssuance = jest.fn();
 const mockUserOrRedirect = jest.fn();
@@ -655,7 +656,7 @@ describe('ProfilePage', () => {
     expect(mockCaptureException).toHaveBeenCalledWith(failure);
   });
 
-  it('bounds a slow prefetch at 1500ms and skips usage after the deadline', async () => {
+  it('bounds a slow combined prefetch at 1500ms without hydrating or reporting', async () => {
     jest.useFakeTimers();
     try {
       const user = { id: 'profile-user', personal_account_disabled: false };
@@ -666,6 +667,7 @@ describe('ProfilePage', () => {
       const state = Promise.withResolvers<{
         subscription: null;
         isEligibleForFirstMonthPromo: boolean;
+        averageMonthlyUsageUsd: number | null;
       }>();
       mockKiloPassGetState.mockReturnValue(state.promise);
       const { default: ProfilePage } = await import('./page');
@@ -677,16 +679,59 @@ describe('ProfilePage', () => {
       await jest.advanceTimersByTimeAsync(1500);
       const page = await pagePromise;
 
+      expect(mockKiloPassGetState).toHaveBeenCalledWith({
+        includeAverageMonthlyUsageLast3Months: true,
+      });
       expect(collectPropsByType(page, mockProfileKiloPassSection)).toHaveLength(1);
       expect(hydratedKiloPass(page)).toEqual({ state: undefined, usage: undefined });
 
-      state.resolve({ subscription: null, isEligibleForFirstMonthPromo: true });
+      state.resolve({
+        subscription: null,
+        isEligibleForFirstMonthPromo: true,
+        averageMonthlyUsageUsd: null,
+      });
       await jest.advanceTimersByTimeAsync(0);
+      expect(mockKiloPassGetState).toHaveBeenCalledTimes(1);
       expect(mockKiloPassGetAverageUsage).not.toHaveBeenCalled();
       expect(mockCaptureException).not.toHaveBeenCalled();
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it('caps the combined usage read below the 1500ms prefetch deadline', async () => {
+    const user = { id: 'profile-user', personal_account_disabled: false };
+    const auth = { user };
+    mockCredentialIssuance.mockResolvedValue(auth);
+    mockGetCredentialCardReference.mockResolvedValue(null);
+    mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
+    let remainingTimeoutMs: number | undefined;
+    mockKiloPassGetState.mockImplementation(async () => {
+      remainingTimeoutMs = currentUsageReadScope()?.remainingTimeoutMs();
+      return {
+        subscription: null,
+        isEligibleForFirstMonthPromo: true,
+        averageMonthlyUsageUsd: 12.5,
+      };
+    });
+    const { default: ProfilePage } = await import('./page');
+
+    const page = await ProfilePage({
+      params: Promise.resolve(undefined),
+      searchParams: Promise.resolve({}),
+    });
+
+    expect(remainingTimeoutMs).toBeGreaterThan(0);
+    expect(remainingTimeoutMs).toBeLessThanOrEqual(1000);
+    expect(currentUsageReadScope()).toBeUndefined();
+    expect(hydratedKiloPass(page)).toEqual({
+      state: {
+        subscription: null,
+        isEligibleForFirstMonthPromo: true,
+        averageMonthlyUsageUsd: 12.5,
+      },
+      usage: undefined,
+    });
   });
 
   it('reads cookies and headers before async I/O when the request enters the after() phase', async () => {

@@ -10,9 +10,10 @@ const monorepoRoot = path.resolve(__dirname, '../..');
 syncI18nCatalogAssets();
 // Locale JSON edits during a running dev server regenerate the bundled `.txt`
 // catalogs, so Metro rebuilds with the new copy instead of serving the bytes
-// generated at startup. Skip the watcher under tests so it never outlives a
-// Vitest run.
-if (!process.env.VITEST && process.env.NODE_ENV !== 'test') {
+// generated at startup. Only `expo start` runs with NODE_ENV=development;
+// production exports, EAS builds, plain-Node scripts that require this config,
+// and Vitest runs have nothing consuming the live refresh.
+if (process.env.NODE_ENV === 'development' && !process.env.VITEST) {
   watchI18nCatalogAssets();
 }
 

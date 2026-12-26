@@ -78,9 +78,56 @@ describe('syncI18nCatalogAssets', () => {
 
     expect(readFileSync(outputPath, 'utf8')).toBe(JSON.stringify({ greeting: 'new' }));
   });
+
+  it('leaves an up-to-date non-empty catalog untouched', () => {
+    const appDir = makeAppDir();
+    writeLocale(appDir, 'hi', { greeting: 'new' });
+    const outputDir = join(appDir, 'assets', 'generated', 'i18n');
+    mkdirSync(outputDir, { recursive: true });
+    const outputPath = join(outputDir, 'hi.txt');
+    writeFileSync(outputPath, 'keep-me');
+    const future = futureDate();
+    utimesSync(outputPath, future, future);
+
+    syncI18nCatalogAssets({ appDir });
+
+    expect(readFileSync(outputPath, 'utf8')).toBe('keep-me');
+  });
+
+  it('rewrites a zero-byte output even when its mtime is newer', () => {
+    const appDir = makeAppDir();
+    writeLocale(appDir, 'hi', { greeting: 'नमस्ते' });
+    const outputDir = join(appDir, 'assets', 'generated', 'i18n');
+    mkdirSync(outputDir, { recursive: true });
+    const outputPath = join(outputDir, 'hi.txt');
+    writeFileSync(outputPath, '');
+    const future = futureDate();
+    utimesSync(outputPath, future, future);
+
+    syncI18nCatalogAssets({ appDir });
+
+    expect(readFileSync(outputPath, 'utf8')).toBe(JSON.stringify({ greeting: 'नमस्ते' }));
+  });
 });
 
 describe('watchI18nCatalogAssets', () => {
+  it('warns and returns a no-op closer when the watcher cannot start', () => {
+    const appDir = mkdtempSync(join(tmpdir(), 'sync-i18n-assets-'));
+    tempDirs.push(appDir);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    let close: (() => void) | undefined;
+    expect(() => {
+      close = watchI18nCatalogAssets({ appDir });
+    }).not.toThrow();
+
+    expect(() => close?.()).not.toThrow();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('i18n catalog asset watcher unavailable')
+    );
+    warn.mockRestore();
+  });
+
   it('regenerates a catalog when its locale JSON changes', async () => {
     const appDir = makeAppDir();
     writeLocale(appDir, 'hi', { greeting: 'old' });

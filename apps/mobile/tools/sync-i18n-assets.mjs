@@ -73,28 +73,36 @@ export function syncI18nCatalogAssets({ appDir = DEFAULT_APP_DIR } = {}) {
 export function watchI18nCatalogAssets({ appDir = DEFAULT_APP_DIR } = {}) {
   const localesDir = path.join(appDir, 'src', 'i18n', 'locales');
   let timer;
+  let watcher;
 
-  const watcher = watch(localesDir, (_eventType, filename) => {
-    const name = Buffer.isBuffer(filename) ? filename.toString() : filename;
-    if (name && !name.endsWith('.json')) return;
-    if (timer !== undefined) clearTimeout(timer);
-    timer = setTimeout(() => {
-      timer = undefined;
-      try {
-        syncI18nCatalogAssets({ appDir });
-      } catch (error) {
-        // An editor's non-atomic save can be caught mid-write; the next event
-        // resyncs it, and a sync failure must never take down the dev server.
-        console.warn(`i18n catalog asset sync failed: ${error.message}`);
-      }
-    }, 50);
-    timer.unref();
-  });
+  try {
+    watcher = watch(localesDir, (_eventType, filename) => {
+      const name = Buffer.isBuffer(filename) ? filename.toString() : filename;
+      if (name && !name.endsWith('.json')) return;
+      if (timer !== undefined) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = undefined;
+        try {
+          syncI18nCatalogAssets({ appDir });
+        } catch (error) {
+          // An editor's non-atomic save can be caught mid-write; the next event
+          // resyncs it, and a sync failure must never take down the dev server.
+          console.warn(`i18n catalog asset sync failed: ${error.message}`);
+        }
+      }, 50);
+      timer.unref();
+    });
 
-  watcher.on('error', error => {
-    console.warn(`i18n catalog asset watcher error: ${error.message}`);
-  });
-  watcher.unref();
+    watcher.on('error', error => {
+      console.warn(`i18n catalog asset watcher error: ${error.message}`);
+    });
+    watcher.unref();
+  } catch (error) {
+    // The initial sync already generated the assets. A missing or unwatchable
+    // locale directory (or inotify exhaustion) must not abort Metro startup.
+    console.warn(`i18n catalog asset watcher unavailable: ${error.message}`);
+    return () => {};
+  }
 
   return () => {
     if (timer !== undefined) {

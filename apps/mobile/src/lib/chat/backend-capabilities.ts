@@ -86,47 +86,6 @@ export function rememberModelFacts(models: readonly GatewayModelInput[]): void {
   replaceCatalog(new Map(models.map(model => [model.id, capabilitiesFrom(model)])));
 }
 
-/** Takes the gateway's model list as the image capability of each Kilo model. */
-export function rememberKiloImageModels(
-  models: readonly Pick<GatewayModelInput, 'id' | 'supportsImages'>[]
-): void {
-  const images = new Set(
-    models.filter(model => model.supportsImages === true).map(model => model.id)
-  );
-  const next = new Map<string, GatewayModelCapabilities>();
-  for (const [id, capabilities] of catalog) {
-    next.set(id, { ...capabilities, supportsImages: images.has(id) });
-  }
-  for (const id of images) {
-    if (!next.has(id)) {
-      next.set(id, { supportsImages: true, supportsTools: true });
-    }
-  }
-  replaceCatalog(next);
-}
-
-/**
- * Takes the gateway's model list as the tool capability of each Kilo model.
- * Models the catalog omits keep the backward-compatible default of tool support.
- */
-export function rememberKiloToolModels(
-  models: readonly Pick<GatewayModelInput, 'id' | 'supportsTools'>[]
-): void {
-  const next = new Map<string, GatewayModelCapabilities>();
-  for (const [id, capabilities] of catalog) {
-    next.set(id, { ...capabilities, supportsTools: true });
-  }
-  for (const model of models) {
-    const existing = next.get(model.id);
-    next.set(model.id, {
-      supportsImages: existing?.supportsImages ?? false,
-      supportsTools: model.supportsTools !== false,
-      ...(existing?.contextWindow === undefined ? {} : { contextWindow: existing.contextWindow }),
-    });
-  }
-  replaceCatalog(next);
-}
-
 /** The unified capability entry for a gateway model, when the catalog knows it. */
 export function gatewayModelCapabilities(modelId: string): GatewayModelCapabilities | undefined {
   return catalog.get(modelId);

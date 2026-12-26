@@ -140,6 +140,8 @@ import { closePauseEvent } from '@kilocode/web-shared/lib/kilo-pass/pause-events
 import { abandonCollectibleInvoicesForStripeSubscription } from '@/lib/kilo-pass/abandon-collectible-invoices';
 import { getPurchasePresentationForUser } from '@/lib/kilo-pass/purchase-presentation';
 import {
+  canCancelKiloPassSubscription,
+  canResumePausedKiloPassSubscription,
   PURCHASE_CTA_ACTIONS,
   PURCHASE_PLATFORMS,
   PURCHASE_PRESENTATION_KINDS,
@@ -2595,11 +2597,7 @@ export const kiloPassRouter = createTRPCRouter({
       }
       assertStripeManagedSubscription(subscription);
 
-      const isCancellableStatus =
-        subscription.status === 'active' ||
-        subscription.status === 'paused' ||
-        subscription.status === 'past_due';
-      if (!isCancellableStatus || subscription.cancelAtPeriodEnd) {
+      if (!canCancelKiloPassSubscription(subscription)) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: 'Kilo Pass subscription is not currently active.',
@@ -2764,7 +2762,7 @@ export const kiloPassRouter = createTRPCRouter({
       }
       assertStripeManagedSubscription(subscription);
 
-      if (subscription.status !== 'paused') {
+      if (!canResumePausedKiloPassSubscription(subscription)) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: 'Subscription is not paused.',

@@ -2121,6 +2121,58 @@ describe('SSO routes', () => {
     ]);
   });
 
+  it('rejects malformed email addresses before starting a flow', async () => {
+    const { methods, calls } = methodsWith({
+      startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
+    });
+    for (const email of [
+      'person@corp',
+      'person@corp..example',
+      'person@-corp.example',
+      'person@corp-.example',
+      'person@corp.example.',
+      'person@corp.123',
+      'person@corp.e',
+      `person@${'a'.repeat(250)}.example`,
+      'person@corp.example/path',
+      'Person <person@corp.example>',
+      'person@corp.example,other@corp.example',
+    ]) {
+      const response = await handleSsoRequest(
+        new Request(`${ISSUER}/signin/sso/start`, {
+          method: 'POST',
+          headers: { Origin: ISSUER, 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ email, return_to: '/signin/done' }).toString(),
+        }),
+        '/signin/sso/start',
+        methods
+      );
+      expect(response?.status).toBe(400);
+      const html = (await response?.text()) ?? '';
+      expect(html).toContain('Enter your work email address.');
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it('starts SSO for a valid mixed-case punycode address after normalization', async () => {
+    const { methods, calls } = methodsWith({
+      startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
+    });
+    const response = await handleSsoRequest(
+      new Request(`${ISSUER}/signin/sso/start`, {
+        method: 'POST',
+        headers: { Origin: ISSUER, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'email=%20Person%2Btag%40Corp.Xn--P1ai%20&return_to=%2Fsignin%2Fdone',
+      }),
+      '/signin/sso/start',
+      methods
+    );
+    expect(response?.status).toBe(200);
+    expect(calls).toMatchObject([
+      { method: 'startFlow', input: { provider: 'workos', ssoDomain: 'corp.xn--p1ai' } },
+    ]);
+  });
+
   it('sends WorkOS the PKCE verifier of the challenge its start carried', async () => {
     const { methods, calls } = methodsWith({
       startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),

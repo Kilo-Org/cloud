@@ -83,7 +83,6 @@ import { shouldStartAnalytics } from '@/lib/analytics-consent';
 import { isPostHogReady, subscribeToPostHogReady } from '@/lib/analytics/posthog';
 import { drainStartupTimings } from '@/lib/startup-drain';
 import { isStartupComplete, markStartup, markStartupComplete } from '@/lib/startup-timing';
-import { prefetchCurrentUser } from '@/lib/startup-prefetch';
 import { useAnalyticsConsentGate } from '@/lib/hooks/use-analytics-consent-gate';
 import { useRootConsentGate } from '@/lib/hooks/use-root-consent-gate';
 import { useForceUpdate } from '@/lib/hooks/use-force-update';
@@ -207,7 +206,6 @@ captureLaunchDeepLink();
 // by the mounted layout (useSystemSearchOpenListener below). Both feed the
 // pending deep-link slot the layout already consumes.
 captureSystemSearchLaunch();
-prefetchCurrentUser();
 preloadStartupFonts();
 
 function RootLayoutNav({

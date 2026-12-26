@@ -22,7 +22,6 @@ const mockedConfirmRequest = vi.hoisted(() => vi.fn());
 const mockedUseCurrentUserId = vi.hoisted(() => vi.fn());
 const currentUserId = vi.hoisted(() => ({ value: 'test-user-1' as string | undefined }));
 const authState = vi.hoisted(() => ({
-  token: 'fake-token' as string | undefined,
   hasSession: true,
 }));
 const safeAreaInsets = vi.hoisted(() => ({ top: 0, bottom: 0, left: 0, right: 0 }));
@@ -36,7 +35,6 @@ vi.mock('@/lib/consent', () => ({
 vi.mock('@/lib/auth/auth-context', () => ({
   useAuth: () => ({
     signOut: mockedSignOut,
-    token: authState.token,
     hasSession: authState.hasSession,
   }),
 }));
@@ -267,7 +265,6 @@ describe('ConsentCard', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     currentUserId.value = 'test-user-1';
-    authState.token = 'fake-token';
     authState.hasSession = true;
     safeAreaInsets.top = 0;
     safeAreaInsets.bottom = 0;

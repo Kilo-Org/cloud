@@ -18,7 +18,6 @@ const baseline = [
   'import-meta-main scripts/ci/scan-commit-range-trufflehog.mjs',
   'import-meta-main scripts/ci/verify-kwf-receipt.mjs',
   'import-meta-main scripts/ci/verify-kwf-verified-pr.mjs',
-  'import-meta-main scripts/ci/verify-main-tree-reuse.mjs',
   'import-meta-main scripts/deploy-bundle.mjs',
   'import-meta-main scripts/sync-eas-secrets.mjs',
   'import-meta-main scripts/ttsc-plugin-key.mjs',

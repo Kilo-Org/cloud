@@ -7,6 +7,7 @@ import {
 import { formatSessionTotalCost } from '@/components/agents/session-list-helpers';
 import { i18n } from '@/i18n';
 import { formatGlanceableCount } from '@/lib/glanceable/count-format';
+import { lightColors } from '@/lib/hooks/theme-colors.generated';
 import { glanceableStatusLabelKey } from '@/lib/glanceable/presentation';
 import { launcherSessionUrl } from '@/lib/launcher-surfaces';
 
@@ -191,6 +192,6 @@ export function buildSessionNotificationCard(
         }),
     chronometer: timed,
     promotion: true,
-    color: waiting ? '#956011' : '#4F5A10',
+    color: waiting ? lightColors.warn : lightColors.primary,
   };
 }

@@ -44,11 +44,68 @@ test('allows supported guarded forms and comments mentioning the patterns', () =
       'import.meta.url === pathToFileURL(process.argv[1]).href) main();',
     'if (Boolean(process.argv[1]) && ' +
       'real(process.argv[1]) === real(fileURLToPath(import.meta.url))) main();',
+    'if (process.argv[1] && ' + 'import.meta.url === `file://${process.argv[1]}`) main();',
     'const isMain =',
     '  Boolean(process.argv[1]) &&',
     '  realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]));',
   ].join('\n');
   assert.deepEqual(violations([['scripts/allowed.mjs', source]], []), []);
+});
+
+test('recognizes guards across groups in the enclosing && chain', () => {
+  const source = [
+    'if (process.argv[1] && check({ ok: true }) && ' +
+      'import.meta.url === pathToFileURL(process.argv[1]).href) main();',
+    'if (process.argv[1] && foo(bar(pathToFileURL(process.argv[1])))) main();',
+    'if (process.argv[1] && (check(), pathToFileURL(process.argv[1]))) main();',
+    'if (process.argv[1] && (fallback || pathToFileURL(process.argv[1]))) main();',
+    'if (process.argv[1] && maybe?.value(pathToFileURL(process.argv[1]))) main();',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/guarded-groups.mjs', source]], []), []);
+});
+
+test('requires a guard to short-circuit every flagged call', () => {
+  const source = [
+    'const entry = { invoked: process.argv[1] && resolve(process.argv[1]), ' +
+      'url: pathToFileURL(process.argv[1]).href };',
+    'if (process.argv[1] && ok || ' +
+      'import.meta.url === pathToFileURL(process.argv[1]).href) main();',
+    'if (process.argv[1] && check(), ' +
+      'import.meta.url === pathToFileURL(process.argv[1]).href) main();',
+    'if (typeof process.argv[1] === "number" && ' +
+      'import.meta.url === pathToFileURL(process.argv[1]).href) main();',
+    'if (!process.argv[1] && ' + 'import.meta.url === pathToFileURL(process.argv[1]).href) main();',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/unguarded.mjs', source]], []), [
+    'Unwaived path-to-file-url-argv scripts/unguarded.mjs:1',
+    'Unwaived path-to-file-url-argv scripts/unguarded.mjs:2',
+    'Unwaived path-to-file-url-argv scripts/unguarded.mjs:3',
+    'Unwaived path-to-file-url-argv scripts/unguarded.mjs:4',
+    'Unwaived path-to-file-url-argv scripts/unguarded.mjs:5',
+  ]);
+});
+
+test('ignores code-like text in strings, comments, regex literals and template text', () => {
+  const source = [
+    "console.error('Avoid import.meta.main');",
+    'console.error("pathToFileURL(process.argv[1])");',
+    "console.log('`file://${process.argv[1]}`');",
+    'console.log(`Avoid import.meta.main and pathToFileURL(process.argv[1])`);',
+    'const pattern = /import.meta.main/;',
+    'const division = 4 / 2; // import.meta.main',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/strings.mjs', source]], []), []);
+});
+
+test('reports pattern matches inside template expressions', () => {
+  const source = [
+    'const href = `${pathToFileURL(process.argv[1]).href}`;',
+    'const realPath = `${real(process.argv[1])}`;',
+  ].join('\n');
+  assert.deepEqual(violations([['scripts/template-code.mjs', source]], []), [
+    'Unwaived path-to-file-url-argv scripts/template-code.mjs:1',
+    'Unwaived realpath-argv scripts/template-code.mjs:2',
+  ]);
 });
 
 test('a legacy waiver covers one occurrence and is removed when the site moves', () => {

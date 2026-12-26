@@ -15,12 +15,14 @@ import {
 } from '@/components/profiles/profile-commands-screen.test-helpers';
 import { act } from '@/test/renderer';
 import { waitFor } from '@/test/render-with-providers';
-import { resetFormDraftsForTests } from '@/lib/form-draft';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { clearFormDrafts, readFormDraft, resetFormDraftsForTests } from '@/lib/form-draft';
 
 const h = vi.hoisted(() => ({
   error: vi.fn(),
   query: {
     data: undefined as TestCommands | undefined,
+    dataUpdatedAt: 0 as number | undefined,
     isError: false,
     isPending: true,
     isRefetching: false,
@@ -121,6 +123,7 @@ describe('ProfileCommandsScreen Back', () => {
     h.guard.callback = undefined;
     Object.assign(h.query, {
       data: undefined,
+      dataUpdatedAt: 0,
       isError: false,
       isPending: true,
       isRefetching: false,
@@ -339,8 +342,7 @@ describe('ProfileCommandsScreen Back', () => {
     changeRowText(renderer.root, 0, 'edited');
     expect(h.guard.enabled).toBe(true);
 
-    // The save hook records the payload before the write settles, so the list
-    // already matches it; the in-flight write still holds the guard on.
+    // The in-flight write keeps the guard on until the server confirms it.
     commitRow(renderer.root, 0);
     expect(h.guard.enabled).toBe(true);
 
@@ -643,6 +645,241 @@ describe('ProfileCommandsScreen Back', () => {
       profileId: 'profile-1',
       commands: ['unsaved'],
     });
+    unmount();
+  });
+
+  it('accepts a genuine remote revert when a newer server snapshot arrives', async () => {
+    h.query.data = testCommands(['old']);
+    h.query.isPending = false;
+    h.mutations.setCommands.mutateAsync.mockResolvedValue({ success: true });
+    const { renderer, queryClient, unmount } = await mountScreen();
+    changeRowText(renderer.root, 0, 'saved');
+    commitRow(renderer.root, 0);
+    await waitFor(() => h.mutations.setCommands.mutateAsync.mock.calls.length === 1);
+    await waitFor(() => !h.guard.enabled);
+
+    // A new refetch returns the original list with a newer update timestamp.
+    h.query.data = testCommands(['old']);
+    h.query.dataUpdatedAt = 1;
+    act(() => {
+      rerenderScreen(renderer, queryClient);
+    });
+    expect(findFields(renderer.root)[0]?.props.nativeText).toBe('old');
+    expect(h.guard.enabled).toBe(false);
+    pressBack(renderer.root);
+    await waitFor(() => h.back.mock.calls.length > 0);
+    expect(h.mutations.setCommands.mutateAsync).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
+  it('evicts the stored draft once a fresh server snapshot confirms the saved list', async () => {
+    const scope = 'profiles:commands:personal:profile-1';
+    h.query.data = testCommands(['old']);
+    h.query.isPending = false;
+    h.mutations.setCommands.mutateAsync.mockResolvedValue({ success: true });
+    const { renderer, queryClient, unmount } = await mountScreen();
+    changeRowText(renderer.root, 0, 'saved');
+    commitRow(renderer.root, 0);
+    await waitFor(() => h.mutations.setCommands.mutateAsync.mock.calls.length === 1);
+    await waitFor(() => !h.guard.enabled);
+    expect(readFormDraft<unknown>(scope, 'record', undefined)).toBeDefined();
+
+    h.query.data = testCommands(['saved']);
+    h.query.dataUpdatedAt = 1;
+    act(() => {
+      rerenderScreen(renderer, queryClient);
+    });
+    expect(findFields(renderer.root)[0]?.props.nativeText).toBe('saved');
+    expect(readFormDraft<unknown>(scope, 'record', undefined)).toBeUndefined();
+    unmount();
+  });
+
+  it('does not retain a draft record for an untouched server list', async () => {
+    h.query.data = testCommands(['keep']);
+    h.query.isPending = false;
+    const { unmount } = await mountScreen();
+    expect(
+      readFormDraft<unknown>('profiles:commands:personal:profile-1', 'record', undefined)
+    ).toBeUndefined();
+    unmount();
+  });
+
+  it('keeps the removal guard on after a remount while a save is still in flight', async () => {
+    h.query.data = testCommands(['a']);
+    h.query.isPending = false;
+    const pending = Promise.withResolvers<{ success: boolean }>();
+    h.mutations.setCommands.mutateAsync.mockReturnValueOnce(pending.promise);
+    const first = await mountScreen();
+    changeRowText(first.renderer.root, 0, 'edited');
+    commitRow(first.renderer.root, 0);
+    await waitFor(() => h.mutations.setCommands.mutateAsync.mock.calls.length === 1);
+    first.unmount();
+
+    const second = await mountScreen();
+    expect(h.guard.enabled).toBe(true);
+    pressBack(second.renderer.root);
+    await waitFor(() => h.mutations.setCommands.mutateAsync.mock.calls.length === 1);
+    expect(h.back).not.toHaveBeenCalled();
+
+    await act(async () => {
+      pending.resolve({ success: true });
+      await pending.promise;
+    });
+    await waitFor(() => h.back.mock.calls.length > 0);
+    expect(h.mutations.setCommands.mutateAsync).toHaveBeenCalledTimes(1);
+    second.unmount();
+  });
+
+  it('does not recreate or toast a draft when a failed save settles after the account changes', async () => {
+    const scope = 'profiles:commands:personal:profile-1';
+    h.query.data = testCommands(['a']);
+    h.query.isPending = false;
+    const pending = Promise.withResolvers<{ success: boolean }>();
+    h.mutations.setCommands.mutateAsync.mockReturnValueOnce(pending.promise);
+    const { renderer, unmount } = await mountScreen();
+    changeRowText(renderer.root, 0, 'edited');
+    commitRow(renderer.root, 0);
+    await waitFor(() => h.mutations.setCommands.mutateAsync.mock.calls.length === 1);
+    expect(readFormDraft<unknown>(scope, 'record', undefined)).toBeDefined();
+    unmount();
+
+    clearFormDrafts();
+    bumpAuthEpoch();
+    const error = new Error('placeholder');
+    error.message = '';
+    await act(async () => {
+      pending.reject(error);
+      await pending.promise.catch(() => undefined);
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(readFormDraft<unknown>(scope, 'record', undefined)).toBeUndefined();
+    expect(h.error).not.toHaveBeenCalled();
+  });
+
+  it('keeps newer server truth as the baseline when an in-flight save fails after remount', async () => {
+    h.query.data = testCommands(['old']);
+    h.query.isPending = false;
+    const pending = Promise.withResolvers<{ success: boolean }>();
+    h.mutations.setCommands.mutateAsync.mockReturnValueOnce(pending.promise);
+    const first = await mountScreen();
+    changeRowText(first.renderer.root, 0, 'draft');
+    commitRow(first.renderer.root, 0);
+    await waitFor(() => h.mutations.setCommands.mutateAsync.mock.calls.length === 1);
+    first.unmount();
+
+    // Newer server truth arrives while the save is still pending.
+    h.query.data = testCommands(['remote']);
+    h.query.dataUpdatedAt = 1;
+    const second = await mountScreen();
+    expect(findFields(second.renderer.root)[0]?.props.nativeText).toBe('draft');
+
+    const error = new Error('placeholder');
+    error.message = '';
+    await act(async () => {
+      pending.reject(error);
+      await pending.promise.catch(() => undefined);
+    });
+    await waitFor(() => h.error.mock.calls.length > 0);
+    expect(findFields(second.renderer.root)[0]?.props.nativeText).toBe('draft');
+
+    // Returning to the newer server truth is clean, so no older baseline was restored.
+    changeRowText(second.renderer.root, 0, 'remote');
+    commitRow(second.renderer.root, 0);
+    expect(h.mutations.setCommands.mutateAsync).toHaveBeenCalledTimes(1);
+    second.unmount();
+  });
+
+  it('queues a revert matching the old baseline while an earlier save is in flight', async () => {
+    h.query.data = testCommands(['a']);
+    h.query.isPending = false;
+    const first = Promise.withResolvers<{ success: boolean }>();
+    const second = Promise.withResolvers<{ success: boolean }>();
+    h.mutations.setCommands.mutateAsync
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const { renderer, unmount } = await mountScreen();
+
+    changeRowText(renderer.root, 0, 'b');
+    commitRow(renderer.root, 0);
+    await waitFor(() => h.mutations.setCommands.mutateAsync.mock.calls.length === 1);
+    changeRowText(renderer.root, 0, 'a');
+    commitRow(renderer.root, 0);
+
+    await act(async () => {
+      first.resolve({ success: true });
+      await first.promise;
+    });
+    await waitFor(() => h.mutations.setCommands.mutateAsync.mock.calls.length === 2);
+    expect(h.mutations.setCommands.mutateAsync).toHaveBeenLastCalledWith({
+      profileId: 'profile-1',
+      commands: ['a'],
+    });
+
+    await act(async () => {
+      second.resolve({ success: true });
+      await second.promise;
+    });
+    await waitFor(() => !h.guard.enabled);
+    unmount();
+  });
+
+  it('does not let a refetch landed during a save overwrite the saved list', async () => {
+    h.query.data = testCommands(['old']);
+    h.query.isPending = false;
+    const pending = Promise.withResolvers<{ success: boolean }>();
+    h.mutations.setCommands.mutateAsync.mockReturnValueOnce(pending.promise);
+    const scope = 'profiles:commands:personal:profile-1';
+    const { renderer, queryClient, unmount } = await mountScreen();
+    changeRowText(renderer.root, 0, 'saved');
+    commitRow(renderer.root, 0);
+    await waitFor(() => h.mutations.setCommands.mutateAsync.mock.calls.length === 1);
+
+    // A background refetch returns the pre-save list with a newer timestamp
+    // before the write settles; it must not replace the saved draft afterwards.
+    h.query.data = testCommands(['old']);
+    h.query.dataUpdatedAt = 1;
+    act(() => {
+      rerenderScreen(renderer, queryClient);
+    });
+    expect(findFields(renderer.root)[0]?.props.nativeText).toBe('saved');
+
+    await act(async () => {
+      pending.resolve({ success: true });
+      await pending.promise;
+    });
+    await waitFor(() => !h.guard.enabled);
+    expect(findFields(renderer.root)[0]?.props.nativeText).toBe('saved');
+    expect(readFormDraft<unknown>(scope, 'record', undefined)).toBeDefined();
+
+    // A genuine revert with a still newer snapshot is accepted.
+    h.query.data = testCommands(['old']);
+    h.query.dataUpdatedAt = 2;
+    act(() => {
+      rerenderScreen(renderer, queryClient);
+    });
+    expect(findFields(renderer.root)[0]?.props.nativeText).toBe('old');
+    unmount();
+  });
+
+  it('does not rewrite a draft cleared while the screen stays mounted', async () => {
+    h.query.data = testCommands(['server']);
+    h.query.isPending = false;
+    const scope = 'profiles:commands:personal:profile-1';
+    const { renderer, queryClient, unmount } = await mountScreen();
+    changeRowText(renderer.root, 0, 'draft');
+    expect(readFormDraft<unknown>(scope, 'record', undefined)).toBeDefined();
+
+    clearFormDrafts();
+    h.query.data = testCommands(['server']);
+    h.query.dataUpdatedAt = 2;
+    act(() => {
+      rerenderScreen(renderer, queryClient);
+    });
+    expect(readFormDraft<unknown>(scope, 'record', undefined)).toBeUndefined();
+    expect(findFields(renderer.root)[0]?.props.nativeText).toBe('server');
     unmount();
   });
 });

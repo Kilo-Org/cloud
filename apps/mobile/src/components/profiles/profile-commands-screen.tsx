@@ -96,11 +96,15 @@ function ProfileCommandsScreenContent({
     organizationId,
     draftScope,
   });
-  const [draft, updateDraft] = useCommandsDraft(draftScope, serverList, isSaving);
+  const [draft, updateDraft] = useCommandsDraft(
+    draftScope,
+    serverList,
+    commandsQuery.dataUpdatedAt
+  );
   const commands = draft.commands;
   // The list the screen renders right now. Handlers read the canonical record
-  // rather than a render-captured baseline, because a save advances it before
-  // the write settles and a field edit may not have re-rendered yet.
+  // rather than a render-captured baseline, because a field edit may not have
+  // re-rendered yet and the save queue shares that same record.
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const saveRef = useRef(save);
@@ -137,7 +141,12 @@ function ProfileCommandsScreenContent({
         // A blank draft row is not a command: leave it local until it has text.
         return;
       }
-      if (sameCommands(nonBlankCommands(current.commands), current.baseline)) {
+      // While a write is still in flight the baseline has not advanced yet,
+      // so a list matching it may be a revert that must still queue.
+      if (
+        current.pendingSaves === 0 &&
+        sameCommands(nonBlankCommands(current.commands), current.baseline)
+      ) {
         return;
       }
       void saveRef.current(current.commands);
@@ -204,8 +213,8 @@ function ProfileCommandsScreenContent({
       // eslint-disable-next-line no-await-in-loop -- each pass persists the newest list before the next check
       const saved = await save(current.commands);
       if (!mountedRef.current) {
-        // The save queue already advanced the canonical baseline (or restored
-        // it on failure) even though this screen is gone.
+        // The save queue already advanced or kept the canonical baseline even
+        // though this screen is gone.
         return;
       }
       if (!saved) {

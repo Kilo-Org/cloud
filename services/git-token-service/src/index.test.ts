@@ -148,7 +148,10 @@ import gitTokenServiceWorker, {
   type RedeemGitHubSessionCapabilityParams,
   type RedeemGitLabSessionCapabilityParams,
 } from './index.js';
-import { GitHubTokenGenerationError } from './github-token-service.js';
+import {
+  GitHubRepositoryPermissionsUnavailableError,
+  GitHubTokenGenerationError,
+} from './github-token-service.js';
 import { GitHubInstallationAccessDeniedError } from './installation-lookup-service.js';
 import { GitHubSessionCapabilityCodec } from './github-session-capability.js';
 import { DrizzleQueryError } from 'drizzle-orm';
@@ -3236,6 +3239,51 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
     });
     expect(serviceMocks.getRepositoryOnlyToken).toHaveBeenCalledOnce();
     expect(serviceMocks.selectUserAuthorization).not.toHaveBeenCalled();
+  });
+
+  it('maps unavailable installation permissions during task credential authorization', async () => {
+    const originalFetch = fetch;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init?: RequestInit) =>
+        new URL(input).pathname === '/repos/acme/sibling'
+          ? Response.json({
+              id: 202,
+              node_id: 'R_sibling',
+              name: 'sibling',
+              owner: { login: 'acme' },
+              private: true,
+            })
+          : originalFetch(input, init)
+      )
+    );
+    const service = createService();
+    const issued = await service.issueGitHubSessionCapability({
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      outboundContainerId,
+      taskScope,
+    });
+    if (!issued.success) throw new Error('Expected successful issuance');
+    serviceMocks.getToken.mockResolvedValueOnce('lookup-installation-token');
+    serviceMocks.getRepositoryOnlyTokenForRepositoryIds.mockRejectedValueOnce(
+      new GitHubRepositoryPermissionsUnavailableError()
+    );
+
+    await expect(
+      service.redeemGitHubSessionCapability({
+        capability: issued.capability,
+        outboundContainerId,
+        requestMethod: 'GET',
+        requestUrl: 'https://api.github.com/repos/acme/sibling/contents/file',
+      })
+    ).resolves.toEqual({ success: false, reason: 'repository_permissions_unavailable' });
+    expect(serviceMocks.getRepositoryOnlyTokenForRepositoryIds).toHaveBeenLastCalledWith(
+      '123',
+      [101, 202],
+      'standard',
+      null
+    );
   });
 
   it('refuses GraphQL for a selected-user capability whose pin no longer resolves', async () => {

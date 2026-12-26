@@ -1,6 +1,6 @@
 import {
   parseGitHubCapabilityRequest,
-  decodePathnameIteratively,
+  normalizeSafePathname,
   validateReadOnlyGitHubRequest,
 } from './github-legacy-policy.js';
 import {
@@ -386,12 +386,8 @@ function validateGitLabCapabilityUpstream(
   if (url.origin !== base.origin) {
     return { failure: 'upstream_origin_not_allowed', authSurface: 'git' };
   }
-  const decodedPathname = decodePathnameIteratively(url.pathname);
-  if (
-    decodedPathname === null ||
-    decodedPathname.includes('\\') ||
-    /(?:^|\/)\.{1,2}(?:\/|$)/.test(decodedPathname)
-  ) {
+  const decodedPathname = normalizeSafePathname(url.pathname);
+  if (decodedPathname === null) {
     return { failure: 'invalid_upstream_url', authSurface: 'git' };
   }
   if (
@@ -440,12 +436,8 @@ function validateBitbucketCapabilityUpstream(
   // catches single-encoded traversal (%2e/%2f). Decode the pathname iteratively
   // and re-check, so sequences like %252e%252e%252f — which survive the raw pass
   // and only resolve into ../ once Bitbucket decodes them — are rejected here.
-  const decodedPathname = decodePathnameIteratively(url.pathname);
-  if (
-    decodedPathname === null ||
-    decodedPathname.includes('\\') ||
-    /(?:^|\/)\.{1,2}(?:\/|$)/.test(decodedPathname)
-  ) {
+  const decodedPathname = normalizeSafePathname(url.pathname);
+  if (decodedPathname === null) {
     return { failure: 'invalid_upstream_url', authSurface };
   }
   // The full repository name was validated (single slash, no traversal) when the

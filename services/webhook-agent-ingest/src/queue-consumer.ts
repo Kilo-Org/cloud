@@ -2,6 +2,7 @@ import type { WebhookDeliveryMessage } from './util/queue';
 import type { TriggerConfig, TriggerDO } from './dos/TriggerDO';
 import { renderPromptTemplate } from './util/prompt-template';
 import { readTriggerConfig } from './util/trigger-config';
+import { getTriggerDOStubForTrigger } from './util/trigger-do';
 import { logger } from './util/logger';
 import { CreatorExecutionAuthorizationError } from './services/token-minting-service.js';
 import { getOrMintToken } from './services/token-cache';
@@ -318,9 +319,7 @@ async function processWebhookMessage(
   });
 
   try {
-    const doKey = `${webhook.namespace}/${webhook.triggerId}`;
-    const doId = env.TRIGGER_DO.idFromName(doKey);
-    const stub = env.TRIGGER_DO.get(doId);
+    const stub = getTriggerDOStubForTrigger(env, webhook.namespace, webhook.triggerId);
 
     const [request, triggerConfig] = await Promise.all([
       stub.getRequest(webhook.requestId),
@@ -761,9 +760,7 @@ async function processWebhookMessage(
     // Close an abandoned delivery without changing a claimed request that has already settled.
     let needsRedelivery = !requestRead;
     try {
-      const doKey = `${webhook.namespace}/${webhook.triggerId}`;
-      const doId = env.TRIGGER_DO.idFromName(doKey);
-      const stub = env.TRIGGER_DO.get(doId);
+      const stub = getTriggerDOStubForTrigger(env, webhook.namespace, webhook.triggerId);
 
       if (awaitingClaim) {
         // This delivery's claim did not confirm: fail the request only if it is still captured or

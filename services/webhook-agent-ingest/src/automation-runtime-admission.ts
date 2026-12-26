@@ -3,6 +3,7 @@ import { STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION } from '@kilocode/sts-contra
 import { AutomationRuntimeAdmissionSchema } from '@kilocode/uts-contracts';
 import { createInternalRpcReceiver } from '@kilocode/worker-utils/internal-service-receiver';
 import { z } from 'zod';
+import { getTriggerDOStub } from './util/trigger-do';
 
 const workloads = ['cloud-agent-next', 'uts'] as const;
 const callerSchema = z.object({ caller: z.enum(workloads) });
@@ -35,7 +36,7 @@ export class WebhookRuntimeAdmission extends WorkerEntrypoint<Env> {
     }
     if (admission.status !== 'admitted') return false;
 
-    const stub = this.env.TRIGGER_DO.get(this.env.TRIGGER_DO.idFromName(source.target));
+    const stub = getTriggerDOStub(this.env, source.target);
     return stub.authorizeAutomationDispatch(request.data);
   }
 }

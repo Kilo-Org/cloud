@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FixedLengthStreamStub } from '../test/stubs/fixed-length-stream.js';
 import jwt from 'jsonwebtoken';
@@ -36,6 +37,7 @@ const {
   runCloudAgentOutcomeCollectionMock,
   runCloudAgentOpenStockCollectionMock,
   requireCurrentSessionAccessMock,
+  resolveCurrentSessionsAccessMock,
   reconcilePersonalSessionDeletesMock,
   resumePendingWorktreeDeletionsMock,
   fetchAwsByocConnectionMock,
@@ -54,6 +56,7 @@ const {
   runCloudAgentOutcomeCollectionMock: vi.fn().mockResolvedValue(undefined),
   runCloudAgentOpenStockCollectionMock: vi.fn().mockResolvedValue(undefined),
   requireCurrentSessionAccessMock: vi.fn(),
+  resolveCurrentSessionsAccessMock: vi.fn(),
   reconcilePersonalSessionDeletesMock: vi.fn().mockResolvedValue(undefined),
   resumePendingWorktreeDeletionsMock: vi.fn().mockResolvedValue(undefined),
   getPgDbMock: vi.fn(),
@@ -140,6 +143,7 @@ vi.mock('./middleware/balance.js', () => ({
 
 vi.mock('./session-access.js', () => ({
   requireCurrentSessionAccess: requireCurrentSessionAccessMock,
+  resolveCurrentSessionsAccess: resolveCurrentSessionsAccessMock,
   projectSessionAccessHttpError: (error: unknown) =>
     new Response(
       error instanceof Error && 'code' in error && error.code === 'FORBIDDEN'
@@ -175,6 +179,8 @@ const {
   TRPC_MAX_BODY_BYTES,
 } = await import('./server.js');
 const { authMiddleware } = await import('./middleware/auth.js');
+const { WIDGET_APPROVAL_KEY_BATCH_BUDGET_MS, WIDGET_APPROVAL_KEY_BATCH_CONCURRENCY } =
+  await import('./widget-approval-key.js');
 
 const secret = 'test-secret';
 
@@ -298,6 +304,7 @@ beforeEach(() => {
     kiloSessionId: 'ses_12345678901234567890123456',
     organizationId: null,
   });
+  resolveCurrentSessionsAccessMock.mockReset();
 });
 
 describe('server /stream', () => {
@@ -2970,6 +2977,7 @@ describe('server /internal/* credential mode', () => {
     ['GET', '/internal/containers/billing/user/usr_1/standard-1'],
     ['POST', '/internal/streams/close'],
     ['POST', '/internal/widgets/approval-key'],
+    ['POST', '/internal/widgets/approval-keys'],
   ];
 
   it.each(routes)('%s %s refuses the shared secret under sts-only', async (method, path) => {
@@ -3512,6 +3520,391 @@ describe('server /internal/widgets/approval-key', () => {
     expect(requireCurrentSessionAccessMock).not.toHaveBeenCalled();
     expect(getPendingInteractions).not.toHaveBeenCalled();
     expect(env.SANDBOX_SESSION.get).not.toHaveBeenCalled();
+  });
+});
+
+describe('server /internal/widgets/approval-keys', () => {
+  const cloudAgentSessionId = 'workspace_00000000-0000-4000-8000-000000000001';
+  const secondCloudAgentSessionId = 'workspace_00000000-0000-4000-8000-000000000002';
+  const thirdCloudAgentSessionId = 'workspace_00000000-0000-4000-8000-000000000003';
+  const kiloSessionId = 'ses_0123456789abcdefghijklmnop';
+  const secondKiloSessionId = 'ses_0123456789abcdefghijklmnoq';
+  const body = {
+    userId: 'usr_1',
+    organizationId: 'org_1',
+    sessions: [{ kiloSessionId, cloudAgentSessionId }],
+  };
+  const approvalKeyFor = (kilo: string, permissionId: string) =>
+    createHash('sha256')
+      .update(JSON.stringify([kilo, permissionId]))
+      .digest('hex');
+
+  function approvalKeysRequest(body: unknown, internalKey: string | null = 'test-internal-secret') {
+    return new Request('http://worker.test/internal/widgets/approval-keys', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(internalKey === null ? {} : { 'x-internal-api-key': internalKey }),
+      },
+      body: JSON.stringify(body),
+    });
+  }
+
+  function envWithPendingBySession(pendingBySession: Record<string, unknown[] | Error>) {
+    const env = createEnv();
+    const calls: string[] = [];
+    env.SANDBOX_SESSION.idFromName.mockImplementation((name: string) => name);
+    env.SANDBOX_SESSION.get.mockImplementation((id: string) => ({
+      getPendingInteractions: vi.fn(async () => {
+        calls.push(id);
+        const value = pendingBySession[id];
+        if (value instanceof Error) throw value;
+        return { questions: [], permissions: value ?? [] };
+      }),
+    }));
+    return { env, calls };
+  }
+
+  it.each([null, 'wrong-key'])('rejects internal key %s before any access read', async key => {
+    const { env, calls } = envWithPendingBySession({});
+    const response = await fetchWorker(approvalKeysRequest(body, key), env);
+
+    expect(response.status).toBe(401);
+    expect(resolveCurrentSessionsAccessMock).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    ['empty sessions', { ...body, sessions: [] }],
+    [
+      'oversized batch',
+      {
+        ...body,
+        sessions: Array.from({ length: 101 }, () => ({ kiloSessionId, cloudAgentSessionId })),
+      },
+    ],
+    [
+      'retired session id',
+      {
+        ...body,
+        sessions: [
+          { kiloSessionId, cloudAgentSessionId: 'agent_00000000-0000-4000-8000-000000000004' },
+        ],
+      },
+    ],
+    ['missing organization scope', { userId: 'usr_1', sessions: body.sessions }],
+    ['extra entry field', { ...body, sessions: [{ ...body.sessions[0]!, extra: true }] }],
+  ])('rejects %s', async (_name, invalid) => {
+    const { env, calls } = envWithPendingBySession({});
+    const response = await fetchWorker(approvalKeysRequest(invalid), env);
+
+    expect(response.status).toBe(400);
+    expect(resolveCurrentSessionsAccessMock).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+  });
+
+  it('resolves every entry in one access read, deduplicates DO reads, and never leaks raw permissions', async () => {
+    const longCommand = `${'a'.repeat(80)}\nsecond line`;
+    const { env, calls } = envWithPendingBySession({
+      [`usr_1:${cloudAgentSessionId}`]: [
+        {
+          id: 'per_widget_1',
+          permission: 'bash',
+          patterns: ['private/path'],
+          metadata: { command: longCommand },
+        },
+      ],
+      [`usr_1:${secondCloudAgentSessionId}`]: [
+        { id: 'per_widget_2', metadata: { command: 'pnpm test' } },
+      ],
+    });
+    resolveCurrentSessionsAccessMock.mockResolvedValue(
+      new Map([
+        [cloudAgentSessionId, { kiloSessionId, organizationId: 'org_1' }],
+        [
+          secondCloudAgentSessionId,
+          { kiloSessionId: secondKiloSessionId, organizationId: 'org_1' },
+        ],
+      ])
+    );
+
+    const response = await fetchWorker(
+      approvalKeysRequest({
+        ...body,
+        sessions: [
+          { kiloSessionId, cloudAgentSessionId },
+          { kiloSessionId: secondKiloSessionId, cloudAgentSessionId: secondCloudAgentSessionId },
+          { kiloSessionId, cloudAgentSessionId },
+        ],
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    const text = await response.text();
+    expect(text).not.toContain('per_widget');
+    expect(text).not.toContain('private/path');
+    const parsed = JSON.parse(text) as {
+      approvals: Array<{ approvalKey: string | null; command: string | null }>;
+    };
+    expect(parsed.approvals).toHaveLength(3);
+    expect(parsed.approvals[0]).toEqual({
+      approvalKey: approvalKeyFor(kiloSessionId, 'per_widget_1'),
+      command: expect.any(String),
+    });
+    expect(parsed.approvals[0]?.command?.length).toBeLessThanOrEqual(60);
+    expect(parsed.approvals[0]?.command?.endsWith('…')).toBe(true);
+    expect(parsed.approvals[1]).toEqual({
+      approvalKey: approvalKeyFor(secondKiloSessionId, 'per_widget_2'),
+      command: 'pnpm test',
+    });
+    expect(parsed.approvals[2]).toEqual(parsed.approvals[0]);
+    expect(resolveCurrentSessionsAccessMock).toHaveBeenCalledTimes(1);
+    expect(resolveCurrentSessionsAccessMock).toHaveBeenCalledWith({
+      env,
+      kiloUserId: 'usr_1',
+      cloudAgentSessionIds: [cloudAgentSessionId, secondCloudAgentSessionId],
+      expectedOrganizationId: 'org_1',
+    });
+    expect(calls).toHaveLength(2);
+    expect([...calls].sort()).toEqual(
+      [`usr_1:${cloudAgentSessionId}`, `usr_1:${secondCloudAgentSessionId}`].sort()
+    );
+  });
+
+  it('canonicalizes a mixed-case organization scope for the batched access lookup', async () => {
+    const { env } = envWithPendingBySession({
+      [`usr_1:${cloudAgentSessionId}`]: [{ id: 'per_widget_1' }],
+    });
+    resolveCurrentSessionsAccessMock.mockResolvedValue(
+      new Map([[cloudAgentSessionId, { kiloSessionId, organizationId: 'org_1' }]])
+    );
+
+    const response = await fetchWorker(
+      approvalKeysRequest({ ...body, organizationId: 'ORG_1' }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    expect(resolveCurrentSessionsAccessMock).toHaveBeenCalledWith({
+      env,
+      kiloUserId: 'usr_1',
+      cloudAgentSessionIds: [cloudAgentSessionId],
+      expectedOrganizationId: 'org_1',
+    });
+    await expect(response.json()).resolves.toEqual({
+      approvals: [{ approvalKey: approvalKeyFor(kiloSessionId, 'per_widget_1'), command: null }],
+    });
+  });
+
+  it('reads Session DOs in bounded waves', async () => {
+    const sessionCount = WIDGET_APPROVAL_KEY_BATCH_CONCURRENCY + 2;
+    const kiloSessionIdFor = (index: number) =>
+      `ses_000000000000${String(index + 1).padStart(14, '0')}`;
+    const sessionIds = Array.from(
+      { length: sessionCount },
+      (_, index) => `workspace_00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`
+    );
+    const held = Array.from({ length: WIDGET_APPROVAL_KEY_BATCH_CONCURRENCY }, () =>
+      Promise.withResolvers<{ questions: unknown[]; permissions: unknown[] }>()
+    );
+    const getPendingInteractions = vi.fn();
+    for (const deferred of held) getPendingInteractions.mockReturnValueOnce(deferred.promise);
+    getPendingInteractions.mockResolvedValue({ questions: [], permissions: [] });
+    const env = createEnv();
+    env.SANDBOX_SESSION.idFromName.mockImplementation((name: string) => name);
+    env.SANDBOX_SESSION.get.mockReturnValue({ getPendingInteractions });
+    resolveCurrentSessionsAccessMock.mockResolvedValue(
+      new Map(
+        sessionIds.map((cloudAgentSessionId, index) => [
+          cloudAgentSessionId,
+          { kiloSessionId: kiloSessionIdFor(index), organizationId: 'org_1' },
+        ])
+      )
+    );
+
+    const responsePromise = Promise.resolve(
+      fetchWorker(
+        approvalKeysRequest({
+          ...body,
+          sessions: sessionIds.map((cloudAgentSessionId, index) => ({
+            kiloSessionId: kiloSessionIdFor(index),
+            cloudAgentSessionId,
+          })),
+        }),
+        env
+      )
+    );
+
+    // The first wave never settles until released, so any call beyond the
+    // bound would be visible before the wave finishes.
+    await vi.waitFor(() =>
+      expect(getPendingInteractions).toHaveBeenCalledTimes(WIDGET_APPROVAL_KEY_BATCH_CONCURRENCY)
+    );
+    expect(getPendingInteractions).toHaveBeenCalledTimes(WIDGET_APPROVAL_KEY_BATCH_CONCURRENCY);
+    for (const deferred of held) deferred.resolve({ questions: [], permissions: [] });
+
+    const response = await responsePromise;
+    expect(response.status).toBe(200);
+    expect(getPendingInteractions).toHaveBeenCalledTimes(sessionCount);
+    await expect(response.json()).resolves.toEqual({
+      approvals: sessionIds.map(() => ({ approvalKey: null, command: null })),
+    });
+  });
+
+  it('drops a hung Session DO read while keeping the others', async () => {
+    vi.useFakeTimers();
+    try {
+      const env = createEnv();
+      env.SANDBOX_SESSION.idFromName.mockImplementation((name: string) => name);
+      env.SANDBOX_SESSION.get.mockImplementation((id: string) => ({
+        getPendingInteractions:
+          id === `usr_1:${secondCloudAgentSessionId}`
+            ? vi.fn(() => new Promise(() => undefined))
+            : vi.fn(async () => ({
+                questions: [],
+                permissions: [{ id: 'per_widget_1' }],
+              })),
+      }));
+      resolveCurrentSessionsAccessMock.mockResolvedValue(
+        new Map([
+          [cloudAgentSessionId, { kiloSessionId, organizationId: 'org_1' }],
+          [
+            secondCloudAgentSessionId,
+            { kiloSessionId: secondKiloSessionId, organizationId: 'org_1' },
+          ],
+        ])
+      );
+
+      const responsePromise = Promise.resolve(
+        fetchWorker(
+          approvalKeysRequest({
+            ...body,
+            sessions: [
+              { kiloSessionId, cloudAgentSessionId },
+              {
+                kiloSessionId: secondKiloSessionId,
+                cloudAgentSessionId: secondCloudAgentSessionId,
+              },
+            ],
+          }),
+          env
+        )
+      );
+      await vi.advanceTimersByTimeAsync(WIDGET_APPROVAL_KEY_BATCH_BUDGET_MS);
+      const response = await responsePromise;
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({
+        approvals: [
+          { approvalKey: approvalKeyFor(kiloSessionId, 'per_widget_1'), command: null },
+          { approvalKey: null, command: null },
+        ],
+      });
+      expect(loggerWithFieldsMock).toHaveBeenCalledWith({ errorName: 'TimeoutError' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('returns null fields without reading the DO for unavailable or mispaired sessions', async () => {
+    const { env, calls } = envWithPendingBySession({
+      [`usr_1:${cloudAgentSessionId}`]: [{ id: 'per_widget_1' }],
+    });
+    resolveCurrentSessionsAccessMock.mockResolvedValue(
+      new Map([[cloudAgentSessionId, { kiloSessionId, organizationId: 'org_1' }]])
+    );
+
+    const response = await fetchWorker(
+      approvalKeysRequest({
+        ...body,
+        sessions: [
+          { kiloSessionId, cloudAgentSessionId },
+          { kiloSessionId: secondKiloSessionId, cloudAgentSessionId },
+          { kiloSessionId, cloudAgentSessionId: thirdCloudAgentSessionId },
+        ],
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      approvals: [
+        { approvalKey: approvalKeyFor(kiloSessionId, 'per_widget_1'), command: null },
+        { approvalKey: null, command: null },
+        { approvalKey: null, command: null },
+      ],
+    });
+    expect(calls).toEqual([`usr_1:${cloudAgentSessionId}`]);
+  });
+
+  it('isolates one Session DO failure and logs only its error name', async () => {
+    const failure = new Error(
+      `DO unavailable ${cloudAgentSessionId} per_widget_secret ${secondKiloSessionId}`
+    );
+    failure.name = 'DurableObjectUnavailable';
+    const { env } = envWithPendingBySession({
+      [`usr_1:${cloudAgentSessionId}`]: [{ id: 'per_widget_1', metadata: { command: 'one' } }],
+      [`usr_1:${secondCloudAgentSessionId}`]: failure,
+    });
+    resolveCurrentSessionsAccessMock.mockResolvedValue(
+      new Map([
+        [cloudAgentSessionId, { kiloSessionId, organizationId: 'org_1' }],
+        [
+          secondCloudAgentSessionId,
+          { kiloSessionId: secondKiloSessionId, organizationId: 'org_1' },
+        ],
+      ])
+    );
+
+    const response = await fetchWorker(
+      approvalKeysRequest({
+        ...body,
+        sessions: [
+          { kiloSessionId, cloudAgentSessionId },
+          { kiloSessionId: secondKiloSessionId, cloudAgentSessionId: secondCloudAgentSessionId },
+        ],
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      approvals: [
+        { approvalKey: approvalKeyFor(kiloSessionId, 'per_widget_1'), command: 'one' },
+        { approvalKey: null, command: null },
+      ],
+    });
+    expect(loggerWithFieldsMock).toHaveBeenCalledTimes(1);
+    expect(loggerWithFieldsMock).toHaveBeenCalledWith({ errorName: 'DurableObjectUnavailable' });
+    const logged = JSON.stringify([
+      loggerWithFieldsMock.mock.calls,
+      loggerWarnMock.mock.calls,
+      loggerErrorMock.mock.calls,
+      loggerInfoMock.mock.calls,
+    ]);
+    expect(logged).not.toContain(cloudAgentSessionId);
+    expect(logged).not.toContain(secondCloudAgentSessionId);
+    expect(logged).not.toContain(kiloSessionId);
+    expect(logged).not.toContain(secondKiloSessionId);
+    expect(logged).not.toContain('per_widget_secret');
+  });
+
+  it('answers 503 when the batched access lookup is temporarily unavailable', async () => {
+    const { env, calls } = envWithPendingBySession({});
+    resolveCurrentSessionsAccessMock.mockRejectedValue(
+      new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Session access is temporarily unavailable',
+      })
+    );
+
+    const response = await fetchWorker(approvalKeysRequest(body), env);
+
+    expect(response.status).toBe(503);
+    await expect(response.text()).resolves.toBe('Session access is temporarily unavailable');
+    expect(calls).toEqual([]);
   });
 });
 

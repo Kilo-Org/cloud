@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { RetryAfterSchema } from './bundle';
 import {
   APPROVER_STEP_UP_MAX_AGE_SECONDS,
+  SECRET_CRUD_APPROVAL_ACTIONS,
   SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH,
   SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH,
   SECRET_CRUD_DECISIONS,
@@ -241,6 +242,27 @@ export const SecretCrudRejectRequestSchema = z.strictObject({
     .min(SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH)
     .max(SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH),
 });
+
+/**
+ * Signed `decision_binding` claim binding a staff token to one secret-CRUD approval decision or
+ * one blind write. Shared by the UTS access-token profile and the STS staff verifier.
+ */
+export const SecretCrudDecisionBindingSchema = z.discriminatedUnion('action', [
+  z.strictObject({
+    action: z.enum(SECRET_CRUD_APPROVAL_ACTIONS),
+    request_id: z.uuid(),
+    nonce: z
+      .string()
+      .min(SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH)
+      .max(SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH),
+  }),
+  z.strictObject({
+    action: z.literal(SECRET_CRUD_EXECUTE_WRITE_ACTION),
+    request_id: z.uuid(),
+    value_sha256: z.string().regex(SECRET_CRUD_VALUE_SHA256_PATTERN),
+  }),
+]);
+export type SecretCrudDecisionBinding = z.infer<typeof SecretCrudDecisionBindingSchema>;
 export const SecretCrudOpenSlotRequestSchema = z.strictObject({ requestId: z.uuid() });
 export const SecretCrudExecuteWriteRequestSchema = z.strictObject({
   requestId: z.uuid(),

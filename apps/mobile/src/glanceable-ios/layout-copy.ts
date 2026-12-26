@@ -1,3 +1,5 @@
+import { SESSION_CARD_QUIET_AFTER_MS } from '@kilocode/notifications/schemas';
+
 import { i18n } from '@/i18n';
 import { glanceableDigits, glanceableGroupSeparator } from '@/lib/glanceable/count-format';
 import { LAUNCHER_SESSION_URL_PREFIX } from '@/lib/launcher-surfaces';
@@ -121,6 +123,7 @@ export function glanceableLayoutCopy() {
     locale: resolveGlanceableLocale(i18n.language),
     digits: glanceableDigits(),
     sessionUrlPrefix: LAUNCHER_SESSION_URL_PREFIX,
+    quietAfterMs: SESSION_CARD_QUIET_AFTER_MS,
   };
 }
 

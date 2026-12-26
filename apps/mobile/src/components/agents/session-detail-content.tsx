@@ -6,6 +6,10 @@ import {
   type PreparationAttempt,
   type StoredMessage,
 } from '@kilocode/cloud-agent-sdk';
+import {
+  createRemoteModelOverride,
+  revalidateLegacyGatewayOverride,
+} from '@kilocode/cloud-agent-sdk/session-model-options';
 import { WORKSPACE_STOP_RETRY_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { useActionSheet } from '@expo/react-native-action-sheet';
 import {
@@ -235,11 +239,7 @@ import { useSideInsetStyle } from '@/lib/screen-insets';
 import { useHideThinkingPreference } from '@/lib/hooks/use-hide-thinking-preference';
 import { useReasoningPreference } from '@/lib/hooks/use-reasoning-preference';
 import { useCondenseToolCallsPreference } from '@/lib/hooks/use-condense-tool-calls-preference';
-import {
-  createRemoteModelOverride,
-  revalidateLegacyGatewayOverride,
-  useSessionModelOptions,
-} from '@/lib/hooks/use-session-model-options';
+import { useSessionModelOptions } from '@/lib/hooks/use-session-model-options';
 import { useRemoteModelCatalogRetry } from '@/lib/hooks/use-remote-model-catalog-retry';
 import { useAppActiveAndFocused } from '@/lib/hooks/use-app-active-and-focused';
 import { computeChargesMicrodollars, sessionTotalMicrodollars } from '@/lib/session-compute-total';
@@ -3208,6 +3208,7 @@ export function SessionDetailContent({
               connectionDisplay={connectionDisplay}
               onRetryConnection={retrySessionConnection}
               cloudStatusType={cloudStatus?.type ?? null}
+              isReadOnly={isReadOnly}
               autoApproveState={autoApproveState}
               onAutoApproveChange={enabled => {
                 setSessionAutoApproveEnabled(sessionId, enabled);

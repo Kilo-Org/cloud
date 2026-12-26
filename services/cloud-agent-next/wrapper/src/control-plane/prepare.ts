@@ -95,9 +95,11 @@ import {
   type WorkspaceStamp,
 } from './workspace-stamp.js';
 import {
-  LOCAL_GIT_TIMEOUT_MS,
   SETUP_COMMAND_HARD_TIMEOUT_MS,
   SETUP_COMMAND_INACTIVITY_TIMEOUT_MS,
+} from '../../../src/shared/setup-script.js';
+import {
+  LOCAL_GIT_TIMEOUT_MS,
   createRepositoryPreparation,
   isSingleBranchCloneEligible,
   managedGitHubPreparationGitArgs,

@@ -3,6 +3,7 @@ import { createElement } from 'react';
 import { onlineManager, type QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { selectUsageErrorView } from '@/components/usage/usage-error-view';
 import {
   addUsageFilter,
   clearUsageFilters,
@@ -22,6 +23,8 @@ import { act } from '@/test/renderer';
 // resume moves the window only when the UTC day changed.
 
 type BreakdownInput = { dimension?: string } & Record<string, unknown>;
+type BreakdownRow = { key: string; label?: string; value?: number; percentage?: number };
+type WidgetFailure = { code: string; message: string };
 
 type CoverageAnswer = {
   startDate: string | null;
@@ -38,21 +41,22 @@ const state = vi.hoisted(() => {
   const appStateListeners = new Set<(nextState: string) => void>();
   return {
     appStateListeners,
-    requests: { summary: 0, timeseries: 0, models: 0, features: 0, table: 0 },
+    requests: { dashboard: 0, models: 0, features: 0, table: 0 },
     coverage: {
       mode: 'answer' as 'answer' | 'fail',
       value: noCoverage(),
       inputs: [] as unknown[],
     },
     inputs: {
-      summary: [] as Record<string, unknown>[],
-      timeseries: [] as Record<string, unknown>[],
+      dashboard: [] as Record<string, unknown>[],
       models: [] as BreakdownInput[],
       features: [] as BreakdownInput[],
       table: [] as Record<string, unknown>[],
     },
+    dashboardErrors: undefined as Record<string, WidgetFailure> | undefined,
+    dashboardFailure: undefined as Error | undefined,
     tableRows: [] as unknown[],
-    breakdownRows: [] as { key: string }[],
+    breakdownRows: [] as BreakdownRow[],
   };
 });
 
@@ -70,38 +74,56 @@ vi.mock('react-native', () => ({
 }));
 
 vi.mock('@/lib/trpc', () => {
-  const answer = {
-    summary: () => ({
+  const emptyBreakdown = { breakdown: [], totalValue: 0, effectiveGranularity: 'day' };
+  const dashboardAnswer = () => ({
+    summary: {
       costMicrodollars: 0,
       requestCount: 0,
       totalTokens: 0,
       inputTokens: 0,
       outputTokens: 0,
       costPerRequest: 0,
-    }),
-    timeseries: () => ({ timeseries: [] }),
-    breakdown: () => ({ breakdown: state.breakdownRows }),
-    table: () => ({ rows: state.tableRows, effectiveGranularity: 'day' }),
-  };
-
-  function procedure(name: 'summary' | 'timeseries' | 'table', path: string) {
-    return {
-      queryOptions: (input: Record<string, unknown>) => ({
-        queryKey: ['usageAnalytics', path, input],
-        queryFn: () => {
-          state.requests[name] += 1;
-          state.inputs[name].push(input);
-          return Promise.resolve(answer[name]());
-        },
-      }),
-    };
-  }
+    },
+    timeseries: { timeseries: [] },
+    modelBreakdown: {
+      breakdown: state.breakdownRows,
+      totalValue: 0,
+      effectiveGranularity: 'day',
+    },
+    featureBreakdown: {
+      breakdown: state.breakdownRows,
+      totalValue: 0,
+      effectiveGranularity: 'day',
+    },
+    projectBreakdown: emptyBreakdown,
+    benchmarkCharges: {
+      status: 'empty',
+      totalCostMicrodollars: 0,
+      totalRequestCount: 0,
+      pools: [],
+      hasMorePools: false,
+    },
+    users: [],
+    ...(state.dashboardErrors === undefined ? {} : { errors: state.dashboardErrors }),
+  });
 
   return {
     useTRPC: () => ({
       usageAnalytics: {
-        getSummary: procedure('summary', 'getSummary'),
-        getTimeseries: procedure('timeseries', 'getTimeseries'),
+        getDashboard: {
+          queryOptions: (input: Record<string, unknown>) => ({
+            queryKey: ['usageAnalytics', 'getDashboard', input],
+            retry: false,
+            queryFn: () => {
+              state.requests.dashboard += 1;
+              state.inputs.dashboard.push(input);
+              if (state.dashboardFailure !== undefined) {
+                return Promise.reject(state.dashboardFailure);
+              }
+              return Promise.resolve(dashboardAnswer());
+            },
+          }),
+        },
         getCoverage: {
           queryOptions: (input?: Record<string, unknown>) => ({
             queryKey: ['usageAnalytics', 'getCoverage', input],
@@ -113,7 +135,19 @@ vi.mock('@/lib/trpc', () => {
             },
           }),
         },
-        getTable: procedure('table', 'getTable'),
+        getTable: {
+          queryOptions: (input: Record<string, unknown>) => ({
+            queryKey: ['usageAnalytics', 'getTable', input],
+            queryFn: () => {
+              state.requests.table += 1;
+              state.inputs.table.push(input);
+              return Promise.resolve({
+                rows: state.tableRows,
+                effectiveGranularity: 'day',
+              });
+            },
+          }),
+        },
         getBreakdown: {
           queryOptions: (input: BreakdownInput) => {
             const name = input.dimension === 'feature' ? 'features' : 'models';
@@ -122,7 +156,7 @@ vi.mock('@/lib/trpc', () => {
               queryFn: () => {
                 state.requests[name] += 1;
                 state.inputs[name].push(input);
-                return Promise.resolve(answer.breakdown());
+                return Promise.resolve({ breakdown: state.breakdownRows });
               },
             };
           },
@@ -134,6 +168,11 @@ vi.mock('@/lib/trpc', () => {
 
 type ProbeState = {
   summary: unknown;
+  summaryError: unknown;
+  seriesError: unknown;
+  breakdownError: unknown;
+  models: unknown;
+  features: unknown;
   isFetching: boolean;
   days: string[] | undefined;
   historyPartial: boolean;
@@ -194,6 +233,11 @@ function Probe({
   const usage = useUsageAnalytics(probeScope.current, range, 'cost', undefined, enabled);
   holder.current = {
     summary: usage.summary,
+    summaryError: usage.summaryError,
+    seriesError: usage.seriesError,
+    breakdownError: usage.breakdownError,
+    models: usage.models,
+    features: usage.features,
     isFetching: usage.isFetching,
     days: usage.points?.map(point => point.datetime),
     historyPartial: usage.historyPartial,
@@ -242,17 +286,18 @@ beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-11-12T15:30:00.000Z'));
-  state.requests = { summary: 0, timeseries: 0, models: 0, features: 0, table: 0 };
+  state.requests = { dashboard: 0, models: 0, features: 0, table: 0 };
   onlineManager.setOnline(true);
   state.coverage.mode = 'answer';
   state.coverage.value = noCoverage();
   state.coverage.inputs = [];
   probeScope.current = { kind: 'personal' };
-  state.inputs.summary = [];
-  state.inputs.timeseries = [];
+  state.inputs.dashboard = [];
   state.inputs.models = [];
   state.inputs.features = [];
   state.inputs.table = [];
+  state.dashboardErrors = undefined;
+  state.dashboardFailure = undefined;
   state.tableRows = [];
   state.breakdownRows = [];
 });
@@ -265,16 +310,34 @@ afterEach(() => {
 });
 
 describe('useUsageAnalytics window across a foreground resume', () => {
-  it('ends the window at the moment the screen mounted', async () => {
+  it('ends the window at the end of the UTC day it mounted', async () => {
     const { holder } = await mountProbe();
-    expect(state.inputs.summary.map(input => input.endDate)).toEqual(['2026-11-12T15:30:00.000Z']);
-    expect(state.inputs.summary[0]?.startDate).toBe('2026-11-06T00:00:00.000Z');
+    expect(state.inputs.dashboard.map(input => input.endDate)).toEqual([
+      '2026-11-12T23:59:59.999Z',
+    ]);
+    expect(state.inputs.dashboard[0]?.startDate).toBe('2026-11-06T00:00:00.000Z');
     expect(holder.current?.summary).toBeDefined();
+    expect(holder.current?.summaryError).toBeNull();
+  });
+
+  it('issues one consolidated dashboard request with the metric and breakdown limits', async () => {
+    await mountProbe();
+    expect(state.requests.dashboard).toBe(1);
+    expect(state.requests.models).toBe(0);
+    expect(state.requests.features).toBe(0);
+    expect(state.inputs.dashboard[0]).toMatchObject({
+      metric: 'cost',
+      modelLimit: 10,
+      featureLimit: 20,
+      includeProjectBreakdown: false,
+      includeBenchmarkCharges: false,
+      granularity: 'day',
+    });
   });
 
   it('keeps the window, and with it the cached dashboard, when the resume stays on the same UTC day', async () => {
     const { holder, queryClient } = await mountProbe();
-    expect(state.requests.summary).toBe(1);
+    expect(state.requests.dashboard).toBe(1);
 
     vi.setSystemTime(new Date('2026-11-12T18:05:00.000Z'));
     resume();
@@ -282,8 +345,10 @@ describe('useUsageAnalytics window across a foreground resume', () => {
 
     // The key did not move, so nothing refetched it and the screen kept the
     // numbers it already had.
-    expect(state.inputs.summary.map(input => input.endDate)).toEqual(['2026-11-12T15:30:00.000Z']);
-    expect(state.requests.summary).toBe(1);
+    expect(state.inputs.dashboard.map(input => input.endDate)).toEqual([
+      '2026-11-12T23:59:59.999Z',
+    ]);
+    expect(state.requests.dashboard).toBe(1);
     expect(holder.current?.summary).toBeDefined();
 
     // The route's own foreground refresh refetches those keys in place on the
@@ -293,10 +358,10 @@ describe('useUsageAnalytics window across a foreground resume', () => {
     });
     await settle();
 
-    expect(state.requests.summary).toBe(2);
-    expect(state.inputs.summary.map(input => input.endDate)).toEqual([
-      '2026-11-12T15:30:00.000Z',
-      '2026-11-12T15:30:00.000Z',
+    expect(state.requests.dashboard).toBe(2);
+    expect(state.inputs.dashboard.map(input => input.endDate)).toEqual([
+      '2026-11-12T23:59:59.999Z',
+      '2026-11-12T23:59:59.999Z',
     ]);
     expect(holder.current?.summary).toBeDefined();
     expect(holder.current?.isFetching).toBe(false);
@@ -309,11 +374,11 @@ describe('useUsageAnalytics window across a foreground resume', () => {
     resume();
     await settle();
 
-    expect(state.inputs.summary.map(input => input.endDate)).toEqual([
-      '2026-11-12T15:30:00.000Z',
-      '2026-11-13T00:05:00.000Z',
+    expect(state.inputs.dashboard.map(input => input.endDate)).toEqual([
+      '2026-11-12T23:59:59.999Z',
+      '2026-11-13T23:59:59.999Z',
     ]);
-    expect(state.inputs.summary[1]?.startDate).toBe('2026-11-07T00:00:00.000Z');
+    expect(state.inputs.dashboard[1]?.startDate).toBe('2026-11-07T00:00:00.000Z');
   });
 
   it('moves the window from the midnight timer, without a resume', async () => {
@@ -325,8 +390,8 @@ describe('useUsageAnalytics window across a foreground resume', () => {
     });
     await settle();
 
-    expect(state.inputs.summary[1]?.startDate).toBe('2026-11-07T00:00:00.000Z');
-    expect(String(state.inputs.summary[1]?.endDate)).toMatch(/^2026-11-13T00:00:/);
+    expect(state.inputs.dashboard[1]?.startDate).toBe('2026-11-07T00:00:00.000Z');
+    expect(state.inputs.dashboard[1]?.endDate).toBe('2026-11-13T23:59:59.999Z');
   });
 });
 
@@ -351,8 +416,7 @@ describe('useUsageAnalytics enabled gating', () => {
     await settle();
 
     expect(state.requests).toEqual({
-      summary: 0,
-      timeseries: 0,
+      dashboard: 0,
       models: 0,
       features: 0,
       table: 0,
@@ -367,7 +431,7 @@ describe('useUsageAnalytics enabled gating', () => {
     );
     mountedRenderers.push({ unmount });
     await settle();
-    expect(state.requests).toMatchObject({ summary: 1, timeseries: 1, models: 1, features: 1 });
+    expect(state.requests.dashboard).toBe(1);
     expect(state.coverage.inputs).toHaveLength(1);
 
     const updateEnabled = (enabled: boolean) => {
@@ -390,18 +454,18 @@ describe('useUsageAnalytics enabled gating', () => {
     await settle();
 
     // Hidden queries are marked stale but do not refetch while disabled.
-    expect(state.requests).toMatchObject({ summary: 1, timeseries: 1, models: 1, features: 1 });
+    expect(state.requests.dashboard).toBe(1);
     expect(state.coverage.inputs).toHaveLength(1);
 
     updateEnabled(true);
     await settle();
-    expect(state.requests).toMatchObject({ summary: 2, timeseries: 2, models: 2, features: 2 });
+    expect(state.requests.dashboard).toBe(2);
     expect(state.coverage.inputs).toHaveLength(2);
   });
 });
 
 describe('useUsageAnalytics active dimension filters', () => {
-  it('forwards include and exclude filters to the summary, timeseries and both breakdowns', async () => {
+  it('forwards include and exclude filters on the consolidated dashboard request', async () => {
     const filters = addUsageFilter(
       addUsageFilter(clearUsageFilters(), 'model', 'include', 'acme/model'),
       'feature',
@@ -412,23 +476,17 @@ describe('useUsageAnalytics active dimension filters', () => {
     mountedRenderers.push({ unmount });
     await settle();
 
-    for (const inputs of [
-      state.inputs.summary,
-      state.inputs.timeseries,
-      state.inputs.models,
-      state.inputs.features,
-    ]) {
-      expect(inputs).toHaveLength(1);
-      const input = inputs[0];
-      expect(input?.models).toEqual(['acme/model']);
-      expect(input?.excludedFeatures).toEqual(['code-review']);
-    }
+    expect(state.inputs.dashboard).toHaveLength(1);
+    const input = state.inputs.dashboard[0];
+    expect(input?.models).toEqual(['acme/model']);
+    expect(input?.excludedFeatures).toEqual(['code-review']);
+    expect(state.requests.dashboard).toBe(1);
   });
 
   it('keeps the fourth filters argument optional', async () => {
     await mountProbe();
-    expect(state.inputs.summary[0]?.models).toBeUndefined();
-    expect(state.inputs.summary[0]?.excludedFeatures).toBeUndefined();
+    expect(state.inputs.dashboard[0]?.models).toBeUndefined();
+    expect(state.inputs.dashboard[0]?.excludedFeatures).toBeUndefined();
   });
 });
 
@@ -455,7 +513,7 @@ describe('useUsageTable', () => {
       granularity: 'day',
       allowPartialHistory: true,
       startDate: '2026-11-06T00:00:00.000Z',
-      endDate: '2026-11-12T15:30:00.000Z',
+      endDate: '2026-11-12T23:59:59.999Z',
       models: ['acme/model'],
       groupBy: ['model'],
       limit: 10_000,
@@ -733,5 +791,84 @@ describe('useUsageAnalytics coverage', () => {
     expect(holder.current?.summary).toBeDefined();
     expect(holder.current?.days).toEqual(WHOLE_WINDOW);
     expect(holder.current?.historyPartial).toBe(false);
+  });
+});
+
+describe('useUsageAnalytics per-widget dashboard errors', () => {
+  it('surfaces widget failures as tRPC envelopes and hides failed widget data', async () => {
+    state.breakdownRows = [{ key: 'ok', label: 'ok', value: 1, percentage: 100 }];
+    state.dashboardErrors = {
+      summary: { code: 'FORBIDDEN', message: 'denied' },
+      timeseries: { code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' },
+      modelBreakdown: { code: 'NOT_FOUND', message: 'missing' },
+    };
+    const { holder } = await mountProbe();
+
+    expect(holder.current?.summary).toBeUndefined();
+    expect(holder.current?.days).toBeUndefined();
+    expect(holder.current?.models).toBeUndefined();
+    expect(holder.current?.features).toEqual([
+      { key: 'ok', label: 'ok', value: 1, percentage: 100 },
+    ]);
+    expect(selectUsageErrorView(holder.current?.summaryError)).toEqual({
+      name: 'permission',
+      variant: 'permission',
+      showRetry: false,
+    });
+    expect(selectUsageErrorView(holder.current?.seriesError)).toEqual({
+      name: 'server',
+      variant: 'server',
+      showRetry: true,
+    });
+    expect(selectUsageErrorView(holder.current?.breakdownError)).toEqual({
+      name: 'not-found',
+      variant: 'not-found',
+      showRetry: false,
+    });
+  });
+
+  it('reports no errors when every widget succeeds', async () => {
+    const { holder } = await mountProbe();
+    expect(holder.current?.summaryError).toBeNull();
+    expect(holder.current?.seriesError).toBeNull();
+    expect(holder.current?.breakdownError).toBeNull();
+  });
+
+  it('prefers a fresh top-level failure over stale per-widget errors', async () => {
+    state.dashboardErrors = {
+      summary: { code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' },
+      timeseries: { code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' },
+      modelBreakdown: { code: 'NOT_FOUND', message: 'missing' },
+    };
+    const { holder, queryClient } = await mountProbe();
+    expect(selectUsageErrorView(holder.current?.summaryError)).toEqual({
+      name: 'server',
+      variant: 'server',
+      showRetry: true,
+    });
+
+    state.dashboardFailure = Object.assign(new Error('dashboard failed'), {
+      data: { code: 'FORBIDDEN', message: 'denied' },
+    });
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['usageAnalytics'] });
+    });
+    await settle();
+
+    expect(selectUsageErrorView(holder.current?.summaryError)).toEqual({
+      name: 'permission',
+      variant: 'permission',
+      showRetry: false,
+    });
+    expect(selectUsageErrorView(holder.current?.seriesError)).toEqual({
+      name: 'permission',
+      variant: 'permission',
+      showRetry: false,
+    });
+    expect(selectUsageErrorView(holder.current?.breakdownError)).toEqual({
+      name: 'permission',
+      variant: 'permission',
+      showRetry: false,
+    });
   });
 });

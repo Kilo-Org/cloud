@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
 import { DiffLine } from './diff-line';
+import { DIFF_GUTTER_WIDTH, DIFF_VERTICAL_PADDING } from './diff-font-metrics';
 import { MUTED_COLOR, tokenColorFor } from '@/lib/pr-review/diff/syntax-colors';
 import { type ParsedDiffLine } from '@/lib/pr-review/diff/parse-patch';
 
@@ -152,10 +153,17 @@ describe('DiffLine gutter alignment', () => {
 
     expect(gutter.props.className).toContain('justify-start');
     expect(gutter.props.className).not.toContain('justify-center');
-    expect((gutter.props.style as { paddingTop: number }).paddingTop).toBe(2);
-    // The code container pads by the same amount, so the gutter's first line
-    // and the code's first visual line share one baseline.
-    expect((code.props.style as { paddingVertical: number }).paddingVertical).toBe(2);
+    const gutterStyle = gutter.props.style as { width: number; paddingTop: number };
+    expect(gutterStyle.width).toBe(56);
+    expect(gutterStyle.width).toBe(DIFF_GUTTER_WIDTH);
+    expect(gutterStyle.paddingTop).toBe(2);
+    expect(gutterStyle.paddingTop).toBe(DIFF_VERTICAL_PADDING);
+    // The code container pads by the same shared amount, so the gutter's first
+    // line and the code's first visual line share one baseline and stay in
+    // lockstep with the row's minimum height.
+    const codeStyle = code.props.style as { paddingVertical: number };
+    expect(codeStyle.paddingVertical).toBe(2);
+    expect(codeStyle.paddingVertical).toBe(DIFF_VERTICAL_PADDING);
   });
 
   it('keeps the same alignment for add and delete rows', () => {

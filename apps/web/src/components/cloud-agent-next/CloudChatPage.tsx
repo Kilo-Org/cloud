@@ -139,11 +139,8 @@ import { useLiveSessionPush } from './hooks/useLiveSessionPush';
 import { PreviewLinksContext } from './use-preview';
 import { ToolDetailScopeProvider } from './ToolPartDetail';
 import { usePreviewController } from './use-preview-controller';
-import {
-  createRemoteModelOverride,
-  useSessionModels,
-  validateRemoteModelOverride,
-} from './hooks/useSessionModels';
+import { createRemoteModelOverride, validateRemoteModelOverride } from '@kilocode/cloud-agent-sdk';
+import { useSessionModels } from './hooks/useSessionModels';
 import { resolveContextWindow } from './model-context-lengths';
 import type { KnownModel } from './known-models';
 import { useSlashCommandSets } from '@/hooks/useSlashCommandSets';

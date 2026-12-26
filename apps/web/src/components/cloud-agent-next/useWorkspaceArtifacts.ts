@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAtomValue } from 'jotai';
 import type { TRPCClientErrorLike } from '@trpc/client';
 import type { ListWorkspaceArtifactsOutput } from '@kilocode/worker-utils/cloud-agent-workspace-artifacts';
+import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
 import { useRawTRPCClient } from '@/lib/trpc/utils';
 import type { RootRouter } from '@/routers/root-router';
 import { baseGetSandboxStatusNextOutputSchema } from '@/routers/cloud-agent-next-schemas';
@@ -57,7 +58,7 @@ export function useWorkspaceArtifacts({
     refetchOnWindowFocus: true,
     refetchOnReconnect: true,
     retry: (failureCount, error) => {
-      const status = error.data?.httpStatus;
+      const status = readCloudAgentErrorFields(error).httpStatus;
       return (
         failureCount < 2 &&
         (status === undefined || status === 408 || status === 429 || status >= 500)

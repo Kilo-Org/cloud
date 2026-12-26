@@ -19,6 +19,7 @@ import { unregisterActivityTokensAndTombstone } from '@/lib/auth/logout-cleanup'
 import { writePrivacySnapshotAndEnd } from '@/lib/glanceable/cleanup';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { type OrgListEntry } from '@/lib/hooks/use-organization-queries';
+import { resolveDefaultOrganizationId } from '@/lib/organization-default';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { i18n } from '@/i18n';
 import {
@@ -288,7 +289,9 @@ export function OrganizationProvider({ children }: { readonly children: ReactNod
       });
       return;
     }
-    const defaultId = organizations?.[0]?.organizationId ?? null;
+    const defaultId = resolveDefaultOrganizationId(
+      (organizations ?? []).map(entry => entry.organizationId)
+    );
     setState({
       token,
       selection: defaultId
@@ -405,7 +408,10 @@ export function OrganizationProvider({ children }: { readonly children: ReactNod
       selectionListSeen.current = snapshot;
       return;
     }
-    recoveringRef.current = snapshot[0]?.organizationId ?? null;
+    recoveringRef.current = resolveDefaultOrganizationId(
+      snapshot.map(entry => entry.organizationId),
+      organizationId
+    );
   }, [
     state.selection,
     state.error,

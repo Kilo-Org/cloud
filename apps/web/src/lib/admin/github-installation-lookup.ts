@@ -14,6 +14,7 @@ import {
   GITHUB_APP_TYPES,
   type GitHubAppType,
 } from '@/lib/integrations/platforms/github/github-app-type';
+import { escapeLikePattern } from '@/lib/sql-like';
 import * as z from 'zod';
 
 const MAX_RECORDS = 100;
@@ -163,9 +164,10 @@ export async function findGitHubOrganizationInstallationRecords(input: {
   installationIds: string[];
   accountIds: string[];
 }): Promise<{ records: LocalRecord[]; recordsTruncated: boolean }> {
+  const organizationPattern = escapeLikePattern(input.organization);
   const matchConditions = [
-    ilike(platform_integrations.platform_account_login, input.organization),
-    ilike(github_app_installations.account_login, input.organization),
+    ilike(platform_integrations.platform_account_login, organizationPattern),
+    ilike(github_app_installations.account_login, organizationPattern),
   ];
   if (input.installationIds.length > 0) {
     matchConditions.push(

@@ -5,6 +5,7 @@ import {
   type OrganizationRole,
 } from '@kilocode/app-shared/organizations';
 
+import { classifyQueryBody } from '@/lib/query/body-state';
 import {
   isTerminalTrpcCode,
   readTrpcErrorField,
@@ -152,19 +153,9 @@ export function canConnectAnyProvider(capabilities: {
 }
 
 /**
- * Discriminated status for a reviewer config read's body, so a screen always
- * has exactly one surface to paint. The overview screens used to compose the
- * body from separate `isLoading` / `isError` / `paused` tests, and a config
- * query that reported none of them (`status: 'pending'`, `fetchStatus: 'idle'`,
- * no data — the state react-query reverts a cancelled first fetch to) matched
- * no branch at all: the header painted over an empty scroll area with no
- * spinner, no error, and nothing that would ever resolve it.
- *
- * - `ready`: cached config exists; a background refetch failure keeps the rows.
- * - `error`: a failed load with no cache, or a paused one whose pause is real
- *   (connectivity is known), so retry is the useful action.
- * - `loading`: any other in-flight, paused-while-connectivity-is-unsettled, or
- *   never-started read. `useIdleLoadRetry` restarts the last one.
+ * Discriminated status for a reviewer config read's body. Transitions follow
+ * {@link classifyQueryBody}, naming content `ready`; `useIdleLoadRetry`
+ * restarts an idle loading read.
  */
 export type ConfigBodyState =
   | {
@@ -184,26 +175,15 @@ export function classifyConfigBody(input: {
   connectivityKnown: boolean;
   refetch: () => void;
 }): ConfigBodyState {
-  if (input.hasData) {
+  const { hasData, refetch, ...rest } = input;
+  const state = classifyQueryBody({ ...rest, hasContent: hasData });
+  if (state.status === 'content') {
     return { status: 'ready' };
   }
-  if (input.isError) {
-    return {
-      status: 'error',
-      variant: 'server',
-      isRetrying: input.isFetching,
-      refetch: input.refetch,
-    };
+  if (state.status === 'error') {
+    return { ...state, refetch };
   }
-  if (input.fetchStatus === 'paused' && input.connectivityKnown) {
-    return {
-      status: 'error',
-      variant: 'offline',
-      isRetrying: input.isFetching,
-      refetch: input.refetch,
-    };
-  }
-  return { status: 'loading', idle: input.fetchStatus === 'idle' };
+  return { status: 'loading', idle: state.status === 'loading' && state.idle };
 }
 
 export function classifyPermission(input: {

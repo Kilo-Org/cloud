@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "organization-uuid-normalization", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "organization-uuid-normalization/require-lowercase-organization-uuid": "error"
+  }
+}

@@ -3,7 +3,11 @@
   "plugins": ["typescript", "nextjs"],
   "jsPlugins": [
     { "name": "drizzle", "specifier": "./oxlint-plugin-drizzle.js" },
-    { "name": "credentialed-fetch", "specifier": "./tools/oxlint/credentialed-fetch/index.ts" }
+    { "name": "credentialed-fetch", "specifier": "./tools/oxlint/credentialed-fetch/index.ts" },
+    {
+      "name": "organization-uuid-normalization",
+      "specifier": "./tools/oxlint/organization-uuid-normalization/index.ts"
+    }
   ],
   "options": {
     "typeAware": true
@@ -173,6 +177,25 @@
       ],
       "rules": {
         "credentialed-fetch/require-redirect-refusal": "error"
+      }
+    },
+    {
+      // Organization UUIDs enter tRPC routers in canonical PostgreSQL lowercase
+      // form. Tests and fixtures use synthetic unnormalized schemas, so the rule
+      // stays off for those trees.
+      "files": ["apps/web/src/routers/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "organization-uuid-normalization/require-lowercase-organization-uuid": "error"
       }
     },
     {

@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useMemo, useEffect, useRef } from 'react';
+import dynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
 import AdminPage from '@/app/admin/components/AdminPage';
 import { BreadcrumbItem, BreadcrumbPage } from '@/components/ui/breadcrumb';
@@ -8,6 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Skeleton } from '@/components/ui/skeleton';
 import { MessageBubble as V1MessageBubble } from '@/components/cloud-agent/MessageBubble';
 import { MessageErrorBoundary as V1MessageErrorBoundary } from '@/components/cloud-agent/MessageErrorBoundary';
 import { convertToCloudMessages } from '@/components/cloud-agent-next/legacy-session-types';
@@ -42,13 +44,18 @@ import {
 import type { CloudMessage, Message } from '@/components/cloud-agent/types';
 import type { StoredMessage } from '@/components/cloud-agent-next/types';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
-import { SessionContainerTelemetryContent } from './SessionContainerTelemetry';
 import {
   KILO_SESSION_ID_PREFIX,
   LOWERCASE_UUID_PATTERN,
   RETIRED_CLOUD_AGENT_SESSION_PREFIXES,
   WORKSPACE_SESSION_ID_PREFIX,
 } from '@kilocode/session-ingest-contracts';
+
+const SessionContainerTelemetryContent = dynamic(
+  () =>
+    import('./SessionContainerTelemetry').then(module => module.SessionContainerTelemetryContent),
+  { ssr: false, loading: () => <Skeleton className="h-64 w-full" /> }
+);
 
 const UUID_REGEX = new RegExp(`^${LOWERCASE_UUID_PATTERN}$`, 'i');
 const CLOUD_AGENT_SESSION_PREFIXES = [

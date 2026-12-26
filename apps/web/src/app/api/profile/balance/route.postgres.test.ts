@@ -5,6 +5,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import {
   credit_transactions,
   organization_service_accounts,
+  organization_sso_domains,
   organization_user_limits,
   organization_user_usage,
   organizations,
@@ -12,6 +13,7 @@ import {
 } from '@kilocode/db/schema';
 import { Client, db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { getBalanceForOrganizationUser } from '@kilocode/web-shared/lib/organizations/organization-usage';
+import { invalidateOrganizationSsoPolicyCache } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { signTestApiToken } from '@kilocode/web-shared/tests/helpers/api-token.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -333,11 +335,100 @@ describe('GET /api/profile/balance (PostgreSQL)', () => {
     );
     expect(memberBalanceStatements).toHaveLength(1);
     const [statement] = memberBalanceStatements;
-    expect(statement.text).not.toMatch(/organization_family|credit_transactions|kilo_pass_/);
+    expect(statement.text).not.toMatch(
+      /organization_family|credit_transactions|kilo_pass_|kilocode_users/
+    );
+    expect(statement.text).not.toMatch(
+      /monthly_organization_user_limits|monthly_organization_user_usage/
+    );
     const relations = await explainedRelations(statement);
     expect(relations).not.toContain('credit_transactions');
     expect(relations).not.toContain('organization_seats_purchases');
     expect(relations).not.toContain('organization_sso_domains');
+    expect(relations).not.toContain('kilocode_users');
     expect(relations.some(relation => relation.startsWith('kilo_pass_'))).toBe(false);
+  });
+
+  test('serves repeated polls without rereading the SSO policy and observes invalidation immediately', async () => {
+    const owner = await createAccount();
+    const organization = await createTestOrganization('Cached SSO policy org', owner.id, 1_000_000);
+    invalidateOrganizationSsoPolicyCache(organization.id);
+
+    const cold = captureQueries();
+    let coldResponse;
+    try {
+      coldResponse = await balanceRequest(owner, organization.id);
+    } finally {
+      cold.restore();
+    }
+    expect(coldResponse.status).toBe(200);
+    expect(cold.queries.some(query => /organization_sso_domains/.test(query.text))).toBe(true);
+
+    const warm = captureQueries();
+    let warmResponse;
+    try {
+      warmResponse = await balanceRequest(owner, organization.id);
+    } finally {
+      warm.restore();
+    }
+    expect(warmResponse.status).toBe(200);
+    expect(warm.queries.filter(query => /organization_sso_domains/.test(query.text))).toHaveLength(
+      0
+    );
+
+    invalidateOrganizationSsoPolicyCache(organization.id);
+    const afterInvalidation = captureQueries();
+    let invalidatedResponse;
+    try {
+      invalidatedResponse = await balanceRequest(owner, organization.id);
+    } finally {
+      afterInvalidation.restore();
+    }
+    expect(invalidatedResponse.status).toBe(200);
+    expect(
+      afterInvalidation.queries.some(query => /organization_sso_domains/.test(query.text))
+    ).toBe(true);
+  });
+
+  test('refuses a non-member before reading the organization SSO policy', async () => {
+    const owner = await createAccount();
+    const outsider = await createAccount();
+    const organization = await createTestOrganization('SSO ordering org', owner.id, 1_000_000);
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: `${randomUUID()}.example.com`,
+    });
+    invalidateOrganizationSsoPolicyCache(organization.id);
+
+    const capture = captureQueries();
+    let response;
+    try {
+      response = await balanceRequest(outsider, organization.id);
+    } finally {
+      capture.restore();
+    }
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({
+      success: false,
+      error: 'Access denied (not a member of the organization)',
+    });
+    expect(
+      capture.queries.filter(query => /organization_sso_domains/.test(query.text))
+    ).toHaveLength(0);
+  });
+
+  test('returns zero balance for an inherited parent-organization member', async () => {
+    const owner = await createAccount();
+    const otherOwner = await createAccount();
+    const parent = await createTestOrganization('Parent org', owner.id, 9_000_000);
+    const child = await createTestOrganization('Child org', otherOwner.id, 7_000_000);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, child.id));
+
+    const response = await balanceRequest(owner, child.id);
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ balance: 0, isDepleted: true });
   });
 });

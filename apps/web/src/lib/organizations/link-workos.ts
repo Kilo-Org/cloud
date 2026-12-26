@@ -9,6 +9,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { invalidateAllSsoDiscoveryWorkosFallback } from '@/lib/auth/sso-discovery-workos-fallback';
 import { invalidateAllOrganizationSsoStatus } from '@/lib/organizations/sso-status';
+import { invalidateOrganizationSsoPolicyCache } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 
 const ORGANIZATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** The provider calls run inside the move's transaction, so each one gets a short budget. */
@@ -131,6 +132,7 @@ export async function linkWorkos(organizationId: string, workosOrgId: string) {
   const targetId = target.id.toLowerCase();
   const workos = await getWorkOsClient(WORKOS_LINK_BUDGET);
   let workosUpdateAttempted = false;
+  const affectedOrganizationIds = new Set<string>();
 
   try {
     const previousExternalId = await withWebAuthorityWriter(async tx => {
@@ -191,6 +193,8 @@ export async function linkWorkos(organizationId: string, workosOrgId: string) {
         );
       if (!retrying) refuseForeignBinding(staleHolders, workosOrgId);
       const clearedIds = retrying ? staleHolders : predecessorId === null ? [] : [predecessorId];
+      for (const id of clearedIds) affectedOrganizationIds.add(id);
+      affectedOrganizationIds.add(targetId);
 
       // A directory keeps its WorkOS binding: clearing it would leave the directory attached to an
       // organization no WorkOS organization names.
@@ -238,6 +242,9 @@ export async function linkWorkos(organizationId: string, workosOrgId: string) {
       return observedId === targetId ? null : observedId;
     });
     invalidateAllOrganizationSsoStatus();
+    for (const id of affectedOrganizationIds) {
+      invalidateOrganizationSsoPolicyCache(id);
+    }
     invalidateAllSsoDiscoveryWorkosFallback();
 
     return { id: workosOrgId, previousExternalId };
@@ -246,6 +253,9 @@ export async function linkWorkos(organizationId: string, workosOrgId: string) {
     // moved the provider, so any cache primed during the attempt is stale.
     if (workosUpdateAttempted) {
       invalidateAllOrganizationSsoStatus();
+      for (const id of affectedOrganizationIds) {
+        invalidateOrganizationSsoPolicyCache(id);
+      }
       invalidateAllSsoDiscoveryWorkosFallback();
     }
     throw error;

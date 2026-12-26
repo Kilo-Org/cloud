@@ -27,6 +27,9 @@ export type TerminalState =
 
 type TerminalSize = { cols: number; rows: number };
 
+/** Leading-edge cooldown window for coalescing rapid geometry bursts. */
+export const RESIZE_COALESCE_MS = 100;
+
 /** The control-plane calls a terminal is made of, scoped by the caller. */
 export type TerminalOperations = {
   create: (size: { cols?: number; rows?: number }) => Promise<{ ptyId: string; wsUrl: string }>;
@@ -68,6 +71,8 @@ export class TerminalConnection {
   private attempt = 0;
   private consecutiveHandshakeCloses = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private resizeTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastResized: { ptyId: string; cols: number; rows: number } | null = null;
   private stoppedBy: 'unmount' | 'sleep' | null = null;
   private socketOpen = false;
 
@@ -104,7 +109,16 @@ export class TerminalConnection {
 
   /** The view reported a new geometry; a pty that exists follows it. */
   setSize(cols: number, rows: number): void {
-    this.size = { cols, rows };
+    const size = this.size;
+    if (size === null) {
+      this.size = { cols, rows };
+    } else {
+      if (size.cols === cols && size.rows === rows) {
+        return;
+      }
+      size.cols = cols;
+      size.rows = rows;
+    }
     this.resizePty();
   }
 
@@ -192,7 +206,7 @@ export class TerminalConnection {
       this.attempt = 0;
       this.consecutiveHandshakeCloses = 0;
       this.publish({ kind: 'connected' });
-      this.resizePty();
+      this.resizePtyOnOpen();
     });
 
     socket.onMessage(frame => {
@@ -287,6 +301,7 @@ export class TerminalConnection {
     this.attempt = 0;
     this.consecutiveHandshakeCloses = 0;
     this.ptyId = null;
+    this.resetResizeState();
     this.closeSocket('Terminal sleeping');
     this.publish({ kind: 'stopped' });
   }
@@ -297,7 +312,69 @@ export class TerminalConnection {
     if (ptyId === null || size === null) {
       return;
     }
+    if (this.resizeTimer !== null) {
+      return;
+    }
+    if (this.matchesLastResized(ptyId, size)) {
+      return;
+    }
+    this.sendResize(ptyId, size);
+    this.armResizeTimer();
+  }
+
+  private resizePtyOnOpen(): void {
+    this.clearResizeTimer();
+    const ptyId = this.ptyId;
+    const size = this.size;
+    if (ptyId === null || size === null) {
+      return;
+    }
+    if (this.matchesLastResized(ptyId, size)) {
+      return;
+    }
+    this.sendResize(ptyId, size);
+  }
+
+  private flushResize(): void {
+    this.resizeTimer = null;
+    const ptyId = this.ptyId;
+    const size = this.size;
+    if (ptyId === null || size === null) {
+      return;
+    }
+    if (this.matchesLastResized(ptyId, size)) {
+      return;
+    }
+    this.sendResize(ptyId, size);
+    this.armResizeTimer();
+  }
+
+  private matchesLastResized(ptyId: string, size: TerminalSize): boolean {
+    const last = this.lastResized;
+    return last?.ptyId === ptyId && last.cols === size.cols && last.rows === size.rows;
+  }
+
+  private sendResize(ptyId: string, size: TerminalSize): void {
     this.options.operations.resize({ ptyId, cols: size.cols, rows: size.rows });
+    this.lastResized = { ptyId, cols: size.cols, rows: size.rows };
+  }
+
+  private armResizeTimer(): void {
+    this.resizeTimer = setTimeout(() => {
+      this.flushResize();
+    }, RESIZE_COALESCE_MS);
+  }
+
+  private clearResizeTimer(): void {
+    if (this.resizeTimer !== null) {
+      clearTimeout(this.resizeTimer);
+      this.resizeTimer = null;
+    }
+  }
+
+  private resetResizeState(): void {
+    this.clearResizeTimer();
+    this.lastResized = null;
   }
 
   private closeSocket(reason: string): void {
@@ -318,6 +395,7 @@ export class TerminalConnection {
     const ptyId = this.ptyId;
     this.ptyId = null;
     this.consecutiveHandshakeCloses = 0;
+    this.resetResizeState();
     if (ptyId !== null) {
       this.options.operations.close({ ptyId });
     }

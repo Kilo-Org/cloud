@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  RESIZE_COALESCE_MS,
   TerminalConnection,
   type TerminalOperations,
   type TerminalSocket,
@@ -329,5 +330,242 @@ describe('TerminalConnection', () => {
     expect(harness.sockets).toHaveLength(0);
     // The screen saw this terminal connect, and nothing after it unmounted.
     expect(harness.states).toEqual([{ kind: 'connecting' }]);
+  });
+
+  it('ignores setSize calls with unchanged geometry', async () => {
+    const harness = createHarness();
+    harness.connection.setSize(80, 24);
+    harness.connection.start();
+    await flush();
+    expect(harness.operations.create).toHaveBeenCalledWith({ cols: 80, rows: 24 });
+
+    harness.sockets.at(-1)?.open();
+    expect(harness.operations.resize).toHaveBeenCalledExactlyOnceWith({
+      ptyId: 'pty_1',
+      cols: 80,
+      rows: 24,
+    });
+    expect(vi.getTimerCount()).toBe(0);
+
+    harness.connection.setSize(80, 24);
+    harness.connection.setSize(80, 24);
+    expect(harness.operations.resize).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not resend resize on reconnect to the same pty with unchanged geometry', async () => {
+    const harness = createHarness();
+    harness.connection.setSize(80, 24);
+    harness.connection.start();
+    await flush();
+    harness.sockets.at(-1)?.open();
+    expect(harness.operations.resize).toHaveBeenCalledExactlyOnceWith({
+      ptyId: 'pty_1',
+      cols: 80,
+      rows: 24,
+    });
+
+    harness.sockets.at(-1)?.end(1006, '');
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flush();
+    expect(harness.sockets).toHaveLength(2);
+
+    harness.sockets.at(-1)?.open();
+    expect(harness.operations.resize).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('delivers initial and immediate subsequent resizes on a new pty after retry', async () => {
+    const create = vi
+      .fn<TerminalOperations['create']>()
+      .mockRejectedValueOnce(trpcError('SERVICE_UNAVAILABLE', SANDBOX_SLEEPING))
+      .mockResolvedValue({ ptyId: 'pty_2', wsUrl: '/terminal?ptyId=pty_2' });
+    const harness = createHarness({ operations: { create } });
+    harness.connection.setSize(80, 24);
+    harness.connection.start();
+    await flush();
+    expect(harness.states.at(-1)).toEqual({ kind: 'stopped' });
+
+    harness.connection.retry();
+    await flush();
+    harness.sockets.at(-1)?.open();
+    expect(harness.operations.resize).toHaveBeenCalledExactlyOnceWith({
+      ptyId: 'pty_2',
+      cols: 80,
+      rows: 24,
+    });
+    expect(vi.getTimerCount()).toBe(0);
+
+    harness.connection.setSize(100, 30);
+    expect(harness.operations.resize).toHaveBeenLastCalledWith({
+      ptyId: 'pty_2',
+      cols: 100,
+      rows: 30,
+    });
+    expect(harness.operations.resize).toHaveBeenCalledTimes(2);
+  });
+
+  it('coalesces a burst of geometry changes into a leading and trailing resize', async () => {
+    const harness = createHarness();
+    harness.connection.setSize(80, 24);
+    harness.connection.start();
+    await flush();
+    harness.sockets.at(-1)?.open();
+    expect(harness.operations.resize).toHaveBeenCalledOnce();
+
+    harness.connection.setSize(81, 24);
+    expect(harness.operations.resize).toHaveBeenCalledTimes(2);
+    expect(harness.operations.resize).toHaveBeenLastCalledWith({
+      ptyId: 'pty_1',
+      cols: 81,
+      rows: 24,
+    });
+
+    harness.connection.setSize(82, 24);
+    harness.connection.setSize(83, 24);
+    harness.connection.setSize(84, 24);
+    expect(harness.operations.resize).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(RESIZE_COALESCE_MS);
+    expect(harness.operations.resize).toHaveBeenCalledTimes(3);
+    expect(harness.operations.resize).toHaveBeenLastCalledWith({
+      ptyId: 'pty_1',
+      cols: 84,
+      rows: 24,
+    });
+
+    await vi.advanceTimersByTimeAsync(RESIZE_COALESCE_MS);
+    expect(harness.operations.resize).toHaveBeenCalledTimes(3);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('re-arms the coalesce window during a sustained burst', async () => {
+    const harness = createHarness();
+    harness.connection.setSize(80, 24);
+    harness.connection.start();
+    await flush();
+    harness.sockets.at(-1)?.open();
+    expect(harness.operations.resize).toHaveBeenCalledOnce();
+
+    harness.connection.setSize(81, 24);
+    expect(harness.operations.resize).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(50);
+    harness.connection.setSize(82, 24);
+    expect(harness.operations.resize).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(50);
+    expect(harness.operations.resize).toHaveBeenCalledTimes(3);
+    expect(harness.operations.resize).toHaveBeenLastCalledWith({
+      ptyId: 'pty_1',
+      cols: 82,
+      rows: 24,
+    });
+
+    await vi.advanceTimersByTimeAsync(50);
+    harness.connection.setSize(83, 24);
+    expect(harness.operations.resize).toHaveBeenCalledTimes(3);
+
+    await vi.advanceTimersByTimeAsync(50);
+    expect(harness.operations.resize).toHaveBeenCalledTimes(4);
+    expect(harness.operations.resize).toHaveBeenLastCalledWith({
+      ptyId: 'pty_1',
+      cols: 83,
+      rows: 24,
+    });
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it('skips the trailing resize when a burst returns to the last sent geometry', async () => {
+    const harness = createHarness();
+    harness.connection.setSize(80, 24);
+    harness.connection.start();
+    await flush();
+    harness.sockets.at(-1)?.open();
+    expect(harness.operations.resize).toHaveBeenCalledOnce();
+
+    harness.connection.setSize(81, 24);
+    expect(harness.operations.resize).toHaveBeenCalledTimes(2);
+    harness.connection.setSize(82, 24);
+    harness.connection.setSize(81, 24);
+
+    await vi.advanceTimersByTimeAsync(RESIZE_COALESCE_MS);
+    expect(harness.operations.resize).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('clears pending resize state on sleep so the next pty receives its geometry', async () => {
+    const refreshTicket = vi
+      .fn<TerminalOperations['refreshTicket']>()
+      .mockRejectedValueOnce(trpcError('SERVICE_UNAVAILABLE', SANDBOX_SLEEPING));
+    const create = vi
+      .fn<TerminalOperations['create']>()
+      .mockResolvedValueOnce({ ptyId: 'pty_1', wsUrl: '/terminal?ptyId=pty_1' })
+      .mockResolvedValueOnce({ ptyId: 'pty_2', wsUrl: '/terminal?ptyId=pty_2' });
+    const harness = createHarness({ operations: { create, refreshTicket } });
+    harness.connection.setSize(80, 24);
+    harness.connection.start();
+    await flush();
+    harness.sockets.at(-1)?.open();
+    expect(harness.operations.resize).toHaveBeenCalledOnce();
+
+    harness.connection.setSize(81, 24);
+    expect(harness.operations.resize).toHaveBeenCalledTimes(2);
+    harness.connection.retry();
+    await flush();
+    expect(harness.states.at(-1)).toEqual({ kind: 'stopped' });
+    expect(vi.getTimerCount()).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(RESIZE_COALESCE_MS);
+    expect(harness.operations.resize).toHaveBeenCalledTimes(2);
+
+    harness.connection.retry();
+    await flush();
+    harness.sockets.at(-1)?.open();
+    expect(harness.operations.resize).toHaveBeenLastCalledWith({
+      ptyId: 'pty_2',
+      cols: 81,
+      rows: 24,
+    });
+    expect(harness.operations.resize).toHaveBeenCalledTimes(3);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('clears pending and recorded resizes when a pty closes or the screen stops', async () => {
+    const exited = createHarness();
+    exited.connection.setSize(80, 24);
+    exited.connection.start();
+    await flush();
+    exited.sockets.at(-1)?.open();
+    exited.connection.setSize(81, 24);
+    expect(vi.getTimerCount()).toBe(1);
+
+    exited.sockets.at(-1)?.end(1000, 'PTY session ended');
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(RESIZE_COALESCE_MS);
+    expect(exited.operations.resize).toHaveBeenCalledTimes(2);
+
+    exited.connection.retry();
+    await flush();
+    exited.sockets.at(-1)?.open();
+    expect(exited.operations.resize).toHaveBeenLastCalledWith({
+      ptyId: 'pty_1',
+      cols: 81,
+      rows: 24,
+    });
+    expect(exited.operations.resize).toHaveBeenCalledTimes(3);
+
+    const stopped = createHarness();
+    stopped.connection.setSize(80, 24);
+    stopped.connection.start();
+    await flush();
+    stopped.sockets.at(-1)?.open();
+    stopped.connection.setSize(81, 24);
+    expect(vi.getTimerCount()).toBe(1);
+
+    stopped.connection.stop();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(RESIZE_COALESCE_MS);
+    expect(stopped.operations.resize).toHaveBeenCalledTimes(2);
   });
 });

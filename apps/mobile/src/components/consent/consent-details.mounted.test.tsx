@@ -447,6 +447,46 @@ describe('Voice transcription section', () => {
     );
   });
 
+  it('does not reuse a previous probe result while a restored probe key is re-resolving', async () => {
+    // Regression: a probe result cached for one key was matched again when
+    // that key became current after an intermediate skip (e.g. gateway
+    // toggled on and off), claiming the old mode while the fresh probe ran.
+    voiceInputControllerMock.supportsOnDevice.mockReturnValue(true);
+    gatewayTranscriptionPreferenceMock.gatewayTranscriptionEnabled = false;
+    const renderer = mountVoiceControl();
+    await TestRenderer.act(flush);
+    expect(findTextStrings(renderer.root)).toContain('On device');
+
+    gatewayTranscriptionPreferenceMock.gatewayTranscriptionEnabled = true;
+    await TestRenderer.act(async () => {
+      renderer.update(createElement(VoiceTranscriptionControl));
+      await flush();
+    });
+    expect(findTextStrings(renderer.root)).toContain('Via the Kilo gateway');
+
+    let resolveProbe: (installed: boolean) => void = () => undefined;
+    voiceLanguageGateMock.isVoiceInputLanguageInstalledOnDevice.mockReturnValue(
+      new Promise<boolean>(resolve => {
+        resolveProbe = resolve;
+      })
+    );
+    gatewayTranscriptionPreferenceMock.gatewayTranscriptionEnabled = false;
+    await TestRenderer.act(async () => {
+      renderer.update(createElement(VoiceTranscriptionControl));
+      await flush();
+    });
+
+    const pending = findTextStrings(renderer.root);
+    expect(pending).toContain('Loading…');
+    expect(pending).not.toContain('On device');
+
+    await TestRenderer.act(async () => {
+      resolveProbe(false);
+      await flush();
+    });
+    expect(findTextStrings(renderer.root)).toContain('Online, not allowed');
+  });
+
   it('shows the loading placeholder while the per-language gate is pending', () => {
     voiceInputControllerMock.supportsOnDevice.mockReturnValue(true);
     voiceLanguageGateMock.isVoiceInputLanguageInstalledOnDevice.mockReturnValue(

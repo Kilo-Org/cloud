@@ -58,6 +58,9 @@ export function VoiceTranscriptionControl() {
   } | null>(null);
 
   useEffect(() => {
+    // Clear any previous probe result before resolving or skipping this key so
+    // a restored key cannot render a stale claim while the fresh probe runs.
+    setLanguageProbe(null);
     if (engine === 'gateway' || !supportsOnDevice || !languageLoaded) {
       return undefined;
     }

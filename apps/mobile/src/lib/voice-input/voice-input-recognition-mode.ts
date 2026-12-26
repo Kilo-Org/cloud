@@ -7,16 +7,7 @@ import { type VoiceNetworkConsent } from './voice-network-consent';
  * and the language's installed offline model; `network` needs granted consent;
  * `blocked` waits for the consent disclosure.
  */
-export type VoiceInputRecognitionMode = 'on-device' | 'network' | 'blocked';
-
-/**
- * The transcription state a privacy review may claim. `gateway` means every
- * dictation is sent through the Kilo gateway; `on-device` means dictation
- * stays local; `online` means dictation needs the per-user network consent
- * and sends the recording to the OS recognition provider; `loading` means the
- * on-device language-model probe has not resolved yet.
- */
-export type VoiceInputPrivacyClaim = 'gateway' | 'on-device' | 'online' | 'loading';
+type VoiceInputRecognitionMode = 'on-device' | 'network' | 'blocked';
 
 type VoiceInputRoutingInputBase = {
   engine: VoiceInputEngineName;
@@ -52,7 +43,7 @@ export type VoiceInputLoadingRoutingDecision = {
   privacyClaim: 'loading';
 };
 
-export type VoiceInputReadyRoutingDecision =
+type VoiceInputReadyRoutingDecision =
   | VoiceInputGatewayRoutingDecision
   | VoiceInputOsReadyRoutingDecision;
 
